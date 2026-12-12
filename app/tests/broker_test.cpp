@@ -1168,10 +1168,78 @@ void test_spot5_host_nova_bridge_real_mock_executables() {
 }
 
 
+// A fake nova-secrets that accepts only the exact argv forms nova-secrets' help gives for the bridged verbs (and v1's
+// tools/secrets/mcp.go uses); any other argv is a test failure and answers as a refused run. So a broken form can
+// never pass as "Done." again.
+class StrictNovaSecretsRunner final : public ProcessRunner {
+public:
+    std::vector<CommandSpec> specs;
+    CommandOutput next_output;
+    std::string bin = "/opt/nova/bin/nova-secrets";
+
+    static bool seat_ok(const std::string& s) {
+        if (s.empty() || s[0] == '-') return false;
+        for (const char c : s) {
+            if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_')) return false;
+        }
+        return true;
+    }
+    static bool age_ok(const std::string& s) {
+        auto lower_alnum = [&](std::size_t from) {
+            for (std::size_t i = from; i < s.size(); ++i) {
+                if (!((s[i] >= 'a' && s[i] <= 'z') || (s[i] >= '0' && s[i] <= '9'))) return false;
+            }
+            return true;
+        };
+        if (s.rfind("age1", 0) != 0) return false;
+        if (s.size() == 4 + 3 + 1952 && s.compare(4, 3, "pq1") == 0) return lower_alnum(7);
+        return s.size() == 4 + 58 && lower_alnum(4);
+    }
+    static bool names_ok(const std::string& s) {
+        if (s.empty()) return false;
+        std::size_t start = 0;
+        while (true) {
+            const std::size_t comma = s.find(',', start);
+            const std::string n = s.substr(start, comma == std::string::npos ? std::string::npos : comma - start);
+            if (n.empty() || !((n[0] >= 'A' && n[0] <= 'Z') || (n[0] >= 'a' && n[0] <= 'z') || n[0] == '_')) return false;
+            for (const char c : n) {
+                if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_')) return false;
+            }
+            if (comma == std::string::npos) return true;
+            start = comma + 1;
+        }
+    }
+    bool known(const std::vector<std::string>& a) const {
+        if (a.empty() || a[0] != bin) return false;
+        const std::size_t n = a.size();
+        if (n == 3 && a[1] == "seat" && a[2] == "list") return true;
+        if (n == 4 && a[1] == "init" && a[2] == "--recovery" && age_ok(a[3])) return true;
+        if (n == 5 && a[1] == "seat" && a[2] == "add" && seat_ok(a[3]) && age_ok(a[4])) return true;
+        if (n == 4 && a[1] == "seat" && a[2] == "remove" && seat_ok(a[3])) return true;
+        if (n == 7 && a[1] == "grant" && names_ok(a[2]) && a[3] == "--to" && seat_ok(a[4]) && a[5] == "--pub" && age_ok(a[6])) {
+            return true;
+        }
+        return false;
+    }
+    CommandOutput run(const CommandSpec& spec, int, std::string_view) override {
+        specs.push_back(spec);
+        if (!known(spec.argv)) {
+            std::string joined;
+            for (const auto& a : spec.argv) joined += (joined.empty() ? "" : " ") + a;
+            std::fprintf(stderr, "StrictNovaSecretsRunner: unknown argv: %s\n", joined.c_str());
+            CHECK(false && "nova-secrets argv not in the allowlist");
+            CommandOutput refused;
+            refused.exit_code = 2;
+            return refused;
+        }
+        return next_output;
+    }
+};
+
 // Vault audit L1: `seat list` is open to every AI, children too, so nova-secrets' own words (paths, recovery
 // instructions, stderr) never cross: only "<seat> file=yes|no rule=yes|no" lines, "None." or one fixed error, as v1.
 void test_l1_seat_list_answers_fixed_messages() {
-    RecordingProcessRunner runner;
+    StrictNovaSecretsRunner runner;
     BrokerConfig cfg;
     cfg.directory = sample_directory();
     cfg.directory.nova_bin_dir = "/opt/nova/bin";
@@ -1226,7 +1294,7 @@ void test_l1_seat_list_answers_fixed_messages() {
 // Vault audit follow-up: init, seat add, seat remove and grant answer v1's fixed messages (tools/secrets/mcp.go):
 // "Done." or "vault operation failed"; nova-secrets' stdout, stderr and a spawn error never cross.
 void test_secrets_admin_verbs_answer_fixed_messages() {
-    RecordingProcessRunner runner;
+    StrictNovaSecretsRunner runner;
     BrokerConfig cfg;
     cfg.directory = sample_directory();
     cfg.directory.nova_bin_dir = "/opt/nova/bin";
@@ -1239,7 +1307,7 @@ void test_secrets_admin_verbs_answer_fixed_messages() {
     int id = 1;
     const std::string pub = "age1" + std::string(58, 'q');
     const std::vector<std::string> calls = {
-        R"({"action":"init"})",
+        R"({"action":"init","publicKey":")" + pub + R"("})",
         R"({"action":"seat add","seat":"ada","publicKey":")" + pub + R"("})",
         R"({"action":"seat remove","seat":"ada"})",
         R"({"action":"grant","seat":"ada","publicKey":")" + pub + R"(","names":["API_KEY_DEMO"]})",
@@ -1292,7 +1360,9 @@ void test_secrets_admin_verbs_answer_fixed_messages() {
     // `grant NAME[,NAME] --to <seat> --pub <age1>` (several names, comma-joined, in one call).
     const std::string bin = "/opt/nova/bin/nova-secrets";
     const std::vector<std::pair<std::string, std::vector<std::string>>> argv_cases = {
-        {R"({"action":"init"})", {bin, "init"}},
+        {R"({"action":"init","publicKey":")" + pub + R"("})", {bin, "init", "--recovery", pub}},
+        // A field a verb does not take (other than names, refused below) is not passed on: its form stays exact.
+        {R"({"action":"seat remove","seat":"ada","publicKey":")" + pub + R"("})", {bin, "seat", "remove", "ada"}},
         {R"({"action":"seat add","seat":"ada","publicKey":")" + pub + R"("})", {bin, "seat", "add", "ada", pub}},
         {R"({"action":"seat remove","seat":"ada"})", {bin, "seat", "remove", "ada"}},
         {R"({"action":"grant","seat":"ada","publicKey":")" + pub + R"(","names":["API_KEY_DEMO"]})",
@@ -1307,14 +1377,33 @@ void test_secrets_admin_verbs_answer_fixed_messages() {
         CHECK(runner.specs.size() == 1);
         if (runner.specs.size() == 1) CHECK(runner.specs[0].argv == want);
     }
-    // grant names no seat: refused before running, with v1's fixed error.
-    runner.specs.clear();
-    const std::string no_seat = extract_text(
-        call_tool_json(srv, admin, id++, "nexus_secrets",
-                       R"({"action":"grant","publicKey":")" + pub + R"(","names":["API_KEY_DEMO"]})"),
-        is_err);
-    CHECK(is_err && no_seat.find("vault operation failed") != std::string::npos);
-    CHECK(runner.specs.empty());
+    // A verb missing what its form needs is refused before running, with v1's fixed error.
+    for (const std::string& call : {R"({"action":"grant","publicKey":")" + pub + R"(","names":["API_KEY_DEMO"]})",
+                                    std::string(R"({"action":"init"})"),
+                                    std::string(R"({"action":"init","publicKey":"age1short"})"),
+                                    std::string(R"({"action":"seat add","seat":"ada"})"),
+                                    std::string(R"({"action":"seat add","publicKey":")") + pub + R"("})",
+                                    std::string(R"({"action":"seat remove"})"),
+                                    // a seat must be nova-secrets' seat name ([A-Za-z0-9_-]+) and never start with '-'
+                                    R"({"action":"seat add","seat":"--store=/tmp/x","publicKey":")" + pub + R"(","names":["API_KEY_DEMO"]})",
+                                    R"({"action":"seat add","seat":"-ada","publicKey":")" + pub + R"("})",
+                                    R"({"action":"seat add","seat":"a b","publicKey":")" + pub + R"("})",
+                                    std::string(R"({"action":"seat remove","seat":"--pins=/tmp/x"})"),
+                                    std::string(R"({"action":"seat remove","seat":"ada/../x"})"),
+                                    R"({"action":"grant","seat":"-x","publicKey":")" + pub + R"(","names":["API_KEY_DEMO"]})",
+                                    // seat add needs an age public key
+                                    std::string(R"({"action":"seat add","seat":"ada","publicKey":"age1short"})"),
+                                    std::string(R"({"action":"seat add","seat":"ada","publicKey":"--store=/tmp/x"})"),
+                                    // names is grant's alone
+                                    R"({"action":"seat add","seat":"ada","publicKey":")" + pub + R"(","names":["API_KEY_DEMO"]})",
+                                    std::string(R"({"action":"seat remove","seat":"ada","names":["API_KEY_DEMO"]})"),
+                                    std::string(R"({"action":"seat list","names":["API_KEY_DEMO"]})"),
+                                    R"({"action":"init","publicKey":")" + pub + R"(","names":["API_KEY_DEMO"]})"}) {
+        runner.specs.clear();
+        const std::string refused = extract_text(call_tool_json(srv, admin, id++, "nexus_secrets", call), is_err);
+        CHECK(is_err && refused.find("vault operation failed") != std::string::npos);
+        CHECK(runner.specs.empty());
+    }
 }
 
 void test_h7_ssh_copy_local_path_confinement() {
