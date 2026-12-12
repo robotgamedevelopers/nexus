@@ -58,6 +58,19 @@ def quota_of(case):
 
 
 class UsageCardCases(unittest.TestCase):
+    def test_wire_quota_matches_claude_for_every_rpc_driver(self):
+        cases = json.loads((ROOT / "tests/driver/quota_reporting_cases.json").read_text())
+        for harness in HARNESSES - {"claude"}:
+            turn = driver.Turn(SimpleNamespace(harness=harness, model=None, effort=None, cwd=".", reset_asked=False),
+                               "prompt", 1)
+            for case in cases:
+                with self.subTest(harness=harness, case=case), patch.object(driver, "emit") as emit:
+                    turn.quota(300, case["percent"])
+                    if case["reported"] is None:
+                        emit.assert_not_called()
+                    else:
+                        emit.assert_called_once_with("quota", minutes=300, used_percent=case["reported"])
+
     def test_every_harness_has_a_case(self):
         self.assertEqual({case["harness"] for case in CASES}, HARNESSES)
         for case in CASES:

@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {test} from 'node:test';
 
-import {assistant, init, result} from '../fake-harness.js';
+import {assistant, init, rateLimit, result} from '../fake-harness.js';
 import {line, settle, started} from './host.js';
 
 interface Case {name: string; harness: string; form: 'reply' | 'error'; said?: string; resets_at: number | null}
@@ -40,5 +40,20 @@ void test('each Claude refusal is one usage limit with its reset time and no tex
         assert.equal(e.code, 'usage-limit', c.name);
         assert.equal(e.resets_at, c.resets_at ?? undefined, c.name);
         assert.equal((out[1] as { outcome?: string }).outcome, 'error', c.name);
+    }
+});
+
+void test('live percentages match the other drivers, including half points and overages', async () => {
+    const cases = JSON.parse(readFileSync(new URL('../../../../../tests/driver/quota_reporting_cases.json', import.meta.url),
+        'utf8')) as Array<{ percent: number; reported: number | null }>;
+    const { host, driver } = await started();
+    driver.feed(line({ kind: 'send', turn: 1, prompt: 'continue' }));
+    await settle();
+    host.harness.emit(init(S));
+    for (const c of cases) {
+        host.harness.emit(rateLimit(S, { rateLimitType: 'five_hour', utilization: c.percent / 100 }));
+        await settle();
+        assert.deepEqual(host.take().filter((m) => m.kind === 'quota'), c.reported === null ? [] :
+            [{ kind: 'quota', minutes: 300, used_percent: c.reported }], String(c.percent));
     }
 });

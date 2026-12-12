@@ -878,6 +878,7 @@ export class Driver {
         if (!Number.isSafeInteger(minutes) || minutes < 1 || minutes > 525600) return;
         if (!Number.isFinite(usedPercent) || usedPercent < 0 || usedPercent > 2147483647) return;
         const name = model !== undefined && model !== '' ? model : undefined;
+        this.write({ kind: 'quota', minutes, used_percent: Math.round(usedPercent), ...(name === undefined ? {} : { model: name }) });
         this.meterQuota.set(`${minutes}:${name ?? ''}`, { minutes, usedPercent, ...(name === undefined ? {} : { model: name }) });
     }
 
@@ -1355,16 +1356,12 @@ export class Driver {
             if (!current()) return;
             for (const [minutes, percent] of [[300, usage.rate_limits?.five_hour?.utilization],
                 [10080, usage.rate_limits?.seven_day?.utilization]] as const) {
-                if (typeof percent === 'number' && percent >= 0 && percent <= 100) {
-                    this.write({kind: 'quota', minutes, used_percent: Math.round(percent)});
-                    this.recordQuota(minutes, percent);
-                }
+                if (typeof percent === 'number') this.recordQuota(minutes, percent);
             }
             for (const bucket of usage.rate_limits?.model_scoped ?? []) {
                 const percent = bucket.utilization;
                 if (bucket.display_name.trim().toLowerCase().startsWith('fable') &&
-                    typeof percent === 'number' && percent >= 0 && percent <= 100) {
-                    this.write({kind: 'quota', minutes: 10080, model: 'Fable', used_percent: Math.round(percent)});
+                    typeof percent === 'number') {
                     this.recordQuota(10080, percent, 'Fable');
                 }
             }
@@ -2196,8 +2193,7 @@ export class Driver {
                 const info = m.rate_limit_info;
                 const fable = String(info.rateLimitType) === 'seven_day_fable';
                 const minutes = info.rateLimitType === 'five_hour' ? 300 : info.rateLimitType === 'seven_day' || fable ? 10080 : 0;
-                if (minutes && typeof info.utilization === 'number' && info.utilization >= 0 && info.utilization <= 1) {
-                    this.write({kind: 'quota', minutes, ...(fable ? {model: 'Fable'} : {}), used_percent: Math.round(info.utilization * 100)});
+                if (minutes && typeof info.utilization === 'number') {
                     this.recordQuota(minutes, info.utilization * 100, fable ? 'Fable' : undefined);
                 }
                 const turn = this.current();
