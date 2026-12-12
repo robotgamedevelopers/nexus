@@ -348,15 +348,6 @@ BoardPostReceipt post_board_note(BusState& state, const BoardPostRequest& req, s
         total_bytes += f.size_bytes;
     }
 
-    std::size_t open_count = 0;
-    for (const auto& n : state.board) {
-        if (n.taken_by.empty() && ascii_lower(n.author_ai) == ascii_lower(author->name)) ++open_count;
-    }
-    if (open_count >= kMaxOpenBoardPerAuthor) {
-        return fail(Status::Refused("board_limit", "author already has 50 open board notes",
-                                    "take old notes before posting new ones"));
-    }
-
     BoardNote bn;
     bn.id = "nb-" + state.epoch + "-" + std::to_string(state.next_note_id++);
     bn.author_ai = author->name;

@@ -21,7 +21,7 @@ inline constexpr std::size_t kMaxSlugBytes = 128;
 inline constexpr std::size_t kMaxWakeKeyBytes = 64;
 inline constexpr std::size_t kMaxDutyNoteBytes = 200;
 inline constexpr std::size_t kMaxOpenWakesPerAuthor = 50;
-inline constexpr std::size_t kMaxOpenBoardPerAuthor = 50;
+// No cap on open board notes per author: "There should be no limit to board size" (Glenn, 2026-12-12).
 inline constexpr std::size_t kBoardShown = 20;
 inline constexpr std::size_t kMaxFilesPerNote = 20;
 inline constexpr std::uint64_t kMaxFileBytes = 10ull * 1024 * 1024;
