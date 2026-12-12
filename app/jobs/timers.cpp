@@ -5,7 +5,7 @@
 namespace nexus::app::jobs {
 
 std::int64_t next_timer_due(std::int64_t start_unix, std::int64_t period_seconds, std::int64_t now_unix) {
-    if (period_seconds <= 0) return 0;
+    if (period_seconds <= 0 || start_unix < 0) return 0;
     if (now_unix < start_unix) return start_unix;
     const auto span = static_cast<std::uint64_t>(now_unix) - static_cast<std::uint64_t>(start_unix);
     const auto per = static_cast<std::uint64_t>(period_seconds);
@@ -93,6 +93,10 @@ Status TimerWheel::post(const TimerSpec& spec, TimerEntry& out) {
         return Status{Code::invalid, 0, "timer post: due time must be in the future"};
     }
 
+    const std::uint64_t id = next_id_;
+    Status s = store_->save_meta(id + 1);
+    if (!s.ok()) return s;
+
     // Key-based replacement: a new post with the same key replaces any active pending timer cleanly, never stacks.
     struct SavedPrev { std::size_t idx; std::int64_t due; bool replaced; };
     std::vector<SavedPrev> saved_prevs;
@@ -100,6 +104,7 @@ Status TimerWheel::post(const TimerSpec& spec, TimerEntry& out) {
         for (const SavedPrev& sp : saved_prevs) {
             timers_[sp.idx].next_due_unix = sp.due;
             timers_[sp.idx].replaced = sp.replaced;
+            (void)store_->upsert_timer(timers_[sp.idx]);
         }
     };
     if (!spec.key.empty()) {
@@ -118,13 +123,6 @@ Status TimerWheel::post(const TimerSpec& spec, TimerEntry& out) {
                 prev = std::move(updated);
             }
         }
-    }
-
-    const std::uint64_t id = next_id_;
-    Status s = store_->save_meta(id + 1);
-    if (!s.ok()) {
-        rollback_prevs();
-        return s;
     }
 
     TimerEntry entry;

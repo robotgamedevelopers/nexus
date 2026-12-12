@@ -1110,6 +1110,8 @@ void hardening_store_rollback_ub_and_starting_adopt() {
             MemoryTimerStore inner;
             bool fail_meta = false;
             bool fail_upsert = false;
+            int fail_upsert_on_call = 0;
+            int upsert_calls = 0;
             bool fail_receipt = false;
             Status load(std::uint64_t& nid, std::vector<TimerEntry>& t, std::vector<TimerReceipt>& r) override {
                 return inner.load(nid, t, r);
@@ -1119,7 +1121,10 @@ void hardening_store_rollback_ub_and_starting_adopt() {
                 return inner.save_meta(nid);
             }
             Status upsert_timer(const TimerEntry& t) override {
-                if (fail_upsert) return Status{Code::os, 0, "injected upsert failure"};
+                ++upsert_calls;
+                if (fail_upsert || (fail_upsert_on_call > 0 && upsert_calls == fail_upsert_on_call)) {
+                    return Status{Code::os, 0, "injected upsert failure"};
+                }
                 return inner.upsert_timer(t);
             }
             Status record_receipt(const TimerReceipt& r) override {
@@ -1132,12 +1137,30 @@ void hardening_store_rollback_ub_and_starting_adopt() {
         CHECK_REFUSED(wheel.post(TimerSpec{"emma", "k", "emma", "neg", -1, 0, 0}, te), Code::invalid);
         CHECK_REFUSED(wheel.post(TimerSpec{"emma", "k", "emma", "neg", 0, -5, 0}, te), Code::invalid);
 
+        CHECK(next_timer_due(-5, 300, 10) == 0);
+        CHECK(next_timer_due(1700000000, 300, std::numeric_limits<std::int64_t>::max()) ==
+              std::numeric_limits<std::int64_t>::max());
+
         CHECK_OK(wheel.post(TimerSpec{"emma", "k1", "emma", "first", 0, 300, 300}, te));
         tstore.fail_meta = true;
         CHECK(!wheel.post(TimerSpec{"emma", "k1", "emma", "second", 0, 300, 300}, te).ok());
         tstore.fail_meta = false;
         const auto list1 = wheel.list("emma");
         CHECK(list1.size() == 1 && !list1[0].replaced && list1[0].next_due_unix == clock.now_seconds() + 300);
+        // Durable store must also remain consistent after failed replacement (survive reload).
+        TimerWheel reloaded_meta(clock, audit, &tstore);
+        CHECK_OK(reloaded_meta.load());
+        const auto rlist1 = reloaded_meta.list("emma");
+        CHECK(rlist1.size() == 1 && !rlist1[0].replaced && rlist1[0].next_due_unix == clock.now_seconds() + 300);
+
+        // Replacement failing on new timer upsert must also roll back both memory and durable store.
+        tstore.fail_upsert_on_call = tstore.upsert_calls + 2;
+        CHECK(!wheel.post(TimerSpec{"emma", "k1", "emma", "third", 0, 300, 300}, te).ok());
+        tstore.fail_upsert_on_call = 0;
+        TimerWheel reloaded_upsert(clock, audit, &tstore);
+        CHECK_OK(reloaded_upsert.load());
+        const auto rlist2 = reloaded_upsert.list("emma");
+        CHECK(rlist2.size() == 1 && !rlist2[0].replaced && rlist2[0].next_due_unix == clock.now_seconds() + 300);
 
         tstore.fail_upsert = true;
         CHECK(!wheel.cancel(list1[0].id).ok());
