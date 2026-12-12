@@ -18,7 +18,7 @@ from .catalog import (account_lock, account_path, acp_models, acp_option, acp_va
 from .codex_goal import CodexGoal, goal_request
 from .codex_images import CodexTurnImages
 from . import image_fit
-from .quota_rules import DISALLOWED_PLANS, LATEST_RESET_SECONDS, PAID_PLANS, RULES
+from .quota_rules import DISALLOWED_PLANS, LATEST_RESET_SECONDS, PAID_PLANS, RULES, normalize_plan
 from . import spawn_slots
 from .spawn_slots import SpawnSlots
 from pathlib import Path
@@ -317,7 +317,7 @@ async def tell_verification(turn, failure):
 # Keep unknown or newly introduced plans out of the prompt path until their billing is known.
 def subscription(provider, *candidates):
     plans = {
-        "".join(c for c in plan.lower() if c not in " _-"): plan
+        normalize_plan(plan): plan
         for plan in candidates if isinstance(plan, str)
     }
     if DISALLOWED_PLANS.intersection(plans):

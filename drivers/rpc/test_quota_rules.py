@@ -23,7 +23,8 @@ class QuotaRules(unittest.TestCase):
             samples[repr(value)] = json.dumps(dict(table, maxResetDays=value))
         for name, source in samples.items():
             with self.subTest(name), patch.object(Path, "read_text", return_value=source):
-                with self.assertRaisesRegex(RuntimeError, r"Invalid quota\.json.*maxResetDays.*rebuild"):
+                path = r"\$" if name == "bad JSON" else "maxResetDays"
+                with self.assertRaisesRegex(RuntimeError, rf"Invalid quota\.json at {path}.*rebuild"):
                     runpy.run_path(quota_rules.__file__)
 
     def test_reset_cap_accepts_exactly_a_year(self):
@@ -42,6 +43,7 @@ class QuotaRules(unittest.TestCase):
             "codex.quotaCode": "  ",
             "codex.weekMinutes": 525601,
             "codex.sessionMinutes": 0,
+            "harnesses.grok": "not a row",
             "grok.plans": {},
             "grok.failurePrefixes": [""],
             "grok.quotaCodes": "usage_limit_reached",
@@ -58,8 +60,9 @@ class QuotaRules(unittest.TestCase):
         for key, value in bad.items():
             for missing in (True, False):
                 table = json.loads(source)
-                row = table["harnesses"] if "." in key else table
-                *parents, field = key.split(".")
+                path = key if key in ("disallowedPlans", "harnesses.grok") else "harnesses." + key
+                row = table
+                *parents, field = path.split(".")
                 for part in parents:
                     row = row[int(part)] if isinstance(row, list) else row[part]
                 if missing:
@@ -67,8 +70,26 @@ class QuotaRules(unittest.TestCase):
                 else:
                     row[field] = value
                 with self.subTest(key=key, missing=missing), patch.object(Path, "read_text", return_value=json.dumps(table)):
-                    with self.assertRaisesRegex(RuntimeError, r"Invalid quota\.json.*rebuild"):
+                    with self.assertRaisesRegex(RuntimeError, r"Invalid quota\.json.*rebuild") as caught:
                         runpy.run_path(quota_rules.__file__)
+                    self.assertIn(path.replace(".0.", "[0]."), str(caught.exception))
+
+    def test_plan_rules_must_match_the_subscription_lookup_spelling(self):
+        source = Path(quota_rules.__file__).with_name("quota.json").read_text(encoding="utf-8")
+        for path, value in (("disallowedPlans", "free_tier"),
+                            ("harnesses.grok.plans", "SuperGrok"),
+                            ("harnesses.codex.personalPlans", "pro-lite"),
+                            ("harnesses.antigravity.plans", "google ai pro")):
+            table = json.loads(source)
+            plans = table
+            for part in path.split("."):
+                plans = plans[part]
+            plans[1] = value
+            with self.subTest(path), patch.object(Path, "read_text", return_value=json.dumps(table)):
+                with self.assertRaises(RuntimeError) as caught:
+                    runpy.run_path(quota_rules.__file__)
+                self.assertIn(path + "[1]", str(caught.exception))
+                self.assertNotIn(value, str(caught.exception))
 
     def test_plan_classes_are_disjoint_and_normalized(self):
         self.assertEqual(set(RULES), {"claude", "codex", "grok", "muse", "antigravity"})
