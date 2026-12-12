@@ -659,3 +659,19 @@ foreach(seed 1 2 3 4 5 6 7 8 9 10 11 12 21 39 52)   # 2 to 7, 11, 12 and 39 walk
 endforeach()
 tlc_test(tlc_merge_trace_faulty_nostop_rejected MergeTrace MergeTrace.cfg deadlock
          SIMPLEWALK merge_walk DATA MergeTraceData SEED 2 STEPS 400 FAULTY nostop)
+
+# Reconnect applies only touched leaves from the snapshot captured at link creation.
+add_executable(client_template_walk client_template_walk.cpp)
+target_link_libraries(client_template_walk PRIVATE nexus_template_codec)
+target_compile_options(client_template_walk PRIVATE ${warnings})
+add_test(NAME sync_unit_template_merge COMMAND client_template_walk)
+set_tests_properties(sync_unit_template_merge PROPERTIES LABELS unit TIMEOUT 30)
+tlc_test(tlc_client_template_spec ClientTemplate ClientTemplate.cfg pass)
+tlc_test(tlc_client_template_witness_overwrite ClientTemplate witnesses/WClientTemplateOverwrite.cfg invariant
+         PROPERTY OnlyTouchedFields)
+tlc_test(tlc_client_template_witness_unsynced ClientTemplate witnesses/WClientTemplateUnsynced.cfg invariant
+         PROPERTY OnlyDurableOffers)
+tlc_test(tlc_client_template_trace ClientTemplateTrace ClientTemplateTrace.cfg pass
+         SIMPLEWALK client_template_walk DATA ClientTemplateTraceData SEED 1 STEPS 36)
+tlc_test(tlc_client_template_trace_faulty_rejected ClientTemplateTrace ClientTemplateTrace.cfg invariant
+         PROPERTY Matches SIMPLEWALK client_template_walk DATA ClientTemplateTraceData SEED 1 STEPS 36 FAULTY overwrite)

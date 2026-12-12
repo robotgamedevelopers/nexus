@@ -11,6 +11,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -102,6 +103,7 @@ struct SessionsChange {
     UiBundleRef uiBundle;
     std::uint64_t clientCallId = 0;
     std::string clientCall;
+    std::shared_ptr<const std::string> clientTemplate;  // absent in a diff that leaves the snapshot alone
 };
 
 // The most one diff can be: mosh's link carries a diff inside one instruction, which its receiver decompresses into a

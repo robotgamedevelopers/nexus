@@ -87,6 +87,15 @@ if(NEXUS_WINDOW_LOGIC)
             WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/client_bundle)
         set_tests_properties(client_bundle_unit PROPERTIES LABELS unit)
 
+        # Runs the real client validation, edit journal and revision receipt in its own directory.
+        add_executable(nexus_client_template_tests client_template_test.cpp)
+        target_compile_options(nexus_client_template_tests PRIVATE ${NEXUS_WARNINGS})
+        target_link_libraries(nexus_client_template_tests PRIVATE nexus_view)
+        file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/client_template)
+        add_test(NAME window_functional_client_template COMMAND nexus_client_template_tests
+            WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/client_template)
+        set_tests_properties(window_functional_client_template PROPERTIES LABELS functional TIMEOUT 30)
+
         # The same, through the real server and the window's real link, with nothing polling the link: a hidden window
         # takes the server's UI (client_bundle_functional.cpp).
         if(TARGET nexus_link AND NEXUS_SERVER_PROGRAM)

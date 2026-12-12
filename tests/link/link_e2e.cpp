@@ -3748,11 +3748,17 @@ int uiBundle(const std::string& binary, const std::string& dir) {
     const std::string a = "{\"version\":1,\"side\":\"client\",\"sources\":{},\"config\":{\"a\":1}}";
     const std::string b = "{\"version\":1,\"side\":\"client\",\"sources\":{},\"config\":{\"b\":22}}";
     CHECK(writeFile(bundlePath, a));
+    const auto path = dir + "/client-template.json";
+    const std::string prefix = R"({"version":1,"origin":"0123456789abcdef0123456789abcdef","revision":)";
+    const auto first = prefix + R"(1,"settings":{"overlay_opacity":0.8},"revisions":{"overlay_opacity":1}})";
+    const auto second = prefix + R"(2,"settings":{"overlay_opacity":0.9},"revisions":{"overlay_opacity":2}})";
+    CHECK(writeFile(path, first));
 
     // Three windows: one with no bundle of its own, one in step with the server, one from before bundles.
     std::vector<std::unique_ptr<Window>> made;
     const auto open = [&](std::optional<std::string> stamp) -> Window* {
         link::Bootstrap boot = server.bootstrap("localhost");
+        boot.clientTemplate = stamp.has_value();
         boot.uiBundle = std::move(stamp);
         link::Connect connect;
         std::string why;
@@ -3791,6 +3797,13 @@ int uiBundle(const std::string& binary, const std::string& dir) {
     CHECK(none(older));
 
     // A deploy (another size, so the server sees the file change at once): every window that takes it gets it.
+    const auto hasSnapshot = [](Window* w, const std::string& expected) {
+        const auto& got = w->session->state().clientTemplate();
+        return got && *got == expected;
+    };
+    CHECK(hasSnapshot(bare, first) && hasSnapshot(inStep, first));
+    CHECK(!older->session->state().clientTemplate());
+    CHECK(writeFile(path, second));
     CHECK(writeFile(bundlePath, b));
     CHECK(settle([&] { return holds(bare, b) && holds(inStep, b); }));
     CHECK(none(older));
@@ -3799,6 +3812,14 @@ int uiBundle(const std::string& binary, const std::string& dir) {
     CHECK(writeFile(bundlePath, a));
     CHECK(settle([&] { return holds(bare, a) && holds(inStep, a); }));
     CHECK(none(older));
+    // The two live bundle changes must never push a template into this session.
+    CHECK(hasSnapshot(bare, first) && hasSnapshot(inStep, first));
+    CHECK(!older->session->state().clientTemplate());
+    Window* fresh = open(std::string());
+    if (!fresh) return 1;
+    windows.push_back(fresh);
+    CHECK(settle([&] { return hasSnapshot(fresh, second); }));
+    CHECK(hasSnapshot(bare, first));
     for (Window* w : windows) w->session.reset();
     return failures == 0 ? 0 : 1;
 }

@@ -140,6 +140,10 @@ bool statesHello(const Bootstrap& b, sync::Hello* out) {
         if (!out->capabilities.empty()) out->capabilities += ' ';
         out->capabilities += sync::kCapClientCall;
     }
+    if (b.clientTemplate && b.stateFormat == sync::kStateFormat) {
+        if (!out->capabilities.empty()) out->capabilities += " ";
+        out->capabilities += sync::kCapClientTemplate;
+    }
     return true;
 }
 

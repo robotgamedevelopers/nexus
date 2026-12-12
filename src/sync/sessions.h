@@ -323,6 +323,11 @@ public:
     // that does not take it, or a window already in step). Shared, never copied.
     const UiBundleRef& uiBundle() const { return uiBundle_; }
     void setUiBundle(UiBundleRef bundle) { uiBundle_ = std::move(bundle); }
+    // One immutable snapshot for this link. A later template takes effect on the next connection.
+    const std::shared_ptr<const std::string>& clientTemplate() const { return clientTemplate_; }
+    void setClientTemplate(std::shared_ptr<const std::string> snapshot) {
+        clientTemplate_ = snapshot && !snapshot->empty() ? std::move(snapshot) : nullptr;
+    }
     // In id order, no two with one id and none with id 0; throws std::logic_error otherwise.
     void setTerminals(bool served, std::uint64_t epoch, std::vector<TerminalRef> terminals);
     const TerminalView* findTerminal(TerminalId id) const;
@@ -372,6 +377,7 @@ private:
     UiBundleRef uiBundle_;
     std::uint64_t clientCallId_ = 0;
     std::string clientCall_;
+    std::shared_ptr<const std::string> clientTemplate_;
 };
 
 // A state kept in a file, for `nexus --state` (a screenshot of what a server's state draws) and tests' fixtures: the

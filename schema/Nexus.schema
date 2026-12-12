@@ -335,6 +335,7 @@ table SessionsDiff
     ui_bundle       *bytes
     client_call     *string
     client_call_id  uint64
+    client_template *bytes
 }
 
 // ---- The actions, window to server (src/sync/actions.h) ----

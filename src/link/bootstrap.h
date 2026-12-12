@@ -83,6 +83,8 @@ struct Bootstrap {
     bool local = false;
     // Set only by a window with a local client-config handler.
     bool clientCalls = false;
+    // A client that knows how to apply a template at connect time.
+    bool clientTemplate = false;
 };
 
 // The variable that tells nexus-server new to ask only a running server.

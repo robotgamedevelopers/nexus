@@ -1209,7 +1209,8 @@
   (:id "t-personal-policy" :type :task :title "Move further client and server decisions into fork-owned Starlark" :state :todo)
   (:id "t-client-config" :type :task :title "Client config as documented, versioned JSON in git, relayed by the server, never stored by it" :state :todo
    :note "Direct macOS and Linux links carry a client-call request and the issuing window applies its versioned ui-layer.json. See docs/ui-configuration.md, ClientConfig.tla, ClientCall.tla, ui_layer_unit, sync_unit_ui_bundle and link_unit. Git history needs Git on the client. Windows relay and mobile client wiring remain open.")
-  (:id "t-client-template" :type :task :title "Client-config template on the server: pending updates applied at each client's next connect" :state :todo)
+  (:id "t-client-template" :type :task :title "Client-config template on the server: pending updates applied at each client's next connect" :state :todo
+   :note "Direct desktop links take one snapshot at connect and apply fields changed since their last successful receipt. See docs/ui-configuration.md, ClientTemplate.tla, ClientTemplateTrace.tla, server_unit_template_source, sync_unit_template_merge, link_e2e_ui_bundle and window_functional_client_template. Pending platform checks and mobile and Windows relay integration. Publishing from a window is t-client-promote.")
   (:id "t-client-promote" :type :task :title "Promote one machine's client config to the template" :state :todo)
   (:id "t-ui-from-server" :type :task :title "Every window linked to a server runs that server's client UI bundle" :state :doing
    :evidence ("models/UiBundle.tla; models/UiBundleTrace.tla bound by tests/sync/ui_bundle_walk.cpp" "src/sync/ui_bundle.h" "src/server/ui_bundle_source.h; src/server/server.cpp stateOf" "src/client_bundle.h" "docs/ui-configuration.md \"The UI comes from the server\"")

@@ -64,6 +64,7 @@
 #include "server/ui_call.h"
 #include "server/window_relay.h"
 #include "server/ui_bundle_source.h"
+#include "server/client_template.h"
 #include "launch_mode.h"
 #include "server/housekeeping_posix.h"
 #include "server/pass.h"
@@ -432,6 +433,8 @@ struct Link {
     // Whether its state carries the server's client UI bundle (sync/ui_bundle.h): its window's Hello said it takes
     // one and which it has, and once the two differ it is carried for the life of the link (models/UiBundle.tla).
     sync::UiBundleLink ui{};
+    // Taken once when the link opens. A publisher never changes an already linked window.
+    std::shared_ptr<const std::string> clientTemplate{};
     bool takesCalls = false;
     WindowCall call{};
 };
@@ -1813,6 +1816,14 @@ void Server::control(int fd) {
             std::string(), uid == getuid()};
         s.ui.takes = client.hasHello && sync::hasCapability(client.hello.capabilities, sync::kCapUiBundle);
         s.ui.hello = client.hello.uiBundle;
+        if (s.owner && client.hasHello && sync::hasCapability(client.hello.capabilities, sync::kCapClientTemplate)) {
+            std::string bytes, why;
+            if (!getTemplate(dirNow(""), bytes, why)) {
+                std::fprintf(stderr, "nexus-server: skipping the client template: %s\n", why.c_str());
+            } else if (!bytes.empty()) {
+                s.clientTemplate = std::make_shared<const std::string>(std::move(bytes));
+            }
+        }
         s.takesCalls = client.hasHello && sync::hasCapability(client.hello.capabilities, sync::kCapClientCall);
         const std::string line = link::connectLine(s.link->port(), s.link->key(),
             client.format == 0 && !client.hasHello ? 0 : format,
@@ -2914,6 +2925,7 @@ sync::Sessions Server::stateOf(Link& l) {
     sync::Sessions state = hub_->stateFor(l.signIn, l.client);
     publishUi(l, state);
     if (uiBundle_ && l.ui.carries(uiBundle_->stamp())) state.setUiBundle(uiBundle_->bundle());
+    if (l.clientTemplate) state.setClientTemplate(l.clientTemplate);
     return state;
 }
 

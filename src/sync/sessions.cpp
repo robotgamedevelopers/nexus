@@ -10,6 +10,10 @@ namespace nexus::sync {
 
 namespace {
 
+bool sameTemplate(const std::shared_ptr<const std::string>& a, const std::shared_ptr<const std::string>& b) {
+    return a == b || (a && b && *a == *b);
+}
+
 bool sameEntry(const EntryRef& a, const EntryRef& b) {
     return a == b || *a == *b;
 }
@@ -463,6 +467,7 @@ std::string Sessions::diff_from(const Sessions& existing) const {
     change.clientCall = clientCall_;
     change.terminalsServed = terminalsServed_;
     change.terminalEpoch = terminalEpoch_;
+    if (!sameTemplate(clientTemplate_, existing.clientTemplate_)) change.clientTemplate = clientTemplate_;
     // The client UI bundle only where its stamp changed: the reader keeps the one it holds otherwise.
     if (uiBundle_ && (!existing.uiBundle_ || existing.uiBundle_->stamp != uiBundle_->stamp)) change.uiBundle = uiBundle_;
     for (const TerminalRef& b : *terminals_) {
@@ -563,10 +568,12 @@ void Sessions::apply_string(const std::string& diff) {
     viewing_ = change.viewing;
     setClientCall(change.clientCallId, std::move(change.clientCall));
     if (change.uiBundle) uiBundle_ = std::move(change.uiBundle);
+    if (change.clientTemplate) setClientTemplate(std::move(change.clientTemplate));
     unknown_ = unknown;
 }
 
 bool Sessions::operator==(const Sessions& x) const {
+    if (!sameTemplate(clientTemplate_, x.clientTemplate_)) return false;
     if (clientCallId_ != x.clientCallId_ || clientCall_ != x.clientCall_) return false;
     if (nextAction_ != x.nextAction_ || dashboards_ != x.dashboards_ || viewing_ != x.viewing_) return false;
     if ((uiBundle_ ? uiBundle_->stamp : std::string()) != (x.uiBundle_ ? x.uiBundle_->stamp : std::string()))
