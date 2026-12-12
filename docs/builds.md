@@ -375,8 +375,15 @@ The identity is `NEXUS_MAC_SIGN_IDENTITY`:
 Signing happens at link, before the build is tested, staged and placed: the bytes tested are the bytes hashed and
 placed, and `place` and `verify` read them back as any other file. A real signature differs on every signing, so two
 builds of the same source have different hashes (two placed builds, not one); nothing relies on their being equal.
-The signature asks for no hardened runtime (TCC does not need it, and its library validation would refuse libraries
-the server loads) and no timestamp (signing stays off the network).
+Signing requests no timestamp. With an Apple Team ID, Nexus.app uses the hardened runtime with
+[macOS library validation](https://developer.apple.com/documentation/bundleresources/entitlements/com.apple.security.cs.disable-library-validation).
+This applies to the server too, since it runs from the same executable. At load time macOS admits Apple libraries
+and modules signed by the host team. The window verifies the copied package, keeps the module file open and
+checks its identity and modification metadata around the load before using its entry point.
+
+**Local signing and ad hoc builds** have no Apple team. These builds keep package and file checks, but cannot
+enforce a team match at load. An ad hoc install also lacks the updater's signer pin. Treat the local user as trusted.
+Even on a team build, macOS checks the signer at load, not an exact digest of the file the window inspected.
 
 **The one-time grant:** System Settings > Privacy & Security > Full Disk Access, the + button, then the application
 `~/.nexus/server/current/Nexus.app` (in the open panel, Command-Shift-G and paste the path; Command-Shift-. shows the

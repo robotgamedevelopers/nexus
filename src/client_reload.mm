@@ -2,6 +2,7 @@
 // Files, signing checks and dyld stay on the watcher thread.
 #include "client_reload.h"
 #include "client_module_version.h"
+#include "client_module_checks.h"
 #include "client_reload_attempts.h"
 
 #import <Foundation/Foundation.h>
@@ -75,7 +76,37 @@ bool validPackage(NSURL* url, const SigningIdentity& identity) {
     return leaf && [leaf isEqual:[candidate[certificates] firstObject]];
 }
 
-// Verify and load the exact same copy, even if another installation happens in between.
+ModuleFile versionOf(const struct stat& st) {
+    return {static_cast<std::uint64_t>(st.st_dev), st.st_ino, st.st_size,
+            st.st_mtimespec.tv_sec, st.st_mtimespec.tv_nsec, st.st_ctimespec.tv_sec, st.st_ctimespec.tv_nsec};
+}
+
+struct PinnedModule {
+    int fd;
+    struct stat pinned{};
+
+    explicit PinnedModule(const Path& file) : fd(::open(file.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)) {}
+    ~PinnedModule() { if (fd >= 0) ::close(fd); }
+    PinnedModule(const PinnedModule&) = delete;
+    PinnedModule& operator=(const PinnedModule&) = delete;
+
+    bool capture() {
+        return fd >= 0 && fstat(fd, &pinned) == 0 && S_ISREG(pinned.st_mode);
+    }
+
+    bool matches(const Path& file, NSDictionary* host) const {
+        struct stat current{};
+        if (lstat(file.c_str(), &current) != 0 || !S_ISREG(current.st_mode)) return false;
+        const bool team = [host[(__bridge NSString*)kSecCodeInfoTeamIdentifier] length] != 0;
+        const auto flags = [host[(__bridge NSString*)kSecCodeInfoFlags] unsignedIntValue];
+        NSDictionary* entitlements = host[(__bridge NSString*)kSecCodeInfoEntitlementsDict];
+        return canLoadModule(team, (flags & kSecCodeSignatureRuntime) != 0,
+                             [entitlements[@"com.apple.security.cs.disable-library-validation"] boolValue],
+                             versionOf(pinned), versionOf(current));
+    }
+};
+
+// Keep the module in a private copy while the installer replaces the application.
 struct PackageSnapshot {
     Path directory;
     ~PackageSnapshot() {
@@ -143,13 +174,15 @@ struct ClientReload::State {
         }
         PackageSnapshot snapshot;
         NSURL* package = snapshot.copy(app);
-        if (!package || !validPackage(package, identity)) {
-            std::fprintf(stderr, "nexus: native update failed package verification\n");
-            return ReloadOutcome::Failed;
-        }
+        if (!package) return ReloadOutcome::Failed;
         const Path sealed = Path(package.fileSystemRepresentation) / "Contents";
         const Path directory = sealed / "PlugIns";
         const Path file = directory / ("nexus-client-" + revision + ".bundle");
+        PinnedModule pinned(file);
+        if (!pinned.capture() || !validPackage(package, identity)) {
+            std::fprintf(stderr, "nexus: native update failed package verification\n");
+            return ReloadOutcome::Failed;
+        }
         std::ifstream confirmed(sealed / "Resources" / "client-module.txt");
         std::string confirmedAbi, confirmedRevision;
         if (!std::getline(confirmed, confirmedAbi) || !std::getline(confirmed, confirmedRevision) ||
@@ -160,9 +193,18 @@ struct ClientReload::State {
             wake();
             return ReloadOutcome::Loaded;
         }
+        if (!pinned.matches(file, identity.host)) {
+            std::fprintf(stderr, "nexus: cannot confirm module identity or host library validation\n");
+            return ReloadOutcome::Failed;
+        }
         void* library = dlopen(file.c_str(), RTLD_NOW | RTLD_LOCAL | RTLD_FIRST);
         if (!library) {
             std::fprintf(stderr, "nexus: could not load the native client module: %s\n", dlerror());
+            return ReloadOutcome::Failed;
+        }
+        if (!pinned.matches(file, identity.host)) {
+            dlclose(library);
+            std::fprintf(stderr, "nexus: native module changed during load\n");
             return ReloadOutcome::Failed;
         }
         const auto load = reinterpret_cast<GetClientModule>(dlsym(library, "nexusClientModule"));

@@ -2,6 +2,7 @@
 // clock, no files. The model is models/ReloadRetry.tla; reload_walk binds the code to it.
 
 #include "client_reload_attempts.h"
+#include "client_module_checks.h"
 
 #include <cstdio>
 #include <string>
@@ -71,9 +72,25 @@ void ownRevisionAndOneAtATime() {
     CHECK(!a.due(kNewer, 8, 0));
 }
 
+void onlyTheVerifiedCopy() {
+    const ModuleFile verified{1, 2, 4096, 100, 7, 101, 3};
+    CHECK(canLoadModule(true, true, false, verified, verified));
+    CHECK(!canLoadModule(true, false, false, verified, verified));
+    CHECK(!canLoadModule(true, true, true, verified, verified));
+    CHECK(canLoadModule(false, false, false, verified, verified));
+    auto replacement = verified;
+    replacement.inode++;
+    CHECK(!canLoadModule(true, true, false, verified, replacement));
+    CHECK(!canLoadModule(false, false, false, verified, replacement));
+    auto edited = verified;
+    edited.changedNs++;
+    CHECK(!canLoadModule(true, true, false, verified, edited));
+}
+
 }  // namespace
 
 int main() {
+    onlyTheVerifiedCopy();
     aFailureIsTriedAgain();
     settledIsNotTriedAgain();
     ownRevisionAndOneAtATime();
