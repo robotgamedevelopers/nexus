@@ -43,7 +43,7 @@ Per pull request and on every push to main (`ci.yml`), with `-L '^tier_pr$'`:
 - `server-policy` and `server-policy-rpc`: the Python tests, side by side: the policy host's (with the Go helpers' unit tests) and the rpc drivers'. `.github/python-tests.py` runs each test in its own worker process, one per core, and lists the slowest at the end.
 - `python-macos`: the Python tests that need a real Mac and no vendor CLI (`.github/python-mac-tests.txt`).
 - `claude-driver`: the Claude driver's own unit tests.
-- `go-functional`: the Go helpers' tests on Linux: the toolkit's unit tests, and the functional tests (`-tags functional`) of the nova-tools runner, nexus_secrets on a real store and the sandbox's Linux wall. `.github/go-tests.sh` fails a failed, skipped or empty run. `go-functional-macos`: the sandbox's macOS wall.
+- `go-functional`: the Go helpers' tests on Linux: the functional tests (`-tags functional`) of the nova-tools runner, nexus_secrets on a real store and the sandbox's Linux wall. `.github/go-tests.sh` fails a failed, skipped or empty run. `go-functional-macos`: the sandbox's macOS wall.
 - No job here starts TLC (Glenn, 2026-12-04: "There is no need to run TLC in each PR. We run them nightly only."). Every model check, the specs, their reversed witnesses and the code's trace checks (labels `model` and `model_nightly`, all `tier_nightly`), runs in the nightly's `model`, `model-large` and `model-window` jobs, below; core's (core/models) in `core-models-v2`.
 - `schema-generated`: the checked-in generated code is what the schema pin makes.
 - `roadmap`: `docs/roadmap.sexp` parses and `docs/ROADMAP.md`'s tables are what it renders (the repository's own `tools/roadmap`), after a planted roadmap missing its last parenthesis is refused.

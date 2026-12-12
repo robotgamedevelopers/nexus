@@ -897,12 +897,31 @@ if(NEXUS_LINK)
         VERBATIM)
     add_custom_target(nexus_reserve_tool DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/nexus-reserve)
 
-    foreach(helper IN ITEMS tools sandbox secrets config sprint nova)
-        if(helper STREQUAL "tools")
-            set(helper_src ${CMAKE_CURRENT_SOURCE_DIR}/tools/toolkit)
-        else()
-            set(helper_src ${CMAKE_CURRENT_SOURCE_DIR}/tools/${helper})
-        endif()
+    # nexus-tools is C++ (app/toolkit), not the Go helper it replaced. The nested build stays out of this
+    # configure's executable list (one program).
+    set(toolkit_src ${CMAKE_CURRENT_SOURCE_DIR}/app/toolkit)
+    set(toolkit_build ${CMAKE_CURRENT_BINARY_DIR}/toolkit-fold)
+    if(CMAKE_BUILD_TYPE)
+        set(toolkit_build_type ${CMAKE_BUILD_TYPE})
+    else()
+        set(toolkit_build_type Release)
+    endif()
+    file(GLOB_RECURSE toolkit_inputs CONFIGURE_DEPENDS ${toolkit_src}/*.cpp ${toolkit_src}/*.h ${toolkit_src}/*.cmake ${toolkit_src}/CMakeLists.txt ${CMAKE_CURRENT_SOURCE_DIR}/tools/toolkit/assets/*)
+    add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/nexus-tools
+        COMMAND ${CMAKE_COMMAND} -S ${toolkit_src} -B ${toolkit_build}
+                -G "${CMAKE_GENERATOR}"
+                -DCMAKE_BUILD_TYPE=${toolkit_build_type}
+                -DCMAKE_CXX_COMPILER=${CMAKE_CXX_COMPILER}
+                -DNEXUS_TOOLKIT_TESTS=OFF
+        COMMAND ${CMAKE_COMMAND} --build ${toolkit_build} --target nexus-tools
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different ${toolkit_build}/nexus-tools
+                ${CMAKE_CURRENT_BINARY_DIR}/nexus-tools
+        DEPENDS ${toolkit_inputs}
+        VERBATIM)
+    add_custom_target(nexus_tools_tool DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/nexus-tools)
+
+    foreach(helper IN ITEMS sandbox secrets config sprint nova)
+        set(helper_src ${CMAKE_CURRENT_SOURCE_DIR}/tools/${helper})
         file(GLOB_RECURSE helper_inputs CONFIGURE_DEPENDS ${helper_src}/*.go ${helper_src}/go.mod ${helper_src}/go.sum ${helper_src}/*.sql ${helper_src}/*.tmpl ${helper_src}/assets/*)
         add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/nexus-${helper}
             COMMAND ${CMAKE_COMMAND} -E env CGO_ENABLED=0 GOTOOLCHAIN=local

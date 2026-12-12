@@ -52,9 +52,14 @@ target_include_directories(nexus_app_runtime PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/
 target_link_libraries(nexus_app_runtime PUBLIC nexus_core_interface nexus_core_platform ${CMAKE_DL_LIBS})
 target_compile_options(nexus_app_runtime PRIVATE ${app_warnings})
 
+if(NEXUS_APP_TESTS)
+    enable_testing()
+endif()
+
+add_subdirectory(toolkit)
+
 add_library(nexus_app_broker STATIC
     broker/json.h
-    broker/json.cpp
     broker/traits.h
     broker/policy.h
     broker/policy.cpp
@@ -69,7 +74,7 @@ add_library(nexus_app_broker STATIC
     broker/mcp_server.h
     broker/mcp_server.cpp)
 target_include_directories(nexus_app_broker PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/..)
-target_link_libraries(nexus_app_broker PUBLIC nexus_app_runtime nexus_core_platform)
+target_link_libraries(nexus_app_broker PUBLIC nexus_app_toolkit nexus_app_runtime nexus_core_platform)
 target_compile_options(nexus_app_broker PRIVATE ${app_warnings})
 
 add_library(nexus_application SHARED runtime/application_entry.cpp)
@@ -98,11 +103,14 @@ set_target_properties(nexus_broker_host PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${C
 
 include(cmake/app_inputs.cmake)
 app_check_link_libraries(nexus_app_runtime)
+app_check_link_libraries(nexus_app_toolkit)
+app_check_link_libraries(nexus_app_toolkit_host)
+app_check_link_libraries(nexus-tools)
 app_check_link_libraries(nexus_app_broker)
 app_check_link_libraries(nexus_application)
 app_check_link_libraries(nexus_app_host)
 app_check_link_libraries(nexus_broker_host)
-app_add_inputs_check(${CMAKE_CURRENT_SOURCE_DIR} nexus_application nexus_app_host nexus_broker_host)
+app_add_inputs_check(${CMAKE_CURRENT_SOURCE_DIR} nexus_application nexus_app_host nexus_broker_host nexus-tools)
 
 if(NEXUS_UNIFIED_ENGINE)
     if(APPLE)

@@ -265,8 +265,9 @@ jobs:
           "$runtime/venv/bin/python" .github/python-tests.py --tier native --start drivers/rpc --list .github/python-mac-tests.txt
 
 
-  # The Go helpers' functional tests (build tag functional: real processes, a real sops store, the real Linux wall) and
-  # the toolkit's unit tests, through .github/go-tests.sh, which fails a skipped test and a run of none as ctest.sh does.
+  # The Go helpers' functional tests (build tag functional: real processes, a real sops store, the real Linux wall),
+  # through .github/go-tests.sh, which fails a skipped test and a run of none as ctest.sh does. nexus-tools is C++
+  # (app/toolkit); its unit test is ctest, not go test.
   # Go and the tools the tests start (sops, age-keygen, git, bubblewrap) come from the runner's machine.
   go-functional:
     runs-on: [self-hosted, nexus-pr, Linux, X64]
@@ -278,7 +279,11 @@ jobs:
       - name: The Go runner fails a skip and an empty run, as planted
         run: bash .github/go-tests.sh --selftest
       - name: The toolkit's unit tests
-        run: bash .github/go-tests.sh tools/toolkit ./...
+        run: |
+          set -euo pipefail
+          cmake -S app/toolkit -B "$RUNNER_TEMP/toolkit" -DCMAKE_BUILD_TYPE=Release
+          cmake --build "$RUNNER_TEMP/toolkit" --target app_toolkit_test
+          ctest --test-dir "$RUNNER_TEMP/toolkit" --output-on-failure
       - name: The capability grants' unit tests
         if: ${{ !cancelled() }}
         run: bash .github/go-tests.sh tools/capabilities ./...
