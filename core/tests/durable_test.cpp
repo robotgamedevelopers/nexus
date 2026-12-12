@@ -231,7 +231,9 @@ void preallocate_basics() {
 
 }  // namespace
 
-int main() {    fs::remove_all("work");
+int main() {
+    check::ScopedWorkDir scoped_work_dir;
+    fs::remove_all("work");
     fs::create_directories("work");
     phase("writes_and_replaces");
     writes_and_replaces();

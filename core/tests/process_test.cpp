@@ -456,6 +456,7 @@ int main(int argc, char** argv) {
     if (child >= 0) return child;
     CHECK_OK(self_path(self));
     CHECK(fs::exists(self));
+    check::ScopedWorkDir scoped_work_dir;
     fs::remove_all("work");
     fs::create_directories("work");
     phase("exit_status");

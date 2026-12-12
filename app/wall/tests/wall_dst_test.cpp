@@ -7,7 +7,13 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <chrono>
 #include <filesystem>
+#if defined(_WIN32)
+#include <process.h>
+#else
+#include <unistd.h>
+#endif
 #include <fstream>
 #include <string>
 #include <vector>
@@ -70,7 +76,21 @@ int main(int argc, char** argv) {
         }
     }
 
-    const fs::path base = fs::current_path() / "dst_sandbox";
+#if defined(_WIN32)
+    const auto pid = static_cast<unsigned long>(::_getpid());
+#else
+    const auto pid = static_cast<unsigned long>(::getpid());
+#endif
+    const auto tick = static_cast<unsigned long long>(
+        std::chrono::steady_clock::now().time_since_epoch().count());
+    const fs::path base = fs::current_path() / ("dst_sandbox-" + std::to_string(pid) + "-" + std::to_string(tick));
+    struct BaseGuard {
+        fs::path dir;
+        ~BaseGuard() {
+            std::error_code dec;
+            fs::remove_all(dir, dec);
+        }
+    } base_guard{base};
     std::error_code ec;
     fs::remove_all(base, ec);
     const fs::path login_home = base / "owner_glenn";

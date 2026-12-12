@@ -849,6 +849,7 @@ int main(int argc, char** argv) {
     if (c >= 0) return c;
     std::string self;
     CHECK_OK(platform::self_path(self));
+    check::ScopedWorkDir scoped_work_dir;
     fs::remove_all("work");
     fs::create_directories("work");
     test_pq_verification_and_rotation();

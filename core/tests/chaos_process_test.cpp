@@ -828,6 +828,7 @@ int main(int argc, char** argv) {
     const int child_rc = run_child_mode(argc, argv);
     if (child_rc >= 0) return child_rc;
     CHECK_OK(self_path(g_self));
+    check::ScopedWorkDir scoped_work_dir;
     std::error_code ec;
     fs::remove_all("work", ec);
     fs::create_directories("work", ec);

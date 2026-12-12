@@ -795,6 +795,7 @@ int main(int argc, char** argv) {
     if (hc >= 0) return hc;
 
     CHECK_OK(platform::self_path(self));
+    check::ScopedWorkDir scoped_work_dir;
     fs::remove_all("work");
     fs::create_directories("work");
 #if !defined(_WIN32)

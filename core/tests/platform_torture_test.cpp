@@ -790,6 +790,7 @@ int main(int argc, char** argv) {
     int child = run_child_mode(argc, argv);
     if (child >= 0) return child;
     CHECK_OK(self_path(self));
+    check::ScopedWorkDir scoped_work_dir;
     fs::remove_all("work");
     fs::create_directories("work");
 

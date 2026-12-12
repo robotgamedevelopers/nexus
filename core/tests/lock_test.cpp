@@ -126,6 +126,7 @@ void lock_fd_cloexec() {
 }  // namespace
 
 int main() {
+    check::ScopedWorkDir scoped_work_dir;
     fs::remove_all("work");
     fs::create_directories("work");
     phase("holds_and_refuses");
