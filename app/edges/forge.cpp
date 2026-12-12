@@ -177,25 +177,56 @@ std::string lower_ascii(std::string s) {
     return s;
 }
 
+bool lookup_forge_grant(const std::vector<DomainGrant>& grants, const std::string& org, AccessDomain& out) {
+    const std::string want = lower_ascii(org);
+    for (const DomainGrant& g : grants) {
+        if (lower_ascii(g.org) == want) {
+            out = g.domain;
+            return true;
+        }
+    }
+    return false;
+}
+
+// A repo name goes into URL paths, so it must be one plain segment: ^[A-Za-z0-9._-]+$, never "." or "..".
+bool is_plain_repo_name(const std::string& name) {
+    if (name.empty() || name == "." || name == "..") return false;
+    for (char ch : name) {
+        const bool ok = (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') ||
+                        ch == '.' || ch == '_' || ch == '-';
+        if (!ok) return false;
+    }
+    return true;
+}
+
+// The same rule as GitEngine::authorize_domain (audit r2, identity C): a mas repo needs a glenn-owned caller in a
+// granted mas workspace; an empty, mixed or robot workspace never reaches mas. Fails closed.
 bool check_forge_domain(const std::vector<DomainGrant>& grants, const CallerIdentity& caller,
                         const RepoRef& repo, std::string& why) {
     if (caller.principal.empty() || !repo.valid()) {
         why = "forge: caller and valid <org>/<repo> are required";
         return false;
     }
-    const std::string org = lower_ascii(repo.org);
-    bool found = false;
-    AccessDomain dom = AccessDomain::robot;
-    for (const DomainGrant& g : grants) {
-        if (lower_ascii(g.org) == org) { dom = g.domain; found = true; break; }
+    if (!is_plain_repo_name(repo.name)) {
+        why = "forge: repo name must match ^[A-Za-z0-9._-]+$ and not be . or ..";
+        return false;
     }
-    if (!found) {
+    AccessDomain dom = AccessDomain::robot;
+    if (!lookup_forge_grant(grants, repo.org, dom)) {
         why = "forge: ungranted org '" + repo.org + "'";
         return false;
     }
-    if (dom == AccessDomain::mas && caller.owner != AiOwner::glenn) {
-        why = "forge: non-glenn owner denied mas-bandwidth";
-        return false;
+    if (dom == AccessDomain::mas) {
+        if (caller.owner != AiOwner::glenn) {
+            why = "forge: non-glenn owner denied mas-bandwidth";
+            return false;
+        }
+        AccessDomain ws_dom = AccessDomain::robot;
+        if (caller.workspace_org.empty() || !lookup_forge_grant(grants, caller.workspace_org, ws_dom) ||
+            ws_dom != AccessDomain::mas) {
+            why = "forge: robot, unknown or empty workspace denied mas-bandwidth";
+            return false;
+        }
     }
     return true;
 }
