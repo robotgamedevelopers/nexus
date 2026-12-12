@@ -238,6 +238,7 @@ std::string writeTables(const SessionsChange& change) {
         wire::Dashboard* w = added(wire::SessionsDiffDashboardsAdd(b.main, d->dashboards));
         putText(b.main, w->name, x.name, scratch);
         putText(b.main, w->url, x.url, scratch);
+        if (!x.id.empty()) putText(b.main, w->id, x.id, scratch);
     }
     d->next_action = change.nextAction;
     for (const SignInOffer& o : change.offers) {
@@ -322,7 +323,7 @@ SessionsChange readTables(const std::string& diff, int* unknown) {
     out.nextAction = d->next_action;
     out.viewing = d->viewing;
     out.dashboards.reserve(static_cast<std::size_t>(d->dashboards.size()));
-    for (const wire::Dashboard& x : d->dashboards) out.dashboards.push_back({textOf(x.name), textOf(x.url)});
+    for (const wire::Dashboard& x : d->dashboards) out.dashboards.push_back({textOf(x.name), textOf(x.url), textOf(x.id)});
     out.sessions.reserve(static_cast<std::size_t>(d->sessions.size()));
     for (const wire::SessionChange& x : d->sessions) {
         SessionChange s;

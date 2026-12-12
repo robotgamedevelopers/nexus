@@ -171,6 +171,53 @@ does not refuse the server's holds it; `NeverAdoptInvalid`; `OlderLeavesLocal`; 
 runs in WSL2 through the relay, which states no stamp), and the iOS and Android windows, which keep no bundle file;
 each runs on its own rules as before.
 
+## Dashboard pages
+
+Each server line is `dashboard [id=<id>] <url> <name>`. The optional ID selects the matching key in
+`dashboards` in `policy/rules/config.json`. The server sends this client profile to linked windows.
+The `nexus_ui` tool and the local customization layer cannot change dashboard profiles.
+
+**Upgrading a Sprint board.** Upgrade the server and windows first. In `~/.nexus/server/config`, insert
+`id=sprint` before the current URL, keeping the original address and tab name, then restart the server.
+Here `https://sprint.example/` stands for your existing URL.
+
+```text
+dashboard id=sprint https://sprint.example/ Dashboard
+```
+
+The tab reads `Dashboard`. Change the final name to `Work queue` and it keeps the Sprint profile.
+Old URL-first lines still work. Without an ID, the complete name (spaces and case included) selects the
+profile. A tab called `Dashboard` alone therefore receives no Sprint code. Other tabs can opt into their
+own entries, as `Build farm` does here.
+
+```json
+{
+  "dashboards": {
+    "sprint": { "style": "@sprint", "script": "@sprint", "fit_selector": ".panel.spend" },
+    "Build farm": {
+      "origin": "https://build.example",
+      "style": "body { font-size: 18px }",
+      "script": "globalThis.displayMode = 'compact';",
+      "fit_selector": "#results"
+    }
+  }
+}
+```
+
+An unlisted dashboard keeps the page as served. By default the script follows its ID if the server changes
+the URL, even across hosts. To restrict the whole entry to one site, set `origin` to the browser’s exact serialized
+origin (scheme, lowercase host, and port if non-default, without a trailing slash). On a mismatch the window shows
+the unmodified page. The other three fields are optional strings and an empty string does nothing.
+`@sprint` selects the bundled Sprint sheet and labels in `style`, or the Sprint refresh and formatting prelude in
+`script`. Use a CSS selector for a single panel in `fit_selector` to make the panel reach one gap above the bottom
+of the first screen.
+
+A profile change reloads the selected dashboard. The script runs before the page's own scripts in the top document's
+QuickJS context. It has the page's web capabilities and can read its contents. Put only trusted code here. The window
+passes no native API to the script. It applies these fields only when the committed HTTP(S) document matches the
+configured address after URL normalization, ignoring fragments. For a redirect to another address, configure the final
+URL. An iframe gets no injected script.
+
 ## Applying a profile
 
 Build `nexus-policy`, then run `nexus-policy apply client policy/rules <client-home>` (and `apply server` to the
@@ -512,7 +559,7 @@ canonical, and `docs/policy.md` documents the existing style groups.
 | `opaque_history_backdrop` | `true` |
 | `mobile_top_dialogs` | `true` |
 | `mobile_tap_ends_editing` | `true` |
-| `mobile_full_width_replies` | `true`: on iPad and iPhone the AI's replies and the person's messages take the conversation's whole width, where a desktop holds the AI's replies to two thirds and the person's messages to half |
+| `mobile_full_width_replies` | `true`: phones and tablets allow replies, warnings, work lines and the person's messages to use the whole column. Turn this off to use the desktop percentages |
 | `mac_mode` | `true`: on Linux and Windows, text fields edit as on a Mac by key position (below); no effect on macOS |
 
 ### Mac mode
@@ -906,7 +953,7 @@ marks a new client run. The last partial batch is flushed on normal shutdown. Re
 reported to inspect the preceding frames, rather than starting a profiler after it has passed. The native limits
 bound diagnostic memory/disk usage. Set the flag to false to stop collecting; existing recordings remain available.
 
-User messages, including held, queued and sending messages, are right aligned and at most half the conversation width on a desktop or laptop (Glenn, 2026-12-03: "max for human bubble is 50% on desktop/laptop."). `ui_style.person_bubble_max_percent` controls this independently of tool and information bubbles. A user message whose paragraphs wrap is balanced over all its lines at once, as CSS's `text-wrap: balance`: its bubble takes the one width that balances all its lines best, however many lines that takes, so each paragraph that wraps comes out as near-equal lines rather than full lines and a short last one. A quote's lines take part like any other: each paragraph is measured as the bubble draws it, a quote's in its face and in the room its bar and gap leave, so a quote wraps to near-equal lines with the rest of the bubble. This applies whenever some paragraph wraps, however long: a paragraph of five lines or more keeps the widest width whose last line is at least three fifths of the bubble, so a long message is never drawn in further than it needs to end well and never ends in one word alone. It is worked out afresh for the text a bubble shows, so prompts merged by taking the queue are balanced as one; a message with a picture, a code block or a table, or a word wider than the bubble keeps the width above. AI replies use `transcript_style.reply_width` (two thirds) from the left. On iPad and iPhone both limits collapse: the person's messages and the AI's replies take the conversation's whole width (`ui_flags.mobile_full_width_replies`).
+User messages, including held, queued and sending messages, are right aligned and at most half the conversation width on a desktop or laptop (Glenn, 2026-12-03: "max for human bubble is 50% on desktop/laptop."). `ui_style.person_bubble_max_percent` controls this independently of tool and information bubbles. A user message whose paragraphs wrap is balanced over all its lines at once, as CSS's `text-wrap: balance`: its bubble takes the one width that balances all its lines best, however many lines that takes, so each paragraph that wraps comes out as near-equal lines rather than full lines and a short last one. A quote's lines take part like any other: each paragraph is measured as the bubble draws it, a quote's in its face and in the room its bar and gap leave, so a quote wraps to near-equal lines with the rest of the bubble. This applies whenever some paragraph wraps, however long: a paragraph of five lines or more keeps the widest width whose last line is at least three fifths of the bubble, so a long message is never drawn in further than it needs to end well and never ends in one word alone. It is worked out afresh for the text a bubble shows, so prompts merged by taking the queue are balanced as one; a message with a picture, a code block or a table, or a word wider than the bubble keeps the width above. AI replies use `transcript_style.reply_width` (two thirds) from the left. On phones and tablets both limits collapse by default: the person's messages and the AI's replies take the conversation's whole width (`ui_flags.mobile_full_width_replies`).
 
 The overlay hides when you switch to another app. This is not a setting (Glenn, 2026-12-02: "i would settle for just
 hide"); an older config's `ui_flags.hide_on_blur` is ignored. The OS's app switcher hides it at once, on the switch:
