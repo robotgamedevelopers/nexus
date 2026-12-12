@@ -328,7 +328,8 @@
      ("fn-supervisor-reexec" "A supervisor that re-execs itself in place")
      ("fn-ci-install-traces" "Per-PR models: the 182 install_walk traces checked in four TLC runs, not 182 (PR 956)")
      ("fn-ci-supervisor-rest" "tlc_supervisor_rest killed at 31 s on a models job; find why")
-     ("fn-ci-tlc-nightly" "No pull request starts TLC: every model check runs in the nightly alone"))
+     ("fn-ci-tlc-nightly" "No pull request starts TLC: every model check runs in the nightly alone")
+     ("fn-instance-holds" "No AI's instance directory holds another AI's: refused in the registry, at the start and in the model"))
    :columns (("done" "done"))
    :cells (
      ("fn-l0" "done" "t-fn-l0") ("fn-l1" "done" "t-fn-l1") ("fn-l2" "done" "t-fn-l2") ("fn-l3" "done" "t-fn-l3")
@@ -348,7 +349,8 @@
      ("fn-schema-re2" "done" "t-fn-schema-re2") ("fn-toolbox-loud" "done" "t-fn-toolbox-loud")
      ("fn-no-privacy-prompt" "done" "t-fn-no-privacy-prompt") ("fn-supervisor-reexec" "done" "t-fn-supervisor-reexec")
      ("fn-ci-install-traces" "done" "t-fn-ci-install-traces") ("fn-ci-supervisor-rest" "done" "t-fn-ci-supervisor-rest")
-     ("fn-ci-tlc-nightly" "done" "t-fn-ci-tlc-nightly")))
+     ("fn-ci-tlc-nightly" "done" "t-fn-ci-tlc-nightly")
+     ("fn-instance-holds" "done" "t-fn-instance-holds")))
   (:id "minimal-nexus" :type :roadmap :title "Nexus.app as small as possible: one binary, everything in Starlark and data"
    :note "Glenn, live 2026-11-30: \"Ideally we make Nexus.app as small as possible, with everything in starlark and data\", \"Nexus.app by default runs a client\", \"And with args, runs the server\", \"ONE BINARY\", \"(MacOS you get it... but same idea everywhere)\", \"The data driven win.\" Earlier: \"if we can do work in starlark vs. C++, it's better, faster, easier to change.\" The rule: one executable per platform (Nexus.app on macOS, nexus on Linux, nexus.exe on Windows) runs the client by default and the server or a tool when given arguments. The binary holds only primitives: window, render and input; processes and sandbox enforcement; files, sockets, TLS and the ssh/mosh link; store and journal; secrets and crypto; timers and logging; wire validation; and the Starlark engine with hot reload. Every behaviour, table, text, threshold and per-AI choice lives in Starlark or data. Vendor harnesses (claude, codex, agy, grok, muse) stay outside and are driven over their protocols. File:line references are on origin/main fd007082, 2026-11-30. Items 14 to 17 refine and do not replace t-fn-one-exe and t-mh-tools-verbs; item 18 is the same goal as t-mh-claude-no-node; item 20 continues t-look-settings-sweep; item 6 coordinates with t-fn-ssh-gh-mcp and t-fn-l2."
    :rows (
@@ -434,6 +436,8 @@
   (:id "t-fn-parity-muse-wall" :type :task :title "Harness parity: the Muse harness behind the kernel wall" :state :todo :note "Glenn, 2026-11-30: \"Please add all these to roadmap\" (the harness parity gaps). Muse's process runs under the same OS wall as the other harnesses.")
   (:id "t-fn-parity-layout" :type :task :title "Harness parity: one AI directory layout" :state :todo :note "Glenn, 2026-11-30: \"Please add all these to roadmap\" (the harness parity gaps). Every AI's directories are laid out the same way whatever its harness.")
   (:id "t-fn-parity-catalog" :type :task :title "Harness parity: catalog refresh for every harness" :state :todo :note "Glenn, 2026-11-30: \"Please add all these to roadmap\" (the harness parity gaps). Every harness's model catalog is refreshed the same way and on the same triggers.")
+  (:id "t-fn-instance-holds" :type :task :title "No AI's instance directory holds another AI's" :state :todo
+   :note "Follow-up to PR 1989 (the configured-directory wall), its final review, 2026-12-12: nothing refuses one AI's instance directory (ais.json or the registry) holding another AI's, but the image scope. An AI whose directory holds another's can rename that one and leave a link in its place. Refuse it where instances are written (the registry, an ais.json reload), refuse it at the start (policy::limitedWall, Drivers::wallEnv), and model it: an AI's own directory in models/ConfiguredDirs.tla WritesNoOthers (a directory one AI works in held by another's), with a reversed witness. Tests first, red on main.")
   (:id "t-fn-no-interrupt" :type :task :title "Don't interrupt AIs, and ask them to continue when interrupted" :state :todo
    :note "Glenn, 2026-11-30: \"We aim not to interrupt AIs, and when we do, ask them to please continue\". A rule for every path (a handover, a restart, a harness reload, a model change): defer to a quiet point first; when a turn is cut, the AI is sent the system prompt \"please continue\". The restart and install paths are t-takeover-no-interrupt; this covers the rest.")
   (:id "t-fn-cmd-never-eaten" :type :task :title "Commands never eaten: nexus commands run at once even while the AI is busy; /model accepts an alias plus effort, with a confirmation" :state :done
