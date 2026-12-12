@@ -205,17 +205,21 @@ jobs:
           "$runtime/venv/bin/python" -I -m pip --disable-pip-version-check install ./policy
           "$runtime/venv/bin/python" .github/python-tests.py --tier pr --start policy
       # The push guard's hooks as packaged (tools/fleet/stage.py, over the pinned nova-tools role) never run a hook of
-      # the repository's own.
-      - name: The packaged push guard runs no repository hook
+      # the repository's own, only gates pinned by sha256 (overlay_push_guard); the overlay is its nova-tools
+      # commit's, byte for byte.
+      - name: The packaged push guard runs no repository hook, only pinned gates
         shell: bash
         run: |
           set -euo pipefail
           rev=$(sed -n 's/^REV = "\([0-9a-f]\{40\}\)"$/\1/p' tools/fleet/stage.py)
+          overlay=$(sed -n 's/^PUSH_GUARD_OVERLAY_REV = "\([0-9a-f]\{40\}\)"$/\1/p' tools/fleet/stage.py)
           src=$(mktemp -d "$RUNNER_TEMP/nova-tools.XXXXXX")
           trap 'rm -rf "$src"' EXIT
           git init -q "$src"
           git -C "$src" fetch -q --depth 1 https://github.com/mas-bandwidth/nova-tools.git "$rev"
-          python3 -I tools/fleet/test_push_guard_hooks.py --source "$src"
+          git -C "$src" fetch -q --depth 1 https://github.com/mas-bandwidth/nova-tools.git "$overlay"
+          python3 -I tools/fleet/test_push_guard_hooks.py --source "$src" | tee "$src.log"
+          grep -q "^ok   the overlay is nova-tools" "$src.log"
 
   # The rpc drivers' Python tests (the driver launcher among them). The project tools' MCP tests run the roadmap, Cairn
   # and reservation helpers, built here from tools/ as CMakeLists.txt builds them for nexus-server, with the fleet's Go
