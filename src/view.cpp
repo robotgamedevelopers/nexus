@@ -4294,7 +4294,7 @@ struct Builder {
     // lightMatches counts them in its nodes.
     std::uint32_t pieceMatches(const ChatMarkdown& paragraphs, const EntryPiece& piece, std::string_view query) {
         std::uint32_t n = 0;
-        const auto count = [&](std::string_view text) { n += std::uint32_t(TranscriptFind::find(text, query).size()); };
+        const auto count = [&](std::string_view text) { n += std::uint32_t(TranscriptFind::find(text, query, look.transcriptStyle.find.caseSensitive).size()); };
         const std::size_t end = std::min<std::size_t>(paragraphs.size(), piece.to.at > 0 ? std::size_t(piece.to.paragraph) + 1 :
             std::size_t(piece.to.paragraph));
         for (std::size_t i = piece.from.paragraph; i < end; ++i) {
@@ -4352,7 +4352,7 @@ struct Builder {
                 if (std::find(controls.begin(), controls.end(), n) != controls.end()) return;
                 if (prLayoutNodeKind(tree, n) == PrLayoutNodeKind_Text) {
                     const auto text = prLayoutNodeText(tree, n);
-                    const auto at = TranscriptFind::find({text.data, text.size}, bar.matches.query());
+                    const auto at = TranscriptFind::find({text.data, text.size}, bar.matches.query(), look.transcriptStyle.find.caseSensitive);
                     if (at.empty()) return;
                     std::vector<PrLayoutHighlight> lights;
                     for (const auto offset : at) {
@@ -4438,6 +4438,7 @@ struct Builder {
             budget = view.findUnitsFrame != view.frameSerial ? kFindUnitBytes : 0;
             view.findUnitsFrame = view.frameSerial;
         }
+        view.find.matches.configure(look.transcriptStyle.find);
         view.find.matches.refresh(tab.transcript, tab.transcriptGeneration, [&](std::size_t i) { return findUnits(tab, i); },
             force, budget);
         view.energyAnimating |= view.find.matches.pending();
@@ -10164,6 +10165,7 @@ bool beginWindowFrame(View& view, PrKit* kit, PrFontSet* fonts) {
         if (look.transcriptStyle.showNotices != askedTranscript.showNotices ||
             look.transcriptStyle.hiddenNoticeFragments != askedTranscript.hiddenNoticeFragments ||
             look.transcriptStyle.hiddenToolPrefixes != askedTranscript.hiddenToolPrefixes ||
+            look.transcriptStyle.alwaysShow != askedTranscript.alwaysShow ||
             look.transcriptStyle.hideModeKinds != askedTranscript.hideModeKinds ||
             look.transcriptStyle.hideModeFoldsPeerTalk != askedTranscript.hideModeFoldsPeerTalk ||
             look.transcriptStyle.hideModeNoticeFragments != askedTranscript.hideModeNoticeFragments ||

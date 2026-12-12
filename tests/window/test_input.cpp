@@ -2912,6 +2912,15 @@ void findInTranscript() {
     h.model.append(0, {EntryKind::AI, "Another apple."});    // a reply arriving leaves the cursor where it was
     h.frame(); h.frame();
     CHECK(h.hasText(h.window(), "4 of 5"));
+    // Change the live profile without changing the query. The capital A no longer lights up.
+    h.look.transcriptStyle.find = h.view.windowApp.transcriptStyle.find = {true, true, false};
+    h.frame(); h.frame();
+    CHECK(h.hasText(h.window(), "1 of 4"));
+    const auto capital = h.findText(h.view.transcript, "Apples and ");
+    CHECK(capital && prLayoutNodeHighlights(h.tree, capital, nullptr, 0) == 0);
+    h.enter(PrAppModifierFlag_Shift);
+    h.frame();
+    CHECK(h.hasText(h.window(), "1 of 4"));
     h.key(PrAppKey_Escape, PrAppKeyCode_Escape);
     h.frame();
     CHECK(!h.view.find.open && h.hides == 0 && prUiFocus(h.ui) == h.view.prompt);
@@ -6179,6 +6188,24 @@ void hideModeClassificationIsPolicy() {
     };
     TranscriptStyle style;
     std::string why;
+    CHECK(read(R"({"find":{"case":"exact","start":"oldest","wrap":false},
+        "attachment_reference":"[#{id} {name} {bytes} B]", "hide_mode":{"always_show":["bus","notice"],"notice_fragments":["quiet"]}})", style, why));
+    CHECK((style.find == FindOptions{true, true, false}));
+    CHECK(!style.hideModeHides(EntryKind::Bus, "", false));
+    CHECK(!style.hideModeHides(EntryKind::Notice, "quiet", false));
+    CHECK(style.hideModeHides(EntryKind::Tool, "", false));
+    CHECK(!style.hideModeHides(EntryKind::Tool, "", true));
+    CHECK(!style.hideModeHides(EntryKind::AI, "", false));
+    CHECK(!style.hideModeHides(EntryKind::Person, "", false));
+    CHECK(style.attachmentMarker("a{id}.txt", 3, 7) == "[#7 a{id}.txt 3 B]");
+    CHECK(TranscriptStyle{}.attachmentMarker("pasted.txt", 3, 7) == "[Pasted (3 bytes) #7]");
+    for (const char* bad : {R"({"find":{"case":"unicode"}})", R"({"find":{"start":"first"}})",
+                            R"({"find":{"wrap":1}})", R"({"find":{"unknown":0}})",
+                            R"({"hide_mode":{"always_show":["unknown"]}})",
+                            R"({"attachment_reference":"[{bytes} {name}]"})", R"({"attachment_reference":"[{name}{id}{id}{bytes}]"})",
+                            R"({"attachment_reference":"[{name}\n{bytes}{id}]"})"}) {
+        CHECK(!read(bad, style, why) && !why.empty());
+    }
     CHECK(read(R"({"hide_mode": {"kinds": ["bus"], "notice_fragments": ["finished."]}})", style, why));
     CHECK(style.hideModeKinds == std::vector<EntryKind>{EntryKind::Bus});
     CHECK(style.hideModeNoticeFragments == std::vector<std::string>{"finished."});
@@ -12316,7 +12343,9 @@ void sendCarriesTheLoadingOnesOver() {
     // Sent again, with nothing typed: the attachment goes alone.
     uploadFails = false;
     h.model.pop_held(h.model.active());
+    h.view.windowApp.transcriptStyle.attachmentReference = "[File {name} ({bytes}) #{id}]";
     h.enter(style::kCommand);
+    CHECK(!h.view.outgoing.empty() && h.view.outgoing.back().text.starts_with("[File notes.txt (13) #"));
     CHECK(loader.jobs.size() == 1);
     loader.run(host, 0);
     host.finishUpload();
@@ -12326,6 +12355,22 @@ void sendCarriesTheLoadingOnesOver() {
         CHECK(link.sent.back().kind == sync::ActionKind::TakeQueue && link.sent.back().session == 17);
     }
     CHECK(host.attachments().of(h.active().id).empty());
+
+    // The same marker in the person's text survives literally.
+    CHECK(host.stageFile("sample.txt", "abc"));
+    loader.run(host, 0);
+    list = host.attachments().of(h.active().id);
+    CHECK(list.size() == 1);
+    if (list.size() != 1) return;
+    const auto literal = h.view.windowApp.transcriptStyle.attachmentMarker("sample.txt", 3, list[0]->id);
+    h.type(literal.c_str());
+    h.enter(style::kCommand);
+    CHECK(loader.jobs.size() == 1);
+    loader.run(host, 0);
+    host.finishUpload();
+    CHECK(link.sent.size() == sentBeforeUpload + 6);
+    if (link.sent.size() == sentBeforeUpload + 6)
+        CHECK(link.sent[sentBeforeUpload + 4].text == "incoming/u4/sample.txt\n" + literal);
 }
 
 // A PNG of `width` by `height` grey pixels, as a pasted image is encoded (main.cpp encodePng).

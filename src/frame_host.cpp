@@ -611,8 +611,7 @@ void FrameHost::deliver(Submission submission) {
     std::vector<StagedFile> files;
     std::string markers;
     for (const auto& a : taken) {
-        files.push_back({"[" + (a.name == "pasted.txt" ? std::string("Pasted") : a.name) + " (" +
-            std::to_string(a.bytes->size()) + " bytes) #" + std::to_string(a.id) + "]", a.name, a.bytes});
+        files.push_back({view->windowApp.transcriptStyle.attachmentMarker(a.name, a.bytes->size(), a.id), a.name, a.bytes});
         markers += files.back().marker + "\n";
     }
     const std::string typed = text;
@@ -649,9 +648,10 @@ void FrameHost::deliver(Submission submission) {
     activeUpload_ = ActiveUpload{aiName, action.text, session, tabId, blipped, cancelled};
     auto job = [action = std::move(action), files = std::move(files), taken = std::move(taken), typed,
             target = host, local = localServer, throughWsl = wsl, tabId, aiName, instance, wake = uploadWake, ready,
-            run = uploadCommand, blipped, cancelled]() mutable {
+            run = uploadCommand, blipped, cancelled, goal]() mutable {
         UploadResult result{std::move(action), tabId, {}, {}, std::move(taken), std::move(typed), {}, blipped};
-        result.original = result.action.text;
+        result.original = std::move(result.action.text);
+        result.action.text.clear();
         for (const auto& file : files) {
             if (cancelled->load()) break;
             const std::string header = aiName + "\n" + instance + "\n" + file.name + "\n" +
@@ -673,12 +673,12 @@ void FrameHost::deliver(Submission submission) {
                 break;
             }
             result.placed.emplace_back(reply.out, file.bytes);
-            // Replace only the original composer markers. The remote path preserves the basename.
-            for (size_t pos = 0; (pos = result.action.text.find(file.marker, pos)) != std::string::npos;) {
-                result.action.text.replace(pos, file.marker.size(), reply.out);
-                pos += reply.out.size();
-            }
+            // Build the wire prefix independently. A marker in typed prose is literal text.
+            if (!result.action.text.empty()) result.action.text += "\n";
+            result.action.text += reply.out;
         }
+        if (!goal.empty()) result.action.text = "/goal " + result.action.text + "\n" + goal;
+        else if (!result.typed.empty()) result.action.text += "\n" + result.typed;
         if (result.action.text.size() > kPromptBytes) result.error = "Attachment paths exceed the prompt limit.";
         ready->set_value(std::move(result));
         if (wake) wake();

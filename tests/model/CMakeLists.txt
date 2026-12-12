@@ -1644,6 +1644,7 @@ tlc_test(tlc_prompt_history_trace_faulty_overwrite PromptHistoryTrace PromptHist
          SIMPLEWALK prompt_history_walk DATA PromptHistoryTraceData SEED 1 STEPS 400 FAULTY overwrite)
 
 tlc_test(tlc_find_cursor_spec FindCursor FindCursor.cfg pass WORKERS 4)
+tlc_test(tlc_find_cursor_exact FindCursor FindCursorExact.cfg pass WORKERS 4)
 tlc_test(tlc_find_cursor_ordinal FindCursor witnesses/WFindOrdinal.cfg action PROPERTY Stable)
 foreach(seed 1 2 3)
     tlc_test(tlc_find_cursor_trace_${seed} FindCursorTrace FindCursorTrace.cfg pass SIMPLEWALK find_walk DATA FindCursorTraceData SEED ${seed} STEPS 600)

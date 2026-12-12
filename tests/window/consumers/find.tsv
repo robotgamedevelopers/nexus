@@ -1,0 +1,5 @@
+transcript_style.attachment_reference	src/window_app.cpp	uiFormat(attachmentReference	tests/window/test_input.cpp#sendCarriesTheLoadingOnesOver
+transcript_style.find.case	src/view.cpp	.find.caseSensitive	tests/window/test_input.cpp#findInTranscript
+transcript_style.find.start	src/transcript_find.cpp	options_.oldestFirst	tests/window/test_input.cpp#findInTranscript
+transcript_style.find.wrap	src/transcript_find.cpp	options_.wrap	tests/window/test_input.cpp#findInTranscript
+transcript_style.hide_mode.always_show	src/window_app.h	: alwaysShow)	tests/window/test_input.cpp#hideModeClassificationIsPolicy

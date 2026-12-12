@@ -4,13 +4,13 @@
 \* the first for history that arrives before it) and how many matches of the query it holds (n). The matches run in
 \* transcript order, each an entry's id and its ordinal within the entry. The cursor is a match's identity (or none).
 \* Entries arrive at the end and, as history, at the front; an entry may go (a withdrawn bus row); the query may change,
-\* which changes every entry's count and starts the cursor on the newest match; next and previous move it, wrapping.
+\* which changes every entry's count and starts at the configured end. Next and previous wrap only when Wrap.
 \*
 \* CursorValid: the cursor names a match exactly when there is one. Stable: an entry arriving, at either end, never moves
 \* the cursor off its match. Fault "ordinal" keeps the cursor as its place in the list, for the reversed witness.
 EXTENDS Integers, Sequences, FiniteSets
 
-CONSTANTS MaxEntries, MaxPer, Start, MaxId, Fault
+CONSTANTS MaxEntries, MaxPer, Start, MaxId, Fault, Oldest, Wrap, Exact
 
 VARIABLES trans, lo, hi, cursor, fresh
 vars == <<trans, lo, hi, cursor, fresh>>
@@ -44,7 +44,7 @@ Recount(t, q) ==
     /\ IF ms = <<>> THEN cursor' = NoCursor /\ fresh' = (fresh \/ q)
        ELSE /\ fresh' = FALSE
             /\ cursor' =
-                 IF q \/ fresh \/ ~cursor.has THEN Cursor(ms[Len(ms)])
+                 IF q \/ fresh \/ ~cursor.has THEN Cursor(ms[IF Oldest THEN 1 ELSE Len(ms)])
                  ELSE IF Fault = "ordinal"
                       THEN LET p == IF At(cursor) \in {old[k] : k \in DOMAIN old} THEN Pos(At(cursor), old) ELSE 1
                            IN Cursor(ms[IF p <= Len(ms) THEN p ELSE Len(ms)])
@@ -60,17 +60,21 @@ Init == /\ trans = <<>>
         /\ cursor = NoCursor
         /\ fresh = TRUE
 
+\* Each synthetic unit has a lowercase first match and any remaining matches in capitals (find_walk.cpp).
+\* The original folded profile keeps the whole count.
+Count(n) == IF Exact /\ n > 0 THEN 1 ELSE n
+
 Arrive(n) == /\ Len(trans) < MaxEntries
              /\ hi < MaxId
              /\ hi' = hi + 1
              /\ UNCHANGED lo
-             /\ Recount(Append(trans, [id |-> hi + 1, n |-> n]), FALSE)
+             /\ Recount(Append(trans, [id |-> hi + 1, n |-> Count(n)]), FALSE)
 
 Backfill(n) == /\ Len(trans) < MaxEntries
               /\ lo > 1
               /\ lo' = lo - 1
               /\ UNCHANGED hi
-              /\ Recount(<<[id |-> lo - 1, n |-> n]>> \o trans, FALSE)
+              /\ Recount(<<[id |-> lo - 1, n |-> Count(n)]>> \o trans, FALSE)
 
 Remove(i) == /\ i \in DOMAIN trans
              /\ UNCHANGED <<lo, hi>>
@@ -78,12 +82,13 @@ Remove(i) == /\ i \in DOMAIN trans
 
 Requery(counts) == /\ counts \in [DOMAIN trans -> 0..MaxPer]
                    /\ UNCHANGED <<lo, hi>>
-                   /\ Recount([k \in DOMAIN trans |-> [id |-> trans[k].id, n |-> counts[k]]], TRUE)
+                   /\ Recount([k \in DOMAIN trans |-> [id |-> trans[k].id, n |-> Count(counts[k])]], TRUE)
 
 Step(d) == /\ cursor.has
            /\ LET ms == Matches
                   p == Pos(At(cursor), ms)
-                  q == IF d > 0 THEN (IF p = Len(ms) THEN 1 ELSE p + 1) ELSE (IF p = 1 THEN Len(ms) ELSE p - 1) IN
+                  q == IF d > 0 THEN (IF p = Len(ms) THEN (IF Wrap THEN 1 ELSE p) ELSE p + 1)
+                       ELSE (IF p = 1 THEN (IF Wrap THEN Len(ms) ELSE p) ELSE p - 1) IN
               cursor' = Cursor(ms[q])
            /\ UNCHANGED <<trans, lo, hi, fresh>>
 

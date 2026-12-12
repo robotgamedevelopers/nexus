@@ -3,12 +3,12 @@
 // pages until it has them all (link/client_port.h requestHistory), so the search runs here, over what is loaded, and
 // a match in history still arriving is found when it arrives. The text searched is each entry's displayed text, as
 // units (a paragraph's runs, a bus message's sender line), so that a match is one the view can light: a match never
-// spans two units. Case is folded for ASCII letters; every other byte matches itself.
+// spans two units. By default case is folded for ASCII letters; every other byte matches itself.
 //
 // The cursor is a match's identity, not its place in the list: its entry (by its index on the server, Entry::origin,
 // else its place in the window's transcript) and its ordinal within that entry. So entries arriving after it, or
 // before it (history), or the query's matches elsewhere changing, leave it on the same match. When its match is gone
-// (its entry cleared away), it moves to the next match after where it stood, else the last. A new query starts on the
+// (its entry cleared away), it moves to the next match after where it stood, else the last. By default a new query starts on the
 // newest match. models/FindCursor.tla is the model; tests/model/find_walk.cpp binds this code to it.
 
 #pragma once
@@ -26,6 +26,13 @@
 
 namespace nexus {
 
+struct FindOptions {
+    bool caseSensitive = false;
+    bool oldestFirst = false;
+    bool wrap = true;
+    bool operator==(const FindOptions&) const = default;
+};
+
 struct FindMatch {
     std::uint64_t origin = 0;   // the entry's Entry::origin (0: the window's own entry, known by its place)
     std::size_t entry = 0;      // its place in the transcript as last counted
@@ -40,7 +47,8 @@ public:
     static constexpr std::size_t kMaxQueryBytes = 256;
     static constexpr std::size_t kMaxMatches = 100000;   // past it, counting stops: the count says "at least"
 
-    // A new query (cut at kMaxQueryBytes, at a character): the next count starts on its newest match.
+    // A new query (cut at kMaxQueryBytes, at a character): the next count starts at the configured end.
+    void configure(FindOptions options);
     void setQuery(std::string_view query);
     const std::string& query() const { return query_; }
 
@@ -51,10 +59,10 @@ public:
     // so that a reply streaming in, or history arriving, sets only what changed, and a new query searches the units
     // kept (docs/frame-budget.md, the audit of 2026-12-02).
     //
-    // `budget` is the bytes of entries from the server whose units a call may make: the newest first, the rest left for
+    // `budget` is the bytes of entries from the server whose units a call may make: from the configured end, the rest left for
     // the next calls (pending()), and counted once made. So the bar never holds a frame to read a long transcript: it
-    // starts making units when it opens, with no query yet, and a query's first key counts what is made, the newest
-    // entries first, its count growing over the next frames as the rest are made. The cursor is a match's identity, so
+    // starts making units when it opens, with no query yet, and a query's first key counts what is made, from the
+    // configured end, its count growing over the next frames as the rest are made. The cursor is a match's identity, so
     // the matches counted later leave it where it is, as history arriving does.
     void refresh(const std::vector<Entry>& entries, std::uint64_t generation, const Units& units, bool force = false,
                  std::size_t budget = SIZE_MAX);
@@ -64,8 +72,8 @@ public:
     // or the bar moved to another tab, whose entries are others.
     void forget() { kept_.clear(); }
 
-    void next();        // the next match, newer, wrapping to the oldest
-    void previous();    // the previous match, older, wrapping to the newest
+    void next();        // the next match, newer, optionally wrapping to the oldest
+    void previous();    // the previous match, older, optionally wrapping to the newest
 
     std::size_t count() const { return matches_.size(); }
     bool capped() const { return capped_; }
@@ -77,17 +85,18 @@ public:
     const std::vector<FindMatch>& matches() const { return matches_; }
 
     // The byte offsets where `query` (case folded as above) starts in `text`, without overlap.
-    static std::vector<std::size_t> find(std::string_view text, std::string_view query);
+    static std::vector<std::size_t> find(std::string_view text, std::string_view query, bool exact = false);
 
     // For the walk's faulty finder (FindCursor.tla Fault "ordinal"): the cursor kept as its place in the list.
     bool keepOrdinal = false;
 
 private:
+    FindOptions options_;
     std::string query_;
     std::vector<FindMatch> matches_;
     std::optional<std::size_t> cursor_;
     std::optional<FindMatch> held_;     // the cursor's match, carried across counts
-    bool fresh_ = true;                 // a new query: the next count starts on the newest match
+    bool fresh_ = true;                 // a new query: the next count starts at the configured end
     bool capped_ = false;
     std::uint64_t generation_ = ~std::uint64_t(0);
     std::size_t counted_ = 0;

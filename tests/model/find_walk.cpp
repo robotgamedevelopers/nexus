@@ -36,6 +36,9 @@ int main(int argc, char** argv) {
     const int steps = std::stoi(argv[2]);
     std::ofstream out(argv[3]);
     TranscriptFind find;
+    const auto seed = std::stoul(argv[1]);
+    const FindOptions options{seed == 2, seed != 1, seed != 2};
+    find.configure(options);
     for (int i = 4; i < argc; ++i) {
         if (!std::strcmp(argv[i], "--faulty-ordinal")) find.keepOrdinal = true;
         else return 2;
@@ -47,14 +50,17 @@ int main(int argc, char** argv) {
     find.setQuery("x");
     const auto text = [](const Row& r) {
         std::string t;
-        for (int k = 0; k < r.x; ++k) t += "x ";
-        for (int k = 0; k < r.y; ++k) t += "y ";
+        for (int k = 0; k < r.x; ++k) t += (k == 0 ? "x " : "X ");
+        for (int k = 0; k < r.y; ++k) t += (k == 0 ? "y " : "Y ");
         return t + ".";
     };
     const auto units = [&](std::size_t i) { return std::vector<std::string>{entries[i].text}; };
     const auto count = [&](const Row& r) { return queryX ? r.x : r.y; };
     const std::uint64_t maxId = kStart + static_cast<std::uint64_t>(steps);
     out << "---- MODULE FindCursorTraceData ----\nTraceEntries == " << kEntries << "\nTraceStart == " << kStart
+        << "\nTraceOldest == " << (options.oldestFirst ? "TRUE" : "FALSE")
+        << "\nTraceWrap == " << (options.wrap ? "TRUE" : "FALSE")
+        << "\nTraceExact == " << (options.caseSensitive ? "TRUE" : "FALSE")
         << "\nTraceMaxId == " << maxId << "\nTrace == <<\n";
     bool first = true;
     const auto record = [&](const char* op, int n, std::size_t i) {
@@ -63,7 +69,7 @@ int main(int argc, char** argv) {
         for (std::size_t k = 0; k < rows.size(); ++k) out << (k ? ", " : "") << count(rows[k]);
         out << ">>, trans |-> <<";
         for (std::size_t k = 0; k < rows.size(); ++k)
-            out << (k ? ", " : "") << "[id |-> " << entries[k].origin << ", n |-> " << count(rows[k]) << "]";
+            out << (k ? ", " : "") << "[id |-> " << entries[k].origin << ", n |-> " << find.matchesIn(k) << "]";
         const auto* c = find.current();
         out << ">>, cursor |-> [has |-> " << (c ? "TRUE" : "FALSE") << ", id |-> " << (c ? c->origin : 0)
             << ", ord |-> " << (c ? c->ordinal : 0) << "]]";

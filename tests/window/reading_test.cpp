@@ -58,6 +58,24 @@ void finds() {
     CHECK(TranscriptFind::find("é", "É").empty());   // only ASCII letters fold
     std::vector<Entry> t{{EntryKind::AI, "one apple", 0, 5}, {EntryKind::AI, "no", 0, 6}, {EntryKind::AI, "apple apple", 0, 7}};
     const auto units = [&](std::size_t i) { return std::vector<std::string>{t[i].text}; };
+    TranscriptFind options;
+    t[1].text = "Apple";
+    options.setQuery("apple");
+    options.refresh(t, 1, units);
+    CHECK(options.count() == 4);
+    options.configure({true, true, false});
+    options.refresh(t, 1, units);
+    CHECK(options.count() == 3 && options.position() == 0u);
+    options.previous();
+    CHECK(options.position() == 0u);
+    options.next();
+    options.next();
+    options.next();
+    CHECK(options.position() == 2u);
+    options.configure({});
+    options.refresh(t, 1, units);
+    CHECK(options.count() == 4 && options.position() == 3u);
+    t[1].text = "no";
     TranscriptFind f;
     f.setQuery("apple");
     f.refresh(t, 1, units);
@@ -149,6 +167,11 @@ void findMakesUnitsOverFrames() {
     g.setQuery("apple");
     g.refresh(t, 1, units);
     CHECK(!g.pending() && g.count() == 10 && g.current()->entry == 9);
+    TranscriptFind oldest;
+    oldest.configure({false, true, true});
+    oldest.setQuery("apple");
+    oldest.refresh(t, 1, units, false, 3);
+    CHECK(oldest.pending() && oldest.count() == 1 && oldest.current()->entry == 0);
 }
 
 } // namespace

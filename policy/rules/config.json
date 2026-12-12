@@ -340,7 +340,10 @@
       "Reply from background work that began before your message.",
       "Reply started before delivery of your latest message was confirmed."
     ],
+    "find": {"case": "fold", "start": "newest", "wrap": true},
+    "attachment_reference": "[{name} ({bytes} bytes) #{id}]",
     "hide_mode": {
+      "always_show": ["ai", "person"],
       "kinds": ["tool", "bus"],
       "notice_fragments": [],
       "peer_talk": "show"

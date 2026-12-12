@@ -22,12 +22,12 @@ bool same(const FindMatch& a, const FindMatch& b) {
 
 } // namespace
 
-std::vector<std::size_t> TranscriptFind::find(std::string_view text, std::string_view query) {
+std::vector<std::size_t> TranscriptFind::find(std::string_view text, std::string_view query, bool exact) {
     std::vector<std::size_t> at;
     if (query.empty() || query.size() > text.size()) return at;
     for (std::size_t i = 0; i + query.size() <= text.size();) {
         std::size_t k = 0;
-        while (k < query.size() && fold(text[i + k]) == fold(query[k])) ++k;
+        while (k < query.size() && (exact ? text[i + k] == query[k] : fold(text[i + k]) == fold(query[k]))) ++k;
         if (k == query.size()) {
             at.push_back(i);
             i += query.size();
@@ -36,6 +36,17 @@ std::vector<std::size_t> TranscriptFind::find(std::string_view text, std::string
         }
     }
     return at;
+}
+
+void TranscriptFind::configure(FindOptions options) {
+    if (options == options_) return;
+    if (options.caseSensitive != options_.caseSensitive) forget(); // folded units cannot recover case
+    if (options.caseSensitive != options_.caseSensitive || options.oldestFirst != options_.oldestFirst) {
+        fresh_ = true;
+        held_.reset();
+        generation_ = ~std::uint64_t(0);
+    }
+    options_ = options;
 }
 
 void TranscriptFind::setQuery(std::string_view query) {
@@ -69,14 +80,15 @@ void TranscriptFind::refresh(const std::vector<Entry>& entries, std::uint64_t ge
         }
         kept_ = std::move(still);
     }
-    // The units of entries from the server not yet made, the newest first, within the budget.
+    // The units of entries from the server not yet made, starting at the chosen end, within the budget.
     const auto made = [&](const Entry& e) {
         const auto k = kept_.find(e.origin);
         return k != kept_.end() && k->second.kind == e.kind && k->second.size == e.text.size();
     };
     pending_ = false;
     std::size_t spent = 0;      // an entry past the whole budget is made alone, in a call of its own
-    for (std::size_t i = entries.size(); i-- > 0;) {
+    for (std::size_t j = 0; j < entries.size(); ++j) {
+        const auto i = options_.oldestFirst ? j : entries.size() - 1 - j;
         const Entry& e = entries[i];
         if (e.origin == 0 || made(e)) continue;
         if (budget != SIZE_MAX && (budget == 0 || (spent > 0 && spent + e.text.size() > budget))) {
@@ -86,7 +98,7 @@ void TranscriptFind::refresh(const std::vector<Entry>& entries, std::uint64_t ge
         spent += e.text.size();
         Kept& k = kept_[e.origin];
         k = Kept{e.kind, e.text.size(), units(i), 0, 0};
-        for (auto& unit : k.units)
+        if (!options_.caseSensitive) for (auto& unit : k.units)
             for (char& c : unit) c = fold(c);
     }
     if (query_.empty()) {
@@ -97,10 +109,10 @@ void TranscriptFind::refresh(const std::vector<Entry>& entries, std::uint64_t ge
     // The query folded once; a kept entry's units are kept folded, so counting them is a plain search (the same
     // matches find() gives: folding keeps every byte's place).
     std::string folded = query_;
-    for (char& c : folded) c = fold(c);
+    if (!options_.caseSensitive) for (char& c : folded) c = fold(c);
     const auto counted = [&](const std::vector<std::string>& list) {
         std::uint32_t n = 0;
-        for (const auto& unit : list) n += static_cast<std::uint32_t>(find(unit, query_).size());
+        for (const auto& unit : list) n += static_cast<std::uint32_t>(find(unit, query_, options_.caseSensitive).size());
         return n;
     };
     const auto countedFolded = [&](const std::vector<std::string>& list) {
@@ -138,7 +150,7 @@ void TranscriptFind::refresh(const std::vector<Entry>& entries, std::uint64_t ge
         return;
     }
     if (fresh_ || !held_) {
-        cursor_ = matches_.size() - 1;
+        cursor_ = options_.oldestFirst ? 0 : matches_.size() - 1;
         fresh_ = false;
     } else if (keepOrdinal) {
         cursor_ = std::min(before.value_or(0), matches_.size() - 1);
@@ -155,13 +167,13 @@ void TranscriptFind::refresh(const std::vector<Entry>& entries, std::uint64_t ge
 }
 
 void TranscriptFind::next() {
-    if (!cursor_) return;
+    if (!cursor_ || (!options_.wrap && *cursor_ + 1 == matches_.size())) return;
     cursor_ = (*cursor_ + 1) % matches_.size();
     held_ = matches_[*cursor_];
 }
 
 void TranscriptFind::previous() {
-    if (!cursor_) return;
+    if (!cursor_ || (!options_.wrap && *cursor_ == 0)) return;
     cursor_ = (*cursor_ + matches_.size() - 1) % matches_.size();
     held_ = matches_[*cursor_];
 }
