@@ -262,5 +262,94 @@ int main() {
         CHECK_OK(platform::read_file_tail(tail_file, 16, tail_out));
         CHECK(tail_out == "NEWEST_TAIL_16B!");
     }
+    // Hardening regressions: first_starts overflow/traversal, symlinked cores/<id>, and boot verb lock/root refusal.
+    {
+        std::printf("-- first_starts bounds, install dir-symlink escape, and boot verb lock\n");
+        // 1) first_starts rejects invalid build ids (no path traversal) and clamps integer overflows without UB.
+        fs::create_directories(root + "/outside_traversal");
+        write(root + "/outside_traversal/tried", "tried 2\n");
+        CHECK(boot::first_starts(root, "../outside_traversal") == 0);
+        CHECK(boot::first_starts(root, "not-a-valid-id") == 0);
+
+        write("build-tried-ovf", "build-tried-ovf");
+        std::string oid;
+        CHECK_OK(boot::install(root, "build-tried-ovf", oid));
+        write(root + "/cores/" + oid + "/tried", "tried 2147483648\n");
+        CHECK(boot::first_starts(root, oid) >= 3);
+        write(root + "/cores/" + oid + "/tried", "tried 99999999999999999999\n");
+        CHECK(boot::first_starts(root, oid) >= 3);
+        write(root + "/cores/" + oid + "/tried", "tried -5\n");
+        CHECK(boot::first_starts(root, oid) == 1);
+        write(root + "/cores/" + oid + "/tried", "tried 2\n");
+        CHECK(boot::first_starts(root, oid) == 2);
+
+#if !defined(_WIN32)
+        // 2) install() refuses symlinked <root>/cores/<id> and <root>/cores even when <exe_path> exists and matches bytes.
+        {
+            const std::string sym_root = root + "_sym_escape";
+            fs::remove_all(sym_root);
+            fs::create_directories(sym_root + "/cores");
+            write("build-sym-target", "sym-target-binary-bytes");
+            // Compute content id via an isolated temporary root first.
+            std::string sid;
+            const std::string id_probe_root = root + "_sym_probe";
+            fs::remove_all(id_probe_root);
+            CHECK_OK(boot::install(id_probe_root, "build-sym-target", sid));
+
+            const std::string ext_dir = root + "_ext_build_dir";
+            fs::remove_all(ext_dir);
+            fs::create_directories(ext_dir);
+            write(ext_dir + "/" + exe, "sym-target-binary-bytes");
+            CHECK(::symlink(ext_dir.c_str(), (sym_root + "/cores/" + sid).c_str()) == 0);
+
+            std::string sid2;
+            CHECK_REFUSED(boot::install(sym_root, "build-sym-target", sid2), Code::exists);
+            CHECK(!fs::exists(sym_root + "/current"));
+
+            // Also refuse symlinked <root>/cores itself when matching <id>/<exe> already exists inside target.
+            const std::string sym_cores_root = root + "_sym_cores_escape";
+            fs::remove_all(sym_cores_root);
+            fs::create_directories(sym_cores_root);
+            const std::string ext_cores = root + "_ext_cores_dir";
+            fs::remove_all(ext_cores);
+            fs::create_directories(ext_cores + "/" + sid);
+            write(ext_cores + "/" + sid + "/" + exe, "sym-target-binary-bytes");
+            CHECK(::symlink(ext_cores.c_str(), (sym_cores_root + "/cores").c_str()) == 0);
+
+            std::string sid3;
+            CHECK_REFUSED(boot::install(sym_cores_root, "build-sym-target", sid3), Code::exists);
+            CHECK(!fs::exists(sym_cores_root + "/current"));
+
+            fs::remove_all(sym_root);
+            fs::remove_all(id_probe_root);
+            fs::remove_all(ext_dir);
+            fs::remove_all(sym_cores_root);
+            fs::remove_all(ext_cores);
+        }
+
+        // 3) boot::verb("boot", ...) refuses held service.lock, symlinked service.lock, and symlinked root.
+        {
+            const std::string bverb_root = root + "_bverb";
+            fs::remove_all(bverb_root);
+            fs::create_directories(bverb_root);
+            {
+                platform::Lock slock;
+                CHECK_OK(platform::Lock::try_acquire(bverb_root + "/service.lock", slock));
+                CHECK(boot::verb({"boot", bverb_root}) == 1);
+            }
+            fs::remove(bverb_root + "/service.lock");
+            write(bverb_root + "/decoy", "x");
+            CHECK(::symlink((bverb_root + "/decoy").c_str(), (bverb_root + "/service.lock").c_str()) == 0);
+            CHECK(boot::verb({"boot", bverb_root}) == 1);
+
+            const std::string bverb_sym_root = root + "_bverb_sym";
+            fs::remove_all(bverb_sym_root);
+            CHECK(::symlink(bverb_root.c_str(), bverb_sym_root.c_str()) == 0);
+            CHECK(boot::verb({"boot", bverb_sym_root}) == 1);
+            fs::remove_all(bverb_sym_root);
+            fs::remove_all(bverb_root);
+        }
+#endif
+    }
     return check::finish("core_boot_test");
 }
