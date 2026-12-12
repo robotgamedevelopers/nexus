@@ -884,6 +884,33 @@ mod tests {
         assert_eq!(calls, 1);
     }
 
+    #[test]
+    fn github_star_refuses_percent_encoding_attach_web_and_editor() {
+        let program = Program::new(packaged("server").unwrap(), "server").unwrap();
+        let cases: &[&[&str]] = &[
+            &["api", "repos/o/r/branches/main/%70rotection"],
+            &["api", "repos/o/r/pulls/%2e%2e/hooks"],
+            &["pr", "comment", "1", "-R", "o/r", "--attach", "/etc/passwd"],
+            &["pr", "view", "1", "-R", "o/r", "--web"],
+            &["pr", "create", "-R", "o/r", "--editor"],
+            &["issue", "view", "1", "-R", "o/r", "-w"],
+        ];
+        for args in cases {
+            let input = serde_json::json!({
+                "args": args,
+                "home": "/tmp/ws",
+            });
+            let raw = program.decide("github_call", input).unwrap();
+            let out: serde_json::Value = serde_json::from_str(&raw).unwrap();
+            assert!(
+                out.get("refused").and_then(|v| v.as_str()).is_some(),
+                "expected github_call to refuse {:?}, got {}",
+                args,
+                out
+            );
+        }
+    }
+
     // The person's customization layer is read with the bundle: a change to it alone is compiled and adopted.
     #[test]
     fn a_change_to_the_layer_alone_is_compiled() {
