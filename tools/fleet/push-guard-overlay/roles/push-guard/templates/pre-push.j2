@@ -1,0 +1,5 @@
+#!/bin/sh
+# nova-fleet push-guard (nova-tools cmd/nova-fleet push-guard.yml): refuse a push that sends a commit an AI made under
+# a guarded person's address (nova-fleet help commit-guard). No hook of the repository's own runs: this runs as this
+# login, and whoever can write a repository's .git/hooks would run code as it (files/gate says what runs instead).
+exec {{ (nova_bin_dir ~ '/nova-fleet') | quote }} commit-guard --rules {{ nova_push_guard_rules | quote }} --pre-push "$@"
