@@ -48,6 +48,8 @@ VARIABLES s, sent, restarts, switches, l
 TraceKinds == BOOLEAN
 \* The walk's admin starts (SupervisorTrace.cfg puts this in for Supervisor's AdminStarts).
 TraceAdmin == TRUE
+\* The walk's slow starts in a row are not bounded as the model's instances bound them (Supervisor.tla MaxSlowEnds).
+TraceSlowEnds == 1000
 
 L == INSTANCE Supervisor WITH Prompts <- TracePrompts, MaxWaiting <- TraceMaxWaiting,
                               MaxFailedStarts <- TraceMaxFailedStarts, MaxRestarts <- TraceMaxRestarts,
@@ -171,6 +173,8 @@ RedOnlyAfterRepeats == L!RedOnlyAfterRepeats
 RecoveryOnlyForWork == L!RecoveryOnlyForWork
 NoRecoveryForThrottle == L!NoRecoveryForThrottle
 NoSystemPromptAsPerson == L!NoSystemPromptAsPerson
+SlowAddsNoRed == L!SlowAddsNoRed
+SlowErrorNotRed == L!SlowErrorNotRed
 StaleRetireNeverCutsWork == L!StaleRetireNeverCutsWork
 SignInHeldIsHeld == L!SignInHeldIsHeld
 AdminNeverPastSignIn == L!AdminNeverPastSignIn

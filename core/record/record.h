@@ -67,7 +67,11 @@ struct Config {
     bool found = false; std::size_t unknown_keys = 0;
     std::int64_t first_start_deadline_ms = 60000, first_start_poll_ms = 100, probation_ms = 120000;
     // An application side that leaves core's heartbeats unanswered this long is hung (core beats a fifth as often).
-    std::int64_t heartbeat_timeout_ms = 5000;
+    // 60 s, the outer limit for something slow (Glenn, 2026-12-12: "It's just us being overloaded. We shouldn't be red
+    // because we are overloaded. We should just be slower."): it was 5 s, which a loaded machine can pass with nothing
+    // wrong, and a stall here ends the server, its drivers with it, and counts toward the crash loop and rescue. An
+    // exit is still seen at once (AppEvent exited); only a hang waits the 60 s.
+    std::int64_t heartbeat_timeout_ms = 60000;
     std::uint64_t ballast_bytes = default_ballast_bytes, slot_bytes = default_slot_bytes;
 };
 

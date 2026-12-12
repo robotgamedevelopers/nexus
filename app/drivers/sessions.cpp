@@ -1565,6 +1565,15 @@ Status DriverSessionManager::apply_driver_message(Runtime& rt, const proto::Driv
         return Status::ok();
     }
     if (const auto* er = std::get_if<proto::Error>(&msg)) {
+        // A turn slower than the driver's deadline (code slow): no failure was seen, so it is tried again: the
+        // server's "please continue" goes first in the queue and the drain below sends it, shown at work, never red
+        // (Glenn, 2026-12-12: "We shouldn't be red because we are overloaded. We should just be slower.").
+        const bool slow_retry = er->code == proto::ErrorCode::Slow && rt.snap.open_turn != 0 &&
+                                (!er->turn || *er->turn == rt.snap.open_turn);
+        if (slow_retry) {
+            rt.snap.queue.push_front(SessionSnapshot::QueuedPrompt{std::string(kSlowRetryPrompt), /*is_peer=*/false,
+                                                                   /*is_wake=*/true});
+        }
         rt.snap.turn_errored = true;
         rt.snap.turn_answered = false;
         if (er->code == proto::ErrorCode::NoCredential) {

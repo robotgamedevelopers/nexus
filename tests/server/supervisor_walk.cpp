@@ -658,8 +658,10 @@ private:
             if (r < 13) {
                 // A harness failure, or a provider not reached (reach.py): one recoverable error to the model (an error
                 // of code ""), never a lost login. Told apart by the turn, so that the walk's draws are as before.
-                return say(Error{"it failed", "try again", open, open % 2 != 0 ? ErrorCode::Harness :
-                    ErrorCode::Unreachable}, rng);
+                // Every third turn's is slow instead (ErrorCode::Slow, Supervisor.tla SlowErred): owed a recovery,
+                // never red.
+                return say(Error{"it failed", "try again", open, open % 3 == 0 ? ErrorCode::Slow :
+                    open % 2 != 0 ? ErrorCode::Harness : ErrorCode::Unreachable}, rng);
             }
             if (r < 14) {
                 // A rate limit or an overload: shown down, and owed no recovery (Supervisor.tla thr).
@@ -752,7 +754,8 @@ private:
             t = e2->turn.value_or(0);
             v = limit ? (e2->code == ErrorCode::UsageLimit ? "usage" : "model")
                 : e2->code == ErrorCode::NoCredential ? "no-credential"    // Unreachable: "", any harness failure
-                : e2->code == ErrorCode::RateLimit ? "rate-limit" : "";
+                : e2->code == ErrorCode::RateLimit ? "rate-limit"
+                : e2->code == ErrorCode::Slow ? "slow" : "";
         } else if (const ChildAgents* a = std::get_if<ChildAgents>(&m)) {
             kind = "agents";
             v = a->count != 0 ? "1" : "0";

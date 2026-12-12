@@ -3339,6 +3339,44 @@ void test_h10_queue_drains_on_error_and_fifo_no_overtake() {
         CHECK(sent[2].find("prompt-C") != std::string::npos);
     }
 
+    // 2b. Slow, not red (Glenn, 2026-12-12: "We shouldn't be red because we are overloaded. We should just be
+    // slower."): a turn whose harness was slower than the driver's deadline (code slow) is tried again at once with
+    // the server's "please continue", ahead of what the person queued, and the session is never down.
+    {
+        st::MemFs mem;
+        std::unique_ptr<st::Store> store;
+        CHECK(st::Store::open(mem, "h10-slow", st::OpenOptions{}, store).is_ok());
+        MockProcessHost host;
+        std::vector<std::string> sent;
+        host.set_reply_handler([&](std::string_view line) -> std::vector<std::string> {
+            sent.emplace_back(line);
+            return {};
+        });
+        std::unique_ptr<DriverSessionManager> mgr;
+        CHECK(open_test_mgr(*store, host, "g-h10", "/srv", mgr).is_ok());
+        SessionConfig cfg;
+        cfg.session_id = "s-slow";
+        cfg.ai_name = "emma";
+        cfg.harness = Harness::Mock;
+        cfg.binary = "/bin/mock";
+        CHECK(mgr->create_or_update_session(cfg).is_ok());
+        std::uint64_t t1 = 0;
+        CHECK(mgr->submit_prompt("s-slow", "prompt-A", &t1).is_ok());
+        CHECK(mgr->submit_prompt("s-slow", "prompt-B").is_ok());
+        proto::Error slow;
+        slow.cause = "The harness did not answer within 60 seconds; nexus tries again.";
+        slow.turn = t1;
+        slow.code = proto::ErrorCode::Slow;
+        host.enqueue_stdout_all(proto::encode_driver_message(slow));
+        CHECK(mgr->poll_session("s-slow", 0, 1000ULL).is_ok());
+        const auto* snap = mgr->session("s-slow");
+        CHECK(snap != nullptr && !snap->driver_down && !snap->turn_errored);
+        CHECK(snap->open_turn == t1 + 1);
+        CHECK(sent.size() == 2 && sent[1].find("Please continue") != std::string::npos);
+        CHECK(snap->queue.size() == 1 && snap->queue.front().text == "prompt-B");
+        CHECK(mgr->session_activity("s-slow", 1000ULL) != SessionActivity::Down);
+    }
+
     // 3. Blocking errors (NoCredential and UsageLimit without fallback) MUST still hold the queue.
     {
         st::MemFs mem;
