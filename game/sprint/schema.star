@@ -61,15 +61,23 @@ def validate_commit_identity(name, email):
 def _clean_rel_path(p):
     if type(p) != "string":
         return ""
+    for ch in p.elems():
+        if ch < " " or ch == "\x7f":
+            return ""
     s = p.strip()
-    if s.startswith("./"):
-        s = s[2:]
-    s = s.lstrip("/")
-    s = s.rstrip("/")
-    return s
+    if not s or "\\" in s or s.startswith("/"):
+        return ""
+    parts = []
+    for seg in s.split("/"):
+        if seg == "" or seg == ".":
+            continue
+        if seg == "..":
+            return ""
+        parts.append(seg)
+    return "/".join(parts)
 
 def _has_dotdot(p):
-    if p == "..":
+    if p == ".." or "\\" in p:
         return True
     for seg in p.split("/"):
         if seg == "..":
@@ -259,3 +267,15 @@ def test_schema_identity_and_report():
     assert_eq(parsed["head"], "0123456789abcdef0123456789abcdef01234567", "head extracted")
     assert_eq(parsed["the_one_thing_left"], "fix lease", "one thing left extracted")
     assert_eq(parsed["paths_proposed"], ["game/sprint/run.star", "docs/x.md"], "paths proposed extracted")
+
+def test_schema_path_in_scope_rejects_traversal_and_absolute():
+    allowed = ["game/sprint/a.star", "core/window"]
+    assert_true(path_in_scope("game/sprint/a.star", allowed), "exact match")
+    assert_true(path_in_scope("././game/sprint/a.star", allowed), "leading ./ normalized")
+    assert_true(path_in_scope("core/window/linux.cpp", allowed), "subdir in scope")
+    assert_true(not path_in_scope("/game/sprint/a.star", allowed), "absolute path rejected")
+    assert_true(not path_in_scope("core/window/../crypto/aes.cpp", allowed), "dotdot traversal rejected")
+    assert_true(not path_in_scope("core/window\\..\\crypto\\aes.cpp", allowed), "backslash traversal rejected")
+    assert_true(not path_in_scope("core/window\x00/a.cpp", allowed), "NUL byte rejected")
+    assert_true(not path_in_scope("game/sprint/a.star\n", allowed), "control char rejected")
+    assert_true(not path_in_scope("core/window/\x1b[31m.cpp", allowed), "ANSI escape rejected")
