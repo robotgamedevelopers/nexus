@@ -2363,7 +2363,7 @@ int nexusClientMain(int argc, char** argv) {
             .images = glyphImages.get(), .window = a.overlay ? nullptr : &window,
             .lastWindow = PrStudioAppLastWindow_Stop, .start = start, .event = appEvent, .shutdown = shutdown,
             .context = &a};
-        PrStatus status = nexus::runStudio(a.gpuStartup, desc, window.hidden);
+        PrStatus status = nexus::runStudio(a.gpuStartup, desc);
         if (!pictures)
             std::fprintf(stderr, "nexus: could not start the picture task pool\n");
         else if (status == PrStatus_NotSupported)

@@ -1,5 +1,7 @@
 #pragma once
 
+#include <string_view>
+
 #include "pr/status.h"
 
 namespace nexus {
@@ -11,6 +13,12 @@ struct GpuStartup {
     bool ready = false;
     PrStatus failure = PrStatus_Ok;
 
+    // The selector can fall back to Prax's memory device, which has no swap chains.
+    static constexpr PrStatus deviceStatus(PrStatus status, std::string_view backend) {
+        if (backend == "memory") return PrStatus_NotSupported;
+        return status;
+    }
+
     constexpr bool stopFor(PrStatus status, bool hasDevice) {
         if (hasDevice) ready = true;
         if (ready || status == PrStatus_Ok || failure != PrStatus_Ok) return false;
@@ -19,11 +27,13 @@ struct GpuStartup {
     }
 
     template<class Probe, class Run>
-    constexpr PrStatus run(bool hidden, Probe probe, Run studio) {
-        // A hidden window may never get a draw-status callback.
-        if (hidden) {
+    constexpr PrStatus run(bool desktop, Probe probe, Run studio) {
+        // Desktop startup tries all default backends synchronously. This also covers an overlay
+        // that never gets a frame. Once a device worked, a loss before first reveal is recoverable.
+        if (desktop) {
             const PrStatus status = probe();
             if (status != PrStatus_Ok) return status;
+            ready = true;
         }
         const PrStatus result = studio();
         return failure == PrStatus_Ok ? result : failure;

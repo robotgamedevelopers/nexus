@@ -797,7 +797,7 @@ int main(int argc, char** argv) {
         .compress = glyphCompress.get(),
         .images = glyphImages.get(), .window = &window, .lastWindow = PrStudioAppLastWindow_Stop,
         .event = appEvent, .context = &a};
-    const PrStatus status = nexus::runStudio(a.gpuStartup, desc, window.hidden);
+    const PrStatus status = nexus::runStudio(a.gpuStartup, desc);
     if (status != PrStatus_Ok)
         std::fprintf(stderr, "nexus: the window could not open or the run could not start (status %d)\n", int(status));
     if (a.link) a.link->close();
