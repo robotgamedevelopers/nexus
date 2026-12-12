@@ -717,7 +717,7 @@
     "status": "available",
     "nexus": "nexus_roadmap check",
     "scope": "Supplied text only",
-    "evidence": "tools/roadmap/call_test.go"
+    "evidence": "tools/roadmap/roadmap_test.cpp"
   },
   {
     "tool": "roadmap",
@@ -725,7 +725,7 @@
     "status": "available",
     "nexus": "nexus_roadmap example",
     "scope": "Supplied text only",
-    "evidence": "tools/roadmap/call_test.go"
+    "evidence": "tools/roadmap/roadmap_test.cpp"
   },
   {
     "tool": "roadmap",
@@ -741,7 +741,7 @@
     "status": "available",
     "nexus": "nexus_roadmap render",
     "scope": "Supplied text only",
-    "evidence": "tools/roadmap/call_test.go"
+    "evidence": "tools/roadmap/roadmap_test.cpp"
   },
   {
     "tool": "roadmap",
@@ -749,7 +749,7 @@
     "status": "available",
     "nexus": "nexus_roadmap version",
     "scope": "Supplied text only",
-    "evidence": "tools/roadmap/call_test.go"
+    "evidence": "tools/roadmap/roadmap_test.cpp"
   },
   {
     "tool": "sandbox",

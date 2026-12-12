@@ -206,8 +206,8 @@ jobs:
           "$runtime/venv/bin/python" .github/python-tests.py --tier pr --start policy
 
   # The rpc drivers' Python tests (the driver launcher among them). The project tools' MCP tests run the roadmap, Cairn
-  # and reservation helpers, built here from tools/ as CMakeLists.txt builds them for nexus-server, with the fleet's Go
-  # (on the PATH or in ~/sdk/bin).
+  # and reservation helpers, built here from tools/ as CMakeLists.txt builds them for nexus-server. Roadmap is the C++
+  # helper (tools/roadmap/build.sh). Cairn and reserve use the fleet's Go (on the PATH or in ~/sdk/bin).
   server-policy-rpc:
     runs-on: [self-hosted, nexus-pr, Linux, X64]
     timeout-minutes: 2
@@ -222,7 +222,8 @@ jobs:
           runtime=$(mktemp -d "$RUNNER_TEMP/nexus-rpc.XXXXXX")
           trap 'rm -rf "$runtime"' EXIT
           go=$(command -v go || echo "$HOME/sdk/bin/go")
-          for helper in roadmap cairn reserve; do
+          (cd tools/roadmap && sh build.sh tool "$runtime/nexus-roadmap") &
+          for helper in cairn reserve; do
             (cd "tools/$helper" && CGO_ENABLED=0 GOTOOLCHAIN=local "$go" build -trimpath -buildvcs=false -o "$runtime/nexus-$helper" .) &
           done
           python3 -m venv "$runtime/venv"
@@ -344,8 +345,9 @@ jobs:
         working-directory: drivers/claude
         run: npm ci --omit=optional --no-audit --no-fund
       # Two unit tests drive the packaged roadmap and reserve helpers (tools/roadmap, tools/reserve), named by
-      # NEXUS_TEST_ROADMAP and NEXUS_TEST_RESERVE; built here with the fleet's Go, as server-policy-rpc builds them, so they
-      # run on every pull request. node-tests.sh fails the run on any skipped test, a test file with no test, or no test.
+      # NEXUS_TEST_ROADMAP and NEXUS_TEST_RESERVE. Roadmap is the C++ helper (tools/roadmap/build.sh); reserve is built
+      # with the fleet's Go, as server-policy-rpc builds it, so they run on every pull request. node-tests.sh fails the
+      # run on any skipped test, a test file with no test, or no test.
       - name: Compile, lint and unit tests
         working-directory: drivers/claude
         shell: bash
@@ -354,9 +356,8 @@ jobs:
           helpers=$(mktemp -d "$RUNNER_TEMP/nexus-helpers.XXXXXX")
           trap 'rm -rf "$helpers"' EXIT
           go=$(command -v go || echo "$HOME/sdk/bin/go")
-          for helper in roadmap reserve; do
-            (cd "../../tools/$helper" && CGO_ENABLED=0 GOTOOLCHAIN=local "$go" build -trimpath -buildvcs=false -o "$helpers/nexus-$helper" .)
-          done
+          (cd ../../tools/roadmap && sh build.sh tool "$helpers/nexus-roadmap")
+          (cd ../../tools/reserve && CGO_ENABLED=0 GOTOOLCHAIN=local "$go" build -trimpath -buildvcs=false -o "$helpers/nexus-reserve" .)
           export NEXUS_TEST_ROADMAP="$helpers/nexus-roadmap" NEXUS_TEST_RESERVE="$helpers/nexus-reserve"
           npm run build
           npm run lint
@@ -670,8 +671,8 @@ jobs:
   # stored data means. Go comes from the runner's machine (the fleet's sdk/bin); the compiler is built once per pin and
   # runner, and kept outside the workspace under ~/.cache/nexus-ci/<runner>/schema.
   # The roadmap (docs/roadmap.sexp) parses and docs/ROADMAP.md's tables are what it renders: the repository's own
-  # roadmap tool (tools/roadmap, nexus-roadmap: nova-roadmap's verbs), built here with the fleet's Go. First a copy of
-  # the roadmap with its last parenthesis cut, which the check must refuse.
+  # roadmap tool (tools/roadmap, nexus-roadmap: nova-roadmap's verbs), built here with tools/roadmap/build.sh. First a
+  # copy of the roadmap with its last parenthesis cut, which the check must refuse.
   roadmap:
     runs-on: [self-hosted, nexus-pr, Linux, X64]
     timeout-minutes: 2
@@ -683,8 +684,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          go=$(command -v go || echo "$HOME/sdk/bin/go")
-          (cd tools/roadmap && CGO_ENABLED=0 GOTOOLCHAIN=local "$go" build -trimpath -buildvcs=false -o "$RUNNER_TEMP/nexus-roadmap" .)
+          (cd tools/roadmap && sh build.sh tool "$RUNNER_TEMP/nexus-roadmap")
       - name: The check refuses a roadmap that does not parse, as planted
         shell: bash
         run: |
