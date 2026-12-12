@@ -9,6 +9,7 @@
 #include "tests/check.h"
 
 #include <algorithm>
+#include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <functional>
@@ -17,6 +18,9 @@
 #include <string>
 #include <thread>
 #include <vector>
+#if defined(_WIN32)
+#include <process.h>
+#endif
 #if !defined(_WIN32)
 #include <fcntl.h>
 #include <limits.h>
@@ -111,6 +115,29 @@ public:
     }
 };
 
+// This run's own private directory under $TMPDIR (mkdtemp, mode 0700), made once and removed at the end of main: a
+// fixed name could be left behind by another login (root) and block every later run.
+const std::string& private_test_root() {
+    static const std::string root = []() {
+        std::error_code ec;
+        const std::filesystem::path tmp_root = std::filesystem::weakly_canonical(std::filesystem::temp_directory_path(ec), ec);
+#if !defined(_WIN32)
+        std::string templ = (tmp_root / "nexus-broker-test-XXXXXX").string();
+        if (::mkdtemp(templ.data()) == nullptr) {
+            std::fprintf(stderr, "app_broker_test: mkdtemp under %s failed\n", tmp_root.string().c_str());
+            std::abort();
+        }
+        return templ;
+#else
+        const std::filesystem::path p = tmp_root / ("nexus-broker-test-" + std::to_string(::_getpid()));
+        std::filesystem::remove_all(p, ec);
+        std::filesystem::create_directories(p, ec);
+        return p.string();
+#endif
+    }();
+    return root;
+}
+
 BrokerDirectory sample_directory() {
     BrokerDirectory d;
     d.owner = "glenn";
@@ -118,13 +145,9 @@ BrokerDirectory sample_directory() {
     d.broker_agent_socket = "/var/nexus/agent.sock";
     static const std::string gh_dir = []() {
         std::error_code ec;
-        const std::filesystem::path tmp_root = std::filesystem::weakly_canonical(std::filesystem::temp_directory_path(ec), ec);
-        const std::filesystem::path parent = tmp_root / "nexus-broker-test-priv";
-        const std::filesystem::path p = parent / "gh-0700";
-        std::filesystem::remove_all(parent, ec);
+        const std::filesystem::path p = std::filesystem::path(private_test_root()) / "gh-0700";
         std::filesystem::create_directories(p, ec);
 #if !defined(_WIN32)
-        ::chmod(parent.c_str(), 0700);
         ::chmod(p.c_str(), 0700);
 #endif
         return p.string();
@@ -2489,5 +2512,7 @@ int main() {
     test_github_floor_h10_all_six_bypasses();
     test_h8_openssh_accepts_argv_and_blocks_server_user_keys();
     test_h9_no_tmp_defaults_for_github_and_ssh();
+    std::error_code ec;
+    std::filesystem::remove_all(private_test_root(), ec);
     return check::finish("app_broker_test");
 }
