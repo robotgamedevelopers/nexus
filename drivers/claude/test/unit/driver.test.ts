@@ -1991,7 +1991,7 @@ void test('nexus_own and nexus_duty ask the server, as the last turn, once it ke
         assert.ok(request?.action === 'list' && request.turn === 1);
         driver.feed(line({kind: 'bus-result', nonce: request.nonce, receipt: '', error: ''}));
         const ops = host.trace.records.map(r => r['op']);
-        assert.ok(ops.includes(boundary) && ops.lastIndexOf('bus-send') > ops.lastIndexOf(boundary), ops.join(' '));
+        assert.ok(ops.includes(boundary) && ops.lastIndexOf('bus-send') > ops.lastIndexOf(boundary), JSON.stringify(ops));
     };
     answerSweep('send');
     const declared = ask({action: 'declare', what: 'bench on macbook', until: '+2h', how_to_stop: 'pkill bench'});
