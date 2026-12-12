@@ -300,19 +300,13 @@ elseif(DEFINED PYWALK AND NOT "${PYWALK}" STREQUAL "")
         message(FATAL_ERROR "${PYWALK} wrote no ${DATA}.tla into ${WORK}")
     endif()
 elseif(DEFINED SPRINTWALK AND NOT "${SPRINTWALK}" STREQUAL "")
-    if(NOT DEFINED GO OR "${GO}" STREQUAL "" OR GO MATCHES "NOTFOUND$")
-        message(FATAL_ERROR "No go on PATH or in ~/sdk/bin when this build was configured. nexus_sprint's trace checks "
-            "run its walk (tools/sprint walk_test.go) with Go 1.23 or newer: install it, configure again.")
-    endif()
     if(DEFINED FAULTY AND NOT FAULTY STREQUAL "" AND NOT FAULTY MATCHES "^(autohook|norehook)$")
         message(FATAL_ERROR "tlc.cmake: FAULTY is ${FAULTY}, not autohook or norehook")
     endif()
-    # The module has no dependency: nothing is fetched, and the local Go builds it, with the user's own build cache.
     execute_process(
-        COMMAND "${CMAKE_COMMAND}" -E env GOTOOLCHAIN=local GOPROXY=off GOWORK=off GOENV=off GOFLAGS=-mod=mod
+        COMMAND "${CMAKE_COMMAND}" -E env
             "NEXUS_SPRINT_HOOK_TRACE=${WORK}/SprintHookTraceData.tla" "NEXUS_TRACE_SEED=${SEED}" "NEXUS_TRACE_STEPS=${STEPS}"
-            "NEXUS_TRACE_FAULTY=${FAULTY}" "${GO}" test -count=1 -run "^TestTraceWalk$" .
-        WORKING_DIRECTORY "${SPRINTWALK}"
+            "NEXUS_TRACE_FAULTY=${FAULTY}" "${SPRINTWALK}"
         RESULT_VARIABLE walk_rc OUTPUT_VARIABLE walk_out ERROR_VARIABLE walk_out TIMEOUT 60)
     message("${walk_out}")
     if(NOT walk_rc EQUAL 0)

@@ -6,7 +6,7 @@ import {callHelper} from './tool-helper.js';
  * driver's own: the AI's directory (its --cwd) and ais.json's admin mark (--no-sandbox). */
 export interface SprintContext {helper: string; principal: string; services: string; project?: string; admin?: boolean}
 
-/* A nova-sprint verb is one to three lowercase words, as `nova-sprint help` lists them (tools/sprint/main.go, the
+/* A nova-sprint verb is one to three lowercase words, as `nova-sprint help` lists them (tools/sprint/sprint.cpp, the
  * authority, refuses the server's service verbs; nova-sprint refuses a verb it does not know). The pattern is
  * advertised in the tool's schema (tools.json), which every schema check compiles with Go's regexp (RE2: no
  * lookaround, tools/schemacheck), so the service verbs are refused apart, by kServiceVerb, which the schema never shows. */

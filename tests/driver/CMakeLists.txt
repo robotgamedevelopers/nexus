@@ -543,11 +543,36 @@ if(TARGET nexus_reserve_tool)
         LABELS unit TIMEOUT 120 ENVIRONMENT "GOTOOLCHAIN=local")
 endif()
 
-if(TARGET nexus_sprint_tool)
-    nexus_go_tests_compiled(sprint ${PROJECT_SOURCE_DIR}/tools/sprint)
-    add_test(NAME driver_sprint COMMAND ${NEXUS_GO} test -count=1 ./...)
-    set_tests_properties(driver_sprint PROPERTIES WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}/tools/sprint
-        LABELS unit TIMEOUT 120 ENVIRONMENT "GOTOOLCHAIN=local")
+if(NOT WIN32 AND TARGET nexus_sprint_tool)
+    set(nexus_sprint_src ${PROJECT_SOURCE_DIR}/tools/sprint)
+    set(nexus_sprint_core_srcs
+        ${nexus_sprint_src}/json.cpp
+        ${nexus_sprint_src}/hints.cpp
+        ${nexus_sprint_src}/shape.cpp
+        ${nexus_sprint_src}/sprint.cpp)
+    foreach(spec IN ITEMS
+            "nexus_sprint_test:sprint_test_main.cpp"
+            "nexus_sprint_walk:sprint_walk_main.cpp"
+            "nexus_sprint_functional_test:sprint_functional_main.cpp")
+        string(REPLACE ":" ";" parts "${spec}")
+        list(GET parts 0 tgt)
+        list(GET parts 1 entry)
+        add_executable(${tgt} ${entry} ${nexus_sprint_core_srcs})
+        target_include_directories(${tgt} PRIVATE ${nexus_sprint_src})
+        target_compile_options(${tgt} PRIVATE ${warnings})
+        set_target_properties(${tgt} PROPERTIES
+            CXX_STANDARD 17
+            CXX_STANDARD_REQUIRED ON
+            CXX_EXTENSIONS OFF)
+    endforeach()
+    add_test(NAME driver_sprint COMMAND nexus_sprint_test)
+    set_tests_properties(driver_sprint PROPERTIES LABELS unit TIMEOUT 120)
+    add_test(NAME driver_sprint_walk COMMAND nexus_sprint_walk)
+    set_tests_properties(driver_sprint_walk PROPERTIES LABELS unit TIMEOUT 120)
+    add_test(NAME driver_sprint_functional COMMAND nexus_sprint_functional_test)
+    set_tests_properties(driver_sprint_functional PROPERTIES
+        WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}/tools/sprint
+        LABELS functional TIMEOUT 240)
 endif()
 
 if(TARGET nexus_tools_tool)

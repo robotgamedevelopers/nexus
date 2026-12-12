@@ -410,7 +410,7 @@ function(tlc_test name module cfg expect)
         list(APPEND defs -DTSWALK=${PROJECT_SOURCE_DIR}/src/tailscale/lifecycle -DGO=${NEXUS_GO_LOCAL} -DSEED=${T_SEED}
              -DSTEPS=${T_STEPS})
     elseif(T_SPRINTWALK)
-        list(APPEND defs -DSPRINTWALK=${PROJECT_SOURCE_DIR}/tools/sprint -DGO=${NEXUS_GO_LOCAL} -DSEED=${T_SEED}
+        list(APPEND defs -DSPRINTWALK=${CMAKE_BINARY_DIR}/nexus-sprint-walk -DSEED=${T_SEED}
              -DSTEPS=${T_STEPS})
     elseif(T_SIGNWALK)
         list(APPEND defs -DSIGNWALK=$<TARGET_FILE:signin_walk> -DSEED=${T_SEED} -DSTEPS=${T_STEPS})
