@@ -30,6 +30,7 @@ name: cache-warm
 on:
   push:
     branches: [main]
+  # Warm the pull request runners ahead of the daily model checks at 09:17 UTC.
   schedule:
     - cron: "41 7 * * *"
   workflow_dispatch:

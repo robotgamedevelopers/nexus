@@ -2,7 +2,7 @@
 # Refuses a time limit anywhere in the nightly (Glenn, 2026-11-21 and 2026-11-30: "nightly builds HAVE NO TIME LIMIT";
 # the only time limit anywhere is the 2 minutes of a pull request's unit and functional CI).
 #
-# In ROOT/.github/workflows/nightly.yml:
+# In ROOT/.github/workflows/nightly.yml and nightly-wide.yml:
 #   - every job that runs steps has `timeout-minutes: 7200` (5 days, the most GitHub allows a self-hosted runner's job;
 #     leaving it out means GitHub's default of 360 minutes, which is a limit);
 #   - no step has `timeout-minutes`, and no run line wraps a command in `timeout`/`gtimeout` or gives ctest
@@ -24,9 +24,10 @@
 set -uo pipefail
 
 check() {
-  local root=$1 f="$1/.github/workflows/nightly.yml" out called name
+  local root=$1 workflow=${2:-nightly.yml} out called name
+  local f="$root/.github/workflows/$workflow"
   if [ ! -f "$f" ]; then echo "::error::no $f"; return 1; fi
-  out=$(awk -v file=".github/workflows/nightly.yml" '
+  out=$(awk -v file=".github/workflows/$workflow" '
     function err(line, msg) { printf "::error file=%s,line=%d::%s\n", file, line, msg; bad = 1 }
     function endstep() {
       if (step_uses ~ /\.github\/actions\/(nexus-build|windows-build)/ && !step_ok)
@@ -91,7 +92,7 @@ check() {
   # the workflows nightly.yml calls: only their `prime` branch is the nightly's
   while IFS= read -r name; do
     called="$root/.github/workflows/$name"
-    if [ ! -f "$called" ]; then echo "::error file=.github/workflows/nightly.yml::calls ./.github/workflows/$name, which does not exist"; rc=1; continue; fi
+    if [ ! -f "$called" ]; then echo "::error file=.github/workflows/$workflow::calls ./.github/workflows/$name, which does not exist"; rc=1; continue; fi
     while IFS=: read -r line text; do
       if ! printf '%s' "$text" | grep -qE '^[[:space:]]*timeout-minutes:[[:space:]]*\$\{\{ inputs\.prime && 7200 \|\| 2 \}\}[[:space:]]*$'; then
         echo "::error file=.github/workflows/$name,line=$line::$text: a job the nightly calls has timeout-minutes \${{ inputs.prime && 7200 || 2 }}: 7200 when the nightly primes, the 2 minutes of a pull request's call otherwise"
@@ -113,9 +114,16 @@ check() {
     fi
   done < <(sed -n 's#^[[:space:]]*uses:[[:space:]]*\./\.github/workflows/\([^[:space:]@]*\).*#\1#p' "$f" | sort -u)
   if [ "$rc" = 0 ]; then
-    echo "nightly.yml has no time limit: $(grep -c '^    timeout-minutes: 7200$' "$f") jobs at 7200 minutes, no step timeout, no timeout wrapper, every configure with NEXUS_TLC_UNCAPPED=ON, and no per-test TIMEOUT under it"
+    echo "$workflow has no time limit: $(grep -c '^    timeout-minutes: 7200$' "$f") job(s) at 7200 minutes, no step timeout, no timeout wrapper, every configure with NEXUS_TLC_UNCAPPED=ON, and no per-test TIMEOUT under it"
   fi
   return "$rc"
+}
+
+check_both() {
+  local failed=0
+  check "$1" nightly.yml || failed=1
+  check "$1" nightly-wide.yml || failed=1
+  return "$failed"
 }
 
 if [ "${1-}" = --selftest ]; then
@@ -148,6 +156,14 @@ called-short|inputs.prime && 7200 || 2
 called-capped|a configure here lacks
 cmake-keeps-timeouts|does not include(cmake/no_test_timeouts.cmake)
 CASES
+  # Both jobs have a short limit. The daily error must not hide the weekly error.
+  if out=$(check_both "$planted/job-short-timeout" 2>&1) ||
+      [[ "$out" != *"file=.github/workflows/nightly.yml,"*"timeout-minutes: 360"* ||
+         "$out" != *"file=.github/workflows/nightly-wide.yml,"*"timeout-minutes: 120"* ]]; then
+    echo "::error title=nightly-no-limit-check self-test::expected both short job limits"; echo "$out"; bad=1
+  else
+    echo "nightly-no-limit-check, both workflows reported their short limits"
+  fi
   exit "$bad"
 fi
-check "${1:-.}"
+check_both "${1:-.}"

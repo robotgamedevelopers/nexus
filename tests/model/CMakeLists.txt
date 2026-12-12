@@ -271,7 +271,7 @@ set_tests_properties(image_clip_unit PROPERTIES LABELS unit TIMEOUT 30)
 # tlc_test(<name> <module> <cfg> <expect> [PROPERTY p] [SEED s STEPS n AIS f] [FAULTY <fault>] [BOARDS b] [CHURN]
 #          [BOARDCHURN]
 #          [SEED s STEPS n WINDOWS w LINKWALK] [SEED s STEPS n SUPWALK] [SEED s STEPS n ACCWALK]
-#          [WORKERS w] [NIGHTLY] [SHARD] [CAP s] [SPLIT P=A+B] [LABEL] [OVERLAY])
+#          [WORKERS w] [NIGHTLY [WIDE]] [SHARD] [CAP s] [SPLIT P=A+B] [LABEL] [OVERLAY])
 # SPLIT P=A+B declares <name>_rest, every property of the cfg but P, and <name>_temporal_1 and _2, A and B in P's place,
 # each with every invariant: the spec defines P as A /\ B, so a large instance's temporal property runs in parts beside
 # the rest (tlc.cmake says why).
@@ -283,6 +283,7 @@ set_tests_properties(image_clip_unit PROPERTIES LABELS unit TIMEOUT 30)
 # not (it runs `ctest -L '^model$'`). Its TLC run is capped at 300 s, not 60: see the instances below. CAP s caps it at
 # s instead, nightly or not; a per-commit cap stays well inside the CI job's 2 minutes (.github/workflows/ci.yml, the
 # model shards, says how the per-commit caps and worker counts were measured).
+# WIDE keeps model_nightly and adds model_wide so the multi-day checks can finish on their own schedule.
 # The caps apply to a local run alone: the nightly, the one place these checks run in CI, configures
 # NEXUS_TLC_UNCAPPED, which drops every cap and ctest timeout (CMakeLists.txt).
 # With SEED, the walk is trace_walk (the window's model, AIS ais); with LINKWALK, it is tests/sync's link_walk
@@ -332,7 +333,7 @@ function(tlc_test name module cfg expect)
     if(NOT NEXUS_SERVER_PARTS)
         return()
     endif()
-    set(options GOALTRACE ENROLLCANCELTRACE LOGINPREPTRACE SERVICETRACE PICKERTRACE PLUGINTRACE BOARDCHURN CHURN REPORTS SWAPS COMPACTIONS NIGHTLY LINKWALK LABEL OVERLAY LOCKWALK IOSLOCKWALK WATCHWALK GLIDEWALK PANWALK MENUWALK SESSIONMENUWALK SUPWALK PASSWALK ACCWALK
+    set(options GOALTRACE ENROLLCANCELTRACE LOGINPREPTRACE SERVICETRACE PICKERTRACE PLUGINTRACE BOARDCHURN CHURN REPORTS SWAPS COMPACTIONS NIGHTLY WIDE LINKWALK LABEL OVERLAY LOCKWALK IOSLOCKWALK WATCHWALK GLIDEWALK PANWALK MENUWALK SESSIONMENUWALK SUPWALK PASSWALK ACCWALK
         SECWALK SIGNWALK PASTEWALK RECONNECTWALK RELAYWALK DRIVERWALK DRIVERTESTS AGENTSWALK STRIPWALK SHARD TSWALK SPRINTWALK CONFIGWALK NODEADLOCK BUSDELIVERYTRACE BUSPEERTRACE
         IMAGEWALK ATTACHWALK ATTENTIONWALK PYWALK READYWALK)
     set(one_value CREDITMODE PROPERTY SEED STEPS AIS BOARDS WINDOWS FAULTY WORKERS CAP SPLIT SPLITMODE TEMPORALCFG
@@ -377,6 +378,9 @@ function(tlc_test name module cfg expect)
            OR DEFINED T_DATA OR DEFINED T_NODEWALK)
             set(T_WORKERS 1)
         endif()
+    endif()
+    if(T_WIDE AND NOT T_NIGHTLY)
+        message(FATAL_ERROR "tlc_test(${name}) requires NIGHTLY with WIDE")
     endif()
     set(label model)
     set(cap 60)
@@ -550,6 +554,9 @@ function(tlc_test name module cfg expect)
     add_test(NAME ${name} COMMAND ${CMAKE_COMMAND} ${defs} -P ${tlc_script})
     nexus_tlc_processors(${T_WORKERS} processors)
     set_tests_properties(${name} PROPERTIES LABELS ${label} ${ctest_timeout} PROCESSORS ${processors})
+    if(T_WIDE)
+        set_property(TEST ${name} APPEND PROPERTY LABELS model_wide)
+    endif()
 endfunction()
 
 tlc_test(tlc_bus_delivery_spec BusDelivery BusDelivery.cfg pass)

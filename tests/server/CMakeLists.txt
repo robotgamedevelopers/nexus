@@ -475,9 +475,9 @@ tlc_test(tlc_supervisor_ai_unknown_live MCSupervisor MCSupervisorAIUnknown.cfg p
 # (tlc_supervisor_trace_ais_*).
 tlc_test(tlc_supervisor_ai_restart MCSupervisor MCSupervisorAIRestart.cfg pass WORKERS 8 NIGHTLY CAP 900)
 tlc_test(tlc_supervisor_queue MCSupervisor MCSupervisorQueue.cfg pass WORKERS 4 NIGHTLY)
-tlc_test(tlc_supervisor_wide MCSupervisor MCSupervisorWide.cfg pass WORKERS 8 NIGHTLY CAP 900)
-tlc_test(tlc_supervisor_switch_wide MCSupervisor MCSupervisorSwitchWide.cfg pass WORKERS 8 NIGHTLY CAP 900)
-tlc_test(tlc_supervisor_place_wide MCSupervisor MCSupervisorPlaceWide.cfg pass WORKERS 8 NIGHTLY CAP 900)
+tlc_test(tlc_supervisor_wide MCSupervisor MCSupervisorWide.cfg pass WORKERS 8 NIGHTLY WIDE CAP 900)
+tlc_test(tlc_supervisor_switch_wide MCSupervisor MCSupervisorSwitchWide.cfg pass WORKERS 8 NIGHTLY WIDE CAP 900)
+tlc_test(tlc_supervisor_place_wide MCSupervisor MCSupervisorPlaceWide.cfg pass WORKERS 8 NIGHTLY WIDE CAP 900)
 
 # Reversed witnesses: each broken variant must be rejected by the property named.
 tlc_test(tlc_supervisor_witness_resend_after_cut WSupResendAfterCut WSupResendAfterCut.cfg invariant PROPERTY AtMostOnce)

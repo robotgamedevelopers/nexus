@@ -108,7 +108,7 @@ By hand only while parked (below): `windows` (Windows), `ios.yml`'s `ios-device`
 Nightly (`nightly.yml`), with `-L '^tier_nightly$'`:
 
 - `macos-debug`, `linux-nightly` and `windows-nightly`: the same configurations. They leave out the model checks, the Claude driver's conformance and the tests that time the real clock, which have their own jobs:
-  - the `model*` jobs: `model`, every shard of `.github/model-shards.txt` (label `model`) with no time limit; `model-large`, the largest instances (label `model_nightly`); `model-window`, the tab-label and account-picker traces, whose walks need the window's logic, on macOS; `core-models-v2`, nexus 2 core's checks (core/models), checked out from the v2 branch, since a schedule fires only from main;
+  - the `model*` jobs: `model`, every shard of `.github/model-shards.txt` (label `model`) with no time limit; `model-large`, the large instances with label `model_nightly` excluding `model_wide`; `model-window`, the tab-label and account-picker traces, whose walks need the window's logic, on macOS; `core-models-v2`, nexus 2 core's checks (core/models), checked out from the v2 branch, since a schedule fires only from main;
   - `claude-driver-macos` and `claude-driver-linux`;
   - `frame-budget`, `macos-release` and `server-lock`;
   - `watch-speech`: the watch's speech test, on the fleet Mac.
@@ -119,6 +119,10 @@ Nightly (`nightly.yml`), with `-L '^tier_nightly$'`:
 - The nightly also runs configurations a pull request does not build: the Release build with LTO, the sanitizers, WSL2, the token walls, and the Tailscale shim's functional tests and Windows build.
 - `python-native`: the Python tests that need a vendor's CLI on a real Mac (`.github/python-vendor-tests.txt`), on the fleet Mac; the ones that need agy, grok or Muse run in no job, as no CI machine carries those harnesses (`.github/python-no-runner-tests.txt`); the ones that need a Mac and no CLI (`.github/python-mac-tests.txt`) run on every pull request in `python-macos`. `.github/python-tests.py` holds them to the same rule as ctest: a skip fails the run.
 - By hand, the nightly runs every job, or only the ones its `only` input names: `gh workflow run nightly.yml --ref main -f only=python-native` proves a fix to one job without starting the rest.
+
+The three multi-day supervisor checks also carry the `model_wide` label. [nightly-wide.yml](../.github/workflows/nightly-wide.yml) requests them on Saturdays at 23:37 UTC on a `tlc-large` runner with a separate concurrency group. Each check reserves eight cores. A new schedule leaves the active run alone and can replace a waiting run.
+
+The single `tlc-large` runner also serves the daily 09:17 UTC job. The Saturday offset allows its estimated 14 hours plus 20 minutes. A single supervisor check has taken over 46 hours, so requesting the wide job every day would demand more than the runner can provide. Weekly scheduling reduces demand. It cannot reserve the next day’s slot. While the wide job runs, later daily jobs can still queue, and a newer daily schedule can replace a waiting one. Use `gh workflow run nightly-wide.yml --ref main` to request these three checks separately.
 
 Every ctest call goes through `.github/ctest.sh` (`ctest.ps1` on Windows). It fails a skipped or disabled test and a selection of no tests.
 

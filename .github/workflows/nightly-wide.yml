@@ -1,0 +1,56 @@
+# These three eight-worker checks can take days. A newer scheduled run can
+# replace a waiting run, but the running checks keep their runner until they finish.
+name: nightly-wide
+
+on:
+  schedule:
+    # One tlc-large runner serves both workflows. Give Saturday's 09:17 UTC job
+    # its estimated 14 hours plus 20 minutes before requesting the weekly run.
+    # Two eight-core checks can run together. The longest took 46.6 hours
+    # alone and may take longer under contention. Sunday's model-large waits.
+    # GitHub cancels self-hosted jobs queued for 24 hours, so one or two daily
+    # results per week may be lost. Check actual queue and run times after rollout.
+    - cron: "37 23 * * 6"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.event_name == 'schedule' && 'nightly-wide-schedule' || format('nightly-wide-{0}', github.run_id) }}
+  cancel-in-progress: false
+
+jobs:
+  model-wide:
+    runs-on: [self-hosted, nexus-nightly, Linux, X64, tlc-large]
+    timeout-minutes: 7200
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          submodules: recursive
+      - name: Prepare the pinned TLC jar
+        shell: bash
+        run: |
+          set -euo pipefail
+          java="$HOME/sdk/bin/java"
+          [ -x "$java" ] || { echo "::error::no $java on $(hostname -s): the fleet's sdk-toolchain installs the JDK"; exit 1; }
+          "$java" -version
+          dirname "$java" >> "$GITHUB_PATH"
+          jar="$RUNNER_TEMP/tla2tools.jar"
+          curl -fsSL --retry 3 https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar -o "$jar"
+          echo "$(cut -d' ' -f1 .github/tla2tools.sha256)  $jar" | sha256sum -c -
+          echo "TLA2TOOLS_JAR=$jar" >> "$GITHUB_ENV"
+      - name: Prax's download cache, one per runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          downloads="$HOME/.cache/nexus-ci/$RUNNER_NAME/prax-downloads"
+          mkdir -p "$downloads"
+          echo "PR_DOWNLOAD_DIR=$downloads" >> "$GITHUB_ENV"
+      # Without the link's transport (mosh), which no check program uses.
+      - name: Configure (Release)
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DNEXUS_LINK=OFF -DNEXUS_TLC_UNCAPPED=ON
+      # These specification checks read TLA files only. No executable walks are needed.
+      - name: Check the three multi-day supervisor instances
+        run: bash .github/ctest.sh --test-dir build -L '^model_wide$' -j "$(nproc)" --output-on-failure
