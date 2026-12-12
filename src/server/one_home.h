@@ -83,6 +83,15 @@ std::vector<std::string> showHomes(const accounts::Registry& registry, const std
                                    const std::string& machine, const std::string& ai,
                                    const std::function<std::string(const std::string&)>& doneText);
 
+// Adds line (one line, no line break) to home/.git/info/exclude, after what is there, unless it is there already.
+// The AI can write its own .git, so nothing on that path is followed: home/.git and .git/info are opened as directories
+// with O_NOFOLLOW (info is made, 0755, when missing), the exclude file with O_NOFOLLOW, each refused when it is a
+// link, not what it should be, or not owned by this process's user. The new text goes to a fresh file in .git/info and
+// is renamed over the exclude file, so a link put there between the read and the write is replaced, never written
+// through. True when the line is there after (or home has no .git, a home that is not a checkout); false, with why,
+// when refused or failed, having written nothing outside .git/info.
+bool addExcludeLine(const std::string& home, const std::string& line, std::string* why);
+
 // nexus-server home plan|make <ai> [--repo <url>] [--old <dir>]... | moved <ai> <dir> | show [<ai>], on the machine
 // named machine (the server's, serverMachine).
 int homeCommand(const Paths& paths, const std::vector<std::string>& args, const std::string& machine);
