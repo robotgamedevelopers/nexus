@@ -156,9 +156,19 @@ func TestSeccompFilter(t *testing.T) {
 func TestFilterNames(t *testing.T) {
 	t.Parallel()
 	_, open := buildFilter(archTable["amd64"], filterOpts{})
-	assert.Equal(t, []string{"kill: another architecture's syscall (i386, x32 compat)", "kill: an x32 syscall number",
-		"eperm: ptrace", "eperm: io_uring_setup, io_uring_enter, io_uring_register", "eperm: socket(AF_UNIX)",
-		"eperm: socketpair(AF_UNIX) unless SOCK_STREAM", "allow: everything else"}, open, "AF_UNIX is refused under every set of flags")
+	assert.Equal(t, []string{
+		"kill: another architecture's syscall (i386, x32 compat)",
+		"kill: an x32 syscall number",
+		"eperm: ptrace",
+		"eperm: io_uring_setup, io_uring_enter, io_uring_register",
+		"eperm: SysV IPC (shmget, shmat, shmctl, msgget, msgsnd, msgrcv, msgctl, semget, semop, semtimedop, semctl)",
+		"eperm: kernel keyrings (add_key, request_key, keyctl)",
+		"eperm: cross-process memory/fd (process_vm_readv, process_vm_writev, pidfd_open, pidfd_getfd)",
+		"eperm: namespace/kernel surface (unshare, setns, userfaultfd, bpf)",
+		"eperm: socket(AF_UNIX)",
+		"eperm: socketpair(AF_UNIX) unless SOCK_STREAM",
+		"allow: everything else",
+	}, open, "AF_UNIX is refused under every set of flags")
 	_, closed := buildFilter(archTable["amd64"], filterOpts{net: netClosed})
 	assert.Contains(t, closed, "eperm: socket(AF_UNIX)")
 	assert.Contains(t, closed, "eperm: socket of every family but AF_UNIX and AF_NETLINK (no TCP, UDP, raw or packet socket)")
@@ -216,4 +226,42 @@ func TestSeccompFilterNetTCP(t *testing.T) {
 	}
 	assert.Equal(t, filterOpts{net: netTCPPorts}, filterOptsOf(&wall{netTCP: []uint16{443}}))
 	assert.Equal(t, filterOpts{net: netTCPPorts, listen: true}, filterOptsOf(&wall{netTCP: []uint16{443}, netEphemeral: true}))
+}
+
+// TestSeccompFilterBlocksIPCKernelSurface verifies that SysV IPC, kernel keyrings,
+// cross-process memory/FD syscalls, and unshare/setns/userfaultfd/bpf return EPERM
+// on both amd64 and arm64 under every netRule mode.
+func TestSeccompFilterBlocksIPCKernelSurface(t *testing.T) {
+	t.Parallel()
+	blockedByArch := map[string][]struct {
+		name string
+		nr   uint32
+	}{
+		"amd64": {
+			{"shmget", 29}, {"shmat", 30}, {"shmctl", 31},
+			{"msgget", 68}, {"msgsnd", 69}, {"msgrcv", 70}, {"msgctl", 71},
+			{"semget", 64}, {"semop", 65}, {"semtimedop", 220}, {"semctl", 66},
+			{"add_key", 248}, {"request_key", 249}, {"keyctl", 250},
+			{"process_vm_readv", 310}, {"process_vm_writev", 311}, {"pidfd_open", 434}, {"pidfd_getfd", 438},
+			{"unshare", 272}, {"setns", 308}, {"userfaultfd", 323}, {"bpf", 321},
+		},
+		"arm64": {
+			{"shmget", 194}, {"shmat", 196}, {"shmctl", 195},
+			{"msgget", 186}, {"msgsnd", 189}, {"msgrcv", 188}, {"msgctl", 187},
+			{"semget", 190}, {"semop", 193}, {"semtimedop", 192}, {"semctl", 191},
+			{"add_key", 217}, {"request_key", 218}, {"keyctl", 219},
+			{"process_vm_readv", 270}, {"process_vm_writev", 271}, {"pidfd_open", 434}, {"pidfd_getfd", 438},
+			{"unshare", 97}, {"setns", 268}, {"userfaultfd", 282}, {"bpf", 280},
+		},
+	}
+	for goarch, cases := range blockedByArch {
+		arch := archTable[goarch]
+		for i, o := range allOpts {
+			prog, _ := buildFilter(arch, o)
+			for _, tc := range cases {
+				assert.Equal(t, uint32(E), verdict(t, prog, data{arch: arch.audit, nr: tc.nr}),
+					"%s %s (nr=%d) under %s must return EPERM", goarch, tc.name, tc.nr, optsNames[i])
+			}
+		}
+	}
 }
