@@ -2,6 +2,7 @@
 // for Engine Layer A5 (app/wall/). Every refusal, command floor rule, Vault EnvArgvGuard, SSH stand-in/strip,
 // push-guard, egress allow-list, sibling isolation, and OS kernel deny/allow is exercised on live processes.
 #include <algorithm>
+#include <array>
 #include <cerrno>
 #include <cstdio>
 #include <cstring>
@@ -14,6 +15,7 @@
 
 #include "check.h"
 #include "internal.h"
+#include "seccomp_eval.h"
 #include "wall.h"
 
 #if !defined(_WIN32)
@@ -492,6 +494,105 @@ void test_secret_guard_and_policy_refusals(const std::string& base) {
 
 // PR #1270 review (walled drivers had no network): net_egress_tcp, v1's --net-tcp, and deny_write, v1's
 // --deny-write (macOS only; the Linux wall refuses it), in the planner, on fake Linux and macOS hosts (no kernel, no sockets).
+// Interpret the generated filter with synthetic Linux ABI inputs, on either host architecture.
+void test_seccomp_policy(const std::string& base) {
+    struct Abi {
+        CpuArch arch;
+        const char* name;
+        std::uint32_t audit;
+        std::uint32_t clone, unshare, setns, mount, userfaultfd, bpf, perf_event_open, keyctl, add_key;
+        std::uint32_t ioctl, read, execve, socket;
+    };
+    // Linux x86-64 and AArch64 syscall tables. These expectations are independent of the planner.
+    constexpr Abi abis[] = {
+        {CpuArch::x86_64, "x86_64", 0xc000003eu, 56, 272, 308, 165, 323, 321, 298, 250, 248, 16, 0, 59, 41},
+        {CpuArch::arm64, "arm64", 0xc00000b7u, 220, 97, 268, 40, 282, 280, 241, 219, 217, 29, 63, 221, 198},
+    };
+    struct Mode {
+        const char* name;
+        bool net_deny, no_ssh, loopback, egress, tcp, udp;
+    };
+    constexpr Mode modes[] = {
+        {"closed", true, true, false, false, false, false},
+        {"loopback TCP", true, true, true, false, true, false},
+        {"TCP egress with UDP", true, true, false, true, true, true},
+        {"open with no SSH", false, true, false, false, true, true},
+        {"open", false, false, false, false, true, true},
+    };
+    constexpr std::uint32_t allow = 0x7fff0000u;
+    constexpr std::uint32_t eperm = 0x00050001u;  // Linux EPERM = 1.
+    constexpr std::uint32_t enosys = 0x00050026u;  // Linux ENOSYS = 38.
+    constexpr std::uint32_t clone3 = 435;
+    constexpr std::uint64_t new_user = 0x10000000u;  // CLONE_NEWUSER
+    constexpr std::uint64_t sigchld = 17;
+    constexpr std::uint64_t tiocsti = 0x5412;
+    constexpr std::uint64_t tioclinux = 0x541c;
+    constexpr std::uint64_t tiocgwinsz = 0x5413;
+
+    WallPolicySpec spec;
+    spec.login_home = base;
+    spec.ai_home = base + "/ai";
+    spec.tmp_dir = spec.ai_home + "/tmp";
+    spec.cwd = spec.ai_home;
+    spec.preflight_command = false;
+    spec.argv = {"/bin/sh"};
+    fs::create_directories(spec.tmp_dir);
+
+    HostCapabilities host;
+    host.os = TargetOS::linux_os;
+    host.landlock_available = true;
+    host.landlock_abi = 8;
+    host.seccomp_available = true;
+
+    for (const Abi& abi : abis) {
+        host.arch = abi.arch;
+        for (const Mode& mode : modes) {
+            // AI seats always have no_ssh. Exercise the unrestricted network mode with a walled admin.
+            spec.role = mode.no_ssh ? SeatRole::ai : SeatRole::admin;
+            spec.net_deny = mode.net_deny;
+            spec.no_ssh = mode.no_ssh;
+            spec.net_allow = mode.loopback ? std::vector<std::string>{"127.0.0.1:8080"} : std::vector<std::string>{};
+            spec.net_egress_tcp = mode.egress ? std::vector<std::uint16_t>{443} : std::vector<std::uint16_t>{};
+
+            const WallPlan plan = build_plan(spec, host);
+            const auto& filter = plan.linux_plan.seccomp_program;
+            const std::string context = std::string(abi.name) + ", " + mode.name;
+            CHECK_DETAIL(plan.ok() && !filter.empty(), context);
+            if (!plan.ok() || filter.empty()) continue;
+            CHECK_DETAIL(plan.no_ssh == mode.no_ssh, context);
+            auto expect = [&](const char* name, std::uint32_t nr, std::uint32_t expected,
+                              std::array<std::uint64_t, 6> args = {}) {
+                const wall_check::SeccompData data{nr, abi.audit, 0, args};
+                const auto actual = wall_check::run_seccomp(filter, data);
+                CHECK_DETAIL(actual && *actual == expected,
+                             context + ", " + name + ": expected " + std::to_string(expected) + ", got " +
+                                 (actual ? std::to_string(*actual) : "invalid filter"));
+            };
+
+            expect("clone3 fallback", clone3, enosys);
+            expect("clone with CLONE_NEWUSER", abi.clone, eperm, {new_user | sigchld});
+            expect("ordinary clone", abi.clone, allow, {sigchld});
+            expect("unshare with CLONE_NEWUSER", abi.unshare, eperm, {new_user});
+            expect("unshare without CLONE_NEWUSER", abi.unshare, allow);
+            expect("setns", abi.setns, eperm);
+            expect("mount", abi.mount, eperm);
+            expect("userfaultfd", abi.userfaultfd, eperm);
+            expect("bpf", abi.bpf, eperm);
+            expect("perf_event_open", abi.perf_event_open, eperm);
+            expect("keyctl", abi.keyctl, eperm);
+            expect("add_key", abi.add_key, eperm);
+            expect("TIOCSTI", abi.ioctl, eperm, {1, tiocsti});
+            expect("TIOCLINUX", abi.ioctl, eperm, {1, tioclinux});
+            expect("TIOCGWINSZ", abi.ioctl, allow, {1, tiocgwinsz});
+            expect("read", abi.read, allow);
+            expect("execve", abi.execve, allow);
+            expect("INET TCP socket", abi.socket, mode.tcp ? allow : eperm, {2, 1, 6});
+            expect("INET UDP socket", abi.socket, mode.udp ? allow : eperm, {2, 2, 17});
+            expect("INET MPTCP socket", abi.socket, mode.no_ssh ? eperm : allow, {2, 1, 262});
+        }
+    }
+}
+
 void test_egress_ports_and_deny_write_plans(const std::string& base) {
     std::printf("-- egress ports (--net-tcp) and deny_write (--deny-write, macOS) in the planner\n");
     const std::string login_home = base + "/eg_alice";
@@ -930,6 +1031,14 @@ int main(int argc, char** argv) {
     int probe = probe_child_main(argc, argv);
     if (probe >= 0) return probe;
 
+    if (argc == 2 && std::strcmp(argv[1], "--seccomp-policy-only") == 0) {
+        const std::string base = fs::absolute("wall_test_seccomp_root").generic_string();
+        fs::remove_all(base);
+        test_seccomp_policy(base);
+        fs::remove_all(base);
+        return wall_check::finish("wall seccomp policy");
+    }
+
     const std::string base = fs::absolute("wall_test_root").generic_string();
     fs::remove_all(base);
     fs::create_directories(base);
@@ -937,6 +1046,7 @@ int main(int argc, char** argv) {
     test_wall_floor_and_command_preflight(base);
     test_secret_guard_and_policy_refusals(base);
     test_egress_ports_and_deny_write_plans(base);
+    test_seccomp_policy(base + "/seccomp");
     const std::string live_base = "/tmp/nexus-wall-live-" + std::to_string(
 #if !defined(_WIN32)
         static_cast<long>(::getpid())

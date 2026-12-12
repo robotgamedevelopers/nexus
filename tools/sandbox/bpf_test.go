@@ -106,6 +106,21 @@ func TestSeccompFilter(t *testing.T) {
 			{"io_uring_setup", data{arch: arch.audit, nr: arch.uringSetup}, [3]uint32{E, E, E}},
 			{"io_uring_enter", data{arch: arch.audit, nr: arch.uringEnter}, [3]uint32{E, E, E}},
 			{"io_uring_register", data{arch: arch.audit, nr: arch.uringRegister}, [3]uint32{E, E, E}},
+			{"clone with CLONE_NEWUSER", data{arch: arch.audit, nr: arch.clone, arg0: cloneNewUser | 17}, [3]uint32{E, E, E}},
+			{"ordinary clone", data{arch: arch.audit, nr: arch.clone, arg0: 17, arg1: cloneNewUser}, [3]uint32{A, A, A}},
+			{"clone3 fallback", data{arch: arch.audit, nr: arch.clone3}, [3]uint32{secRetErrnoENOSYS, secRetErrnoENOSYS, secRetErrnoENOSYS}},
+			{"unshare with CLONE_NEWUSER", data{arch: arch.audit, nr: arch.unshare, arg0: cloneNewUser | 0x400}, [3]uint32{E, E, E}},
+			{"unshare without CLONE_NEWUSER", data{arch: arch.audit, nr: arch.unshare, arg0: 0x400}, [3]uint32{A, A, A}},
+			{"setns", data{arch: arch.audit, nr: arch.setns}, [3]uint32{E, E, E}},
+			{"mount", data{arch: arch.audit, nr: arch.mount}, [3]uint32{E, E, E}},
+			{"userfaultfd", data{arch: arch.audit, nr: arch.userfaultfd}, [3]uint32{E, E, E}},
+			{"bpf", data{arch: arch.audit, nr: arch.bpf}, [3]uint32{E, E, E}},
+			{"perf_event_open", data{arch: arch.audit, nr: arch.perfEventOpen}, [3]uint32{E, E, E}},
+			{"keyctl", data{arch: arch.audit, nr: arch.keyctl}, [3]uint32{E, E, E}},
+			{"add_key", data{arch: arch.audit, nr: arch.addKey}, [3]uint32{E, E, E}},
+			{"ioctl TIOCSTI", data{arch: arch.audit, nr: arch.ioctl, arg1: tiocsti}, [3]uint32{E, E, E}},
+			{"ioctl TIOCLINUX", data{arch: arch.audit, nr: arch.ioctl, arg1: tioclinux}, [3]uint32{E, E, E}},
+			{"ioctl TIOCGWINSZ", data{arch: arch.audit, nr: arch.ioctl, arg0: tiocsti, arg1: 0x5413}, [3]uint32{A, A, A}},
 
 			{"socket unix stream", sock(afUnix, sockStream, 0), [3]uint32{E, E, E}},
 			{"socket unix dgram", sock(afUnix, sockDgram, 0), [3]uint32{E, E, E}},
@@ -157,7 +172,10 @@ func TestFilterNames(t *testing.T) {
 	t.Parallel()
 	_, open := buildFilter(archTable["amd64"], filterOpts{})
 	assert.Equal(t, []string{"kill: another architecture's syscall (i386, x32 compat)", "kill: an x32 syscall number",
-		"eperm: ptrace", "eperm: io_uring_setup, io_uring_enter, io_uring_register", "eperm: socket(AF_UNIX)",
+		"eperm: ptrace", "eperm: io_uring_setup, io_uring_enter, io_uring_register",
+		"eperm: setns, mount, userfaultfd, bpf, perf_event_open, keyctl, add_key",
+		"eperm: clone, unshare with CLONE_NEWUSER", "enosys: clone3 (libc falls back to clone)",
+		"eperm: ioctl with TIOCSTI or TIOCLINUX", "eperm: socket(AF_UNIX)",
 		"eperm: socketpair(AF_UNIX) unless SOCK_STREAM", "allow: everything else"}, open, "AF_UNIX is refused under every set of flags")
 	_, closed := buildFilter(archTable["amd64"], filterOpts{net: netClosed})
 	assert.Contains(t, closed, "eperm: socket(AF_UNIX)")
