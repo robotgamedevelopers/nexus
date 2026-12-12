@@ -4,6 +4,20 @@ Edit `policy/rules/config.json` and the Starlark modules in your fork. This is t
 change the profile and keep the change in git. The client renders the validated result of `client/window.star`;
 `server/conversation.star` owns command presentation. No settings screen or C++ edit is needed for these choices.
 
+## Tab kinds on this machine
+
+Ask your AI to set `tab_kinds.terminal` to `false` with `nexus_ui` to hide terminal tabs here.
+To set a default for every client, put `"tab_kinds": {"terminal": false}` in the server's client profile
+(`policy/rules/config.json`). A machine can override individual entries. Registered plug-ins use their
+`tab_types` id in place of `terminal`. Each optional kind defaults to enabled.
+
+This hides whole strips from the header, phone menu and tab keys and disables opening new tabs of
+that kind. A mixed strip stays visible while it contains any enabled kind. If every open tab would
+disappear, the window keeps showing them. Otherwise, hiding the selected strip selects the first
+visible tab. Existing shells keep running and drafts stay in their tabs. Set the entry to `true`
+to see them again. AI and dashboard tabs stay visible. Command-1 selects the Sprint dashboard
+when present and the first tab when there is no dashboard.
+
 ## Changing the UI live
 
 A change of how nexus looks is one policy edit and one command, live in the running window at its next frame: no

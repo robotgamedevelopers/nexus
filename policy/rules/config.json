@@ -283,6 +283,7 @@
     },
     "tab": "select"
   },
+  "tab_kinds": {"ai": true, "dashboard": true, "terminal": true},
   "tab_labels": {
     "sprint": "Dashboard"
   },

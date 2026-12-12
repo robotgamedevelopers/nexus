@@ -1154,6 +1154,17 @@ bool readSurface(const PrJson* doc, AccountSurface& surface, std::string* why = 
             !readFlag(doc, 0, {"draft_commands_only", 19}, surface.draftCommandsOnly) ||
             !readFlag(doc, 0, {"focus_prompt", 12}, surface.focusPrompt) ||
             !readFlag(doc, 0, {"voice_mic", 9}, surface.voiceMic)) return fail();
+    whereIs("show_terminals");
+    if (!readFlag(doc, 0, {"show_terminals", 14}, surface.showTerminals)) return fail();
+    const auto hidden = prJsonMember(doc, 0, {"hidden_tab_groups", 17}); whereIs("hidden_tab_groups");
+    if (hidden != kPrJsonMissing) {
+        if (prJsonKind(doc, hidden) != PrJsonKind_Array || prJsonCount(doc, hidden) > 256) return fail();
+        for (uint32_t i = 0; i < prJsonCount(doc, hidden); ++i) {
+            const auto group = stringAt(doc, prJsonElement(doc, hidden, i));
+            if (!groupName(group)) return fail();
+            surface.hiddenTabGroups.emplace(group);
+        }
+    }
     const auto names = prJsonMember(doc, 0, {"voice_names", 11}); whereIs("voice_names");
     if (names != kPrJsonMissing) {
         if (prJsonKind(doc, names) != PrJsonKind_Object || prJsonCount(doc, names) > 256) return fail();

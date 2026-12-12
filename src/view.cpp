@@ -2278,7 +2278,11 @@ struct Builder {
         const bool exchanges = std::any_of(view.windowApp.groups.begin(), view.windowApp.groups.end(),
             [](const TabGroup& group) { return !group.acceptsFrom.empty(); });
         if (const PrUiPayload* dragging = prUiDragging(ui)) view.draggingTab = dragging->value;
-        const bool many = model.tab_count() && model.tab(0).group != model.tab(model.tab_count() - 1).group;
+        const auto& hidden = view.windowApp.surface.hiddenTabGroups;
+        std::size_t beginVisible = 0, endVisible = model.tab_count();
+        while (beginVisible < endVisible && hidden.count(model.tab(beginVisible).group)) ++beginVisible;
+        while (endVisible > beginVisible && hidden.count(model.tab(endVisible - 1).group)) --endVisible;
+        const bool many = beginVisible < endVisible && model.tab(beginVisible).group != model.tab(endVisible - 1).group;
         const bool clock = !view.windowApp.surface.clockText.empty();
         const float height = look.tabs.height * k() + look.ui.strip_border_height;
         const auto notch = view.headerNotch;
@@ -2298,10 +2302,10 @@ struct Builder {
         }
         // The + after the last tab, where a window has no Command-T to hand (the iPad's, newTerminalButton): a new
         // terminal, while one can be opened. It shares a row with the strips.
-        const bool plus = view.newTerminalButton && view.terminals != nullptr && view.terminals->available();
+        const bool plus = view.windowApp.surface.showTerminals && view.newTerminalButton && view.terminals != nullptr && view.terminals->available();
         // The tabs share one horizontal scrollport, even without a notch. A fixed first group or the
         // terminal button must never push another group past the clock or widen the window.
-        const bool hasStrip = model.tab_count() || plus;
+        const bool hasStrip = beginVisible < endVisible || plus;
         const PrLayoutNode row = hasStrip || clock || obstructed ? element(window, Part::StripRow) : window;
         if (lanes)
             prKitPlace(kit, row, {.height = prKitPx(std::max(height, notch.bottom)), .flex = PrKitFlex_Fixed});
@@ -2322,7 +2326,7 @@ struct Builder {
             prLayoutTreeFrameSetStyle(tree, tabsParent, prLayoutStyleIntern(tree, &record));
         }
         HeaderSpan span;
-        for (std::size_t first = 0; first < model.tab_count();) {
+        for (std::size_t first = beginVisible; first < endVisible;) {
             const auto& group = model.tab(first).group;
             auto end = first + 1;
             bool extensions = model.tab(first).kind == TabKind::Extension;
@@ -2330,13 +2334,17 @@ struct Builder {
                 extensions = extensions && model.tab(end).kind == TabKind::Extension;
                 ++end;
             }
+            if (hidden.count(group)) {
+                first = end;
+                continue;
+            }
             auto& tabs = view.groupStrips[group];
             if (!tabs) tabs.reset(prKitTabsCreate());
             if (many && extensions) {
                 caption(tabsParent, group, textStyle(PrKitTextRole_BodySmall, kStatusTone));
                 if (first <= model.active()) span.measured = false;
             }
-            strip(tabsParent, tabs.get(), first, end, group, exchanges, !plus && end == model.tab_count(), span);
+            strip(tabsParent, tabs.get(), first, end, group, exchanges, !plus && end == endVisible, span);
             first = end;
         }
         if (plus) {
@@ -2405,7 +2413,7 @@ struct Builder {
             }
             prKitPlace(kit, node, place);
         }
-        if (model.tab_count()) {
+        if (model.tab_count() && view.tabNodes[model.active()] != kPrLayoutNodeNone) {
             const auto selected = kitId(model.tab(model.active()));
             const float width = laneWidth / k();
             const bool changed = selected != view.revealedHeaderTab || width != view.revealedHeaderWidth ||
@@ -8825,6 +8833,17 @@ struct Builder {
             if (view.restoreTabLayout) view.restoreTabLayout();
             describe();
         }
+        // A layer edit or a restored selection can point into a hidden strip.
+        // Use normal selection so board preparation and the prompt follow it.
+        const auto& hidden = view.windowApp.surface.hiddenTabGroups;
+        if (model.tab_count() && hidden.count(model.tab(model.active()).group)) {
+            for (std::size_t i = 0; i < model.tab_count(); ++i) {
+                if (hidden.count(model.tab(i).group)) continue;
+                select(i);
+                describe();
+                break;
+            }
+        }
     }
 
     // Enter on a focused AI selection: the selection goes into the draft as a quote (quoteForPrompt) at the prompt's
@@ -8841,7 +8860,7 @@ struct Builder {
     // A new terminal tab, at the end of the terminals, with its shell (Command-T, the strip's + on iOS, the phone's New
     // terminal row); a shell that cannot start takes its tab away again, having said why.
     void openTerminal() {
-        if (!view.terminals) return;
+        if (!view.terminals || !view.windowApp.surface.showTerminals) return;
         const auto id = model.add_terminal();
         HitchScope scope(view.hitch, Phase::TerminalTab, std::uint32_t(id));
         if (!view.terminals->open(id))
@@ -8925,7 +8944,7 @@ struct Builder {
     // a new id, the shell rekeyed to it: Model's add_terminal and move_tab, which Window.tla models). One whose shell
     // can no longer come back (it ended, or the server restarted) is ended and the next is tried; none kept, nothing.
     void reopenTerminal() {
-        if (!view.terminals) return;
+        if (!view.terminals || !view.windowApp.surface.showTerminals) return;
         while (auto c = view.closedTerminals.takeNewest()) {
             HitchScope scope(view.hitch, Phase::TerminalTab, std::uint32_t(c->id));
             if (view.terminals->ended(c->id) || !view.terminals->reopenable(c->id)) {

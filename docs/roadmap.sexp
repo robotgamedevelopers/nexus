@@ -1244,7 +1244,9 @@
   (:id "t-ai-default-names" :type :task :title "Default names by harness product; the setting-up AI's own name through setup --name" :state :done
    :evidence ("src/accounts/product_names.h kProducts" "tests/sync/sync_test.cpp: primary_tab_named_for_its_harness_or_its_ai" "tests/accounts: accounts_unit_hub_unnamed_ais, accounts_unit_hub_primary_name" "tests/server/setup_test.cpp: setup_unit_name" "tests/window/test_input.cpp: primaryChatUsesTheOrdinaryComposer, the sign-in card's \"Please sign in to ChatGPT\"" "tests/server/setup_functional.cpp: setup_functional_docs (About you)"))
   (:id "t-ai-rename" :type :task :title "Rename an AI as one change: sessions, tab, saved order and draft" :state :todo)
-  (:id "t-tab-kinds-data" :type :task :title "Tab kinds as data, chosen per machine in the client config" :state :todo)
+  (:id "t-tab-kinds-data" :type :task :title "Tab kinds as data, chosen per machine in the client config" :state :doing
+   :note "tab_kinds in the client profile and machine layer selects terminals and registered plug-ins. AI and dashboard tabs stay visible. Command-1 selects Sprint when configured, otherwise the first tab. Mixed groups stay visible and existing sessions survive hiding. Awaiting fleet checks."
+   :evidence ("docs/ui-configuration.md, Tab kinds on this machine" "tests/window/test_session_menu.cpp tabKindsProjectTheLiveRow" "policy/native/src/ui_layer.rs locked_and_unknown_keys_are_refused"))
   (:id "t-tab-groups" :type :task :title "Tab groups (dashboards, AIs, terminals; later more) as config, each with its own close, new-tab and drag rules" :state :done
    :evidence ("policy/rules/config.json tab_groups, docs/plugins.md \"Group order and closing tabs\"" "tests/policy/group_close.cmake, tests/policy/group_drag.cmake: ctest window_group_close window_group_drag"))
   (:id "t-editor-tab":type :task :title "Editor tab after Sublime Text 3" :state :todo)
