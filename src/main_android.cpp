@@ -86,6 +86,7 @@
 #include "ui_sounds.h"
 #include "url_opener.h"
 #include "view.h"
+#include "platform_settings.h"
 #include "window_app.h"
 
 #if NEXUS_PROCESSES || !defined(__ANDROID__)
@@ -649,8 +650,7 @@ void beginFrame(void* context, PrStudioWindow* window, const PrAppFrame* f) {
     // take the column's whole width (View::fullWidthMessages).
     a.view.idiom = idiomForWindow(f->extent.x, f->extent.y);
     a.view.touchScreen = true;  // the double-tap account menu under the tab, not the pointer's session menu
-    a.view.dialogsAtTop = a.view.windowApp.surface.flags.mobile_top_dialogs;
-    a.view.tapEndsEditing = a.view.windowApp.surface.flags.mobile_tap_ends_editing;
+    applyMobileSettings(a.view);
     a.host.beginFrame(prStudioWindowKit(window), a.fonts, f->time, f->display);
     // A finger's coast moves on with the frame (touch_pan.h).
     a.panned.clear();
@@ -725,9 +725,10 @@ bool laidOut(void* context, PrStudioWindow*) {
 
 void trace(void* context, const PrStudioWindowFrameTimes* t) {
     App& a = appOf(context);
-    if (a.view.windowApp.surface.flags.performance_recording)
+    recordIfEnabled(a.view.windowApp.surface.flags, [&] {
         a.frameTrace.record(prTimeSystemToUnixMilliseconds(prTimeSystemNow()), prTimeMonotonicMilliseconds(),
             {t->total, t->wait, t->build, t->scene, t->play, t->render, t->gap, t->inputWait, t->extent.x, t->extent.y});
+    });
     HitchDetector& hitch = a.hitch;
     if (hitch.inFrame()) {
         hitch.add(Phase::Layout, t->build);

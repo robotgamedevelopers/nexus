@@ -948,6 +948,13 @@ bool readSurface(const PrJson* doc, AccountSurface& surface, std::string* why = 
         if (obj != kPrJsonMissing && prJsonKind(doc, obj) != PrJsonKind_Object) return fail();
     {
         const std::set<std::string_view> allowed = {
+            // Older profiles described a dialog width and state colours that the window no
+            // longer draws. Keep those bundles readable while rejecting any unknown spelling.
+            "dialog_width",
+            "cursor_busy_dim_lightness", "cursor_busy_dim_chroma", "cursor_busy_dim_hue",
+            "cursor_working_lightness", "cursor_working_chroma", "cursor_working_hue",
+            "cursor_idle_lightness", "cursor_idle_chroma", "cursor_idle_hue",
+            "cursor_lost_lightness", "cursor_lost_chroma", "cursor_lost_hue",
 #define NEXUS_UI_STYLE(key, value) #key,
 #include "nexus_ui_defaults.inc"
 #undef NEXUS_UI_STYLE
@@ -972,6 +979,9 @@ bool readSurface(const PrJson* doc, AccountSurface& surface, std::string* why = 
     }
     {
         const std::set<std::string_view> allowed = {
+            // Older bundles still carry words for the title bar and two buttons removed
+            // from the rounded modals. Accept those exact names without advertising settings.
+            "server_title", "secret_reveal", "cancel", "sign_in_title",
 #define NEXUS_UI_TEXT(key, value) #key,
 #include "nexus_ui_defaults.inc"
 #undef NEXUS_UI_TEXT
@@ -1067,6 +1077,8 @@ bool readSurface(const PrJson* doc, AccountSurface& surface, std::string* why = 
 #undef NEXUS_UI_COLORS
 #undef NEXUS_UI_TEXT
 #undef NEXUS_UI_KEYS
+    whereIs("ui_style.scanner_decay_seconds");
+    if (surface.ui.scanner_decay_seconds > 3) return fail();
     whereIs("the ui_style and ui_scroll values together (a zoom, size or time out of its range)");
     if (surface.scroll.coast_decay_per_ms >= 1) return fail();
     if (surface.ui.dashboard_retry_seconds < 1 || surface.ui.credits_outline_width > 16) return fail();
@@ -1081,7 +1093,7 @@ bool readSurface(const PrJson* doc, AccountSurface& surface, std::string* why = 
         metricsValue.action_width < 1 || metricsValue.action_width > 100 ||
         metricsValue.selection_opacity > 1 || metricsValue.transcript_selection_opacity > 1 ||
         metricsValue.prompt_markup_opacity < 0 || metricsValue.prompt_markup_opacity > 1 ||
-        metricsValue.scanner_spread < 0.01 || metricsValue.scanner_decay_seconds > 3 ||
+        metricsValue.scanner_spread < 0.01 ||
         metricsValue.scanner_share_percent < 1 || metricsValue.scanner_share_percent > 100 ||
         metricsValue.scanner_glow_radius > 64 || metricsValue.scanner_glow_strength > 1 || metricsValue.scanner_core > 1 ||
         metricsValue.cursor_glow_radius > 64 || metricsValue.cursor_glow_strength > 1 ||

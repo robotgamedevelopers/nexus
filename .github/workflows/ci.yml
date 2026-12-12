@@ -64,6 +64,8 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+      - name: Check UI setting consumers and test references
+        run: python3 tests/window/consumers/check.py
       - name: The check refuses a GitHub-hosted runner, as planted
         run: bash .github/hosted-runners-check.sh --selftest
       - name: Only fleet runners

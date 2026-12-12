@@ -192,6 +192,24 @@ void messagesAreTheProfilesWords() {
           "Touch ID a refusé [{again} x]. Entrée pour Touch ID.");
     CHECK(lockMessage(LockState::Locked, LockReason::Unavailable, "Touch ID", "", LockInput::KeyOrClick, words) ==
           "Touch ID absent; réessayez.");
+    words.lock_title_prompting = "Prompt";
+    words.lock_prompting = "Waiting for {method}";
+    words.lock_again_tap = "Touch {method}";
+    words.lock_retry_tap = "Touch again";
+    words.lock_screen_lock = "Screen {again}";
+    words.lock_session_switch = "Switch {again}";
+    words.lock_background = "Background {again}";
+    words.lock_idle = "Idle {again}";
+    words.lock_cancelled = "Cancelled {again}";
+    CHECK(lockTitle(LockState::Prompting, words) == "Prompt");
+    CHECK(lockMessage(LockState::Prompting, LockReason::Launch, "ID", "", LockInput::Tap, words) == "Waiting for ID");
+    const auto tap = [&](LockReason why) { return lockMessage(LockState::Locked, why, "ID", "", LockInput::Tap, words); };
+    CHECK(tap(LockReason::ScreenLock) == "Screen Touch ID");
+    CHECK(tap(LockReason::SessionSwitch) == "Switch Touch ID");
+    CHECK(tap(LockReason::Background) == "Background Touch ID");
+    CHECK(tap(LockReason::Idle) == "Idle Touch ID");
+    CHECK(tap(LockReason::Cancelled) == "Cancelled Touch ID");
+    CHECK(tap(LockReason::Unavailable) == "ID absent; Touch again");
     // The shipped words are today's, every reason, word for word.
     CHECK(lockMessage(LockState::Locked, LockReason::Unavailable, "Windows Hello", "off", LockInput::KeyOrClick) ==
           "Not unlocked: Windows Hello is not available (off). Set it up in the system's settings, then press Return or "

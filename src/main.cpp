@@ -140,6 +140,7 @@
 #include "terminal_launch.h"
 #include "url_opener.h"
 #include "view.h"
+#include "platform_settings.h"
 #include "ui_sounds.h"
 #include "policy/stale.h"
 
@@ -300,10 +301,6 @@ constexpr double kKeyCheckSeconds = 0.5;
 constexpr int kTabWaitSeconds = 20;
 #endif
 
-PrAppWindowBackdrop overlayBackdrop(bool blur) {
-    return static_cast<PrAppWindowBackdrop>(blur ? PrAppWindowBackdrop_Blur : PrAppWindowBackdrop_Transparent);
-}
-
 // The client lock's time: seconds on the monotonic clock (ClientLock takes time as an argument).
 double lockNow() {
     return double(prTimeMonotonicMilliseconds()) / 1000.0;
@@ -312,8 +309,7 @@ double lockNow() {
 // The system hotkey's zoom and fade, live from the profile (ui_style overlay_show_seconds, overlay_hide_seconds,
 // overlay_scale_from; toggle_motion.h).
 ToggleTiming toggleTiming(const App& a) {
-    const auto& ui = a.view.windowApp.surface.ui;
-    return {ui.overlay_show_seconds, ui.overlay_hide_seconds, ui.overlay_scale_from};
+    return overlayTiming(a.view.windowApp.surface.ui);
 }
 
 // The window's scale about its centre, on macOS (platform.h scaleOverlay); elsewhere it is always whole.
@@ -354,7 +350,7 @@ void carryOut(App& a, OverlayAct act, bool handOff = false, bool hotkey = false)
     // Check idle before any reveal or sign-in claim. macOS authenticates while the overlay stays hidden.
     if (a.lock && act != OverlayAct::Hide) a.lock->tick(lockNow());
 #ifdef __APPLE__
-    if ((act == OverlayAct::Hide) == shown) prioritizeOverlayTransition(a.view.windowApp.surface.flags.foreground_priority);
+    if ((act == OverlayAct::Hide) == shown) prioritizeOverlayTransition(desktopSettings(a.view.windowApp.surface.flags, a.overlay).foregroundPriority);
 #endif
     if (act == OverlayAct::Hide) {
         a.host.secrets.closeVault();
@@ -756,7 +752,7 @@ bool open(void* context, PrStudioWindow* window) {
 #ifdef __APPLE__
     PrSurface surface{};
     if (prAppWindowSurface(prStudioWindowAppWindow(window), &surface) == PrStatus_Ok)
-        trackForegroundPriority(surface, a.overlay ? a.view.hide : std::function<void()>{}, a.view.windowApp.surface.flags.foreground_priority);
+        trackForegroundPriority(surface, a.overlay ? a.view.hide : std::function<void()>{}, desktopSettings(a.view.windowApp.surface.flags, a.overlay).foregroundPriority);
 #elif defined(_WIN32)
     // As on macOS, another program coming to the front hides the overlay, whether or not it had the keyboard yet. The
     // hook only notes it; the next frame hides (beginFrame), outside the message the hook was read in.
@@ -985,7 +981,7 @@ void beginFrame(void* context, PrStudioWindow* window, const PrAppFrame* f) {
 #ifdef __APPLE__
     PrSurface prioritySurface{};
     if (prAppWindowSurface(prStudioWindowAppWindow(window), &prioritySurface) == PrStatus_Ok) {
-        updateForegroundPriority(prioritySurface, a.view.windowApp.surface.flags.foreground_priority);
+        updateForegroundPriority(prioritySurface, desktopSettings(a.view.windowApp.surface.flags, a.overlay).foregroundPriority);
         a.view.headerNotch = displayNotch(prioritySurface);
     }
 #endif
@@ -1052,7 +1048,7 @@ void beginFrame(void* context, PrStudioWindow* window, const PrAppFrame* f) {
     if (a.overlay && !a.motion.hiding()) {
         PrSurface focusSurface{};
         if (prAppWindowSurface(prStudioWindowAppWindow(window), &focusSurface) == PrStatus_Ok)
-            protectOverlayFocus(focusSurface, a.view.windowApp.surface.flags.protect_overlay_focus, a.rules.keyed());
+            protectOverlayFocus(focusSurface, desktopSettings(a.view.windowApp.surface.flags, a.overlay).protectFocus, a.rules.keyed());
     }
     // A change of the window's visibility or keyboard asks for a frame, so each one is seen here. An overlay that loses
     // the keyboard to another app hides; this is not a setting (Glenn, 2026-12-02: "i would settle for just hide").
@@ -1348,9 +1344,10 @@ bool laidOut(void* context, PrStudioWindow* window) {
 // render the present.
 void trace(void* context, const PrStudioWindowFrameTimes* t) {
     App& a = appOf(context);
-    if (a.view.windowApp.surface.flags.performance_recording)
+    recordIfEnabled(a.view.windowApp.surface.flags, [&] {
         a.frameTrace.record(prTimeSystemToUnixMilliseconds(prTimeSystemNow()), prTimeMonotonicMilliseconds(),
             {t->total, t->wait, t->build, t->scene, t->play, t->render, t->gap, t->inputWait, t->extent.x, t->extent.y});
+    });
     if (a.preparingReveal) {
         auto* window = prStudioWindowAppWindow(a.window);
         if (a.revealFrameReady && t->extent.x > 0 && t->extent.y > 0) {
@@ -2316,11 +2313,12 @@ int nexusClientMain(int argc, char** argv) {
         }
     } else {
         // The overlay opens hidden at the size Prax holds it to; each show gives it the whole screen (carryOut).
+        const auto desktop = desktopSettings(a.view.windowApp.surface.flags, a.overlay);
         PrStudioWindowDesc window{
             .title = "nexus",
-            .extent = {uint32_t(a.view.windowApp.surface.ui.window_width), uint32_t(a.view.windowApp.surface.ui.window_height)},
+            .extent = initialWindowExtent(a.view.windowApp.surface.ui),
             .role = a.overlay ? PrAppWindowRole(PrAppWindowRole_Overlay) : PrAppWindowRole(PrAppWindowRole_Normal),
-            .backdrop = a.overlay ? overlayBackdrop(a.view.windowApp.surface.flags.overlay_blur) : PrAppWindowBackdrop(PrAppWindowBackdrop_Opaque),
+            .backdrop = desktop.backdrop,
             .transparent = a.overlay,
             .hidden = a.overlay,
             .placement = PrAppWindowPlacement_Center,
@@ -2338,7 +2336,7 @@ int nexusClientMain(int argc, char** argv) {
         };
         PrAppOptions options = prAppOptionsDefault();
         options.windowModel = PrAppWindowModel_Desktop;
-        if (a.overlay && a.view.windowApp.surface.flags.overlay_accessory)
+        if (desktop.accessory)
             options.presence = PrAppPresence_Accessory;
         // start() creates the overlay's window itself, so that nexus holds it before its first frame.
         a.overlayWindow = a.overlay ? &window : nullptr;

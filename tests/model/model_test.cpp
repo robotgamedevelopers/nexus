@@ -974,18 +974,11 @@ void remove_ai_refuses_every_other_tab() {
     CHECK(same(m, before));
 }
 
-// The cursor's colours as shipped (ui_style cursor_*, which view.cpp cursorFill draws): the busy one breathes in
-// lightness only, brighter than the steady idle blue at every level; red is red; the lost grey has no chroma and is
-// dimmer than every blue, so it never reads as one.
+// The table highlight is blue and the broken cursor is red in the shipped theme.
 void cursor_colours() {
     const nexus::UiMetrics s;
-    CHECK(s.cursor_busy_bright_lightness > s.cursor_busy_dim_lightness &&
-          s.cursor_busy_bright_chroma == s.cursor_busy_dim_chroma && s.cursor_busy_bright_hue == s.cursor_busy_dim_hue);
-    CHECK(s.cursor_busy_dim_lightness > s.cursor_idle_lightness && s.cursor_idle_hue > 200 && s.cursor_idle_hue < 280 &&
-          s.cursor_busy_dim_hue > 200 && s.cursor_busy_dim_hue < 280);
+    CHECK(s.cursor_busy_bright_chroma > 0 && s.cursor_busy_bright_hue > 200 && s.cursor_busy_bright_hue < 280);
     CHECK(s.cursor_down_chroma > 0.1f && (s.cursor_down_hue < 45 || s.cursor_down_hue > 345));
-    CHECK(s.cursor_lost_chroma == 0 && s.cursor_lost_lightness < s.cursor_idle_lightness &&
-          s.cursor_lost_lightness < s.cursor_busy_dim_lightness);
 }
 
 // Each state's look (cursor.h cursorLook; models/GreyCursor.tla LookOf): the solid grey cell is Idle's alone, so grey

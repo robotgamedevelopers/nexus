@@ -751,25 +751,9 @@ PrLayoutStyleIndex style(PrUi* ui, const Look& look, Part p, bool flushTop = fal
     return pr::uiStyle(ui, look, BoxRecipe{p, s, flushTop}, DecorationRecipe{p, s, flushTop}, FlexRecipe{p, s});
 }
 
-// The state cursor's colour: its state's OKLCH colour (cursor.h) at a breath level, in sRGB for the layout. Its fill, and
-// the glow around it.
-PrColor cursorFill(const Look& look, CursorState state, int level) {
-    Oklch c{};
-    const auto& s = look.ui;
-    switch (state) {
-        case CursorState::Busy: {
-            const float f = float(std::clamp(level, 0, kBreathLevels - 1)) / (kBreathLevels - 1);
-            c = {std::lerp(s.cursor_busy_dim_lightness, s.cursor_busy_bright_lightness, f),
-                 std::lerp(s.cursor_busy_dim_chroma, s.cursor_busy_bright_chroma, f),
-                 std::lerp(s.cursor_busy_dim_hue, s.cursor_busy_bright_hue, f)};
-            break;
-        }
-        case CursorState::Working: c = {s.cursor_working_lightness, s.cursor_working_chroma, s.cursor_working_hue}; break;
-        case CursorState::Idle: c = {s.cursor_idle_lightness, s.cursor_idle_chroma, s.cursor_idle_hue}; break;
-        case CursorState::Down: c = {s.cursor_down_lightness, s.cursor_down_chroma, s.cursor_down_hue}; break;
-        case CursorState::Lost: c = {s.cursor_lost_lightness, s.cursor_lost_chroma, s.cursor_lost_hue}; break;
-        case CursorState::None: break;
-    }
+// The table highlight and the broken cursor use OKLCH. The other cursor
+// states draw the scanner, the prompt fill or an outline.
+PrColor fromOklch(Oklch c) {
     const double in[3] = {c.l, c.c, c.h};
     double out[3] = {};
     prColorConvert(PrColorSpace_Oklch, PrColorSpace_Srgb, in, out);
@@ -777,16 +761,17 @@ PrColor cursorFill(const Look& look, CursorState state, int level) {
     return PrColor{channel(out[0]), channel(out[1]), channel(out[2]), 1};
 }
 
-// The state cursor's fill at a breath level. One record per state and level (kBreathLevels for the busy one), so the
-// breathe makes a bounded set of records.
+PrColor downFill(const Look& look) {
+    const auto& s = look.ui;
+    return fromOklch({s.cursor_down_lightness, s.cursor_down_chroma, s.cursor_down_hue});
+}
+
 struct CursorRecipe {
     static constexpr PrLayoutGroup kKind = PrLayoutGroup_Decoration;
-    unsigned char state;
-    unsigned char level;
     int16_t steps;
 
     void make(const Look& look, PrLayoutDecorationStyle& d) const {
-        d.background = prColor16FromColor(cursorFill(look, CursorState(state), level));
+        d.background = prColor16FromColor(downFill(look));
         radius(d, look.prompt.caretRadius * look.ui.scale(steps));
     }
 };
@@ -858,10 +843,10 @@ LampGlow lampGlow(const Look& look, const ScannerLamp& lamp, uint8_t level, uint
     return out;
 }
 
-PrLayoutStyleIndex cursorStyle(PrUi* ui, const Look& look, CursorState state, int level) {
+PrLayoutStyleIndex cursorStyle(PrUi* ui, const Look& look) {
     int16_t s = static_cast<int16_t>(look.textSteps);
     return pr::uiStyle(ui, look, BoxRecipe{Part::Cursor, s},
-        CursorRecipe{static_cast<unsigned char>(state), static_cast<unsigned char>(level), s},
+        CursorRecipe{s},
         FlexRecipe{Part::Cursor, s});
 }
 
@@ -4217,7 +4202,8 @@ struct Builder {
                     if (source.highlight) {
                         auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, span));
                         auto chip = prLayoutDecorationStyleRecord(tree, record.groups[PrLayoutGroup_Decoration]);
-                        chip.background = prColor16FromColor(cursorFill(look, CursorState::Busy, kBreathLevels - 1));
+                        chip.background = prColor16FromColor(fromOklch({
+                            look.ui.cursor_busy_bright_lightness, look.ui.cursor_busy_bright_chroma, look.ui.cursor_busy_bright_hue}));
                         radius(chip, look.ui.table_highlight_radius * k());
                         record.groups[PrLayoutGroup_Decoration] = prLayoutDecorationStyleIntern(tree, &chip);
                         auto chipBox = prLayoutBoxStyleRecord(tree, record.groups[PrLayoutGroup_Box]);
@@ -6207,8 +6193,8 @@ struct Builder {
         } else if (drawn == CursorLook::Red) {
             // Broken: a steady red cell, with its glow (ui_style cursor_glow_radius, cursor_glow_strength). Out of
             // credits draws no cursor at all: the bubble is the one status (Glenn, 2026-11-30: "No cursor is fine.").
-            const auto cell = prUiElement(ui, column, 0, cursorStyle(ui, look, state, 0), 0);
-            glowAround(cell, cursorFill(look, state, 0), look.ui.cursor_glow_strength, look.ui.cursor_glow_radius * k());
+            const auto cell = prUiElement(ui, column, 0, cursorStyle(ui, look), 0);
+            glowAround(cell, downFill(look), look.ui.cursor_glow_strength, look.ui.cursor_glow_radius * k());
         }
         if (!bubblesDrawn) personBubbles();
     }
@@ -8035,12 +8021,12 @@ struct Builder {
                 auto& decorationGroup = record.groups[PrLayoutGroup_Decoration];
                 auto decoration = prLayoutDecorationStyleRecord(tree, decorationGroup);
                 // The cursor's own colours, by its look (cursorLook): the scanner's blue at work, busy or in tools
-                // alike, never cursor_working's orange, which no cursor draws; its red when down; grey otherwise
+                // alike; its red when down; grey otherwise
                 // (Glenn, 2026-12-10: "the circle should correspond to the cursor color for the AI").
                 const CursorLook drawn = cursorLook(row.state);
                 decoration.background = prColor16FromColor(drawn == CursorLook::Pulse
                     ? rgb(look.transcriptStyle.scannerInk.value_or(look.tabs.selectedFill))
-                    : drawn == CursorLook::Red ? cursorFill(look, row.state, 0) : rgb(look.tabs.ink));
+                    : drawn == CursorLook::Red ? downFill(look) : rgb(look.tabs.ink));
                 radius(decoration, light / 2);
                 decorationGroup = prLayoutDecorationStyleIntern(tree, &decoration);
                 auto& flexGroup = record.groups[PrLayoutGroup_Flex];
@@ -8183,8 +8169,7 @@ struct Builder {
             prKitSetOpen(kit, window, true);
             menu.dialogShown = true;
         }
-        const std::string& title = menu.slotPicker() ? look.words.sign_in_title : look.words.account_title;
-        const PrUiKey key = prHashString(sv(std::string("account-dialog/") + title), 0);
+        const PrUiKey key = prHashString(sv(menu.slotPicker() ? "account-dialog/select" : "account-dialog/account"), 0);
         const auto count = menu.dialogRows.size();
         if (count) menu.loginHighlighted = std::min(menu.loginHighlighted, count - 1);
         std::vector<AccountItem> items{{look.words.account_title, "", false}};

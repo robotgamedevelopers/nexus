@@ -71,12 +71,16 @@ void update(nexus::policy::Host& host, nexus::WindowApplication& window, std::si
     window.update(host, "ai", "", true, false, tab, 2, "", {}, false, {}, kUi);
 }
 
+#include "consumers/window.inc"
+
 } // namespace
 
 int main() {
     std::string why;
     const auto packaged = nexus::policy::packagedBundle("client", why);
     CHECK(why.empty() && !packaged.empty());
+    generatedSettingEdits();
+    windowConsumers(packaged);
 
     nexus::policy::Host host("client");
     nexus::WindowApplication window;

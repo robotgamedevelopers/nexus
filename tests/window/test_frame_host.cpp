@@ -1443,10 +1443,25 @@ void notificationFlagsAreCarried() {
         };
         publish();
         w.host.stepAttention(1000);
-        boMark = {sync::AttentionLevel::NeedsYou, sync::AttentionReason::Question, 6, "New?"};
+        auto& words = w.view.windowApp.surface.words;
+        w.view.windowApp.surface.ui.notification_interval_seconds = 0;
+        words.notification_question_title = "Question for {ai}";
+        words.notification_question_body = "Asked";
+        words.notification_finished_title = "Done by {ai}";
+        words.notification_finished_body = "Finished";
+        words.notification_failed_title = "Check {ai}";
+        words.notification_failed_body = "Failed";
+        boMark = {sync::AttentionLevel::NeedsYou, sync::AttentionReason::Question, 6, ""};
         publish();
         CHECK(posted.size() == 1);
         if (!posted.empty()) CHECK(posted[0].sound == on && posted[0].whenActive == !on);
+        CHECK(posted.size() == 1 && posted[0].title == "Question for Bo" && posted[0].body == "Asked");
+        boMark = {sync::AttentionLevel::NeedsYou, sync::AttentionReason::Finished, 7, ""};
+        publish();
+        CHECK(posted.size() == 2 && posted[1].title == "Done by Bo" && posted[1].body == "Finished");
+        boMark = {sync::AttentionLevel::NeedsYou, sync::AttentionReason::Failed, 8, ""};
+        publish();
+        CHECK(posted.size() == 3 && posted[2].title == "Check Bo" && posted[2].body == "Failed");
     }
 }
 
