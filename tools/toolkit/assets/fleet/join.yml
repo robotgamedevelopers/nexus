@@ -28,6 +28,7 @@
 #      Then the store is pushed to the machine (secrets-refresh, push mode) with the recovery pin its own `set` seals to.
 #   8. the check: the control node sees the machine as an online tailnet peer. The bus is not checked here (the login
 #      has no nova-bus until the tools are installed); nova-fleet does that after install and refresh.
+#      (A row that already names an admin login is refused at 2, JOIN REFUSED: join first, then set it and run admin-login.)
 #   9. a bench or runner: runner-packages, sdk-toolchain (Linux and macOS), then the audit against
 #      runner-requirements.tsv, which stops the join by name (FLEET-AUDIT FAILED) on anything still missing.
 #
@@ -175,6 +176,17 @@
       ansible.builtin.assert:
         that: join_login | length > 0 and join_login != nova_join_root_user
         fail_msg: "JOIN STOP {{ inventory_hostname }}: its machine row has no user other than {{ nova_join_root_user }} (nova-config machine set {{ inventory_hostname }} --user <login>)"
+        quiet: true
+
+    # the login made here gets passwordless sudo, which the plays after it need until admin-login takes it away; a row
+    # that names an admin login already says the login is to have none, so the join is refused rather than undo that
+    - name: a row with an admin login is not joined this way
+      ansible.builtin.assert:
+        that: (nova_admin_login | default('')) | length == 0
+        fail_msg: >-
+          JOIN REFUSED {{ inventory_hostname }}: its row names the admin login {{ nova_admin_login | default('') }}, and this step
+          would give {{ join_login }} passwordless sudo; clear it (nova-config machine set {{ inventory_hostname }} --admin ''),
+          join, then set it again and run nova-fleet admin-login -- -l {{ inventory_hostname }}
         quiet: true
 
     - name: the machine's facts, as root
@@ -386,7 +398,7 @@
         fail_msg: >-
           JOIN STOP {{ nova_join_host }} at the tailnet check: the row's address {{ peer_address }} is not an online peer in
           the control node's `tailscale status` (tailscale.yml records the MagicDNS name; the policy must let this node
-          see tag:nova); no seat is made for a machine that is not on the tailnet
+          see tag:runner); no seat is made for a machine that is not on the tailnet
         quiet: true
       when: not ansible_check_mode and nova_tailnet | default(true) | bool
 
@@ -522,7 +534,7 @@
         that: check_peer.Online | default(false)
         fail_msg: >-
           JOIN CHECK {{ inventory_hostname }}: the control node's `tailscale status` has no online peer {{ ansible_host | default('') }}
-          (the control node must be on the same tailnet, and the policy must let it see tag:nova)
+          (the control node must be on the same tailnet, and the policy must let it see tag:runner, tag:git and tag:infra)
         quiet: true
       when: not ansible_check_mode
 
