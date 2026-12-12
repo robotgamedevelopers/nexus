@@ -1119,6 +1119,7 @@ def handle(event, state, config):
             for chord, command in config.get("account_picker_keys", {"ArrowUp": "previous", "ArrowDown": "next", "Enter": "confirm", "Escape": "cancel"}).items():
                 shortcuts = _bind(shortcuts, chord, ["account_picker", command])
         window = {
+            "sound_overlap": config.get("sound_overlap", {}),
             "sounds": config.get("sounds", {}),
             "ui_style": config.get("ui_style", {}),
             "ui_colors": config.get("ui_colors", {}),

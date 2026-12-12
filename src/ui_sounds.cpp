@@ -42,7 +42,7 @@ void UiSounds::wireQuiet() {
 void UiSounds::play(const Chirp& cue) {
     if (held_ && held_()) return;
     audio_.setQuiet(choices_.quiet(SoundChoices::key(server_, scope_ ? scope_() : std::string{})));
-    audio_.play(cue);
+    audio_.play(cue, view_ ? view_->windowApp.surface.soundOverlap : kDefaultSoundOverlap);
 }
 
 } // namespace nexus

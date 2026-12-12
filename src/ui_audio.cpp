@@ -30,7 +30,7 @@ static const char* silentValue() {
     return std::getenv(kUiAudioSilentVariable);
 }
 
-void UiAudio::play(const Chirp& cue) {
+void UiAudio::play(const Chirp& cue, CueOverlap overlap) {
     if (cue.gain <= 0 || uiAudioSilenced(silentValue())) return;
     std::lock_guard lock(mutex_);
     if (session_.quiet()) return;
@@ -40,6 +40,7 @@ void UiAudio::play(const Chirp& cue) {
     Slot& slot = slots_[ticket % kSlots];
     for (int i = 0; i < 2 * words.count; ++i) slot.words[i].store(words.words[i]);
     slot.count.store(words.count);
+    slot.overlap.store(overlap.pack());
     session_.request(ticket);
     if (!worker_.joinable()) worker_ = std::thread([this] { run(); });
     wake_.notify_one();
@@ -123,17 +124,18 @@ void UiAudio::render(void* context, float* samples, uint32_t frames) {
     auto& voice = *static_cast<UiAudio*>(context);
     voice.renders_.fetch_add(1, std::memory_order_relaxed);  // the session's sign that the output is alive
     const auto start = [&](uint64_t next) {
+        const Slot& slot = voice.slots_[next % kSlots];
+        const auto overlap = CueOverlap::unpack(slot.overlap.load());
         const bool sounding = voice.position_ < voice.length_;
         if (sounding) {
-            // The one playing fades out under the new one, 5 ms, from where it is.
+            // The one playing fades out under the new one, from where it is.
             voice.fading_ = voice.tone_;
             voice.fadingPosition_ = voice.position_;
             voice.fadingPhase_ = voice.phase_;
-            voice.fadeLength_ = voice.fadeLeft_ = std::max<uint32_t>(1, voice.rate_ / 200);
+            voice.fadeLength_ = voice.fadeLeft_ = overlap.fadeFrames(voice.rate_);
         }
-        voice.duck_ = sounding ? std::max(0.35f, voice.duck_ * 0.7f) : 1.0f;
+        voice.duck_ = sounding ? overlap.nextGain(voice.duck_) : 1.0f;
         voice.idle_.store(false);
-        const Slot& slot = voice.slots_[next % kSlots];
         voice.partCount_ = std::clamp(slot.count.load(), 1, kChirpMostParts);
         for (int p = 0; p < voice.partCount_; ++p)
             voice.parts_[p] = unpackCue(slot.words[2 * p].load(), voice.rate_, slot.words[2 * p + 1].load());

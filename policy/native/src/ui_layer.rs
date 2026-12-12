@@ -27,7 +27,7 @@ pub const CLIENT_KEYS: &[&str] = &[
     "output_selection_keys", "overlay_hotkey", "overlay_opacity", "phone", "prompt_commands",
     "prompt_selection_shortcuts",
     "prompt_style", "quote_style", "reload_dashboard_keys", "reorder_tabs", "repeating_keys", "session_menu_passes",
-    "show_tabs", "sign_in_on_select", "sounds",
+    "show_tabs", "sign_in_on_select", "sound_overlap", "sounds",
     "tab_groups", "tab_labels", "tab_navigation", "tab_navigation_wrap", "tab_reorder", "tab_style", "tab_types",
     "terminal_undo_close_kept", "terminal_undo_close_seconds",
     "transcript_scroll_keys", "transcript_style", "ui_colors", "ui_flags", "ui_fonts", "ui_keys", "ui_palette",

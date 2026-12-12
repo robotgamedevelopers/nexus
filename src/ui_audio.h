@@ -17,7 +17,7 @@ namespace nexus {
 class UiAudio {
 public:
     ~UiAudio();
-    void play(const Chirp& cue);
+    void play(const Chirp& cue, CueOverlap overlap);
     void setQuiet(bool quiet);
 private:
     static void render(void* context, float* samples, uint32_t frames);
@@ -35,6 +35,7 @@ private:
     struct Slot {
         std::array<std::atomic<uint64_t>, 2 * kChirpMostParts> words{};
         std::atomic<int> count{0};
+        std::atomic<uint32_t> overlap{0};
     };
     std::array<Slot, kSlots> slots_;
     uint64_t tickets_ = 0;      // under mutex_
