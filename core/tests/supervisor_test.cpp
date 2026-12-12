@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "check.h"
+#include "scoped_work_dir.h"
 #include "crypto/pq_sign.h"
 #include "supervisor/supervisor.h"
 
@@ -1004,6 +1005,7 @@ void test_candidate_handover_isolated_until_promotion() {
 }
 
 int main() {
+    check::ScopedCoreWorkDir scoped_work_dir;
     test_place_and_refusals();
     test_acceptance_failure_modes();
     test_promotion_and_handover();

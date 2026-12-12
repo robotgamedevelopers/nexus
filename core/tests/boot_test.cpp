@@ -6,6 +6,7 @@
 
 #include "boot/boot.h"
 #include "check.h"
+#include "scoped_work_dir.h"
 
 #if !defined(_WIN32)
 #include <sys/stat.h>
@@ -190,6 +191,7 @@ void verbs(const std::string& root) {
 }  // namespace
 
 int main() {
+    check::ScopedCoreWorkDir scoped_work_dir;
     const std::string root = fs::absolute("root").string();
     fs::remove_all(root);
     fs::remove_all("no-such-parent");

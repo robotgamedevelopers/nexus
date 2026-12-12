@@ -16,6 +16,7 @@
 #pragma warning(pop)
 #endif
 #include "check.h"
+#include "scoped_work_dir.h"
 #include "platform/internal.h"
 #include "record/record.h"
 
@@ -819,6 +820,7 @@ void torn_first_write_reset_and_ballast(const std::string& base) {
 }
 
 int main() {
+    check::ScopedCoreWorkDir scoped_work_dir;
     const std::string root = fs::absolute("record-root").string();
     fs::remove_all(root);
     fs::remove_all(root + "-corrupt");
