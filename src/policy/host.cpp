@@ -371,7 +371,15 @@ std::string driverFailure(Host& host, const std::string& path, std::string_view 
     constexpr std::size_t kCauseBytes = 64 * 1024;
     if (cause.size() > kCauseBytes) {
         std::size_t end = kCauseBytes;
-        while (end > 0 && (static_cast<unsigned char>(cause[end]) & 0xC0) == 0x80) --end;
+        // UTF-8 has at most three continuation bytes. A longer run has no valid
+        // boundary here, so refuse it without searching the rest of the prefix.
+        while ((static_cast<unsigned char>(cause[end]) & 0xC0) == 0x80) {
+            if (end == kCauseBytes - 3) {
+                why = "Invalid UTF-8 at the driver failure cause boundary.";
+                return {};
+            }
+            --end;
+        }
         cause = cause.substr(0, end);
     }
     // Preserve the driver's ASCII-only case folding, including for non-ASCII text.

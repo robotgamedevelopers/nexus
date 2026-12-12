@@ -200,6 +200,16 @@ void long_causes_keep_their_message_ids(DriverMessages& messages) {
     CHECK(messages.id("harness", prefix) == "model_unavailable");
     CHECK(messages.id("harness", " " + prefix) == kUnrecognized);
     CHECK(messages.id("harness", prefix + " building toolbox:") == "model_unavailable");
+
+    // The last continuation of a four-byte character requires all three steps.
+    // A fourth continuation used to walk back into the preceding ASCII text.
+    const auto beforeCut = std::string(limit - 3 - model.size(), ' ') + model;
+    CHECK(messages.id("harness", beforeCut + "\xF0\x9F\x98\x80") == "model_unavailable");
+    const auto malformed = model + std::string(limit - 3 - model.size(), ' ') + std::string(4, '\x80');
+    std::string why;
+    CHECK(hub.driverFailure("harness", malformed, why).empty());
+    CHECK(why == "Invalid UTF-8 at the driver failure cause boundary.");
+    CHECK(messages.id("harness", malformed) == kUnrecognized);
 }
 
 void the_ids_are_the_right_ones(DriverMessages& messages) {
