@@ -268,7 +268,9 @@ void aTitleSetBeforeTheSessionIsSeenIsNotTheTabs() {
 
 // One terminal tab as PraxTerminals runs it (terminals.cpp observe and run), with the threads and the 250 ms poll made
 // calls the test makes and a made-up clock: the program in the foreground and its title are the test's, a poll round
-// is begun, reads the foreground and commits when the test says, and each frame does what observe does.
+// is begun, reads the foreground and commits when the test says, and each frame does what observe does. The helpers
+// are the real ones (waitTitle, titleRoundDone, commitPollForeground, TabLabel); the observe/take/run glue around
+// them is re-implemented here, not run (window_terminal runs it).
 constexpr int kShell = 100;
 constexpr int kSshGroup = 200;
 

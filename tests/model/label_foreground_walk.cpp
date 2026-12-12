@@ -13,6 +13,11 @@
 // tab names its remote, and the next starts once the tab saw it end; and the clock does not move while a title the
 // remote side set is owed to the label (so it reaches the label within the session's tail).
 //
+// What it binds: the walk calls the real helpers (waitTitle, titleRoundDone, commitPollForeground,
+// takeForegroundWatch, pollNeedsArguments and TabLabel), but the glue around them, terminals.cpp's observe, take and
+// run (which locks, which counters are handed over, when a round begins), is re-implemented here, not run. A fault in
+// that glue is outside this check (the rekey hole of #1990's review was one); window_terminal runs the glue itself.
+//
 // --faulty-ungated has each frame take the program's title at once, as terminals.cpp did before waitTitle: TLC must
 // reject its traces (TraceMatches), the negative check that shows the binding can fail.
 

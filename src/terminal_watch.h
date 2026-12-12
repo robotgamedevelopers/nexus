@@ -58,6 +58,14 @@ PollCommit commitPollForeground(ForegroundSeen& shared, const ForegroundSeen& sn
 // the frame's path), so a title the label has not taken waits, and the poll thread is asked for a round, which runs at
 // once (recheck); once a round that began after the ask has committed, the label takes the title with that round's
 // foreground. A title that changes again meanwhile waits for the next round.
+//
+// Residual risk: the model holds under two assumptions about time (models/TabLabelForeground.tla), and where the real
+// world breaks either, the race can still happen:
+//  - a session that sets its title and exits before the round's read: an ssh whose remote rc sets the title and exits
+//    at once is read as the shell, so its title becomes the tab's own label (the guards of SshEnd and SshStart);
+//  - a round that runs late: the start thread that polls also starts shells, and on Windows its WSL2 probe can hold it
+//    for up to kWsl2ProbeTimeoutSeconds (60 s, terminal_launch.h), longer than kSessionTailSeconds, so a title the
+//    remote side left can be taken after the session's tail and shown as the tab's (the `owed` assumption).
 struct TitleWait {
     std::string taken;          // the title the label last took (TabLabel::observe)
     std::string waiting;        // a newer title, until a round begun after it was seen is done

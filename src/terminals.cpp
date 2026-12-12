@@ -513,6 +513,13 @@ bool PraxTerminals::rekey(std::size_t from, std::size_t to) {
     move(pids_);
     move(seen_);
     move(titles_);
+    // A title waiting under `from` waits again: a poll round in flight skips the moved shell yet finishes its asks
+    // (titleRoundDone), so the waiting title would be taken with the foreground from before it. The next frame asks
+    // anew.
+    if (auto w = titles_.find(to); w != titles_.end()) {
+        w->second.waiting.clear();
+        w->second.round = 0;
+    }
     move(dirs_);
     move(scales_);
     move(held_);

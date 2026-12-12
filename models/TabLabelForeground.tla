@@ -24,8 +24,9 @@
 (*                                                                         *)
 (* The environment: the shell runs ssh to a remote and it ends; titles are *)
 (* set by whoever is in the foreground (RemoteTitles by ssh's remote side, *)
-(* the rest by the shell). Two assumptions about time, both of the code's  *)
-(* own premises:                                                           *)
+(* the rest by the shell). Two assumptions about time. They are not       *)
+(* guarantees the code makes: where the real world breaks them, a real    *)
+(* fault can still happen (src/terminal_watch.h, residual risk):           *)
 (*  - a session that set a title lasts until the tab names its remote (a  *)
 (*    round is asked at the title's frame and runs at once; ssh's remote   *)
 (*    side sets its first title a network round trip in), and the next    *)
@@ -36,6 +37,10 @@
 (*    late frame while one is owed (`owed`, a history variable: the       *)
 (*    program's title is the remote side's and has not waited for a round; *)
 (*    a title equal to the one taken waits for none, so it stays owed).    *)
+(* Broken by: a session that sets its title and exits before the round's   *)
+(* read (an ssh rc that sets the title, then exits at once); and the poll  *)
+(* thread held by the WSL2 start probe for up to kWsl2ProbeTimeoutSeconds  *)
+(* (60 s), longer than kSessionTailSeconds.                                *)
 (***************************************************************************)
 EXTENDS TabLabel
 
