@@ -783,6 +783,15 @@ lets the server answer. It reads through (rule 5): an older reader skips and cou
 claims least. `sync::kSchemaBuild` moved with it; no format number moved.
 
 
+### The client template
+
+A window advertises `client-template` in its Hello to receive a snapshot of the server's preference
+template when the link opens. `SessionsDiff.client_template` carries up to 64 KiB as `*bytes`. A later diff
+on the same link omits the unchanged snapshot and the window keeps it. A changed template takes effect
+on the next connection. An older server sends nothing, and an older window advertises no capability and
+would skip the field. The format and reader floor stay the same. `sync_unit_ui_bundle` checks the Hello,
+the byte limit, and omission of unchanged bytes.
+
 ### The client UI bundle
 
 Appended to the Hello and to the sessions diff (sync/ui_bundle.h; docs/ui-configuration.md "The UI comes from the

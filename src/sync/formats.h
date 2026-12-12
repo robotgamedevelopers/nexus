@@ -5,6 +5,7 @@
 
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <string>
 #include <string_view>
@@ -130,6 +131,9 @@ inline constexpr char kCapStopBlank[] = "stop-blank";
 // (Hello::uiBundle), and the server's state for its link carries the server's once they differ. A window that does
 // not say it gets none.
 inline constexpr char kCapUiBundle[] = "ui-bundle";
+// A window that takes a snapshot of the client template at connect. Older windows omit this capability.
+inline constexpr char kCapClientTemplate[] = "client-template";
+inline constexpr std::size_t kMaxClientTemplateBytes = 64 * 1024;
 // The window answers preference requests on its own machine.
 inline constexpr char kCapClientCall[] = "client-call";
 // Whether `capabilities` (a Hello's) names `word`.

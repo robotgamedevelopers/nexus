@@ -284,6 +284,7 @@ std::string writeTables(const SessionsChange& change) {
         putText(b.main, d->ui_bundle_stamp, change.uiBundle->stamp, scratch);
         putBytes(b.main, d->ui_bundle, change.uiBundle->bytes);
     }
+    if (change.clientTemplate) putBytes(b.main, d->client_template, *change.clientTemplate);
     return saved(b, [](const wire::SessionsDiffBuilder& x) { return wire::SessionsDiffMeasure(x); },
         [](const wire::SessionsDiffBuilder& x, std::uint8_t* out, int64_t n) { return wire::SessionsDiffSave(x, out, n); },
         "sessions diff");
@@ -460,6 +461,13 @@ SessionsChange readTables(const std::string& diff, int* unknown) {
             }
         }
         out.terminals.push_back(std::move(t));
+    }
+    const wire::TableBytesView snapshot = wire::TableBytesAt(d->client_template);
+    if (snapshot.length > static_cast<std::int64_t>(kMaxClientTemplateBytes))
+        throw BadDiff("sessions diff carries a client template larger than 64 KiB");
+    if (snapshot.length > 0) {
+        out.clientTemplate = std::make_shared<const std::string>(reinterpret_cast<const char*>(snapshot.data),
+            static_cast<std::size_t>(snapshot.length));
     }
     // The client UI bundle, when the diff carries one: its bytes as sent, and the stamp they make, which must be the
     // one sent (mosh authenticates the bytes, so a difference is the sender's bug, refused as any malformed diff).

@@ -6,6 +6,7 @@
 // no clock, no file, no socket.
 
 #include <cstdio>
+#include <memory>
 #include <string>
 
 #include "sync/codec.h"
@@ -153,6 +154,60 @@ void stateDiffs() {
     CHECK(threw);
 }
 
+void clientTemplates() {
+    Hello window = kWindowHello;
+    window.capabilities = std::string(kCapUiBundle) + " " + kCapClientTemplate;
+    Hello back;
+    std::string why;
+    CHECK(readHello(helloText(window), &back, &why));
+    CHECK(hasCapability(back.capabilities, kCapClientTemplate));
+    CHECK(hasCapability(back.capabilities, kCapUiBundle));
+    window.capabilities = kCapUiBundle;
+    CHECK(readHello(helloText(window), &back, &why));
+    CHECK(!hasCapability(back.capabilities, kCapClientTemplate));
+
+    const Sessions plain = withBundle("{}");
+    Sessions client;
+    client.apply_string(plain.diff_from(Sessions{}));
+    CHECK(!client.clientTemplate());
+
+    // At the codec boundary the template is opaque bytes. Exercise a full-sized payload, including a zero byte.
+    std::string bytes(kMaxClientTemplateBytes, 'a');
+    bytes[10] = '\0';
+    Sessions server = plain;
+    server.setClientTemplate(std::make_shared<const std::string>(bytes));
+    CHECK(!(plain == server));
+    client.apply_string(server.diff_from(client));
+    const auto kept = client.clientTemplate();
+    CHECK(kept && *kept == bytes);
+    CHECK(client == server);
+    CHECK(server.diff_from(client).empty());
+
+    // The sender may build a fresh object with identical bytes. Other changes still travel on their own.
+    server.setClientTemplate(std::make_shared<const std::string>(bytes));
+    server.setViewing(12);
+    const auto diff = server.diff_from(client);
+    int unknown = 0;
+    CHECK(!codec::readTables(diff, &unknown).clientTemplate);
+    CHECK(unknown == 0);
+    client.apply_string(diff);
+    CHECK(client.clientTemplate() == kept);
+    CHECK(client == server);
+
+    // Refuse an oversized field before applying any other part of the diff.
+    codec::SessionsChange bad;
+    bad.clientTemplate = std::make_shared<const std::string>(kMaxClientTemplateBytes + 1, 'x');
+    const auto malformed = codec::writeTables(bad);
+    bool threw = false;
+    try {
+        client.apply_string(malformed);
+    } catch (const BadDiff&) {
+        threw = true;
+    }
+    CHECK(threw);
+    CHECK(client == server);
+}
+
 void hellos() {
     Hello window = kWindowHello;
     window.capabilities = kCapUiBundle;
@@ -177,6 +232,7 @@ int main() {
     serverDecision();
     windowDecision();
     stateDiffs();
+    clientTemplates();
     hellos();
     if (failures != 0) {
         std::fprintf(stderr, "ui_bundle_test: %d failures\n", failures);
