@@ -16,7 +16,9 @@ permissions:
   contents: read
 
 concurrency:
-  group: app-embed-${{ github.event_name }}-${{ github.event_name == 'push' && github.sha || github.ref }}
+  group: >-
+    ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number)
+    || format('{0}-{1}', github.event_name, github.event_name == 'push' && github.sha || github.ref) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -97,7 +99,7 @@ jobs:
   app-embed-everywhere:
     name: app-embed-everywhere${{ contains(needs.*.result, 'cancelled') && ' (timed out)' || '' }}
     needs: [linux, apple]
-    if: always()
+    if: ${{ !cancelled() }}
     runs-on: [self-hosted, nexus-pr, Linux, X64]
     timeout-minutes: 2
     permissions:
