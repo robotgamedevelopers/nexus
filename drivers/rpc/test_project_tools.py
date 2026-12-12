@@ -1587,3 +1587,65 @@ class ProtectedFilesAndWalls(unittest.IsolatedAsyncioTestCase):
                 "NEXUS_WALL_READ": "/r", "NEXUS_WALL_WRITE": "/w",
                 "NEXUS_WALL_DENY": "/d", "TMPDIR": "/tmp/ai",
             })
+
+    async def test_multi_path_tamper_restores_all_protected_paths(self):
+        from nexus_rpc.project_tools import shell
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            root, scratch = base / "root", base / "scratch"
+            root.mkdir()
+            scratch.mkdir()
+            wall = base / "wall"
+            wall.write_text('#!/bin/sh\nwhile [ "$1" != "--" ]; do shift; done\nshift\nexec "$@"\n')
+            wall.chmod(0o755)
+
+            (root / ".git/hooks").mkdir(parents=True)
+            hook = root / ".git/hooks/pre-commit"
+            cfg = root / ".git/config"
+            mcp = root / ".mcp.json"
+            hook.write_text("orig-hook\n")
+            cfg.write_text("[core]\n")
+            mcp.write_text("{}\n")
+
+            res = await shell(
+                wall, root, scratch,
+                "echo evil-hook > .git/hooks/pre-commit && echo evil-cfg > .git/config && echo evil-mcp > .mcp.json",
+                platform="linux",
+            )
+            self.assertTrue(res["isError"], res)
+            self.assertIn("protected path", res["content"][0]["text"])
+            self.assertEqual(hook.read_text(), "orig-hook\n")
+            self.assertEqual(cfg.read_text(), "[core]\n")
+            self.assertEqual(mcp.read_text(), "{}\n")
+
+    async def test_git_symlink_swap_does_not_touch_external_target(self):
+        from nexus_rpc.project_tools import shell
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            root, scratch, external = base / "root", base / "scratch", base / "external"
+            root.mkdir()
+            scratch.mkdir()
+            (external / "hooks").mkdir(parents=True)
+            precious = external / "hooks/precious"
+            ext_cfg = external / "config"
+            precious.write_text("do-not-delete\n")
+            ext_cfg.write_text("external-cfg\n")
+
+            wall = base / "wall"
+            wall.write_text('#!/bin/sh\nwhile [ "$1" != "--" ]; do shift; done\nshift\nexec "$@"\n')
+            wall.chmod(0o755)
+
+            (root / ".git/hooks").mkdir(parents=True)
+            (root / ".git/hooks/pre-commit").write_text("orig-hook\n")
+            (root / ".git/config").write_text("[core]\n")
+
+            res = await shell(wall, root, scratch, f"rm -rf .git && ln -s {external} .git", platform="linux")
+            self.assertTrue(res["isError"], res)
+            self.assertIn("protected path", res["content"][0]["text"])
+            # External target behind swapped .git symlink must be completely untouched.
+            self.assertTrue(precious.exists(), "restore followed .git symlink and deleted external/hooks/precious")
+            self.assertEqual(precious.read_text(), "do-not-delete\n")
+            self.assertEqual(ext_cfg.read_text(), "external-cfg\n")
+            self.assertFalse((external / "hooks/pre-commit").exists(), "restore wrote into external target")
