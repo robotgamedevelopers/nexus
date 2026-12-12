@@ -453,8 +453,10 @@ HostKeyCheck checkHostKey(const std::string& text, const std::string& host, cons
         std::istringstream names(hosts);
         std::string name;
         while (std::getline(names, name, ',')) named = named || name == host;
-        if (!named || keptType != type) continue;
-        if (kept == base64Key) return HostKeyCheck::Known;
+        if (!named) continue;
+        // Any key kept for the host, of any type, makes another one changed rather than new: a machine answering for
+        // it with only a type not kept would otherwise be trusted on first use, where OpenSSH refuses it.
+        if (keptType == type && kept == base64Key) return HostKeyCheck::Known;
         seen = true;
     }
     return seen ? HostKeyCheck::Changed : HostKeyCheck::New;
