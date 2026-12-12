@@ -735,6 +735,13 @@ A driver can emit `{"kind":"child-agents","count":2}` after hello to publish its
 
 A driver may emit `{"kind":"busy","busy":true}` after hello: the harness is doing work of its own, or will wake the AI, with no turn open; `{"kind":"busy","busy":false}` when that ends. The server shows the AI working while the last busy said true, resets it when the driver exits, and sends a stop of the last turn with no turn open while it is true, as while child agents count. Older servers skip it. The Claude driver says busy, with no turn open, from a background task's end (completed or failed, never stopped) until Claude's next request takes its result, and from each request until the result of a turn Claude runs of its own: Claude begins that turn within milliseconds of the end, or of the result of a turn whose last request began before the end (fixtures/claude-2.1.322-race.jsonl; a request after the end takes it, -inturn.jsonl). It writes busy before the count of zero, and before the `done` of a turn that leaves a result queued, so the server never shows the AI waiting between them. A stop with no turn open stops each counted task (`stopTask`: a stopped task wakes nothing, -stopidle.jsonl) and interrupts a turn of Claude's own, whose output then wakes nothing. With no turn open, a count of zero and busy false, Claude runs nothing of its own (`models/ClaudeChildAgents.tla`, GreyMeansStopped), except for the moments before the first request of a turn Claude begins with no task's end before it (a Monitor event, a scheduled wakeup).
 
+The drivers share [quota.json](../drivers/rpc/nexus_rpc/quota.json). It ships with the RPC package and
+the Claude build copies it beside the driver. Edit this file to change accepted subscription names,
+quota error codes, provider notices or window mappings. Rebuild both drivers after a change. Only
+Codex personal plans qualify for a personal workspace. A disallowed plan wins over any paid alias,
+and an unfamiliar plan leaves the account unverified. Claude and Muse use the subscription status
+reported by their protocols instead of matching a plan name.
+
 A driver may emit `{"kind":"quota","minutes":300,"used_percent":27}` after hello to report an account-wide
 included subscription window. Minutes (1–525600) and percent used (0–2147483647, including provider-reported overages) are integers. The server associates
 the sample with the account assigned to that driver. Older servers skip this event. It never triggers rotation.
