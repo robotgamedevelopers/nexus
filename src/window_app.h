@@ -259,10 +259,13 @@ struct TranscriptStyle {
     unsigned sentOutlineInk = 0xffffff;
     bool showNotices = true;
     std::vector<std::string> hiddenNoticeFragments;
-    bool showsNotice(std::string_view text) const {
+    bool showsNotice(const Entry& notice) const {
+        // A marked command answer can quote text the profile normally suppresses.
+        // Both the general notice policy and hide mode must keep it.
+        if (notice.answer || notice.compaction) return true;
         if (!showNotices) return false;
         for (const auto& fragment : hiddenNoticeFragments)
-            if (text.find(fragment) != text.npos) return false;
+            if (notice.text.find(fragment) != std::string::npos) return false;
         return true;
     }
     // Hide mode's classification (transcript_style.hide_mode; docs/policy.md "Hide mode"; Glenn, 2026-11-30: "OK so hide
