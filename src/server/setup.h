@@ -20,7 +20,8 @@
 //              and the formats file, in <dir>/setup-stage, as docs/builds.md "Staging a build of the one program"
 //   place      `builds place` with the evidence, the record <dir>/setup written, `builds current`
 //   python     the driver launcher's Python environment, <dir>/venv (uv, else python3 3.11 or newer): nexus_policy
-//              and nexus_rpc, never outside the server directory
+//              and nexus_rpc, never outside the server directory; made again when policy/requirements.lock has changed
+//              since (its hash in the environment, kVenvLockMarker)
 //   config     the drivers file for one AI, the installing harness on the account NAME (default main) in the
 //              workspace (default ~/NexusWorkspaces/<harness>; the Claude driver with `--claude` the person's own
 //              claude), and the server config's `claude` program, the same path; a file already there is left as it
@@ -188,10 +189,50 @@ std::vector<std::string> fetchCommand(const std::string& python, const std::stri
 // The steps that make the drivers' Python environment `venv` (its interpreter `venvPython`) from the checkout `source`,
 // with uv when `uv` names it, else `python3`'s venv and pip; `haveVenv` when the interpreter is there already. What comes
 // from the network is source/policy/requirements.lock alone, each wheel by its sha256; nexus's own packages are then
-// built with the setuptools it put there, with no build isolation and no dependency fetched (audit r2, supply).
+// built with the setuptools it put there, with no build isolation and no dependency fetched (audit r2, supply). uv
+// steps copy (--link-mode copy) and use no cache that outlives the step (--no-cache). The last two steps are the
+// checks (venvRecordScript, venvCheckScript).
 std::vector<std::vector<std::string>> pythonSteps(const std::string& uv, const std::string& python3,
                                                   const std::string& venv, const std::string& venvPython,
                                                   bool haveVenv, const std::string& source);
+
+// The modules nexus runs from the drivers' Python (drivers files, setup, docs), and what they import first.
+inline constexpr const char* kVenvModules[] = {
+    "nexus_policy", "ai_identity", "nova_steer", "starlark", "nexus_rpc", "nexus_rpc.driver", "nexus_rpc.enroll",
+    "nexus_rpc.usage", "nexus_rpc.harness_fetch", "nexus_rpc.refresh_catalog", "nexus_rpc.broker_tools"};
+// The last two python steps, run with the new venv's Python before the marker is written and before rewriteVenvPaths
+// edits the scripts' #! lines. First venvRecordScript with -I -S (no site, so not even a .pth of the venv runs): every
+// installed file in the venv's site-packages with a hash in its distribution's RECORD matches it (a file changed in a
+// cache it was linked from is caught). Only then venvCheckScript with -I: every module in kVenvModules imports and
+// lives inside the venv (an install sent elsewhere, by a pip.conf `target=` or anything else, is caught).
+std::string venvRecordScript();
+std::string venvCheckScript();
+
+// The file in the drivers' Python environment that names the lock it was made from: the sha256 of
+// source/policy/requirements.lock, written once every python step has passed. Setup makes the environment again when
+// the checkout's lock hashes otherwise (a version or hash bumped), so a changed lock is never left uninstalled.
+inline constexpr const char* kVenvLockMarker = "nexus-lock.sha256";
+// Setup never installs into a venv already there (pip and uv keep an installed package of the pinned version without
+// checking its hash): it removes the old one's marker, makes a fresh one at <venv>.new, marks it once every step has
+// passed, mends the paths it names (rewriteVenvPaths), and puts it in place with replaceDir.
+inline constexpr const char* kVenvFreshSuffix = ".new";
+inline constexpr const char* kVenvOldSuffix = ".old";
+// Each venv step passes --prompt venv, so its activate scripts' prompt is "venv", never "venv.new".
+// A venv names its own path where it was made: the #! line of each console script (pip, starlark-python), the
+// activate scripts, and pyvenv.cfg's `command`. Before the swap these are rewritten from `fresh` to `live` (text files
+// in fresh/bin, not symlinks or binaries, and pyvenv.cfg), so the venv in place names no venv.new. The .pyc files
+// keep the old path in their code objects, which Python replaces with the real source path when it loads one.
+// False with why when a file cannot be written.
+bool rewriteVenvPaths(const std::string& fresh, const std::string& live, std::string* why);
+// Puts the directory `fresh` in place of `live`: in one step where the system can swap two paths (the old one is
+// then removed), else `live` aside as `live`.old, `fresh` in, `live`.old removed, and the old one put back if
+// `fresh` cannot go in. A `live` not there is a plain rename. False with why; `fresh` is then left for the caller.
+// `exchange` false skips the one-step swap (the test of the other way).
+bool replaceDir(const std::string& fresh, const std::string& live, std::string* why, bool exchange = true);
+// The sha256 (hex) of source/policy/requirements.lock; empty when it cannot be read.
+std::string lockHash(const std::string& source);
+// True when the environment `venv` was made from the lock hashing `hash`: its marker names it. False for an empty hash.
+bool venvMatchesLock(const std::string& venv, const std::string& hash);
 
 // What the primary conversation's tab is called, as setup prints it: "tab: Rowan" for --name Rowan, else "tab: Claude
 // (no name given)", the harness's product (docs/accounts.md, "An AI's name").
