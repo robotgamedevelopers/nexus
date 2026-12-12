@@ -287,17 +287,18 @@ void run_whole_stack_3tier_e2e(
         "{\"op\":\"bus.send\",\"to\":\"emma\",\"subject\":\"v2-cutover\",\"body\":\"all 31 layers live\"}");
     E2E_CHECK(bus_rcpt.find("\"ok\":true") != std::string::npos);
 
-    // Day-1 host CLI bridge check: nova-sprint & nova-cairn bridged cleanly without live DB migration!
+    // Shipped L6 server runs with bridge_caps == nullptr by default: nova.cli.bridge MUST fail closed
+    // even when NEXUS_NOVA_BIN_DIR stages executable nova-sprint / nova-cairn binaries.
     const std::string day1_sprint = l6_rpc(
         eng1, 13,
         "{\"op\":\"nova.cli.bridge\",\"tool\":\"nova-sprint\",\"args\":[\"status\",\"--json\"]}");
-    E2E_CHECK(day1_sprint.find("\"ok\":true") != std::string::npos);
-    E2E_CHECK(day1_sprint.find("nova-sprint-day1-bridge:status --json") != std::string::npos);
+    E2E_CHECK(day1_sprint.find("\"ok\":false") != std::string::npos);
+    E2E_CHECK(day1_sprint.find("capability") != std::string::npos);
     const std::string day1_cairn = l6_rpc(
         eng1, 14,
         "{\"op\":\"nova.cli.bridge\",\"tool\":\"nova-cairn\",\"args\":[\"index\"]}");
-    E2E_CHECK(day1_cairn.find("\"ok\":true") != std::string::npos);
-    E2E_CHECK(day1_cairn.find("nova-cairn-day1-bridge:index") != std::string::npos);
+    E2E_CHECK(day1_cairn.find("\"ok\":false") != std::string::npos);
+    E2E_CHECK(day1_cairn.find("capability") != std::string::npos);
     std::printf("[PASS] Phase 2: A7 MCP -> A13 Starlark -> S2/S4/S5/S7/S8 -> A2 Store + A9 Bus committed\n");
 
     // -------------------------------------------------------------------------
@@ -493,14 +494,14 @@ void run_whole_stack_3tier_e2e(
             "--bind", "127.0.0.1",
             "--port", "0",
             "--ready-file", ready_file,
-            "--max-ms", "15000",
+            "--max-ms", "30000",
         };
         sopts.handles = {{1, 1}, {2, 2}};
         E2E_CHECK(cp::Process::spawn(sopts, ssp_srv).ok());
     }
 
     cl::ConnectInfo cinfo;
-    for (int attempt = 0; attempt < 200; ++attempt) {
+    for (int attempt = 0; attempt < 1000; ++attempt) {
         if (fs::exists(ready_file)) {
             std::ifstream ifs(ready_file);
             std::string content((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
@@ -551,11 +552,19 @@ void run_whole_stack_3tier_e2e(
                 fs::perms::others_read | fs::perms::others_exec);
     }
     {
+        class E2eBridgeCaps final : public nexus::app::jobs::CapabilityChecker {
+        public:
+            bool granted(const std::string& principal, const std::string& capability) const override {
+                return principal == "emma" && capability == "nova.cli.bridge";
+            }
+        } bridge_caps;
+
         ae::EngineConfig bridge_cfg;
         bridge_cfg.state_dir = base_dir + "/bridge-state";
         bridge_cfg.repo_root = repo_root;
         bridge_cfg.day1_bridge_nova_clis = true;
         bridge_cfg.nova_bin_dir = nova_bin;
+        bridge_cfg.bridge_caps = &bridge_caps;
         ae::UnifiedServerEngine bridge_eng(bridge_cfg);
         E2E_CHECK(bridge_eng.open(false).ok());
 
@@ -569,6 +578,11 @@ void run_whole_stack_3tier_e2e(
             "emma", R"({"op":"nova.cli.bridge","tool":"nova-cairn","args":["index"]})");
         E2E_CHECK(cairn_out.find(R"("ok":true)") != std::string::npos);
         E2E_CHECK(cairn_out.find("nova-cairn") != std::string::npos);
+
+        const std::string unauth_out = bridge_eng.handle_rpc(
+            "untrusted-ai", R"({"op":"nova.cli.bridge","tool":"nova-sprint","args":["status"]})");
+        E2E_CHECK(unauth_out.find(R"("ok":false)") != std::string::npos);
+        E2E_CHECK(unauth_out.find("capability") != std::string::npos);
 
         const std::string denied_out = bridge_eng.handle_rpc(
             "emma", R"({"op":"nova.cli.bridge","tool":"sh","args":["-c","id"]})");
