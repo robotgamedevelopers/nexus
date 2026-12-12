@@ -32,7 +32,7 @@ name: ci
 
 on:
   push:
-    branches: [main]
+    branches: [main, v2]
   pull_request:
   workflow_dispatch:
 
@@ -51,12 +51,12 @@ env:
   # because its build directory already held the objects. Neither job takes the other's build time any more.
   NEXUS_MAC_LINK: '^(link_e2e_|setup_functional_|supervision_functional_|claude_auth_|bus_listener_functional$)'
 
-# A pull request's run is superseded by a newer push to it. A run on main never is: each commit to main has a group of
+# A pull request's run is superseded by a newer push to it. A push never is: each commit on main or v2 has a group of
 # its own (a group holds one pending run, and a newer one cancels it, cancel-in-progress or not), so every merge gets a
 # finished result.
 concurrency:
-  group: ci-${{ github.event_name }}-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+  group: ci-${{ github.event_name }}-${{ github.event_name == 'push' && github.sha || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   # No workflow here names a GitHub-hosted runner (ubuntu-*, macos-*, windows-*), the nightly's included.
@@ -64,6 +64,7 @@ jobs:
     runs-on: [self-hosted, nexus-pr, Linux, X64]
     timeout-minutes: 2
     outputs:
+      mac-full: ${{ steps.scope.outputs.full }}
       mac-shim: ${{ steps.shim.outputs.run }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -71,6 +72,9 @@ jobs:
           persist-credentials: false
           # The PR merge ref carries both parents. Take their history for the merge base, including on forks.
           fetch-depth: ${{ github.event_name == 'pull_request' && '0' || '1' }}
+      - name: Select Mac coverage
+        id: scope
+        run: python3 -I .github/mac-full.py app,game
       - name: Does the pull request touch the Tailscale shim or its checks?
         id: shim
         if: github.event_name == 'pull_request'
@@ -127,6 +131,10 @@ jobs:
   # build directory on the fleet Mac (Xcode, with its Metal toolchain for Prax's shaders), then the tier_pr tests. The
   # Release build with LTO, the frame budgets and every tier_nightly test run in the nightly.
   macos:
+    needs: runners
+    if: ${{ !cancelled() }}
+    env:
+      MAC_NARROW: ${{ github.event_name == 'pull_request' && needs.runners.result == 'success' && needs.runners.outputs.mac-full == 'false' }}
     runs-on: [self-hosted, nexus-pr, macOS, ARM64, xcode]
     timeout-minutes: 2
     steps:
@@ -141,7 +149,7 @@ jobs:
       - name: Choose the Mac tests
         shell: bash
         run: |
-          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+          if [[ "$MAC_NARROW" == true ]]; then
             echo "MAC_SELECTION=-R $NEXUS_MAC_PR" >> "$GITHUB_ENV"
           else
             echo "MAC_SELECTION=-E $NEXUS_MAC_LINK" >> "$GITHUB_ENV"
@@ -151,13 +159,13 @@ jobs:
         with:
           config: mac-debug
           dir: ${{ env.NEXUS_BUILD }}
-          targets: ${{ github.event_name == 'pull_request' && 'nexus' || '' }}
+          targets: ${{ env.MAC_NARROW == 'true' && 'nexus' || '' }}
           selection: -L ^tier_pr$ ${{ env.MAC_SELECTION }}
       # Nexus.app and nexus-server (one program) load only the operating system's libraries: nothing from Homebrew,
       # so a brew upgrade can never stop an installed nexus starting (.github/system-libraries.sh; its planted listings
       # first).
       - name: Only the system's libraries
-        if: github.event_name == 'pull_request'
+        if: env.MAC_NARROW == 'true'
         run: |
           bash .github/system-libraries.sh --selftest
           bash .github/system-libraries.sh "$NEXUS_BUILD/Nexus.app" "$NEXUS_BUILD/nexus-server"
@@ -171,7 +179,8 @@ jobs:
   # kind of build directory on the fleet Mac: it builds Nexus.app (the window and the server, one program) and what these
   # tests run, and no window test.
   macos-link:
-    if: github.event_name != 'pull_request'
+    needs: runners
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.runners.result != 'success' || needs.runners.outputs.mac-full != 'false') }}
     runs-on: [self-hosted, nexus-pr, macOS, ARM64, xcode]
     timeout-minutes: 2
     steps:

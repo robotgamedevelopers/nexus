@@ -25,14 +25,20 @@ jobs:
     name: app-bus (linux-${{ matrix.compiler }})
     runs-on: [self-hosted, nexus-pr, Linux, X64]
     timeout-minutes: 2
+    outputs:
+      mac-full: ${{ steps.scope.outputs.full }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+          fetch-depth: 2
           sparse-checkout: |
             app/bus
             app/common
             .github
+      - name: Select Mac coverage
+        id: scope
+        run: python3 -I .github/mac-full.py app/bus
       - name: Configure and build app/bus
         env:
           COMPILER: ${{ matrix.compiler }}
@@ -48,8 +54,8 @@ jobs:
         run: bash .github/ctest.sh --test-dir "$V2_BUILD" -LE '^nightly$' -j "$TEST_JOBS" --output-on-failure
 
   apple:
-    # Linux covers this suite on PRs. Keep the Mac build and tests on pushes and dispatches.
-    if: github.event_name != 'pull_request'
+    needs: build
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.build.result != 'success' || needs.build.outputs.mac-full != 'false') }}
     name: app-bus (macos)
     runs-on: [self-hosted, nexus-pr, macOS, ARM64, xcode]
     timeout-minutes: 2
@@ -138,7 +144,7 @@ jobs:
       - name: Every leg, by name
         id: verdict
         env:
-          OPTIONAL: ${{ github.event_name == 'pull_request' && needs.apple.result == 'skipped' && 'apple,app-bus (macos)' || '' }}
+          OPTIONAL: ${{ github.event_name == 'pull_request' && needs.build.result == 'success' && needs.build.outputs.mac-full == 'false' && needs.apple.result == 'skipped' && 'apple,app-bus (macos)' || '' }}
           NEEDS: ${{ toJSON(needs) }}
           GITHUB_TOKEN: ${{ github.token }}
         run: python3 -I .github/everywhere.py app-bus-everywhere 2m

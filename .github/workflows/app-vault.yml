@@ -60,10 +60,14 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+          fetch-depth: 2
           sparse-checkout: |
             app/common
             app/vault
             .github
+      - name: Select Mac coverage
+        id: scope
+        run: python3 -I .github/mac-full.py app
       - name: Build app/vault (macos universal arm64;x86_64)
         run: |
           set -euo pipefail
@@ -77,7 +81,7 @@ jobs:
           test -f "$dir/libnexus_app_vault.a"
           test -x "$dir/nexus_vault_probe"
       - name: Test app/vault (macos)
-        run: bash .github/ctest.sh --test-dir "$V2_BUILD" -R "${{ github.event_name == 'pull_request' && '^vault_unit_test$' || '.' }}" -LE '^nightly$' -j "$TEST_JOBS" --output-on-failure
+        run: bash .github/ctest.sh --test-dir "$V2_BUILD" -R "${{ github.event_name == 'pull_request' && steps.scope.outputs.full == 'false' && '^vault_unit_test$' || '.' }}" -LE '^nightly$' -j "$TEST_JOBS" --output-on-failure
 
   windows:
     strategy:

@@ -149,7 +149,7 @@ including deletions and either side of a rename.
 - `.github/tailscale*`, `.github/ctest.sh`, `.github/job-cores.sh`
 - In `.github/workflows/`, `ci.yml`, `tailscale*.yml`, `nightly.yml` and `cache-warm.yml`
 
-An unavailable or ambiguous comparison requires both jobs. Every push to main runs both. A failure on main blocks
+An unavailable or ambiguous comparison requires both jobs. Every push to main or v2 runs both. A failure on main blocks
 release until fixed on main. The nightly adds functional coverage and an x86_64 macOS slice under Rosetta.
 Windows runs on manual dispatch under the [parked-platform policy](ci-tiers.md#parked-platforms-windows-ios-and-watch).
 

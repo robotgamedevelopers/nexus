@@ -54,17 +54,21 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+          fetch-depth: 2
           sparse-checkout: |
             core
             app
             .github
+      - name: Select Mac coverage
+        id: scope
+        run: python3 -I .github/mac-full.py app
       - name: Build app A1, with runtime hygiene checks
         run: |
           v2env=$(bash .github/v2-build-env.sh "app-${{ matrix.target }}")
           eval "$v2env"
           bash .github/app-build.sh "${{ matrix.target }}" "$V2_BUILD"
       - name: App A1 tests
-        run: bash .github/ctest.sh --test-dir "$V2_BUILD" -R "${{ github.event_name == 'pull_request' && '^app_broker_(test|host_check)$' || '.' }}" -LE '^nightly$' -j "$TEST_JOBS" --output-on-failure
+        run: bash .github/ctest.sh --test-dir "$V2_BUILD" -R "${{ github.event_name == 'pull_request' && steps.scope.outputs.full == 'false' && '^app_broker_(test|host_check)$' || '.' }}" -LE '^nightly$' -j "$TEST_JOBS" --output-on-failure
 
   windows:
     strategy:

@@ -75,10 +75,14 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+          fetch-depth: 2
           # Core builds alone: core/ and the scripts are all it reads (the whole tree took 65 s of a Windows job).
           sparse-checkout: |
             core
             .github
+      - name: Select Mac coverage
+        id: scope
+        run: python3 -I .github/mac-full.py core
       - name: Build core alone, with its checks
         run: |
           v2env=$(bash .github/v2-build-env.sh "core-${{ matrix.target }}")
@@ -86,7 +90,7 @@ jobs:
           bash .github/core-build.sh "${{ matrix.target }}" "$V2_BUILD"
       - name: Core's tests
         if: matrix.target == 'macos'
-        run: bash .github/ctest.sh --test-dir "$V2_BUILD" -R "${{ github.event_name == 'pull_request' && '^core_(macos_signing_check|(durable|lock|crypto|process|local|platform_torture|launch|window|fs_torture|chaos_process|all_layers_integration)_test)$' || '.' }}" -LE '^nightly$' -j "$TEST_JOBS" --output-on-failure
+        run: bash .github/ctest.sh --test-dir "$V2_BUILD" -R "${{ github.event_name == 'pull_request' && steps.scope.outputs.full == 'false' && '^core_(macos_signing_check|(durable|lock|crypto|process|local|platform_torture|io_tsan_torture|launch|window|fs_torture|chaos_process|all_layers_integration)_test)$' || '.' }}" -LE '^nightly$' -j "$TEST_JOBS" --output-on-failure
 
   windows:
     strategy:

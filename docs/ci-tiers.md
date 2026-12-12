@@ -4,7 +4,7 @@ Every test has exactly one tier. Any skip within a selected suite fails the job.
 
 | Tier | Runs | Holds | Limit |
 |---|---|---|---|
-| `tier_pr` | every pull request and push to main (`.github/workflows/ci.yml`, on the fleet's own runners, label `nexus-pr`) | the fast unit tests, and one end-to-end happy path per feature | each job 2 minutes |
+| `tier_pr` | every pull request and push to main or v2 (`.github/workflows/ci.yml`, on the fleet's own runners, label `nexus-pr`) | the fast unit tests, and one end-to-end happy path per feature | each job 2 minutes |
 | `tier_nightly` | the nightly (`.github/workflows/nightly.yml`, from main) | every other test | none |
 
 ## How a test gets its tier
@@ -34,12 +34,12 @@ The `linux` and `android` jobs build `tier_pr_build`. The Mac builds the app and
 
 ## Who runs what
 
-Per pull request and on every push to main (`ci.yml`), with `-L '^tier_pr$'`:
+Per pull request and on every push to main or v2 (`ci.yml`), with `-L '^tier_pr$'`:
 
 - `runners`: every workflow names fleet runners only; and the self-tests that need no nexus build.
-- On pull requests, `macos` builds Nexus.app in Debug and checks the system libraries of the app and server. It runs the window tests (`window_*`), dashboard (`sprint_board`) and Mac login item (`setup_functional_macwindow`) in the PR tier. Linux covers the shared server, link, SSH, setup, supervision, Claude login, bus and merge cases. Pushes to main and manual runs retain the complete Mac PR tier split between `macos` and `macos-link` by `NEXUS_MAC_LINK`. Each job builds and runs the same selection.
+- On focused pull requests, `macos` builds Nexus.app in Debug and checks the system libraries of the app and server. It runs the window tests (`window_*`), dashboard (`sprint_board`) and Mac login item (`setup_functional_macwindow`) in the PR tier. Linux covers the shared server, link, SSH, setup, supervision, Claude login, bus and merge cases. Full Mac PRs, pushes to main or v2 and manual runs retain the complete Mac PR tier split between `macos` and `macos-link` by `NEXUS_MAC_LINK`. Each job builds and runs the same selection.
 - `linux`: Linux (nexus-server, the link, the window's logic), nexus's own code compiled at `-O0` with `NDEBUG` (`nexus-build`'s `linux-pr`, `NEXUS_OWN_OPTIMIZATION` in `CMakeLists.txt`; Prax keeps `-O3`), as `macos` compiles at `-O0`: a pull request that edits a widely included header recompiles about 90 translation units, and at `-O3` that build alone took 70 to 112 s of the job's 2 minutes (PR #885). The optimised build, with LTO, is the nightly's. Its build does not hold back for the machine's load (`nexus-build` `load-limit`): with Ninja's `-l`, a loaded runner ran its compiles one at a time and cut the job at 2 minutes. The self-tests that need no nexus build (the ctest wrapper's, the tiers' and the Tailscale cache prune's) run in `runners`, and the plain configure runs beside the build. For instructions for building the Wayland desktop client, see [Linux setup](setup.md#linux).
-- `tailscale.yml` always checks the shim on Linux. macOS runs on [changes to the shim or its checks](tailscale.md#how-it-builds) and every push to main.
+- `tailscale.yml` always checks the shim on Linux. macOS runs on [changes to the shim or its checks](tailscale.md#how-it-builds) and every push to main or v2.
 - `server-policy` and `server-policy-rpc`: the Python tests, side by side: the policy host's (with the Go helpers' unit tests) and the rpc drivers'. `.github/python-tests.py` runs each test in its own worker process, one per core, and lists the slowest at the end.
 - `python-macos`: the Python tests that need a real Mac and no vendor CLI (`.github/python-mac-tests.txt`).
 - `claude-driver`: the Claude driver's own unit tests.
@@ -53,11 +53,13 @@ The v2 workflows (`core.yml`, `app*.yml`, `game*.yml`, `v2-unified.yml`) each en
 
 ### Mac coverage on v2 pull requests
 
-Linux keeps the shared suites. The standalone Mac jobs for `app-bus`, `app-drivers`, `app-edges`, `app-migration`, `app-starlark`, `app-sync`, `app-ui-kit`, `game`, `game-fleet`, `game-sprint` and `game-views` run on v2 pushes and manual dispatches. This defers their standalone Apple builds, including universal slices where configured, and the Mac Starlark Cargo suite.
+The `mac-full` decision in `.github/mac-full.py` compares the PR merge tree with its first parent, counting deleted paths and both names of a move. Apple sources and metadata, platform and policy code, build inputs, CI changes and shared dependencies request full Mac coverage. A change in a v2 layer also restores the Mac suites that consume it. Missing output, a failed comparison or a failed Linux selector keeps the Mac job required. Only the Tailscale shim uses its own path list.
 
-On PRs the unified Mac job exercises the client bundle, bridge, handover and cutover refusal. It also runs `app_jobs_test` for Apple's process and file path APIs. Linux keeps the engine self-check, Starlark and UI kit suites. The core Mac job retains integration, signing, process, socket, filesystem and window coverage. The iOS compile check stays in place. Mac jobs for the broker, store, vault and wall/users select native cases. Window and cutover keep their platform suites. Shared walks, planted checks and benchmarks still run on Linux.
+Linux keeps the shared suites. The standalone Mac jobs for `app-bus`, `app-drivers`, `app-edges`, `app-migration`, `app-starlark`, `app-sync`, `app-ui-kit`, `game`, `game-fleet`, `game-sprint` and `game-views` run on relevant PRs, v2 pushes and manual dispatches. These include universal slices where configured and the Mac Starlark Cargo suite.
 
-The legacy `ci.yml` uses its full Mac split on main pushes and dispatches. Its push trigger does not include v2. See [Tailscale's head status requirements](tailscale.md#how-it-builds) before landing.
+On PRs the unified Mac job exercises the client bundle, bridge, handover and cutover refusal. It also runs `app_jobs_test` for Apple's process and file path APIs. Linux keeps the engine self-check, Starlark and UI kit suites. The core Mac job retains integration, signing, process, socket, filesystem and window coverage. The iOS compile check stays in place. The store runs its entire non-nightly suite on every Mac PR, including unit and DST torture on APFS. Mac jobs for the broker, vault and wall/users select native cases on focused PRs. Window and cutover keep their platform suites. Shared walks, planted checks and benchmarks still run on Linux.
+
+The legacy `ci.yml` runs both Mac jobs for full PRs, every main and v2 push, and manual dispatches. See [Tailscale's head status requirements](tailscale.md#how-it-builds) before landing.
 
 
 ## Tool schemas
@@ -132,7 +134,7 @@ Every ctest call goes through `.github/ctest.sh` (`ctest.ps1` on Windows). It fa
 
 ## Always supported: the macOS app and the Linux server
 
-This is a permanent rule (Glenn, 2026-11-30: "Yes, we must always support macos and linux server."). The macOS app and the Linux server are always supported, and their jobs (`macos`, `linux`, `tailscale.yml`'s Linux, `server-policy`, `claude-driver`, `schema-generated`, `runners`) always run on every pull request and every push to main. They are never parked, moved to the nightly or run by hand only.
+This is a permanent rule (Glenn, 2026-11-30: "Yes, we must always support macos and linux server."). The macOS app and the Linux server are always supported, and their jobs (`macos`, `linux`, `tailscale.yml`'s Linux, `server-policy`, `claude-driver`, `schema-generated`, `runners`) always run on every pull request and every push to main or v2. They are never parked, moved to the nightly or run by hand only.
 
 ## Parked platforms: Windows, iOS and watch
 
