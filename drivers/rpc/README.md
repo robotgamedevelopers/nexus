@@ -128,6 +128,19 @@ The scripted cases in `fixtures/throttle.json` exercise RPC rejections, Grok
 completion metadata, Muse's failed turn and Antigravity's executor diagnostic.
 They use synthetic data. The driver leaves normal assistant text untouched.
 
+Muse reports an upstream HTTP status in `turn/retryScheduled`. The fixture
+uses the visible field names of `TurnRetryScheduledParams` from the 1.4.7
+binary. Values are placeholders, including the opaque `errorKind`. Only
+a terminal `modelError` following a last retry with status 429, 503 or 529
+in that same session and turn counts. A refusal at `turn/start` with
+`data.kind=overloaded` describes the local Muse server.
+
+Grok distinguishes RPC failure kinds from prompt result metadata. Its
+`rate_limited`, `global_rate_limit`, `service_unavailable` and `concurrency_limit`
+RPC refusals count, as does a `rate_limited` completion. Antigravity uses
+`RESOURCE_EXHAUSTED` for per-model quota as well. An explicit quota reason
+takes precedence over the general gateway status.
+
 ### Subscription exhaustion
 
 The bridge emits `usage-limit` on a turn that the provider reports failed because

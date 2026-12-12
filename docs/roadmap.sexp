@@ -231,6 +231,7 @@
      ))
   (:id "t-pl-antigravity-usage" :type :task :title "Antigravity's per-model quota on a person's /usage, through agy's print mode, checked offline first" :state :todo)
   (:id "t-pl-throttle" :type :task :title "A rate limit or an overload (after the vendor program's own retries) owes no automatic recovery" :state :done
+   :note "The Muse retry fixture is synthetic, reconstructed from field names in the 1.4.7 binary. When a provider limit next occurs naturally, verify the sequence against a redacted recording of turn/retryScheduled and turn/completed."
    :evidence ("models/Supervisor.tla NoRecoveryForThrottle with witness WSupThrottleRecovers" "tests/server/supervisor_test.cpp testThrottleNotRecovered" "tests/server/throttle_roundtrip.py server_functional_throttle_roundtrip" "drivers/rpc/test_throttle.py" "drivers/claude/test/unit/driver.test.ts"))
   (:id "t-pl-muse-check" :type :task :title "The Muse health check opens a real Muse session (session/start) on its 30 s and 15 min timers and" :state :done
    :evidence ("models/AIReadiness.tla ContactsOnEvents, witness WReadyTimedSession: tlc_ai_readiness_provider, tlc_ai_readiness_witness_timed_session, tlc_ai_readiness_trace_faulty_timed" "tests/server/ai_health_test.cpp providerChecks" "drivers/rpc/test_check.py test_a_check_reaches_the_provider_only_when_asked"))
