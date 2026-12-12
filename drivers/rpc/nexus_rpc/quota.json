@@ -1,0 +1,54 @@
+{
+  "disallowedPlans": [
+    "free", "freetier", "googleaifree", "none", "api", "apikey",
+    "selfservebusinessusagebased", "enterprisecbpusagebased"
+  ],
+  "harnesses": {
+    "codex": {
+      "personalPlans": ["go", "plus", "pro", "prolite", "promax"],
+      "plans": ["team", "selfservebusinessprolite", "business", "enterprise", "edu", "eduplus", "edupro"],
+      "quotaCode": "usageLimitExceeded",
+      "failurePrefixes": [
+        "usage limit reached", "you've hit your usage limit", "you've reached your usage limit",
+        "you have hit your usage limit", "you have reached your usage limit"
+      ],
+      "windows": ["primary", "secondary"],
+      "weekMinutes": 10080,
+      "sessionMinutes": 300
+    },
+    "grok": {
+      "plans": ["supergrok", "supergrokheavy", "supergrokpro", "premium", "xpremium+"],
+      "quotaCodes": ["usage_limit_reached", "usage_pool_exhausted"],
+      "failurePrefixes": ["usage limit reached", "usage balance exhausted", "out of credits"],
+      "periods": [
+        {"minDays": 6.5, "maxDays": 7.5, "minutes": 10080},
+        {"minDays": 27.5, "maxDays": 31.5, "minutes": 43200}
+      ]
+    },
+    "antigravity": {
+      "plans": ["googleaipro", "googleaiultra"],
+      "failurePrefixes": [
+        "individual quota reached", "out of credits", "out of ai credits",
+        "your ai credits balance is too low to continue"
+      ],
+      "wholeNotices": [
+        "individual quota reached. please upgrade your subscription to increase your limits.",
+        "your ai credits balance is too low to continue."
+      ],
+      "maxResetDays": 32
+    },
+    "muse": {
+      "quotaCode": "tierLimit",
+      "weekMinutes": 10080
+    },
+    "claude": {
+      "windows": [
+        {"type": "five_hour", "minutes": 300},
+        {"type": "seven_day", "minutes": 10080},
+        {"type": "seven_day_fable", "minutes": 10080, "model": "Fable"}
+      ],
+      "modelLimitPattern": "\\bfable(?:['’]s)?(?: usage| weekly| credit)? limits?\\b|\\bout of fable\\b|\\blimit (?:reached )?for (?:claude[- ])?fable\\b|\\bswitch to (?:another|a different) model\\b",
+      "accountLimitPattern": "\\b(?:weekly|session|subscription|five[- ]hour|5[- ]hour|usage) limit\\b|\\bout of (?:subscription |usage )?credits\\b"
+    }
+  }
+}

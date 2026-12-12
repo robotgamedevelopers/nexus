@@ -14,15 +14,17 @@ from .antigravity_account import (
 from .backends import Failure, subscription
 from .codex_account import matches_personal, personal_email
 from .driver import Rpc
+from .quota_rules import RULES
 
 
 def codex_reading(snapshot):
     """Codex's `account/rateLimits/read` answer as the five numbers the lookup prints (tests/driver/usage_card_cases.json)."""
     limits = (snapshot.get("rateLimitsByLimitId") or {}).get("codex") or snapshot.get("rateLimits") or {}
+    rule = RULES["codex"]
     values = {}
     resets = 0
     if limits.get("limitId") in (None, "codex"):
-        for key in ("primary", "secondary"):
+        for key in rule["windows"]:
             row = limits.get(key) or {}
             used = row.get("usedPercent")
             if type(used) is int and 0 <= used <= 100:
@@ -32,7 +34,7 @@ def codex_reading(snapshot):
                     resets = at
     credits = limits.get("credits") or {}
     available = credits.get("hasCredits") is True or credits.get("unlimited") is True
-    return values.get(10080, -1), -1, values.get(300, -1), int(available), resets
+    return values.get(rule["weekMinutes"], -1), -1, values.get(rule["sessionMinutes"], -1), int(available), resets
 
 
 async def windows(binary, account):

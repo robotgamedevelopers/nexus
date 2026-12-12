@@ -12,8 +12,8 @@ from pathlib import Path
 from . import served
 from .account_runtime import EnrollmentRefused, cache_env, nova_stand_ins
 from .git_grant import git_config_env, push_guard, with_push_guard
+from .quota_rules import PERSONAL_PAID_PLANS
 
-PERSONAL_PAID_PLANS = frozenset({"go", "plus", "pro", "prolite", "promax"})
 PROFILE = "nexus-chat"
 SUPPORTS_LIMIT = sys.platform == "darwin" and Path("/usr/bin/sandbox-exec").is_file()
 # Codex runs with approval_policy never, which refuses any MCP tool not approved here ("MCP tool call requires
