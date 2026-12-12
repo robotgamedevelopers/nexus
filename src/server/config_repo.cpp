@@ -42,15 +42,23 @@ std::string errnoText(const std::string& what) {
 }
 
 // The file's text, and whether it exists. False on any failure but a missing file.
+constexpr std::size_t kMaxConfigFileBytes = 16 * 1024 * 1024;
+
 bool readFile(const std::string& path, std::string* out, bool* exists, std::string* why) {
     out->clear();
     *exists = false;
-    const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
+    const int fd = ::open(path.c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
     if (fd < 0) {
         if (errno == ENOENT) {
             return true;
         }
         *why = errnoText("cannot read " + path);
+        return false;
+    }
+    struct stat st{};
+    if (::fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
+        *why = "cannot read " + path + ": not a regular file";
+        ::close(fd);
         return false;
     }
     *exists = true;
@@ -67,6 +75,11 @@ bool readFile(const std::string& path, std::string* out, bool* exists, std::stri
         }
         if (n == 0) {
             break;
+        }
+        if (static_cast<std::size_t>(n) > kMaxConfigFileBytes - out->size()) {
+            *why = "cannot read " + path + ": file exceeds maximum size";
+            ::close(fd);
+            return false;
         }
         out->append(buf, static_cast<std::size_t>(n));
     }
@@ -658,8 +671,9 @@ std::string adoptMark(const std::string& dir) {
 
 bool ConfigRepo::keepSeed(const accounts::Registry& seed, const std::string& message, std::string* why) {
     const std::string mark = adoptMark(dir());
-    const int fd = ::open(mark.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
-    if (fd < 0 || ::fsync(fd) != 0) {
+    const int fd = ::open(mark.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, 0600);
+    struct stat mst{};
+    if (fd < 0 || ::fstat(fd, &mst) != 0 || !S_ISREG(mst.st_mode) || ::fsync(fd) != 0) {
         *why = "cannot write " + mark + ": " + std::strerror(errno);
         if (fd >= 0) {
             ::close(fd);
