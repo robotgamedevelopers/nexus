@@ -191,6 +191,7 @@ std::string makeTree(const std::string& program, const std::string& root) {
     write(src + "/drivers/claude/bin/bus", "#!/bin/sh\n", fs::perms::owner_all);
     write(src + "/policy/pyproject.toml", "\n");
     write(src + "/drivers/rpc/pyproject.toml", "\n");
+    write(src + "/policy/requirements.lock", "starlark==0.6.0 \\\n    --hash=sha256:" + std::string(64, 'a') + "\n");
     write(src + "/tools/nexus-receive", "#!/usr/bin/env python3\n", fs::perms::owner_all);
     write(build + "/CMakeCache.txt", "CMAKE_HOME_DIRECTORY:INTERNAL=" + src + "\nCMAKE_CTEST_COMMAND:INTERNAL=" + root +
                                      "/fake/ctest\n");
@@ -437,6 +438,20 @@ int first(const std::string& program, const std::string& root) {
     CHECK(run(ctx, dry, ports, d) == kExitOk);
     for (const std::string& line : d.out) CHECK(line.rfind("would:", 0) != 0);
 
+    // The lock changed in the checkout (a version and its hash bumped): the next run installs from it again into the
+    // venv already there (no new venv: the two installs only), and records the new lock's hash; the run after it does
+    // nothing more.
+    CHECK(read(ctx.serverDir + "/venv/" + kVenvLockMarker) == lockHash(root + "/src") + "\n");
+    write(root + "/src/policy/requirements.lock", "starlark==0.6.1 \\\n    --hash=sha256:" + std::string(64, 'b') + "\n");
+    Result bumped;
+    CHECK(run(ctx, o, ports, bumped) == kExitOk);
+    CHECK(f.uv == 5 && f.ctest == 1 && f.npm == 3 && f.registered == 1);
+    CHECK(read(ctx.serverDir + "/venv/" + kVenvLockMarker) == lockHash(root + "/src") + "\n");
+    Result settled;
+    CHECK(run(ctx, o, ports, settled) == kExitOk);
+    CHECK(f.uv == 5);
+    const auto beforeLock = snapshot(ctx.serverDir);
+
     // Another directory with a server setup did not make: refused, pointing to install, nothing touched.
     const std::string other = root + "/other";
     fs::create_directories(other + "/builds");
@@ -453,7 +468,7 @@ int first(const std::string& program, const std::string& root) {
     CHECK(has(joined(refused.err), "install"));
     CHECK(g.ctest == 0 && g.npm == 0 && g.uv == 0 && g.registered == 0);
     CHECK(snapshot(other) == otherBefore);
-    CHECK(sameSnapshot(snapshot(ctx.serverDir), before));
+    CHECK(sameSnapshot(snapshot(ctx.serverDir), beforeLock));
 
     // A fresh directory whose login item's name is loaded from another file (another server's): refused before
     // anything is done.

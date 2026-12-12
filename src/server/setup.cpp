@@ -7,6 +7,7 @@
 #include "server/build_manifest.h"
 #include "server/builds.h"
 #include "server/home.h"
+#include "server/sha256.h"
 #include "server/install.h"
 #include "server/supervision.h"
 #include "wsl_version.h"
@@ -356,6 +357,19 @@ std::vector<std::vector<std::string>> pythonSteps(const std::string& uv, const s
     own.insert(own.end(), {"--no-build-isolation", "--no-deps", source + "/policy", source + "/drivers/rpc"});
     steps.push_back(own);
     return steps;
+}
+
+std::string lockHash(const std::string& source) {
+    std::string text;
+    if (!readFile(source + "/policy/requirements.lock", &text)) return "";
+    return sha256Hex(text);
+}
+
+bool venvMatchesLock(const std::string& venv, const std::string& hash) {
+    std::string had;
+    if (hash.empty() || !readFile(venv + "/" + kVenvLockMarker, &had)) return false;
+    while (!had.empty() && (had.back() == '\n' || had.back() == '\r' || had.back() == ' ')) had.pop_back();
+    return had == hash;
 }
 
 std::vector<std::string> fetchCommand(const std::string& python, const std::string& harness, const std::string& dir) {
@@ -940,7 +954,10 @@ int run(const Context& ctx, const Options& given, Ports& ports, Result& r) {
                                              std::string(ctx.macos ? "`brew install cmake`" : "your cmake") + ")");
     }
     const std::string venvPython = dir + "/" + kVenvName + "/bin/python";
-    const bool venvReady = executable(venvPython) &&
+    // Ready only when it was made from the lock the checkout holds now: a lock changed since (a version or hash
+    // bumped) makes it again, as its marker (kVenvLockMarker) names another hash or none.
+    const std::string venvLock = lockHash(source);
+    const bool venvReady = executable(venvPython) && venvMatchesLock(dir + "/" + kVenvName, venvLock) &&
         ports.run({venvPython, "-I", "-c", "import nexus_policy, starlark, nexus_rpc"}, "/", true).code == 0;
     if (!venvReady) {
         uv = ports.which("uv");
@@ -1150,6 +1167,7 @@ int run(const Context& ctx, const Options& given, Ports& ports, Result& r) {
                     return s.fail(kExitFailed, "`" + step[0] + " " + step[1] + "` for " + venv + " exited " +
                                                std::to_string(p.code) + " (its output is above)");
             }
+            if (!writeFile(venv + "/" + kVenvLockMarker, venvLock + "\n", 0644, &why)) return s.fail(kExitFailed, why);
             s.did("made the drivers' Python environment " + venv);
         }
     }
