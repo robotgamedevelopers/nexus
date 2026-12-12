@@ -3158,8 +3158,6 @@ bool FrameHost::route(const PrAppEvent& e) {
             return true;
         }
         if (output && view->selection.hasAI() && ui) {
-            view->promptDismissed = true;
-            tapTab_ = model->tab(model->active()).id;
             prUiSetFocus(ui, kPrLayoutNodeNone);
             prUiRequestFrame(ui);
             return true;
