@@ -1651,6 +1651,9 @@ std::string UnifiedServerEngine::handle_rpc_inner(const std::string& caller_ai, 
 
     // Standard JSON-RPC 2.0 ("jsonrpc": "2.0") -> route to A7 McpServer unless it's a Game Starlark tool!
     if (obj.count("jsonrpc")) {
+        if (caller_ai.empty()) {
+            return "{\"ok\":false,\"error\":\"forbidden: missing caller identity\"}";
+        }
         const std::string method = (obj.count("method") && obj.at("method").as_string()) ? *obj.at("method").as_string() : "";
         if (method == "tools/call" && obj.count("params") && obj.at("params").is_object()) {
             const auto& params = *obj.at("params").as_object();
@@ -1671,9 +1674,6 @@ std::string UnifiedServerEngine::handle_rpc_inner(const std::string& caller_ai, 
                 return "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":" + call_res.result_json + "}";
             }
             (void)args_str;
-        }
-        if (caller_ai.empty()) {
-            return "{\"ok\":false,\"error\":\"forbidden: missing caller identity\"}";
         }
         broker::CallerContext caller;
         caller.ai_name = caller_ai;
@@ -1707,6 +1707,9 @@ std::string UnifiedServerEngine::handle_rpc_inner(const std::string& caller_ai, 
         return run_day1_nova_cli_bridge(cfg_.nova_bin_dir, tool, bargs, cfg_.bridge_deadline_ms);
     }
     if (op == "starlark.call") {
+        if (caller_ai.empty()) {
+            return "{\"ok\":false,\"error\":\"forbidden: missing caller identity\"}";
+        }
         (void)reload_starlark_if_changed();
         const std::string mod = (obj.count("module") && obj.at("module").as_string()) ? *obj.at("module").as_string() : "";
         const std::string fn = (obj.count("fn") && obj.at("fn").as_string()) ? *obj.at("fn").as_string() : "";
@@ -1789,18 +1792,43 @@ std::string UnifiedServerEngine::handle_rpc_inner(const std::string& caller_ai, 
     }
 
     if (op == "bus.status") {
+        if (caller_ai.empty()) {
+            return "{\"ok\":false,\"error\":\"forbidden: missing caller identity\"}";
+        }
         const std::string mid = (obj.count("message_id") && obj.at("message_id").as_string()) ? *obj.at("message_id").as_string() : "";
-        const std::string st = bus_->delivery_status(caller_ai.empty() ? "rowan" : caller_ai, mid);
+        const std::string st = bus_->delivery_status(caller_ai, mid);
         return "{\"ok\":true,\"who\":" + scrub_escape(bus_->who()) +
                ",\"delivery\":" + scrub_escape(st) +
                ",\"starlark_retention\":" + format_starlark_retention() + "}";
     }
 
     auto is_reserved_store_kind = [](const std::string& k) -> bool {
-        if (k.empty() || k == "bus_state") return true;
-        for (const char* pfx : {"bus.", "sync.", "drivers.", "driver.", "vault.", "cursor.", "jobs.", "audit.", "engine."}) {
+        if (k.empty()) return true;
+        std::string low;
+        low.reserve(k.size());
+        for (const char ch : k) {
+            const unsigned char u = static_cast<unsigned char>(ch);
+            if (u <= 0x20u || u == 0x7fu) return true;
+            low.push_back((u >= 'A' && u <= 'Z') ? static_cast<char>(u + ('a' - 'A')) : ch);
+        }
+        for (const char* exact : {"bus_state", "sprint", "session_waits", "account", "ai", "session", "config"}) {
+            if (low == exact) return true;
+        }
+        for (const char* pfx : {
+                 "__", "bus.", "bus_", "sync.", "sync_", "drivers.", "drivers_", "driver.", "driver_",
+                 "vault.", "vault_", "cursor.", "cursor_", "jobs.", "jobs_", "audit.", "audit_",
+                 "engine.", "engine_", "fleet.", "fleet_", "sprint.", "sprint_", "account.", "ai.",
+                 "session.", "ledger.", "policy.", "server.", "client.", "house.", "config."}) {
             const std::size_t n = std::strlen(pfx);
-            if (k.size() >= n && k.compare(0, n, pfx) == 0) return true;
+            if (low.size() >= n && low.compare(0, n, pfx) == 0) return true;
+        }
+        return false;
+    };
+    auto is_invalid_store_key = [](const std::string& key) -> bool {
+        if (key.empty()) return true;
+        for (const char ch : key) {
+            const unsigned char u = static_cast<unsigned char>(ch);
+            if (u < 0x20u || u == 0x7fu) return true;
         }
         return false;
     };
@@ -1812,7 +1840,7 @@ std::string UnifiedServerEngine::handle_rpc_inner(const std::string& caller_ai, 
         if (is_reserved_store_kind(kind)) {
             return "{\"ok\":false,\"error\":\"forbidden: internal store kind\"}";
         }
-        if (key.empty()) {
+        if (is_invalid_store_key(key)) {
             return "{\"ok\":false,\"error\":\"invalid store key\"}";
         }
         std::uint64_t seq = 0;
@@ -1830,7 +1858,7 @@ std::string UnifiedServerEngine::handle_rpc_inner(const std::string& caller_ai, 
         if (is_reserved_store_kind(kind)) {
             return "{\"ok\":false,\"error\":\"forbidden: internal store kind\"}";
         }
-        if (key.empty()) {
+        if (is_invalid_store_key(key)) {
             return "{\"ok\":false,\"error\":\"invalid store key\"}";
         }
         store::Record rec;
