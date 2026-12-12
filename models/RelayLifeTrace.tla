@@ -9,7 +9,8 @@
 (*   TraceMaxRelays, TraceMaxActions: the instance, and                    *)
 (*   Trace: one record per step of the walk, the state after it: phase,     *)
 (*     gen, left, backoff, sent, written, base, ackHigh and cut read from   *)
-(*     the code (RelayLife's), told the actions cut its polls returned,    *)
+(*     the code (RelayLife's), told the poll results in order, age the    *)
+(*     simulated seconds since launch (saturated at ten),                 *)
 (*     and procs, wr and ap from the walk's world: the relay processes, and *)
 (*     each action's relays and the server's applications of it, found by  *)
 (*     the action's own text (the window's number), not by the code's      *)
@@ -23,12 +24,12 @@
 (***************************************************************************)
 EXTENDS Integers, Sequences, TLC, RelayLifeTraceData
 
-VARIABLES phase, procs, gen, left, backoff, sent, written, base, ackHigh, cut, told, wr, ap, l
+VARIABLES phase, procs, gen, age, left, backoff, sent, written, base, ackHigh, cut, told, wr, ap, l
 
 R == INSTANCE RelayLife WITH MaxRelays <- TraceMaxRelays, MaxActions <- TraceMaxActions, First <- 1, Last <- 10
 
-specVars == <<phase, procs, gen, left, backoff, sent, written, base, ackHigh, cut, told, wr, ap>>
-traceVars == <<phase, procs, gen, left, backoff, sent, written, base, ackHigh, cut, told, wr, ap, l>>
+specVars == <<phase, procs, gen, age, left, backoff, sent, written, base, ackHigh, cut, told, wr, ap>>
+traceVars == <<phase, procs, gen, age, left, backoff, sent, written, base, ackHigh, cut, told, wr, ap, l>>
 
 \* A record's wr or ap: a sequence of sets, one per action, as the function the spec holds.
 Fn(s) == [n \in 1 .. TraceMaxActions |-> s[n]]
@@ -38,6 +39,7 @@ Is(k) ==
     /\ phase = s.phase
     /\ procs = s.procs
     /\ gen = s.gen
+    /\ age = s.age
     /\ left = s.left
     /\ backoff = s.backoff
     /\ sent = s.sent
@@ -56,6 +58,7 @@ Becomes(k) ==
     /\ phase' = s.phase
     /\ procs' = s.procs
     /\ gen' = s.gen
+    /\ age' = s.age
     /\ left' = s.left
     /\ backoff' = s.backoff
     /\ sent' = s.sent
@@ -81,6 +84,7 @@ Done == l = Len(Trace) /\ UNCHANGED traceVars
 TraceSpec == TraceInit /\ [][TraceNext \/ Done]_traceVars
 
 TypeOK == R!TypeOK
+NoRepeat == R!NoRepeat
 OneRelay == R!OneRelay
 AppliedOnce == R!AppliedOnce
 AckTrue == R!AckTrue

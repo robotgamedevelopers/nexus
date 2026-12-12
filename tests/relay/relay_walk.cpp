@@ -2,7 +2,7 @@
 // drives it) with a seeded random walk and writes the trace as a TLA+ module (RelayLifeTraceData.tla) for
 // models/RelayLifeTrace.tla, under which TLC checks that the trace is a behaviour of models/RelayLife.tla.
 //
-//   relay_walk <seed> <steps> [--faulty-resend | --faulty-early-end | --faulty-ack-delivered] <out.tla>
+//   relay_walk <seed> <steps> [--faulty-resend | --faulty-early-end | --faulty-ack-delivered | --faulty-age | --faulty-repeat] <out.tla>
 //
 // The walk is a pure function of its arguments: its random numbers come from the seed (splitmix64) and its clock is
 // made up, never the system's. It plays the port and everything around RelayLife, as the port does: the window's
@@ -18,8 +18,10 @@
 //
 // --faulty-resend writes again to the next relay the actions a relay that ended cut (a port that "loses nothing");
 // --faulty-early-end tells RelayLife a relay ended when its output closes, before its process exits; and
-// --faulty-ack-delivered has the relays report as applied what they delivered. TLC must reject all three.
+// --faulty-ack-delivered has the relays report as applied what they delivered. The other two
+// faults start the relay on a stale clock, or deliver a poll batch twice. TLC must reject all five.
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -69,7 +71,8 @@ struct Relay {
 struct World {
     std::vector<std::unique_ptr<Relay>> relays;
     Relay* live = nullptr;                  // the relay RelayLife holds live
-    std::set<std::uint64_t> told;
+    std::vector<std::uint64_t> told;
+    LifeMs startedAt = 0;
     std::vector<std::set<std::uint64_t>> wr = std::vector<std::set<std::uint64_t>>(kMaxActions + 1);
     std::vector<std::set<std::uint64_t>> ap = std::vector<std::set<std::uint64_t>>(kMaxActions + 1);
     LifeMs now = 1000 * 1000;
@@ -91,15 +94,15 @@ const char* phaseName(RelayLife::Phase p) {
 }
 
 template <class C>
-std::string set(const C& items) {
+std::string set(const C& items, bool sequence = false) {
     std::ostringstream o;
-    o << "{";
+    o << (sequence ? "<<" : "{");
     bool first = true;
     for (const auto n : items) {
         o << (first ? "" : ", ") << n;
         first = false;
     }
-    o << "}";
+    o << (sequence ? ">>" : "}");
     return o.str();
 }
 
@@ -113,11 +116,14 @@ std::string sets(const std::vector<std::set<std::uint64_t>>& all) {
 
 std::string record(const World& w, const RelayLife& life) {
     std::ostringstream o;
+    // Independent of the code's threshold and start time. The model caps elapsed whole seconds at ten.
+    const auto age = w.live && life.phase() != RelayLife::Phase::Stopped
+        ? std::min<LifeMs>(10, (w.now - w.startedAt) / 1000) : 0;
     o << "[phase |-> \"" << phaseName(life.phase()) << "\", procs |-> " << w.procs() << ", gen |-> " << life.relays()
-      << ", left |-> " << life.leftMs(w.now) / 1000 << ", backoff |-> " << life.backoffMs() / 1000 << ", sent |-> "
+      << ", age |-> " << age << ", left |-> " << life.leftMs(w.now) / 1000 << ", backoff |-> " << life.backoffMs() / 1000 << ", sent |-> "
       << life.sent() << ", written |-> " << life.written() << ", base |-> " << life.base() << ", ackHigh |-> "
       << life.acked() << ", cut |-> " << set(std::set<std::uint64_t>(life.cut().begin(), life.cut().end()))
-      << ", told |-> " << set(w.told) << ", wr |-> " << sets(w.wr) << ", ap |-> " << sets(w.ap) << "]";
+      << ", told |-> " << set(w.told, true) << ", wr |-> " << sets(w.wr) << ", ap |-> " << sets(w.ap) << "]";
     return o.str();
 }
 
@@ -165,6 +171,7 @@ std::string stateOf(Relay* r, std::uint64_t next) {
 
 int main(int argc, char** argv) {
     bool faultyResend = false, faultyEarlyEnd = false, faultyAckDelivered = false;
+    bool faultyRepeat = false, faultyAge = false;
     std::vector<const char*> args;
     for (int i = 1; i < argc; ++i) {
         if (std::strcmp(argv[i], "--faulty-resend") == 0) {
@@ -173,13 +180,17 @@ int main(int argc, char** argv) {
             faultyEarlyEnd = true;
         } else if (std::strcmp(argv[i], "--faulty-ack-delivered") == 0) {
             faultyAckDelivered = true;
+        } else if (std::strcmp(argv[i], "--faulty-repeat") == 0) {
+            faultyRepeat = true;
+        } else if (std::strcmp(argv[i], "--faulty-age") == 0) {
+            faultyAge = true;
         } else {
             args.push_back(argv[i]);
         }
     }
     if (args.size() != 3) {
         std::fprintf(stderr, "usage: relay_walk <seed> <steps> [--faulty-resend | --faulty-early-end | "
-            "--faulty-ack-delivered] <out.tla>\n");
+            "--faulty-ack-delivered | --faulty-age | --faulty-repeat] <out.tla>\n");
         return 2;
     }
     const std::uint64_t seed = std::strtoull(args[0], nullptr, 10);
@@ -226,6 +237,9 @@ int main(int argc, char** argv) {
                 auto r = std::make_unique<Relay>();
                 r->gen = life.relays();
                 w.live = r.get();
+                // Pass the timestamp sampled before a slow launch instead of when the process came up.
+                if (faultyAge) w.now += 10000;
+                w.startedAt = w.now;
                 w.relays.push_back(std::move(r));
                 ++starts;
                 break;
@@ -330,7 +344,8 @@ int main(int argc, char** argv) {
                 if (stopped) break;
                 LinkState s;
                 if (life.poll(&s)) {
-                    w.told.insert(s.cut.begin(), s.cut.end());
+                    w.told.insert(w.told.end(), s.cut.begin(), s.cut.end());
+                    if (faultyRepeat) w.told.insert(w.told.end(), s.cut.begin(), s.cut.end());
                     ++polls;
                 }
                 break;
@@ -366,7 +381,8 @@ int main(int argc, char** argv) {
     out << "---- MODULE RelayLifeTraceData ----\n";
     out << "\\* Written by tests/relay/relay_walk: seed " << seed << ", " << steps << " steps"
         << (faultyResend ? ", faulty-resend" : "") << (faultyEarlyEnd ? ", faulty-early-end" : "")
-        << (faultyAckDelivered ? ", faulty-ack-delivered" : "") << ".\n";
+        << (faultyAckDelivered ? ", faulty-ack-delivered" : "")
+        << (faultyRepeat ? ", faulty-repeat" : "") << (faultyAge ? ", faulty-age" : "") << ".\n";
     out << "EXTENDS TLC\n";
     out << "TraceMaxRelays == " << kMaxRelays << "\nTraceMaxActions == " << kMaxActions << "\nTrace == <<\n";
     for (std::size_t i = 0; i < trace.size(); ++i) {
