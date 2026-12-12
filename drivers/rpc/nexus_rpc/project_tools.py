@@ -314,9 +314,10 @@ def with_memory(setup, memory):
 
 
 def extra_dirs(dirs, keep_out=(), account=None):
-    """ais.json's writable_dirs or readable_dirs (the driver's --write-dir or --read-dir), each as its real path, for
-    the wall's --write or --read; ValueError naming the first that is not an existing absolute directory, or that is or
-    overlaps the home itself, a protected directory of the login (PROTECTED), the account or a kept-out directory."""
+    """ais.json's writable_dirs or readable_dirs (the driver's --write-dir or --read-dir), each its own real path, for
+    the wall's --write or --read; ValueError naming the first that is not an existing absolute directory, is not its
+    own real path (a link in any component), or is or overlaps the home itself, a protected directory of the login
+    (PROTECTED), the account or a kept-out directory."""
     home = Path.home().resolve()
     guarded = [(home / p).resolve() for p in PROTECTED] + [Path(p).resolve() for p in keep_out]
     if account:
@@ -326,6 +327,11 @@ def extra_dirs(dirs, keep_out=(), account=None):
         if not os.path.isabs(item) or not Path(item).is_dir():
             raise ValueError(f"The extra directory {item} must be an existing absolute directory.")
         path = Path(item).resolve(strict=True)
+        # Its own real path, never what a link in it names: the server checked the name, and a link put in its place
+        # since (by whoever writes its parent) would make the wall grant the link's target.
+        if str(path) != os.path.normpath(item):
+            raise ValueError(f"The extra directory {item} is not its own real path (it resolves to {path}); name the "
+                             "directory itself in ais.json.")
         if _under(home, path) or any(_under(path, g) or _under(g, path) for g in guarded):
             raise ValueError(f"The extra directory {item} is or overlaps the home or a protected directory; "
                              "name a directory of its own in ais.json.")

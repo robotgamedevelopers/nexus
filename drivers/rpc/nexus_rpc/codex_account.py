@@ -197,6 +197,9 @@ def permission_settings(home, cwd, *, keep_out=(), limited=False, write_dirs=(),
             path.is_relative_to(p) or p.is_relative_to(path) for p in resolved
         ):
             raise ValueError("Choose a writable directory separate from the protected directories.")
+        if str(path) != os.path.normpath(item):
+            # A link in it would make the profile grant the link's target, not the directory the server checked.
+            raise ValueError("Choose a writable directory by its own real path, with no link in it.")
         access[str(path)] = "write"
     # ais.json's readable_dirs: read, never written (a writable directory named again stays writable).
     for item in read_dirs:
@@ -205,6 +208,9 @@ def permission_settings(home, cwd, *, keep_out=(), limited=False, write_dirs=(),
             path.is_relative_to(p) or p.is_relative_to(path) for p in resolved
         ):
             raise ValueError("Choose a readable directory separate from the protected directories.")
+        if str(path) != os.path.normpath(item):
+            # A link in it would make the profile grant the link's target, not the directory the server checked.
+            raise ValueError("Choose a readable directory by its own real path, with no link in it.")
         access.setdefault(str(path), "read")
     if tmp_dir:
         tmp = Path(tmp_dir).resolve(strict=True)

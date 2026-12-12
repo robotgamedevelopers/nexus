@@ -633,7 +633,7 @@ class Protocol(unittest.TestCase):
         # Antigravity AI with writable_dirs failed at start, and none took --read-dir.
         for provider in HARNESSES:
             with self.subTest(provider=provider), \
-                    self.driver(provider, "--write-dir", "/tmp", "--read-dir", "/usr") as (p, account):
+                    self.driver(provider, "--write-dir", os.path.realpath("/tmp"), "--read-dir", "/usr") as (p, account):
                 self.assertEqual(self.reply(p, 1)[-1]["outcome"], "ok")
         for extra in (["--read-dir", "relative"], ["--write-dir", "/"]):
             with self.subTest(extra=extra), self.driver("grok", *extra) as (p, account):
