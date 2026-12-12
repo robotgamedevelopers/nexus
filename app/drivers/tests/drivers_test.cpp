@@ -596,6 +596,20 @@ void test_credits_reset_at_hold_and_auto_wake() {
     CHECK(mgr->session("10")->open_turn != 0);
     CHECK(CreditsBook::until(*store, "codex-acct", 2000ULL) == 0);
 
+    // Overflow guard: restore with reset_at > kMaxResetAtSeconds must not wrap reset_at * 1000ULL.
+    {
+        SessionCredits sc;
+        sc.restore(true, kMaxResetAtSeconds + 1ULL, "codex-acct");
+        CHECK(sc.out());
+        CHECK(sc.reset_at() == 0);
+        CHECK(!sc.held_out(1000ULL, false));
+        CHECK(!sc.check_reset_auto_wake(1000ULL, Harness::Codex, false));
+        // Even near UINT64_MAX / 1000, UINT64_MAX / 500ULL must not wrap around.
+        sc.restore(true, UINT64_MAX / 500ULL, "codex-acct");
+        CHECK(sc.reset_at() == 0);
+        CHECK(!sc.check_reset_auto_wake(1000ULL, Harness::Codex, false));
+    }
+
     std::printf("  PASS test_credits_reset_at_hold_and_auto_wake\n");
 }
 
@@ -829,6 +843,53 @@ void test_harness_updater_pq_verify_canary_and_rollback() {
     CHECK(eng2.load_from_store(*store).is_ok());
     CHECK(eng2.book("claude")->installed_version == "2.1.322");
     CHECK(eng2.book("claude")->refused_versions.count("2.1.321") == 1);
+
+    // 5. Security hardening: anti-downgrade, non-semver/path-traversal refusal, and plan_next wrap-around guard.
+    {
+        SignedReleaseManifest m_old;
+        const Bytes v319{'c', 'l', 'i', '-', '3', '1', '9'};
+        CHECK(sign_release_manifest("claude", "2.1.319", "linux-x64", ByteSpan(v319), ed_sk, ByteSpan(pq_sk), m_old)
+                  .is_ok());
+        bool fetched = false;
+        UpdatePorts guard_ports = ports;
+        guard_ports.fetch_release = [&](const std::string&, const std::string&, Bytes& bin,
+                                        SignedReleaseManifest& mf) {
+            fetched = true;
+            bin = v319;
+            mf = m_old;
+            return Status::ok();
+        };
+        auto r_down = eng2.apply_verified_update("claude", 5000, "2.1.319", keys, UpdatePolicy{}, true, guard_ports);
+        CHECK(r_down.end == UpdateResult::End::Kept && !fetched);
+
+        auto r_same = eng2.apply_verified_update("claude", 5000, "2.1.322", keys, UpdatePolicy{}, true, guard_ports);
+        CHECK(r_same.end == UpdateResult::End::Kept && !fetched);
+
+        UpdatePolicy ceil_pol;
+        ceil_pol.ceilings["claude"] = "2.1.325";
+        for (const char* bad_ver : {"", "../evil", "!0.0.1", "2.1.323/../../x"}) {
+            auto r_bad = eng2.apply_verified_update("claude", 5000, bad_ver, keys, ceil_pol, true, guard_ports);
+            CHECK(r_bad.end == UpdateResult::End::RefusedSignature && !fetched);
+            if (bad_ver[0] != '\0') CHECK(!eng2.record_check("claude", 5000, bad_ver, ceil_pol).is_ok());
+        }
+
+        // plan_next timer arithmetic must not overflow when last_check_ms + every_ms > UINT64_MAX.
+        UpdatePolicy overflow_pol;
+        overflow_pol.every_ms = UINT64_MAX - 1000ULL;
+        CHECK(eng2.plan_next("claude", 6000ULL, overflow_pol, true).kind == UpdateStep::Kind::None);
+
+        // load_from_store refuses non-object JSON cleanly.
+        st::MemFs bad_mem;
+        std::unique_ptr<st::Store> bad_store;
+        CHECK(st::Store::open(bad_mem, "badupd", st::OpenOptions{}, bad_store).is_ok());
+        CHECK(bad_store->transact([](st::Transaction& tx) {
+            const std::string raw = "null";
+            return tx.put(std::string(HarnessUpdaterEngine::kKind), "claude",
+                          Bytes(raw.begin(), raw.end()), st::SchemaVersion{1, 0, 1});
+        }).is_ok());
+        HarnessUpdaterEngine eng_bad;
+        CHECK(!eng_bad.load_from_store(*bad_store).is_ok());
+    }
 
     std::printf("  PASS test_harness_updater_pq_verify_canary_and_rollback\n");
 }
