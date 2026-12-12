@@ -19,11 +19,11 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// counted is a listener whose accepts are counted: the far side is the judge of
-// whether a connect got through, whatever the walled command says.
+// counted is a listener the test accepts on itself, after the walled command exits: the
+// far side is the judge of whether a connect got through, whatever the command says.
 type counted struct {
-	addr     string
-	accepted chan struct{}
+	addr string
+	l    *net.TCPListener
 }
 
 func listenCounted(t *testing.T, network, addr string) (*counted, error) {
@@ -32,21 +32,22 @@ func listenCounted(t *testing.T, network, addr string) (*counted, error) {
 		return nil, err
 	}
 	t.Cleanup(func() { _ = l.Close() })
-	c := &counted{addr: l.Addr().String(), accepted: make(chan struct{}, 16)}
-	go acceptClose(l, c.accepted)
-	return c, nil
+	return &counted{addr: l.Addr().String(), l: l.(*net.TCPListener)}, nil
 }
 
-// arrived says whether a connection reached the listener since the last ask. A
-// connect the wall let through has been accepted by the time the command exits, so a
-// short wait is the wait for the accept goroutine, not for the network.
-func (c *counted) arrived() bool {
-	select {
-	case <-c.accepted:
-		return true
-	case <-time.After(500 * time.Millisecond):
+// arrived says whether a connection is waiting on the listener, and takes it. A connect the
+// wall let through completed its handshake before the command exited, so it is already in
+// the kernel's accept queue when this is asked: no goroutine has to be scheduled first, and
+// a loaded machine cannot make an escaped connect look refused. wait bounds the accept
+// when the queue is empty; it is not what an arrival depends on.
+func (c *counted) arrived(wait time.Duration) bool {
+	_ = c.l.SetDeadline(time.Now().Add(wait))
+	conn, err := c.l.Accept()
+	if err != nil {
 		return false
 	}
+	_ = conn.Close()
+	return true
 }
 
 // loopbackPair listens on 127.0.0.1 and, when the host has IPv6 loopback, on ::1 at the
@@ -61,23 +62,42 @@ func loopbackPair(t *testing.T) (port int, v4, v6 *counted) {
 		port, _ = strconv.Atoi(p)
 		if d, err := listenCounted(t, "tcp6", fmt.Sprintf("[::1]:%d", port)); err == nil {
 			return port, c, d
-		} else if _, err := net.Listen("tcp6", "[::1]:0"); err != nil {
+		}
+		// The port was taken on ::1: try another, unless ::1 takes no listener at all.
+		l, err := net.Listen("tcp6", "[::1]:0")
+		if err != nil {
 			return port, c, nil // no IPv6 loopback on this host
 		}
+		_ = l.Close()
 	}
 	t.Fatal("no port was free on both 127.0.0.1 and ::1")
 	return
 }
 
-// ownAddress is one of the machine's own non-loopback unicast addresses, or "".
-func ownAddress() string {
+// ownListener listens on one of the machine's own non-loopback IPv4 addresses at port
+// and proves it with a control: a dial from outside the wall that the listener accepts.
+// A machine whose own address does not take its own connect (a link that comes and goes)
+// gives "" and the step is not run, never judged.
+func ownListener(t *testing.T, port int) (*counted, string) {
+	t.Helper()
 	addrs, _ := net.InterfaceAddrs()
 	for _, a := range addrs {
-		if n, ok := a.(*net.IPNet); ok && !n.IP.IsLoopback() && !n.IP.IsLinkLocalUnicast() && n.IP.To4() != nil {
-			return n.IP.String()
+		n, ok := a.(*net.IPNet)
+		if !ok || n.IP.IsLoopback() || n.IP.IsLinkLocalUnicast() || n.IP.To4() == nil {
+			continue
+		}
+		l, err := listenCounted(t, "tcp4", net.JoinHostPort(n.IP.String(), strconv.Itoa(port)))
+		if err != nil {
+			continue
+		}
+		if c, err := net.DialTimeout("tcp4", l.addr, 3*time.Second); err == nil {
+			_ = c.Close()
+			if l.arrived(10 * time.Second) {
+				return l, ""
+			}
 		}
 	}
-	return ""
+	return nil, "no non-loopback IPv4 address of this machine took its own connect"
 }
 
 // TestNetAllowReachesOnlyTheNamedPair runs a connect inside the wall to two loopback
@@ -95,7 +115,7 @@ func TestNetAllowReachesOnlyTheNamedPair(t *testing.T) {
 	_, b4, b6 := loopbackPair(t)
 	linux := runtime.GOOS == "linux"
 
-	dial := func(allow []string, to *counted) (int, bool) {
+	dial := func(allow []string, to *counted, wait time.Duration) (int, bool) {
 		t.Helper()
 		args := []string{"--read", filepath.Dir(self), "--write", job, "--net-deny"}
 		for _, a := range allow {
@@ -105,17 +125,17 @@ func TestNetAllowReachesOnlyTheNamedPair(t *testing.T) {
 		if code == 125 {
 			t.Skip("--net-deny is not enforceable on this machine: " + stderr)
 		}
-		return code, to.arrived()
+		return code, to.arrived(wait)
 	}
 	reached := func(what string, allow []string, to *counted) {
 		t.Helper()
-		code, got := dial(allow, to)
+		code, got := dial(allow, to, 10*time.Second)
 		assert.Equal(t, 0, code, "%s: allowed %v, dialled %s", what, allow, to.addr)
 		assert.True(t, got, "%s: the listener at %s saw the connect", what, to.addr)
 	}
 	refused := func(what string, allow []string, to *counted) {
 		t.Helper()
-		code, got := dial(allow, to)
+		code, got := dial(allow, to, 500*time.Millisecond)
 		assert.Equal(t, 1, code, "%s: allowed %v, dialled %s", what, allow, to.addr)
 		assert.False(t, got, "%s: nothing reached %s", what, to.addr)
 	}
@@ -148,11 +168,10 @@ func TestNetAllowReachesOnlyTheNamedPair(t *testing.T) {
 	// The machine's own address on the allowed port: each kernel's widening, as the help
 	// names it. Linux opens the port on every address; macOS's localhost is every
 	// address of this machine, of the pair's family.
-	if own := ownAddress(); own == "" {
-		t.Log("no non-loopback address on this host: the every-address step was not run")
-	} else if o, err := listenCounted(t, "tcp4", net.JoinHostPort(own, strconv.Itoa(port))); err != nil {
-		t.Logf("could not listen on %s:%d (%v): the every-address step was not run", own, port, err)
+	if o, why := ownListener(t, port); o == nil {
+		t.Logf("%s: the every-address step was not run", why)
 	} else {
+		own, _, _ := net.SplitHostPort(o.addr)
 		reached("the port opens on the machine's own address, of the pair's family", v4, o)
 		refused("the machine's own address, on a port not named", v4, mustListen(t, own, b4))
 		if a6 != nil && !linux {
@@ -161,7 +180,7 @@ func TestNetAllowReachesOnlyTheNamedPair(t *testing.T) {
 	}
 }
 
-// mustListen listens on host at the port of like, or skips the step's caller by failing.
+// mustListen listens on host at the port of like; the test fails, never skips, when it cannot.
 func mustListen(t *testing.T, host string, like *counted) *counted {
 	t.Helper()
 	_, p, _ := net.SplitHostPort(like.addr)
