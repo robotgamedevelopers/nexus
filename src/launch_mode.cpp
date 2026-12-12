@@ -72,4 +72,11 @@ char** modeArguments(const Launch& launch, int argc, char** argv, int* count) {
     return argv + 1;
 }
 
+bool isVersionRequest(const Launch& launch, int argc, char** argv) {
+    if (launch.mode != LaunchMode::Client && launch.mode != LaunchMode::Server) return false;
+    if (argc != 2 || argv[1] == nullptr) return false;
+    const std::string_view arg = argv[1];
+    return arg == "--version" || arg == "-V";
+}
+
 } // namespace nexus
