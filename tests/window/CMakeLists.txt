@@ -452,6 +452,7 @@ set_tests_properties(ui_audio_output_unit PROPERTIES LABELS unit)
 add_executable(nexus_config_tests test_config.cpp)
 target_compile_options(nexus_config_tests PRIVATE ${NEXUS_WARNINGS})
 target_link_libraries(nexus_config_tests PRIVATE nexus_config)
+target_include_directories(nexus_config_tests PRIVATE "${PROJECT_BINARY_DIR}/generated")
 add_test(NAME config_unit COMMAND nexus_config_tests)
 set_tests_properties(config_unit PROPERTIES LABELS unit)
 

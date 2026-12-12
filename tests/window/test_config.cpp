@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "config.h"
+#include "phone_layout.h"
 
 namespace {
 
@@ -25,6 +26,39 @@ int failures = 0;
 
 bool has(const std::string& text, const std::string& part) {
     return text.find(part) != std::string::npos;
+}
+
+// Match the former expressions in View at every shipped zoom, including their float rounding.
+void phoneGeometry() {
+    UiMetrics ui;
+    constexpr float pitch = 1.42f * 28;
+    for (int step = -ui.stepsDown(); step <= ui.stepsUp(); ++step) {
+        const float k = ui.scale(step);
+        const auto p = phoneLayout(ui, k);
+        CHECK(p.gap == 0.25f * pitch * k);
+        CHECK(p.side == pitch * k);
+        CHECK(p.vertical == 0.5f * pitch * k);
+        CHECK(p.row == 1.9f * pitch * k);
+        CHECK(p.talkBottom == 1.25f * pitch * k);
+        CHECK(p.backEdge == 0.5f * pitch * k);
+        CHECK(p.barTop == 0.25f * pitch * k);
+        CHECK(p.backSize == 2.2f * pitch * k);
+        const float edge = 0.5f * pitch * k;
+        CHECK(p.titleInset == edge + 2.2f * pitch * k);
+    }
+    ui.phone_menu_gap = 3;
+    ui.phone_menu_side = 5;
+    ui.phone_menu_vertical = 7;
+    ui.phone_menu_row_height = 30;
+    ui.phone_talk_bottom = 11;
+    ui.phone_back_edge = 13;
+    ui.phone_bar_top = 17;
+    ui.phone_back_size = 40;
+    const auto p = phoneLayout(ui, 2);
+    CHECK(p.gap == 6 && p.side == 10 && p.vertical == 14 && p.row == 60);
+    CHECK(p.talkBottom == 22 && p.backEdge == 26 && p.barTop == 34 && p.backSize == 80);
+    CHECK(p.titleWidth(300) == 88);
+    CHECK(p.titleWidth(100) == 0);
 }
 
 void parsing() {
@@ -63,6 +97,7 @@ void parsing() {
 
 int main() {
     parsing();
+    phoneGeometry();
     if (failures != 0) {
         std::fprintf(stderr, "%d check(s) failed\n", failures);
         return 1;

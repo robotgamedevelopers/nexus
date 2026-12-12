@@ -347,6 +347,13 @@ canonical, and `docs/policy.md` documents the existing style groups.
 
 ## ui_style
 
+Phone geometry is in logical points and scales with text zoom. The list and microphone area share
+`phone_menu_side` and `phone_menu_gap`. The gap also pads the top of the microphone area.
+`phone_menu_vertical` pads both ends of the list. `phone_menu_row_height` applies to tabs and commands.
+`phone_talk_bottom` preserves the original float rounding of 1.25 line pitches.
+`phone_bar_top` moves the title and back button together. The title reserves `phone_back_edge` plus
+`phone_back_size` on each side. The latter also sets the minimum bar height.
+
 | Field | Shipped default |
 |---|---|
 | `body_size` | `28` |
@@ -374,6 +381,14 @@ canonical, and `docs/policy.md` documents the existing style groups.
 | `default_zoom_desktop` | `1` |
 | `default_zoom_mobile` | `0.8` |
 | `tablet_edge` | `20` |
+| `phone_menu_gap` | `9.94` |
+| `phone_menu_side` | `39.76` |
+| `phone_menu_vertical` | `19.88` |
+| `phone_menu_row_height` | `75.544` |
+| `phone_talk_bottom` | `49.699997` |
+| `phone_back_edge` | `19.88` |
+| `phone_bar_top` | `9.94` |
+| `phone_back_size` | `87.472` |
 | `title_scale` | `1.35` |
 | `heading_scale` | `1.15` |
 | `small_line_height` | `1.2` |
