@@ -3,7 +3,21 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <new>
+
+namespace {
+
+std::size_t clamp_grid_cell(float coord, float cell_size, std::size_t grid_dim) noexcept {
+    if (std::isnan(coord) || std::isnan(cell_size) || cell_size <= 0.0f || grid_dim == 0u) return 0u;
+    const float q = coord / cell_size;
+    if (std::isnan(q) || q <= 0.0f) return 0u;
+    const float max_idx = static_cast<float>(grid_dim - 1u);
+    if (q >= max_idx) return grid_dim - 1u;
+    return static_cast<std::size_t>(q);
+}
+
+}  // namespace
 
 namespace nexus::app::window {
 
@@ -100,12 +114,10 @@ void WidgetRenderer::push_hit(const HitEntry& hit) noexcept {
     if (grid_heads_ == nullptr || link_hit_idx_ == nullptr || link_next_ == nullptr) return;
     const float cell_w = std::max(1.0f, last_vp_w_ / static_cast<float>(kGridDim));
     const float cell_h = std::max(1.0f, last_vp_h_ / static_cast<float>(kGridDim));
-    const std::size_t x0 = static_cast<std::size_t>(std::clamp(static_cast<int>(hit.rect.x / cell_w), 0, static_cast<int>(kGridDim - 1)));
-    const std::size_t x1 = static_cast<std::size_t>(
-        std::clamp(static_cast<int>((hit.rect.x + hit.rect.w) / cell_w), 0, static_cast<int>(kGridDim - 1)));
-    const std::size_t y0 = static_cast<std::size_t>(std::clamp(static_cast<int>(hit.rect.y / cell_h), 0, static_cast<int>(kGridDim - 1)));
-    const std::size_t y1 = static_cast<std::size_t>(
-        std::clamp(static_cast<int>((hit.rect.y + hit.rect.h) / cell_h), 0, static_cast<int>(kGridDim - 1)));
+    const std::size_t x0 = clamp_grid_cell(hit.rect.x, cell_w, kGridDim);
+    const std::size_t x1 = std::max(x0, clamp_grid_cell(hit.rect.x + hit.rect.w, cell_w, kGridDim));
+    const std::size_t y0 = clamp_grid_cell(hit.rect.y, cell_h, kGridDim);
+    const std::size_t y1 = std::max(y0, clamp_grid_cell(hit.rect.y + hit.rect.h, cell_h, kGridDim));
 
     for (std::size_t gy = y0; gy <= y1; ++gy) {
         for (std::size_t gx = x0; gx <= x1; ++gx) {
@@ -173,11 +185,28 @@ void WidgetRenderer::solve_node(const WidgetTree& tree, std::uint32_t idx, Rect 
     };
 
     if (node.kind == WidgetKind::Scroll && node.row_height > 0.0f && node.total_rows > 0) {
-        const std::uint32_t first = static_cast<std::uint32_t>(std::max(0.0f, std::floor(node.scroll_y / node.row_height)));
+        const double max_u32_d = static_cast<double>(std::numeric_limits<std::uint32_t>::max());
+        const double row_h_d = static_cast<double>(node.row_height);
+        const double first_d =
+            (std::isfinite(node.scroll_y) && node.scroll_y > 0.0f)
+                ? std::floor(static_cast<double>(node.scroll_y) / row_h_d)
+                : 0.0;
+        const std::uint32_t first = (!std::isfinite(first_d) || first_d >= max_u32_d)
+                                        ? std::numeric_limits<std::uint32_t>::max()
+                                        : (first_d <= 0.0 ? 0u : static_cast<std::uint32_t>(first_d));
+        const double vis_h_d = (std::isfinite(inner.h) && inner.h > 1.0f) ? static_cast<double>(inner.h) : 1.0;
+        const double vis_d = std::ceil(vis_h_d / row_h_d);
+        const std::uint32_t base_vis = (!std::isfinite(vis_d) || vis_d >= max_u32_d)
+                                           ? std::numeric_limits<std::uint32_t>::max()
+                                           : (vis_d <= 0.0 ? 0u : static_cast<std::uint32_t>(vis_d));
         const std::uint32_t visible_cnt =
-            static_cast<std::uint32_t>(std::ceil(std::max(1.0f, inner.h) / node.row_height)) + 2u;
-        boxes_[idx].first_virtual_row = std::min(first, node.total_rows);
-        boxes_[idx].last_virtual_row = std::min(node.total_rows, boxes_[idx].first_virtual_row + visible_cnt);
+            (base_vis > std::numeric_limits<std::uint32_t>::max() - 2u)
+                ? std::numeric_limits<std::uint32_t>::max()
+                : (base_vis + 2u);
+        const std::uint32_t first_row = std::min(first, node.total_rows);
+        const std::uint32_t room = node.total_rows - first_row;
+        boxes_[idx].first_virtual_row = first_row;
+        boxes_[idx].last_virtual_row = first_row + std::min(room, visible_cnt);
     }
 
     if (node.first_child == kInvalidNode) return;
@@ -623,8 +652,8 @@ const HitEntry* WidgetRenderer::hit_test(float px, float py) const noexcept {
     if (px < 0.0f || py < 0.0f || px >= last_vp_w_ || py >= last_vp_h_) return nullptr;
     const float cell_w = std::max(1.0f, last_vp_w_ / static_cast<float>(kGridDim));
     const float cell_h = std::max(1.0f, last_vp_h_ / static_cast<float>(kGridDim));
-    const std::size_t gx = static_cast<std::size_t>(std::clamp(static_cast<int>(px / cell_w), 0, static_cast<int>(kGridDim - 1)));
-    const std::size_t gy = static_cast<std::size_t>(std::clamp(static_cast<int>(py / cell_h), 0, static_cast<int>(kGridDim - 1)));
+    const std::size_t gx = clamp_grid_cell(px, cell_w, kGridDim);
+    const std::size_t gy = clamp_grid_cell(py, cell_h, kGridDim);
 
     const HitEntry* best = nullptr;
     std::uint32_t link = grid_heads_[gy * kGridDim + gx];

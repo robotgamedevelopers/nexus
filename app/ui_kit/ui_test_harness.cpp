@@ -13,7 +13,8 @@ namespace {
 std::string to_lower_ascii(std::string_view s) {
     std::string out;
     out.reserve(s.size());
-    for (unsigned char ch : s) {
+    for (char raw : s) {
+        const unsigned char ch = static_cast<unsigned char>(raw);
         out.push_back(static_cast<char>(std::tolower(ch)));
     }
     return out;
