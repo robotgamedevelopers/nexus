@@ -457,6 +457,50 @@ void test_board_cas_and_concurrency() {
     check(bus.board("emma", true).find("[taken by ") != std::string::npos, "taken note visible in board all");
 }
 
+// The board's disk floor stands in for the per-author cap: a post is refused under 5% free on the store's volume,
+// naming the free space; the sizes come from BusOptions::disk_space, so no disk is looked at (Glenn, 2026-12-12).
+void test_board_disk_floor() {
+    std::printf("-- board_disk_floor\n");
+    check(kBoardFreeFloorPercent == 5, "floor is 5%");
+    check(board_disk_refusal(5, 100).empty(), "exactly 5% free posts");
+    const std::string tiny = board_disk_refusal(4, 100);
+    check(tiny.find("4 bytes free of 100 bytes") != std::string::npos && tiny.find("5%") != std::string::npos &&
+              tiny.find("board take") != std::string::npos,
+          "under 5% names the sizes and what to do");
+    const std::uint64_t gib = 1ull << 30;
+    check(board_disk_refusal(5 * gib - 1, 100 * gib).find("4.9 GB free of 100.0 GB") != std::string::npos,
+          "sizes in GB");
+    check(!board_disk_refusal(5, 101).empty() && board_disk_refusal(6, 101).empty(), "a fractional floor rounds up");
+    const std::uint64_t most = ~std::uint64_t{0};
+    check(board_disk_refusal(0, 0).empty() && board_disk_refusal(most / 10, most).empty() &&
+              !board_disk_refusal(most / 100, most).empty(),
+          "unknown size refuses nothing; no overflow at the largest sizes");
+
+    MemoryStoreBackend store;
+    ManualClock clock;
+    BuiltinSecretScanner scanner;
+    TestWakeSink sink;
+    std::uint64_t free_now = 50, total_now = 100;
+    bool known = true;
+    BusOptions opts;
+    opts.disk_space = [&](std::uint64_t& f, std::uint64_t& t) {
+        f = free_now;
+        t = total_now;
+        return known;
+    };
+    BusEngine bus(store, clock, scanner, sink, opts);
+    check(bus.init_home("0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7a4").ok, "init_home");
+    check(bus.add_ai("emma").ok, "add emma");
+    check(bus.board_post(BoardPostRequest{"emma", {}, "roomy", {}}).status.ok, "posts with 50% free");
+    free_now = 4;
+    const BoardPostReceipt low = bus.board_post(BoardPostRequest{"emma", {}, "full", {}});
+    check(!low.status.ok && low.status.code == "disk_low" && low.status.message.find("4 bytes free of 100 bytes") != std::string::npos,
+          "refused under 5% free, naming the free space");
+    check(bus.board("emma").find("full") == std::string::npos, "the refused note is not on the board");
+    known = false;
+    check(bus.board_post(BoardPostRequest{"emma", {}, "unknown", {}}).status.ok, "no check when the size is not known");
+}
+
 // No cap on open board notes per author: one AI's 51st and 200th notes post (Glenn, 2026-12-12, "There should be no
 // limit to board size"). Pending wakes keep kMaxOpenWakesPerAuthor.
 void test_board_no_cap_per_author() {
@@ -970,6 +1014,7 @@ int main() {
     test_scheduled_and_repeating();
     test_board_cas_and_concurrency();
     test_board_no_cap_per_author();
+    test_board_disk_floor();
     test_store_refusals_cas_and_corruption();
     test_a9_bus_hardening_scanner_cas_relay_confirm_corrupt_fifo_lease_and_sender();
     test_archive_is_one_way();

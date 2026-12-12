@@ -954,6 +954,15 @@ Status UnifiedServerEngine::open(bool is_restart_recovery) {
     bus_wake_sink_ = std::make_unique<EngineBusWakeSink>(*drivers_, *bus_clock_);
     bus::BusOptions bus_opts;
     bus_opts.auto_dispatch = true;
+    // The board's disk floor measures the volume the state directory is on (bus::board_disk_refusal).
+    bus_opts.disk_space = [dir = cfg_.state_dir](std::uint64_t& free_bytes, std::uint64_t& total_bytes) {
+        std::error_code ec;
+        const std::filesystem::space_info s = std::filesystem::space(dir, ec);
+        if (ec) return false;
+        free_bytes = s.available;
+        total_bytes = s.capacity;
+        return true;
+    };
     bus_ = std::make_unique<bus::BusEngine>(*bus_backend_, *bus_clock_, *bus_scanner_, *bus_wake_sink_, bus_opts);
     bus_->set_redactor([r = shared_redactor_.get()](std::string_view text) { return r->scrub(text); });
     if (const auto ms = bus_->migrate_legacy(); !ms.ok) {

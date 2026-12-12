@@ -21,6 +21,10 @@ ScheduleReceipt schedule_wake(BusState& state, const ScheduleRequest& req, std::
 Status cancel_wake(BusState& state, std::string_view actor_ai, std::string_view wake_id, std::string& summary_out);
 std::vector<ScheduledWake> collect_due_wakes(const BusState& state, std::uint64_t now_ms);
 std::uint64_t waiting_until_ms(const BusState& state, std::string_view ai_name);
+// The board's disk floor: empty when a note may be posted on a volume with free_bytes of total_bytes free, else the
+// refusal, naming the free space and what to do. Under kBoardFreeFloorPercent is refused; total 0 (unknown) is not.
+// Pure: BusOptions::disk_space measures the disk.
+std::string board_disk_refusal(std::uint64_t free_bytes, std::uint64_t total_bytes);
 std::string format_scheduled_list(const BusState& state, std::string_view ai_name, std::uint64_t caller_session = 0);
 
 // Board operations (put on, take off; atomic single-winner CAS via BusEngine).

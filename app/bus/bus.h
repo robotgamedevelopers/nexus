@@ -22,6 +22,9 @@ struct BusOptions {
     bool auto_dispatch = false;
     bool auto_commit_sink = false;
     std::uint64_t pending_lease_ms = 600000;
+    // The board's disk floor (board_disk_refusal): sets the store volume's free and total bytes and returns true, or
+    // false when they are not known (no check). Empty: no check. The engine measures its state_dir; tests pass sizes.
+    std::function<bool(std::uint64_t& free_bytes, std::uint64_t& total_bytes)> disk_space;
 };
 
 struct [[nodiscard]] DispatchReport {

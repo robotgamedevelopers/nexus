@@ -1749,6 +1749,15 @@ BoardPostReceipt BusEngine::board_post(const BoardPostRequest& req) {
             return rc;
         }
     }
+    if (opts_.disk_space) {
+        std::uint64_t free_bytes = 0, total_bytes = 0;
+        if (opts_.disk_space(free_bytes, total_bytes)) {
+            if (std::string full = board_disk_refusal(free_bytes, total_bytes); !full.empty()) {
+                rc.status = Status::Refused("disk_low", full, "take old notes off the board or free disk space");
+                return rc;
+            }
+        }
+    }
     const std::uint64_t now_ms = clock_.now_ms();
     std::lock_guard<std::mutex> lock(mu_);
     const Status mst = mutate_writable([&](BusState& st) {

@@ -24,6 +24,9 @@ inline constexpr std::size_t kMaxOpenWakesPerAuthor = 50;
 // No cap on open board notes per author: "There should be no limit to board size" (Glenn, 2026-12-12).
 inline constexpr std::size_t kBoardShown = 20;
 inline constexpr std::size_t kMaxFilesPerNote = 20;
+// A board post is refused while the store's volume has under this share free, in percent: with no cap on open notes
+// per author, the floor keeps the board from filling the disk (Glenn, 2026-12-12).
+inline constexpr std::uint64_t kBoardFreeFloorPercent = 5;
 inline constexpr std::uint64_t kMaxFileBytes = 10ull * 1024 * 1024;
 inline constexpr std::uint64_t kMaxNoteBytes = 50ull * 1024 * 1024;
 inline constexpr std::uint64_t kMaxWakeAheadMs = 30ull * 24 * 60 * 60 * 1000;

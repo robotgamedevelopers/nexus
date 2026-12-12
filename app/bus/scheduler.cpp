@@ -440,6 +440,36 @@ std::vector<BoardNote> list_visible_board_notes(const BusState& state, std::stri
     return out;
 }
 
+namespace {
+
+// 1536 -> "1.5 KB": one decimal, binary units.
+std::string bytes_text(std::uint64_t bytes) {
+    static const char* const units[] = {"bytes", "KB", "MB", "GB", "TB", "PB"};
+    std::size_t u = 0;
+    std::uint64_t whole = bytes, rest = 0;
+    while (whole >= 1024 && u + 1 < sizeof(units) / sizeof(units[0])) {
+        rest = whole % 1024;
+        whole /= 1024;
+        ++u;
+    }
+    if (u == 0) return std::to_string(bytes) + " bytes";
+    return std::to_string(whole) + "." + std::to_string(rest * 10 / 1024) + " " + units[u];
+}
+
+} // namespace
+
+std::string board_disk_refusal(std::uint64_t free_bytes, std::uint64_t total_bytes) {
+    if (total_bytes == 0) return std::string();
+    // free * 100 < total * pct, without overflow: floor = ceil(total * pct / 100).
+    const std::uint64_t floor = total_bytes / 100 * kBoardFreeFloorPercent +
+                                ((total_bytes % 100) * kBoardFreeFloorPercent + 99) / 100;
+    if (free_bytes >= floor) return std::string();
+    return "Nothing was posted: the server's disk has " + bytes_text(free_bytes) + " free of " +
+           bytes_text(total_bytes) + ", under the " + std::to_string(kBoardFreeFloorPercent) +
+           "% the board keeps free. Take notes you no longer need off the board (board take <id>; their files go "
+           "with them), or ask the person to free space on the server's disk, then post again.";
+}
+
 std::string format_board_text(const BusState& state, std::string_view ai_name, bool include_taken) {
     const std::string low = ascii_lower(ai_name);
     std::vector<const BoardNote*> shared, for_you, priv, posted_other;
