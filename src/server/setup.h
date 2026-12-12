@@ -200,10 +200,15 @@ std::vector<std::vector<std::string>> pythonSteps(const std::string& uv, const s
 inline constexpr const char* kVenvLockMarker = "nexus-lock.sha256";
 // Setup never installs into a venv already there (pip and uv keep an installed package of the pinned version without
 // checking its hash): it removes the old one's marker, makes a fresh one at <venv>.new, marks it once every step has
-// passed, and puts it in place with replaceDir. Nothing nexus runs uses the venv's console scripts (their #! lines
-// name <venv>.new): only `<venv>/bin/python -I -m ...`, which works from the moved directory.
+// passed, mends the paths it names (rewriteVenvPaths), and puts it in place with replaceDir.
 inline constexpr const char* kVenvFreshSuffix = ".new";
 inline constexpr const char* kVenvOldSuffix = ".old";
+// A venv names its own path where it was made: the #! line of each console script (pip, starlark-python), the
+// activate scripts, and pyvenv.cfg's `command`. Before the swap these are rewritten from `fresh` to `live` (text files
+// in fresh/bin, not symlinks or binaries, and pyvenv.cfg), so the venv in place names no venv.new. The .pyc files
+// keep the old path in their code objects, which Python replaces with the real source path when it loads one.
+// False with why when a file cannot be written.
+bool rewriteVenvPaths(const std::string& fresh, const std::string& live, std::string* why);
 // Puts the directory `fresh` in place of `live`: in one step where the system can swap two paths (the old one is
 // then removed), else `live` aside as `live`.old, `fresh` in, `live`.old removed, and the old one put back if
 // `fresh` cannot go in. A `live` not there is a plain rename. False with why; `fresh` is then left for the caller.

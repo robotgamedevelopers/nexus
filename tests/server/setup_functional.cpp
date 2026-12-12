@@ -294,7 +294,14 @@ Ports fakePorts(const Context& ctx, Fakes& f, const std::string& dir) {
         if (argv[0] == f.root + "/fake/uv") {
             ++f.uv;
             f.uvRuns.push_back(argv);
-            if (argv[1] == "venv") write(argv.back() + "/bin/python", "#!/bin/sh\nexit 0\n", fs::perms::owner_all);
+            if (argv[1] == "venv") {
+                // What a real venv holds that names where it was made: a console script's #! line, activate, and
+                // pyvenv.cfg's command (setup rewrites them before the swap).
+                write(argv.back() + "/bin/python", "#!/bin/sh\nexit 0\n", fs::perms::owner_all);
+                write(argv.back() + "/bin/starlark-python", "#!" + argv.back() + "/bin/python\n", fs::perms::owner_all);
+                write(argv.back() + "/bin/activate", "VIRTUAL_ENV='" + argv.back() + "'\n");
+                write(argv.back() + "/pyvenv.cfg", "command = uv venv " + argv.back() + "\n");
+            }
             if (argv[1] == "pip") {
                 const auto at = std::find(argv.begin(), argv.end(), "--python");
                 if (at == argv.end() || at + 1 == argv.end()) return Run{2, ""};
@@ -468,6 +475,18 @@ int first(const std::string& program, const std::string& root) {
     const std::string venvDir = ctx.serverDir + "/venv";
     CHECK(read(venvDir + "/" + kVenvLockMarker) == lockHash(root + "/src") + "\n");
     CHECK(read(venvDir + "/lib/site-packages/starlark.py") == "# from the lock\n");
+    // The venv in place names no venv.new in the files that do (scripts, activate, pyvenv.cfg): grep it.
+    const auto namesFresh = [&venvDir]() {
+        std::vector<std::string> hits;
+        for (const auto& e : fs::recursive_directory_iterator(venvDir)) {
+            if (e.is_symlink() || !e.is_regular_file()) continue;
+            if (read(e.path().string()).find(venvDir + kVenvFreshSuffix) != std::string::npos)
+                hits.push_back(e.path().string());
+        }
+        return hits;
+    };
+    CHECK(namesFresh().empty());
+    CHECK(read(venvDir + "/bin/starlark-python") == "#!" + venvDir + "/bin/python\n");
     CHECK((f.installedInto == std::vector<std::string>{venvDir + kVenvFreshSuffix, venvDir + kVenvFreshSuffix}));
     write(venvDir + "/lib/site-packages/starlark.py", "# tampered, same version\n");
     write(venvDir + "/stray", "left by someone\n");
@@ -482,6 +501,7 @@ int first(const std::string& program, const std::string& root) {
     CHECK(f.markerDuringInstall == 0);
     CHECK(read(venvDir + "/lib/site-packages/starlark.py") == "# from the lock\n");
     CHECK(!fs::exists(venvDir + "/stray"));
+    CHECK(namesFresh().empty());
     CHECK(!fs::exists(venvDir + kVenvFreshSuffix) && !fs::exists(venvDir + kVenvOldSuffix));
     CHECK(read(venvDir + "/" + kVenvLockMarker) == lockHash(root + "/src") + "\n");
     Result settled;

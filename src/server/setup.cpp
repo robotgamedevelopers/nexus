@@ -394,6 +394,33 @@ bool exchangePaths(const std::string& a, const std::string& b) {
 
 } // namespace
 
+bool rewriteVenvPaths(const std::string& fresh, const std::string& live, std::string* why) {
+    std::vector<std::string> files = {fresh + "/pyvenv.cfg"};
+    std::error_code ec;
+    for (fs::directory_iterator it(fresh + "/bin", ec), end; !ec && it != end; it.increment(ec)) {
+        std::error_code sec;
+        if (it->is_symlink(sec) || !it->is_regular_file(sec)) continue;
+        files.push_back(it->path().string());
+    }
+    for (const std::string& file : files) {
+        std::string text;
+        if (!readFile(file, &text) || text.find(fresh) == std::string::npos) continue;
+        if (text.find('\0') != std::string::npos) continue;   // a binary: no path of ours in a text line to mend
+        std::string mended;
+        std::size_t from = 0;
+        for (std::size_t at = text.find(fresh); at != std::string::npos; at = text.find(fresh, from)) {
+            mended.append(text, from, at - from);
+            mended += live;
+            from = at + fresh.size();
+        }
+        mended.append(text, from, std::string::npos);
+        struct stat st {};
+        const mode_t mode = ::stat(file.c_str(), &st) == 0 ? (st.st_mode & 07777) : 0644;
+        if (!writeFile(file, mended, mode, why)) return false;
+    }
+    return true;
+}
+
 bool replaceDir(const std::string& fresh, const std::string& live, std::string* why, bool exchange) {
     std::error_code ec;
     if (!fs::exists(fs::symlink_status(live, ec))) {
@@ -1228,7 +1255,7 @@ int run(const Context& ctx, const Options& given, Ports& ports, Result& r) {
                 }
             }
             if (!writeFile(fresh + "/" + kVenvLockMarker, venvLock + "\n", 0644, &why) ||
-                !replaceDir(fresh, venv, &why)) {
+                !rewriteVenvPaths(fresh, venv, &why) || !replaceDir(fresh, venv, &why)) {
                 fs::remove_all(fresh, ec);
                 return s.fail(kExitFailed, why);
             }
