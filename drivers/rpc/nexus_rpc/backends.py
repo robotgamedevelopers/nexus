@@ -2726,13 +2726,9 @@ async def muse_turn(rpc, turn, tid, *, steer=True):
     """Reads the turn tid of the session to its end: its replies, its sub-agents and its quota. Messages the
     server writes into it go to Muse as they come (fixtures/muse-1.4.25-steer-wait.json)."""
     sid, agents = turn.sid, turn.agents
-    def muse_input(said):
-        body, imgs = with_images(turn, True, prompt=said)
-        return [text(body)] + [muse_image(kind, data) for _, kind, data in imgs]
-
     if steer:
         await turn.steering(rpc, "turn/steer", lambda said: {"commandId": uuid7(), "sessionId": sid,
-                                                             "expectedTurnId": tid, "input": muse_input(said)})
+                                                             "expectedTurnId": tid, "input": muse_input(turn, said)})
     await muse_owed(rpc, turn, tid)
     # Muse 1.4.7 reports the provider status on each retry, not on the terminal modelError.
     # Only the most recent retry of this session and turn can explain its final refusal.
@@ -2790,6 +2786,12 @@ async def muse_turn(rpc, turn, tid, *, steer=True):
             return
 
 
+def muse_input(turn, said):
+    """MSP TurnInputPart for both turn/start and turn/steer (Muse 1.4.25, `muse schema generate-json-schema`)."""
+    body, images = with_images(turn, True, prompt=said)
+    return [text(body)] + [muse_image(kind, data) for _, kind, data in images]
+
+
 def muse_image(kind, data):
     width, height = image_extent(data, kind)
     return {"type": "image", "mediaType": kind, "base64Data": base64.b64encode(data).decode("ascii"),
@@ -2808,14 +2810,11 @@ async def muse_prompt(rpc, turn):
         await muse_turn(rpc, turn, own, steer=turn.wake)
     if turn.wake:
         return
-    prompt, images = with_images(turn, True)
-    # Muse 1.4.25's MSP TurnInputPart takes an image part: its media type, base64 bytes, and pixel width and height
-    # together (`muse schema generate-json-schema`).
     opts = {
         "sessionId": sid,
         "commandId": uuid7(),
         "input": ([text(turn.instructions + "\n\n")] if take_instructions(turn) else [])
-        + [text(prompt)] + [muse_image(kind, data) for _, kind, data in images],
+        + muse_input(turn, turn.prompt),
         "displayText": turn.prompt,
     }
     if turn.model and turn.model != turn.session_model:

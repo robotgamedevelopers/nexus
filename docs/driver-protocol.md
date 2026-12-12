@@ -323,6 +323,11 @@ the person with an `error` without a `turn` (code `other`), which the server sho
 The reference drivers are `drivers/claude/src/images.ts` (with `png.ts`) and `drivers/rpc/nexus_rpc/image_fit.py`
 (read by `backends.py`). Nothing in the protocol changes, and the version stays 1.
 
+Muse receives the same MSP image parts on `turn/start` and `turn/steer`. Each part carries `mediaType`,
+`base64Data`, `width` and `height`. Its session tools speak MCP instead. An image in a tool result stays in
+`content` as an image block with `mimeType` and `data`. The answer limit applies to the surrounding text,
+and a reconnect notice follows the blocks. The driver never interprets a path in tool output as a paste.
+
 ## Server to driver
 
 | kind | fields | meaning |
