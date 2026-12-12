@@ -7,7 +7,7 @@ _RULES = [
     # a more general error such as an RPC failure or a permission problem.
     ["toolbox_failed", ["harness"], ["could not load the nexus toolbox", "refused the nexus tool ",
                                      "building toolbox:", "advertises an invalid parameter schema"]],
-    ["home_unreadable", [], ["home folder (", "home folder "]],
+    ["home_unreadable", [], ["home folder "]],
     ["launcher_setup", [], ["nexus driver policy:"]],
     # A login that could not be checked because the provider could not be reached (the drivers' reach.py and
     # reach.ts): before sign_in_needed, and never told as one.
@@ -26,7 +26,7 @@ _RULES = [
     # An account drawing on paid extra usage: the person's own choice, said once, and the turn goes on (Glenn,
     # 2026-12-03: "Yes, allow it" and "All accounts should!"). Before the subscription rule, whose words it shares.
     ["extra_usage", ["other"], ["is now using paid extra usage"]],
-    ["subscription_required", [], ["subscription", "billing", "api key", "billing an api", "would bill"]],
+    ["subscription_required", [], ["subscription", "billing", "api key", "would bill"]],
     ["conversation_too_long", [], ["prompt is too long", "context length", "context window", "too many tokens",
                                    "conversation is too long"]],
     ["conversation_not_resumed", ["session-not-found"], []],
