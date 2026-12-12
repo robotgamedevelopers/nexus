@@ -10,6 +10,7 @@ import stat
 import time
 import uuid
 import logging
+import math
 
 from . import secret_tool
 from .catalog import acp_catalog, acp_option, acp_values, discover
@@ -55,7 +56,7 @@ _UNITS = {"d": 86400, "h": 3600, "m": 60, "s": 1}
 def reset_in(said, at):
     """The reset time a harness's words give as a wait from now ("Resets in 1h29m53s", Antigravity's quota notice),
     Unix seconds, with `at` the time now (Unix seconds); None when the words give none that can be read with certainty."""
-    if not isinstance(said, str) or type(at) not in (int, float):
+    if not isinstance(said, str) or type(at) not in (int, float) or not math.isfinite(at):
         return None
     m = re.search(r"\bresets?\s+in\s+((?:\d{1,5}\s*[dhms]\s*){1,4})(?![a-z])", said, re.I)
     if m is None:
@@ -225,6 +226,7 @@ def text(value):
 # `incoming/<24 hex>/<name>` the prompt names, from the real --cwd alone, a regular file of one name that is a PNG,
 # JPEG, GIF or WebP by its bytes, within the caps; the path stays in the text.
 INCOMING = re.compile(r"(?:^|[^A-Za-z0-9_./-])incoming/([0-9a-f]{24})/")
+_INCOMING_BOUNDARY = re.compile(r"[^A-Za-z0-9_./-]")
 IMAGE_BYTES = (5 * 1024 * 1024 * 3) // 4
 IMAGE_SIDE = 8000
 IMAGE_COUNT = 20
@@ -273,11 +275,12 @@ def image_extent(data, kind):
         if marker in (0xD9, 0xDA):
             return None
         length = int.from_bytes(data[at + 2 : at + 4], "big")
-        if length < 2:
+        if length < 2 or length > len(data) - (at + 2):
             return None
         if 0xC0 <= marker <= 0xCF and marker not in (0xC4, 0xC8, 0xCC):
-            return (int.from_bytes(data[at + 7 : at + 9], "big"), int.from_bytes(data[at + 5 : at + 7], "big")) \
-                if at + 9 <= len(data) else None
+            if length < 7 or at + 9 > len(data):
+                return None
+            return int.from_bytes(data[at + 7 : at + 9], "big"), int.from_bytes(data[at + 5 : at + 7], "big")
         at += 2 + length
     return None
 
@@ -312,7 +315,8 @@ def pasted_images(prompt, cwd):
                 continue
             for name in names:
                 relative = f"incoming/{hex_name}/{name}"
-                where = [s for s in at if prompt.startswith(relative, s)]
+                where = [s for s in at if prompt.startswith(relative, s) and
+                         (s + len(relative) == len(prompt) or _INCOMING_BOUNDARY.match(prompt[s + len(relative)]))]
                 if not name.startswith(".") and where:
                     named.append((where[0], relative, hex_name, name))
         for _, relative, hex_name, name in sorted(named):
@@ -409,12 +413,17 @@ def _instant(value):
     if isinstance(value, bool):
         return None
     if isinstance(value, (int, float)):
+        if not math.isfinite(value):
+            return None
         return value / 1000 if value > 1e11 else value
     if isinstance(value, str):
         try:
-            return datetime.fromisoformat(value).timestamp()
+            dt = datetime.fromisoformat(value)
         except ValueError:
             return None
+        if dt.tzinfo is None:
+            return None
+        return dt.timestamp()
     return None
 
 
@@ -429,7 +438,7 @@ def grok_quota(turn, billing):
     if not isinstance(config, dict):
         return
     used, period = config.get("creditUsagePercent"), config.get("currentPeriod")
-    if type(used) not in (int, float) or not isinstance(period, dict):
+    if type(used) not in (int, float) or not math.isfinite(used) or not isinstance(period, dict):
         return
     start, end = _instant(period.get("start")), _instant(period.get("end"))
     if start is None or end is None or end <= start:
@@ -1031,8 +1040,9 @@ def codex_background(turn, method, params):
 
 
 def codex_started(turn, method, params):
-    if method == "turn/started" and params.get("threadId") == turn.sid:
-        return params["turn"]["id"]
+    t = params.get("turn") if isinstance(params, dict) else None
+    if method == "turn/started" and params.get("threadId") == turn.sid and isinstance(t, dict):
+        return t.get("id")
     return None
 
 
@@ -1298,13 +1308,19 @@ def acp_update(turn):
         report = grok_goal(method, params) if turn.harness == "grok" and params.get("sessionId") == sid else None
         if report:
             turn.goal(report["state"], report.get("text", ""))
-        u = params.get("update", {})
+        u = params.get("update")
+        if not isinstance(u, dict):
+            return
+        content = u.get("content")
         if (
             method == "session/update"
             and params.get("sessionId") == sid
             and u.get("sessionUpdate") == "agent_message_chunk"
-        ) and u["content"].get("type") == "text":
-            said(u["content"]["text"])
+            and isinstance(content, dict)
+            and content.get("type") == "text"
+            and isinstance(content.get("text"), str)
+        ):
+            said(content["text"])
         if method == "session/update" and params.get("sessionId") == sid and u.get("sessionUpdate") == "usage_update":
             # ACP's usage_update may carry the session's cumulative cost; Antigravity 1.5.16 gives none
             # (fixtures/antigravity-1.5.16-subagent-spawn.json), so then nothing is said.
@@ -1508,8 +1524,8 @@ async def muse_turn(rpc, turn, tid):
         await muse_recovered(rpc, sid, method, params)
         await muse_slots(rpc, turn, method, params, tid)
         if method == "item/completed":
-            item = params["item"]
-            if item.get("turnId") == tid and item.get("kind") == "agentMessage":
+            item = params.get("item")
+            if isinstance(item, dict) and item.get("turnId") == tid and item.get("kind") == "agentMessage" and isinstance(item.get("text"), str):
                 turn.block(item["text"])
         if method == "turn/completed" and params["turnId"] == tid:
             await turn.steered_end(rpc)

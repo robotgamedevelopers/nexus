@@ -186,7 +186,12 @@ class Rpc:
                 raise Failure(f"The harness sent an RPC line longer than the {RPC_LINE_LIMIT} bytes nexus reads.") from err
             if not line:
                 raise Failure("The harness closed its RPC stream.")
-            msg = json.loads(line)
+            try:
+                msg = json.loads(line, parse_constant=reject_constant)
+            except (UnicodeDecodeError, ValueError, RecursionError) as err:
+                raise Failure("The harness sent malformed JSON on its RPC stream.") from err
+            if not isinstance(msg, dict):
+                raise Failure("The harness sent a non-object JSON-RPC message.")
             if "id" in msg and "method" in msg:
                 # Only the project tools registered for this turn may receive one-time approval.
                 decide = None
@@ -232,7 +237,10 @@ class Rpc:
                 continue
             if "method" not in msg and isinstance(msg.get("id"), str) and msg["id"].startswith(STEER):
                 if self.steered:
-                    ident = int(msg["id"][len(STEER):])
+                    tail = msg["id"][len(STEER):]
+                    if not (1 <= len(tail) <= 18 and tail.isascii() and tail.isdigit()):
+                        raise Failure("The harness returned an invalid steer ID.")
+                    ident = int(tail)
                     if self.goal is not None and self.goal.steer is not None and self.goal.steer[0] == ident:
                         _, method, at_revision, push = self.goal.steer
                         self.goal.steer = None
@@ -1071,10 +1079,11 @@ async def end_harness(proc, rpc, *, stopped, interrupt=False, grace=QUICK_EXIT):
         if not stopped and await asked_to_end(proc):
             end_tree(tree, keep=(os.getpgrp(),))
             return
-        try:
-            os.killpg(proc.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
+        if proc.pid > 0:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                pass
         # The tools go before the reaping: one holding the harness's output open would keep that from ever reaching
         # its end, and the turn from its done.
         end_tree(tree, keep=(os.getpgrp(),))
@@ -1090,10 +1099,11 @@ async def end_harness(proc, rpc, *, stopped, interrupt=False, grace=QUICK_EXIT):
 
 async def asked_to_end(proc):
     """SIGTERM to the harness's group, and whether it then ended within two seconds."""
-    try:
-        os.killpg(proc.pid, signal.SIGTERM)
-    except ProcessLookupError:
-        pass
+    if proc.pid > 0:
+        try:
+            os.killpg(proc.pid, signal.SIGTERM)
+        except (ProcessLookupError, PermissionError):
+            pass
     try:
         async with asyncio.timeout(2):
             await proc.communicate()
@@ -1400,10 +1410,11 @@ def check_harness(args, provider, supports_limit):
         try:
             output, _ = proc.communicate(timeout=CHECK_DEADLINE)
         except subprocess.TimeoutExpired:
-            try:
-                os.killpg(proc.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
+            if proc.pid > 0:
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except (ProcessLookupError, PermissionError):
+                    pass
             proc.wait()
             raise CheckFailure("harness", f"The {name} program {binary} did not answer --version within "
                                f"{CHECK_DEADLINE:g} seconds.", fix, path=binary, errno="ETIMEDOUT") from None
@@ -1435,18 +1446,27 @@ def check_commit(args, provider):
            ".git (~/.nexus/server/current/drivers).")
     git = str(Path(args.cwd) / ".git")
     try:
-        run = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, text=True, cwd=args.cwd,
-                             env=process_env(args.harness, args.account_home), timeout=CHECK_DEADLINE,
-                             start_new_session=True)
-    except subprocess.TimeoutExpired:
-        raise CheckFailure("commit", f"{name}'s sandbox did not answer within {CHECK_DEADLINE:g} seconds when asked to "
-                           f"write {git}.", fix, path=git, errno="ETIMEDOUT") from None
+        proc = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                text=True, cwd=args.cwd, env=process_env(args.harness, args.account_home),
+                                start_new_session=True)
     except OSError as exc:
         raise CheckFailure("harness", f"The {name} program {args.binary} could not be started "
                            f"({exc.strerror or exc}).", fix, **os_fields(exc, args.binary)) from exc
-    if run.returncode == 2 and "unrecognized subcommand" in run.stderr:
+    with proc:
+        try:
+            _, stderr_text = proc.communicate(timeout=CHECK_DEADLINE)
+        except subprocess.TimeoutExpired:
+            if proc.pid > 0:
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except (ProcessLookupError, PermissionError):
+                    pass
+            proc.wait()
+            raise CheckFailure("commit", f"{name}'s sandbox did not answer within {CHECK_DEADLINE:g} seconds when asked to "
+                               f"write {git}.", fix, path=git, errno="ETIMEDOUT") from None
+    if proc.returncode == 2 and "unrecognized subcommand" in stderr_text:
         return      # a harness without the sandbox command: its start says what it can do
-    if run.returncode:
+    if proc.returncode:
         raise CheckFailure("commit", f"{name}'s sandbox does not let this AI write {git}, so it cannot commit in its "
                            "own checkout.", fix, path=git, errno="EPERM")
 
@@ -1499,10 +1519,11 @@ def check_session(args, provider):
                 raise
             raise Failure(reach.unreachable_text(*network), "unreachable") from None
         finally:
-            try:
-                os.killpg(proc.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
+            if proc.pid > 0:
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except (ProcessLookupError, PermissionError):
+                    pass
             await proc.wait()
             tail.close()
 

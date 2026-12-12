@@ -442,7 +442,7 @@ class Login:
                 umask=0o077,
             )
             self.master = master
-        except OSError:
+        except (OSError, ValueError):
             os.close(master)
             self.finished = time.monotonic()
         finally:
@@ -692,6 +692,13 @@ refresh();</script></html>"""
 
 class Handler(BaseHTTPRequestHandler):
     server: Portal
+
+    def setup(self):
+        try:
+            self.request.settimeout(5)
+        except OSError:
+            pass
+        super().setup()
 
     def log_message(self, *args):
         pass
