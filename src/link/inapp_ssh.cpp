@@ -453,9 +453,9 @@ HostKeyCheck checkHostKey(const std::string& text, const std::string& host, cons
         std::istringstream names(hosts);
         std::string name;
         while (std::getline(names, name, ',')) named = named || name == host;
-        if (!named || keptType != type) continue;
-        if (kept == base64Key) return HostKeyCheck::Known;
-        seen = true;
+        if (!named) continue;
+        if (keptType == type && kept == base64Key) return HostKeyCheck::Known;
+        seen = true;  // a kept key of this host, of any type: one it did not show is a changed host (inapp_ssh.h)
     }
     return seen ? HostKeyCheck::Changed : HostKeyCheck::New;
 }

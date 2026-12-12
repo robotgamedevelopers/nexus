@@ -89,9 +89,15 @@ void known_hosts_trust_on_first_use() {
     CHECK(checkHostKey("", "mac", "ecdsa-sha2-nistp256", "AAAAkey") == HostKeyCheck::New);
     CHECK(checkHostKey(line + "\n", "mac", "ecdsa-sha2-nistp256", "AAAAkey") == HostKeyCheck::Known);
     CHECK(checkHostKey(line + "\n", "mac", "ecdsa-sha2-nistp256", "AAAAother") == HostKeyCheck::Changed);
-    // Another host, or another type of key from the same host, is new, as OpenSSH has it.
+    // Another host is new. Another type of key from a host with a key kept is changed, never trusted on first use:
+    // a machine in the middle shows whichever type it has (audit r1: before, an RSA key was taken for a known ECDSA host).
     CHECK(checkHostKey(line + "\n", "space", "ecdsa-sha2-nistp256", "AAAAother") == HostKeyCheck::New);
-    CHECK(checkHostKey(line + "\n", "mac", "ssh-rsa", "AAAAother") == HostKeyCheck::New);
+    CHECK(checkHostKey(line + "\n", "mac", "ssh-rsa", "AAAAother") == HostKeyCheck::Changed);
+    CHECK(checkHostKey(line + "\n", "mac", "ecdsa-sha2-nistp384", "AAAAkey") == HostKeyCheck::Changed);
+    // A host kept with two types is known by either.
+    const std::string both = line + "\nmac ssh-rsa AAAArsa\n";
+    CHECK(checkHostKey(both, "mac", "ssh-rsa", "AAAArsa") == HostKeyCheck::Known);
+    CHECK(checkHostKey(both, "mac", "ecdsa-sha2-nistp256", "AAAAkey") == HostKeyCheck::Known);
     // Hosts named together, comments and blank lines.
     const std::string text = "# kept\n\nspace,mac ecdsa-sha2-nistp256 AAAAkey\n";
     CHECK(checkHostKey(text, "mac", "ecdsa-sha2-nistp256", "AAAAkey") == HostKeyCheck::Known);

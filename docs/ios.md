@@ -66,8 +66,8 @@ code. The macOS window uses the system's `/usr/bin/ssh` and the person's own ssh
   restrict,command="$HOME/.local/bin/nexus-ios-gate" ecdsa-sha2-nistp256 AAAA... nexus-ios
   ```
 
-- **The server's host key** is trusted on first use and kept in `known_hosts` in the client home; a different key later is
-  refused, with what to do.
+- **The server's host key** is trusted on first use and kept in `known_hosts` in the client home; a different key later, of
+  the same type or another, is refused, with what to do.
 - **Post-quantum key exchange.** The app offers `mlkem768x25519-sha256` (ML-KEM-768 with X25519) and no other key
   exchange, so a server whose sshd does not allow it is refused at the handshake, with the reason in the link's line;
   it never falls back to a classical exchange. OpenSSH 9.9 and later allow it by default, and an sshd may be set to

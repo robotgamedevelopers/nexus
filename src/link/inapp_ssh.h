@@ -48,7 +48,9 @@ bool parseSshCall(const Command& c, SshCall* out, std::string* why);
 std::string ecdsaPublicLine(const std::vector<std::uint8_t>& point, const std::string& comment);
 
 // What the kept known hosts (`text`, one `<host> <type> <base64>` line each, as OpenSSH's known_hosts writes an
-// unhashed one) say of the key `type` `base64` that `host` showed.
+// unhashed one) say of the key `type` `base64` that `host` showed. A host with any key kept is Changed unless it shows
+// one of them: a key of another type is no proof of the host (the runner offers several types, and a machine in the
+// middle picks the one it has), so it is refused as a changed key is, never trusted on first use (audit r1).
 enum class HostKeyCheck { Known, New, Changed };
 HostKeyCheck checkHostKey(const std::string& text, const std::string& host, const std::string& type,
                           const std::string& base64);

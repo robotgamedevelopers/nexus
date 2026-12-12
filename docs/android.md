@@ -41,8 +41,8 @@ key that prints (`src/link/client.h`).
   `no_backup`, the app's no-backup files directory, with backups off (`allowBackup="false"`): a file of nexus's, as
   AGENTS.md has every key, and never in a backup. Its public line goes into the server's
   `~/.ssh/authorized_keys` behind `tools/nexus-ios-gate`, exactly as an iPhone's does.
-- **The server's host key** is trusted on first use and kept in `known_hosts` in the client home; a different key later
-  is refused.
+- **The server's host key** is trusted on first use and kept in `known_hosts` in the client home; a different key later,
+  of the same type or another, is refused.
 
 `android_ssh_unit` runs iOS's own cases of the in-app ssh (`tests/ios/ssh_unit.cpp`) through qemu.
 `android_ssh_functional` runs it end to end through qemu against iOS's fixture (`tests/ios/sshd_fixture.sh`): an sshd
