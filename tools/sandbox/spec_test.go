@@ -70,6 +70,13 @@ func TestBuild(t *testing.T) {
 
 	_, bad = build(spec{argv: []string{"/bin/sh"}}, "linux")
 	assert.Empty(t, bad, "no --write is a read-only run, not a refusal")
+
+	// macOS closes this machine's addresses on an open network too, so --net-allow reopens a port without --net-deny;
+	// Linux cannot close them there, and refuses (TestBuildRefusals).
+	w, bad = build(spec{netAllow: []string{"127.0.0.1:5432"}, argv: []string{"/bin/sh"}}, "darwin")
+	require.Empty(t, bad)
+	assert.Equal(t, []uint16{5432}, w.netPorts)
+	assert.False(t, w.netDeny)
 }
 
 func TestBuildRefusals(t *testing.T) {

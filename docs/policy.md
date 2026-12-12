@@ -124,10 +124,25 @@ contains the selector. Arrows move immediately and Enter selects the highlighted
 the reminder and focuses the draft. Pressing Enter on the draft while signed out brings the reminder back
 and keeps the text for later.
 
-The live Nova Tools directory supplies provider display names. On Studio a login service runs
-`nova-config friend watch --output ~/.nexus/client/nova-friends.json` with the fleet’s read-only
-database connection. It publishes the current AIs and provider labels on connection and on committed
-registry edits. The client policy receives the snapshot as `config["nova_ais"]`. Set a shared
+The live Nova Tools directory supplies provider display names. On Studio a server service (`services.json`,
+`friend-directory`) runs `nova-config friend watch --output ~/.nexus/client/nova-friends.json` through
+`nexus-nova registry-exec`, which reaches the fleet's registry as `nexus_registry` does: the address from
+`nova-registry.json` in the server directory (else `postgres://nova_config@127.0.0.1:5432/nova`), the password from
+the server login's own secrets store (`NOVA_PG_CONFIG_PASSWORD`, by the packaged `nexus-secrets exec`), never a file
+or an environment an AI reads. The row's argv is
+
+```json
+["<server dir>/current/bin/nexus-nova", "registry-exec", "<server dir>", "--",
+ "<home>/.local/bin/nova-config", "friend", "watch", "--output", "<home>/.nexus/client/nova-friends.json"]
+```
+
+with no `--pg` and no `NOVA_PG_DSN` of its own. A passwordless `--pg postgres://nova_read@127.0.0.1:5432/nova` needed a
+`trust` line in the registry's `pg_hba.conf`, and a loopback `trust` line lets any process on the machine in as any
+role, a walled AI's among them, since every AI's process runs as the person's own login (2026-12-11: "No other AIs
+should be able to get root."). With this row the registry's `pg_hba.conf` keeps no `trust` line, and no `peer` or `ident`
+line that admits the person's login (the AIs' processes are that login too, so `peer` would let them in as it): every
+`local` and loopback `host` line is `scram-sha-256`. The service publishes the current AIs and provider labels on connection and
+on committed registry edits. The client policy receives the snapshot as `config["nova_ais"]`. Set a shared
 label with `nova-config harness set codex --display_name ChatGPT`. The account’s provider identifies
 the service the user will authenticate with. Each row shows the configured email, falling back to
 the account label if the roster has no email. Bind `ArrowUp` and `ArrowDown` in
@@ -427,6 +442,30 @@ The server computes the wall each time it starts a driver and puts it in the dri
   Its command reaches no unix socket, even inside a `write` (on macOS as on Linux): another session's sockets, the ssh
   agent's and tmux's are in the temporary directories it may write. It never gets the login's `SSH_AUTH_SOCK` or the
   fleet's `NOVA_*` settings to pass on. The network outside stays open unless `netDeny` closes it.
+
+The packaged wall (nova-sandbox, `nexus-sandbox`: `nexus_sandbox`, the RPC drivers' project shell, a walled
+`nexus_secrets exec`, nova-reserve's runs) runs a command as the person's own login, whose sudo may need no password,
+so it is the only barrier between an AI that is not admin and root, and between it and the services listening on this
+machine, which trust a local caller (owner, 2026-12-11: "No other AIs should be able to get root."; that day's audit
+reached a superuser postgres on 127.0.0.1 and on the tailnet address, redis and sshd from inside the wall). So:
+
+- No program that changes privilege runs. macOS denies the exec of sudo, su, login, newgrp, authopen,
+  security_authtrampoline, dscl, dseditgroup, dsenableroot, sysadminctl and visudo by name, the profile's last rule
+  (`tools/sandbox` `privilegedPrograms`), and Seatbelt refuses every setuid exec besides. Linux sets `no_new_privs`
+  before the command starts, so a setuid program (sudo among them) runs without its privilege; Landlock only grants,
+  so Linux has no deny by name.
+- On macOS nothing on this machine is reached by TCP or UDP, open network or not: the profile denies Seatbelt's
+  `localhost` after its IP allow, and that was measured to cover 127.0.0.1, `::1`, 0.0.0.0 and every address of the
+  machine's interfaces (LAN, link-local, tailnet), while another host on the LAN stays reachable. `--net-allow
+  host:port` reopens one port, on every address of this machine; no caller needs one today (no command inside the
+  wall can listen, so nothing in it served itself on loopback before either). Unix sockets are as above.
+- On Linux the kernel filters TCP by port, never by address (Landlock), and seccomp cannot read a `connect`'s address,
+  so without `--net-deny` this machine's addresses stay reachable from the wall; `--net-deny` closes them with the rest
+  (`--net-allow` then reopens a loopback port, on every address), and `--net-tcp` (Grok's and Antigravity's walls)
+  limits TCP to the ports it names, on any host.
+
+The macOS rules are `models/ProcessWallReach.tla`, the last match deciding, bound to the profile by `tools/sandbox`
+`profile_test.go`; `TestFunctionalNoRoot` and `TestFunctionalNoLocalAddresses` run them on the machine.
 
 The drivers keep their own sockets (the GitHub grant's, the work routes', the bus listener's and the project tools'
 MCP socket) in `/var/tmp`, never in `/tmp` or TMPDIR, which every sandbox may write: no AI's command can remove another

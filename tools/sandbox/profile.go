@@ -26,6 +26,18 @@ var darwinRoots = []string{
 	"/private/etc", "/private/var/select", "/private/var/db/timezone", "/dev",
 }
 
+// privilegedPrograms are the macOS programs that change privilege or the accounts that hold it: sudo, su, login and
+// newgrp change who runs; authopen and security_authtrampoline run as root on an authorization; dscl, dseditgroup,
+// dsenableroot and sysadminctl edit users and groups (the admin group among them); visudo edits sudo's rules. The
+// profile denies their exec by name (@@NOROOT@@), last, whatever the grants. Seatbelt also refuses every setuid
+// exec, so this is the second wall, not the only one. The same list is MCPrivileged in models/MCProcessWallReach.tla
+// (TestDarwinPrivilegedAreTheModels).
+var privilegedPrograms = []string{
+	"/usr/bin/sudo", "/usr/bin/su", "/usr/bin/login", "/usr/bin/newgrp",
+	"/usr/libexec/authopen", "/usr/libexec/security_authtrampoline",
+	"/usr/bin/dscl", "/usr/sbin/dseditgroup", "/usr/sbin/dsenableroot", "/usr/sbin/sysadminctl", "/usr/sbin/visudo",
+}
+
 // metalGrants is --gpu: the Metal IOKit clients and XPC services by name, never a
 // blanket iokit-open or mach-lookup.
 const metalGrants = `
@@ -69,8 +81,14 @@ func darwinProfile(w *wall) (text string, params []string, err error) {
 		// DNS is the mDNSResponder socket, so it goes with the network.
 		netLines = append(netLines, `(allow network-outbound (remote ip) (literal "/private/var/run/mDNSResponder"))`)
 	}
-	// sandbox-exec takes only the literal "localhost" as a host here, and it admits
-	// both 127.0.0.1 and ::1.
+	// No TCP or UDP to this machine's own addresses, open network or not: postgres, redis, sshd and every other
+	// service listening here trust a local caller (the 2026-12-11 audit reached a superuser postgres on 127.0.0.1 and
+	// on the tailnet address from inside this wall). sandbox-exec takes only "*" or "localhost" as a host, and
+	// "localhost" was measured to match every address of this machine: 127.0.0.1, ::1, 0.0.0.0, the LAN, link-local
+	// and tailnet addresses of its interfaces, while another host on the LAN stays reachable. It comes after the IP
+	// allow above, so it wins (the last rule that matches decides).
+	netLines = append(netLines, `(deny network-outbound (remote ip "localhost:*"))`)
+	// Each --net-allow port reopened, after the deny: on every address of this machine, as "localhost" means.
 	for _, port := range w.netPorts {
 		netLines = append(netLines, fmt.Sprintf(`(allow network-outbound (remote ip "localhost:%d"))`, port))
 	}
@@ -90,10 +108,15 @@ func darwinProfile(w *wall) (text string, params []string, err error) {
 		denies = append(denies, fmt.Sprintf(`(deny network-outbound (subpath (param "NOSOCK%d")))`, i))
 		params = append(params, fmt.Sprintf("NOSOCK%d=%s", i, p))
 	}
+	var progs []string
+	for _, p := range privilegedPrograms {
+		progs = append(progs, fmt.Sprintf(`(literal "%s")`, p))
+	}
+	noRoot := "(deny process-exec* " + strings.Join(progs, " ") + ")"
 	fill := map[string]string{
 		"@@SYSTEMROOTS@@": strings.Join(sysRoots, "\n"), "@@OPTROOTS@@": strings.Join(optRoots, "\n"), "@@ANCESTORS@@": strings.Join(anc, "\n"),
 		"@@READS@@": strings.Join(reads, "\n"), "@@WRITES@@": strings.Join(writes, "\n"),
-		"@@NET@@": strings.Join(netLines, "\n"), "@@DENIES@@": strings.Join(denies, "\n"),
+		"@@NET@@": strings.Join(netLines, "\n"), "@@DENIES@@": strings.Join(denies, "\n"), "@@NOROOT@@": noRoot,
 	}
 	var out strings.Builder
 	used := 0

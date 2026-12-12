@@ -82,8 +82,8 @@ func grants(t *testing.T, rows string) string {
 	return filepath.Join(dir, "fleet-config")
 }
 
-// Every play, up, commit-guard and anything beyond the read-only shapes: what an AI with neither the admin mark nor
-// the fleet.run capability may no longer run.
+// Every play, up, commit-guard and anything beyond the read-only shapes: what an AI without the admin mark may not
+// run with no grant.
 var fleetChanges = []string{
 	`{"action":"health"}`,
 	`{"action":"health","args":["--check"]}`,
@@ -99,25 +99,41 @@ var fleetChanges = []string{
 	`{"action":"help","args":["-e"]}`,
 }
 
-func TestFleetChangesNeedTheAdminOrACapability(t *testing.T) {
-	env := []string{"PATH=" + bin(t, "nova-fleet")}
-	never := func(context.Context, string, string, []string, []string, io.Writer) (int, error) {
+func never(t *testing.T) runner {
+	return func(context.Context, string, string, []string, []string, io.Writer) (int, error) {
 		t.Fatal("ran a refused fleet call")
 		return 0, nil
 	}
-	store := grants(t, "other fleet.run\nbot secrets.exec.x\n")
+}
+
+func TestFleetChangesNeedTheAdminOrAPlaysCapability(t *testing.T) {
+	env := []string{"PATH=" + bin(t, "nova-fleet")}
+	store := grants(t, "other fleet.run.health\nbot secrets.exec.x\n")
 	for _, ctx := range [][]string{nil, {store, "bot"}} {
 		for _, raw := range fleetChanges {
-			code, out := call(t, "fleet", ctx, raw, env, never)
-			if code != 2 || !strings.Contains(out, "fleet.run capability") || strings.Count(out, "\n") != 1 {
+			code, out := call(t, "fleet", ctx, raw, env, never(t))
+			if code != 2 || strings.Count(out, "\n") != 1 {
 				t.Errorf("%v %s: exit %d %q", ctx, raw, code, out)
+				continue
 			}
-			// The refusal names who grants it, the line that grants it and how to ask: never a dead end.
-			line := `"<your AI name> fleet.run"`
-			if ctx != nil {
-				line = `"bot fleet.run"`
+			// A play: the refusal names its own capability, the line that grants it and how to ask, never a dead end.
+			// A verb (up, commit-guard, or a read-only verb's other arguments): the admin's alone, no grant named.
+			play := strings.Contains(raw, `"health"`) || strings.Contains(raw, `"join"`)
+			wants := []string{"admin", "nexus_bus_send"}
+			if play {
+				name := "health"
+				if strings.Contains(raw, `"join"`) {
+					name = "join"
+				}
+				line := `"<your AI name> fleet.run.` + name + `"`
+				if ctx != nil {
+					line = `"bot fleet.run.` + name + `"`
+				}
+				wants = append(wants, line, "tool-grants", "fleet.run."+name+" capability")
+			} else {
+				wants = append(wants, "no capability grants it")
 			}
-			for _, want := range []string{line, "tool-grants", "the AI marked admin", "nexus_bus_send"} {
+			for _, want := range wants {
 				if !strings.Contains(out, want) {
 					t.Errorf("%v %s: refusal %q lacks %q", ctx, raw, out, want)
 				}
@@ -126,33 +142,121 @@ func TestFleetChangesNeedTheAdminOrACapability(t *testing.T) {
 	}
 }
 
-func TestTheAdminAndAGrantedAIRunEveryPlayAsGiven(t *testing.T) {
+// The bare fleet.run grant once ran every play, up and commit-guard with any arguments; it grants nothing now, and
+// the refusal says so beside the per-play line that does.
+func TestTheRetiredFleetRunGrantsNoPlay(t *testing.T) {
+	env := []string{"PATH=" + bin(t, "nova-fleet")}
+	store := grants(t, "bot fleet.run\n")
+	for _, raw := range fleetChanges {
+		code, out := call(t, "fleet", []string{store, "bot"}, raw, env, never(t))
+		if code != 2 || strings.Count(out, "\n") != 1 {
+			t.Errorf("%s: exit %d %q", raw, code, out)
+		}
+		if strings.Contains(raw, `"health"`) && !strings.Contains(out, `fleet.run alone grants no play`) {
+			t.Errorf("%s: refusal %q does not say fleet.run grants no play", raw, out)
+		}
+	}
+}
+
+func TestTheAdminRunsEveryPlayAsGiven(t *testing.T) {
 	dir := bin(t, "nova-fleet")
 	env := []string{"PATH=" + dir}
-	store := grants(t, "# the operator's grants\nbot fleet.run\n")
+	store := grants(t, "# the operator's grants\nbot fleet.run.health\n")
 	self := filepath.Join(bin(t, "nexus-secrets"), "nexus-nova")
-	for _, ctx := range [][]string{admin, {"--admin", store, "rowan"}, {store, "bot"}} {
+	for _, ctx := range [][]string{admin, {"--admin", store, "rowan"}} {
 		for _, c := range []struct {
 			raw  string
 			args []string
 		}{
 			{`{"action":"health","args":["--check","--diff","--","-l","hetzner2","-e","name=value"]}`, []string{"health", "--check", "--diff", "--", "-l", "hetzner2", "-e", "name=value"}},
+			{`{"action":"health","args":["--inventory","/tmp/inv"]}`, []string{"health", "--inventory", "/tmp/inv"}},
 			{`{"action":"join","args":["newbox"]}`, []string{"join", "newbox"}},
 			{`{"action":"up","args":["--check","--tools","v1","box=10.0.0.1"]}`, []string{"up", "--check", "--tools", "v1", "box=10.0.0.1"}},
+			{`{"action":"commit-guard","args":["HEAD"]}`, []string{"commit-guard", "HEAD"}},
 			{`{"action":"plays"}`, []string{"plays"}},
 		} {
 			var got ran
 			var out strings.Builder
 			code := mcpCall(t.Context(), "fleet", ctx, []byte(c.raw), self, env, fake("PLAY RECAP\n", 0, &got), &out)
 			args := got.args
-			if len(ctx) > 1 && c.args[0] != "plays" {
+			if len(ctx) > 1 && c.args[0] != "plays" && c.args[0] != "commit-guard" {
 				// A play reads the record (its inventory): through nova-secrets exec, nova-fleet's command line whole
 				// after it (TestRecordVerbsReachTheRegistry).
 				args = args[len(args)-len(c.args):]
 			}
-			if code != 0 || out.String() != "PLAY RECAP\n" || !reflect.DeepEqual(args, c.args) {
-				t.Errorf("%v %s: ran %v, exit %d %q", ctx, c.raw, got.args, code, out.String())
+			if code != 0 || out.String() != "PLAY RECAP\n" || !reflect.DeepEqual(args, c.args) || got.dir != "" {
+				t.Errorf("%v %s: ran %v in %q, exit %d %q", ctx, c.raw, got.args, got.dir, code, out.String())
 			}
+		}
+	}
+}
+
+// An AI granted fleet.run.<play> runs that play, with the arguments that choose no file and no code, from /.
+func TestAGrantedAIRunsItsPlayWithPlainArguments(t *testing.T) {
+	dir := bin(t, "nova-fleet")
+	env := []string{"PATH=" + dir}
+	store := grants(t, "bot fleet.run.health\nbot fleet.run.join\n")
+	self := filepath.Join(bin(t, "nexus-secrets"), "nexus-nova")
+	for _, c := range []struct {
+		raw  string
+		args []string
+	}{
+		{`{"action":"health"}`, []string{"health"}},
+		{`{"action":"health","args":["--check","--diff","--","-l","hetzner2","--check","-vv"]}`, []string{"health", "--check", "--diff", "--", "-l", "hetzner2", "--check", "-vv"}},
+		{`{"action":"health","args":["--","--limit","bench:!captain"]}`, []string{"health", "--", "--limit", "bench:!captain"}},
+		{`{"action":"health","args":["--","--limit=amd-1,amd-2"]}`, []string{"health", "--", "--limit=amd-1,amd-2"}},
+		{`{"action":"health","args":["--help"]}`, []string{"health", "--help"}},
+		{`{"action":"join","args":["newbox"]}`, []string{"join", "newbox"}},
+	} {
+		var got ran
+		var out strings.Builder
+		code := mcpCall(t.Context(), "fleet", []string{store, "bot"}, []byte(c.raw), self, env, fake("PLAY RECAP\n", 0, &got), &out)
+		if code != 0 || out.String() != "PLAY RECAP\n" || len(got.args) < len(c.args) ||
+			!reflect.DeepEqual(got.args[len(got.args)-len(c.args):], c.args) || got.dir != "/" {
+			t.Errorf("%s: ran %v in %q, exit %d %q", c.raw, got.args, got.dir, code, out.String())
+		}
+	}
+}
+
+// A granted play still refuses every argument that points nova-fleet or ansible-playbook at a file or at code the
+// caller chose (ai-root audit 2026-12-11: an inventory script, -e, --vault-password-file and -M each run code as the
+// server's login), and every verb but a play.
+func TestAGrantedPlayRefusesFilesAndCode(t *testing.T) {
+	env := []string{"PATH=" + bin(t, "nova-fleet")}
+	store := grants(t, "bot fleet.run.health\nbot fleet.run.join\nbot fleet.run.install\nbot fleet.run.up\nbot fleet.run.commit-guard\n")
+	for _, raw := range []string{
+		`{"action":"health","args":["--inventory","/w/bot/inv.sh"]}`,
+		`{"action":"health","args":["--inventory=/w/bot/inv.sh"]}`,
+		`{"action":"health","args":["--","-i","/w/bot/inv.sh"]}`,
+		`{"action":"health","args":["--","--inventory","/w/bot/inv.sh"]}`,
+		`{"action":"health","args":["--","-e","x=1"]}`,
+		`{"action":"health","args":["--","-e","@/w/bot/vars.yml"]}`,
+		`{"action":"health","args":["--","--extra-vars=x=1"]}`,
+		`{"action":"health","args":["--","--vault-password-file","/w/bot/pw.sh"]}`,
+		`{"action":"health","args":["--","-M","/w/bot/modules"]}`,
+		`{"action":"health","args":["--","--module-path=/w/bot/modules"]}`,
+		`{"action":"health","args":["--","-l","@/w/bot/hosts"]}`,
+		`{"action":"health","args":["--","-l","~.*"]}`,
+		`{"action":"health","args":["--","-l"]}`,
+		`{"action":"health","args":["--","-l","-e"]}`,
+		`{"action":"health","args":["--","--ssh-common-args=-oProxyCommand=sh"]}`,
+		`{"action":"health","args":["--","-u","root"]}`,
+		`{"action":"health","args":["--","--become-user","root"]}`,
+		`{"action":"health","args":["--","--connection=local"]}`,
+		`{"action":"health","args":["-e","x=1"]}`,
+		`{"action":"join","args":["a","b"]}`,
+		`{"action":"join","args":["{{lookup('pipe','id')}}"]}`,
+		`{"action":"join","args":["/w/bot/box"]}`,
+		`{"action":"join","args":["@box"]}`,
+		`{"action":"install","args":["--repo","bot/evil","box"]}`,
+		`{"action":"install","args":["--tag=v9","box"]}`,
+		`{"action":"up","args":["--check","--tools","v1","box=10.0.0.1"]}`,
+		`{"action":"commit-guard","args":["HEAD"]}`,
+		`{"action":"rented","args":["--inventory","/w/bot/x"]}`,
+	} {
+		code, out := call(t, "fleet", []string{store, "bot"}, raw, env, never(t))
+		if code != 2 || strings.Count(out, "\n") != 1 || !strings.Contains(out, "admin") {
+			t.Errorf("%s: exit %d %q", raw, code, out)
 		}
 	}
 }
@@ -225,16 +329,16 @@ func TestFleetGrantIsTheOperatorsFileOnly(t *testing.T) {
 		t.Fatal("ran a fleet call the grants file does not allow")
 		return 0, nil
 	}
-	loose := grants(t, "bot fleet.run\n")
+	loose := grants(t, "bot fleet.run.health\n")
 	if err := os.Chmod(filepath.Join(filepath.Dir(loose), "tool-grants"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	for _, ctx := range [][]string{
-		{loose, "bot"},                      // a grants file others can read is no grant
-		{grants(t, "bot fleet.run\n"), "x"}, // another AI's grant
-		{"/srv/nexus/vault", "bot"},         // not the fleet-config directory
-		{"relative/fleet-config", "bot"},    // not absolute
-		{"--admin", "/srv/fleet-config"},    // a half context
+		{loose, "bot"}, // a grants file others can read is no grant
+		{grants(t, "bot fleet.run.health\n"), "x"}, // another AI's grant
+		{"/srv/nexus/vault", "bot"},                // not the fleet-config directory
+		{"relative/fleet-config", "bot"},           // not absolute
+		{"--admin", "/srv/fleet-config"},           // a half context
 		{"/srv/fleet-config", "bot", "--admin"},
 	} {
 		code, out := call(t, "fleet", ctx, `{"action":"health"}`, env, never)
@@ -690,5 +794,52 @@ func TestHintsNameTheToolAndTimesAreUTC(t *testing.T) {
 	}
 	if !slices.Contains(got.env, "TZ=UTC") {
 		t.Errorf("fleet env %v: no TZ=UTC", got.env)
+	}
+}
+
+// The friend directory's service reaches the registry with a password from the server login's store, through the
+// packaged nexus-secrets, never as a passwordless role a trust line lets in (2026-12-11: such a line let any process
+// on the machine, a walled AI's among them, in as the database's superuser).
+func TestRegistryExecGivesAServiceThePasswordedConnection(t *testing.T) {
+	server := filepath.Dir(grants(t, ""))
+	selfDir := bin(t, "nexus-secrets")
+	self := filepath.Join(selfDir, "nexus-nova")
+	env := []string{"HOME=/h", "PATH=/usr/bin:/bin", "NOVA_PG_DSN=postgres://nova_read@127.0.0.1:5432/nova", "NOVA_PG_PASSWORD=planted"}
+	path, argv, got, err := registryExec([]string{server, "--", "/h/.local/bin/nova-config", "friend", "watch", "--output", "/h/f.json"}, self, env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"nexus-secrets", "exec", "--only", "NOVA_PG_CONFIG_PASSWORD", "--", "/bin/sh", "-c",
+		`NOVA_PG_PASSWORD="$NOVA_PG_CONFIG_PASSWORD"; unset NOVA_PG_CONFIG_PASSWORD; export NOVA_PG_PASSWORD; exec "$@"`,
+		"sh", "/h/.local/bin/nova-config", "friend", "watch", "--output", "/h/f.json"}
+	if path != filepath.Join(selfDir, "nexus-secrets") || !reflect.DeepEqual(argv, want) {
+		t.Fatalf("exec %s %q", path, argv)
+	}
+	// The registry's own address, from the server; nothing the service's environment said of the store survives.
+	for _, e := range []string{"HOME=/h", "PATH=/usr/bin:/bin", "NOVA_PG_DSN=postgres://nova_config@127.0.0.1:5432/nova?sslmode=disable"} {
+		if !slices.Contains(got, e) {
+			t.Errorf("env lacks %s: %q", e, got)
+		}
+	}
+	for _, e := range got {
+		if strings.HasPrefix(e, "NOVA_PG_PASSWORD=") || e == "NOVA_PG_DSN=postgres://nova_read@127.0.0.1:5432/nova" {
+			t.Errorf("env keeps %s", e)
+		}
+	}
+	for _, bad := range [][]string{
+		nil,
+		{server},
+		{server, "--"},
+		{"relative", "--", "/bin/x"},
+		{server, "/bin/x"},
+		{server, "--", "nova-config"},
+	} {
+		if _, _, _, err := registryExec(bad, self, env); err == nil {
+			t.Errorf("%q: not refused", bad)
+		}
+	}
+	// No packaged nexus-secrets beside the helper: refused, with the cause.
+	if _, _, _, err := registryExec([]string{server, "--", "/bin/x"}, filepath.Join(t.TempDir(), "nexus-nova"), env); err == nil || !strings.Contains(err.Error(), "nexus-secrets") {
+		t.Errorf("no nexus-secrets: %v", err)
 	}
 }

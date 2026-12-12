@@ -114,6 +114,8 @@ func TestCheckAndProbe(t *testing.T) {
 		"udp_deny_allowmode expect=deny got=deny"}
 	if runtime.GOOS == "linux" { // the macOS probe has no listen steps
 		steps = append(steps, "listen_control expect=allow got=allow", "listen_deny expect=deny got=deny")
+	} else { // nor does Linux close this machine's own addresses on an open network
+		steps = append(steps, "local_deny expect=deny got=deny", "udp_local_deny expect=deny got=deny")
 	}
 	for _, step := range steps {
 		assert.Contains(t, out, "name="+step+"\n")
@@ -320,7 +322,14 @@ func TestNetDenyRefusesAConnect(t *testing.T) {
 		return append(append(append([]string{}, dial...), extra...), "--", bin(t), clientVerb, "dial", l.Addr().String())
 	}
 	code, _, stderr := sandbox(t, job, args()...)
-	require.Equal(t, 0, code, "without --net-deny the connect works: "+stderr)
+	if runtime.GOOS == "darwin" {
+		// macOS closes this machine's own addresses on an open network too, and --net-allow reopens the port.
+		require.Equal(t, 1, code, "without --net-deny a loopback connect is refused on macOS: "+stderr)
+		code, _, stderr = sandbox(t, job, args("--net-allow", l.Addr().String())...)
+		require.Equal(t, 0, code, "--net-allow reopens the port on an open network: "+stderr)
+	} else {
+		require.Equal(t, 0, code, "without --net-deny the connect works: "+stderr)
+	}
 	code, _, stderr = sandbox(t, job, args("--net-deny")...)
 	if code == 125 {
 		t.Skip("--net-deny is not enforceable on this machine: " + stderr)
@@ -354,7 +363,11 @@ func TestNetDenyClosesUDP(t *testing.T) {
 	args := func(extra ...string) []string {
 		return append(append([]string{"--read", filepath.Dir(self), "--write", job}, extra...), "--", self, clientVerb, "udp", addr)
 	}
-	code, _, stderr := sandbox(t, job, args()...)
+	open := args()
+	if runtime.GOOS == "darwin" { // macOS closes this machine's own addresses on an open network too
+		open = args("--net-allow", addr)
+	}
+	code, _, stderr := sandbox(t, job, open...)
 	require.Equal(t, 0, code, stderr)
 	require.True(t, got(3*time.Second), "without --net-deny the datagram arrives")
 	code, _, stderr = sandbox(t, job, args("--net-deny")...)

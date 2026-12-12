@@ -70,9 +70,13 @@ func readGuardRules(name string) (guardRules, error) {
 	return parseRules(string(raw))
 }
 
-// guardGitCmd is git in project with nothing from this machine's config.
+// guardGitCmd is git in project with nothing from this machine's config. The project is the calling AI's, so its own
+// .git/config is the AI's to write: the settings through which git runs a program of the config's naming (an fsmonitor
+// hook, the hooks directory) are pinned off on the command line, which outranks it, since this git runs as the
+// server's login outside the wall.
 func guardGitCmd(ctx context.Context, project string, args ...string) *exec.Cmd {
-	argv := append([]string{"--no-replace-objects", "--no-pager", "-C", project, "-c", "log.showSignature=false"}, args...)
+	argv := append([]string{"--no-replace-objects", "--no-pager", "-C", project, "-c", "log.showSignature=false",
+		"-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "core.alternateRefsCommand="}, args...)
 	cmd := exec.CommandContext(ctx, "/usr/bin/git", argv...)
 	cmd.Env = []string{"PATH=/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_TERMINAL_PROMPT=0", "GIT_NO_LAZY_FETCH=1", "GIT_ALLOW_PROTOCOL="}
 	return cmd

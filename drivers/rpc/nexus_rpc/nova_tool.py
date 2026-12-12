@@ -42,7 +42,7 @@ def fleet_context(admin, fleet_config):
 
 def argv(helper, name, sandbox, fleet=(), work_dir=None):
     """fleet: nexus_fleet's context from the server, never the AI: "--admin" for ais.json's admin, then the server's
-    fleet-config directory and the AI's name, whose tool-grants may hold fleet.run (tools/nova fleetAllowed).
+    fleet-config directory and the AI's name, whose tool-grants may hold fleet.run.<play> (tools/nova fleetAllowed).
     work_dir: the AI's work directory, after the sandbox, where a run that names no directory runs read only (tools/nova
     main.go; t-fa-sandbox-probe)."""
     tool = TOOLS[name][0]

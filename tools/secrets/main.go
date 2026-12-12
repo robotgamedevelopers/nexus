@@ -179,6 +179,9 @@ func main() {
 		}
 		return
 	}
+	if len(os.Args) >= 2 && os.Args[1] == "ai-ssh" {
+		os.Exit(aiSSHMain(os.Args[2:]))
+	}
 	if len(os.Args) >= 2 && os.Args[1] == "mcp-call" {
 		if err := mcpVault(os.Args[2:], os.Stdin, os.Stdout); err != nil {
 			fmt.Fprintln(os.Stderr, err)

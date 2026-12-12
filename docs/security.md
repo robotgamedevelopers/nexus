@@ -55,8 +55,9 @@ driver also serves a walled AI `nexus_github` (the GitHub CLI) and `nexus_ssh` (
 registry, never this one, or a copy between one and the AI's work directory or its own tmp (its TMPDIR), landing at the path given; a copy_to makes a missing remote folder) as tools, from one implementation
 (`broker_tools.py`, its tools defined in `tools.json`, as every nexus tool is): the Codex, Antigravity, Grok and Muse drivers in
 process, and the Claude driver by running `broker_tools.py mcp-call` once per call from the build's RPC runtime beside
-it (`drivers/rpc/bin/python`, `drivers/claude/src/broker.ts`). All three run on the person's own
-GitHub login and ssh keys; the AI never reads a key or a token: its sandbox reads `~/.ssh/known_hosts` and
+it (`drivers/rpc/bin/python`, `drivers/claude/src/broker.ts`). `nexus_github` runs on the person's own GitHub login;
+`nexus_ssh` runs on the person's ssh setup for the admin alone, and for every other AI as that AI's own login with its
+own key (below); the AI never reads a key or a token: its sandbox reads `~/.ssh/known_hosts` and
 `~/.ssh/config` but no key in `~/.ssh`, the walled project shell reads nothing of `~/.ssh` (its `ssh`, `scp` and
 `sftp` only name `nexus_ssh`), and `gh` runs only an
 allowlist of commands, subcommands and API endpoints and methods (the work of pull requests, issues, reviews, runs and
@@ -72,8 +73,43 @@ and returns the exit code and output when the command finishes in time, or a job
 stopping) ends the command. A job is removed a day after its exit code was returned, when the next run starts on that
 machine; one whose exit was never returned stays.
 
-An AI's own ssh alias (`github_ssh_alias` in its registry row) replaces the person's login for that AI; moving
-every AI to a fleet login with fewer permissions is on the roadmap (`ai-github-own-login` in `docs/roadmap.sexp`).
+### No AI but the admin reaches root through them
+
+Every AI but the admin runs as the person's unix user, who has passwordless sudo on the Macs and whose ssh setup logs
+in to fleet logins with sudo; the wall is what stands between such an AI and root, and these two tools run outside it
+(owner, 2026-12-11: "You are the admin. No other AIs should be able to get root."). So for every AI the server has not
+marked admin (the driver's own mark, `--no-sandbox`; the Claude driver serves them only to a walled AI, so its calls
+are never the admin's):
+
+- `nexus_ssh` reaches a machine only as the AI's own login there, with the AI's own key, and nothing else. The
+  `ai-logins` play (every Linux machine) and `ai-users-macos` (every Mac) make each AI a login of its name with its own
+  public keys and no sudo; its private key is `ID_<NAME>` in the server login's store (`~/.config/nova-secrets`), seat
+  `nexus-server`. The broker builds the client call with no ssh config (`-F /dev/null`), the AI's user, the machine's
+  address from the registry, no agent, no ControlMaster socket, no forwarding and a known host key
+  (`StrictHostKeyChecking=yes`), and runs it through the vault helper, `nexus-secrets ai-ssh <ai> -- <ssh or scp> ...`
+  (`tools/secrets/ai_ssh.go`), which refuses any call that is not that shape, reads `ID_<NAME>` into a file of its own
+  in a 0700 directory under `~/.nexus/server/ai-ssh` for that one client call, and removes it when the client ends.
+  The AI does no setup. A machine where the AI has no login, an AI with no key in the store, or a client that cannot
+  read the key's type is refused in words that say which; there is no fallback to the person's keys, the fleet's
+  login or root. The client is nova-fleet openssh's (`/usr/local/bin/ssh`, `scp`) where the machine has it, else the
+  system's. `tests/driver/ai_ssh_cases.json` is the call, held by both sides (`test_git_grant.py` `AIsOwn`,
+  `ai_ssh_test.go`).
+- `nexus_github` starts no workflow itself and writes nothing under `.github/`: `workflow run`, `enable` and `disable`,
+  `run rerun`, `issue transfer` and `label clone`, the API's workflow dispatches and run and job reruns, any write
+  under `.github/`, any git data written through the API (its pushes go through its own git grant), and every GraphQL
+  mutation are the admin's alone. Every other write names its repository (`--repo OWNER/NAME`, or the API path) and
+  needs that repository's grant, the line `<ai> github.repo.<owner>.<name>` in the server's `tool-grants` (read as
+  `tools/capabilities` reads it: the login's own file, 0600, one link); reads are as before. Until each AI has a GitHub
+  identity of its own (`ai-github-own-login` in `docs/roadmap.sexp`) this is the guard. It is not a wall around CI:
+  any change an AI can land in a repository, a push through its git grant, a pull request or a write its
+  `github.repo` grant allows, runs as whatever login runs that repository's CI, through the build, the tests and the
+  scripts the workflows call, not only the workflow files. A repository whose CI runs on self-hosted runners that run
+  as the person (today the Macs' runners run as the person's login, with passwordless sudo; moving them to logins
+  without sudo is in progress) is, for an AI that can push to it or holds its grant, the same as running as the
+  person: root. Grant `github.repo` and git routes on such a repository only to an AI you would give that.
+
+The admin's calls are as they were. An AI's own ssh alias (`github_ssh_alias` in its registry row) replaces the
+person's login for its git; moving every AI to a GitHub login of its own is on the roadmap (`ai-github-own-login`).
 
 github.com is not the only git host an AI's home may be on. The hosts git reaches through the driver are a closed
 list: github.com, and the hosts the person names under `git_hosts` with each one's ssh user, port and the name its key

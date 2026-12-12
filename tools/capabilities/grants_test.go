@@ -22,7 +22,7 @@ func TestRefusalNamesTheWayOut(t *testing.T) {
 	if strings.Contains(got, "\n") {
 		t.Errorf("refusal is not one line: %q", got)
 	}
-	if got := Refusal(dir, "", "fleet.run").Error(); !strings.Contains(got, `"<your AI name> fleet.run"`) {
+	if got := Refusal(dir, "", "fleet.run.health").Error(); !strings.Contains(got, `"<your AI name> fleet.run.health"`) {
 		t.Errorf("a refusal with no principal names no line to add: %q", got)
 	}
 }

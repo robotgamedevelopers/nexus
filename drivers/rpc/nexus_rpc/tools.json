@@ -35,7 +35,7 @@
     }
   },
   "nexus_github": {
-    "description": "Run the GitHub CLI (gh) on the person's GitHub login: pull requests, issues, Actions runs and checks, repositories, releases, search and the API. Give gh's arguments without 'gh', the subcommand right after the command, and name the repository with --repo owner/name. A release's files are paths in your home; a body goes inline. Plain git pull and git push in your home already work. A gh command is stopped after timeoutSeconds (default 600; any length you want, there is no upper limit; gh run watch and the like need more); the result then says it timed out, with the limit it had.",
+    "description": "Run the GitHub CLI (gh) on the person's GitHub login: pull requests, issues, Actions runs and checks, repositories, releases, search and the API. Give gh's arguments without 'gh', the subcommand right after the command, and name the repository with --repo owner/name. Unless you are the admin: a change is made only in a repository granted to you (<ai> github.repo.<owner>.<name> in tool-grants), and no workflow is run, rerun, enabled or disabled, nothing under .github/ is written and no GraphQL mutation is sent. A release's files are paths in your home; a body goes inline. Plain git pull and git push in your home already work. A gh command is stopped after timeoutSeconds (default 600; any length you want, there is no upper limit; gh run watch and the like need more); the result then says it timed out, with the limit it had.",
     "timeoutArg": {
       "default": 600,
       "margin": 60
@@ -66,7 +66,7 @@
     }
   },
   "nexus_ssh": {
-    "description": "Run a command on a fleet machine by its ssh name (run), or copy a file to one (copy_to) or from one (copy_from). A run is a job on the machine that outlives the call: the call waits up to timeoutSeconds (default 150) and returns the command's exit code and the end of its output; if the command is still running then, it returns its job id and the command goes on, never stopped. wait, with the host and that job, waits again (timeoutSeconds 0 only looks) and returns the exit code once it has one. timeoutSeconds is any length you want (there is no upper limit) and a call that ran out says so, with the limit it had. A harness may end one tool call sooner on its own; the job goes on. The local file of a copy is in your work directory or your tmp (TMPDIR or /tmp); a relative path is taken from your work directory. copy_to makes the remote folder if it is missing and copy_from the local one; copy_to keeps the file's mode.",
+    "description": "Run a command on a fleet machine by its ssh name (run), as your own login there with your own key (the admin: the person's ssh setup); a machine with no login of yours refuses it, or copy a file to one (copy_to) or from one (copy_from). A run is a job on the machine that outlives the call: the call waits up to timeoutSeconds (default 150) and returns the command's exit code and the end of its output; if the command is still running then, it returns its job id and the command goes on, never stopped. wait, with the host and that job, waits again (timeoutSeconds 0 only looks) and returns the exit code once it has one. timeoutSeconds is any length you want (there is no upper limit) and a call that ran out says so, with the limit it had. A harness may end one tool call sooner on its own; the job goes on. The local file of a copy is in your work directory or your tmp (TMPDIR or /tmp); a relative path is taken from your work directory. copy_to makes the remote folder if it is missing and copy_from the local one; copy_to keeps the file's mode.",
     "timeoutArg": {
       "default": 150,
       "margin": 60
@@ -847,7 +847,7 @@
     }
   },
   "nexus_fleet": {
-    "description": "Run nova-fleet, the fleet's Ansible plays: every host change is a play. action is a nova-fleet verb (plays, show, check, rented, up, help) or a play's name (from plays); args are the rest of its command line, e.g. action health, args [\"--check\", \"--\", \"-l\", \"hetzner2\"]. The play's output streams back as it runs; the result is nova-fleet's exit (0 done, 1 the play failed, 2 could not run) and its output. plays, show, check, rented and help, with their own arguments, are every AI's; a play, up, commit-guard or other arguments need the admin mark or the fleet.run capability. The call is ended after timeoutSeconds (default 10800, 3 hours; any length you want, there is no upper limit); the result then says it timed out, with the limit it had.",
+    "description": "Run nova-fleet, the fleet's Ansible plays: every host change is a play. action is a nova-fleet verb (plays, show, check, rented, up, help) or a play's name (from plays); args are the rest of its command line, e.g. action health, args [\"--check\", \"--\", \"-l\", \"hetzner2\"]. The play's output streams back as it runs; the result is nova-fleet's exit (0 done, 1 the play failed, 2 could not run) and its output. plays, show, check, rented and help, with their own arguments, are every AI's; a play needs the admin mark or that play's own capability fleet.run.<play>, and without the admin mark takes only --check, --diff, one plain argument and, after --, -l/--limit and -v; up, commit-guard, --inventory and other ansible-playbook arguments are the admin's alone. The call is ended after timeoutSeconds (default 10800, 3 hours; any length you want, there is no upper limit); the result then says it timed out, with the limit it had.",
     "timeoutArg": {
       "default": 10800,
       "margin": 60
@@ -932,7 +932,7 @@
           "items": {
             "type": "string"
           },
-          "description": "with netDeny: a loopback host:port to reopen; on Linux that port opens on every address"
+          "description": "a loopback host:port to reopen (this machine's own addresses are closed by default on macOS; on Linux only with netDeny, and that port opens on every address)"
         },
         "gpu": {
           "type": "boolean"

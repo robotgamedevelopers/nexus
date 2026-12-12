@@ -268,7 +268,7 @@
     "verb": "machine add",
     "status": "available",
     "nexus": "nexus_registry machine add (the fleet's registry); also nexus_config machine add (nexus's own records)",
-    "scope": "The admin, or an AI granted registry.machine.add; recorded under the AI's name",
+    "scope": "The admin only in nexus_registry (a machine row is a host the fleet's plays log into as the fleet login, and its runners; no capability grants it); nexus_config machine add with config.machine.add",
     "evidence": "tools/secrets/store_exec_test.go"
   },
   {
@@ -284,7 +284,7 @@
     "verb": "machine remove",
     "status": "available",
     "nexus": "nexus_registry machine remove (the fleet's registry); also nexus_config machine remove (nexus's own records)",
-    "scope": "The admin, or an AI granted registry.machine.remove; recorded under the AI's name",
+    "scope": "The admin only in nexus_registry (a machine row is a host the fleet's plays log into as the fleet login, and its runners; no capability grants it); nexus_config machine remove with config.machine.remove",
     "evidence": "tools/secrets/store_exec_test.go"
   },
   {
@@ -292,7 +292,7 @@
     "verb": "machine set",
     "status": "available",
     "nexus": "nexus_registry machine set (the fleet's registry); also nexus_config machine set (nexus's own records)",
-    "scope": "The admin, or an AI granted registry.machine.set; recorded under the AI's name",
+    "scope": "The admin only in nexus_registry (a machine row is a host the fleet's plays log into as the fleet login, and its runners; no capability grants it); nexus_config machine set with config.machine.set",
     "evidence": "tools/secrets/store_exec_test.go"
   },
   {
@@ -348,7 +348,7 @@
     "verb": "provider add",
     "status": "available",
     "nexus": "nexus_registry provider add (the fleet's registry); also nexus_config provider add (nexus's own records)",
-    "scope": "The admin, or an AI granted registry.provider.add; recorded under the AI's name",
+    "scope": "The admin, or an AI granted registry.provider.add; recorded under the AI's name; without the admin mark never --url, --models_url, --balance_url or --key",
     "evidence": "tools/secrets/store_exec_test.go"
   },
   {
@@ -372,7 +372,7 @@
     "verb": "provider set",
     "status": "available",
     "nexus": "nexus_registry provider set (the fleet's registry); also nexus_config provider set (nexus's own records)",
-    "scope": "The admin, or an AI granted registry.provider.set; recorded under the AI's name",
+    "scope": "The admin, or an AI granted registry.provider.set; recorded under the AI's name; without the admin mark never --url, --models_url, --balance_url or --key",
     "evidence": "tools/secrets/store_exec_test.go"
   },
   {
@@ -436,7 +436,7 @@
     "verb": "service add",
     "status": "available",
     "nexus": "nexus_registry service add (the fleet's registry); also nexus_config service add (nexus's own records)",
-    "scope": "The admin, or an AI granted registry.service.add; recorded under the AI's name",
+    "scope": "The admin only in nexus_registry (a new row is a new command run as the fleet login; no capability grants it); nexus_config service add with config.service.add",
     "evidence": "tools/secrets/store_exec_test.go"
   },
   {
@@ -452,7 +452,7 @@
     "verb": "service remove",
     "status": "available",
     "nexus": "nexus_registry service remove (the fleet's registry); also nexus_config service remove (nexus's own records)",
-    "scope": "The admin, or an AI granted registry.service.remove; recorded under the AI's name",
+    "scope": "The admin, or an AI granted registry.service.remove.<name> for that row; recorded under the AI's name",
     "evidence": "tools/secrets/store_exec_test.go"
   },
   {
@@ -460,7 +460,7 @@
     "verb": "service set",
     "status": "available",
     "nexus": "nexus_registry service set (the fleet's registry); also nexus_config service set (nexus's own records)",
-    "scope": "The admin, or an AI granted registry.service.set; recorded under the AI's name",
+    "scope": "The admin, or an AI granted registry.service.set.<name> for that row, setting only --enabled, --every and --keepalive (a row turned on whose command or environment names a path an AI may write is refused); recorded under the AI's name",
     "evidence": "tools/secrets/store_exec_test.go"
   },
   {
@@ -476,7 +476,7 @@
     "verb": "admin-login",
     "status": "available",
     "nexus": "nexus_fleet admin-login",
-    "scope": "The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server)",
+    "scope": "The admin, or an AI granted fleet.run.admin-login (that play only, with --check, --diff, one plain argument and -l/--limit after --; never --inventory or other ansible-playbook flags); runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server)",
     "evidence": "tools/nova/main_test.go"
   },
   {
@@ -484,7 +484,7 @@
     "verb": "ai-logins",
     "status": "available",
     "nexus": "nexus_fleet ai-logins",
-    "scope": "The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server)",
+    "scope": "The admin, or an AI granted fleet.run.ai-logins (that play only, with --check, --diff, one plain argument and -l/--limit after --; never --inventory or other ansible-playbook flags); runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server)",
     "evidence": "tools/nova/main_test.go"
   },
   {
@@ -492,7 +492,7 @@
     "verb": "ai-users-macos",
     "status": "available",
     "nexus": "nexus_fleet ai-users-macos",
-    "scope": "The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server)",
+    "scope": "The admin, or an AI granted fleet.run.ai-users-macos (that play only, with --check, --diff, one plain argument and -l/--limit after --; never --inventory or other ansible-playbook flags); runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server)",
     "evidence": "tools/nova/main_test.go"
   },
   {
@@ -500,7 +500,7 @@
     "verb": "audit",
     "status": "available",
     "nexus": "nexus_fleet audit",
-    "scope": "The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server)",
+    "scope": "The admin, or an AI granted fleet.run.audit (that play only, with --check, --diff, one plain argument and -l/--limit after --; never --inventory or other ansible-playbook flags); runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server)",
     "evidence": "tools/nova/main_test.go"
   },
   {
@@ -516,7 +516,7 @@
     "verb": "ci-rules",
     "status": "available",
     "nexus": "nexus_fleet ci-rules",
-    "scope": "The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server)",
+    "scope": "The admin, or an AI granted fleet.run.ci-rules (that play only, with --check, --diff, one plain argument and -l/--limit after --; never --inventory or other ansible-playbook flags); runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server)",
     "evidence": "tools/nova/main_test.go"
   },
   {
@@ -524,7 +524,7 @@
     "verb": "commit-guard",
     "status": "available",
     "nexus": "nexus_fleet commit-guard",
-    "scope": "The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back",
+    "scope": "The admin only (no capability grants it: it runs as the server's login outside the wall); runs the installed nova-fleet, its output streamed back",
     "evidence": "tools/nova/main_test.go"
   },
   {
@@ -532,7 +532,7 @@
     "verb": "github-runners",
     "status": "available",
     "nexus": "nexus_fleet github-runners",
-    "scope": "The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server)",
+    "scope": "The admin, or an AI granted fleet.run.github-runners (that play only, with --check, --diff, one plain argument and -l/--limit after --; never --inventory or other ansible-playbook flags); runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server)",
     "evidence": "tools/nova/main_test.go"
   },
   {
@@ -540,7 +540,7 @@
     "verb": "health",
     "status": "available",
     "nexus": "nexus_fleet health",
-    "scope": "The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server)",
+    "scope": "The admin, or an AI granted fleet.run.health (that play only, with --check, --diff, one plain argument and -l/--limit after --; never --inventory or other ansible-playbook flags); runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server)",
     "evidence": "tools/nova/main_test.go"
   },
   {
@@ -556,7 +556,7 @@
     "verb": "install",
     "status": "available",
     "nexus": "nexus_fleet install",
-    "scope": "The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server)",
+    "scope": "The admin, or an AI granted fleet.run.install (that play only, with --check, --diff, one plain argument and -l/--limit after --; never --inventory or other ansible-playbook flags); runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server)",
     "evidence": "tools/nova/main_test.go"
   },
   {
@@ -564,7 +564,7 @@
     "verb": "join",
     "status": "available",
     "nexus": "nexus_fleet join",
-    "scope": "The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server)",
+    "scope": "The admin, or an AI granted fleet.run.join (that play only, with --check, --diff, one plain argument and -l/--limit after --; never --inventory or other ansible-playbook flags); runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server)",
     "evidence": "tools/nova/main_test.go"
   },
   {
@@ -572,7 +572,7 @@
     "verb": "netwatch",
     "status": "available",
     "nexus": "nexus_fleet netwatch",
-    "scope": "The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server)",
+    "scope": "The admin, or an AI granted fleet.run.netwatch (that play only, with --check, --diff, one plain argument and -l/--limit after --; never --inventory or other ansible-playbook flags); runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server)",
     "evidence": "tools/nova/main_test.go"
   },
   {
@@ -580,7 +580,7 @@
     "verb": "nexus-bwrap-apparmor",
     "status": "available",
     "nexus": "nexus_fleet nexus-bwrap-apparmor",
-    "scope": "The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server)",
+    "scope": "The admin, or an AI granted fleet.run.nexus-bwrap-apparmor (that play only, with --check, --diff, one plain argument and -l/--limit after --; never --inventory or other ansible-playbook flags); runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server)",
     "evidence": "tools/nova/main_test.go"
   },
   {
@@ -588,7 +588,7 @@
     "verb": "openssh",
     "status": "available",
     "nexus": "nexus_fleet openssh",
-    "scope": "The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server)",
+    "scope": "The admin, or an AI granted fleet.run.openssh (that play only, with --check, --diff, one plain argument and -l/--limit after --; never --inventory or other ansible-playbook flags); runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server)",
     "evidence": "tools/nova/main_test.go"
   },
   {
@@ -604,7 +604,7 @@
     "verb": "postgres",
     "status": "available",
     "nexus": "nexus_fleet postgres",
-    "scope": "The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server)",
+    "scope": "The admin, or an AI granted fleet.run.postgres (that play only, with --check, --diff, one plain argument and -l/--limit after --; never --inventory or other ansible-playbook flags); runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server)",
     "evidence": "tools/nova/main_test.go"
   },
   {
@@ -612,7 +612,7 @@
     "verb": "prompt",
     "status": "available",
     "nexus": "nexus_fleet prompt",
-    "scope": "The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server)",
+    "scope": "The admin, or an AI granted fleet.run.prompt (that play only, with --check, --diff, one plain argument and -l/--limit after --; never --inventory or other ansible-playbook flags); runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server)",
     "evidence": "tools/nova/main_test.go"
   },
   {
@@ -620,7 +620,7 @@
     "verb": "push-guard",
     "status": "available",
     "nexus": "nexus_fleet push-guard",
-    "scope": "The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server)",
+    "scope": "The admin, or an AI granted fleet.run.push-guard (that play only, with --check, --diff, one plain argument and -l/--limit after --; never --inventory or other ansible-playbook flags); runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server)",
     "evidence": "tools/nova/main_test.go"
   },
   {
@@ -628,7 +628,7 @@
     "verb": "redis",
     "status": "available",
     "nexus": "nexus_fleet redis",
-    "scope": "The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server)",
+    "scope": "The admin, or an AI granted fleet.run.redis (that play only, with --check, --diff, one plain argument and -l/--limit after --; never --inventory or other ansible-playbook flags); runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server)",
     "evidence": "tools/nova/main_test.go"
   },
   {
@@ -644,7 +644,7 @@
     "verb": "runner-packages",
     "status": "available",
     "nexus": "nexus_fleet runner-packages",
-    "scope": "The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server)",
+    "scope": "The admin, or an AI granted fleet.run.runner-packages (that play only, with --check, --diff, one plain argument and -l/--limit after --; never --inventory or other ansible-playbook flags); runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server)",
     "evidence": "tools/nova/main_test.go"
   },
   {
@@ -652,7 +652,7 @@
     "verb": "sdk-toolchain",
     "status": "available",
     "nexus": "nexus_fleet sdk-toolchain",
-    "scope": "The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server)",
+    "scope": "The admin, or an AI granted fleet.run.sdk-toolchain (that play only, with --check, --diff, one plain argument and -l/--limit after --; never --inventory or other ansible-playbook flags); runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server)",
     "evidence": "tools/nova/main_test.go"
   },
   {
@@ -660,7 +660,7 @@
     "verb": "seat",
     "status": "available",
     "nexus": "nexus_fleet seat",
-    "scope": "The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server)",
+    "scope": "The admin, or an AI granted fleet.run.seat (that play only, with --check, --diff, one plain argument and -l/--limit after --; never --inventory or other ansible-playbook flags); runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server)",
     "evidence": "tools/nova/main_test.go"
   },
   {
@@ -668,7 +668,7 @@
     "verb": "secrets-refresh",
     "status": "available",
     "nexus": "nexus_fleet secrets-refresh",
-    "scope": "The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server)",
+    "scope": "The admin, or an AI granted fleet.run.secrets-refresh (that play only, with --check, --diff, one plain argument and -l/--limit after --; never --inventory or other ansible-playbook flags); runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server)",
     "evidence": "tools/nova/main_test.go"
   },
   {
@@ -676,7 +676,7 @@
     "verb": "services",
     "status": "available",
     "nexus": "nexus_fleet services",
-    "scope": "The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server)",
+    "scope": "The admin, or an AI granted fleet.run.services (that play only, with --check, --diff, one plain argument and -l/--limit after --; never --inventory or other ansible-playbook flags); runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server)",
     "evidence": "tools/nova/main_test.go"
   },
   {
@@ -692,7 +692,7 @@
     "verb": "ssh-names",
     "status": "available",
     "nexus": "nexus_fleet ssh-names",
-    "scope": "The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server)",
+    "scope": "The admin, or an AI granted fleet.run.ssh-names (that play only, with --check, --diff, one plain argument and -l/--limit after --; never --inventory or other ansible-playbook flags); runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server)",
     "evidence": "tools/nova/main_test.go"
   },
   {
@@ -700,7 +700,7 @@
     "verb": "sshd",
     "status": "available",
     "nexus": "nexus_fleet sshd",
-    "scope": "The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server)",
+    "scope": "The admin, or an AI granted fleet.run.sshd (that play only, with --check, --diff, one plain argument and -l/--limit after --; never --inventory or other ansible-playbook flags); runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server)",
     "evidence": "tools/nova/main_test.go"
   },
   {
@@ -900,7 +900,7 @@
     "verb": "up",
     "status": "adapted",
     "nexus": "nexus_sprint up",
-    "scope": "As the calling AI, run host-side with the sprint service's bus and store access; hooks in again after a new bus hook",
+    "scope": "The admin only (its steps run nova-fleet's plays and start the sprint's services as the server's login, outside the wall; no capability grants it), host-side with the sprint service's bus and store access",
     "evidence": "tools/sprint/main_test.go"
   },
   {
@@ -1244,7 +1244,7 @@
     "verb": "tailscale",
     "status": "available",
     "nexus": "nexus_fleet tailscale",
-    "scope": "The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server)",
+    "scope": "The admin, or an AI granted fleet.run.tailscale (that play only, with --check, --diff, one plain argument and -l/--limit after --; never --inventory or other ansible-playbook flags); runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server)",
     "evidence": "tools/nova/main_test.go"
   },
   {
@@ -1252,7 +1252,7 @@
     "verb": "trial-assets",
     "status": "available",
     "nexus": "nexus_fleet trial-assets",
-    "scope": "The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server)",
+    "scope": "The admin, or an AI granted fleet.run.trial-assets (that play only, with --check, --diff, one plain argument and -l/--limit after --; never --inventory or other ansible-playbook flags); runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server)",
     "evidence": "tools/nova/main_test.go"
   },
   {
@@ -1260,7 +1260,7 @@
     "verb": "trial-users",
     "status": "available",
     "nexus": "nexus_fleet trial-users",
-    "scope": "The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server)",
+    "scope": "The admin, or an AI granted fleet.run.trial-users (that play only, with --check, --diff, one plain argument and -l/--limit after --; never --inventory or other ansible-playbook flags); runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server)",
     "evidence": "tools/nova/main_test.go"
   },
   {
@@ -1268,7 +1268,7 @@
     "verb": "up",
     "status": "available",
     "nexus": "nexus_fleet up",
-    "scope": "The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server)",
+    "scope": "The admin only (no capability grants it: it runs as the server's login outside the wall); runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server)",
     "evidence": "tools/nova/main_test.go"
   },
   {
@@ -1276,7 +1276,7 @@
     "verb": "windows-runners",
     "status": "available",
     "nexus": "nexus_fleet windows-runners",
-    "scope": "The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server)",
+    "scope": "The admin, or an AI granted fleet.run.windows-runners (that play only, with --check, --diff, one plain argument and -l/--limit after --; never --inventory or other ansible-playbook flags); runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server)",
     "evidence": "tools/nova/main_test.go"
   }
 ]

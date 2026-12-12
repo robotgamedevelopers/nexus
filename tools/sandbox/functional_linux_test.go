@@ -435,3 +435,24 @@ func TestDialReachesTheCaller(t *testing.T) {
 	assert.Equal(t, 1, code)
 	assert.Contains(t, stderr, "run it inside a wall started with --dial-fd")
 }
+
+// TestSetuidGivesNoRoot: the wall sets no_new_privs before the command starts (wall_linux.go), so a setuid program
+// runs without its privilege: sudo inside the wall cannot become root, even where the login's sudo needs no password
+// (owner, 2026-12-11: "No other AIs should be able to get root."). Landlock only grants, so Linux cannot deny sudo's
+// exec by name as macOS does; no_new_privs is the wall here. The control is the same sudo outside the wall; a host
+// where it does not run as root without a password proves nothing, and says so.
+func TestSetuidGivesNoRoot(t *testing.T) {
+	t.Parallel()
+	const sudo = "/usr/bin/sudo"
+	if _, err := os.Stat(sudo); err != nil {
+		t.Skip("no " + sudo + " here")
+	}
+	if out, err := exec.Command(sudo, "-n", "/usr/bin/id", "-u").Output(); err != nil || strings.TrimSpace(string(out)) != "0" {
+		t.Skip("sudo -n does not reach root outside the wall here, so the step proves nothing")
+	}
+	job, _ := scratch(t)
+	code, out, errText := sandbox(t, job, "--write", job, "--", "/bin/sh", "-c", sudo+" -n /usr/bin/id -u; echo rc=$?")
+	require.Equal(t, 0, code, errText)
+	assert.NotContains(t, strings.Fields(out), "0", "sudo inside the wall became root: "+out+errText)
+	assert.NotContains(t, out, "rc=0", "sudo inside the wall must fail: "+out+errText)
+}

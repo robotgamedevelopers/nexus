@@ -18,7 +18,7 @@ export const kNovaKeep = 131072;
 export const kNovaLinesQueued = 1024;
 
 /** fleet: nexus_fleet's context for the helper, from the server and never the AI: '--admin' for ais.json's admin, then the
- * server's fleet-config directory and the AI's name, whose tool-grants may hold fleet.run (tools/nova fleetAllowed). */
+ * server's fleet-config directory and the AI's name, whose tool-grants may hold fleet.run.<play> (tools/nova fleetAllowed). */
 export interface NovaContext {helper: string; sandbox?: string; fleet?: string[]; workDir?: string}
 export type NovaName = 'nexus_fleet' | 'nexus_sandbox' | 'nexus_go_cache_clean';
 const kTool: Record<NovaName, string> = {nexus_fleet: 'fleet', nexus_sandbox: 'sandbox', nexus_go_cache_clean: 'go-cache-clean'};

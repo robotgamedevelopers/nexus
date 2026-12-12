@@ -178,7 +178,7 @@ func walk(t *testing.T, seed int64, steps int, faulty string) []walkStep {
 			v := walkVerbs[rng.Intn(len(walkVerbs))]
 			step.op = v.op
 			body := `{"action":"` + v.verb + `"}`
-			r, err := call(context.Background(), caller{Name: walkAI}, strings.NewReader(body), l, s.run)
+			r, err := call(context.Background(), caller{Name: walkAI, Admin: true}, strings.NewReader(body), l, s.run)
 			if err != nil {
 				t.Fatalf("%s: %v", body, err)
 			}
@@ -200,7 +200,7 @@ func walk(t *testing.T, seed int64, steps int, faulty string) []walkStep {
 
 func outOf(t *testing.T, s *sprintRow, l launcher, body string) string {
 	t.Helper()
-	r, err := call(context.Background(), caller{Name: walkAI}, strings.NewReader(body), l, s.run)
+	r, err := call(context.Background(), caller{Name: walkAI, Admin: true}, strings.NewReader(body), l, s.run)
 	if err != nil {
 		t.Fatalf("%s: %v", body, err)
 	}
