@@ -1000,6 +1000,13 @@ endforeach()
 tlc_test(tlc_upload_order_queue_after_stop UploadOrder witnesses/WUploadQueueAfterStop.cfg invariant PROPERTY NoLateSend)
 tlc_test(tlc_upload_order_spec UploadOrder UploadOrder.cfg pass)
 tlc_test(tlc_upload_order_after_stop UploadOrder witnesses/WUploadAfterStop.cfg invariant PROPERTY NoLateSend)
+tlc_test(tlc_upload_order_blocked UploadOrder witnesses/WUploadBlocks.cfg invariant PROPERTY ReadyAfterStop)
+if(NEXUS_WINDOW)
+    foreach(seed 1 2)
+        tlc_test(tlc_upload_order_trace_${seed} UploadOrderTrace UploadOrderTrace.cfg pass
+                 SIMPLEWALK nexus_input_tests DATA UploadOrderTraceData SEED ${seed} STEPS 4)
+    endforeach()
+endif()
 tlc_test(tlc_upload_order_goal_first UploadOrder witnesses/WGoalBeforeUpload.cfg invariant PROPERTY InOrder)
 
 # The prompt's pending attachments (PromptAttachments.tla, src/attachments.h): the whole state space, a reversed witness

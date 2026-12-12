@@ -10994,7 +10994,7 @@ void limitOfferIsTheSelection() {
 // server refuses (the session still at that limit once the choice is applied) puts it back in the held bubble and says
 // so. Plants: show the card while `waiting` (window.star); refuse a send while the choice is on its way (submit); send
 // it before the choice lands.
-void fableChoiceNeverWaits() {
+void fableChoiceNeverWaits(bool stop = false) {
     Harness h(aisNamed(2), true, true);
     test::FakeLink link;
     FrameHost host;
@@ -11035,6 +11035,14 @@ void fableChoiceNeverWaits() {
     CHECK(link.sent.size() == sent + 1 && h.active().draft.empty() && h.active().held.empty());
     CHECK(std::any_of(h.view.outgoing.begin(), h.view.outgoing.end(), [](const auto& b) {
         return b.action == 0 && b.text.find("after the choice") != std::string::npos; }));
+    if (stop) {
+        h.view.stop();
+        CHECK(link.sent.back().kind == sync::ActionKind::Stop && h.view.outgoing.empty());
+        const auto stopped = link.sent.size();
+        publish(0, stopped + 1);
+        CHECK(link.sent.size() == stopped && h.active().held.empty());
+        return;
+    }
     // The server takes the choice: the limit is gone, and the prompt goes.
     publish(0, link.sent.size() + 1);
     CHECK(link.sent.size() == sent + 2 && link.sent.back().kind != sync::ActionKind::ResolveLimit &&
@@ -12025,7 +12033,8 @@ void stagingStaysInsideTheBudget() {
 // it; one still loading is not sent and stays above the now-empty prompt, finishing its load there and going with the
 // next message. A failed upload puts the attachments back and holds the text again. No process: the upload's
 // command answers as nexus-receive does.
-void commandsDuringUpload(std::string stop = {}, bool fail = false, bool beforeWorker = false) {
+void commandsDuringUpload(std::string stop = {}, bool fail = false, bool beforeWorker = false,
+                          std::ostream* trace = nullptr) {
     Harness h(aisNamed(2), true, true);
     test::FakeLink link;
     FrameHost host;
@@ -12037,6 +12046,7 @@ void commandsDuringUpload(std::string stop = {}, bool fail = false, bool beforeW
     loader.attach(host);
     h.view.selected = [&] { host.personSelected(); };
     bool uploadFails = fail;
+    int discards = 0;
     std::vector<std::string> uploaded;
     host.uploadCommand = [&](const Command&, int, std::string_view input) {
         CommandResult reply;
@@ -12046,6 +12056,12 @@ void commandsDuringUpload(std::string stop = {}, bool fail = false, bool beforeW
         std::vector<std::string> lines;
         for (std::size_t at = 0, next; lines.size() < 3 && (next = header.find('\n', at)) != std::string::npos; at = next + 1)
             lines.push_back(header.substr(at, next - at));
+        if (header.find("\n-1\n") != std::string::npos) {
+            CHECK(header.ends_with("first.txt\n-1\nu1\n1\na"));
+            ++discards;
+            reply.out = "discarded\n";
+            return reply;
+        }
         uploaded.push_back(lines.size() == 3 ? lines[2] : "");
         if (uploadFails) {
             reply.code = 1;
@@ -12098,32 +12114,55 @@ void commandsDuringUpload(std::string stop = {}, bool fail = false, bool beforeW
     }
     if (!stop.empty()) {
         // Stop while the worker waits or after it has returned, before the frame consumes its result.
+        auto sample = [&](const char* op) {
+            if (!trace) return;
+            *trace << (std::string(op) == "init" ? "" : ",\n") << "[op |-> \"" << op << "\", sent |-> <<";
+            bool first = true;
+            for (const auto& action : link.sent) {
+                if (action.kind == sync::ActionKind::Stop) continue;
+                *trace << (first ? "" : ", ") << (action.text == "new prompt" ? "\"fresh\"" : "\"stale\"");
+                first = false;
+            }
+            *trace << ">>, blocked |-> " << (h.view.sendRefused(h.model.active(), "new prompt") ? "TRUE" : "FALSE") << "]";
+        };
+        sample("init");
         h.type("/goal second");
         h.enter();
-        h.frame();
+        h.frame(); // recompute the policy for the now-empty draft
+        sample("goal");
         if (fail) {
             h.type("/model opus medium");
             h.enter();
         }
         CHECK(link.sent.empty() && !h.view.outgoing.empty());
         if (!beforeWorker) loader.run(host);
-        if (stop == "escape") h.key(PrAppKey_Escape, PrAppKeyCode_Escape, style::kCommand);
+        if (stop == "archive") h.view.archiveSession(session->id, false);
+        else if (stop == "escape") h.key(PrAppKey_Escape, PrAppKeyCode_Escape, style::kCommand);
         else {
             h.type(stop.c_str());
             h.enter();
         }
         CHECK(!link.sent.empty() && h.view.outgoing.empty());
-        for (const auto& action : link.sent) CHECK(action.kind == sync::ActionKind::Stop);
+        if (stop != "archive")
+            for (const auto& action : link.sent) CHECK(action.kind == sync::ActionKind::Stop);
         if (fail) CHECK(h.view.problem.find("cancelled") != std::string::npos);
+        sample("stop");
         const auto stops = link.sent.size();
-        if (beforeWorker) loader.run(host);
-        host.finishUpload();
-        CHECK(uploaded.size() == (beforeWorker ? 0U : 1U));
-        CHECK(link.sent.size() == stops && loader.jobs.empty() && h.view.outgoing.empty());
-        CHECK(host.attachments().staged() == 0 && h.active().draft.empty() && h.active().held.empty());
+        // The first worker still owns its bytes. It cannot block typing or wake its old session.
+        CHECK(!h.view.sendRefused(h.model.active(), "new prompt"));
         h.type("new prompt");
         h.enter(style::kCommand);
-        CHECK(link.sent.size() > stops && link.sent[stops].text == "new prompt");
+        CHECK(link.sent.size() == stops + 1 && link.sent[stops].text == "new prompt");
+        sample("fresh");
+        if (beforeWorker) loader.run(host);
+        host.finishUpload();
+        if (!loader.jobs.empty()) loader.run(host);
+        host.finishUpload();
+        sample("return");
+        CHECK(discards == (!beforeWorker && !fail ? 1 : 0));
+        CHECK(uploaded.size() == (beforeWorker ? 0U : 1U));
+        CHECK(link.sent.size() == stops + 1 && loader.jobs.empty() && h.active().held.empty());
+        CHECK(host.attachments().staged() == 0 && h.active().draft.empty() && h.view.problem.empty());
         return;
     }
     for (auto command : {"/model opus medium", "/effort high", "/clear", "/compact", "/goal second", "/name changed"}) {
@@ -15262,7 +15301,7 @@ const InputCase kInputCases[] = {
     {"arrowsFollowTheActiveTab", [] { arrowsFollowTheActiveTab(); }},
     {"accountPickerIsAnExplicitChoice", [] { accountPickerIsAnExplicitChoice(); }},
     {"fableLimitOffersKeyboardAndMouseChoices", [] { fableLimitOffersKeyboardAndMouseChoices(); }},
-    {"fableChoiceNeverWaits", [] { fableChoiceNeverWaits(); }},
+    {"fableChoiceNeverWaits", [] { fableChoiceNeverWaits(); fableChoiceNeverWaits(true); }},
     {"limitOfferIsTheSelection", [] { limitOfferIsTheSelection(); }},
     {"accountSwitchNeverWaits", [] { accountSwitchNeverWaits(); }},
     {"onlyTheActiveTabShowsSelected", [] { onlyTheActiveTabShowsSelected(); }},
@@ -15318,6 +15357,7 @@ const InputCase kInputCases[] = {
         commandsDuringUpload("/stop");
         commandsDuringUpload("/stop all", true);
         commandsDuringUpload("/stop", false, true);
+        commandsDuringUpload("archive", false, true);
     }},
     {"sendCarriesTheLoadingOnesOver", [] { sendCarriesTheLoadingOnesOver(); }},
     {"sentImageStandsInFromTheCorner", [] { sentImageStandsInFromTheCorner(); }},
@@ -15513,6 +15553,14 @@ int runCases(CaseRun which, std::size_t shard = 0, std::size_t shards = 1) {
 }
 
 int main(int argc, char** argv) {
+    if (argc == 4 && std::string_view(argv[3]).ends_with("/UploadOrderTraceData.tla")) {
+        std::ofstream trace(argv[3]);
+        trace << "---- MODULE UploadOrderTraceData ----\nTrace == <<\n";
+        commandsDuringUpload("/stop", false, std::string_view(argv[1]) == "1", &trace);
+        trace << "\n>>\n====\n";
+        trace.close();
+        return failures || !trace ? 1 : 0;
+    }
     if (argc == 2 && std::string(argv[1]) == "--list") {
         for (const auto& c : kInputCases) std::printf("%s%s\n", c.name, c.slow ? " slow" : "");
         return 0;

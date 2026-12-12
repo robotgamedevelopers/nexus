@@ -1251,8 +1251,15 @@ live, ~05:05 ET: "stop clears queued prompts"; then "its a blank slate. tabula r
 only thing not done is clearing the context." This supersedes "stop the session on screen only and keep its queue: the
 prompts queued go once the stopped turn is done" (models/TurnStop.tla `StopKeepsQueue`, now `StopClearsQueue`). Every
 stop also stops the AI until the person prompts it (stay stopped, below). In the window that issued the stop,
-a prompt still uploading and commands waiting behind it for that AI are cancelled. A late upload result can
+the stop cancels uploads, commands queued behind them (with a notice) and prompts waiting for a limit choice
+for that AI. Archiving or closing a session cancels its own pending sends. The person can submit another prompt
+immediately. A cancelled worker retains its attachment budget until it returns and cleanup ends. Its result can
 neither send a prompt nor restore a held bubble. An upload for a different AI continues.
+
+For each placement the cancelled worker reported, the window asks the same receiver to remove the file, matching
+its exact folder, name and contents. This is best effort. A changed file, an unavailable or older receiver or a
+lost response can leave a copy in incoming/. A cleanup refusal is shown in the window. This does not recall bytes
+already read or cancel a different window's pending send.
 
 The blank slate (Glenn, 2026-12-09, 15:15 ET, "Yes fine" to the proposal; his words: "I want to get it back to a blank
 slate when I go /stop, when I go and close all sessions, or I go /stop all, I expect the same blank slate after all tabs

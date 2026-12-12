@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import socket
+import stat
 import subprocess
 import sys
 
@@ -46,6 +47,19 @@ def workspace(server, ai, instance):
     return Path(location["dir"])
 
 
+def open_workspace(working, flags):
+    root = os.open("/", flags)
+    try:
+        for component in working.parts[1:]:
+            child = os.open(component, flags, dir_fd=root)
+            os.close(root)
+            root = child
+    except BaseException:
+        os.close(root)
+        raise
+    return root
+
+
 def receive(stream, server):
     def field():
         line = stream.readline(1024)
@@ -56,6 +70,14 @@ def receive(stream, server):
     if (not isinstance(name, str) or name in ("", ".", "..") or len(name.encode()) > 255
             or any(ord(c) < 32 or c in "/\\\x7f" for c in name)):
         raise ValueError("invalid attachment filename")
+    # A stopped window repeats the exact uploaded bytes to withdraw that placement.
+    # A legacy receiver rejects -1. No path supplied by the window is opened as a path.
+    discard = size == -1
+    if discard:
+        folder = field()
+        if len(folder) != 24 or any(c not in "0123456789abcdef" for c in folder):
+            raise ValueError("invalid placement")
+        size = int(field())
     if type(size) is not int or not 0 <= size <= MAX_BYTES:
         raise ValueError("attachment exceeds the 32 MiB limit")
     # Hold the incoming directory by descriptor. The AI may rename files while we receive.
@@ -63,15 +85,7 @@ def receive(stream, server):
     working = workspace(server, ai, instance)
     if not working.is_absolute() or ".." in working.parts:
         raise ValueError("the configured working directory must be absolute")
-    root = os.open("/", flags)
-    try:
-        for component in working.parts[1:]:
-            child = os.open(component, flags, dir_fd=root)
-            os.close(root)
-            root = child
-    except BaseException:
-        os.close(root)
-        raise
+    root = open_workspace(working, flags)
     try:
         try:
             os.mkdir("incoming", 0o700, dir_fd=root)
@@ -82,6 +96,29 @@ def receive(stream, server):
     finally:
         os.close(root)
     try:
+        if discard:
+            dest = os.open(folder, flags, dir_fd=incoming)
+            try:
+                with os.fdopen(os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dest), "rb") as placed:
+                    original = os.fstat(placed.fileno())
+                    if not stat.S_ISREG(original.st_mode) or original.st_size != size:
+                        raise ValueError("placement changed")
+                    remaining = size
+                    while remaining:
+                        chunk = stream.read(min(remaining, 65536))
+                        if not chunk or chunk != placed.read(len(chunk)):
+                            raise ValueError("placement changed")
+                        remaining -= len(chunk)
+                    if stream.read(1) or placed.read(1) or not os.path.samestat(
+                            original, os.stat(name, dir_fd=dest, follow_symlinks=False)):
+                        raise ValueError("placement changed")
+                    os.unlink(name, dir_fd=dest)
+                    os.fsync(dest)
+            finally:
+                os.close(dest)
+            os.rmdir(folder, dir_fd=incoming)
+            os.fsync(incoming)
+            return "discarded"
         folder = os.urandom(12).hex()
         os.mkdir(folder, 0o700, dir_fd=incoming)
         dest = os.open(folder, flags, dir_fd=incoming)
