@@ -2695,9 +2695,8 @@ void Server::refreshSubscriptionUsage(bool startNew) {
     }
 }
 
-// The command that reads `slot`'s subscription usage without a turn and without renewing its login, or none: a
-// verified Claude subscription (the helper's `usage`) or a Codex one on the standard RPC driver (nexus_rpc.usage).
-// Every other account has no lookup: a legacy Claude slot, Grok, Muse, Antigravity, an API-billed account.
+// Read subscription usage without a turn for verified Claude accounts (the helper's `usage`) and for
+// Codex and Antigravity accounts on the standard RPC driver (nexus_rpc.usage).
 std::optional<nexus::Command> Server::usageCommand(const accounts::Account& slot, std::string* why) {
     // `why`: one fixed word for no lookup, which the log and the next /usage say (conversation.star).
     const auto none = [why](const char* word) {
