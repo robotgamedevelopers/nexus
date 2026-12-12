@@ -69,6 +69,15 @@ if(NEXUS_APP_JOBS_TESTS OR NEXUS_APP_JOBS_MODELS)
              WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/run/app_jobs_drain_unit_test")
     set_tests_properties(app_jobs_drain_unit_test PROPERTIES LABELS unit TIMEOUT 30)
 
+    add_executable(app_jobs_audit_restart tests/audit_restart.cpp)
+    target_link_libraries(app_jobs_audit_restart PRIVATE nexus_app_jobs)
+    target_include_directories(app_jobs_audit_restart PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../../core/tests")
+    target_compile_options(app_jobs_audit_restart PRIVATE ${jobs_warnings})
+    file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/run/app_jobs_audit_restart")
+    add_test(NAME app_jobs_audit_restart COMMAND app_jobs_audit_restart
+             WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/run/app_jobs_audit_restart")
+    set_tests_properties(app_jobs_audit_restart PROPERTIES LABELS functional TIMEOUT 30)
+
     add_executable(app_jobs_walk tests/jobs_walk.cpp)
     target_link_libraries(app_jobs_walk PRIVATE nexus_app_jobs)
     target_include_directories(app_jobs_walk PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../../core/tests")
