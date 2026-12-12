@@ -141,8 +141,14 @@ ENDED_SIGNED_OUT = "its account was signed out"
 ENDED_TOOLS = "its connection to your nexus tools closed and could not be reconnected"
 # Seconds nexus_health waits for the server's answer on the bus before it says the bus is not answering.
 HEALTH_WAIT = 5
-# How long the harness's no-model start in a check (its --version) may take before it counts as hung, in seconds.
-CHECK_DEADLINE = 10
+# How long each step of a check that runs a program (the harness's --version, its sandbox, its commit probe; a session
+# probe twice this) may take, in seconds. 60 (Glenn, 2026-12-12: "Run out of time should be longer, like 30s or 60s";
+# it was 10). Past it the step says ETIMEDOUT, which the server reads as unknown, never not ready.
+CHECK_DEADLINE = 60
+# How long one RPC call to the harness may take (Rpc.call), in seconds: 60, the outer limit (Glenn, 2026-12-12: "We
+# shouldn't be red because we are overloaded. We should just be slower."); it was 45. Past it the turn ends with
+# error code "slow", which the server retries and never shows red (docs/driver-protocol.md).
+CALL_DEADLINE = 60
 NAMES = {"codex": "Codex", "antigravity": "Antigravity", "grok": "Grok", "muse": "Muse"}
 # The one action that fixes each step of a check (docs/driver-protocol.md, "Checking that a driver can start").
 CHECK_FIXES = {
@@ -172,6 +178,7 @@ def error(code, cause, *, account=None, fix=None, **fields):
         "rate-limit": "Send the prompt again once the provider has recovered; nexus does not retry it.",
         "session-not-found": "The next prompt uses a new harness session.",
         "unreachable": "Nothing to do: the login is kept, and nexus tries again once the provider answers.",
+        "slow": "Nothing to do: nexus tries again by itself; a loaded machine is slower, not broken.",
     }
     emit(
         "error",
@@ -352,10 +359,12 @@ class Rpc:
         msg = await self.read()
         return msg.get("method"), msg.get("params") or {}
 
-    async def call(self, method, params, handle=None, timeout=45, *, quota_provider=None, optional=False,
+    async def call(self, method, params, handle=None, timeout=..., *, quota_provider=None, optional=False,
                    written=None):
         # written: awaited once the request is written, before its answer is read (a turn's steering, which must
         # follow its prompt).
+        if timeout is ...:      # CALL_DEADLINE as it is now (a test may shorten it); None is no deadline
+            timeout = CALL_DEADLINE
         self.seq += 1
         await self.write({"id": self.seq, "method": method, "params": params})
         if written:
@@ -1587,11 +1596,17 @@ class Turn:
             # The server's log keeps the driver's stderr: what went wrong, so a failure is never only "invalid or late".
             print(f"nexus-rpc-driver: {self.harness} turn {self.number}: {type(exc).__name__}: {str(exc)[:300]}",
                   file=sys.stderr, flush=True)
-            error(
-                "harness",
-                "The harness failed to start or returned an invalid or late RPC response.",
-                turn=self.number,
-            )
+            if isinstance(exc, TimeoutError):
+                # Slower than its deadline, with no failure seen: code "slow", which the server retries and never shows
+                # red (Glenn, 2026-12-12: "We shouldn't be red because we are overloaded. We should just be slower.").
+                error("slow", f"The harness did not answer within {CALL_DEADLINE:g} seconds; nexus tries again.",
+                      turn=self.number)
+            else:
+                error(
+                    "harness",
+                    "The harness failed to start or returned an invalid or late RPC response.",
+                    turn=self.number,
+                )
         finally:
             self.ending = True
             self.clear_parent_tools(push=False)

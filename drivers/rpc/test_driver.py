@@ -90,6 +90,18 @@ def run_fixture():
         provider.read_oauth_token = lambda home, now=None: ("synthetic-access-token", False)
         provider.fetch_cloud_code_quota = refused_quota
 
+    # A harness slower than the call deadline (NEXUS_TEST_CALL_TIMEOUT names the RPC method): the call's deadline
+    # passes at once, with no real time waited, as asyncio.timeout's would.
+    slow_method = os.environ.get("NEXUS_TEST_CALL_TIMEOUT")
+    if slow_method:
+        real_call = driver.Rpc.call
+
+        async def slow_call(self, method, *args, **kwargs):
+            if method == slow_method:
+                raise TimeoutError
+            return await real_call(self, method, *args, **kwargs)
+        driver.Rpc.call = slow_call
+
     sandbox = getattr(provider, "NEEDS_SANDBOX", False) and "NEXUS_TEST_REAL_SANDBOX" in os.environ
     # The time now a reset said as a wait is read against (backends.now): a test's own, never the wall clock.
     from nexus_rpc import backends as clock
@@ -1203,6 +1215,21 @@ class Protocol(unittest.TestCase):
                     # Not fatal: the driver takes the next turn, which goes well once the provider answers.
                     (account / "auth-required").unlink()
                     self.assertEqual(self.reply(p, 2)[-1]["outcome"], "ok")
+
+    def test_a_harness_slower_than_its_deadline_is_slow_not_a_failure(self):
+        # Glenn, 2026-12-12: "We shouldn't be red because we are overloaded. We should just be slower." An RPC call
+        # past its deadline ends the turn with code "slow" (the server retries it and never shows red), never
+        # "harness"; the deadline is 60 s, and the driver takes the next turn.
+        for h in HARNESSES:
+            with self.subTest(h=h), patch.dict(os.environ, {"NEXUS_TEST_CALL_TIMEOUT": "initialize"}), \
+                    self.driver(h) as (p, account):
+                events = self.reply(p, 1)
+                errors = [e for e in events if e["kind"] == "error"]
+                self.assertEqual([e["code"] for e in errors], ["slow"], events)
+                self.assertIn("did not answer within 60 seconds", errors[0]["cause"])
+                self.assertEqual(events[-1]["outcome"], "error", events)
+        self.assertEqual(driver.CALL_DEADLINE, 60)
+        self.assertEqual(driver.CHECK_DEADLINE, 60)
 
     def test_authentication_required_with_the_network_up_is_a_lost_login(self):
         # No network cause: the refusal stands, as before (test_reject_credentials).
