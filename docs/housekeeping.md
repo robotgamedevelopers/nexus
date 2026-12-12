@@ -19,7 +19,7 @@ nexus removes a directory only when it can be made again, or when nexus made it 
 | nexus temporary directory | in a temp dir, named `nx-work-`, `nexus-bus-`, `nexus-discovery-` or `nexus-module.` | removed |
 | ssh job | a folder in `~/.nexus-jobs` whose exit code reached the caller more than `job_keep_hours` ago | removed |
 | leftover | a `.nexus-housekeeping-aside-*` folder from a run that stopped part way | removed |
-| whole clone | a git checkout, untouched for `clone_quiet_days`, clean, with nothing unpushed | **listed only** |
+| whole clone | a git checkout under a host root (below), untouched for `clone_quiet_days`, clean, with nothing unpushed | **listed only** |
 
 Whole clones are listed, not removed, by default. Each run logs them as `listed`, so a person can see what could
 go. Set `"remove": {"clones": true}` to remove them. Removal still needs every check below. The other classes are
@@ -36,9 +36,20 @@ removed by default; any of them can be switched to listing only.
   returns (`rootFloor`).
 - **Source.** Nothing outside the classes above is touched: no file, and no directory that is not a recognised
   class. An in-source build is source, because its `CMakeCache.txt` sits beside the code.
-- **Uncommitted, stashed or unpushed work.** A clone with any of these is kept, even with clone removal on. nexus
-  checks with `git status --porcelain`, `git stash list` and `git rev-list HEAD --branches --not --remotes`, with
-  `GIT_OPTIONAL_LOCKS=0` so the check writes nothing.
+- **A clone an AI may write.** nexus runs git as the person, and git run in a repository someone else can write
+  runs what they planted in its `.git`: a filter driver in its config runs on a plain `git status`, whatever `-c`
+  overrides are given (2026-12-12). So nexus runs no git at all in a clone unless it is under a **host root**
+  (`housekeeping.host_roots`: roots the person names that no AI writes; the policy drops any that is, holds or sits
+  in an AI's work root or directory) and its `.git` is provably the person's alone: the clone's directory and
+  `.git` are the person's and writable by no one else, `.git` is a directory of its own (not a link, not a gitfile),
+  and nothing in it is a link, another user's, or group- or other-writable (the walk gives up, keeping the clone,
+  past 200,000 entries or 64 levels). Every other clone is kept, never removed, whatever the settings, and each run
+  logs it as `kept` with the reason. Build trees and the other classes inside such a clone are still cleaned: they
+  are judged without git. With no host roots (the default), nexus runs git in no clone.
+- **Uncommitted, stashed or unpushed work.** A clone with any of these is kept, even with clone removal on. In a
+  clone under a host root, nexus checks with `git status --porcelain`, `git stash list` and
+  `git rev-list HEAD --branches --not --remotes`, with `GIT_OPTIONAL_LOCKS=0` so the check writes nothing, no
+  system or global config, no hooks and no fsmonitor.
 - **Anything in use.** nexus keeps a directory when any process has its working directory, its program or an open
   file inside it (libproc on macOS, `/proc` on Linux; on macOS Spotlight's background indexer
   `/Metadata.framework/Versions/A/Support/mdworker` is ignored so transient indexing of newly created files never
@@ -129,6 +140,7 @@ into the run's settings, so a fork changes them as it changes any other policy (
 | `job_keep_hours` | 24 | How long a finished ssh job's folder stays |
 | `remove` | all `true` except `clones` | Per class: remove (`true`) or only list (`false`) |
 | `roots`, `keep` | `[]` | More roots; paths never touched |
+| `host_roots` | `[]` | Roots no AI writes, the only places nexus runs git to judge a clone (each also a root) |
 | `temp_prefixes` | the four above | Which temp directories are nexus's |
 
 ## The model
@@ -140,6 +152,8 @@ leave directories, files are touched, clones gain and lose work, and the disk fi
 - Nothing outside the roots is removed.
 - Source is never removed.
 - Clones are only listed when listing is the setting.
+- A clone an AI may write is never a candidate and never removed (`HousekeepingAIClone.cfg`; its witness judges such a
+  clone by git and is rejected).
 - A dry run removes nothing.
 - Every removal is logged.
 - Low space is always answered.

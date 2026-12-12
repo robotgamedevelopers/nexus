@@ -164,6 +164,18 @@ std::vector<std::string> rootFloor(const std::vector<std::string>& paths, const 
 Settings floored(Settings settings, std::vector<std::string>* dropped) {
     settings.roots = rootFloor(settings.roots, settings.home, dropped);
     settings.temps = rootFloor(settings.temps, settings.home, dropped);
+    // A host root is one of the roots (or inside one), under the same floor; any other is dropped.
+    std::vector<std::string> hosts;
+    for (const auto& h : settings.hostRoots) {
+        const bool inRoots = std::any_of(settings.roots.begin(), settings.roots.end(),
+            [&](const std::string& r) { return within(h, r); });
+        if (!inRoots || rootFloor({h}, settings.home).empty()) {
+            if (dropped) dropped->push_back(h);
+        } else if (std::find(hosts.begin(), hosts.end(), h) == hosts.end()) {
+            hosts.push_back(h);
+        }
+    }
+    settings.hostRoots = hosts;
     if (!settings.jobsDir.empty()) {
         // The jobs directory is ~/.nexus-jobs: directly in the home directory, which the floor's rule on the home
         // itself allows (it is below it, not it).
@@ -224,6 +236,11 @@ Judgement judge(Kind kind, const Facts& facts, const Settings& s, std::int64_t n
         j.why = std::string("it holds ") + std::string(kKeepMark);
         return j;
     }
+    // A clone housekeeping runs no git in is never judged clean or pushed: kept, saying why.
+    if (kind == Kind::Clone && !facts.gitRefused.empty()) {
+        j.why = "housekeeping runs no git in it: " + facts.gitRefused;
+        return j;
+    }
     if (kind == Kind::Cache && facts.bytes <= s.cacheMaxBytes) {
         j.why = "the cache is " + sizeText(facts.bytes) + ", within its " + sizeText(s.cacheMaxBytes);
         return j;
@@ -275,6 +292,11 @@ std::string lineText(const Line& line, std::int64_t now) {
         sizeText(line.bytes) + "): " + line.why;
 }
 
+bool hostOnly(const std::string& path, const Settings& settings) {
+    return std::any_of(settings.hostRoots.begin(), settings.hostRoots.end(),
+        [&](const std::string& root) { return within(path, root); });
+}
+
 Run::Run(Fs& fs, Settings settings, std::int64_t now, bool dryRun, std::string reason)
     : fs_(fs), settings_(std::move(settings)), now_(now), dryRun_(dryRun), reason_(std::move(reason)) {}
 
@@ -311,8 +333,11 @@ void Run::scan() {
     // The scan lists what is eligible now; each is judged again when its turn comes (claim).
     std::vector<Candidate> listed;
     for (const auto& c : candidates_) {
-        const Facts f = fs_.facts(c.path, true, c.kind == Kind::Clone);
-        if (judge(c.kind, f, settings_, now_, managed(c.path, settings_)).eligible) listed.push_back(c);
+        const Facts f = cloneFacts(c);
+        const Judgement j = judge(c.kind, f, settings_, now_, managed(c.path, settings_));
+        if (j.eligible) listed.push_back(c);
+        // A clone it runs no git in is said, with why, though it is never a candidate.
+        else if (c.kind == Kind::Clone && !f.gitRefused.empty()) lines_.push_back({c.path, c.kind, Outcome::Kept, f.bytes, j.why});
     }
     candidates_ = std::move(listed);
     pendingPaths_.clear();
@@ -337,11 +362,23 @@ void Run::walk(const std::string& dir, const std::string& name, int depth, bool 
     }
 }
 
+// The facts of a candidate; git is asked of a clone only under a host root, and a clone elsewhere is refused.
+Facts Run::cloneFacts(const Candidate& c) {
+    const bool clone = c.kind == Kind::Clone;
+    const bool git = clone && hostOnly(c.path, settings_);
+    Facts f = fs_.facts(c.path, true, git);
+    if (clone && !git) {
+        f.clean = f.pushed = false;
+        if (f.gitRefused.empty()) f.gitRefused = std::string(kNotHostRoot);
+    }
+    return f;
+}
+
 void Run::claim() {
     const Candidate c = candidates_[next_++];
     pendingPaths_.erase(pendingPaths_.begin());
     // Judged again now: what the scan saw may have changed since (a build started in it, a commit made in it).
-    const Facts f = fs_.facts(c.path, true, c.kind == Kind::Clone);
+    const Facts f = cloneFacts(c);
     const Judgement j = judge(c.kind, f, settings_, now_, managed(c.path, settings_));
     Line line{c.path, c.kind, Outcome::Kept, f.bytes, j.why};
     if (!j.eligible) {
@@ -449,6 +486,7 @@ std::vector<std::string> runArgs(const Settings& s, bool dryRun, const std::stri
     a.push_back("--home");
     a.push_back(s.home);
     list("--root", s.roots);
+    list("--host-root", s.hostRoots);
     list("--temp", s.temps);
     list("--temp-prefix", s.tempPrefixes);
     if (!s.jobsDir.empty()) {
@@ -509,6 +547,7 @@ bool parseArgs(const std::vector<std::string>& args, Settings* s, bool* dryRun, 
         };
         if (a == "--home") s->home = v;
         else if (a == "--root") s->roots.push_back(v);
+        else if (a == "--host-root") s->hostRoots.push_back(v);
         else if (a == "--temp") s->temps.push_back(v);
         else if (a == "--temp-prefix") s->tempPrefixes.push_back(v);
         else if (a == "--jobs") s->jobsDir = v;
