@@ -272,6 +272,7 @@ std::string build_macos_antigravity_profile(bool with_project) {
         "    (global-name-prefix \"com.apple.security.\") (global-name-prefix \"com.apple.AppSSO\"))\n"
         "(allow network-outbound (literal \"/private/var/run/mDNSResponder\") (remote tcp \"*:443\")\n"
         "    (remote tcp \"localhost:*\"))\n"
+        "(deny network-outbound (remote tcp \"localhost:22\") (remote tcp \"localhost:6379\"))\n"
         "(allow network-inbound network-bind (local tcp \"localhost:*\"))\n";
     if (with_project) {
         p += "(allow process-exec file-read* file-map-executable (literal \"/usr/bin/nc\"))\n";

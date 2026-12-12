@@ -120,9 +120,13 @@ struct WallPolicySpec {
     bool net_deny = true;
     std::vector<std::string> net_allow;  // loopback host:port
     // Outbound TCP to any host on these ports, with net_deny (v1's --net-tcp): Landlock filters TCP by port, not
-    // host, and macOS allows "*:<port>". Name resolution stays reachable: UDP datagram sockets on Linux (the
-    // resolver speaks UDP, which Landlock does not filter), the system resolver on macOS. No listen, no accept.
+    // host, and macOS allows "*:<port>". On Linux, NetSecMode::tcp_only blocks SOCK_DGRAM by default (failing closed
+    // against arbitrary UDP exfiltration since seccomp cannot filter sockaddr and Landlock does not filter UDP);
+    // macOS reaches the system resolver via mDNSResponder. No listen, no accept.
     std::vector<std::uint16_t> net_egress_tcp;
+    // Explicit opt-in for Linux seccomp UDP datagrams (AF_INET/AF_INET6 SOCK_DGRAM) under net_deny + net_egress_tcp
+    // (for UDP DNS resolvers). Defaults to false (fail-closed against arbitrary UDP egress).
+    bool allow_dns_udp = false;
     // Directories that stay readable but are never writable, even inside a write grant (v1's --deny-write).
     std::vector<std::string> deny_write;
     bool no_ssh = true;
