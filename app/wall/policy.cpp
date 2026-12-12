@@ -351,14 +351,48 @@ bool pos_int_ok(const std::string& v) {
 }
 
 bool is_ssh_or_credential_env(const std::string& name) {
+    auto ci_eq = [](const std::string& a, const char* b) -> bool {
+        const std::size_t blen = std::strlen(b);
+        if (a.size() != blen) return false;
+        for (std::size_t i = 0; i < blen; ++i) {
+            const char ca = (a[i] >= 'A' && a[i] <= 'Z') ? static_cast<char>(a[i] - 'A' + 'a') : a[i];
+            const char cb = (b[i] >= 'A' && b[i] <= 'Z') ? static_cast<char>(b[i] - 'A' + 'a') : b[i];
+            if (ca != cb) return false;
+        }
+        return true;
+    };
+    auto ci_pfx = [&](const char* pfx) -> bool {
+        const std::size_t plen = std::strlen(pfx);
+        if (name.size() < plen) return false;
+        for (std::size_t i = 0; i < plen; ++i) {
+            const char ca = (name[i] >= 'A' && name[i] <= 'Z') ? static_cast<char>(name[i] - 'A' + 'a') : name[i];
+            const char cb = (pfx[i] >= 'A' && pfx[i] <= 'Z') ? static_cast<char>(pfx[i] - 'A' + 'a') : pfx[i];
+            if (ca != cb) return false;
+        }
+        return true;
+    };
+    if (ci_pfx("LD_") || ci_pfx("DYLD_")) return true;
     static const char* const kBlocked[] = {
-        "SSH_AUTH_SOCK",      "SSH_AGENT_PID", "SSH_CONNECTION", "SSH_CLIENT",
-        "SSH_TTY",            "GIT_ASKPASS",   "SSH_ASKPASS",    "SSH_ASKPASS_REQUIRE",
-        "GIT_SSH",            "GIT_SSH_COMMAND", "GIT_CREDENTIALS", "LD_PRELOAD",
-        "DYLD_INSERT_LIBRARIES",
+        // SSH / credential / askpass
+        "SSH_AUTH_SOCK", "SSH_AGENT_PID", "SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY",
+        "GIT_ASKPASS", "SSH_ASKPASS", "SSH_ASKPASS_REQUIRE", "GIT_SSH", "GIT_SSH_COMMAND", "GIT_CREDENTIALS",
+        // Dynamic loader / libc injection
+        "GCONV_PATH", "LOCPATH", "HOSTALIASES", "RESOLV_HOST_CONF", "GETCONF_DIR", "MALLOC_TRACE",
+        // Runtime / interpreter startup injection
+        "NODE_OPTIONS", "NODE_PATH",
+        "PYTHONSTARTUP", "PYTHONPATH", "PYTHONHOME", "PYTHONUSERBASE",
+        "RUBYOPT", "RUBYLIB", "PERL5OPT", "PERL5LIB", "PERLLIB",
+        "JAVA_TOOL_OPTIONS", "_JAVA_OPTIONS", "JDK_JAVA_OPTIONS",
+        // Shell startup injection
+        "BASH_ENV", "ENV", "ZDOTDIR", "SHELLOPTS", "BASHOPTS", "CDPATH", "FPATH", "PS4", "IFS",
+        // Git execution / config injection
+        "GIT_EXEC_PATH", "GIT_TEMPLATE_DIR", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_GLOBAL",
+        "GIT_CONFIG_SYSTEM", "GIT_EXTERNAL_DIFF", "GIT_PROXY_COMMAND",
+        // Cross-seat session / runtime socket directories
+        "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS",
     };
     for (const char* b : kBlocked) {
-        if (name == b) return true;
+        if (ci_eq(name, b)) return true;
     }
     return false;
 }
@@ -1643,7 +1677,12 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
         built_env.push_back(prefix + val);
     };
     if (!spec.ai_home.empty() && !plan.unwalled) set_env_kv("HOME", real_if_exists(spec.ai_home));
-    if (!spec.tmp_dir.empty()) set_env_kv("TMPDIR", real_if_exists(spec.tmp_dir));
+    if (!spec.tmp_dir.empty()) {
+        const std::string real_tmp = real_if_exists(spec.tmp_dir);
+        set_env_kv("TMPDIR", real_tmp);
+        set_env_kv("TEMP", real_tmp);
+        set_env_kv("TMP", real_tmp);
+    }
     if (!spec.ssh_stand_in_dir.empty() && plan.no_ssh) {
         std::string cur_path = "/usr/bin:/bin";
         for (const std::string& e : built_env) {
@@ -1661,6 +1700,16 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
         if (plan.ssh_env_stripped && is_ssh_or_credential_env(name)) {
             plan.refusals.push_back({"ssh_env_refused", "explicit env " + name + " forbidden inside wall"});
             continue;
+        }
+        if (!plan.unwalled) {
+            const bool home_override = (!spec.ai_home.empty() && name == "HOME");
+            const bool tmp_override =
+                (!spec.tmp_dir.empty() && (name == "TMPDIR" || name == "TEMP" || name == "TMP"));
+            if (home_override || tmp_override) {
+                plan.refusals.push_back({"seat_env_override_refused",
+                                         "explicit env " + name + " cannot override walled seat home/tmp_dir"});
+                continue;
+            }
         }
         set_env_kv(name, kv.substr(eq + 1));
     }

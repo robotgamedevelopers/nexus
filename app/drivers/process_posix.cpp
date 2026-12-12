@@ -204,8 +204,24 @@ bool is_forbidden_child_env_var(std::string_view key) noexcept {
     auto ci_pfx = [&](std::string_view pfx) {
         return key.size() >= pfx.size() && ci_eq(key.substr(0, pfx.size()), pfx);
     };
-    return ci_eq(key, "SSH_AUTH_SOCK") || ci_eq(key, "SSH_AGENT_PID") ||
-           ci_pfx("LD_") || ci_pfx("DYLD_");
+    if (ci_pfx("LD_") || ci_pfx("DYLD_")) return true;
+    static constexpr std::string_view kForbidden[] = {
+        "SSH_AUTH_SOCK", "SSH_AGENT_PID",
+        "GCONV_PATH", "LOCPATH", "HOSTALIASES", "RESOLV_HOST_CONF",
+        "NODE_OPTIONS", "NODE_PATH",
+        "PYTHONSTARTUP", "PYTHONPATH", "PYTHONHOME", "PYTHONUSERBASE",
+        "RUBYOPT", "RUBYLIB", "PERL5OPT", "PERL5LIB", "PERLLIB",
+        "JAVA_TOOL_OPTIONS", "_JAVA_OPTIONS", "JDK_JAVA_OPTIONS",
+        "BASH_ENV", "ENV", "ZDOTDIR", "SHELLOPTS", "BASHOPTS",
+        "GIT_SSH", "GIT_SSH_COMMAND", "GIT_ASKPASS", "SSH_ASKPASS", "SSH_ASKPASS_REQUIRE",
+        "GIT_EXEC_PATH", "GIT_TEMPLATE_DIR", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_GLOBAL",
+        "GIT_CONFIG_SYSTEM", "GIT_EXTERNAL_DIFF", "GIT_PROXY_COMMAND",
+        "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS",
+    };
+    for (std::string_view f : kForbidden) {
+        if (ci_eq(key, f)) return true;
+    }
+    return false;
 }
 
 class PosixProcessHost final : public ProcessHost {
