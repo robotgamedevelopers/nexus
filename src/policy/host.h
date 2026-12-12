@@ -160,8 +160,24 @@ std::string aiTemp(const std::string& tmpRoot, const std::string& cwd);
 // `wall` already grants it; denied, its `--keep-out`s, even inside those. Never another AI's directory or the AIs'
 // work root, which `wall`, the server's own, holds. The server passes as `temp` the AI's own temporary directory
 // (aiTemp) alone.
+//
+// Each configured directory (`--write-dir`, `--read-dir`) is granted only when configuredDirRefusal finds nothing,
+// checked against `home` and `writers` (every AI's directory and the temporary directories, each a place an AI's tools
+// write); each refused one goes to `refused` with why.
 ProcessWall limitedWall(const ProcessWall& wall, const std::vector<std::string>& argv,
-    const std::vector<std::string>& temp);
+    const std::vector<std::string>& temp, const std::string& home, const std::vector<std::string>& writers,
+    std::vector<std::string>* refused = nullptr);
+// The places under the home directory no configured directory is, holds or is inside: the ssh keys, nexus's own state,
+// nova-bus's settings and the person's credential stores (drivers/claude/src/wall.ts kCredentialStores).
+inline constexpr const char* kWallFloorStores[] = {".ssh", ".nexus", ".config/nova-bus", "Library/Keychains",
+    ".config/gh", ".git-credentials", ".netrc", "_netrc", ".config/git/credentials", ".config/nova-secrets"};
+// Why an AI's configured directory (ais.json writable_dirs or readable_dirs) is not granted, or empty when it is. The
+// wall names it and every layer under it resolves the name, so it must be an existing directory that is its own real
+// path (no link in any component), the home directory or above it never, not on the floor (kWallFloorStores, wallFloor),
+// inside one of `roots` (the server's wall, by name or as it resolves), and not strictly inside one of `writers`, whose
+// writer could rename it and put a link in its place.
+std::string configuredDirRefusal(const std::string& path, const std::vector<std::string>& roots, const std::string& home,
+    const std::vector<std::string>& writers, bool forWrite);
 // The wall of a driver that is not the admin's (no `--no-sandbox` in `argv`) never writes the admin AI's directories
 // (`adminDirs`, ais.json "admin"): the admin runs with no sandbox, so what another AI wrote there (its standing
 // instructions, a repository's metadata) would run as the person. A write directory that is one of them or inside one
