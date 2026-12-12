@@ -9,14 +9,23 @@ import os
 import re
 import secrets
 import stat
+import sys
+from pathlib import Path
 import time
 from contextlib import ExitStack, contextmanager
 
-from .account_runtime import DIRECTORY, process_env
+from .account_runtime import DIRECTORY, linux_wall, private_profile, process_env, project_profile, wall_command
 
 from .backends import Failure
 
-SUPPORTS_LIMIT = True
+LINUX = sys.platform.startswith("linux")
+SUPPORTS_LIMIT = (sys.platform == "darwin" and Path("/usr/bin/sandbox-exec").is_file()) or (LINUX and linux_wall() is not None)
+NEEDS_SANDBOX = True
+LINUX_WALL = True
+# Keep the workspace read-only. The serving process writes only its private vendor state and scratch.
+_DATA = {"CONFIG": ".config/muse", "DATA": ".local/share/muse", "STATE": ".local/state/muse",
+         "CACHE": ".cache/muse", "TMP": "tmp"}
+_SANDBOX = private_profile(_DATA)
 
 
 # What every Muse sub-agent is told about its tools. Muse's own prompt for a child, from --disable-shell and
@@ -56,6 +65,8 @@ def subagent_instructions():
 
 
 def login_command(binary, home):
+    with _room_directory(home, ("tmp",)):
+        pass
     return [str(binary), "login"]
 
 
@@ -343,7 +354,38 @@ def settle_session_subagents(home, session_id):
         return unclosed
 
 
-def chat_command(binary, home, cwd, *, project_socket=None):
+def chat_command(binary, home, cwd, *, project_socket=None, dial_fd=None):
+    """Confine the whole conversation, including any native sub-agents, to the account."""
+    command = _serve_command(binary, home, cwd, project_socket=project_socket)
+    wall = linux_wall() if LINUX else None
+    if LINUX:
+        if wall is None:
+            raise ValueError("Muse on Linux requires this build's nexus-sandbox.")
+        if project_socket and dial_fd is None:
+            raise ValueError("Muse's project tools on Linux need the driver's dial descriptor.")
+    elif sys.platform != "darwin" or not Path("/usr/bin/sandbox-exec").is_file():
+        raise ValueError("Muse requires the macOS sandbox or nexus-sandbox on Linux.")
+    home = home.resolve(strict=True)
+    executable = Path(binary).resolve(strict=True)
+    data = {key: home / name for key, name in _DATA.items()}
+    for name in _DATA.values():
+        with _room_directory(home, Path(name).parts):
+            pass
+    if wall is not None:
+        prefix = wall_command(wall, executable, reads=[home], writes=data.values(), net=["443"],
+                              dial_fd=dial_fd if project_socket else None)
+    else:
+        paths = {"BINARY": executable, "ACCOUNT": home, "ROOM": home / "room", **data}
+        if project_socket:
+            paths["SOCKET"] = project_socket
+        prefix = ["/usr/bin/sandbox-exec"]
+        for key, path in paths.items():
+            prefix.extend(["-D", f"{key}={path}"])
+        prefix.extend(["-p", project_profile(_SANDBOX) if project_socket else _SANDBOX, str(executable)])
+    return [*prefix, *command[1:]]
+
+
+def _serve_command(binary, home, cwd, *, project_socket=None):
     room = home / "room"
     try:
         os.mkdir(room, 0o700)
@@ -519,7 +561,7 @@ def check_grant(binary, stage):
         return False
 
     async def probe():
-        command = chat_command(binary, stage, stage / "room")
+        command = _serve_command(binary, stage, stage / "room")
         proc = await asyncio.create_subprocess_exec(*command, cwd=stage / "room", env=process_env("muse", stage),
                                                     stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
                                                     stderr=asyncio.subprocess.DEVNULL)

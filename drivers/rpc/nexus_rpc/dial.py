@@ -1,6 +1,6 @@
 """The driver's end of a Linux wall's --dial-fd (tools/sandbox/dial.go).
 
-Inside nexus-sandbox on Linux no unix socket is reachable, so a walled harness (Grok, Antigravity) cannot start
+Inside nexus-sandbox on Linux no unix socket is reachable, so a walled harness (Grok, Muse, Antigravity) cannot start
 `nc -U <socket>` for the driver's project tools as it does on macOS. The driver gives the wall one end of a socketpair
 instead (--dial-fd); the harness's MCP command is `nexus-sandbox dial` (account_runtime.mcp_spec), which sends the
 driver one end of a fresh socketpair of its own, a byte at a time with the descriptor attached, and relays its stdin and

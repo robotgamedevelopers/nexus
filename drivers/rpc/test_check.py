@@ -13,13 +13,13 @@ from nexus_rpc import account_runtime
 HERE = Path(__file__).resolve().parent
 HARNESSES = ("codex", "antigravity", "grok", "muse")
 # Walled whole by nexus-sandbox on Linux (account_runtime.wall_command), as by sandbox-exec on a Mac.
-LINUX_WALLED = ("antigravity", "grok")
-# Codex, Antigravity and Grok keep a limited AI to its directory with the macOS sandbox; Muse with its own flags.
+LINUX_WALLED = ("antigravity", "grok", "muse")
+# Without a Linux helper only the Mac can advertise a kernel wall.
 MACOS_SANDBOX = sys.platform == "darwin" and Path("/usr/bin/sandbox-exec").is_file()
 
 
 def can_limit(harness):
-    return harness == "muse" or MACOS_SANDBOX
+    return MACOS_SANDBOX
 
 
 def tree(root):
@@ -70,7 +70,7 @@ class Check(unittest.TestCase):
                      *(more(Path(root)) if more else []), "--check"],
                     cwd=HERE, pass_fds=[instructions.fileno()], stdin=subprocess.DEVNULL,
                     capture_output=True, text=True, timeout=30,
-                    # No build's sandbox unless the test names one: on Linux, Grok and Antigravity then have no wall.
+                    # No build's sandbox unless the test names one: on Linux, Grok, Muse and Antigravity then have no wall.
                     env={**os.environ, "HOME": root, "NEXUS_SANDBOX_BIN": "", **(env or {})})
             try:
                 workspace.chmod(0o700)
@@ -257,7 +257,7 @@ class Check(unittest.TestCase):
 
     def missing_wall(self, harness):
         """Where this machine's check says the harness's missing wall should be, with no sandbox in the build: the
-        macOS sandbox, or on Linux nexus-sandbox for Grok and Antigravity (whose name is all a build without
+        macOS sandbox, or on Linux nexus-sandbox for Grok, Muse and Antigravity (whose name is all a build without
         NEXUS_SANDBOX_BIN can say)."""
         if sys.platform.startswith("linux") and harness in LINUX_WALLED:
             return "nexus-sandbox"
@@ -268,7 +268,7 @@ class Check(unittest.TestCase):
         for harness in HARNESSES:
             with self.subTest(harness=harness):
                 _, line, status = self.check(harness, env={"NEXUS_TEST_REAL_SANDBOX": "1"})
-                if harness == "muse" or MACOS_SANDBOX:
+                if MACOS_SANDBOX:
                     self.assertEqual((line, status), ({"kind": "ready"}, 0))
                 else:
                     self.assertEqual((line["check"], line["path"], line["errno"], status),
@@ -281,13 +281,13 @@ class Check(unittest.TestCase):
             with self.subTest(harness=harness):
                 _, line, status = self.check(harness, receipt=False,
                                              env={"NEXUS_TEST_REAL_SANDBOX": "1"})
-                if harness == "muse" or MACOS_SANDBOX:
+                if MACOS_SANDBOX:
                     self.assertEqual((line["code"], line["check"], status), ("no-credential", "account", 1))
                 else:
                     self.assertEqual((line["code"], line["check"], line["path"], status),
                                      ("other", "harness", self.missing_wall(harness), 1))
 
-    def test_on_linux_grok_and_antigravity_are_ready_in_a_wall_the_kernel_holds_and_named_when_it_cannot(self):
+    def test_on_linux_whole_process_harnesses_are_ready_in_a_wall_the_kernel_holds_and_named_when_it_cannot(self):
         # Linux: the build's nexus-sandbox (a script here that answers check as the real one does) says whether this
         # kernel holds the wall; a kernel that cannot gets its reason, never a sign-in. On a Mac the macOS sandbox is
         # the wall and nexus-sandbox's answer is never asked: ready either way.

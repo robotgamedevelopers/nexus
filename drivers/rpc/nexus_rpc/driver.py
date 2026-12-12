@@ -2026,7 +2026,7 @@ def check_sandbox(args, provider, supports_limit, platform=None, env=None):
     """A harness whose conversations run only inside its wall cannot run on this machine without it: said before the
     account's login is looked at, so an AI is never sent to a sign-in that cannot help it (captain, 2026-12-04: Grok's
     check said only "needs a provider sign-in", and its sign-in then ended without a word). Its wall is the macOS
-    sandbox, or on Linux (WSL2 on Windows too) for Grok and Antigravity this build's nexus-sandbox, whose own check says
+    sandbox, or on Linux (WSL2 on Windows too) for Grok, Muse and Antigravity this build's nexus-sandbox, whose own check says
     whether this kernel can hold it."""
     if not getattr(provider, "NEEDS_SANDBOX", False) or args.no_sandbox:
         return

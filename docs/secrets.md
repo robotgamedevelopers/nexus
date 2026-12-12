@@ -1038,12 +1038,11 @@ one marked admin in ais.json (docs/accounts.md, "admin"), which runs with no san
    pins (`~/.config/nova-secrets`, and wherever `NOVA_SECRETS_STORE`, `NOVA_SECRETS_KEY` and `NOVA_SECRETS_PINS`
    point). Claude: they are in the wall (`wall.ts` `kCredentialStores`, those that exist), denied to the shell and to
    the file tools. Codex: its permission profile names each `none` (`codex_account.py` `CREDENTIAL_STORES`).
-   Antigravity and Grok: their harness runs under a deny-default macOS profile, and their project shell's wall grants
-   none of them. Muse: its harness runs with no OS wall around its own process. Muse's own flags hold it instead: its
-   shell and writes are off, and every built-in tool that reads a file or runs anything is excluded (a call to one is
-   an unknown tool; `muse_account.py`, tested in `test_harness_tools.py`). What it reads, writes or runs in a project
-   goes through the project shell, whose wall is the OS's and grants none of them. So a limited Muse is held to its
-   directory by the OS for its commands and by its harness's own flags for its process. `~/.ssh` (its keys were already unreadable; its `config` and `known_hosts` not yet) and the project
+   Antigravity, Grok and Muse conversations run under an account-specific OS wall. Their project shell has
+   separate grants that exclude these stores. Muse also disables its built-in shell and writes and excludes its
+   file-reading tools (`muse_account.py`, `test_harness_tools.py`). Its session check uses the conversation
+   launcher. Interactive enrollment and staged subscription checks are separate from conversation startup.
+   `~/.ssh` (its keys were already unreadable; its `config` and `known_hosts` not yet) and the project
    shell's GitHub route follow once ssh and git go through the server's tools. The project shell's ssh view went on
    2026-12-01: its `ssh`, `scp` and `sftp` are stand-ins that name `nexus_ssh` (`project_tools.ssh_stand_ins`), and it
    links nothing of `~/.ssh`.

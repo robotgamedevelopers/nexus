@@ -15,7 +15,7 @@ from nexus_rpc.account_runtime import process_env, without_browser
 from nexus_rpc.backends import Failure, uuid7
 from nexus_rpc.driver import Rpc
 from nexus_rpc.muse_account import (
-    chat_command,
+    _serve_command,
     grant_stamp,
     login_command,
     settle_session_subagents,
@@ -30,14 +30,14 @@ class AccountTests(unittest.TestCase):
             home = Path(d)
             (home / "room").symlink_to(home)
             with self.assertRaises(Failure):
-                chat_command("muse", home, d)
+                _serve_command("muse", home, d)
 
     def test_muse_is_told_project_shell_writes_while_its_own_writes_are_off(self):
         # Muse runs with its own shell and writes off and tells the model so; on Studio, 2026-11-29, Aurora took her
         # session for read-only and ran no git, though project_shell writes in her home.
         from nexus_rpc.project_tools import TOOL
         with tempfile.TemporaryDirectory() as d:
-            self.assertIn("--disable-write", chat_command("muse", Path(d), d))
+            self.assertIn("--disable-write", _serve_command("muse", Path(d), d))
         self.assertIn("with write access", TOOL["description"])
         self.assertIn("git commit, pull and push", TOOL["description"])
 
@@ -207,6 +207,8 @@ class MetaFixture(BaseHTTPRequestHandler):
 
 @unittest.skipUnless(BINARY, "set NEXUS_TEST_MUSE_BINARY to a native Muse with MSP usage/refresh")
 class NativeMuseTests(unittest.IsolatedAsyncioTestCase):
+    # These are MSP protocol fixtures. Their scripted provider is local, outside the production profile.
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -217,7 +219,7 @@ class NativeMuseTests(unittest.IsolatedAsyncioTestCase):
 
     @asynccontextmanager
     async def host(self, *, echo=False, original_settings=False):
-        cmd = chat_command(BINARY, self.home, self.home / "room")
+        cmd = _serve_command(BINARY, self.home, self.home / "room")
         if echo:
             cmd[cmd.index("meta")] = "echo"
         if original_settings:
@@ -437,7 +439,7 @@ class NativeMuseTests(unittest.IsolatedAsyncioTestCase):
         threading.Thread(target=server.serve_forever, daemon=True).start()
         port = server.server_address[1]
 
-        cmd = [*chat_command(BINARY, self.home, self.home / "room", project_socket=self.home / "mcp"),
+        cmd = [*_serve_command(BINARY, self.home, self.home / "room", project_socket=self.home / "mcp"),
                "-c", f'endpoint_transport.base_url="http://127.0.0.1:{port}/v1"']
         env = {**{k: v for k, v in self.env.items() if "PROXY" not in k.upper()},
                "META_API_KEY": "fixture-key", "NO_PROXY": "127.0.0.1,localhost"}
@@ -568,7 +570,7 @@ class NativeMuseTests(unittest.IsolatedAsyncioTestCase):
                "META_API_KEY": "fixture-key", "NO_PROXY": "127.0.0.1,localhost"}
 
         async def open_host():
-            cmd = [*chat_command(BINARY, self.home, self.home / "room", project_socket=self.home / "mcp"),
+            cmd = [*_serve_command(BINARY, self.home, self.home / "room", project_socket=self.home / "mcp"),
                    "-c", f'endpoint_transport.base_url="http://127.0.0.1:{port}/v1"',
                    "-c", "agents.execution_capacity=2"]
             proc = await asyncio.create_subprocess_exec(*cmd, env=env, cwd=self.home / "room",

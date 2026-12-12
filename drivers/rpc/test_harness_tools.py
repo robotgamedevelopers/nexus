@@ -253,7 +253,7 @@ class LaunchSettings(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp)
             os.chmod(home, 0o700)
-            command = muse_account.chat_command("/bin/muse", home, home / "room")
+            command = muse_account._serve_command("/bin/muse", home, home / "room")
             self.assertEqual(command[:3], ["/bin/muse", "serve", "--trust-workspace"])
             self.assertIn("run.toolset=[]", command)
 
@@ -270,7 +270,7 @@ class LaunchSettings(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp)
             os.chmod(home, 0o700)
-            command = muse_account.chat_command("/bin/muse", home, home / "room", project_socket=home / "mcp")
+            command = muse_account._serve_command("/bin/muse", home, home / "room", project_socket=home / "mcp")
             self.assertEqual(command[:3], ["/bin/muse", "serve", "--trust-workspace"])
             self.assertNotIn("--preset", command)
             for flag in ("--disable-shell", "--disable-write", "--disable-request-user-input"):
@@ -309,10 +309,10 @@ class LaunchSettings(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp)
             os.chmod(home, 0o700)
-            muse_account.chat_command("/bin/muse", home, home / "room", project_socket=home / "mcp")
+            muse_account._serve_command("/bin/muse", home, home / "room", project_socket=home / "mcp")
             agents_dir = home / "room" / ".agents" / "agents"
             self.assertEqual(len(list(agents_dir.glob("*.md"))), 3)
-            command = muse_account.chat_command("/bin/muse", home, home / "room")
+            command = muse_account._serve_command("/bin/muse", home, home / "room")
             self.assertEqual(command[command.index("--preset") + 1], "empty")
             settings = self.settings(command)
             self.assertEqual(settings["run.toolset"], [])
@@ -330,7 +330,7 @@ class LaunchSettings(unittest.TestCase):
             (home / "room" / ".agents").symlink_to(elsewhere)
             for sock in (home / "mcp", None):
                 with self.assertRaises(Failure):
-                    muse_account.chat_command("/bin/muse", home, home / "room", project_socket=sock)
+                    muse_account._serve_command("/bin/muse", home, home / "room", project_socket=sock)
 
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp) / "symlink-agents-leaf"
@@ -340,7 +340,7 @@ class LaunchSettings(unittest.TestCase):
             (home / "room" / ".agents" / "agents").symlink_to(elsewhere)
             for sock in (home / "mcp", None):
                 with self.assertRaises(Failure):
-                    muse_account.chat_command("/bin/muse", home, home / "room", project_socket=sock)
+                    muse_account._serve_command("/bin/muse", home, home / "room", project_socket=sock)
 
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp) / "open-mode"
@@ -349,7 +349,7 @@ class LaunchSettings(unittest.TestCase):
             agents.chmod(0o755)
             for sock in (home / "mcp", None):
                 with self.assertRaises(Failure):
-                    muse_account.chat_command("/bin/muse", home, home / "room", project_socket=sock)
+                    muse_account._serve_command("/bin/muse", home, home / "room", project_socket=sock)
 
     def test_a_muse_sub_agents_served_tool_call_is_allowed_on_the_parents_session(self):
         # Muse 1.4.25 asks for a sub-agent's MCP call on the root session, the child named in subagentOrigin
