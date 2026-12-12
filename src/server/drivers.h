@@ -257,6 +257,7 @@ public:
     // and AIs held now): the one answer the server gives every admin check, the hub's `who` seat among them.
     // Set only around a real Send from a window. Other sessions, wakes and bus sends cannot borrow it.
     void windowSend(sync::SessionId id, std::uint64_t link) { windowSession_ = id; windowLink_ = link; }
+    bool ownsPromotion(sync::SessionId id, pid_t pid, std::uint64_t turn, std::uint64_t window) const;
     void finishUi(sync::SessionId id, pid_t pid, std::uint64_t turn, const driver::BusResult& result);
     bool admin(const sync::SessionInfo& info) const { return adminOf(info); }
     Drivers(const Drivers&) = delete;

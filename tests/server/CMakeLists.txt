@@ -204,6 +204,18 @@ endif()
 add_dependencies(model_checks grey_cursor_walk credits_walk supervisor_walk supervisor_test secrets_test signin_test server_pass_test pass_walk)
 add_dependencies(model_checks resume_walk)
 
+add_executable(client_promotion_test client_promotion_test.cpp)
+target_link_libraries(client_promotion_test PRIVATE nexus_ui_call nexus_client_template_source)
+target_compile_options(client_promotion_test PRIVATE ${warnings})
+add_test(NAME server_unit_client_promotion COMMAND client_promotion_test)
+set_tests_properties(server_unit_client_promotion PROPERTIES LABELS unit TIMEOUT 30)
+add_dependencies(model_checks client_promotion_test)
+tlc_test(tlc_client_promotion_trace ClientPromotion ClientPromotion.cfg pass
+         SIMPLEWALK client_promotion_test DATA ClientPromotionData SEED 1 STEPS 18)
+tlc_test(tlc_client_promotion_trace_faulty_early_rejected ClientPromotion ClientPromotion.cfg invariant
+         PROPERTY PublishedBeforeReceipt SIMPLEWALK client_promotion_test DATA ClientPromotionData SEED 1 STEPS 18
+         FAULTY early)
+
 foreach(group start turns waiting waiting_unbounded bus_backlog coming_back protocol deadlines text failed_starts credential stop stop_hammered ai_removed
               hub_ai_removed queue take_queue take_queue_keeps_agents steer_place peer_talk shutdown restart continuation settings account place limit activity
               holds_work wake busy interrupted recover recover_says_why recover_limits recover_restart recover_ending_restart throttle_not_recovered account_verification_not_recovered throttle_held system_prompts server_stops signin steering out_of_credits credits_held credits_progressed_by_call credits_at_start unreachable fable_only_limit

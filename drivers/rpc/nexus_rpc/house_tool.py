@@ -17,7 +17,7 @@ HOUSE_NAMES = (EDGE, ASKED)
 UI = "nexus_ui"
 VERSION = "nexus_version"
 DISCORD = "nexus_discord"
-UI_VERBS = ("show", "set", "unset", "undo", "history", "check", "apply")
+UI_VERBS = ("show", "set", "unset", "undo", "history", "check", "apply", "promote")
 UI_KEY_MAX = 256              # a setting's dotted key, bytes
 UI_VALUE_MAX = 16384          # a setting's value, bytes
 UI_WHO_MAX = 256              # who asked, bytes
@@ -335,12 +335,17 @@ def ui_fields(args):
             raise Refused(f'Unknown field "{key}".')
     verb = args.get("action")
     if verb not in UI_VERBS:
-        raise Refused(f'Unknown action "{verb if isinstance(verb, str) else ""}": use show, set, unset, undo, history, check or apply.')
+        raise Refused(f'Unknown action "{verb if isinstance(verb, str) else ""}": use show, set, unset, undo, history, check, apply or promote.')
     fields = {"verb": verb}
     limits = {"key": UI_KEY_MAX, "value": UI_VALUE_MAX, "who": UI_WHO_MAX}
     for key in ("key", "value", "who"):
         if key in args:
             fields[key] = _text(args, key, limits[key])
+    if verb == "promote":
+        if "key" in args or "value" in args:
+            raise Refused("promote takes no key or value.")
+        if not fields.get("who", "").strip():
+            raise Refused("promote needs who asked for the change.")
     if verb in ("check", "apply"):
         if "key" in args:
             raise Refused(f"{verb} takes no key.")

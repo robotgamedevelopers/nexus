@@ -435,6 +435,7 @@ struct Link {
     // Taken once when the link opens. A publisher never changes an already linked window.
     std::shared_ptr<const std::string> clientTemplate{};
     bool takesCalls = false;
+    bool takesTemplate = false;
     WindowCall call{};
 };
 
@@ -1811,7 +1812,9 @@ void Server::control(int fd) {
             std::string(), uid == getuid()};
         s.ui.takes = client.hasHello && sync::hasCapability(client.hello.capabilities, sync::kCapUiBundle);
         s.ui.hello = client.hello.uiBundle;
-        if (s.owner && client.hasHello && sync::hasCapability(client.hello.capabilities, sync::kCapClientTemplate)) {
+        s.takesTemplate = s.owner && client.hasHello &&
+                          sync::hasCapability(client.hello.capabilities, sync::kCapClientTemplate);
+        if (s.takesTemplate) {
             std::string bytes, why;
             if (!getTemplate(dirNow(""), bytes, why)) {
                 std::fprintf(stderr, "nexus-server: skipping the client template: %s\n", why.c_str());
@@ -2913,10 +2916,17 @@ std::string Server::beginUi(sync::SessionId session, pid_t pid, std::uint64_t wi
         if (link.id != window) continue;
         if (!link.takesCalls) return "The requesting window does not support preference calls.";
         std::string request;
-        if (auto why = uiRequest(ai, h, time, &request); !why.empty()) return why;
+        std::optional<ClientPromotion> promotion;
+        if (h.verb == "promote") {
+            if (!link.takesTemplate) return "The requesting window does not take client templates.";
+            auto step = promotion.emplace().start(h.who, h.key, h.value);
+            if (!step.error.empty()) return step.error;
+            request = std::move(step.request);
+        } else if (auto why = uiRequest(ai, h, time, &request); !why.empty()) return why;
         if (request.size() > sync::kMaxClientCallBytes) return "Window preference request exceeds 128 KiB.";
         if (!link.call.begin(nextCall_++, nowMs(), std::move(request), {session, pid, h.turn, h.nonce}))
             return "A preference request is already pending for this window. Wait for its answer.";
+        link.call.promotion = std::move(promotion);
         callChanged_ = true;
         return {};
     }
@@ -2926,8 +2936,33 @@ std::string Server::beginUi(sync::SessionId session, pid_t pid, std::uint64_t wi
 void Server::endUi(Link& link, const std::string& answer, const std::string& error) {
     if (!link.call.id) return;
     const auto target = link.call.target;
+    auto promotion = std::move(link.call.promotion);
     link.call = {};
     const auto where = link.client.empty() ? "the requesting client" : link.client;
+    if (promotion) {
+        const auto publish = [&](const std::string& config, std::string& stamp, std::string& why) {
+            // The source turn may have stopped, or another window may have steered it while export ran.
+            if (!drivers_->ownsPromotion(target.session, target.pid, target.turn, link.id)) {
+                why = "The requesting window no longer owns the current turn.";
+                return false;
+            }
+            return setTemplate(dirNow(""), config, stamp, why);
+        };
+        auto step = error.empty() ? promotion->reply(answer, publish) : promotion->lost();
+        if (!step.request.empty()) {
+            // Carry the receipt only to the source. The fresh number prevents an old export being taken as an ack.
+            if (step.request.size() <= sync::kMaxClientCallBytes &&
+                link.call.begin(nextCall_++, nowMs(), std::move(step.request), target)) {
+                link.call.promotion = std::move(promotion);
+                callChanged_ = true;
+                return;
+            }
+            step = promotion->lost();
+        }
+        if (!step.receipt.empty()) step.receipt = where + ". " + step.receipt;
+        drivers_->finishUi(target.session, target.pid, target.turn, {target.nonce, step.receipt, step.error});
+        return;
+    }
     const auto result = error.empty() ? uiAnswer(target.nonce, where, answer)
                                       : driver::BusResult{target.nonce, {}, error};
     drivers_->finishUi(target.session, target.pid, target.turn, result);

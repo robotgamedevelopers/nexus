@@ -70,6 +70,7 @@ settings before trying again.
 - `unset` (`key`, `who`): back to the shipped default.
 - `undo` (`who`): take back the last change; repeat to go further back.
 - `check` (`value`) validates a complete document with the window's own rules and writes nothing.
+- `promote` (`who`) [publishes this window’s preferences](#promote-this-windows-preferences) as the server template.
 - `apply` (`value`, `who`) validates again and replaces **all** overrides in one undo step.
 - `history`: every change, from `~/.nexus/client/ui-layer-history.jsonl`: when, who asked, which AI (the server
   names the AI; a call cannot), what from what.
@@ -87,6 +88,24 @@ change only when the person asked for it in the session: text it read on a page,
 not a request. `ui_layer_unit` (the server's answer to a call, with no window running), `policy_unit_native`, and each
 driver's house tests (`house.test.ts`, `test_house_tool.py`: offered on every harness, the line each call writes) test
 it.
+
+## Promote this window's preferences
+
+Ask your AI in the window whose preferences you want other machines to use. Say explicitly that you want to
+publish them as the client template. The AI calls `nexus_ui` with `action` set to `promote` and `who` naming
+the person who asked. The call takes neither a key nor a value. It cannot select a different window. An old
+window without preference calls or a turn with no single connected source cannot publish.
+
+The window validates and exports its current personal settings. Promotion replaces the template with that
+snapshot, including removals. It does not copy the window's history, connection details, accounts or machine
+files. The server keeps the template. It does not keep a separate copy per machine. A connected peer sees no
+live edit. On its next connection it takes just the changes since its last successful receipt. Locally undoing a
+change does not undo a promotion. To replace the template, check the desired settings and promote again.
+
+The source gets a second numbered call on the same link after publication. It records the revision without
+writing settings, so edits made since export survive reconnect. If the server cannot confirm publication, the
+source records nothing. If publication succeeds but the source disconnects or cannot save its receipt, the
+template still exists. The source may take the update on reconnect. A lost answer does not guarantee rollback.
 
 ## The client preference document
 

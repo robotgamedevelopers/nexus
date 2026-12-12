@@ -1133,7 +1133,7 @@
     }
   },
   "nexus_ui": {
-    "description": "Change the person's window preferences live, only when they asked in this session in their own words. The window validates settings and refuses locked rules. Use show [key], set key value who, unset key who, undo who, history. For set, use a dotted key and JSON or a bare word. Validate a whole client config with check value or install it with apply value who. Both take JSON text in value like {\"version\":1,\"settings\":{}}.",
+    "description": "Change the person's window preferences live, only when they asked in this session in their own words. The window validates settings and refuses locked rules. Use show [key], set key value who, unset key who, undo who, history. For set, use a dotted key and JSON or a bare word. Validate a whole client config with check value or install it with apply value who. Both take JSON text in value like {\"version\":1,\"settings\":{}}. Only on explicit request, promote who publishes this window's preferences as the server template for other windows on their next connection. It takes no key or value.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -1146,7 +1146,8 @@
             "undo",
             "history",
             "check",
-            "apply"
+            "apply",
+            "promote"
           ]
         },
         "key": {

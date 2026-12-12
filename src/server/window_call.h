@@ -3,6 +3,8 @@
 #pragma once
 
 #include <cstdint>
+#include <optional>
+#include "server/client_promotion.h"
 #include <string>
 #include <utility>
 #include <sys/types.h>
@@ -20,6 +22,7 @@ struct WindowCall {
     std::uint64_t id = 0;
     std::uint64_t started = 0;
     std::string body;
+    std::optional<ClientPromotion> promotion{};
 
     bool begin(std::uint64_t number, std::uint64_t now, std::string request, Target to) {
         if (id || !number || request.empty()) return false;

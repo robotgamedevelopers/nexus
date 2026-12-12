@@ -582,7 +582,7 @@ if(NEXUS_SERVER_PARTS)
     target_link_libraries(nexus_house PUBLIC nexus_builds)
     # nexus_ui (src/server/ui_call.h): an AI's call on the person's customization layer, answered by the server on the
     # layer of the window on its machine. Pure: the layer is handed in.
-    add_library(nexus_ui_call STATIC src/server/ui_call.cpp)
+    add_library(nexus_ui_call STATIC src/server/ui_call.cpp src/server/client_promotion.cpp)
     target_include_directories(nexus_ui_call PUBLIC src)
     target_compile_options(nexus_ui_call PRIVATE ${NEXUS_WARNINGS})
     target_link_libraries(nexus_ui_call PUBLIC nexus_driver prax::json)
