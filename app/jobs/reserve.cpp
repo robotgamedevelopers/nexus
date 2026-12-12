@@ -209,10 +209,10 @@ Status ReservePool::execute(const ReserveRequest& req, ReserveReply& reply) {
                 (void)audit_.record(AuditKind::reserve_busy, req.owner, "pool", "busy");
                 return Status{};
             }
-            if (req.has_exclusive && want_excl != mine->exclusive) {
+            if ((req.has_exclusive || req.has_slots) && want_excl != mine->exclusive) {
                 return Status{Code::invalid, 0, "reserve: release your current reservation before changing its mode"};
             }
-            if (req.has_slots && !mine->exclusive && want != lease_taken(*mine, capacity_)) {
+            if (req.has_slots && want != lease_taken(*mine, capacity_)) {
                 return Status{Code::invalid, 0, "reserve: release your current reservation before changing its slots"};
             }
             reply.state.assign("held");
