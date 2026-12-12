@@ -1220,8 +1220,6 @@ class Protocol(unittest.TestCase):
         # Glenn, 2026-12-12: "We shouldn't be red because we are overloaded. We should just be slower." An RPC call
         # past its deadline ends the turn with code "slow" (the server retries it and never shows red), never
         # "harness"; the deadline is 60 s, and the driver takes the next turn.
-        self.assertEqual(driver.CALL_DEADLINE, 60)
-        self.assertEqual(driver.CHECK_DEADLINE, 60)
         for h in HARNESSES:
             with self.subTest(h=h), patch.dict(os.environ, {"NEXUS_TEST_CALL_TIMEOUT": "initialize"}), \
                     self.driver(h) as (p, account):
@@ -1230,6 +1228,8 @@ class Protocol(unittest.TestCase):
                 self.assertEqual([e["code"] for e in errors], ["slow"], events)
                 self.assertIn("did not answer within 60 seconds", errors[0]["cause"])
                 self.assertEqual(events[-1]["outcome"], "error", events)
+        self.assertEqual(driver.CALL_DEADLINE, 60)
+        self.assertEqual(driver.CHECK_DEADLINE, 60)
 
     def test_authentication_required_with_the_network_up_is_a_lost_login(self):
         # No network cause: the refusal stands, as before (test_reject_credentials).
