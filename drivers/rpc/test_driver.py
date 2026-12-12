@@ -2293,6 +2293,21 @@ class WakeSummaries(unittest.TestCase):
             self.assertTrue(backends.is_wake_or_peer_turn(SimpleNamespace(prompt=prompt)))
             self.assertFalse(backends.is_wake_or_peer_turn(SimpleNamespace(prompt=prompt, had_person_steer=True)))
 
+    def test_shared_unicode_cuts(self):
+        corpus = HERE.parents[1] / "tests" / "driver" / "wake_cases.json"
+        cuts = json.loads(corpus.read_text(encoding="utf-8"))["cuts"]
+        self.assertTrue(cuts)
+        for c in cuts:
+            with self.subTest(c=c):
+                text = c["prefix"] + c["unit"] * c["count"] + c.get("tail", "")
+                shown = text[:c["kept"]] + c["suffix"]
+                self.assertEqual(backends.woke([text]), "1 sub-agent finished:\n- " + shown)
+
+    def test_codex_envelope_has_no_ellipsis_and_uses_the_same_boundaries(self):
+        self.assertEqual(backends.sentence_cut("done\u00a0more", 6), "done")
+        self.assertEqual(backends.sentence_cut("a" * 65535 + "e\u0301", 65536), "a" * 65535)
+        self.assertEqual(backends.sentence_cut("no spaces remaining", 4), "no")
+
     def test_count_includes_hidden_results(self):
         lines = backends.woke(["Done. " + "x" * 400] + list(map(str, range(16)))).splitlines()
         self.assertEqual(len(lines), 17)

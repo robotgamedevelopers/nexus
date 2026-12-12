@@ -2830,17 +2830,48 @@ async def grok_idle(rpc, turn):
             return woke(list(done.values()))
 
 
-def sentence_cut(text, limit):
-    """`text` whole when it fits in `limit` characters; else its start within the limit, ended at the last sentence end
-    there (., ! or ? before a space or the end), else at the last word boundary, else at the limit: never mid-sentence
-    when a sentence ends in time (rough edge 5, 2026-12-08)."""
+_EXTEND = frozenset(point for lo, hi in WAKE["extend"] for point in range(lo, hi + 1))
+
+
+def _hard_end(text, end):
+    """Step back over wake.json's shared Unicode ranges. Pair regional indicators from the start of their run."""
+    first_ri, last_ri = WAKE["regional"]
+    while end > 0:
+        point = ord(text[end])
+        if ord(text[end - 1]) == WAKE["joiner"] or point in _EXTEND:
+            end -= 1
+            continue
+        if first_ri <= point <= last_ri:
+            first = end
+            while first > 0 and first_ri <= ord(text[first - 1]) <= last_ri:
+                first -= 1
+            if (end - first) % 2:
+                end -= 1
+                continue
+        break
+    return end
+
+
+def sentence_cut(text, limit, *, summary=False):
+    """Count Unicode code points. Only display summaries get an ellipsis, never the Codex result envelope."""
+    if limit <= 0:
+        return ""
     if len(text) <= limit:
         return text
-    for i in range(limit - 1, -1, -1):
-        if text[i] in ".!?" and (i + 1 == len(text) or text[i + 1].isspace()):
-            return text[:i + 1]
-    space = max(text.rfind(" ", 0, limit + 1), text.rfind("\n", 0, limit + 1))
-    return text[:space].rstrip() if space > 0 and text[:space].strip() else text[:limit]
+    room = limit - 2 if summary else limit
+    suffix = " …" if summary else ""
+    word = 0
+    for i in range(room, 0, -1):
+        if text[i] not in WAKE["space"] or text[i - 1] in WAKE["space"]:
+            continue
+        if text[i - 1] in ".!?":
+            return text[:i] + suffix
+        if not word:
+            word = i
+    if word:
+        return text[:word] + suffix
+    end = _hard_end(text, limit - 1 if summary else limit)
+    return text[:end] + ("…" if summary else "")
 
 
 def woke(results):
@@ -2850,7 +2881,7 @@ def woke(results):
     count = len(results)
     noun = WAKE["agents"]["one" if count == 1 else "many"]
     limit = WAKE["maxChars"]
-    lines = [r if len(r) <= limit else sentence_cut(r, limit - 2) + " …" for r in results[:WAKE["maxLines"]]]
+    lines = [sentence_cut(r, limit, summary=True) for r in results[:WAKE["maxLines"]]]
     return (f"{count} {noun}" + WAKE["finished"] + WAKE["intro"]
             + "\n".join(WAKE["bullet"] + line for line in lines))
 
