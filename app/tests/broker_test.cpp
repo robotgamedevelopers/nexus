@@ -1156,7 +1156,7 @@ void test_spot5_host_nova_bridge_real_mock_executables() {
     admin_emma.session_id = "sess-spot5-adm";
     const std::string sec_out = extract_text(
         call_tool_json(srv, admin_emma, 1, "nexus_secrets", R"({"action":"seat add","seat":"ada","publicKey":"age1ada"})"), is_err);
-    CHECK(!is_err && sec_out.find("BIN=nova-secrets AI=emma LEAK= ARGS=seat add ada age1ada") != std::string::npos);
+    CHECK(!is_err && sec_out == "Done.");  // fixed answer, as v1: nova-secrets' own output never crosses
     // seat list answers only its fixed shape (vault audit L1): the mock's line is not one, so "None.".
     const std::string seat_list_out = extract_text(
         call_tool_json(srv, admin_emma, 2, "nexus_secrets", R"({"action":"seat list"})"), is_err);
@@ -1222,6 +1222,72 @@ void test_l1_seat_list_answers_fixed_messages() {
     CHECK(out.find("/opt/nova") == std::string::npos);
 }
 
+
+// Vault audit follow-up: init, seat add, seat remove and grant answer v1's fixed messages (tools/secrets/mcp.go):
+// "Done." or "vault operation failed"; nova-secrets' stdout, stderr and a spawn error never cross.
+void test_secrets_admin_verbs_answer_fixed_messages() {
+    RecordingProcessRunner runner;
+    BrokerConfig cfg;
+    cfg.directory = sample_directory();
+    cfg.directory.nova_bin_dir = "/opt/nova/bin";
+    cfg.directory.enable_host_nova_bridge = true;
+    cfg.process_runner = &runner;
+    cfg.inherited_env = {"PATH=/usr/bin:/bin", "HOME=/tmp"};
+    McpServer srv(std::move(cfg));
+    CallerContext admin{"emma", "glenn", "mas-bandwidth", true, "sess-admin-fixed", false, {}, {}, ""};
+    bool is_err = false;
+    int id = 1;
+    const std::string pub = "age1" + std::string(58, 'q');
+    const std::vector<std::string> calls = {
+        R"({"action":"init"})",
+        R"({"action":"seat add","seat":"ada","publicKey":")" + pub + R"("})",
+        R"({"action":"seat remove","seat":"ada"})",
+        R"({"action":"grant","seat":"ada","publicKey":")" + pub + R"(","names":["API_KEY_DEMO"]})",
+    };
+    const std::string planted_path = "/Users/glenn/.config/nova-secrets/store";
+    const std::string planted_key = "AGE-SECRET-KEY-1QQQPLANTEDSENSITIVE";
+    auto clean = [&](const std::string& out) {
+        return out.find("PLANTED") == std::string::npos && out.find("/Users/glenn") == std::string::npos &&
+               out.find("/opt/nova") == std::string::npos && out.find("SECRETS ") == std::string::npos;
+    };
+    for (const std::string& call : calls) {
+        runner.next_output = CommandOutput{};
+        runner.next_output.exit_code = 0;
+        runner.next_output.stdout_text = "SECRETS INIT OK store=" + planted_path + "\nnext: " + planted_key + "\n";
+        runner.next_output.stderr_text = "recovery key " + planted_key + " at " + planted_path + "\n";
+        std::string out = extract_text(call_tool_json(srv, admin, id++, "nexus_secrets", call), is_err);
+        CHECK(!is_err);
+        CHECK(out == "Done.");
+        CHECK(clean(out));
+
+        runner.next_output.exit_code = 2;
+        runner.next_output.stderr_text = "SECRETS SEAT REFUSED reason=no-store: " + planted_path + " " + planted_key + "\n";
+        out = extract_text(call_tool_json(srv, admin, id++, "nexus_secrets", call), is_err);
+        CHECK(is_err);
+        CHECK(out.find("vault operation failed") != std::string::npos);
+        CHECK(clean(out));
+
+        runner.next_output = CommandOutput{};
+        runner.next_output.spawn_error = "exec /opt/nova/bin/nova-secrets: " + planted_key;
+        out = extract_text(call_tool_json(srv, admin, id++, "nexus_secrets", call), is_err);
+        CHECK(is_err);
+        CHECK(out.find("vault operation failed") != std::string::npos);
+        CHECK(clean(out));
+    }
+
+    // v1's checks before running: the owner seat is never removed; grant needs 1..64 names and an age public key.
+    const std::size_t ran = runner.specs.size();
+    runner.next_output = CommandOutput{};
+    runner.next_output.exit_code = 0;
+    for (const std::string& call : {std::string(R"({"action":"seat remove","seat":"Owner"})"),
+                                    std::string(R"({"action":"grant","seat":"ada","publicKey":"age1short","names":["API_KEY_DEMO"]})"),
+                                    R"({"action":"grant","seat":"ada","publicKey":")" + pub + R"(","names":[]})"}) {
+        const std::string out = extract_text(call_tool_json(srv, admin, id++, "nexus_secrets", call), is_err);
+        CHECK(is_err);
+        CHECK(out.find("vault operation failed") != std::string::npos);
+    }
+    CHECK(runner.specs.size() == ran);
+}
 
 void test_h7_ssh_copy_local_path_confinement() {
 #if !defined(_WIN32)
@@ -2542,6 +2608,7 @@ int main() {
     test_f10_f11_live_pq_tls_toctou_imap_quoting_and_smtp_dot_stuffing();
     test_spot5_host_nova_bridge_real_mock_executables();
     test_l1_seat_list_answers_fixed_messages();
+    test_secrets_admin_verbs_answer_fixed_messages();
     test_h7_ssh_copy_local_path_confinement();
     test_h7_ssh_copy_middle_component_symlink_race();
     test_h7_ssh_copy_per_ai_root_and_deny_floor();
