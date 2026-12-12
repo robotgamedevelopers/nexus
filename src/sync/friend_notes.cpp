@@ -38,6 +38,26 @@ std::string back(std::uint64_t resetAt) {
     return resetAt == 0 ? "no reset time known" : "back " + utc(resetAt * 1000);
 }
 
+// A driver-down reason may end in the hub's parenthesized credit suffix, the zero-window
+// text, or a prior limit with its reset. Keep the outage reason when the credit kind is muted.
+// Require a separator before the zero, so a different percentage such as 10% stays intact.
+std::string outageDetail(std::string_view detail) {
+    for (const auto marker : {"0% credits left", "out of credits"}) {
+        for (auto pos = detail.find(marker); pos != detail.npos; pos = detail.find(marker, pos + 1)) {
+            if (pos != 0 && std::string_view(" (:;,").find(detail[pos - 1]) == detail.npos) continue;
+            const auto end = detail.substr(0, pos).find_last_not_of(" (:;,");
+            detail = end == detail.npos ? std::string_view{} : detail.substr(0, end + 1);
+            break;
+        }
+    }
+    return std::string(detail);
+}
+
+std::string dutyLine(const FriendStatus& f, std::string_view dutyText = {}) {
+    return displayAiName(f.name) + " is " + (dutyText.empty() ? std::string("off duty") : std::string(dutyText)) +
+        "; " + childrenCountText(f.children.size()) + ".";
+}
+
 // A friend going offline (driver down, signed out, off duty), coming back, or restarted to recover it: the changes
 // that repeat when it goes down again and again.
 bool offline(const FriendEvent& e) { return e.kind == NoteKind::SessionBroke || e.kind == NoteKind::OffDuty; }
@@ -86,12 +106,13 @@ std::string outagesLine(const std::vector<FriendEvent>& events, const std::strin
                 (restarts == 1 ? " time" : " times") + ", so its background work may be gone";
     else if (restarts != 0)
         line += " to recover it, so its background work may be gone";
-    if (current && (friendDownOrSignedOut(*current) || current->offDuty || current->outOfCredits))
-        line += "; offline now (" + (!current->offline.empty() ? current->offline
-                                     : current->offDuty        ? std::string("off duty")
-                                     : current->outOfCredits   ? std::string("out of credits")
-                                                               : std::string("driver down")) + ")";
-    else if (current)
+    if (current && (friendDownOrSignedOut(*current) || current->offDuty || current->outOfCredits)) {
+        const auto detail = outageDetail(current->offline);
+        line += "; offline now";
+        if (!detail.empty()) line += " (" + detail + ")";
+        else if (current->offDuty) line += " (off duty)";
+        else if (current->state == "down") line += " (driver down)";
+    } else if (current)
         line += "; online now";
     return line + ".";
 }
@@ -148,17 +169,14 @@ std::string friendUnavailableLine(const FriendStatus& f, std::string_view dutyTe
             back(f.resetAt) + ".";
     }
     if (visible(NoteKind::SessionBroke) && f.state == "down") {
-        auto detail = f.offline;
-        if (!credits && detail.ends_with(kDownCreditSuffix)) detail.resize(detail.size() - kDownCreditSuffix.size());
+        const auto detail = credits ? f.offline : outageDetail(f.offline);
         return name + " offline (driver down); " + kids + (detail.empty() ? "" : " (" + detail + ")") + ".";
     }
     if (visible(NoteKind::SessionBroke) && friendSignedOut(f)) {
         return name + " offline (" + f.offline + "); " + kids + ".";
     }
     if (credits && friendZeroCredits(f)) return meterLine(f);
-    if (!watcherMuted && f.offDuty) {
-        return name + " is " + (dutyText.empty() ? std::string("off duty") : std::string(dutyText)) + "; " + kids + ".";
-    }
+    if (!watcherMuted && f.offDuty) return dutyLine(f, dutyText);
     if (visible(NoteKind::Blocked) && f.blocked) {
         return name + " is waiting on a prompt; " + kids + ".";
     }
@@ -212,12 +230,14 @@ std::vector<FriendEvent> FriendNotes::changes(const std::vector<FriendStatus>& b
             out.back().flip = true;
         }
         if (!friendDownOrSignedOut(*was) && friendDownOrSignedOut(now)) {
-            say(NoteKind::SessionBroke, a, friendUnavailableLine(now));
+            // Each event says only its own reason. The recipient may have muted the simultaneous credit event.
+            say(NoteKind::SessionBroke, a, friendUnavailableLine(now, {}, bit(NoteKind::Credits)));
             out.back().immediate = true;
-            out.back().cause = now.offline.empty() ? now.state == "down" ? "driver down" : "signed out" : now.offline;
+            out.back().cause = outageDetail(now.offline);
+            if (out.back().cause.empty()) out.back().cause = now.state == "down" ? "driver down" : "signed out";
         }
         if (!was->offDuty && now.offDuty) {
-            say(NoteKind::OffDuty, a, friendUnavailableLine(now));
+            say(NoteKind::OffDuty, a, dutyLine(now));
             out.back().immediate = true;
             out.back().cause = "off duty";
         }
@@ -312,10 +332,14 @@ void FriendNotes::observe(std::uint64_t now, const std::vector<FriendStatus>& af
     });
     for (const auto& event : events) {
         if (event.kind == NoteKind::AiRemoved) forget(event.about);
+        // Lookups are soft news only for collaborators who depend on this AI. A turn's
+        // refusal remains visible to every watcher who has credits enabled.
+        const auto* credit = event.kind == NoteKind::Credits ? named(after, event.about) : nullptr;
         for (const auto& f : after) {
             const auto& to = f.name;
             if (to == event.about && event.kind != NoteKind::Delivery) continue;   // never to the AI it is about
             if (!event.only.empty() && to != event.only) continue;
+            if (credit && credit->lookupOnly && (!reliesOn || !reliesOn(to, event.about))) continue;
             const bool muted = off && (off(to) & bit(event.kind)) != 0;
             const bool reliedHardOffline =
                 (event.kind == NoteKind::SessionBroke || event.kind == NoteKind::OffDuty ||

@@ -493,6 +493,15 @@ void hub_watchers_only_get_unmuted_hard_reasons() {
 // Live pushes use the same distinction as the ledger. A switch lookup reaches a collaborator, but
 // an unrelated watcher hears only the real refusal. A simultaneous outage has its own kind and text.
 void live_credit_notes_follow_reliance() {
+    // The actual hub, with no declarations or mail between these two AIs.
+    World w;
+    CHECK(w.to(1, "two"));
+    CHECK(w.hub.usageLooked("two", UsageReading{40, -1, 100, false, kReset}));
+    CHECK(w.hub.ledgerView(2).unavailable.empty());
+    w.hub.reportLimit("two", kReset);
+    const auto unavailable = w.hub.ledgerView(2).unavailable;
+    CHECK(unavailable.size() == 1 && unavailable.front().find("offline for credits") != std::string::npos);
+
     FriendStatus ada, bea, cy, dee;
     ada.name = "ada";
     ada.state = "idle";
@@ -525,10 +534,12 @@ void live_credit_notes_follow_reliance() {
     CHECK(message("cy", kNow + 2).find("offline for credits") != std::string::npos);
     CHECK(!notes.held().contains("dee"));
     ada.state = "down";
+    ada.offDuty = true;
     ada.offline = "driver down: stopped (0% credits left)";
     observe(kNow + 3);
     const auto down = message("dee", kNow + 3);
     CHECK(down.find("stopped") != std::string::npos && down.find("credits") == std::string::npos);
+    CHECK(down.find("off duty") != std::string::npos);
     for (const char* suffix : {" (0% credits left)", ": 0% credits left (7d 0% left)", " (out of credits)"}) {
         ada.offline = std::string("driver down: stopped") + suffix;
         const auto line = friendUnavailableLine(ada, {}, bit(NoteKind::Credits));
