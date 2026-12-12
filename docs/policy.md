@@ -557,7 +557,7 @@ the same keys once and, on a refusal, says so and uses the built-in values. Time
 | Key | Default | Range | What it is |
 |---|---|---|---|
 | `new_limit_ms` | 30000 | 1000 to 3600000 | `nexus-server new`'s last-resort wait for a server to start and answer |
-| `probe_ms` | 20000 | 1000 to 600000 | the longest an AI's health check (a driver started with `--check`) may take before the AI shows not ready |
+| `probe_ms` | 20000 | 1000 to 600000 | the longest an AI's health check (a driver started with `--check`) may take before it is stopped and the AI shows unknown (a timeout is no verdict) |
 | `probes_at_once` | 3 | 1 to 32 | how many health checks run at once |
 | `not_ready_recheck_ms` | 30000 | 1000 to 86400000 | how often an AI shown not ready is checked again |
 | `ready_recheck_ms` | 900000 | 1000 to 86400000 | how often an AI shown ready is checked again |
