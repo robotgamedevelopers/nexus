@@ -16,9 +16,17 @@
 # toolchain  The components of the minimal profile for $Target (rustc, rust-std, cargo; rust-mingw is for the GNU
 #            targets only), each a .tar.gz from static.rust-lang.org/dist checked against its sha256 here, unpacked
 #            and merged into one directory and linked into rustup as the custom toolchain $ToolchainName. rustup never
-#            downloads a toolchain. The directory's name carries a hash of the pins, and a stamp holding the pins is
-#            written last: a run that finds the stamp does nothing more (the cache, by hash), and a change of pins is
-#            a new directory.
+#            downloads a toolchain. The directory's name carries a hash of the pins, so a change of pins is a new
+#            directory.
+# every run  PR jobs and trusted jobs run as one user on captain today, so nothing a job can write is trusted from
+#            an earlier job: no stamp says "done". Every run lists the toolchain directory's files with their sha256s
+#            (the file list, one "<sha256>  <path>" line per file, sorted) and checks the list's own sha256 against
+#            $ToolchainFilesSha256, pinned here for these pins: a changed, added or removed file, a swapped directory
+#            or a forged list all differ. The install unpacks again from the checked tarballs (and fails loud if the
+#            result does not match either); -CheckOnly fails loud. The list a run wrote is kept in the directory
+#            (.nexus-files.sha256) only to name the files that differ. A warm run hashes 146 files, 575 MB: 0.49 s
+#            on a fleet bench (amd-2, Linux, pwsh 7.7.1, files in the page cache). The same goes for rustup.exe and
+#            its proxies, and rustup's link is checked to name this directory.
 #
 # Why components rather than a pinned channel manifest handed to rustup: rustup fetches the manifest itself, and the
 # only ways to make it install from a checked copy are a file:// mirror of static.rust-lang.org (which must hold
@@ -57,6 +65,11 @@ $ChannelManifestSha256 = 'a7c8774a5fd8441c997d94c029776cbc5eb111e9d72ab5d256fa69
 $RustVersion = '1.98.1'
 $Target = 'x86_64-pc-windows-msvc'
 $ToolchainName = "nexus-$RustVersion-$Target"
+# The sha256 of the file list (Get-ToolchainFileList) of the directory these components unpack to: worked out by
+# unpacking the checked tarballs with this script (2026-12-12), and equal to the same list of rustup's own install of
+# 1.98.1 on captain, less rustup's bookkeeping files (made with sha256sum and LC_ALL=C sort in WSL). A change of $Components needs this worked out again: the install
+# fails, naming the list's sha256, until it is.
+$ToolchainFilesSha256 = '953de93fba03b81c9f7e681d43374538ecde8674aa4880960590f3b30fa138c7'
 $Components = @(
   @{ Name = 'rustc'; Url = 'https://static.rust-lang.org/dist/2026-09-03/rustc-1.98.1-x86_64-pc-windows-msvc.tar.gz'; Sha256 = '526753d3501852ece15a7d06f8ab399b1b86ca81eb7be153802dfd9342f92986' },
   @{ Name = 'rust-std'; Url = 'https://static.rust-lang.org/dist/2026-09-03/rust-std-1.98.1-x86_64-pc-windows-msvc.tar.gz'; Sha256 = '76a8e6b6e59d54a50d7b431de4ea965fb572a6e53e89a3f7e5ee9231bdb9e0c7' },
@@ -132,24 +145,63 @@ function Assert-Rustup([string]$CargoHome, [string]$Sha256, [string]$Url, [strin
   return $true
 }
 
-# The text of the stamp a finished toolchain directory holds: one line per component, its name, sha256 and URL.
-function Get-ToolchainStamp([object[]]$Pins) { ($Pins | ForEach-Object { "$($_.Name) $($_.Sha256) $($_.Url)" }) -join "`n" }
+# The text the directory's name is hashed from: one line per component, its name, sha256 and URL.
+function Get-PinsText([object[]]$Pins) { ($Pins | ForEach-Object { "$($_.Name) $($_.Sha256) $($_.Url)" }) -join "`n" }
+
+function Get-TextSha256([string]$Text) {
+  $bytes = [System.Text.Encoding]::UTF8.GetBytes($Text)
+  [System.BitConverter]::ToString([System.Security.Cryptography.SHA256]::Create().ComputeHash($bytes)).Replace('-', '').ToLower()
+}
 
 # The toolchain's directory under $Base, named by a hash of the pins.
 function Get-ToolchainDir([string]$Base, [string]$Name, [object[]]$Pins) {
-  $bytes = [System.Text.Encoding]::UTF8.GetBytes((Get-ToolchainStamp $Pins))
-  $hash = [System.BitConverter]::ToString([System.Security.Cryptography.SHA256]::Create().ComputeHash($bytes)).Replace('-', '').ToLower()
-  Join-Path $Base "$Name-$($hash.Substring(0, 16))"
+  Join-Path $Base "$Name-$((Get-TextSha256 (Get-PinsText $Pins)).Substring(0, 16))"
 }
 
-# The toolchain unpacked from the pinned tarballs into $Dir, unless its stamp says it is there already. Each tarball
-# (fetched with Save-Verified into $Work) is a rust-installer package: <package>/components lists its components, and
-# each component's files are under <package>/<component>/, as install.sh would copy them into the prefix (its
-# manifest.in left out). They are merged into $Dir.partial, the stamp written, and the directory renamed into place.
-function Install-PinnedToolchain([string]$Dir, [object[]]$Pins, [string]$Work, [scriptblock]$Fetch) {
-  $stampFile = Join-Path $Dir '.nexus-pinned'
-  $stamp = Get-ToolchainStamp $Pins
-  if ((Test-Path -LiteralPath $stampFile) -and (Get-Content -Raw -LiteralPath $stampFile) -eq $stamp) { return $false }
+$FileListName = '.nexus-files.sha256'
+
+# Every file under $Dir (hidden ones too; the kept list itself left out) as "<sha256>  <path>" lines, the path
+# relative with / separators, sorted ordinally, each ending in a newline. A directory link inside is not followed, so
+# what it hides is missing from the list.
+function Get-ToolchainFileList([string]$Dir) {
+  $lines = [System.Collections.Generic.List[string]]::new()
+  foreach ($f in Get-ChildItem -LiteralPath $Dir -Recurse -File -Force) {
+    $relative = [System.IO.Path]::GetRelativePath($Dir, $f.FullName).Replace('\', '/')
+    if ($relative -eq $FileListName) { continue }
+    $lines.Add("$(Get-Sha256 $f.FullName)  $relative")
+  }
+  $sorted = $lines.ToArray()
+  [System.Array]::Sort($sorted, [System.StringComparer]::Ordinal)
+  -join ($sorted | ForEach-Object { "$_`n" })
+}
+
+# '' when $Dir's files are those of the pinned file list, else why not (with the files that differ from the list the
+# directory keeps, when it keeps one).
+function Test-ToolchainDir([string]$Dir, [string]$FilesSha256) {
+  if (-not (Test-Path -LiteralPath $Dir -PathType Container)) { return "there is no $Dir" }
+  $list = Get-ToolchainFileList $Dir
+  $got = Get-TextSha256 $list
+  if ($got -eq $FilesSha256) { return '' }
+  $why = "the files in $Dir list to sha256 $got, and the pin is $FilesSha256"
+  $kept = Join-Path $Dir $FileListName
+  if (Test-Path -LiteralPath $kept) {
+    $was = @((Get-Content -Raw -LiteralPath $kept) -split "`n" | Where-Object { $_ })
+    $now = @($list -split "`n" | Where-Object { $_ })
+    $diff = @(Compare-Object -ReferenceObject $was -DifferenceObject $now -ErrorAction SilentlyContinue | Select-Object -First 5 | ForEach-Object { "$(if ($_.SideIndicator -eq '=>') { 'now' } else { 'was' }) $($_.InputObject)" })
+    if ($diff.Count) { $why += "; " + ($diff -join '; ') }
+  }
+  return $why
+}
+
+# The toolchain unpacked from the pinned tarballs into $Dir, unless every file there is already as pinned. Each
+# tarball (fetched with Save-Verified into $Work) is a rust-installer package: <package>/components lists its
+# components, and each component's files are under <package>/<component>/, as install.sh would copy them into the
+# prefix (its manifest.in left out). They are merged into $Dir.partial, whose file list must hash to $FilesSha256,
+# and the directory is renamed into place. Returns $true when it unpacked.
+function Install-PinnedToolchain([string]$Dir, [object[]]$Pins, [string]$FilesSha256, [string]$Work, [scriptblock]$Fetch) {
+  $why = Test-ToolchainDir $Dir $FilesSha256
+  if (-not $why) { return $false }
+  Write-Host "Rust is unpacked again from the pinned tarballs: $why"
   $partial = "$Dir.partial"
   foreach ($d in @($Dir, $partial, $Work)) { if (Test-Path -LiteralPath $d) { Remove-Item -Recurse -Force -LiteralPath $d } }
   New-Item -ItemType Directory -Force -Path $partial, $Work | Out-Null
@@ -164,9 +216,9 @@ function Install-PinnedToolchain([string]$Dir, [object[]]$Pins, [string]$Work, [
       Remove-Item -Force -LiteralPath $archive
       $package = @(Get-ChildItem -LiteralPath $unpacked -Directory)
       if ($package.Count -ne 1) { throw "$($pin.Url) does not hold one package directory" }
-      $list = Join-Path $package[0].FullName 'components'
-      if (-not (Test-Path -LiteralPath $list)) { throw "$($pin.Url) has no components list" }
-      $names = @(Get-Content -LiteralPath $list | Where-Object { $_.Trim() })
+      $components = Join-Path $package[0].FullName 'components'
+      if (-not (Test-Path -LiteralPath $components)) { throw "$($pin.Url) has no components list" }
+      $names = @(Get-Content -LiteralPath $components | Where-Object { $_.Trim() })
       if ($names.Count -eq 0) { throw "$($pin.Url) lists no components" }
       foreach ($component in $names) {
         if ($component -notmatch '^[A-Za-z0-9_.-]+$') { throw "$($pin.Url) lists a component named '$component'" }
@@ -182,7 +234,10 @@ function Install-PinnedToolchain([string]$Dir, [object[]]$Pins, [string]$Work, [
       }
       Remove-Item -Recurse -Force -LiteralPath $unpacked
     }
-    Set-Content -NoNewline -LiteralPath (Join-Path $partial '.nexus-pinned') -Value $stamp
+    $list = Get-ToolchainFileList $partial
+    $got = Get-TextSha256 $list
+    if ($got -ne $FilesSha256) { throw "Rust unpacked from the pinned tarballs lists to sha256 $got, and the pin (`$ToolchainFilesSha256) is $FilesSha256" }
+    Set-Content -NoNewline -LiteralPath (Join-Path $partial $FileListName) -Value $list
     Rename-Item -LiteralPath $partial -NewName (Split-Path -Leaf $Dir)
   } finally {
     foreach ($d in @($partial, $Work)) { if (Test-Path -LiteralPath $d) { Remove-Item -Recurse -Force -LiteralPath $d } }
@@ -206,10 +261,7 @@ function Invoke-SelfTest {
   function Throws([scriptblock]$Block, [string]$Like) {
     try { $null = & $Block; return $false } catch { return ($_.Exception.Message -like $Like) }
   }
-  function Sha([string]$Text) {
-    $bytes = [System.Text.Encoding]::UTF8.GetBytes($Text)
-    [System.BitConverter]::ToString([System.Security.Cryptography.SHA256]::Create().ComputeHash($bytes)).Replace('-', '').ToLower()
-  }
+  function Sha([string]$Text) { Get-TextSha256 $Text }
   $script:ran = 0
   $script:failed = 0
   try {
@@ -319,32 +371,59 @@ function Invoke-SelfTest {
       $pins += @{ Name = $p.Name; Url = $url; Sha256 = (Get-Sha256 $tgz); Path = $tgz }
     }
     $fetchFile = { param($u, $o) $script:fetches++; $pin = $pins | Where-Object { $_.Url -eq $u }; if (-not $pin) { throw "fake curl: 404 $u" }; Copy-Item -LiteralPath $pin.Path -Destination $o }
+    # The file list the two packages unpack to, written out by hand from the planted files (manifest.in left out).
+    $lines = [string[]]@("$(Sha 'rustc')  bin/rustc.exe", "$(Sha 'a')  lib/rustlib/x/lib/a.rlib", "$(Sha 'std')  lib/rustlib/x/lib/std.rlib")
+    [System.Array]::Sort($lines, [System.StringComparer]::Ordinal)
+    $want = -join ($lines | ForEach-Object { "$_`n" })
+    $filesPin = Sha $want
     $tc = Join-Path $base 'rust'
     $dir = Get-ToolchainDir $tc 'nexus-9.9.9-t' $pins
     $work = Join-Path $base 'work'
     $script:fetches = 0
-    $did = Install-PinnedToolchain $dir $pins $work $fetchFile
+    $did = Install-PinnedToolchain $dir $pins $filesPin $work $fetchFile
     Check 'Install-PinnedToolchain merges each package''s components into one directory' ($did -and
       (Get-Content -Raw (Join-Path $dir 'bin/rustc.exe')) -eq 'rustc' -and
       (Get-Content -Raw (Join-Path $dir 'lib/rustlib/x/lib/a.rlib')) -eq 'a' -and
       (Get-Content -Raw (Join-Path $dir 'lib/rustlib/x/lib/std.rlib')) -eq 'std')
     Check 'Install-PinnedToolchain leaves out manifest.in and its work directories' (-not (Test-Path (Join-Path $dir 'manifest.in')) -and -not (Test-Path "$dir.partial") -and -not (Test-Path $work))
+    Check 'the file list is the one written out by hand, and kept in the directory' ((Get-ToolchainFileList $dir) -eq $want -and (Get-Content -Raw (Join-Path $dir $FileListName)) -eq $want)
     $script:fetches = 0
-    $did = Install-PinnedToolchain $dir $pins $work $fetchFile
-    Check 'Install-PinnedToolchain does nothing when the stamp holds the same pins' (-not $did -and $script:fetches -eq 0)
+    $did = Install-PinnedToolchain $dir $pins $filesPin $work $fetchFile
+    Check 'Install-PinnedToolchain does nothing when every file is as pinned' (-not $did -and $script:fetches -eq 0 -and -not (Test-ToolchainDir $dir $filesPin))
     Check 'a change of pins is another directory' ((Get-ToolchainDir $tc 'nexus-9.9.9-t' @($pins[0])) -ne $dir)
+
+    # Tampering between runs, as a job sharing the runner's user could: each is found, and the install repairs it.
+    $rustcFile = Join-Path $dir 'bin/rustc.exe'
+    $tampers = @(
+      @{ What = 'a changed file'; Do = { [System.IO.File]::WriteAllText($rustcFile, 'a swapped rustc') } },
+      @{ What = 'an added file'; Do = { [System.IO.File]::WriteAllText((Join-Path $dir 'bin/version.dll'), 'planted beside rustc') } },
+      @{ What = 'a removed file'; Do = { Remove-Item -Force (Join-Path $dir 'lib/rustlib/x/lib/a.rlib') } },
+      @{ What = 'a hidden added file'; Do = { [System.IO.File]::WriteAllText((Join-Path $dir 'bin/.hidden'), 'x') } },
+      @{ What = 'a changed file with a forged file list'; Do = {
+          [System.IO.File]::WriteAllText($rustcFile, 'a swapped rustc')
+          Set-Content -NoNewline -LiteralPath (Join-Path $dir $FileListName) -Value (Get-ToolchainFileList $dir) } },
+      @{ What = 'the file list deleted'; Do = { Remove-Item -Force (Join-Path $dir $FileListName); [System.IO.File]::WriteAllText($rustcFile, 'a swapped rustc') } },
+      @{ What = 'the directory gone'; Do = { Remove-Item -Recurse -Force $dir } }
+    )
+    foreach ($t in $tampers) {
+      & $t.Do
+      Check "Test-ToolchainDir finds $($t.What)" ([bool](Test-ToolchainDir $dir $filesPin))
+      $did = Install-PinnedToolchain $dir $pins $filesPin $work $fetchFile
+      Check "Install-PinnedToolchain repairs $($t.What)" ($did -and -not (Test-ToolchainDir $dir $filesPin) -and (Get-Content -Raw $rustcFile) -eq 'rustc' -and -not (Test-Path (Join-Path $dir 'bin/version.dll')))
+    }
+    [System.IO.File]::WriteAllText($rustcFile, 'a swapped rustc')
+    Check 'the reason names the file that differs' ((Test-ToolchainDir $dir $filesPin) -like '*bin/rustc.exe*')
+    $null = Install-PinnedToolchain $dir $pins $filesPin $work $fetchFile
+
+    Check 'Install-PinnedToolchain fails loud when the unpacked files are not the pinned list' (Throws { Install-PinnedToolchain $dir $pins (Sha 'another list') $work $fetchFile } '*lists to sha256*')
+    Check 'Install-PinnedToolchain leaves no directory after the list does not match' (-not (Test-Path $dir) -and -not (Test-Path "$dir.partial") -and -not (Test-Path $work))
 
     $evil = @($pins[0], @{ Name = 'rust-std'; Url = $pins[1].Url; Sha256 = (Sha 'not this tarball'); Path = $pins[1].Path })
     $evilDir = Get-ToolchainDir $tc 'nexus-9.9.9-t' $evil
-    Check 'Install-PinnedToolchain fails loud on a tarball whose sha256 is not the pin' (Throws { Install-PinnedToolchain $evilDir $evil $work $fetchFile } '*the pin is*')
-    Check 'Install-PinnedToolchain leaves no directory and no stamp after a mismatch' (-not (Test-Path $evilDir) -and -not (Test-Path "$evilDir.partial") -and -not (Test-Path $work))
+    Check 'Install-PinnedToolchain fails loud on a tarball whose sha256 is not the pin' (Throws { Install-PinnedToolchain $evilDir $evil $filesPin $work $fetchFile } '*the pin is*')
+    Check 'Install-PinnedToolchain leaves no directory after a tarball mismatch' (-not (Test-Path $evilDir) -and -not (Test-Path "$evilDir.partial") -and -not (Test-Path $work))
 
-    Remove-Item -Force (Join-Path $dir '.nexus-pinned')
-    [System.IO.File]::WriteAllText((Join-Path $dir 'bin/rustc.exe'), 'left from a cut-short run')
-    $did = Install-PinnedToolchain $dir $pins $work $fetchFile
-    Check 'Install-PinnedToolchain starts a directory with no stamp again' ($did -and (Get-Content -Raw (Join-Path $dir 'bin/rustc.exe')) -eq 'rustc')
-
-    Check 'the pinned component hashes are sha256s' (@($Components | Where-Object { $_.Sha256 -notmatch '^[0-9a-f]{64}$' }).Count -eq 0 -and $RustupInitSha256 -match '^[0-9a-f]{64}$')
+    Check 'the pinned component hashes are sha256s' (@($Components | Where-Object { $_.Sha256 -notmatch '^[0-9a-f]{64}$' }).Count -eq 0 -and $RustupInitSha256 -match '^[0-9a-f]{64}$' -and $ToolchainFilesSha256 -match '^[0-9a-f]{64}$')
   } finally {
     Remove-Item -Recurse -Force $base -ErrorAction SilentlyContinue
   }
@@ -372,10 +451,8 @@ function Get-LinkTarget {
 if ($CheckOnly) {
   $bad = Get-RustupMismatches $cargoHome $RustupInitSha256
   if ($bad.Count -ne 0) { throw "rustup in $cargoHome is not the pinned rustup-init $RustupVersion ($($bad -join '; '))" }
-  $stampFile = Join-Path $dir '.nexus-pinned'
-  if (-not (Test-Path -LiteralPath $stampFile) -or (Get-Content -Raw -LiteralPath $stampFile) -ne (Get-ToolchainStamp $Components)) {
-    throw "no pinned Rust $RustVersion at $dir"
-  }
+  $why = Test-ToolchainDir $dir $ToolchainFilesSha256
+  if ($why) { throw "Rust $RustVersion is not as pinned: $why" }
   $target = Get-LinkTarget
   if ($target -ne [System.IO.Path]::GetFullPath($dir)) { throw "rustup's $ToolchainName links to '$target', not $dir" }
   & $rustup run $ToolchainName cargo --version | Out-Host
@@ -395,7 +472,7 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "rustup-init exited $LASTEXITCODE" }
   }
   $null = Assert-Rustup $cargoHome $RustupInitSha256 $RustupInitUrl "$Root\tools\rustup-init-$Runner.exe" $fetch $runInit
-  if (Install-PinnedToolchain $dir $Components "$Root\tools\rust-$Runner" $fetch) { Write-Host "Rust $RustVersion unpacked into $dir from the pinned tarballs" }
+  if (Install-PinnedToolchain $dir $Components $ToolchainFilesSha256 "$Root\tools\rust-$Runner" $fetch) { Write-Host "Rust $RustVersion unpacked into $dir from the pinned tarballs" }
   # The link is made again when it names another directory.
   if ((Get-LinkTarget) -ne [System.IO.Path]::GetFullPath($dir)) {
     & $rustup toolchain uninstall $ToolchainName *> $null
