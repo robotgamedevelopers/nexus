@@ -117,7 +117,7 @@ function Assert-Rustup([string]$CargoHome, [string]$Sha256, [string]$Url, [strin
   Save-Verified $Url $Sha256 $InitPath $Fetch
   try {
     foreach ($name in @('rustup') + $RustupProxies) {
-      Remove-Item -Force -LiteralPath (Join-Path $CargoHome "bin\$name.exe") -ErrorAction SilentlyContinue
+      Remove-Item -Force -LiteralPath (Join-Path (Join-Path $CargoHome 'bin') "$name.exe") -ErrorAction SilentlyContinue
     }
     & $RunInit $InitPath | Out-Host
   } finally {
@@ -280,6 +280,11 @@ function Invoke-SelfTest {
     Check 'Assert-Rustup never runs an installer that did not verify' ($script:inits -eq 0 -and -not (Test-Path $initPath))
     Check 'Assert-Rustup leaves the old rustup in place when the installer does not verify' ((Get-Content -Raw (Join-Path $bin 'rustup.exe')) -eq 'old unpinned rustup')
     $served['https://x/rustup-init.exe'] = $initBytes
+
+    $rustupOnlyInit = { param($p) Copy-Item -Force -LiteralPath $p -Destination (Join-Path $bin 'rustup.exe') }
+    Plant 'old unpinned rustup' @{ cargo = 'old unpinned rustup' }
+    $installed = Assert-Rustup $cargo $initSha 'https://x/rustup-init.exe' $initPath $fetch $rustupOnlyInit
+    Check 'Assert-Rustup removes the old proxies before it installs' ($installed -and -not (Test-Path (Join-Path $bin 'cargo.exe')))
 
     $brokenInit = { param($p) [System.IO.File]::WriteAllText((Join-Path $bin 'rustup.exe'), 'not what was verified') }
     Plant 'old unpinned rustup' @{}
