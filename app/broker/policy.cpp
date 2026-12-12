@@ -1041,8 +1041,9 @@ bool resolve_ssh_keys(const CallerContext& caller, std::vector<std::string>& out
     out_keys.clear();
     why.clear();
     if (!caller.is_valid()) { why = "CREDENTIAL REFUSED: invalid server caller identity"; return false; }
-    // The key names come from the seat slug only, by the rule app/edges shares (common/seat_key.h, audit r2
-    // identity B): no case or punctuation folding, so no seat name reaches another seat's key.
+    // The key names come from the seat slug only, by the rule app/edges, vault and users share (common/seat_key.h,
+    // audit r2 identity B): names outside it get none, and seats whose tags are equal are refused at creation, so no
+    // seat name reaches another seat's key.
     std::string tag;
     if (const char* reason = seat_key::tag(caller.ai_name, tag)) {
         why = std::string("CREDENTIAL REFUSED: no ssh key for this seat name: ") + reason;

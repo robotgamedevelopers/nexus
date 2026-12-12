@@ -35,6 +35,8 @@ add_library(nexus_app_users STATIC
     backend.cpp
 )
 target_include_directories(nexus_app_users PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+# app/common: header-only helpers shared with the broker, edges and vault (the seat key rule).
+target_include_directories(nexus_app_users PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/..)
 target_link_libraries(nexus_app_users PUBLIC nexus_app_wall)
 target_compile_options(nexus_app_users PRIVATE ${users_warnings})
 

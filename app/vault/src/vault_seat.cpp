@@ -23,6 +23,32 @@ bool is_mas_key_name(std::string_view key_name) {
     return key_name.size() > 4 && key_name.substr(key_name.size() - 4) == "_MAS";
 }
 
+// The AI names of every seat but `seat`, for seat_key::refusal_among.
+std::vector<std::string> other_ai_names(const std::map<std::string, SeatRecord, std::less<>>& seats,
+                                        std::string_view seat) {
+    std::vector<std::string> out;
+    for (const auto& [name, rec] : seats) {
+        if (name != seat) out.push_back(rec.ai_name);
+    }
+    return out;
+}
+
+// Refuses a new seat whose AI's key tag is another seat's (common/seat_key.h, audit r2 identity B): ID_<TAG> folds
+// '-' and '_', so patrick-ai beside patrick_ai would share a key name. A name outside the slug rule gets no keys at
+// all (mint refuses it), so it is not refused here.
+Status refuse_key_tag_clash(const std::map<std::string, SeatRecord, std::less<>>& seats, std::string_view seat,
+                            std::string_view ai_name) {
+    std::string tag;
+    if (seat_key::tag(ai_name, tag) != nullptr) return Status::success();
+    std::string clash;
+    if (const char* why = seat_key::refusal_among(ai_name, other_ai_names(seats, seat), &clash)) {
+        return Status::fail(ErrorCode::duplicate_seat,
+                            "AI '" + std::string(ai_name) + "' refused: " + why + " (AI '" + clash + "')",
+                            std::string(seat), {}, {}, "name the AI so its key tag differs from AI '" + clash + "'");
+    }
+    return Status::success();
+}
+
 } // namespace
 
 VaultStore::VaultStore(std::string root_dir) : root_dir_(std::move(root_dir)) {}
@@ -313,6 +339,7 @@ Status VaultStore::register_seat(std::string_view seat, std::string_view ai_name
         return Status::fail(ErrorCode::duplicate_seat, "seat already registered: " + std::string(seat),
                             std::string(seat));
     }
+    if (Status ts = refuse_key_tag_clash(seats_, seat, ai_name); !ts.ok()) return ts;
     for (const auto& [existing_seat, rec] : seats_) {
         if (rec.ai_name == ai_name) {
             return Status::fail(ErrorCode::duplicate_seat,
@@ -356,6 +383,7 @@ Status VaultStore::create_seat_identity(std::string_view seat, std::string_view 
         return Status::fail(ErrorCode::duplicate_seat, "seat already registered: " + std::string(seat),
                             std::string(seat));
     }
+    if (Status ts = refuse_key_tag_clash(seats_, seat, ai_name); !ts.ok()) return ts;
     for (const auto& [existing_seat, rec] : seats_) {
         if (rec.ai_name == ai_name) {
             return Status::fail(ErrorCode::duplicate_seat,
@@ -891,10 +919,14 @@ Status VaultStore::mint_identity_keys(std::string_view seat, const PqIdentity& i
     // The key names come from the AI's seat slug, by the one rule app/broker and app/edges use to name them
     // (common/seat_key.h, audit r2 identity B); a name outside the rule gets no keys.
     std::string key_tag;
-    if (const char* why = seat_key::tag(rec.ai_name, key_tag)) {
+    std::string clash;
+    if (const char* why = seat_key::refusal_among(rec.ai_name, other_ai_names(seats_, rec.seat), &clash)) {
         return Status::fail(ErrorCode::invalid_argument,
-                            "AI '" + rec.ai_name + "' gets no minted ssh keys: " + std::string(why), rec.seat);
+                            "AI '" + rec.ai_name + "' gets no minted ssh keys: " + std::string(why) +
+                                (clash.empty() ? std::string() : " (AI '" + clash + "')"),
+                            rec.seat);
     }
+    (void)seat_key::tag(rec.ai_name, key_tag);
 
     fs::SlotLock lock;
     Status ls = fs::SlotLock::acquire(lock_path(seat), lock);
