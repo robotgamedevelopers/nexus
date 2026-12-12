@@ -120,10 +120,35 @@ def test_deploy_last_validation_and_runtime_rollback(deploy_text, work):
     assert (sp / "nova_steer.py").read_text() == "STEER = 1\n", "nova_steer.py not rolled back"
     assert (sp / "nexus_rpc/mod.py").read_text() == "VAL = 1\n", "nexus_rpc not rolled back"
 
+    # run_server_install must handle unset/empty/multi-arg INSTALL_FLAGS under /bin/bash (including macOS bash 3.2 set -u).
+    inst_block = extract_block(deploy_text, "run_server_install")
+    fake_n = work / "fake-nexus"
+    args_log = work / "install-args.log"
+    fake_n.write_text("#!/bin/sh\nprintf 'CALL:%s\\n' \"$*\" >> \"" + str(args_log) + "\"\n")
+    fake_n.chmod(0o755)
+    for idx, (env_val, expected_line) in enumerate((
+        (None, "CALL:server install H --dir D"),
+        ("", "CALL:server install H --dir D"),
+        ("   ", "CALL:server install H --dir D"),
+        ("--flag-a --flag-b", "CALL:server install H --dir D --flag-a --flag-b"),
+    )):
+        args_log.unlink(missing_ok=True)
+        env = dict(os.environ)
+        if env_val is None:
+            env.pop("INSTALL_FLAGS", None)
+        else:
+            env["INSTALL_FLAGS"] = env_val
+        r_inst = subprocess.run(
+            ["/bin/bash", "-c", f"set -euo pipefail\n{inst_block}\nrun_server_install \"{fake_n}\" H D\n"],
+            env=env, capture_output=True, text=True,
+        )
+        assert r_inst.returncode == 0, f"run_server_install failed for case {idx} (INSTALL_FLAGS={env_val!r}): {r_inst}"
+        assert args_log.read_text().strip() == expected_line, f"unexpected args for case {idx}: {args_log.read_text()!r}"
+
     # Structural hardening assertions on full nexus-deploy-main.
     assert "FULL_SHA=$(git rev-parse --verify \"${REF}^{commit}\")" in deploy_text
     assert 'printf \'%s\\n\' "$FULL_SHA" > "$WORK/nexus-deployed-sha.tmp.$$"' in deploy_text
-    assert '"${install_flags[@]}"' in deploy_text
+    assert '${install_flags[@]+"${install_flags[@]}"}' in deploy_text
 
 
 def test_driver_files_traversal(root, work):

@@ -147,11 +147,19 @@ fi
 # INTERRUPT=1 (Glenn's live yes only): `install <hash> --interrupt` (#334) never swaps: it drains with the handover's
 # interrupt grace, stops the work, ends a supervisor that cannot read the target, starts the job and confirms. Never
 # plain `handover` here: it leaves an old supervisor in place (the 2026-11-30 outage).
+# BEGIN run_server_install
+# Runs `Nexus server install` with optional whitespace-separated INSTALL_FLAGS safely under bash 3.2 `set -u`.
+run_server_install() {
+  local N=$1 H=$2 DIR=$3
+  local install_flags=()
+  if [ -n "${INSTALL_FLAGS:-}" ]; then read -r -a install_flags <<< "$INSTALL_FLAGS"; fi
+  "$N" server install "$H" --dir "$DIR" ${install_flags[@]+"${install_flags[@]}"}
+}
+# END run_server_install
 if [ "${INTERRUPT:-0}" = 1 ]; then
   set +e; "$N" server install "$H" --interrupt --dir "$DIR"; IRC=$?; set -e; echo "deploy: install --interrupt exit $IRC"
 else
-  install_flags=(); if [ -n "${INSTALL_FLAGS:-}" ]; then read -r -a install_flags <<< "$INSTALL_FLAGS"; fi
-  set +e; "$N" server install "$H" --dir "$DIR" "${install_flags[@]}"; IRC=$?; set -e; echo "deploy: install exit $IRC"
+  set +e; run_server_install "$N" "$H" "$DIR"; IRC=$?; set -e; echo "deploy: install exit $IRC"
 fi
 # the new build can take more than 8 s to serve; wait up to 90 s for it, then show the status whole (warnings too)
 SERVES=0
@@ -170,6 +178,7 @@ policy_runtime_update() {
   [ -d "$SP" ] || return 0
   mkdir -p "$BK"
   for f in nexus_policy.py ai_identity.py nova_steer.py; do
+    rm -f "$BK/$f" "$BK/$f.absent"
     if [ -e "$SP/$f" ]; then
       cp -p "$SP/$f" "$BK/$f" || return 1
     else
