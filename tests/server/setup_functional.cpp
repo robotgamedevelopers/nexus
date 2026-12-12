@@ -10,6 +10,7 @@
 //        setup_functional macwindow <program> <dir>
 //        setup_functional mock <program> <dir>
 //        setup_functional mock_unattended <program> <dir>
+//        setup_functional mock_shots <program> <fresh output directory>
 
 #include "socket_temp.h"
 
@@ -730,7 +731,7 @@ void prompt(mock::Client& c, const std::string& ai, const std::string& text) {
     c.session->add(send);
 }
 
-int mockRun(const std::string& program, const std::string& root, bool browse) {
+int mockRun(const std::string& program, const std::string& root, bool browse, const std::string& shots = {}) {
     const auto began = std::chrono::steady_clock::now();
     // Each phase's time on standard output, so a slow run says where its time went (CI shows a failing test's output).
     const auto mark = [&](const char* phase) {
@@ -788,7 +789,14 @@ int mockRun(const std::string& program, const std::string& root, bool browse) {
     // reply streams for about 3 s (mockScript: a word every 20 ms), so the second AI is added, signed in and prompted
     // while it streams, and the two replies are waited for together (until 2026-12-04 one after the other: 6 s).
     CHECK(!needsSignIn(c, primary, "mock"));
+    // Capture the real link's states, without sign-in offers. Only the screenshot job waits for the first
+    // reply here so no second AI can appear during a new user's first turn. Ordinary tests still overlap turns.
+    if (!shots.empty()) write(shots + "/first.state", sync::stateFile(c.session->state()));
     prompt(c, primary, "hello mock");
+    if (!shots.empty()) {
+        CHECK(c.until([&] { return replied(c, primary, "**Mock** (Mock) heard: hello mock\n\n"); }, 30, &why));
+        write(shots + "/reply.state", sync::stateFile(c.session->state()));
+    }
 
     // A second Mock account and a second Mock AI on it: its own sign-in, its own session, its own reply.
     const auto act = [&](sync::ActionKind kind, const std::string& ai, const std::string& text, const std::string& account) {
@@ -1250,9 +1258,10 @@ int main(int argc, char** argv) {
     if (which == "wsl" && argc == 4) return wslRun(argv[2], pattern);
     if (which == "macwindow" && argc == 4) return macWindow(argv[2], pattern);
     if (which == "mock" && argc == 4) return mockRun(argv[2], pattern, true);
+    if (which == "mock_shots" && argc == 4) return mockRun(argv[2], pattern, false, argv[3]);
     if (which == "mock_unattended" && argc == 4) return mockRun(argv[2], pattern, false);
     std::fprintf(stderr, "usage: setup_functional first <program> <dir> | window <program> <dir> | wsl <program> <dir> | mock <program> <dir> | "
-                         "mock_unattended <program> <dir> | "
+                         "mock_unattended <program> <dir> | mock_shots <program> <fresh output directory> | "
                          "macwindow <program> <dir> | docs <program> <setup.md> <dir>\n");
     return 2;
 }
