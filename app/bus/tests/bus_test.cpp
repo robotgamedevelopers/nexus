@@ -1,4 +1,5 @@
 #include "bus.h"
+#include "walk.h"
 
 #include <algorithm>
 #include <atomic>
@@ -344,7 +345,13 @@ void test_reconcile_and_wake_failures() {
     (void)m2;
 }
 
-void test_timer_restart_and_conflict() {
+struct TickObservation {
+    std::size_t due_before, reported, committed, due_after;
+};
+
+TickObservation test_timer_restart_and_conflict() {
+    std::printf("-- timer_restart_and_conflict\n");
+    TickObservation observed{};
     MemoryStoreBackend store;
     ManualClock clock(1'796'000'000'000ull);
     BuiltinSecretScanner scanner;
@@ -365,8 +372,9 @@ void test_timer_restart_and_conflict() {
     {
         BusEngine bus(store, clock, scanner, sink);
         check(bus.simulate_restart_recovery().ok, "timer restart: before firing");
+        observed.due_before = collect_due_wakes(bus.snapshot(), clock.now_ms()).size();
         store.inject_conflict_once();
-        check(bus.tick() == 1, "timer restart: count only committed occurrence after conflict");
+        observed.reported = bus.tick();
     }
     BusEngine bus(store, clock, scanner, sink);
     check(bus.simulate_restart_recovery().ok && bus.tick() == 0, "timer restart: no duplicate tick");
@@ -376,6 +384,9 @@ void test_timer_restart_and_conflict() {
           "timer restart: message and occurrence marker survive");
     check(state.wakes.size() == 1 && state.wakes.front().due_at_ms == clock.now_ms() + 4 * 60'000,
           "timer restart: next due remains on original cadence");
+    observed.committed = state.messages.size();
+    observed.due_after = collect_due_wakes(state, clock.now_ms()).size();
+    return observed;
 }
 
 void test_scheduled_and_repeating() {
@@ -971,14 +982,31 @@ void test_refused_stored_ai_names_are_reported() {
     check(!bus.add_ai("con").ok, "refused-stored: add_ai still refuses the stored name");
 }
 
-int main() {
+int main(int argc, char** argv) {
+    if (argc > 1) {
+        walk::Args args;
+        if (!walk::parse(argc, argv, args) || args.steps != 1 ||
+            (!args.faulty.empty() && args.faulty != "countsretries")) return 1;
+        auto tick = test_timer_restart_and_conflict();
+        if (g_failed != 0) return 1;
+        // Reproduce the old report by counting the discarded attempt too.
+        if (args.faulty == "countsretries") tick.reported += tick.due_before;
+        const std::vector<std::string> records = {
+            "[due |-> " + std::to_string(tick.due_before) + "]",
+            "[due |-> " + std::to_string(tick.due_after) +
+                ", reported |-> " + std::to_string(tick.reported) +
+                ", committed |-> " + std::to_string(tick.committed) + "]"
+        };
+        return walk::write(args.out, "BusTickTraceData", records, "") ? 0 : 1;
+    }
     test_addressing_and_sessions();
     test_secret_scanner_gate();
     test_dynamic_redactor_hook_refuses_send_wake_board();
     test_bus_read_delivery_and_attachment_redaction();
     test_duty_availability_and_friend_notes();
     test_reconcile_and_wake_failures();
-    test_timer_restart_and_conflict();
+    check(test_timer_restart_and_conflict().reported == 1,
+          "timer restart: count only committed occurrence after conflict");
     test_scheduled_and_repeating();
     test_board_cas_and_concurrency();
     test_store_refusals_cas_and_corruption();
