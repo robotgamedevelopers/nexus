@@ -62,6 +62,7 @@
 #include "pr/ui.h"
 
 #include "board.h"
+#include "chat_selection.h"
 #include "ui_compositor.h"
 #include "font_prefetch.h"
 #include "frame_host.h"
@@ -750,7 +751,9 @@ void streamingReply(Window& w) {
 }
 
 // A large paste becomes an attachment above the prompt, loading off the frame thread, and stays there through tab
-// switches; ordinary pastes remain editable text.
+// switches; ordinary pastes remain editable text: in an AI's prompt, a Markdown quote at the caret (the shipped
+// ui_flags.paste_as_quote, view.h pasteAsQuote; Glenn, 2026-12-05: "double click quote, and cut and paste have the
+// same exact feel").
 void bigPaste(Window& w) {
     history(w.model, 1, 50);
     w.link.set(connected(stateOf(w.model, sync::Activity::Idle)));
@@ -774,11 +777,13 @@ void bigPaste(Window& w) {
     w.command('A', PrAppKeyCode_KeyA);
     w.type("x");
     w.commandV("small paste", false);
-    CHECK(w.model.tab(1).draft == "xsmall paste");
+    const std::string pasted = "x" + quoteForPrompt("small paste", "x");   // "x\n\n> small paste\n\n"
+    CHECK(w.model.tab(1).draft == pasted);
     w.key(PrAppKey_Enter, PrAppKeyCode_Enter);     // held in the window (the shipped hold_on_enter)
-    CHECK(w.model.tab(1).held == "xsmall paste" && (w.link.sent.empty() || w.link.sent.back().text != "xsmall paste"));
+    const std::string held = w.model.tab(1).held;
+    CHECK(held.starts_with("x\n\n> small paste") && (w.link.sent.empty() || w.link.sent.back().text != held));
     w.key(PrAppKey_Enter, PrAppKeyCode_Enter);     // released
-    CHECK(!w.link.sent.empty() && w.link.sent.back().text == "xsmall paste");
+    CHECK(!w.link.sent.empty() && w.link.sent.back().text == held);
 }
 
 // A screenshot of a 5K display (5120 x 2880) as a PNG, of the bytes a real one comes to (several MB, under the 10 MiB an
@@ -895,11 +900,19 @@ void attachAndSend(Window& w, const char* name, Arrives how, const std::string& 
     w.frames(20, true);
     const double attached = w.worstSince();
     w.type("here it is");
+    // Command-Enter with an attachment ready is the full send (view.cpp: a ready attachment counts as held, window.star
+    // prompt_key): the message goes as a Queue action and a TakeQueue follows it, so the message is the last Send or
+    // Queue sent, not the last action.
+    const auto message = [&]() -> const sync::Action* {
+        for (auto it = w.link.sent.rbegin(); it != w.link.sent.rend(); ++it)
+            if (it->kind == sync::ActionKind::Send || it->kind == sync::ActionKind::Queue) return &*it;
+        return nullptr;
+    };
     w.key(PrAppKey_Enter, PrAppKeyCode_Enter, style::kCommand);
-    CHECK(w.until([&] { return !w.link.sent.empty() && w.link.sent.back().text.starts_with("incoming/u1/"); }, 1200));
+    CHECK(w.until([&] { return message() && message()->text.starts_with("incoming/u1/"); }, 1200));
     CHECK(w.host.attachments().of(tab).empty());
     w.frames(10, true);
-    w.link.set(connected(withPersonEntry(w.model, w.link.sent.back().text)));
+    w.link.set(connected(withPersonEntry(w.model, message() ? message()->text : std::string())));
     w.frames(60, true);
     const double sent = w.worstSince();
     // One load of the image: the stamp's picture is the sent bubble's.
@@ -1209,8 +1222,11 @@ void storedVault(Window& w) {
     w.key(PrAppKey_Enter, PrAppKeyCode_Enter);
     w.frames(3);
     CHECK(w.link.vaultAction == "show" && w.link.vaultName == "EXAMPLE");
-    CHECK(w.holdsText("Hold to reveal") && !w.holdsText("synthetic-popup-value"));
-    auto reveal = w.findPart(prLayoutTreeRoot(w.tree), "Hold to reveal");
+    // The stored value shows masked in the card's held pill (view.cpp modalCard, field "held"), and only while a press
+    // holds the pill; there has been no "Hold to reveal" button since the one modal builder (#1225).
+    constexpr const char* kMasked = "\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022";
+    CHECK(w.holdsText(kMasked) && !w.holdsText("synthetic-popup-value"));
+    auto reveal = w.findPart(prLayoutTreeRoot(w.tree), kMasked);
     CHECK(reveal != kPrLayoutNodeNone);
     if (reveal != kPrLayoutNodeNone) {
         const auto box = prLayoutRectToPx(prLayoutNodeBounds(w.tree, reveal, PrLayoutCoordinates_Viewport));
