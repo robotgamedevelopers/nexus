@@ -163,6 +163,7 @@ private:
     std::function<void(const char*, const std::string&)> on_step_;
 };
 
+std::string store_parent(const std::string& dir);
 std::string dir_of(const std::string& path);
 std::string name_of(const std::string& path);
 
