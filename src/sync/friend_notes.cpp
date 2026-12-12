@@ -396,6 +396,15 @@ void FriendNotes::returned(std::uint64_t now, const std::string& sender, const s
                " may never have read them (nexus_bus_status delivery <id> says RETURNED for each).";
 }
 
+void FriendNotes::dropped(std::uint64_t now, const std::string& sender, const std::string& id, const std::string& to,
+                          const std::string& why) {
+    auto& held = held_[sender];
+    if (held.events.empty()) held.first = now;
+    held.events.push_back(FriendEvent{NoteKind::Delivery, to, "Your message " + id + " to " + to + " was dropped: " + to +
+        " was " + why + ", which clears what waited for it. Send it again if it is still wanted "
+        "(nexus_bus_status delivery " + id + " says DROPPED).", sender});
+}
+
 std::vector<std::string> FriendNotes::toWake(const std::function<bool(const std::string&)>& working) const {
     std::vector<std::string> out;
     for (const auto& [to, events] : joined_)

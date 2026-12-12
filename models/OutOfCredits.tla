@@ -368,6 +368,26 @@ Stop ==
     /\ UNCHANGED hubVars
     /\ UNCHANGED modelVars
 
+\* The person's restart of the AI's driver (/restart, or `nexus-server restart-ai`; Supervisor::restart; the owner,
+\* 2026-12-11: "Just. Restart.", "both should clear everything"): the person's stop first (the blank slate: the turn
+\* that runs stopped, what waits and what is queued dropped), then the driver started again, never refused, out of
+\* credits too. The credits' hold stays (docs/continuity.md, "Restarting an AI's driver"): the new driver is sent
+\* nothing before the reset, and the server's "Please continue", which the stop dropped, is not sent at all. Other
+\* holds are Supervisor.tla's: the person's restart lifts a sign-in's, another's keeps it, and the start is given past
+\* the credits' hold alone, never past a sign-in's held with it (ch, PastCredits, AdminNeverPastSignIn;
+\* MCSupervisorRestartAICredits.cfg and the witness WSupRestartPastSignIn.cfg). "restartsends": the restart that lifted
+\* the credits' hold with the other holds, so the new driver was sent the server's prompt to go on at once (the code of
+\* 2026-12-11, found by review). Unbound: credits_walk takes no restart step (its draws are one random choice per step
+\* for every seed, so a new step would move every seed's trace), and Supervisor.tla's trace walk with --restarts keeps
+\* no wall clock, so no reset is ahead and its ch stays FALSE; the code is held to it by supervisor_unit_person_restart's
+\* out-of-credits cases.
+RestartAIWith(mode) ==
+    /\ open' = (mode = "restartsends" /\ (held \/ waits))
+    /\ sent' = IF mode = "restartsends" /\ (held \/ waits) THEN sent + 1 ELSE sent
+    /\ UNCHANGED <<credits, held, errored, bubbles, said, reset, given, account, outOn, blockedOn, waits, due>>
+    /\ UNCHANGED hubVars
+    /\ UNCHANGED modelVars
+
 \* The turn reaches the usage limit of the session's account and no account can take the work: out of credits on that
 \* account, one bubble, and nothing said in the transcript (the limit's error is a Broken message, the rotation's
 \* notice is the log's). The report gives a reset time ahead or already past, or none (r); with none, the time known
@@ -547,7 +567,7 @@ LiftCreditHold ==
 NextWith(mode) ==
     Prompt \/ ServerTurnWith(mode) \/ Arrive \/ (mode # "stuck" /\ Queue) \/ TimeWith(mode) \/ ProgressWith(mode) \/ AnsweredWith(mode) \/
     Error \/ Throttle \/ Stop \/ LimitWith(mode) \/ LiftCreditHold \/ SwitchWith(mode) \/ Usage \/ (\E a \in Accounts : ResultWith(a, mode)) \/ RestartWith(mode) \/
-    ModelLimitWith(mode) \/ AutoSwitch \/ SwitchModelWith(mode) \/ StopHeld
+    ModelLimitWith(mode) \/ AutoSwitch \/ SwitchModelWith(mode) \/ StopHeld \/ RestartAIWith(mode)
 
 Spec == Init /\ [][NextWith("fixed")]_vars
 

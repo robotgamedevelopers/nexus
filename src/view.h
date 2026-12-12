@@ -536,6 +536,13 @@ float promptWidthFor(const View& view, float windowWidth);
 // The tablet's edge in points (ui_style.tablet_edge), or 0 off a tablet.
 float tabletEdge(const View& view);
 
+// The typed commands nexus acts on natively, before the client policy is asked (Builder::promptKey): the person's stop
+// and restart are never refused, whatever rules the window runs (a bundle the server pushed included). The draft's words
+// exactly, whitespace aside: "/stop", "/stop all", "/restart". Anything else ("/restart window", "/stop now") is None,
+// left to the policy.
+enum class NativeCommand { None, Stop, StopAll, RestartAI };
+NativeCommand nativeCommand(std::string_view draft);
+
 struct View {
     WindowCalendar calendar;
     // What this device is and what its system shows (device_facts.h): set by the build, and by a test to each value.
@@ -837,6 +844,9 @@ struct View {
     std::function<void(const std::string&)> mergeSessions;  // /merge or /close all on an AI's tab: the text sent for
                                                 // the server to merge (or close) every session of its AI, the tab
                                                 // showing the new one once made (docs/merge.md)
+    std::function<void()> restartAI;            // /restart on an AI's tab: "/restart" sent to the session it shows, for
+                                                // the server to restart that AI's driver (sync/tab_sessions.h
+                                                // restartAI); unset (no server), the line under the prompt says so
     std::function<void()> newSession;           // Command-N on an AI's tab: a create of a session with its AI, which
                                                 // the tab shows once the server makes it (sync/tab_sessions.h); unset,
                                                 // none

@@ -53,6 +53,20 @@ bool chord(std::string_view name, PrAppKey& key, PrAppModifierFlags& modifiers) 
     return false;
 }
 
+// Command-Escape is the person's stop whatever the client policy binds (a bundle the server pushed included): the stop
+// is never refused (AGENTS.md "Stopping"). Any binding of the chord the rules made is replaced by the stop.
+void lockStopKey(std::vector<Shortcut>& keys) {
+    PrAppKey key{};
+    PrAppModifierFlags modifiers{};
+    if (!chord("Command+Escape", key, modifiers)) return;
+    const auto bound = [&](const Shortcut& s) { return s.key == key && s.modifiers == modifiers; };
+    const auto it = std::find_if(keys.begin(), keys.end(), bound);
+    if (it != keys.end() && it->command == WindowCommand::Stop && std::find_if(it + 1, keys.end(), bound) == keys.end())
+        return;     // the rules bind it to the stop already, once
+    std::erase_if(keys, bound);
+    keys.push_back(Shortcut{key, modifiers, WindowCommand::Stop, 0});
+}
+
 bool accountAction(std::string_view action) {
     if (action == "picker:model" || action == "picker:effort" || action == "picker:close") return true;
     if (action.starts_with("point:") || action.starts_with("choose:")) {
@@ -1652,6 +1666,7 @@ void WindowApplication::update(policy::Host& host, const char* tab, const std::s
             ++layoutGeneration;
         appliedGeneration_ = generation;
         shortcuts = std::move(keys);
+        lockStopKey(shortcuts);
         panels = std::move(parts);
         types = std::move(registrations);
         groups = std::move(layout);
@@ -1693,6 +1708,7 @@ void WindowApplication::update(policy::Host& host, const char* tab, const std::s
             mayClose.reset();
         }
         shortcuts = std::move(keys);
+        lockStopKey(shortcuts);
         panels = std::move(parts);
         if (appliedGeneration_) {
             // Keep the last accepted layout across a rejected edit. Its previous

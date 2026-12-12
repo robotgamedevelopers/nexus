@@ -6193,6 +6193,32 @@ struct Builder {
             view.promptCommands.add(id, session, at, text, View::goalSetText(text));
     }
 
+    // The person's stop of the tab's AI (/stop, or /stop all with `all`): the window's stop (FrameHost: that AI's uploads
+    // cancelled, then the stop sent), the one path the native guard and the policy's plan both take.
+    void runStop(std::size_t active, bool all) {
+        const auto& stop = all && view.stopAll ? view.stopAll : view.stop;
+        if (model.tab(active).kind == TabKind::AI && stop) {
+            model.set_draft(active, {});
+            view.problem.clear();
+            stop();
+        } else {
+            view.problem = look.words.stop_needs_ai;
+        }
+    }
+
+    // /restart: sent to the server, which runs the person's stop of the tab's AI (the same blank slate /stop runs) and
+    // starts a fresh driver, saying so in this session (Drivers::restartAI). Never a question, never refused; never the
+    // window's restart (that is /restart window).
+    void runRestartAI(std::size_t active) {
+        if (!view.restartAI) {
+            view.problem = "This window has no nexus server to restart an AI's driver on.";
+            return;
+        }
+        model.set_draft(active, {});
+        view.problem.clear();
+        view.restartAI();
+    }
+
     void promptKey(std::size_t active, const char* key) {
         const Tab& tab = model.tab(active);
         if (!tab.draft.empty() || !tab.held.empty()) view.followEndTab = tab.id;
@@ -6215,8 +6241,17 @@ struct Builder {
             else view.problem = look.words.secrets_needs_account;
             return;
         }
+        // /stop, /stop all and /restart typed exactly, in an AI's tab: nexus's own, never refused (AGENTS.md
+        // "Stopping"; Glenn, 2026-12-11: /stop and /restart "mean what they say"), so acted on natively here, before the
+        // client policy is asked anything: rules that answer them with a notice, nothing or a send, or that fail (a
+        // bundle the server pushed included), cannot turn them into a prompt for the AI or into nothing.
+        if (const NativeCommand native = nativeCommand(tab.draft);
+                native != NativeCommand::None && tab.kind == TabKind::AI) {
+            if (native == NativeCommand::RestartAI) runRestartAI(active);
+            else runStop(active, native == NativeCommand::StopAll);
+            return;
+        }
         const bool logout = tab.draft == "/logout";
-        const auto first = tab.draft.find_first_not_of(" \t\r\n");
         policy::MessagePlan plan;
         std::string why;
         const std::string aiName(tab.displayName());
@@ -6288,13 +6323,7 @@ struct Builder {
             view.problem = look.words.enable_sign_out;
             return;
         }
-        // An applied bundle from before /restart sends it as a message: the command is the window's, never the AI's.
-        const auto last = tab.draft.find_last_not_of(" \t\r\n");
-        const bool restartText = first != std::string::npos &&
-            std::string_view(tab.draft).substr(first, last - first + 1) == "/restart";
-        if (plan.delivery == policy::Delivery::Restart ||
-                (restartText && (plan.delivery == policy::Delivery::Send || plan.delivery == policy::Delivery::Queue ||
-                                 plan.delivery == policy::Delivery::Hold || plan.delivery == policy::Delivery::Release))) {
+        if (plan.delivery == policy::Delivery::Restart) {
             model.set_draft(active, {});    // the command itself is no draft to keep
             view.problem.clear();
             if (view.restartClient) view.restartClient();
@@ -6302,13 +6331,7 @@ struct Builder {
             return;
         }
         if (plan.delivery == policy::Delivery::Stop || plan.delivery == policy::Delivery::StopAll) {
-            const auto& stop = plan.delivery == policy::Delivery::StopAll && view.stopAll ? view.stopAll : view.stop;
-            if (model.tab(active).kind == TabKind::AI && stop) {
-                model.set_draft(active, {});
-                stop();
-            } else {
-                view.problem = look.words.stop_needs_ai;
-            }
+            runStop(active, plan.delivery == policy::Delivery::StopAll);
             return;
         }
         if (plan.delivery == policy::Delivery::TakeQueue) {
@@ -6356,6 +6379,10 @@ struct Builder {
             model.set_draft(active, {});
             view.problem.clear();
             view.mergeSessions("/merge");
+            return;
+        }
+        if (plan.delivery == policy::Delivery::RestartAI) {
+            if (model.tab(active).kind == TabKind::AI) runRestartAI(active);
             return;
         }
         if (plan.delivery == policy::Delivery::CloseAll) {
@@ -7174,6 +7201,11 @@ struct Builder {
         bool send = !inactive && uiKey(box, view.windowApp.surface.keys.submit);
         bool queue = !inactive && uiKey(box, view.windowApp.surface.keys.queue);
         const bool forceSend = !inactive && uiKey(box, view.windowApp.surface.keys.force_send);
+        // The person's stop and restart typed exactly (nativeCommand) go on Enter whatever key the client policy binds to
+        // submit: they are never refused (promptKey acts on them before the policy).
+        if (!inactive && !send && !queue && !forceSend && model.tab(active).kind == TabKind::AI &&
+                nativeCommand(model.tab(active).draft) != NativeCommand::None && uiKey(box, "Enter"))
+            send = true;
         // Command-V reads the clipboard through the host, which cuts the text to the room left before the area sees it,
         // and hands it on in one event.
         if (!inactive && view.paste && uiKey(box, view.windowApp.surface.keys.paste)) {
@@ -11342,6 +11374,22 @@ void buildWindow(View& view, PrKit* kit, PrLayoutNode parent) {
 } // namespace nexus
 
 namespace nexus {
+
+NativeCommand nativeCommand(std::string_view draft) {
+    std::vector<std::string_view> words;
+    for (std::size_t at = 0; at < draft.size();) {
+        const auto start = draft.find_first_not_of(" \t\r\n", at);
+        if (start == draft.npos) break;
+        const auto end = std::min(draft.find_first_of(" \t\r\n", start), draft.size());
+        words.push_back(draft.substr(start, end - start));
+        if (words.size() > 2) return NativeCommand::None;
+        at = end;
+    }
+    if (words.size() == 1 && words[0] == "/stop") return NativeCommand::Stop;
+    if (words.size() == 2 && words[0] == "/stop" && words[1] == "all") return NativeCommand::StopAll;
+    if (words.size() == 1 && words[0] == "/restart") return NativeCommand::RestartAI;
+    return NativeCommand::None;
+}
 
 float tabletEdge(const View& view) {
     return view.idiom == "pad" ? std::max(0.f, view.windowApp.surface.ui.tablet_edge) : 0.f;

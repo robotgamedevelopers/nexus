@@ -36,6 +36,24 @@ bool newSession(const Sessions& state, std::string_view ai, SessionId shown, Ses
     return true;
 }
 
+bool restartAI(std::string_view ai, SessionId shown, Action* send, std::string* why,
+               const std::optional<std::string>& capabilities) {
+    if (capabilities && !hasCapability(*capabilities, kCapRestartAI)) {
+        if (why) *why = "This nexus server cannot restart an AI's driver: update nexus-server. (/restart window restarts this window.)";
+        return false;
+    }
+    if (shown == 0 || ai.empty()) {
+        if (why) *why = "This tab shows no session yet, so there is no driver to restart.";
+        return false;
+    }
+    Action action;
+    action.kind = ActionKind::Send;
+    action.session = shown;
+    action.text = "/restart";
+    *send = std::move(action);
+    return true;
+}
+
 bool mergeSessions(const Sessions& state, std::string_view ai, SessionId shown, Action* send, SessionId* mark,
                    std::string* why, std::string_view text, const std::optional<std::string>& capabilities) {
     if (capabilities && !hasCapability(*capabilities, kCapMerge)) {

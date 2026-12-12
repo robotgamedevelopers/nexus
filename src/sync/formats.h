@@ -130,6 +130,10 @@ inline constexpr char kCapStopBlank[] = "stop-blank";
 // (Hello::uiBundle), and the server's state for its link carries the server's once they differ. A window that does
 // not say it gets none.
 inline constexpr char kCapUiBundle[] = "ui-bundle";
+// A server that carries out /restart (Drivers::restartAI: the person's stop of the tab's AI, then a fresh driver): a
+// window sends "/restart" only to a server whose Hello names it, since an older one would hand it to the AI as a prompt;
+// to one known to lack it, the window says to update nexus-server and sends nothing.
+inline constexpr char kCapRestartAI[] = "restart-ai";
 // Whether `capabilities` (a Hello's) names `word`.
 bool hasCapability(std::string_view capabilities, std::string_view word);
 
