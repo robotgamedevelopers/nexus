@@ -430,10 +430,11 @@ endif()
 # Every guard, successor on the remaining fields, fair action and Settles observation is independent of those logs.
 # The _rest shard checks safety with full histories, including NoSendOnOldAccount and ResumesItsAccount. Other
 # instances retain full output in both halves (for example AI checks AbsentRunsNothing, which reads stops).
-# Since 2026-12-01 every part of these five runs nightly (NIGHTLY: model-large, no time limit): the _rest parts
-# took 5 to 11 s at their quickest on a pull request's runners and up to 33 s on a busy one, and the per-commit model
-# jobs are sized for the busiest runner (.github/model-shards.txt). The walks against Supervisor.tla stay per commit.
+# The split checks run in the nightly's model-large job. Keep the plain safety check's heap independent of
+# host RAM. On two workers, 512 MiB checked the same 97,575 states as 7 GiB at a fifth of the peak RSS.
+# Leave the temporal checks and wider instances their own heap sizes.
 tlc_test(tlc_supervisor MCSupervisor MCSupervisor.cfg pass WORKERS 8 NIGHTLY SPLIT Settles=SettlesOdd+SettlesEven)
+set_property(TEST tlc_supervisor_rest APPEND PROPERTY ENVIRONMENT_MODIFICATION "JAVA_TOOL_OPTIONS=string_append: -Xmx512m")
 tlc_test(tlc_supervisor_switch MCSupervisor MCSupervisorSwitch.cfg pass WORKERS 4 NIGHTLY
     SPLIT Settles=SettlesOdd+SettlesEven TEMPORALCFG SupervisorSettles.cfg)
 tlc_test(tlc_supervisor_place MCSupervisor MCSupervisorPlace.cfg pass WORKERS 8 NIGHTLY
