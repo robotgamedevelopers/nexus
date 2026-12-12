@@ -173,6 +173,35 @@ void the_active_policy_classifies_driver_failures(DriverMessages& messages) {
     CHECK(messages.id("RATE-LIMIT", "ordinary") == kUnrecognized);
 }
 
+void long_causes_keep_their_message_ids(DriverMessages& messages) {
+    // Exercise the hub and the packaged fallback with a four-byte character across
+    // the cut. A partial character would make the JSON passed to Starlark invalid.
+    sync::MemoryStore store;
+    sync::Hub hub(store);
+    constexpr std::size_t limit = 64 * 1024;
+    const auto check = [&](const char* code, std::string cause, const char* id) {
+        cause.resize(limit - 2, ' ');
+        cause += "\xF0\x9F\x98\x80";
+        cause.resize((1 << 20) - 256, 'x');
+        const auto original = cause;
+        std::string why;
+        CHECK(hub.driverFailure(code, cause, why) == id);
+        CHECK(why.empty());
+        CHECK(messages.id(code, cause) == id);
+        CHECK(cause == original);
+    };
+    check("harness", "Codex could not load the nexus toolbox", "toolbox_failed");
+    check("harness", "No such model", "model_unavailable");
+    check("other", "Claude is now using paid extra usage", "extra_usage");
+
+    // A complete match ending at the limit counts. A higher priority match beyond it does not.
+    const std::string model = "NO SUCH MODEL";
+    const auto prefix = std::string(limit - model.size(), ' ') + model;
+    CHECK(messages.id("harness", prefix) == "model_unavailable");
+    CHECK(messages.id("harness", " " + prefix) == kUnrecognized);
+    CHECK(messages.id("harness", prefix + " building toolbox:") == "model_unavailable");
+}
+
 void the_ids_are_the_right_ones(DriverMessages& messages) {
     // The person's own claude the Claude driver runs: none named, not runnable, or older than measured.
     CHECK(messages.id("other", "no Claude executable is named: the driver runs only the one --claude names") ==
@@ -288,6 +317,7 @@ int main() {
     every_driver_string_is_mapped(messages);
     the_servers_reports_are_mapped(messages);
     the_active_policy_classifies_driver_failures(messages);
+    long_causes_keep_their_message_ids(messages);
     the_ids_are_the_right_ones(messages);
     the_failures_are_quiet_and_the_answers_stay(messages);
     the_policy_words_every_shown_id(messages);

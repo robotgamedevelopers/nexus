@@ -366,8 +366,10 @@ no setting: spoken on the menu, text in an AI's page. `menu_kinds`, a list of ta
 ## Driver failure messages
 
 The server calls `decide("driver_failure", context, config)` once per driver problem.
-`context.code` is the original code and `context.cause` is the cause with ASCII capital letters
-folded to lowercase. The ordered rules in `server/failures.star` return the first matching
+`context.code` is the original code. For `context.cause`, the classifier takes the first
+64 KiB of the cause, drops any incomplete UTF-8 character at the cut and folds ASCII
+capital letters to lowercase. Text beyond this prefix cannot affect the classification.
+The ordered rules in `server/failures.star` return the first matching
 message id or `unrecognized`. An empty code list accepts any code. An empty word list needs
 only the code. Otherwise at least one phrase must occur in the cause.
 
