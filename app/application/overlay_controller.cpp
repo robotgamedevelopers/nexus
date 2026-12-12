@@ -87,8 +87,8 @@ void OverlayController::restore_state(bool visible, bool keyed, float alpha, flo
     visible_ = visible;
     active_ = visible;
     keyed_ = keyed;
-    alpha_ = std::clamp(alpha, 0.0f, 1.0f);
-    zoom_ = std::clamp(zoom, kMinZoomScale, 1.0f);
+    alpha_ = std::isfinite(alpha) ? std::clamp(alpha, 0.0f, 1.0f) : 0.0f;
+    zoom_ = std::isfinite(zoom) ? std::clamp(zoom, kMinZoomScale, 1.0f) : kMinZoomScale;
     animating_ = false;
     anim_progress_ = 1.0f;
     if (!listed.empty()) hide_when_apps_open_ = std::move(listed);

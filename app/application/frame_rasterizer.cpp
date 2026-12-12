@@ -164,6 +164,28 @@ void draw_text_clipped(
     }
 }
 
+int32_t clamp_coord_floor(float v, int32_t lo, int32_t hi) noexcept {
+    if (!std::isfinite(v)) return lo;
+    const float f = std::floor(v);
+    if (f <= static_cast<float>(lo)) return lo;
+    if (f >= static_cast<float>(hi)) return hi;
+    return static_cast<int32_t>(f);
+}
+
+int32_t clamp_coord_ceil(float v, int32_t lo, int32_t hi) noexcept {
+    if (!std::isfinite(v)) return lo;
+    const float c = std::ceil(v);
+    if (c <= static_cast<float>(lo)) return lo;
+    if (c >= static_cast<float>(hi)) return hi;
+    return static_cast<int32_t>(c);
+}
+
+int32_t safe_stroke_px(float stroke_w, float eff_scale, int32_t max_dim) noexcept {
+    if (!std::isfinite(stroke_w) || stroke_w <= 0.0f) return 1;
+    const float prod = stroke_w * eff_scale;
+    return clamp_coord_ceil(prod, 1, max_dim);
+}
+
 PixelRect transform_rect(
     const window::Rect& r,
     float scale,
@@ -172,6 +194,9 @@ PixelRect transform_rect(
     float zoom,
     int32_t max_w,
     int32_t max_h) noexcept {
+    if (!std::isfinite(r.x) || !std::isfinite(r.y) || !std::isfinite(r.w) || !std::isfinite(r.h)) {
+        return PixelRect{};
+    }
     const float sx = r.x * scale;
     const float sy = r.y * scale;
     const float sw = r.w * scale;
@@ -181,10 +206,10 @@ PixelRect transform_rect(
     const float zx1 = cx + ((sx + sw) - cx) * zoom;
     const float zy1 = cy + ((sy + sh) - cy) * zoom;
     PixelRect out{};
-    out.x0 = (std::max)(int32_t{0}, (std::min)(max_w, static_cast<int32_t>(std::floor(zx0))));
-    out.y0 = (std::max)(int32_t{0}, (std::min)(max_h, static_cast<int32_t>(std::floor(zy0))));
-    out.x1 = (std::max)(out.x0, (std::min)(max_w, static_cast<int32_t>(std::ceil(zx1))));
-    out.y1 = (std::max)(out.y0, (std::min)(max_h, static_cast<int32_t>(std::ceil(zy1))));
+    out.x0 = clamp_coord_floor(zx0, 0, max_w);
+    out.y0 = clamp_coord_floor(zy0, 0, max_h);
+    out.x1 = clamp_coord_ceil(zx1, out.x0, max_w);
+    out.y1 = clamp_coord_ceil(zy1, out.y0, max_h);
     return out;
 }
 
@@ -198,11 +223,15 @@ void rasterize_frame_bgra8(
     const RasterOverlayParams& overlay,
     std::uint8_t* dst_bgra,
     std::uint32_t dst_stride_bytes) noexcept {
-    if (!dst_bgra || width_px == 0 || height_px == 0 || dst_stride_bytes < width_px * 4u) return;
+    constexpr std::uint32_t kMaxRasterDim = 16384u;
+    if (!dst_bgra || width_px == 0 || height_px == 0 || width_px > kMaxRasterDim || height_px > kMaxRasterDim) return;
+    if (static_cast<std::uint64_t>(dst_stride_bytes) < static_cast<std::uint64_t>(width_px) * 4ull) return;
 
-    const float eff_scale = scale > 0.0f ? scale : 1.0f;
-    const float alpha = (!overlay.visible) ? 0.0f : (std::max)(0.0f, (std::min)(1.0f, overlay.alpha));
-    const float zoom = (std::max)(0.5f, (std::min)(1.5f, overlay.zoom));
+    const float eff_scale = (std::isfinite(scale) && scale > 0.0f && scale <= 16.0f) ? scale : 1.0f;
+    const float raw_alpha = std::isfinite(overlay.alpha) ? overlay.alpha : 0.0f;
+    const float alpha = (!overlay.visible) ? 0.0f : (std::max)(0.0f, (std::min)(1.0f, raw_alpha));
+    const float raw_zoom = std::isfinite(overlay.zoom) ? overlay.zoom : 1.0f;
+    const float zoom = (std::max)(0.5f, (std::min)(1.5f, raw_zoom));
     const int32_t iw = static_cast<int32_t>(width_px);
     const int32_t ih = static_cast<int32_t>(height_px);
     const PixelRect full{0, 0, iw, ih};
@@ -237,7 +266,9 @@ void rasterize_frame_bgra8(
             const PixelRect pr = transform_rect(cmd.rect, eff_scale, cx, cy, zoom, iw, ih);
             switch (cmd.kind) {
             case window::DrawCmdKind::ClipPush:
-                clips.push_back(intersect_rect(clip, pr));
+                if (clips.size() < 64) {
+                    clips.push_back(intersect_rect(clip, pr));
+                }
                 break;
             case window::DrawCmdKind::ClipPop:
                 if (clips.size() > 1) clips.pop_back();
@@ -264,7 +295,7 @@ void rasterize_frame_bgra8(
             case window::DrawCmdKind::DiagnosticOverlay:
                 fill_rect_clipped(dst_bgra, dst_stride_bytes, pr, clip, cmd.rgba, alpha);
                 if (cmd.secondary_rgba != 0) {
-                    const int32_t thick = (std::max)(int32_t{1}, static_cast<int32_t>(std::ceil(cmd.stroke_w * eff_scale)));
+                    const int32_t thick = safe_stroke_px(cmd.stroke_w, eff_scale, (std::max)(iw, ih));
                     stroke_rect_clipped(dst_bgra, dst_stride_bytes, pr, clip, thick, cmd.secondary_rgba, alpha);
                 }
                 break;
@@ -274,7 +305,7 @@ void rasterize_frame_bgra8(
                     dst_stride_bytes,
                     pr,
                     clip,
-                    (std::max)(int32_t{1}, static_cast<int32_t>(std::ceil(cmd.stroke_w * eff_scale))),
+                    safe_stroke_px(cmd.stroke_w, eff_scale, (std::max)(iw, ih)),
                     cmd.rgba,
                     alpha);
                 break;
