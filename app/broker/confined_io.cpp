@@ -51,7 +51,8 @@ std::string copy_temp_name(const std::string& leaf) {
 #else
     const auto pid = ::getpid();
 #endif
-    return (leaf.front() == '.' ? "_nexus-copy-" : ".nexus-copy-") + std::to_string(pid) + "-" + std::to_string(sequence.fetch_add(1));
+    const char* prefix = leaf.front() == '.' ? "_nexus-copy-" : ".nexus-copy-";
+    return prefix + std::to_string(pid) + "-" + std::to_string(sequence.fetch_add(1));
 }
 
 std::atomic<bool> g_confined_io_force_walk{false};
@@ -90,6 +91,18 @@ struct Fd {
         if (fd >= 0) ::close(fd);
     }
 };
+
+// A newly created sibling need not belong to the same user or group as the original.
+bool restore_copy_metadata(int fd, const struct stat& old) {
+    struct stat current {};
+    if (::fstat(fd, &current) != 0) return false;
+    if ((current.st_uid != old.st_uid || current.st_gid != old.st_gid) &&
+        ::fchown(fd, old.st_uid, old.st_gid) != 0) return false;
+    // Change the mode last, since fchown may change permission bits.
+    return ::fchmod(fd, old.st_mode & 0777) == 0 && ::fstat(fd, &current) == 0 &&
+           current.st_uid == old.st_uid && current.st_gid == old.st_gid &&
+           (current.st_mode & 07777) == (old.st_mode & 07777);
+}
 
 bool sync_copy(int fd) {
 #ifdef F_FULLFSYNC
@@ -421,7 +434,8 @@ bool confined_stage_copy_to(const std::string& root, const std::string& rel, con
 }
 
 bool confined_commit_copy_from(const std::string& staged_path, const std::string& root, const std::string& rel,
-                               std::string& why) {
+                               std::string& why, bool* published) {
+    if (published) *published = false;
     Fd sfd(::open(staged_path.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC));
     struct stat sst {};
     if (sfd.fd < 0 || ::fstat(sfd.fd, &sst) != 0 || !S_ISREG(sst.st_mode)) {
@@ -462,6 +476,10 @@ bool confined_commit_copy_from(const std::string& staged_path, const std::string
             why = "SSH REFUSED: copy_from destination must be a regular file";
             return false;
         }
+        if ((dst.st_mode & (S_ISUID | S_ISGID | S_ISVTX)) != 0) {
+            why = "SSH REFUSED: copy_from cannot preserve special mode bits on replacement";
+            return false;
+        }
         if (dst.st_nlink != 1) {
             why = "SSH REFUSED: copy_from destination has more than one hard link";
             return false;
@@ -475,13 +493,22 @@ bool confined_commit_copy_from(const std::string& staged_path, const std::string
         pending.fd = ::openat(dir, temp.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600);
         if (pending.fd >= 0) break;
         if (errno != EEXIST) {
-            why = "SSH REFUSED: cannot create copy_from temporary file";
+            why = "SSH REFUSED: cannot create copy_from temporary file in destination directory";
             return false;
         }
     }
     if (copy_interrupted(1)) return false;
-    if (!copy_fd_all(sfd.fd, pending.fd, true) ||
-        (previous.fd >= 0 && ::fchmod(pending.fd, dst.st_mode & 0777) != 0) || !sync_copy(pending.fd)) {
+    if (!copy_fd_all(sfd.fd, pending.fd, true)) {
+        ::unlinkat(dir, temp.c_str(), 0);
+        why = "SSH REFUSED: cannot write temporary copy_from file";
+        return false;
+    }
+    if (previous.fd >= 0 && !restore_copy_metadata(pending.fd, dst)) {
+        ::unlinkat(dir, temp.c_str(), 0);
+        why = "SSH REFUSED: cannot retain copy_from destination owner, group and permissions";
+        return false;
+    }
+    if (!sync_copy(pending.fd)) {
         ::unlinkat(dir, temp.c_str(), 0);
         why = "SSH REFUSED: cannot finish temporary copy_from file";
         return false;
@@ -492,6 +519,7 @@ bool confined_commit_copy_from(const std::string& staged_path, const std::string
         why = "SSH REFUSED: cannot publish copy_from destination";
         return false;
     }
+    if (published) *published = true;
     if (copy_interrupted(4)) return false;
     if (!sync_copy(dir)) {
         why = "copy_from published but directory sync failed";
@@ -533,7 +561,8 @@ bool confined_stage_copy_to(const std::string& root, const std::string& rel, con
 }
 
 bool confined_commit_copy_from(const std::string& staged_path, const std::string& root, const std::string& rel,
-                               std::string& why) {
+                               std::string& why, bool* published) {
+    if (published) *published = false;
     Handle sh(CreateFileW(u8_to_w(staged_path).c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
                           FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
     if (!sh.ok()) {
@@ -568,7 +597,7 @@ bool confined_commit_copy_from(const std::string& staged_path, const std::string
         pending = nt_open_at(parent, temp, GENERIC_WRITE | DELETE, 0, kFileCreate, kFileNonDirectoryFile, &status);
         if (pending.ok()) break;
         if (status != kNameCollision) {
-            why = "SSH REFUSED: cannot create copy_from temporary file";
+            why = "SSH REFUSED: cannot create copy_from temporary file in destination directory";
             return false;
         }
     }
@@ -584,6 +613,7 @@ bool confined_commit_copy_from(const std::string& staged_path, const std::string
         why = "SSH REFUSED: cannot publish copy_from destination";
         return false;
     }
+    if (published) *published = true;
     if (copy_interrupted(4)) return false;
     // Windows has no POSIX directory fsync. Flush the renamed handle before reporting success.
     if (!FlushFileBuffers(pending.h)) {
