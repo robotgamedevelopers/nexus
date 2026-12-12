@@ -83,9 +83,9 @@ def failures(log_text):
         m = FAILED.match(line.strip())
         if not m:
             continue
-        # Ninja names every output of the failed edge, space-separated (a path with a space is escaped as "$ ").
-        for output in re.split(r"(?<!\$) ", m.group(1).strip()):
-            output = output.replace("$ ", " ")
+        # Ninja escapes spaces as "$ " and literal "$" as "$$".
+        for raw in re.findall(r"(?:\$\$|\$.|[^ ])+", m.group(1).strip()):
+            output = re.sub(r"\$([ $])", lambda g: g.group(1), raw)
             o = OBJECT_DIR.search(output)
             if o and re.search(r"\.(o|obj)$", output):
                 objects[o.group(1)] = objects.get(o.group(1), 0) + 1
@@ -136,29 +136,48 @@ def ninja_up_to_date(build):
         raise SystemExit(f"no CMAKE_MAKE_PROGRAM in {build}/CMakeCache.txt")
 
     # No edge outputs the copy, so Ninja does not regenerate it before the dry run (the status line above says why).
-    manifest = os.path.join(build, ".prax-upstream-check.ninja")
-    with open(os.path.join(build, "build.ninja"), "rb") as src, open(manifest, "wb") as dst:
-        dst.write(src.read())
+    # mkstemp avoids symlink clobber at a fixed name and lets report() unlink it in finally.
+    fd, manifest = tempfile.mkstemp(prefix=".prax-upstream-check-", suffix=".ninja", dir=build)
+    try:
+        with os.fdopen(fd, "wb") as dst, open(os.path.join(build, "build.ninja"), "rb") as src:
+            dst.write(src.read())
+    except BaseException:
+        try:
+            os.unlink(manifest)
+        except OSError:
+            pass
+        raise
+
+    def cleanup():
+        try:
+            os.unlink(manifest)
+        except FileNotFoundError:
+            pass
 
     def check(name):
         r = subprocess.run([ninja, "-C", build, "-f", os.path.basename(manifest), "-n", name],
                            capture_output=True, text=True)
         return r.returncode == 0 and "no work to do" in r.stdout
 
+    check.close = cleanup
     return check
 
 
 def report(build, log, config):
     with open(log, errors="replace") as f:
         objects, others = failures(f.read())
-    rows = classify(nexus_targets(build), objects, others, ninja_up_to_date(build))
+    up_to_date = ninja_up_to_date(build)
+    try:
+        rows = classify(nexus_targets(build), objects, others, up_to_date)
+    finally:
+        up_to_date.close()
     text = table(rows, config)
     sys.stdout.write(text)
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
     if summary:
         with open(summary, "a") as f:
             f.write(text + "\n")
-    return 0 if all(r[2] == "built" for r in rows) else 1
+    return 0 if rows and all(r[2] == "built" for r in rows) else 1
 
 
 def selftest():
@@ -240,6 +259,25 @@ def selftest():
             ("nexus", "EXECUTABLE", ["nexus"]),
             ("test_input", "EXECUTABLE", ["tests/window/test_input"]),
         ])
+    with tempfile.TemporaryDirectory() as empty_build:
+        rep = os.path.join(empty_build, ".cmake", "api", "v1", "reply")
+        os.makedirs(rep)
+        with open(os.path.join(rep, "index-2026-12-10T00-00-00-0000.json"), "w") as f:
+            json.dump({"objects": [{"kind": "codemodel", "jsonFile": "codemodel.json"}]}, f)
+        with open(os.path.join(rep, "codemodel.json"), "w") as f:
+            json.dump({"configurations": [{"directories": [{"source": "."}], "targets": []}]}, f)
+        with open(os.path.join(empty_build, "CMakeCache.txt"), "w") as f:
+            f.write("CMAKE_MAKE_PROGRAM:FILEPATH=/bin/true\n")
+        with open(os.path.join(empty_build, "build.ninja"), "w") as f:
+            f.write("")
+        empty_log = os.path.join(empty_build, "build.log")
+        open(empty_log, "w").close()
+        prev_summary = os.environ.pop("GITHUB_STEP_SUMMARY", None)
+        try:
+            expect("empty target set exits 1", report(empty_build, empty_log, "selftest"), 1)
+        finally:
+            if prev_summary is not None:
+                os.environ["GITHUB_STEP_SUMMARY"] = prev_summary
     return bad
 
 
@@ -250,7 +288,11 @@ def main(argv):
         write_query(argv[2])
         return 0
     if len(argv) == 3 and argv[1] == "targets":
-        for name, _, _ in nexus_targets(argv[2]):
+        found = nexus_targets(argv[2])
+        if not found:
+            sys.stderr.write(f"no nexus targets found in {argv[2]}\n")
+            return 1
+        for name, _, _ in found:
             print(name)
         return 0
     if len(argv) == 5 and argv[1] == "report":
