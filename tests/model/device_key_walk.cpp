@@ -5,9 +5,10 @@
 //
 // The walk runs the real keepDeviceKey, pass after pass, over a fake Keychain, a fake key file and fake crypto (keys
 // are numbers), and plays the world around it: before any step of a pass it may end the app (a crash), lock or unlock
-// the Keychain, and the Keychain may lose an add or the file refuse to go. Each step the code takes is recorded (readkc,
-// readfile, make, add, readback, remove), with the pass's start and end (done, with the key it gave, or fail), and the
-// state after it: the file's key, the store's, whether the store is unlocked, and every key a pass has given.
+// the Keychain, and the Keychain may refuse or lose an add, or the file refuse to go. Each step the code takes is
+// recorded (readkc, readfile, make, add, readback, remove), with the pass's start and end (done, with the key it gave,
+// or fail), and the state after it: the file's key, the store's, whether the store is unlocked, and every key a pass
+// has given.
 //
 //   --faulty-regenerate  the fake Keychain answers "no item" when it is locked, as a wrapper that maps every error to
 //                        not-found would: the code goes on as if the store were empty, and with no file makes a key
@@ -64,7 +65,8 @@ private:
 class Walk {
 public:
     Walk(std::uint64_t seed, bool faulty) : faulty_(faulty), rng_(seed) {
-        if (chance(2)) {
+        // An older build's key file to move, but on every fourth seed, which starts as a fresh install.
+        if (seed % 4 != 0) {
             file = "key-1";
             pinned_.insert(1);
         }
@@ -137,7 +139,7 @@ public:
         record(up ? "unlock" : "lock");
     }
 
-    void record(const char* op, int key = 0) {
+    void record(const char* op, int key = 0, bool ok = true) {
         std::ostringstream st;
         st << "[op |-> \"" << op << "\", file |-> " << keyNumber(file) << ", kc |-> " << keyNumber(kc)
            << ", up |-> " << (up ? "TRUE" : "FALSE") << ", pinned |-> {";
@@ -146,7 +148,7 @@ public:
             st << (first ? "" : ", ") << p;
             first = false;
         }
-        st << "}, key |-> " << key << "]";
+        st << "}, key |-> " << key << ", ok |-> " << (ok ? "TRUE" : "FALSE") << "]";
         trace_.push_back(st.str());
     }
 
@@ -155,6 +157,7 @@ public:
     bool up = true;
     bool faulty_;
     bool faultFired_ = false;
+    int refusedWithFile = 0;
 
 private:
     std::mt19937_64 rng_;
@@ -186,13 +189,18 @@ Stored WalkStore::read(std::string* value, std::string* why) {
 bool WalkStore::add(const std::string& value, std::string* why) {
     w_.before();
     bool ok = true;
-    if (!w_.up || w_.kc) {
-        *why = "refused";
+    // The first three adds with a file to move are refused (a Keychain error), so that every walk that starts with
+    // a file checks what the code does to the file then: a code that removed it (the review's mutant M4) takes a
+    // step no branch of the spec takes, on every such seed, not by chance.
+    const bool forced = w_.file && w_.refusedWithFile < 3;
+    if (forced) ++w_.refusedWithFile;
+    if (!w_.up || w_.kc || forced || w_.chance(4)) {
+        *why = "refused";   // locked, an item there, or another Keychain error
         ok = false;
     } else if (!w_.chance(6)) {
         w_.kc = value;   // else: lost, though it says yes
     }
-    w_.record("add");
+    w_.record("add", 0, ok);
     return ok;
 }
 

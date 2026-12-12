@@ -1155,13 +1155,15 @@ tlc_test(tlc_wsl_foreground_trace_faulty_keep_rejected WslForegroundTrace WslFor
 # install and from an older build's key file, with the app ending, the Keychain locking, an add lost and a file that
 # will not go; a witness per safety property it guards (a locked Keychain taken for an empty one makes a key over the
 # one kept; a file removed without reading the Keychain's copy back loses the key); code traces of the real
-# keepDeviceKey; and a walk whose Keychain answers "no item" when locked rejected (a deadlock).
+# keepDeviceKey on 24 seeds, 18 of them moving an older build's file, each with its first three adds refused (a code
+# that removed the file on a refused add, the review's mutant M4, deadlocks on all 18; the other 6 are fresh installs);
+# and a walk whose Keychain answers "no item" when locked rejected (a deadlock).
 tlc_test(tlc_device_key_spec DeviceKeyMigration DeviceKeyMigration.cfg pass)
 tlc_test(tlc_device_key_witness_regenerates DeviceKeyMigration witnesses/WDeviceKeyRegenerates.cfg invariant
          PROPERTY NeverMakeOverKey)
 tlc_test(tlc_device_key_witness_removes_unverified DeviceKeyMigration witnesses/WDeviceKeyRemovesUnverified.cfg
          invariant PROPERTY KeyKept)
-foreach(seed 1 2 3 4 5 6)
+foreach(seed RANGE 1 24)
     tlc_test(tlc_device_key_trace_seed_${seed} DeviceKeyMigrationTrace DeviceKeyMigrationTrace.cfg pass
              SIMPLEWALK device_key_walk DATA DeviceKeyMigrationTraceData SEED ${seed} STEPS 150)
 endforeach()

@@ -13,8 +13,9 @@
 (* file, only once the store's copy matched), then done (the key is used:  *)
 (* every server it reaches may pin it) or fail. The app may end between    *)
 (* any two steps (Crash); the Keychain may lock and unlock at any time     *)
-(* (Lock, Unlock); an add may say yes and keep nothing (its loss); a file  *)
-(* may not go when removed (the pass goes on, and the next tries again).   *)
+(* (Lock, Unlock); an add may say yes and keep nothing (its loss), or fail *)
+(* with the store unlocked and empty (a refusal); a file may not go when  *)
+(* removed (the pass goes on, and the next tries again).                   *)
 (*                                                                         *)
 (* Keys are numbers: 0 is none, 1 the old file's, 2 on the ones the code   *)
 (* makes. `pinned` is every key a pass has handed to the link: the keys    *)
@@ -43,15 +44,16 @@ CONSTANTS
     MaxCrashes,      \* times the app may end inside a pass
     MaxLocks,        \* times the Keychain may lock
     MaxLosses,       \* adds that say yes and keep nothing
+    MaxRefusals,     \* adds that fail with the store unlocked and empty (any other Keychain error)
     MaxStuck,        \* removes of the file that fail
     MaxKey,          \* the largest key number the code may make (a bound on the state space)
     FailLoud,        \* TRUE: a store that cannot be read stops the pass (the code); FALSE: taken for empty (a witness)
     VerifyAfterAdd   \* TRUE: the store's copy is read back before the file goes (the code); FALSE: not (a witness)
 
-VARIABLES file, kc, up, pinned, pc, s, f, k, nextKey, crashes, locks, losses, stuck
+VARIABLES file, kc, up, pinned, pc, s, f, k, nextKey, crashes, locks, losses, stuck, refusals
 
-vars == <<file, kc, up, pinned, pc, s, f, k, nextKey, crashes, locks, losses, stuck>>
-env == <<crashes, locks, losses, stuck>>
+vars == <<file, kc, up, pinned, pc, s, f, k, nextKey, crashes, locks, losses, stuck, refusals>>
+env == <<crashes, locks, losses, stuck, refusals>>
 
 Keys == 0..MaxKey
 Pcs == {"idle", "readkc", "readfile", "make", "add", "readback", "remove", "done", "fail"}
@@ -60,6 +62,7 @@ TypeOK ==
     /\ file \in Keys /\ kc \in Keys /\ up \in BOOLEAN /\ pinned \subseteq Keys \ {0}
     /\ pc \in Pcs /\ s \in Keys /\ f \in Keys /\ k \in Keys /\ nextKey \in 2..MaxKey
     /\ crashes \in 0..MaxCrashes /\ locks \in 0..MaxLocks /\ losses \in 0..MaxLosses /\ stuck \in 0..MaxStuck
+    /\ refusals \in 0..MaxRefusals
 
 \* A fresh install (no file, nothing used yet), or an older build's: its file, whose key the servers may hold.
 Init ==
@@ -69,7 +72,7 @@ Init ==
     /\ pinned = IF file = 1 THEN {1} ELSE {}
     /\ pc = "idle" /\ s = 0 /\ f = 0 /\ k = 0
     /\ nextKey = 2
-    /\ crashes = 0 /\ locks = 0 /\ losses = 0 /\ stuck = 0
+    /\ crashes = 0 /\ locks = 0 /\ losses = 0 /\ stuck = 0 /\ refusals = 0
 
 \* The key the pass adds: the file's, or the one it made.
 Adding == IF f # 0 THEN f ELSE k
@@ -106,9 +109,11 @@ AfterAdd == IF VerifyAfterAdd THEN "readback" ELSE IF f # 0 THEN "remove" ELSE "
 Add ==
     /\ pc = "add"
     /\ IF ~up \/ kc # 0
-       THEN pc' = "fail" /\ UNCHANGED <<kc, s, losses>>
-       ELSE \/ kc' = Adding /\ pc' = AfterAdd /\ s' = Adding /\ UNCHANGED losses
-            \/ losses < MaxLosses /\ losses' = losses + 1 /\ pc' = AfterAdd /\ s' = Adding /\ UNCHANGED kc
+       THEN pc' = "fail" /\ UNCHANGED <<kc, s, losses, refusals>>
+       ELSE \/ kc' = Adding /\ pc' = AfterAdd /\ s' = Adding /\ UNCHANGED <<losses, refusals>>
+            \/ losses < MaxLosses /\ losses' = losses + 1 /\ pc' = AfterAdd /\ s' = Adding
+               /\ UNCHANGED <<kc, refusals>>
+            \/ refusals < MaxRefusals /\ refusals' = refusals + 1 /\ pc' = "fail" /\ UNCHANGED <<kc, s, losses>>
     /\ UNCHANGED <<file, up, pinned, f, k, nextKey, crashes, locks, stuck>>
 
 ReadBack ==
@@ -123,7 +128,7 @@ Remove ==
     /\ pc' = "done"
     /\ \/ file' = 0 /\ UNCHANGED stuck
        \/ stuck < MaxStuck /\ stuck' = stuck + 1 /\ UNCHANGED file
-    /\ UNCHANGED <<kc, up, pinned, s, f, k, nextKey, crashes, locks, losses>>
+    /\ UNCHANGED <<kc, up, pinned, s, f, k, nextKey, crashes, locks, losses, refusals>>
 
 Done ==
     /\ pc = "done"
@@ -142,12 +147,12 @@ Crash ==
     /\ crashes < MaxCrashes
     /\ crashes' = crashes + 1
     /\ pc' = "idle"
-    /\ UNCHANGED <<file, kc, up, pinned, s, f, k, nextKey, locks, losses, stuck>>
+    /\ UNCHANGED <<file, kc, up, pinned, s, f, k, nextKey, locks, losses, stuck, refusals>>
 
 Lock ==
     /\ up /\ locks < MaxLocks
     /\ up' = FALSE /\ locks' = locks + 1
-    /\ UNCHANGED <<file, kc, pinned, pc, s, f, k, nextKey, crashes, losses, stuck>>
+    /\ UNCHANGED <<file, kc, pinned, pc, s, f, k, nextKey, crashes, losses, stuck, refusals>>
 
 Unlock ==
     /\ ~up

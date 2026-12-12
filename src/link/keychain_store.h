@@ -3,13 +3,17 @@
 //
 // The item is kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly and not synchronizable:
 // - ThisDeviceOnly: never in iCloud Keychain, and never restored onto another device from a backup (an encrypted
-//   backup carries it only for this same device; an unencrypted one not at all). The key stays this device's.
+//   backup carries it only for this same device; an unencrypted one not at all). That holds once the old key file is
+//   removed: a backup made before then still holds the file, and so the moved key (an iCloud backup is not
+//   end-to-end encrypted unless Advanced Data Protection is on). Rotating the key would close that; it is not done here.
+// - Keychain items outlive the app: deleted and installed again, the app finds the same key, and the servers still
+//   trust it.
 // - AfterFirstUnlock, not WhenUnlocked: the link's thread dials again by itself (src/link/client.h, sync/redial.h),
-//   and that can fall while the device is locked: in the seconds the system gives an app it has just put in the
-//   background, and on any later wake in the background. WhenUnlocked would make each of those a failure to read the
-//   key until the person unlocks. The old file had iOS's default protection for an app's files,
-//   CompleteUntilFirstUserAuthentication, which is the same class, so this protects the key no less than before
-//   while taking it out of backups.
+//   and that can fall while the device is locked, in the seconds the system gives an app it has just put in the
+//   background (the app declares no UIBackgroundModes, so it is not woken in the background later). WhenUnlocked would
+//   make such a redial fail to read the key until the person unlocks. The old file had iOS's default protection for an
+//   app's files, CompleteUntilFirstUserAuthentication, which is the same class, so this protects the key no less than
+//   before.
 //
 // Never written over: add uses SecItemAdd alone, which fails on an item already there (errSecDuplicateItem). Not unit
 // tested (that would reach the real Keychain); the migration over it is, with a fake store.

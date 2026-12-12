@@ -48,8 +48,9 @@ bool keepDeviceKey(SecretStore& store, KeyFile& file, const KeyCrypto& crypto, K
                     kNoNewKey);
             if (line != wanted)
                 return fail(why, "the device's ssh key in the Keychain (" + line + ") is not the one in its old key "
-                    "file (" + wanted + "); neither is removed. Keep the one the servers have in their "
-                    "authorized_keys, and delete the other by hand.");
+                    "file (" + wanted + "); neither is removed. Deleting the app removes the file and keeps the "
+                    "Keychain's key, which is then the one used: give its line to the servers that know only the "
+                    "file's.");
             key.privatePem = std::move(kept);
             key.publicLine = std::move(line);
         } else {

@@ -7,19 +7,20 @@
 (* crypto) as DeviceKeyMigrationTraceData.tla beside this module. Each     *)
 (* record names the step and the state after it: the file's key, the       *)
 (* store's, whether the store is unlocked, and every key a pass has given; *)
-(* a done names the key it gave. Each step is the spec's, by the branch    *)
-(* that ends in the code's state; a step that no branch takes there is a   *)
-(* deadlock.                                                               *)
+(* a done names the key it gave, an add whether it said yes. Each step is *)
+(* the spec's, by the branch that ends in the code's state; a step that no *)
+(* branch takes there is a deadlock.                                       *)
 (*                                                                         *)
 (* The seam: the walk plays the world (the app ending, the Keychain        *)
-(* locking, an add lost, a file that will not go); the code takes its own  *)
-(* steps through the store and the file it is given.                       *)
+(* locking, an add lost or refused, a file that will not go); the code    *)
+(* takes its own steps through the store and the file it is given.        *)
 (***************************************************************************)
 EXTENDS Naturals, Sequences, TLC, DeviceKeyMigrationTraceData
 
-VARIABLES file, kc, up, pinned, pc, s, f, k, nextKey, crashes, locks, losses, stuck, i
+VARIABLES file, kc, up, pinned, pc, s, f, k, nextKey, crashes, locks, losses, stuck, refusals, i
 
 M == INSTANCE DeviceKeyMigration WITH MaxCrashes <- Len(Trace), MaxLocks <- Len(Trace), MaxLosses <- Len(Trace),
+                                      MaxRefusals <- Len(Trace),
                                       MaxStuck <- Len(Trace), MaxKey <- TraceMaxKey, FailLoud <- TRUE,
                                       VerifyAfterAdd <- TRUE
 
@@ -46,10 +47,12 @@ Is(r) == file = r.file /\ kc = r.kc /\ up = r.up /\ pinned = r.pinned
 IsNext(r) ==
     /\ file' = r.file /\ kc' = r.kc /\ up' = r.up /\ pinned' = r.pinned
     /\ (r.op = "done" => s = r.key)
+    \* what the add answered: a refused add ends the pass, one said yes to (kept or lost) goes on
+    /\ (r.op = "add" => (pc' # "fail") = r.ok)
 
 TraceMatches == Is(Trace[i])
 
-traceVars == <<file, kc, up, pinned, pc, s, f, k, nextKey, crashes, locks, losses, stuck, i>>
+traceVars == <<file, kc, up, pinned, pc, s, f, k, nextKey, crashes, locks, losses, stuck, refusals, i>>
 
 TraceInit == M!Init /\ Is(Trace[1]) /\ i = 1
 
