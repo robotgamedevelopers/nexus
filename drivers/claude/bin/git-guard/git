@@ -1,0 +1,184 @@
+#!/bin/sh
+# git for Claude's harness and the commands it runs (drivers/claude/src/main.ts puts this directory first on Claude's
+# PATH, with NEXUS_REAL_GIT naming the git it pinned at its start, wall.ts pinnedGit). It runs no git inside a
+# submodule: a submodule's git directory, behind a gitfile in any folder, holds a config of the AI's making (a filter
+# whose clean command git runs), and Claude's own git runs outside the sandbox. A .gitmodules entry's `ignore` beats
+# every -c and config setting, so only the command line holds: status, diff, diff-index and diff-files get
+# --ignore-submodules=all, in place of any they were given. `git submodule`, --recurse-submodules (and clone's
+# --recursive) and submodule.recurse set true (by -c, --config-env, GIT_CONFIG_PARAMETERS or GIT_CONFIG_COUNT) are
+# refused, and every git it runs takes -c submodule.recurse=false. Then it runs the pinned git, never one from PATH,
+# with the PATH the driver named for git (NEXUS_GIT_PATH), never the caller's.
+real=${NEXUS_REAL_GIT:-}
+refuse() {
+    printf 'nexus git guard: %s\n' "$1" >&2
+    exit 128
+}
+case $real in
+    /*) ;;
+    *) refuse "no pinned git: NEXUS_REAL_GIT is not an absolute path (the nexus Claude driver sets it)" ;;
+esac
+[ -x "$real" ] || refuse "the pinned git $real cannot be run"
+
+# Whether $1 is a value git reads as false.
+falsy() {
+    case $1 in
+        '' | [Ff][Aa][Ll][Ss][Ee] | [Nn][Oo] | [Oo][Ff][Ff] | 0) return 0 ;;
+    esac
+    return 1
+}
+is_recurse_key() {
+    case $1 in
+        [Ss][Uu][Bb][Mm][Oo][Dd][Uu][Ll][Ee].[Rr][Ee][Cc][Uu][Rr][Ss][Ee]) return 0 ;;
+    esac
+    return 1
+}
+# A -c setting: refused when it sets submodule.recurse to anything but false (a key alone is true).
+check_setting() {
+    case $1 in
+        *=*) key=${1%%=*} value=${1#*=} ;;
+        *) key=$1 value=true ;;
+    esac
+    is_recurse_key "$key" || return 0
+    falsy "$value" || refuse "submodule.recurse=$value is refused: nexus runs no git inside a submodule"
+}
+# --config-env=<key>=<variable>: the value is that variable's.
+check_config_env() {
+    key=${1%%=*} var=${1#*=}
+    is_recurse_key "$key" || return 0
+    case $var in
+        '' | [0-9]* | *[!A-Za-z0-9_]*) refuse "--config-env=$1 is refused: nexus runs no git inside a submodule" ;;
+    esac
+    eval "value=\${$var-}"
+    falsy "$value" || refuse "submodule.recurse=$value (from $var) is refused: nexus runs no git inside a submodule"
+}
+
+# The environment's settings.
+count=${GIT_CONFIG_COUNT:-0}
+case $count in
+    '' | *[!0-9]*) count=0 ;;
+esac
+[ "${#count}" -le 4 ] || count=0
+i=0
+while [ "$i" -lt "$count" ]; do
+    eval "key=\${GIT_CONFIG_KEY_$i-} value=\${GIT_CONFIG_VALUE_$i-}"
+    if is_recurse_key "$key" && ! falsy "$value"; then
+        refuse "submodule.recurse=$value in GIT_CONFIG_KEY_$i is refused: nexus runs no git inside a submodule"
+    fi
+    i=$((i + 1))
+done
+case ${GIT_CONFIG_PARAMETERS:-} in
+    *[Ss][Uu][Bb][Mm][Oo][Dd][Uu][Ll][Ee].[Rr][Ee][Cc][Uu][Rr][Ss][Ee]*)
+        # Each mention, quoted as git quotes them ('key'='value' or the older 'key=value'), must say false.
+        if ! printf '%s' "$GIT_CONFIG_PARAMETERS" | /usr/bin/awk -v q="'" '
+            { s = s tolower($0) "\n" }
+            END {
+                while ((i = index(s, "submodule.recurse")) > 0) {
+                    s = substr(s, i + 17)
+                    if (substr(s, 1, 3) == q "=" q) v = substr(s, 4)
+                    else if (substr(s, 1, 1) == "=") v = substr(s, 2)
+                    else exit 1
+                    v = substr(v, 1, index(v q, q) - 1)
+                    if (v != "" && v != "false" && v != "no" && v != "off" && v != "0") exit 1
+                }
+            }'; then
+            refuse "submodule.recurse in GIT_CONFIG_PARAMETERS is refused: nexus runs no git inside a submodule"
+        fi ;;
+esac
+
+# The arguments, rebuilt in place: global options, the command, then its own arguments up to `--`.
+n=$#
+i=0
+stage=global    # global, value (a global option's value next), cmd (the command's arguments), rest (after --)
+want=           # what the value is for: setting, config-env or plain
+command=
+while [ "$i" -lt "$n" ]; do
+    arg=$1
+    shift
+    i=$((i + 1))
+    case $stage in
+        value)
+            case $want in
+                setting) check_setting "$arg" ;;
+                config-env) check_config_env "$arg" ;;
+            esac
+            stage=global
+            set -- "$@" "$arg"
+            continue ;;
+        rest)
+            set -- "$@" "$arg"
+            continue ;;
+        global)
+            case $arg in
+                -c) want=setting stage=value ;;
+                --config-env) want=config-env stage=value ;;
+                --config-env=*) check_config_env "${arg#--config-env=}" ;;
+                -C | --git-dir | --work-tree | --namespace | --attr-source | --super-prefix) want=plain stage=value ;;
+                -*) ;;
+                *)
+                    command=$arg
+                    stage=cmd
+                    set -- "$@" "$arg"
+                    case $command in
+                        submodule) refuse "git submodule is refused: nexus runs no git inside a submodule" ;;
+                        status | diff | diff-index | diff-files) set -- "$@" --ignore-submodules=all ;;
+                    esac
+                    continue ;;
+            esac
+            set -- "$@" "$arg"
+            continue ;;
+    esac
+    # The command's own arguments.
+    case $arg in
+        --)
+            stage=rest
+            set -- "$@" "$arg"
+            continue ;;
+    esac
+    name=${arg%%=*}
+    case $arg in
+        *=*) value=${arg#*=} has=1 ;;
+        *) value= has= ;;
+    esac
+    case $name in
+        --rec*)
+            case --recurse-submodules-default in
+                "$name"*)
+                    if [ -z "$has" ] || ! falsy "$value"; then
+                        refuse "$arg is refused: nexus runs no git inside a submodule"
+                    fi ;;
+            esac
+            if [ "$command" = clone ]; then
+                case --recursive in
+                    "$name"*) refuse "$arg is refused: nexus runs no git inside a submodule" ;;
+                esac
+            fi ;;
+    esac
+    case $command in
+        status | diff | diff-index | diff-files)
+            # Any other --ignore-submodules (or a prefix git would read as it) is dropped: the one given stands.
+            case $name in
+                --ignore-s* | --no-ig*)
+                    case --ignore-submodules in "$name"*) continue ;; esac
+                    case --no-ignore-submodules in "$name"*) continue ;; esac ;;
+            esac ;;
+    esac
+    set -- "$@" "$arg"
+done
+[ "$stage" != value ] || refuse "a global option has no value"
+# git runs with the PATH the driver gave it (NEXUS_GIT_PATH, wall.ts gitGuardPath: only folders the AI cannot write),
+# never the caller's: git looks up git-<command>, short-named helpers, ssh, the pager and the editor across the whole
+# PATH. Empty and relative entries (the working directory) are dropped here too; with none given, the system's own.
+safe_path=
+old_ifs=$IFS
+IFS=:
+set -f
+for d in ${NEXUS_GIT_PATH:-/usr/bin:/bin}; do
+    case $d in
+        /*) safe_path=${safe_path:+$safe_path:}$d ;;
+    esac
+done
+IFS=$old_ifs
+set +f
+PATH=${safe_path:-/usr/bin:/bin}
+export PATH
+exec "$real" -c submodule.recurse=false "$@"

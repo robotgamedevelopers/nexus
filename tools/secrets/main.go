@@ -1243,7 +1243,17 @@ func (t tool) gitRun(dir string, args ...string) ([]byte, error) {
 		return nil, deny("git", "git not found on PATH; install it: apt install git (Debian, Ubuntu), brew install git (macOS)")
 	}
 	repo := []string{"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"}
+	args = noSubmoduleGit(args)
 	return t.run(nil, envWhere(t.environ, func(k string) bool { return !slices.Contains(repo, k) }), dir, "git", args...)
+}
+
+// noSubmoduleGit is args with --ignore-submodules=all after a status or diff: a .gitmodules entry's `ignore` beats
+// every config setting, so only the option keeps git from running inside a submodule under that submodule's config.
+func noSubmoduleGit(args []string) []string {
+	if len(args) == 0 || (args[0] != "status" && args[0] != "diff") {
+		return args
+	}
+	return append([]string{args[0], "--ignore-submodules=all"}, args[1:]...)
 }
 
 func (t tool) git(dir string, args ...string) error {

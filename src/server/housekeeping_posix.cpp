@@ -408,7 +408,11 @@ public:
         f.busy = busy(path, resolved);
         if (withGit && f.git) {
             const std::string& gitDir = resolved.empty() ? path : resolved;
-            const auto status = git(gitDir, {"status", "--porcelain", "--untracked-files=normal"});
+            // --ignore-submodules=dirty on the command line, where nothing in the AI's clone overrides it: no git runs
+            // inside a submodule (whose config, behind a gitfile anywhere, could name a filter to run), and a
+            // submodule moved to another commit still shows, so the clone is not clean.
+            const auto status = git(gitDir, {"status", "--porcelain", "--untracked-files=normal",
+                "--ignore-submodules=dirty"});
             const auto stash = git(gitDir, {"stash", "list"});
             f.clean = status && status->empty() && stash && stash->empty();
             const auto unpushed = git(gitDir, {"rev-list", "-n", "1", "HEAD", "--branches", "--not", "--remotes"});

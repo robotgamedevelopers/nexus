@@ -24,7 +24,7 @@ restore_claude_node_modules() {
   local why=""
   if [ ! -f drivers/claude/node_modules/typescript/bin/tsc ]; then
     why="drivers/claude/node_modules is missing"
-  elif ! git diff --quiet "$1" HEAD -- drivers/claude/package-lock.json; then
+  elif ! git diff --quiet --ignore-submodules=all "$1" HEAD -- drivers/claude/package-lock.json; then
     why="drivers/claude/package-lock.json changed since $1"
   fi
   [ -n "$why" ] || return 0
@@ -87,7 +87,7 @@ listed = subprocess.check_output(["git", "-C", src, "-c", "core.quotepath=off", 
 head = subprocess.check_output(["git", "-C", src, "rev-parse", "HEAD"], text=True).strip()
 if len(head) < 40:
     sys.exit("deploy: invalid HEAD sha for drivers/source")
-dirty = subprocess.check_output(["git", "-C", src, "status", "--porcelain", "--untracked-files=no"], text=True).strip()
+dirty = subprocess.check_output(["git", "-C", src, "status", "--porcelain", "--untracked-files=no", "--ignore-submodules=all"], text=True).strip()
 count = 0
 for raw in listed.split(b"\0"):
     if not raw:
