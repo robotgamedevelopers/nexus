@@ -104,7 +104,7 @@ constexpr int kLinkShutdownMs = 500;
 constexpr std::uint64_t kWaitProgressMs = 1000;    // how often a start waiting for the store's lock says so
 constexpr const char* kSocketName = "server.sock";  // the control socket, in the server's directory
 
-// SIGTERM may arrive on the writer. Keep the handler lock free across threads.
+// Keep the handler lock free if shutdown arrives on another server thread.
 static_assert(std::atomic<sig_atomic_t>::is_always_lock_free);
 std::atomic<sig_atomic_t> gStop{0};
 

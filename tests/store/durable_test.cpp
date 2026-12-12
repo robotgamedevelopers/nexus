@@ -10,6 +10,7 @@
 #include "store/codec.h"
 #include "store/fs.h"
 #include "store/journal.h"
+#include "store/sync_retry.h"
 #include "sync/actions.h"
 #include "sync/client.h"
 #include "sync/bus_peer.h"
@@ -384,6 +385,9 @@ class WriterFs : public store::MemFs {
         }
         store::Status sync() override {
             owner_.synced = std::this_thread::get_id();
+            sigset_t mask;
+            owner_.masked = ::pthread_sigmask(SIG_SETMASK, nullptr, &mask) == 0 &&
+                sigismember(&mask, SIGINT) == 1 && sigismember(&mask, SIGTERM) == 1;
             if (owner_.hold && owner_.synced != owner_.loop) {
                 owner_.hold = false;
                 owner_.entered.set_value();
@@ -405,15 +409,36 @@ public:
     std::thread::id loop = std::this_thread::get_id(), wrote, synced;
     std::promise<void> entered, release;
     bool hold = false;
+    bool masked = false;
 };
 
 void test_batch_writer() {
+    for (const bool fail : {false, true}) {
+        int calls = 0;
+        const int result = store::sync_retry([&] {
+            if (++calls <= 2) { errno = EINTR; return -1; }
+            if (calls == 3 && fail) { errno = EIO; return -1; }
+            return 0;
+        });
+        CHECK(calls == 3);
+        CHECK(fail ? result == -1 && errno == EIO : result == 0);
+    }
     for (const bool fail : {false, true}) {
         WriterFs fs;
         {
             server::DurableStore ds;
             CHECK(openOn(fs, ds));
             Hub hub(ds);
+            // Begin with one stop signal masked. Blindly unblocking both after
+            // thread creation would change the caller's original mask.
+            const int blocked = fail ? SIGTERM : SIGINT;
+            const int unblocked = fail ? SIGINT : SIGTERM;
+            sigset_t before{}, after{};
+            CHECK(::pthread_sigmask(SIG_SETMASK, nullptr, &before) == 0);
+            sigset_t mixed = before;
+            sigaddset(&mixed, blocked);
+            sigdelset(&mixed, unblocked);
+            CHECK(::pthread_sigmask(SIG_SETMASK, &mixed, nullptr) == 0);
             bool gate = false;
             auto entered = fs.entered.get_future();
             ds.serveWithWriter([&] {
@@ -424,8 +449,10 @@ void test_batch_writer() {
                     fs.release.set_value();
                 }
             });
+            CHECK(::pthread_sigmask(SIG_SETMASK, &before, &after) == 0);
+            CHECK(sigismember(&after, blocked) == 1 && sigismember(&after, unblocked) == 0);
             CHECK(hub.apply(ensure(1, "ada"), nullptr, "a"));
-            CHECK(fs.wrote != fs.loop && fs.synced == fs.wrote);
+            CHECK(fs.masked && fs.wrote != fs.loop && fs.synced == fs.wrote);
             const auto writer = fs.wrote;
             fs.wrote = fs.synced = {};
             ds.beginBatch();
@@ -437,7 +464,7 @@ void test_batch_writer() {
             std::string why;
             CHECK(ds.flush(&why) == !fail);
             CHECK(!gate);
-            CHECK(fs.wrote == writer && fs.synced == writer);
+            CHECK(fs.masked && fs.wrote == writer && fs.synced == writer);
             CHECK(ds.failed() == fail);
             if (fail) CHECK(!why.empty() && !ds.flush(&why));
         }

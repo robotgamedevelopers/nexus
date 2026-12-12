@@ -199,7 +199,9 @@ public:
     explicit Applier(std::uint64_t applied = 0) : applied_(applied), durable_(applied) {}
     // Only advance on a successful flush. A restart seeds both counters from the store.
     void commit(std::uint64_t through) {
-        if (through > durable_ && through <= applied_) durable_ = through;
+        // Another link naming this client may have advanced the shared store farther.
+        // Retire the prefix this link has seen, without acknowledging anything beyond it.
+        if (through > durable_) durable_ = through < applied_ ? through : applied_;
     }
     std::uint64_t durable() const { return durable_; }
     std::uint64_t applied() const { return applied_; }

@@ -340,8 +340,17 @@ void actions_wait_for_flush() {
     CHECK(outbox.first() == 8 && outbox.held().size() == 3);
     server.commit(8);
     server.commit(7);   // old completion
-    server.commit(11);  // past what was applied
     CHECK(server.durable() == 8);
+    // A second link naming the same client applied only action 8. The store's
+    // counter reflects both links. The slower one can still retire its prefix.
+    Applier slower(7);
+    CHECK(slower.apply({outbox.held().front()}).size() == 1);
+    Applier faster = server;
+    faster.commit(faster.applied());
+    slower.commit(faster.durable());
+    CHECK(slower.durable() == 8 && slower.applied() == 8);
+    slower.commit(7);
+    CHECK(slower.durable() == 8);
     observe(server.durable() + 1);
     observe(0);
     observe(8);

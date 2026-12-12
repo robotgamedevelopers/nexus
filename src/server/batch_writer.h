@@ -4,11 +4,16 @@
 
 #include "store/status.h"
 
+#include <pthread.h>
+#include <signal.h>
+
 #include <chrono>
 #include <condition_variable>
+#include <exception>
 #include <functional>
 #include <future>
 #include <mutex>
+#include <system_error>
 #include <thread>
 #include <utility>
 
@@ -16,7 +21,7 @@ namespace nexus::server {
 
 class BatchWriter {
 public:
-    explicit BatchWriter(std::function<void()> pump) : pump_(std::move(pump)), thread_([this] { serve(); }) {}
+    explicit BatchWriter(std::function<void()> pump) : pump_(std::move(pump)), thread_(start()) {}
     ~BatchWriter() {
         {
             std::lock_guard lock(mutex_);
@@ -51,6 +56,25 @@ public:
 
 private:
     using Task = std::packaged_task<store::Status()>;
+    // Mask before creation so even the writer's first instruction is protected.
+    // The loop keeps its original mask even when thread creation throws.
+    std::thread start() {
+        sigset_t stop, previous;
+        sigemptyset(&stop);
+        sigaddset(&stop, SIGTERM);
+        sigaddset(&stop, SIGINT);
+        const int error = ::pthread_sigmask(SIG_BLOCK, &stop, &previous);
+        if (error != 0) throw std::system_error(error, std::generic_category(), "block writer stop signals");
+        struct Restore {
+            const sigset_t& mask;
+            ~Restore() {
+                // Continuing with stop signals masked would silently disable shutdown.
+                if (::pthread_sigmask(SIG_SETMASK, &mask, nullptr) != 0) std::terminate();
+            }
+        } restore{previous};
+        return std::thread([this] { serve(); });
+    }
+
     void serve() {
         for (;;) {
             Task task;
