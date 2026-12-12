@@ -305,4 +305,8 @@ private:
                                                   const std::string& blobs_dir = {},
                                                   bool write_disk_blobs = false);
 
+[[nodiscard]] Status stage_v1_world_into_a3_vault(const V1World& world,
+                                                  const std::string& vault_dir,
+                                                  HandoverCounts& counts);
+
 } // namespace nexus::app::migration

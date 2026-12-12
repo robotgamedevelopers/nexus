@@ -769,9 +769,9 @@ Status stage_secrets_into_a3_vault(const V1World& world,
 
     Status st = ensure_seat("server", "server", /*is_admin=*/true, /*is_server=*/true);
     if (!st.ok()) return st;
-    for (std::size_t i = 0; i < world.registry.ais.size(); ++i) {
-        const V1Ai& ai = world.registry.ais[i];
-        st = ensure_seat(ai.name, ai.name, /*is_admin=*/(i == 0 && ai.admin), /*is_server=*/false);
+    for (const V1Ai& ai : world.registry.ais) {
+        // Preserve admin seat in A3 Vault regardless of position in registry.ais (fable-whole.md M30).
+        st = ensure_seat(ai.name, ai.name, /*is_admin=*/ai.admin, /*is_server=*/false);
         if (!st.ok()) return st;
     }
 
@@ -1444,9 +1444,10 @@ HandoverReport HandoverEngine::execute_cutover(const HandoverOptions& opts,
 
         nexus::core::record::CoreRecord rec;
         (void)nexus::core::record::set_last_good(rec, {opts.v1_build_id, opts.v1.v1_server_dir, 1, 0, 1, 1});
+        const std::uint64_t probation_start_ms = resolve_migration_now_ms(opts.v1.now_ms);
         (void)nexus::core::record::begin_probation(
             rec, {opts.v2_build_id, opts.v2_boot_executable, 1, 0, 2, 1},
-            static_cast<std::int64_t>(resolve_migration_now_ms(opts.v1.now_ms)), static_cast<std::int64_t>(resolve_migration_now_ms(opts.v1.now_ms) + 120000));
+            static_cast<std::int64_t>(probation_start_ms), static_cast<std::int64_t>(probation_start_ms + 120000));
         auto sst = nexus::core::record::save(l3_dir, rec);
         if (!sst.ok()) return abort_pre(&world, Status::IoError("L3 save failed: " + sst.what));
     }
@@ -1712,6 +1713,12 @@ Status stage_v1_world_into_a2_store(const V1World& world,
                                     const std::string& blobs_dir,
                                     bool write_disk_blobs) {
     return stage_all_into_a2_store(world, a2_store, counts, blobs_dir, write_disk_blobs);
+}
+
+Status stage_v1_world_into_a3_vault(const V1World& world,
+                                    const std::string& vault_dir,
+                                    HandoverCounts& counts) {
+    return stage_secrets_into_a3_vault(world, vault_dir, counts);
 }
 
 } // namespace nexus::app::migration

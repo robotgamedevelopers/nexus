@@ -4,6 +4,7 @@
 
 #include "../handover.h"
 #include "../../store/store.h"
+#include "nexus/vault/vault.h"
 #include "../v1_json.h"
 #include "../v1_parsers.h"
 
@@ -591,6 +592,18 @@ void run_unit_tests() {
         CHECK(nexus::app::store::AdditiveRecordView::parse(rowan_seat->value, sv, rv).is_ok());
         CHECK(rv.str(0) == "rowan" && rv.str(1) == "owner-admin" && rv.u64(2) == 1u && rv.u64(3) == 0u);
         CHECK(mstore->close().is_ok());
+
+        ScopedTempDir vault_tmp("m30_admin_vault");
+        HandoverCounts vcounts;
+        CHECK(stage_v1_world_into_a3_vault(admin_second, vault_tmp.str(), vcounts).ok());
+        nexus::app::vault::VaultStore vstore(vault_tmp.str());
+        CHECK(vstore.load().ok());
+        const auto* v_emma = vstore.find_seat("emma");
+        const auto* v_rowan = vstore.find_seat("rowan");
+        const auto* v_server = vstore.find_seat("server");
+        CHECK(v_emma != nullptr && !v_emma->is_admin && !v_emma->is_server);
+        CHECK(v_rowan != nullptr && v_rowan->is_admin && !v_rowan->is_server);
+        CHECK(v_server != nullptr && v_server->is_admin && v_server->is_server);
     }
     CHECK(world.store.sessions.size() == 4);
     CHECK(world.store.cut_tail_bytes == 5);
