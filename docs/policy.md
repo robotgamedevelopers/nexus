@@ -499,7 +499,10 @@ slot in the host's one ledger, counted with every other build on the machine, an
   only; DNS goes over UDP, which stays open, where macOS allows the system resolver only; and a fork is not refused
   (macOS refuses Grok's fork without project tools). Muse has its shell, writes and file reads off. On macOS its
   non-admin conversation process also starts in a Seatbelt allow-list (`muse_account.chat_command`), with private
-  account state and scratch, a read-only room, and only its own project-tool socket when those tools are served.
+  account state and scratch and a read-only room. Nexus grants outbound TCP to port 443, access to the
+  system resolver socket, and access to the session's project-tool socket when project tools are served.
+  The profile imports Apple's `system.sb`, which also grants platform services, including file and local IPC
+  exceptions. The profile denies operations that match no rule.
   On macOS the project shell needs read access to the literal root directory to launch. The
   directory policy tests check denial below it, including /Users, /Volumes, /Library and the
   data volume's Users directory. Only the project shell test also requires denial of /System.

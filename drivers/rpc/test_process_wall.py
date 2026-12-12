@@ -48,11 +48,13 @@ class ProcessWall(unittest.IsolatedAsyncioTestCase):
     def tearDownClass(cls):
         shutil.rmtree(cls.root, ignore_errors=True)
 
-    def probe(self):
+    def probe(self, *, list_home=False):
         """A shell line that tries each place and prints what it could do."""
         h, w, t = self.home, self.work, self.tmp
+        listing = f"/bin/ls {shlex.quote(str(h))} >/dev/null 2>&1 && echo HOME-LISTED; " if list_home else ""
         return (f"cat {h}/Music/song.m4a >/dev/null 2>&1 && echo MUSIC-READ; "
                 f"cat {h}/Documents/letter.txt >/dev/null 2>&1 && echo DOCUMENTS-READ; "
+                f"{listing}"
                 f"echo x > {h}/Music/new 2>/dev/null && echo MUSIC-WRITTEN; "
                 f"cat {w}/notes.txt >/dev/null && echo WORK-READ; "
                 f"echo x > {w}/made && echo WORK-WRITTEN; "
@@ -62,7 +64,7 @@ class ProcessWall(unittest.IsolatedAsyncioTestCase):
     def assert_walled(self, output):
         for done in ("WORK-READ", "WORK-WRITTEN", "TMP-WRITTEN", "TMPDIR-WRITTEN"):
             self.assertIn(done, output)
-        for refused in ("MUSIC-READ", "DOCUMENTS-READ", "MUSIC-WRITTEN"):
+        for refused in ("MUSIC-READ", "DOCUMENTS-READ", "HOME-LISTED", "MUSIC-WRITTEN"):
             self.assertNotIn(refused, output)
 
     def nova(self, arguments):
@@ -119,13 +121,21 @@ class ProcessWall(unittest.IsolatedAsyncioTestCase):
             self.assertIn("SHM-OK", res.stdout)
 
     async def test_project_shell_reads_and_writes_work_and_tmp_only(self):
+        from unittest import mock
         from nexus_rpc import roots
         from nexus_rpc.project_tools import shell
         metadata = f"/bin/ls -d {shlex.quote(str(self.home))}"
         refused = await asyncio.wait_for(shell(self.bin / "nexus-sandbox", self.work, self.tmp, metadata), 60)
         self.assertTrue(refused["isError"])
         self.assertTrue(refused["content"][0]["text"].startswith(roots.RULE))
-        result = await asyncio.wait_for(shell(self.bin / "nexus-sandbox", self.work, self.tmp, self.probe()), 60)
+        if sys.platform == "linux":
+            # Check the kernel wall against the synthetic home independently of command preflight.
+            with mock.patch.object(roots, "refusal", return_value=None):
+                result = await asyncio.wait_for(
+                    shell(self.bin / "nexus-sandbox", self.work, self.tmp, self.probe(list_home=True)), 60
+                )
+        else:
+            result = await asyncio.wait_for(shell(self.bin / "nexus-sandbox", self.work, self.tmp, self.probe()), 60)
         text = result["content"][0]["text"]
         self.assertFalse(result["isError"], text)
         self.assert_walled(text)

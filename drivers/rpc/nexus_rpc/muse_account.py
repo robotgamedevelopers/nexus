@@ -21,11 +21,11 @@ from .backends import Failure
 SUPPORTS_LIMIT = True
 
 # Muse's own process may use its private account state. Its project commands instead run through the
-# driver's MCP socket, with the separate project wall.
+# driver's MCP socket, with the separate project wall. Unmatched operations are denied by default.
+# Apple's system.sb also grants platform services, including file and local IPC exceptions.
 _PROFILE = """(version 1)
 (deny default)
 (import "system.sb")
-(deny file-read* file-write* process-exec network-outbound)
 (allow signal (target self))
 (allow process-info* (target self))
 (allow process-exec file-read* file-map-executable (literal (param "BINARY")))
@@ -41,7 +41,7 @@ _PROFILE = """(version 1)
 (allow file-read* (literal "/dev/random") (literal "/dev/urandom"))
 (allow mach-lookup (global-name "com.apple.SystemConfiguration.configd")
     (global-name "com.apple.dnssd.service"))
-(allow network-outbound (literal "/private/var/run/mDNSResponder") (remote tcp "*:*"))
+(allow network-outbound (literal "/private/var/run/mDNSResponder") (remote tcp "*:443"))
 (deny mach-lookup (global-name-prefix "com.apple.securityd")
     (global-name-prefix "com.apple.security.") (global-name-prefix "com.apple.AppSSO"))
 """
