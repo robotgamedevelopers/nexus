@@ -26,6 +26,7 @@ sprint_tlc(game_sprint_tlc_landunreviewed GameSprint witnesses/WGameSprintLandUn
 sprint_tlc(game_sprint_tlc_pathsviolation GameSprint witnesses/WGameSprintPathsViolation.cfg invariant PROPERTY PathsConfined)
 sprint_tlc(game_sprint_tlc_postdoneretry GameSprint witnesses/WGameSprintPostDoneRetry.cfg invariant PROPERTY NoPostDoneLandRateRetry)
 sprint_tlc(game_sprint_tlc_selfunhold GameSprint witnesses/WGameSprintSelfUnhold.cfg invariant PROPERTY HeldServerOwned)
+sprint_tlc(game_sprint_tlc_rawcardwrite GameSprint witnesses/WGameSprintRawCardWrite.cfg invariant PROPERTY HeldCardStaysHeld)
 
 foreach(seed 1 2 3)
     add_test(

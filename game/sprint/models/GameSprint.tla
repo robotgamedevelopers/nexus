@@ -21,6 +21,8 @@
 (*   "postdoneretry"  loops land-rate retry after stream active == 0       *)
 (*   "selfunhold"     a hook takes held from the request, so a held seat   *)
 (*                    unhooks and hooks again unheld                       *)
+(*   "rawcardwrite"   a seat writes a card record outside its verbs: lifts *)
+(*                    the coordinator's hold and deals the card to itself  *)
 (***************************************************************************)
 EXTENDS Naturals, FiniteSets
 
@@ -28,7 +30,7 @@ CONSTANTS Fault
 
 ASSUME Fault \in {
     "none", "selfreview", "dealtoheld", "doubleclaim",
-    "landunreviewed", "pathsviolation", "postdoneretry", "selfunhold"
+    "landunreviewed", "pathsviolation", "postdoneretry", "selfunhold", "rawcardwrite"
 }
 
 Seats == {"coord", "w1", "w2"}
@@ -42,6 +44,7 @@ VARIABLES
     seatRole,
     seatHeld,
     holdSet,
+    cardHoldSet,
     seatSession,
     seatHand,
     cardState,
@@ -55,7 +58,7 @@ VARIABLES
     retriedAfterDone
 
 vars == <<
-    busGen, seatRole, seatHeld, holdSet, seatSession, seatHand,
+    busGen, seatRole, seatHeld, holdSet, cardHoldSet, seatSession, seatHand,
     cardState, cardAuthors, workHolders, cardReviewers,
     cardReadOk, cardGateOk, cardPaths, landRateOpen, retriedAfterDone
 >>
@@ -68,6 +71,7 @@ Init ==
     /\ seatRole = [s \in Seats |-> IF s = "coord" THEN "coordinator" ELSE "worker"]
     /\ seatHeld = [s \in Seats |-> IF s = "coord" THEN TRUE ELSE FALSE]
     /\ holdSet = seatHeld
+    /\ cardHoldSet = [c \in Cards |-> FALSE]
     /\ seatSession = [s \in Seats |-> 1]
     /\ seatHand = [s \in Seats |-> {}]
     /\ cardState = [c \in Cards |-> "queued"]
@@ -84,7 +88,7 @@ RestartBus ==
     /\ busGen = 1
     /\ busGen' = 2
     /\ UNCHANGED <<
-        seatRole, seatHeld, holdSet, seatSession, seatHand,
+        seatRole, seatHeld, holdSet, cardHoldSet, seatSession, seatHand,
         cardState, cardAuthors, workHolders, cardReviewers,
         cardReadOk, cardGateOk, cardPaths, landRateOpen, retriedAfterDone
        >>
@@ -95,7 +99,7 @@ RehookSeat(s) ==
     /\ seatSession[s] # busGen
     /\ seatSession' = [seatSession EXCEPT ![s] = busGen]
     /\ UNCHANGED <<
-        busGen, seatRole, seatHeld, holdSet, seatHand,
+        busGen, seatRole, seatHeld, holdSet, cardHoldSet, seatHand,
         cardState, cardAuthors, workHolders, cardReviewers,
         cardReadOk, cardGateOk, cardPaths, landRateOpen, retriedAfterDone
        >>
@@ -110,7 +114,7 @@ ToggleHoldSeat(s, h) ==
               /\ workHolders' = [c \in Cards |-> workHolders[c] \ {s}]
               /\ cardReviewers' = [c \in Cards |-> cardReviewers[c] \ {s}]
          ELSE UNCHANGED <<seatHand, cardState, workHolders, cardReviewers>>
-    /\ UNCHANGED <<busGen, seatRole, seatSession, cardAuthors, cardReadOk, cardGateOk, cardPaths, landRateOpen, retriedAfterDone>>
+    /\ UNCHANGED <<busGen, seatRole, cardHoldSet, seatSession, cardAuthors, cardReadOk, cardGateOk, cardPaths, landRateOpen, retriedAfterDone>>
 
 \* A seat unhooks: its session ends and its hand goes back; its hold is untouched (unhook_seat).
 UnhookSeat(s) ==
@@ -120,7 +124,7 @@ UnhookSeat(s) ==
     /\ cardState' = [c \in Cards |-> IF c \in seatHand[s] /\ cardState[c] = "working" THEN "queued" ELSE cardState[c]]
     /\ workHolders' = [c \in Cards |-> workHolders[c] \ {s}]
     /\ cardReviewers' = [c \in Cards |-> cardReviewers[c] \ {s}]
-    /\ UNCHANGED <<busGen, seatRole, seatHeld, holdSet, cardAuthors, cardReadOk, cardGateOk, cardPaths, landRateOpen, retriedAfterDone>>
+    /\ UNCHANGED <<busGen, seatRole, seatHeld, holdSet, cardHoldSet, cardAuthors, cardReadOk, cardGateOk, cardPaths, landRateOpen, retriedAfterDone>>
 
 \* An unhooked seat hooks again (hook_seat on an existing row). held is server-owned: the hook keeps it,
 \* whatever the request asked. Fault "selfunhold" takes it from the request instead.
@@ -131,7 +135,7 @@ HookSeat(s) ==
     /\ IF Fault = "selfunhold"
          THEN \E h \in BOOLEAN : seatHeld' = [seatHeld EXCEPT ![s] = h]
          ELSE UNCHANGED seatHeld
-    /\ UNCHANGED <<busGen, seatRole, holdSet, seatHand, cardState, cardAuthors, workHolders, cardReviewers,
+    /\ UNCHANGED <<busGen, seatRole, holdSet, cardHoldSet, seatHand, cardState, cardAuthors, workHolders, cardReviewers,
                    cardReadOk, cardGateOk, cardPaths, landRateOpen, retriedAfterDone>>
 
 DealWork(c, s) ==
@@ -144,7 +148,7 @@ DealWork(c, s) ==
     /\ workHolders' = [workHolders EXCEPT ![c] = @ \cup {s}]
     /\ seatHand' = [seatHand EXCEPT ![s] = @ \cup {c}]
     /\ UNCHANGED <<
-        busGen, seatRole, seatHeld, holdSet, seatSession,
+        busGen, seatRole, seatHeld, holdSet, cardHoldSet, seatSession,
         cardAuthors, cardReviewers, cardReadOk, cardGateOk, cardPaths,
         landRateOpen, retriedAfterDone
        >>
@@ -162,7 +166,7 @@ FinishWork(c, s, touched) ==
     /\ cardPaths' = [cardPaths EXCEPT ![c] = touched]
     /\ cardReadOk' = [cardReadOk EXCEPT ![c] = FALSE]
     /\ cardGateOk' = [cardGateOk EXCEPT ![c] = FALSE]
-    /\ UNCHANGED <<busGen, seatRole, seatHeld, holdSet, seatSession, cardReviewers, landRateOpen, retriedAfterDone>>
+    /\ UNCHANGED <<busGen, seatRole, seatHeld, holdSet, cardHoldSet, seatSession, cardReviewers, landRateOpen, retriedAfterDone>>
 
 DealRead(c, s) ==
     /\ c \in Cards /\ s \in Seats
@@ -175,7 +179,7 @@ DealRead(c, s) ==
     /\ cardReviewers' = [cardReviewers EXCEPT ![c] = @ \cup {s}]
     /\ seatHand' = [seatHand EXCEPT ![s] = @ \cup {c}]
     /\ UNCHANGED <<
-        busGen, seatRole, seatHeld, holdSet, seatSession,
+        busGen, seatRole, seatHeld, holdSet, cardHoldSet, seatSession,
         cardState, cardAuthors, workHolders, cardReadOk, cardGateOk, cardPaths,
         landRateOpen, retriedAfterDone
        >>
@@ -192,7 +196,7 @@ SubmitRead(c, s, yes) ==
               /\ cardState' = [cardState EXCEPT ![c] = "judging"]
          ELSE /\ cardReadOk' = [cardReadOk EXCEPT ![c] = FALSE]
               /\ cardState' = [cardState EXCEPT ![c] = "queued"]
-    /\ UNCHANGED <<busGen, seatRole, seatHeld, holdSet, seatSession, cardAuthors, workHolders, cardGateOk, cardPaths, landRateOpen, retriedAfterDone>>
+    /\ UNCHANGED <<busGen, seatRole, seatHeld, holdSet, cardHoldSet, seatSession, cardAuthors, workHolders, cardGateOk, cardPaths, landRateOpen, retriedAfterDone>>
 
 RunGates(c, ok) ==
     /\ c \in Cards /\ ok \in BOOLEAN
@@ -202,14 +206,14 @@ RunGates(c, ok) ==
               /\ cardState' = [cardState EXCEPT ![c] = "ready_to_land"]
          ELSE /\ cardGateOk' = [cardGateOk EXCEPT ![c] = FALSE]
               /\ cardState' = [cardState EXCEPT ![c] = "queued"]
-    /\ UNCHANGED <<busGen, seatRole, seatHeld, holdSet, seatSession, seatHand, cardAuthors, workHolders, cardReviewers, cardReadOk, cardPaths, landRateOpen, retriedAfterDone>>
+    /\ UNCHANGED <<busGen, seatRole, seatHeld, holdSet, cardHoldSet, seatSession, seatHand, cardAuthors, workHolders, cardReviewers, cardReadOk, cardPaths, landRateOpen, retriedAfterDone>>
 
 RetestBaseMoved(c) ==
     /\ c \in Cards
     /\ cardState[c] = "ready_to_land"
     /\ cardState' = [cardState EXCEPT ![c] = "judging"]
     /\ cardGateOk' = [cardGateOk EXCEPT ![c] = FALSE]
-    /\ UNCHANGED <<busGen, seatRole, seatHeld, holdSet, seatSession, seatHand, cardAuthors, workHolders, cardReviewers, cardReadOk, cardPaths, landRateOpen, retriedAfterDone>>
+    /\ UNCHANGED <<busGen, seatRole, seatHeld, holdSet, cardHoldSet, seatSession, seatHand, cardAuthors, workHolders, cardReviewers, cardReadOk, cardPaths, landRateOpen, retriedAfterDone>>
 
 LandCard(c) ==
     /\ c \in Cards
@@ -220,7 +224,7 @@ LandCard(c) ==
     /\ workHolders' = [workHolders EXCEPT ![c] = {}]
     /\ cardReviewers' = [cardReviewers EXCEPT ![c] = {}]
     /\ seatHand' = [s \in Seats |-> seatHand[s] \ {c}]
-    /\ UNCHANGED <<busGen, seatRole, seatHeld, holdSet, seatSession, cardAuthors, cardReadOk, cardGateOk, cardPaths, landRateOpen, retriedAfterDone>>
+    /\ UNCHANGED <<busGen, seatRole, seatHeld, holdSet, cardHoldSet, seatSession, cardAuthors, cardReadOk, cardGateOk, cardPaths, landRateOpen, retriedAfterDone>>
 
 RetryLandRate ==
     /\ landRateOpen
@@ -229,10 +233,42 @@ RetryLandRate ==
          THEN retriedAfterDone' = TRUE
          ELSE UNCHANGED retriedAfterDone
     /\ UNCHANGED <<
-        busGen, seatRole, seatHeld, holdSet, seatSession, seatHand,
+        busGen, seatRole, seatHeld, holdSet, cardHoldSet, seatSession, seatHand,
         cardState, cardAuthors, workHolders, cardReviewers,
         cardReadOk, cardGateOk, cardPaths, landRateOpen
        >>
+
+\* The coordinator holds a card (hold_target kind card): its open consumers go back, and only its unhold lifts it.
+HoldCard(c) ==
+    /\ cardState[c] \notin {"landed", "held"}
+    /\ cardState' = [cardState EXCEPT ![c] = "held"]
+    /\ cardHoldSet' = [cardHoldSet EXCEPT ![c] = TRUE]
+    /\ workHolders' = [workHolders EXCEPT ![c] = {}]
+    /\ cardReviewers' = [cardReviewers EXCEPT ![c] = {}]
+    /\ seatHand' = [s \in Seats |-> seatHand[s] \ {c}]
+    /\ UNCHANGED <<busGen, seatRole, seatHeld, holdSet, seatSession, cardAuthors, cardReadOk, cardGateOk, cardPaths, landRateOpen, retriedAfterDone>>
+
+UnholdCard(c) ==
+    /\ cardHoldSet[c]
+    /\ cardState' = [cardState EXCEPT ![c] = "queued"]
+    /\ cardHoldSet' = [cardHoldSet EXCEPT ![c] = FALSE]
+    /\ UNCHANGED <<busGen, seatRole, seatHeld, holdSet, seatSession, seatHand, cardAuthors, workHolders, cardReviewers,
+                   cardReadOk, cardGateOk, cardPaths, landRateOpen, retriedAfterDone>>
+
+\* A seat's write to a card or consumer record outside its verbs (sprint_store_cas_tx without sprint.coordinate).
+\* The engine refuses it: a seat moves a card only by closing its own open consumer of it, which is FinishWork,
+\* SubmitRead or a release, and never to working, past a hold, or with gate or review results. So under the
+\* code it is never enabled. Fault "rawcardwrite" lets it through: the seat sets the card to working and deals it
+\* to itself, whatever the card's hold or its own.
+SeatRawCardWrite(c, s) ==
+    /\ Fault = "rawcardwrite"
+    /\ seatRole[s] # "coordinator"
+    /\ cardState[c] # "landed"
+    /\ cardState' = [cardState EXCEPT ![c] = "working"]
+    /\ workHolders' = [workHolders EXCEPT ![c] = @ \cup {s}]
+    /\ seatHand' = [seatHand EXCEPT ![s] = @ \cup {c}]
+    /\ UNCHANGED <<busGen, seatRole, seatHeld, holdSet, cardHoldSet, seatSession, cardAuthors, cardReviewers,
+                   cardReadOk, cardGateOk, cardPaths, landRateOpen, retriedAfterDone>>
 
 Next ==
     \/ RestartBus
@@ -245,6 +281,8 @@ Next ==
     \/ \E c \in Cards : \E ok \in BOOLEAN : RunGates(c, ok)
     \/ \E c \in Cards : RetestBaseMoved(c) \/ LandCard(c)
     \/ RetryLandRate
+    \/ \E c \in Cards : HoldCard(c) \/ UnholdCard(c)
+    \/ \E c \in Cards : \E s \in Seats : SeatRawCardWrite(c, s)
 
 Spec == Init /\ [][Next]_vars
 
@@ -254,6 +292,7 @@ TypeOK ==
     /\ seatRole \in [Seats -> Roles]
     /\ seatHeld \in [Seats -> BOOLEAN]
     /\ holdSet \in [Seats -> BOOLEAN]
+    /\ cardHoldSet \in [Cards -> BOOLEAN]
     /\ seatSession \in [Seats -> 0..2]
     /\ seatHand \in [Seats -> SUBSET Cards]
     /\ cardState \in [Cards -> CardStates]
@@ -288,6 +327,10 @@ NoPostDoneLandRateRetry ==
 \* A seat's hold is the coordinator's word: it changes only by the hold/unhold verbs (ToggleHoldSeat).
 HeldServerOwned ==
     seatHeld = holdSet
+
+\* A card's hold is the coordinator's word too: a held card stays held until its unhold (UnholdCard).
+HeldCardStaysHeld ==
+    \A c \in Cards : cardHoldSet[c] => cardState[c] = "held"
 
 HeldCoordinatorNeverDealt ==
     (seatRole["coord"] = "coordinator" /\ seatHeld["coord"]) => seatHand["coord"] = {}

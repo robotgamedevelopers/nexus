@@ -2,6 +2,7 @@
 //   1. Non-capable caller MUST be refused (fail closed without spawning).
 //   2. Hanging bridged tool (stays up after stdout goes quiet) MUST be killed at deadline.
 #include "app/engine/engine.h"
+#include "app/starlark/json_lite.h"
 
 #include <chrono>
 #include <cstdio>
@@ -194,6 +195,8 @@ int main() {
                    "    return jobs_active_reserves()\n"
                    "def cas(expected, writes):\n"
                    "    return store_cas_tx(expected, writes)\n"
+                   "def vcas(expected, writes):\n"
+                   "    return store_cas_tx(expected, writes)\n"
                    "def test_probe():\n"
                    "    return \"test-reached\"\n"
                    "def _private_probe():\n"
@@ -209,10 +212,13 @@ int main() {
         cfg.clock_override = &clock;
         // The probe module is a test fixture, so it is exported for RPC here by name. Production exports only
         // the engine's own list. test_probe and _private_probe are listed too, and must stay unreachable.
-        for (const char* fn : {"has", "commit", "send", "claim", "release", "reserves", "cas", "test_probe",
+        for (const char* fn : {"has", "commit", "send", "claim", "release", "reserves", "cas", "vcas", "test_probe",
                                "_private_probe"}) {
             cfg.starlark_rpc_exports_extra.emplace_back("game/tools/identity_probe.star", fn);
         }
+        // vcas is the same raw write, run as if a sprint verb made it: it reaches the per-field rules
+        // sprint_store_cas_tx applies to a caller without sprint.coordinate under a verb.
+        cfg.starlark_sprint_verbs_extra.emplace_back("game/tools/identity_probe.star", "vcas");
         nexus::app::engine::UnifiedServerEngine eng(cfg);
         CHECK(eng.open().ok());
         { auto st = eng.bus().add_ai("bob"); (void)st; }
@@ -471,6 +477,137 @@ int main() {
                                 R"(},{"sprint/row/bob":)" + row + "}]")));
                     }
                     CHECK(!row_held());
+                }
+                // Card, consumer and judge records are the verbs' (re-review of #1781, HIGH): a seat without
+                // sprint.coordinate writes them only through a sprint verb, and then only the fields its own
+                // open consumer lets it move. Deals, holds, ownership, roles and review and gate results stay
+                // the coordinator's.
+                {
+                    namespace jl = nexus::starlark::detail;
+                    auto rec = [&](const std::string& key) -> std::pair<jl::JsonValue, std::uint64_t> {
+                        const auto r = eng.store().get("sprint", key);
+                        jl::JsonValue v;
+                        std::string err;
+                        if (r) (void)jl::parse_json(std::string(r->value.begin(), r->value.end()), v, err);
+                        return {v, r ? r->version : 0};
+                    };
+                    auto with = [](jl::JsonValue v, std::initializer_list<std::pair<const char*, jl::JsonValue>> kv) {
+                        if (auto* o = std::get_if<jl::JsonObject>(&v.data)) {
+                            for (const auto& [k, x] : kv) (*o)[k] = x;
+                        }
+                        return v;
+                    };
+                    auto str = [](const jl::JsonValue& v, const char* k) -> std::string {
+                        const auto* o = v.as_object();
+                        if (o == nullptr) return "";
+                        const auto it = o->find(k);
+                        return (it != o->end() && it->second.as_string()) ? *it->second.as_string() : "";
+                    };
+                    auto S = [](const char* x) { return jl::JsonValue(std::string(x)); };
+                    auto B = [](bool x) { return jl::JsonValue(x); };
+                    // One write as JSON args: [{key: version...}, {key: value...}].
+                    auto tx = [&](std::initializer_list<std::tuple<std::string, std::uint64_t, jl::JsonValue>> ws) {
+                        jl::JsonObject exp, wr;
+                        for (const auto& [k, ver, v] : ws) {
+                            exp[k] = jl::JsonValue(static_cast<int64_t>(ver));
+                            wr[k] = v;
+                        }
+                        jl::JsonArray a{jl::JsonValue(std::move(exp)), jl::JsonValue(std::move(wr))};
+                        return jl::json_dump(jl::JsonValue(std::move(a)));
+                    };
+                    // bob's open consumer, if any: its key.
+                    auto bob_open = [&]() -> std::string {
+                        for (const auto& r : eng.store().list("sprint", "sprint/consumer/")) {
+                            jl::JsonValue v;
+                            std::string err;
+                            if (!jl::parse_json(std::string(r.value.begin(), r.value.end()), v, err)) continue;
+                            const std::string st = str(v, "state");
+                            if (str(v, "seat") == "bob" && (st == "dealt" || st == "taken")) return r.key;
+                        }
+                        return "";
+                    };
+
+                    // (a) The verbs still work under the rules: the dealer gives bob a card; he takes it.
+                    CHECK(call("rowan", "game/sprint/run.star", "run_tick", "[2000]").find("\"ok\":true") != std::string::npos);
+                    const std::string ck = bob_open();
+                    CHECK(!ck.empty());
+                    if (!ck.empty()) {
+                        auto [cv, cver] = rec(ck);
+                        const std::string card_key = "sprint/card/" + str(cv, "card_id");
+                        std::string gen = "0";
+                        if (const auto* co = cv.as_object(); co != nullptr && co->count("gen") != 0) {
+                            gen = jl::json_dump(co->at("gen"));
+                        }
+                        CHECK(verb_ok(call("bob", verbs, "dispatch",
+                            R"(["take",{"consumer":")" + ck.substr(16) + R"(","gen":)" + gen + "}]")));
+                        std::tie(cv, cver) = rec(ck);
+                        CHECK(str(cv, "state") == "taken");
+
+                        // (b) Forged review and gate results, even beside closing his own consumer under a verb.
+                        auto [card, card_ver] = rec(card_key);
+                        const std::string before_card = jl::json_dump(card);
+                        const auto closed = with(cv, {{"state", S("returned")}});
+                        const auto queued = with(card, {{"state", S("queued")}, {"owner_seat", S("")}});
+                        for (const auto& forged : {with(queued, {{"gate_ok", B(true)}}), with(queued, {{"ci_ok", B(true)}}),
+                                                   with(queued, {{"read_ok", B(true)}}),
+                                                   with(card, {{"state", S("ready_to_land")}}),
+                                                   with(card, {{"state", S("landed")}}),
+                                                   with(queued, {{"owner_seat", S("carol")}})}) {
+                            CHECK(!verb_ok(call("bob", probe, "vcas", tx({{ck, cver, closed}, {card_key, card_ver, forged}}))));
+                            CHECK(!verb_ok(call("bob", probe, "cas", tx({{ck, cver, closed}, {card_key, card_ver, forged}}))));
+                        }
+                        // A review result by hand: read_ok and its count, with no read of his own.
+                        CHECK(!verb_ok(call("bob", probe, "vcas",
+                            tx({{card_key, card_ver, with(card, {{"read_ok", B(true)}, {"read_ok_count", jl::JsonValue(int64_t{1})}})}}))));
+                        CHECK(jl::json_dump(rec(card_key).first) == before_card);
+                        CHECK(str(rec(ck).first, "state") == "taken");
+                        // The same close, with no forged field, is what release does: allowed under a verb only.
+                        CHECK(!verb_ok(call("bob", probe, "cas", tx({{ck, cver, closed}, {card_key, card_ver, queued}}))));
+                        CHECK(verb_ok(call("bob", probe, "vcas", tx({{ck, cver, closed}, {card_key, card_ver, queued}}))));
+                        CHECK(str(rec(card_key).first, "state") == "queued");
+                    }
+
+                    // (c) The c1 attack: rowan holds card c1 and holds bob. Held bob can neither lift c1's hold nor
+                    //     deal c1 to himself, raw or under a verb.
+                    CHECK(verb_ok(call("rowan", verbs, "dispatch", R"(["hold",{"kind":"card","target":"c1","reason":"stop"}])")));
+                    CHECK(verb_ok(call("rowan", verbs, "dispatch", R"(["hold",{"kind":"row","target":"bob","reason":"stop"}])")));
+                    auto [c1, c1_ver] = rec("sprint/card/c1");
+                    CHECK(str(c1, "state") == "held");
+                    const std::string c1_before = jl::json_dump(c1);
+                    auto [brow, brow_ver] = rec("sprint/row/bob");
+                    const std::string cons_key = "sprint/consumer/c1.w99";
+                    jl::JsonObject cons{{"id", S("c1.w99")}, {"card_id", S("c1")}, {"kind", S("work")}, {"seat", S("bob")},
+                                        {"state", S("taken")}, {"gen", jl::JsonValue(int64_t{99})},
+                                        {"attempt", jl::JsonValue(int64_t{1})}};
+                    jl::JsonArray hand{S("c1.w99")};
+                    for (const char* how : {"cas", "vcas"}) {
+                        CHECK(!verb_ok(call("bob", probe, how, tx({{"sprint/card/c1", c1_ver, with(c1, {{"state", S("queued")}})}}))));
+                        CHECK(!verb_ok(call("bob", probe, how,
+                            tx({{"sprint/card/c1", c1_ver, with(c1, {{"state", S("working")}, {"owner_seat", S("bob")}})},
+                                {cons_key, 0, jl::JsonValue(cons)},
+                                {"sprint/row/bob", brow_ver, with(brow, {{"hand", jl::JsonValue(hand)}})}}))));
+                        CHECK(!verb_ok(call("bob", probe, how, tx({{cons_key, 0, jl::JsonValue(cons)}}))));
+                        CHECK(!verb_ok(call("bob", probe, how,
+                            tx({{"sprint/judge/j-forged", 0, jl::JsonValue(jl::JsonObject{{"card_id", S("c1")}, {"choice", S("drop")}})}}))));
+                    }
+                    CHECK(jl::json_dump(rec("sprint/card/c1").first) == c1_before);
+                    CHECK(rec(cons_key).second == 0);
+                    CHECK(rec("sprint/judge/j-forged").second == 0);
+                    CHECK(bob_open().empty());
+
+                    // (d) MED: a seat cannot make itself coordinator, held or not.
+                    std::tie(brow, brow_ver) = rec("sprint/row/bob");
+                    CHECK(!verb_ok(call("bob", probe, "cas", tx({{"sprint/row/bob", brow_ver, with(brow, {{"role", S("coordinator")}})}}))));
+                    CHECK(str(rec("sprint/row/bob").first, "role") == "worker");
+                    CHECK(verb_ok(call("rowan", verbs, "dispatch", R"(["unhold",{"kind":"row","target":"bob","reason":"go"}])")));
+                    std::tie(brow, brow_ver) = rec("sprint/row/bob");
+                    CHECK(!verb_ok(call("bob", probe, "cas", tx({{"sprint/row/bob", brow_ver, with(brow, {{"role", S("coordinator")}})}}))));
+                    CHECK(!verb_ok(call("bob", probe, "vcas", tx({{"sprint/row/bob", brow_ver, with(brow, {{"role", S("coordinator")}})}}))));
+                    CHECK(str(rec("sprint/row/bob").first, "role") == "worker");
+                    // ... nor retire or un-retire itself, nor deal itself a card by its hand.
+                    CHECK(!verb_ok(call("bob", probe, "cas", tx({{"sprint/row/bob", brow_ver, with(brow, {{"retired", B(true)}})}}))));
+                    CHECK(!verb_ok(call("bob", probe, "cas", tx({{"sprint/row/bob", brow_ver, with(brow, {{"hand", jl::JsonValue(hand)}})}}))));
+                    CHECK(verb_ok(call("rowan", verbs, "dispatch", R"(["unhold",{"kind":"card","target":"c1","reason":"go"}])")));
                 }
                 // No bound caller: the write is refused.
                 CHECK(!eng.starlark().call(probe, "cas", R"([{},{"sprint/card/unbound":{"id":"unbound"}}])").ok);
