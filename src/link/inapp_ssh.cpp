@@ -196,11 +196,12 @@ bool offerMethods(LIBSSH2_SESSION* session, std::string* why) {
     return true;
 }
 
-CommandResult failed(int code, std::string err) {
+CommandResult failed(int code, std::string err, const char* line = "Could not open the server link.") {
     CommandResult r;
     r.end = CommandResult::End::Exited;
     r.code = code;
     r.err = std::move(err);
+    r.failureLine = line;
     return r;
 }
 
@@ -253,10 +254,11 @@ CommandResult runOver(const InAppSshOptions& o, const SshCall& call, int timeout
     const std::string where = call.user + "@" + call.host;
     if (call.user.empty())
         return failed(255, "no user in `" + call.host + "`: the server is named `user@host` in the client config "
-            "(server user@host), since this device has no ssh config to take the user from");
+            "(server user@host), since this device has no ssh config to take the user from", "Enter the server as user@host.");
     DeviceKey key;
     std::string why;
-    if (!deviceKey(o.dir, o.comment, o.keyStore.get(), &key, &why)) return failed(255, why);
+    if (!deviceKey(o.dir, o.comment, o.keyStore.get(), &key, &why))
+        return failed(255, why, "Could not prepare this device's key.");
     if (!o.publicCopy.empty()) {
         std::string held;
         if (!readFile(o.publicCopy, &held) || held != key.publicLine + "\n")
@@ -265,7 +267,7 @@ CommandResult runOver(const InAppSshOptions& o, const SshCall& call, int timeout
 
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(timeoutSeconds);
     const int fd = dial(call.host, o.port, 10000, &why);
-    if (fd < 0) return failed(255, why);
+    if (fd < 0) return failed(255, why, "Could not reach the server.");
     LIBSSH2_SESSION* session = libssh2_session_init();
     LIBSSH2_CHANNEL* channel = nullptr;
     CommandResult result;
@@ -279,9 +281,12 @@ CommandResult runOver(const InAppSshOptions& o, const SshCall& call, int timeout
     libssh2_session_set_blocking(session, 1);
     libssh2_session_set_timeout(session, long(timeoutSeconds) * 1000);
     if (!offerMethods(session, &why)) return finish(failed(255, "ssh to " + where + ": " + why));
-    if (libssh2_session_handshake(session, fd) != 0)
-        return finish(
-            failed(255, handshakeFailure(where, libssh2_session_last_errno(session), sshError(session))));
+    if (libssh2_session_handshake(session, fd) != 0) {
+        const int code = libssh2_session_last_errno(session);
+        auto failure = failed(255, handshakeFailure(where, code, sshError(session)), handshakeLine(code));
+        failure.failureCode = code;
+        return finish(std::move(failure));
+    }
 
     // The host key, trusted on first use.
     std::size_t keyLength = 0;
@@ -309,7 +314,7 @@ CommandResult runOver(const InAppSshOptions& o, const SshCall& call, int timeout
         case HostKeyCheck::Changed:
             return finish(failed(255, "ssh to " + where + ": the server's " + type + " host key is not the one kept "
                 "for it in " + knownPath + ". If its keys were made again, remove its line there; otherwise "
-                "something stands between this device and the server"));
+                "something stands between this device and the server", "The server identity has changed."));
         }
     }
 
@@ -317,7 +322,8 @@ CommandResult runOver(const InAppSshOptions& o, const SshCall& call, int timeout
             key.publicLine.size(), key.privatePem.c_str(), key.privatePem.size(), nullptr) != 0)
         return finish(failed(255, "ssh to " + where + ": the server did not take this device's key (" +
             sshError(session) + "). Add this line to " + call.user + "'s ~/.ssh/authorized_keys on " + call.host +
-            " (it is also in this app's Documents, nexus-ssh-key.pub): " + key.publicLine));
+            " (it is also in this app's Documents, nexus-ssh-key.pub): " + key.publicLine,
+            "The server refused this device's key."));
 
     channel = libssh2_channel_open_session(session);
     if (channel == nullptr)
@@ -379,10 +385,16 @@ const char kInAppSshKex[] = "mlkem768x25519-sha256";
 const char kInAppSshHostKeys[] =
     "ecdsa-sha2-nistp256,ecdsa-sha2-nistp384,ecdsa-sha2-nistp521,rsa-sha2-512,rsa-sha2-256";
 
+const char* handshakeLine(int code) {
+    if (code == LIBSSH2_ERROR_KEX_FAILURE) return "The key exchange failed.";
+    if (code == LIBSSH2_ERROR_TIMEOUT) return "The server took too long to answer.";
+    if (code == LIBSSH2_ERROR_SOCKET_DISCONNECT) return "The server closed the connection.";
+    return "The server handshake failed.";
+}
+
 std::string handshakeFailure(const std::string& where, int code, const std::string& message) {
     if (code == LIBSSH2_ERROR_KEX_FAILURE)
-        return "ssh to " + where + ": the handshake failed: the server does not allow " + kInAppSshKex +
-            " (OpenSSH 9.9 or later does)";
+        return "ssh to " + where + ": the handshake failed: key exchange failed (offered " + kInAppSshKex + ")";
     return "ssh to " + where + ": the handshake failed: " + message;
 }
 

@@ -75,7 +75,7 @@ code. The macOS window uses the system's `/usr/bin/ssh` and the person's own ssh
   ```
 
 - **The server's host key** is trusted on first use and kept in `known_hosts` in the client home; a different key later is
-  refused, with what to do.
+  refused with a warning that the server identity has changed.
 - **Post-quantum key exchange.** The app offers `mlkem768x25519-sha256` (ML-KEM-768 with X25519) and no other key
   exchange, so a server whose sshd does not allow it is refused at the handshake, with the reason in the link's line;
   it never falls back to a classical exchange. OpenSSH 9.9 and later allow it by default, and an sshd may be set to
@@ -88,7 +88,11 @@ code. The macOS window uses the system's `/usr/bin/ssh` and the person's own ssh
   --dir <dir>`. A key behind `nexus-ios-gate` runs only `nexus-server new` and `history-page`, so the gate refuses any
   other command: a server command reaches only a server whose key is not behind the gate.
 
-Until the server has sent a tab, the window shows the link's line: connecting, or why it failed.
+Until the server has sent a tab, the window shows a short connection status. A failure names the step that failed.
+Only a key exchange failure shows “The key exchange failed.” A timeout or disconnect has its own message.
+A key exchange error alone cannot tell us whether the server supports the offered algorithm. The diagnostic log
+records the local failure description, command status and handshake error number when available. Neither the
+caption nor that log entry includes the command, host or raw error output. Version mismatches still get an update card.
 
 ## On a device
 

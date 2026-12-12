@@ -209,12 +209,17 @@ void offers_post_quantum_key_exchange_only() {
     CHECK(offered);
 }
 
-// A failed handshake is one short line, and names the post-quantum exchange only when that step is what failed.
+// A generic key exchange error does not prove the server rejected the offered algorithm.
 void handshake_failure_names_the_step_that_failed() {
+    CHECK(std::string(handshakeLine(LIBSSH2_ERROR_KEX_FAILURE)) == "The key exchange failed.");
+    for (int code : {LIBSSH2_ERROR_BANNER_RECV, LIBSSH2_ERROR_SOCKET_DISCONNECT, LIBSSH2_ERROR_TIMEOUT, 0}) {
+        const std::string caption = handshakeLine(code);
+        CHECK(!caption.empty() && caption.size() <= 48 && caption.find_first_of("\t\r\n") == std::string::npos);
+        CHECK(caption.find("quantum") == std::string::npos && caption.find("mlkem") == std::string::npos);
+    }
     const std::string kex =
         handshakeFailure("me@host", LIBSSH2_ERROR_KEX_FAILURE, "Unable to exchange encryption keys");
-    CHECK(kex == "ssh to me@host: the handshake failed: the server does not allow mlkem768x25519-sha256 (OpenSSH 9.9 "
-                 "or later does)");
+    CHECK(kex == "ssh to me@host: the handshake failed: key exchange failed (offered mlkem768x25519-sha256)");
     for (const int code : {LIBSSH2_ERROR_BANNER_RECV, LIBSSH2_ERROR_SOCKET_DISCONNECT, LIBSSH2_ERROR_TIMEOUT}) {
         const std::string line = handshakeFailure("me@host", code, "Failed getting banner");
         CHECK(line == "ssh to me@host: the handshake failed: Failed getting banner");
@@ -245,6 +250,8 @@ void runner_answers_without_a_connection(const std::string& dir) {
     Connect connect;
     CHECK(!bootstrap(b, run, &connect, &why));
     CHECK(why.find("no user") != std::string::npos);
+    CHECK(!bootstrap(b, run, &connect, &why, true));
+    CHECK(why == "Enter the server as user@host.");
 
     const CommandResult refused = run(Command{"/usr/bin/ssh", {"-N", "-L", "1:2:3", "x"}, "ssh -N"}, 5);
     CHECK(refused.end == CommandResult::End::NotStarted);
