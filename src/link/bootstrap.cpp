@@ -60,6 +60,16 @@ std::string ended(const CommandResult& r) {
 
 } // namespace
 
+// Stubs: the nonce is not made, read or checked yet (the tests that follow are red).
+bool nonceUsable(std::string_view) { return false; }
+std::string makeNonce() { return std::string(); }
+bool nonceFromInput(std::string_view, std::string* nonce, std::string* why) {
+    nonce->clear();
+    *why = "not read";
+    return false;
+}
+std::string withNonce(const std::string& line, const std::string&) { return line; }
+
 std::string connectLine(const std::string& port, const std::string& key, std::uint32_t format,
                         const std::string& hello) {
     return kConnect + port + " " + key + (format == 0 ? std::string() : " format " + std::to_string(format)) +
