@@ -658,6 +658,7 @@ void hub_send_and_queue() {
     // The first prompt names the session (SessionInfo promptName); nothing else of its info moves.
     auto named = infoOf("ada");
     named.promptName = "hello";
+    named.stopGeneration = 1;
     CHECK(t->info == named);
     CHECK(hub.state().find(sid("bo")) == nullptr);
     const auto epoch = t->info.contextEpoch;
@@ -1498,6 +1499,12 @@ SessionInfo madeClean(SessionInfo info) {
     return info;
 }
 
+// Projection on the wire, including the nonzero initial generation.
+SessionInfo newSessionView(SessionInfo info) {
+    info.stopGeneration = 1;
+    return madeClean(std::move(info));
+}
+
 // An ensure makes a session only for an AI that has none: two windows ensuring one AI give it one session, and
 // both are counted. Ids are minted from 1, in order.
 void hub_ensure_makes_one() {
@@ -1511,7 +1518,7 @@ void hub_ensure_makes_one() {
     CHECK(hub.apply(ensure(2, "bo"), &why, "w2"));
     CHECK(store.size() == 2 && store.nextId() == 3);
     CHECK(store.applied("w1") == 2 && store.applied("w2") == 2);
-    CHECK(hub.state().find(1)->info == madeClean(SessionInfo{"ada", "harness-ada", "acct", "m0", "e0"}));
+    CHECK(hub.state().find(1)->info == newSessionView(SessionInfo{"ada", "harness-ada", "acct", "m0", "e0"}));
     CHECK(hub.state().find(2)->info.aiName == "bo");
     CHECK(hub.state().first("ada")->id == 1 && hub.state().first("cy") == nullptr);
     // refused, counted, nothing made: an AI named by nothing, or past the limit, or text carried
@@ -1537,15 +1544,15 @@ void hub_create_copies_settings() {
     CHECK(!hub.apply(create(7, "ada", 9), &why, "w"));
     CHECK(why == "no session 9 to copy");
     CHECK(store.size() == 3 && store.applied("w") == 7);
-    CHECK(hub.state().find(2)->info == madeClean(SessionInfo{"ada", "harness-ada", "work", "opus", "high"}));
-    CHECK(hub.state().find(3)->info == madeClean(SessionInfo{"bo", "harness-bo", "work", "opus", "high"}));
+    CHECK(hub.state().find(2)->info == newSessionView(SessionInfo{"ada", "harness-ada", "work", "opus", "high"}));
+    CHECK(hub.state().find(3)->info == newSessionView(SessionInfo{"bo", "harness-bo", "work", "opus", "high"}));
     // the AI's first session is still the lowest id
     CHECK(hub.state().first("ada")->id == 1);
     // without a responder, the default harness and no settings
     MemoryStore plain;
     Hub bare(plain);
     CHECK(bare.apply(create(1, "ada", 0)));
-    CHECK(bare.state().find(1)->info == madeClean(infoOf("ada")));
+    CHECK(bare.state().find(1)->info == newSessionView(infoOf("ada")));
 }
 
 // Ids are never reused: the store's counter outlives the hub, and a session once made stays.

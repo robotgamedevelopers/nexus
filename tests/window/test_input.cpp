@@ -12013,6 +12013,7 @@ void commandsDuringUpload(std::string stop = {}, bool fail = false, bool beforeW
     auto session = std::make_shared<sync::SessionView>();
     session->id = 17;
     session->info = {"f1", "codex", "a", "", ""};
+    session->info.stopGeneration = 7;
     link.state.phase = sync::LinkPhase::Connected;
     link.state.loopback = true;
     link.state.sessions = sync::Sessions({session});
@@ -12068,6 +12069,13 @@ void commandsDuringUpload(std::string stop = {}, bool fail = false, bool beforeW
     }
     CHECK(link.sent.size() == 4);
     link.sent.clear();
+    // Another window stopped the AI while the first prompt was uploading. Nothing waiting
+    // on it may acquire the new generation, including the bubble's TakeQueue.
+    auto changed = std::make_shared<sync::SessionView>(*session);
+    ++changed->info.stopGeneration;
+    link.state.sessions.replaceSessions({changed});
+    link.changed = true;
+    host.pollLink();
     loader.run(host);
     host.finishUpload();
     CHECK(link.sent.size() == 6);
@@ -12082,6 +12090,7 @@ void commandsDuringUpload(std::string stop = {}, bool fail = false, bool beforeW
     host.finishUpload();
     CHECK(link.sent.size() == 8 && link.sent[6].text == "/goal incoming/u2/goal.txt\nsecond" &&
           link.sent[7].text == "/name changed");
+    for (const auto& sent : link.sent) CHECK(sent.stopGeneration == 7);
 }
 
 void sendCarriesTheLoadingOnesOver() {
