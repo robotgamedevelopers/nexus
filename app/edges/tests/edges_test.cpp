@@ -2263,6 +2263,7 @@ void bench_deal_identity_bound_at_transport(const std::string& git_bin) {
     WorkDealResult res;
     // A refused deal took no slot, made no worktree and ran nothing.
     auto refused_cleanly = [&](const WorkDealRequest& d) {
+        std::printf("   deal %s: %s\n", d.deal_id.c_str(), res.reason.c_str());
         CHECK(res.verdict == Verdict::refused);
         CHECK(reserve.active_leases().empty());
         CHECK(res.head_sha.empty() && res.touched_files.empty() && res.exit_code == -1);
@@ -2294,6 +2295,7 @@ void bench_deal_identity_bound_at_transport(const std::string& git_bin) {
     {
         WorkDealRequest d = deal("ok", mas_repo, emma_repo, emma_root + "/wt");
         CHECK_OK(worker.run_deal(emma_chan, d, res));
+        std::printf("   deal ok: %s\n", res.reason.c_str());
         CHECK(res.verdict == Verdict::pass && is_hex40(res.head_sha));
         WorkDealRequest same = deal("ok-same", mas_repo, emma_repo, emma_root + "/wt");
         same.caller = emma;
