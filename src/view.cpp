@@ -46,6 +46,7 @@
 #include "joined_shape.h"
 #include "pending_dash.h"
 #include "peer_talk.h"
+#include "phone_layout.h"
 #include "credits_bubble.h"
 #include "scanner_glow.h"
 #include "style.h"
@@ -1035,8 +1036,9 @@ struct Builder {
         PrKitBoxStyle column{};
         column.justify = PrKitJustify_Center;
         column.align = PrKitAlign_Start;  // one left edge, as everything in nexus aligns left
-        column.gap = 0.25f * kLinePitch * k();
-        column.padding = {0.5f * kLinePitch * k(), kLinePitch * k(), 0.5f * kLinePitch * k(), kLinePitch * k()};
+        const auto phone = phoneLayout(look.ui, k());
+        column.gap = phone.gap;
+        column.padding = {phone.vertical, phone.side, phone.vertical, phone.side};
         column.place.minHeight = prKitPercent(100);
         column.place.flex = PrKitFlex_Fixed;
         column.place.margin.top = -float(view.menuScroll.offset());
@@ -1060,7 +1062,7 @@ struct Builder {
             const auto row = prKitButton(kit, list, {.key = prHashString(sv("menu/" + std::to_string(tab.id)), 0)},
                                          {.variant = PrKitButtonVariant_Ghost, .size = PrKitControlSize_Lg});
             PrKitPlace place{};
-            place.height = prKitPx(1.9f * kLinePitch * k());
+            place.height = prKitPx(phone.row);
             place.flex = PrKitFlex_Fixed;
             prKitPlace(kit, row, place);
             label(row, title, textStyle(PrKitTextRole_Title, kChatTone));
@@ -1077,7 +1079,7 @@ struct Builder {
             const auto row = prKitButton(kit, list, {.key = prHashString(sv("menu-row/" + extra.title), 0)},
                                          {.variant = PrKitButtonVariant_Ghost, .size = PrKitControlSize_Lg});
             PrKitPlace place{};
-            place.height = prKitPx(1.9f * kLinePitch * k());
+            place.height = prKitPx(phone.row);
             place.flex = PrKitFlex_Fixed;
             prKitPlace(kit, row, place);
             label(row, extra.title, textStyle(PrKitTextRole_Title, kChatTone));
@@ -1100,8 +1102,9 @@ struct Builder {
         const auto& voice = *view.voice;
         PrKitBoxStyle area{};
         area.align = PrKitAlign_Center;
-        area.gap = 0.25f * kLinePitch * k();
-        area.padding = {0.25f * kLinePitch * k(), kLinePitch * k(), 1.25f * kLinePitch * k(), kLinePitch * k()};
+        const auto phone = phoneLayout(look.ui, k());
+        area.gap = phone.gap;
+        area.padding = {phone.gap, phone.side, phone.talkBottom, phone.side};
         area.place.flex = PrKitFlex_Fixed;
         const auto bottom = prKitBox(kit, root, {.key = prHashString(sv("phone-menu-talk"), 0)}, area);
         auto body = textStyle(PrKitTextRole_Body, kChatTone, PrKitTextAlign_Center);
@@ -1142,8 +1145,7 @@ struct Builder {
     // title centred on the window's width whatever the chevron's, kept clear of it by the same room on both sides, and
     // shortened at its end with an ellipsis when it does not fit that room.
     void phoneBack(PrLayoutNode window) {
-        const float edge = 0.5f * kLinePitch * k();
-        const float clear = edge + 2.2f * kLinePitch * k();  // the chevron's room, kept on both sides of the title
+        const auto phone = phoneLayout(look.ui, k());
         PrKitBoxStyle bar{};
         bar.align = PrKitAlign_Stretch;
         const auto stack = prKitStack(kit, window, {.key = prHashString(sv("phone-back"), 0)}, bar);
@@ -1151,8 +1153,8 @@ struct Builder {
         room.direction = PrKitDirection_Row;
         room.justify = PrKitJustify_Center;
         room.align = PrKitAlign_Center;
-        room.padding = {0.25f * kLinePitch * k(), clear, 0, clear};
-        room.place.minHeight = prKitPx(2.2f * kLinePitch * k());
+        room.padding = {phone.barTop, phone.titleInset, 0, phone.titleInset};
+        room.place.minHeight = prKitPx(phone.backSize);
         room.overflow = PrKitOverflow_Clip;
         const auto titleRoom = prKitBox(kit, stack, {.key = prHashString(sv("phone-title-room"), 0)}, room);
         view.phoneTitleRoom = titleRoom;
@@ -1162,7 +1164,7 @@ struct Builder {
             const auto& tab = model.tab(model.active());
             const auto& titles = view.windowApp.surface.tabTitles;
             const std::string title = model.active() < titles.size() ? titles[model.active()] : std::string(label(tab));
-            fitPhoneTitle(title, lastTitle);
+            fitPhoneTitle(title, lastTitle, phone);
             auto style = textStyle(PrKitTextRole_Heading, kChatTone, PrKitTextAlign_Center);
             style.wrap = PrKitWrap_Nowrap;
             view.phoneTitle = label(titleRoom, view.phoneTitleShown, style);
@@ -1177,7 +1179,7 @@ struct Builder {
         PrKitBoxStyle over{};
         over.direction = PrKitDirection_Row;
         over.align = PrKitAlign_Center;
-        over.padding = {0.25f * kLinePitch * k(), 0, 0, edge};
+        over.padding = {phone.barTop, 0, 0, phone.backEdge};
         const auto layer = prKitLayer(kit, stack, {.key = prHashString(sv("phone-back-layer"), 0)}, over);
         // Icon only: Prax has no accessibility label to give it ("Back"; docs/ios.md, For Prax).
         const auto back = prKitButton(kit, layer, {.key = prHashString(sv("phone-back-button"), 0),
@@ -1189,7 +1191,7 @@ struct Builder {
 
     // The title as shown: the whole title while it fits the room the last layout gave it; else as many of its
     // characters as fit, then an ellipsis, measured from the last layout (the next one checks it again).
-    void fitPhoneTitle(const std::string& title, PrLayoutNode shownNode) {
+    void fitPhoneTitle(const std::string& title, PrLayoutNode shownNode, const PhoneLayout& phone) {
         // Narrow strings are UTF-8 (MSVC needs /utf-8, CMakeLists.txt): the ellipsis is three bytes, not 0x85.
         static_assert(std::string_view("\u2026") == std::string_view("\xe2\x80\xa6"), "narrow strings are UTF-8");
         view.phoneTitleFitting = false;
@@ -1206,7 +1208,7 @@ struct Builder {
         const float shown = width(shownNode);
         float room = width(view.phoneTitleRoom);
         if (room <= 0 || shown <= 0) return;
-        room -= 2 * (0.5f * kLinePitch * k() + 2.2f * kLinePitch * k());
+        room = phone.titleWidth(room);
         if (shown <= room + 0.5f || view.phoneTitleShown.size() <= 1) return;
         // Characters (UTF-8 lead bytes) in what is shown, less the ellipsis: keep the share that fits, then one fewer.
         const std::string& now = view.phoneTitleShown;
