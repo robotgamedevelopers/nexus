@@ -15,6 +15,7 @@
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <limits>
 #include <map>
 #include <memory>
 
@@ -185,7 +186,13 @@ std::string render_v2_macos_client_plist(std::string_view v2_window_exec, std::s
 Status ensure_dir_tree(const fs::path& dir) {
     if (dir.empty()) return Status::Ok();
     std::error_code ec;
-    if (fs::exists(dir, ec)) return Status::Ok();
+    const auto st = fs::symlink_status(dir, ec);
+    if (!ec && fs::exists(st)) {
+        if (fs::is_symlink(st) || !fs::is_directory(st)) {
+            return Status::Refused("refusing symlink or non-directory path: " + dir.string());
+        }
+        return Status::Ok();
+    }
     if (dir.has_parent_path() && dir.parent_path() != dir) {
         Status pst = ensure_dir_tree(dir.parent_path());
         if (!pst.ok()) return pst;
@@ -490,7 +497,7 @@ Status stage_all_into_a2_store(const V1World& world,
 
     for (const auto& [sid, s] : world.store.sessions) {
         V1StoreState single;
-        single.next_session = sid + 1;
+        single.next_session = (sid < std::numeric_limits<std::uint64_t>::max()) ? (sid + 1) : sid;
         single.sessions.emplace(sid, s);
         const auto exact_v1_frame = encode_v1_snapshot_payload(single);
 
@@ -594,6 +601,15 @@ Status stage_all_into_a2_store(const V1World& world,
             Status st = put_rec("bus.board_attachment", b.id + "/" + nf.name, ab);
             if (!st.ok()) return st;
             if (write_disk_blobs) {
+                auto safe_part = [](std::string_view part) noexcept {
+                    return !part.empty() && part != "." && part != ".." &&
+                           part.find('/') == std::string_view::npos &&
+                           part.find('\\') == std::string_view::npos &&
+                           part.find('\0') == std::string_view::npos;
+                };
+                if (!safe_part(b.id) || !safe_part(nf.name)) {
+                    return Status::Refused("refusing unsafe board attachment path segment");
+                }
                 st = write_durable_bytes(blobs_dir + "/" + b.id + "/" + nf.name, nf.bytes);
                 if (!st.ok()) return st;
             }
@@ -1045,7 +1061,7 @@ AdvisoryFileLock::~AdvisoryFileLock() { release(); }
 
 Status AdvisoryFileLock::try_acquire_exclusive(const std::string& path, AdvisoryFileLock& out) {
     out.release();
-    if (path.empty()) return Status::Refused("empty advisory lock path");
+    if (path.empty() || path.find('\0') != std::string::npos) return Status::Refused("invalid advisory lock path");
     std::error_code ec;
     const auto lst = fs::symlink_status(path, ec);
     if (!ec && fs::exists(lst) && fs::is_symlink(lst))
