@@ -48,6 +48,10 @@ public:
         // bootstrap, it answers the stamp of the window's own bundle file then, which the Hello says. Empty: the
         // window takes none and its Hello says nothing of it.
         std::function<std::string()> uiBundleStamp;
+        // Each client UI bundle the server's state carries, once per arrival (once per link read: a new link reads it
+        // afresh), handed over on the link's thread as the state arrives, never waiting on a frame or a poll: a hidden
+        // window draws no frames and polls nothing, and still takes the server's UI (models/UiBundle.tla Settles).
+        std::function<void(const sync::UiBundleRef&)> uiBundleArrived;
     };
 
     struct Snapshot {

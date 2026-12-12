@@ -2134,11 +2134,12 @@ int nexusClientMain(int argc, char** argv) {
 #if NEXUS_LINK
         // The UI comes from the server (client_bundle.h, docs/ui-configuration.md): the Hello says the stamp of this
         // window's bundle at each connect, and each bundle the server sends is checked and, when taken, written as this
-        // window's applied bundle, which its policy reader adopts live. Shared by the link's thread and the frame's.
+        // window's applied bundle, which its policy reader adopts live. Both on the link's thread, so a hidden window
+        // (no frames: before its first show after a launch or a restart) takes it too.
         if (!home.empty()) {
             const auto bundles = std::make_shared<ServerBundles>(home);
             options.uiBundleStamp = [bundles] { return bundles->connecting(); };
-            a.host.serverBundle = [bundles](const sync::UiBundleRef& bundle) { bundles->offer(bundle); };
+            options.uiBundleArrived = [bundles](const sync::UiBundleRef& bundle) { bundles->offer(bundle); };
         }
         a.link = std::make_unique<link::ClientPort>(std::move(options));
 #else
