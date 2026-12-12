@@ -2648,8 +2648,9 @@ async def muse(rpc, turn):
     # marker on resume, never a resume that fails and loses the conversation.
     resume_opts = {"commandId": uuid7(), "sessionId": turn.resume, "excludeItems": True, "missingInputAssets": "report"}
     if getattr(turn, "project_socket", None):
-        config = {"mcpServers": {"nexus": {"transport": "stdio", "command": "/usr/bin/nc",
-                  "args": ["-U", str(turn.project_socket)], "framing": "lineDelimitedJson"}}}
+        # Use the same transport as the driver on both start and resume (Linux dial or macOS nc).
+        spec = getattr(turn, "mcp_spec", None) or {"command": "/usr/bin/nc", "args": ["-U", str(turn.project_socket)]}
+        config = {"mcpServers": {"nexus": {"transport": "stdio", **spec, "framing": "lineDelimitedJson"}}}
         opts["config"] = resume_opts["config"] = config
     if turn.model:
         opts["modelId"] = turn.model

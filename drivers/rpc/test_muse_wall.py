@@ -3,9 +3,10 @@
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock, patch
 
-from nexus_rpc import account_runtime, grok_account, muse_account
+from nexus_rpc import account_runtime, backends, grok_account, muse_account
 
 
 class MuseWall(unittest.TestCase):
@@ -75,6 +76,26 @@ class MuseWall(unittest.TestCase):
                                     (self.home / ".local/share/muse-other/item", False),
                                     (self.root / "other/item", False), (self.cwd / "item", False)):
                 self.assertEqual(any(target.is_relative_to(root) for root in roots), allowed, target)
+
+    def test_new_and_resumed_sessions_use_the_drivers_selected_transport(self):
+        # Stop at dispatch. Every await completes synchronously, with no event loop, socket or provider.
+        class Captured(Exception):
+            pass
+
+        for wall in (None, self.wall):
+            spec = account_runtime.mcp_spec(self.socket, wall)
+            turn = SimpleNamespace(account="fixture", model="fixture", resume="previous", cwd=str(self.home / "room"),
+                                   credential=Mock(), provider=SimpleNamespace(subscription_tier=AsyncMock()),
+                                   missing=Mock(), project_socket=self.socket, mcp_spec=spec)
+            rpc = SimpleNamespace(call=AsyncMock(), notify=AsyncMock())
+            with patch.object(backends, "refresh_choices", new=AsyncMock()), \
+                    patch.object(backends, "uuid7", return_value="fixture"), \
+                    patch.object(backends, "session", new=AsyncMock(side_effect=Captured)) as dispatch:
+                with self.assertRaises(Captured):
+                    backends.muse(rpc, turn).send(None)
+                for method, opts in dispatch.await_args.args[1:3]:
+                    self.assertEqual(opts["config"]["mcpServers"]["nexus"],
+                                     {"transport": "stdio", **spec, "framing": "lineDelimitedJson"}, method)
 
     def test_missing_platform_helper_never_returns_a_bare_command(self):
         self.wall = None
