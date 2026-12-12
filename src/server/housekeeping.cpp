@@ -133,18 +133,48 @@ bool within(std::string_view path, std::string_view root) {
     return path.size() > root.size() && path.substr(0, root.size()) == root && path[root.size()] == '/';
 }
 
-std::vector<std::string> rootFloor(const std::vector<std::string>& paths, const std::string& home,
-    std::vector<std::string>* dropped) {
-    std::vector<std::string> kept;
-    const bool homeOK = plain(home);
-    // A person's own folders in the home directory: never a root, nor anything in them, whatever the policy says.
+namespace {
+
+std::string folded(std::string_view text) {
+    std::string out(text);
+    for (char& c : out)
+        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+    return out;
+}
+
+// Whether `path` may never be managed with this home: compared without case, as macOS's file system ignores it by
+// default (/users/u is the home there, ~/.SSH is ~/.ssh). On a file system that minds case this refuses a little more.
+bool refused(const std::string& path, const std::string& home) {
+    // A person's own folders and credentials in the home directory: never a root, nor anything in them, whatever the
+    // policy says. The union of the native list (v2 app/jobs/housekeep.cpp) and reply_image.cpp homeDenied.
     static constexpr std::string_view kPersonal[] = {"/.nexus", "/.ssh", "/.config", "/Library", "/Documents",
         "/Desktop", "/Downloads", "/Pictures", "/Movies", "/Music", "/Public", "/Applications", "/.Trash",
-        "/.gnupg", "/.aws", "/.kube", "/.docker"};
+        "/.gnupg", "/.aws", "/.azure", "/.kube", "/.docker", "/.claude", "/.claude.json", "/.codex", "/.gemini",
+        "/.grok", "/.netrc", "/.git-credentials", "/.npmrc", "/.pypirc", "/.local/share/keyrings"};
+    if (!plain(path)) return true;
+    const std::string p = folded(path), h = folded(home);
+    if (within(h, p)) return true;
+    for (const auto suffix : kPersonal)
+        if (within(p, h + folded(suffix))) return true;
+    return false;
+}
+
+} // namespace
+
+std::vector<std::string> rootFloor(const std::vector<std::string>& paths, const std::string& home,
+    std::vector<std::string>* dropped, const Resolver& resolve) {
+    std::vector<std::string> kept;
+    const bool homeOK = plain(home);
+    // Where the home itself leads, for the paths' own resolutions (a home reached by a link).
+    std::string realHome = resolve ? resolve(home) : std::string();
+    if (!plain(realHome)) realHome = home;
     for (const auto& path : paths) {
-        bool bad = !homeOK || !plain(path) || within(home, path);
-        for (const auto suffix : kPersonal)
-            bad = bad || within(path, home + std::string(suffix));
+        bool bad = !homeOK || refused(path, home);
+        if (!bad && resolve) {
+            // Where it leads, against the home by both its names: a link to ~/.ssh in a work root is ~/.ssh.
+            const std::string real = resolve(path);
+            if (!real.empty()) bad = refused(real, home) || refused(real, realHome);
+        }
         if (bad) {
             if (dropped) dropped->push_back(path);
         } else if (std::find(kept.begin(), kept.end(), path) == kept.end()) {
@@ -162,13 +192,21 @@ std::vector<std::string> rootFloor(const std::vector<std::string>& paths, const 
     return out;
 }
 
-Settings floored(Settings settings, std::vector<std::string>* dropped) {
-    settings.roots = rootFloor(settings.roots, settings.home, dropped);
-    settings.temps = rootFloor(settings.temps, settings.home, dropped);
+bool runnable(const Settings& settings, std::string* why) {
+    if (settings.roots.empty()) {
+        *why = "no root left to keep house in (none given, or every one refused); nothing is scanned";
+        return false;
+    }
+    return true;
+}
+
+Settings floored(Settings settings, std::vector<std::string>* dropped, const Resolver& resolve) {
+    settings.roots = rootFloor(settings.roots, settings.home, dropped, resolve);
+    settings.temps = rootFloor(settings.temps, settings.home, dropped, resolve);
     if (!settings.jobsDir.empty()) {
         // The jobs directory is ~/.nexus-jobs: directly in the home directory, which the floor's rule on the home
         // itself allows (it is below it, not it).
-        const auto jobs = rootFloor({settings.jobsDir}, settings.home, dropped);
+        const auto jobs = rootFloor({settings.jobsDir}, settings.home, dropped, resolve);
         settings.jobsDir = jobs.empty() ? std::string() : jobs.front();
     }
     std::vector<std::string> prefixes;

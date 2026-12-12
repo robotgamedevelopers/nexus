@@ -16,6 +16,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -88,10 +89,16 @@ bool removes(const Settings& settings, Kind kind);   // the class is removed (no
 // or in ~/.nexus, ~/.ssh, ~/.config, ~/Library or a person's own folders (Documents, Desktop, Downloads and the rest:
 // housekeeping.cpp kPersonal). Applied to the roots, the temporary directories and the jobs
 // directory; each dropped path goes to `dropped`. A root inside another root is dropped as already covered.
+// `resolve`, when given, says where a path leads on the file system (empty when it cannot be resolved): a path is
+// refused when it, or where it leads, is refused (a link to ~/.ssh in a work root is ~/.ssh). Case is ignored
+// throughout, as macOS's file system ignores it by default (/users/u is /Users/u there).
+using Resolver = std::function<std::string(const std::string&)>;
 std::vector<std::string> rootFloor(const std::vector<std::string>& paths, const std::string& home,
-    std::vector<std::string>* dropped = nullptr);
+    std::vector<std::string>* dropped = nullptr, const Resolver& resolve = {});
 // The settings with rootFloor applied to every place they name (a jobs directory it drops is cleared).
-Settings floored(Settings settings, std::vector<std::string>* dropped = nullptr);
+Settings floored(Settings settings, std::vector<std::string>* dropped = nullptr, const Resolver& resolve = {});
+// Whether a run may go with these (floored) settings: not with no root left, whatever else it names.
+bool runnable(const Settings& settings, std::string* why);
 
 // Whether `path` is `root` or inside it, by its words (no file system: the scan never follows a link).
 bool within(std::string_view path, std::string_view root);

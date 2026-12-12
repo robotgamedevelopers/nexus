@@ -629,10 +629,15 @@ int runMain(const std::vector<std::string>& given, const std::string& dir, std::
         return 2;
     }
     std::vector<std::string> dropped;
-    settings = floored(settings, &dropped);
+    settings = floored(settings, &dropped, [](const std::string& p) { return resolve(p); });
     for (const auto& d : dropped)
         std::fprintf(stderr, "nexus-server housekeep-run: leaves out %s: never the root, the home directory or above it, "
-            "~/.nexus, ~/.ssh, ~/.config, ~/Library or a person's own folder\n", d.c_str());
+            "~/.nexus, ~/.ssh, ~/.config, ~/Library, a person's own folder or credentials, in any case or by a link\n",
+            d.c_str());
+    if (!runnable(settings, &why)) {
+        std::fprintf(stderr, "nexus-server housekeep-run: %s\n", why.c_str());
+        return 2;
+    }
     // One directory by two names (/tmp and /private/tmp on macOS) is looked at once.
     std::vector<std::string> temps, real;
     for (const auto& t : settings.temps) {

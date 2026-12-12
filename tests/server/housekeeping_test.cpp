@@ -19,6 +19,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <filesystem>
 #include <fstream>
 #include <string>
@@ -387,6 +388,41 @@ void rootFloors() {
         check(rootFloor({kHome + personal}, kHome, &refused).empty() && refused.size() == 1,
             "a person's folder is never a root", personal);
     }
+    // And a person's credentials, the union of the reply images' list (reply_image.cpp homeDenied).
+    for (const char* secret : {"/.azure", "/.claude", "/.claude.json", "/.codex", "/.gemini", "/.grok", "/.netrc",
+             "/.git-credentials", "/.npmrc", "/.pypirc", "/.local/share/keyrings", "/.local/share/keyrings/x"}) {
+        std::vector<std::string> refused;
+        check(rootFloor({kHome + secret}, kHome, &refused).empty() && refused.size() == 1,
+            "a credentials folder is never a root", secret);
+    }
+    // macOS's file system ignores case by default: /users/u is the home, ~/.SSH is ~/.ssh. Refused in any case.
+    for (const std::string& folded : {std::string("/users/u"), std::string("/USERS"), kHome + "/.SSH",
+             kHome + "/library/Caches", std::string("/Users/U/.ssh"), kHome + "/.Nexus/server"}) {
+        std::vector<std::string> refused;
+        check(rootFloor({folded}, kHome, &refused).empty() && refused.size() == 1,
+            "the floor ignores case", folded);
+    }
+    // A root that is a link to a refused place is refused by where it leads (the run resolves each path).
+    const auto resolveFake = [](const std::string& p) -> std::string {
+        if (p == kRoot + "/keys") return kHome + "/.ssh";
+        if (p == kRoot + "/all") return kHome;
+        if (p == kRoot + "/fine") return "/Volumes/work/fine";
+        return {};
+    };
+    std::vector<std::string> linked;
+    check(rootFloor({kRoot + "/keys", kRoot + "/all", kRoot + "/fine"}, kHome, &linked, resolveFake) ==
+            std::vector<std::string>{kRoot + "/fine"} && linked.size() == 2,
+        "a link to ~/.ssh or the home is refused; a link elsewhere stays");
+    // A run with no root left has nothing it may manage: it is refused, not run.
+    Settings none = settings();
+    none.roots = {kHome + "/.ssh"};
+    none = floored(none);
+    std::string noRoot;
+    check(!runnable(none, &noRoot) && noRoot.find("no root") != std::string::npos, "no root left: refused", noRoot);
+    Settings empty = settings();
+    empty.roots.clear();
+    check(!runnable(empty, &noRoot), "an empty roots list: refused");
+    check(runnable(floored(settings()), &noRoot), "a root left: it runs", noRoot);
     // A name that only starts like one is not one.
     check(rootFloor({kHome + "/DocumentsBuild"}, kHome) == std::vector<std::string>{kHome + "/DocumentsBuild"},
         "the floor matches whole folder names");
@@ -505,6 +541,28 @@ void posix() {
     ::close(held);
     ::chmod((base / "root/ada/ro/build/mod").c_str(), 0755);
     ::chmod((base / "root/ada/ro/build/mod/pkg").c_str(), 0755);
+    // The run itself (runMain): with no root it refuses to start; a root that is a link to ~/.ssh, or ~/.SSH, is left
+    // out, and what is behind it is untouched.
+    fs::create_directories(base / "home/.ssh/build");
+    write(base / "home/.ssh/build/CMakeCache.txt", "# cache\nCMAKE_HOME_DIRECTORY:INTERNAL=/elsewhere\n");
+    write(base / "home/.ssh/id_test", "secret");
+    // Old by the real clock, which the run goes by: a build tree it would take if it reached it.
+    const std::time_t weekAgo = std::time(nullptr) - 7 * kDay;
+    for (const auto& e : fs::recursive_directory_iterator(base / "home")) {
+        const timespec times[2] = {{weekAgo, 0}, {weekAgo, 0}};
+        ::utimensat(AT_FDCWD, e.path().c_str(), times, AT_SYMLINK_NOFOLLOW);
+    }
+    fs::create_directories(base / "linked");
+    fs::create_directory_symlink(base / "home/.ssh", base / "linked/keys");
+    fs::create_directories(base / "run");
+    const std::string home = (base / "home").string(), runDir = (base / "run").string();
+    check(runMain({"--home", home, "--reason", "test"}, runDir) == 2, "a run with no root refuses to start");
+    check(runMain({"--home", home, "--root", home + "/.ssh", "--reason", "test"}, runDir) == 2,
+        "a run whose only root is refused refuses to start");
+    check(runMain({"--home", home, "--root", (base / "linked/keys").string(), "--root", home + "/.SSH", "--root",
+              root, "--reason", "test"}, runDir) == 0, "a run with a link to ~/.ssh among its roots runs the rest");
+    check(fs::exists(base / "home/.ssh/build/CMakeCache.txt") && fs::exists(base / "home/.ssh/id_test"),
+        "nothing behind a link to ~/.ssh, or ~/.SSH, is touched");
     std::error_code ec;
     fs::remove_all(base, ec);
     check(!ec, "remove the private housekeeping fixture", ec.message());

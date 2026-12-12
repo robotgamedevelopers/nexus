@@ -32,8 +32,11 @@ removed by default; any of them can be switched to listing only.
   wall hands the AIs (only the prefixes above), and `~/.nexus-jobs`. nexus drops a root that is `/`, the home
   directory or anything above it, or anything inside `~/.nexus`, `~/.ssh`, `~/.config`, `~/Library` or a
   person's own folders (`~/Documents`, `~/Desktop`, `~/Downloads`, `~/Pictures`, `~/Movies`, `~/Music`,
-  `~/Public`, `~/Applications`, `~/.Trash`, `~/.gnupg`, `~/.aws`, `~/.kube`, `~/.docker`), whatever the policy
-  returns (`rootFloor`).
+  `~/Public`, `~/Applications`, `~/.Trash`) or credentials (`~/.gnupg`, `~/.aws`, `~/.azure`, `~/.kube`,
+  `~/.docker`, `~/.claude`, `~/.claude.json`, `~/.codex`, `~/.gemini`, `~/.grok`, `~/.netrc`, `~/.git-credentials`,
+  `~/.npmrc`, `~/.pypirc`, `~/.local/share/keyrings`), whatever the policy returns (`rootFloor`). Case is ignored,
+  as macOS's file system ignores it (`/users/glenn` is the home there, `~/.SSH` is `~/.ssh`), and the run judges
+  each root by where it leads too, so a link to `~/.ssh` is refused. A run left with no root refuses to start.
 - **Source.** Nothing outside the classes above is touched: no file, and no directory that is not a recognised
   class. An in-source build is source, because its `CMakeCache.txt` sits beside the code.
 - **Uncommitted, stashed or unpushed work.** A clone with any of these is kept, even with clone removal on. nexus
