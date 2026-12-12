@@ -5125,23 +5125,29 @@ void workLinesClipAtReplyWidth() {
 void mobileWidthFollowsLivePolicy() {
     for (const char* idiom : {"phone", "pad"}) {
         Harness h;
-        h.conversationOn(idiom);
-        h.view.windowApp.transcriptStyle.replyWidth = 60;
-        h.view.windowApp.surface.ui.person_bubble_max_percent = 45;
-        const auto begin = [&] { return beginWindowFrame(h.view, h.kit, h.fonts); };
+        // Isolate scheduling from animations already started by the harness's first frames.
+        Look look;
+        View view;
+        view.look = &look;
+        view.extent = h.extent;
+        view.idiom = idiom;
+        view.phoneMenu = false;
+        view.windowApp.transcriptStyle.replyWidth = 60;
+        view.windowApp.surface.ui.person_bubble_max_percent = 45;
+        const auto begin = [&] { return beginWindowFrame(view, h.kit, h.fonts); };
         CHECK(begin());
         CHECK(!begin());
         for (bool full : {false, true}) {
-            h.view.windowApp.surface.flags.mobile_full_width_replies = full;
-            CHECK(windowWantsFrame(h.view));
+            view.windowApp.surface.flags.mobile_full_width_replies = full;
+            CHECK(windowWantsFrame(view));
             CHECK(begin());
             CHECK(!begin());
-            CHECK(h.look.transcriptStyle.replyWidth == (full ? 100 : 60));
-            CHECK(h.look.ui.person_bubble_max_percent == (full ? 100 : 45));
-            CHECK(!windowWantsFrame(h.view));
-            h.view.breathing = true;
-            CHECK(windowWantsFrame(h.view));
-            h.view.breathing = false;
+            CHECK(look.transcriptStyle.replyWidth == (full ? 100 : 60));
+            CHECK(look.ui.person_bubble_max_percent == (full ? 100 : 45));
+            CHECK(!windowWantsFrame(view));
+            view.breathing = true;
+            CHECK(windowWantsFrame(view));
+            view.breathing = false;
         }
     }
 }
