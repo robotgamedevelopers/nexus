@@ -33,9 +33,9 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           BRANCH: ${{ github.event.pull_request.head.ref }}
           HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
-        run: python3 .github/cancel-stale.py closed "$BRANCH" "$HEAD_REPO"
+        run: python3 -I .github/cancel-stale.py closed "$BRANCH" "$HEAD_REPO"
       - name: Cancel queued push runs on older v2 commits
         if: github.event_name == 'push'
         env:
           GITHUB_TOKEN: ${{ github.token }}
-        run: python3 .github/cancel-stale.py push "$GITHUB_SHA"
+        run: python3 -I .github/cancel-stale.py push "$GITHUB_SHA"
