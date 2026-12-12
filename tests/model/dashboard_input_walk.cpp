@@ -20,19 +20,28 @@ int main(int argc, char** argv) {
     bool held = true;
     bool editing = false;
     bool first = true;
-    for (int from = 0; from < 4; ++from) {
-        for (int to = 0; to < 4; ++to) {
+    for (int from = 0; from < 8; ++from) {
+        for (int to = 0; to < 8; ++to) {
             for (const int state : {from, to}) {
                 const bool text = state & 1;
                 const bool page = state & 2;
-                const auto action = input.frameEnds(text, page);
-                if (action == KeyboardStart::Present || (action == KeyboardStart::Release && !faulty)) held = false;
+                const bool hardware = state & 4;
+                bool continued = false;
+                const bool requested = input.laidOut(text, page, hardware, [&](bool keep) {
+                    // Plant a platform adapter that ignores resignation. A field's transition can
+                    // mask it, so the trace must reach an already settled touch-only Dashboard.
+                    if (!faulty || keep) held = keep;
+                }, [&] {
+                    continued = true;
+                    return false;
+                });
                 if (editing != text) held = true;
                 editing = text;
                 if (!first) out << ",\n";
                 first = false;
                 out << "[text |-> " << bit(text) << ", dashboard |-> " << bit(page)
-                    << ", held |-> " << bit(held) << ", requested |-> " << bit(action == KeyboardStart::Settle)
+                    << ", hardware |-> " << bit(hardware) << ", held |-> " << bit(held)
+                    << ", requested |-> " << bit(requested) << ", continued |-> " << bit(continued)
                     << ", editing |-> " << bit(input.editing) << "]";
             }
         }

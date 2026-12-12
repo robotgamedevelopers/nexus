@@ -141,9 +141,10 @@ keyboard shows, in the room above it, so the prompt sits at the safe area's foot
 outside the prompt's box ends editing and lowers the keyboard, as in other apps; a drag or a scroll, a tap in the
 prompt's box and a tap on a tab do not, and the draft stays. A tap in the prompt's box, or a key typed, edits again.
 
-On iPhone and iPad the Dashboard releases text input, including the empty input view that can leave a shortcuts
+With the on-screen keyboard the Dashboard releases text input, including the empty input view that can leave a shortcuts
 bar on screen. The page uses the full safe area even while the last keyboard rectangle is still reported.
-A dialog over the Dashboard can still show its own keyboard.
+Help and selection cards leave the page full height. A dialog with a field can still show its own keyboard.
+With a hardware keyboard the page keeps first responder for shortcuts and arrows, with no text field or keyboard bar.
 
 ## The lock
 

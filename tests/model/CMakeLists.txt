@@ -1631,10 +1631,11 @@ tlc_test(tlc_dashboard_input_spec DashboardInput DashboardInput.cfg pass)
 foreach(fault keep skip)
     tlc_test(tlc_dashboard_input_${fault} DashboardInput witnesses/WDashboardInput-${fault}.cfg invariant PROPERTY PageReleased)
 endforeach()
+tlc_test(tlc_dashboard_input_drop DashboardInput witnesses/WDashboardInput-drop.cfg invariant PROPERTY HardwareKeys)
 tlc_test(tlc_dashboard_input_trace DashboardInputTrace DashboardInputTrace.cfg pass
-         SIMPLEWALK dashboard_input_walk DATA DashboardInputTraceData SEED 1 STEPS 32)
+         SIMPLEWALK dashboard_input_walk DATA DashboardInputTraceData SEED 1 STEPS 128)
 tlc_test(tlc_dashboard_input_trace_faulty DashboardInputTrace DashboardInputTrace.cfg invariant PROPERTY TraceMatches
-         SIMPLEWALK dashboard_input_walk DATA DashboardInputTraceData SEED 1 STEPS 32 FAULTY keep)
+         SIMPLEWALK dashboard_input_walk DATA DashboardInputTraceData SEED 1 STEPS 128 FAULTY keep)
 
 # The prompt's history (src/prompt_history.h, models/PromptHistory.tla): the spec, its four reversed witnesses (a recall
 # over a draft, Up past the oldest, a browse kept through an edit, the oldest wrapping to the newest), the code's walks

@@ -1245,10 +1245,12 @@ inline constexpr const char* kModalKinds[] = {"help", "secret", "server", "accou
 const char* openModal(const View& view);
 
 // On a Dashboard the last keyboard rectangle can outlive its prompt, even through a turn of the device.
-// A dialog over the page can have its own text field and still needs the room above the keyboard.
+// Help, selection cards and confirmations have no editor. The server address and the ask card do.
 inline bool dashboardPage(const View& view) {
-    return view.model && view.model->tab_count() && view.model->tab(view.model->active()).kind == TabKind::Dashboard &&
-           openModal(view) == nullptr;
+    if (!view.model || !view.model->tab_count() || view.model->tab(view.model->active()).kind != TabKind::Dashboard)
+        return false;
+    // Inspect the fields built by the view. Polling Secrets::showing here could advance a pending request.
+    return !view.serverShown && view.secretField == kPrLayoutNodeNone;
 }
 
 inline float tabKeyboardRoom(const View& view, float room) {

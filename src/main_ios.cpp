@@ -491,14 +491,12 @@ bool laidOut(void* context, PrStudioWindow* window) {
     // A finger's drag pans (Prax's touch pans: Scroll events with UIKit's coast, which the transcript and the
     // Dashboard scroll by; scroll_glide.h pan), unless the phone's list of AIs shows, which a finger scrolls itself.
     prUiSetTouchPans(prStudioWindowUi(window), a.view.touchPans());
-    const auto start = a.textInput.frameEnds(prUiOutput(prStudioWindowUi(window)).hasTextInput, dashboardPage(a.view));
-    if (start == KeyboardStart::Settle) return true;
-    if (start == KeyboardStart::Present || start == KeyboardStart::Release) {
-        PrSurface surface{};
-        if (prAppWindowSurface(prStudioWindowAppWindow(window), &surface) == PrStatus_Ok)
-            releaseFirstResponder(surface);
-    }
-    return windowWantsFrame(a.view);
+    return a.textInput.laidOut(prUiOutput(prStudioWindowUi(window)).hasTextInput, dashboardPage(a.view),
+        a.view.device.hardwareKeyboard, [window](bool hold) {
+            PrSurface surface{};
+            if (prAppWindowSurface(prStudioWindowAppWindow(window), &surface) == PrStatus_Ok)
+                setKeyboardResponder(surface, hold);
+        }, [&a] { return windowWantsFrame(a.view); });
 }
 
 void trace(void* context, const PrStudioWindowFrameTimes* t) {

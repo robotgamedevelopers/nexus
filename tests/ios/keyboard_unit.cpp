@@ -93,11 +93,13 @@ struct PraxView {
 };
 
 // One frame's end as main_ios.cpp laidOut and Prax's deliverFrame make it: the window's say, then Prax's setEditing.
-bool frameEnds(TextInputStart& start, PraxView& view, bool hasTextInput, bool page = false) {
-    const auto action = start.frameEnds(hasTextInput, page);
-    if (action == KeyboardStart::Present || action == KeyboardStart::Release) view.resign();
+bool frameEnds(TextInputStart& start, PraxView& view, bool hasTextInput, bool page = false, bool hardware = false) {
+    const bool again = start.laidOut(hasTextInput, page, hardware, [&](bool hold) {
+        if (!hold) view.resign();
+        else if (!view.firstResponder) view.shown();
+    }, [] { return false; });
     view.setEditing(hasTextInput);
-    return action == KeyboardStart::Settle;
+    return again;
 }
 
 using Calls = std::vector<std::string>;
@@ -139,6 +141,33 @@ void dashboardReleasesTheEmptyInputView() {
     CHECK(view.firstResponder && view.editing && view.calls.back() == "become keyboard");
 }
 
+void dashboardKeepsHardwareKeys() {
+    TextInputStart start;
+    PraxView view;
+    view.shown();
+    // UIKit sends presses to its first responder. None of these keys needs a text field.
+    const auto press = [&](const char* key) {
+        if (view.firstResponder) view.calls.push_back(key);
+    };
+    CHECK(!frameEnds(start, view, false, true, true));
+    press("Command-T");
+    press("Command-N");
+    frameEnds(start, view, true, false, true);
+    CHECK(!frameEnds(start, view, false, true, true));
+    CHECK(!view.editing);
+    press("Command-1");
+    press("Command-2");
+    press("Command-3");
+    CHECK(!frameEnds(start, view, false, true, false)); // disconnect
+    CHECK(!view.firstResponder);
+    CHECK(!frameEnds(start, view, false, true, true));  // reconnect on the page
+    for (const auto key : {"Left", "Right", "Up", "Down"}) press(key);
+    CHECK((view.calls == Calls{"become empty", "Command-T", "Command-N", "resign", "become keyboard",
+        "reload empty", "Command-1", "Command-2", "Command-3", "resign", "become empty",
+        "Left", "Right", "Up", "Down"}));
+    CHECK(!view.editing);
+}
+
 void theFirstFrameEditingTextPresentsTheKeyboard() {
     // A launch straight onto an AI's tab: the first frame edits text.
     TextInputStart start;
@@ -157,6 +186,7 @@ int main() {
     theContentBoxIsTheSafeAreaOrTheRoomAboveTheKeyboard();
     theKeyboardIsPresentedWholeEachTimeItRises();
     dashboardReleasesTheEmptyInputView();
+    dashboardKeepsHardwareKeys();
     theFirstFrameEditingTextPresentsTheKeyboard();
     if (failures != 0) {
         std::fprintf(stderr, "%d checks failed\n", failures);

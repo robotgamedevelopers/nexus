@@ -379,8 +379,17 @@ void dashboardFillsSafeArea(const Device& d, const char* idiom) {
     CHECK(dashboardPage(w.view));
     const auto board = w.model.active();
     w.view.help.open = true;
-    CHECK(tabKeyboardRoom(w.view, 400) == 400);
+    CHECK(tabKeyboardRoom(w.view, 400) == 0);
     w.view.help.open = false;
+    w.view.accounts.dialog = AccountMenuView::Dialog::Account;
+    CHECK(tabKeyboardRoom(w.view, 400) == 0);
+    w.view.accounts.dialog = AccountMenuView::Dialog::None;
+    w.view.serverShown = true;
+    CHECK(tabKeyboardRoom(w.view, 400) == 400);
+    w.view.serverShown = false;
+    w.view.secretField = w.view.boardBox; // a field node was built
+    CHECK(tabKeyboardRoom(w.view, 400) == 400);
+    w.view.secretField = kPrLayoutNodeNone;
     const auto enterPrompt = [&] {
         w.model.select_tab(w.tabOf("rowan"));
         for (int i = 0; i < 5; ++i) w.frame(bar, true);
@@ -395,7 +404,7 @@ void dashboardFillsSafeArea(const Device& d, const char* idiom) {
     w.model.select_tab(board);
     for (int i = 0; i < 2; ++i) {
         w.frame(bar, true);
-        CHECK(!w.editing);
+        CHECK(!w.editing && prUiFocus(w.ui) == kPrLayoutNodeNone);
         CHECK(w.rect.top > 0 && w.rect.top < w.extent.y - w.safe.bottom);
         CHECK(w.view.extent.y == w.extent.y - w.safe.top - w.safe.bottom);
         const auto bottom = w.boundsOf(w.view.boardBox).bottom;
