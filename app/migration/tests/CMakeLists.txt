@@ -50,7 +50,8 @@ target_compile_options(app_migration_cutover_refused_test PRIVATE ${app_migratio
 add_test(NAME app_migration_cutover_refused
          COMMAND app_migration_cutover_refused_test --refused
          WORKING_DIRECTORY ${run_dir}/app_migration_cutover_refused)
-set_tests_properties(app_migration_cutover_refused PROPERTIES LABELS unit TIMEOUT 60)
+# This compares real on-disk trees before and after the refused service handover.
+set_tests_properties(app_migration_cutover_refused PROPERTIES LABELS functional TIMEOUT 60)
 
 add_executable(app_migration_walk migration_walk.cpp)
 target_compile_definitions(app_migration_walk PRIVATE ${test_defs})

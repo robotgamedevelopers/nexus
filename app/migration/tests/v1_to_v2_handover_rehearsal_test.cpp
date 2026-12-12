@@ -521,7 +521,9 @@ bool refused_for_build(const Status& st) {
 }
 
 // A host that never cut over has nothing to roll back: rollback_to_v1 refuses and writes nothing, built either way.
-void check_rollback_refused_without_cutover(const std::string& root, HostKind host) {
+void check_rollback_refused_without_cutover(HostKind host) {
+    ScopedTempDir rollback_dir("rollback_refused");
+    const std::string root = rollback_dir.str();
     auto fx = build_realistic_v1039_tree(root, host);
     DryRunServiceController ctrl;
     fx.opts.service_controller = &ctrl;
@@ -536,8 +538,7 @@ void check_rollback_refused_without_cutover(const std::string& root, HostKind ho
 }
 
 void run_unit_tests() {
-    ScopedTempDir rb_dir("unit_rollback_fixture");
-    check_rollback_refused_without_cutover(rb_dir.str(), HostKind::MacOs);
+    check_rollback_refused_without_cutover(HostKind::MacOs);
     // 1. Round-trip v1 store tags 0xA1..0xAE + log replay + torn tail
     ScopedTempDir base_dir("unit_fixture");
     const std::string base = base_dir.str();
@@ -1249,7 +1250,7 @@ void run_refused_tests() {
         CHECK(ctrl.activate_calls() == 0 && ctrl.restore_calls() == 0);
         CHECK(tree_bytes(root) == before);
         CHECK(!fs::exists(fx.opts.v2_root_dir + "/cutover.marker"));
-        check_rollback_refused_without_cutover(root + "_rollback", host);
+        check_rollback_refused_without_cutover(host);
     }
     std::printf("[PASS] cutover refused: built without NEXUS_ENABLE_CUTOVER, nothing touched\n");
 }
