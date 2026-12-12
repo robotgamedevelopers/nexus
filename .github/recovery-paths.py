@@ -21,7 +21,7 @@ def select(paths):
         if (name.startswith(".github/recovery-") or name in {
             ".github/workflows/recovery-models.yml", ".github/ctest.sh",
             ".github/tla2tools.sha256", ".github/actions/fleet-build/action.yml",
-            ".github/source-times.sh",
+            ".github/source-times.sh", ".github/everywhere.py",
         }):
             return sorted(LAYERS)
         for prefix, layers in DEPENDENTS.items():

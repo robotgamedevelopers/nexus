@@ -31,6 +31,7 @@ jobs:
           set -euo pipefail
           # The PR merge's first parent is the base. Keep both sides of moves
           # and avoid the changed-file limit of workflow-level paths filters.
+          python3 -I .github/recovery-verdict.py --self-test
           python3 .github/recovery-models.py --self-test
           layers=$(git diff --no-renames --name-only -z HEAD^1 HEAD | python3 .github/recovery-paths.py)
           echo "layers=$layers" | tee -a "$GITHUB_OUTPUT"
@@ -44,9 +45,8 @@ jobs:
         layer: ${{ fromJSON(needs.changes.outputs.layers) }}
     name: recovery-models (${{ matrix.layer }})
     runs-on: [self-hosted, nexus-pr, Linux, X64]
-    # Leave room for checkout, tool setup and cold caches. Report the
-    # configure/build/test time separately against the two-minute goal.
-    timeout-minutes: 4
+    # Fleet's two minutes include setup. Keep recovery-<layer> warm across PRs.
+    timeout-minutes: 2
     env:
       CC: clang
       CXX: clang++
@@ -63,6 +63,7 @@ jobs:
           echo "JAVA=$(command -v java)" >> "$GITHUB_ENV"
           dirname "$(command -v java)" >> "$GITHUB_PATH"
           jar="$HOME/sdk/tla/tla2tools.jar"
+          if [[ ! -f "$jar" ]]; then jar=/opt/nova/sdk/tla/tla2tools.jar; fi
           if [[ ! -f "$jar" ]]; then jar=/opt/tla/tla2tools.jar; fi
           echo "$(cut -d' ' -f1 .github/tla2tools.sha256)  $jar" | sha256sum -c -
           echo "TLA2TOOLS_JAR=$jar" >> "$GITHUB_ENV"
@@ -78,32 +79,60 @@ jobs:
           set -euo pipefail
           start=$SECONDS
           bash .github/recovery-models.sh "$LAYER"
-          elapsed=$((SECONDS - start))
-          echo "$LAYER configure, build and checks took ${elapsed}s" >> "$GITHUB_STEP_SUMMARY"
-          if ((elapsed > 120)); then
-            echo "::warning::$LAYER exceeded the two-minute goal (${elapsed}s)"
-          fi
+          echo "$LAYER configure, build and checks took $((SECONDS - start))s" >> "$GITHUB_STEP_SUMMARY"
 
-  verdict:
-    name: recovery-models-verdict
+  # Use the same title marker as the other fleet verdicts so merge tools
+  # refuse a cut-off check without labelling it a model failure.
+  recovery-models-verdict-legs:
+    name: recovery-models-verdict-legs
     needs: [changes, trace]
+    if: always()
+    runs-on: [self-hosted, nexus-pr, Linux, X64]
+    timeout-minutes: 2
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      state: ${{ steps.verdict.outputs.state }}
+      marker: ${{ steps.verdict.outputs.marker }}
+      verdict: ${{ steps.verdict.outputs.verdict }}
+      summary: ${{ steps.verdict.outputs.summary }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github
+      - name: Every leg, by name
+        id: verdict
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 -I .github/recovery-verdict.py
+
+  recovery-models-verdict:
+    # Its title: the marker, or " (not verified: the verdict did not run)" when the -legs job gave no state.
+    name: >-
+      recovery-models-verdict${{ needs.recovery-models-verdict-legs.outputs.marker != '' && format(' ({0})', needs.recovery-models-verdict-legs.outputs.marker)
+      || ((needs.recovery-models-verdict-legs.outputs.state != 'passed' && needs.recovery-models-verdict-legs.outputs.state != 'red')
+      && ' (not verified: the verdict did not run)' || '') }}
+    needs: [recovery-models-verdict-legs]
     if: always()
     runs-on: [self-hosted, nexus-pr, Linux, X64]
     timeout-minutes: 2
     permissions: {}
     steps:
-      - name: Require every selected layer
-        shell: bash
+      - name: The verdict
         env:
-          SELECTION: ${{ needs.changes.result }}
-          LAYERS: ${{ needs.changes.outputs.layers }}
-          TRACE: ${{ needs.trace.result }}
+          RESULT: ${{ needs.recovery-models-verdict-legs.result }}
+          STATE: ${{ needs.recovery-models-verdict-legs.outputs.state }}
+          MARKER: ${{ needs.recovery-models-verdict-legs.outputs.marker }}
+          VERDICT: ${{ needs.recovery-models-verdict-legs.outputs.verdict }}
+          SUMMARY: ${{ needs.recovery-models-verdict-legs.outputs.summary }}
         run: |
-          set -euo pipefail
-          echo "Selection $SELECTION, layers $LAYERS, traces $TRACE"
-          [[ "$SELECTION" == success && -n "$LAYERS" ]]
-          if [[ "$LAYERS" == '[]' ]]; then
-            [[ "$TRACE" == skipped ]]
-          else
-            [[ "$TRACE" == success ]]
+          if [ -n "$SUMMARY" ]; then printf '%s\n' "$SUMMARY" >> "$GITHUB_STEP_SUMMARY"; fi
+          echo "${VERDICT:-recovery-models-verdict: not verified: recovery-models-verdict-legs ended $RESULT with no verdict, to be run again}"
+          if [ "$STATE" = red ]; then echo "::error title=recovery-models-verdict::$VERDICT"; exit 1; fi
+          if [ "$STATE" != passed ]; then
+            echo "::warning title=recovery-models-verdict (${MARKER:-not verified: the verdict did not run})::to be run again"
           fi
