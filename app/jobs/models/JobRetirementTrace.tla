@@ -19,5 +19,12 @@ Index == 2 * operation - (IF committed THEN 0 ELSE 1)
 ExitSurvives == /\ Len(Observed) = 4
                 /\ Observed[Index].committed = committed
                 /\ Observed[Index].retained = ~committed
+\* In parallel, walk both recovery paths (retry, cold reopen) for each refused
+\* action (notice write, held retirement). Each retry must preserve its own line,
+\* even though the session already contained a different job's completion.
+ReportRecovered == /\ Len(Recovered) = 4
+                   /\ Recovered[Index].delivered
+                   /\ Recovered[Index].audits = 1
+                   /\ ~Recovered[Index].pending
 OneNotice == Observed[Index].notices = (IF committed THEN 1 ELSE 0)
 =============================================================================

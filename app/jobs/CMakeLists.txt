@@ -159,6 +159,8 @@ if(NEXUS_APP_JOBS_MODELS)
              PROPERTY ExitSurvives WALK app_jobs_retirement DATA JobRetirementData SEED 1 STEPS 4 FAULTY early)
     jobs_tlc(app_tlc_jobs_duplicate_notice JobRetirementTrace JobRetirementTrace.cfg invariant NODEADLOCK
              PROPERTY OneNotice WALK app_jobs_retirement DATA JobRetirementData SEED 1 STEPS 4 FAULTY duplicate)
+    jobs_tlc(app_tlc_jobs_dropped_report JobRetirementTrace JobRetirementTrace.cfg invariant NODEADLOCK
+             PROPERTY ReportRecovered WALK app_jobs_retirement DATA JobRetirementData SEED 1 STEPS 4 FAULTY drop)
     jobs_tlc(app_tlc_jobs_drainplan AppJobs witnesses/WAppJobsDrainPlan.cfg invariant PROPERTY PlanNeverDrained NODEADLOCK)
     jobs_tlc(app_tlc_jobs_drainfirst3 AppJobs witnesses/WAppJobsDrainFirst3.cfg invariant PROPERTY PlanNeverDrained NODEADLOCK)
     jobs_tlc(app_tlc_jobs_loseonrestart AppJobs witnesses/WAppJobsLoseOnRestart.cfg invariant PROPERTY CommittedJobSurvivesRestart NODEADLOCK)

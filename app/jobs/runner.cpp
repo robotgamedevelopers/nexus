@@ -308,9 +308,17 @@ Status EndedWorkTracker::start_session(const std::string& session_id) {
     return persist(st);
 }
 
-Status EndedWorkTracker::note_session_ended(const std::string& session_id, const std::vector<EndedWorkLine>& lines) {
+Status EndedWorkTracker::note_session_ended(const std::string& session_id, const std::vector<EndedWorkLine>& lines,
+                                            std::uint64_t job_id) {
     if (session_id.empty()) return Status{Code::invalid, 0, "ended-work: empty session_id"};
-    EndedSessionState& st = get_or_create(session_id);
+    auto& current = get_or_create(session_id);
+    EndedSessionState st = current;
+    if (job_id != 0) {
+        const auto key = std::to_string(job_id);
+        const auto& receipts = st.job_receipts;
+        if (std::find(receipts.begin(), receipts.end(), key) != receipts.end()) return {};
+        st.job_receipts.push_back(key);
+    }
     st.live = false;
     for (const EndedWorkLine& l : lines) push_capped(st.pending_lines, st.overflow_count, l);
     if (st.carried_notice_id != 0) {
@@ -319,7 +327,17 @@ Status EndedWorkTracker::note_session_ended(const std::string& session_id, const
     }
     st.arrived = false;
     promote_later(st);
-    return persist(st);
+    if (Status s = persist(st); !s.ok()) return s;
+    current = std::move(st);
+    return {};
+}
+
+void EndedWorkTracker::forget_job_receipt(const std::string& session_id, std::uint64_t job_id) {
+    // Once the job row acknowledges delivery, the next session write may drop the receipt.
+    if (auto* st = find(session_id); st && !st->job_receipts.empty()) {
+        auto& receipts = st->job_receipts;
+        receipts.erase(std::remove(receipts.begin(), receipts.end(), std::to_string(job_id)), receipts.end());
+    }
 }
 
 Status EndedWorkTracker::restore_after_restart() {
@@ -690,7 +708,7 @@ Status JobManager::record_end_line(const Entry& e, EndedOutcome outcome) {
     line.outcome = outcome;
     line.at_unix = e.record.ended_unix > 0 ? e.record.ended_unix : clock_.now_seconds();
     line.verified_at_unix = line.outcome == EndedOutcome::ended ? line.at_unix : 0;
-    return ended_work_->note_session_ended(e.record.session_id, {line});
+    return ended_work_->note_session_ended(e.record.session_id, {line}, e.record.report_pending ? e.record.id : 0);
 }
 
 Status JobManager::submit(const JobSpec& spec, JobRecord& out) {
@@ -813,14 +831,23 @@ Status JobManager::submit(const JobSpec& spec, JobRecord& out) {
         return ls;
     }
     if (entry.record.state == JobState::exited) {
+        entry.record.report_pending = true;
         drain_handles(entry);
         flush_redactor(entry);
         entry.lent_handles.clear();
     }
     if (!(ss = store_->upsert(entry.record)).ok()) {
         if (entry.record.state == JobState::exited) {
-            // The durable starting row already identifies this child. Leave the exit for adoption.
-            (void)held_.reclaim(entry.record.held_id);
+            // The child ran. Keep its result retryable in this manager, as well as adoptable by a live core.
+            out = entry.record;
+            entry.pending_terminal = std::make_unique<JobRecord>(entry.record);
+            entry.record.state = JobState::starting;
+            entry.record.report_pending = false;
+            entry.record.has_exit_status = false;
+            entry.record.exit_status = {};
+            entry.record.ended_unix = 0;
+            entries_.push_back(std::move(entry));
+            ss.what = "job submit: job ran and exited, terminal save pending: " + ss.what;
             return ss;
         }
         ExitStatus ignored;
@@ -850,22 +877,49 @@ Status JobManager::submit(const JobSpec& spec, JobRecord& out) {
     if (ended_work_ != nullptr && !spec.session_id.empty()) {
         result = audit_gate::first_failure(result, ended_work_->start_session(spec.session_id));
     }
-    if (exited) result = audit_gate::first_failure(result, retire_and_report(entries_.back()));
+    if (exited) result = audit_gate::first_failure(result, report_terminal(entries_.back()));
     return result;
 }
 
-Status JobManager::retire_and_report(const Entry& e) {
-    // The committed row plus a still-held exit is work a replacement manager can finish.
-    // Only the manager that retires that exit issues its audit and ended-work line.
-    if (Status s = held_.retire(e.record.held_id); !s.ok()) return s;
-    const bool cancelled = e.record.state == JobState::cancelled;
-    const std::string subject = "job-" + std::to_string(e.record.id);
-    const Status outcome = cancelled
-        ? audit_.record(AuditKind::job_cancel, e.record.principal, subject, "cancelled")
-        : audit_.record(AuditKind::job_exit, e.record.principal, subject, "exited",
-                        "code=" + std::to_string(e.record.exit_status.code));
-    const Status line = record_end_line(e, cancelled ? EndedOutcome::ended : EndedOutcome::finished_on_own);
-    return outcome.ok() ? line : audit_gate::done_unrecorded(cancelled ? "job cancel" : "job exit", outcome);
+Status JobManager::report_terminal(Entry& e, bool replay) {
+    // The terminal row carries the obligation even across a cold restart (no held table).
+    // A crash can split any two writes below. Replay recognizes an existing audit by job id
+    // and the notice by the receipt in the same durable session record as its line.
+    auto& row = e.record;
+    const bool cancelled = row.state == JobState::cancelled;
+    const auto kind = cancelled ? AuditKind::job_cancel : AuditKind::job_exit;
+    const char* outcome = cancelled ? "cancelled" : "exited";
+    const std::string subject = "job-" + std::to_string(row.id);
+    bool logged = false;
+    if (replay) {
+        for (const auto& r : audit_.entries()) {
+            if (r.kind == kind && r.subject == subject && r.outcome == outcome) {
+                logged = true;
+                break;
+            }
+        }
+    }
+    Status result;
+    if (!logged) {
+        Status s = audit_.record(kind, row.principal, subject, outcome,
+                                 cancelled ? "" : "code=" + std::to_string(row.exit_status.code));
+        if (!s.ok()) result = audit_gate::done_unrecorded(cancelled ? "job cancel" : "job exit", s);
+    }
+    Status line = record_end_line(e, cancelled ? EndedOutcome::ended : EndedOutcome::finished_on_own);
+    if (!line.ok()) return audit_gate::first_failure(result, line);
+
+    core::held::HeldInfo hi;
+    if (held_.get(row.held_id, hi).ok() && hi.record.state == core::held::State::exited &&
+        !row.held_token.empty() && hi.record.token == row.held_token && hi.record.pid == row.pid) {
+        result = audit_gate::first_failure(result, held_.retire(row.held_id));
+    }
+    if (!result.ok()) return result;
+    JobRecord done = row;
+    done.report_pending = false;
+    if (Status s = store_->upsert(done); !s.ok()) return s;
+    row.report_pending = false;
+    if (ended_work_) ended_work_->forget_job_receipt(row.session_id, row.id);
+    return {};
 }
 
 Status JobManager::save_terminal(Entry& e, JobState state, bool has_status, ExitStatus status) {
@@ -875,21 +929,28 @@ Status JobManager::save_terminal(Entry& e, JobState state, bool has_status, Exit
         e.lent_handles.clear();
         auto next = std::make_unique<JobRecord>(e.record);
         next->state = state;
+        next->report_pending = true;
         next->has_exit_status = has_status;
         next->exit_status = status;
         next->ended_unix = clock_.now_seconds();
         e.pending_terminal = std::move(next);
     }
-    // Keep the exit held across a refused write, so either the next poll or a new app can finish.
+    // A refused terminal write can be retried here or adopted while the same core survives.
     if (Status s = store_->upsert(*e.pending_terminal); !s.ok()) return s;
     e.record = std::move(*e.pending_terminal);
     e.pending_terminal.reset();
-    return retire_and_report(e);
+    return report_terminal(e);
 }
 
 Status JobManager::poll(std::uint64_t job_id, JobRecord& out) {
     Entry* e = find(job_id);
     if (e == nullptr) return Status{Code::not_found, 0, "job poll: not found"};
+    if (e->pending_terminal) {
+        Status s = save_terminal(*e, e->pending_terminal->state, e->pending_terminal->has_exit_status,
+                                 e->pending_terminal->exit_status);
+        out = e->record;
+        return s;
+    }
     if (e->record.state == JobState::running) {
         core::held::HeldInfo hinfo;
         Status s = held_.poll(e->record.held_id, hinfo);
@@ -909,11 +970,11 @@ Status JobManager::poll(std::uint64_t job_id, JobRecord& out) {
 Status JobManager::poll_all() {
     Status first_failure;
     for (Entry& e : entries_) {
-        if (e.record.state == JobState::running) {
+        if (e.record.report_pending) {
+            first_failure = audit_gate::first_failure(first_failure, report_terminal(e, true));
+        } else if (e.pending_terminal || e.record.state == JobState::running) {
             JobRecord ignored;
-            Status s = poll(e.record.id, ignored);
-            if (!s.ok() && e.record.state == JobState::running) return s;
-            first_failure = audit_gate::first_failure(first_failure, s);
+            first_failure = audit_gate::first_failure(first_failure, poll(e.record.id, ignored));
         }
     }
     return first_failure;
@@ -972,6 +1033,7 @@ Status JobManager::adopt_swap() {
                 Status ls = lend_into(e);
                 if (!ls.ok()) return ls;
                 if (e.record.state == JobState::exited) {
+                    e.record.report_pending = true;
                     drain_handles(e);
                     flush_redactor(e);
                     e.lent_handles.clear();
@@ -980,7 +1042,7 @@ Status JobManager::adopt_swap() {
                         (void)held_.reclaim(e.record.held_id);
                         return ps;
                     }
-                    note(retire_and_report(e));
+                    note(report_terminal(e));
                 } else {
                     if (was_starting) {
                         e.record.state = JobState::running;
@@ -993,17 +1055,25 @@ Status JobManager::adopt_swap() {
                     note_audit(audit_.record(AuditKind::job_adopt, e.record.principal, "job-" + std::to_string(e.record.id), "ok"));
                 }
             }
-        } else if ((rec.state == JobState::exited || rec.state == JobState::cancelled) && rec.held_id != 0) {
-            // A swap may have interrupted the interval between committing the job and retiring it.
+        } else if (rec.state == JobState::exited || rec.state == JobState::cancelled) {
+            // A matching live exit can also belong to a row written before report_pending existed.
             core::held::HeldInfo hi;
-            if (held_.get(rec.held_id, hi).ok() && hi.record.state == core::held::State::exited &&
-                !rec.held_token.empty() && hi.record.token == rec.held_token && hi.record.pid == rec.pid) {
-                note(retire_and_report(e));
+            if (!rec.report_pending && rec.held_id != 0 && held_.get(rec.held_id, hi).ok() &&
+                hi.record.state == core::held::State::exited && !rec.held_token.empty() &&
+                hi.record.token == rec.held_token && hi.record.pid == rec.pid) {
+                e.record.report_pending = true;
+                if (Status ps = store_->upsert(e.record); !ps.ok()) return ps;
+            }
+            if (e.record.report_pending) {
+                note(report_terminal(e, true));
+            } else if (ended_work_) {
+                ended_work_->forget_job_receipt(rec.session_id, rec.id);
             }
         }
         entries_.push_back(std::move(e));
     }
-    if (ended_work_ != nullptr) {
+    // A refused notice is still owed. Do not replace it with a generic driver-unknown line.
+    if (ended_work_ != nullptr && first_failure.ok()) {
         note(ended_work_->adopt_across_swap(live_sessions));
     }
     return first_failure;

@@ -156,7 +156,7 @@ struct RefusingNotices final : MemoryEndedWorkStore {
     }
 };
 
-void reporting_failure(bool refuse_retire, bool restart) {
+void reporting_failure(bool refuse_retire, bool restart, std::ofstream* trace = nullptr, bool drop = false) {
     ManualClock clock;
     MemoryAuditSink sink;
     AuditLog audit(clock, &sink);
@@ -190,6 +190,13 @@ void reporting_failure(bool refuse_retire, bool restart) {
     EndedSessionState session;
     CHECK(ended.inspect(row.session_id, session));
     if (!refuse_retire) CHECK(session.pending_lines.size() == 1);
+    CHECK(store.read().report_pending);
+    // Recreate the missing durable obligation at exactly the failed-notice cut.
+    if (drop && !refuse_retire && restart) {
+        auto interrupted = store.read();
+        interrupted.report_pending = false;
+        CHECK_OK(store.upsert(interrupted));
+    }
     table.reject = false;
     lines.reject = false;
     if (!restart) {
@@ -211,13 +218,21 @@ void reporting_failure(bool refuse_retire, bool restart) {
     CHECK_OK(fresh.adopt_swap());
     CHECK_OK(fresh.poll_all());
     CHECK(restored.inspect(row.session_id, session));
-    CHECK(session.pending_lines.size() == 2 && session.pending_lines[1].label == row.name &&
-          session.pending_lines[1].outcome == EndedOutcome::finished_on_own);
+    const bool delivered = session.pending_lines.size() == 2 && session.pending_lines[1].label == row.name &&
+                           session.pending_lines[1].outcome == EndedOutcome::finished_on_own;
     int exits = 0;
     for (const auto& r : reopened.entries()) {
         if (r.kind == AuditKind::job_exit && r.subject == "job-1") ++exits;
     }
-    CHECK(exits == 1);
+    const bool pending = store.read().report_pending;
+    if (trace) {
+        *trace << "  [delivered |-> " << (delivered ? "TRUE" : "FALSE") << ", audits |-> " << exits
+               << ", pending |-> " << (pending ? "TRUE" : "FALSE") << (restart && refuse_retire ? "]\n" : "],\n");
+    } else {
+        CHECK(delivered);
+        CHECK(exits == 1);
+        CHECK(!pending);
+    }
 }
 
 void swap_after_commit(bool same_job) {
@@ -263,11 +278,16 @@ int main(int argc, char** argv) {
     if (argc != 1) {
         const bool reverse = argc == 5 && std::string(argv[4]) == "--faulty-early";
         const bool duplicate = argc == 5 && std::string(argv[4]) == "--faulty-duplicate";
-        if (argc != 4 && !reverse && !duplicate) return 2;
+        const bool drop = argc == 5 && std::string(argv[4]) == "--faulty-drop";
+        if (argc != 4 && !reverse && !duplicate && !drop) return 2;
         std::ofstream trace(argv[3]);
         trace << "---- MODULE JobRetirementData ----\nObserved == <<\n";
         exercise(false, false, &trace, reverse, duplicate);
         exercise(true, true, &trace, reverse, duplicate);
+        trace << ">>\nRecovered == <<\n";
+        for (bool fail_retire : {false, true}) {
+            for (bool reopen : {false, true}) reporting_failure(fail_retire, reopen, &trace, drop);
+        }
         trace << ">>\n====\n";
         trace.close();
         CHECK(trace.good());
