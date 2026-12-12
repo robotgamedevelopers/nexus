@@ -61,9 +61,13 @@ func loopbackPair(t *testing.T) (port int, v4, v6 *counted) {
 		port, _ = strconv.Atoi(p)
 		if d, err := listenCounted(t, "tcp6", fmt.Sprintf("[::1]:%d", port)); err == nil {
 			return port, c, d
-		} else if _, err := net.Listen("tcp6", "[::1]:0"); err != nil {
+		}
+		// The port was taken on ::1: try another, unless ::1 takes no listener at all.
+		l, err := net.Listen("tcp6", "[::1]:0")
+		if err != nil {
 			return port, c, nil // no IPv6 loopback on this host
 		}
+		_ = l.Close()
 	}
 	t.Fatal("no port was free on both 127.0.0.1 and ::1")
 	return
@@ -161,7 +165,7 @@ func TestNetAllowReachesOnlyTheNamedPair(t *testing.T) {
 	}
 }
 
-// mustListen listens on host at the port of like, or skips the step's caller by failing.
+// mustListen listens on host at the port of like; the test fails, never skips, when it cannot.
 func mustListen(t *testing.T, host string, like *counted) *counted {
 	t.Helper()
 	_, p, _ := net.SplitHostPort(like.addr)

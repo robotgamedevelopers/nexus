@@ -48,7 +48,7 @@ func TestNetAllowRefusesWhatItCannotName(t *testing.T) {
 		{"localhost:8000-8100", "range"},       // a range
 		{"localhost:80,81", "one port"},        // a list
 		{"localhost:080", "leading zero"},      // read as 80, but not as written
-		{"localhost:+80", "decimal"},           // a sign
+		{"localhost:+80", "sign"},              // a sign
 		{"localhost:http", "decimal"},          // a service name
 		{"127.0.0.1:80:81", "host:port"},       // too many colons
 		{"", "host:port"},                      // empty

@@ -49,7 +49,7 @@ const netAllowHosts = "the host is one of localhost, 127.0.0.1 or [::1]"
 // parseNetAllow reads one --net-allow value, or says why it is refused.
 func parseNetAllow(hp string) (loopbackPort, error) {
 	bad := func(format string, a ...any) (loopbackPort, error) {
-		return loopbackPort{}, fmt.Errorf("--net-allow %q: "+format, append([]any{hp}, a...)...)
+		return loopbackPort{}, fmt.Errorf("--net-allow %s: "+format, append([]any{quoteCapped(hp)}, a...)...)
 	}
 	i := strings.LastIndexByte(hp, ':')
 	if i < 0 {
@@ -61,6 +61,10 @@ func parseNetAllow(hp string) (loopbackPort, error) {
 		host = host[1 : len(host)-1]
 		if strings.ContainsAny(host, "[]") {
 			return bad("wants host:port; %s", netAllowHosts)
+		}
+		// Brackets hold an IPv6 address and nothing else: [localhost] and [127.0.0.1] are not spellings of a host.
+		if !strings.Contains(host, ":") {
+			return bad("brackets hold an IPv6 address only, as [::1]:port; %s", netAllowHosts)
 		}
 	case strings.ContainsAny(host, "[]"):
 		return bad("wants host:port; %s", netAllowHosts)
@@ -76,13 +80,13 @@ func parseNetAllow(hp string) (loopbackPort, error) {
 		return bad("names no host; %s", netAllowHosts)
 	case strings.Contains(host, "*"):
 		return bad("a wildcard host is refused; %s", netAllowHosts)
-	case strings.EqualFold(host, "localhost"):
+	case asciiLower(host) == "localhost": // ASCII only: Unicode folding would take U+017F for s
 		fam = loopBoth
 	default:
 		ip := net.ParseIP(host)
 		switch {
 		case ip == nil || !ip.IsLoopback():
-			return bad("%s is not loopback; %s", host, netAllowHosts)
+			return bad("%s is not loopback; %s", quoteCapped(host), netAllowHosts)
 		case strings.Contains(host, ":") && ip.Equal(net.IPv6loopback):
 			fam = loopV6
 		case !strings.Contains(host, ":") && ip.Equal(net.IPv4(127, 0, 0, 1)):
@@ -103,6 +107,8 @@ func parsePort(p string) (uint16, string) {
 	switch {
 	case p == "":
 		return 0, "names no port; give one port, 1-65535"
+	case p[0] == '+' || p[0] == '-':
+		return 0, "a port takes no sign; give one port, 1-65535"
 	case strings.Contains(p, "*"):
 		return 0, "a wildcard port is refused; name each port, 1-65535"
 	case strings.Contains(p, "-"):
@@ -110,17 +116,38 @@ func parsePort(p string) (uint16, string) {
 	case strings.Contains(p, ","):
 		return 0, "names one port; give each its own --net-allow"
 	case strings.Trim(p, "0123456789") != "":
-		return 0, fmt.Sprintf("port %q is not a decimal number, 1-65535", p)
+		return 0, fmt.Sprintf("port %s is not a decimal number, 1-65535", quoteCapped(p))
 	case p == "0" || strings.Trim(p, "0") == "":
 		return 0, "port 0 names no port (the kernel would pick one); give one port, 1-65535"
 	case p[0] == '0':
-		return 0, fmt.Sprintf("port %s has a leading zero; write it as the number alone, 1-65535", p)
+		return 0, fmt.Sprintf("port %s has a leading zero; write it as the number alone, 1-65535", quoteCapped(p))
 	}
 	n, err := strconv.ParseUint(p, 10, 16)
 	if err != nil {
-		return 0, fmt.Sprintf("port %s is out of range 1-65535", p)
+		return 0, fmt.Sprintf("port %s is out of range 1-65535", quoteCapped(p))
 	}
 	return uint16(n), ""
+}
+
+// asciiLower lowers A-Z and leaves every other byte as it is.
+func asciiLower(s string) string {
+	b := []byte(s)
+	for i, c := range b {
+		if 'A' <= c && c <= 'Z' {
+			b[i] = c + 'a' - 'A'
+		}
+	}
+	return string(b)
+}
+
+// quoteCapped quotes s for a refusal, cut to its first 64 bytes with its length said: a
+// refusal is one line, never an echo of a 100 KB argument.
+func quoteCapped(s string) string {
+	const limit = 64
+	if len(s) <= limit {
+		return strconv.Quote(s)
+	}
+	return fmt.Sprintf("%s... (%d bytes)", strconv.Quote(s[:limit]), len(s))
 }
 
 // addLoopback adds a pair to the wall's list: a port already named gains the family,
