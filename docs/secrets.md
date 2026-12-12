@@ -317,6 +317,10 @@ window on the server's machine opens the private page as before. No code from an
 (`models/SignInPaste.tla` with `Device`, `NoCodeToDevice`; bound by `signin_paste_walk --device`). A helper from before
 this sends no page: a remote window then waits and says, once, to sign in from nexus on the server machine.
 
+After Muse sign-in, the helper checks the staged subscription once. Each check can mint a key. If the service is
+unavailable, the helper leaves the staged login for the next sign-in to check again. Once the approval is recorded,
+the helper can retry a failed receipt write locally without repeating the subscription check.
+
 Codex keeps its normal browser flow wherever a window's browser can reach the server's loopback (a window on the
 server's machine, or a desktop window with its ssh forward), and runs its own device flow only for a window that
 cannot: every sign-in claim says so (`Action.off_machine`, `LinkSignIn::offMachine`), and the claim that starts a

@@ -234,7 +234,8 @@
   (:id "t-pl-muse-check" :type :task :title "The Muse health check opens a real Muse session (session/start) on its 30 s and 15 min timers and" :state :done
    :evidence ("models/AIReadiness.tla ContactsOnEvents, witness WReadyTimedSession: tlc_ai_readiness_provider, tlc_ai_readiness_witness_timed_session, tlc_ai_readiness_trace_faulty_timed" "tests/server/ai_health_test.cpp providerChecks" "drivers/rpc/test_check.py test_a_check_reaches_the_provider_only_when_asked"))
   (:id "t-pl-muse-mint" :type :task :title "Muse mints a key (usage/refresh) at every turn start; read account/read and usage/read on a turn" :state :todo)
-  (:id "t-pl-muse-grant" :type :task :title "The Muse check after sign-in retries up to 7 times in about 8 s, each a key mint; one attempt, or" :state :todo)
+  (:id "t-pl-muse-grant" :type :task :title "Check a staged Muse grant once per sign-in attempt" :state :done
+   :evidence ("drivers/rpc/nexus_rpc/enroll.py recover, prepare and Login.poll" "drivers/rpc/test_enroll.py EnrollmentRecovery test_muse_rechecks_rotated_staged_grant_without_overwriting_an_active_grant and test_muse_disk_retries_never_repeat_subscription_check" "models/MuseGrantTrace.tla SingleCheck, tlc_enroll_journal_muse_grant and reversed witness tlc_enroll_journal_muse_grant_retry"))
   (:id "t-pl-antigravity-sweep" :type :task :title "Antigravity reuses model-effort discovery across sessions for 24 hours" :state :done
    :evidence ("drivers/rpc/test_refresh_catalog.py test_effort_discovery_is_daily_per_account_and_manual_refresh_bypasses_it; docs/harness-updates.md"))
   (:id "t-pl-one-login" :type :task :title "Codex, Grok, Muse and Antigravity run one vendor program per turn on the account's shared login," :state :todo)
