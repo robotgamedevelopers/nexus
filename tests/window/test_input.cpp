@@ -4537,7 +4537,7 @@ void longRunsEndWell() {
     int most = 0;
     for (int length = 90; length <= 200; length += 5) {
         std::string text;
-        for (int i = 0; i < length; ++i) text += (i ? " " : "") + std::string(words[i % std::size(words)]);
+        for (int i = 0; i < length; ++i) text += (i ? " " : "") + std::string(words[size_t(i) % std::size(words)]);
         Harness h;
         h.extent = h.view.extent = {1600, 2400};
         h.model.append(0, {EntryKind::Person, text});
@@ -8345,7 +8345,8 @@ int differingOutside(const ScannerFrame& a, const ScannerFrame& b, PrRect cell, 
     int differing = 0;
     for (uint32_t y = 0; y < a.height; ++y)
         for (uint32_t x = 0; x < a.width; ++x) {
-            const bool inside = x + 1 >= cell.left && x <= cell.right && y + 1 >= cell.top && y <= cell.bottom;
+            const float fx = float(x), fy = float(y);
+            const bool inside = fx + 1 >= cell.left && fx <= cell.right && fy + 1 >= cell.top && fy <= cell.bottom;
             if (!inside && std::memcmp(&a.bytes[(size_t(y) * a.width + x) * 4], &b.bytes[(size_t(y) * a.width + x) * 4], 4))
                 ++differing;
         }
@@ -8913,7 +8914,7 @@ void caretPixelsAreOutOfPhase() {
     const auto blueBright = pipFrame(0.5), blueDim = pipFrame(0.0);
     CHECK(blueBright.drawn && blueDim.drawn);
     if (!blueBright.drawn || !blueDim.drawn) return;
-    const auto middle = [](const PipFrame& f, const PrRect& r, int channel) {
+    const auto middle = [](const PipFrame& f, const PrRect& r, size_t channel) {
         const uint32_t x = uint32_t((r.left + r.right) / 2), y = uint32_t((r.top + r.bottom) / 2);
         return int(f.bytes[(size_t(y) * f.width + x) * 4 + channel]);
     };

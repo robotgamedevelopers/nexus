@@ -45,7 +45,7 @@ bool writePng(std::vector<uint8_t>& bytes, PrUVec2 size, const char* path) {
     for (size_t i = 0; i < bytes.size(); i += 4) {
         uint8_t alpha = bytes[i + 3];
         if (alpha != 0 && alpha != 255) {
-            for (int c = 0; c < 3; ++c)
+            for (size_t c = 0; c < 3; ++c)
                 bytes[i + c] = uint8_t(std::min(255, bytes[i + c] * 255 / alpha));
         }
     }
