@@ -167,19 +167,21 @@ set_tests_properties(app_nodiscard_planted app_switch_enum_planted PROPERTIES RE
 if(EXISTS "${PROJECT_SOURCE_DIR}/store/CMakeLists.txt" AND
    EXISTS "${PROJECT_SOURCE_DIR}/vault/CMakeLists.txt" AND
    EXISTS "${PROJECT_SOURCE_DIR}/bus/CMakeLists.txt")
-    set(APP_STORE_TESTS OFF CACHE BOOL "" FORCE)
-    set(APP_STORE_MODELS OFF CACHE BOOL "" FORCE)
-    set(NEXUS_VAULT_TESTS OFF CACHE BOOL "" FORCE)
-    set(NEXUS_VAULT_MODELS OFF CACHE BOOL "" FORCE)
-    set(NEXUS_APP_BUS_TESTS OFF CACHE BOOL "" FORCE)
-    set(NEXUS_APP_BUS_MODELS OFF CACHE BOOL "" FORCE)
+    # Standalone bench dependencies inherit these local options (CMP0077). Forcing the cache
+    # here removes the unified build's own tests and models on its next configure.
     if(NOT TARGET nexus_app_store)
+        set(APP_STORE_TESTS OFF)
+        set(APP_STORE_MODELS OFF)
         add_subdirectory(${PROJECT_SOURCE_DIR}/store app_store_bench_deps EXCLUDE_FROM_ALL)
     endif()
     if(NOT TARGET nexus_app_vault)
+        set(NEXUS_VAULT_TESTS OFF)
+        set(NEXUS_VAULT_MODELS OFF)
         add_subdirectory(${PROJECT_SOURCE_DIR}/vault app_vault_bench_deps EXCLUDE_FROM_ALL)
     endif()
     if(NOT TARGET nexus_app_bus)
+        set(NEXUS_APP_BUS_TESTS OFF)
+        set(NEXUS_APP_BUS_MODELS OFF)
         add_subdirectory(${PROJECT_SOURCE_DIR}/bus app_bus_bench_deps EXCLUDE_FROM_ALL)
     endif()
 
