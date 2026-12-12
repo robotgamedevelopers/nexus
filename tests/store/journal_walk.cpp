@@ -548,6 +548,12 @@ int main(int argc, char** argv) {
             ++refusals;
     }
 
+    // --max-seq is there to reach the highest number: a walk that never had a refusal bound there proves nothing.
+    if (max_seq != 0 && refusals == 0) {
+        std::fprintf(stderr, "journal_walk: --max-seq %llu was given, but no refusal at it was recorded\n",
+                     (unsigned long long)max_seq);
+        return 1;
+    }
     std::ofstream out(out_path);
     out << "---------------------------- MODULE JournalTraceData ----------------------------\n";
     out << "\\* Written by tests/store/journal_walk " << seed << " " << count << " (fault " << int(fault) << ").\n";

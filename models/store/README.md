@@ -57,7 +57,7 @@ Record numbers are bounded by `MaxSeq` (2^64 - 1 in the code, a u64) and never w
 | `Journal.cfg` | header 2 units, records of 3, snapshot of 2, up to 4 writes, 3 crashes, 2 compactions | 369,740 distinct states, depth 29, 45 s on four workers (space) |
 | `JournalLens.cfg` | records of 3 or 4 units, 3 writes, 3 crashes, 1 compaction | 221,513 distinct states, depth 21, 24 s on four workers (space) |
 | `JournalRot.cfg` | one damaged durable unit of the log anywhere (`MaxRots` 1), 3 writes, 2 crashes, 1 compaction; every property but `NoAckedLost` and `NotBroken` (damage loses records from the store, and can leave a disk the code refuses, loudly) | 60,100 distinct states, 5 s on four workers (space); it reaches two acknowledged records, the damage, a crash and the side file |
-| `JournalMax.cfg` | `MaxSeq` 2, reached within 4 writes, 2 crashes, 2 compactions; every property, `NoWrap` and `SeqNeverDecreases` | see the PR that bounded `MaxSeq` |
+| `JournalMax.cfg` | `MaxSeq` 2, reached within 4 writes, 2 crashes, 2 compactions; every property, `NoWrap` and `SeqNeverDecreases` | 31,253 distinct states, depth 27 (vision, 2026-12-12) |
 | `JournalLarge.cfg` (nightly) | records of 3 or 4 units, 4 writes, 3 crashes, 2 compactions | 2,358,570 distinct states, depth 27, 54 s on eight workers |
 
 Capacity four (four records or snapshots written) is where a torn tail after a compaction, a crash inside the next compaction and a second recovery all fit in one behaviour.

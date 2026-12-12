@@ -44,8 +44,10 @@ bool has(const std::vector<std::string>& names, const char* name) {
 }
 
 // The whole records in the log from byte `from` on whose number is past `last` (and within the log's length of it, so
-// that random bytes are not checksummed at every offset): how many, and the highest number. Every offset is tried, as
-// the damage may have hit a header.
+// that random bytes are not checksummed at every offset): how many, and the number of the furthest. Every offset is
+// tried, as the damage may have hit a header. "Past" is counted as the u64 counts, wrapping: after a run that ends at
+// 2^64 - 1, a whole record numbered 0, 1, ... (what an append that wrapped wrote) is past it, so it is kept aside, never
+// cut unkept.
 void whole_after(const Bytes& log, std::uint64_t from, std::uint64_t last, std::uint64_t& whole, std::uint64_t& upto) {
     whole = upto = 0;
     for (std::uint64_t at = from; log.size() - at >= Journal::kRecordHeader; ++at) {
@@ -54,14 +56,16 @@ void whole_after(const Bytes& log, std::uint64_t from, std::uint64_t last, std::
         if (n == 0 || n > log.size() - at - Journal::kRecordHeader)
             continue;
         const std::uint64_t seq = get_u64(p + 8);
-        if (seq <= last || seq - last > log.size())
+        const std::uint64_t past = seq - last;    // wraps: 0 - (2^64 - 1) is 1
+        if (past == 0 || past > log.size())
             continue;
         std::uint32_t crc = crc32c(std::span<const std::uint8_t>(p, 4));
         crc = crc32c(std::span<const std::uint8_t>(p + 8, 8 + std::size_t(n)), crc);
         if (crc != get_u32(p + 4))
             continue;
+        if (whole == 0 || past > upto - last)
+            upto = seq;
         ++whole;
-        upto = std::max(upto, seq);
         at += Journal::kRecordHeader + n - 1;
     }
 }

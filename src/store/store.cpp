@@ -826,7 +826,6 @@ Status Store::commit(std::uint64_t session, std::span<const Change> changes, con
     if (!refused.empty()) {
         return Status::refused("store " + dir_ + ": " + refused);
     }
-    // A client's counter never wraps: past the highest number its next action would be 0.
     if (!read_only_.empty()) {
         return Status::refused("store " + dir_ + ": " + read_only_);
     }
@@ -837,6 +836,7 @@ Status Store::commit(std::uint64_t session, std::span<const Change> changes, con
         return Status::refused("store " + dir_ + ": session " + std::to_string(session) + " is the highest session "
                                "id, so it is not made: no session can be made after it");
     }
+    // A client's counter never wraps: past the highest number its next action would be 0.
     if (!client.empty() && applied(client) == std::numeric_limits<std::uint64_t>::max()) {
         return Status::refused("store " + dir_ + ": client " + client + " has applied up to " +
                                std::to_string(applied(client)) + ", the highest action number, so it can take no "

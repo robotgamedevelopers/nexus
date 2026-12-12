@@ -228,6 +228,15 @@ bool MemoryStore::commit(SessionId id, const std::vector<SessionChange>& changes
         }
         return false;
     }
+    // A client's counter never wraps: past the highest number its next action would be 0 (store::Store::commit
+    // refuses the same).
+    if (!client.empty() && applied(client) == std::numeric_limits<std::uint64_t>::max()) {
+        if (why != nullptr) {
+            *why = "client " + client + " has applied up to " + std::to_string(applied(client)) + ", the highest "
+                "action number, so it can take no more actions";
+        }
+        return false;
+    }
     if (!client.empty() && num != applied(client) + 1) {
         if (why != nullptr) {
             *why = "client " + client + ": action " + std::to_string(num) + " after " + std::to_string(applied(client));

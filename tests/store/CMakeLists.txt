@@ -134,7 +134,7 @@ store_tlc_test(tlc_journal_spec   Journal Journal.cfg     pass WORKERS 8)
 store_tlc_test(tlc_journal_lens   Journal JournalLens.cfg pass NIGHTLY)
 store_tlc_test(tlc_journal_rot    Journal JournalRot.cfg  pass NIGHTLY)
 store_tlc_test(tlc_journal_large  Journal JournalLarge.cfg pass WORKERS 8 NIGHTLY)
-# Record numbers at their highest (MaxSeq 2): append and compaction refused there, a snapshot of it refused at open.
+# Record numbers at their highest (MaxSeq 2): append and compaction refused there, and a journal at it still opens.
 store_tlc_test(tlc_journal_max    Journal JournalMax.cfg  pass)
 
 # Reversed witnesses: each broken variant must be rejected by the invariant named.
