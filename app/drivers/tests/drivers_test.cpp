@@ -5351,9 +5351,9 @@ void test_no_credential_sign_in_hold_clears_and_resumes() {
 #if !defined(_WIN32)
 void test_drivers_anti_fifo_memory_and_muse_session() {
     namespace fs_std = std::filesystem;
-    const fs_std::path base = fs_std::temp_directory_path() / "nexus_drivers_anti_fifo_test";
+    TempDir td("anti-fifo");
+    const fs_std::path& base = td.path;
     std::error_code ec;
-    fs_std::remove_all(base, ec);
 
     // 1. FIFO at AI-writable MEMORY.md -> read_memory_markdown must refuse immediately without hanging!
     const fs_std::path srv_home = base / "server_home";
@@ -5376,7 +5376,6 @@ void test_drivers_anti_fifo_memory_and_muse_session() {
     CHECK(::mkfifo((sdir / "session.jsonl").c_str(), 0600) == 0);
     CHECK(settle_muse_session_subagents(mhome.string(), "sid-fifo-1").empty());
 
-    fs_std::remove_all(base, ec);
     std::printf("  PASS test_drivers_anti_fifo_memory_and_muse_session\n");
 }
 #endif
