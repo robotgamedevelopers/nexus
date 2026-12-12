@@ -6,6 +6,7 @@
 #include <condition_variable>
 #include <mutex>
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <string>
@@ -501,6 +502,23 @@ private:
     int round_ = 0;
 };
 
+// Keep racing the writer even when it wins the first call. Diagnose a
+// missing publication here, before CTest kills the entire test process.
+template<class Poll>
+void race_until_published(const std::atomic<bool>& published, const char* test, int round, Poll poll) {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    poll();
+    for (;;) {
+        poll();
+        const auto now = std::chrono::steady_clock::now();
+        if (published.load()) return;
+        if (now >= deadline) {
+            std::fprintf(stderr, "%s round %d waited 10s for publication\n", test, round);
+            std::abort();
+        }
+    }
+}
+
 void test_concurrent_readers_during_live_reload() {
     CapabilityHost cap_host;
     StarlarkHost host(cap_host);
@@ -552,10 +570,7 @@ def test_fail():
                 };
                 // Keep calling through both reloads. Even if the writer runs
                 // first, every reader makes at least two calls before meeting.
-                (void)read_version();
-                do {
-                    (void)read_version();
-                } while (!published.load());
+                race_until_published(published, "A13 live reload", i + 1, read_version);
                 round.meet();
                 CHECK(read_version() == (i % 2 == 0));
             }
@@ -1547,10 +1562,7 @@ void test_c3_empty_dir_sentinel_and_concurrent_reload() {
                 (void)host.reload_game_tree_if_changed(tmp.string());
                 (void)host.last_error();
             };
-            poll();
-            do {
-                poll();
-            } while (!published.load());
+            race_until_published(published, "C3 file edit", i, poll);
             edits.meet();
             // Both workers must observe this edit before the next publication.
             CHECK(host.reload_game_tree_if_changed(tmp.string()).ok == (i % 3 != 0));
