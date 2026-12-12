@@ -29,17 +29,6 @@ namespace nexus::server {
 namespace {
 
 using Clock = std::chrono::steady_clock;
-// The restart wait after a hook exits, the cap on the refused restart's doubling, and the listener's deadline for one
-// delivery are the policy's (policy/limits.h bus_retry_ms, bus_refused_retry_cap_ms, bus_delivery_timeout_ms), members
-// of BusListeners (bus_listener.h), whose defaults are today's values until the server gives it the policy's.
-// A refused delivery (a signed-out account, a busy queue) ends the hook by design: its helper exits nonzero so the
-// message stays on the bus. BusInbox already reported why, once. Restart after 1 s, doubling each time the same
-// inbox refuses again, up to 30 s; an admitted message resets it. A flat 2 s restart respawned nova-bus and logged
-// "hook exited" every 2 s for as long as an account stayed signed out (Studio, 2026-11-29).
-// How long a hook asked to release its inbox (SIGTERM) is waited for before it is killed. nova-bus's own bound on a
-// clean exit is its read (readBlock, 1 s), an --exec helper's end (WaitDelay, 1 s) and the release of its presence key
-// (cleanupTimeout, 2 s): 4 s. The wait used to be 2.5 s, short of that, so a hook releasing over a slow Redis was
-// killed with its key still set, and the next server's hook waited out the key's 30 s (models/BusRelease.tla Kill).
 
 constexpr char kNarrowSocket[] = "the system refused a delivery socket of 1 MiB each way (raise kern.ipc.maxsockbuf "
                                  "on macOS, net.core.wmem_max and rmem_max on Linux); the message stays on the bus";
@@ -148,7 +137,7 @@ std::string quote(std::string_view s) {
 struct BusListeners::Hook {
     std::string name, address, directory, path;
     BusFrame frame;
-    // Read a staging buffer at a time: a long body crosses in big reads, well inside nova-bus's 8 s.
+    // Read a staging buffer at a time to reduce hand-offs on large deliveries.
     std::vector<char> incoming = std::vector<char>(kBusStageBuffer);
     // Where a long body is staged as it arrives: the server's staging directory, else this hook's private one.
     int listenFd = -1, output = -1, connection = -1, stagingFd = -1;
@@ -355,8 +344,7 @@ struct BusListeners::Hook {
                 ::close(fd);
                 return false;
             }
-            // Refused only if the system will not give a delivery's socket a stage buffer each way: said, so a long
-            // message that then crosses too slowly for nova-bus's 8 s is never a mystery (kBusSocketBuffer).
+            // Require a staging buffer in each direction so a large message can cross in time (kBusSocketBuffer).
             if (!widenBusSocket(fd)) {
                 reportOnce(name, kNarrowSocket, report);
                 ::close(fd);
@@ -367,9 +355,8 @@ struct BusListeners::Hook {
             deadline = Clock::now() + interval;
         }
         if (awaitingFlush) return false;
-        // A delivery cut (nova-bus's 8 s deadline, the helper's end) stays on the bus and comes again whole, never
-        // lost or taken twice. A body too large to arrive and be put in place in 8 s on this machine never fits: said,
-        // once, as each cut is (docs/accounts.md, "Message bus ownership").
+        // The listener keeps the policy deadline set at accept. If it expires or the helper ends early,
+        // the bus retries the whole delivery (docs/accounts.md, "Message bus ownership").
         if (Clock::now() >= deadline) {
             const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(interval).count();
             reportOnce(name, "a delivery was not taken within the listener's " +
