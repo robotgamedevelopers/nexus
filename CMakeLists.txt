@@ -294,6 +294,7 @@ else()
 endif()
 option(NEXUS_LINK "Build nexus-server and the window's --server over mosh's transport"
     ${nexus_link_default})
+option(NEXUS_REQUIRE_TEST_PYTHON "Require Python 3.9 or later for server test registration" OFF)
 # The client lock's stand-in authenticator (src/lock_test_authenticator.cpp), for running the window where no one can
 # authenticate. A build with it unlocks with no real check: never on, never shipped (docs/security.md).
 option(NEXUS_TEST_AUTHENTICATOR "Build the app with the lock's stand-in authenticator (testing only, never shipped)" OFF)
