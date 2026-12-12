@@ -12036,7 +12036,18 @@ void sendCarriesTheLoadingOnesOver() {
     CHECK(host.stageFile("shot.png", png));
     CHECK(host.stageFile("notes.txt", "still loading"));
     loader.run(host, 0);                      // shot.png ready; notes.txt still loading
-    const auto sentBeforeUpload = link.sent.size();
+    // A server command runs as typed. Prepending the ready image's path to it would turn the command into
+    // a prompt. Nor should the image cause a send sound for a command that sends no prompt.
+    int sends = 0;
+    h.view.playChirp = [&](const Chirp& cue) {
+        if (&cue == &h.view.windowApp.surface.sendChirp) ++sends;
+    };
+    h.type("/model opus medium");
+    h.enter();
+    CHECK(link.sent.size() == 1 && link.sent.back().kind == sync::ActionKind::Send &&
+          link.sent.back().text == "/model opus medium" && link.sent.back().session == 17);
+    CHECK(sends == 0 && loader.jobs.size() == 1 && host.attachments().readyIn(h.active().id));
+    if (loader.jobs.size() != 1) return;
     h.type("hello");
     h.enter(style::kCommand);
     // The upload of shot.png is the one job waiting; the strip keeps notes.txt, loading, above an empty prompt.
@@ -12044,6 +12055,15 @@ void sendCarriesTheLoadingOnesOver() {
     auto list = host.attachments().of(h.active().id);
     CHECK(list.size() == 1 && list[0]->name == "notes.txt" && list[0]->state == AttachmentState::Loading);
     CHECK(loader.jobs.size() == 2);
+    // The upload is still pending. Even a full send of /info goes straight to the server, leaving
+    // the pending bubble, the loading file and the upload alone.
+    h.type("/info");
+    h.enter(style::kCommand);
+    CHECK(h.active().draft.empty() && h.view.problem.empty());
+    CHECK(link.sent.size() == 2 && link.sent.back().kind == sync::ActionKind::Send &&
+          link.sent.back().text == "/info" && link.sent.back().session == 17);
+    CHECK(loader.jobs.size() == 2 && uploaded.empty());
+    const auto sentBeforeUpload = link.sent.size();
     loader.run(host, 1);                      // the upload
     // While it uploads, the sending bubble already shows the image and not its "[shot.png (N bytes) #N]" line
     // (Glenn, 2026-11-29). Plant: draw the person's lines as they were (View sentPictures keeps the line).

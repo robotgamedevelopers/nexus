@@ -1381,6 +1381,21 @@ void model_command_forms() {
         CHECK(store.find(1)->queue.empty() && store.find(1)->driver.openTurn == 5 && responder.sentTo.size() == sent);
     }
     CHECK(logged("model: claude-haiku-5, effort default"));
+    // A real backlog, and an alias with an effort on the queue path. Confirm the resolved choice immediately
+    // in the session, in the log (even on a repeat), and in /info, without printing a model-change notice.
+    CHECK(store.commit(1, {{nullptr, "later"}}, "", 0, nullptr));
+    const auto sent = responder.sentTo.size();
+    for (int i = 0; i < 2; ++i) {
+        const auto logs = responder.lines.size();
+        CHECK(one(ActionKind::Queue, "/model opus medium").empty());
+        CHECK(responder.lines.size() == logs + 1 && logged("model: claude-opus-5-5, effort medium"));
+        CHECK(now("claude-opus-5-5", "medium"));
+        const auto info = typed("/info");
+        CHECK(info.find("**Model:** ` claude-opus-5-5 `") != std::string::npos);
+        CHECK(info.find("**Effort:** medium") != std::string::npos);
+        CHECK(store.find(1)->queue == std::vector<std::string>{"later"});
+        CHECK(store.find(1)->driver.openTurn == 5 && responder.sentTo.size() == sent);
+    }
 }
 
 // /model reaches Fable, whose Claude row the driver names `fable` (drivers/claude discovery.test.ts "keeps Fable as
