@@ -4,7 +4,7 @@ Every test has exactly one tier, and no test is ever skipped.
 
 | Tier | Runs | Holds | Limit |
 |---|---|---|---|
-| `tier_pr` | every pull request and push to main (`.github/workflows/ci.yml`, on the fleet's own runners, label `nexus-pr`) | the fast unit tests, and one end-to-end happy path per feature | each job 2 minutes |
+| `tier_pr` | affected jobs on pull requests and all jobs on push to main (`.github/workflows/ci.yml`, on the fleet's own runners, label `nexus-pr`) | the fast unit tests, and one end-to-end happy path per feature | each job 2 minutes |
 | `tier_nightly` | the nightly (`.github/workflows/nightly.yml`, from main) | every other test | none |
 
 ## How a test gets its tier
@@ -32,6 +32,23 @@ The per-pull-request build jobs (`macos`, `macos-link`, `linux` and `android`; `
 
 `cmake/test_targets.cmake` wraps `add_test` and records each test's command line; at the end of the configure `cmake/tiers.cmake` makes `tier_pr_build` depend on, for each `tier_pr` test, the target its command names and every target an argument names with `$<TARGET_FILE:...>` (or `_FILE_DIR`, `_LINKER_FILE`, `_BUNDLE_DIR`). A program a test starts by a path of its own goes in the test's `NEXUS_NEEDS` property. The configure fails for a `tier_pr` test registered before the wrapper, or one whose command is a build-tree file that no target makes. A program the list still misses fails its test, never skips it (`.github/ctest.sh`). `.github/tiers-selftest.sh` checks both against planted cases.
 
+## Selecting PR jobs
+
+The Linux `paths` job compares the checked-out merge tree with its first parent
+after verifying both event SHAs. A move counts at both paths. The union of
+`.github/ci_paths.py` selections determines the checks. Shared code, build files,
+pins, workflow changes, unclassified paths, uncertain diffs, pushes and manual
+runs keep the full set. Documentation alone selects just the roadmap lint.
+Model edits select Linux and the runner checks. TLC stays nightly.
+
+The selection table and its workflow wiring are checked in
+`.github/ci_paths_test.py`. Only an unselected job with a skipped result is
+removed from the everywhere verdict. A selected skip remains unverified.
+Use `ci-gate` as the stable required check. It waits for both verdict jobs and
+requires a passed verdict. A missing verdict or timeout blocks landing.
+For a path-filtered PR the separate Tailscale statuses exist only when the shim
+runs. Landing tools should use the gate for the complete set of selected jobs.
+
 ## Who runs what
 
 Per pull request and on every push to main (`ci.yml`), with `-L '^tier_pr$'`:
@@ -57,7 +74,7 @@ Each runner keeps main's build directories in `$RUNNER_WORKSPACE/v1-build/<name>
 A harness that refuses one tool schema refuses the AI's whole toolbox, and the AI cannot run at all: on 2026-12-01
 Antigravity refused nexus_sprint's `action` pattern, whose lookahead Go's regexp (RE2) does not have, and Emma could
 not take a turn ("building toolbox: tool mcp_nexus_project_nexus_sprint advertises an invalid parameter schema"). So
-every pull request runs `.github/tool-schemas.sh` (the `tool-schemas` job), which dumps every tool each driver lists
+every pull request affecting schemas or drivers runs `.github/tool-schemas.sh` (the `tool-schemas` job), which dumps every tool each driver lists
 with every binding on: the rpc driver's (`drivers/rpc/tool_schemas.py dump`: `project_tools.listed_tools`, with the
 native bus send and with the legacy one, and the bus tool's own server, `bus_tool.respond`), shown to Codex, Grok,
 Muse and Antigravity; and the Claude driver's MCP server (`drivers/claude/test/dump-tools.ts`), shown to Claude. Each
@@ -81,7 +98,7 @@ a Python named group, a `\p` class), and each check must refuse its own.
 ## The harness smoke
 
 A schema can be valid and the toolbox still not build: a binding that lists nothing, a server that does not answer,
-a tool the harness refuses for a reason the schema check does not know. So every pull request also starts each
+a tool the harness refuses for a reason the schema check does not know. So changes affecting both drivers also start each
 driver against an offline fake of its harness and requires the harness's toolbox to build from the driver's own MCP
 server, with every binding on, and a turn to be answered:
 
