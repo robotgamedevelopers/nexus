@@ -187,14 +187,19 @@ void engine_start_is_refused(const std::string& base, const std::string& extra_e
 
 }  // namespace
 
-int main() {
+int main(int argc, char** argv) {
+    // With no selector, preserve the complete standalone test.
+    const std::string mode = argc == 1 ? "--all" : argv[1];
+    SD_CHECK(argc <= 2 && (mode == "--all" || mode == "--persistence" || mode == "--override" || mode == "--refusal"));
     const std::string base = (fs::temp_directory_path() / ("nexus-state-dir-test-" + std::to_string(::getpid()))).string();
     fs::remove_all(base);
     fs::create_directories(base);
-    two_starts_share_one_store(base);
-    override_beats_app_root(base);
-    engine_start_is_refused(base, "", "no durable state dir");
-    engine_start_is_refused(base, "NEXUS_ENGINE_STATE_DIR=relative-state", "NEXUS_ENGINE_STATE_DIR must be an absolute path");
+    if (mode == "--all" || mode == "--persistence") two_starts_share_one_store(base);
+    if (mode == "--all" || mode == "--override") override_beats_app_root(base);
+    if (mode == "--all" || mode == "--refusal") {
+        engine_start_is_refused(base, "", "no durable state dir");
+        engine_start_is_refused(base, "NEXUS_ENGINE_STATE_DIR=relative-state", "NEXUS_ENGINE_STATE_DIR must be an absolute path");
+    }
     fs::remove_all(base);
     return 0;
 }

@@ -257,8 +257,12 @@ if(NEXUS_UNIFIED_ENGINE)
                 NEXUS_SD_ENGINE_BIN="$<TARGET_FILE:nexus-engine>"
                 NEXUS_SD_APP_LIB="$<TARGET_FILE:application>")
             add_dependencies(engine_state_dir_test nexus_core nexus-engine application)
-            add_test(NAME engine_state_dir_test COMMAND engine_state_dir_test)
-            set_tests_properties(engine_state_dir_test PROPERTIES LABELS "unit;functional" TIMEOUT 120)
+            # These spawn real children. Each case owns a per-process home, so CTest can run them
+            # independently. Only the two starts of the persistence case must share a home and run in order.
+            foreach(scenario IN ITEMS persistence override refusal)
+                add_test(NAME engine_state_dir_${scenario} COMMAND engine_state_dir_test --${scenario})
+                set_tests_properties(engine_state_dir_${scenario} PROPERTIES LABELS functional TIMEOUT 120)
+            endforeach()
         endif()
 
         add_test(NAME nexus_engine_self_check
