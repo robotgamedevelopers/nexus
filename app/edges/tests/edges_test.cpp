@@ -183,6 +183,10 @@ int run_builtin_helper(int argc, char** argv) {
         if (inv_path.empty() || !nexus::core::platform::read_file(inv_path, 65536, inv).ok()) return 11;
         if (inv.find("mlkem768x25519-sha256") == std::string::npos) return 12;
         if (inv.find("ForwardAgent=no") == std::string::npos) return 13;
+        // The static inventory form ansible reads from a file, with the connection pinned to ssh and the pinned binary.
+        if (inv.find("{\"all\":{\"hosts\":{") != 0 || inv.find("\"_meta\"") != std::string::npos) return 14;
+        if (inv.find("\"ansible_connection\":\"ssh\"") == std::string::npos) return 15;
+        if (inv.find("\"ansible_ssh_executable\":\"/") == std::string::npos) return 16;
         if (!count_file.empty()) {
             std::ofstream cf(count_file, std::ios::app);
             cf << (saw_check ? "check\n" : "apply\n");
@@ -2239,6 +2243,58 @@ void pinned_plays_runner_inventory_check_idempotency_and_cancel(const std::strin
     PlaySpec bad_pgp = spec;
     bad_pgp.extra_vars.push_back({"gpg_key", "-----BEGIN PGP PRIVATE KEY BLOCK-----\nfakebase64\n-----END PGP PRIVATE KEY BLOCK-----"});
     CHECK_REFUSED(runner.run(bad_pgp, res), Code::invalid);
+
+    // Extra variables outrank the inventory and are templated by ansible: a connection or magic variable, or a
+    // template in a value, would replace the pinned ssh connection or run a command on the runner. All refused.
+    for (const std::pair<std::string, std::string>& bad_var :
+         {std::pair<std::string, std::string>{"ansible_connection", "local"},
+          {"ansible_ssh_common_args", "-o ProxyCommand='touch /tmp/pwned'"},
+          {"ansible_ssh_executable", "/tmp/evil-ssh"},
+          {"ansible_ssh_private_key_file", "/keys/mas/id"},
+          {"hostvars", "x"},
+          {"note", "{{ lookup('pipe', 'id') }}"},
+          {"note", "{% for x in y %}{% endfor %}"},
+          {"Bad-Key", "x"}}) {
+        PlaySpec bad_var_spec = spec;
+        bad_var_spec.extra_vars.push_back(bad_var);
+        CHECK_REFUSED(runner.run(bad_var_spec, res), Code::invalid);
+    }
+    // Inventory fields ansible templates or hands to ssh: a template, a leading '-', or characters outside the plain
+    // set are refused. So are --limit values that name no host or group of the spec (a pattern, or @file).
+    {
+        std::vector<FleetHostRecord> bad_hosts;
+        FleetHostRecord b = h_robot;
+        b.ansible_host = "{{ lookup('pipe', 'id') }}";
+        bad_hosts.push_back(b);
+        b = h_robot;
+        b.ansible_host = "-oProxyCommand=touch /tmp/pwned";
+        bad_hosts.push_back(b);
+        b = h_robot;
+        b.ansible_user = "emma -oProxyCommand=x";
+        bad_hosts.push_back(b);
+        b = h_robot;
+        b.name = "vision{{x}}";
+        bad_hosts.push_back(b);
+        b = h_robot;
+        b.groups = {"linux benches"};
+        bad_hosts.push_back(b);
+        b = h_robot;
+        b.identity_key_path = "/keys/{{ x }}/id";
+        bad_hosts.push_back(b);
+        b = h_robot;
+        b.ssh_port = 0;
+        bad_hosts.push_back(b);
+        for (const FleetHostRecord& bh : bad_hosts) {
+            PlaySpec bad_host_spec = spec;
+            bad_host_spec.hosts = {bh, h_mas};
+            CHECK_REFUSED(runner.run(bad_host_spec, res), Code::invalid);
+        }
+        for (const char* lim : {"@/etc/passwd", "all", "other-host", "vision:studio"}) {
+            PlaySpec bad_lim = spec;
+            bad_lim.limit_hosts = {lim};
+            CHECK_REFUSED(runner.run(bad_lim, res), Code::invalid);
+        }
+    }
 
     // Dirty uncommitted repo refused when require_clean_git=true.
     {
