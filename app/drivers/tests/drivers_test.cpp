@@ -1101,7 +1101,13 @@ void test_no_factory_fallback_scrubs_structural_secrets() {
         e2.delta = "dump_secret_7744\"\n{\"ANTHROPIC_API_KEY\": \"fictional_json_";
         proto::Text e3;
         e3.turn = 4;
-        e3.delta = "env_secret_8855\"}\nok_env_tail";
+        e3.delta = "env_secret_8855\"}\n{\"OPENAI_API_KEY\": \"UPPER_JSON_";
+        proto::Text e4;
+        e4.turn = 4;
+        e4.delta = "ENV_9900\"}\n{\"url\":\"https://x?a=1\",\"stdout\":\"export NOVA_BUS_PASSWORD=\\\"url eq ";
+        proto::Text e5;
+        e5.turn = 4;
+        e5.delta = "secret_6611\\\"\"}\nok_env_tail";
         proto::Done dn4;
         dn4.turn = 4;
         host.enqueue_stdout_all(proto::encode_driver_message(e1));
@@ -1109,8 +1115,12 @@ void test_no_factory_fallback_scrubs_structural_secrets() {
         host.enqueue_stdout_all(proto::encode_driver_message(e2));
         CHECK(mgr->poll_session("s-nf", 0, 4001ULL).is_ok());
         host.enqueue_stdout_all(proto::encode_driver_message(e3));
-        host.enqueue_stdout_all(proto::encode_driver_message(dn4));
         CHECK(mgr->poll_session("s-nf", 0, 4002ULL).is_ok());
+        host.enqueue_stdout_all(proto::encode_driver_message(e4));
+        CHECK(mgr->poll_session("s-nf", 0, 4003ULL).is_ok());
+        host.enqueue_stdout_all(proto::encode_driver_message(e5));
+        host.enqueue_stdout_all(proto::encode_driver_message(dn4));
+        CHECK(mgr->poll_session("s-nf", 0, 4004ULL).is_ok());
 
         const auto* snap4 = mgr->session("s-nf");
         CHECK(snap4 != nullptr);
@@ -1118,6 +1128,9 @@ void test_no_factory_fallback_scrubs_structural_secrets() {
         for (const auto& ti : snap4->transcript) {
             CHECK(ti.text.find(env_secret) == std::string::npos);
             CHECK(ti.text.find(json_env_secret) == std::string::npos);
+            CHECK(ti.text.find("UPPER_JSON_ENV_9900") == std::string::npos);
+            CHECK(ti.text.find("ENV_9900") == std::string::npos);
+            CHECK(ti.text.find("secret_6611") == std::string::npos);
             if (ti.text.find("ok_env_tail") != std::string::npos) saw_ok_env_tail = true;
         }
         CHECK(saw_ok_env_tail);

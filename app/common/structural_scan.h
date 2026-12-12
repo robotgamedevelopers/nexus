@@ -209,14 +209,14 @@ inline bool is_already_redacted_value(std::string_view val) noexcept {
 inline bool at_env_assignment_boundary(std::string_view s, std::size_t pos) noexcept {
     if (pos == 0) return true;
     const char prev = s[pos - 1];
-    if (prev == '\n' || prev == '\n' || prev == '"') return true;
+    if (prev == '\n' || prev == '\r' || prev == '"') return true;
     if (pos >= 2 && s[pos - 2] == '\\' && (prev == 'n' || prev == 'r')) return true;
     if (prev != ' ' && prev != '\t') return false;
     const std::size_t limit = (pos > 64) ? (pos - 64) : 0;
     std::size_t line_start = pos;
     while (line_start > limit) {
         const char ch = s[line_start - 1];
-        if (ch == '\n' || ch == '\n' || ch == '"') break;
+        if (ch == '\n' || ch == '\r' || ch == '"') break;
         if (line_start >= 2 && s[line_start - 2] == '\\' && (ch == 'n' || ch == 'r')) break;
         --line_start;
     }
@@ -357,8 +357,8 @@ inline std::size_t match_structural(std::string_view s, std::size_t pos, std::st
                 if (s[val_start] == '"' || s[val_start] == '\'') {
                     const char q = s[val_start];
                     std::size_t p = val_start + 1;
-                    while (p < s.size() && s[p] != '\n' && s[p] != '\n') {
-                        if (q == '"' && s[p] == '\\' && p + 1 < s.size() && s[p + 1] != '\n' && s[p + 1] != '\n') {
+                    while (p < s.size() && s[p] != '\n' && s[p] != '\r') {
+                        if (q == '"' && s[p] == '\\' && p + 1 < s.size() && s[p + 1] != '\n' && s[p + 1] != '\r') {
                             p += 2;
                             continue;
                         }
@@ -371,7 +371,7 @@ inline std::size_t match_structural(std::string_view s, std::size_t pos, std::st
                     val_end = p;
                 } else if (val_start + 1 < s.size() && s[val_start] == '\\' && s[val_start + 1] == '"') {
                     std::size_t p = val_start + 2;
-                    while (p < s.size() && s[p] != '\n' && s[p] != '\n') {
+                    while (p < s.size() && s[p] != '\n' && s[p] != '\r') {
                         if (s[p] == '\\' && p + 1 < s.size()) {
                             if (s[p + 1] == '"') {
                                 p += 2;
@@ -387,7 +387,7 @@ inline std::size_t match_structural(std::string_view s, std::size_t pos, std::st
                     val_end = p;
                 } else {
                     std::size_t p = val_start;
-                    while (p < s.size() && s[p] != '\n' && s[p] != '\n' && s[p] != '"') {
+                    while (p < s.size() && s[p] != '\n' && s[p] != '\r' && s[p] != '"') {
                         if (s[p] == '\\' && p + 1 < s.size() && (s[p + 1] == 'n' || s[p + 1] == 'r')) break;
                         ++p;
                     }
@@ -418,7 +418,7 @@ inline std::size_t match_structural(std::string_view s, std::size_t pos, std::st
                 if (p < s.size() && s[p] == '"') {
                     const std::size_t val_open = p;
                     ++p;
-                    while (p < s.size() && s[p] != '\n' && s[p] != '\n') {
+                    while (p < s.size() && s[p] != '\n' && s[p] != '\r') {
                         if (s[p] == '\\' && p + 1 < s.size()) {
                             p += 2;
                             continue;
@@ -516,7 +516,7 @@ inline std::size_t env_tail_holdback_len(std::string_view tail) noexcept {
     std::size_t line_start = tail.size();
     while (line_start > min_start) {
         const char ch = tail[line_start - 1];
-        if (ch == '\n' || ch == '\n') break;
+        if (ch == '\n' || ch == '\r') break;
         if (line_start >= 2 && tail[line_start - 2] == '\\' && (ch == 'n' || ch == 'r')) break;
         --line_start;
     }
@@ -524,8 +524,8 @@ inline std::size_t env_tail_holdback_len(std::string_view tail) noexcept {
     if (line.empty()) return 0;
 
     // 1. Line has an in-progress secret env assignment (VAR_NAME=value...)
-    const std::size_t eq = line.find('=');
-    if (eq != std::string_view::npos && eq > 0) {
+    for (std::size_t eq = line.find('='); eq != std::string_view::npos; eq = line.find('=', eq + 1)) {
+        if (eq == 0) continue;
         std::size_t var_start = eq;
         while (var_start > 0 && is_env_name_char(static_cast<unsigned char>(line[var_start - 1]))) --var_start;
         if (var_start < eq && is_secret_env_name(line.substr(var_start, eq - var_start)) &&
@@ -534,9 +534,9 @@ inline std::size_t env_tail_holdback_len(std::string_view tail) noexcept {
         }
     }
 
-    // 2. Line has an in-progress JSON secret-env pair ("VAR_NAME": "val...) — checked before bare
-    // VAR_NAME prefix so the opening '"' is held back together with the key name.
-    for (std::size_t q = line.rfind('"'); q != std::string_view::npos; ) {
+    // 2. Line has an in-progress JSON secret-env pair ("VAR_NAME": "val...) — scan left-to-right so
+    // an opening quote on an uppercase value never preempts its enclosing secret key pair.
+    for (std::size_t q = line.find('"'); q != std::string_view::npos; ) {
         if (q + 1 < line.size() && line[q + 1] >= 'A' && line[q + 1] <= 'Z') {
             std::size_t k_end = q + 1;
             while (k_end < line.size() && is_env_name_char(static_cast<unsigned char>(line[k_end])) &&
@@ -570,12 +570,13 @@ inline std::size_t env_tail_holdback_len(std::string_view tail) noexcept {
                         }
                         if (!closed) return tail.size() - (line_start + q);
                         if (p + 1 == line.size()) return 0u;
+                        q = line.find('"', p + 1);
+                        continue;
                     }
                 }
             }
         }
-        if (q == 0) break;
-        q = line.rfind('"', q - 1);
+        q = line.find('"', q + 1);
     }
 
     // 3. Line ends with an uppercase env-name prefix that may be split before '='

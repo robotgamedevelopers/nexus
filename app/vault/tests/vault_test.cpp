@@ -1311,6 +1311,43 @@ void test_no_env_print_and_key_shapes() {
         CHECK(contains(streamed, "\"CLIENT_SECRET\": \"[REDACTED:ENV_SECRET]\""));
         CHECK(contains(streamed, "\"USER\": \"alice\""));
     }
+
+    // 5. Streaming holdback when JSON secret value starts with uppercase [A-Z0-9_]
+    {
+        const std::string upper_json =
+            "{\"PATH\": \"/bin\", \"OPENAI_API_KEY\": \"MY_UPPER_SECRET_7788\", \"USER\": \"alice\"}\n";
+        const std::size_t split_at = upper_json.find("_7788");
+        CHECK(split_at != std::string::npos);
+        StreamRedactor sr(red);
+        std::string streamed = sr.feed(std::string_view(upper_json).substr(0, split_at));
+        streamed += sr.feed(std::string_view(upper_json).substr(split_at));
+        streamed += sr.finish();
+        CHECK(!contains(streamed, "MY_UPPER_SECRET_7788"));
+        CHECK(contains(streamed, "\"OPENAI_API_KEY\": \"[REDACTED:ENV_SECRET]\""));
+    }
+
+    // 6. Streaming holdback when an earlier '=' appears on the same line (e.g. URL query before quoted env secret)
+    {
+        const std::string eq_line =
+            "{\"url\":\"https://example.com?a=1\",\"stdout\":\"export NOVA_BUS_PASSWORD=\\\"url mate secret 4455\\\"\"}\n";
+        const std::size_t split_at = eq_line.find("4455");
+        CHECK(split_at != std::string::npos);
+        StreamRedactor sr(red);
+        std::string streamed = sr.feed(std::string_view(eq_line).substr(0, split_at));
+        streamed += sr.feed(std::string_view(eq_line).substr(split_at));
+        streamed += sr.finish();
+        CHECK(!contains(streamed, "url mate"));
+        CHECK(!contains(streamed, "4455"));
+        CHECK(contains(streamed, "export NOVA_BUS_PASSWORD=[REDACTED:ENV_SECRET]"));
+    }
+
+    // 7. CRLF line endings preserve \r\n cleanly without swallowing \r into unquoted secret values
+    {
+        const std::string crlf = "NOVA_BUS_PASSWORD=crlf_secret_1122\r\nOK=1\r\n";
+        const std::string out = red.scrub(crlf);
+        CHECK(!contains(out, "crlf_secret_1122"));
+        CHECK(out == "NOVA_BUS_PASSWORD=[REDACTED:ENV_SECRET]\r\nOK=1\r\n");
+    }
 }
 
 } // namespace
