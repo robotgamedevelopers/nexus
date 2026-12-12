@@ -18,7 +18,7 @@ export const kAskedTool = 'nexus_asked';
 export const kUiTool = 'nexus_ui';
 export const kVersionTool = 'nexus_version';
 export const kDiscordTool = 'nexus_discord';
-const kUiVerbs = ['show', 'set', 'unset', 'undo', 'history'] as const;
+const kUiVerbs = ['show', 'set', 'unset', 'undo', 'history', 'check', 'apply'] as const;
 const kUiKeyMax = 256;             // a setting's dotted key, bytes
 const kUiValueMax = 16384;         // a setting's value, bytes
 const kUiWhoMax = 256;             // who asked, bytes
@@ -387,18 +387,23 @@ export function houseFields(name: string, args: Record<string, unknown>): HouseF
 }
 
 /** The `house` line's fields for one nexus_ui call (action "ui"), or why it is refused: the shape checked here, the
- * setting itself by the window's own validator on the server (docs/ui-configuration.md). */
+ * setting itself by the window's own validator (docs/ui-configuration.md). */
 export function uiFields(args: Record<string, unknown>): HouseFields | string {
     try {
         for (const key of Object.keys(args))
             if (!['action', 'key', 'value', 'who'].includes(key)) throw new Refused(`Unknown field "${key}".`);
         const verb = args['action'];
         if (typeof verb !== 'string' || !(kUiVerbs as readonly string[]).includes(verb))
-            throw new Refused(`Unknown action "${shown(verb ?? '')}": use show, set, unset, undo or history.`);
+            throw new Refused(`Unknown action "${shown(verb ?? '')}": use show, set, unset, undo, history, check or apply.`);
         const fields: HouseFields = {action: 'ui', verb};
         if ('key' in args) fields.key = text(args, 'key', kUiKeyMax);
         if ('value' in args) fields.value = text(args, 'value', kUiValueMax);
         if ('who' in args) fields.who = text(args, 'who', kUiWhoMax);
+        if (verb === 'check' || verb === 'apply') {
+            if ('key' in args) throw new Refused(`${verb} takes no key.`);
+            if (!fields.value?.trim()) throw new Refused(`${verb} needs the client config as JSON text in value.`);
+            if (verb === 'apply' && !fields.who?.trim()) throw new Refused('apply needs who asked for the change.');
+        }
         return fields;
     } catch (e) {
         if (e instanceof Refused) return e.message;
