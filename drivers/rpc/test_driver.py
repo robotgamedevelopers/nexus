@@ -95,9 +95,14 @@ def run_fixture():
     from nexus_rpc import backends as clock
     fixed = os.environ.get("NEXUS_TEST_NOW")
     stamp = patch.object(clock, "now", lambda: float(fixed), create=True) if fixed else contextlib.nullcontext()
+    # A prompt-only round trip uses no Git or SSH tools. Its synthetic Codex launch needs neither broker socket.
+    prompt_only = os.environ.get("NEXUS_TEST_PROMPT_ONLY")
+    grant = (patch("nexus_rpc.git_grant.GitGrant", return_value=contextlib.nullcontext())
+             if prompt_only else contextlib.nullcontext())
+    broker = patch.object(driver, "broker_binding", return_value=None) if prompt_only else contextlib.nullcontext()
     with patch.object(provider, "chat_command", fake_command), patch.object(driver, "CHECK_DEADLINE", deadline), \
             patch.object(provider, "NEEDS_SANDBOX", sandbox, create=True), patch.object(os, "listdir", privacy), \
-            stamp:
+            grant, broker, stamp:
         sys.exit(main())
 
 
@@ -1391,7 +1396,7 @@ class Protocol(unittest.TestCase):
             "grok": (
                 ({"kind": "usage_pool_exhausted"}, "usage-limit"),
                 ({"kind": "global_rate_limit"}, "rate-limit"),
-                ({"kind": "concurrency_limit"}, "harness"),
+                ({"kind": "concurrency_limit"}, "rate-limit"),
             ),
             "antigravity": (
                 ({"reason": "QUOTA_EXHAUSTED", "message": "Out of credits."}, "usage-limit"),
