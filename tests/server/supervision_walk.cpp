@@ -370,6 +370,10 @@ bool parseFault(const std::string& name, Fault* out) {
         *out = Fault::NoHandoverLock;
         return true;
     }
+    if (name == "store-crashes") {
+        *out = Fault::StoreCrashes;
+        return true;
+    }
     if (name == "drain-stops") {
         *out = Fault::DrainStops;
         return true;
@@ -446,6 +450,7 @@ int main(int argc, char** argv) {
         std::set<int> tested{1, 2};
         std::set<int> startupBroken;
         std::set<int> lateBroken{2};
+        if (seed == 6) lateBroken = {1};
         if (seed == 2 || fault == Fault::PingPongRollback || fault == Fault::NoHaltBound) {
             tested = {1, 2};
             startupBroken = {};
@@ -661,7 +666,34 @@ int main(int argc, char** argv) {
 
         emit("op |-> \"init\"");
 
-        for (std::size_t step = 0; step < maxSteps; ++step) {
+        // Seed 6 drives a store failure to its retry without a random stop or handover
+        // pre-empting it. Capture the real supervisor's decisions and persisted crash count.
+        if (seed == 6) {
+            startJob(a1, [&] {
+                Result r;
+                (void)a1.loop->run(r);
+                endsChild(a1, simChild);
+            });
+            emit("op |-> \"ensure\", p |-> \"s1\"");
+            auto advance = [&] {
+                const std::string pc = a1.at;
+                stepParked(a1, 0);
+                emit("op |-> \"" + pc + "\", p |-> \"s1\"");
+            };
+            for (int i = 0; i < 5; ++i) advance();  // lock, load, check, spawn, spawn_wait
+            // Establish a nonzero count first. Both clearing it and charging
+            // another crash at the store exit must leave the model.
+            simChild.state = ChildState::Exited;
+            simChild.code = 1;
+            emit("op |-> \"late_crash\"");
+            for (int i = 0; i < 6; ++i) advance();
+            simChild.state = ChildState::Exited;
+            simChild.code = kStoreExit;
+            emit("op |-> \"store_failure\"");
+            for (int i = 0; i < 6; ++i) advance();  // watch, reap, backoff, check, spawn, spawn_wait
+        }
+
+        for (std::size_t step = 0; seed != 6 && step < maxSteps; ++step) {
             int curId = 0;
             int prevId = 0;
             readCurPrev(&curId, &prevId);

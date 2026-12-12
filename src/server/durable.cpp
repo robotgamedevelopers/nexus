@@ -66,6 +66,7 @@ bool DurableStore::open(store::Fs& fs, const std::string& dir, std::string* why,
     // A store this one held is closed first, which releases its lock: an open again is this process's own.
     store_.reset();
     store::Status s = store::Store::open(fs, dir, options, store_, &report_);
+    openIoError_ = s.is_io_error();
     if (!s.is_ok()) {
         store_.reset();
         busy_ = s.code() == store::Status::Code::Busy;

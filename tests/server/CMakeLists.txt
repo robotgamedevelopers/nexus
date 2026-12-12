@@ -1350,6 +1350,9 @@ if(NOT WIN32)
     endfunction()
 
     supervision_tlc_test(tlc_supervision_spec Supervision.cfg Supervision pass WORKERS 4 CAP 80)
+    supervision_tlc_test(tlc_supervision_store SupervisionStore.cfg Supervision pass)
+    supervision_tlc_test(tlc_supervision_witness_store_crashes witnesses/SStoreCrashes.cfg Supervision action
+                         PROPERTY StoreRetry)
     supervision_tlc_test(tlc_supervision_rollback SupervisionRollback.cfg Supervision pass WORKERS 4 CAP 80)
     supervision_tlc_test(tlc_supervision_dual_fail SupervisionDualFail.cfg Supervision pass WORKERS 4 CAP 80)
     supervision_tlc_test(tlc_supervision_swap SupervisionSwap.cfg Supervision pass WORKERS 4 CAP 80)
@@ -1386,13 +1389,13 @@ if(NOT WIN32)
     supervision_tlc_test(tlc_supervision_witness_swap_not_adopted witnesses/SSwapNotAdopted.cfg Supervision temporal
                          PROPERTY SwapAdopted)
 
-    foreach(seed 1 2 3 4 5)
+    foreach(seed 1 2 3 4 5 6)
         supervision_tlc_test(tlc_supervision_trace_seed_${seed} SupervisionTrace.cfg SupervisionTrace invariant
                              PROPERTY TraceUnfinished WALK ${seed} 350)
     endforeach()
     foreach(fault_seed no-sup-lock:1 no-handover-lock:1 drain-stops:1 stop-restarts:1 no-post-start-rollback:1
                        ping-pong-rollback:2 no-halt-bound:2 in-memory-state:1 serve-untested:1
-                       halt-stops-serving:4)
+                       halt-stops-serving:4 store-crashes:6)
         string(REPLACE ":" ";" fs "${fault_seed}")
         list(GET fs 0 fault)
         list(GET fs 1 seed)

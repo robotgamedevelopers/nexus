@@ -1169,12 +1169,27 @@ struct SupervisorLoop::Run {
         Step next = Step::Load;
         std::string sbuild;
         std::uint32_t scrashes = 0;
+        // Local to this supervisor. A disk that cannot take a write cannot be
+        // relied on to persist a retry counter. One past the bound means the
+        // previous build is getting its one chance to open the store.
+        std::uint32_t storeRetries = 0;
+        std::uint64_t delay = sup.options_.backoff_ms;
         std::set<std::string> sshunned;
         std::uint64_t servingSince = 0;
         bool stoppedOutcome = false;
         bool haltedOutcome = false;
         bool refusedOutcome = false;
         Status outcome = Status::ok();
+
+        auto haltStore = [&](const std::string& why) {
+            haltedOutcome = true;
+            markHalted(true);
+            r.err.push_back("store recovery failed on build " + sbuild + ": " + why +
+                            ". Check the disk and restart with nexus-server supervise --start");
+            const Status saved = persistDisk(sbuild, scrashes, sshunned, true, false);
+            // Even when the disk is full, halt this invocation with the no-restart status.
+            if (!saved.is_ok()) r.err.push_back("could not record the halt: " + saved.message());
+        };
 
         auto failWithBuilds = [&](const builds::Result& br) {
             for (const std::string& e : br.err) {
@@ -1398,6 +1413,7 @@ struct SupervisorLoop::Run {
                     newShun.erase(cur);
                 }
                 const std::uint32_t newCrashes = (sbuild == cur && !pickedCur) ? scrashes : 0;
+                if (sbuild != cur || pickedCur) storeRetries = 0;
                 sbuild = cur;
                 scrashes = newCrashes;
                 sshunned = newShun;
@@ -1463,7 +1479,8 @@ struct SupervisorLoop::Run {
                 } else {
                     s = persistDisk(cur, newCrashes, newShun, false, false);
                     if (!s.is_ok()) {
-                        outcome = s;
+                        if (storeRetries > 0) haltStore(s.message());
+                        else outcome = s;
                         next = Step::Unlock;
                         break;
                     }
@@ -1504,7 +1521,8 @@ struct SupervisorLoop::Run {
                 ChildObs obs;
                 s = sup.child_.spawn(sbuild, sup.options_.start_wait_ms, &obs);
                 if (!s.is_ok()) {
-                    outcome = s;
+                    if (storeRetries > kStoreRetries) haltStore(s.message());
+                    else outcome = s;
                     next = Step::Unlock;
                     break;
                 }
@@ -1590,8 +1608,10 @@ struct SupervisorLoop::Run {
                             break;
                         }
                     }
-                    if (!sup.handoverGate_.isLockedByOther() && obs.state == ChildState::Serving && scrashes > 0 &&
+                    if (!sup.handoverGate_.isLockedByOther() && obs.state == ChildState::Serving &&
+                        (scrashes > 0 || storeRetries > 0) &&
                         now() - servingSince >= sup.options_.stable_ms) {
+                        storeRetries = 0;
                         scrashes = 0;
                         s = persistDisk(sbuild, 0, sshunned, false, false);
                         if (!s.is_ok()) {
@@ -1664,6 +1684,28 @@ struct SupervisorLoop::Run {
                     break;
                 }
 
+                if (storeRetries > kStoreRetries) {
+                    haltStore("previous build exited " + std::to_string(code) + " before stabilizing");
+                    next = Step::Unlock;
+                    break;
+                }
+                if (code == kStoreExit && !fault(Fault::StoreCrashes)) {
+                    if (storeRetries == kStoreRetries) {
+                        ++storeRetries;
+                        next = Step::RbLock;
+                    } else {
+                        delay = sup.options_.backoff_ms << storeRetries;
+                        ++storeRetries;
+                        if (sup.options_.log_retry) {
+                            sup.options_.log_retry("build " + sbuild + " exited 74 (store I/O), retry " +
+                                std::to_string(storeRetries) + "/" + std::to_string(kStoreRetries) + " in " +
+                                std::to_string(delay) + " ms");
+                        }
+                        next = Step::Backoff;
+                    }
+                    break;
+                }
+
                 const std::uint32_t rawC = scrashes + 1;
                 const std::uint32_t nextC =
                     (fault(Fault::NoHaltBound) && rawC > sup.options_.max_restarts) ? (sup.options_.max_restarts + 1)
@@ -1716,7 +1758,8 @@ struct SupervisorLoop::Run {
 
             case Step::Backoff: {
                 at("backoff");
-                pause(sup.options_.backoff_ms);
+                pause(delay);
+                delay = sup.options_.backoff_ms;
                 next = Step::Check;
                 break;
             }
@@ -1787,6 +1830,34 @@ struct SupervisorLoop::Run {
                 const bool eligible =
                     !prevNow.empty() && (fault(Fault::PingPongRollback) || sshunned.count(prevNow) == 0);
 
+                if (storeRetries > kStoreRetries) {
+                    // Recheck under the handover lock. An intervening handover
+                    // supersedes the recovery and must not be rolled back.
+                    if (curNow != sbuild || sup.handoverGate_.hasExplicitPick(curNow)) {
+                        storeRetries = 0;
+                    } else if (!eligible) {
+                        haltStore("exit 74 retry limit reached and no eligible previous build");
+                    } else {
+                        // The normal rollback gate checks format compatibility.
+                        // The actual reopen belongs to the previous server's start.
+                        builds::Result mr;
+                        if (sup.placement_.rollback(prevNow, mr) == builds::kExitOk) {
+                            if (sup.options_.log_retry) {
+                                sup.options_.log_retry("exit 74 retry limit reached on " + curNow +
+                                                      ", trying previous build " + prevNow + " once");
+                            }
+                            sbuild = prevNow;
+                            scrashes = 0;
+                            s = persistDisk(sbuild, scrashes, sshunned, false, false);
+                            if (!s.is_ok()) haltStore(s.message());
+                        } else {
+                            haltStore(mr.err.empty() ? "cannot restore the previous build" : mr.err.front());
+                        }
+                    }
+                    next = Step::RbUnlock;
+                    break;
+                }
+
                 std::set<std::string> newShun = sshunned;
                 if (!fault(Fault::PingPongRollback) && !curNow.empty()) {
                     newShun.insert(curNow);
@@ -1798,6 +1869,7 @@ struct SupervisorLoop::Run {
                     if (mrc == builds::kExitOk) {
                         r.out.push_back("rolled back from " + curNow + " to " + prevNow);
                         sbuild = prevNow;
+                        storeRetries = 0;
                         scrashes = 0;
                         sshunned = newShun;
                         s = persistDisk(prevNow, 0, newShun, false, false);
@@ -2190,6 +2262,11 @@ int command(const std::string& serverDir, const std::string& home, const std::ve
         runOpts.stop_requested = [] { return gSuperviseStop != 0; };
     }
 
+    if (!runOpts.log_retry) {
+        runOpts.log_retry = [path = trimTrailingSlash(serverDir) + "/server.log",
+                             wall = runOpts.wall_ms ? runOpts.wall_ms : logstamp::WallClock(logstamp::systemWallMs)]
+                            (const std::string& line) { appendServerLog(path, line, wall); };
+    }
     SupervisorLoop loop(*fs, *placement, *gate, *child, serverDir + "/" + kSuperviseDir, runOpts);
     if (statusOnly) {
         return loop.status(r);

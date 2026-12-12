@@ -389,7 +389,7 @@ prompt. So at most one process ever has a store open for writing, and the operat
   group commit, before the journal's sync): on Linux by the directory's link count, which is 0 once it is removed; on
   macOS, where a removed directory keeps its count, by its present path (`F_GETPATH`, which follows a rename), which no
   longer names that directory. The store fails, loudly (`... was removed while this server held it`), nothing more is
-  acknowledged, and the server stops (exit 1); a directory moved aside is not removed, and its server goes on in it.
+  acknowledged, and the server stops (exit 1). A directory moved aside stays open and its server goes on in it.
 
 `nexus-server serve` starts in this order (`src/server/start_order.h`, the one dispatch `take_step`):
 
@@ -413,8 +413,8 @@ prompt. So at most one process ever has a store open for writing, and the operat
 
 Nothing writes a record or starts a driver before the lock and the socket are both held. Exit 0 is a start refused
 because a live server says it serves, which a service manager does not restart (launchd's `KeepAlive` with
-`SuccessfulExit` false, systemd's `Restart=on-failure`); exit 3 (stuck) and exit 1 (anything else, readers that did
-not let go among them) are restarted. A start that fails after it bound removes its own socket file.
+`SuccessfulExit` false, systemd's `Restart=on-failure`); exit 3 (stuck), exit 74 (store I/O failure) and exit 1 (other failures,
+including readers that did not let go) are restarted. A start that fails after it bound removes its own socket file.
 
 `nexus-server new` waits on the same outcomes the start reports, not a fixed time: a reply from a serving server; or
 the exit of the server it started: 0 (another says it serves: asked again), anything else said as it is, with the log
@@ -430,8 +430,8 @@ For the supervision layer (a service manager running `nexus-server serve`):
   read) put the unit in `failed` and nothing starts it again. A unit for nexus-server sets `StartLimitIntervalSec=0`,
   or a `RestartSec=` long enough that five restarts span more than the interval (`RestartSec=3s`). launchd has no
   start limit; it throttles a job that exits within 10 s of starting to one start per 10 s (`ThrottleInterval`).
-- A person who starts the server by hand is no service manager: nothing starts it again after exit 1 or 3. The line it
-  exits with says what held the store and how to find it.
+- A person who starts the server by hand is no service manager: nothing starts it again after exit 1, 3 or 74. The
+  last line explains the failure.
 - A start waiting for the store's lock says so once, then once a second until it serves or gives up, so a person
   watching it sees the wait go on.
 

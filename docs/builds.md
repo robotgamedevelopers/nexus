@@ -942,7 +942,18 @@ At most one supervisor runs per `<server dir>` under `flock(LOCK_EX)` on `superv
    counts as a drain (a handover's stop), never a person's stop. Every outcome a supervisor reports (stopped, failed,
    a spawn failure) is also appended to `<server dir>/server.log`, so a server that did not start says why there. `SIGTERM` or `SIGINT` sent to `supervise` during OS
    shutdown stops `serve` cleanly and exits `0` without setting `supervise/stopped`, so the next boot starts `current`.
-4. **Post-start failure rollback and shunning**: if `current` crashes (`exit != 0, 75`) `2` times
+
+   **Store I/O failures (exit 74)**. A full disk, quota exhaustion, a read-only filesystem or an I/O error
+   (`ENOSPC`, `EDQUOT`, `EROFS`, `EIO`) can stop a server during open, restore, commit, flush or shutdown.
+   Held readers, incompatible formats, oversized records and permission errors retain their ordinary failure paths.
+   A supervisor that reaps exit 74 logs each retry to `server.log` and waits 500, 1000, then 2000 ms by default.
+   These retries leave the crash count and shunned builds unchanged. The fourth exit 74 triggers one attempt
+   on an eligible previous build under the usual rollback checks. Its server must actually open the store and
+   serve. If rollback is unavailable or refused, or the previous build fails before the 60 s stability window,
+   supervision halts with a reason. A failed store alone never shuns a build. Retry counts are local to the
+   supervisor and reset on a stable run or a new pick. A full disk may prevent a log or halt marker from being
+   written. A supervisor that adopted a server through its socket cannot observe that process's exit code.
+4. **Post-start failure rollback and shunning**: if `current` crashes (`exit != 0, 74, 75`) `2` times
    (`kDefaultMaxCrashesBeforeRollback`) after starting and an unshunned `previous` build exists in `builds/active`, the
    supervisor acquires `handover/`'s exclusive lock, checks whether `previous` can read `<server dir>/store` and
    `nexus-config` on disk via `Builds::rollbackTo`, and either switches `builds/active` back to `previous` (recording

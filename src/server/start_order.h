@@ -19,7 +19,8 @@
 //   Refused  a live server answers on the socket: one line, exit kRefusedExit 0, not restarted, as nothing is wrong
 //   Stuck    a writer held the lock all of `held_wait_ms` and no server answered: exit kStuckExit 3, its own code, so a
 //            service (or a person) can tell it from a failure: a holder that is neither serving nor ending
-//   Failed   anything else, readers that did not let go among them: exit kFailedExit 1
+//   Failed   store I/O at open or restore: kStoreExit 74. Other failures, including readers that did not let go:
+//            kFailedExit 1
 // Nothing writes to the journal or starts a driver before Restore.
 //
 // Fault builds a broken order for the trace binding's negative checks (tests/store/store_lock_walk.cpp), which TLC must
@@ -41,6 +42,7 @@ namespace nexus::server {
 constexpr int kRefusedExit = 0;
 constexpr int kFailedExit = 1;
 constexpr int kStuckExit = 3;
+constexpr int kStoreExit = 74;  // EX_IOERR: back off and reopen the store without charging the build a crash
 
 // The wait for a lock held by a writer that does not answer: past a server's stop (its drivers' grace periods,
 // endGrace and termGrace in server/supervisor.h, 4 s together, then its last flush), with room to spare. A judgement
