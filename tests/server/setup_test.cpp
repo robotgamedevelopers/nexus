@@ -687,7 +687,7 @@ void python() {
     const std::string lock = "/src/policy/requirements.lock";
     const auto uvSteps = pythonSteps("/bin/uv", "", "/s/venv", "/s/venv/bin/python", false, "/src");
     CHECK((uvSteps == std::vector<std::vector<std::string>>{
-        {"/bin/uv", "venv", "--python", "3.12", "/s/venv"},
+        {"/bin/uv", "venv", "--prompt", "venv", "--python", "3.12", "/s/venv"},
         {"/bin/uv", "pip", "install", "--python", "/s/venv/bin/python", "--require-hashes", "--only-binary", ":all:",
          "-r", lock},
         {"/bin/uv", "pip", "install", "--python", "/s/venv/bin/python", "--no-build-isolation", "--no-deps",
@@ -696,7 +696,7 @@ void python() {
     CHECK(pythonSteps("/bin/uv", "", "/s/venv", "/s/venv/bin/python", true, "/src").size() == 2);
     const auto pipSteps = pythonSteps("", "/usr/bin/python3", "/s/venv", "/s/venv/bin/python", false, "/src");
     CHECK((pipSteps == std::vector<std::vector<std::string>>{
-        {"/usr/bin/python3", "-m", "venv", "/s/venv"},
+        {"/usr/bin/python3", "-m", "venv", "--prompt", "venv", "/s/venv"},
         {"/s/venv/bin/python", "-m", "pip", "install", "--quiet", "--require-hashes", "--only-binary", ":all:", "-r",
          lock},
         {"/s/venv/bin/python", "-m", "pip", "install", "--quiet", "--no-build-isolation", "--no-deps", "/src/policy",
