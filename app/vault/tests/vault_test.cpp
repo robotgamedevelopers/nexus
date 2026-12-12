@@ -1233,6 +1233,61 @@ void test_h15_rekey_mint_intent_crash_preserves_secrets() {
     fs_std::remove_all(root, ec);
 }
 
+void test_r2_recover_intent_read_error_keeps_staged_key() {
+    phase("audit r2 vault: a staged file that cannot be read at recovery fails closed, never rolled back");
+    std::error_code ec;
+    const fs_std::path root = fs_std::temp_directory_path() / "nexus_vault_test_r2_recover_read_error";
+    fs_std::remove_all(root, ec);
+    const fs_std::path staged_key = root / "keys" / "emma.nxkey.staged";
+    const fs_std::path aside = root / "staged-key-aside";
+
+    PqIdentity id, new_id;
+    CHECK_OK(generate_pq_identity(new_id));
+    {
+        VaultStore vs(root.string());
+        CHECK_OK(vs.load());
+        CHECK_OK(vs.create_seat_identity("emma", "emma", Owner::glenn, id, true, true));
+        CHECK_OK(vs.accept_secret("emma", "SECRET_A", SecretBytes("alpha-value"), id, 256));
+        // Crash at the last step of a rekey: the seat file and the registry already name the new key; the new key is
+        // only in keys/emma.nxkey.staged.
+        const std::string key_path = (root / "keys" / "emma.nxkey").string();
+        fs::set_fault_hook_for_test([key_path](fs::FsOp op, const std::string& path) -> Status {
+            if (op == fs::FsOp::rename_temp && path == key_path) {
+                return Status::fail(ErrorCode::io_error, "simulated crash replacing emma.nxkey during rekey");
+            }
+            return Status::success();
+        });
+        CHECK_REFUSED(vs.rekey_seat("emma", id, new_id.pub.bech32, true, &new_id), ErrorCode::io_error);
+        fs::set_fault_hook_for_test({});
+    }
+    CHECK(fs_std::exists(staged_key, ec));
+    // The next load cannot read the staged key (here: something not a regular file stands in its place; on a live
+    // host EACCES, EIO, EMFILE or a changed owner). It must refuse and keep it, not roll back and delete it.
+    fs_std::rename(staged_key, aside, ec);
+    CHECK(!ec);
+    fs_std::create_directory(staged_key, ec);
+    {
+        VaultStore vs(root.string());
+        CHECK_REFUSED(vs.load(), ErrorCode::io_error);
+    }
+    CHECK(fs_std::exists(staged_key, ec));
+    CHECK(fs_std::exists(root / "intents" / "emma.intent", ec));
+    // Once the read works again, the load rolls the rekey forward and the seat opens with the new key.
+    fs_std::remove(staged_key, ec);
+    fs_std::rename(aside, staged_key, ec);
+    {
+        VaultStore vs(root.string());
+        CHECK_OK(vs.load());
+        PqIdentity disk;
+        CHECK_OK(vs.load_local_identity("emma", disk));
+        CHECK(disk.pub.bech32 == new_id.pub.bech32);
+        SecretBytes out;
+        CHECK_OK(vs.unwrap_secret("emma", "emma", "SECRET_A", disk, out));
+        CHECK(out.view_utf8() == "alpha-value");
+    }
+    fs_std::remove_all(root, ec);
+}
+
 } // namespace
 
 int main() {
@@ -1245,5 +1300,6 @@ int main() {
     test_a3_vault_crash_atomicity_hrp_aad_lease_gen_and_missing_seat();
     test_c13_first_boot_seat_crash_recovery();
     test_h15_rekey_mint_intent_crash_preserves_secrets();
+    test_r2_recover_intent_read_error_keeps_staged_key();
     return check::finish("vault_unit_test");
 }
