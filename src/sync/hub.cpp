@@ -1766,6 +1766,12 @@ std::string Hub::sendBus(SessionId from, const std::string& nonce, const std::st
     if (tabs.empty()) tabs.push_back(target);
     for (const SessionId tab : tabs)
         if (!deliverBus(to, id, sender, subject + "\n\n" + body, prompt, &why, tab, true)) return {};
+    // Waiting on a reply (awaitsReply): the sender now waits on `to`, and `to`'s wait on the sender, if any, is
+    // answered by this message. Another tab of the sender's own is no peer.
+    if (sender != to) {
+        awaiting_[sender][to] = AwaitedReply{from, goalClock_()};
+        if (const auto theirs = awaiting_.find(to); theirs != awaiting_.end()) theirs->second.erase(sender);
+    }
     return id;
 }
 
@@ -5939,6 +5945,37 @@ std::uint64_t Hub::conversationStart(SessionId id) const {
     return start;
 }
 
+bool Hub::replyMayCome(const std::string& peer, std::uint64_t sentAt) const {
+    if (stopped(peer) || presenceOf(peer).duty == Duty::Off) return false;
+    bool any = false, idle = false;
+    std::uint64_t settled = 0;
+    for (const auto& s : state_.sessions()) {
+        if (s->info.aiName != peer || store_.closed(s->id)) continue;
+        any = true;
+        if (s->activity == Activity::Busy || s->activity == Activity::Working) return true;
+        if (s->activity == Activity::Idle) idle = true;
+        if (const auto it = activitySince_.find(s->id); it != activitySince_.end())
+            settled = std::max(settled, it->second.second);
+    }
+    // No session yet: the message makes one, and starts it. Every session down: nothing will come. Idle since before
+    // the message: it is still to take it. Idle since after: it took it and finished with no reply.
+    if (!any) return true;
+    return idle && settled <= sentAt;
+}
+
+bool Hub::awaitsReply(SessionId id, std::uint64_t now) const {
+    const StoredSession* stored = store_.find(id);
+    if (stored == nullptr) return false;
+    const auto mine = awaiting_.find(stored->info.aiName);
+    if (mine == awaiting_.end()) return false;
+    const std::uint64_t start = conversationStart(id);
+    for (const auto& [peer, wait] : mine->second)
+        if (wakeSession(stored->info.aiName, wait.session) == id && wait.since >= start &&
+                now < wait.since + kAwaitReplyMs && replyMayCome(peer, wait.since))
+            return true;
+    return false;
+}
+
 void Hub::markFresh(SessionId id) {
     const std::string key = freshPrefix(id) + std::to_string(goalClock_());
     std::string failed;
@@ -5988,6 +6025,8 @@ void Hub::blankSlate(const std::string& ai, const std::vector<CarriedMail>& carr
     // A stop of the AI first (stopped()): nothing given below, and nothing after, opens a turn of it until the person
     // prompts it (Glenn, 2026-12-09 evening: "stay stopped."; models/StopGrey.tla BlankIsStopped).
     setStopped(ai, true, "the blank slate");
+    // Its waits on replies: nothing it sent before the stop holds it blue after (awaitsReply; StopGrey.tla BlankSlate).
+    awaiting_.erase(ai);
     std::vector<SessionId> sessions;
     // A merge's summary pass is the merge's, not the AI's work: it runs on, and the merge completes (docs/merge.md).
     for (const SessionId id : store_.ids())
