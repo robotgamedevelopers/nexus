@@ -541,6 +541,7 @@ int main() {
     fs::remove_all(base, ec);
     fs::create_directories(base + "/sdk", ec);
 #if !defined(_WIN32)
+    ::chmod(base.c_str(), 0755);  // under any umask: an AI home's ancestors are writable by their owner alone
     if (std::FILE* tf = std::fopen((base + "/sdk/tool").c_str(), "wb")) {
         std::fputs("#!/bin/sh\necho ok\n", tf);
         std::fclose(tf);
@@ -672,6 +673,7 @@ int main() {
         std::filesystem::create_directories(troot + "/victim");
         std::filesystem::create_directories(troot + "/open");
         ::chmod(troot.c_str(), 0755);
+        ::chmod((troot + "/victim").c_str(), 0755);
         ::chmod((troot + "/open").c_str(), 0777);  // writable by every AI, not sticky
         const auto cur_u = static_cast<std::uint32_t>(::getuid());
         const auto cur_g = static_cast<std::uint32_t>(::getgid());
