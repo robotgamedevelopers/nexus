@@ -849,6 +849,17 @@ std::string comparablePath(const std::string& path) {
     return foldCase(normalWriter(path));
 }
 
+std::vector<std::string> comparableForms(const std::string& path) {
+    std::vector<std::string> out;
+    const std::string w = normalWriter(path);
+    if (w.empty()) return out;
+    for (const std::string& form : {w, canonicalOrPlain(w)}) {
+        const std::string c = comparablePath(form);
+        if (!c.empty() && std::find(out.begin(), out.end(), c) == out.end()) out.push_back(c);
+    }
+    return out;
+}
+
 std::string configuredDirRefusal(const std::string& path, const std::vector<std::string>& roots, const std::string& home,
     const std::vector<std::string>& writers, bool forWrite, const std::vector<std::string>& own,
     const std::vector<std::string>& ownWrites) {
@@ -941,11 +952,9 @@ ProcessWall limitedWall(const ProcessWall& wall, const std::vector<std::string>&
     // An AI's configured directories (ais.json writable_dirs and readable_dirs) are named by the server and resolved by
     // every layer under it, so each must be its own real path, off the floor and inside no other AI's writes
     // (configuredDirRefusal): else a link put in its place would be what is granted.
-    // Its own: its directory and its temporary ones, which a directory it writes may be or hold; the server names
-    // only those no other AI or source names (Drivers::wallEnv).
-    std::vector<std::string> own = temp;
-    own.push_back(cwd);
-    if (ownDirs != nullptr) own = *ownDirs;
+    // Its own, which a directory it writes may be or hold: only what the server names as such (`ownDirs`: its
+    // directory and temporary one where no other AI or source names them, Drivers::wallEnv). None by default.
+    const std::vector<std::string> own = ownDirs != nullptr ? *ownDirs : std::vector<std::string>{};
     auto configured = [&](const std::vector<std::string>& roots, const std::string& d, bool forWrite) {
         const std::string why = configuredDirRefusal(d, roots, home, writers, forWrite, own, ownWrites);
         if (why.empty()) return true;

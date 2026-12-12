@@ -142,6 +142,9 @@ inline constexpr const char* kAIOwnDirsVariable = "NEXUS_AI_OWN_DIRS";
 // A path as the wall compares writers: absolute, normalized (no `.`, `..` or trailing slash) and, on macOS, in one
 // case. Empty when it is not absolute.
 std::string comparablePath(const std::string& path);
+// Every form the wall compares a writer in: as given and as the file system resolves it (realpath(3): on macOS each
+// component in its case and Unicode normalization on disk), each normalized and folded (comparablePath).
+std::vector<std::string> comparableForms(const std::string& path);
 // The host's nova-reserve ledger (nova-reserve's default --dir), which every walled shell writes: one of the writers.
 inline constexpr const char* kNovaReserveDir = "/var/tmp/nova-reserve";
 // A JSON array of strings: NEXUS_AI_WRITERS's form, which loses no path to a separator.
@@ -182,8 +185,8 @@ std::string aiTemp(const std::string& tmpRoot, const std::string& cwd);
 // Each configured directory (`--write-dir`, `--read-dir`) is granted only when configuredDirRefusal finds nothing,
 // checked against `home` and `writers` (every AI's directory and the temporary directories, each a place an AI's tools
 // write; `ownWrites` those the driver's own line gives it, which a directory it writes may be, never hold; `ownDirs`
-// its own directory and temporary one where no other AI names them, which it may be or hold: by default its --cwd and
-// `temp`); each refused one goes to `refused` with why, and the server does not start a driver with one (Drivers).
+// its own directory and temporary one where no other AI names them, which it may be or hold: none by default); each
+// refused one goes to `refused` with why, and the server does not start a driver with one (Drivers).
 // A configured directory the wall refused: its flag (--read-dir or --write-dir), the directory as argv names it, why.
 struct RefusedDir {
     std::string flag, dir, why;

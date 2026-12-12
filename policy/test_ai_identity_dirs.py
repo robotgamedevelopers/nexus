@@ -219,6 +219,9 @@ class ConfiguredDirectories(unittest.TestCase):
         # Its own, named by no other: held, granted.
         self.patch_env("NEXUS_AI_OWN_DIRS", json.dumps([str(shared / "me")]))
         self.assertEqual(self.resolve("writable_dirs", [str(shared)]), [str(shared)])
+        # What the server names as its own but another AI's registry row names too (the server cannot know registry
+        # rows): not its own, and a directory written that holds it is refused.
+        self.refused("writable_dirs", shared, re.escape(f"holds {shared / 'me'}"), str(shared / "me"))
         # Its registry home, the checkout, named by the other AI's row too: not its own; writing it is refused.
         self.patch_env("NEXUS_AI_OWN_DIRS", "[]")
         self.refused("writable_dirs", self.checkout, re.escape(f"is {self.checkout}"), str(self.checkout))

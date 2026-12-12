@@ -873,37 +873,43 @@ std::vector<std::string> Drivers::wallEnv(const std::vector<std::string>& argv, 
     std::vector<std::string> ownLine, otherLines;
     lineWriteDirs(table, start.line, &ownLine, &otherLines);
     writers.insert(writers.end(), otherLines.begin(), otherLines.end());
-    // What another AI or source names, compared normalized and folded (policy::comparablePath): every other AI's
-    // directory, the shared temporary directories, the ledger, every other line's directories.
+    // What another AI or source names, in every form the exemption compares (policy::comparableForms: as given and
+    // as it resolves, normalized and folded): every other AI's directory, the shared temporary directories, the
+    // ledger, every other line's directories.
     std::vector<std::string> named;
-    for (const auto& [name, ai] : table.ais)
-        if (name != start.ai && !ai.cwd.empty()) named.push_back(policy::comparablePath(ai.cwd));
+    auto name = [&](const std::string& p) {
+        for (const std::string& f : policy::comparableForms(p)) named.push_back(f);
+    };
+    for (const auto& [aiName, ai] : table.ais)
+        if (aiName != start.ai && !ai.cwd.empty()) name(ai.cwd);
     if (registry != nullptr)
         for (const auto& ai : registry->ais)
             if (ai.name != start.ai)
                 for (const auto& in : ai.instances)
-                    if (!in.dir.empty() && sameMachine(in.machine, options_.machine, options_.hostName))
-                        named.push_back(policy::comparablePath(in.dir));
-    for (const std::string& w : context.temp) named.push_back(policy::comparablePath(w));
-    named.push_back(policy::comparablePath(policy::kNovaReserveDir));
-    for (const std::string& w : otherLines) named.push_back(policy::comparablePath(w));
-    auto namedElsewhere = [&](const std::string& p) {
-        return std::find(named.begin(), named.end(), policy::comparablePath(p)) != named.end();
+                    if (!in.dir.empty() && sameMachine(in.machine, options_.machine, options_.hostName)) name(in.dir);
+    for (const std::string& w : context.temp) name(w);
+    name(policy::kNovaReserveDir);
+    for (const std::string& w : otherLines) name(w);
+    auto namedIn = [](const std::vector<std::string>& list, const std::string& p) {
+        const auto forms = policy::comparableForms(p);
+        return std::any_of(forms.begin(), forms.end(), [&](const std::string& f) {
+            return std::find(list.begin(), list.end(), f) != list.end();
+        });
     };
+    auto namedElsewhere = [&](const std::string& p) { return namedIn(named, p); };
     // Its own, exempt from "is or holds", only where no other AI or source names the same directory: its directory and
     // its temporary one (which the other AIs on its line do not write), never a shared one. Its own line's directories
     // the other AIs on that line write and open: a directory it writes may be one (it writes it already), never hold one
     // (`ownWrites`, again only where no other source names it).
     const std::vector<std::string> lineNamed = named;
-    for (const std::string& w : ownLine) named.push_back(policy::comparablePath(w));
+    for (const std::string& w : ownLine) name(w);
     std::vector<std::string> ownDirs;
     for (const std::string& d : temp)
         if (!d.empty() && !namedElsewhere(d)) ownDirs.push_back(d);
     if (!cwd.empty() && !namedElsewhere(cwd)) ownDirs.push_back(cwd);
     std::vector<std::string> ownWrites;
     for (const std::string& w : ownLine)
-        if (std::find(lineNamed.begin(), lineNamed.end(), policy::comparablePath(w)) == lineNamed.end())
-            ownWrites.push_back(w);
+        if (!namedIn(lineNamed, w)) ownWrites.push_back(w);
     std::vector<policy::RefusedDir> refused;
     wall = policy::limitedWall(wall, argv, temp, context.home, writers, &refused, ownWrites, &ownDirs);
     for (const policy::RefusedDir& r : refused)

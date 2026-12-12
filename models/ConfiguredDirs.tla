@@ -39,7 +39,10 @@
 \* The AI's own directory and temporary one (OwnDirs) are its own for "is or holds" only where no other AI or source
 \* names them (OwnDirRule "unique"): a directory two AIs share is the other's too. OwnDirRule "byvalue" takes them by
 \* value (3f571e1cb), and witnesses/WConfiguredDirsOwnDirByValue.cfg is caught: a directory written that holds a shared
-\* one is granted, and the other AI's open of it is swapped.
+\* one is granted, and the other AI's open of it is swapped. OwnDirRule "serveronly" judges its own against what the
+\* server knows alone (ff02cedfa's launcher took the server's NEXUS_AI_OWN_DIRS whole), and
+\* witnesses/WConfiguredDirsOwnDirRegistry.cfg is caught by WritesNoOthers: one of its own directories another AI's
+\* registry row names is held.
 EXTENDS FiniteSets
 
 CONSTANTS
@@ -59,7 +62,8 @@ CONSTANTS
     OwnLine,        \* the line the AI checked here runs on
     LineRule,       \* "is" (the wall), "drop", "byvalue" or "isholds" (reversed witnesses)
     OwnDirs,        \* the AI's own directory and temporary one, as the server knows them (another AI may name one too)
-    OwnDirRule,     \* "unique" (the wall: its own only where no other AI or source names it) or "byvalue" (a witness)
+    OwnDirRule,     \* "unique" (the wall: its own only where no other AI or source names it), "byvalue" or
+                    \* "serveronly" (unique against what the server knows alone, not the registry's rows: witnesses)
     SwapTo          \* where a link put in a directory's place may point
 
 AllLineWrites == UNION {LineWrites[l] : l \in Lines}
@@ -96,7 +100,9 @@ OwnExempt == LineWrites[OwnLine] \ (ServerWriters \cup RegistryWriters \cup UNIO
 \* Its own directory and temporary one exempt for "is or holds" (where no other AI names them); its own line's for "is".
 \* "byvalue" drops the condition that no other line or source names the directory: the exemption matched by value.
 Exempt(w, n) ==
-    \/ (IF OwnDirRule = "unique" THEN w \in OwnDirsUnique ELSE w \in OwnDirs)
+    \/ CASE OwnDirRule = "unique" -> w \in OwnDirsUnique
+         [] OwnDirRule = "serveronly" -> w \in OwnDirs \ (ServerWriters \cup AllLineWrites)
+         [] OwnDirRule = "byvalue" -> w \in OwnDirs
     \/ CASE LineRule = "is" -> w = n /\ w \in OwnExempt
          [] LineRule = "isholds" -> w \in OwnExempt
          [] LineRule = "byvalue" -> w = n /\ w \in LineWrites[OwnLine]

@@ -267,7 +267,9 @@ def write_grants(config, environ=None, name=None, cwd=None):
     # Its own, which a directory it writes may be or hold, only where no other AI or source names the same directory
     # (models/ConfiguredDirs.tla, OwnDirRule "unique"): the server's own directories, and its registry home unless
     # another row or the server's others name it too.
-    mine = set(own_dirs)
+    # The server names its own directories against what it knows; the registry's rows it cannot know: one another AI's
+    # row names (its home, its writable_dirs) is that AI's too, never this one's own alone.
+    mine = {d for d in own_dirs if _fold(os.path.normpath(d)) not in keys(other_rows)}
     if not keys(my_home) & keys(other_rows | server_others):
         mine |= my_home
     others = {o for o in other_rows | server_others if _fold(os.path.normpath(o)) not in keys(mine)}

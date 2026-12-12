@@ -5,7 +5,8 @@
 \* emma's directory; and the drivers-file lines' directories: a registry directory inside its own line's /h/D, /h/D
 \* itself, /h/P written, which holds /h/P/e (its own line's and another's), and /h/Q written, which holds /h/Q/f (its
 \* own line's alone, which the other AIs on that line open); and its own directories, /h/M/me, which another AI shares
-\* as its directory, and /h/N/mine, which no other names, each under a directory it is configured to write.
+\* as its directory, /h/N/mine, which no other names, and /h/R/reg, which another AI's registry row names, each under
+\* a directory it is configured to write.
 EXTENDS ConfiguredDirs
 
 Edges == {
@@ -14,7 +15,8 @@ Edges == {
     <<"/h/work/team/emma/shared", "/h/work/team/emma">>,
     <<"/h/vol", "/h">>, <<"/h/vol/emma", "/h/vol">>, <<"/h/vol/emma/x", "/h/vol/emma">>,
     <<"/h/D", "/h">>, <<"/h/D/a", "/h/D">>, <<"/h/P", "/h">>, <<"/h/P/e", "/h/P">>, <<"/h/Q", "/h">>,
-    <<"/h/Q/f", "/h/Q">>, <<"/h/M", "/h">>, <<"/h/M/me", "/h/M">>, <<"/h/N", "/h">>, <<"/h/N/mine", "/h/N">>
+    <<"/h/Q/f", "/h/Q">>, <<"/h/M", "/h">>, <<"/h/M/me", "/h/M">>, <<"/h/N", "/h">>, <<"/h/N/mine", "/h/N">>,
+    <<"/h/R", "/h">>, <<"/h/R/reg", "/h/R">>
 }
 
 \* Two drivers-file lines: the AI's own gives /h/D, /h/P/e and /h/Q/f to write; another line gives /h/P/e as well.

@@ -447,6 +447,7 @@ std::vector<Subject> subjects(const World& w) {
         if (const auto cut = w.unreachable.find(s.account); cut != w.unreachable.end()) s.unreachable = cut->second;
         const ResolvedDriver r = resolveDriver(w.table, ai.name, w.tablePath, s.accountProvider);
         s.harness = harnessOf(w.table, ai.name, s.accountProvider);
+        s.line = LineOf{r.harness, r.primary};
         s.harnessFromAccount = !w.table.ais.contains(ai.name) && !s.harness.empty();
         s.driverProblem = r.problem;
         s.command = r.command;

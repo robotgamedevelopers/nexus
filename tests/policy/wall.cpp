@@ -135,8 +135,13 @@ void configuredDirs() {
     }
     {
         std::vector<nexus::policy::RefusedDir> refused;
-        const auto got = limitedWith(wall, {"driver", "--cwd", emma, "--write-dir", emma}, home, writers, &refused);
+        const auto got = limitedWithOwnDirs(wall, {"driver", "--cwd", emma, "--write-dir", emma}, home, writers, {emma},
+            &refused);
         check(refused.empty(), "a directory written may be the AI's own directory", text(refused));
+        // Nothing is its own unless the server names it so: its --cwd alone is not.
+        limitedWith(wall, {"driver", "--cwd", emma, "--write-dir", emma}, home, writers, &refused);
+        check(refused.size() == 1 && refused[0].why.find("is " + emma) != std::string::npos,
+            "by default nothing is the AI's own, its --cwd neither", text(refused));
     }
     // Every entry of the floor (kWallFloorStores, generated from policy/wall_floor.txt: policy/test_wall_floor.py holds
     // the copy to the list), named directly or a directory inside it, under a root that holds it; on macOS in another

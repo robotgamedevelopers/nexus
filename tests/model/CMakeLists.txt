@@ -1574,6 +1574,8 @@ tlc_test(tlc_configured_dirs_witness_own_line_dropped MCConfiguredDirs witnesses
 tlc_test(tlc_configured_dirs_witness_own_line_by_value MCConfiguredDirs witnesses/WConfiguredDirsOwnLineByValue.cfg invariant PROPERTY WritesNoOthers)
 # The AI's own directory taken by value (3f571e1cb): one another AI shares is held and swapped.
 tlc_test(tlc_configured_dirs_witness_own_dir_by_value MCConfiguredDirs witnesses/WConfiguredDirsOwnDirByValue.cfg invariant PROPERTY GrantedIsItsName)
+# Its own directories judged against what the server knows alone (ff02cedfa): one another AI's registry row names.
+tlc_test(tlc_configured_dirs_witness_own_dir_registry MCConfiguredDirs witnesses/WConfiguredDirsOwnDirRegistry.cfg invariant PROPERTY WritesNoOthers)
 tlc_test(tlc_configured_dirs_witness_own_line_holds MCConfiguredDirs witnesses/WConfiguredDirsOwnLineHolds.cfg invariant PROPERTY GrantedIsItsName)
 # A check that reaches the provider (Muse: a real session) runs once per event that could change its answer, never on
 # the clock (ContactsOnEvents), and its reversed witness: every recheck reaches it, as the code before 2026-11-30.
