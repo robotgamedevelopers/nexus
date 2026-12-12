@@ -121,11 +121,17 @@ Status Manager::open(HeldTable* table, Observer* observer) {
     if (table_ == nullptr) { core_epoch_ = 1; next_id_ = 1; notify(Step::open, 0, nullptr); return Status{}; }
     HeldSnapshot snap;
     Status s = table_->load(snap); if (!s.ok()) return s;
+    if (snap.last_core_epoch == ~Epoch{0}) {
+        return refuse(Code::invalid, "held open: core epoch exhausted");
+    }
     core_epoch_ = snap.last_core_epoch + 1;
     HeldId max_id = 0;
     for (const HeldRecord& r : snap.records) {
         if (r.id == 0) return refuse(Code::invalid, "held open: persisted record id 0 is invalid");
         if (r.id > max_id) max_id = r.id;
+    }
+    if (max_id == ~HeldId{0}) {
+        return refuse(Code::invalid, "held open: held id space exhausted");
     }
     next_id_ = snap.next_id > max_id ? snap.next_id : max_id + 1;
     if (next_id_ == 0) next_id_ = 1;
@@ -238,6 +244,9 @@ Status Manager::spawn(SpawnRequest& request, HeldInfo& out) {
             ch_raw = fresh_child[i].get();
         }
         for (int fd : spec.target_fds) opts.handles.push_back({fd, ch_raw});
+    }
+    if (next_id_ == ~HeldId{0}) {
+        return refuse(Code::invalid, "spawn held: held id space exhausted");
     }
     const HeldId id = next_id_;
     if (table_ != nullptr && !(s = table_->save_meta(id + 1, core_epoch_)).ok()) return s;

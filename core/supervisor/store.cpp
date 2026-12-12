@@ -104,16 +104,25 @@ Status RecordHeldTable::load(held::HeldSnapshot& out) { out = held::HeldSnapshot
     record::CoreRecord rec;
     if (Status s = record::load(root_, rec, nullptr, true); !s.ok()) return s;
     std::string meta;
-    if (read_file(root_ + "/held.meta", 256, meta).ok()) { while (!meta.empty() && (meta.back() == '\n' || meta.back() == '\r')) meta.pop_back();
+    Status ms = read_file(root_ + "/held.meta", 256, meta);
+    if (!ms.ok() && ms.code != Code::not_found) return ms;
+    if (ms.ok()) {
+        while (!meta.empty() && (meta.back() == '\n' || meta.back() == '\r')) meta.pop_back();
         const auto parts = split_spaces(meta);
-        if (parts.size() == 2) { (void)parse_u64(parts[0], out.next_id); (void)parse_u64(parts[1], out.last_core_epoch); } }
+        if (parts.size() != 2 || !parse_u64(parts[0], out.next_id) || !parse_u64(parts[1], out.last_core_epoch)) {
+            return refuse(Code::invalid, "held.meta corrupt or truncated");
+        }
+    }
     for (const auto& hp : rec.held_processes) { held::HeldId hid = 0;
         if (!parse_u64(hp.id, hid) || hid == 0) continue;
         held::HeldRecord r;
         r.id = hid; r.core_epoch = hp.generation; r.token = hp.tag; r.pid = static_cast<std::int64_t>(hp.pid); r.kind = hp.kind;
         unpack_held_state(hp.start_token, r);
         out.records.push_back(std::move(r));
-        if (hid >= out.next_id) out.next_id = hid + 1;
+        if (hid >= out.next_id) {
+            if (hid == ~held::HeldId{0}) return refuse(Code::invalid, "held record id overflow");
+            out.next_id = hid + 1;
+        }
         if (hp.generation > out.last_core_epoch) out.last_core_epoch = hp.generation; }
     return Status{}; }
 
