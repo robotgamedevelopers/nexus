@@ -4,6 +4,16 @@ import sys
 
 LAYERS = {"broker", "bus", "drivers", "jobs", "store", "sync"}
 
+# Follow the standalone walk builds, including their shared headers. Jobs
+# reaches common through vault. The broker lane builds both app walks.
+DEPENDENTS = {
+    "app/cmake/": {"broker"},
+    "app/common/": {"bus", "drivers", "jobs"},
+    "app/store/": {"sync", "drivers"},
+    "app/vault/": {"jobs"},
+    "core/": {"jobs", "broker"},
+}
+
 
 def select(paths):
     selected = set()
@@ -11,14 +21,13 @@ def select(paths):
         if (name.startswith(".github/recovery-") or name in {
             ".github/workflows/recovery-models.yml", ".github/ctest.sh",
             ".github/tla2tools.sha256", ".github/actions/fleet-build/action.yml",
+            ".github/source-times.sh",
         }):
             return sorted(LAYERS)
-        if name == "core/cmake/tlc.cmake":
-            selected.update(("jobs", "broker"))
-        if name.startswith(("app/models/", "app/tests/broker", "app/tests/fuzz_broker",
-                            "app/runtime/", "app/tests/runtime_")) or name in {
-            "app/CMakeLists.txt", "app/tests/CMakeLists.txt",
-        }:
+        for prefix, layers in DEPENDENTS.items():
+            if name.startswith(prefix):
+                selected.update(layers)
+        if name.startswith(("app/models/", "app/tests/", "app/runtime/")) or name == "app/CMakeLists.txt":
             selected.add("broker")
         # Engine startup recovery is registered with bus. The engine also
         # connects the jobs ledger to the broker.
@@ -36,16 +45,25 @@ def self_test():
     examples = [
         (["docs/roadmap.sexp"], []),
         (["app/jobs/ledger.cpp"], ["jobs"]),
-        (["app/jobs-old/ledger.cpp"], []),
+        (["app/jobs-old/ledger.cpp", "core-old/tests/walk.h"], []),
         (["app/engine/engine.cpp"], ["broker", "bus", "jobs"]),
         (["app/models/BrokerCopy.tla"], ["broker"]),
         (["app/tests/runtime_walk.cpp"], ["broker"]),
         (["app/tests/broker_copy_walk.cpp"], ["broker"]),
-        (["app/store/a", "app/jobs/b", "app/store/c"], ["jobs", "store"]),
+        (["app/cmake/app_inputs.cmake"], ["broker"]),
+        (["app/store/journal.cpp"], ["drivers", "store", "sync"]),
+        (["app/common/structural_scan.h"], ["bus", "drivers", "jobs"]),
+        (["app/vault/src/redactor.cpp"], ["jobs"]),
+        (["app/store/a", "app/jobs/b", "app/store/c"], ["drivers", "jobs", "store", "sync"]),
         ([".github/workflows/recovery-models.yml"], sorted(LAYERS)),
+        ([".github/source-times.sh"], sorted(LAYERS)),
     ]
+    for name in ("CMakeLists.txt", "tests/walk.h", "held/held.cpp", "platform/common.cpp",
+                 "interface/interface.cpp", "cmake/tlc.cmake"):
+        examples.append((["core/" + name], ["broker", "jobs"]))
     for layer in LAYERS:
-        examples.append((["app/" + layer + "/models/CMakeLists.txt"], [layer]))
+        expected = ["drivers", "store", "sync"] if layer == "store" else [layer]
+        examples.append((["app/" + layer + "/models/CMakeLists.txt"], expected))
     for names, expected in examples:
         actual = select(names)
         if actual != expected:

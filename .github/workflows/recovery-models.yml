@@ -44,7 +44,9 @@ jobs:
         layer: ${{ fromJSON(needs.changes.outputs.layers) }}
     name: recovery-models (${{ matrix.layer }})
     runs-on: [self-hosted, nexus-pr, Linux, X64]
-    timeout-minutes: 2
+    # Leave room for checkout, tool setup and cold caches. Report the
+    # configure/build/test time separately against the two-minute goal.
+    timeout-minutes: 4
     env:
       CC: clang
       CXX: clang++
@@ -72,4 +74,36 @@ jobs:
         shell: bash
         env:
           LAYER: ${{ matrix.layer }}
-        run: time bash .github/recovery-models.sh "$LAYER"
+        run: |
+          set -euo pipefail
+          start=$SECONDS
+          bash .github/recovery-models.sh "$LAYER"
+          elapsed=$((SECONDS - start))
+          echo "$LAYER configure, build and checks took ${elapsed}s" >> "$GITHUB_STEP_SUMMARY"
+          if ((elapsed > 120)); then
+            echo "::warning::$LAYER exceeded the two-minute goal (${elapsed}s)"
+          fi
+
+  verdict:
+    name: recovery-models-verdict
+    needs: [changes, trace]
+    if: always()
+    runs-on: [self-hosted, nexus-pr, Linux, X64]
+    timeout-minutes: 2
+    permissions: {}
+    steps:
+      - name: Require every selected layer
+        shell: bash
+        env:
+          SELECTION: ${{ needs.changes.result }}
+          LAYERS: ${{ needs.changes.outputs.layers }}
+          TRACE: ${{ needs.trace.result }}
+        run: |
+          set -euo pipefail
+          echo "Selection $SELECTION, layers $LAYERS, traces $TRACE"
+          [[ "$SELECTION" == success && -n "$LAYERS" ]]
+          if [[ "$LAYERS" == '[]' ]]; then
+            [[ "$TRACE" == skipped ]]
+          else
+            [[ "$TRACE" == success ]]
+          fi
