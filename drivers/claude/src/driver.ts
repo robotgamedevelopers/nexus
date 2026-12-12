@@ -148,7 +148,7 @@ export interface Changes {
 /** The driver's state as models/ClaudeDriver.tla names it, recorded after each of its steps for the trace check. */
 export interface DriverState {
     phase: 'checking' | 'ready' | 'ended';
-    resume: 'given' | 'none';           // the harness was started with a --resume id
+    resume: 'given' | 'none';           // the query has yet to answer its --resume id
     open: number;                       // the open turn, 0 for none
     stage: 'none' | 'waiting' | 'applying' | 'pushed' | 'taken';
     stopping: boolean;
@@ -1791,6 +1791,7 @@ export class Driver {
         this.foldTurnMeter();
         this.args.resume = this.session;
         this.launch(this.session);
+        this.record('relaunch');
         return true;
     }
 
@@ -2406,21 +2407,22 @@ export class Driver {
             return;
         }
         const said = (r.subtype === 'success' ? [r.result] : r.errors).join('; ');
-        this.resultOf(t, r, ok, said);
-        this.record('result', { kind: ok ? 'ok' : isSessionNotFound(said) ? 'lost' : 'error',
+        const lost = !ok && isSessionNotFound(said);
+        this.resultOf(t, r, ok, said, lost);
+        this.record('result', { kind: ok ? 'ok' : lost ? 'lost' : 'error',
             rejectedLimit: t.rejectedLimit });
     }
 
-    private resultOf(t: Turn, r: SDKResultMessage, ok: boolean, said: string): void {
+    private resultOf(t: Turn, r: SDKResultMessage, ok: boolean, said: string, lost: boolean): void {
         if (t.stopping) {
-            this.finish(t, 'stopped', r);
+            this.finish(t, 'stopped', r, lost);
             return;
         }
         if (ok && t.failure === undefined) {
             this.finish(t, 'ok', r);
             return;
         }
-        if (t.failure === undefined && this.resumeLost(said)) {
+        if (t.failure === undefined && lost && this.resumeLost(said)) {
             return;
         }
         const f: Failure = t.failure ?? {
@@ -2450,7 +2452,7 @@ export class Driver {
             ? (t.rejectedLimit === 'usage-limit' ? t.rejectedResetsAt : undefined) ?? f.resetsAt
             : f.code === 'rate-limit' && t.rejectedLimit === 'rate-limit' ? t.rejectedResetsAt : undefined;
         this.error(f.cause, f.fix, f.code, t.turn, resets);
-        this.finish(t, 'error', r);
+        this.finish(t, 'error', r, lost);
     }
 
     private secret(m: SecretAnswer): void {
@@ -2554,7 +2556,10 @@ export class Driver {
         }
     }
 
-    private finish(t: Turn, outcome: 'ok' | 'stopped' | 'error', r?: SDKResultMessage): void {
+    private finish(t: Turn, outcome: 'ok' | 'stopped' | 'error', r?: SDKResultMessage, lost = false): void {
+        // The first answer confirms this process's resume. A withdrawn prompt has no result, and a
+        // missing session still needs recovery even when a stop took precedence over the error.
+        if (r !== undefined && !lost) delete this.args.resume;
         this.cancelAsk();
         // A /goal steer the query never read goes back to the server, which sends it again as the next turn's prompt.
         const again = t.steers.some((st) => !st.pushed && isGoalCommand(st.text));
