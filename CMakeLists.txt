@@ -680,7 +680,7 @@ target_compile_options(nexus_ui_audio_session PRIVATE ${NEXUS_WARNINGS})
 # A UI sound cue and its synthesis (src/ui_audio_cue.h): what the voice renders for each `sounds` entry, and its level.
 # No OS, no time, no Prax, so the unit tests render and measure a cue exactly as the window plays it.
 add_library(nexus_ui_audio_cue STATIC src/ui_audio_cue.cpp)
-target_include_directories(nexus_ui_audio_cue PUBLIC src)
+target_include_directories(nexus_ui_audio_cue PUBLIC src "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_compile_options(nexus_ui_audio_cue PRIVATE ${NEXUS_WARNINGS})
 
 # Which conversations are quiet (src/sound_choices.h): the person's /quiet and /loud, per conversation of a server, for
