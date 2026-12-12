@@ -34,6 +34,16 @@ void check_impl(bool cond, const char* expr, int line) {
 
 #define CHECK(c) check_impl((c), #c, __LINE__)
 
+// Fleet grants for the Starlark identity tests: only rowan is admin, emma may add machines, bob has nothing.
+class FleetCaps final : public nexus::app::jobs::CapabilityChecker {
+public:
+    bool granted(const std::string& principal, const std::string& capability) const override {
+        if (principal == "rowan") return capability == "admin";
+        if (principal == "emma") return capability == "registry.machine.add";
+        return false;
+    }
+};
+
 class BridgeCaps final : public nexus::app::jobs::CapabilityChecker {
 public:
     bool granted(const std::string& principal, const std::string& capability) const override {
@@ -149,6 +159,148 @@ int main() {
             (void)::kill(gc_pid, SIGKILL);
         }
         CHECK(gc_dead);
+        eng.close();
+    }
+
+    // 4. Starlark host capabilities take identity from the transport (the caller handle_rpc was given),
+    //    never from a payload field (audit r2, identity: host_has_grant / host_store_commit / bus_send /
+    //    jobs_reserve_* trusted the payload actor or hard-coded "rowan").
+    {
+        // A private copy of the game tree plus one probe module that calls the raw host capabilities.
+        const fs::path repo = root / "repo";
+        for (const char* sub : {"prelude", "policy", "tools", "fleet", "sprint", "views"}) {
+            const fs::path from = fs::path(NEXUS_BRIDGE_REPO_ROOT) / "game" / sub;
+            const fs::path to = repo / "game" / sub;
+            fs::create_directories(to);
+            std::error_code ec;
+            for (const auto& e : fs::directory_iterator(from, ec)) {
+                if (e.path().extension() == ".star") fs::copy_file(e.path(), to / e.path().filename(), ec);
+            }
+        }
+        {
+            std::ofstream out(repo / "game" / "tools" / "identity_probe.star");
+            out << "def has(actor, grant):\n"
+                   "    return host_has_grant(actor, grant)\n"
+                   "def commit(actor, name):\n"
+                   "    return host_store_commit([{\"op\": \"add\", \"kind\": \"machine\", \"name\": name, "
+                   "\"after\": {\"user\": \"probe\"}}], actor, \"probe\", False)\n"
+                   "def send(to):\n"
+                   "    return bus_send(to, \"probe.kind\", {\"x\": 1})\n"
+                   "def claim(seat, card):\n"
+                   "    return jobs_reserve_claim(seat, card)\n"
+                   "def release(seat):\n"
+                   "    return jobs_reserve_release(seat)\n"
+                   "def reserves():\n"
+                   "    return jobs_active_reserves()\n";
+        }
+
+        FleetCaps fleet_caps;
+        nexus::app::bus::ManualClock clock(1800000000000ULL);
+        nexus::app::engine::EngineConfig cfg;
+        cfg.state_dir = (state_dir / "s4").string();
+        cfg.repo_root = repo.string();
+        cfg.bridge_caps = &fleet_caps;
+        cfg.clock_override = &clock;
+        nexus::app::engine::UnifiedServerEngine eng(cfg);
+        CHECK(eng.open().ok());
+        { auto st = eng.bus().add_ai("bob"); (void)st; }
+
+        auto call = [&](const std::string& caller, const std::string& mod, const std::string& fn,
+                        const std::string& args) {
+            return eng.handle_rpc(caller, R"({"op":"starlark.call","module":")" + mod + R"(","fn":")" + fn +
+                                              R"(","args":)" + args + "}");
+        };
+        const std::string probe = "game/tools/identity_probe.star";
+        const std::string records = "game/fleet/records.star";
+        auto history_count = [&]() { return eng.store().list("fleet_history").size(); };
+        auto ok = [](const std::string& r) { return r.find("\"ok\":true") != std::string::npos; };
+
+        // 4a. bob (non-admin) names rowan (admin) as the actor of a records.star write: forbidden, nothing written.
+        const std::string forged = call("bob", records, "api_write",
+            R"([{"actor":"rowan","kind":"machine","op":"add","name":"forged-box","reason":"forge","fields":{"user":"x"}}])");
+        CHECK(forged.find("forbidden") != std::string::npos);
+        CHECK(history_count() == 0);
+        CHECK(!eng.store().get("fleet_machine", "forged-box").has_value());
+
+        // 4b. bob as himself has no grant either.
+        CHECK(call("bob", records, "api_write",
+            R"([{"actor":"bob","kind":"machine","op":"add","name":"bob-box","reason":"x","fields":{"user":"x"}}])")
+                  .find("forbidden") != std::string::npos);
+        CHECK(history_count() == 0);
+
+        // 4c. emma, granted registry.machine.add, writes as herself: the history row names emma.
+        CHECK(ok(call("emma", records, "api_write",
+            R"([{"actor":"emma","kind":"machine","op":"add","name":"emma-box","reason":"real","fields":{"user":"x"}}])")));
+        CHECK(history_count() == 1);
+        {
+            const auto rows = eng.store().list("fleet_history");
+            CHECK(!rows.empty() && std::string(rows.back().value.begin(), rows.back().value.end())
+                                           .find("\"actor\":\"emma\"") != std::string::npos);
+        }
+        // 4d. emma naming rowan as actor is refused too (the payload actor is not the caller).
+        CHECK(call("emma", records, "api_write",
+            R"([{"actor":"rowan","kind":"machine","op":"add","name":"emma-box2","reason":"x","fields":{"user":"x"}}])")
+                  .find("forbidden") != std::string::npos);
+        CHECK(history_count() == 1);
+
+        // 4e. host_has_grant answers for the bound caller only.
+        CHECK(call("bob", probe, "has", R"(["rowan","admin"])").find("\"result\":false") != std::string::npos);
+        CHECK(call("bob", probe, "has", R"(["bob","admin"])").find("\"result\":false") != std::string::npos);
+        CHECK(call("rowan", probe, "has", R"(["rowan","admin"])").find("\"result\":true") != std::string::npos);
+        CHECK(eng.handle_rpc("bob", R"({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"nexus_game_call","arguments":{"module":"game/tools/identity_probe.star","fn":"has","args":["rowan","admin"]}}})")
+                  .find("\"result\":false") != std::string::npos);
+
+        // 4f. host_store_commit refuses a payload actor that is not the caller, and stamps the caller.
+        CHECK(!ok(call("bob", probe, "commit", R"(["rowan","probe-forged"])")));
+        CHECK(history_count() == 1);
+        CHECK(!eng.store().get("fleet_machine", "probe-forged").has_value());
+        CHECK(ok(call("bob", probe, "commit", R"(["","probe-own"])")));
+        CHECK(history_count() == 2);
+        {
+            const auto rows = eng.store().list("fleet_history");
+            CHECK(!rows.empty() && std::string(rows.back().value.begin(), rows.back().value.end())
+                                           .find("\"actor\":\"bob\"") != std::string::npos);
+        }
+
+        // 4g. bus_send from Starlark is sent from the caller, never from the admin.
+        CHECK(ok(call("bob", probe, "send", R"(["emma"])")));
+        {
+            bool from_bob = false;
+            bool from_other = false;
+            for (const auto& m : eng.bus().snapshot().messages) {
+                if (m.subject != "probe.kind") continue;
+                if (m.from_ai == "bob") from_bob = true;
+                else from_other = true;
+            }
+            CHECK(from_bob);
+            CHECK(!from_other);
+        }
+
+        // 4h. reserve claim/release name the caller's own seat; another seat's needs admin (the dealer).
+        CHECK(!ok(call("bob", probe, "claim", R"(["rowan","card-x"])")));
+        CHECK(ok(call("bob", probe, "claim", R"(["bob","card-b"])")));
+        CHECK(ok(call("rowan", probe, "claim", R"(["emma","card-e"])")));
+        CHECK(!ok(call("bob", probe, "release", R"(["emma"])")));
+        {
+            const std::string r = call("rowan", probe, "reserves", "[]");
+            CHECK(r.find("card-x") == std::string::npos);
+            CHECK(r.find("card-b") != std::string::npos);
+            CHECK(r.find("card-e") != std::string::npos);
+        }
+
+        // 4i. No bound caller (an evaluation outside handle_rpc, or an empty transport caller): every
+        //     identity-bearing capability fails closed.
+        {
+            const auto h = eng.starlark().call(probe, "has", R"(["rowan","admin"])");
+            CHECK(!h.ok || h.result_json == "false");
+            CHECK(!eng.starlark().call(probe, "commit", R"(["rowan","unbound"])").ok);
+            CHECK(!eng.starlark().call(probe, "send", R"(["emma"])").ok);
+            CHECK(!eng.starlark().call(probe, "claim", R"(["rowan","card-u"])").ok);
+            CHECK(!eng.store().get("fleet_machine", "unbound").has_value());
+            CHECK(call("", probe, "has", R"(["rowan","admin"])").find("\"result\":true") == std::string::npos);
+            CHECK(!ok(call("", probe, "commit", R"(["rowan","unbound2"])")));
+            CHECK(!eng.store().get("fleet_machine", "unbound2").has_value());
+        }
         eng.close();
     }
 
