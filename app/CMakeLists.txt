@@ -375,9 +375,9 @@ if(NEXUS_UNIFIED_ENGINE)
         endif()
         file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_jobs_walk)
         add_test(NAME app_engine_jobs_walk_test
-                 COMMAND app_engine_jobs_walk 1 250 ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_jobs_walk/AppJobsTraceData.tla
+                 COMMAND app_engine_jobs_walk 1 250 --private-trace
                  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_jobs_walk)
-        set_tests_properties(app_engine_jobs_walk_test PROPERTIES LABELS unit TIMEOUT 60)
+        set_tests_properties(app_engine_jobs_walk_test PROPERTIES LABELS functional TIMEOUT 60)
         add_executable(app_engine_starlark_live_test tests/engine_starlark_live_test.cpp)
         target_link_libraries(app_engine_starlark_live_test PRIVATE nexus_app_engine)
         target_include_directories(app_engine_starlark_live_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../core)
@@ -400,7 +400,7 @@ if(NEXUS_UNIFIED_ENGINE)
             target_compile_options(app_engine_no_debug_crash_test PRIVATE ${app_warnings})
             add_dependencies(app_engine_no_debug_crash_test nexus-engine)
             add_test(NAME app_engine_no_debug_crash_test COMMAND app_engine_no_debug_crash_test)
-            set_tests_properties(app_engine_no_debug_crash_test PROPERTIES LABELS "unit;functional" TIMEOUT 60)
+            set_tests_properties(app_engine_no_debug_crash_test PROPERTIES LABELS functional TIMEOUT 60)
         endif()
 
         # app_engine_tests: every engine test executable defined above, found by name (engine_* or app_engine_*),
