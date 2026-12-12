@@ -101,7 +101,7 @@ if(NEXUS_APP_JOBS_TESTS OR NEXUS_APP_JOBS_MODELS)
     file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/run/app_jobs_runner_audit_test")
     add_test(NAME app_jobs_runner_audit_test COMMAND app_jobs_runner_audit_test
              WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/run/app_jobs_runner_audit_test")
-    set_tests_properties(app_jobs_runner_audit_test PROPERTIES TIMEOUT 60)
+    set_tests_properties(app_jobs_runner_audit_test PROPERTIES TIMEOUT 60 LABELS functional)
 
     add_executable(app_jobs_retirement tests/retirement.cpp)
     target_link_libraries(app_jobs_retirement PRIVATE nexus_app_jobs)
