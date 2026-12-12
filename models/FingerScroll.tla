@@ -42,15 +42,18 @@ Moving == phase \in {"spring","fling"}
 Pressed == phase \in {"track","drag"}
 
 Init ==
-    /\ phase = "rest" /\ zone = 0 /\ anchor = 0 /\ ~caught /\ ~tap
+    /\ phase = "rest" /\ zone = 0 /\ anchor = 0 /\ caught = FALSE /\ tap = FALSE
     /\ slots = Empty /\ history = <<>>
 
-\* Between gestures restore the starting range [0,64] by clamping to
-\* an empty list at rest first. Catching motion is a separate Down.
-Reset == /\ phase = "rest" /\ Init'
+\* Between gestures use a fresh list at rest with range [0,64].
+\* Catching motion is a separate Down.
+Reset ==
+    /\ phase = "rest"
+    /\ phase' = "rest" /\ zone' = 0 /\ anchor' = 0 /\ caught' = FALSE /\ tap' = FALSE
+    /\ slots' = Empty /\ history' = <<>>
 Down ==
     /\ Moving \/ Count = 0
-    /\ phase' = "track" /\ caught' = Moving /\ ~tap'
+    /\ phase' = "track" /\ caught' = Moving /\ tap' = FALSE
     /\ anchor' = 0 /\ UNCHANGED zone
     /\ slots' = Empty /\ history' = <<Point(0,0)>>
 
@@ -63,14 +66,14 @@ Move(t,y) ==
     /\ phase' = IF phase = "drag" \/ y <= -10 \/ y >= 10 THEN "drag" ELSE "track"
     /\ anchor' = IF phase = "track" /\ phase' = "drag" THEN y ELSE anchor
     /\ zone' = IF phase = "track" THEN 0 ELSE Side(anchor - y)
-    /\ UNCHANGED caught /\ ~tap'
+    /\ UNCHANGED caught /\ tap' = FALSE
 
 Lift(t,cancel) ==
     /\ Pressed /\ t >= history[Count].tick
     /\ tap' = (~cancel /\ phase = "track" /\ (~caught \/ LostCatch))
     /\ LET v == Velocity(t)
        IN phase' = IF zone # 0 THEN "spring"
-                   ELSE IF ~cancel /\ phase = "drag" /\ (v >= 47 \/ v <= -47)
+                   ELSE IF ~cancel /\ phase = "drag" /\ (v * 64 >= 50 * 60 \/ v * 64 <= -50 * 60)
                         THEN "fling" ELSE "rest"
     /\ UNCHANGED <<zone, anchor, caught, slots, history>>
 
@@ -78,7 +81,7 @@ Lift(t,cancel) ==
 \* on the next frame. Shrinking the range under a positive fling does
 \* the same immediately. Growing it past a bottom spring stops it.
 Motion(nextPhase,nextZone) ==
-    /\ phase' = nextPhase /\ zone' = nextZone /\ ~tap'
+    /\ phase' = nextPhase /\ zone' = nextZone /\ tap' = FALSE
     /\ UNCHANGED <<anchor,caught,slots,history>>
 Hit ==
     /\ phase = "fling" /\ anchor - history[Count].pixel = 64

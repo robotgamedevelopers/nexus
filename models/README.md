@@ -484,6 +484,27 @@ What is bound and what is not (Johnny's read of #1338, 2026-12-10): the git inva
 
 What the model abstracts: a repository's grant is one level per repository, where the code's grants are `owner/name`, `owner/*` and `*` patterns, the highest that matches; an ssh identity list holds at most one identity per level; the file's strict reading (refused whole, naming the place) is unit-tested, not modelled.
 
+## FingerScroll.tla and the phone list
+
+`FingerScroll.tla` checks the velocity ring in `src/finger_scroll.cpp`. The physical slots wrap at
+`Count % Cap`. The scan backs up from `(Count - 1) % Cap` across the samples in the last 100 ms.
+`Layout` compares the slots and speed with the tail of an independent append-only gesture history.
+At capacities 3 and 4, writing the successor on wrap breaks that invariant. Forgetting that a
+press caught motion breaks `NoCaughtTap`.
+
+`tests/model/finger_scroll_walk.cpp` writes three seeded walks of 240 events for
+`FingerScrollTrace.tla`. Each records the production eight-slot ring in physical order, its
+sample count and velocity, phase, tap, catch and which side of the range the list is on.
+A tick is 1/64 second. Ages through six ticks fit the velocity window and seven do not.
+Each walk includes simultaneous and stale moves, two wraps, a fling caught by a press,
+a bottom impact, range changes under motion, cancellation and settling. Two faulty walks
+swap slots at wrap or forget a catch. Both must violate `TraceMatches`.
+
+The finite model explores short contacts from rest at the top and a press that catches
+motion without dragging further. The trace uses the same actions with longer, varied contacts.
+It checks the side of a rubber band and selected frame transitions. The continuous curves
+and tuning remain covered by `finger_scroll_unit`.
+
 ## Glide.tla: the sprint board's scrolling
 
 `Glide.tla` models `nexus::GlideScroller` (`src/scroll_glide.h`), which animates the board's scroll for the keys and the mouse wheel. The page's scroll is `pos` in `0..Max`; the band drawn past an end is `over`. The motion is `mode`: `idle`, a `coast` easing to `target` (exponential decay), a `hold` running while an arrow is down, or a `spring` taking the band back to an end (critically damped). Time is frames of `Dts` ticks; a coast or a spring that has not settled by its cap (`CoastTicks`, `SpringTicks`) lands where it was going. The curves are abstracted: each frame moves the page any amount the right way, up to the target, so a curve that overshoots or turns back is caught by the properties. The actions are an arrow pressed (`Press`), its OS repeat (ignored), its release (`Release`; the window losing focus is a release too, as Prax sends a key-up for every held key on resign), another key (`Key(d)`: a page, an end), a notch (`Wheel(d)`), a trackpad's scroll or a press of the pointer (`Interrupt`), the page's own script scrolling (`Page(y)`), the board leaving the screen (`Hide`), and `Frame(dt)`.
