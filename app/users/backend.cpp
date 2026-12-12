@@ -26,11 +26,24 @@ namespace {
 
 class PosixFsOps final : public FsOps {
 public:
+    static bool clean_nofollow_path(const std::string& raw, std::string& out) {
+        if (raw.empty() || raw.find('\0') != std::string::npos) return false;
+        out = detail::trim_slashes(raw);
+        if (out.empty() || out == "/") return false;
+        const std::size_t slash = out.find_last_of('/');
+        const std::string_view base = (slash == std::string::npos)
+            ? std::string_view(out)
+            : std::string_view(out).substr(slash + 1);
+        return !base.empty() && base != "." && base != "..";
+    }
+
     FsStat lstat_path(const std::string& path) const override {
         FsStat out;
 #if !defined(_WIN32)
+        std::string clean;
+        if (!clean_nofollow_path(path, clean)) return out;
         struct stat st {};
-        if (::lstat(path.c_str(), &st) != 0) return out;
+        if (::lstat(clean.c_str(), &st) != 0) return out;
         out.exists = true;
         out.is_symlink = S_ISLNK(st.st_mode);
         out.is_dir = S_ISDIR(st.st_mode);
@@ -47,11 +60,12 @@ public:
     Status ensure_dir_0700(const std::string& path, std::uint32_t uid, std::uint32_t gid,
                            bool allow_chown_from_owner, std::uint32_t owner_uid) override {
 #if !defined(_WIN32)
-        if (path.empty() || path[0] != '/') {
-            return {false, "invalid_path", "path must be absolute: " + path};
+        std::string clean;
+        if (!clean_nofollow_path(path, clean) || clean[0] != '/') {
+            return {false, "invalid_path", "path must be normalized non-root absolute path: " + path};
         }
         struct stat lst {};
-        if (::lstat(path.c_str(), &lst) == 0) {
+        if (::lstat(clean.c_str(), &lst) == 0) {
             if (S_ISLNK(lst.st_mode)) {
                 return {false, "symlink_refused", "refusing symlinked directory (O_NOFOLLOW): " + path};
             }
@@ -59,14 +73,14 @@ public:
                 return {false, "not_directory", "path exists and is not a directory: " + path};
             }
         } else if (errno == ENOENT) {
-            if (::mkdir(path.c_str(), 0700) != 0 && errno != EEXIST) {
-                return {false, "mkdir_failed", "mkdir " + path + ": " + std::strerror(errno)};
+            if (::mkdir(clean.c_str(), 0700) != 0 && errno != EEXIST) {
+                return {false, "mkdir_failed", "mkdir " + clean + ": " + std::strerror(errno)};
             }
         } else {
-            return {false, "lstat_failed", "lstat " + path + ": " + std::strerror(errno)};
+            return {false, "lstat_failed", "lstat " + clean + ": " + std::strerror(errno)};
         }
 
-        const int fd = ::open(path.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+        const int fd = ::open(clean.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
         if (fd < 0) {
             return {false, "open_nofollow_failed",
                     "open O_NOFOLLOW|O_DIRECTORY " + path + ": " + std::strerror(errno)};
@@ -218,10 +232,18 @@ public:
             return {true, {}, {}};
         };
 
-        const int root_fd = ::open(path.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+        std::string clean;
+        if (!clean_nofollow_path(path, clean) || clean[0] != '/') {
+            return {false, "invalid_path", "path must be normalized non-root absolute path: " + path};
+        }
+        struct stat root_lst {};
+        if (::lstat(clean.c_str(), &root_lst) == 0 && S_ISLNK(root_lst.st_mode)) {
+            return {false, "symlink_refused", "refusing symlinked directory (O_NOFOLLOW): " + path};
+        }
+        const int root_fd = ::open(clean.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
         if (root_fd < 0) {
             return {false, "open_nofollow_failed",
-                    "open O_NOFOLLOW|O_DIRECTORY " + path + ": " + std::strerror(errno)};
+                    "open O_NOFOLLOW|O_DIRECTORY " + clean + ": " + std::strerror(errno)};
         }
         Status ws = walk_fd(walk_fd, root_fd, path, 0);
         ::close(root_fd);
