@@ -1584,6 +1584,9 @@ void Supervisor::endSlow(const std::string& why, Millis now) {
     problem("slow", why);
     ending_ = why;
     slowEnded_ = true;
+    // The turn it cuts had erred (or was slow): its done would have owed a recovery (close), and the cut takes that
+    // done's place, so it is owed here; the slow end itself owes none (models/Supervisor.tla SlowEnd).
+    if ((turnErrored_ && turnErrorRecovers_) || turnSlow_) owe(phase_ == Phase::Working, now);
     if (state_.openTurn != 0) {
         cutOpen();
     }

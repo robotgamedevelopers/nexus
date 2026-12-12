@@ -329,8 +329,11 @@ End(x) == QuietEnd(Abandon(x))
 \* (slow; ExitedWith), so a slow start never reaches the hold: what waits starts another driver (Supervisor::endSlow).
 \* slows counts the slow starts since the last hello, for the bound below.
 SlowEnd(x) ==
-    LET y == [Fx(Flush(x), E("N", 0, 0)) EXCEPT !.slow = TRUE, !.refusing = FALSE,
-                                                !.slows = IF x.phase = "starting" THEN @ + 1 ELSE @]
+    LET y0 == [Fx(Flush(x), E("N", 0, 0)) EXCEPT !.slow = TRUE, !.refusing = FALSE,
+                                                 !.slows = IF x.phase = "starting" THEN @ + 1 ELSE @]
+        \* The turn it cuts had erred, or was slow: its done would have owed a recovery (Close), and the cut takes
+        \* that done's place, so the recovery is owed here; the slow end itself owes none.
+        y == IF (x.errored /\ ~x.lerr /\ (~x.thr \/ OwesThrottle)) \/ x.slowerr THEN Owe(y0, x.phase = "working") ELSE y0
     IN QuietEnd(IF y.open # 0 THEN CutOpen(y) ELSE y)
 \* The step a deadline takes: SlowEnd. The witness WSupSlowRed puts in SlowAsFailure, the code before 2026-12-12,
 \* which ended a slow driver as a failed one (End: crashed, red, a failed start); SlowAddsNoRed must reject it.
