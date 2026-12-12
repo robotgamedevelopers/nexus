@@ -1634,7 +1634,8 @@ export class Driver {
             // Nothing held (none woke, or the harness started again since): a wake's prompt is the turn's prompt.
             this.syncBusy();
             this.record('send', { turn });
-            this.jobSweeper.kick(); // The sweep writes a ledger request synchronously. Record the turn first.
+            // The sweep writes its own bus-send, so record the turn before it asks the ledger.
+            this.jobSweeper.kick();
             this.enqueue(() => this.begin(t));
             return;
         }

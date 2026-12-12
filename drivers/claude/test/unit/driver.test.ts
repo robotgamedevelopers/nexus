@@ -2009,10 +2009,13 @@ void test('nexus_own and nexus_duty ask the server, as the last turn, once it ke
     // the trace check's cap (tests/model/tlc.cmake, tlc_claude_driver_trace_unit).
     driver.feed(line({kind: 'bus-result', nonce: second.nonce, receipt: 'Off duty: reading.', error: ''}));
     assert.equal((await duty).receipt, 'Off duty: reading.');
-    host.harness.emit(init(S));
     host.harness.emit(result(S));
     await settle();
     answerSweep('result');
+    assert.deepEqual(host.trace.records.map(r => r['op']), [
+        'init', 'checked', 'server', 'send', 'bus-send', 'apply', 'push', 'take', 'bus-send', 'bus-send',
+        'result', 'bus-send',
+    ]);
 });
 
 void test('nexus_own and nexus_duty check their fields before asking', async () => {
