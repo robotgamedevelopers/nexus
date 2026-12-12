@@ -183,6 +183,7 @@ bool split_remote_url(const std::string& url, std::string& host, std::string& pa
         const std::size_t slash = url.find('/', scheme_end);
         if (slash == std::string::npos) return false;
         authority = url.substr(scheme_end, slash - scheme_end);
+        if (authority.find_first_of("?#\\") != std::string::npos) return false;
         path = url.substr(slash + 1);
         const std::size_t at = authority.rfind('@');
         if (at != std::string::npos) authority.erase(0, at + 1);
@@ -200,7 +201,7 @@ bool split_remote_url(const std::string& url, std::string& host, std::string& pa
         const std::size_t colon = url.find(':');
         if (colon == std::string::npos) return false;
         authority = url.substr(0, colon);
-        if (authority.find('/') != std::string::npos) return false;
+        if (authority.find_first_of("/?#\\") != std::string::npos) return false;
         path = url.substr(colon + 1);
         const std::size_t at = authority.rfind('@');
         if (at != std::string::npos) authority.erase(0, at + 1);
@@ -543,8 +544,23 @@ Status GitEngine::identity_runner(const CallerIdentity& caller, const DomainDeci
 
 Status GitEngine::clone(const CallerIdentity& caller, const CloneRequest& req, CloneResult& out) {
     out = CloneResult{};
-    if (!is_absolute_executable_path(req.dest_dir) || !is_safe_remote_url(req.remote_url)) {
-        return Status{Code::invalid, 0, "git clone: valid remote_url and absolute dest_dir are required"};
+    if (!is_absolute_executable_path(req.dest_dir) || has_dotdot_component(req.dest_dir) ||
+        !is_safe_remote_url(req.remote_url)) {
+        return Status{Code::invalid, 0, "git clone: valid remote_url and clean absolute dest_dir are required"};
+    }
+    if (!req.bundle_uri.empty()) {
+        std::string bhost;
+        std::string bpath;
+        bool bhost_ok = false;
+        if (req.bundle_uri.compare(0, 8, "https://") == 0 && is_safe_remote_url(req.bundle_uri) &&
+            split_remote_url(req.bundle_uri, bhost, bpath)) {
+            for (const std::string& allowed : policy_.allowed_hosts) {
+                if (lower_ascii(allowed) == bhost) bhost_ok = true;
+            }
+        }
+        if (!bhost_ok) {
+            return Status{Code::invalid, 0, "git clone: bundle_uri must be an https:// URL on an allowed host"};
+        }
     }
     RepoRef repo;
     Status rr = resolve_target_repo(*this, audit_, caller.principal, "clone", req.remote_url, req.repo, repo);
@@ -553,7 +569,7 @@ Status GitEngine::clone(const CallerIdentity& caller, const CloneRequest& req, C
     Status ds = authorize_domain(caller, repo, req.mirror_reference_path, dec);
     if (!ds.ok()) return ds;
 
-    std::vector<std::string> args = {"clone", "--quiet"};
+    std::vector<std::string> args = {"-c", "protocol.ext.allow=never", "clone", "--quiet"};
     std::vector<std::string> ro;
     if (!req.mirror_reference_path.empty()) {
         args.push_back("--reference-if-able");
@@ -677,10 +693,12 @@ Status GitEngine::checkout_branch(const CallerIdentity& caller, const std::strin
 Status GitEngine::create_worktree(const CallerIdentity& caller, const std::string& repo_dir,
                                   const std::string& worktree_dir, const std::string& branch,
                                   const std::string& base_ref, const std::string& ro_mirror) {
-    if (!is_absolute_executable_path(worktree_dir) || !is_safe_git_ref(branch) || !is_safe_git_ref(base_ref)) {
-        return Status{Code::invalid, 0, "git worktree add: invalid worktree_dir or ref"};
+    if (!is_absolute_executable_path(repo_dir) || has_dotdot_component(repo_dir) ||
+        !is_absolute_executable_path(worktree_dir) || has_dotdot_component(worktree_dir) ||
+        !is_safe_git_ref(branch) || !is_safe_git_ref(base_ref)) {
+        return Status{Code::invalid, 0, "git worktree add: invalid repo_dir, worktree_dir, or ref"};
     }
-    std::vector<std::string> args = {"-C", repo_dir, "worktree", "add", "--quiet", "-B", branch, worktree_dir, base_ref};
+    std::vector<std::string> args = {"-C", repo_dir, "worktree", "add", "--quiet", "-B", branch, "--", worktree_dir, base_ref};
     std::vector<std::string> ro;
     if (!ro_mirror.empty()) ro.push_back(ro_mirror);
     CommandResult cr;
@@ -689,8 +707,12 @@ Status GitEngine::create_worktree(const CallerIdentity& caller, const std::strin
 
 Status GitEngine::remove_worktree(const CallerIdentity& caller, const std::string& repo_dir,
                                   const std::string& worktree_dir) {
+    if (!is_absolute_executable_path(repo_dir) || has_dotdot_component(repo_dir) ||
+        !is_absolute_executable_path(worktree_dir) || has_dotdot_component(worktree_dir)) {
+        return Status{Code::invalid, 0, "git worktree remove: clean absolute repo_dir and worktree_dir are required"};
+    }
     CommandResult cr;
-    return run_git(caller, "worktree-rm", {}, {"-C", repo_dir, "worktree", "remove", "--force", worktree_dir},
+    return run_git(caller, "worktree-rm", {}, {"-C", repo_dir, "worktree", "remove", "--force", "--", worktree_dir},
                    {repo_dir, worktree_dir}, {}, nullptr, {}, false, cr);
 }
 
