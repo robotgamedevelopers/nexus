@@ -662,6 +662,45 @@ void venvSwap() {
     fs::remove_all(root, ec);
 }
 
+// After the swap the venv names no venv.new where it matters: each console script's #! line, the activate scripts and
+// pyvenv.cfg's `command` are rewritten to the final path before the swap; a symlink and a binary are left alone.
+void venvRewrite() {
+    namespace fs = std::filesystem;
+    const fs::path root = fs::temp_directory_path() / ("setup_test_venvrewrite." + std::to_string(::getpid()));
+    std::error_code ec;
+    fs::remove_all(root, ec);
+    const std::string live = (root / "venv").string(), fresh = live + kVenvFreshSuffix;
+    const auto put = [](const std::string& path, const std::string& text) {
+        fs::create_directories(fs::path(path).parent_path());
+        std::ofstream out(path, std::ios::binary | std::ios::trunc);
+        out << text;
+    };
+    const auto get = [](const std::string& path) {
+        std::ifstream in(path, std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+    };
+    put(fresh + "/bin/pip", "#!" + fresh + "/bin/python3\nimport sys\n");
+    fs::permissions(fresh + "/bin/pip", fs::perms::owner_all);
+    put(fresh + "/bin/activate", "VIRTUAL_ENV='" + fresh + "'\nexport PATH=\"" + fresh + "/bin:$PATH\"\n");
+    put(fresh + "/pyvenv.cfg", "home = /usr/bin\ncommand = /usr/bin/python3 -m venv " + fresh + "\n");
+    const std::string binary = std::string("\x7f" "ELF\0", 5) + fresh;
+    put(fresh + "/bin/native", binary);
+    fs::create_symlink("/usr/bin/python3", fresh + "/bin/python", ec);
+    std::string why;
+    CHECK(rewriteVenvPaths(fresh, live, &why));
+    CHECK(replaceDir(fresh, live, &why));
+    CHECK(get(live + "/bin/pip") == "#!" + live + "/bin/python3\nimport sys\n");
+    CHECK((fs::status(live + "/bin/pip").permissions() & fs::perms::owner_exec) != fs::perms::none);
+    CHECK(get(live + "/bin/activate") == "VIRTUAL_ENV='" + live + "'\nexport PATH=\"" + live + "/bin:$PATH\"\n");
+    CHECK(get(live + "/pyvenv.cfg") == "home = /usr/bin\ncommand = /usr/bin/python3 -m venv " + live + "\n");
+    CHECK(get(live + "/bin/native") == binary);
+    CHECK(fs::read_symlink(live + "/bin/python", ec) == "/usr/bin/python3");
+    // No text file that matters names venv.new.
+    for (const std::string& file : {live + "/bin/pip", live + "/bin/activate", live + "/pyvenv.cfg"})
+        CHECK(get(file).find(kVenvFreshSuffix) == std::string::npos);
+    fs::remove_all(root, ec);
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -679,8 +718,9 @@ int main(int argc, char** argv) {
     else if (group == "python") python();
     else if (group == "venvlock") venvLock();
     else if (group == "venvswap") venvSwap();
+    else if (group == "venvrewrite") venvRewrite();
     else {
-        std::fprintf(stderr, "usage: setup_test record|drivers|claude|ctest|tree|usage|name|wsl1|desktop|kde|python|venvlock|venvswap\n");
+        std::fprintf(stderr, "usage: setup_test record|drivers|claude|ctest|tree|usage|name|wsl1|desktop|kde|python|venvlock|venvswap|venvrewrite\n");
         return 2;
     }
     if (failures) std::fprintf(stderr, "%d failure(s)\n", failures);
