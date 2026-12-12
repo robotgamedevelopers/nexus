@@ -8683,15 +8683,23 @@ void lostDrawsTheOutlineNotTheIdleSquare() {
         if (ring != kPrLayoutNodeNone) {
             const auto r = h.bounds(ring);
             CHECK(near(r.left, lost.left) && near(r.right, lost.right) && near(r.top, lost.top) && near(r.bottom, lost.bottom));
-            // Only the stroke changed. The painter must redraw even when geometry and ink are unchanged.
-            const auto before = prLayoutNodeContent(h.tree, ring).revision;
-            h.view.windowApp.surface.ui.cursor_lost_outline_width = zoom ? 1.5f : 1.f;
-            h.frame();
-            const auto after = prLayoutNodeFirstChild(h.tree, cell());
-            CHECK(after != kPrLayoutNodeNone && prLayoutNodeContent(h.tree, after).revision != before);
         }
         CHECK(!h.view.breathing);
     }
+    // Keep the cell, ink and zoom fixed. Editing the width must redraw the painter, and restoring the
+    // old 1.5 pt stroke must recover exactly the shipped pixels.
+    OffscreenFrame shot(h.view, h.fonts, h.extent, 2, false);
+    shot.frame();
+    shot.frame();
+    const auto original = transcriptRows(shot, h.view, h.extent);
+    CHECK(!original.empty());
+    h.view.windowApp.surface.ui.cursor_lost_outline_width = 1.f;
+    shot.frame();
+    const auto narrow = transcriptRows(shot, h.view, h.extent);
+    CHECK(!narrow.empty() && narrow != original);
+    h.view.windowApp.surface.ui.cursor_lost_outline_width = 1.5f;
+    shot.frame();
+    CHECK(transcriptRows(shot, h.view, h.extent) == original);
 }
 
 // Still frames across every change of state: the cursor is drawn on every frame (never a frame without it), and once
