@@ -910,6 +910,37 @@ BrokerInfraResult handle_github(const CallerContext& caller, const JsonValue& ar
                              dec.capability, repo, gh_args[0], dec.domain, dec.key_names};
 }
 
+// The public shape of one `nova-secrets seat list` line: "<seat> file=yes|no rule=yes|no", the seat as nova-secrets
+// names one (letters, digits, - and _). Anything else is dropped; "None." when nothing is left.
+static std::string seat_list_public_lines(const std::string& raw) {
+    std::string public_text;
+    std::size_t pos = 0;
+    while (pos < raw.size()) {
+        std::size_t end = raw.find('\n', pos);
+        if (end == std::string::npos) end = raw.size();
+        const std::string line = raw.substr(pos, end - pos);
+        pos = end + 1;
+        const std::size_t sp = line.find(' ');
+        if (sp == 0 || sp == std::string::npos || sp > 64) continue;
+        bool seat_ok = true;
+        for (std::size_t i = 0; i < sp; ++i) {
+            const char c = line[i];
+            if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_')) {
+                seat_ok = false;
+                break;
+            }
+        }
+        const std::string rest = line.substr(sp);
+        if (!seat_ok || (rest != " file=yes rule=yes" && rest != " file=yes rule=no" && rest != " file=no rule=yes" &&
+                         rest != " file=no rule=no")) {
+            continue;
+        }
+        if (!public_text.empty()) public_text.push_back('\n');
+        public_text += line;
+    }
+    return public_text.empty() ? "None." : public_text;
+}
+
 BrokerInfraResult handle_secrets(const CallerContext& caller, const JsonValue& args, const PolicyEvaluator& policy,
                                  const BrokerDirectory& dir, ProcessRunner& runner,
                                  const std::vector<std::string>& inherited_env, VaultPromptHost* vault_prompt,
@@ -1080,6 +1111,17 @@ BrokerInfraResult handle_secrets(const CallerContext& caller, const JsonValue& a
     }
     spec.env = clean_nova_bridge_env(inherited_env, caller);
     const CommandOutput out = runner.run(spec, 60, {});
+    if (action == "seat list") {
+        // Vault audit L1: every AI may list seats, children too, so nova-secrets' own words (store paths, recovery
+        // instructions, stderr) never cross, as in v1 (tools/secrets/mcp.go): a fixed error, or only the lines of the
+        // fixed shape "<seat> file=yes|no rule=yes|no", or "None.".
+        if (!out.spawn_error.empty() || out.timed_out || out.exit_code != 0) {
+            return BrokerInfraResult{false, false, "nexus_secrets seat list: vault operation failed", dec.capability,
+                                     target, action, dec.domain, {}};
+        }
+        return BrokerInfraResult{true, false, seat_list_public_lines(out.stdout_text), dec.capability, target, action,
+                                 dec.domain, {}};
+    }
     if (!out.spawn_error.empty()) {
         return BrokerInfraResult{false, false, "SECRETS BRIDGE ERROR: " + out.spawn_error, dec.capability, target, action, dec.domain, {}};
     }

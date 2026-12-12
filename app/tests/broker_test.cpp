@@ -1155,8 +1155,12 @@ void test_spot5_host_nova_bridge_real_mock_executables() {
     admin_emma.is_admin = true;
     admin_emma.session_id = "sess-spot5-adm";
     const std::string sec_out = extract_text(
-        call_tool_json(srv, admin_emma, 1, "nexus_secrets", R"({"action":"seat list"})"), is_err);
-    CHECK(!is_err && sec_out.find("BIN=nova-secrets AI=emma LEAK= ARGS=seat list") != std::string::npos);
+        call_tool_json(srv, admin_emma, 1, "nexus_secrets", R"({"action":"seat add","seat":"ada","publicKey":"age1ada"})"), is_err);
+    CHECK(!is_err && sec_out.find("BIN=nova-secrets AI=emma LEAK= ARGS=seat add ada age1ada") != std::string::npos);
+    // seat list answers only its fixed shape (vault audit L1): the mock's line is not one, so "None.".
+    const std::string seat_list_out = extract_text(
+        call_tool_json(srv, admin_emma, 2, "nexus_secrets", R"({"action":"seat list"})"), is_err);
+    CHECK(!is_err && seat_list_out == "None.");
 
     for (const auto& b : binaries) ::unlink((bin_dir + "/" + b).c_str());
     ::rmdir(bin_dir.c_str());
