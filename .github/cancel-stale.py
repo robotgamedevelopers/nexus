@@ -144,6 +144,7 @@ def post(api, run, how, why, out=print):
     except urllib.error.HTTPError as e:
         if e.code == 409:
             out(f"skipped {line}: {how} answered {e.code} {e.reason}")
+            e.close()
             return False
         raise
     out(f"{how}led {line}: {why}" if how == "cancel" else f"force-cancelled {line}: {why}")

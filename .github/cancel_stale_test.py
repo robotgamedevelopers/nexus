@@ -182,6 +182,38 @@ class Sequence(unittest.TestCase):
         self.assertEqual({by_id[i]["event"] for i in posted}, {"pull_request"})
 
 
+class Push(unittest.TestCase):
+    """v2's push sweep, kept as it was: queued v2 push runs on an ancestor of the pushed commit get a plain cancel."""
+
+    def test_only_queued_v2_push_runs_on_ancestors(self):
+        runs = everything()
+        push = sorted((r for r in runs if r["event"] == "push"), key=lambda r: r["id"])
+        self.assertTrue(len(push) >= 3 and all(r["head_branch"] == "v2" for r in push))
+        pushed = push[-1]["head_sha"]  # the recorded runs are all on one commit: make two older and one diverged
+        push[0]["head_sha"] = "f" * 40  # not an ancestor: left alone
+        push[1]["head_sha"], push[2]["head_sha"] = "a" * 40, "b" * 40
+        for r in runs:  # a pull request's queued run on v2 as its head branch is never a push run
+            if r["event"] == "pull_request" and r["status"] == "queued":
+                r["head_branch"] = "v2"
+                break
+
+        class V2(FakeApi):
+            def call(self, method, path, query=None):
+                if path.startswith("compare/"):
+                    old = path[len("compare/"):].split("...")[0]
+                    return {"status": "diverged" if old == "f" * 40 else "ahead"}
+                return FakeApi.call(self, method, path, query)
+        want = {r["id"] for r in push if r["status"] == "queued" and r["head_sha"] not in (pushed, "f" * 40)}
+        api = V2(runs)
+        import contextlib
+        with contextlib.redirect_stdout(io.StringIO()):
+            cs.push(api, pushed)
+        posted = {i: how for i, how in api.posts}
+        self.assertEqual(set(posted), want)
+        self.assertEqual(len(want), 2)
+        self.assertEqual(set(posted.values()), {"cancel"})
+
+
 class Api(unittest.TestCase):
     def test_calls_are_paced(self):
         now, slept = [100.0], []
