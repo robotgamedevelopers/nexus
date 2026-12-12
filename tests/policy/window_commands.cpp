@@ -97,6 +97,8 @@ int main() {
             const auto p = plan(host, key, name + " extra");
             CHECK(!sent(p) && quiet(p));
             if (name == "/help") CHECK(p.delivery == Delivery::Help);
+            else if (name == "/secrets")
+                CHECK(p.delivery == Delivery::Vault && p.service == "show" && p.text == "extra" && p.notices.empty());
             else if (name == "/stop") CHECK(p.delivery == Delivery::Stop);
             else if (name == "/new") CHECK(p.delivery == Delivery::NewSession && p.text && *p.text == "extra");
             else CHECK(p.delivery == Delivery::None && p.notices.size() == 1 && p.notices.front().size() < 120 &&

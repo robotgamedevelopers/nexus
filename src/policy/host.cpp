@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <memory>
+#include <sstream>
 #include <string_view>
 
 #include "pr/json.h"
@@ -39,6 +40,33 @@ bool sendKey(const char* intent) {
     const std::string_view key(intent);
     return key == "Enter" || key == "Command+Enter" || key == "Command+Shift+Enter";
 }
+// Only the person can name a vault entry. Keep malformed arguments (e.g. a pasted value) out of policy,
+// and bind a page request to the exact words typed. No policy result supplies a name or value.
+struct VaultInput {
+    bool present = false;
+    std::string first, second;
+
+    bool read(const std::string& draft) {
+        const auto start = draft.find_first_not_of(" \t\r\n\v\f");
+        if (start == draft.npos || draft.compare(start, 8, "/secrets") != 0) return true;
+        std::istringstream words(draft);
+        std::string verb, extra;
+        words >> verb;
+        if (verb != "/secrets") return true;
+        present = true;
+        words >> first >> second;
+        if (words >> extra || (!second.empty() && first != "set")) return false;
+        const auto& name = second.empty() ? first : second;
+        return name.empty() || (name.size() <= 128 && (name.front() < '0' || name.front() > '9') &&
+            name.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_") == name.npos);
+    }
+
+    bool allows(std::string_view op) const {
+        return (op == "vault_names" && first.empty()) ||
+               (op == "vault_show" && !first.empty() && first != "set" && second.empty()) ||
+               (op == "vault_set" && first == "set" && !second.empty());
+    }
+};
 PrStringView pr(std::string_view s) { return {s.data(), s.size()}; }
 void strings(PrJsonWriter* w, const char* key, const std::vector<std::string>& values) {
     prJsonWriterKey(w, pr(key));
@@ -133,6 +161,12 @@ std::string packagedBundle(const char* side, std::string& why) {
 
 bool messagePlan(Host& host, const std::string& path, bool client, const char* intent,
     const MessageState& state, MessagePlan& out, std::string& why) {
+    VaultInput vault;
+    if (client && !vault.read(state.text)) {
+        out = {};
+        out.delivery = Delivery::VaultUsage;
+        return true;
+    }
     std::unique_ptr<PrJsonWriter, decltype(&prJsonWriterDestroy)> w(prJsonWriterCreate(), prJsonWriterDestroy);
     prJsonWriterBeginObject(w.get());
     auto field = [&](const char* name, std::string_view value) {
@@ -249,6 +283,21 @@ bool messagePlan(Host& host, const std::string& path, bool client, const char* i
     if (!prJsonParse(d, pr(answer), nullptr) || prJsonKind(d, 0) != PrJsonKind_Array || prJsonCount(d, 0) > (client ? 128u : 16u)) {
         why = client ? "return a list of up to 128 window commands" : "return a list of up to 16 commands";
         return false;
+    }
+    if (vault.present) {
+        // An older bundle may answer with a notice or even a send. Never let a vault command become a prompt.
+        out = {};
+        out.delivery = Delivery::VaultUsage;
+        if (sendKey(intent) && prJsonCount(d, 0) == 1) {
+            const auto item = prJsonElement(d, 0, 0);
+            const auto op = prJsonString(d, prJsonMember(d, item, pr("op")));
+            if (op.data && prJsonCount(d, item) == 1 && vault.allows({op.data, op.size})) {
+                out.delivery = Delivery::Vault;
+                out.service = std::string_view(op.data, op.size).substr(std::string_view("vault_").size());
+                if (!vault.first.empty()) out.text = vault.second.empty() ? vault.first : vault.second;
+            }
+        }
+        return true;
     }
     MessagePlan plan;
     for (uint32_t i = 0; i < prJsonCount(d, 0); ++i) {

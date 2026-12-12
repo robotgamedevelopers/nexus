@@ -1300,6 +1300,17 @@ def handle(event, state, config):
         if state["key"] in _PROMPT_SEND_KEYS and _slash_command(state["text"], config):
             state = dict(state)
             state["key"] = "Enter"
+        # A vault operation opens a local page. The host binds its name from the person's draft, never from
+        # the policy reply. A fork can return vault_usage instead to show the configured forms.
+        words = state["text"].split()
+        if state["key"] == "Enter" and words[:1] == ["/secrets"]:
+            if len(words) == 1:
+                return [{"op": "vault_names"}]
+            if len(words) == 2 and words[1] != "set":
+                return [{"op": "vault_show"}]
+            if len(words) == 3 and words[1] == "set":
+                return [{"op": "vault_set"}]
+            return [{"op": "vault_usage"}]
         # Words after a window command do the obvious thing where there is one (/help anything opens help, /stop
         # anything stops), and otherwise one short line says what is wrong with them; a window command is never sent
         # (Glenn, 2026-12-01: "Please do not show me noise like this", of a generic line saying it was not sent).

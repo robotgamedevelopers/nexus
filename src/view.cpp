@@ -6196,25 +6196,6 @@ struct Builder {
     void promptKey(std::size_t active, const char* key) {
         const Tab& tab = model.tab(active);
         if (!tab.draft.empty() || !tab.held.empty()) view.followEndTab = tab.id;
-        std::istringstream words(tab.draft);
-        std::string verb;
-        words >> verb;
-        if (verb == "/secrets") {
-            std::string arg, name, extra;
-            words >> arg;
-            const std::string action = arg.empty() ? "names" : arg == "set" ? "set" : "show";
-            if (action == "set") words >> name;
-            else name = arg;
-            if (words >> extra || (action != "names" && (name.empty() || name.size() > 128 ||
-                name.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_") != name.npos ||
-                (name.front() >= '0' && name.front() <= '9')))) {
-                view.problem = look.words.secrets_usage;
-                return;
-            }
-            if (view.secrets && view.secrets->openVault(action, name)) model.set_draft(active, {});
-            else view.problem = look.words.secrets_needs_account;
-            return;
-        }
         const bool logout = tab.draft == "/logout";
         const auto first = tab.draft.find_first_not_of(" \t\r\n");
         policy::MessagePlan plan;
@@ -6234,6 +6215,15 @@ struct Builder {
         if (!policy::messagePlan(*view.application, {}, true, key, state, plan, why) ||
                 (plan.text && plan.text->size() > kPromptBytes)) {
             view.problem = uiFormat(look.words.prompt_failure, {{"reason", why.empty() ? look.words.prompt_limit : why}});
+            return;
+        }
+        if (plan.delivery == policy::Delivery::VaultUsage) {
+            view.problem = look.words.secrets_usage;
+            return;
+        }
+        if (plan.delivery == policy::Delivery::Vault) {
+            if (view.secrets && view.secrets->openVault(plan.service, plan.text.value_or(""))) model.set_draft(active, {});
+            else view.problem = look.words.secrets_needs_account;
             return;
         }
         if (plan.nudge && model.tab(active).kind == TabKind::AI) {
