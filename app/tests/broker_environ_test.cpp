@@ -12,6 +12,7 @@
 #include <vector>
 
 #if defined(__linux__)
+#include <cerrno>
 #include <fcntl.h>
 #include <signal.h>
 #include <sys/wait.h>
@@ -78,8 +79,11 @@ int main(int argc, char** argv) {
     {
         const std::string path = "/proc/" + std::to_string(pid) + "/environ";
         const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
-        if (fd < 0) {
-            std::fprintf(stderr, "FAIL: cannot open %s\n", path.c_str());
+        if (fd < 0 && (errno == EACCES || errno == EPERM)) {
+            // A non-dumpable broker (PR_SET_DUMPABLE 0) shows its environ to root only: nothing for us to read.
+            std::printf("%s is closed to this user (errno %d): the values are not readable\n", path.c_str(), errno);
+        } else if (fd < 0) {
+            std::fprintf(stderr, "FAIL: cannot open %s (errno %d)\n", path.c_str(), errno);
             ++fails;
         } else {
             ssize_t n;
