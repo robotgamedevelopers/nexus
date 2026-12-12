@@ -242,6 +242,8 @@ public:
     [[nodiscard]] Status head_sha(const CallerIdentity& caller, const std::string& repo_dir, std::string& out_sha40);
     [[nodiscard]] Status diff_names(const CallerIdentity& caller, const std::string& repo_dir, const std::string& base_ref,
                       const std::string& head_ref, std::vector<std::string>& out_files);
+    [[nodiscard]] Status diff(const CallerIdentity& caller, const std::string& repo_dir, const std::string& base_ref,
+                      const std::string& head_ref, std::string& out_patch);
     [[nodiscard]] Status dirty_files(const CallerIdentity& caller, const std::string& repo_dir, std::vector<std::string>& out_files);
 
 private:
@@ -257,6 +259,7 @@ private:
                        std::vector<std::string>& extra_ro_paths) const;
     Status identity_runner(const CallerIdentity& caller, const DomainDecision* decision, const std::string& remote_url,
                            CommitIdentityRunner& out) const;
+    Status verify_safe_repo_config(const CallerIdentity& caller, const std::string& repo_dir) const;
     Status workspace_objects_dir(const CallerIdentity& caller, const std::string& repo_dir, std::string& out_dir);
     Status list_remote_heads(const CallerIdentity& caller, const PushRequest& req, const DomainDecision& decision,
                              const std::string& scratch_git_dir,

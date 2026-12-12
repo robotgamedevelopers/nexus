@@ -310,6 +310,434 @@ Status check_push_guard_dir(const std::string& guard_dir, std::string& out_hooks
 }
 #endif
 
+
+bool is_forbidden_local_git_config_key(const std::string& section, const std::string& key) {
+    if (section == "filter" || section == "include" || section == "includeif" ||
+        section == "sendemail" || section == "alias") {
+        return true;
+    }
+    if (section == "diff") {
+        return key == "external" || key == "textconv" || key == "command";
+    }
+    if (section == "merge") {
+        return key == "driver";
+    }
+    if (section == "core") {
+        return key == "sshcommand" || key == "fsmonitor" || key == "hookspath" ||
+               key == "pager" || key == "editor" || key == "askpass" || key == "gitproxy";
+    }
+    if (section == "gpg") {
+        return key == "program";
+    }
+    if (section == "credential") {
+        return key == "helper";
+    }
+    if (section == "sequence") {
+        return key == "editor";
+    }
+    if (section == "remote") {
+        return key == "uploadpack" || key == "receivepack";
+    }
+    if (section == "uploadpack") {
+        return key == "packobjectshook";
+    }
+    return false;
+}
+
+bool read_bounded_regular_file(const std::filesystem::path& path, std::size_t max_bytes,
+                               std::string& out_bytes, std::string& out_reason) {
+    namespace fs = std::filesystem;
+    out_bytes.clear();
+    std::error_code ec;
+    const fs::file_status lst = fs::symlink_status(path, ec);
+    if (ec) {
+        out_reason = "cannot stat " + path.string();
+        return false;
+    }
+    if (!fs::exists(lst)) {
+        out_reason = "missing " + path.string();
+        return false;
+    }
+    if (!fs::is_regular_file(path, ec) || ec) {
+        out_reason = "not a regular file: " + path.string();
+        return false;
+    }
+    const auto sz = fs::file_size(path, ec);
+    if (ec || sz > max_bytes) {
+        out_reason = "file too large or unreadable: " + path.string();
+        return false;
+    }
+    std::ifstream in(path, std::ios::binary);
+    if (!in) {
+        out_reason = "cannot open " + path.string();
+        return false;
+    }
+    out_bytes.resize(static_cast<std::size_t>(sz));
+    if (sz > 0) {
+        in.read(&out_bytes[0], static_cast<std::streamsize>(sz));
+        if (!in || in.gcount() != static_cast<std::streamsize>(sz)) {
+            out_reason = "short read on " + path.string();
+            return false;
+        }
+    }
+    if (out_bytes.find('\0') != std::string::npos) {
+        out_reason = "NUL byte in " + path.string();
+        return false;
+    }
+    return true;
+}
+
+// Strict Git INI config parser (fail-closed): rejects any code-running key or syntax anomaly
+// (including one-line `[core] fsmonitor = ...`, valueless keys, comments, quoted strings,
+// line continuations, and deprecated `[section.subsection]` headers).
+bool check_git_config_bytes(const std::string& bytes, std::string& out_reason) {
+    if (bytes.find('\0') != std::string::npos) {
+        out_reason = "NUL byte in local git config";
+        return false;
+    }
+    std::size_t i = 0;
+    const std::size_t n = bytes.size();
+    if (n >= 3 && static_cast<unsigned char>(bytes[0]) == 0xEF &&
+        static_cast<unsigned char>(bytes[1]) == 0xBB && static_cast<unsigned char>(bytes[2]) == 0xBF) {
+        i = 3;
+    }
+
+    std::string section;
+    while (i < n) {
+        while (i < n && (bytes[i] == ' ' || bytes[i] == '\t' || bytes[i] == '\r' || bytes[i] == '\n')) {
+            ++i;
+        }
+        if (i >= n) break;
+
+        if (bytes[i] == '#' || bytes[i] == ';') {
+            while (i < n && bytes[i] != '\n') ++i;
+            if (i < n) ++i;
+            continue;
+        }
+
+        if (bytes[i] == '[') {
+            ++i;
+            std::string sec_raw;
+            while (i < n) {
+                const unsigned char uc = static_cast<unsigned char>(bytes[i]);
+                if (std::isalnum(uc) || bytes[i] == '.' || bytes[i] == '-') {
+                    sec_raw.push_back(static_cast<char>(std::tolower(uc)));
+                    ++i;
+                } else {
+                    break;
+                }
+            }
+            if (sec_raw.empty()) {
+                out_reason = "malformed git config section header";
+                return false;
+            }
+            while (i < n && (bytes[i] == ' ' || bytes[i] == '\t')) ++i;
+            if (i < n && bytes[i] == '"') {
+                ++i;
+                bool closed = false;
+                while (i < n) {
+                    const char c = bytes[i++];
+                    if (c == '\n' || c == '\r') {
+                        out_reason = "unclosed subsection quote in git config";
+                        return false;
+                    }
+                    if (c == '"') {
+                        closed = true;
+                        break;
+                    }
+                    if (c == '\\') {
+                        if (i >= n || bytes[i] == '\n' || bytes[i] == '\r') {
+                            out_reason = "invalid escape in git config subsection";
+                            return false;
+                        }
+                        ++i;
+                    }
+                }
+                if (!closed) {
+                    out_reason = "unclosed subsection quote in git config";
+                    return false;
+                }
+                while (i < n && (bytes[i] == ' ' || bytes[i] == '\t')) ++i;
+                if (i >= n || bytes[i] != ']') {
+                    out_reason = "malformed git config section header";
+                    return false;
+                }
+                ++i;
+                section = std::move(sec_raw);
+            } else if (i < n && bytes[i] == ']') {
+                ++i;
+                const std::size_t dot = sec_raw.find('.');
+                if (dot != std::string::npos) {
+                    const std::string base = sec_raw.substr(0, dot);
+                    const std::string sub = sec_raw.substr(dot + 1);
+                    if (base.empty() || sub.empty()) {
+                        out_reason = "malformed git config section header";
+                        return false;
+                    }
+                    section = base;
+                } else {
+                    section = std::move(sec_raw);
+                }
+            } else {
+                out_reason = "malformed git config section header";
+                return false;
+            }
+            continue;
+        }
+
+        if (section.empty()) {
+            out_reason = "git config key outside section";
+            return false;
+        }
+        if (!std::isalpha(static_cast<unsigned char>(bytes[i]))) {
+            out_reason = "invalid git config key";
+            return false;
+        }
+        std::string key;
+        while (i < n) {
+            const unsigned char uc = static_cast<unsigned char>(bytes[i]);
+            if (std::isalnum(uc) || bytes[i] == '-') {
+                key.push_back(static_cast<char>(std::tolower(uc)));
+                ++i;
+            } else {
+                break;
+            }
+        }
+        if (is_forbidden_local_git_config_key(section, key)) {
+            out_reason = "forbidden local git config key '" + section + "." + key + "'";
+            return false;
+        }
+
+        while (i < n && (bytes[i] == ' ' || bytes[i] == '\t')) ++i;
+        if (i < n && bytes[i] == '=') {
+            ++i;
+            bool in_quotes = false;
+            while (i < n) {
+                const char c = bytes[i];
+                if (c == '\\') {
+                    if (i + 1 < n && bytes[i + 1] == '\n') {
+                        i += 2;
+                        continue;
+                    }
+                    if (i + 2 < n && bytes[i + 1] == '\r' && bytes[i + 2] == '\n') {
+                        i += 3;
+                        continue;
+                    }
+                    if (i + 1 < n) {
+                        i += 2;
+                        continue;
+                    }
+                    out_reason = "trailing backslash in git config value";
+                    return false;
+                }
+                if (c == '"') {
+                    in_quotes = !in_quotes;
+                    ++i;
+                    continue;
+                }
+                if (!in_quotes && (c == '#' || c == ';')) {
+                    while (i < n && bytes[i] != '\n') ++i;
+                    if (i < n) ++i;
+                    break;
+                }
+                if (c == '\n') {
+                    if (in_quotes) {
+                        out_reason = "unclosed quote in git config value";
+                        return false;
+                    }
+                    ++i;
+                    break;
+                }
+                ++i;
+            }
+            if (in_quotes) {
+                out_reason = "unclosed quote in git config value";
+                return false;
+            }
+        } else if (i < n && (bytes[i] == '#' || bytes[i] == ';')) {
+            while (i < n && bytes[i] != '\n') ++i;
+            if (i < n) ++i;
+        } else if (i < n && bytes[i] == '\r') {
+            ++i;
+            if (i < n && bytes[i] == '\n') ++i;
+        } else if (i < n && bytes[i] == '\n') {
+            ++i;
+        } else if (i >= n) {
+            break;
+        } else {
+            out_reason = "unexpected token after git config key '" + key + "'";
+            return false;
+        }
+    }
+    return true;
+}
+
+std::string trim_ascii_ws(std::string s) {
+    while (!s.empty() && (s.back() == '\n' || s.back() == '\r' || s.back() == ' ' || s.back() == '\t')) {
+        s.pop_back();
+    }
+    std::size_t start = 0;
+    while (start < s.size() && (s[start] == ' ' || s[start] == '\t')) ++start;
+    if (start > 0) s.erase(0, start);
+    return s;
+}
+
+bool resolve_repo_git_dirs(const std::string& repo_dir, std::filesystem::path& out_git_dir,
+                           std::filesystem::path& out_common_dir, std::string& out_reason) {
+    namespace fs = std::filesystem;
+    out_git_dir.clear();
+    out_common_dir.clear();
+    if (repo_dir.empty() || repo_dir.find('\0') != std::string::npos) {
+        out_reason = "invalid repo_dir";
+        return false;
+    }
+    std::error_code ec;
+    const fs::path input_path(repo_dir);
+    if (!fs::is_directory(input_path, ec) || ec) {
+        out_reason = "repo_dir is not a directory";
+        return false;
+    }
+    fs::path abs_repo = fs::weakly_canonical(input_path, ec);
+    if (ec) {
+        ec.clear();
+        abs_repo = fs::absolute(input_path, ec).lexically_normal();
+        if (ec) {
+            out_reason = "cannot resolve repo_dir";
+            return false;
+        }
+    }
+
+    // Check bare repo at abs_repo first (when no .git entry exists).
+    const fs::file_status dotgit_top = fs::symlink_status(abs_repo / ".git", ec);
+    if (!ec && !fs::exists(dotgit_top)) {
+        const fs::file_status head_st = fs::symlink_status(abs_repo / "HEAD", ec);
+        const fs::file_status cfg_st = fs::symlink_status(abs_repo / "config", ec);
+        if (!ec && fs::exists(head_st) && fs::exists(cfg_st)) {
+            out_git_dir = abs_repo;
+        }
+    }
+
+    if (out_git_dir.empty()) {
+        fs::path cur = abs_repo;
+        for (;;) {
+            const fs::path dotgit = cur / ".git";
+            const fs::file_status lst = fs::symlink_status(dotgit, ec);
+            if (ec && ec != std::errc::no_such_file_or_directory) {
+                out_reason = "cannot stat .git";
+                return false;
+            }
+            if (fs::exists(lst)) {
+                if (fs::is_directory(dotgit, ec) && !ec) {
+                    out_git_dir = dotgit;
+                    break;
+                }
+                if (fs::is_regular_file(dotgit, ec) && !ec) {
+                    std::string bytes;
+                    if (!read_bounded_regular_file(dotgit, 64u * 1024u, bytes, out_reason)) return false;
+                    const std::string line = trim_ascii_ws(bytes);
+                    const std::string pfx = "gitdir:";
+                    if (line.size() <= pfx.size() || line.compare(0, pfx.size(), pfx) != 0) {
+                        out_reason = "malformed .git gitdir file";
+                        return false;
+                    }
+                    const std::string target = trim_ascii_ws(line.substr(pfx.size()));
+                    if (target.empty()) {
+                        out_reason = "empty gitdir target";
+                        return false;
+                    }
+                    const fs::path tpath(target);
+                    out_git_dir = tpath.is_absolute() ? tpath.lexically_normal() : (cur / tpath).lexically_normal();
+                    if (!fs::is_directory(out_git_dir, ec) || ec) {
+                        out_reason = "gitdir target is not a directory";
+                        return false;
+                    }
+                    break;
+                }
+                out_reason = ".git is neither a directory nor a regular gitdir file";
+                return false;
+            }
+            const fs::path parent = cur.parent_path();
+            if (parent.empty() || parent == cur) break;
+            cur = parent;
+        }
+    }
+
+    if (out_git_dir.empty()) {
+        out_reason = "not a git repository";
+        return false;
+    }
+
+    const fs::path commondir_file = out_git_dir / "commondir";
+    const fs::file_status cdlst = fs::symlink_status(commondir_file, ec);
+    if (ec && ec != std::errc::no_such_file_or_directory) {
+        out_reason = "cannot stat commondir";
+        return false;
+    }
+    if (fs::exists(cdlst)) {
+        std::string bytes;
+        if (!read_bounded_regular_file(commondir_file, 64u * 1024u, bytes, out_reason)) return false;
+        const std::size_t nl = bytes.find('\n');
+        const std::string target = trim_ascii_ws(nl == std::string::npos ? bytes : bytes.substr(0, nl));
+        if (target.empty()) {
+            out_reason = "empty commondir file";
+            return false;
+        }
+        const fs::path tpath(target);
+        out_common_dir = tpath.is_absolute() ? tpath.lexically_normal()
+                                             : (out_git_dir / tpath).lexically_normal();
+        if (!fs::is_directory(out_common_dir, ec) || ec) {
+            out_reason = "commondir target is not a directory";
+            return false;
+        }
+    } else {
+        out_common_dir = out_git_dir;
+    }
+    return true;
+}
+
+bool inspect_repo_local_git_configs(const std::string& repo_dir, std::string& out_reason) {
+    namespace fs = std::filesystem;
+    fs::path git_dir;
+    fs::path common_dir;
+    if (!resolve_repo_git_dirs(repo_dir, git_dir, common_dir, out_reason)) return false;
+
+    const std::vector<fs::path> candidates = {
+        (common_dir / "config").lexically_normal(),
+        (git_dir / "config").lexically_normal(),
+        (git_dir / "config.worktree").lexically_normal(),
+        (common_dir / "config.worktree").lexically_normal(),
+    };
+    std::vector<fs::path> seen;
+    for (const fs::path& cfg : candidates) {
+        bool dup = false;
+        std::error_code ec;
+        for (const fs::path& prev : seen) {
+            if (cfg == prev) {
+                dup = true;
+                break;
+            }
+            if (fs::exists(cfg, ec) && fs::exists(prev, ec) && fs::equivalent(cfg, prev, ec) && !ec) {
+                dup = true;
+                break;
+            }
+        }
+        if (dup) continue;
+        seen.push_back(cfg);
+
+        const fs::file_status lst = fs::symlink_status(cfg, ec);
+        if (ec && ec != std::errc::no_such_file_or_directory) {
+            out_reason = "cannot stat local git config";
+            return false;
+        }
+        if (!fs::exists(lst)) continue;
+
+        std::string bytes;
+        if (!read_bounded_regular_file(cfg, 4u * 1024u * 1024u, bytes, out_reason)) return false;
+        if (!check_git_config_bytes(bytes, out_reason)) return false;
+    }
+    return true;
+}
+
 }  // namespace
 
 GitEngine::GitEngine(JobManager& jobs, Clock& clock, AuditLog& audit, GitPolicy policy, const Redactor* redactor)
@@ -527,6 +955,12 @@ Status GitEngine::run_git(const CallerIdentity& caller, const std::string& op_na
     argv.emplace_back("core.pager=cat");
     argv.emplace_back("-c");
     argv.emplace_back("diff.external=");
+    argv.emplace_back("-c");
+#if defined(_WIN32)
+    argv.emplace_back("core.attributesFile=NUL");
+#else
+    argv.emplace_back("core.attributesFile=/dev/null");
+#endif
     if (!with_push_guard) {
         argv.emplace_back("-c");
 #if defined(_WIN32)
@@ -614,9 +1048,20 @@ Status GitEngine::clone(const CallerIdentity& caller, const CloneRequest& req, C
     return head_sha(caller, req.dest_dir, out.head_sha);
 }
 
+Status GitEngine::verify_safe_repo_config(const CallerIdentity& caller, const std::string& repo_dir) const {
+    std::string reason;
+    if (!inspect_repo_local_git_configs(repo_dir, reason)) {
+        (void)audit_.record(AuditKind::capability_refused, caller.principal, "git:config", "refused", reason);
+        return Status{Code::invalid, 0, "git: refusing repository with unsafe local config: " + reason};
+    }
+    return Status{};
+}
+
 Status GitEngine::workspace_objects_dir(const CallerIdentity& caller, const std::string& repo_dir,
                                         std::string& out_dir) {
     out_dir.clear();
+    Status vcs = verify_safe_repo_config(caller, repo_dir);
+    if (!vcs.ok()) return vcs;
     CommandResult cr;
     Status cs = run_git(caller, "objects-dir", repo_dir,
                         {"-C", repo_dir, "rev-parse", "--path-format=absolute", "--git-common-dir"}, {}, {repo_dir},
@@ -683,6 +1128,8 @@ Status GitEngine::fetch(const CallerIdentity& caller, const FetchRequest& req) {
     for (const char* a : {"fetch", "--quiet", "--no-tags", "--no-prune", "--"}) ws_args.push_back(a);
     ws_args.push_back(scratch.path());
     ws_args.push_back(local_spec);
+    Status vcs = verify_safe_repo_config(caller, req.repo_dir);
+    if (!vcs.ok()) return vcs;
     CommandResult ws_cr;
     return run_git(caller, "fetch-local", req.repo_dir, ws_args, {req.repo_dir}, {scratch.path()}, nullptr, {}, false,
                    ws_cr);
@@ -693,6 +1140,8 @@ Status GitEngine::checkout_branch(const CallerIdentity& caller, const std::strin
     if (!is_safe_git_ref(branch) || (!start_point.empty() && !is_safe_git_ref(start_point))) {
         return Status{Code::invalid, 0, "git checkout: unsafe ref"};
     }
+    Status vcs = verify_safe_repo_config(caller, repo_dir);
+    if (!vcs.ok()) return vcs;
     std::vector<std::string> args = {"-C", repo_dir, "checkout", "--quiet"};
     if (create) args.push_back("-B");
     args.push_back(branch);
@@ -707,6 +1156,8 @@ Status GitEngine::create_worktree(const CallerIdentity& caller, const std::strin
     if (!is_absolute_executable_path(worktree_dir) || !is_safe_git_ref(branch) || !is_safe_git_ref(base_ref)) {
         return Status{Code::invalid, 0, "git worktree add: invalid worktree_dir or ref"};
     }
+    Status vcs = verify_safe_repo_config(caller, repo_dir);
+    if (!vcs.ok()) return vcs;
     std::vector<std::string> args = {"-C", repo_dir, "worktree", "add", "--quiet", "-B", branch, worktree_dir, base_ref};
     std::vector<std::string> ro;
     if (!ro_mirror.empty()) ro.push_back(ro_mirror);
@@ -716,6 +1167,15 @@ Status GitEngine::create_worktree(const CallerIdentity& caller, const std::strin
 
 Status GitEngine::remove_worktree(const CallerIdentity& caller, const std::string& repo_dir,
                                   const std::string& worktree_dir) {
+    Status vcs = verify_safe_repo_config(caller, repo_dir);
+    if (!vcs.ok()) return vcs;
+    {
+        std::error_code ec;
+        if (!worktree_dir.empty() && std::filesystem::exists(worktree_dir, ec) && !ec) {
+            Status wcs = verify_safe_repo_config(caller, worktree_dir);
+            if (!wcs.ok()) return wcs;
+        }
+    }
     CommandResult cr;
     return run_git(caller, "worktree-rm", {}, {"-C", repo_dir, "worktree", "remove", "--force", worktree_dir},
                    {repo_dir, worktree_dir}, {}, nullptr, {}, false, cr);
@@ -724,6 +1184,8 @@ Status GitEngine::remove_worktree(const CallerIdentity& caller, const std::strin
 Status GitEngine::merge(const CallerIdentity& caller, const std::string& repo_dir, const std::string& source_ref,
                         bool ff_only) {
     if (!is_safe_git_ref(source_ref)) return Status{Code::invalid, 0, "git merge: unsafe source_ref"};
+    Status vcs = verify_safe_repo_config(caller, repo_dir);
+    if (!vcs.ok()) return vcs;
     std::vector<std::string> args = {"-C", repo_dir, "merge", "--quiet", "--no-edit"};
     if (ff_only) args.push_back("--ff-only");
     args.push_back(source_ref);
@@ -970,6 +1432,8 @@ Status GitEngine::push(const CallerIdentity& caller, const PushRequest& req, Pus
         for (const char* a : {"fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--"}) ingest.push_back(a);
         ingest.push_back(req.repo_dir);
         ingest.push_back(pinned_sha + ":refs/nexus/push");
+        Status vcs = verify_safe_repo_config(caller, req.repo_dir);
+        if (!vcs.ok()) return vcs;
         CommandResult ic;
         Status is = run_git(caller, "push-ingest", scratch.path(), ingest, {scratch.path()}, {req.repo_dir, copy_dir},
                             nullptr, {}, false, ic);
@@ -1092,6 +1556,8 @@ Status GitEngine::fetch_remote_copy(const CallerIdentity& caller, const PushRequ
 
 Status GitEngine::head_sha(const CallerIdentity& caller, const std::string& repo_dir, std::string& out_sha40) {
     out_sha40.clear();
+    Status vcs = verify_safe_repo_config(caller, repo_dir);
+    if (!vcs.ok()) return vcs;
     CommandResult cr;
     // HEAD must name a commit itself: a detached HEAD at an annotated tag (or any non-commit) is refused, not peeled,
     // so the SHA the push pins, ingests, guards and sends is one object, and that object is a commit.
@@ -1116,18 +1582,40 @@ Status GitEngine::diff_names(const CallerIdentity& caller, const std::string& re
     if (!is_safe_git_ref(base_ref) || !is_safe_git_ref(head_ref)) {
         return Status{Code::invalid, 0, "git diff_names: unsafe ref"};
     }
+    Status vcs = verify_safe_repo_config(caller, repo_dir);
+    if (!vcs.ok()) return vcs;
     CommandResult cr;
     Status rs = run_git(caller, "diff-names", repo_dir,
-                        {"-C", repo_dir, "diff", "--name-only", base_ref + ".." + head_ref}, {}, {repo_dir}, nullptr,
-                        {}, false, cr);
+                        {"-C", repo_dir, "diff", "--name-only", "--no-ext-diff", "--no-textconv",
+                         base_ref + ".." + head_ref},
+                        {}, {repo_dir}, nullptr, {}, false, cr);
     if (!rs.ok()) return rs;
     out_files = split_lines(cr.output);
+    return Status{};
+}
+
+Status GitEngine::diff(const CallerIdentity& caller, const std::string& repo_dir, const std::string& base_ref,
+                       const std::string& head_ref, std::string& out_patch) {
+    out_patch.clear();
+    if (!is_safe_git_ref(base_ref) || !is_safe_git_ref(head_ref)) {
+        return Status{Code::invalid, 0, "git diff: unsafe ref"};
+    }
+    Status vcs = verify_safe_repo_config(caller, repo_dir);
+    if (!vcs.ok()) return vcs;
+    CommandResult cr;
+    Status rs = run_git(caller, "diff", repo_dir,
+                        {"-C", repo_dir, "diff", "--no-ext-diff", "--no-textconv", base_ref + ".." + head_ref},
+                        {}, {repo_dir}, nullptr, {}, false, cr);
+    if (!rs.ok()) return rs;
+    out_patch = std::move(cr.output);
     return Status{};
 }
 
 Status GitEngine::dirty_files(const CallerIdentity& caller, const std::string& repo_dir,
                               std::vector<std::string>& out_files) {
     out_files.clear();
+    Status vcs = verify_safe_repo_config(caller, repo_dir);
+    if (!vcs.ok()) return vcs;
     CommandResult cr;
     Status rs = run_git(caller, "status-porcelain", repo_dir,
                         {"-C", repo_dir, "status", "--porcelain", "--untracked-files=all"}, {}, {repo_dir}, nullptr,
