@@ -1078,7 +1078,7 @@ bool start(void* context, PrStudioApp* studio) {
     }
     if (!a.overlay) {
         // A minimized normal window may draw no frames either.
-        a.hotkeyGeneration = a.view.windowApp.refreshPolicy(*a.view.application);
+        a.hotkeyGeneration = refreshWindowPolicy(a.view);
         prAppTimerSet(prStudioAppApp(studio), kPolicyCheckTag, 1, 1);
         return true;
     }
@@ -1099,7 +1099,7 @@ bool start(void* context, PrStudioApp* studio) {
 #endif
         coverScreen(surface);
     }
-    a.hotkeyGeneration = a.view.windowApp.refreshPolicy(*a.view.application);
+    a.hotkeyGeneration = refreshWindowPolicy(a.view);
     std::string why;
     a.registeredHotkey = overlayBinding(*a.view.application, why);
     if (!why.empty()) std::fprintf(stderr, "nexus: %s\n", why.c_str());
@@ -1231,7 +1231,7 @@ void appEvent(void* context, PrStudioApp* studio, const PrAppEvent* e) {
     }
     if (!a.overlay) {
         if (e->kind == PrAppEventKind_Timer && e->tag == kPolicyCheckTag) {
-            const auto generation = a.view.windowApp.refreshPolicy(*a.view.application);
+            const auto generation = refreshWindowPolicy(a.view);
             if (generation == a.hotkeyGeneration) return;
             a.hotkeyGeneration = generation;
             if (!a.lock) return;
@@ -1246,7 +1246,7 @@ void appEvent(void* context, PrStudioApp* studio, const PrAppEvent* e) {
         carryOut(a, a.preparingReveal ? OverlayAct::Hide : a.rules.hotkey(overlayVisible(a), overlayActive(a)), false,
             true);
     } else if (e->kind == PrAppEventKind_Timer && e->tag == kPolicyCheckTag) {
-        const auto generation = a.view.windowApp.refreshPolicy(*a.view.application);
+        const auto generation = refreshWindowPolicy(a.view);
         if (generation == a.hotkeyGeneration) return;
         a.hotkeyGeneration = generation;
         std::string why;

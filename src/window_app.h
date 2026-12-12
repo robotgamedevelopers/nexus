@@ -1,6 +1,7 @@
 // A Starlark window description compiled into native key captures and ordered panel draws.
 #pragma once
 
+#include <functional>
 #include <map>
 #include <optional>
 #include <string>
@@ -387,7 +388,7 @@ std::string windowPolicyProblem(policy::Host& host);
 class WindowApplication {
 public:
     // The desktop's policy timer and startup read this before using settings outside a frame.
-    uint64_t refreshPolicy(policy::Host& host);
+    uint64_t refreshPolicy(policy::Host& host, const std::function<void(uint64_t)>& describe);
     void update(policy::Host& host, const char* tab, const std::string& type, bool promptOpen, bool hasStatus,
                 std::size_t activeTab, std::size_t tabCount, const std::string& group = {}, SignInAccount account = {},
                 bool pickerOpen = false, LimitOffer offer = {}, const std::string& ui = "{}",
@@ -395,7 +396,7 @@ public:
                 // The active prompt's draft, put into ui as ui.draft. Given here and not in ui, a draft the last answer
                 // said it does not read (draftCommandsOnly) changes nothing the window asks the rules for: typing a
                 // plain character re-runs no Starlark. Absent: ui is used as given.
-                const std::string* draft = nullptr);
+                const std::string* draft = nullptr, std::optional<uint64_t> ready = {});
     std::vector<Shortcut> shortcuts;
     std::vector<Panel> panels;
     std::map<std::string, TabType> types;
@@ -424,7 +425,7 @@ public:
 private:
     void acceptPolicy(policy::Host& host);
     bool refusePolicy(policy::Host& host, uint64_t generation, const std::string& why);
-    std::optional<uint64_t> checkedGeneration_;   // the timer checked it before a frame read its own context
+    std::optional<uint64_t> checkedGeneration_;   // one verdict per program, whether a frame or the timer checked it
     std::string lastContext_;   // the context as the cache sees it: a draft the rules do not read is only its class
     bool draftCommandsOnly_ = false;    // the last answer used said draft_commands_only
     uint64_t generation_ = 0;

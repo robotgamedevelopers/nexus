@@ -1364,5 +1364,7 @@ bool routeAccountMenu(View& view, PrUi* ui, const PrAppEvent& event);
 // view.problem saying why, when there is nothing to show.
 bool openAccountDialog(View& view, AccountMenuView::Dialog dialog);
 void buildWindow(View& view, PrKit* kit, PrLayoutNode parent);
+// Check a newly loaded policy against the same window context without drawing a frame.
+uint64_t refreshWindowPolicy(View& view);
 
 } // namespace nexus

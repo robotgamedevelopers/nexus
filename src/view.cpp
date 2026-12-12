@@ -2392,7 +2392,9 @@ struct Builder {
 
     // An AI's tab shows the AI's name; a dashboard's its name (the server's, sync/dashboards.h); a terminal's its label
     // (Terminals::title: the machine its ssh reaches, or the title its shell set). An untitled terminal starts blank.
-    std::string label(const Tab& tab) {
+    std::string label(const Tab& tab) { return tabLabel(view, tab); }
+
+    static std::string tabLabel(View& view, const Tab& tab) {
         if (tab.kind == TabKind::AI || tab.kind == TabKind::Extension || tab.kind == TabKind::Dashboard)
             return std::string(tab.displayName());
         return view.terminals != nullptr ? view.terminals->title(tab.id) : std::string();
@@ -8557,7 +8559,7 @@ struct Builder {
         }
     }
 
-    std::string policyUiState(const Tab* active) {
+    static std::string policyUiState(View& view, Model& model, const Tab* active) {
         std::unique_ptr<PrJsonWriter, decltype(&prJsonWriterDestroy)> json(prJsonWriterCreate(), prJsonWriterDestroy);
         auto* w = json.get();
         const auto field = [&](std::string_view name, std::string_view value) {
@@ -8591,7 +8593,7 @@ struct Builder {
             prJsonWriterBeginObject(w);
             field("kind", tab.kind == TabKind::AI ? "ai" : tab.kind == TabKind::Dashboard ? "dashboard" :
                           tab.kind == TabKind::Extension ? "extension" : "terminal");
-            field("label", label(tab));
+            field("label", tabLabel(view, tab));
             field("group", tab.group);
             field("type", tab.type);
             prJsonWriterEndObject(w);
@@ -8701,41 +8703,43 @@ struct Builder {
         return std::string(bytes.data, bytes.size);
     }
 
+    static void describeWindow(View& view, Model& model, std::optional<uint64_t> ready) {
+        const Tab* active = model.tab_count() ? &model.tab(model.active()) : nullptr;
+        const char* kind = !active ? "empty" : active->kind == TabKind::AI ? "ai" :
+            active->kind == TabKind::Terminal ? "terminal" : active->kind == TabKind::Dashboard ? "dashboard" : "extension";
+        if (!active || view.choiceTab != active->id || (view.secrets && view.secrets->showing())) {
+            view.choiceKind.clear();
+            view.choiceValue.clear();
+        }
+        if (view.find.open && (!active || active->id != view.find.tab)) {
+            view.find.open = false;
+            view.find.field = kPrLayoutNodeNone;
+        }
+        // A tab's problem line shows on that tab alone; a closed tab's goes with it.
+        if (active) view.followProblem(active->id);
+        if (!view.problemLines.away.empty()) {
+            sync::dropProblems(view.problemLines, [&](std::size_t id) {
+                for (std::size_t i = 0; i < model.tab_count(); ++i)
+                    if (model.tab(i).id == id) return true;
+                return false;
+            });
+        }
+        if (view.accountPicker && (!active || active->id != view.accountPicker->tab ||
+                (view.secrets && view.secrets->showing())))
+            view.accountPicker.reset();
+        auto account = active && active->kind == TabKind::AI && view.signInAccount ? view.signInAccount() : SignInAccount{};
+        if (view.dismissedSignIn && (!active || view.dismissedSignIn->first != active->id ||
+                view.dismissedSignIn->second != account.name)) view.dismissedSignIn.reset();
+        view.windowApp.update(*view.application, kind, active ? active->type : std::string(), view.promptOpen,
+            !view.status.empty(), model.active(), model.tab_count(), active ? active->group : std::string(),
+            std::move(account),
+            view.accountPicker.has_value(),
+            active && active->kind == TabKind::AI && view.limitOffer ? view.limitOffer() : LimitOffer{}, policyUiState(view, model, active),
+            nullptr, active ? &active->draft : nullptr, ready);
+    }
+
     void updateApplication() {
-        const auto describe = [&] {
-            const Tab* active = model.tab_count() ? &model.tab(model.active()) : nullptr;
-            const char* kind = !active ? "empty" : active->kind == TabKind::AI ? "ai" :
-                active->kind == TabKind::Terminal ? "terminal" : active->kind == TabKind::Dashboard ? "dashboard" : "extension";
-            if (!active || view.choiceTab != active->id || (view.secrets && view.secrets->showing())) {
-                view.choiceKind.clear();
-                view.choiceValue.clear();
-            }
-            if (view.find.open && (!active || active->id != view.find.tab)) {
-                view.find.open = false;
-                view.find.field = kPrLayoutNodeNone;
-            }
-            // A tab's problem line shows on that tab alone; a closed tab's goes with it.
-            if (active) view.followProblem(active->id);
-            if (!view.problemLines.away.empty()) {
-                sync::dropProblems(view.problemLines, [&](std::size_t id) {
-                    for (std::size_t i = 0; i < model.tab_count(); ++i)
-                        if (model.tab(i).id == id) return true;
-                    return false;
-                });
-            }
-            if (view.accountPicker && (!active || active->id != view.accountPicker->tab ||
-                    (view.secrets && view.secrets->showing())))
-                view.accountPicker.reset();
-            auto account = active && active->kind == TabKind::AI && view.signInAccount ? view.signInAccount() : SignInAccount{};
-            if (view.dismissedSignIn && (!active || view.dismissedSignIn->first != active->id ||
-                    view.dismissedSignIn->second != account.name)) view.dismissedSignIn.reset();
-            view.windowApp.update(*view.application, kind, active ? active->type : std::string(), view.promptOpen,
-                !view.status.empty(), model.active(), model.tab_count(), active ? active->group : std::string(),
-                std::move(account),
-                view.accountPicker.has_value(),
-                active && active->kind == TabKind::AI && view.limitOffer ? view.limitOffer() : LimitOffer{}, policyUiState(active),
-                nullptr, active ? &active->draft : nullptr);
-        };
+        const auto describe = [&] { describeWindow(view, model, {}); };
         describe();
         // A client policy edit the window refused draws nothing in the person's window (Glenn, 2026-12-05: "please don't
         // show me stuff like this"; "this goes to the AI who did the request only."): the last good settings stay, the
@@ -11327,6 +11331,12 @@ bool helpInput(View& view, PrUi* ui, const PrAppEvent& e) {
     default:
         return true;    // a key up, text, a paste, a press, a drop: nothing under the sheet takes it
     }
+}
+
+uint64_t refreshWindowPolicy(View& view) {
+    return view.windowApp.refreshPolicy(*view.application, [&](uint64_t ready) {
+        Builder::describeWindow(view, *view.model, ready);
+    });
 }
 
 void buildWindow(View& view, PrKit* kit, PrLayoutNode parent) {

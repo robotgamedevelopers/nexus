@@ -60,6 +60,19 @@ if(NEXUS_WINDOW_LOGIC)
         file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/live_policy)
         add_test(NAME live_policy_unit COMMAND nexus_live_policy_tests WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/live_policy)
         set_tests_properties(live_policy_unit PROPERTIES LABELS unit)
+        # The never-shown overlay walk. A second verdict on reveal must fail even if the live program is right.
+        tlc_test(tlc_ui_bundle_live_trace UiBundleLiveTrace UiBundleLiveTrace.cfg pass
+                 SIMPLEWALK nexus_live_policy_tests DATA UiBundleLiveTraceData SEED 1 STEPS 3)
+        tlc_test(tlc_ui_bundle_live_trace_duplicate UiBundleLiveTrace UiBundleLiveTrace.cfg invariant
+                 PROPERTY TraceMatches SIMPLEWALK nexus_live_policy_tests DATA UiBundleLiveTraceData SEED 1 STEPS 3
+                 FAULTY duplicate)
+        # SIMPLEWALK inherits CTest's working directory. Keep the two writers of policy.verdict.json separate.
+        if(NEXUS_SERVER_PARTS)
+            foreach(walk tlc_ui_bundle_live_trace tlc_ui_bundle_live_trace_duplicate)
+                file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/${walk}")
+                set_tests_properties(${walk} PROPERTIES WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/${walk}")
+            endforeach()
+        endif()
 
         # The person's customization layer (src/ui_layer.h): a set is live at the next update, a bad one refused with
         # the last good kept, a locked rule never set, undo restores, every change logged (ui_layer_test.cpp). No thread

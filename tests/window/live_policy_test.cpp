@@ -6,6 +6,7 @@
 
 #include <cstdint>
 #include <cstdio>
+#include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <string>
@@ -71,9 +72,62 @@ void update(nexus::policy::Host& host, nexus::WindowApplication& window, std::si
     window.update(host, "ai", "", true, false, tab, 2, "", {}, false, {}, kUi);
 }
 
+uint64_t tick(nexus::policy::Host& host, nexus::WindowApplication& window) {
+    return window.refreshPolicy(host, [&](uint64_t ready) {
+        window.update(host, "ai", "", true, false, 0, 2, "", {}, false, {}, kUi, nullptr, nullptr, ready);
+    });
+}
+
+// The overlay has never drawn. The second program passes every one-tab probe, but fails for this window's two tabs.
+// Record what the program actually did for UiBundleLiveTrace.tla, including the absence of a second verdict on reveal.
+void beforeReveal(const std::string& packaged, const std::string& linear, const char* tracePath, bool duplicate) {
+    std::string source = packaged;
+    const auto marker = source.find(R"(        count = state.get(\"tab_count\", 0))");
+    CHECK(marker != std::string::npos);
+    if (marker == std::string::npos) return;
+    source.insert(marker, R"(        if state.get(\"tab_count\", 0) > 1:\n            return None\n)");
+    const std::string path = "context.bundle.json";
+    std::ofstream(path, std::ios::binary) << source;
+    nexus::policy::Host host("client");
+    nexus::WindowApplication window;
+    std::string why;
+    std::ofstream trace;
+    if (tracePath) {
+        trace.open(tracePath);
+        trace << "---- MODULE UiBundleLiveTraceData ----\nTrace == <<\n";
+    }
+    const auto record = [&](const char* event, const char* kind, bool last) {
+        const auto file = verdict();
+        const auto result = file.empty() ? "none" : has(file, "\"applied\":true") ? "yes" : "no";
+        const auto live = window.transcriptStyle.scannerMotion == nexus::Motion::Linear ? 1 : 0;
+        CHECK(live == 1);
+        if (tracePath)
+            trace << "[event |-> \"" << event << "\", kind |-> \"" << kind << "\", verdict |-> \""
+                  << (last && duplicate ? "no" : result) << "\", live |-> " << live << (last ? "]\n" : "],\n");
+    };
+    CHECK(host.adopt(linear, why) != 0);
+    tick(host, window);
+    CHECK(has(verdict(), stampOf(linear)) && has(verdict(), "\"applied\":true"));
+    record("load", "good", false);
+    CHECK(host.adopt(path, why) != 0);
+    CHECK(nexus::windowPolicyProblem(host).empty());
+    tick(host, window);
+    CHECK(has(verdict(), stampOf(path)) && has(verdict(), "\"applied\":false") && window.refusals == 1);
+    record("load", "context", false);
+    CHECK(std::filesystem::remove("policy.verdict.json"));
+    update(host, window, 0);
+    CHECK(verdict().empty() && window.refusals == 1);
+    record("frame", "context", true);
+    if (tracePath) {
+        trace << ">>\n====\n";
+        trace.close();
+        CHECK(trace.good());
+    }
+}
+
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
     std::string why;
     const auto packaged = nexus::policy::packagedBundle("client", why);
     CHECK(why.empty() && !packaged.empty());
@@ -156,23 +210,26 @@ int main() {
         nexus::WindowApplication overlay;
         update(hidden, overlay, 0);
         const auto goodGeneration = hidden.adopt(linear, why);
-        CHECK(goodGeneration != 0 && overlay.refreshPolicy(hidden) == goodGeneration);
+        CHECK(goodGeneration != 0 && tick(hidden, overlay) == goodGeneration);
         CHECK(has(verdict(), stampOf(linear)) && has(verdict(), "\"applied\":true"));
         const auto badGeneration = hidden.adopt(bad, why);
-        CHECK(badGeneration > goodGeneration && overlay.refreshPolicy(hidden) == badGeneration);
+        CHECK(badGeneration > goodGeneration && tick(hidden, overlay) == badGeneration);
         const auto refused = verdict();
         CHECK(has(refused, stampOf(bad)) && has(refused, "\"applied\":false") && has(refused, "scanner_motion"));
         CHECK(nexus::windowPolicyProblem(hidden).empty());
         const auto decisions = hidden.decisions();
-        CHECK(overlay.refreshPolicy(hidden) == badGeneration && hidden.decisions() == decisions);
+        CHECK(tick(hidden, overlay) == badGeneration && hidden.decisions() == decisions);
         update(hidden, overlay, 0);
         CHECK(overlay.refusals == 1 && overlay.transcriptStyle.scannerMotion == nexus::Motion::Linear);
         CHECK(verdict() == refused);
         const auto repaired = hidden.adopt(ease, why);
-        CHECK(repaired > badGeneration && overlay.refreshPolicy(hidden) == repaired);
+        CHECK(repaired > badGeneration && tick(hidden, overlay) == repaired);
         CHECK(has(verdict(), stampOf(ease)) && has(verdict(), "\"applied\":true"));
         CHECK(overlay.refused.empty());
     }
+
+    beforeReveal(packaged, linear, argc == 4 || argc == 5 ? argv[3] : nullptr,
+        argc == 5 && std::string(argv[4]) == "--faulty-duplicate");
 
     // A bad edit with nothing good before it in this host (the first answer read) is not a live refusal: the window uses
     // the packaged rules, as before.
@@ -181,6 +238,7 @@ int main() {
     CHECK(fresh.adopt(bad, why) != 0);
     update(fresh, first, 0);
     CHECK(first.refused.empty());
+    CHECK(has(verdict(), stampOf(bad)) && has(verdict(), "\"applied\":false"));
 
     if (failures != 0) {
         std::fprintf(stderr, "%d check(s) failed\n", failures);
