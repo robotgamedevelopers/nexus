@@ -1159,6 +1159,124 @@ void test_evicted_command_ack_spillover_and_refusal() {
 
 // Closing an AI's primary session must not leave the primary pointing at the closed id: a wait that
 // targets the primary (session 0) belongs to an open session, never a closed one.
+// Waiting on a reply (docs/coming-back.md; models/AppSyncCursor.tla AwaitHeld; Glenn, 2026-12-12: "When you are
+// waiting for her reply, you should not have a grey pip, but a blue one."). An untimed send to another AI of this
+// nexus holds the sender's pip blue until the first of: a reply from that AI; that AI stopped, off duty or down; that
+// AI idle since the message; an hour. A timed send or a send to its own tabs starts none; /stop drops every wait.
+// Time is an argument: no clock is read.
+void test_await_reply_holds_blue_until_it_ends() {
+    // The pure rule: a wait in the ledger aimed at this session is pending work, shown as Working.
+    {
+        sync_ns::SessionActivityInputs in{};
+        in.session_id = 7;
+        in.ai = "rowan";
+        sync_ns::PendingWaitLedger ledger;
+        ledger.open_sessions = {7};
+        ledger.primary_sessions["rowan"] = 7;
+        CHECK(sync_ns::compute_activity(in, ledger) == sync_ns::Activity::Idle);
+        ledger.awaits.push_back({"rowan", "emma", 0, 1000, false});
+        CHECK(sync_ns::has_pending_wait(in, ledger));
+        CHECK(sync_ns::compute_activity(in, ledger) == sync_ns::Activity::Working);
+        in.credits_out = true;  // passive: out of credits yields, as the other passive waits do
+        CHECK(sync_ns::compute_activity(in, ledger) == sync_ns::Activity::Idle);
+    }
+
+    store_ns::MemFs fs;
+    std::unique_ptr<store_ns::Store> store;
+    CHECK(store_ns::Store::open(fs, "s-await-reply", store_ns::OpenOptions{}, store).is_ok());
+    auto engine = std::make_unique<sync_ns::SessionCursorEngine>(*store);
+    CHECK(engine->open(false).is_ok());
+    CHECK(engine->register_session("rowan", 1, true).is_ok());
+    CHECK(engine->register_session("rowan", 2, false).is_ok());
+    CHECK(engine->register_session("emma", 10, true).is_ok());
+    const auto idle = sync_ns::Activity::Idle;
+    sync_ns::SessionActivityInputs emma{};
+    emma.session_id = 10;
+    emma.ai = "emma";
+    auto emma_turn = [&](bool open) {
+        emma.open_turn = open;
+        CHECK(engine->set_session_state(emma).is_ok());
+    };
+    std::uint64_t t = 1000000;
+
+    // Starts on a send: from session 2, so session 2 is blue and session 1 stays grey.
+    CHECK(engine->activity_for(2) == idle);
+    CHECK(engine->note_bus_send("rowan", 2, "emma", t).is_ok());
+    CHECK(engine->activity_for(2) == sync_ns::Activity::Working);
+    CHECK(engine->activity_for(1) == idle);
+    CHECK(engine->record_for(2)->activity == sync_ns::Activity::Working);  // what the window replicates
+
+    // Ends on a reply from that AI (and the reply starts emma's wait on rowan, not the reverse).
+    CHECK(engine->note_bus_send("emma", 10, "rowan", t + 1).is_ok());
+    CHECK(engine->activity_for(2) == idle);
+    CHECK(engine->awaits_of("rowan").empty());
+    CHECK(engine->awaits_of("emma").size() == 1);
+    CHECK(engine->note_bus_send("rowan", 0, "emma", t + 2).is_ok());  // answers emma: her wait ends
+    CHECK(engine->awaits_of("emma").empty());
+    CHECK(engine->activity_for(1) == sync_ns::Activity::Working);    // session 0: the primary
+
+    // Ends when that AI is stopped or goes off duty.
+    CHECK(engine->note_ai_unavailable("emma").is_ok());
+    CHECK(engine->activity_for(1) == idle);
+
+    // Ends when that AI is down (every session Down).
+    CHECK(engine->note_bus_send("rowan", 1, "emma", t + 3).is_ok());
+    CHECK(engine->activity_for(1) == sync_ns::Activity::Working);
+    emma.crashed = true;
+    CHECK(engine->set_session_state(emma).is_ok());
+    CHECK(engine->activity_for(1) == idle);
+    emma.crashed = false;
+    CHECK(engine->set_session_state(emma).is_ok());
+
+    // Idle before it took the message: the wait holds. Idle after it worked since the message: it ends.
+    CHECK(engine->note_bus_send("rowan", 1, "emma", t + 4).is_ok());
+    emma_turn(false);
+    CHECK(engine->activity_for(1) == sync_ns::Activity::Working);
+    emma_turn(true);
+    CHECK(engine->activity_for(1) == sync_ns::Activity::Working);
+    emma_turn(false);
+    CHECK(engine->activity_for(1) == idle);
+
+    // A peer at work when the message is sent, idle later, finished without a reply: it ends.
+    emma_turn(true);
+    CHECK(engine->note_bus_send("rowan", 1, "emma", t + 5).is_ok());
+    CHECK(engine->activity_for(1) == sync_ns::Activity::Working);
+    emma_turn(false);
+    CHECK(engine->activity_for(1) == idle);
+
+    // Ends an hour after the message, not before.
+    CHECK(engine->note_bus_send("rowan", 1, "emma", t + 6).is_ok());
+    CHECK(engine->expire_awaits(t + 6 + sync_ns::kAwaitReplyMs - 1).is_ok());
+    CHECK(engine->activity_for(1) == sync_ns::Activity::Working);
+    CHECK(engine->expire_awaits(t + 6 + sync_ns::kAwaitReplyMs).is_ok());
+    CHECK(engine->activity_for(1) == idle);
+
+    // A timed send, or a send to the AI's own tabs, starts none.
+    CHECK(engine->note_bus_send("rowan", 1, "emma", t + 7, true).is_ok());
+    CHECK(engine->note_bus_send("rowan", 1, "Rowan", t + 7).is_ok());
+    CHECK(engine->awaits_of("rowan").empty());
+    CHECK(engine->activity_for(1) == idle);
+
+    // /stop drops every wait of the AI's (and ends every wait on it).
+    CHECK(engine->register_session("patrick", 20, true).is_ok());
+    CHECK(engine->note_bus_send("rowan", 1, "emma", t + 8).is_ok());
+    CHECK(engine->note_bus_send("rowan", 2, "patrick", t + 8).is_ok());
+    CHECK(engine->note_bus_send("patrick", 20, "emma", t + 8).is_ok());
+    CHECK(engine->awaits_of("rowan").size() == 2);
+    CHECK(engine->note_ai_stopped("rowan").is_ok());
+    CHECK(engine->awaits_of("rowan").empty());
+    CHECK(engine->activity_for(1) == idle);
+    CHECK(engine->activity_for(2) == idle);
+    CHECK(engine->awaits_of("patrick").size() == 1);  // a wait on emma, not on rowan: kept
+
+    // Kept in memory only: a server that starts again holds none.
+    CHECK(engine->note_bus_send("rowan", 1, "emma", t + 10).is_ok());
+    engine = std::make_unique<sync_ns::SessionCursorEngine>(*store);
+    CHECK(engine->open(true).is_ok());
+    CHECK(engine->awaits_of("rowan").empty());
+    CHECK(engine->activity_for(1) == idle);
+}
+
 void test_close_primary_never_wakes_a_closed_session() {
     // wake_session never answers a session that is not open, even when handed a stale primary.
     CHECK(sync_ns::wake_session(1, 0, {2}) != 1);
@@ -2845,6 +2963,7 @@ int main(int argc, char** argv) {
         test_blobs_and_version_mismatch_refusals();
         test_session_cursor_pending_waits();
         test_close_primary_never_wakes_a_closed_session();
+        test_await_reply_holds_blue_until_it_ends();
         test_late_state_update_never_reopens_a_closed_session();
         test_failed_close_keeps_memory_and_disk_agreeing();
         test_open_writes_the_repaired_primary();

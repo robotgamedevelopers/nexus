@@ -784,6 +784,7 @@ SendReceipt BusEngine::send(const SendRequest& req) {
             rc.stage = msg.stage;
             rc.target_session = msg.to_session;
             rc.resolved_address = msg.to_address;
+            rc.to_ai = msg.to_ai;
             rc.status_line = (msg.stage == MessageStage::Held)
                 ? ("QUEUED since " + utc_time(now_ms) + ": nexus holds it. " + msg.hold_reason)
                 : ("QUEUED " + utc_time(now_ms) + ": waiting in inbox for " + msg.to_address);

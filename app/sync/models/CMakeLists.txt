@@ -85,6 +85,18 @@ app_sync_tlc(app_sync_cursor_tlc_passiveout AppSyncCursor witnesses/WAppSyncCurs
 app_sync_tlc(app_sync_cursor_tlc_latereopen AppSyncCursor witnesses/WAppSyncCursorLateReopen.cfg invariant PROPERTY ClosedStaysClosed)
 app_sync_tlc(app_sync_cursor_tlc_staleprimary AppSyncCursor witnesses/WAppSyncCursorStalePrimary.cfg invariant PROPERTY PrimaryIsOpen)
 app_sync_tlc(app_sync_cursor_tlc_splitclose AppSyncCursor witnesses/WAppSyncCursorSplitClose.cfg invariant PROPERTY MemoryMatchesDisk)
+# Waiting on a reply (Glenn, 2026-12-12: "When you are waiting for her reply, you should not have a grey pip, but
+# a blue one."): shown blue (WaitingNeverGrey), started only by an untimed send to another AI, and ended by each of
+# its ends: a reply, the peer away (stopped or off duty), down or done, the hour, the AI's /stop (AwaitHeldIffOwed).
+app_sync_tlc(app_sync_cursor_tlc_awaitgrey AppSyncCursor witnesses/WAppSyncCursorAwaitGrey.cfg invariant PROPERTY WaitingNeverGrey)
+app_sync_tlc(app_sync_cursor_tlc_awaitselfsend AppSyncCursor witnesses/WAppSyncCursorAwaitSelfSend.cfg invariant PROPERTY AwaitHeldIffOwed)
+app_sync_tlc(app_sync_cursor_tlc_awaittimedsend AppSyncCursor witnesses/WAppSyncCursorAwaitTimedSend.cfg invariant PROPERTY AwaitHeldIffOwed)
+app_sync_tlc(app_sync_cursor_tlc_awaitkeepsonreply AppSyncCursor witnesses/WAppSyncCursorAwaitKeepsOnReply.cfg invariant PROPERTY AwaitHeldIffOwed)
+app_sync_tlc(app_sync_cursor_tlc_awaitkeepsonaway AppSyncCursor witnesses/WAppSyncCursorAwaitKeepsOnAway.cfg invariant PROPERTY AwaitHeldIffOwed)
+app_sync_tlc(app_sync_cursor_tlc_awaitkeepsondown AppSyncCursor witnesses/WAppSyncCursorAwaitKeepsOnDown.cfg invariant PROPERTY AwaitHeldIffOwed)
+app_sync_tlc(app_sync_cursor_tlc_awaitkeepsondone AppSyncCursor witnesses/WAppSyncCursorAwaitKeepsOnDone.cfg invariant PROPERTY AwaitHeldIffOwed)
+app_sync_tlc(app_sync_cursor_tlc_awaitkeepsonhour AppSyncCursor witnesses/WAppSyncCursorAwaitKeepsOnHour.cfg invariant PROPERTY AwaitHeldIffOwed)
+app_sync_tlc(app_sync_cursor_tlc_awaitkeepsonstop AppSyncCursor witnesses/WAppSyncCursorAwaitKeepsOnStop.cfg invariant PROPERTY AwaitHeldIffOwed)
 
 foreach(seed 1 2 3)
     app_sync_tlc(app_sync_tlc_trace_${seed} AppSyncTrace AppSyncTrace.cfg pass

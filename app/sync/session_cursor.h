@@ -81,6 +81,22 @@ struct OwnershipRecord {
     bool released = false;
 };
 
+// A wait on another AI's reply (docs/coming-back.md "Waiting on a reply"; models/AppSyncCursor.tla AwaitHeld; Glenn,
+// 2026-12-12: "When you are waiting for her reply, you should not have a grey pip, but a blue one."). AI `ai` sent
+// AI `peer` of this nexus a message from `session` (0: its primary) at `since_ms`, and has had none back. Kept in
+// memory only: a server that starts again, or an engine swap, holds none (the turn the message went in is gone too).
+struct AwaitRecord {
+    std::string ai;
+    std::string peer;
+    std::uint64_t session = 0;      // 0 targets AI primary session
+    std::uint64_t since_ms = 0;
+    bool peer_worked = false;       // the peer was at work at or after the send (so idle now means it finished)
+};
+
+// The bound on one wait on a reply: an hour. A peer that is stopped, off duty, down or done (idle since the
+// message) ends a wait at once, so this only ends one whose peer stays at work on other things.
+inline constexpr std::uint64_t kAwaitReplyMs = 60ull * 60ull * 1000ull;
+
 struct SshJobRecord {
     std::string id;
     std::uint64_t session = 0;
@@ -130,6 +146,7 @@ struct PendingWaitLedger {
     std::vector<WakeRecord> wakes;
     std::vector<OwnershipRecord> ownerships;
     std::vector<SshJobRecord> ssh_jobs;
+    std::vector<AwaitRecord> awaits;  // live waits on replies only: an ended one is erased
     std::map<std::string, std::uint64_t> primary_sessions;
     std::set<std::uint64_t> open_sessions;
     // Account -> reset_at (unix seconds) persisted in CreditsBook across cold restarts and swap handovers (v1.0.44).
@@ -285,6 +302,19 @@ public:
     [[nodiscard]] Status declare_ownership(const OwnershipRecord& own);
     [[nodiscard]] Status release_ownership(const std::string& own_id);
 
+    // Waiting on a reply (AwaitRecord). A successful message from `from_ai` (sent in `from_session`, 0: its primary)
+    // to AI `to_ai` of this nexus at `now_ms`: `to_ai`'s wait on `from_ai`, if any, is answered, and `from_ai` now
+    // waits on `to_ai`. A timed send (a wake: in/at/every) or one to the AI's own tabs starts none, nor answers one.
+    [[nodiscard]] Status note_bus_send(const std::string& from_ai, std::uint64_t from_session, const std::string& to_ai,
+                                       std::uint64_t now_ms, bool timed = false);
+    // AI `ai` stopped by the person, or gone off duty: no reply will come from it, so every wait on it ends.
+    [[nodiscard]] Status note_ai_unavailable(const std::string& ai);
+    // The person's /stop of AI `ai` (the blank slate): its own waits are all dropped, and every wait on it ends.
+    [[nodiscard]] Status note_ai_stopped(const std::string& ai);
+    // Ends every wait sent at or before `now_ms - kAwaitReplyMs`. `now_ms` is the caller's clock.
+    [[nodiscard]] Status expire_awaits(std::uint64_t now_ms);
+    std::vector<AwaitRecord> awaits_of(const std::string& ai) const;
+
     [[nodiscard]] Status start_ssh_job(const SshJobRecord& job);
     [[nodiscard]] Status finish_ssh_job(const std::string& job_id);
     [[nodiscard]] Status collect_ssh_job(const std::string& job_id);
@@ -306,6 +336,13 @@ private:
     void upsert_wake_unlocked(const WakeRecord& w);
     void upsert_own_unlocked(const OwnershipRecord& o);
     void upsert_ssh_unlocked(const SshJobRecord& j);
+    // Erases the waits `drop` selects and, in one transaction, re-flushes the cursors of the AIs that held them;
+    // memory is put back if the transaction fails.
+    template <typename Pred>
+    Status drop_awaits_unlocked(Pred drop);
+    // After a state change of AI `peer`'s sessions: waits on it note that it works, and end once it is down (every
+    // session Down) or done (no session at work, one Idle, after it worked since the send). The AIs whose waits ended.
+    std::set<std::string> settle_awaits_on_unlocked(const std::string& peer);
     // The lowest open session of `ai`, or 0 when it has none: who becomes primary when the primary closes.
     std::uint64_t pick_primary_unlocked(const std::string& ai) const;
 

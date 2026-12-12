@@ -1209,6 +1209,8 @@ std::size_t UnifiedServerEngine::tick_bus() {
             }
         }
     }
+    // The hour's bound on every wait on a reply (sync::kAwaitReplyMs), on the bus's clock.
+    if (cursor_ && bus_clock_) (void)cursor_->expire_awaits(bus_clock_->now_ms());
     std::size_t progressed = bus_->tick();
     progressed += bus_->dispatch_all();
     return progressed;
@@ -1715,6 +1717,11 @@ std::string UnifiedServerEngine::handle_rpc_inner(const std::string& caller_ai, 
         sreq.subject = (obj.count("subject") && obj.at("subject").as_string()) ? *obj.at("subject").as_string() : "ping";
         sreq.body = (obj.count("body") && obj.at("body").as_string()) ? *obj.at("body").as_string() : "";
         const auto rcpt = bus_->send(sreq);
+        // Waiting on a reply (sync::AwaitRecord): an untimed send to another AI of this nexus holds the sender's
+        // pip blue until that AI answers, stops, goes off duty or down, finishes without a reply, or an hour passes.
+        if (rcpt.status.ok && !rcpt.outside_bridge && !rcpt.to_ai.empty() && cursor_) {
+            (void)cursor_->note_bus_send(sreq.from_ai, sreq.from_session, rcpt.to_ai, rcpt.sent_at_ms);
+        }
         pump_sync();
         if (!rcpt.status.ok) {
             return "{\"ok\":false,\"error\":" + scrub_escape(rcpt.status.message) + "}";

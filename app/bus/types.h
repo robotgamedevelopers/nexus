@@ -228,6 +228,7 @@ struct [[nodiscard]] SendReceipt {
     MessageStage stage = MessageStage::Queued;
     std::uint64_t target_session = 0;
     std::string resolved_address;
+    std::string to_ai;  // the AI of this nexus the message went to (empty for an outside bridge)
     std::string status_line;
     bool outside_bridge = false;
 };

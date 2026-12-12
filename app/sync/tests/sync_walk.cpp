@@ -82,6 +82,8 @@ int run_cursor_walk(std::uint32_t seed, int steps, const std::string& out_path, 
     if (!engine->open(false).is_ok()) return 1;
     if (!engine->register_session("stella", 1, true).is_ok()) return 1;
     if (!engine->register_session("stella", 2, false).is_ok()) return 1;
+    // The peer stella waits on for a reply (AwaitRecord).
+    if (!engine->register_session("emma", 10, true).is_ok()) return 1;
 
     sync_ns::MemoryChannelPair channels;
     auto srv = std::make_unique<sync_ns::ServerSync>(*store, channels.server_side());
@@ -107,6 +109,12 @@ int run_cursor_walk(std::uint32_t seed, int steps, const std::string& out_path, 
     int own_target = 0;        // 0=none, 1=primary(0), 2=secondary(2)
     int ssh_stage = 0;         // 0=none, 1=running, 2=uncollected
     bool link_drop = false;
+    int await_target = 0;      // 0=none, 1=primary(0), 2=secondary(2): stella's wait on emma's reply
+    unsigned await_end = 0;    // which end comes next
+    std::uint64_t now_ms = 1000000;  // the walk's clock: time is an argument
+    sync_ns::SessionActivityInputs e10{};
+    e10.session_id = 10;
+    e10.ai = "emma";
 
     std::vector<std::string> records;
     auto emit_cursor = [&](const std::string& op, bool force_fault_grey = false) -> bool {
@@ -119,7 +127,7 @@ int run_cursor_walk(std::uint32_t seed, int steps, const std::string& out_path, 
                              s1.queued_prompts || s1.queued_continuations || s1.queued_wakeable_bus ||
                              (self_wake_target == 1 || (self_wake_target == 2 && !sec_open)) || wake_retry ||
                              (own_target == 1 || (own_target == 2 && !sec_open)) || ssh_stage != 0 ||
-                             !s1.goal.empty();
+                             !s1.goal.empty() || (await_target == 1 || (await_target == 2 && !sec_open));
         sync_ns::Activity act = force_fault_grey ? sync_ns::Activity::Idle : engine->activity_for(1);
         sync_ns::CursorLook srv_look = sync_ns::cursor_look(
             sync_ns::with_credits(sync_ns::cursor_from(sync_ns::LinkPhase::Connected, 0, &act), s1.credits_out));
@@ -150,7 +158,7 @@ int run_cursor_walk(std::uint32_t seed, int steps, const std::string& out_path, 
             if (!emit_cursor("wake", true)) return 1;
             break;
         }
-        unsigned act = rng.below(13);
+        unsigned act = rng.below(14);
         if (act < 3) {
             unsigned field = rng.below(9);
             if (field == 0) s1.open_turn = !s1.open_turn;
@@ -247,7 +255,47 @@ int run_cursor_walk(std::uint32_t seed, int steps, const std::string& out_path, 
             srv = std::make_unique<sync_ns::ServerSync>(*store, channels.server_side());
             if (!srv->start().is_ok()) return 1;
             win->on_link_reconnected();
+            await_target = 0;  // waits on replies are kept in memory only
             if (!emit_cursor("restart")) return 1;
+        } else if (act == 13) {
+            // Waiting on a reply: a send starts one; each end in turn ends it (note_bus_send, AwaitRecord).
+            now_ms += 1000;
+            if (await_target == 0 || rng.below(4) == 0) {
+                const bool timed_or_self = rng.below(4) == 0;
+                const std::uint64_t from = rng.below(2) == 0 ? 0u : 2u;
+                if (timed_or_self) {
+                    if (!engine->note_bus_send("stella", from, "emma", now_ms, true).is_ok()) return 1;
+                    if (!engine->note_bus_send("stella", from, "stella", now_ms).is_ok()) return 1;
+                } else {
+                    if (!engine->note_bus_send("stella", from, "emma", now_ms).is_ok()) return 1;
+                    await_target = from == 0 ? 1 : 2;
+                }
+                if (!emit_cursor("await_send")) return 1;
+            } else {
+                const unsigned end = await_end++ % 6;
+                if (end == 0) {
+                    if (!engine->note_bus_send("emma", 10, "stella", now_ms).is_ok()) return 1;
+                } else if (end == 1) {
+                    if (!engine->note_ai_unavailable("emma").is_ok()) return 1;
+                } else if (end == 2) {
+                    e10.crashed = true;
+                    if (!engine->set_session_state(e10).is_ok()) return 1;
+                    e10.crashed = false;
+                    if (!engine->set_session_state(e10).is_ok()) return 1;
+                } else if (end == 3) {
+                    e10.open_turn = true;
+                    if (!engine->set_session_state(e10).is_ok()) return 1;
+                    e10.open_turn = false;
+                    if (!engine->set_session_state(e10).is_ok()) return 1;
+                } else if (end == 4) {
+                    now_ms += sync_ns::kAwaitReplyMs;
+                    if (!engine->expire_awaits(now_ms).is_ok()) return 1;
+                } else {
+                    if (!engine->note_ai_stopped("stella").is_ok()) return 1;
+                }
+                await_target = 0;
+                if (!emit_cursor("await_end")) return 1;
+            }
         } else {
             store_ns::Bytes eng_ho, srv_ho, win_ho;
             if (!engine->save_handover(eng_ho).is_ok() || !srv->save_handover(srv_ho).is_ok() ||
@@ -259,6 +307,7 @@ int run_cursor_walk(std::uint32_t seed, int steps, const std::string& out_path, 
             if (!srv->restore_handover(srv_ho).is_ok() || !srv->start().is_ok()) return 1;
             win = std::make_unique<sync_ns::WindowSync>(channels.window_side());
             if (!win->restore_handover(win_ho).is_ok()) return 1;
+            await_target = 0;  // waits on replies are kept in memory only: the swap holds none
             if (!emit_cursor("handover")) return 1;
         }
     }

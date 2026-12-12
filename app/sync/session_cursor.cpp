@@ -147,6 +147,15 @@ std::uint64_t primary_for(const std::string& ai, std::uint64_t fallback_sid, con
     return (it != ledger.primary_sessions.end() && it->second != 0) ? it->second : fallback_sid;
 }
 
+bool same_ai(const std::string& a, const std::string& b) noexcept {
+    if (a.size() != b.size()) return false;
+    for (std::size_t i = 0; i < a.size(); ++i) {
+        const auto lo = [](char c) { return (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c; };
+        if (lo(a[i]) != lo(b[i])) return false;
+    }
+    return true;
+}
+
 bool has_external_wait(const SessionActivityInputs& in, const PendingWaitLedger& ledger) noexcept {
     const std::uint64_t primary = primary_for(in.ai, in.session_id, ledger);
     // 3. Scheduled self-wake (author == to == ai, every == 0) or active wakeRetry targeting this session.
@@ -161,6 +170,13 @@ bool has_external_wait(const SessionActivityInputs& in, const PendingWaitLedger&
     for (const auto& own : ledger.ownerships) {
         if (own.released || own.ai != in.ai) continue;
         if (wake_session(primary, own.session, ledger.open_sessions) == in.session_id) return true;
+    }
+    // 4b. A wait on another AI's reply sent from this session (AwaitRecord; Glenn, 2026-12-12: "When you are waiting
+    // for her reply, you should not have a grey pip, but a blue one."). Only live waits are in the ledger: a reply,
+    // the peer stopped, off duty, down or done, the hour, or the AI's /stop erases one (SessionCursorEngine).
+    for (const auto& aw : ledger.awaits) {
+        if (!same_ai(aw.ai, in.ai)) continue;
+        if (wake_session(primary, aw.session, ledger.open_sessions) == in.session_id) return true;
     }
     // 5. Running/uncollected nexus_ssh job started by this session or active /goal loop.
     for (const auto& job : ledger.ssh_jobs) {
@@ -825,13 +841,144 @@ Status SessionCursorEngine::set_session_state(const SessionActivityInputs& in) {
     clamped.child_agents = std::min(in.child_agents, kMaxChildAgents);
     apply_credits_book_unlocked(clamped);
     sessions_[clamped.session_id] = clamped;
+    // The AI's waits on others are not its own state; its state is what ends others' waits on it (down or done).
+    const std::vector<AwaitRecord> saved_awaits = ledger_.awaits;
+    const std::set<std::string> ended = settle_awaits_on_unlocked(clamped.ai);
 
     auto st = store_.transact([&](store::Transaction& tx) {
         auto ss = tx.put(kKindSessionWaits, session_key(clamped.session_id), encode_session_inputs(clamped));
         if (!ss.is_ok()) return ss;
-        return flush_session_unlocked(tx, clamped);
+        auto fs = flush_session_unlocked(tx, clamped);
+        if (!fs.is_ok()) return fs;
+        for (const std::string& ai : ended) {
+            auto as = flush_ai_cursors_unlocked(tx, ai);
+            if (!as.is_ok()) return as;
+        }
+        return store::Status::ok();
     });
+    if (!st.is_ok()) ledger_.awaits = saved_awaits;
     return st.is_ok() ? Status::ok() : Status::make(Code::Failed, st.message());
+}
+
+std::set<std::string> SessionCursorEngine::settle_awaits_on_unlocked(const std::string& peer) {
+    std::set<std::string> ended;
+    bool any = false, working = false, idle = false;
+    for (const auto& [sid, sess] : sessions_) {
+        if (!same_ai(sess.ai, peer) || ledger_.open_sessions.count(sid) == 0) continue;
+        any = true;
+        const Activity act = compute_activity(sess, ledger_);
+        if (act == Activity::Busy || act == Activity::Working) working = true;
+        if (act == Activity::Idle) idle = true;
+    }
+    // No session: the message makes one, and starts it; nothing to settle yet.
+    if (!any) return ended;
+    for (auto it = ledger_.awaits.begin(); it != ledger_.awaits.end();) {
+        if (!same_ai(it->peer, peer)) {
+            ++it;
+            continue;
+        }
+        if (working) {
+            it->peer_worked = true;
+            ++it;
+            continue;
+        }
+        // Every session down: no reply will come. Idle after it worked since the send: it took the message and
+        // finished with no reply. Idle and not yet at work since: it is still to take the message.
+        if (!idle || it->peer_worked) {
+            ended.insert(it->ai);
+            it = ledger_.awaits.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    return ended;
+}
+
+template <typename Pred>
+Status SessionCursorEngine::drop_awaits_unlocked(Pred drop) {
+    const std::vector<AwaitRecord> saved = ledger_.awaits;
+    std::set<std::string> touched;
+    for (auto it = ledger_.awaits.begin(); it != ledger_.awaits.end();) {
+        if (drop(*it)) {
+            touched.insert(it->ai);
+            it = ledger_.awaits.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    if (touched.empty()) return Status::ok();
+    auto st = store_.transact([&](store::Transaction& tx) {
+        for (const std::string& ai : touched) {
+            auto fs = flush_ai_cursors_unlocked(tx, ai);
+            if (!fs.is_ok()) return fs;
+        }
+        return store::Status::ok();
+    });
+    if (!st.is_ok()) {
+        ledger_.awaits = saved;
+        return Status::make(Code::Failed, st.message());
+    }
+    return Status::ok();
+}
+
+Status SessionCursorEngine::note_bus_send(const std::string& from_ai, std::uint64_t from_session,
+                                          const std::string& to_ai, std::uint64_t now_ms, bool timed) {
+    if (from_ai.empty() || to_ai.empty()) return Status::make(Code::Refused, "invalid sender or recipient");
+    // A timed send is a wake, not a conversation; a send to the AI's own tabs has no peer to wait on.
+    if (timed || same_ai(from_ai, to_ai)) return Status::ok();
+    std::lock_guard<std::mutex> g(mu_);
+    const std::vector<AwaitRecord> saved = ledger_.awaits;
+    // The recipient's wait on the sender, if any, is answered by this message.
+    // The sender now waits on the recipient, from the session it last sent it a message from (its older wait goes).
+    ledger_.awaits.erase(std::remove_if(ledger_.awaits.begin(), ledger_.awaits.end(),
+                                        [&](const AwaitRecord& aw) {
+                                            return (same_ai(aw.ai, to_ai) && same_ai(aw.peer, from_ai)) ||
+                                                   (same_ai(aw.ai, from_ai) && same_ai(aw.peer, to_ai));
+                                        }),
+                         ledger_.awaits.end());
+    // Whether the recipient is at work now (after its answered wait went): if so, idle later means it finished.
+    bool peer_at_work = false;
+    for (const auto& [sid, sess] : sessions_) {
+        if (!same_ai(sess.ai, to_ai) || ledger_.open_sessions.count(sid) == 0) continue;
+        const Activity act = compute_activity(sess, ledger_);
+        if (act == Activity::Busy || act == Activity::Working) peer_at_work = true;
+    }
+    ledger_.awaits.push_back(AwaitRecord{from_ai, to_ai, from_session, now_ms, peer_at_work});
+    auto st = store_.transact([&](store::Transaction& tx) {
+        auto fs = flush_ai_cursors_unlocked(tx, from_ai);
+        if (!fs.is_ok()) return fs;
+        return flush_ai_cursors_unlocked(tx, to_ai);
+    });
+    if (!st.is_ok()) {
+        ledger_.awaits = saved;
+        return Status::make(Code::Failed, st.message());
+    }
+    return Status::ok();
+}
+
+Status SessionCursorEngine::note_ai_unavailable(const std::string& ai) {
+    if (ai.empty()) return Status::make(Code::Refused, "empty ai");
+    std::lock_guard<std::mutex> g(mu_);
+    return drop_awaits_unlocked([&](const AwaitRecord& aw) { return same_ai(aw.peer, ai); });
+}
+
+Status SessionCursorEngine::note_ai_stopped(const std::string& ai) {
+    if (ai.empty()) return Status::make(Code::Refused, "empty ai");
+    std::lock_guard<std::mutex> g(mu_);
+    return drop_awaits_unlocked([&](const AwaitRecord& aw) { return same_ai(aw.ai, ai) || same_ai(aw.peer, ai); });
+}
+
+Status SessionCursorEngine::expire_awaits(std::uint64_t now_ms) {
+    std::lock_guard<std::mutex> g(mu_);
+    return drop_awaits_unlocked([&](const AwaitRecord& aw) { return now_ms >= aw.since_ms + kAwaitReplyMs; });
+}
+
+std::vector<AwaitRecord> SessionCursorEngine::awaits_of(const std::string& ai) const {
+    std::lock_guard<std::mutex> g(mu_);
+    std::vector<AwaitRecord> out;
+    for (const auto& aw : ledger_.awaits)
+        if (same_ai(aw.ai, ai)) out.push_back(aw);
+    return out;
 }
 
 Status SessionCursorEngine::set_account_credits_out(const std::string& account, std::uint64_t reset_at) {
