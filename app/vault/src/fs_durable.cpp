@@ -122,35 +122,49 @@ Status ensure_private_dir(const std::string& path) {
     return Status::success();
 #else
     // Create missing parent directories safely without rejecting system ancestors like /tmp or /var -> /private/var.
+    std::string clean = path;
+    while (clean.size() > 1 && clean.back() == '/') clean.pop_back();
     std::string cur;
-    for (std::size_t i = 0; i < path.size(); ++i) {
-        cur.push_back(path[i]);
-        if (path[i] == '/' || i + 1 == path.size()) {
+    for (std::size_t i = 0; i < clean.size(); ++i) {
+        if (clean[i] == '/' && !cur.empty() && cur.back() == '/') continue;
+        cur.push_back(clean[i]);
+        if (clean[i] == '/' || i + 1 == clean.size()) {
             if (cur == "/") continue;
+            std::string comp = cur;
+            if (comp.size() > 1 && comp.back() == '/') comp.pop_back();
             struct stat st{};
-            if (::stat(cur.c_str(), &st) == 0) {
+            if (::stat(comp.c_str(), &st) == 0) {
                 if (!S_ISDIR(st.st_mode)) {
-                    return Status::fail(ErrorCode::io_error, cur + " exists and is not a directory");
+                    return Status::fail(ErrorCode::io_error, comp + " exists and is not a directory");
                 }
             } else if (errno == ENOENT) {
-                if (::mkdir(cur.c_str(), 0700) != 0 && errno != EEXIST) {
-                    return Status::fail(ErrorCode::io_error, "mkdir failed for " + cur, {}, {}, {},
-                                        "check parent directory permissions", errno);
+                if (::mkdir(comp.c_str(), 0700) != 0) {
+                    if (errno != EEXIST) {
+                        return Status::fail(ErrorCode::io_error, "mkdir failed for " + comp, {}, {}, {},
+                                            "check parent directory permissions", errno);
+                    }
+                } else {
+                    const std::string pdir = parent_dir(comp);
+                    ScopedFd pfd(::open(pdir.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC));
+                    if (pfd.fd < 0 || sync_fd(pfd.fd) != 0) {
+                        return Status::fail(ErrorCode::io_error, "parent directory sync failed for " + pdir, {}, {}, {},
+                                            "directory creation metadata not yet durable; retry", errno);
+                    }
                 }
             } else {
-                return Status::fail(ErrorCode::io_error, "stat failed for " + cur, {}, {}, {}, {}, errno);
+                return Status::fail(ErrorCode::io_error, "stat failed for " + comp, {}, {}, {}, {}, errno);
             }
         }
     }
     struct stat final_st{};
-    if (::lstat(path.c_str(), &final_st) != 0 || S_ISLNK(final_st.st_mode) || !S_ISDIR(final_st.st_mode)) {
+    if (::lstat(clean.c_str(), &final_st) != 0 || S_ISLNK(final_st.st_mode) || !S_ISDIR(final_st.st_mode)) {
         return Status::fail(ErrorCode::io_error, "refusing symlink or non-directory vault path: " + path, {}, {}, {},
                             "replace symlink with a private 0700 directory", errno);
     }
     if (final_st.st_uid != ::geteuid()) {
         return Status::fail(ErrorCode::io_error, "vault directory is owned by another user: " + path);
     }
-    if ((final_st.st_mode & 0077) != 0 && ::chmod(path.c_str(), 0700) != 0) {
+    if ((final_st.st_mode & 0077) != 0 && ::chmod(clean.c_str(), 0700) != 0) {
         return Status::fail(ErrorCode::io_error, "chmod 0700 failed for " + path, {}, {}, {},
                             "restrict directory permissions to 0700", errno);
     }
@@ -224,10 +238,19 @@ Status durable_replace(const std::string& path, const void* data, std::size_t le
 #else
     const std::string tmp = path + ".tmp";
     if (auto f = maybe_fault(FsOp::open_temp, tmp); !f.ok()) return f;
-    ScopedFd fd(::open(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0600));
+    ScopedFd fd(::open(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, 0600));
     if (fd.fd < 0) {
         return Status::fail(ErrorCode::io_error, "cannot open temp file " + tmp, {}, {}, {},
-                            "verify vault directory is writable and not a symlink", errno);
+                            "verify vault directory is writable and not a symlink or FIFO", errno);
+    }
+    struct stat tmp_st{};
+    if (::fstat(fd.fd, &tmp_st) != 0) {
+        return Status::fail(ErrorCode::io_error, "fstat failed on temp file: " + tmp, {}, {}, {},
+                            "remove non-regular temp file and retry", errno);
+    }
+    if (!S_ISREG(tmp_st.st_mode)) {
+        return Status::fail(ErrorCode::io_error, "temp path is not a regular file: " + tmp, {}, {}, {},
+                            "remove non-regular temp file and retry", 0);
     }
     if (::fchmod(fd.fd, 0600) != 0) {
         const int e = errno;
@@ -248,6 +271,11 @@ Status durable_replace(const std::string& path, const void* data, std::size_t le
             ::unlink(tmp.c_str());
             return Status::fail(ErrorCode::io_error, "write failed on " + tmp, {}, {}, {},
                                 "free disk space or fix directory permissions and flush pending writes", e);
+        }
+        if (n == 0) {
+            ::unlink(tmp.c_str());
+            return Status::fail(ErrorCode::io_error, "zero-byte short write on " + tmp, {}, {}, {},
+                                "free disk space or check filesystem health and retry");
         }
         off += static_cast<std::size_t>(n);
     }
@@ -355,14 +383,17 @@ Status secure_read_file(const std::string& path, std::size_t max_bytes, SecretBy
     (void)require_mode_0600;
     return Status::success();
 #else
-    ScopedFd fd(::open(path.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC));
+    ScopedFd fd(::open(path.c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC));
     if (fd.fd < 0) {
         return Status::fail(errno == ENOENT ? ErrorCode::missing_key : ErrorCode::io_error,
                             "cannot open " + path, {}, {}, {}, "ensure file exists and is not a symlink", errno);
     }
     struct stat st{};
-    if (::fstat(fd.fd, &st) != 0 || !S_ISREG(st.st_mode)) {
-        return Status::fail(ErrorCode::io_error, "not a regular file: " + path, {}, {}, {}, {}, errno);
+    if (::fstat(fd.fd, &st) != 0) {
+        return Status::fail(ErrorCode::io_error, "fstat failed on " + path, {}, {}, {}, {}, errno);
+    }
+    if (!S_ISREG(st.st_mode)) {
+        return Status::fail(ErrorCode::io_error, "not a regular file: " + path, {}, {}, {}, {}, 0);
     }
     if (st.st_uid != ::geteuid()) {
         return Status::fail(ErrorCode::io_error, "file owned by another user: " + path);
@@ -433,9 +464,19 @@ Status SlotLock::acquire(const std::string& lock_path, SlotLock& out) {
     out.handle_ = reinterpret_cast<std::intptr_t>(h);
     return Status::success();
 #else
-    const int fd = ::open(lock_path.c_str(), O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0600);
+    const int fd = ::open(lock_path.c_str(), O_RDWR | O_CREAT | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, 0600);
     if (fd < 0) {
         return Status::fail(ErrorCode::io_error, "cannot open lock " + lock_path, {}, {}, {}, {}, errno);
+    }
+    struct stat lock_st{};
+    if (::fstat(fd, &lock_st) != 0) {
+        const int e = errno;
+        ::close(fd);
+        return Status::fail(ErrorCode::io_error, "fstat failed on lock " + lock_path, {}, {}, {}, {}, e);
+    }
+    if (!S_ISREG(lock_st.st_mode)) {
+        ::close(fd);
+        return Status::fail(ErrorCode::io_error, "lock path is not a regular file: " + lock_path, {}, {}, {}, {}, 0);
     }
     while (::flock(fd, LOCK_EX | LOCK_NB) != 0) {
         if (errno == EINTR) continue;

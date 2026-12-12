@@ -1233,6 +1233,81 @@ void test_h15_rekey_mint_intent_crash_preserves_secrets() {
     fs_std::remove_all(root, ec);
 }
 
+
+#if !defined(_WIN32)
+void test_fs_durable_fifo_symlink_and_dir_sync_hardening() {
+    phase("fs_durable: anti-FIFO O_NONBLOCK, S_ISREG, symlink refusal, and mkdir parent sync");
+    std::error_code ec;
+    const fs_std::path base = fs_std::current_path() / "nexus_vault_fs_durable_hardening";
+    fs_std::remove_all(base, ec);
+
+    // 1. ensure_private_dir creates nested dirs and syncs parent cleanly.
+    const fs_std::path vdir = base / "vault_root";
+    CHECK_OK(fs::ensure_private_dir(vdir.string()));
+
+    // 2. FIFO at read target -> secure_read_file refuses immediately without blocking and without stale errno.
+    const fs_std::path fifo_read = vdir / "fifo_read.nv2";
+    CHECK(::mkfifo(fifo_read.c_str(), 0600) == 0);
+    SecretBytes read_out;
+    errno = EINVAL;
+    const Status fifo_read_st = fs::secure_read_file(fifo_read.string(), 4096, read_out, false);
+    CHECK(fifo_read_st.code == ErrorCode::io_error);
+    CHECK(fifo_read_st.os_error == 0);
+    CHECK(read_out.empty());
+
+    // 3. FIFO at durable_replace temp path -> durable_replace refuses immediately without blocking.
+    const fs_std::path target_file = vdir / "target.nv2";
+    const fs_std::path fifo_tmp = vdir / "target.nv2.tmp";
+    CHECK(::mkfifo(fifo_tmp.c_str(), 0600) == 0);
+    const std::string payload = "vault-data";
+    CHECK_REFUSED(fs::durable_replace(target_file.string(), payload.data(), payload.size()), ErrorCode::io_error);
+
+    // 4. FIFO at SlotLock path -> SlotLock::acquire refuses immediately without blocking and without stale errno.
+    const fs_std::path fifo_lock = vdir / "seat.lock";
+    CHECK(::mkfifo(fifo_lock.c_str(), 0600) == 0);
+    fs::SlotLock sl;
+    errno = EINVAL;
+    const Status fifo_lock_st = fs::SlotLock::acquire(fifo_lock.string(), sl);
+    CHECK(fifo_lock_st.code == ErrorCode::io_error);
+    CHECK(fifo_lock_st.os_error == 0);
+
+    // 5. Symlink at temp path, read path, and lock path -> all refused loudly via O_NOFOLLOW.
+    const fs_std::path outside = base / "outside_file";
+    CHECK_OK(fs::durable_replace(outside.string(), payload.data(), payload.size()));
+    const fs_std::path sym_read = vdir / "sym_read.nv2";
+    CHECK(::symlink(outside.c_str(), sym_read.c_str()) == 0);
+    CHECK_REFUSED(fs::secure_read_file(sym_read.string(), 4096, read_out, false), ErrorCode::io_error);
+
+    const fs_std::path sym_target = vdir / "sym_write.nv2";
+    const fs_std::path sym_tmp = vdir / "sym_write.nv2.tmp";
+    CHECK(::symlink(outside.c_str(), sym_tmp.c_str()) == 0);
+    CHECK_REFUSED(fs::durable_replace(sym_target.string(), payload.data(), payload.size()), ErrorCode::io_error);
+
+    const fs_std::path sym_lock = vdir / "sym.lock";
+    CHECK(::symlink(outside.c_str(), sym_lock.c_str()) == 0);
+    CHECK_REFUSED(fs::SlotLock::acquire(sym_lock.string(), sl), ErrorCode::io_error);
+
+    // 6. Nested & trailing-slash ensure_private_dir must sync the actual parent directory (and refuse trailing-slash symlinks).
+    const fs_std::path real_dir = base / "real_target_dir";
+    CHECK_OK(fs::ensure_private_dir(real_dir.string()));
+    const fs_std::path sym_dir = vdir / "sym_dir";
+    CHECK(::symlink(real_dir.c_str(), sym_dir.c_str()) == 0);
+    CHECK_REFUSED(fs::ensure_private_dir(sym_dir.string() + "/"), ErrorCode::io_error);
+
+    if (::geteuid() != 0) {
+        const fs_std::path wx_parent = base / "wx_only_parent";
+        CHECK_OK(fs::ensure_private_dir(wx_parent.string()));
+        CHECK(::chmod(wx_parent.c_str(), 0300) == 0);
+        // mkdir succeeds (parent is wx), but opening wx_parent O_RDONLY to fsync its new entry must fail EACCES!
+        CHECK_REFUSED(fs::ensure_private_dir((wx_parent / "nested" / "leaf").string()), ErrorCode::io_error);
+        CHECK_REFUSED(fs::ensure_private_dir((wx_parent / "trailing").string() + "/"), ErrorCode::io_error);
+        CHECK(::chmod(wx_parent.c_str(), 0700) == 0);
+    }
+
+    fs_std::remove_all(base, ec);
+}
+#endif
+
 } // namespace
 
 int main() {
@@ -1245,5 +1320,8 @@ int main() {
     test_a3_vault_crash_atomicity_hrp_aad_lease_gen_and_missing_seat();
     test_c13_first_boot_seat_crash_recovery();
     test_h15_rekey_mint_intent_crash_preserves_secrets();
+#if !defined(_WIN32)
+    test_fs_durable_fifo_symlink_and_dir_sync_hardening();
+#endif
     return check::finish("vault_unit_test");
 }
