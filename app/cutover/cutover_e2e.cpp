@@ -1603,6 +1603,79 @@ void run_t2_live_swap_and_held_preservation(const std::string& self_exe) {
     std::printf("[PASS] T2: A->B->C(crash)->B live IOSurface/shm swap + AppWindowBridgeHandover + L5 PTY/ACP survival\n");
 }
 
+void run_t3_dial_lifecycle_regression() {
+    nexus::app::broker::BrokerConfig bcfg{};
+    bcfg.directory.owner = "glenn";
+    nexus::app::broker::McpServer server(std::move(bcfg));
+    nexus::app::broker::CallerContext caller{};
+    caller.ai_name = "emma";
+    caller.owner = "glenn";
+    caller.workspace_org = "robotgamedevelopers";
+    caller.session_id = "cutover-t3-dial-reg";
+
+    // 1. Peer-EOF shutdown while srv_thread may already be blocked in accept_and_serve_dial (recvmsg):
+    //    closing dial_cli before joining must wake recv_handle cleanly without closing dial_srv mid-call.
+    for (int iter = 0; iter < 8; ++iter) {
+        nexus::core::platform::Handle dial_srv, dial_cli;
+        CUTOVER_CHECK(nexus::core::platform::local_pair(dial_srv, dial_cli).ok());
+
+        nexus::core::platform::Status srv_st{};
+        std::atomic<bool> srv_done{false};
+        std::thread srv_thread([&]() {
+            srv_st = server.accept_and_serve_dial(dial_srv, caller);
+            srv_done.store(true);
+        });
+        if (iter < 4) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        dial_cli.reset();
+        srv_thread.join();
+        dial_srv.reset();
+        CUTOVER_CHECK(srv_done.load());
+        CUTOVER_CHECK(!srv_st.ok());
+    }
+
+    // 2. Active handle handoff + JSON-RPC serve + clean peer shutdown across repeated cycles:
+    for (int iter = 0; iter < 8; ++iter) {
+        nexus::core::platform::Handle dial_srv, dial_cli;
+        CUTOVER_CHECK(nexus::core::platform::local_pair(dial_srv, dial_cli).ok());
+
+        nexus::core::platform::Status srv_st{};
+        std::atomic<bool> srv_done{false};
+        std::thread srv_thread([&]() {
+            srv_st = server.accept_and_serve_dial(dial_srv, caller);
+            srv_done.store(true);
+        });
+
+        nexus::core::platform::Handle stream_cli, stream_srv;
+        CUTOVER_CHECK(nexus::core::platform::local_pair(stream_cli, stream_srv).ok());
+        CUTOVER_CHECK(nexus::core::platform::send_handle(dial_cli, stream_srv.get()).ok());
+        stream_srv.reset();
+
+        const std::string req = "{\"jsonrpc\":\"2.0\",\"id\":" + std::to_string(iter + 1) + ",\"method\":\"initialize\",\"params\":{}}\n";
+        CUTOVER_CHECK(write_all_fd(static_cast<int>(stream_cli.get()), req.data(), req.size()));
+        (void)::shutdown(static_cast<int>(stream_cli.get()), SHUT_WR);
+
+        std::string reply;
+        char rbuf[512];
+        for (;;) {
+            ssize_t n = ::read(static_cast<int>(stream_cli.get()), rbuf, sizeof(rbuf));
+            if (n < 0 && errno == EINTR) continue;
+            if (n <= 0) break;
+            reply.append(rbuf, static_cast<std::size_t>(n));
+        }
+        CUTOVER_CHECK_MSG(reply.find("\"protocolVersion\"") != std::string::npos, reply);
+
+        stream_cli.reset();
+        dial_cli.reset();
+        srv_thread.join();
+        dial_srv.reset();
+        CUTOVER_CHECK(srv_done.load());
+        CUTOVER_CHECK(srv_st.ok());
+    }
+    std::printf("[PASS] T3 dial lifecycle regression: EOF abort + active handoff TSan-clean across 16 cycles\n");
+}
+
 void run_t3_wall_and_broker_parity(const std::string& self_exe) {
     ScopedTempDir tmp("cutover-t3");
     const fs::path ai_home = tmp.path / "ai_home";
@@ -1671,9 +1744,12 @@ void run_t3_wall_and_broker_parity(const std::string& self_exe) {
     spec.preserve_fds = {static_cast<int>(dial_cli.get())};
 
     const nexus::app::wall::RunResult rr = nexus::app::wall::run_walled(spec);
+    // Close client peer fd so accept_and_serve_dial sees EOF if the child never connected,
+    // then join srv_thread BEFORE closing dial_srv so close() never races with recvmsg().
     dial_cli.reset();
-    dial_srv.reset();
     srv_thread.join();
+    dial_srv.reset();
+    CUTOVER_CHECK(srv_done.load());
 
     CUTOVER_CHECK_MSG(rr.launched && rr.exit_code == 0,
                       "wall failed exit=" + std::to_string(rr.exit_code) + " stderr=" + rr.stderr_text);
@@ -2037,6 +2113,7 @@ int main(int argc, char** argv) {
     if (mode == "t1" || mode == "all") run_t1_loopback();
     if (mode == "t2" || mode == "all") run_t2_live_swap_and_held_preservation(self_exe);
     if (mode == "t3" || mode == "all") run_t3_wall_and_broker_parity(self_exe);
+    if (mode == "t3_dial" || mode == "all") run_t3_dial_lifecycle_regression();
     if (mode == "t4" || mode == "all") run_t4_boot_fallback();
     if (mode == "packaging_and_swap" || mode == "all") run_packaging_and_swap_e2e_test(self_exe);
     return 0;
