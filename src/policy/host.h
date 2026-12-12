@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <map>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "policy/application.h"
@@ -180,8 +181,12 @@ struct RefusedDir {
 ProcessWall limitedWall(const ProcessWall& wall, const std::vector<std::string>& argv,
     const std::vector<std::string>& temp, const std::string& home, const std::vector<std::string>& writers,
     std::vector<RefusedDir>* refused = nullptr);
+// The driver flags the wall reads from `argv` (--cwd, --write-dir, --read-dir, --keep-out), in either form a driver's
+// parser takes (`--write-dir /x` or `--write-dir=/x`), in order: each <flag, value>.
+std::vector<std::pair<std::string, std::string>> argvFlags(const std::vector<std::string>& argv);
 // `argv` without each `--read-dir` or `--write-dir` pair that limitedWall refused, matched as a whole pair (flag and
-// directory): the server starts the driver without them, since a driver grants the directories its argv names itself.
+// directory, in either form): the server starts the driver without them, since a driver grants the directories its
+// argv names itself.
 std::vector<std::string> withoutRefusedDirs(const std::vector<std::string>& argv, const std::vector<RefusedDir>& refused);
 // Why an AI's configured directory (ais.json writable_dirs or readable_dirs) is not granted, or empty when it is. The
 // wall names it and every layer under it resolves the name, so it must be an existing directory that is its own real

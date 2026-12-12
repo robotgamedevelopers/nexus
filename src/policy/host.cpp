@@ -892,15 +892,12 @@ ProcessWall limitedWall(const ProcessWall& wall, const std::vector<std::string>&
     if (std::find(argv.begin(), argv.end(), "--no-sandbox") != argv.end()) return wall;
     std::string cwd;
     std::vector<std::string> writeDirs, readDirs, keepOuts;
-    for (std::size_t i = 1; i + 1 < argv.size(); ++i) {
-        const std::string& flag = argv[i];
-        const std::string& value = argv[i + 1];
+    // Both forms a driver's parser takes: `--write-dir /x` and `--write-dir=/x`.
+    for (const auto& [flag, value] : argvFlags(argv)) {
         if (flag == "--cwd") cwd = value;
         else if (flag == "--write-dir") writeDirs.push_back(value);
         else if (flag == "--read-dir") readDirs.push_back(value);
         else if (flag == "--keep-out") keepOuts.push_back(value);
-        else continue;
-        ++i;
     }
     auto grants = [](const std::vector<std::string>& roots, const std::string& path) {
         return plain(path) && std::any_of(roots.begin(), roots.end(), [&](const std::string& r) { return under(path, r); });
@@ -937,16 +934,42 @@ ProcessWall limitedWall(const ProcessWall& wall, const std::vector<std::string>&
     return out;
 }
 
+std::vector<std::pair<std::string, std::string>> argvFlags(const std::vector<std::string>& argv) {
+    static const char* const kNamed[] = {"--cwd", "--write-dir", "--read-dir", "--keep-out"};
+    std::vector<std::pair<std::string, std::string>> out;
+    for (std::size_t i = 1; i < argv.size(); ++i) {
+        for (const char* name : kNamed) {
+            const std::string flag = name;
+            if (argv[i] == flag && i + 1 < argv.size()) {
+                out.emplace_back(flag, argv[i + 1]);
+                ++i;
+                break;
+            }
+            if (argv[i].rfind(flag + "=", 0) == 0) {
+                out.emplace_back(flag, argv[i].substr(flag.size() + 1));
+                break;
+            }
+        }
+    }
+    return out;
+}
+
 std::vector<std::string> withoutRefusedDirs(const std::vector<std::string>& argv, const std::vector<RefusedDir>& refused) {
+    auto isRefused = [&](const std::string& flag, const std::string& dir) {
+        return std::any_of(refused.begin(), refused.end(), [&](const RefusedDir& r) { return r.flag == flag && r.dir == dir; });
+    };
     std::vector<std::string> kept;
     for (std::size_t i = 0; i < argv.size(); ++i) {
         if (i > 0 && i + 1 < argv.size() && (argv[i] == "--read-dir" || argv[i] == "--write-dir") &&
-            std::any_of(refused.begin(), refused.end(),
-                [&](const RefusedDir& r) { return r.flag == argv[i] && r.dir == argv[i + 1]; })) {
+            isRefused(argv[i], argv[i + 1])) {
             ++i;
             continue;
         }
-        kept.push_back(argv[i]);
+        bool dropped = false;
+        for (const std::string flag : {"--read-dir", "--write-dir"})
+            if (i > 0 && argv[i].rfind(flag + "=", 0) == 0 && isRefused(flag, argv[i].substr(flag.size() + 1)))
+                dropped = true;
+        if (!dropped) kept.push_back(argv[i]);
     }
     return kept;
 }

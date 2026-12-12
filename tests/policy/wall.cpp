@@ -173,6 +173,42 @@ void configuredDirs() {
         check(nexus::policy::jsonStrings({"/a:b", "/q\"\\", "/n\n"}) == "[\"/a:b\",\"/q\\\"\\\\\",\"/n\\u000a\"]",
             "the writer list is a JSON array that loses no path", nexus::policy::jsonStrings({"/a:b", "/q\"\\", "/n\n"}));
     }
+    // Nested directories written by two AIs: A's /x (a writer of A's, known to B's start), B's /x/b. Each is refused:
+    // B's is inside A's, and A's holds B's.
+    {
+        fs::create_directories(shared + "/b");
+        std::vector<nexus::policy::RefusedDir> refused;
+        auto got = limitedWith(wall, {"driver", "--cwd", other, "--write-dir", shared + "/b"}, home, {emma, shared}, &refused);
+        check(refused.size() == 1 && refused[0].why.find("inside " + shared) != std::string::npos,
+            "B's directory written inside A's is refused", text(refused));
+        refused.clear();
+        got = limitedWith(wall, {"driver", "--cwd", emma, "--write-dir", shared}, home, {other, shared + "/b"}, &refused);
+        check(refused.size() == 1 && refused[0].why.find("holds " + shared + "/b") != std::string::npos,
+            "A's directory written that holds B's is refused", text(refused));
+    }
+    // The single-token form a driver's parser takes as well: --write-dir=/x is read, refused and dropped the same.
+    {
+        std::vector<nexus::policy::RefusedDir> refused;
+        const std::vector<std::string> argv = {"driver", "--cwd", emma, "--write-dir=" + work + "/to-ssh",
+            "--read-dir=" + work + "/to-docs", "--read-dir=" + shared};
+        const auto got = limitedWith(wall, argv, home, writers, &refused);
+        check(refused.size() == 2 && std::find(got.read.begin(), got.read.end(), shared) != got.read.end(),
+            "a configured directory given as --flag=value is checked", text(refused));
+        check(nexus::policy::withoutRefusedDirs(argv, refused) == std::vector<std::string>{"driver", "--cwd", emma,
+            "--read-dir=" + shared}, "a refused --flag=value is not passed to the driver",
+            text(nexus::policy::withoutRefusedDirs(argv, refused)));
+    }
+#if defined(__APPLE__)
+    // A writer spelled in another Unicode normalization (NFD é) is the directory on disk (NFC é): compared as the file
+    // system resolves it, the directory inside it is refused.
+    {
+        const std::string nfc = work + "/caf\xc3\xa9", nfd = work + "/cafe\xcc\x81";
+        fs::create_directories(nfc + "/in");
+        std::vector<nexus::policy::RefusedDir> refused;
+        limitedWith(wall, {"driver", "--cwd", emma, "--read-dir", nfc + "/in"}, home, {nfd}, &refused);
+        check(refused.size() == 1, "a writer spelled in NFD holds the NFC directory inside it", text(refused));
+    }
+#endif
     std::error_code ec;
     fs::remove_all(base, ec);
 #endif

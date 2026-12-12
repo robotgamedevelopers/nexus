@@ -858,6 +858,18 @@ std::vector<std::string> Drivers::wallEnv(const std::vector<std::string>& argv, 
     writers.insert(writers.end(), temp.begin(), temp.end());
     // The host's nova-reserve ledger, which every walled shell writes (`nova-reserve run`): a writer too.
     writers.push_back(policy::kNovaReserveDir);
+    // The directories the drivers file's lines name for the AIs on a harness to write (--write-dir, in either form):
+    // those AIs write them, so another AI's configured directory inside one, or holding one, is refused. The ones this
+    // driver's own line gives it are its own (its argv names them), not another's. The registry's writable_dirs, every
+    // AI's, are the launcher's to add (policy/ai_identity.py write_grants).
+    std::vector<std::string> ownLine;
+    for (const auto& [flag, value] : policy::argvFlags(argv))
+        if (flag == "--write-dir") ownLine.push_back(value);
+    for (const auto* lines : {&table.drivers, &table.primaryDrivers})
+        for (const auto& [harness, line] : *lines)
+            for (const auto& [flag, value] : policy::argvFlags(line))
+                if (flag == "--write-dir" && std::find(ownLine.begin(), ownLine.end(), value) == ownLine.end())
+                    writers.push_back(value);
     std::vector<policy::RefusedDir> refused;
     wall = policy::limitedWall(wall, argv, temp, context.home, writers, &refused);
     for (const policy::RefusedDir& r : refused)
