@@ -1,0 +1,160 @@
+"""An AI's readable_dirs and writable_dirs (ai_identity.resolve): each a directory that is its own real path, off the
+floor, and not strictly inside a directory an AI writes. The wall grants a directory by its name and every layer under
+it resolves the name, so a link in one would grant what the link names (~/.ssh, ~/Documents, another AI's directory).
+Each case with real directories and real links in the test's own temporary directory, and each refusal checked for
+its reason, so none passes for another one. The list of directories an AI writes is the server's (NEXUS_AI_WRITERS,
+given here) with the registry's, so where the temporary directory is does not decide a case."""
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+import unittest
+
+import ai_identity
+
+FLOOR_FILE = Path(__file__).resolve().parent / "wall_floor.txt"
+
+
+def floor_file():
+    """The floor's one list, wall_floor.txt: every entry is checked here, whatever this layer's copy says."""
+    out = [line.strip() for line in FLOOR_FILE.read_text().splitlines()
+           if line.strip() and not line.strip().startswith("#")]
+    assert len(out) >= 20, out
+    return out
+
+
+class ConfiguredDirectories(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(os.path.realpath(tmp.name))
+        self.home = self.root / "login-home"
+        for d in ("Documents", *floor_file()):
+            (self.home / d).mkdir(parents=True)
+        self.patch_env("HOME", str(self.home))
+        self.patch_env("TMPDIR", str(self.root / "tmp"))
+        (self.root / "tmp").mkdir()
+        self.checkout = self.root / "work" / "review"
+        self.checkout.mkdir(parents=True)
+        def git(*args):
+            subprocess.run(["git", "-C", str(self.checkout), *args], check=True, capture_output=True)
+        git("init")
+        (self.checkout / "standing.md").write_text("standing instructions")
+        git("add", "standing.md")
+        git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-m", "home")
+        self.other = self.root / "work" / "other"
+        (self.other / "shared").mkdir(parents=True)
+        # emma's directory as ais.json names it: the server's list alone has it, her registry home is elsewhere.
+        self.emma = self.root / "work" / "emma"
+        (self.emma / "shared").mkdir(parents=True)
+        (self.root / "work" / "plain" / "sub").mkdir(parents=True)
+        # What the server names (src/server/drivers.cpp wallEnv): each AI's directory in ais.json and the temporary one.
+        self.patch_env("NEXUS_AI_WRITERS", ":".join([str(self.emma), str(self.checkout), str(self.root / "tmp")]))
+        self.registry = self.root / "registry"
+        self.config = {"nova_config": [str(self.registry)]}
+
+    def patch_env(self, name, value):
+        was = os.environ.get(name)
+        os.environ[name] = value
+        self.addCleanup(lambda: os.environ.pop(name, None) if was is None else os.environ.update({name: was}))
+
+    def resolve(self, key, dirs, other_writes=()):
+        """resolve() for review, its `key` set to dirs; a second AI, other, writes its home and other_writes; emma's
+        registry home is on another volume than her directory in ais.json."""
+        startup = {"home": str(self.checkout), "prefix": "open the home", "files": ["standing.md"], key: dirs}
+        other = {"home": str(self.other), "prefix": "p", "files": ["x.md"], "writable_dirs": list(other_writes)}
+        emma = {"home": str(self.root / "volume" / "emma" / "working"), "prefix": "p", "files": ["x.md"]}
+        rows = [{"kind": "friend", "fields": {"name": "review", "harness": "codex", "enabled": True, "startup": startup}},
+                {"kind": "friend", "fields": {"name": "other", "harness": "codex", "enabled": True, "startup": other}},
+                {"kind": "friend", "fields": {"name": "emma", "harness": "claude", "enabled": True, "startup": emma}}]
+        # nova-config: `show review` answers review's row, `list` every row.
+        self.registry.write_text("#!" + sys.executable + "\nimport json,sys\nrows=" + repr(json.dumps(rows)) +
+                                 "\nrows=json.loads(rows)\nif sys.argv[2]=='show': rows=rows[:1]\n"
+                                 "print(json.dumps({'result':{'status':'ok'},'items':rows}))\n")
+        self.registry.chmod(0o700)
+        return ai_identity.resolve(self.config, "review", "codex")[1][key]
+
+    def refused(self, key, path, reason, *other_writes):
+        with self.assertRaisesRegex(ValueError, reason, msg=f"{key} {path}"):
+            self.resolve(key, [str(path)], other_writes)
+
+    def link(self, name, target):
+        path = self.root / "work" / name
+        path.symlink_to(target)
+        return path
+
+    def test_a_directory_that_is_a_link_is_refused_whatever_it_names(self):
+        for key in ("readable_dirs", "writable_dirs"):
+            with self.subTest(key=key):
+                for name, target in (("to-ssh-" + key, self.home / ".ssh"), ("to-docs-" + key, self.home / "Documents"),
+                                     ("to-other-" + key, self.other)):
+                    self.refused(key, self.link(name, target), "not its own real path")
+                # A link above it, in its path: the directory under it is not its own real path either.
+                above = self.link("above-" + key, self.root / "work" / "plain")
+                self.refused(key, above / "sub", "not its own real path")
+
+    def test_every_floor_entry_is_refused_named_directly(self):
+        # Each entry through directory_refusal, the check resolve() makes of each directory; one through resolve().
+        for place in floor_file():
+            for path in (self.home / place, self.home / place / "in"):
+                path.mkdir(exist_ok=True)
+                with self.subTest(place=place, path=path):
+                    self.assertIn("which no AI's wall reaches", ai_identity.directory_refusal(str(path), set()))
+        for key in ("readable_dirs", "writable_dirs"):
+            with self.subTest(key=key, place=".aws"):
+                self.refused(key, self.home / ".aws", "which no AI's wall reaches")
+            with self.subTest(key=key, place="home"):
+                self.refused(key, self.home, "home directory")
+            with self.subTest(key=key, place=".config, holding ~/.config/nova-bus"):
+                self.refused(key, self.home / ".config", "which no AI's wall reaches")
+
+    @unittest.skipUnless(sys.platform == "darwin", "macOS's file systems ignore case")
+    def test_a_floor_entry_in_another_case_is_refused(self):
+        for key in ("readable_dirs", "writable_dirs"):
+            for place in (".SSH", ".Aws", "library/keychains"):
+                with self.subTest(key=key, place=place):
+                    # Its real path is in the case on disk, so the name in another case is not it; and the floor is
+                    # compared in one case besides.
+                    self.refused(key, self.home / place, "not its own real path|which no AI's wall reaches")
+                    self.assertIn("which no AI's wall reaches",
+                                  ai_identity.directory_refusal(ai_identity.real_path(self.home / place), set()))
+
+    def test_a_directory_inside_any_ais_writes_is_refused(self):
+        for key in ("readable_dirs", "writable_dirs"):
+            with self.subTest(key=key):
+                # Inside emma's directory as ais.json names it, which only the server's list has (her registry home is
+                # elsewhere): the two lists are one.
+                self.refused(key, self.emma / "shared", re.escape(f"inside {self.emma}"))
+                # Inside the other AI's registry home, its writable_dirs, this AI's own home, or a temporary one.
+                self.refused(key, self.other / "shared", re.escape(f"inside {self.other}"))
+                self.refused(key, self.root / "work" / "plain" / "sub", re.escape(f"inside {self.root / 'work' / 'plain'}"),
+                             str(self.root / "work" / "plain"))
+                (self.checkout / "sub").mkdir(exist_ok=True)
+                self.refused(key, self.checkout / "sub", re.escape(f"inside {self.checkout}"))
+                (self.root / "tmp" / "x").mkdir(exist_ok=True)
+                self.refused(key, self.root / "tmp" / "x", re.escape(f"inside {self.root / 'tmp'}"))
+        if sys.platform == "darwin":
+            # A writer named in another case is the same directory.
+            self.patch_env("NEXUS_AI_WRITERS", str(self.emma).upper())
+            self.refused("readable_dirs", self.emma / "shared", "inside")
+
+    def test_without_the_servers_list_the_temporary_directories_stand_in(self):
+        self.resolve("readable_dirs", [])
+        os.environ.pop("NEXUS_AI_WRITERS")
+        grants = ai_identity.write_grants(self.config)
+        self.assertIn(str(self.root / "tmp"), grants)
+        self.assertIn("/tmp", grants)
+        self.assertNotIn(str(self.emma), grants)
+
+    def test_a_plain_directory_is_granted_and_a_missing_one_is_not(self):
+        plain = str(self.root / "work" / "plain")
+        self.assertEqual(self.resolve("writable_dirs", [plain]), [plain])
+        self.assertEqual(self.resolve("readable_dirs", [plain, str(self.other)]), [plain, str(self.other)])
+        self.refused("writable_dirs", self.root / "work" / "missing", "not an existing directory")
+
+
+if __name__ == "__main__":
+    unittest.main()

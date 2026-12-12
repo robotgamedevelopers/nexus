@@ -2,6 +2,7 @@ package main
 
 import (
 	"path/filepath"
+	"runtime"
 	"strings"
 )
 
@@ -47,26 +48,68 @@ func outerWallOf(env []string) *outerWall {
 	return o
 }
 
-// outerRoots is each absolute entry, as given and as it resolves.
+// outerRoots is each absolute entry that is its own real path: no component of it a link. A root the caller named
+// that a link replaced since (whoever writes its parent can rename it) holds nothing, never the place the link names
+// (~/.ssh, ~/Documents, another AI's directory); the caller names the resolved form of a root that is a link by design
+// (macOS's /tmp, /private/tmp) beside it.
 func outerRoots(list string) []string {
 	var out []string
 	for _, p := range strings.Split(list, ":") {
-		if !filepath.IsAbs(p) {
+		if !filepath.IsAbs(p) || filepath.Clean(p) != p {
 			continue
 		}
-		out = append(out, filepath.Clean(p))
-		if r, err := filepath.EvalSymlinks(p); err == nil {
-			out = append(out, r)
+		if r, err := filepath.EvalSymlinks(p); err == nil && r == p {
+			out = append(out, p)
 		}
 	}
 	return out
 }
 
-// holds says whether the resolved path is inside one of roots. A root that is /, the home directory or above it
-// holds nothing.
-func (o *outerWall) holds(resolved string, roots []string) bool {
+// outerFloor (floor_gen.go, from Nexus's policy/wall_floor.txt) is the places under HOME the outer wall never grants
+// and no root of it holds, whatever the caller named: the ssh keys, Nexus's own state, nova-bus's settings, the
+// keychains and the person's other logins and credential files.
+
+// outerFloorRead is the one part of the floor a read may still reach: the Nexus server's builds.
+const outerFloorRead = ".nexus/server/builds"
+
+func pathUnder(p, r string) bool {
+	return p == r || r == "/" || strings.HasPrefix(p, r+"/")
+}
+
+// onFloor says whether p is, is inside or holds one of outerFloor under HOME (as given and resolved).
+// On macOS, whose file systems ignore case by default, in one case (~/.SSH is ~/.ssh; EvalSymlinks keeps the case it
+// was given): a fold only ever refuses more.
+func (o *outerWall) onFloor(p string, forRead bool) bool {
+	fold := func(s string) string {
+		if runtime.GOOS == "darwin" {
+			return strings.ToLower(s)
+		}
+		return s
+	}
+	p = fold(p)
+	for _, h := range o.homes {
+		h = fold(h)
+		for _, s := range outerFloor {
+			if forRead && s == ".nexus" && pathUnder(p, h+"/"+outerFloorRead) {
+				continue
+			}
+			s = fold(s)
+			if pathUnder(p, h+"/"+s) || pathUnder(h+"/"+s, p) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// holds says whether the resolved path is inside one of roots and off the floor (onFloor). A root that is /, the
+// home directory or above it, or on the floor, holds nothing.
+func (o *outerWall) holds(resolved string, roots []string, forRead bool) bool {
+	if o.onFloor(resolved, forRead) {
+		return false
+	}
 	for _, r := range roots {
-		if r == "/" || o.floor(r) {
+		if r == "/" || o.floor(r) || o.onFloor(r, forRead) {
 			continue
 		}
 		if resolved == r || strings.HasPrefix(resolved, r+"/") {

@@ -4,9 +4,15 @@
 #include "policy/host.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cstdio>
+#include <cstdlib>
+#include <filesystem>
 #include <string>
 #include <vector>
+#ifndef _WIN32
+#include <unistd.h>
+#endif
 
 namespace {
 
@@ -28,6 +34,115 @@ bool covers(const std::vector<std::string>& roots, const std::string& path) {
     return std::any_of(roots.begin(), roots.end(), [&](const std::string& r) {
         return path == r || path.rfind(r + "/", 0) == 0;
     });
+}
+
+
+#ifndef _WIN32
+// Builds a limited driver's wall with its configured directories (its --write-dir or --read-dir) against the real file
+// system: the one place a link changes what a name grants.
+nexus::policy::ProcessWall limitedWith(const nexus::policy::ProcessWall& wall, const std::vector<std::string>& argv,
+    const std::string& home, const std::vector<std::string>& writers, std::vector<std::string>* refused) {
+    return nexus::policy::limitedWall(wall, argv, {}, home, writers, refused);
+}
+#endif
+
+// An AI's configured directory that is a link, has one in its path, is on the floor, or is inside a directory another
+// AI writes is never granted: every layer under the server resolves the name it is given, so the link's target (~/.ssh,
+// ~/Documents, another AI's directory) would be what is granted. Real directories and real links.
+void configuredDirs() {
+#ifndef _WIN32
+    namespace fs = std::filesystem;
+    char tmpl[] = "/tmp/nexus-wall-test-XXXXXX";
+    if (mkdtemp(tmpl) == nullptr) {
+        check(false, "a temporary directory for the configured-directory cases");
+        return;
+    }
+    const std::string base = fs::canonical(tmpl).string();
+    const std::string home = base + "/home", work = base + "/work";
+    const std::string emma = work + "/emma", other = work + "/other", shared = work + "/shared";
+    for (const std::string& d : {home + "/.ssh", home + "/Documents", home + "/.config/nova-bus", home + "/.config/gh",
+             home + "/.nexus/server/harness", home + "/Library/Keychains", emma, other + "/sub", shared + "/sub"})
+        fs::create_directories(d);
+    fs::create_directory_symlink(home + "/.ssh", work + "/to-ssh");
+    fs::create_directory_symlink(home + "/Documents", work + "/to-docs");
+    fs::create_directory_symlink(other, work + "/to-other");
+    fs::create_directory_symlink(shared, work + "/above");
+    nexus::policy::ProcessWall wall;
+    // The work root, and places a policy could name that the floor keeps out of an AI's configured directories.
+    wall.write = {work, emma, other, home + "/.config", home + "/.nexus/server/harness", home + "/Library"};
+    wall.read = {"/usr"};
+    wall.read.insert(wall.read.end(), wall.write.begin(), wall.write.end());
+    const std::vector<std::string> writers = {emma, other};
+    for (const char* flag : {"--write-dir", "--read-dir"}) {
+        const bool write = std::string(flag) == "--write-dir";
+        for (const std::string& d : {work + "/to-ssh", work + "/to-docs", work + "/to-other", work + "/to-other/sub",
+                 work + "/above/sub", home + "/.ssh", home + "/.config/nova-bus", home + "/.config/gh", home + "/.config",
+                 home + "/.nexus/server/harness", home + "/Library/Keychains", home, other + "/sub", emma + "/x/..",
+                 work + "/missing"}) {
+            std::vector<std::string> refused;
+            const auto got = limitedWith(wall, {"driver", "--cwd", emma, flag, d}, home, writers, &refused);
+            const auto& list = write ? got.write : got.read;
+            check(std::find(list.begin(), list.end(), d) == list.end() && refused.size() == 1,
+                "a configured directory that is a link, on the floor or inside another AI's is refused",
+                std::string(flag) + " " + d + " -> " + text(list) + " | " + text(refused));
+        }
+        std::vector<std::string> refused;
+        const auto got = limitedWith(wall, {"driver", "--cwd", emma, flag, shared, flag, other}, home, writers,
+            &refused);
+        const auto& list = write ? got.write : got.read;
+        check(std::find(list.begin(), list.end(), shared) != list.end() &&
+            std::find(list.begin(), list.end(), other) != list.end() && refused.empty(),
+            "a configured directory that is its own real path, inside the wall, off the floor, is granted",
+            std::string(flag) + " " + text(list) + " | " + text(refused));
+    }
+    // Every entry of the floor (kWallFloorStores, generated from policy/wall_floor.txt: policy/test_wall_floor.py holds
+    // the copy to the list), named directly or a directory inside it, under a root that holds it; on macOS in another
+    // case too (~/.SSH is ~/.ssh: canonical gives the case on disk, and the floor is compared in one case).
+    for (const char* store : nexus::policy::kWallFloorStores) {
+        const std::string place = home + "/" + store;
+        fs::create_directories(place + "/in");
+        nexus::policy::ProcessWall floorWall;
+        floorWall.write = {fs::path(place).parent_path().string(), place};
+        floorWall.read = floorWall.write;
+        std::vector<std::string> names = {place, place + "/in"};
+#if defined(__APPLE__)
+        std::string upper = store;
+        for (char& ch : upper) ch = static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
+        names.push_back(home + "/" + upper);
+#endif
+        for (const std::string& d : names)
+            for (const char* flag : {"--write-dir", "--read-dir"}) {
+                std::vector<std::string> refused;
+                const auto got = limitedWith(floorWall, {"driver", "--cwd", emma, flag, d}, home, writers, &refused);
+                const auto& list = std::string(flag) == "--write-dir" ? got.write : got.read;
+                check(std::find(list.begin(), list.end(), d) == list.end() && refused.size() == 1,
+                    "every floor entry is refused, named directly, inside it or in another case",
+                    std::string(flag) + " " + d + " | " + text(refused));
+            }
+    }
+#if defined(__APPLE__)
+    // A writer named in another case is the same directory on macOS.
+    {
+        std::string upperOther = other;
+        for (char& ch : upperOther) ch = static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
+        std::vector<std::string> refused;
+        limitedWith(wall, {"driver", "--cwd", emma, "--read-dir", other + "/sub"}, home, {upperOther}, &refused);
+        check(refused.size() == 1, "a directory inside a writer named in another case is refused", text(refused));
+    }
+#endif
+    // The server starts the driver without each refused directory (Drivers: a driver grants its argv's directories).
+    {
+        std::vector<std::string> refused;
+        const std::vector<std::string> argv = {"driver", "--cwd", emma, "--read-dir", work + "/to-ssh", "--read-dir",
+            shared, "--write-dir", other + "/sub", "--limit", "cwd"};
+        limitedWith(wall, argv, home, writers, &refused);
+        check(nexus::policy::withoutRefusedDirs(argv, refused) == std::vector<std::string>{"driver", "--cwd", emma,
+            "--read-dir", shared, "--limit", "cwd"}, "a refused directory is not passed to the driver",
+            text(nexus::policy::withoutRefusedDirs(argv, refused)));
+    }
+    std::error_code ec;
+    fs::remove_all(base, ec);
+#endif
 }
 
 } // namespace
@@ -89,13 +204,14 @@ int main() {
     // A driver started limited to its directory gets its own directory and the temporary ones to write, never another
     // AI's directory or the work root above them; its configured directories as far as the wall grants them.
     const std::string emma = home + "/NexusWorkspaces/emma";
+    // (Its configured directories here are not there, so none is granted: configuredDirs below has real ones.)
     const ProcessWall limited = limitedWall(wall, {"driver", "--account", "a", "--cwd", emma, "--limit", "cwd",
         "--keep-out", home + "/NexusWorkspaces/emma/k", "--write-dir", home + "/NexusWorkspaces/shared",
         "--write-dir", home + "/Music", "--read-dir", "/opt/homebrew/share", "--read-dir", home + "/Documents"},
-        context.temp);
-    check(limited.write == std::vector<std::string>{emma, home + "/NexusWorkspaces/shared", "/var/folders/ab/cd/T",
+        context.temp, home, context.aiDirs);
+    check(limited.write == std::vector<std::string>{emma, "/var/folders/ab/cd/T",
         "/private/var/folders/ab/cd/T", "/private/var/folders/ab/cd", "/tmp", "/private/tmp"},
-        "a limited driver writes its directory, its write directories inside the wall and the temporary ones",
+        "a limited driver writes its directory and the temporary ones, and no configured directory that is not there",
         text(limited.write));
     for (const std::string& other : std::vector<std::string>{"/Volumes/nova/ai/johnny", home + "/NexusWorkspaces"}) {
         check(!covers(limited.write, other), "a limited driver's write leaves out", other);
@@ -108,7 +224,7 @@ int main() {
     check(limited.harness == wall.harness, "the harness state is the harness's own, limited or not");
     check(limited.deny == std::vector<std::string>{home + "/NexusWorkspaces/emma/k"},
         "a limited driver's keep-outs are denied, even inside its own directory", text(limited.deny));
-    check(limitedWall(wall, {"driver", "--cwd", emma}, context.temp).deny.empty(),
+    check(limitedWall(wall, {"driver", "--cwd", emma}, context.temp, home, context.aiDirs).deny.empty(),
         "a driver with no keep-out has nothing denied");
     // Every driver but one whose AI is configured admin, limited or not (owner, 2026-11-30: writes are "the AI's own
     // work dir plus tmp, for every AI"): its own directory and the temporary ones, never another AI's or the work root.
@@ -118,12 +234,12 @@ int main() {
     const std::vector<std::string> ais = {home + "/NexusWorkspaces/rowan", emma, "/Volumes/nova/ai/stella",
         "/Volumes/nova/ai/johnny", "/Volumes/nova/ai/aurora"};
     for (const std::string& self : ais) {
-        const ProcessWall admin = limitedWall(wall, {"driver", "--cwd", self, "--no-sandbox"}, context.temp);
+        const ProcessWall admin = limitedWall(wall, {"driver", "--cwd", self, "--no-sandbox"}, context.temp, home, context.aiDirs);
         check(admin.write == wall.write && admin.read == wall.read, "an AI configured admin keeps the whole wall", self);
         for (const std::vector<std::string>& extra : {std::vector<std::string>{}, {"--limit", "cwd"}}) {
             std::vector<std::string> argv = {"driver", "--cwd", self};
             argv.insert(argv.end(), extra.begin(), extra.end());
-            const ProcessWall own = limitedWall(wall, argv, context.temp);
+            const ProcessWall own = limitedWall(wall, argv, context.temp, home, context.aiDirs);
             std::vector<std::string> want;
             if (covers(wall.write, self)) want.push_back(self);
             want.insert(want.end(), temps.begin(), temps.end());
@@ -149,7 +265,7 @@ int main() {
         check(aiTemp(tmpRoot + "/", self) == own, "the same AI gets the same temporary directory", own);
         for (const std::string& seen : owns) check(seen != own, "two AIs never share a temporary directory", own);
         owns.push_back(own);
-        const ProcessWall walled = limitedWall(wall, {"driver", "--cwd", self}, {own});
+        const ProcessWall walled = limitedWall(wall, {"driver", "--cwd", self}, {own}, home, context.aiDirs);
         std::vector<std::string> want;
         if (covers(wall.write, self)) want.push_back(self);
         want.push_back(own);
@@ -168,7 +284,7 @@ int main() {
     check(aiTemp("relative", ais[0]).empty() && aiTemp(tmpRoot, "relative").empty() && aiTemp("", ais[0]).empty(),
         "no temporary directory from a path that is not absolute");
 
-    check(limitedWall(wall, {"driver", "--limit", "cwd", "--cwd", home + "/Music"}, context.temp).write ==
+    check(limitedWall(wall, {"driver", "--limit", "cwd", "--cwd", home + "/Music"}, context.temp, home, context.aiDirs).write ==
         std::vector<std::string>{"/var/folders/ab/cd/T", "/private/var/folders/ab/cd/T", "/private/var/folders/ab/cd",
         "/tmp", "/private/tmp"}, "a limited directory outside the wall is not made writable");
 
@@ -231,6 +347,8 @@ int main() {
 #endif
     check(wallFloor({"/tmp"}, "relative").empty(), "a home that is not absolute grants nothing");
     check(joinWall({"/a", "/b c"}) == "/a:/b c", "the lists are colon-joined", joinWall({"/a", "/b c"}));
+
+    configuredDirs();
 
     if (failures) std::fprintf(stderr, "%d failure(s)\n", failures);
     return failures ? 1 : 0;

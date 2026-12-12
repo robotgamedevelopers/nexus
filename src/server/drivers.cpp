@@ -799,7 +799,7 @@ std::vector<std::string> Drivers::readsOf(const std::string& aiName, const std::
     return out;
 }
 
-std::vector<std::string> Drivers::wallEnv(const std::vector<std::string>& argv) const {
+std::vector<std::string> Drivers::wallEnv(const std::vector<std::string>& argv, std::vector<std::string>* refusedOut) const {
     policy::WallContext context;
     context.home = options_.home;
     std::string problem;
@@ -851,12 +851,30 @@ std::vector<std::string> Drivers::wallEnv(const std::vector<std::string>& argv) 
                 cwd.c_str());
         }
     }
-    wall = policy::limitedWall(wall, argv, temp);
+    // Every place an AI's tools write: each AI's directory and the temporary directories. A configured directory inside
+    // one is refused (policy::configuredDirRefusal), since that AI could rename it and put a link in its place.
+    std::vector<std::string> writers = context.aiDirs;
+    writers.insert(writers.end(), context.temp.begin(), context.temp.end());
+    writers.insert(writers.end(), temp.begin(), temp.end());
+    std::vector<std::string> refused;
+    wall = policy::limitedWall(wall, argv, temp, context.home, writers, &refused);
+    for (const std::string& r : refused)
+        std::fprintf(stderr, "nexus-server: the wall does not grant %s\n", r.c_str());
+    if (refusedOut != nullptr) *refusedOut = refused;
     wall = policy::adminKeptOut(wall, argv, adminDirs, temp, context.home);
     std::vector<std::string> env = {std::string(policy::kWallReadVariable) + "=" + policy::joinWall(wall.read),
             std::string(policy::kWallWriteVariable) + "=" + policy::joinWall(wall.write),
             std::string(policy::kWallDenyVariable) + "=" + policy::joinWall(wall.deny)};
     env.insert(env.end(), extra.begin(), extra.end());
+    // The one list of directories an AI writes, from this server (each AI's directory in ais.json, its instances', the
+    // temporary ones): the launcher adds the registry's homes and writable_dirs (policy/ai_identity.py write_grants)
+    // and hands the whole list on to the driver, so every layer refuses a configured directory inside the same ones.
+    std::vector<std::string> writerList;
+    for (const std::string& w : writers)
+        if (!w.empty() && w[0] == '/' && w.find(':') == std::string::npos &&
+            std::find(writerList.begin(), writerList.end(), w) == writerList.end())
+            writerList.push_back(w);
+    env.push_back(std::string(policy::kAIWritersVariable) + "=" + policy::joinWall(writerList));
     env.push_back("NEXUS_CATALOG_DIR=" + (std::filesystem::path(options_.table).parent_path() / "catalogs").string());
     // A nexus_* answer too large for one turn: a head, and the whole of it in a file the AI's wall reads (its work
     // dir), which housekeeping removes (docs/housekeeping.md, "tool output"). Every harness's driver, admin or not.
@@ -2400,9 +2418,30 @@ void Drivers::carryOut(sync::SessionId id, Slot& t, const Command& c, std::vecto
                 home.here = true;   // a driver this server starts works on this machine
                 if (health::makeDefaultHome(home)) log(id, "made " + home.cwd + ", " + aiOf(id) + "'s home as added");
             }
+            // A configured directory the wall refuses (policy::configuredDirRefusal: a link, on the floor, inside a
+            // directory an AI writes) is never passed to the driver, which would grant it itself: it starts without
+            // it, and the session says which and why.
+            std::vector<std::string> argv = c.argv;
+            std::vector<std::string> refused;
+            const std::vector<std::string> env = wallEnv(argv, &refused);
+            if (!refused.empty()) {
+                argv = policy::withoutRefusedDirs(argv, refused);
+                std::string text = "The wall did not grant " + std::string(refused.size() == 1 ? "a directory" :
+                    "directories") + " configured for " + aiOf(id) + ", and it starts without " +
+                    (refused.size() == 1 ? "it" : "them") + ":";
+                for (const std::string& r : refused) {
+                    text += "\n- " + r;
+                    log(id, "the wall does not grant " + r);
+                }
+                text += "\nName a directory that is its own real path, off ~/.ssh, ~/.nexus and the credential stores, "
+                    "and inside no AI's directory, in ais.json, and start it again.";
+                Output notice;
+                notice.effects.push_back(Effect{Effect::What::Notice, text, 0});
+                more.push_back(std::move(notice));
+            }
             auto proc = std::make_unique<Process>();
             std::string why;
-            proc->pid = host_->spawn(c.argv, wallEnv(c.argv), &proc->in, &proc->out, &why);
+            proc->pid = host_->spawn(argv, env, &proc->in, &proc->out, &why);
             if (proc->pid < 0) {
                 more.push_back(t.sup.exited("could not be started: " + why, now));
                 return;

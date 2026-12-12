@@ -807,8 +807,47 @@ std::string aiTemp(const std::string& tmpRoot, const std::string& cwd) {
     return root + "/nexus-ai-" + (name.empty() ? "ai" : name) + "-" + hex;
 }
 
+std::string configuredDirRefusal(const std::string& path, const std::vector<std::string>& roots, const std::string& home,
+    const std::vector<std::string>& writers, bool forWrite) {
+    if (!plain(path) || path.find(':') != std::string::npos) return "is not a plain absolute path";
+#ifdef _WIN32
+    (void)roots, (void)home, (void)writers, (void)forWrite;
+    return "is not granted: the server's walls are POSIX ones";
+#else
+    std::error_code ec;
+    const std::filesystem::path real = std::filesystem::canonical(path, ec);
+    if (ec || !std::filesystem::is_directory(real, ec) || ec) return "is not an existing directory";
+    if (real.string() != path)
+        return "is not its own real path (it resolves to " + real.string() + "): a link in it would grant whatever it "
+            "names; name the directory itself, by its real path";
+    if (!plain(home)) return "has no home directory to be checked against";
+    for (const std::string& h : {home, canonicalOrPlain(home)}) {
+        if (under(h, path)) return "is the home directory or holds it";
+        for (const char* store : kWallFloorStores) {
+            const std::string place = h + "/" + store;
+            if (under(path, place) || under(place, path))
+                return std::string("is, holds or is inside ~/") + store + ", which no AI's wall reaches";
+        }
+    }
+    if (wallFloor({path}, home, nullptr, forWrite).empty()) return "is on the wall's floor";
+    if (!std::any_of(roots.begin(), roots.end(), [&](const std::string& r) {
+            return under(path, r) || under(path, canonicalOrPlain(r));
+        }))
+        return "is outside the process wall";
+    for (const std::string& w : writers) {
+        if (!plain(w)) continue;
+        for (const std::string& form : {w, canonicalOrPlain(w)})
+            if (foldCase(form) != foldCase(path) && under(path, form))
+                return "is inside " + form + ", a directory an AI writes, which could rename it and put a link in its "
+                    "place; give a directory no AI writes the parent of";
+    }
+    return {};
+#endif
+}
+
 ProcessWall limitedWall(const ProcessWall& wall, const std::vector<std::string>& argv,
-    const std::vector<std::string>& temp) {
+    const std::vector<std::string>& temp, const std::string& home, const std::vector<std::string>& writers,
+    std::vector<std::string>* refused) {
     // Every driver but the admin's, limited or not (owner, 2026-11-30: writes are "the AI's own work dir plus tmp,
     // for every AI"): never every AI's directory, which only the server's own wall holds. The admin (--no-sandbox)
     // keeps the whole wall, by design (owner, 2026-11-30: the admin "should be unlimited (by design, he is the admin)").
@@ -834,18 +873,42 @@ ProcessWall limitedWall(const ProcessWall& wall, const std::vector<std::string>&
     ProcessWall out;
     out.harness = wall.harness;
     if (grants(wall.write, cwd)) add(out.write, cwd);
+    // An AI's configured directories (ais.json writable_dirs and readable_dirs) are named by the server and resolved by
+    // every layer under it, so each must be its own real path, off the floor and inside no other AI's writes
+    // (configuredDirRefusal): else a link put in its place would be what is granted.
+    auto configured = [&](const std::vector<std::string>& roots, const std::string& d, bool forWrite) {
+        const std::string why = configuredDirRefusal(d, roots, home, writers, forWrite);
+        if (why.empty()) return true;
+        if (refused) refused->push_back(std::string(forWrite ? "--write-dir " : "--read-dir ") + d + " " + why);
+        return false;
+    };
     for (const auto& d : writeDirs)
-        if (grants(wall.write, d)) add(out.write, d);
+        if (configured(wall.write, d, true)) add(out.write, d);
     for (const auto& t : temp)
         if (grants(wall.write, t)) add(out.write, t);
     for (const auto& r : wall.read)
         if (std::find(wall.write.begin(), wall.write.end(), r) == wall.write.end()) add(out.read, r);
     for (const auto& d : readDirs)
-        if (grants(wall.read, d)) add(out.read, d);
+        if (configured(wall.read, d, false)) add(out.read, d);
     for (const auto& w : out.write) add(out.read, w);
     for (const auto& k : keepOuts)
         if (plain(k)) add(out.deny, k);
     return out;
+}
+
+std::vector<std::string> withoutRefusedDirs(const std::vector<std::string>& argv, const std::vector<std::string>& refused) {
+    std::vector<std::string> kept;
+    for (std::size_t i = 0; i < argv.size(); ++i) {
+        if (i > 0 && i + 1 < argv.size() && (argv[i] == "--read-dir" || argv[i] == "--write-dir")) {
+            const std::string named = argv[i] + " " + argv[i + 1] + " ";
+            if (std::any_of(refused.begin(), refused.end(), [&](const std::string& r) { return r.rfind(named, 0) == 0; })) {
+                ++i;
+                continue;
+            }
+        }
+        kept.push_back(argv[i]);
+    }
+    return kept;
 }
 
 std::string workDirRefusal(const std::vector<std::string>& argv, const std::string& home) {

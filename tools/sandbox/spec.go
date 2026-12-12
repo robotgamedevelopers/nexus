@@ -193,8 +193,8 @@ func build(s spec, goos string) (*wall, []refusal) {
 				bad = append(bad, refuse("bad_write", "--write %s is inside a --deny-write directory (%s), which is never writable", r, strings.Join(w.denyWrites, " ")))
 				continue
 			}
-			if s.outer != nil && !s.outer.holds(got, outer) {
-				bad = append(bad, refuse("bad_"+strings.TrimPrefix(flag, "--"), "%s %s resolves to %s, outside the wall the caller named (%s)", flag, r, got, map[string]string{"--read": outerReadVariable, "--write": outerWriteVariable}[flag]))
+			if s.outer != nil && !s.outer.holds(got, outer, flag == "--read") {
+				bad = append(bad, refuse("bad_"+strings.TrimPrefix(flag, "--"), "%s %s resolves to %s, outside the wall the caller named (%s; a root that is a link, or has one in its path, holds nothing, and ~/.ssh, ~/.nexus, ~/.config/nova-bus and the credential stores are never inside it)", flag, r, got, map[string]string{"--read": outerReadVariable, "--write": outerWriteVariable}[flag]))
 				continue
 			}
 			c := filepath.Clean(r)

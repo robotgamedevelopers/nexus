@@ -3,7 +3,10 @@ package main
 import (
 	"errors"
 	"fmt"
+	"io/fs"
+	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 )
 
@@ -42,28 +45,90 @@ func wallList(env []string, name string) ([]string, bool) {
 	return nil, false
 }
 
-// floorRoot says whether a wall root may hold nothing: the file system's root, or the home directory or above it. The
-// server never names one (src/policy/host.cpp wallFloor), but a root it named can be replaced later by a link to one,
-// and then it would hold every path: such a root, as given or as it resolves, holds nothing here.
-func floorRoot(root string, homes []string) bool {
+// floorStores (floor_gen.go, from policy/wall_floor.txt) are the places under HOME no grant reaches and no wall root
+// holds, whatever the server named: the ssh keys, nexus's own state, nova-bus's settings, the keychains and the
+// person's other logins and credential files.
+
+// floorReadable is the one part of the floor a read may still reach: this server's builds (the install the wall
+// reads), never ~/.nexus above it or beside it.
+const floorReadable = ".nexus/server/builds"
+
+func under(p, r string) bool {
+	return p == r || r == "/" || strings.HasPrefix(p, r+"/")
+}
+
+// foldFloor is how a path is compared with the floor: on macOS, whose file systems ignore case by default, in one case,
+// so ~/.SSH is ~/.ssh (filepath.EvalSymlinks keeps the case it was given). A fold only ever refuses more.
+func foldFloor(p string) string {
+	if runtime.GOOS == "darwin" {
+		return strings.ToLower(p)
+	}
+	return p
+}
+
+// inFloor says whether p is, is inside or holds one of the floor's places under any of homes. A read inside this
+// server's builds directory (forRead) is not.
+func inFloor(p string, homes []string, forRead bool) bool {
+	p = foldFloor(p)
+	for _, home := range homes {
+		home = foldFloor(home)
+		for _, s := range floorStores {
+			store := home + "/" + foldFloor(s)
+			if forRead && s == ".nexus" && under(p, home+"/"+floorReadable) {
+				continue
+			}
+			if under(p, store) || under(store, p) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// plainRoot says whether a wall root holds anything: no component of it is a link (each one there a directory; the
+// rest, from the first not there, not yet made). The server names roots by their names and checks them when it starts
+// the driver; a root that a link replaced since (whoever can write its parent can rename it) holds nothing, rather
+// than what the link names. A grant is judged as the file system resolves it, so a root that is not its own real path
+// (macOS's /tmp, which is /private/tmp) holds nothing either: the server names the resolved form beside it.
+func plainRoot(root string) bool {
+	if !filepath.IsAbs(root) || filepath.Clean(root) != root {
+		return false
+	}
+	p := "/"
+	for _, part := range strings.Split(root, "/")[1:] {
+		p = filepath.Join(p, part)
+		info, err := os.Lstat(p)
+		if errors.Is(err, fs.ErrNotExist) {
+			return true
+		}
+		if err != nil || !info.IsDir() {
+			return false
+		}
+	}
+	return true
+}
+
+// floorRoot says whether a wall root may hold nothing: the file system's root, the home directory or above it, or a
+// root that is, holds or is inside one of the floor's places. The server never names one (src/policy/host.cpp
+// wallFloor), and a root that resolves to one is not a plain root (plainRoot).
+func floorRoot(root string, homes []string, forRead bool) bool {
 	for _, home := range homes {
 		if home == root || strings.HasPrefix(home, root+"/") {
 			return true
 		}
 	}
-	return root == "/"
+	return root == "/" || inFloor(root, homes, forRead)
 }
 
-func within(path string, roots []string, homes []string) bool {
+// within says whether path, as the file system resolves it, is inside one of roots: each a plain root (plainRoot), not
+// on the floor (floorRoot).
+func within(path string, roots []string, homes []string, forRead bool) bool {
 	for _, r := range roots {
-		real := realPath(r)
-		if floorRoot(r, homes) || floorRoot(real, homes) {
+		if floorRoot(r, homes, forRead) || !plainRoot(r) {
 			continue
 		}
-		for _, root := range []string{r, real} {
-			if path == root || strings.HasPrefix(path, root+"/") {
-				return true
-			}
+		if under(path, r) {
+			return true
 		}
 	}
 	return false
@@ -132,7 +197,7 @@ func wallEnv(env []string) []string {
 }
 
 // wallHolds says why a grant is outside the wall, or nil when every one is inside: each read in the read list, each
-// write in the write list, both as given and as the file system resolves it.
+// write in the write list, as the file system resolves it (the form nova-sandbox is given), never on the floor.
 func wallHolds(reads, writes []string, env []string) error {
 	if len(reads) == 0 && len(writes) == 0 {
 		return nil
@@ -165,9 +230,17 @@ func wallHolds(reads, writes []string, env []string) error {
 					}
 				}
 			}
-			if !within(clean, roots, homes) || !within(realPath(clean), roots, homes) {
+			// Judged as it resolves, the form nova-sandbox is given (resolvedGrants): /tmp/x on macOS is
+			// /private/tmp/x, and a link inside a root to a place outside the wall is outside it.
+			real := realPath(clean)
+			if inFloor(clean, homes, flag == "read") || inFloor(real, homes, flag == "read") {
+				return fmt.Errorf("%s %s is, holds or is inside ~/.ssh, ~/.nexus, ~/.config/nova-bus or a credential "+
+					"store, which no grant reaches", flag, g)
+			}
+			if !within(real, roots, homes, flag == "read") {
 				return fmt.Errorf("%s %s is outside the process wall (docs/policy.md \"The process wall\"): give a "+
-					"%s inside one of %s", flag, g, flag, strings.Join(roots, " "))
+					"%s inside one of %s (a root that is a link, or has one in its path, holds nothing)", flag, g, flag,
+					strings.Join(roots, " "))
 			}
 		}
 		return nil
