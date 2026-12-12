@@ -1238,7 +1238,7 @@ void test_h15_rekey_mint_intent_crash_preserves_secrets() {
 void test_fs_durable_fifo_symlink_and_dir_sync_hardening() {
     phase("fs_durable: anti-FIFO O_NONBLOCK, S_ISREG, symlink refusal, and mkdir parent sync");
     std::error_code ec;
-    const fs_std::path base = fs_std::temp_directory_path() / "nexus_vault_fs_durable_hardening";
+    const fs_std::path base = fs_std::current_path() / "nexus_vault_fs_durable_hardening";
     fs_std::remove_all(base, ec);
 
     // 1. ensure_private_dir creates nested dirs and syncs parent cleanly.
@@ -1280,6 +1280,23 @@ void test_fs_durable_fifo_symlink_and_dir_sync_hardening() {
     const fs_std::path sym_lock = vdir / "sym.lock";
     CHECK(::symlink(outside.c_str(), sym_lock.c_str()) == 0);
     CHECK_REFUSED(fs::SlotLock::acquire(sym_lock.string(), sl), ErrorCode::io_error);
+
+    // 6. Nested & trailing-slash ensure_private_dir must sync the actual parent directory (and refuse trailing-slash symlinks).
+    const fs_std::path real_dir = base / "real_target_dir";
+    CHECK_OK(fs::ensure_private_dir(real_dir.string()));
+    const fs_std::path sym_dir = vdir / "sym_dir";
+    CHECK(::symlink(real_dir.c_str(), sym_dir.c_str()) == 0);
+    CHECK_REFUSED(fs::ensure_private_dir(sym_dir.string() + "/"), ErrorCode::io_error);
+
+    if (::geteuid() != 0) {
+        const fs_std::path wx_parent = base / "wx_only_parent";
+        CHECK_OK(fs::ensure_private_dir(wx_parent.string()));
+        CHECK(::chmod(wx_parent.c_str(), 0300) == 0);
+        // mkdir succeeds (parent is wx), but opening wx_parent O_RDONLY to fsync its new entry must fail EACCES!
+        CHECK_REFUSED(fs::ensure_private_dir((wx_parent / "nested" / "leaf").string()), ErrorCode::io_error);
+        CHECK_REFUSED(fs::ensure_private_dir((wx_parent / "trailing").string() + "/"), ErrorCode::io_error);
+        CHECK(::chmod(wx_parent.c_str(), 0700) == 0);
+    }
 
     fs_std::remove_all(base, ec);
 }

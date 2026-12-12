@@ -122,24 +122,29 @@ Status ensure_private_dir(const std::string& path) {
     return Status::success();
 #else
     // Create missing parent directories safely without rejecting system ancestors like /tmp or /var -> /private/var.
+    std::string clean = path;
+    while (clean.size() > 1 && clean.back() == '/') clean.pop_back();
     std::string cur;
-    for (std::size_t i = 0; i < path.size(); ++i) {
-        cur.push_back(path[i]);
-        if (path[i] == '/' || i + 1 == path.size()) {
+    for (std::size_t i = 0; i < clean.size(); ++i) {
+        if (clean[i] == '/' && !cur.empty() && cur.back() == '/') continue;
+        cur.push_back(clean[i]);
+        if (clean[i] == '/' || i + 1 == clean.size()) {
             if (cur == "/") continue;
+            std::string comp = cur;
+            if (comp.size() > 1 && comp.back() == '/') comp.pop_back();
             struct stat st{};
-            if (::stat(cur.c_str(), &st) == 0) {
+            if (::stat(comp.c_str(), &st) == 0) {
                 if (!S_ISDIR(st.st_mode)) {
-                    return Status::fail(ErrorCode::io_error, cur + " exists and is not a directory");
+                    return Status::fail(ErrorCode::io_error, comp + " exists and is not a directory");
                 }
             } else if (errno == ENOENT) {
-                if (::mkdir(cur.c_str(), 0700) != 0) {
+                if (::mkdir(comp.c_str(), 0700) != 0) {
                     if (errno != EEXIST) {
-                        return Status::fail(ErrorCode::io_error, "mkdir failed for " + cur, {}, {}, {},
+                        return Status::fail(ErrorCode::io_error, "mkdir failed for " + comp, {}, {}, {},
                                             "check parent directory permissions", errno);
                     }
                 } else {
-                    const std::string pdir = parent_dir(cur);
+                    const std::string pdir = parent_dir(comp);
                     ScopedFd pfd(::open(pdir.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC));
                     if (pfd.fd < 0 || sync_fd(pfd.fd) != 0) {
                         return Status::fail(ErrorCode::io_error, "parent directory sync failed for " + pdir, {}, {}, {},
@@ -147,19 +152,19 @@ Status ensure_private_dir(const std::string& path) {
                     }
                 }
             } else {
-                return Status::fail(ErrorCode::io_error, "stat failed for " + cur, {}, {}, {}, {}, errno);
+                return Status::fail(ErrorCode::io_error, "stat failed for " + comp, {}, {}, {}, {}, errno);
             }
         }
     }
     struct stat final_st{};
-    if (::lstat(path.c_str(), &final_st) != 0 || S_ISLNK(final_st.st_mode) || !S_ISDIR(final_st.st_mode)) {
+    if (::lstat(clean.c_str(), &final_st) != 0 || S_ISLNK(final_st.st_mode) || !S_ISDIR(final_st.st_mode)) {
         return Status::fail(ErrorCode::io_error, "refusing symlink or non-directory vault path: " + path, {}, {}, {},
                             "replace symlink with a private 0700 directory", errno);
     }
     if (final_st.st_uid != ::geteuid()) {
         return Status::fail(ErrorCode::io_error, "vault directory is owned by another user: " + path);
     }
-    if ((final_st.st_mode & 0077) != 0 && ::chmod(path.c_str(), 0700) != 0) {
+    if ((final_st.st_mode & 0077) != 0 && ::chmod(clean.c_str(), 0700) != 0) {
         return Status::fail(ErrorCode::io_error, "chmod 0700 failed for " + path, {}, {}, {},
                             "restrict directory permissions to 0700", errno);
     }
