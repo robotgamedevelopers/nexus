@@ -15,6 +15,7 @@
 #include <atomic>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -55,6 +56,8 @@ public:
         std::function<void(const sync::UiBundleRef&)> uiBundleArrived;
         // Starts work on the window's private settings. Empty on platforms without a handler.
         ClientCalls::Start clientCall = {};
+        // At most one immutable snapshot for this session, even if later state diffs repeat it.
+        std::function<void(const std::shared_ptr<const std::string>&)> clientTemplateArrived = {};
     };
 
     struct Snapshot {

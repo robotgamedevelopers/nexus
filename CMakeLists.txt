@@ -798,12 +798,12 @@ if(NEXUS_WINDOW)
         DEPENDS ${PROJECT_SOURCE_DIR}/docs/nexus-banner.png ${PROJECT_SOURCE_DIR}/cmake/embed_file.cmake
         COMMENT "Embedding the help sheet's banner" VERBATIM)
     add_library(nexus_view STATIC src/view.cpp src/clip_write.cpp src/chat_markdown.cpp src/chat_selection.cpp src/window_app.cpp src/native_tabs.cpp src/font_prefetch.cpp src/help_sheet.cpp
-        src/ui_layer.cpp src/client_bundle.cpp ${CMAKE_CURRENT_BINARY_DIR}/generated/help_banner.cpp)
+        src/ui_layer.cpp src/client_bundle.cpp src/client_template.cpp ${CMAKE_CURRENT_BINARY_DIR}/generated/help_banner.cpp)
     target_include_directories(nexus_view PUBLIC src "${CMAKE_CURRENT_BINARY_DIR}/generated")
     # The version the help sheet shows (help_sheet.cpp helpSheetOf; window.star help.version_format words it).
     target_compile_definitions(nexus_view PRIVATE NEXUS_VERSION="${PROJECT_VERSION}")
     target_compile_options(nexus_view PRIVATE ${NEXUS_WARNINGS})
-    target_link_libraries(nexus_view PUBLIC nexus_policy nexus_window_logic nexus_hitch nexus_reply_images
+    target_link_libraries(nexus_view PUBLIC nexus_template_codec nexus_policy nexus_window_logic nexus_hitch nexus_reply_images
         prax::image_select prax::compress_select prax::markdown prax::studio_kit prax::ui prax::ui_cpp prax::layout prax::font prax::text prax::draw prax::app prax::core_cpp)
 
     # The terminal tabs' shells over Prax's terminal (view.h Terminals): built by the app, and run by the functional test.
@@ -869,7 +869,7 @@ if(NEXUS_LINK)
         NEXUS_VERSION="${PROJECT_VERSION}")
     target_link_libraries(nexus_server PUBLIC nexus_bus nexus_policy nexus_link nexus_durable nexus_drivers nexus_config_repo nexus_builds
         nexus_signin_runner nexus_handover nexus_supervision nexus_services nexus_install nexus_setup nexus_ai_health nexus_ai_check
-        nexus_test_seams_off nexus_house nexus_housekeeping nexus_ui_call nexus_ui_bundle_source nexus_discord_call nexus_bsky_call nexus_mail_call nexus_launch_mode
+        nexus_test_seams_off nexus_house nexus_housekeeping nexus_ui_call nexus_ui_bundle_source nexus_client_template_source nexus_discord_call nexus_bsky_call nexus_mail_call nexus_launch_mode
         nexus_harness_update_posix nexus_terminal_host)
     find_program(NEXUS_GO go HINTS "$ENV{HOME}/sdk/bin" REQUIRED)
     set(roadmap_src ${CMAKE_CURRENT_SOURCE_DIR}/tools/roadmap)
@@ -949,7 +949,7 @@ if(NEXUS_LINK)
         NEXUS_CLAUDE_AUTH_SHA256="${NEXUS_CLAUDE_AUTH_SHA256}" NEXUS_VERSION="${PROJECT_VERSION}")
     target_link_libraries(nexus_server_leaky PUBLIC nexus_bus nexus_policy nexus_link nexus_durable nexus_drivers nexus_config_repo
         nexus_builds nexus_signin_runner nexus_handover nexus_supervision nexus_services nexus_install nexus_setup nexus_ai_health nexus_ai_check
-        nexus_test_seams_off nexus_house nexus_housekeeping nexus_ui_call nexus_ui_bundle_source nexus_discord_call nexus_bsky_call nexus_mail_call nexus_launch_mode
+        nexus_test_seams_off nexus_house nexus_housekeeping nexus_ui_call nexus_ui_bundle_source nexus_client_template_source nexus_discord_call nexus_bsky_call nexus_mail_call nexus_launch_mode
         nexus_harness_update_posix nexus_terminal_host)
     add_library(nexus_server_main_leaky STATIC EXCLUDE_FROM_ALL src/server/main.cpp)
     target_compile_options(nexus_server_main_leaky PRIVATE ${NEXUS_WARNINGS})

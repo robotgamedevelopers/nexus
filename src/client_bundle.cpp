@@ -1,4 +1,5 @@
 #include "client_bundle.h"
+#include "client_template.h"
 
 #include <cstdio>
 #include <filesystem>
@@ -109,6 +110,7 @@ std::string ServerBundles::connecting() {
     {
         std::lock_guard<std::mutex> lock(mutex_);
         pending_.reset();
+        template_.reset();
     }
     const std::string stamp = localBundleStamp(home_);
     decision_.connected(stamp);
@@ -128,16 +130,38 @@ void ServerBundles::offer(sync::UiBundleRef bundle) {
     wake_.notify_all();
 }
 
+void ServerBundles::offerTemplate(std::shared_ptr<const std::string> bytes) {
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        template_ = std::move(bytes);
+    }
+    wake_.notify_all();
+}
+
 void ServerBundles::run() {
     for (;;) {
-        sync::UiBundleRef bundle;
         {
             std::unique_lock<std::mutex> lock(mutex_);
-            wake_.wait(lock, [this] { return stop_ || pending_ != nullptr; });
+            wake_.wait(lock, [this] { return stop_ || pending_ || template_; });
             if (stop_) return;
-            bundle = std::move(pending_);
         }
+        // Take work_ before consuming an offer, like connecting(). A redial either clears the old
+        // offer or waits for a write already under way. A policy arrives before its template.
         std::lock_guard<std::mutex> work(work_);
+        sync::UiBundleRef bundle;
+        std::shared_ptr<const std::string> offered;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (stop_) return;
+            if (pending_) bundle = std::move(pending_);
+            else offered = std::move(template_);
+        }
+        if (!bundle) {
+            std::string why;
+            if (offered && !takeClientTemplate(home_, *offered, why))
+                std::fprintf(stderr, "nexus: client template pending until reconnect: %s\n", why.c_str());
+            continue;
+        }
         const ServerBundleOutcome o = takeServerBundle(home_, *bundle, decision_);
         // The client log alone: a refusal no one on this machine applied is drawn nowhere (AGENTS.md "Changing how
         // nexus looks and behaves").

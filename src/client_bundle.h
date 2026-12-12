@@ -53,6 +53,7 @@ public:
     std::string connecting();
     // The frame: the newest bundle the server sent. Only the newest waiting is taken.
     void offer(sync::UiBundleRef bundle);
+    void offerTemplate(std::shared_ptr<const std::string> bytes);
 
     // Run on a worker, serialized with bundle changes so validation and publication
     // see the same bundle throughout the edit.
@@ -65,6 +66,7 @@ private:
     std::mutex mutex_;              // pending_ and stop_
     std::condition_variable wake_;
     sync::UiBundleRef pending_;
+    std::shared_ptr<const std::string> template_;
     bool stop_ = false;
     std::mutex work_;               // the decision, and a take under way
     sync::UiBundleWindow decision_;

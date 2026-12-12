@@ -132,6 +132,7 @@ void ClientLink::run() {
     bool failedLast = false;    // the latest attempt failed: the phase says so, with why
     bool lostLogged = false;
     std::uint64_t handed = 0;   // actions moved into a session (each once: one sent again is not counted again)
+    bool templateHanded = false;
     sync::UiBundleRef bundleHanded;   // the client UI bundle last handed to uiBundleArrived, as the link read it
     ClientCalls calls;
     int lastUnknown = 0;
@@ -150,6 +151,7 @@ void ClientLink::run() {
         b.next = session ? session->firstUnacknowledged() : 1;
         b.askRunning = !redial.mayStart();
         b.udpAddress = ip;      // the session's UDP is bound on the address this window sends to, and no other
+        b.clientTemplate = static_cast<bool>(options_.clientTemplateArrived);
         if (options_.uiBundleStamp) b.uiBundle = options_.uiBundleStamp();   // the stamp of its bundle now
         b.clientCalls = bool(options_.clientCall);
         Connect connect;
@@ -213,6 +215,7 @@ void ClientLink::run() {
         calls.connected();
         s.loopback = ip == "127.0.0.1" || ip == "::1";
         s.serverCapabilities = connect.hello.capabilities;
+        templateHanded = false;
         session = std::move(made);   // the old one goes: its server ended it, or ends it for this one
         return true;
     };
@@ -329,6 +332,11 @@ void ClientLink::run() {
                         bundle && options_.uiBundleArrived && bundle != bundleHanded) {
                     bundleHanded = bundle;
                     options_.uiBundleArrived(bundle);
+                }
+                if (const auto& offer = s.sessions.clientTemplate();
+                        offer && options_.clientTemplateArrived && !templateHanded) {
+                    templateHanded = true;
+                    options_.clientTemplateArrived(offer);
                 }
                 // What a later server's state held that this window skipped (sync/sessions.h): logged when it changes,
                 // so a window that shows a notice for an unknown entry kind says why.

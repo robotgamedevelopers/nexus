@@ -2142,6 +2142,7 @@ int nexusClientMain(int argc, char** argv) {
             options.clientCall = [bundles](const std::string& request) {
                 return std::async(std::launch::async, [bundles, request] { return bundles->clientCall(request); });
             };
+            options.clientTemplateArrived = [bundles](const auto& bytes) { bundles->offerTemplate(bytes); };
             options.uiBundleStamp = [bundles] { return bundles->connecting(); };
             options.uiBundleArrived = [bundles](const sync::UiBundleRef& bundle) { bundles->offer(bundle); };
         }
