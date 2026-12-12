@@ -463,6 +463,13 @@ void test_bus_engine_exit_redaction() {
     cfg.state_dir = base.string();
     engine::UnifiedServerEngine eng(cfg);
     CHECK(eng.open().ok());
+    // The engine no longer preloads personal-name bus seats. This test addresses rowan,
+    // so it registers that endpoint itself.
+    CHECK(eng.bus().add_ai("rowan").ok);
+    {
+        std::uint64_t rowan_sid = 0;
+        CHECK(eng.bus().open_session("rowan", rowan_sid, "main", "local", true).ok);
+    }
 
     CHECK(eng.vault().accept_secret("emma", "BUS_LIVE_SECRET", to_secret(live_secret), emma_id).ok());
 

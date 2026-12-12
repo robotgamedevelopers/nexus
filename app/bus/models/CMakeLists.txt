@@ -49,3 +49,8 @@ app_bus_tlc(app_bus_tlc_trace_faulty AppBusTrace AppBusTrace.cfg invariant PROPE
             WALK app_bus_walk DATA AppBusTraceData SEED 1 STEPS 300 FAULTY silentlylost)
 app_bus_tlc(app_bus_tlc_trace_faulty_migratedrop AppBusTrace AppBusTrace.cfg invariant PROPERTY Matches
             WALK app_bus_walk DATA AppBusTraceData SEED 1 STEPS 300 FAULTY migratedrop)
+
+app_bus_tlc(app_bus_startup_trace BusStartup BusStartup.cfg pass
+            WALK app_bus_startup_test DATA BusStartupData SEED 1 STEPS 7)
+app_bus_tlc(app_bus_startup_trace_ignored_recovery BusStartup BusStartup.cfg invariant PROPERTY Matches
+            WALK app_bus_startup_test DATA BusStartupData SEED 1 STEPS 7 FAULTY ignorerecovery)

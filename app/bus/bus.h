@@ -53,6 +53,8 @@ public:
     BusEngine(StoreBackend& store, Clock& clock, SecretScanner& scanner, WakeSink& sink, BusOptions opts = {});
 
     // Server lifecycle & registry (#1016 §0-§2)
+    // Engine startup on a keyed store, before other clients access the bus.
+    Status start_keyed_home(const std::string& guid, const std::vector<std::string>& roster, bool restart);
     Status init_home(std::string server_guid, std::string epoch = "0000000000000001");
     Status set_read_only(bool ro);
     Status retire_home();

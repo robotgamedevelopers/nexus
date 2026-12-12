@@ -48,3 +48,12 @@ add_test(NAME app_bus_nodiscard_planted COMMAND ${CMAKE_COMMAND} "-DCOMMAND=${bu
 add_test(NAME app_bus_switch_enum_planted COMMAND ${CMAKE_COMMAND} "-DCOMMAND=${bus_sw_cmd}" "-DEXPECT=${bus_expect_switch_msg}" -P ${bus_expect_script})
 set_tests_properties(app_bus_nodiscard_planted app_bus_switch_enum_planted
     PROPERTIES LABELS check RESOURCE_LOCK app_bus_planted_build)
+
+add_executable(app_bus_startup_test bus_startup_test.cpp walk.h)
+target_link_libraries(app_bus_startup_test PRIVATE nexus_app_bus)
+target_compile_options(app_bus_startup_test PRIVATE ${app_bus_warnings})
+if(MSVC)
+    target_compile_definitions(app_bus_startup_test PRIVATE _CRT_SECURE_NO_WARNINGS)
+endif()
+add_test(NAME app_bus_startup_test COMMAND app_bus_startup_test)
+set_tests_properties(app_bus_startup_test PROPERTIES LABELS unit)

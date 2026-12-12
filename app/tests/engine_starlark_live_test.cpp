@@ -30,6 +30,8 @@ int main() {
     UnifiedServerEngine eng(cfg);
     const auto st = eng.open(false);
     CHECK(st.ok());
+    CHECK(eng.grant_capability("emma", "registry.machine.add").ok());
+    CHECK(eng.grant_capability("emma", "registry.machine.set").ok());
 
     // 1. Live api_read_verb("rented", {}) exercises host_clock_now through handle_rpc.
     {
