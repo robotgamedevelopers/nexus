@@ -79,6 +79,20 @@ private:
     int fd_ = -1;
 };
 
+Status require_regular(int fd, const std::string& path, struct stat* out = nullptr) {
+    struct stat st{};
+    if (::fstat(fd, &st) != 0) {
+        return os_error("fstat", path);
+    }
+    if (!S_ISREG(st.st_mode)) {
+        return Status::failed(path + " is not a regular file");
+    }
+    if (out != nullptr) {
+        *out = st;
+    }
+    return Status::ok();
+}
+
 Status full_sync(int fd, const std::string& path) {
 #ifdef F_FULLFSYNC
     if (::fcntl(fd, F_FULLFSYNC) == 0) {
@@ -342,11 +356,9 @@ public:
             return s;
         }
         struct stat st{};
-        if (::fstat(opened.get(), &st) != 0) {
-            return os_error("fstat", path);
-        }
-        if (!S_ISREG(st.st_mode)) {
-            return Status::failed(path + " is not a regular file");
+        Status reg = require_regular(opened.get(), path, &st);
+        if (!reg.is_ok()) {
+            return reg;
         }
         if (st.st_size <= 0) {
             return Status::ok();
@@ -376,12 +388,9 @@ public:
         if (!s.is_ok()) {
             return s;
         }
-        struct stat st{};
-        if (::fstat(opened.get(), &st) != 0) {
-            return os_error("fstat", path);
-        }
-        if (!S_ISREG(st.st_mode)) {
-            return Status::failed(path + " is not a regular file");
+        Status reg = require_regular(opened.get(), path);
+        if (!reg.is_ok()) {
+            return reg;
         }
         Status w = write_all(opened.get(), data, path);
         if (!w.is_ok()) {
@@ -441,11 +450,9 @@ public:
             return s;
         }
         struct stat st{};
-        if (::fstat(opened.get(), &st) != 0) {
-            return os_error("fstat", path);
-        }
-        if (!S_ISREG(st.st_mode)) {
-            return Status::failed(path + " is not a regular file");
+        Status reg = require_regular(opened.get(), path, &st);
+        if (!reg.is_ok()) {
+            return reg;
         }
         if (size_out != nullptr) {
             *size_out = st.st_size > 0 ? static_cast<std::uint64_t>(st.st_size) : 0;
@@ -456,9 +463,13 @@ public:
 
     Status truncate_and_sync(const std::string& path, std::uint64_t bytes) override {
         Fd opened;
-        Status s = open_pinned(path, O_WRONLY | O_NOFOLLOW | O_CLOEXEC, 0, opened);
+        Status s = open_pinned(path, O_WRONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, 0, opened);
         if (!s.is_ok()) {
             return s;
+        }
+        Status reg = require_regular(opened.get(), path);
+        if (!reg.is_ok()) {
+            return reg;
         }
         if (::ftruncate(opened.get(), static_cast<off_t>(bytes)) != 0) {
             return os_error("ftruncate", path);
@@ -492,12 +503,9 @@ public:
             }
             if (gfd >= 0) {
                 gate.reset(gfd);
-                struct stat gst{};
-                if (::fstat(gate.get(), &gst) != 0) {
-                    return os_error("fstat(gate)", dir + "/" + kGateName);
-                }
-                if (!S_ISREG(gst.st_mode)) {
-                    return Status::failed(dir + "/" + kGateName + " is not a regular file");
+                Status greg = require_regular(gate.get(), dir + "/" + kGateName);
+                if (!greg.is_ok()) {
+                    return greg;
                 }
             }
         }

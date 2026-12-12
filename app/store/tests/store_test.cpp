@@ -1287,6 +1287,7 @@ void test_posix_fifo_symlink_and_adopt_lock_hardening() {
     std::unique_ptr<AppendFile> af;
     CHECK(!fs->open_append(fifo_log.string(), af, nullptr).is_ok());
     CHECK(af == nullptr);
+    CHECK(!fs->truncate_and_sync(fifo_log.string(), 0).is_ok());
 
     // 3. FIFO at snapshot.tmp -> write_new refuses immediately without hanging.
     const fs_std::path fifo_snap = d1 / "snapshot.tmp";
@@ -1322,6 +1323,7 @@ void test_posix_fifo_symlink_and_adopt_lock_hardening() {
     }
     CHECK(::symlink(target.c_str(), (d_sym / "log").c_str()) == 0);
     CHECK(!fs->open_append((d_sym / "log").string(), af, nullptr).is_ok());
+    CHECK(!fs->truncate_and_sync((d_sym / "log").string(), 0).is_ok());
     CHECK(::symlink(target.c_str(), (d_sym / "snapshot.tmp").c_str()) == 0);
     CHECK(!fs->write_new((d_sym / "snapshot.tmp").string(), bytes_of("x")).is_ok());
 
