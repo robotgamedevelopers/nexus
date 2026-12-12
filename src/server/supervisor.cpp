@@ -596,6 +596,7 @@ Output Supervisor::resetContext(bool compact, Millis now) {
     lastNow_ = now;
     if (!compact) {
         if (phase_ == Phase::Working) stopOpen(now);
+        headsDownUntil_.reset();
         queue_.clear();
         joinNext_.reset();
         heldWake_.reset();
@@ -800,7 +801,7 @@ std::optional<Millis> Supervisor::creditDeadline() const {
 
 std::optional<Millis> Supervisor::deadline() const {
     std::optional<Millis> soonest = deadline_;
-    for (const std::optional<Millis> d : {recoveryDue(), forgetDue(), creditDeadline()}) {
+    for (const std::optional<Millis> d : {recoveryDue(), forgetDue(), creditDeadline(), headsDownUntil_}) {
         if (d && (!soonest || *d < *soonest)) {
             soonest = d;
         }
@@ -1063,6 +1064,7 @@ Output Supervisor::stop(Millis now) {
 
 Output Supervisor::blankSlate(Millis now, const std::string& clearGoal, bool markGoal) {
     lastNow_ = now;
+    headsDownUntil_.reset();
     // The person's queue, every prompt of it: a take each, so the store's queue empties in the same step.
     if (const std::size_t queued = queue_.size(); queued != 0) {
         popQueued(queued);
@@ -1141,6 +1143,7 @@ Output Supervisor::blankSlate(Millis now, const std::string& clearGoal, bool mar
 // nothing queued.
 Output Supervisor::takeQueue(const std::string& join, Millis now) {
     lastNow_ = now;
+    if (headsDown()) return finish();
     if ((phase_ == Phase::Working || phase_ == Phase::Stopping) && state_.openTurn != 0 && !queue_.empty()) {
         if (phase_ == Phase::Working && queueIntoTurn(join, now)) {
             if (!queue_.empty()) {
@@ -1559,7 +1562,7 @@ void Supervisor::receive(const DriverMessage& message, Millis now) {
         // Give a steering harness the waiting batch at once, using the same size and goal
         // boundaries as a nudge. A stop or failed turn retains its recovery semantics.
         if (done->outcome == Outcome::Ok && !turnErrored_ && phase_ == Phase::Working &&
-                driverSteers_ && queue_.size() > 1 && !joinNext_) {
+                !headsDown() && driverSteers_ && queue_.size() > 1 && !joinNext_) {
             joinNext_ = "\n\n";
         }
         close(now);
@@ -1948,8 +1951,26 @@ Output Supervisor::presenceSeen(Millis now) {
     return finish();
 }
 
+Output Supervisor::armHeadsDown(Millis now, Millis duration) {
+    lastNow_ = now;
+    if (!down_ && !headsDown() && duration && duration <= UINT64_MAX - now)
+        headsDownUntil_ = now + duration;
+    return finish();
+}
+
 Output Supervisor::tick(Millis now) {
     lastNow_ = now;
+    if (headsDownUntil_ && now >= *headsDownUntil_) {
+        headsDownUntil_.reset();
+        flush(true);   // seal a growing reply before the delayed answer
+        const auto count = queue_.size();
+        Effect report{Effect::What::Notice, "Heads-down ended. " + std::to_string(count) +
+            (count == 1 ? " prompt queued." : " prompts queued.")};
+        report.answer = true;
+        out_.effects.push_back(std::move(report));
+        out_.durable = true;
+        advance(now);
+    }
     liftCreditsHold();
     // A wake kept through a stated wait or 5h limit hold goes once nothing holds the account (OutOfCredits.tla
     // Deliver), as it would have when it came; until the AI is at rest for it, it stays kept, and the next turn sent
@@ -2014,6 +2035,7 @@ Output Supervisor::tick(Millis now) {
 
 Output Supervisor::shutdown(Millis now) {
     lastNow_ = now;
+    headsDownUntil_.reset();
     if (down_) {
         return finish();
     }
@@ -2497,6 +2519,7 @@ bool Supervisor::batchBus() {
 // number of prompts, each within it). What does not fit is taken the same way next, so each queued prompt still goes
 // once and in order. One that cannot be written leaves with its notice, as above.
 void Supervisor::take() {
+    if (headsDown()) return;
     while (joinNext_ && !config_.command.empty() && state_.openTurn == 0 && state_.waiting.empty() && !held_ &&
            !down_ && config_.here && config_.present && !queue_.empty()) {
         std::string joined;

@@ -1172,6 +1172,29 @@ Supervisor& Drivers::pending(sync::SessionId id, const ResolvedDriver& driver, M
     return *pendingSup_;
 }
 
+bool Drivers::headsDown(sync::SessionId id) const {
+    const auto* sup = supervisor(id);
+    return sup && sup->headsDown();
+}
+
+bool Drivers::armHeadsDown(sync::SessionId id, std::uint64_t duration) {
+    const auto now = options_.clock();
+    pendingSup_.reset();
+    pendingOut_ = {};
+    if (auto it = slots_.find(id); it != slots_.end()) {
+        pendingSup_ = it->second.sup;
+    } else {
+        const auto* stored = store_.find(id);
+        if (!stored || !stored->queue.empty() || !stored->driver.waiting.empty() ||
+            stored->driver.working || stored->driver.openTurn || !stored->driver.continuationPrompt.empty()) return false;
+        pendingSup_.emplace(config(id, resolve(id)), stored->driver, now, &pendingOut_);
+    }
+    if (pendingSup_->headsDown() || pendingOut_.durable || !pendingOut_.commands.empty() ||
+        !pendingOut_.effects.empty()) return false;
+    append(pendingOut_, pendingSup_->armHeadsDown(now, duration));
+    return pendingSup_->headsDown();
+}
+
 std::vector<sync::SessionChange> Drivers::send(sync::SessionId id, const std::string& prompt) {
     return preparePrompt(id, prompt, nullptr, true);
 }
@@ -1774,7 +1797,7 @@ bool Drivers::alive() const {
 
 bool Drivers::busy() const {
     return std::any_of(slots_.begin(), slots_.end(),
-        [](const auto& t) { return t.second.sup.holdsWork(); });
+        [](const auto& t) { return t.second.sup.holdsWork() || t.second.sup.headsDown(); });
 }
 
 bool Drivers::swappable(std::string* why) const {
@@ -1799,6 +1822,10 @@ bool Drivers::swappable(std::string* why) const {
         return false;
     }
     for (const auto& [id, t] : slots_) {
+        if (t.sup.headsDown()) {
+            *why = "session " + std::to_string(id) + " has a heads-down timer";
+            return false;
+        }
         if (t.sup.phase() == Phase::Starting) {
             *why = "session " + std::to_string(id) + "'s driver is starting";
             return false;
@@ -2082,6 +2109,12 @@ std::vector<sync::SessionChange> Drivers::changes(const Output& out, const Super
     }
     for (const Effect& e : out.effects) {
         if (hiddenFailure(id, e)) {
+            continue;
+        }
+        if (e.answer) {
+            auto answer = std::make_shared<sync::SessionEntry>(sync::SessionEntry{EntryKind::Notice, e.text, true});
+            answer->answer = true;
+            changes.push_back(sync::SessionChange{std::move(answer), {}});
             continue;
         }
         if (e.what == Effect::What::Compacted) {

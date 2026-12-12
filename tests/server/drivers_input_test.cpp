@@ -277,13 +277,14 @@ struct OutWorld {
     sync::SessionId id = 0;
     int num = 1;
 
-    OutWorld() {
+    Millis now = kNow;
+    explicit OutWorld(bool exhaust = true) {
         CHECK(store.open(fs, "/store", &why));
         Drivers::Options o;
         o.table = "/drivers";
         o.home = "/home";
         o.timing = Timing{kFar, kFar, kFar, kFar};
-        o.clock = [] { return kNow; };
+        o.clock = [this] { return now; };
         o.machine = "box";
         o.host = &host;
         o.readTable = [](std::string* text, std::string*) {
@@ -308,20 +309,21 @@ struct OutWorld {
         ensure.kind = sync::ActionKind::Ensure;
         ensure.aiName = "ada";
         CHECK(hub->apply(ensure, &why, "window"));
-        CHECK(drivers->serve(kNow, &changed));
+        CHECK(drivers->serve(now, &changed));
         CHECK(store.ids().size() == 1);
         if (store.ids().empty()) return;
         id = store.ids()[0];
+        if (!exhaust) return;
         prompt("first prompt");
         host.out += driver::encode(driver::Hello{1, "claude", {"limit"}}).line;
         host.out += driver::encode(driver::Credential{driver::Billing::Subscription, "max"}).line;
-        CHECK(drivers->serve(kNow, &changed));
+        CHECK(drivers->serve(now, &changed));
         const std::uint64_t turn = open();
         CHECK(turn != 0);
         host.out += driver::encode(driver::Error{"usage limit reached", "wait", turn, driver::ErrorCode::UsageLimit,
                                                  std::nullopt}).line;
         host.out += driver::encode(driver::Done{turn, driver::Outcome::Error, std::nullopt, std::nullopt}).line;
-        CHECK(drivers->serve(kNow, &changed));
+        CHECK(drivers->serve(now, &changed));
         CHECK(credits().out && credits().resetAt == 0);
     }
     void prompt(const std::string& text) {
@@ -331,7 +333,7 @@ struct OutWorld {
         send.session = id;
         send.text = text;
         CHECK(hub->apply(send, &why, "window"));
-        CHECK(drivers->serve(kNow, &changed));
+        CHECK(drivers->serve(now, &changed));
     }
     std::uint64_t open() { return drivers->supervisor(id) ? drivers->supervisor(id)->state().openTurn : 0; }
     sync::Credits credits() { return hub->state().find(id)->credits; }
@@ -429,9 +431,50 @@ void aCreditsBookThatCannotBeWrittenIsSaid() {
     fs::remove_all(dir, ec);
 }
 
+void headsDownHoldsUntilTheServerDeadlineOrStop() {
+    for (const bool stop : {true, false}) {
+        OutWorld w(false);
+        w.prompt("/heads-down 0");
+        CHECK(!w.drivers->headsDown(w.id));
+        w.prompt("/heads-down 1");
+        CHECK(w.drivers->headsDown(w.id));
+        w.prompt("later");
+        CHECK(w.store.find(w.id)->queue == std::vector<std::string>{"later"});
+        CHECK(w.drivers->pid(w.id) < 0);
+        CHECK(!w.drivers->swappable(&w.why) && w.drivers->busy());
+        w.now += 59999;
+        CHECK(w.drivers->serve(w.now, &w.changed));
+        CHECK(w.drivers->waitMs(w.now) == 1);
+        const auto before = w.entries();
+        if (stop) {
+            sync::Action action;
+            action.num = w.num++;
+            action.kind = sync::ActionKind::Stop;
+            action.session = w.id;
+            CHECK(w.hub->apply(action, &w.why, "window"));
+        }
+        ++w.now;
+        CHECK(w.drivers->serve(w.now, &w.changed));
+        CHECK(w.drivers->serve(w.now, &w.changed));
+        CHECK(!w.drivers->headsDown(w.id) && w.store.find(w.id)->queue.empty());
+        if (stop) {
+            CHECK(w.drivers->pid(w.id) < 0 && w.entries() == before);
+        } else {
+            CHECK(w.drivers->pid(w.id) > 0);
+            const auto& transcript = w.store.find(w.id)->transcript;
+            CHECK(transcript.size() == before + 2);
+            if (transcript.size() >= before + 2) {
+                CHECK(transcript[before]->answer && transcript[before]->text == "Heads-down ended. 1 prompt queued.");
+                CHECK(transcript[before + 1]->text == "later");
+            }
+        }
+    }
+}
+
 }  // namespace
 
 int main() {
+    headsDownHoldsUntilTheServerDeadlineOrStop();
     aDriverThatStopsReadingIsTakenAsBroken();
     aDriversNameIsTheSessions();
     aNexusToolCallFromTheOpenTurnBringsTheCreditsBack();

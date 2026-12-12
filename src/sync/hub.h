@@ -271,6 +271,9 @@ public:
     // The changes a send of `prompt` makes to session `id` (the person's entry and anything after it, or a notice that
     // refuses it), which the hub commits in one step with the client's counter.
     virtual std::vector<SessionChange> send(SessionId id, const std::string& prompt) = 0;
+    // A server timer on this session. As with a send, a successful preparation is committed by sent().
+    virtual bool headsDown(SessionId) const { return false; }
+    virtual bool armHeadsDown(SessionId, std::uint64_t) { return false; }
     // Only an explicit native goal action reaches this entry point. Ordinary input goes through send().
     virtual std::vector<SessionChange> sendGoal(SessionId id, const std::string& prompt) { return send(id, prompt); }
     // The same for a goal reminder (/goal): the server's prompt, not the person's. A responder may hold it back while

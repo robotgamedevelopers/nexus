@@ -2390,6 +2390,8 @@ bool Hub::applyMessage(const Action& action, const StoredSession& session, std::
                 (signsIn(account->name) ? "signed out" : "unconfirmed");
         }
         const auto start = text->find_first_not_of(" \t\r\n");
+        const bool headsCommand = start != std::string::npos && text->compare(start, 11, "/heads-down") == 0 &&
+            (start + 11 == text->size() || text->find_first_of(" \t\r\n", start + 11) == start + 11);
         const bool usageCommand = start != std::string::npos && text->compare(start, 6, "/usage") == 0 &&
             (start + 6 == text->size() || text->find_first_of(" \t\r\n", start + 6) == start + 6);
         const bool updateCommand = start != std::string::npos && text->compare(start, 7, "/update") == 0 &&
@@ -2533,6 +2535,8 @@ bool Hub::applyMessage(const Action& action, const StoredSession& session, std::
         if ((usageCommand || updateCommand) && planned && !path.empty() && plan.delivery != policy::Delivery::UpdateHarness &&
                 (plan.delivery != policy::Delivery::None || plan.notices.empty()))
             planned = policy::messagePlan(application_, {}, false, intent, state, plan, refused);
+        if (headsCommand && planned && !path.empty() && plan.delivery != policy::Delivery::HeadsDown)
+            planned = policy::messagePlan(application_, {}, false, intent, state, plan, refused);
         if (!planned) {
             refused = "Message application: " + refused;
         } else {
@@ -2550,9 +2554,33 @@ bool Hub::applyMessage(const Action& action, const StoredSession& session, std::
             }
             if (plan.text)
                 text = &*plan.text;
-            // /name: the session's own name, or none (sync/tab_sessions.h sessionName), kept on the server; never a prompt.
-            // Silent: the session menu shows the name, and nothing goes into the transcript (Glenn, 2026-12-04, of a
-            // line saying the name: "i don't want to see shit like that.").
+            if (plan.delivery == policy::Delivery::HeadsDown) {
+                const auto first = action.text.find_first_not_of(" \t\r\n", start + 11);
+                const auto end = action.text.data() + action.text.find_last_not_of(" \t\r\n") + 1;
+                unsigned minutes = 0;
+                if (first != std::string::npos) {
+                    const auto result = std::from_chars(action.text.data() + first, end, minutes);
+                    if (result.ec != std::errc{} || result.ptr != end) minutes = 0;
+                }
+                std::string problem;
+                if (minutes == 0 || minutes > 1440) problem = "Use /heads-down with 1 to 1440 whole minutes.";
+                else if (mergePass(action.session) || mergeHolds(action.session))
+                    problem = "Wait for the merge before starting a timer.";
+                else if (responder_ && responder_->headsDown(action.session))
+                    problem = "Heads-down is already running in this session.";
+                else if (responder_ && responder_->armHeadsDown(action.session, minutes * 60000ull)) {
+                    const bool ok = commit({});
+                    responder_->sent(action.session, ok);
+                    return ok;
+                } else {
+                    if (responder_) responder_->sent(action.session, false);
+                    problem = "Heads-down is unavailable in this session.";
+                }
+                notices.emplace_back(answer(problem), std::string());
+                if (!commitNoticeOrdered(action.session, session, notices, client, action.num, why)) return false;
+                refresh(action.session);
+                return true;
+            }
             if (plan.delivery == policy::Delivery::UpdateHarness) {
                 const auto info = session.info;
                 std::vector<SessionChange> upd{{answer(harnessUpdateRequest_ ? "Requesting a refresh for all harnesses."
@@ -2567,6 +2595,9 @@ bool Hub::applyMessage(const Action& action, const StoredSession& session, std::
             if (plan.delivery == policy::Delivery::Merge) return startMerge(action, session, why, client);
             // /close all: every session of this AI archived, and one fresh session left (docs/merge.md).
             if (plan.delivery == policy::Delivery::CloseAll) return startMerge(action, session, why, client, true);
+            // /name: the session's own name, or none (sync/tab_sessions.h sessionName), kept on the server; never a prompt.
+            // Silent: the session menu shows the name, and nothing goes into the transcript (Glenn, 2026-12-04, of a
+            // line saying the name: "i don't want to see shit like that.").
             if (plan.delivery == policy::Delivery::Name) {
                 auto info = session.info;
                 info.name = shortName(plan.text ? *plan.text : std::string());
@@ -2750,6 +2781,10 @@ bool Hub::applyMessage(const Action& action, const StoredSession& session, std::
         }
         return false;
     }
+    // The same durable FIFO as a queued send. A stop always takes the blank-slate path above.
+    if (kind == ActionKind::Send && !goalReminder && !goalAsked && !goalSet && !action.opening &&
+        responder_ && responder_->headsDown(action.session))
+        kind = ActionKind::Queue;
     // The person's prompt: an AI the health check shows not ready is checked again, as far as its provider
     // (ReadinessBook::prompted), never on a clock.
     if (!goalReminder && (kind == ActionKind::Send || kind == ActionKind::Queue)) prompted_.insert(session.info.aiName);

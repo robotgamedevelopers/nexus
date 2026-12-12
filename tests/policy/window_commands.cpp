@@ -198,7 +198,7 @@ int main() {
     // /load sits in Conversation after Command-L's row (Glenn, 2026-12-05: "cmd-L and /load are the same!").
     // /help is listed first, in Essentials, since the help key went (2026-12-05).
     // /new and /terminal sit in Tabs, each after its key's row (Glenn, 2026-12-08).
-    const std::vector<std::string> listed{"/help", "/update", "/quiet", "/loud", "/new", "/terminal", "/load", "/clear", "/compact", "/merge", "/goal", "/name", "/stop", "/account",
+    const std::vector<std::string> listed{"/help", "/update", "/quiet", "/loud", "/new", "/terminal", "/load", "/clear", "/compact", "/heads-down", "/merge", "/goal", "/name", "/stop", "/account",
                                           "/model", "/effort", "/logout", "/usage", "/agents", "/info"};   // Sound: column one
     CHECK(all == listed);
     if (all != listed)
@@ -231,6 +231,10 @@ int main() {
             CHECK(quiet(p));
         }
     }
+    CHECK(sent(plan(host, "Enter", "/heads-down 15")));
+    CHECK(plan(server, "send", "/heads-down 15", false).delivery == nexus::policy::Delivery::HeadsDown);
+    CHECK(plan(server, "queue", "/heads-down 5", false).delivery == nexus::policy::Delivery::HeadsDown);
+    CHECK(plan(server, "send", "/heads-downstream", false).delivery == nexus::policy::Delivery::Send);
     CHECK(plan(server, "send", "/update", false).delivery == nexus::policy::Delivery::UpdateHarness);
     CHECK(plan(server, "send", "/update all", false).delivery == nexus::policy::Delivery::None);
     // /usage with no percentage known answers with nothing at all, and is never sent (AGENTS.md "The usage card").

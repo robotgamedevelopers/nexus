@@ -66,6 +66,7 @@ _COMMAND_HELP = [
     (["/clear"], "/clear", "Clear conversation"),
     (["/compact"], "/compact", "Compact conversation"),
     # Every session of this AI made one (Glenn, 2026-12-08: "just want to merge them all"; docs/merge.md).
+    (["/heads-down <minutes>"], "/heads-down", "Hold prompts until the timer ends"),
     (["/merge"], "/merge", "Merge sessions"),
     (["/goal <text>"], "/goal", "Set goal"),   # Glenn, 2026-12-02: "Remove (repeated every 5m)"
     (["/goal"], "/goal", "Show goal"),
@@ -204,6 +205,7 @@ _COMMANDS = {
     # model for nothing. /clear signed out clears the window's own copy (clear_local).
     "/model": ("server", False),
     "/effort": ("server", False),
+    "/heads-down": ("server", False),
     "/goal": ("server", False),
     # /name <words> names the session in its AI's list; /name clear clears the name; /name alone answers with the name
     # (the server keeps it: SessionInfo name).
@@ -492,7 +494,7 @@ _HELP_GROUPS = [
     {"title": "Tabs",
      "items": ["tab_select", "tab_step", "session_new", "/new", "session_archive", "session_step", "terminal_open",
                "/terminal", "tab_close", "terminal_reopen", "tab_move", "dashboard_reload", "tab_type"]},
-    {"title": "Conversation", "items": ["session_load", "/load", "/clear", "/compact", "/merge", "/goal", "/name", "/stop"]},
+    {"title": "Conversation", "items": ["session_load", "/load", "/clear", "/compact", "/heads-down", "/merge", "/goal", "/name", "/stop"]},
     # The account command first: "It's the first thing you should know about." (Glenn, 2026-12-02, of it as /select)
     {"title": "Model and account", "items": ["/account", "/model", "/effort", "/logout", "/usage", "/agents", "/info"]},
 ]

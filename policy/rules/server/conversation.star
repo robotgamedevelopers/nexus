@@ -155,7 +155,7 @@ def _command(state, config):
         return [{"op": "notice", "text": "nexus never buys usage, changes a plan or turns extra usage on. Do that in the provider's own settings, outside nexus."}]
     # The server's rows of the command table (client/window.star _COMMANDS, docs/policy.md "The command table"): each
     # is answered here in every state, out of credits, signed out and mid-turn, and never handed to the AI.
-    if not words or words[0] not in ["/clear", "/compact", "/model", "/effort", "/info", "/goal", "/name", "/usage", "/agents", "/update", "/merge"]:
+    if not words or words[0] not in ["/clear", "/compact", "/model", "/effort", "/info", "/goal", "/name", "/usage", "/agents", "/update", "/merge", "/heads-down"]:
         return None
     cmd = words[0]
     if cmd == "/merge":
@@ -164,6 +164,8 @@ def _command(state, config):
         if len(words) != 1:
             return [{"op": "notice", "text": "Use /merge on its own: it merges every session of this AI into one."}]
         return [{"op": "merge"}]
+    if cmd == "/heads-down":
+        return [{"op": "heads_down"}]
     if cmd == "/update":
         if len(words) != 1:
             return [{"op": "notice", "text": "Use /update on its own to refresh all harnesses."}]

@@ -293,6 +293,14 @@ bool messagePlan(Host& host, const std::string& path, bool client, const char* i
         } else if (name == "sign_out" && client && !text.data && prJsonCount(d, 0) == 1 &&
                    sendKey(intent) && state.text == "/logout") {
             plan.delivery = Delivery::SignOut;
+        } else if (!client && name == "heads_down" && !text.data && prJsonCount(d, 0) == 1) {
+            const auto first = state.text.find_first_not_of(" \t\r\n");
+            if (first == std::string::npos || std::string_view(state.text).substr(first,
+                    state.text.find_first_of(" \t\r\n", first) - first) != "/heads-down") {
+                why = "heads_down requires an explicit /heads-down";
+                return false;
+            }
+            plan.delivery = Delivery::HeadsDown;
         } else if (!client && name == "update_harness" && !text.data) {
             const auto first = state.text.find_first_not_of(" \t\r\n");
             const auto last = state.text.find_last_not_of(" \t\r\n");

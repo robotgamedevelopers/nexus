@@ -247,6 +247,7 @@ struct Effect {
     // A line of the server's own that the person is not shown (AGENTS.md "The server writes nothing of its own into a
     // conversation"; Glenn, 2026-12-04: "remove arll these, log only."): the server log has it (Drivers::hiddenFailure).
     bool logOnly = false;
+    bool answer = false;   // the answer to a person's command, visible even in hide mode
     bool operator==(const Effect&) const = default;
 };
 
@@ -323,7 +324,7 @@ public:
     // lines are marked (Effect::peer) until the person writes into the turn (models/PeerTalk.tla).
     Output prompt(const std::string& text, Millis now, bool person = true, bool goalCommand = false, bool peer = false);
     // The person queued `text` for later, which the hub has put at the end of the session's queue (any number, of any size):
-    // it is taken at once if no turn is open and nothing waits. Like a prompt, it lifts the hold on starting drivers.
+    // it is taken at once if no turn is open, nothing waits and no heads-down timer is active. Like a prompt, it lifts the hold on starting drivers.
     Output queued(const std::string& text, Millis now, bool goalCommand = false);
     // The session's account signed in (its login arrived through the secret dialog, docs/secrets.md): like a prompt,
     // it lifts the hold on starting drivers, without a restart, so what waits goes on (models/Supervisor.tla SignIn).
@@ -392,6 +393,11 @@ public:
     Output closed(const std::string& what, Millis now);
     // The driver exited (`how` says how: its status, its signal, or why it could not start).
     Output exited(const std::string& how, Millis now);
+    // Hold this session's queue until the server clock reaches the deadline. An existing turn
+    // keeps working. Only the first arm sets a deadline, and the person's stop cancels it.
+    Output armHeadsDown(Millis now, Millis duration);
+    bool headsDown() const { return headsDownUntil_.has_value(); }
+
     // The clock: a deadline at or before `now` passes.
     Output tick(Millis now);
     // The AI's presence changed since the last look (Config::presence; docs/coming-back.md): back from off duty, what
@@ -849,7 +855,8 @@ private:
     Output finish();
     std::string brokeProtocol(const std::string& what) const;
 
-    // Every field below but config_, out_, the stale* marks, compacting_, startedBy_, lastEnd_ and ending_ (what is
+    // The live heads-down timer prevents a swap. Only an empty timer can reach Snapshot.
+    // Every other field below but config_, out_, the stale* marks, compacting_, startedBy_, lastEnd_ and ending_ (what is
     // told of an end, in memory only) is in Snapshot: one added here goes there too, and into
     // snapshot(), adopt() and the swap record (server/swap_record.cpp), or a swap loses it. The stale* marks are not
     // carried: every swap sets them again for the driver alive (adoptedFromSwap), whatever the image before held.
@@ -859,6 +866,7 @@ private:
     Phase phase_ = Phase::None;
     Stage stage_ = Stage::None;
     std::optional<Millis> deadline_;
+    std::optional<Millis> headsDownUntil_;  // server lifetime only, a live timer holds swaps and drains
     std::string openPrompt_;            // the open turn's prompt
     std::string gathered_;              // the open turn's text not yet in the session
     bool continuing_ = false;           // gathered_ goes on the block the last Reply cut (a steer, the entry limit)
