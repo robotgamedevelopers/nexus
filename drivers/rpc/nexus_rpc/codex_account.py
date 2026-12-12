@@ -29,6 +29,9 @@ APPROVED_TOOLS = ("nexus_roadmap", "nexus_cairn", "nexus_secrets", "nexus_regist
 # each tool's own deadline (tools.json, the helper's, or the AI's timeoutSeconds) always answers first. Codex's default
 # is 60 s.
 TOOL_TIMEOUT_SECONDS = served.FOREVER
+# A local connection and tools/list should finish well before the driver's 45-second RPC deadline.
+# Bound startup separately so a stalled server is reported without cutting off long tool calls.
+TOOL_STARTUP_SECONDS = 15
 # A conversation starts only inside the macOS sandbox, limited or not (chat_command); the admin runs with none.
 NEEDS_SANDBOX = True
 _AUTH = (
@@ -318,6 +321,7 @@ def chat_command(binary, home, cwd, *, keep_out=(), limited=False, write_dirs=()
         if project_socket:
             settings.extend(['mcp_servers.nexus.command="/usr/bin/nc"',
                              "mcp_servers.nexus.args=" + json.dumps(["-U", str(project_socket)]),
+                             f"mcp_servers.nexus.startup_timeout_sec={TOOL_STARTUP_SECONDS}",
                              f"mcp_servers.nexus.tool_timeout_sec={TOOL_TIMEOUT_SECONDS}"])
         return [binary, "app-server", "--stdio", *_AUTH, *(item for setting in settings for item in ("-c", setting))]
     if not SUPPORTS_LIMIT:
@@ -351,6 +355,7 @@ def chat_command(binary, home, cwd, *, keep_out=(), limited=False, write_dirs=()
     if project_socket:
         settings.extend(['mcp_servers.nexus.command="/usr/bin/nc"',
                          "mcp_servers.nexus.args=" + json.dumps(["-U", str(project_socket)]),
+                         f"mcp_servers.nexus.startup_timeout_sec={TOOL_STARTUP_SECONDS}",
                          f"mcp_servers.nexus.tool_timeout_sec={TOOL_TIMEOUT_SECONDS}",
                          *(f'mcp_servers.nexus.tools.{name}.approval_mode="approve"' for name in APPROVED_TOOLS)])
     elif bus_sender:
@@ -361,6 +366,7 @@ def chat_command(binary, home, cwd, *, keep_out=(), limited=False, write_dirs=()
         settings.extend([
             "mcp_servers.nexus.command=" + json.dumps(sys.executable),
             "mcp_servers.nexus.args=" + json.dumps(args),
+            f"mcp_servers.nexus.startup_timeout_sec={TOOL_STARTUP_SECONDS}",
             "mcp_servers.nexus.env.HOME=" + json.dumps(str(operator)),
             'mcp_servers.nexus.tools.nexus_bus_send.approval_mode="approve"',
         ])
