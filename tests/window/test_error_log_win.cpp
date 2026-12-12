@@ -76,6 +76,22 @@ int main() {
     CHECK(opened && after.find("after the refusal\r\n") != std::string::npos);
 
     CHECK(clientLogCases(path));
+
+    // A reader such as Get-Content -Wait may allow concurrent writing but deny rename. One report while held,
+    // then a successful retry as soon as that reader lets go.
+    std::filesystem::resize_file(path, nexus::kClientLogBytes);
+    const HANDLE reader = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                                      OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    CHECK(reader != INVALID_HANDLE_VALUE);
+    if (reader != INVALID_HANDLE_VALUE) {
+        nexus::ClientLog log;
+        log.path = path;
+        CHECK(!log.check(true).empty());
+        CHECK(log.check(true).empty());
+        CloseHandle(reader);
+        CHECK(log.check(true).empty());
+        CHECK(std::filesystem::file_size(path) == 0);
+    }
     if (failures == 0) std::printf("error_log_win: all passed\n");
     return failures == 0 ? 0 : 1;
 }

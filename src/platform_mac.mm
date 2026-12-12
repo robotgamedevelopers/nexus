@@ -269,29 +269,37 @@ std::string startErrorLog(const std::string& home) {
     }
 
     const std::string path = home + "/nexus.log";
-    if (!appendStderrTo(path)) return {};
+    if (!appendStderrTo(path)) {
+        syslog(LOG_ERR, "nexus: cannot append to the client log (%s). Check ~/.nexus/client/nexus.log and its permissions.",
+               std::strerror(errno));
+        return {};
+    }
     std::clearerr(stderr);
     std::setvbuf(stderr, nullptr, _IONBF, 0);
     return path;
 }
 
-bool inheritedClientLog(const std::string& path) {
-    struct stat current{}, log{};
-    return fstat(STDERR_FILENO, &current) == 0 && S_ISREG(current.st_mode) && lstat(path.c_str(), &log) == 0 &&
-           current.st_dev == log.st_dev && current.st_ino == log.st_ino;
+bool clientLogSize(const std::string& path, std::uintmax_t* size) {
+    struct stat current{}, named{};
+    if (fstat(STDERR_FILENO, &current) != 0 || !S_ISREG(current.st_mode) || lstat(path.c_str(), &named) != 0 ||
+        current.st_dev != named.st_dev || current.st_ino != named.st_ino) return false;
+    *size = static_cast<std::uintmax_t>(current.st_size);
+    return true;
 }
 
 bool appendStderrTo(const std::string& path) {
-    const int fd = open(path.c_str(), O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW, 0600);
-    if (fd < 0 || dup2(fd, STDERR_FILENO) < 0) {
-        const int error = errno;
-        if (fd >= 0) close(fd);
-        syslog(LOG_ERR, "nexus: cannot append to the client log (%s). Check ~/.nexus/client/nexus.log and its permissions.",
-               std::strerror(error));
-        return false;
-    }
-    if (fd != STDERR_FILENO) close(fd);
-    return true;
+    // A replacement may be a link or a pipe. Never follow it, block on it, or send diagnostics to it.
+    const int fd = open(path.c_str(), O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW | O_NONBLOCK, 0600);
+    if (fd < 0) return false;
+    struct stat file{};
+    int error = 0;
+    if (fstat(fd, &file) != 0) error = errno;
+    else if (!S_ISREG(file.st_mode) || file.st_uid != getuid() || file.st_nlink != 1) error = EINVAL;
+    else if ((file.st_mode & 0777) != 0600 && fchmod(fd, 0600) != 0) error = errno;
+    else if (dup2(fd, STDERR_FILENO) < 0) error = errno;
+    if (fd != STDERR_FILENO || error) close(fd);
+    if (error) errno = error;
+    return error == 0;
 }
 
 void showLaunchError(const std::string&) {}

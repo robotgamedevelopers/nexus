@@ -29,12 +29,9 @@ namespace nexus {
 // empty otherwise. Linux and iOS keep stderr as supplied.
 std::string startErrorLog(const std::string& home);
 
-#if NEXUS_MACOS
-// A /restart child can inherit the parent's log. Recognize it by the open file, never by a path alone.
-bool inheritedClientLog(const std::string& path);
-#endif
-
 #if NEXUS_MACOS || defined(_WIN32)
+// True only when stderr is open on the regular file at path. Read the size from the descriptor we write to.
+bool clientLogSize(const std::string& path, std::uintmax_t* size);
 // Append stderr to this file, readable while the window runs. Keep the previous descriptor on open failure.
 bool appendStderrTo(const std::string& path);
 #endif

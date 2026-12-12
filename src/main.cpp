@@ -235,7 +235,9 @@ struct App {
     FrameStats stats;
     FrameTrace frameTrace;
     std::function<void()> checkLog;
-    std::string errorLog;  // only the managed destination, for /restart rollback
+#if NEXUS_MACOS || defined(_WIN32)
+    std::shared_ptr<ClientLog> errorLog;  // also held by the store writer, which is paused during /restart
+#endif
     // The terminal tabs reopened at launch (client_home_keep.h), by Tab::id, with the directory each starts in, are
     // opened with the window.
     std::vector<std::pair<std::size_t, std::string>> reopen;
@@ -1173,8 +1175,9 @@ void shutdown(void* context, PrStudioApp*) {
 void appEvent(void* context, PrStudioApp* studio, const PrAppEvent* e) {
     App& a = appOf(context);
     HitchScope scope(&a.hitch, Phase::Input);
+    const int priorMinute = a.view.calendar.minute;
     if (e->kind == PrAppEventKind_Timer && e->tag == kClockTickTag && updateLocalCalendar(a.view.calendar)) {
-        if (a.checkLog) a.checkLog();
+        if (a.checkLog && priorMinute != a.view.calendar.minute) a.checkLog();
         if (a.window && prAppWindowIsVisible(prStudioWindowAppWindow(a.window)))
             prAppWindowRequestFrame(prStudioWindowAppWindow(a.window));
         return;
@@ -1673,14 +1676,20 @@ int nexusClientMain(int argc, char** argv) {
     // A window the old one started for /restart (client_restart.h) waits for the old one's lock rather than exiting as a
     // second window does. The variable leaves the environment either way, so no child of this window sees it.
     RestartParent restartFrom;
-    std::string errorLog;
+#if NEXUS_MACOS || defined(_WIN32)
+    auto errorLog = std::make_shared<ClientLog>();
+#endif
     const bool restarted = restartFrom.take() && state == nullptr && !usage && !shot && !printConfig;
     if (state == nullptr) {
         std::string homeWhy;
         const bool haveHome = clientHome(&home, &homeWhy);
         const bool madeHome = haveHome && makeClientHome(home, &homeWhy);
         // A failure to claim the home needs the log too. Only its owner may rotate it.
-        errorLog = startErrorLog(madeHome ? home : std::string());
+#if NEXUS_MACOS || defined(_WIN32)
+        errorLog->path = startErrorLog(madeHome ? home : std::string());
+#else
+        startErrorLog(madeHome ? home : std::string());
+#endif
         if (!usage && !shot && !printConfig) {
             bool claimed = madeHome && claimClientHome(home, &homeWhy);
             for (int i = 0; restarted && madeHome && !claimed && homeWhy.empty() && i < int(kRestartLockSeconds * 20); ++i) {
@@ -1695,12 +1704,13 @@ int nexusClientMain(int argc, char** argv) {
                 return 1;
             }
 #if NEXUS_MACOS
-            if (restarted && errorLog.empty() && inheritedClientLog(home + "/nexus.log"))
-                errorLog = home + "/nexus.log";
+            std::uintmax_t bytes = 0;
+            if (restarted && errorLog->path.empty() && clientLogSize(home + "/nexus.log", &bytes))
+                errorLog->path = home + "/nexus.log";
 #endif
 #if NEXUS_MACOS || defined(_WIN32)
-            std::string why;
-            if (!rotateClientLog(errorLog, &why)) std::fprintf(stderr, "nexus: %s\n", why.c_str());
+            if (const std::string why = errorLog->check(claimed); !why.empty())
+                std::fprintf(stderr, "nexus: %s\n", why.c_str());
 #endif
         }
         if (haveHome && !madeHome) {
@@ -1884,11 +1894,15 @@ int nexusClientMain(int argc, char** argv) {
     }
     App a;  // Destroy the embedded VM before process-level thread-local teardown.
 #if NEXUS_MACOS || defined(_WIN32)
-    if (live && !errorLog.empty()) {
+    if (live && !errorLog->path.empty()) {
         a.errorLog = errorLog;
         TabOrderStore log;
-        log.where = errorLog;
-        log.write = [errorLog](const std::string&, std::string* why) { return rotateClientLog(errorLog, why); };
+        log.where = errorLog->path;
+        log.write = [errorLog](const std::string&, std::string*) {
+            if (const std::string why = errorLog->check(true); !why.empty())
+                std::fprintf(stderr, "nexus: %s\n", why.c_str());
+            return true;
+        };
         a.checkLog = [store = writer.wrap(std::move(log))] { std::string why; store.write({}, &why); };
     }
 #endif
@@ -2042,8 +2056,10 @@ int nexusClientMain(int argc, char** argv) {
 #if NEXUS_MACOS || defined(_WIN32)
                 // The child could have rotated the log before it failed. Our old descriptor would keep
                 // writing to nexus.log.1 after we took the home back.
-                if (saved->released && !a.errorLog.empty() && !appendStderrTo(a.errorLog))
-                    std::fprintf(stderr, "nexus: cannot reopen the client log after restart. Check its permissions.\n");
+                if (saved->released && a.errorLog) {
+                    if (const std::string problem = a.errorLog->check(ok); !problem.empty())
+                        std::fprintf(stderr, "nexus: %s\n", problem.c_str());
+                }
 #endif
                 writer.resume();
                 a.host.composers.resend();  // whatever the new window wrote, this one's are written again

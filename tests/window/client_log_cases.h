@@ -17,10 +17,13 @@ inline bool clientLogCases(const std::string& path) {
     };
     std::ofstream(previous) << "older generation\n";
     const std::string original = read(path);
-    std::string why;
-    if (!rotateClientLog(path, &why) || read(previous) != "older generation\n") return false;
+    ClientLog log;
+    log.path = path;
+    if (!log.check(true).empty() || read(previous) != "older generation\n") return false;
     fs::resize_file(path, kClientLogBytes);
-    if (!rotateClientLog(path, &why) || fs::file_size(previous) != kClientLogBytes ||
+    if (!log.check(false).empty() || fs::file_size(path) != kClientLogBytes ||
+        read(previous) != "older generation\n") return false;
+    if (!log.check(true).empty() || fs::file_size(previous) != kClientLogBytes ||
         !read(previous).starts_with(original) || !read(path).empty()) return false;
 
     MachineList list;
@@ -35,24 +38,39 @@ inline bool clientLogCases(const std::string& path) {
                               "nexus: machine list unavailable\n";
     if (read(path) != lines) return false;
     fs::resize_file(path, kClientLogBytes + 1);
-    if (!rotateClientLog(path, &why) || !read(previous).starts_with(lines) || fs::exists(previous + ".1")) return false;
+    if (!log.check(true).empty() || !read(previous).starts_with(lines) || fs::exists(previous + ".1")) return false;
     std::fprintf(stderr, "still logging\n");
     if (read(path) != "still logging\n") return false;
 
     // A failed /restart child has rotated the file. The reclaiming parent's descriptor still points to .1.
     fs::rename(path, previous);
     std::ofstream(path) << "child\n";
-    if (!appendStderrTo(path)) return false;
+    if (!log.check(true).empty()) return false;
     std::fprintf(stderr, "parent\n");
     if (read(path) != "child\nparent\n" || read(previous) != "still logging\n") return false;
 
-    // A failed rename leaves stderr and the current log intact.
+    // An outside move left no file at the expected name. Reopen it without rotating the moved file.
+    const auto moved = path + ".moved";
+    fs::rename(path, moved);
+    if (!log.check(true).empty()) return false;
+    std::fprintf(stderr, "after move\n");
+    if (read(path) != "after move\n" || read(moved) != "child\nparent\n") return false;
+    fs::remove(moved);
+
+    // A failed rename leaves stderr and the current log intact and reports the failure only once.
     fs::remove(previous);
     fs::create_directory(previous);
     fs::resize_file(path, kClientLogBytes);
-    const bool rotated = rotateClientLog(path, &why);
+    const auto problem = log.check(true);
+    const auto repeated = log.check(true);
     fs::remove(previous);
-    if (rotated || why.empty()) return false;
+    if (problem.empty() || !repeated.empty()) return false;
     std::fprintf(stderr, "kept\n");
-    return fs::file_size(path) > kClientLogBytes;
+    if (fs::file_size(path) <= kClientLogBytes) return false;
+
+    // Rename succeeded, but the new file could not be opened. Put the old name back and retry next time.
+    const auto refuse = [](const std::string&) { return false; };
+    if (log.check(true, refuse).empty() || fs::exists(previous) || !read(path).starts_with("after move\n")) return false;
+    if (!log.check(true).empty() || !read(path).empty() || !read(previous).starts_with("after move\n")) return false;
+    return true;
 }

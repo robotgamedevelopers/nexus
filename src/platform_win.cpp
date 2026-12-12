@@ -100,12 +100,32 @@ std::string startErrorLog(const std::string& home) {
     return gErrorLog;
 }
 
+bool clientLogSize(const std::string& path, std::uintmax_t* size) {
+    const HANDLE current = reinterpret_cast<HANDLE>(_get_osfhandle(_fileno(stderr)));
+    BY_HANDLE_FILE_INFORMATION held{}, named{};
+    if (!GetFileInformationByHandle(current, &held)) return false;
+    const HANDLE file = CreateFileW(wide(path).c_str(), FILE_READ_ATTRIBUTES,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+    if (file == INVALID_HANDLE_VALUE) return false;
+    const bool same = GetFileInformationByHandle(file, &named) &&
+        !(named.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) &&
+        held.dwVolumeSerialNumber == named.dwVolumeSerialNumber &&
+        held.nFileIndexHigh == named.nFileIndexHigh && held.nFileIndexLow == named.nFileIndexLow;
+    CloseHandle(file);
+    if (same) *size = (std::uintmax_t(held.nFileSizeHigh) << 32) | held.nFileSizeLow;
+    return same;
+}
+
 bool appendStderrTo(const std::string& path) {
     // Opened sharing reading, writing and deleting, so the log can be read (type, Get-Content -Wait, an editor) while
     // the window runs; _wfreopen_s would open it shared with nobody.
-    const HANDLE log = CreateFileW(wide(path).c_str(), FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                                   nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (log == INVALID_HANDLE_VALUE) {
+    const HANDLE log = CreateFileW(wide(path).c_str(), FILE_APPEND_DATA | FILE_READ_ATTRIBUTES,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_ALWAYS, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+    if (log == INVALID_HANDLE_VALUE) return false;
+    BY_HANDLE_FILE_INFORMATION info{};
+    if (!GetFileInformationByHandle(log, &info) || info.nNumberOfLinks != 1 ||
+        (info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT))) {
+        CloseHandle(log);
         return false;
     }
     const int fd = _open_osfhandle(reinterpret_cast<intptr_t>(log), _O_WRONLY | _O_APPEND | _O_TEXT);
