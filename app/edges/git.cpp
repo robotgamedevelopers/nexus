@@ -1,5 +1,6 @@
 #include "edges/edges.h"
 #include "edges/commit_identity.h"
+#include "common/seat_key.h"
 
 #include <algorithm>
 #include <cctype>
@@ -382,32 +383,14 @@ Status resolve_target_repo(const GitEngine& engine, AuditLog& audit, const std::
 
 namespace {
 
-// A seat slug, as app/users names one: ^[a-z][a-z0-9_-]{0,30}$.
-bool is_seat_slug(const std::string& s) {
-    if (s.empty() || s.size() > 31 || s[0] < 'a' || s[0] > 'z') return false;
-    for (char ch : s) {
-        const bool ok = (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == '_' || ch == '-';
-        if (!ok) return false;
-    }
-    return true;
-}
-
-// The seat's key tag, from its validated slug only (audit r2, identity B). Upper-casing is one-to-one on the slug
-// alphabet, and a slug ending in the "_mas" domain suffix is refused, so ID_<tag> and ID_<tag>_MAS never name
-// another seat's key; the tag holds no '/' or '.', so the key path stays inside ssh_keys_dir. A caller-supplied
-// ssh_key_prefix is accepted only when it is the seat's own tag (either case); anything else is refused.
+// The seat's key tag, by the one seat-slug rule app/broker shares (common/seat_key.h, audit r2 identity B). A
+// caller-supplied ssh_key_prefix is accepted only when it is the seat's own tag (either case); anything else is refused.
 Status seat_key_tag(const CallerIdentity& caller, std::string& out_tag) {
     out_tag.clear();
-    if (!is_seat_slug(caller.principal)) {
-        return Status{Code::invalid, 0, "git domain: caller principal is not a seat slug"};
+    std::string tag;
+    if (const char* why = seat_key::tag(caller.principal, tag)) {
+        return Status{Code::invalid, 0, std::string("git domain: caller principal refused: ") + why};
     }
-    const std::string suffix = "_mas";
-    if (caller.principal.size() >= suffix.size() &&
-        caller.principal.compare(caller.principal.size() - suffix.size(), suffix.size(), suffix) == 0) {
-        return Status{Code::invalid, 0, "git domain: a seat slug may not end in the domain suffix _mas"};
-    }
-    std::string tag = caller.principal;
-    for (char& c : tag) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
     if (!caller.ssh_key_prefix.empty() && caller.ssh_key_prefix != tag && caller.ssh_key_prefix != caller.principal) {
         return Status{Code::invalid, 0, "git domain: ssh_key_prefix is not the caller's own seat"};
     }
@@ -486,7 +469,7 @@ Status GitEngine::authorize_domain(const CallerIdentity& caller, const RepoRef& 
     }
 
     const std::string key_name =
-        repo_dom == AccessDomain::mas ? ("ID_" + key_tag + "_MAS") : ("ID_" + key_tag);
+        seat_key::key_name(key_tag, repo_dom == AccessDomain::mas);
     out.key_names.push_back(key_name);
     if (!policy_.ssh_keys_dir.empty()) {
         out.identity_key_path = policy_.ssh_keys_dir + "/" + key_name;

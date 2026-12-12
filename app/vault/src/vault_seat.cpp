@@ -1,5 +1,6 @@
 #include "nexus/vault/vault.h"
 #include "nexus/vault/fs.h"
+#include "common/seat_key.h"
 
 #include <algorithm>
 #include <cstring>
@@ -11,30 +12,11 @@
 namespace nexus::app::vault {
 namespace {
 
-std::string upper_ident(std::string_view s) {
-    std::string out;
-    out.reserve(s.size());
-    for (unsigned char c : s) {
-        if (c >= 'a' && c <= 'z') out.push_back(static_cast<char>(c - 'a' + 'A'));
-        else if ((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')) out.push_back(static_cast<char>(c));
-        else out.push_back('_');
-    }
-    return out;
-}
-
 bool contains_ctrl_or_tab(std::string_view s) {
     for (unsigned char c : s) {
         if (c == '\t' || c == '\n' || c == '\r' || c == '\0') return true;
     }
     return false;
-}
-
-std::string primary_key_name(std::string_view seat_or_ai) {
-    return "ID_" + upper_ident(seat_or_ai);
-}
-
-std::string mas_key_name(std::string_view seat_or_ai) {
-    return "ID_" + upper_ident(seat_or_ai) + "_MAS";
 }
 
 bool is_mas_key_name(std::string_view key_name) {
@@ -906,6 +888,13 @@ Status VaultStore::mint_identity_keys(std::string_view seat, const PqIdentity& i
     SeatRecord rec;
     Status vs = verify_seat_identity({}, seat, identity, &rec);
     if (!vs.ok()) return vs;
+    // The key names come from the AI's seat slug, by the one rule app/broker and app/edges use to name them
+    // (common/seat_key.h, audit r2 identity B); a name outside the rule gets no keys.
+    std::string key_tag;
+    if (const char* why = seat_key::tag(rec.ai_name, key_tag)) {
+        return Status::fail(ErrorCode::invalid_argument,
+                            "AI '" + rec.ai_name + "' gets no minted ssh keys: " + std::string(why), rec.seat);
+    }
 
     fs::SlotLock lock;
     Status ls = fs::SlotLock::acquire(lock_path(seat), lock);
@@ -940,13 +929,13 @@ Status VaultStore::mint_identity_keys(std::string_view seat, const PqIdentity& i
         return Status::success();
     };
 
-    Status m1 = mint_one(primary_key_name(rec.ai_name), KeyScope::primary);
+    Status m1 = mint_one(seat_key::key_name(key_tag, false), KeyScope::primary);
     if (!m1.ok()) return m1;
     if (rec.owner == Owner::glenn) {
-        Status m2 = mint_one(mas_key_name(rec.ai_name), KeyScope::mas);
+        Status m2 = mint_one(seat_key::key_name(key_tag, true), KeyScope::mas);
         if (!m2.ok()) return m2;
     } else {
-        payload.key_seeds.erase(mas_key_name(rec.ai_name));
+        payload.key_seeds.erase(seat_key::key_name(key_tag, true));
     }
 
     ++payload.generation;
