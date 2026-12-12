@@ -22,7 +22,8 @@
 // look are what the hub sends a window (Hub::state).
 //
 //   credits_walk <seed> <steps> <out.tla> [--faulty-stack | --faulty-said | --faulty-stays | --faulty-sent |
-//                                          --faulty-lost | --faulty-switch | --faulty-red | --faulty-stale |
+//                                          --faulty-lost | --faulty-switch | --faulty-grey | --faulty-mail |
+//                                          --faulty-stale |
 //                                          --faulty-blind | --faulty-reset | --faulty-modelout |
 //                                          --faulty-modelkept | --faulty-waitsent | --faulty-forget]
 //
@@ -42,11 +43,13 @@
 // kept once a turn is answered; a prompt of the server's taken as the person's while held, as the server before the
 // hold took a bus message; a limit with no time writing 0 over the known reset time, as Credits::limitReported did,
 // planted by adopting the supervisor's snapshot with the time cleared; a switch keeping the old account's credits and
-// hold, as Supervisor::setAccount did, planted the same way); the cursor red while out, pulsing while a turn checks, as the window drew it before
-// Glenn's "No cursor is fine"); a lookup's result given to whatever account the session is on by then (stale); the
+// hold, as Supervisor::setAccount did, planted the same way); the grey pip at rest while out, as the window drew it from
+// 2026-12-10 until Glenn's "back to the same red cursor" (2026-12-12; RedWhileOut); a lookup's result given to whatever account the session is on by then (stale); the
 // window before the check, which drew no bubble from what was known (blind); the reset times never looked at, so an
 // "out" answer and its bubble stay past theirs (reset); a prompt of the server's taken as the person's while only
 // a provider's stated wait was ahead (waitsent). TLC rejects each.
+
+#include <algorithm>
 
 #include "accounts/registry.h"
 #include "cursor.h"
@@ -146,9 +149,9 @@ struct Layer : sync::Responder {
 } // namespace
 
 int main(int argc, char** argv) {
-    bool stack = false, said = false, stays = false, sentFault = false, lost = false, switchFault = false, red = false;
+    bool stack = false, said = false, stays = false, sentFault = false, lost = false, switchFault = false, grey = false;
     bool staleFault = false, blind = false, resetFault = false, modelOutFault = false, modelKeptFault = false,
-         waitSentFault = false, forgetFault = false, tryingFault = false;
+         waitSentFault = false, forgetFault = false, tryingFault = false, mailFault = false;
     std::vector<const char*> args;
     for (int i = 1; i < argc; ++i) {
         if (std::strcmp(argv[i], "--faulty-stack") == 0) stack = true;
@@ -157,7 +160,8 @@ int main(int argc, char** argv) {
         else if (std::strcmp(argv[i], "--faulty-sent") == 0) sentFault = true;
         else if (std::strcmp(argv[i], "--faulty-lost") == 0) lost = true;
         else if (std::strcmp(argv[i], "--faulty-switch") == 0) switchFault = true;
-        else if (std::strcmp(argv[i], "--faulty-red") == 0) red = true;
+        else if (std::strcmp(argv[i], "--faulty-grey") == 0) grey = true;
+        else if (std::strcmp(argv[i], "--faulty-mail") == 0) mailFault = true;
         else if (std::strcmp(argv[i], "--faulty-stale") == 0) staleFault = true;
         else if (std::strcmp(argv[i], "--faulty-blind") == 0) blind = true;
         else if (std::strcmp(argv[i], "--faulty-reset") == 0) resetFault = true;
@@ -170,7 +174,7 @@ int main(int argc, char** argv) {
     }
     if (args.size() != 3) {
         std::fprintf(stderr, "usage: credits_walk <seed> <steps> <out.tla> [--faulty-stack | --faulty-said | "
-            "--faulty-stays | --faulty-sent | --faulty-lost | --faulty-switch | --faulty-red | --faulty-stale | "
+            "--faulty-stays | --faulty-sent | --faulty-lost | --faulty-switch | --faulty-grey | --faulty-mail | --faulty-stale | "
             "--faulty-blind | --faulty-reset | --faulty-modelout | --faulty-modelkept | --faulty-waitsent]\n");
         return 2;
     }
@@ -187,6 +191,8 @@ int main(int argc, char** argv) {
     // Which of a turn's answers is a nexus tool called from it rather than its text (its own stream, so the walks of
     // the seeds above keep their steps).
     Rng calledRng{seed ^ 0x2545F4914F6CDD1Dull};
+    // Another AI's message (Supervisor::bus): its own draws, so the walk's other steps keep theirs.
+    Rng mailRng{seed ^ 0x9E3779B97F4A7C15ull};
     Millis now = 1000;
     Output o;
     std::string account = "first";
@@ -261,6 +267,8 @@ int main(int argc, char** argv) {
     // about credits added while out (each effect shownInTranscript lets through).
     // And the turns the person did not type that opened while held.
     unsigned bubbles = 0, told = 0, sent = 0;
+    // And other AIs' messages that reached the account while out against the rule (OutOfCredits.tla mailed).
+    unsigned mailed = 0;
     const auto take = [&](const Output& out, bool wasOut) {
         for (const Effect& e : out.effects) {
             const bool aboutCredits = e.problemCode == "usage-limit";
@@ -314,10 +322,8 @@ int main(int argc, char** argv) {
     const auto look = [&] {
         // --faulty-blind: the window before the check, which knew only the supervisor's own bubble.
         const sync::Credits shown = blind ? sup->credits() : sentCredits();
-        // --faulty-red: the window before Glenn's "No cursor is fine", red while out and pulsing red while it checks.
-        if (red && (shown.out || (running() && sup->credits().out)))
-            return sup->shownActivity() == sync::Activity::Busy || sup->shownActivity() == sync::Activity::Working
-                ? std::string("redpulse") : std::string("red");
+        // --faulty-grey: the window of 2026-12-10 to 2026-12-12, the grey pip at rest while out (RedWhileOut).
+        if (grey && shown.out && !running()) return std::string("grey");
         return std::string(lookName(cursorLook(cursorState())));
     };
     const auto bubbleShown = [&] {
@@ -386,7 +392,8 @@ int main(int argc, char** argv) {
           << account << "\", outOn |-> \"" << outOn() << "\", blockedOn |-> \"" << blockedOn() << "\", look |-> \""
           << look() << "\", shown |-> " << flag(bubbleShown()) << hubRecord() << ", model |-> \"" << model << "\", pending |-> "
           << flag(sup->state().modelLimitPending) << ", modelOut |-> " << modelOut << ", waits |-> "
-          << flag(sup->throttleHeld()) << ", due |-> " << flag(busDue || sup->wakeHeld()) << "]";
+          << flag(sup->throttleHeld()) << ", due |-> " << flag(busDue || sup->wakeHeld()) << ", mailed |-> " << mailed
+          << ", checked |-> " << flag(sup->mailChecked()) << "]";
         return r.str();
     };
     // The hub told the driver layer the session's account (a person's switch, or the rotation): the supervisor takes
@@ -438,8 +445,9 @@ int main(int argc, char** argv) {
     int keptAcross = 0;         // restarts that carried the credits over by the book (Config::outAtStart)
     int limits = 0, outLimits = 0, answers = 0, restarts = 0, heldTries = 0, resets = 0, kept = 0, switches = 0,
         switchesOut = 0, blocked = 0, throttles = 0, waitTries = 0, keptTicks = 0, wakesDelivered = 0, wakesKept = 0,
-        busDelivered = 0, midTurnCleared = 0, midTurnRelimited = 0, calledCleared = 0;
-    const bool anyFaultEarly = stack || said || stays || sentFault || lost || switchFault || red || staleFault ||
+        busDelivered = 0, midTurnCleared = 0, midTurnRelimited = 0, calledCleared = 0, mailSent = 0, mailChecks = 0,
+        mailRefused = 0, mailIntoChecks = 0;
+    const bool anyFaultEarly = stack || said || stays || sentFault || lost || switchFault || grey || mailFault || staleFault ||
         blind || resetFault || modelOutFault || modelKeptFault || waitSentFault || forgetFault || tryingFault;
     for (long k = 0; k < steps; ++k) {
         ++now;
@@ -535,8 +543,33 @@ int main(int argc, char** argv) {
                 }
                 break;
             case 7:
+                // Another AI's message (Supervisor::bus, as Drivers passes it): at rest, or into the person's check
+                // of an account out of credits. While out it never goes, but as the one check a reset time that came
+                // allows (Supervisor::mailMayCheck). --faulty-mail: the server before it (Emma, 2026-12-12), which
+                // took the message as the person's.
+                // (The other faulty walks keep the steps they had before it: each plants its own bug as it did.)
+                if ((!anyFaultEarly || mailFault) && mailRng.below(3) == 0 &&
+                    (free() || (open != 0 && sup->credits().out))) {
+                    const bool outBefore = sup->credits().out;
+                    const bool mayBefore = sup->mailMayCheck();
+                    const std::string mail = "Nexus message from bo (id nx-9-0000000000000000000000000000000" +
+                        std::to_string(k % 10) + ")\nbo's note";
+                    const Output got = !mailFault ? sup->bus(mail, now)
+                        : open != 0 ? sup->steer(mail, now, false, true) : sup->prompt(mail, now, true);
+                    bool admitted = std::any_of(got.effects.begin(), got.effects.end(),
+                        [](const Effect& e) { return e.what == Effect::What::Prompt; });
+                    take(got, wasOut);
+                    if (admitted && outBefore && !mayBefore) ++mailed;
+                    if (admitted && outBefore && mayBefore) ++mailChecks;
+                    if (admitted && !outBefore) ++mailSent;
+                    if (!admitted) ++mailRefused;
+                    if (open != 0 && outBefore) ++mailIntoChecks;
+                    settle();
+                    break;
+                }
                 // A turn the person did not type: the harness's wake to an idle driver, or a prompt of the server's
-                // (a bus message, a goal reminder: Drivers passes person false), or the server's pass sending a wake
+                // that is no AI's message (a goal reminder: Drivers passes person false; another AI's message is
+                // Supervisor::bus, walked above, and OutOfCredits.tla's MailTurnWith), or the server's pass sending a wake
                 // kept through a stated wait (Supervisor::tick). --faulty-sent: the server before the hold, which took
                 // the server's prompt as the person's. --faulty-waitsent: the server before the stated wait was held,
                 // which took the server's prompt as the person's while only that wait was ahead.
@@ -881,11 +914,17 @@ int main(int argc, char** argv) {
     std::printf("credits_walk: the model limit: %d Fable limits (%d by the driver's own reading), %d switched to Opus "
         "by the server, %d by the person's /model, %d efforts that kept the hold, %d restarts and %d stops while held\n",
         modelLimits, fableReadings, autoSwitches, modelChoices, effortsHeld, heldRestarts, heldStops);
-    const bool anyFault = stack || said || stays || sentFault || lost || switchFault || red || staleFault || blind ||
+    const bool anyFault = stack || said || stays || sentFault || lost || switchFault || grey || mailFault || staleFault || blind ||
         resetFault || modelOutFault || modelKeptFault || waitSentFault || forgetFault || tryingFault;
+    std::printf("credits_walk: other AIs' messages: %d sent with credits, %d the check a reset time allowed, %d refused "
+        "while out, %d tried during the person's check\n", mailSent, mailChecks, mailRefused, mailIntoChecks);
     std::printf("credits_walk: the stated wait: %d throttles, %d server turns tried while a stated wait was ahead, %d "
         "wakes kept, %d sent after it by the server's pass (%d passes with one kept), %d bus messages sent after it\n",
         throttles, waitTries, wakesKept, wakesDelivered, keptTicks, busDelivered);
+    if (!anyFault && steps >= 500 && mailSent == 0) {
+        std::fprintf(stderr, "credits_walk: the walk reached too little of other AIs' messages\n");
+        return 1;
+    }
     if (!anyFault && steps >= 500 && (throttles == 0 || waitTries == 0 || wakesKept == 0 || wakesDelivered == 0 ||
             busDelivered == 0)) {
         std::fprintf(stderr, "credits_walk: the walk reached too little of the stated wait\n");
@@ -896,7 +935,7 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "credits_walk: the walk reached too little of the model limit\n");
         return 1;
     }
-    if (!(stack || said || stays || sentFault || lost || switchFault || red || staleFault || blind || resetFault ||
+    if (!(stack || said || stays || sentFault || lost || switchFault || grey || mailFault || staleFault || blind || resetFault ||
           modelOutFault || modelKeptFault || waitSentFault || forgetFault || tryingFault) &&
             steps >= 500 && (reused == 0 || rotations == 0 || rotationsRefused == 0 || asks == 0 || refusedStarts == 0 ||
             resultsOut == 0 || resultsHave == 0 || resultsNone == 0 || lateResults == 0 || painted == 0 || usages == 0 ||
@@ -912,7 +951,7 @@ int main(int argc, char** argv) {
     // A walk that never runs out, checks while out, comes back, restarts, holds a turn of the server's or sees a reset
     // time come checks too little: say so loudly.
     if (!(stack || said || stays || sentFault || lost || switchFault || modelOutFault || modelKeptFault || waitSentFault ||
-          forgetFault) &&
+          forgetFault || mailFault) &&
             steps >= 500 && (limits == 0 ||
             outLimits == 0 || answers == 0 || restarts == 0 || heldTries == 0 || resets == 0 || kept == 0 ||
             switchesOut == 0 || blocked == 0 || keptAcross == 0)) {

@@ -563,6 +563,7 @@ tlc_test(tlc_out_of_credits_witness_stack WCreditsStack witnesses/WCreditsStack.
 tlc_test(tlc_out_of_credits_witness_said WCreditsSaid witnesses/WCreditsSaid.cfg invariant PROPERTY BrokenSaid)
 tlc_test(tlc_out_of_credits_witness_stays WCreditsStays witnesses/WCreditsStays.cfg invariant PROPERTY BrokenGone)
 tlc_test(tlc_out_of_credits_witness_sent WCreditsSent witnesses/WCreditsSent.cfg invariant PROPERTY BrokenSent)
+tlc_test(tlc_out_of_credits_witness_mail WCreditsMail witnesses/WCreditsMail.cfg invariant PROPERTY BrokenMail)
 tlc_test(tlc_out_of_credits_witness_reset_lost WCreditsResetLost witnesses/WCreditsResetLost.cfg invariant PROPERTY BrokenKept)
 tlc_test(tlc_out_of_credits_witness_reset_unheld WCreditsResetUnheld witnesses/WCreditsResetUnheld.cfg invariant PROPERTY BrokenHeld)
 tlc_test(tlc_out_of_credits_witness_switch WCreditsSwitch witnesses/WCreditsSwitch.cfg invariant PROPERTY BrokenSwitch)

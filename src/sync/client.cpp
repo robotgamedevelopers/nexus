@@ -38,8 +38,10 @@ CursorState cursorOf(LinkPhase phase, std::uint64_t heardMsAgo, const Mirror& mi
 }
 
 CursorState withCredits(CursorState state, const Credits& credits) {
-    // Out of credits at rest is grey, as any stop (Glenn, 2026-12-10, re-5627d95c): the bubble says why.
-    (void)credits;
+    // Out of credits at rest is red, under the red bubble (Glenn, 2026-12-12: "back to the same red cursor, red out of
+    // credits notice", which supersedes 2026-12-10's grey pip, re-5627d95c). While a turn tries (Busy, Working) the
+    // blue shows at once; Lost stays Lost.
+    if (credits.out && state == CursorState::Idle) return CursorState::Down;
     return state;
 }
 

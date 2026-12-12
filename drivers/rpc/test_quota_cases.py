@@ -137,6 +137,59 @@ class QuotaCases(unittest.TestCase):
             said = "".join(e.get("delta", "") for e in events if e["kind"] == "text")
             self.assertEqual(said, "\u26a0 Warning: foo", events)
 
+    def test_antigravity_notice_for_each_prompt_written_in_is_one_limit_and_no_text(self):
+        # Emma, 2026-12-12 (agy acp-server log 10:50:46-10:50:55, 28 session/prompts answered RESOURCE_EXHAUSTED): agy
+        # said "⚠ Your AI credits balance is too low to continue." once for every prompt written into its turn, with no
+        # step between them, so the held reply was two notices, which no whole-notice match took: the window showed
+        # them as the AI's text, ten lines, and the text counted as the credits being back (blue). One limit, no text.
+        notice = "\u26a0 Your AI credits balance is too low to continue."
+        for gap in ("", "\n", "\n\n", " "):
+            for count in (2, 3, 10):
+                chunks = []
+                for i in range(count):
+                    chunks += [gap + notice] if i else [notice]
+                with self.subTest(gap=repr(gap), count=count), \
+                        mock.patch.dict(os.environ, {"NEXUS_TEST_NOW": str(NOW)}), \
+                        self.driver("antigravity") as (p, home):
+                    (home / "prompt-errors.json").write_text(json.dumps({
+                        "events": [{"method": "session/update", "params": {"sessionId": SESSION, "update": {
+                            "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": chunk}}}}
+                            for chunk in chunks],
+                        "response": {"result": {"stopReason": "end_turn"}}}))
+                    events = self.reply(p, 1)
+                    self.assertEqual([e["code"] for e in events if e["kind"] == "error"], ["usage-limit"], events)
+                    self.assertEqual([e for e in events if e["kind"] == "text"], [], events)
+                    self.assertEqual(events[-1]["outcome"], "error", events)
+
+    def test_a_warning_line_is_said_once_a_turn(self):
+        # The guard: one warning line the harness says again and again (not a notice nexus knows) is shown once.
+        warning = "\u26a0 Something went wrong, retrying."
+        steps = []
+        for _ in range(5):
+            steps += [{"method": "session/update", "params": {"sessionId": SESSION, "update": {
+                "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": warning}}}},
+                {"method": "session/update", "params": {"sessionId": SESSION, "update": {
+                    "sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": "."}}}}]
+        with mock.patch.dict(os.environ, {"NEXUS_TEST_NOW": str(NOW)}), self.driver("antigravity") as (p, home):
+            (home / "prompt-errors.json").write_text(json.dumps({
+                "events": steps, "response": {"result": {"stopReason": "end_turn"}}}))
+            events = self.reply(p, 1)
+            said = "".join(e.get("delta", "") for e in events if e["kind"] == "text")
+            self.assertEqual(said, warning, events)
+            self.assertEqual(events[-1]["outcome"], "ok", events)
+
+    def test_only_agy_held_warnings_are_said_once(self):
+        # The dedupe is the held-notice path's alone: another harness's warning, said three times, is said three times.
+        warning = "\u26a0 Something went wrong, retrying."
+        steps = [{"method": "session/update", "params": {"sessionId": SESSION, "update": {
+            "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": warning}}}}] * 3
+        with mock.patch.dict(os.environ, {"NEXUS_TEST_NOW": str(NOW)}), self.driver("grok") as (p, home):
+            (home / "prompt-errors.json").write_text(json.dumps({
+                "events": steps, "response": {"result": {"stopReason": "end_turn"}}}))
+            events = self.reply(p, 1)
+            said = "".join(e.get("delta", "") for e in events if e["kind"] == "text")
+            self.assertEqual(said, warning * 3, events)
+
 
 class ResetIn(unittest.TestCase):
     """backends.reset_in and quota_notice: the time now is an argument."""
@@ -154,6 +207,11 @@ class ResetIn(unittest.TestCase):
                   "Resets in 1h.")
         limit = backends.quota_notice("antigravity", notice, NOW)
         self.assertEqual((limit.code, limit.resets_at), ("usage-limit", NOW + 3600))
+        repeated = "\u26a0 Your AI credits balance is too low to continue.\n\n" * 3
+        self.assertEqual(backends.quota_notice("antigravity", repeated, NOW).code, "usage-limit")
+        self.assertEqual(backends.notice_then_more("antigravity", repeated[:70], NOW).code, "usage-limit")
+        self.assertIsNone(backends.notice_then_more("antigravity", "Done. \u26a0 Your AI credits", NOW))
+        self.assertIsNone(backends.quota_notice("antigravity", repeated + "Done.", NOW))
         for harness, said in (("antigravity", "Individual"), ("antigravity", "Individual quota reached."),
                               ("antigravity", "So: " + notice), ("antigravity", notice + " More."),
                               ("antigravity", "Out of credits."), ("grok", "Usage limit reached."),

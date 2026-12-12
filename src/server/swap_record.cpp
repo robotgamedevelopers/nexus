@@ -415,6 +415,7 @@ void putSup(Writer& w, const Supervisor::Snapshot& s, std::uint32_t version) {
     if (s.turnAnswered) w.flag("turn-answered", true);
     if (s.lastWokeResetAt != 0) w.num("last-woke-reset-at", s.lastWokeResetAt);
     if (s.lastNow != 0) w.num("last-now", s.lastNow);
+    if (s.mailCheckedResetAt != 0) w.num("mail-checked-reset-at", s.mailCheckedResetAt);
 }
 
 bool getPhase(Reader& r, Phase* p) {
@@ -511,6 +512,7 @@ bool getSup(Reader& r, Supervisor::Snapshot* s, std::uint32_t version) {
            r.flagIfThere("turn-answered", &s->turnAnswered) &&
            (!r.next("last-woke-reset-at") || r.num("last-woke-reset-at", &s->lastWokeResetAt)) &&
            (!r.next("last-now") || r.num("last-now", &s->lastNow)) &&
+           (!r.next("mail-checked-reset-at") || r.num("mail-checked-reset-at", &s->mailCheckedResetAt)) &&
            // An older server's record may still carry the flags of the removed delivery notice: read and set aside
            // (docs/formats.md, "The removed delivery notice").
            r.flagIfThere("delivery-status-shown", &retired) && r.flagIfThere("person-waits", &retired);

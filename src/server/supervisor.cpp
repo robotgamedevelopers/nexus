@@ -236,7 +236,7 @@ Supervisor::Snapshot Supervisor::snapshot() const {
         driverSettles_,
         nextWritten_, written_, reported_, everReported_, settled_, credits_.shown(), credits_.reported(), credits_.reportedAccount(), turnErrorRecovers_, recoveries_, forgetAt_,
         owed_, owedWork_, recoverAt_, continuing_, signInHeld_, signInAccount_,
-        creditsHold_, limitWake_, limitInterrupted_, turnAnswered_, lastWokeResetAt_, lastNow_};
+        creditsHold_, limitWake_, limitInterrupted_, turnAnswered_, lastWokeResetAt_, lastNow_, mailCheckedResetAt_};
 }
 
 Supervisor Supervisor::adopt(Config config, Snapshot s) {
@@ -318,6 +318,7 @@ Supervisor Supervisor::adopt(Config config, Snapshot s) {
     sup.turnAnswered_ = s.turnAnswered;
     sup.lastWokeResetAt_ = s.lastWokeResetAt;
     sup.lastNow_ = s.lastNow;
+    sup.mailCheckedResetAt_ = s.mailCheckedResetAt;
     return sup;
 }
 
@@ -528,6 +529,14 @@ Output Supervisor::rotationExhausted() {
     // No account can take the work after a usage limit: the AI is out of credits (server/credits.h). Out already, it
     // stays so, with one bubble and nothing more in the transcript.
     credits_.exhausted();
+    limitSeen_ = false;
+    // Still out: the message that was the check goes back first in the queue, held as the others are (mailHeld), so it
+    // is given once the credits are back and its sender's "delivered" holds (146's review of #2020).
+    if (!mailCheckBack_.empty()) {
+        putFirst(std::exchange(mailCheckBack_, std::string()));
+        out_.durable = true;
+    }
+    mailCheckTurn_ = 0;
     const bool awaiting = awaitingRotation();
     const bool interrupted = std::exchange(limitInterrupted_, false);
     const std::uint64_t resetAt = credits_.shown().resetAt;
@@ -603,6 +612,10 @@ Output Supervisor::resetContext(bool compact, Millis now) {
         limitInterrupted_ = false;
         turnAnswered_ = false;
         lastWokeResetAt_ = 0;
+        mailCheckedResetAt_ = 0;
+        limitSeen_ = false;
+        mailCheckTurn_ = 0;
+        mailCheckBack_.clear();
     }
     const auto next = state_.nextTurn;
     state_ = {};
@@ -660,6 +673,11 @@ Output Supervisor::setAccount(std::string account, Millis now, bool automatic,
     // the person's or the server's rotation: the person's switch tells the AI to go on by accountSwitched, which
     // Drivers calls next (Glenn, 2026-12-04).
     if (account != config_.account) {
+        limitSeen_ = false;
+        // The check's message, if the rotation's continuation does not carry it on: back first in the queue.
+        if (!mailCheckBack_.empty() && state_.continuationPrompt.empty()) putFirst(std::move(mailCheckBack_));
+        mailCheckBack_.clear();
+        mailCheckTurn_ = 0;
         if (credits_.out()) {
             if (held_ && !noCredential_) {
                 held_ = false;
@@ -738,9 +756,9 @@ bool shownInTranscript(const Effect& e) {
 sync::Activity Supervisor::shownActivity() const {
     const sync::Activity a = activity();
     if (!credits_.out()) return a;
-    // Out of credits is no break (Glenn, 2026-11-30: "I don't need to see a red cursor when out of credits. No cursor is
-    // fine." and "red prompt is just a convenient way to signal ai is broken somehow"): the window's bubble is the one
-    // status, over the grey pip (sync::withCredits, OutOfCredits.tla GreyWhileOut). So the limit's own marks,
+    // Out of credits is no break of the driver's (Glenn, 2026-11-30: "red prompt is just a convenient way to signal ai is
+    // broken somehow"): the server shows it idle, and the window draws that idle red under the red bubble
+    // (sync::withCredits, OutOfCredits.tla RedWhileOut; Glenn, 2026-12-12: "back to the same red cursor"). So the limit's own marks,
     // the turn that ended in it (turnErrored_) and the start held after it (held_, rotationExhausted), show idle here;
     // Down stays only for a break besides the credits: no driver configured, the AI's place or presence gone, a crash,
     // starts that keep failing, no login, a model limit waiting on the person's choice, or a turn that
@@ -755,6 +773,9 @@ void Supervisor::markTurnAnswered(bool force) {
         return;
     }
     turnAnswered_ = true;
+    limitSeen_ = false;
+    mailCheckBack_.clear();
+    mailCheckTurn_ = 0;
     credits_.answered();
     creditsHold_ = false;
     limitWake_ = false;
@@ -831,7 +852,12 @@ bool Supervisor::throttleHeld() const {
 }
 
 bool Supervisor::mailHeld() const {
-    return config_.presence && config_.presence() == sync::Duty::Off;
+    return (config_.presence && config_.presence() == sync::Duty::Off) || mailWaitsOut();
+}
+
+bool Supervisor::mailMayCheck() const {
+    return credits_.out() && credits_.shown().resetAt > mailCheckedResetAt_ && state_.openTurn == 0 && config_.wallMs &&
+        credits_.resetExpired(config_.wallMs());
 }
 
 bool Supervisor::pendingClear() const {
@@ -866,6 +892,9 @@ Output Supervisor::prompt(const std::string& text, Millis now, bool person, bool
     lastNow_ = now;
     if (!person && (creditsHeld() || limitWake_)) {
         return finish();    // not taken: the caller tries it again after the reset time / limit wake (OutOfCredits.tla Held)
+    }
+    if (peer && mailWaitsOut()) {
+        return finish();    // another AI's message, out of credits: not taken; it stays in its inbox (mailWaitsOut)
     }
     auto send = sendOf(state_.nextTurn, text);
     send.goalCommand = goalCommand;
@@ -1410,6 +1439,9 @@ void Supervisor::receive(const DriverMessage& message, Millis now) {
             out_.usageLimit = true;
             out_.limitResetAt = e->resetsAt.value_or(0);
             credits_.limitReported(e->resetsAt, driverAccount_);
+            limitSeen_ = true;
+            // The turn another AI's message opened as the reset time's check: the message goes back, not dropped.
+            if (open == mailCheckTurn_ && open != 0 && !openPrompt_.empty()) mailCheckBack_ = openPrompt_;
             if (wasWorking) {
                 limitInterrupted_ = true;
             }
@@ -1765,7 +1797,11 @@ Output Supervisor::bus(const std::string& text, Millis now) {
     // Available or off duty (docs/coming-back.md): never into a turn the AI is in; it waits for the next.
     const bool onDuty = !config_.presence || config_.presence() == sync::Duty::On;
     // Stopped (stoppedNow): never into a turn either, the person's own queued one included; it waits for them.
-    if (phase_ == Phase::Working && driverSteers_ && state_.waiting.empty() && onDuty && !stoppedNow()) {
+    // Out of credits: the open turn is the person's check of the account, and nothing of another AI's goes into it
+    // (Emma, 2026-12-12: 28 messages written into her check turn, each answered "Your AI credits balance is too low to
+    // continue."; creditsOut).
+    if (phase_ == Phase::Working && driverSteers_ && state_.waiting.empty() && onDuty && !stoppedNow() &&
+        !credits_.out()) {
         return into(text, false, now, false);
     }
     return prompt(text, now, false, false, true);
@@ -2367,6 +2403,11 @@ void Supervisor::writeNext() {
         if (!state_.goalTurn && state_.summary && config_.summarize) {
             prefix = config_.summarize(state_.waiting.front());
         }
+        // Another AI's message while out opens a turn only as the one check its reset time allows (mailMayCheck).
+        if (credits_.out() && sync::busPrompt(state_.waiting.front())) {
+            mailCheckedResetAt_ = std::max(mailCheckedResetAt_, credits_.shown().resetAt);
+            mailCheckTurn_ = turn;
+        }
         openPrompt_ = std::move(state_.waiting.front());
         popWaiting();
         if (clearTurn) {
@@ -2829,6 +2870,11 @@ std::string Supervisor::endedWorkBlock(const std::vector<std::string>& lines, st
 
 Output Supervisor::finish() {
     markWorking();
+    // The check a reset time allowed another AI's message is new again once the credits are back or a new reset time
+    // is ahead (OutOfCredits.tla MailKept).
+    if (!credits_.out()) mailCheckedResetAt_ = 0;
+    // The open turn's limit is seen through once no turn is open: the rotation has said, or will at once, what follows.
+    if (limitSeen_ && state_.openTurn == 0) limitSeen_ = false;
     // A stop seen is kept until the person's prompt (prompt) or stoppedSeen takes it: a step between the hub's end of
     // the stop and that prompt (Drivers::send retires or configures first) must not lose it.
     if (stoppedNow()) lastStopped_ = true;
