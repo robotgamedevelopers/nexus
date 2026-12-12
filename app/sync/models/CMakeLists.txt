@@ -86,12 +86,24 @@ app_sync_tlc(app_sync_cursor_tlc_latereopen AppSyncCursor witnesses/WAppSyncCurs
 app_sync_tlc(app_sync_cursor_tlc_staleprimary AppSyncCursor witnesses/WAppSyncCursorStalePrimary.cfg invariant PROPERTY PrimaryIsOpen)
 app_sync_tlc(app_sync_cursor_tlc_splitclose AppSyncCursor witnesses/WAppSyncCursorSplitClose.cfg invariant PROPERTY MemoryMatchesDisk)
 
+app_sync_tlc(app_sync_cursor_trace_refused AppSyncCursorTrace AppSyncCursorTrace.cfg invariant PROPERTY Matches NODEADLOCK
+             WALK app_sync_walk DATA AppSyncCursorTraceData SEED 1 STEPS 1 FAULTY leakrefused MODE --cursor)
+
 foreach(seed 1 2 3)
     app_sync_tlc(app_sync_tlc_trace_${seed} AppSyncTrace AppSyncTrace.cfg pass
                  WALK app_sync_walk DATA AppSyncTraceData SEED ${seed} STEPS 120)
     app_sync_tlc(app_sync_cursor_trace_${seed} AppSyncCursorTrace AppSyncCursorTrace.cfg pass
                  WALK app_sync_walk DATA AppSyncCursorTraceData SEED ${seed} STEPS 100 MODE --cursor)
 endforeach()
+
+app_sync_tlc(app_sync_cursor_trace_faulty_deep AppSyncCursorTrace witnesses/WAppSyncCursorTracePendingGrey.cfg invariant PROPERTY ObservedWaitingNeverGrey NODEADLOCK
+             WALK app_sync_walk DATA AppSyncCursorTraceData SEED 1 STEPS 100 FAULTY pendinggrey MODE --cursor)
+app_sync_tlc(app_sync_cursor_trace_faulty_staleprimary AppSyncCursorTrace AppSyncCursorTrace.cfg invariant PROPERTY ObservedPrimaryIsOpen NODEADLOCK
+             WALK app_sync_walk DATA AppSyncCursorTraceData SEED 1 STEPS 2 FAULTY staleprimary MODE --cursor)
+app_sync_tlc(app_sync_cursor_trace_faulty_splitclose AppSyncCursorTrace AppSyncCursorTrace.cfg invariant PROPERTY ObservedMemoryMatchesDisk NODEADLOCK
+             WALK app_sync_walk DATA AppSyncCursorTraceData SEED 1 STEPS 2 FAULTY splitclose MODE --cursor)
+app_sync_tlc(app_sync_cursor_trace_faulty_latereopen AppSyncCursorTrace AppSyncCursorTrace.cfg invariant PROPERTY ObservedClosedStaysClosed NODEADLOCK
+             WALK app_sync_walk DATA AppSyncCursorTraceData SEED 1 STEPS 2 FAULTY latereopen MODE --cursor)
 
 app_sync_tlc(app_sync_tlc_trace_faulty AppSyncTrace AppSyncTrace.cfg invariant PROPERTY Matches NODEADLOCK
              WALK app_sync_walk DATA AppSyncTraceData SEED 1 STEPS 1 FAULTY dupcmd)
