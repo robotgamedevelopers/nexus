@@ -361,7 +361,7 @@ start, failed, why = time.time(), 0, {}
 for i in range(10000):
     if time.time() - start > 60:
         print("loop stopped at", i, "after 60 s;", failed, "connects failed", flush=True); break
-    s = socket.socket(); s.settimeout(1)
+    s = socket.socket(); s.settimeout(3)  # one SYN retransmit (1 s): a loopback tuple still in TIME_WAIT can drop the first
     t0 = time.time()
     try: s.connect((host, port))
     except OSError as x:
