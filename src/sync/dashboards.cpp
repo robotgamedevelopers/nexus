@@ -2,6 +2,16 @@
 
 #include "sync/codec.h"
 
+#include <charconv>
+#include <cctype>
+
+#if defined(_WIN32)
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#else
+#include <arpa/inet.h>
+#endif
+
 namespace nexus::sync {
 
 namespace {
@@ -12,6 +22,51 @@ bool control(unsigned char c) {
 
 bool startsWith(std::string_view s, std::string_view prefix) {
     return s.substr(0, prefix.size()) == prefix;
+}
+
+// Address syntax only. inet_pton parses literals locally, without a resolver or a connection.
+bool dashboardHost(std::string_view host) {
+    unsigned char bytes[16];
+    if (host.empty()) return false;
+    if (host.front() == '[' && host.back() == ']')
+        return inet_pton(AF_INET6, std::string(host.substr(1, host.size() - 2)).c_str(), bytes) == 1;
+    if (host.back() == '.') host.remove_suffix(1);
+    if (host.empty() || host.size() > 253) return false;
+    if (host.find_first_not_of("0123456789.") == std::string_view::npos)
+        return inet_pton(AF_INET, std::string(host).c_str(), bytes) == 1;
+    for (;;) {
+        const auto dot = host.find('.');
+        const auto label = host.substr(0, dot);
+        if (label.empty() || label.size() > 63 || label.front() == '-' || label.back() == '-') return false;
+        for (unsigned char c : label)
+            if (!std::isalnum(c) && c != '-' && c != '_') return false;
+        if (dot == std::string_view::npos) return true;
+        host.remove_prefix(dot + 1);
+    }
+}
+
+std::string_view addressProblem(std::string_view rest) {
+    const auto authority = rest.substr(0, rest.find_first_of("/?#"));
+    if (authority.empty() || authority.front() == ':') return "has no host";
+    if (authority.find('@') != std::string_view::npos) return "must not include a login";
+    const auto colon = authority.rfind(':');
+    const bool hasPort = colon != std::string_view::npos && authority.back() != ']';
+    if (!dashboardHost(hasPort ? authority.substr(0, colon) : authority))
+        return "needs a host name, IPv4 address or bracketed IPv6 address";
+    if (hasPort) {
+        const auto port = authority.substr(colon + 1);
+        unsigned value = 0;
+        const auto end = port.data() + port.size();
+        const auto parsed = std::from_chars(port.data(), end, value);
+        if (parsed.ec != std::errc{} || parsed.ptr != end || !value || value > 65535)
+            return "needs a port from 1 to 65535";
+    }
+    for (std::size_t i = authority.size(); i < rest.size(); ++i) {
+        if (rest[i] == '\\') return "must use forward slashes";
+        if (rest[i] == '%' && (i + 2 >= rest.size() || !std::isxdigit(rest[i + 1]) || !std::isxdigit(rest[i + 2])))
+            return "has an incomplete percent escape";
+    }
+    return {};
 }
 
 } // namespace
@@ -27,14 +82,14 @@ std::string dashboardProblem(const Dashboard& d) {
     std::string_view rest;
     if (startsWith(url, "http://")) rest = url.substr(7);
     else if (startsWith(url, "https://")) rest = url.substr(8);
-    else return "the dashboard " + d.name + "'s address " + d.url + " is not http:// or https://";
-    if (rest.empty() || rest.front() == '/' || rest.front() == ':')
-        return "the dashboard " + d.name + "'s address " + d.url + " has no host";
+    else return "the dashboard " + d.name + "'s address is not http:// or https://";
     if (url.size() > kDashboardUrlMax)
         return "the dashboard " + d.name + "'s address is longer than " + std::to_string(kDashboardUrlMax) + " bytes";
     for (unsigned char c : url)
         if (control(c) || c == ' ' || c >= 0x80)
             return "the dashboard " + d.name + "'s address holds a space, a control character or a non-ASCII byte";
+    if (const auto problem = addressProblem(rest); !problem.empty())
+        return "the dashboard " + d.name + "'s address " + std::string(problem);
     return {};
 }
 

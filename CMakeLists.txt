@@ -393,6 +393,9 @@ target_include_directories(nexus_sync PUBLIC src)
 target_compile_definitions(nexus_sync PRIVATE NEXUS_VERSION="${PROJECT_VERSION}")
 target_compile_options(nexus_sync PRIVATE ${NEXUS_WARNINGS})
 target_link_libraries(nexus_sync PUBLIC nexus_model nexus_accounts nexus_wire nexus_policy)
+if(WIN32)
+    target_link_libraries(nexus_sync PUBLIC ws2_32) # inet_pton for dashboard address literals
+endif()
 
 if(NEXUS_SERVER_PARTS)
     # nexus-server's durable state: the tabs and each client's applied counter over a crash-safe journal, behind a
