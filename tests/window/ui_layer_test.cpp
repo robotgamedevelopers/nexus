@@ -121,6 +121,7 @@ int main() {
     std::ifstream log("ui-layer-history.jsonl");
     for (std::string line; std::getline(log, line);) lines += !line.empty();
     CHECK(lines == 4);
+    log.close();
 
     // Check and export use the same validator as apply. A stale template cannot
     // replace an intervening edit. One undo restores the entire prior layer.
@@ -199,7 +200,7 @@ int main() {
         const auto lockedRule = ui("set", "overlay_hotkey", R"({"code":"KeyJ","modifiers":"Command"})", "glenn");
         CHECK(has(lockedRule.error, "locked") && has(lockedRule.error, "Command-backtick"));
         CHECK(has(ui("set", "ui_style.body_size", "18", "").error, "say who asked"));
-        CHECK(has(ui("edit", "", "", "glenn").error, "show, set, unset, undo or history"));
+        CHECK(has(ui("edit", "", "", "glenn").error, "show, set, unset, undo, history, check or apply"));
         CHECK(read("ui-layer.json") == before);
         // Undo twice: the clock ink, then the motion; the next frame shows the shipped motion again.
         CHECK(has(ui("undo", "", "", "glenn").receipt, R"("ok":true)"));
