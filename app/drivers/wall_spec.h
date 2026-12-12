@@ -37,6 +37,7 @@ struct WallOptions {
     std::string macos_sandbox_exec = "/usr/bin/sandbox-exec";
     bool use_linux_wall = false;
     bool use_macos_sandbox = false;
+    bool external_wall_wrapper = false; // caller (e.g. sessions.cpp) applies PlatformWallEnforcer::wrap_driver
 };
 
 struct HarnessLaunchSpec {

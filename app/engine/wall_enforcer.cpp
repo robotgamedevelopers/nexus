@@ -4,6 +4,11 @@
 #include <filesystem>
 #include <system_error>
 
+#if !defined(_WIN32)
+#include <unistd.h>
+extern "C" { extern char** environ; }
+#endif
+
 #if defined(__linux__)
 #include <errno.h>
 #include <fcntl.h>
@@ -230,6 +235,7 @@ Status PlatformWallEnforcer::validate_policy_paths(const wall::WallPolicySpec& p
         forbidden_state.push_back(c_state + "/audit");
         forbidden_state.push_back(c_state + "/link");
         forbidden_state.push_back(c_state + "/bus");
+        forbidden_state.push_back(c_state + "/harness");
     }
 
     auto check_path = [&](const std::string& raw, bool is_write) -> Status {
@@ -245,14 +251,22 @@ Status PlatformWallEnforcer::validate_policy_paths(const wall::WallPolicySpec& p
                                   "wall refused: path touches forbidden server state floor: " + raw};
                 }
             }
+            const std::string ais_root = c_state + "/ais";
+            if (is_same_or_under(c, ais_root)) {
+                const std::string own_ai = ais_root + "/" + pspec.seat_name;
+                if (!is_same_or_under(c, own_ai)) {
+                    return Status{Code::invalid, 0,
+                                  "wall refused: cannot grant another AI seat directory: " + raw};
+                }
+            }
+        }
+        if (has_sensitive_cred_segment(c)) {
+            return Status{Code::invalid, 0,
+                          "wall refused: sensitive credential directory cannot be granted: " + raw};
         }
         if (is_write) {
             if (!c_home.empty() && c == c_home) {
                 return Status{Code::invalid, 0, "wall refused: cannot grant account_home root as write path"};
-            }
-            if (has_sensitive_cred_segment(c)) {
-                return Status{Code::invalid, 0,
-                              "wall refused: sensitive credential directory cannot be writable: " + raw};
             }
         }
         return Status{};
@@ -303,6 +317,10 @@ Status PlatformWallEnforcer::wrap_with_plan(const wall::WallPolicySpec& pspec,
         wrapped.push_back(plan.resolved_command);
         for (std::size_t i = 1; i < argv.size(); ++i) wrapped.push_back(argv[i]);
         argv = std::move(wrapped);
+        if (held_req != nullptr) {
+            held_req->environment = plan.env;
+            held_req->inherit_environment = false;
+        }
         return Status{};
     }
 #elif defined(__linux__)
@@ -367,6 +385,10 @@ Status PlatformWallEnforcer::wrap_with_plan(const wall::WallPolicySpec& pspec,
         wrapped.push_back(plan.resolved_command);
         for (std::size_t i = 1; i < argv.size(); ++i) wrapped.push_back(argv[i]);
         argv = std::move(wrapped);
+        if (held_req != nullptr) {
+            held_req->environment = plan.env;
+            held_req->inherit_environment = false;
+        }
         return Status{};
     }
 #else
@@ -386,7 +408,12 @@ Status PlatformWallEnforcer::wrap(const jobs::WallSpec& spec, core::held::SpawnR
     pspec.ai_home = !spec.rw_paths.empty()
                         ? spec.rw_paths[0]
                         : (!request.directory.empty() ? request.directory : (state_dir_ + "/work"));
-    pspec.tmp_dir = state_dir_ + "/tmp";
+    {
+        const fs::path seat_tmp = fs::path(state_dir_) / "tmp" / pspec.seat_name;
+        std::error_code ec;
+        fs::create_directories(seat_tmp, ec);
+        pspec.tmp_dir = seat_tmp.string();
+    }
     pspec.cwd = !request.directory.empty() ? request.directory : pspec.ai_home;
     pspec.extra_read_dirs = spec.ro_paths;
     for (const std::string& rw : spec.rw_paths) {
@@ -395,6 +422,35 @@ Status PlatformWallEnforcer::wrap(const jobs::WallSpec& spec, core::held::SpawnR
     pspec.net_deny = !spec.allow_network;
     pspec.preflight_command = true;
     pspec.argv = request.argv;
+    auto is_stripped_env_name = [](const std::string& name) -> bool {
+        static const char* const kStripped[] = {
+            "SSH_AUTH_SOCK", "SSH_AGENT_PID", "SSH_CONNECTION", "SSH_CLIENT",
+            "SSH_TTY", "GIT_ASKPASS", "SSH_ASKPASS", "SSH_ASKPASS_REQUIRE",
+            "GIT_SSH", "GIT_SSH_COMMAND", "GIT_CREDENTIALS", "LD_PRELOAD",
+            "DYLD_INSERT_LIBRARIES",
+        };
+        for (const char* b : kStripped) {
+            if (name == b) return true;
+        }
+        return false;
+    };
+    for (const std::string& kv : request.environment) {
+        pspec.caller_env.push_back(kv);
+        const std::size_t eq = kv.find('=');
+        if (eq != std::string::npos && eq > 0) {
+            const std::string name = kv.substr(0, eq);
+            if (!is_stripped_env_name(name)) {
+                pspec.pass_env.push_back(name);
+            }
+        }
+    }
+#if !defined(_WIN32)
+    if (request.inherit_environment && ::environ != nullptr) {
+        for (char** ep = ::environ; *ep != nullptr; ++ep) {
+            pspec.caller_env.emplace_back(*ep);
+        }
+    }
+#endif
     if (Status vs = validate_policy_paths(pspec, {}); !vs.ok()) return vs;
     return wrap_with_plan(pspec, request.argv, &request, nullptr);
 }
@@ -418,7 +474,12 @@ drivers::Status PlatformWallEnforcer::wrap_driver(const drivers::SessionConfig& 
         fs::create_directories(work_ai, ec);
         pspec.ai_home = work_ai.string();
     }
-    pspec.tmp_dir = state_dir_ + "/tmp";
+    {
+        const fs::path seat_tmp = fs::path(state_dir_) / "tmp" / pspec.seat_name;
+        std::error_code ec;
+        fs::create_directories(seat_tmp, ec);
+        pspec.tmp_dir = seat_tmp.string();
+    }
     pspec.cwd = !scfg.project_dir.empty() ? scfg.project_dir : pspec.ai_home;
     pspec.extra_read_dirs = scfg.read_dirs;
     if (!scfg.memory_dir.empty() && scfg.memory_dir != pspec.ai_home) {

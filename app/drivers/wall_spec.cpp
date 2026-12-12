@@ -1,3 +1,4 @@
+#include <filesystem>
 #include "wall_spec.h"
 
 #include "common/ai_name.h"
@@ -423,23 +424,47 @@ Status validate_memory_dir(std::string_view memory_dir, std::string_view server_
     if (!is_abs_path(memory_dir) || !is_abs_path(server_home)) {
         return Status::refused("AI memory directory and server HOME must be absolute paths");
     }
-    const std::string mem = normalize_abs(memory_dir);
-    const std::string home = normalize_abs(server_home);
-    if (is_fs_root(mem) || is_under_or_equal(home, mem)) {
-        return Status::refused("AI memory directory cannot be root, HOME, or an ancestor of HOME: " + mem);
-    }
-    const std::string ssh_dir = join_root(home, "/.ssh");
-    if (is_under_or_equal(mem, ssh_dir)) {
-        return Status::refused("AI memory directory cannot reside inside ~/.ssh: " + mem);
-    }
-    const std::string nexus_dir = join_root(home, "/.nexus");
-    if (is_under_or_equal(mem, nexus_dir) && !is_default_memory_place(mem, home)) {
-        return Status::refused("AI memory directory inside ~/.nexus must match ~/.nexus/server/ais/<AI>/memory: " + mem);
-    }
+    auto canon_or_norm = [](std::string_view raw) -> std::string {
+        std::error_code ec;
+        std::filesystem::path p = std::filesystem::weakly_canonical(std::filesystem::path(raw), ec);
+        if (!ec && !p.empty()) return normalize_abs(p.generic_string());
+        return normalize_abs(raw);
+    };
+    const std::string lex_mem = normalize_abs(memory_dir);
+    const std::string lex_home = normalize_abs(server_home);
+    const std::string canon_mem = canon_or_norm(memory_dir);
+    const std::string canon_home = canon_or_norm(server_home);
+
+    auto check_pair = [&](const std::string& mem, const std::string& home) -> Status {
+        if (is_fs_root(mem) || is_under_or_equal(home, mem)) {
+            return Status::refused("AI memory directory cannot be root, HOME, or an ancestor of HOME: " + mem);
+        }
+        const std::string ssh_dir = join_root(home, "/.ssh");
+        if (is_under_or_equal(mem, ssh_dir)) {
+            return Status::refused("AI memory directory cannot reside inside ~/.ssh: " + mem);
+        }
+        const std::string nova_secrets_dir = join_root(home, "/.config/nova-secrets");
+        if (is_under_or_equal(mem, nova_secrets_dir) || is_under_or_equal(nova_secrets_dir, mem)) {
+            return Status::refused("AI memory directory cannot touch ~/.config/nova-secrets: " + mem);
+        }
+        const std::string nova_bus_dir = join_root(home, "/.config/nova-bus");
+        if (is_under_or_equal(mem, nova_bus_dir) || is_under_or_equal(nova_bus_dir, mem)) {
+            return Status::refused("AI memory directory cannot touch ~/.config/nova-bus: " + mem);
+        }
+        const std::string nexus_dir = join_root(home, "/.nexus");
+        if (is_under_or_equal(mem, nexus_dir) && !is_default_memory_place(mem, home)) {
+            return Status::refused("AI memory directory inside ~/.nexus must match ~/.nexus/server/ais/<AI>/memory: " + mem);
+        }
+        return Status::ok();
+    };
+    if (Status s = check_pair(lex_mem, lex_home); !s.is_ok()) return s;
+    if (Status s = check_pair(canon_mem, canon_home); !s.is_ok()) return s;
     for (const auto& k : keep_out) {
         if (!is_abs_path(k)) continue;
         const std::string norm_k = normalize_abs(k);
-        if (is_under_or_equal(mem, norm_k) || is_under_or_equal(norm_k, mem)) {
+        const std::string canon_k = canon_or_norm(k);
+        if (is_under_or_equal(lex_mem, norm_k) || is_under_or_equal(norm_k, lex_mem) ||
+            is_under_or_equal(canon_mem, canon_k) || is_under_or_equal(canon_k, canon_mem)) {
             return Status::refused("AI memory directory overlaps kept-out path: " + norm_k);
         }
     }
@@ -1290,8 +1315,11 @@ Status wrap_with_wall(Harness harness, const WallOptions& wall, const std::vecto
         out_argv.insert(out_argv.end(), inner_argv.begin(), inner_argv.end());
         return Status::ok();
     }
-    out_argv = inner_argv;
-    return Status::ok();
+    if (wall.external_wall_wrapper) {
+        out_argv = inner_argv;
+        return Status::ok();
+    }
+    return Status::refused("non-admin driver cannot run unwalled (use_linux_wall is false)");
 }
 
 Status build_launch_spec(const HarnessLaunchOptions& opts, HarnessLaunchSpec& out) {
