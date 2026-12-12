@@ -119,6 +119,7 @@ int usage() {
                          "       nexus-server new [--dir DIR] [--client ID --next N]\n"
                          "       nexus-server serve|stop|drain|status|stale|harnesses [--dir DIR]\n"
                          "       nexus-server stop-turn <session|ai> [--dir DIR]   (stop that AI's current turn)\n"
+                         "       nexus-server restart-ai <ai> [--dir DIR]   (restart that AI's driver, as /restart does)\n"
                          "       nexus-server builds <verb> ... [--dir DIR]   (`nexus-server builds help`)\n"
                          "       nexus-server handover [<hash>|resume|status|help] [--dir DIR]\n"
                          "       nexus-server setup [--harness H] [--account NAME] [--workspace DIR] [--sandboxed] [--no-login-item]\n"
@@ -247,7 +248,7 @@ int nexusServerMain(int argc, char** argv) {
                 return usage();
         } else if (command == "config" || command == "store" || command == "builds" || command == "handover" ||
                    command == "install" || command == "setup" || command == "supervise" || command == "services" || command == "history-page" || command == "archived-page" || command == "reply-image" ||
-                   command == "vault-window" || command == "check-ais" || command == "stop-turn" ||
+                   command == "vault-window" || command == "check-ais" || command == "stop-turn" || command == "restart-ai" ||
                    command == "edges" || command == "asked" || command == "home" ||
                    command == "housekeep" || command == "housekeeping" || command == "housekeep-run") {
             configArgs.push_back(argv[i]);
@@ -360,6 +361,9 @@ int nexusServerMain(int argc, char** argv) {
     }
     if (command == "stop-turn") {
         return nexus::server::stopTurn(paths, configArgs);
+    }
+    if (command == "restart-ai") {
+        return nexus::server::restartAI(paths, configArgs);
     }
     if (command == "harnesses") {
         return nexus::server::harnesses(paths);

@@ -301,6 +301,17 @@ bool messagePlan(Host& host, const std::string& path, bool client, const char* i
                 return false;
             }
             plan.delivery = Delivery::UpdateHarness;
+        } else if (name == "restart_ai" && !text.data && prJsonCount(d, 0) == 1) {
+            // /restart: the person's stop of the tab's AI, then a fresh driver (Drivers::restartAI). The window
+            // sends "/restart" to the server for it (view.cpp); the server's answer needs the person's own /restart.
+            const auto first = state.text.find_first_not_of(" \t\r\n");
+            const auto last = state.text.find_last_not_of(" \t\r\n");
+            if (!client && (first == std::string::npos ||
+                            std::string_view(state.text).substr(first, last - first + 1) != "/restart")) {
+                why = "restart_ai requires an explicit /restart";
+                return false;
+            }
+            plan.delivery = Delivery::RestartAI;
         } else if (!client && name == "name" && text.data && text.size <= 1024) {
             plan.delivery = Delivery::Name;
             plan.text.emplace(text.data, text.size);

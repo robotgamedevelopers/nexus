@@ -2475,8 +2475,10 @@ void nothingRearms(Rig& g, const std::vector<sync::SessionId>& sessions) {
 } // namespace blank
 
 // The blank slate made by the stop that says `text` (kStopAll, or none: a plain /stop or Command-Escape), from the first
-// session's tab.
-void blankSlateBy(std::string_view text, const char* dir) {
+// session's tab; or, with `restart`, by the person's /restart typed there, which is that same stop first, then a fresh
+// driver (the owner, 2026-12-11: "implicitly /stop before you restart", "both should clear everything"): every check
+// below holds of it as well, and a new driver was started for it.
+void blankSlateBy(std::string_view text, const char* dir, bool restart = false) {
     const fs::path root = fs::current_path() / dir;
     fs::remove_all(root);
     store::MemFs shared;
@@ -2498,28 +2500,244 @@ void blankSlateBy(std::string_view text, const char* dir) {
     g.says("ada", driver::ChildAgents{1});
 
     std::string why;
-    CHECK(blank::stopIn(g, first, text, num, &why));
+    const pid_t spawned = g.host.next;
+    if (restart) {
+        sync::Action send;
+        send.num = num++;
+        send.kind = sync::ActionKind::Send;
+        send.session = first;
+        send.text = "/restart";
+        CHECK(g.hub->apply(send, &why, "window"));
+        g.serve();
+    } else {
+        CHECK(blank::stopIn(g, first, text, num, &why));
+    }
     // Every turn ends at the harness: the open one is stopped, and the session at rest has its sub-agent stopped.
     CHECK(has(g.toDriver("ada"), blank::stopLine(turn)));
     g.ids["ada"] = second;
     CHECK(count(g.toDriver("ada"), "\"kind\":\"stop\"") == 1);
-    g.says("ada", driver::ChildAgents{0});
+    // Its agent ends with its driver: a restart has ended that driver already and started a fresh one, which says
+    // nothing before its hello.
+    if (!restart) g.says("ada", driver::ChildAgents{0});
     g.ids["ada"] = first;
     blank::stoppedDone(g, "ada", turn);
     // What outlived the stopped turn is stopped too, as a stop with no turn open stops it.
     CHECK(count(g.toDriver("ada"), blank::stopLine(turn)) == 2);
     g.says("ada", driver::ChildAgents{0});
+    // The restart's fresh drivers say hello (each session's: the stopped one's after its done, the one at rest's at once).
+    if (restart) {
+        for (const sync::SessionId id : {first, second}) {
+            g.ids["ada"] = id;
+            for (int pass = 0; pass < 3; ++pass) g.serve();
+            g.opened("ada");
+        }
+        g.ids["ada"] = first;
+    }
     // The queue is gone, not taken as the next turn; the declaration is dropped; the pip is grey.
     CHECK(g.turnOf("ada") == 0);
     CHECK(!has(g.toDriver("ada"), "queued for later"));
     CHECK(g.hub->state().find(first)->activity == sync::Activity::Idle);
     CHECK(g.hub->state().find(second)->activity == sync::Activity::Idle);
-    CHECK(g.hub->stopped("ada"));
+    // The person's stop stays; the person's own restart ends it: ready for their next prompt.
+    CHECK(g.hub->stopped("ada") == !restart);
     blank::nothingRearms(g, {first, second});
+    // The restart's fresh driver: one started after the stop, which was sent nothing.
+    if (restart) CHECK(g.host.next > spawned);
     fs::remove_all(root);
 }
 
 void stopAllMakesABlankSlate() { blankSlateBy(sync::kStopAll, "stop-all-blank-slate"); }
+
+// Another AI's message queued for ada before the person's stop or restart (the owner, 2026-12-11: "both should clear
+// everything", with the check "a queued prompt AND a queued bus message are both gone after /restart"): dropped by the
+// blank slate, never silently: its sender's `delivery` query says DROPPED and its sender gets a delivery note. Written
+// into ada's working turn and never taken in, by /stop and by /restart; and, with `restart`, one held while ada was
+// stopped, by the restart after. Plant: set kStopHoldsPeerMail back to true, or drop Hub::dropMail's friend note.
+void friendsMailDroppedAndTold(bool restart) {
+    const fs::path root = fs::current_path() / (restart ? "restart-drops-friends-mail" : "stop-drops-friends-mail");
+    fs::remove_all(root);
+    store::MemFs shared;
+    std::uint64_t num = 1;
+    Rig g(shared, root, num);
+    const auto act = [&](const std::string& text) {
+        std::string why;
+        sync::Action a;
+        a.num = num++;
+        a.kind = restart ? sync::ActionKind::Send : sync::ActionKind::Stop;
+        a.session = g.ids["ada"];
+        a.text = restart ? text : std::string();
+        CHECK(g.hub->apply(a, &why, "window"));
+        g.serve();
+    };
+    const auto droppedAndTold = [&](const std::string& id, const std::string& why) {
+        CHECK(g.hub->busDelivery(g.ids["bo"], id).starts_with("DROPPED"));
+        bool told = false;
+        for (const std::string& note : g.hub->friendNotes().ready("bo", kT0 + 1000 * kMin))
+            told = told || (has(note, "Your message " + id + " to ada was dropped") && has(note, why));
+        CHECK(told);
+    };
+    g.prompt("ada", "long work");
+    const std::uint64_t turn = g.turnOf("ada");
+    g.prompt("bo", "tell ada");
+    const std::string a = idIn(g.sendTimed("bo", "ada", "", "", "Results", "bo's results for ada"));
+    g.done("bo");
+    CHECK(!a.empty());
+    act("/restart");
+    blank::stoppedDone(g, "ada", turn);
+    for (int pass = 0; pass < 3; ++pass) g.serve();
+    g.opened("ada");
+    droppedAndTold(a, "stopped or restarted");
+    CHECK(g.hub->stopped("ada") == !restart);
+    // Nothing of it reaches ada again: not at its next turn, whatever opens it.
+    const std::size_t sent = g.toDriver("ada").size();
+    for (int pass = 0; pass < 3; ++pass) {
+        g.wall += 5 * kMin;
+        g.serve();
+    }
+    CHECK(g.turnOf("ada") == 0);
+    g.prompt("ada", "I am back");
+    CHECK(!has(g.toDriver("ada").substr(sent), "bo's results for ada"));
+    g.done("ada");
+    if (restart) {
+        // Held while ada was stopped, then the person's restart: dropped, its sender told.
+        CHECK(blank::stopIn(g, g.ids["ada"], "", num, nullptr));
+        g.prompt("bo", "tell ada again");
+        const std::string b = idIn(g.sendTimed("bo", "ada", "", "", "More", "bo's second note for ada"));
+        g.done("bo");
+        CHECK(g.hub->busDelivery(g.ids["bo"], b).starts_with("QUEUED"));
+        act("/restart");
+        for (int pass = 0; pass < 3; ++pass) g.serve();
+        g.opened("ada");
+        droppedAndTold(b, "restarted");
+        CHECK(!g.hub->stopped("ada"));
+        for (int pass = 0; pass < 3; ++pass) g.serve();
+        CHECK(!has(g.toDriver("ada"), "bo's second note for ada") && g.turnOf("ada") == 0);
+    }
+    fs::remove_all(root);
+}
+
+// /restart: the same blank slate, by the same code (Hub::blankSlate, Supervisor::blankStep), then a fresh driver; the
+// person's own restart ends a stop, so the AI is ready for their next prompt, at rest with nothing queued. Plant: drop
+// the blankSlate call from Hub::applyMessage's RestartAI branch, and the queue is taken as the next turn.
+void restartMakesABlankSlate() { blankSlateBy("", "restart-blank-slate", true); }
+
+// The person's /restart of an AI they had stopped: it comes back ready (the person's own act ends a stop, as a prompt
+// does), at rest: what the stop held for it, another AI's message, is dropped by the restart's blank slate, its sender
+// told (DROPPED), and no turn opens for it.
+void restartEndsThePersonsStop() {
+    const fs::path root = fs::current_path() / "restart-ends-the-stop";
+    fs::remove_all(root);
+    store::MemFs shared;
+    std::uint64_t num = 1;
+    Rig g(shared, root, num);
+    g.prompt("ada", "long work");
+    const std::uint64_t turn = g.turnOf("ada");
+    std::string why;
+    CHECK(blank::stopIn(g, g.ids["ada"], "", num, &why));
+    blank::stoppedDone(g, "ada", turn);
+    CHECK(g.hub->stopped("ada"));
+    g.prompt("bo", "tell ada");
+    const std::string receipt = g.sendTimed("bo", "ada", "", "", "Results", "bo's results for ada");
+    CHECK(has(receipt, "STOPPED"));
+    g.done("bo");
+    sync::Action send;
+    send.num = num++;
+    send.kind = sync::ActionKind::Send;
+    send.session = g.ids["ada"];
+    send.text = "/restart";
+    CHECK(g.hub->apply(send, &why, "window"));
+    CHECK(!g.hub->stopped("ada"));
+    for (int turns = 0; turns < 6; ++turns) {
+        g.serve();
+        g.opened("ada");
+        CHECK(g.turnOf("ada") == 0);
+        g.wall += 2 * kMin;
+    }
+    CHECK(!has(g.toDriver("ada"), "bo's results for ada"));
+    CHECK(g.hub->busDelivery(g.ids["bo"], idIn(receipt)).starts_with("DROPPED"));
+    fs::remove_all(root);
+}
+
+// /restart in ada's tab restarts ada alone, on the server (Glenn, 2026-12-12, live: "restart is only meant to restart
+// that AI that is driving the session", "restar them on teh server-side of nexus", "blank slate"). ada's open turn, its
+// queued prompt, its self-wake, its timer, its declaration and cy's message waiting for it are all cleared (cy told
+// DROPPED), and a fresh driver is started for ada, which is left ready. bo, loaded with the same of its own, keeps every
+// one: the same driver process, sent no stop, its turn still open, its queue, its declaration, its wake and its timer,
+// and cy's message to it, never dropped. Plant: have Drivers::restartAI restart every AI's sessions, or Hub::blankSlate
+// clear another AI's, and bo's checks fail.
+void restartReachesOnlyItsAI() {
+    const fs::path root = fs::current_path() / "restart-reaches-only-its-ai";
+    fs::remove_all(root);
+    store::MemFs shared;
+    std::uint64_t num = 1;
+    Rig g(shared, root, num);
+    // ada and bo, each with a turn open, a declaration, a self-wake, a repeating timer and a queued prompt.
+    std::map<std::string, std::uint64_t> turns;
+    for (const std::string ai : {"ada", "bo"}) {
+        g.prompt(ai, ai + "'s long work");
+        turns[ai] = g.turnOf(ai);
+        CHECK(turns[ai] != 0);
+        CHECK(has(g.askLedger(ai, "declare", ai + "'s bench", {}, {}, "pkill " + ai), "Declared own-"));
+        CHECK(has(g.sendTimed(ai, ai, "", "40m", "Self", ai + "'s own wake"), "Scheduled"));
+        CHECK(has(g.sendTimed(ai, ai, "", "", "Tick", ai + "'s own timer", "tick", "1h"), "timer"));
+        blank::queueIn(g, g.ids[ai], ai + "'s queued prompt", num);
+        CHECK(g.hub->state().find(g.ids[ai])->queue.size() == 1);
+    }
+    // cy's message to each, waiting for it.
+    g.prompt("cy", "tell them");
+    const std::string toAda = idIn(g.sendTimed("cy", "ada", "", "", "For ada", "cy's note for ada"));
+    const std::string toBo = idIn(g.sendTimed("cy", "bo", "", "", "For bo", "cy's note for bo"));
+    g.done("cy");
+    CHECK(!toAda.empty() && !toBo.empty());
+    const pid_t boPid = g.drivers->pid(g.ids["bo"]);
+    const pid_t adaPid = g.drivers->pid(g.ids["ada"]);
+    CHECK(boPid > 0 && adaPid > 0);
+    const std::size_t boSent = g.toDriver("bo").size();
+
+    std::string why;
+    sync::Action send;
+    send.num = num++;
+    send.kind = sync::ActionKind::Send;
+    send.session = g.ids["ada"];
+    send.text = "/restart";
+    CHECK(g.hub->apply(send, &why, "window"));
+    g.serve();
+    CHECK(has(g.toDriver("ada"), blank::stopLine(turns["ada"])));
+    blank::stoppedDone(g, "ada", turns["ada"]);
+    for (int pass = 0; pass < 3; ++pass) g.serve();
+    g.opened("ada");
+
+    // ada: a blank slate and a fresh driver, ready.
+    CHECK(g.turnOf("ada") == 0);
+    CHECK(g.hub->state().find(g.ids["ada"])->queue.empty());
+    CHECK(g.hub->ownedBy("ada").empty());
+    CHECK(!g.hub->stopped("ada"));
+    CHECK(g.drivers->pid(g.ids["ada"]) > 0 && g.drivers->pid(g.ids["ada"]) != adaPid);
+    CHECK(g.hub->busDelivery(g.ids["cy"], toAda).starts_with("DROPPED"));
+    // bo: untouched.
+    CHECK(g.drivers->pid(g.ids["bo"]) == boPid);
+    CHECK(g.turnOf("bo") == turns["bo"]);
+    CHECK(!has(g.toDriver("bo").substr(boSent), "\"kind\":\"stop\""));
+    CHECK(g.hub->state().find(g.ids["bo"])->queue.size() == 1);
+    CHECK(g.hub->ownedBy("bo").size() == 1);
+    CHECK(!g.hub->stopped("bo"));
+    CHECK(!g.hub->busDelivery(g.ids["cy"], toBo).starts_with("DROPPED"));
+    const std::string boScheduled = g.query("bo", driver::BusQuery{0, {}, "scheduled"});
+    CHECK(has(boScheduled, "bo's own wake") || has(boScheduled, "Self"));
+    CHECK(has(boScheduled, "bo's own timer") || has(boScheduled, "Tick"));
+    // Past ada's wake and two of its timer's times: nothing of ada's comes back to its fresh driver.
+    for (std::uint64_t step = 1; step <= 3; ++step) {
+        g.wall = kT0 + step * 50 * kMin;
+        g.serve();
+        g.serve();
+    }
+    CHECK(g.turnOf("ada") == 0);
+    // What the fresh driver was sent, from its start (cy's note may have been written into the stopped turn before).
+    const std::string fresh = g.host.procs[g.drivers->pid(g.ids["ada"])].toDriver;
+    CHECK(!has(g.toDriver("ada"), "ada's own wake") && !has(g.toDriver("ada"), "ada's own timer") &&
+          !has(g.toDriver("ada"), "ada's queued prompt") && !has(fresh, "cy's note for ada"));
+    fs::remove_all(root);
+}
 
 // Plain /stop and Command-Escape: the same blank slate (Glenn, 2026-12-10, ~05:05 ET: "stop clears queued prompts" /
 // "its a blank slate. tabula rasa."; models/StopGrey.tla BlankSlateEmpty, witness WStopGreyStopKeepsQueue). Before,
@@ -2746,11 +2964,10 @@ void closingEveryTabMakesABlankSlate() {
     fs::remove_all(root);
 }
 
-// The last tab closed with another AI's message waiting for the AI's next turn (Johnny's review of #1223, 2026-12-09):
-// the blank slate carries it onto the session that remains, the fresh one; friends' mail is never lost on either path
-// (models/BusMail.tla NoLoss). The person's queued prompt stays dropped. Stay stopped (Glenn, 2026-12-09 evening: "I
-// don't want other AIs to wake up that AI on messaging", which supersedes #1223's "given there as any message is"):
-// it is held there, its sender told why, and given only once the person prompts the AI, after their prompt.
+// The last tab closed with another AI's message waiting for the AI's next turn: the blank slate drops it, as it drops
+// the person's queued prompt, never silently: its sender's delivery query says DROPPED and it gets a delivery note (the
+// owner, 2026-12-11: "both should clear everything"; this supersedes carrying it to the session that remains, Johnny's
+// review of #1223). The AI is stopped; nothing of either reaches it, not even after the person's next prompt.
 void closingEveryTabCarriesFriendsMail() {
     const fs::path root = fs::current_path() / "close-every-carries-mail";
     fs::remove_all(root);
@@ -2770,7 +2987,8 @@ void closingEveryTabCarriesFriendsMail() {
     }
     // Available: bo's message, sent while ada works, waits for ada's next turn.
     g.prompt("bo", "tell ada");
-    CHECK(has(g.sendTimed("bo", "ada", "", "", "Results", "bo's results for ada"), "nx-"));
+    const std::string mail = idIn(g.sendTimed("bo", "ada", "", "", "Results", "bo's results for ada"));
+    CHECK(!mail.empty());
     g.done("bo");
     blank::queueIn(g, only, "queued for later", num);
     {
@@ -2797,7 +3015,7 @@ void closingEveryTabCarriesFriendsMail() {
     for (const auto& v : g.hub->state().sessions())
         if (v->info.aiName == "ada") fresh = v->id;
     CHECK(fresh != 0 && fresh != only);
-    // bo's message is carried to the fresh session and held there: ada is stopped, and no turn opens for it.
+    // bo's message is dropped, and bo is told; ada is stopped, and no turn opens.
     g.ids["ada"] = fresh;
     g.serve();
     g.opened("ada");
@@ -2807,15 +3025,18 @@ void closingEveryTabCarriesFriendsMail() {
     CHECK(!has(g.toDriver("ada"), "queued for later"));
     CHECK(g.hub->state().find(fresh)->queue.empty());
     CHECK(g.shown("ada") == sync::Activity::Idle);
-    // The person's prompt ends the stop and opens the turn; bo's message follows it, never ahead of it.
+    CHECK(g.hub->busDelivery(g.ids["bo"], mail).starts_with("DROPPED"));
+    bool told = false;
+    for (const std::string& note : g.hub->friendNotes().ready("bo", kT0 + 1000 * kMin))
+        told = told || has(note, "Your message " + mail + " to ada was dropped");
+    CHECK(told);
+    // The person's prompt ends the stop and opens the turn: their words alone.
     g.prompt("ada", "back to work");
     CHECK(!g.hub->stopped("ada"));
-    const std::string sent = g.toDriver("ada");
-    CHECK(has(sent, "back to work"));
-    if (has(sent, "bo's results for ada")) CHECK(sent.find("back to work") < sent.find("bo's results for ada"));
+    CHECK(has(g.toDriver("ada"), "back to work"));
     g.done("ada");
     g.opened("ada");
-    CHECK(has(g.toDriver("ada"), "bo's results for ada"));
+    CHECK(!has(g.toDriver("ada"), "bo's results for ada"));
     CHECK(!has(g.toDriver("ada"), "queued for later"));
     fs::remove_all(root);
 }
@@ -2828,9 +3049,12 @@ void closingEveryTabCarriesFriendsMail() {
 // next turn, ahead of what was held, which then goes (models/StopGrey.tla NoTurnWhileStopped, StoppedGreyIffNotLive,
 // MailKept, HeldMailGiven). Its own wake and timer and its declaration are not held but gone: the plain stop is the
 // blank slate (Glenn, 2026-12-10: "its a blank slate. tabula rasa."), which supersedes "its own wakes and timers are
-// held".
-void stopStaysStopped() {
-    const fs::path root = fs::current_path() / "stop-stays-stopped";
+// held". With `restartAi`, an admin's `nexus-server restart-ai` after the person's stop: it clears and restarts the
+// driver (the old one ended, with its harness's own timers and tasks, and a fresh one started), and leaves the person's
+// stop as it was, so all of the rest holds: nothing but the person's prompt ends a stop (the coordinator, 2026-12-11:
+// restart-ai "leaves the AI stopped" when the person stopped it). Plant: setStopped(false) on every restart-ai.
+void stopStaysStopped(bool restartAi = false) {
+    const fs::path root = fs::current_path() / (restartAi ? "restart-ai-stays-stopped" : "stop-stays-stopped");
     fs::remove_all(root);
     store::MemFs shared;
     std::uint64_t num = 1;
@@ -2844,6 +3068,18 @@ void stopStaysStopped() {
     CHECK(blank::stopIn(g, g.ids["ada"], "", num, &why));
     CHECK(g.hub->stopped("ada"));
     blank::stoppedDone(g, "ada", turn);
+    if (restartAi) {
+        const pid_t old = g.drivers->pid(g.ids["ada"]);
+        bool restarted = false;
+        CHECK(has(g.drivers->restartAI("ada", "nexus-server restart-ai", &restarted), "stays stopped") && restarted);
+        for (int pass = 0; pass < 3; ++pass) g.serve();
+        // The old driver ended (its harness's own timers and tasks with its process), if one ran, and a fresh one
+        // started; the person's stop stands.
+        if (old > 0) CHECK(g.host.procs.contains(old) && !g.host.procs[old].inOpen);
+        CHECK(g.drivers->pid(g.ids["ada"]) > 0 && g.drivers->pid(g.ids["ada"]) != old);
+        CHECK(g.hub->stopped("ada"));
+        g.opened("ada");    // the fresh driver says hello, and is sent nothing
+    }
     CHECK(g.turnOf("ada") == 0);
     // Grey; its own wake, its timer and its declaration are gone (the blank slate).
     CHECK(g.shown("ada") == sync::Activity::Idle);
@@ -2884,6 +3120,34 @@ void stopStaysStopped() {
     CHECK(has(all, "bo's results for ada"));
     CHECK(has(all, "bo's wake for ada"));
     CHECK(!has(all, "ada's own wake") && !has(all, "ada's own timer"));
+    fs::remove_all(root);
+}
+
+// Review of d61e2697: `nexus-server restart-ai` of an AI with no live session still runs the blank slate, so what the AI
+// left outside any session (here a declaration on its ledger, the session that made it gone) is cleared, as /stop and
+// /restart clear it; the answer says the start failed, there being no driver to start, and the AI is not left stopped.
+// Plant: run the blank slate only when a live session exists (the code before) and the declaration stays.
+void restartAiWithNoSessionClears() {
+    const fs::path root = fs::current_path() / "restart-ai-no-session";
+    fs::remove_all(root);
+    store::MemFs shared;
+    std::uint64_t num = 1;
+    // dee is in ais.json and has no session: the rig makes sessions for ada, bo and cy only.
+    Rig g(shared, root, num, [](accounts::Registry& reg) { reg.ais.push_back(accounts::AI{"dee", {}, std::string()}); });
+    sync::Ownership own;
+    own.id = "own-1";
+    own.what = "bench on vision";
+    own.howToStop = "ssh vision pkill bench";
+    own.since = kT0;
+    own.session = 99;   // a session no longer here
+    std::string why;
+    CHECK(g.store.commit(0, {}, sync::ownKey("dee", own), 1, &why));
+    CHECK(!g.hub->ownedBy("dee").empty());
+    bool restarted = true;
+    CHECK(has(g.drivers->restartAI("dee", "nexus-server restart-ai", &restarted), "has no session on this server") &&
+          !restarted);
+    CHECK(g.hub->ownedBy("dee").empty());
+    CHECK(!g.hub->stopped("dee"));
     fs::remove_all(root);
 }
 
@@ -3349,6 +3613,13 @@ int main(int argc, char** argv) {
     closingEveryTabMakesABlankSlate();
     closingEveryTabCarriesFriendsMail();
     stopStaysStopped();
+    stopStaysStopped(true);
+    restartAiWithNoSessionClears();
+    restartMakesABlankSlate();
+    restartEndsThePersonsStop();
+    restartReachesOnlyItsAI();
+    friendsMailDroppedAndTold(false);
+    friendsMailDroppedAndTold(true);
     stopKeepsLiveWorkBlue();
     closingOneTabOfSeveralStopsNoAI();
     outOfCreditsReturnsFromBlueDespiteWaitingWakesAndLedger();

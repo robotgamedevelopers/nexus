@@ -60,6 +60,18 @@ BothKinds == BOOLEAN
 YesAdminStarts == TRUE
 AnyHold(x) == TRUE
 
+\* For the instances that take the person's restart (`PersonRestarts <- YesPersonRestarts`: MCSupervisorRestartAI.cfg,
+\* WSupRestartCutsWork.cfg, WSupRestartNeverStarts.cfg), and for the witness of a restart whose owed driver no start
+\* gives (`RelaunchStarts <- NoRelaunchStarts`: WSupRestartNeverStarts.cfg).
+YesPersonRestarts == TRUE
+NoRelaunchStarts == FALSE
+
+\* For the instances that take the credits' hold (`CreditsHolds <- YesCreditsHolds`: MCSupervisorRestartAICredits.cfg,
+\* WSupRestartPastSignIn.cfg), and for the witness of a restart's start given past the credits' hold whatever holds
+\* with it, a sign-in's among them, as the code did before the review of d61e2697 (`PastCredits <- AnyCredits`).
+YesCreditsHolds == TRUE
+AnyCredits(x) == x.ch
+
 \* SettlesFor reads prompt fate and operational state. Safety and trace runs retain RecordOutput.
 OmitOutput(history, event) == history
 =============================================================================

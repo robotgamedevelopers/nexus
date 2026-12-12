@@ -506,6 +506,19 @@ tlc_test(tlc_stop_grey_spec StopGrey StopGrey.cfg pass)
 tlc_test(tlc_stop_grey_harness StopGrey StopGreyHarness.cfg pass)
 # Its liveness apart (FinishedReleased, BlankSlateGoesGrey): with the safety in one cfg it outruns the 60 s cap.
 tlc_test(tlc_stop_grey_live StopGrey StopGreyLive.cfg pass)
+# The person's restart (StopGrey.tla RestartBy): the stop's own blank slate, then the person's leaves the AI ready, and
+# restart-ai leaves a stop the person made.
+tlc_test(tlc_stop_grey_restart StopGrey StopGreyRestart.cfg pass NIGHTLY CAP 900)
+tlc_test(tlc_stop_grey_restart_live StopGrey StopGreyRestartLive.cfg pass NIGHTLY CAP 900)
+# The same with another AI's message (MaxMail 1): a restart drops it only with its sender told (MailKept, DroppedTold).
+tlc_test(tlc_stop_grey_restart_mail StopGrey StopGreyRestartMail.cfg pass NIGHTLY CAP 1800)
+# The blank slate drops another AI's message only with its sender told (DroppedTold; Hub::dropMail): one that tells
+# nobody must be rejected.
+tlc_test(tlc_stop_grey_witness_drops_silently StopGrey witnesses/WStopGreyDropsSilently.cfg invariant PROPERTY DroppedTold)
+tlc_test(tlc_stop_grey_witness_restart_keeps_queue StopGrey witnesses/WStopGreyRestartKeepsQueue.cfg action
+         PROPERTY RestartLeavesBlankSlate)
+tlc_test(tlc_stop_grey_witness_admin_restart_releases StopGrey witnesses/WStopGreyAdminRestartReleases.cfg action
+         PROPERTY RestartAiKeepsTheStop)
 tlc_test(tlc_stop_grey_witness_old_holds WStopGreyOldHolds witnesses/WStopGreyOldHolds.cfg invariant PROPERTY StopMeansGrey)
 tlc_test(tlc_stop_grey_witness_stop_all_shown WStopGreyStopAllShown witnesses/WStopGreyStopAllShown.cfg invariant
          PROPERTY StopAllEndsEvery)
@@ -527,7 +540,7 @@ endforeach()
 tlc_test(tlc_stop_grey_witness_stop_keeps_queue WStopGreyStopKeepsQueue witnesses/WStopGreyStopKeepsQueue.cfg action
          PROPERTY NoTurnWhileStopped)
 # Another AI's message waiting for the AI's next turn is never lost by the blank slate (MailKept): closing every tab
-# carries it to the session that remains; rejected when it is left in the archive.
+# drops it, accounted for, its sender told (DroppedTold); rejected when it is lost unaccounted for.
 tlc_test(tlc_stop_grey_mail_spec StopGrey StopGreyMail.cfg pass)
 tlc_test(tlc_stop_grey_witness_blank_loses_mail WStopGreyBlankLosesMail witnesses/WStopGreyBlankLosesMail.cfg invariant
          PROPERTY MailKept)
@@ -590,6 +603,10 @@ tlc_test(tlc_out_of_credits_witness_model_kept WCreditsModelKept witnesses/WCred
 # passed (NothingSentWhileHeld); what came during it goes once it passes (HeldDeliversAfterWait), and its reversed
 # witness, the server that kept it and never sent it.
 tlc_test(tlc_out_of_credits_witness_wait_sent WCreditsWaitSent witnesses/WCreditsWaitSent.cfg invariant PROPERTY BrokenWaitSent)
+# The person's restart out of credits keeps the credits' hold (OutOfCredits.tla RestartAIWith): the one that lifted it
+# sent "Please continue" before the reset.
+tlc_test(tlc_out_of_credits_witness_restart_sends WCreditsRestartSends witnesses/WCreditsRestartSends.cfg invariant
+         PROPERTY BrokenRestartSends)
 tlc_test(tlc_out_of_credits_wait_delivers OutOfCredits OutOfCreditsWaitLive.cfg pass)
 tlc_test(tlc_out_of_credits_witness_wait_stuck WCreditsWaitStuck witnesses/WCreditsWaitStuck.cfg liveness)
 

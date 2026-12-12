@@ -39,7 +39,9 @@ DriverState blankDriverState(const DriverState& state) {
     out.waiting.clear();
     out.waitingGoals.clear();
     for (std::size_t i = 0; i < state.waiting.size(); ++i) {
-        if (!busPrompt(state.waiting[i])) continue;
+        // The one rule (sync/stop_rule.h keptByStop): since 2026-12-11 nothing of another AI's survives; the hub tells
+        // each sender of what this drops (Hub::blankSession, Hub::dropMail).
+        if (!keptByStop(busPrompt(state.waiting[i]))) continue;
         if (std::find(state.waitingGoals.begin(), state.waitingGoals.end(), i) != state.waitingGoals.end())
             out.waitingGoals.push_back(out.waiting.size());
         out.waiting.push_back(state.waiting[i]);
@@ -548,8 +550,8 @@ bool Hub::apply(const Action& action, std::string* why, const std::string& clien
         // (hub_merge.cpp), never through here.
         const StoredSession* closing = store_.find(action.session);
         const std::string ai = closing != nullptr ? closing->info.aiName : std::string();
-        // Another AI's messages waiting for its next turn, which the archive would keep there: carried by the blank
-        // slate to the session that remains, when this is the AI's last.
+        // Another AI's messages waiting for its next turn, which the archive would keep there: when this is the AI's
+        // last, the blank slate drops each, marked in this session, its sender told DROPPED (Hub::dropMail).
         std::vector<CarriedMail> carried;
         if (closing != nullptr) {
             for (const std::string& prompt : closing->driver.waiting) {
@@ -557,7 +559,7 @@ bool Hub::apply(const Action& action, std::string* why, const std::string& clien
                 std::string display = prompt.substr(0, prompt.find('\n'));
                 for (const auto& [index, kept] : closing->busPrompts)
                     if (kept == prompt && index < closing->transcript.size()) display = closing->transcript[index]->text;
-                carried.push_back(CarriedMail{prompt, std::move(display)});
+                carried.push_back(CarriedMail{prompt, std::move(display), action.session});
             }
         }
         if (!closeSession(action, why, client)) return false;
@@ -2094,6 +2096,7 @@ void Hub::readHeld() {
             (void)index;
             const auto ids = nativeIdsIn(prompt.substr(0, prompt.find('\n')));
             if (ids.size() == 1 && store_.applied(heldKey(id, ids[0])) && !store_.applied(mailKey(id, ids[0])) &&
+                    !dropped(id, ids[0]) &&
                     store_.applied(merge::movedKey(id, ids[0])) % 2 == 0 && !store_.applied(merge::mailBackKey(id, ids[0])))
                 held_.push_back(HeldMail{id, ids[0], prompt});
         }
@@ -2109,7 +2112,7 @@ std::string Hub::holdReason(SessionId id, bool olderHeld) const {
     if (!opensByItself(stopped(name)))
         return "STOPPED: the person stopped " + name + ", so nexus holds every message and wake for " + name +
                " and opens no turn for it; nexus gives it to " + name + " once the person prompts " + name +
-               ". There is no need to send it again.";
+               ". A later stop or restart of " + name + " before then drops it, and you are told DROPPED.";
     // Off duty, as the AI itself said (nexus_duty; docs/coming-back.md): held until it is back, its sender told so.
     if (const auto presence = presenceOf(name); presence.duty == Duty::Off)
         return name + " is " + presenceLine(presence, goalClock_()) + "; nexus gives it to " + name +
@@ -2275,6 +2278,48 @@ bool Hub::returnCutMail(SessionId id, const CutMail& mail, const std::string& to
     return true;
 }
 
+std::string Hub::senderOf(const std::string& prompt) {
+    const auto line = prompt.substr(0, prompt.find('\n'));
+    if (!line.starts_with("Nexus message from ")) return {};
+    const auto end = line.find(" (id ");
+    return end == line.npos ? std::string() : line.substr(19, end - 19);
+}
+
+bool Hub::dropped(SessionId session, const std::string& id) const {
+    return !store_.appliedFrom("nexus:mail-dropped:" + id + ":" + std::to_string(session) + ":").empty();
+}
+
+std::optional<SessionId> Hub::droppedTo(const std::string& id, const std::string& sender) const {
+    const std::string head = "nexus:mail-dropped:" + id + ":";
+    for (const auto& [key, count] : store_.appliedFrom(head)) {
+        if (count == 0) continue;
+        const std::string rest = key.substr(head.size());
+        const auto colon = rest.find(':');
+        if (colon == rest.npos || rest.substr(colon + 1) != sender) continue;
+        SessionId session = 0;
+        if (std::from_chars(rest.data(), rest.data() + colon, session).ptr == rest.data() + colon) return session;
+    }
+    return std::nullopt;
+}
+
+bool Hub::dropMail(SessionId session, const std::string& id, const std::string& sender, const std::string& why,
+                   const std::string& toName) {
+    if (id.empty() || dropped(session, id)) return true;
+    std::string problem;
+    if (!storeCommit(0, {}, "nexus:mail-dropped:" + id + ":" + std::to_string(session) + ":" + sender, 1, &problem)) {
+        if (goalLog_) goalLog_("message " + id + " could not be marked dropped: " + problem);
+        return false;
+    }
+    const auto* s = store_.find(session);
+    const std::string to = !toName.empty() ? toName : s ? s->info.aiName : std::string("its recipient");
+    if (quietLog_) quietLog_(to + ": blank slate: message " + id + " from " + (sender.empty() ? "another AI" : sender) +
+                             " dropped (" + to + " was " + why + "); its sender is told");
+    // Its sender, an AI still here, is told at its next turn, in a delivery note (never muted: a drop is never silent).
+    if (accounts_ && !sender.empty() && accounts_->aiNamed(sender))
+        friendNotes_.dropped(goalClock_(), sender, id, to, why);
+    return true;
+}
+
 void Hub::busWakeFailed(SessionId id, const std::vector<std::string>& waiting) {
     const auto now = goalClock_();
     for (const auto& text : waiting) {
@@ -2300,6 +2345,12 @@ std::string Hub::busDelivery(SessionId from, const std::string& id) const {
     if (const auto cut = returnedTo(id, source->info.aiName)) {
         const auto* s = store_.find(*cut);
         return returnedLine(s ? s->info.aiName : std::string("its recipient"));
+    }
+    if (const auto gone = droppedTo(id, source->info.aiName)) {
+        const auto* s = store_.find(*gone);
+        const std::string name = s ? s->info.aiName : std::string("the AI it was for");
+        return "DROPPED: " + name + " was stopped or restarted, which clears what waited for it, this message "
+               "among it, before " + name + " read it. It will not be given; send it again if it is still wanted.";
     }
     const auto* origin = store_.find(sender);
     if (!origin || origin->info.aiName != source->info.aiName) return {};
@@ -2335,7 +2386,7 @@ std::string Hub::busDelivery(SessionId from, const std::string& id) const {
         std::string line = "QUEUED " + timeOf(at.given) + ": given to " + name + "'s driver, for its next turn.";
         if (s != nullptr && !opensByItself(stopped(name)))
             line += " STOPPED: the person stopped " + name + ", so that turn opens only once the person prompts " +
-                    name + ". There is no need to send it again.";
+                    name + ". A later stop or restart of " + name + " before then drops it, and you are told DROPPED.";
         if (store_.applied(againKey(session, id)))
             line += " A restart of nexus cut the turn it was written in, so " + name + " may not have read it; nexus "
                     "gives it again.";
@@ -2433,6 +2484,9 @@ bool Hub::applyMessage(const Action& action, const StoredSession& session, std::
             (start + 6 == text->size() || text->find_first_of(" \t\r\n", start + 6) == start + 6);
         const bool updateCommand = start != std::string::npos && text->compare(start, 7, "/update") == 0 &&
             (start + 7 == text->size() || text->find_first_of(" \t\r\n", start + 7) == start + 7);
+        // /restart alone (never "/restart window", the window's own, nor "/restart now", which the rules answer).
+        const auto restartLast = text->find_last_not_of(" \t\r\n");
+        const bool restartCommand = start != std::string::npos && restartLast - start + 1 == 8 && text->compare(start, 8, "/restart") == 0;
         // /usage on an account whose lookup runs with no reading to show is answered when the lookup ends (usageLooked,
         // or past its time limit: creditsTick), never with a wait.
         const std::string waitsFor = usageCommand ? usageState(action.session, session, state, true) : std::string();
@@ -2568,8 +2622,11 @@ bool Hub::applyMessage(const Action& action, const StoredSession& session, std::
         const auto intent = kind == ActionKind::Queue ? "queue" : "send";
         const auto path = bundlePath_();
         bool planned = policy::messagePlan(application_, path, false, intent, state, plan, refused);
-        // Older applied policies forward every unknown slash command. Usage belongs to Nexus even on those hosts.
-        if ((usageCommand || updateCommand) && planned && !path.empty() && plan.delivery != policy::Delivery::UpdateHarness &&
+        // Older applied policies forward every unknown slash command. Usage, /update and /restart belong to Nexus even
+        // on those hosts (a bundle applied from 1.0.69 or earlier knows no restart_ai, and would send /restart to the
+        // AI as a prompt): planned again with the packaged rules.
+        if ((usageCommand || updateCommand || restartCommand) && planned && !path.empty() &&
+                plan.delivery != policy::Delivery::UpdateHarness && plan.delivery != policy::Delivery::RestartAI &&
                 (plan.delivery != policy::Delivery::None || plan.notices.empty()))
             planned = policy::messagePlan(application_, {}, false, intent, state, plan, refused);
         if (!planned) {
@@ -2599,6 +2656,30 @@ bool Hub::applyMessage(const Action& action, const StoredSession& session, std::
                 if (!commitNoticeOrdered(action.session, session, upd, client, action.num, why))
                     return false;
                 if (harnessUpdateRequest_) harnessUpdateRequest_(action.session, info);
+                refresh(action.session);
+                return true;
+            }
+            // /restart: the person's stop of this session's AI, then a fresh driver, so that a new launch reads
+            // the files as they are now (Drivers::restartAI; docs/continuity.md "Restarting an AI's driver"). Never a
+            // prompt: the answer, what was restarted or why its start failed, shows in this session as the command's.
+            if (plan.delivery == policy::Delivery::RestartAI) {
+                const std::string restarted = session.info.aiName;  // read before the commit, which can replace `session`
+                const std::string said = responder_ ? responder_->restartAI(action.session)
+                                                    : std::string("This server runs no drivers: there is nothing to restart.");
+                std::vector<SessionChange> upd{{answer(said), {}}};
+                const bool ok = commitNoticeOrdered(action.session, session, upd, client, action.num, why);
+                // The person's stop first, the very same blank slate (the owner, 2026-12-11: "implicitly /stop before
+                // you restart", "both should clear everything", "They mean what they say."): every session's work
+                // stopped, the queue, the self-wakes and the declarations dropped, the AI stopped; then the restart.
+                // The person's own restart ends a stop, as their prompt does: the AI comes back ready, at rest (the
+                // coordinator's reading of "implicitly /stop before you restart": a restart ends what runs and comes back
+                // fresh). Only the person's: `nexus-server restart-ai` leaves a stop the person made (Drivers::restartAI).
+                if (ok) {
+                    blankSlate(restarted, {}, "restarted by the person");
+                    setStopped(restarted, false, "the person's /restart");
+                }
+                if (responder_) responder_->restartCommitted(action.session, ok);
+                if (!ok) return false;
                 refresh(action.session);
                 return true;
             }
@@ -6010,6 +6091,10 @@ std::size_t Hub::blankSession(SessionId id, const std::string& ai, const std::st
         info.goalNextMs = 0;
         changes.push_back(infoChange(std::move(info)));
     }
+    // Other AIs' messages waiting for the driver before: whatever of them the blank slate drops, its sender is told.
+    std::vector<std::pair<std::string, std::string>> peerBefore;    // id, sender
+    for (const auto& w : s->driver.waiting)
+        if (const std::string mail = busHeaderId(w); !mail.empty()) peerBefore.push_back({mail, senderOf(w)});
     if (responder_ != nullptr) {
         auto more = responder_->blankSlate(id, queued, s->driver, clearGoal);
         changes.insert(changes.end(), std::make_move_iterator(more.begin()), std::make_move_iterator(more.end()));
@@ -6023,11 +6108,19 @@ std::size_t Hub::blankSession(SessionId id, const std::string& ai, const std::st
                     storeCommit(changes.empty() ? 0 : id, changes, record, record.empty() ? 0 : 1, &failed);
     if (responder_ != nullptr) responder_->sent(id, ok);
     if (!ok) logQuiet(id, ai, "blank slate: the stop and the queue's drop were not stored: " + failed);
+    if (ok)
+        if (const StoredSession* now = store_.find(id))
+            for (const auto& [mail, sender] : peerBefore)
+                if (std::none_of(now->driver.waiting.begin(), now->driver.waiting.end(),
+                                 [&](const std::string& w) { return busHeaderId(w) == mail; }) &&
+                        !mailDelivered(id, mail))
+                    dropMail(id, mail, sender, blankWhy_);
     refresh(id);
     return ok ? queued : 0;
 }
 
-void Hub::blankSlate(const std::string& ai, const std::vector<CarriedMail>& carried) {
+void Hub::blankSlate(const std::string& ai, const std::vector<CarriedMail>& carried, const std::string& why) {
+    blankWhy_ = why;
     // A stop of the AI first (stopped()): nothing given below, and nothing after, opens a turn of it until the person
     // prompts it (Glenn, 2026-12-09 evening: "stay stopped."; models/StopGrey.tla BlankIsStopped).
     pendingGenerations_[ai] = stopGeneration(ai) + 1;
@@ -6042,6 +6135,18 @@ void Hub::blankSlate(const std::string& ai, const std::vector<CarriedMail>& carr
             sessions.push_back(id);
     std::size_t queued = 0;
     for (const SessionId id : sessions) queued += blankSession(id, ai, {}, true);
+    blankWhy_ = "stopped";
+    // Other AIs' messages the hub held for it (stopped or off duty, before this): dropped too, each sender told.
+    readHeld();
+    std::size_t heldDropped = 0;
+    std::erase_if(held_, [&](const HeldMail& h) {
+        if (std::find(sessions.begin(), sessions.end(), h.session) == sessions.end()) return false;
+        if (!dropMail(h.session, h.id, senderOf(h.prompt), why)) return false;
+        ++heldDropped;
+        return true;
+    });
+    if (heldDropped != 0 && quietLog_)
+        quietLog_(ai + ": blank slate: " + std::to_string(heldDropped) + " held message(s) from other AIs dropped");
     // Its declarations, every one: released as the AI's own release does (counter 2).
     std::vector<std::string> held;
     for (const auto& [key, count] : store_.appliedFrom(ownPrefix(ai)))
@@ -6059,62 +6164,25 @@ void Hub::blankSlate(const std::string& ai, const std::vector<CarriedMail>& carr
              " session(s) stopped, " + std::to_string(queued) + " queued prompt(s) dropped, " +
              std::to_string(wakes) + " self-wake(s) cancelled, " + std::to_string(dropped) +
              " declaration(s) dropped (a remote nexus_ssh job keeps running: nexus_ssh has no verb that stops one)");
-    if (carried.empty()) return;
-    // Friends' mail carried onto the session that remains: the AI's open session, else a fresh one made now (the
-    // window's ensure that follows then makes none). Each is given as Hub::sendBus gives one: held while the AI
-    // cannot take it, which it cannot now, stopped as it is (holdReason), else to its driver, where it waits too
-    // (Supervisor::Config::stopped); its Bus entry in the transcript, its receipt in the same step.
-    SessionId to = 0;
-    for (const auto& v : state_.sessions())
-        if (to == 0 && v->info.aiName == ai && !mergePass(v->id)) to = v->id;
-    if (to == 0) {
-        to = store_.nextId();
-        std::string refused;
-        if (!createSession(Action{0, ActionKind::Create, 0, ai, {}, {}}, &refused, {}, true)) {
-            if (quietLog_) quietLog_(ai + ": blank slate: " + std::to_string(carried.size()) + " waiting message(s) "
-                                     "from other AIs stay in the archived session: no session to carry them to: " + refused);
-            return;
-        }
-    }
-    readHeld();
-    std::size_t given = 0;
+    // Friends' mail that waited in the sessions the person closed (the archive keeps their driver state): dropped as the
+    // blank slate drops what waits, never silently: each sender told (sync/stop_rule.h kStopHoldsPeerMail; before
+    // 2026-12-11 it was carried to the session that remains and held there).
+    // Each is marked in the session it waited in (`from`), its own envelope's id alone (busHeaderId: a header quoted in
+    // its body names nothing).
     for (const CarriedMail& mail : carried) {
-        const auto ids = nativeIdsIn(mail.prompt.substr(0, mail.prompt.find('\n')));
-        const std::string id = ids.size() == 1 ? ids[0] : std::string();
-        std::string problem;
-        if (!id.empty() && !holdReason(to).empty()) {
-            const std::vector<SessionChange> changes{SessionChange{entry(EntryKind::Bus, mail.display), mail.prompt}};
-            if (storeCommit(to, changes, heldKey(to, id), 1, &problem)) {
-                held_.push_back(HeldMail{to, id, mail.prompt});
-                ++given;
-            } else if (quietLog_) {
-                quietLog_(ai + ": blank slate: a waiting message was not carried: " + problem);
-            }
-            refresh(to);
+        const std::string id = busHeaderId(mail.prompt);
+        if (id.empty()) {
+            // A message from an AI outside nexus (no nexus message id): nexus has no delivery path back to its sender.
+            if (quietLog_)
+                quietLog_(ai + ": blank slate: a message from an AI outside nexus that waited in closed session " +
+                          std::to_string(mail.from) + " was dropped (" + ai + " was " + why +
+                          "); its sender cannot be told by nexus");
             continue;
         }
-        if (responder_ == nullptr) continue;
-        auto changes = responder_->prepareBus(to, mail.prompt, problem);
-        if (!problem.empty()) {
-            responder_->sent(to, false);
-            if (quietLog_) quietLog_(ai + ": blank slate: a waiting message was not carried: " + problem);
-            continue;
-        }
-        auto at = changes.begin();
-        while (at != changes.end() && at->entry && at->entry->kind == EntryKind::AI) ++at;
-        auto bus = std::make_shared<SessionEntry>(SessionEntry{EntryKind::Bus, mail.display, true});
-        bus->peer = responder_->busPeer();
-        changes.insert(at, SessionChange{std::move(bus), mail.prompt});
-        const std::string receipt = id.empty() ? std::string() : mailKey(to, id);
-        const bool ok = storeCommit(to, changes, receipt, receipt.empty() ? 0 : 1, &problem);
-        if (ok && !id.empty()) mailTimes_[std::to_string(to) + ":" + id].given = goalClock_();
-        responder_->sent(to, ok);
-        if (ok) ++given;
-        else if (quietLog_) quietLog_(ai + ": blank slate: a waiting message was not carried: " + problem);
-        refresh(to);
+        if (!dropMail(mail.from, id, senderOf(mail.prompt), why, ai) && quietLog_)
+            quietLog_(ai + ": blank slate: message " + id + " that waited in closed session " +
+                      std::to_string(mail.from) + " was dropped, but its drop was not stored: its sender may not be told");
     }
-    if (quietLog_) quietLog_(ai + ": blank slate: " + std::to_string(given) + " waiting message(s) from other AIs carried "
-                             "to session " + std::to_string(to));
 }
 
 std::vector<Ownership> Hub::ownedBy(const std::string& ai) const {

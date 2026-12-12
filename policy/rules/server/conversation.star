@@ -155,9 +155,16 @@ def _command(state, config):
         return [{"op": "notice", "text": "nexus never buys usage, changes a plan or turns extra usage on. Do that in the provider's own settings, outside nexus."}]
     # The server's rows of the command table (client/window.star _COMMANDS, docs/policy.md "The command table"): each
     # is answered here in every state, out of credits, signed out and mid-turn, and never handed to the AI.
-    if not words or words[0] not in ["/clear", "/compact", "/model", "/effort", "/info", "/goal", "/name", "/usage", "/agents", "/update", "/merge"]:
+    if not words or words[0] not in ["/clear", "/compact", "/model", "/effort", "/info", "/goal", "/name", "/usage", "/agents", "/update", "/merge", "/restart"]:
         return None
     cmd = words[0]
+    if cmd == "/restart":
+        # The person's stop of the tab's AI (the same blank slate /stop runs), then a fresh driver (Drivers::restartAI;
+        # docs/continuity.md "Restarting an AI's driver"). It never asks and is never refused, and says in this session
+        # what it did. /restart window is the window's own, which never reaches the server.
+        if len(words) != 1:
+            return [{"op": "notice", "text": "Use /restart on its own to restart this AI's driver, or /restart window to restart this window."}]
+        return [{"op": "restart_ai"}]
     if cmd == "/merge":
         # Every session of this AI made one (docs/merge.md; Glenn, 2026-12-08: "just want to merge them all"). It never
         # asks a question: the server decides, and says why in this session when it cannot.
