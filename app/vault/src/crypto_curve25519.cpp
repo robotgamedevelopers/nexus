@@ -280,6 +280,34 @@ bool sc_is_canonical(const std::uint8_t s[32]) {
     return false; // s == L is NOT canonical
 }
 
+// A public key of small order verifies forged signatures (A = identity, R = identity, S = 0 passes for every message),
+// and a non-canonical y (y >= p) is a second encoding of a point. Refused: y >= p, and libsodium's small-order list
+// (ed25519 has_small_order, the sign bit cleared).
+bool ed_pk_acceptable(const std::uint8_t p[32]) {
+    // y >= p: bytes 1..30 all 0xff, top byte 0x7f (sign bit cleared), low byte >= 0xed
+    bool high = (p[31] & 0x7fu) == 0x7fu && p[0] >= 0xedu;
+    for (int i = 1; i < 31 && high; ++i) high = p[i] == 0xffu;
+    if (high) return false;
+    static constexpr std::uint8_t kSmall[4][32] = {
+        {0x00},
+        {0x01},
+        {0x26, 0xe8, 0x95, 0x8f, 0xc2, 0xb2, 0x27, 0xb0, 0x45, 0xc3, 0xf4, 0x89, 0xf2, 0xef, 0x98, 0xf0,
+         0xd5, 0xdf, 0xac, 0x05, 0xd3, 0xc6, 0x33, 0x39, 0xb1, 0x38, 0x02, 0x88, 0x6d, 0x53, 0xfc, 0x05},
+        {0xc7, 0x17, 0x6a, 0x70, 0x3d, 0x4d, 0xd8, 0x4f, 0xba, 0x3c, 0x0b, 0x76, 0x0d, 0x10, 0x67, 0x0f,
+         0x2a, 0x20, 0x53, 0xfa, 0x2c, 0x39, 0xcc, 0xc6, 0x4e, 0xc7, 0xfd, 0x77, 0x92, 0xac, 0x03, 0x7a},
+    };
+    static constexpr std::uint8_t kMinusOne[32] = {
+        0xec, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+        0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x7f};
+    auto same = [&](const std::uint8_t* b) {
+        if ((p[31] & 0x7fu) != b[31]) return false;
+        for (int i = 0; i < 31; ++i) if (p[i] != b[i]) return false;
+        return true;
+    };
+    for (const auto& b : kSmall) if (same(b)) return false;
+    return !same(kMinusOne);
+}
+
 bool x25519_raw(const std::uint8_t sk[32], const std::uint8_t pk[32], std::uint8_t out[32]) {
     std::uint8_t z[32];
     std::memcpy(z, sk, 32);
@@ -399,7 +427,7 @@ void ed25519_sign(const std::uint8_t seed[32], const std::uint8_t pk[32],
 
 bool ed25519_verify(const std::uint8_t pk[32], const void* msg, std::size_t msg_len,
                     const std::uint8_t sig[64]) {
-    if (!sc_is_canonical(sig + 32)) return false;
+    if (!sc_is_canonical(sig + 32) || !ed_pk_acceptable(pk)) return false;
     gf p[4], q[4];
     if (ed_unpackneg(q, pk) != 0) return false;
 

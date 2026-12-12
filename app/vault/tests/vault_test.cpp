@@ -154,6 +154,24 @@ void test_crypto_kats() {
         CHECK(crypto::ed25519_verify(got_pk, "", 0, got_sig));
         got_sig[63] ^= 1;
         CHECK(!crypto::ed25519_verify(got_pk, "", 0, got_sig));
+
+        // Small-order and non-canonical public keys are refused: with A = identity (or y = p + 1, which decodes to
+        // it), R = identity and S = 0 would verify every message.
+        const char* weak[] = {"0100000000000000000000000000000000000000000000000000000000000000",
+                              "0100000000000000000000000000000000000000000000000000000000000080",
+                              "eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+                              "eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+                              "0000000000000000000000000000000000000000000000000000000000000000",
+                              "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+                              "26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc05",
+                              "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac03fa"};
+        std::uint8_t forged[64]{};
+        forged[0] = 1;
+        for (const char* h : weak) {
+            std::vector<std::uint8_t> wpk;
+            CHECK(crypto::hex_decode(h, wpk));
+            for (std::uint8_t m = 0; m < 16; ++m) CHECK(!crypto::ed25519_verify(wpk.data(), &m, 1, forged));
+        }
     }
 
     // 8. FIPS 203 ML-KEM-768 (verified byte-for-byte against OpenSSL 3.5.5)
