@@ -151,7 +151,7 @@ advertised (one definition for both drivers: `drivers/rpc/nexus_rpc/tools.json`,
 helper: `callHelper` in `drivers/claude/src/tool-helper.ts` and `call` in `drivers/rpc/nexus_rpc/tool_helper.py` both
 run `<helper> mcp-call <context>` with your arguments as JSON on standard input, an empty environment, a 1 MiB cap,
 and a wait of the tool's `timeoutSeconds` in `tools.json` (by action; 15 seconds for most). The helper checks again and
-is the authority (for example `tools/sprint/main.go` refuses the server's own verbs). One line per call goes to the
+is the authority (for example `tools/sprint/main.cpp` refuses the server's own verbs). One line per call goes to the
 server's log, with the helper, the action and the exit, never an argument's value. The nova tools stream instead,
 through `drivers/claude/src/nova.ts` and `drivers/rpc/nexus_rpc/nova_tool.py`. The two drivers are kept in step by one
 set of cases, `tests/driver/tool_cases.json`, answered by `drivers/claude/test/unit/tool-cases.test.ts` and

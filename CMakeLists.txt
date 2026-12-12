@@ -948,28 +948,33 @@ if(NEXUS_LINK)
         VERBATIM)
     add_custom_target(nexus_reserve_tool DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/nexus-reserve)
 
-    # nova-sprint, folded to standalone C++17. Built via build.sh so it stays out of the root configure's executable list (one program).
-    set(sprint_src ${CMAKE_CURRENT_SOURCE_DIR}/tools/sprint)
-    set(sprint_srcs ${sprint_src}/build.sh ${sprint_src}/json.cpp ${sprint_src}/json.hpp
-        ${sprint_src}/hints.cpp ${sprint_src}/hints.hpp ${sprint_src}/shape.cpp ${sprint_src}/shape.hpp
-        ${sprint_src}/sprint.cpp ${sprint_src}/sprint.hpp)
+    # nova-sprint, folded to standalone C++17. Custom target like the other helpers so one_program_check.cmake
+    # sees only nexus and test executables; same output path beside nexus-server.
+    set(nexus_sprint_src ${CMAKE_CURRENT_SOURCE_DIR}/tools/sprint)
+    set(nexus_sprint_core_srcs
+        ${nexus_sprint_src}/json.cpp
+        ${nexus_sprint_src}/hints.cpp
+        ${nexus_sprint_src}/shape.cpp
+        ${nexus_sprint_src}/sprint.cpp)
+    set(nexus_sprint_headers
+        ${nexus_sprint_src}/json.hpp
+        ${nexus_sprint_src}/hints.hpp
+        ${nexus_sprint_src}/shape.hpp
+        ${nexus_sprint_src}/sprint.hpp)
+    set(nexus_sprint_flags -std=c++17 -O2 -Wall -Wextra -Wpedantic -Wswitch-enum -Werror)
+    if(CMAKE_OSX_SYSROOT)
+        list(APPEND nexus_sprint_flags -isysroot "${CMAKE_OSX_SYSROOT}")
+    endif()
+    if(APPLE AND CMAKE_OSX_DEPLOYMENT_TARGET)
+        list(APPEND nexus_sprint_flags "-mmacosx-version-min=${CMAKE_OSX_DEPLOYMENT_TARGET}")
+    endif()
     add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/nexus-sprint
-                              ${CMAKE_CURRENT_BINARY_DIR}/nexus-sprint-test
-                              ${CMAKE_CURRENT_BINARY_DIR}/nexus-sprint-walk
-                              ${CMAKE_CURRENT_BINARY_DIR}/nexus-sprint-functional-test
-        COMMAND ${CMAKE_COMMAND} -E env CXX=${CMAKE_CXX_COMPILER} sh ${sprint_src}/build.sh tool ${CMAKE_CURRENT_BINARY_DIR}/nexus-sprint
-        COMMAND ${CMAKE_COMMAND} -E env CXX=${CMAKE_CXX_COMPILER} sh ${sprint_src}/build.sh test ${CMAKE_CURRENT_BINARY_DIR}/nexus-sprint-test
-        COMMAND ${CMAKE_COMMAND} -E env CXX=${CMAKE_CXX_COMPILER} sh ${sprint_src}/build.sh walk ${CMAKE_CURRENT_BINARY_DIR}/nexus-sprint-walk
-        COMMAND ${CMAKE_COMMAND} -E env CXX=${CMAKE_CXX_COMPILER} sh ${sprint_src}/build.sh functional ${CMAKE_CURRENT_BINARY_DIR}/nexus-sprint-functional-test
-        DEPENDS ${sprint_srcs} ${sprint_src}/main.cpp ${sprint_src}/sprint_test.cpp ${sprint_src}/sprint_walk.cpp ${sprint_src}/sprint_functional_test.cpp
+        COMMAND ${CMAKE_CXX_COMPILER} ${nexus_sprint_flags}
+                -o ${CMAKE_CURRENT_BINARY_DIR}/nexus-sprint
+                ${nexus_sprint_src}/main.cpp ${nexus_sprint_core_srcs}
+        DEPENDS ${nexus_sprint_src}/main.cpp ${nexus_sprint_core_srcs} ${nexus_sprint_headers}
         VERBATIM)
-    add_custom_target(nexus_sprint_tool DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/nexus-sprint
-                                                ${CMAKE_CURRENT_BINARY_DIR}/nexus-sprint-test
-                                                ${CMAKE_CURRENT_BINARY_DIR}/nexus-sprint-walk
-                                                ${CMAKE_CURRENT_BINARY_DIR}/nexus-sprint-functional-test)
-    add_custom_target(nexus_sprint_test DEPENDS nexus_sprint_tool)
-    add_custom_target(nexus_sprint_walk DEPENDS nexus_sprint_tool)
-    add_custom_target(nexus_sprint_functional_test DEPENDS nexus_sprint_tool)
+    add_custom_target(nexus_sprint_tool DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/nexus-sprint)
     foreach(helper IN ITEMS tools sandbox secrets config nova)
         if(helper STREQUAL "tools")
             set(helper_src ${CMAKE_CURRENT_SOURCE_DIR}/tools/toolkit)

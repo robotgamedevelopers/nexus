@@ -987,9 +987,13 @@ void test_output_held_to_spill_file() {
     for (const std::string& ch : std::vector<std::string>{"\xC3\xA9", "\xE2\x82\xAC", "\xF0\x9F\x98\x80"}) {
         for (int shift = 0; shift < 4; ++shift) {
             std::string in(static_cast<std::size_t>(shift), 'x');
-            const std::size_t reps = (kMaxOutput / ch.size()) + 4u;
-            in.reserve(in.size() + reps * ch.size());
-            for (std::size_t i = 0; i < reps; ++i) in += ch;
+            const std::size_t target_len = static_cast<std::size_t>(shift) + ((kMaxOutput / ch.size()) + 4u) * ch.size();
+            std::string block;
+            block.reserve(16384u * ch.size());
+            for (std::size_t i = 0; i < 16384u; ++i) block += ch;
+            in.reserve(target_len);
+            while (in.size() + block.size() <= target_len) in += block;
+            while (in.size() < target_len) in += ch;
             const std::string out = cap_output(in);
             CHECK(out.size() <= kMaxOutput);
             const std::size_t note_pos = out.rfind("\n\n[Result truncated:");
