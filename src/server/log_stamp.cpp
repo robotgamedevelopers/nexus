@@ -30,8 +30,11 @@ bool digit(char c) {
 
 // Writes all of `bytes` to `fd`, retrying an interrupted or short write. False when the descriptor refuses.
 bool writeAll(int fd, const std::string& path, bool rotate, const char* bytes, std::size_t size) {
-    if (!path.empty()) return appendLog(path, std::string_view(bytes, size), rotate ? kGenerationBytes : kFollowOnly, kStampSize);
-    return !size || reportAppend(appendBytes(fd, std::string_view(bytes, size)));
+    if (!size) return true;
+    const std::string_view input(bytes, size);
+    if (path.empty()) return reportAppend(appendBytes(fd, input), "fd:" + std::to_string(fd));
+    return appendLog(path, input, rotate ? kGenerationBytes : kFollowOnly, kStampSize,
+                     systemLogFailure, LogWriter{fd, true});
 }
 
 // One of this process's own stdio streams, stamped, written to the file a whole line at a time (the stream is
@@ -226,7 +229,9 @@ Installed stampThisProcess(const std::vector<std::string>& relayCommand, WallClo
     if (::fstat(2, &err) != 0 || !S_ISREG(err.st_mode)) return done;
     const bool outToo = sameFile(err, 1);
     std::string path;
-    if (sameLog(err, logPath)) {
+    struct stat named{};
+    if (::lstat(logPath.c_str(), &named) == 0 && S_ISREG(named.st_mode) &&
+        named.st_dev == err.st_dev && named.st_ino == err.st_ino) {
         // The relay changes directory to /. Resolve a relative --dir while still beside it.
         if (char* absolute = ::realpath(logPath.c_str(), nullptr)) {
             path = absolute;

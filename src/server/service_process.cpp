@@ -175,7 +175,7 @@ int logFile(const std::string& log) {
     std::error_code error;
     std::filesystem::create_directories(std::filesystem::path(log).parent_path(), error);
     if (error) { errno = error.value(); return -1; }
-    const int fd = open(log.c_str(), O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK, 0600);
+    const int fd = logstamp::openLog(log, false);
     if (fd < 0) return -1;
     struct stat st{};
     if (fstat(fd, &st) == 0 && logstamp::sameLog(st, log)) return fd;
@@ -287,7 +287,7 @@ bool childEnded(pid_t pid) {
 
 // A service can leave descendants in a different session. Its output pipe must
 // outlive the group guard, but its logger must never own the control socket or lease.
-void serviceLog(int reader, Fd& flush, const std::string& path) {
+void serviceLog(int reader, Fd& flush, const std::string& path, int inherited) {
     signal(SIGTERM, SIG_IGN);
     signal(SIGINT, SIG_IGN);
     signal(SIGHUP, SIG_IGN);
@@ -312,7 +312,8 @@ void serviceLog(int reader, Fd& flush, const std::string& path) {
         const auto n = read(reader, buf, sizeof buf);
         if (n < 0 && errno == EINTR) continue;
         if (n <= 0) return;
-        if (logstamp::appendLog(path, {buf, static_cast<std::size_t>(n)})) {
+        if (logstamp::appendLog(path, {buf, static_cast<std::size_t>(n)}, logstamp::kGenerationBytes,
+                                0, logstamp::systemLogFailure, logstamp::LogWriter{inherited})) {
             reported = false;
         } else if (!reported) {
             std::fprintf(stderr, "nexus-server: could not append to service log %s\n", path.c_str());
@@ -428,10 +429,9 @@ int runServiceChild(int argc, char** argv) {
         lock.reset();
         dir.reset();
         input.reset();
-        log.reset();
         writer.reset();
         guardEnd.reset();
-        serviceLog(reader.value, loggerEnd, argv[7]);
+        serviceLog(reader.value, loggerEnd, argv[7], log.value);
         _exit(0);
     }
     loggerEnd.reset();

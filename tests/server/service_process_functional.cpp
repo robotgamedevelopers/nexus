@@ -201,7 +201,7 @@ void rotation() {
     fs::create_directory(previous);
     require(appendLog(path, "first", 4) && appendLog(path, "second", 4), "refusal stopped logging");
     const auto kept = contents(path);
-    require(kept == "oldfollowingrelaynexus-server: cannot rotate log, continuing past size limit\nfirstsecond",
+    require(kept == "oldfollowingrelay\nnexus-server: cannot rotate log, continuing past size limit\nfirstsecond",
             "rotation warning missing, repeated or lost output");
     fs::remove(previous);
     require(appendLog(path, "next", 4) && contents(path) == "next" && contents(previous) == kept,
@@ -218,6 +218,76 @@ void rotation() {
     fs::remove(path);
     fs::create_directory(path);
     require(!appendLog(path, "next", 4, 0, record) && warnings == 2, "second outage went unreported");
+}
+
+void inheritedOutput() {
+    using namespace nexus::server::logstamp;
+    Temp temp;
+    const auto path = (temp.path / "server.log").string();
+    const auto held = path + ".held";
+    const int fd = openServerLog(path);
+    require(fd >= 0 && markedLog(fd), "fresh log missing marker");
+    static int warnings = 0;
+    const auto record = [] { ++warnings; };
+    LogWriter writer{fd, true};
+    static int calls = 0;
+    writer.write = [](int out, const void* data, std::size_t) -> ssize_t {
+        if (++calls == 1) return ::write(out, data, 2);
+        errno = EIO;
+        return -1;
+    };
+    require(appendLog(path, "one", 100, 0, record, writer) && calls == 2 && contents(path) == "one",
+            "partial append duplicated its prefix or lost its suffix");
+    writer.write = ::write;
+    fs::create_hard_link(path, held);
+    require(openServerLog(path) < 0 && errno == EACCES, "reopened a hard link");
+    require(appendLog(path, "two", 100, 0, record, writer) && contents(held) == "onetwo",
+            "lost inherited output on a hard link");
+    fs::remove(path);
+    fs::create_directory(path);
+    require(appendLog(path, "three", 100, 0, record, writer) && contents(held) == "onetwothree",
+            "lost inherited output when a directory occupied the log path");
+    fs::remove(held);
+    require(!appendLog(path, "four", 100, 0, record, writer) && warnings == 1, "silent write to unlinked log");
+    ::close(fd);
+    int pipeEnds[2];
+    require(::pipe(pipeEnds) == 0, "make synthetic relay");
+    require(!appendInherited(pipeEnds[1], "loop"), "fallback fed a relay");
+    ::close(pipeEnds[0]);
+    ::close(pipeEnds[1]);
+    const auto other = path + ".other";
+    fs::create_directory(other);
+    require(!appendLog(other, "no", 100, 0, record) && warnings == 2, "first outage hid a second target");
+    fs::remove(other);
+    require(appendLog(other, "back", 100, 0, record), "second target failed to recover");
+    require(!appendLog(path, "no", 100, 0, record) && warnings == 2, "unrelated recovery repeated first notice");
+}
+
+void legacyAge() {
+    using namespace nexus::server::logstamp;
+    Temp temp;
+    const auto path = (temp.path / "server.log").string();
+    const auto old = path + ".legacy";
+    std::ofstream(old) << "still writing";
+    std::ofstream(path) << "full";
+    struct stat st{};
+    require(::stat(old.c_str(), &st) == 0, "read legacy timestamp");
+    static std::time_t now;
+    now = st.st_mtime + kLegacyAge;
+    LogWriter writer{-1, true};
+    writer.now = [] { return now; };
+    const auto append = [&](std::string_view line) { return appendLog(path, line, 4, 0, systemLogFailure, writer); };
+    require(append("A") && append("B") && contents(old) == "still writing", "replaced recent legacy writer");
+    const auto kept = contents(path);
+    const auto warning = kept.find("server.log.legacy has recent activity");
+    require(warning != std::string::npos && kept.rfind("server.log.legacy") == warning && kept.ends_with("AB"),
+            "recent legacy warning missing or repeated");
+    ++now;
+    require(append("C") && contents(old) == kept && contents(path) == "C", "stale legacy slot not reclaimed");
+    fs::remove(path);
+    require(appendLog(path, "full", kFollowOnly, 0, systemLogFailure, writer), "supervisor append");
+    require(append("D") && contents(path + ".1") == "full" && contents(old) == kept,
+            "supervisor-created log not marked");
 }
 
 void detachedOutput(const std::string& self) {
@@ -460,6 +530,8 @@ int main(int argc, char** argv) {
             return 0;
         }
         rotation();
+        inheritedOutput();
+        legacyAge();
         detachedOutput(self);
         keepAlive(self);
         scheduled(self);

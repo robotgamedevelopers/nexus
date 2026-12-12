@@ -81,7 +81,9 @@ std::string trimTrailingSlash(std::string s) {
 // Appends one line to server.log (`<time> nexus-server: supervise: <text>`), its time from `wall`
 // (server/log_stamp.h), best effort.
 void appendServerLog(const std::string& logPath, const std::string& text, const logstamp::WallClock& wall) {
-    (void)logstamp::appendLog(logPath, logstamp::stamp(wall()) + "nexus-server: supervise: " + text + "\n", logstamp::kFollowOnly);
+    (void)logstamp::appendLog(logPath, logstamp::stamp(wall()) + "nexus-server: supervise: " + text + "\n",
+                              logstamp::kFollowOnly, logstamp::kStampSize, logstamp::systemLogFailure,
+                              logstamp::LogWriter{-1, true});
 }
 
 // A supervisor ending without a server serving says why in server.log: stopped (supervise/stopped), halted, refused,
@@ -770,10 +772,15 @@ public:
 
 private:
     bool spawnDirect(std::string* why) {
+        const int logFd = logstamp::openServerLog(logPath_); // O_NOFOLLOW
+        if (logFd < 0) {
+            *why = std::string("cannot open server.log: ") + std::strerror(errno);
+            return false;
+        }
         posix_spawn_file_actions_t files;
         posix_spawn_file_actions_init(&files);
         posix_spawn_file_actions_addopen(&files, 0, "/dev/null", O_RDONLY, 0);
-        posix_spawn_file_actions_addopen(&files, 1, logPath_.c_str(), O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW, 0600);
+        posix_spawn_file_actions_adddup2(&files, logFd, 1);
         posix_spawn_file_actions_adddup2(&files, 1, 2);
         posix_spawnattr_t attr;
         posix_spawnattr_init(&attr);
@@ -792,6 +799,7 @@ private:
         argv.push_back(nullptr);
         pid_t pid = -1;
         const int rc = ::posix_spawn(&pid, programPath_.c_str(), &files, &attr, argv.data(), environ);
+        ::close(logFd);
         posix_spawn_file_actions_destroy(&files);
         posix_spawnattr_destroy(&attr);
         if (rc != 0) {

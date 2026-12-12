@@ -2,6 +2,7 @@
 // (models/handover/Handover.tla).
 
 #include "server/handover.h"
+#include "server/bounded_log.h"
 #include "server/home.h"
 #include "server/supervise_state.h"
 #include "server/swap.h"
@@ -539,10 +540,15 @@ private:
             *throughAgent = supervising;
             return true;
         }
+        const int logFd = logstamp::openServerLog(logPath_); // O_NOFOLLOW
+        if (logFd < 0) {
+            *why = std::string("cannot open server.log: ") + std::strerror(errno);
+            return false;
+        }
         posix_spawn_file_actions_t files;
         posix_spawn_file_actions_init(&files);
         posix_spawn_file_actions_addopen(&files, 0, "/dev/null", O_RDONLY, 0);
-        posix_spawn_file_actions_addopen(&files, 1, logPath_.c_str(), O_WRONLY | O_CREAT | O_APPEND, 0600);
+        posix_spawn_file_actions_adddup2(&files, logFd, 1);
         posix_spawn_file_actions_adddup2(&files, 1, 2);
         posix_spawnattr_t attr;
         posix_spawnattr_init(&attr);
@@ -560,6 +566,7 @@ private:
         argv.push_back(nullptr);
         pid_t pid = -1;
         const int rc = ::posix_spawn(&pid, programPath_.c_str(), &files, &attr, argv.data(), environ);
+        ::close(logFd);
         posix_spawn_file_actions_destroy(&files);
         posix_spawnattr_destroy(&attr);
         if (rc != 0) {

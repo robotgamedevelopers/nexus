@@ -980,19 +980,30 @@ untested); `4` lock busy; `78` halted after exhausting rollback and restart boun
 ## Server and managed service logs
 
 Nexus rotates `server.log` and each managed service log at 16 MiB. It keeps one
-previous generation at the same path with a `.1` suffix. If the previous generation
-cannot be replaced, each writer warns once and keeps appending past the limit until
-rotation succeeds. Redirecting standard error to a terminal or another file leaves
-that destination under your control.
+previous generation at the same path with a `.1` suffix. A supervisor follows
+renames and leaves rotation to the server and its relay. A server that swaps in
+place inherits the running relay, so a relay that predates rotation waits for a
+fresh server start.
 
-A server started with a rotation-aware relay and the relay both check the active log
-before appending. A supervisor follows renames without rotating the file itself. A
-server that swaps in place inherits its original relay. If that relay predates rotation,
-rotation waits for a fresh server start. A service has its own logger, which drains
-stdout and stderr until the last writer closes them, even if a descendant has left the
-service process group and its guard has exited.
+A fresh server can still share its log with a surviving older relay. Nexus marks
+server logs it creates with the `user.nexus.rotation` extended attribute. It
+rotates an unmarked log to `server.log.legacy` so that the older relay can keep
+appending to that file through subsequent rotations. This additional file can
+grow while the old writer runs. Its modification time is a heuristic. Nexus
+replaces it only if another unmarked log needs the slot and the last write was
+more than seven days ago. A writer silent that long may still be alive and lose
+its next lines if its file has been replaced. On filesystems without extended
+attributes all server logs are treated as unmarked.
 
-If appending fails, the writer also reports the first failure of each outage to
-the system log. This notice excludes the log path and the failed input. After a
-service group exits, the guard waits within its shutdown grace for the logger to
-drain queued output. A detached writer can continue logging after that point.
+When a recent `.legacy` file occupies the slot or rotation is otherwise refused,
+each writer warns once and keeps appending past the limit until rotation succeeds.
+If a writer cannot finish appending by name, it tries only the unwritten suffix
+on its existing descriptor. This can put lines in an archive. The descriptor
+must still name a linked regular file owned by the user and open for append.
+If output cannot be saved, the writer reports the first failure of each outage
+per destination to the system log, without the path or the failed input.
+
+A service has its own logger, which drains stdout and stderr until the last writer
+closes them. After a service group exits, the guard waits within its shutdown
+grace for the logger to drain queued output. A detached writer can continue
+logging after that point.

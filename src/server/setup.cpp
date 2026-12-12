@@ -1,6 +1,7 @@
 // Setup: the first install from a build tree (server/setup.h, docs/setup.md).
 
 #include "server/setup.h"
+#include "server/bounded_log.h"
 
 #include "accounts/product_names.h"
 #include "accounts/registry.h"
@@ -1630,7 +1631,7 @@ bool startDetached(const std::string& dir, std::string* why) {
         ::setsid();
         if (::fork() != 0) _exit(0);
         const int devnull = ::open("/dev/null", O_RDONLY);
-        const int out = ::open(log.c_str(), O_WRONLY | O_CREAT | O_APPEND, 0600);
+        const int out = logstamp::openServerLog(log);
         if (devnull >= 0) {
             ::dup2(devnull, 0);
             if (devnull > 2) ::close(devnull);
