@@ -205,6 +205,13 @@ def _jq_reads_the_environment(args):
             value = arg[5:]
         elif arg.startswith("-q") and len(arg) > 2:
             value = arg[2:]
+        elif "q" in _letters(arg):
+            q_idx = arg.find("q")
+            rest = arg[q_idx + 1:]
+            if rest:
+                value = rest
+            elif i + 1 < len(args):
+                value = args[i + 1]
         if value == None:
             continue
         pieces = value.split("$ENV")
@@ -446,7 +453,7 @@ def _api(args):
             named = False
     # Percent-encoded dots, slashes and backslashes could name another path once GitHub decodes them.
     lowered = path.lower()
-    for encoded in ("%2e", "%2f", "%5c"):
+    for encoded in ("%2e", "%2f", "%5c", "%25"):
         if encoded in lowered:
             named = False
     if not named:
@@ -476,7 +483,7 @@ def _api(args):
                                 "pull requests, reviews, issues, comments, labels and reactions.")
         writes = len(mutations) > 0
     elif not writes:
-        if not _api_read(parts) or "protection" in parts:
+        if not _api_read(parts) or any([p.lower() == "protection" for p in parts]):
             return _refused("gh api: reading " + path + " is not offered. The API offered is a repository's pull " +
                             "requests, issues, code, releases, Actions runs and checks; users, organisations and search.")
     else:

@@ -90,7 +90,7 @@ int main() {
              {"pr", "create", "--template=/etc/hosts"}, {"pr", "create", "--recover", "/etc/hosts"},
              {"release", "verify-asset", "v1", "/etc/hosts"}, {"repo", "create", "x", "--source", "/Users", "--push"},
              {"issue", "develop", "1", "--checkout"}, {"release", "create", "v1", "--notes-file=/etc/hosts"},
-             {"api", "user", "--jq", "$ENV"}, {"pr", "list", "-q", "env.GH_TOKEN"}, {"api", "user", "--jq=$ENV.HOME"}})
+             {"api", "user", "--jq", "$ENV"}, {"pr", "list", "-q", "env.GH_TOKEN"}, {"api", "user", "--jq=$ENV.HOME"}, {"pr", "list", "--repo", "o/r", "-Lq$ENV"}, {"pr", "list", "--repo", "o/r", "-Lq", "env.GH_TOKEN"}})
         refused(bad, "never a local file");
     {
         // A release's files are named, by index, for the server to copy; without a home there is nowhere to take them.
@@ -110,7 +110,7 @@ int main() {
              {"api", "-X", "PATCH", "repos/o/r", "-f", "visibility=public"}, {"api", "-XDELETE", "repos/o/r"},
              {"api", "--method=DELETE", "repos/o/r"}, {"api", "-X", "DELETE", "repos/o/r/releases/1"},
              {"api", "user/keys"}, {"api", "-X", "POST", "user/keys", "-f", "key=x"}, {"api", "user/emails"},
-             {"api", "repos/o/r/branches/main/protection"}, {"api", "repos/o/r/actions/variables"},
+             {"api", "repos/o/r/branches/main/protection"}, {"api", "repos/o/r/branches/main/Protection"}, {"api", "repos/o/r/actions/variables"},
              {"api", "repos/o/r/environments/prod/secrets"}, {"api", "repos/o/r/../../user/keys"},
              {"api", "https://evil.example/x"}, {"api", "repos/o/r/pulls", "-F", "x=1"}, {"api"},
              {"api", "graphql", "-f", "query=mutation { deleteRef(input: {refId: \"x\"}) { clientMutationId } }"},
@@ -218,6 +218,7 @@ int main() {
              {"pr", "list", "--", "--repo", "o/r"}, {"repo", "view"}, {"repo", "view", "o"},
              {"issue", "transfer", "1", "--repo", "o/r"}, {"api", "repos/{owner}/{repo}/actions/runs/5/jobs"},
              {"api", "repos/o/r/pulls/%2e%2e/%2e%2e/%2e%2e/user/keys"}, {"api", "repos/o/r/pulls%2Fx"},
+             {"api", "repos/o/r/pulls/%252e%252e/settings"},
              {"pr", "list", "--repo", "-o/r"}, {"pr", "list", "--repo", "o.x/r"},
              {"pr", "list", "--repo", "o/.."}, {"pr", "list", "--repo", "o/r..x"},
              {"pr", "list", "--repo", "../r"}})
