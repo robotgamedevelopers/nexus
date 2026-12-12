@@ -349,6 +349,7 @@ BrokerInfraResult handle_bsky(const CallerContext& caller, const JsonValue& args
     HttpRequest login_req{"POST", pds + "/xrpc/com.atproto.server.createSession",
                           {{"Content-Type", "application/json"}, {"Accept", "application/json"}},
                           dump_json(sess_body), false, {}};
+    if (JsonValue* pwv = sess_body.mutable_find("password")) wipe_secret_string(pwv->string_val);
     SecretWipeGuard login_body_wipe(login_req.body);
     JsonValue sess_json;
     int status = 0;
@@ -700,6 +701,7 @@ BrokerInfraResult handle_mail(const CallerContext& caller, const JsonValue& args
     smtp_cmds.emplace_back("DATA");
     smtp_cmds.push_back(mime);
     smtp_cmds.emplace_back("QUIT");
+    SecretWipeGuard smtp_auth_wipe(smtp_cmds[1]);
 
     std::vector<std::string> smtp_resps;
     if (!run_mail("SMTP", acct.smtp_port, smtp_cmds, smtp_resps, why)) {

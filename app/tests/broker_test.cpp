@@ -2486,6 +2486,29 @@ void test_secret_wipe_guard_zeroes_on_exit_and_early_return() {
     std::string early(80, 'E');
     CHECK(!early_return(early));
     CHECK(early.empty());
+
+    // JsonValue secret field & vector element (e.g. AUTH PLAIN cmd) wiping on scope exit.
+    JsonValue body = JsonValue::make_object();
+    body.set("password", JsonValue::make_string(std::string(64, 'P')));
+    if (JsonValue* pw = body.mutable_find("password")) wipe_secret_string(pw->string_val);
+    CHECK(body.find("password") != nullptr && body.find("password")->string_val.empty());
+
+    std::vector<std::string> cmds = {"EHLO nexus.local", "AUTH PLAIN " + std::string(64, 'A')};
+    {
+        SecretWipeGuard cmd_wipe(cmds[1]);
+        CHECK(!cmds[1].empty());
+    }
+    CHECK(cmds[1].empty());
+
+    // McpServer owns scrubbed HMAC key/token and wipes on destruction without leak.
+    {
+        BrokerConfig cfg;
+        cfg.directory = sample_directory();
+        cfg.broker_hmac_key = std::string(64, 'K');
+        cfg.presented_auth_token = std::string(64, 'H');
+        McpServer srv(std::move(cfg));
+        CHECK(srv.tools().size() > 0);
+    }
 }
 
 }  // namespace
