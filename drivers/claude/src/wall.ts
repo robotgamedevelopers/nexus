@@ -43,6 +43,7 @@ import { decide, type Resolve } from './egress.js';
 import { laterWorkRefusal } from './later-work.js';
 import { rootToolRefusal } from './roots.js';
 import { kSandboxBinVariable } from './tools.js';
+import { kWallFloor } from './wall-floor.js';
 
 /**
  * Where people keep their files, by platform: the folders a limited AI's shell may not read (with HOME, wherever
@@ -278,6 +279,46 @@ export function novaReserveDir(lstat: (p: string) => { isDirectory(): boolean; i
     } catch {
         return undefined;
     }
+}
+
+/**
+ * Why an AI's configured directory (ais.json writable_dirs or readable_dirs, --write-dir or --read-dir) is not granted,
+ * or undefined: the launcher checked its name (policy/ai_identity.py directory_refusal), and the driver checks again on
+ * the same rules before it grants one. Its own real path (realpath(3), which on macOS gives each component's case on
+ * disk), so no link in it makes the wall grant the link's target; off the floor (kWallFloor, policy/wall_floor.txt);
+ * strictly inside no directory an AI writes (NEXUS_AI_WRITERS, the list the server and the launcher hand on), whose
+ * writer could put a link in its place. On macOS, whose file systems ignore case by default, compared in one case.
+ */
+export function configuredDirRefusal(dir: string, home: string, env: Readonly<Record<string, string | undefined>>,
+    realpath: (p: string) => string = realpathSync.native, platform: string = process.platform): string | undefined {
+    const fold = (p: string): string => (platform === 'darwin' ? p.toLowerCase() : p);
+    const under = (p: string, r: string): boolean => fold(p) === fold(r) || r === '/' || fold(p).startsWith(`${fold(r)}/`);
+    const named = dir.replace(/\/+$/, '') || '/';
+    let real: string;
+    try {
+        real = realpath(named);
+    } catch {
+        return 'is not an existing directory';
+    }
+    if (real !== named) {
+        return `is not its own real path (it is ${real}): name the directory itself, with no link in it, in ais.json`;
+    }
+    const homes = new Set([home.replace(/\/+$/, '')]);
+    try { homes.add(realpath(home)); } catch { /* not there: as given */ }
+    for (const h of homes) {
+        if (under(h, real)) return 'is the home directory or holds it';
+        for (const store of kWallFloor) {
+            if (under(real, `${h}/${store}`) || under(`${h}/${store}`, real)) {
+                return `is, holds or is inside ~/${store}, which no AI's wall reaches`;
+            }
+        }
+    }
+    for (const w of (env['NEXUS_AI_WRITERS'] ?? '').split(':').filter((p) => isAbsolute(p) && p !== '/')) {
+        if (fold(w) !== fold(real) && under(real, w)) {
+            return `is inside ${w}, a directory an AI writes, which could put a link in its place`;
+        }
+    }
+    return undefined;
 }
 
 /** The descriptor Claude reads the token from. */
@@ -1126,11 +1167,9 @@ export function wallOptions(account: Account, home: string, cwd: string, stderr:
     // place since (by whoever writes its parent) would make the wall grant the link's target (~/.ssh, ~/Documents,
     // another AI's directory). Refused, never resolved to what it names.
     for (const dir of [...writeDirs, ...readDirs]) {
-        const named = dir.replace(/\/+$/, '') || '/';
-        const real = realpathSync(named);
-        if (real !== named) {
-            throw new Error(`Configured directory ${dir} is not its own real path (it resolves to ${real}): name the `
-                + 'directory itself, with no link in it, in ais.json');
+        const refused = configuredDirRefusal(dir, home, env);
+        if (refused !== undefined) {
+            throw new Error(`Configured directory ${dir} ${refused}`);
         }
     }
     const directories = [...new Set(writeDirs.map(dir => realpathSync(dir)))];

@@ -1,5 +1,5 @@
 """Per-turn MCP connection to commands run inside the configured project wall."""
-from . import served
+from . import served, wall_dirs
 import asyncio
 from contextlib import asynccontextmanager, contextmanager
 import contextvars
@@ -326,12 +326,13 @@ def extra_dirs(dirs, keep_out=(), account=None):
     for item in dirs:
         if not os.path.isabs(item) or not Path(item).is_dir():
             raise ValueError(f"The extra directory {item} must be an existing absolute directory.")
+        # Its own real path, off the floor, inside no directory an AI writes (wall_dirs.refusal): never what a link in
+        # it names, since the launcher checked the name and a link put in its place since would make the wall grant
+        # the link's target.
+        refused = wall_dirs.refusal(item)
+        if refused:
+            raise ValueError(f"The extra directory {item} {refused}.")
         path = Path(item).resolve(strict=True)
-        # Its own real path, never what a link in it names: the server checked the name, and a link put in its place
-        # since (by whoever writes its parent) would make the wall grant the link's target.
-        if str(path) != os.path.normpath(item):
-            raise ValueError(f"The extra directory {item} is not its own real path (it resolves to {path}); name the "
-                             "directory itself in ais.json.")
         if _under(home, path) or any(_under(path, g) or _under(g, path) for g in guarded):
             raise ValueError(f"The extra directory {item} is or overlaps the home or a protected directory; "
                              "name a directory of its own in ais.json.")
