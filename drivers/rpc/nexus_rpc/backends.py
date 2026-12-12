@@ -1269,6 +1269,28 @@ def executor_failure(said):
     return Failure("Antigravity failed the turn: its agent could not start: " + " ".join(said.split())[:300])
 
 
+# The longest warning line agy says (its warning sign first, one line) that the held path shows once a turn.
+WARNING_LINE_LIMIT = 300
+
+
+def said_before(turn, text):
+    """Whether `text`, an Antigravity reply held from its warning sign and released as text, is one warning line already
+    shown in this turn: agy says its warning once for every prompt written into its turn, so one error must never fill
+    the transcript (Emma, 2026-12-12, "⚠ Your AI credits balance is too low to continue." ten times over; Glenn: "We
+    don't want to see this at all."). Only this path: a model's own words, and any other harness's, are never dropped."""
+    warning = text.strip()
+    if not warning.startswith("\u26a0") or "\n" in warning or len(warning) > WARNING_LINE_LIMIT:
+        return False
+    said = getattr(turn, "_warnings", None)
+    if said is None or said[0] != getattr(turn, "number", None):
+        said = (getattr(turn, "number", None), set())
+        turn._warnings = said
+    if warning in said[1]:
+        return True
+    said[1].add(warning)
+    return False
+
+
 def acp_update(turn):
     """The handler of an ACP turn's notifications: its replies, its sub-agents, its quota and, for Grok, its goal.
     On Antigravity a reply that opens with its agent executor error is never shown as the AI's words: it fails the
@@ -1277,6 +1299,10 @@ def acp_update(turn):
     held = []
 
     def said(chunk):
+        nonlocal held
+        # agy's warning sign opens a reply held as a possible notice (said_before), as its executor error is.
+        if turn.harness == "antigravity" and held is None and chunk.lstrip().startswith("\u26a0"):
+            held = []
         if turn.harness != "antigravity" or held is None:
             turn.delta(chunk)
             return
@@ -1293,6 +1319,8 @@ def acp_update(turn):
         text, held = "".join(held or []), None
         if text.startswith(EXECUTOR_ERROR):
             raise executor_failure(text)
+        if text and said_before(turn, text):
+            return
         if text:
             turn.delta(text)
 
