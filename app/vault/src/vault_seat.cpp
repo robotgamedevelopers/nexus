@@ -70,16 +70,20 @@ void VaultStore::record_audit(AuditEvent ev) {
     audit_.push_back(std::move(ev));
 }
 
-Status VaultStore::load() {
-    Status s = fs::ensure_private_dir(root_dir_);
-    if (!s.ok()) return s;
-    s = fs::ensure_private_dir(root_dir_ + "/seats");
-    if (!s.ok()) return s;
-    s = fs::ensure_private_dir(root_dir_ + "/keys");
-    if (!s.ok()) return s;
+namespace {
+
+std::string seat_file_path_for(const std::string& root_dir, std::string_view seat) {
+    return root_dir + "/seats/" + std::string(seat) + ".nv2";
+}
+
+Status parse_registry_file(const std::string& root_dir, const std::string& registry_path,
+                           std::map<std::string, SeatRecord, std::less<>>& seats_out,
+                           std::string& recovery_out) {
+    seats_out.clear();
+    recovery_out.clear();
 
     std::string raw;
-    Status rs = fs::secure_read_public_file(registry_path(), 1024u * 1024u, raw);
+    Status rs = fs::secure_read_public_file(registry_path, 1024u * 1024u, raw);
     if (rs.code == ErrorCode::missing_key) return Status::success();
     if (!rs.ok()) return rs;
 
@@ -165,22 +169,25 @@ Status VaultStore::load() {
     // Also detect existing .nv2 files on disk for registries saved before V markers were recorded.
     std::error_code ec;
     for (auto& [sname, srec] : loaded_seats) {
-        if (std::filesystem::is_regular_file(seat_file_path(sname), ec)) {
+        if (std::filesystem::is_regular_file(seat_file_path_for(root_dir, sname), ec)) {
             srec.has_vault_file = true;
         }
     }
-    seats_ = std::move(loaded_seats);
-    recovery_recipient_ = std::move(loaded_rec);
-    return recover_intents();
+    seats_out = std::move(loaded_seats);
+    recovery_out = std::move(loaded_rec);
+    return Status::success();
 }
 
-Status VaultStore::save_registry_unlocked() {
-    Status ds = fs::ensure_private_dir(root_dir_);
+Status write_registry_file(const std::string& root_dir, const std::string& registry_path,
+                           const std::map<std::string, SeatRecord, std::less<>>& seats,
+                           const std::string& recovery_recipient) {
+    Status ds = fs::ensure_private_dir(root_dir);
     if (!ds.ok()) return ds;
     std::ostringstream oss;
     oss << "# nexus-vault-registry-v2\n";
-    if (!recovery_recipient_.empty()) oss << "R\t" << recovery_recipient_ << "\n";
-    for (const auto& [seat_name, rec] : seats_) {
+    if (!recovery_recipient.empty()) oss << "R\t" << recovery_recipient << "\n";
+    for (const auto& [seat_name, rec] : seats) {
+        (void)seat_name;
         oss << "S\t" << rec.seat << "\t" << rec.ai_name << "\t" << owner_name(rec.owner) << "\t"
             << (rec.is_admin ? "1" : "0") << "\t" << (rec.is_server ? "1" : "0") << "\t" << rec.pq_recipient << "\n";
         if (rec.has_vault_file) {
@@ -193,7 +200,65 @@ Status VaultStore::save_registry_unlocked() {
         }
     }
     const std::string body = oss.str();
-    return fs::durable_replace(registry_path(), body.data(), body.size());
+    return fs::durable_replace(registry_path, body.data(), body.size());
+}
+
+// Atomic read-modify-write of registry.nvmeta under registry.lock (security.md M11):
+// Reloads the live on-disk registry under lock before applying the mutation so concurrent
+// VaultStore instances sharing a directory never overwrite each other's updates.
+template <typename MutateFn>
+Status update_registry_atomic(const std::string& root_dir, const std::string& registry_path,
+                              const std::string& registry_lock_path,
+                              std::map<std::string, SeatRecord, std::less<>>& seats_member,
+                              std::string& recovery_member, MutateFn&& mutate) {
+    Status ds = fs::ensure_private_dir(root_dir);
+    if (!ds.ok()) return ds;
+    fs::SlotLock reg_lock;
+    Status ls = fs::SlotLock::acquire(registry_lock_path, reg_lock);
+    if (!ls.ok()) return ls;
+
+    std::map<std::string, SeatRecord, std::less<>> disk_seats;
+    std::string disk_rec;
+    Status rs = parse_registry_file(root_dir, registry_path, disk_seats, disk_rec);
+    if (!rs.ok()) return rs;
+
+    Status ms = mutate(disk_seats, disk_rec);
+    if (!ms.ok()) return ms;
+
+    Status ws = write_registry_file(root_dir, registry_path, disk_seats, disk_rec);
+    if (!ws.ok()) return ws;
+
+    seats_member = std::move(disk_seats);
+    recovery_member = std::move(disk_rec);
+    return Status::success();
+}
+
+} // namespace
+
+Status VaultStore::load() {
+    Status s = fs::ensure_private_dir(root_dir_);
+    if (!s.ok()) return s;
+    s = fs::ensure_private_dir(root_dir_ + "/seats");
+    if (!s.ok()) return s;
+    s = fs::ensure_private_dir(root_dir_ + "/keys");
+    if (!s.ok()) return s;
+
+    {
+        fs::SlotLock reg_lock;
+        Status ls = fs::SlotLock::acquire(registry_lock_path(), reg_lock);
+        if (!ls.ok()) return ls;
+        std::map<std::string, SeatRecord, std::less<>> loaded_seats;
+        std::string loaded_rec;
+        Status rs = parse_registry_file(root_dir_, registry_path(), loaded_seats, loaded_rec);
+        if (!rs.ok()) return rs;
+        seats_ = std::move(loaded_seats);
+        recovery_recipient_ = std::move(loaded_rec);
+    }
+    return recover_intents();
+}
+
+Status VaultStore::save_registry_unlocked() {
+    return write_registry_file(root_dir_, registry_path(), seats_, recovery_recipient_);
 }
 
 Status VaultStore::save_registry() {
@@ -268,10 +333,19 @@ Status VaultStore::recover_intents() {
                 continue;
             }
             if (Status sws = fs::durable_replace(seat_file_path(seat), nv2_bytes.data(), nv2_bytes.size()); !sws.ok()) return sws;
-            sit->second.has_vault_file = true;
-            if (op == "rekey" && !new_rec.empty()) sit->second.pq_recipient = new_rec;
-            else if (op == "mint") sit->second.minted_keys = std::move(minted);
-            if (Status rws = save_registry(); !rws.ok()) return rws;
+            Status rws = update_registry_atomic(
+                root_dir_, registry_path(), registry_lock_path(), seats_, recovery_recipient_,
+                [&](std::map<std::string, SeatRecord, std::less<>>& disk_seats, std::string&) -> Status {
+                    auto dit = disk_seats.find(seat);
+                    if (dit == disk_seats.end()) {
+                        return Status::fail(ErrorCode::unknown_seat, "unknown seat during intent recovery: " + seat, seat);
+                    }
+                    dit->second.has_vault_file = true;
+                    if (op == "rekey" && !new_rec.empty()) dit->second.pq_recipient = new_rec;
+                    else if (op == "mint") dit->second.minted_keys = minted;
+                    return Status::success();
+                });
+            if (!rws.ok()) return rws;
             if (op == "rekey" && has_key) {
                 if (Status kws = fs::durable_replace(key_file_path(seat), key_bytes.data(), key_bytes.size()); !kws.ok()) return kws;
             }
@@ -296,21 +370,20 @@ Status VaultStore::set_recovery_recipient(std::string_view pq_recipient) {
     PqPublicKey pk;
     Status s = validate_pq_recipient(pq_recipient, &pk, "recovery");
     if (!s.ok()) return s;
-    for (const auto& [seat, rec] : seats_) {
-        if (rec.pq_recipient == pk.bech32) {
-            return Status::fail(ErrorCode::duplicate_recipient,
-                                "recovery recipient cannot match seat '" + seat + "' recipient", seat,
-                                "distinct PQ recovery key", pk.bech32, "generate a separate recovery PQ identity");
-        }
-    }
-    const std::string prev = recovery_recipient_;
-    recovery_recipient_ = pk.bech32;
-    Status ws = save_registry();
-    if (!ws.ok()) {
-        recovery_recipient_ = prev;
-        return ws;
-    }
-    return Status::success();
+    return update_registry_atomic(
+        root_dir_, registry_path(), registry_lock_path(), seats_, recovery_recipient_,
+        [&](std::map<std::string, SeatRecord, std::less<>>& disk_seats, std::string& disk_rec) -> Status {
+            for (const auto& [seat, rec] : disk_seats) {
+                if (rec.pq_recipient == pk.bech32) {
+                    return Status::fail(ErrorCode::duplicate_recipient,
+                                        "recovery recipient cannot match seat '" + seat + "' recipient", seat,
+                                        "distinct PQ recovery key", pk.bech32,
+                                        "generate a separate recovery PQ identity");
+                }
+            }
+            disk_rec = pk.bech32;
+            return Status::success();
+        });
 }
 
 Status VaultStore::register_seat(std::string_view seat, std::string_view ai_name, Owner owner,
@@ -321,47 +394,47 @@ Status VaultStore::register_seat(std::string_view seat, std::string_view ai_name
     PqPublicKey pk;
     Status vs = validate_pq_recipient(pq_recipient, &pk, seat);
     if (!vs.ok()) return vs;
-    if (!recovery_recipient_.empty() && pk.bech32 == recovery_recipient_) {
-        return Status::fail(ErrorCode::duplicate_recipient, "seat cannot reuse the recovery PQ recipient",
-                            std::string(seat), "unique seat PQ key", pk.bech32,
-                            "generate a dedicated PQ identity for seat '" + std::string(seat) + "'");
-    }
 
-    if (seats_.find(seat) != seats_.end()) {
-        return Status::fail(ErrorCode::duplicate_seat, "seat already registered: " + std::string(seat),
-                            std::string(seat));
-    }
-    for (const auto& [existing_seat, rec] : seats_) {
-        if (rec.ai_name == ai_name) {
-            return Status::fail(ErrorCode::duplicate_seat,
-                                "AI '" + std::string(ai_name) + "' already owns seat '" + existing_seat +
-                                    "' (one seat per AI enforced)",
-                                std::string(seat), existing_seat, std::string(seat),
-                                "use existing seat '" + existing_seat + "' for AI '" + std::string(ai_name) + "'");
-        }
-        if (rec.pq_recipient == pk.bech32) {
-            return Status::fail(ErrorCode::duplicate_recipient,
-                                "PQ recipient already belongs to seat '" + existing_seat + "'", std::string(seat),
-                                "unique PQ key per seat", pk.bech32,
-                                "generate a distinct PQ keypair for seat '" + std::string(seat) + "'");
-        }
-    }
-
-    SeatRecord rec;
-    rec.seat = std::string(seat);
-    rec.ai_name = std::string(ai_name);
-    rec.owner = owner;
-    rec.is_admin = is_admin;
-    rec.is_server = is_server;
-    rec.pq_recipient = pk.bech32;
-
-    seats_.emplace(rec.seat, rec);
-    Status ws = save_registry();
-    if (!ws.ok()) {
-        seats_.erase(std::string(seat));
-        return ws;
-    }
-    record_audit({"register_seat", std::string(ai_name), rec.seat, owner_name(owner), {pk.bech32}, "ok", ""});
+    Status ws = update_registry_atomic(
+        root_dir_, registry_path(), registry_lock_path(), seats_, recovery_recipient_,
+        [&](std::map<std::string, SeatRecord, std::less<>>& disk_seats, std::string& disk_rec) -> Status {
+            if (!disk_rec.empty() && pk.bech32 == disk_rec) {
+                return Status::fail(ErrorCode::duplicate_recipient, "seat cannot reuse the recovery PQ recipient",
+                                    std::string(seat), "unique seat PQ key", pk.bech32,
+                                    "generate a dedicated PQ identity for seat '" + std::string(seat) + "'");
+            }
+            if (disk_seats.find(seat) != disk_seats.end()) {
+                return Status::fail(ErrorCode::duplicate_seat, "seat already registered: " + std::string(seat),
+                                    std::string(seat));
+            }
+            for (const auto& [existing_seat, existing] : disk_seats) {
+                if (existing.ai_name == ai_name) {
+                    return Status::fail(ErrorCode::duplicate_seat,
+                                        "AI '" + std::string(ai_name) + "' already owns seat '" + existing_seat +
+                                            "' (one seat per AI enforced)",
+                                        std::string(seat), existing_seat, std::string(seat),
+                                        "use existing seat '" + existing_seat + "' for AI '" + std::string(ai_name) +
+                                            "'");
+                }
+                if (existing.pq_recipient == pk.bech32) {
+                    return Status::fail(ErrorCode::duplicate_recipient,
+                                        "PQ recipient already belongs to seat '" + existing_seat + "'",
+                                        std::string(seat), "unique PQ key per seat", pk.bech32,
+                                        "generate a distinct PQ keypair for seat '" + std::string(seat) + "'");
+                }
+            }
+            SeatRecord rec;
+            rec.seat = std::string(seat);
+            rec.ai_name = std::string(ai_name);
+            rec.owner = owner;
+            rec.is_admin = is_admin;
+            rec.is_server = is_server;
+            rec.pq_recipient = pk.bech32;
+            disk_seats.emplace(rec.seat, std::move(rec));
+            return Status::success();
+        });
+    if (!ws.ok()) return ws;
+    record_audit({"register_seat", std::string(ai_name), std::string(seat), owner_name(owner), {pk.bech32}, "ok", ""});
     return Status::success();
 }
 
@@ -392,40 +465,66 @@ Status VaultStore::create_seat_identity(std::string_view seat, std::string_view 
     Status gs = generate_pq_identity(id);
     if (!gs.ok()) return gs;
 
-    // Write key and initial empty seat vault durably BEFORE committing registry.nvmeta (C13):
-    // a crash at any point before save_registry() leaves the seat unregistered so the next boot
-    // recreates it cleanly instead of bricking with missing_key.
-    const std::string encoded = encode_private_identity(id);
-    Status ws = fs::durable_replace(key_file_path(seat), encoded.data(), encoded.size());
-    if (!ws.ok()) return ws;
+    // Validate against the live on-disk registry under registry.lock BEFORE writing the seat's
+    // key or vault file (prevents a stale VaultStore from clobbering an existing seat's key/vault
+    // on disk), while still writing key + vault durably BEFORE committing registry.nvmeta (C13).
+    Status rs = update_registry_atomic(
+        root_dir_, registry_path(), registry_lock_path(), seats_, recovery_recipient_,
+        [&](std::map<std::string, SeatRecord, std::less<>>& disk_seats, std::string& disk_rec) -> Status {
+            if (!disk_rec.empty() && id.pub.bech32 == disk_rec) {
+                return Status::fail(ErrorCode::duplicate_recipient, "seat cannot reuse the recovery PQ recipient",
+                                    std::string(seat), "unique seat PQ key", id.pub.bech32);
+            }
+            if (disk_seats.find(seat) != disk_seats.end()) {
+                return Status::fail(ErrorCode::duplicate_seat, "seat already registered: " + std::string(seat),
+                                    std::string(seat));
+            }
+            for (const auto& [existing_seat, existing] : disk_seats) {
+                if (existing.ai_name == ai_name) {
+                    return Status::fail(ErrorCode::duplicate_seat,
+                                        "AI '" + std::string(ai_name) + "' already owns seat '" + existing_seat +
+                                            "' (one seat per AI enforced)",
+                                        std::string(seat), existing_seat, std::string(seat),
+                                        "use existing seat '" + existing_seat + "' for AI '" + std::string(ai_name) +
+                                            "'");
+                }
+                if (existing.pq_recipient == id.pub.bech32) {
+                    return Status::fail(ErrorCode::duplicate_recipient,
+                                        "PQ recipient already belongs to seat '" + existing_seat + "'",
+                                        std::string(seat), "unique PQ key per seat", id.pub.bech32);
+                }
+            }
 
-    VaultPayload empty;
-    std::vector<PqPublicKey> recs{id.pub};
-    if (!recovery_recipient_.empty()) {
-        PqPublicKey rpk;
-        if (validate_pq_recipient(recovery_recipient_, &rpk).ok()) recs.push_back(std::move(rpk));
-    }
-    std::vector<std::uint8_t> blob;
-    Status ss = seal_vault_v2(seat, recs, empty, blob, 256);
-    if (!ss.ok()) return ss;
-    Status sds = fs::durable_replace(seat_file_path(seat), blob.data(), blob.size());
-    if (!sds.ok()) return sds;
+            std::string encoded = encode_private_identity(id);
+            Status ws = fs::durable_replace(key_file_path(seat), encoded.data(), encoded.size());
+            wipe_memory(encoded.data(), encoded.size());
+            if (!ws.ok()) return ws;
 
-    SeatRecord rec;
-    rec.seat = std::string(seat);
-    rec.ai_name = std::string(ai_name);
-    rec.owner = owner;
-    rec.is_admin = is_admin;
-    rec.is_server = is_server;
-    rec.pq_recipient = id.pub.bech32;
-    rec.has_vault_file = true;
-    seats_.emplace(rec.seat, rec);
-    Status rs = save_registry();
-    if (!rs.ok()) {
-        seats_.erase(std::string(seat));
-        return rs;
-    }
-    record_audit({"register_seat", std::string(ai_name), rec.seat, owner_name(owner), {id.pub.bech32}, "ok", ""});
+            VaultPayload empty;
+            std::vector<PqPublicKey> recs{id.pub};
+            if (!disk_rec.empty()) {
+                PqPublicKey rpk;
+                if (validate_pq_recipient(disk_rec, &rpk).ok()) recs.push_back(std::move(rpk));
+            }
+            std::vector<std::uint8_t> blob;
+            Status ss = seal_vault_v2(seat, recs, empty, blob, 256);
+            if (!ss.ok()) return ss;
+            Status sds = fs::durable_replace(seat_file_path(seat), blob.data(), blob.size());
+            if (!sds.ok()) return sds;
+
+            SeatRecord rec;
+            rec.seat = std::string(seat);
+            rec.ai_name = std::string(ai_name);
+            rec.owner = owner;
+            rec.is_admin = is_admin;
+            rec.is_server = is_server;
+            rec.pq_recipient = id.pub.bech32;
+            rec.has_vault_file = true;
+            disk_seats.emplace(rec.seat, std::move(rec));
+            return Status::success();
+        });
+    if (!rs.ok()) return rs;
+    record_audit({"register_seat", std::string(ai_name), std::string(seat), owner_name(owner), {id.pub.bech32}, "ok", ""});
     identity_out = std::move(id);
     return Status::success();
 }
@@ -616,8 +715,14 @@ Status VaultStore::upsert_seat_payload(std::string_view seat, std::string_view n
     Status drs = fs::durable_replace(seat_file_path(seat), blob.data(), blob.size());
     if (!drs.ok()) return drs;
     if (auto it = seats_.find(seat); it != seats_.end() && !it->second.has_vault_file) {
-        it->second.has_vault_file = true;
-        (void)save_registry();
+        (void)update_registry_atomic(
+            root_dir_, registry_path(), registry_lock_path(), seats_, recovery_recipient_,
+            [&](std::map<std::string, SeatRecord, std::less<>>& disk_seats, std::string&) -> Status {
+                if (auto dit = disk_seats.find(seat); dit != disk_seats.end()) {
+                    dit->second.has_vault_file = true;
+                }
+                return Status::success();
+            });
     }
     return Status::success();
 }
@@ -864,19 +969,38 @@ Status VaultStore::rekey_seat(std::string_view seat, const PqIdentity& old_or_re
     }
 
     // 3. Apply vault + registry first; replace local .nxkey LAST so old key is never lost before vault+registry match.
+    const std::string audit_ai = rec->ai_name;
+    const std::string audit_seat = rec->seat;
+    const Owner audit_owner = rec->owner;
+
     if (Status sws = fs::durable_replace(seat_file_path(seat), new_blob.data(), new_blob.size()); !sws.ok()) {
         return abort_rekey(sws, true);
     }
-    auto it = seats_.find(seat);
-    const std::string prev_rec = it->second.pq_recipient;
-    const bool prev_has = it->second.has_vault_file;
-    it->second.pq_recipient = new_pk.bech32;
-    it->second.has_vault_file = true;
-    Status rws = save_registry();
+    Status rws = update_registry_atomic(
+        root_dir_, registry_path(), registry_lock_path(), seats_, recovery_recipient_,
+        [&](std::map<std::string, SeatRecord, std::less<>>& disk_seats, std::string& disk_rec) -> Status {
+            if (!disk_rec.empty() && new_pk.bech32 == disk_rec) {
+                return Status::fail(ErrorCode::duplicate_recipient, "seat cannot reuse the recovery PQ recipient",
+                                    std::string(seat), "unique seat PQ key", new_pk.bech32);
+            }
+            for (const auto& [existing_seat, existing] : disk_seats) {
+                if (existing_seat != seat && existing.pq_recipient == new_pk.bech32) {
+                    return Status::fail(ErrorCode::duplicate_recipient,
+                                        "PQ recipient already belongs to seat '" + existing_seat + "'",
+                                        std::string(seat), "unique PQ key per seat", new_pk.bech32);
+                }
+            }
+            auto dit = disk_seats.find(seat);
+            if (dit == disk_seats.end()) {
+                return Status::fail(ErrorCode::unknown_seat, "unknown seat during rekey: " + std::string(seat),
+                                    std::string(seat));
+            }
+            dit->second.pq_recipient = new_pk.bech32;
+            dit->second.has_vault_file = true;
+            return Status::success();
+        });
     if (!rws.ok()) {
         if (!encoded_key.empty()) wipe_memory(encoded_key.data(), encoded_key.size());
-        it->second.pq_recipient = prev_rec;
-        it->second.has_vault_file = prev_has;
         return rws;
     }
     if (update_local_key) {
@@ -886,7 +1010,7 @@ Status VaultStore::rekey_seat(std::string_view seat, const PqIdentity& old_or_re
     }
     cleanup_staged();
     std::filesystem::remove(intent_file_path(seat), ec);
-    record_audit({"rekey_seat", rec->ai_name, rec->seat, owner_name(rec->owner), {new_pk.bech32}, "ok", ""});
+    record_audit({"rekey_seat", audit_ai, audit_seat, owner_name(audit_owner), {new_pk.bech32}, "ok", ""});
     if (secret_observer_ && new_identity) {
         secret_observer_(std::string(seat) + ":seed", new_identity->seed);
         secret_observer_(std::string(seat) + ":x25519_sk", new_identity->x25519_sk);
@@ -991,17 +1115,19 @@ Status VaultStore::mint_identity_keys(std::string_view seat, const PqIdentity& i
         for (const auto& kv : payload.key_seeds) secret_observer_(kv.first, kv.second);
     }
 
-    auto it = seats_.find(seat);
-    auto prev_keys = it->second.minted_keys;
-    const bool prev_has = it->second.has_vault_file;
-    it->second.minted_keys = minted;
-    it->second.has_vault_file = true;
-    Status rws = save_registry();
-    if (!rws.ok()) {
-        it->second.minted_keys = std::move(prev_keys);
-        it->second.has_vault_file = prev_has;
-        return rws;
-    }
+    Status rws = update_registry_atomic(
+        root_dir_, registry_path(), registry_lock_path(), seats_, recovery_recipient_,
+        [&](std::map<std::string, SeatRecord, std::less<>>& disk_seats, std::string&) -> Status {
+            auto dit = disk_seats.find(seat);
+            if (dit == disk_seats.end()) {
+                return Status::fail(ErrorCode::unknown_seat, "unknown seat during mint: " + std::string(seat),
+                                    std::string(seat));
+            }
+            dit->second.minted_keys = minted;
+            dit->second.has_vault_file = true;
+            return Status::success();
+        });
+    if (!rws.ok()) return rws;
     std::filesystem::remove(staged_nv2, ec);
     std::filesystem::remove(intent_file_path(seat), ec);
 
