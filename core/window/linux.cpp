@@ -10,6 +10,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <cerrno>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -33,8 +34,12 @@ int make_shm_fd(std::size_t size) noexcept {
 #if defined(SYS_memfd_create)
     fd = static_cast<int>(::syscall(SYS_memfd_create, "nexus-surface", 1u));
 #endif
-    if (fd < 0) { char tmpl[] = "/tmp/nexus-shm-XXXXXX"; fd = ::mkstemp(tmpl); if (fd >= 0) ::unlink(tmpl); }
-    if (fd >= 0 && ::ftruncate(fd, static_cast<off_t>(size)) != 0) { ::close(fd); return -1; }
+    if (fd < 0) { char tmpl[] = "/tmp/nexus-shm-XXXXXX"; fd = ::mkostemp(tmpl, O_CLOEXEC); if (fd >= 0) ::unlink(tmpl); }
+    if (fd >= 0) {
+        int rc = 0;
+        do { rc = ::ftruncate(fd, static_cast<off_t>(size)); } while (rc != 0 && errno == EINTR);
+        if (rc != 0) { ::close(fd); return -1; }
+    }
     return fd;
 }
 
@@ -82,6 +87,7 @@ struct WaylandApi {
     void unload() noexcept {
         if (xkb_lib) { ::dlclose(xkb_lib); xkb_lib = nullptr; }
         if (wl_lib) { ::dlclose(wl_lib); wl_lib = nullptr; }
+        *this = WaylandApi{};
     }
 };
 
@@ -109,7 +115,7 @@ public: BackendKind kind() const noexcept override { return wl_display_ ? Backen
         if (!opts.headless && disp && disp[0] != '\0' && api_.load()) {
             wl_display_ = api_.display_connect(disp);
             if (wl_display_) {
-                if (api_.xkb_ctx_new) xkb_ctx_ = api_.xkb_ctx_new(0);
+                if (api_.xkb_ctx_new && api_.xkb_ctx_unref) xkb_ctx_ = api_.xkb_ctx_new(0);
                 reg_state_.api = &api_;
                 wl_registry_ = api_.proxy_marshal_flags(reinterpret_cast<wl_proxy*>(wl_display_), 1u, api_.registry_iface, 1u, 0u, nullptr);
                 if (wl_registry_) {

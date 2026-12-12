@@ -82,6 +82,7 @@ public: ~Win32Host() override { close(); }
     void queue_from_wndproc(const WindowEvent& ev) noexcept { if (staged_count_ < staged_.size()) staged_[staged_count_++] = ev; }
 
     Status open(const WindowOptions& opts, WindowGeometry& in_out_geom) override {
+        close();
         in_out_geom = opts.initial; has_presented_ = false; staged_count_ = 0;
         if (!opts.headless) {
             WNDCLASSEXW wc{}; wc.cbSize = static_cast<UINT>(sizeof(wc)); wc.lpfnWndProc = wnd_proc;
@@ -145,7 +146,8 @@ public: ~Win32Host() override { close(); }
             b->release_resources(); b->mem_dc = next_dc; b->dib = next_dib; b->dib_bits = static_cast<std::uint8_t*>(bits);
             b->width_px = desc.width_px; b->height_px = desc.height_px; b->stride = row_bytes; b->kind = desc.kind;
         }
-        if (dcomp_dev_ && desc.kind == interface::SurfaceKind::dxgi && native_handle.valid() && !b->dcomp_surface) {
+        if (dcomp_dev_ && desc.kind == interface::SurfaceKind::dxgi && native_handle.valid()) {
+            if (b->dcomp_surface) { b->dcomp_surface->Release(); b->dcomp_surface = nullptr; }
             IUnknown* surf = nullptr;
             if (SUCCEEDED(dcomp_dev_->CreateSurfaceFromHandle(reinterpret_cast<HANDLE>(native_handle.get()), &surf))) b->dcomp_surface = surf;
         }
