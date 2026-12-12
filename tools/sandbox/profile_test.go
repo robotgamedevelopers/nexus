@@ -1,8 +1,10 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -212,4 +214,45 @@ func TestDarwinRootsAreTheModels(t *testing.T) {
 		assert.NotContains(t, []string{"/", "/System", "/Library", "/Users", "/Volumes", "/private", "/System/Volumes/Data", "/Applications"}, r)
 		assert.False(t, underAny(r, []string{"/Users", "/Volumes", "/System/Volumes/Data"}), "%s is a person's data", r)
 	}
+}
+
+// TestDarwinDenyIntermediateAncestorsBlockRename: a --deny or --deny-sockets nested >= 2 levels
+// below a --write grant must emit (deny file-write-unlink (literal "...")) on every intermediate
+// ancestor between the write root and the denied path so rename() cannot relocate the denied
+// subtree out from under (subpath ...).
+func TestDarwinDenyIntermediateAncestorsBlockRename(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	root, err := filepath.EvalSymlinks(root)
+	require.NoError(t, err)
+
+	deepDeny := filepath.Join(root, "a", "b", "secret")
+	deepSock := filepath.Join(root, "x", "socks")
+	directDeny := filepath.Join(root, "direct")
+
+	w, bad := build(spec{
+		writes:      []string{root},
+		denies:      []string{deepDeny, directDeny},
+		denySockets: []string{deepSock},
+		argv:        []string{"/bin/sh"},
+	}, "darwin")
+	require.Empty(t, bad)
+
+	text, _, err := darwinProfile(w)
+	require.NoError(t, err)
+	got := lines(text)
+
+	// Intermediate ancestors for deepDeny: root/a and root/a/b.
+	assert.Contains(t, got, fmt.Sprintf(`(deny file-write-unlink (literal "%s"))`, filepath.Join(root, "a")))
+	assert.Contains(t, got, fmt.Sprintf(`(deny file-write-unlink (literal "%s"))`, filepath.Join(root, "a", "b")))
+	// Intermediate ancestor for deepSock: root/x.
+	assert.Contains(t, got, fmt.Sprintf(`(deny file-write-unlink (literal "%s"))`, filepath.Join(root, "x")))
+	// The write root itself must NOT be unlinked-denied as an intermediate ancestor, nor directDeny's parent (which is root).
+	assert.NotContains(t, got, fmt.Sprintf(`(deny file-write-unlink (literal "%s"))`, root))
+
+	// Unlink denies must appear after the --write allow so they win in SBPL evaluation.
+	writeIdx := slices.Index(got, `(allow file-read* file-write* (subpath (param "WRITE0")))`)
+	unlinkIdx := slices.Index(got, fmt.Sprintf(`(deny file-write-unlink (literal "%s"))`, filepath.Join(root, "a")))
+	require.GreaterOrEqual(t, writeIdx, 0)
+	require.Greater(t, unlinkIdx, writeIdx, "intermediate unlink deny must come after the --write allow")
 }

@@ -417,3 +417,41 @@ func TestLinuxOnlyFlags(t *testing.T) {
 	assert.Equal(t, []string{"--read", "/r", "--dial-fd", "3", "--", "x", "--dial-fd", "9"},
 		withDialFd([]string{"--read", "/r", "--dial-fd", "9", "--", "x", "--dial-fd", "9"}, 3), "the command's own words are kept")
 }
+
+// TestDenyNonExistentUnderSymlinkResolvesAncestor: a --deny or --deny-sockets path whose leaf
+// does not exist yet under a symlinked parent must resolve its deepest existing ancestor so the
+// canonical path is denied on macOS (where SBPL subpath matches canonical paths) and Linux
+// deny_inside catches it against a --write on the symlink target.
+func TestDenyNonExistentUnderSymlinkResolvesAncestor(t *testing.T) {
+	t.Parallel()
+	base := t.TempDir()
+	base, err := filepath.EvalSymlinks(base)
+	require.NoError(t, err)
+	realDir := mkdir(t, base, "real")
+	linkDir := filepath.Join(base, "link")
+	require.NoError(t, os.Symlink(realDir, linkDir))
+
+	futureDeny := filepath.Join(linkDir, "future-secret")
+	wantCanonicalDeny := filepath.Join(realDir, "future-secret")
+	futureSock := filepath.Join(linkDir, "sub", "future-socks")
+	wantCanonicalSock := filepath.Join(realDir, "sub", "future-socks")
+
+	// On darwin: both the symlink spelling and the canonical ancestor-resolved path must be in w.denies / w.denySockets.
+	w, bad := build(spec{
+		writes:      []string{realDir},
+		denies:      []string{futureDeny},
+		denySockets: []string{futureSock},
+		argv:        []string{"/bin/sh"},
+	}, "darwin")
+	require.Empty(t, bad)
+	assert.Contains(t, w.denies, wantCanonicalDeny, "canonical non-existent --deny path must be present")
+	assert.Contains(t, w.denySockets, wantCanonicalSock, "canonical non-existent --deny-sockets path must be present")
+
+	// On linux: deny_inside must refuse --deny under a symlink pointing into a --write grant even when the leaf does not exist yet.
+	_, bad = build(spec{
+		writes: []string{realDir},
+		denies: []string{futureDeny},
+		argv:   []string{"/bin/sh"},
+	}, "linux")
+	assert.Contains(t, reasons(bad), "deny_inside", "linux must refuse non-existent --deny under symlink into --write")
+}
