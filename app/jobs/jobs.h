@@ -103,7 +103,9 @@ private:
 
 class FileAuditSink : public AuditSink {
 public:
-    explicit FileAuditSink(std::string path);
+    using Writer = decltype(&core::platform::durable_append);
+    explicit FileAuditSink(std::string path, Writer writer = core::platform::durable_append);
+    Status load_status() const { return load_status_; }
     Status append(const AuditRecord& record) override;
     std::vector<AuditRecord> all() const override;
 
@@ -113,6 +115,7 @@ private:
     std::uint64_t complete_bytes_ = 0;
     bool repair_tail_ = false;
     Status load_status_;
+    Writer writer_;
 };
 
 class AuditLog {

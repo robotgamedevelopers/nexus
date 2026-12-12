@@ -172,23 +172,41 @@ Status durable_replace_until(const std::string& path, const void* data, std::siz
 
 }  // namespace internal
 
-Status durable_append(const std::string& path, const std::string& bytes) {
+Status internal::durable_append_until(const std::string& path, const std::string& bytes, std::uint64_t prefix,
+                                      bool repair_tail, AppendProgress& progress, AppendStop stop) {
+    progress = AppendProgress::unchanged;
     const std::string call = "durable_append " + path;
     if (bad_file_path(path)) return refuse(Code::invalid, 0, call + ": not a file path");
-    const int fd = open_eintr(path.c_str(), O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, 0600);
+    const int fd = open_eintr(path.c_str(), O_WRONLY | (prefix == 0 ? O_CREAT : 0) | O_APPEND | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, 0600);
     if (fd < 0) return from_errno(call);
     Handle file(fd);
     struct stat st{};
     if (::fstat(fd, &st) != 0) return from_errno(call + ": fstat");
     if (!S_ISREG(st.st_mode)) return refuse(Code::invalid, 0, call + ": not a regular file");
-    for (std::size_t done = 0; done < bytes.size();) {
-        const ssize_t n = ::write(fd, bytes.data() + done, std::min<std::size_t>(bytes.size() - done, 1u << 30));
+    if (st.st_uid != ::geteuid()) return refuse(Code::invalid, 0, call + ": not owned by the current user");
+    if ((st.st_mode & 0777) != 0600 && ::fchmod(fd, 0600) != 0) return from_errno(call + ": fchmod");
+    const auto size = static_cast<std::uint64_t>(st.st_size);
+    if (size < prefix || (!repair_tail && size != prefix)) return refuse(Code::invalid, 0, call + ": size changed");
+    if (size > prefix) {
+        if (::ftruncate(fd, static_cast<off_t>(prefix)) != 0) return from_errno(call + ": truncate");
+        if (sync_fd(fd) != 0) return from_errno(call + ": sync repaired tail");
+    }
+    auto stopped = [&] { return refuse(Code::os, 0, call + ": simulated interruption"); };
+    if (stop == AppendStop::before_write) return stopped();
+    const std::size_t limit = stop == AppendStop::partial ? bytes.size() / 2 : bytes.size();
+    for (std::size_t done = 0; done < limit;) {
+        const ssize_t n = ::write(fd, bytes.data() + done, std::min<std::size_t>(limit - done, 1u << 30));
         if (n < 0 && errno == EINTR) continue;
         if (n < 0) return from_errno(call + ": write");
         if (n == 0) return refuse(Code::os, 0, call + ": short write");
         done += static_cast<std::size_t>(n);
+        progress = AppendProgress::partial;
     }
+    if (stop == AppendStop::partial) return stopped();
+    progress = AppendProgress::complete;
+    if (stop == AppendStop::file_sync) return stopped();
     if (sync_fd(fd) != 0) return from_errno(call + ": fsync");
+    if (stop == AppendStop::parent_sync) return stopped();
     return sync_parent_dir(path, call, true);
 }
 
@@ -204,7 +222,7 @@ Status durable_make_directory(const std::string& path) {
     return sync_parent_dir(trimmed, call, true);
 }
 
-Status read_file(const std::string& path, std::size_t limit, std::string& out) {
+static Status read_regular_file(const std::string& path, std::size_t limit, std::string& out, bool owned) {
     const std::string call = "read_file " + path; if (path.empty() || has_nul(path)) return refuse(Code::invalid, 0, call + ": not a file path");
     int fd = open_eintr(path.c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
     if (fd < 0) return from_errno(call);
@@ -212,6 +230,7 @@ Status read_file(const std::string& path, std::size_t limit, std::string& out) {
     struct stat st;
     if (::fstat(fd, &st) != 0) return from_errno(call + ": fstat");
     if (!S_ISREG(st.st_mode)) return refuse(Code::invalid, 0, call + (S_ISDIR(st.st_mode) ? ": a directory" : ": not a regular file"));
+    if (owned && st.st_uid != ::geteuid()) return refuse(Code::invalid, 0, call + ": not owned by current user");
     std::string bytes;
     char buffer[65536];
     for (;;) {
@@ -222,6 +241,14 @@ Status read_file(const std::string& path, std::size_t limit, std::string& out) {
         bytes.append(buffer, static_cast<std::size_t>(n));
     }
     out = std::move(bytes); return Status{};
+}
+
+Status read_file(const std::string& path, std::size_t limit, std::string& out) {
+    return read_regular_file(path, limit, out, false);
+}
+
+Status read_owned_file(const std::string& path, std::string& out) {
+    return read_regular_file(path, out.max_size(), out, true);
 }
 
 Status read_file_tail(const std::string& path, std::size_t limit, std::string& out) {

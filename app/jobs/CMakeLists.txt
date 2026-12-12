@@ -154,10 +154,13 @@ if(NEXUS_APP_JOBS_MODELS)
                  WALK app_jobs_walk DATA AppJobsTraceData SEED ${seed} STEPS 250)
     endforeach()
     jobs_tlc(app_tlc_jobs_audit_restart AuditRestartTrace AuditRestartTrace.cfg pass NODEADLOCK
-             WALK app_jobs_audit_restart DATA AuditRestartData SEED 1 STEPS 28)
+             WALK app_jobs_audit_restart DATA AuditRestartData SEED 1 STEPS 36)
     jobs_tlc(app_tlc_jobs_audit_restart_join AuditRestartTrace AuditRestartTrace.cfg invariant
              PROPERTY PrefixSurvives NODEADLOCK WALK app_jobs_audit_restart DATA AuditRestartData
-             SEED 1 STEPS 28 FAULTY join)
+             SEED 1 STEPS 36 FAULTY join)
+    jobs_tlc(app_tlc_jobs_audit_restart_forget AuditRestartTrace AuditRestartTrace.cfg invariant
+             PROPERTY CompleteRowRetained NODEADLOCK WALK app_jobs_audit_restart DATA AuditRestartData
+             SEED 1 STEPS 36 FAULTY forget)
     jobs_tlc(app_tlc_jobs_trace_faulty AppJobsTrace AppJobsTrace.cfg deadlock
              WALK app_jobs_walk DATA AppJobsTraceData SEED 1 STEPS 1 FAULTY overcapacity)
 endif()

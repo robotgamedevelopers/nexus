@@ -71,9 +71,14 @@ private: native_handle h_ = invalid_handle;
 // `executable`: POSIX makes the file readable, writable and executable by its owner alone (Windows has no such bit).
 Status durable_replace(const std::string& path, const void* data, std::size_t size, bool executable = false);
 
-// Single-writer append. Flushes the writing handle and parent before returning success.
-// A failed call may have written a prefix. The caller owns record framing and tail repair.
-Status durable_append(const std::string& path, const std::string& bytes);
+// Single-writer journal. Repair discards an interrupted suffix beyond the last
+// complete prefix. A fully written row consumes its sequence even if a subsequent
+// file or parent flush fails. Only an OK status promises durability.
+enum class AppendProgress { unchanged, partial, complete };
+Status durable_append(const std::string& path, const std::string& bytes, std::uint64_t prefix,
+                      bool repair_tail, AppendProgress& progress);
+// The regular-file read with a POSIX owner check.
+Status read_owned_file(const std::string& path, std::string& out);
 
 // Makes the directory at `path` (its owner's alone), or finds one there, and flushes its parent, so that the entry
 // survives a power loss: a file then written into it with durable_replace is reachable after one. Refusals: invalid

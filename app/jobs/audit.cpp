@@ -1,7 +1,8 @@
 #include "jobs/jobs.h"
 
 #include <chrono>
-#include <fstream>
+#include <charconv>
+#include <limits>
 #include <sstream>
 
 namespace nexus::app::jobs {
@@ -84,14 +85,14 @@ bool audit_kind_from_name(const std::string& name, AuditKind& out) {
     return false;
 }
 
-FileAuditSink::FileAuditSink(std::string path) : path_(std::move(path)) {
-    std::ifstream in(path_, std::ios::binary);
-    if (!in) {
-        std::uint64_t size = 0;
-        Status s = core::platform::file_size(path_, size);
-        if (s.code != Code::not_found) load_status_ = Status{Code::os, s.os_error, "audit: cannot read " + path_};
+FileAuditSink::FileAuditSink(std::string path, Writer writer) : path_(std::move(path)), writer_(writer) {
+    std::string raw;
+    Status s = core::platform::read_owned_file(path_, raw);
+    if (!s.ok()) {
+        if (s.code != Code::not_found) load_status_ = s;
         return;
     }
+    std::istringstream in(std::move(raw));
     std::string line;
     while (std::getline(in, line)) {
         // The terminating LF commits a row. Even six parseable columns can be
@@ -114,12 +115,11 @@ FileAuditSink::FileAuditSink(std::string path) : path_(std::move(path)) {
         cols.push_back(line.substr(pos));
         if (cols.size() < 6) continue;
         AuditRecord rec;
-        try {
-            rec.seq = std::stoull(cols[0]);
-            rec.timestamp = std::stoll(cols[1]);
-        } catch (...) {
-            continue;
-        }
+        const auto seq = std::from_chars(cols[0].data(), cols[0].data() + cols[0].size(), rec.seq);
+        const auto ts = std::from_chars(cols[1].data(), cols[1].data() + cols[1].size(), rec.timestamp);
+        if (seq.ec != std::errc{} || seq.ptr != cols[0].data() + cols[0].size() ||
+            ts.ec != std::errc{} || ts.ptr != cols[1].data() + cols[1].size() ||
+            rec.seq == 0 || rec.seq == std::numeric_limits<std::uint64_t>::max()) continue;
         if (!audit_kind_from_name(cols[2], rec.kind)) continue;
         rec.actor = cols[3];
         rec.subject = cols[4];
@@ -134,27 +134,26 @@ FileAuditSink::FileAuditSink(std::string path) : path_(std::move(path)) {
 
 Status FileAuditSink::append(const AuditRecord& record) {
     if (!load_status_.ok()) return load_status_;
-    if (!cache_.empty() && record.seq <= cache_.back().seq) {
-        return Status{Code::invalid, 0, "audit: non-monotonic sequence"};
+    if (record.seq == 0 || record.seq == std::numeric_limits<std::uint64_t>::max() ||
+        (!cache_.empty() && record.seq <= cache_.back().seq)) {
+        return Status{Code::invalid, 0, "audit: invalid or non-monotonic sequence"};
     }
-    // Under the engine's single writer, a failed write or interrupted repair
-    // can always retry from the last complete boundary without rewriting history.
-    if (repair_tail_) {
-        Status s = core::platform::truncate_file(path_, complete_bytes_);
-        if (!s.ok() && !(s.code == Code::not_found && complete_bytes_ == 0)) return s;
+    const std::string bytes = std::to_string(record.seq) + '\t' + std::to_string(record.timestamp) + '\t' +
+                              audit_kind_name(record.kind) + '\t' + sanitize_field(record.actor) + '\t' +
+                              sanitize_field(record.subject) + '\t' + sanitize_field(record.outcome) + '\t' +
+                              sanitize_field(record.detail) + '\n';
+    using core::platform::AppendProgress;
+    AppendProgress progress = AppendProgress::unchanged;
+    Status s = writer_(path_, bytes, complete_bytes_, repair_tail_, progress);
+    if (progress == AppendProgress::partial) repair_tail_ = true;
+    if (progress == AppendProgress::complete) {
+        // A failed flush leaves durability uncertain, but a complete row is
+        // visible to a fresh reader. Never truncate it or reuse its sequence.
+        complete_bytes_ += bytes.size();
+        repair_tail_ = false;
+        cache_.push_back(record);
     }
-    std::ostringstream row;
-    row << record.seq << '\t' << record.timestamp << '\t' << audit_kind_name(record.kind) << '\t'
-        << sanitize_field(record.actor) << '\t' << sanitize_field(record.subject) << '\t'
-        << sanitize_field(record.outcome) << '\t' << sanitize_field(record.detail) << '\n';
-    const std::string bytes = row.str();
-    repair_tail_ = true;
-    Status s = core::platform::durable_append(path_, bytes);
-    if (!s.ok()) return s;
-    complete_bytes_ += bytes.size();
-    repair_tail_ = false;
-    cache_.push_back(record);
-    return Status{};
+    return s;
 }
 
 std::vector<AuditRecord> FileAuditSink::all() const { return cache_; }
@@ -162,7 +161,7 @@ std::vector<AuditRecord> FileAuditSink::all() const { return cache_; }
 AuditLog::AuditLog(Clock& clock, AuditSink* sink)
     : clock_(clock), sink_(sink != nullptr ? sink : &fallback_sink_) {
     for (const AuditRecord& r : sink_->all()) {
-        if (r.seq >= next_seq_) next_seq_ = r.seq + 1;
+        if (r.seq >= next_seq_ && r.seq < std::numeric_limits<std::uint64_t>::max()) next_seq_ = r.seq + 1;
     }
 }
 
@@ -171,14 +170,26 @@ void AuditLog::set_scrubber(ScrubFn fn) { scrubber_ = std::move(fn); }
 Status AuditLog::record(AuditKind kind, const std::string& actor, const std::string& subject,
                         const std::string& outcome, const std::string& detail) {
     AuditRecord rec;
-    rec.seq = next_seq_++;
+    if (next_seq_ == std::numeric_limits<std::uint64_t>::max()) {
+        return Status{Code::invalid, 0, "audit: sequence exhausted"};
+    }
+    rec.seq = next_seq_;
     rec.timestamp = clock_.now_seconds();
     rec.kind = kind;
     rec.actor = actor;
     rec.subject = scrubber_ ? scrubber_(subject) : subject;
     rec.outcome = scrubber_ ? scrubber_(outcome) : outcome;
     rec.detail = scrubber_ ? scrubber_(detail) : detail;
-    return sink_->append(rec);
+    Status s = sink_->append(rec);
+    if (s.ok()) {
+        ++next_seq_;
+    } else {
+        // An append can fail either before or after publishing the full row.
+        for (const AuditRecord& r : sink_->all()) {
+            if (r.seq >= next_seq_ && r.seq < std::numeric_limits<std::uint64_t>::max()) next_seq_ = r.seq + 1;
+        }
+    }
+    return s;
 }
 
 std::vector<AuditRecord> AuditLog::entries() const { return sink_->all(); }
