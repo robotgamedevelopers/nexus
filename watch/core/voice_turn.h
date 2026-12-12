@@ -5,7 +5,7 @@
 // never goes back); nothing here reads a clock, a file or a socket.
 //
 // Nothing fails silently: each thing that stops a turn (a microphone the person has not allowed, no server, a lost
-// link, a hold too short or too long, words that never came back, no AI to send to, a name that fits two AIs,
+// link, a hold too short to be words, words that never came back, no AI to send to, a name that fits two AIs,
 // a prompt the phone cannot vouch for) adds a Notice to says(), which the app both speaks and shows.
 
 #pragma once
@@ -73,8 +73,9 @@ public:
 
     // The events. Each returns true when taken; one not taken changes nothing, unless it says why in a Notice.
     bool press(Ms now, bool micAllowed);    // the talk button goes down (or a tap while a reply is read: stop it)
-    bool recordFailed(const std::string& why); // recording could not start or finish in time
-    bool release(Ms now);                   // the talk button comes up: send only within the recording window
+    bool recordFailed(const std::string& why); // microphone failed to start recording after press()
+    bool releaseDue(Ms now) const;          // the host should finish recording as if the button came up
+    bool release(Ms now);                   // a real release or the deadline, whichever comes first
     bool transcript(std::uint64_t utterance, const std::string& text);
     bool transcriptFailed(std::uint64_t utterance, const std::string& why);
     // Choosing: the AI from the words (ai_match.h), against the server's AIs. A prompt for the AI named, or

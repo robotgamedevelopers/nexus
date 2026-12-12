@@ -98,6 +98,18 @@ int main(int argc, char** argv) {
     trace.push_back(record("tick", t.tick(54999), false, 0, "", "", t));
     now = 55000;
     trace.push_back(record("tick", t.tick(now), true, 0, "", "", t));
+    deadline = now + VoiceTurn::kTranscribeMs;
+    trace.push_back(record("release", t.release(now), true, 1, "", "", t));
+    now = deadline;
+    trace.push_back(record("tick", t.tick(now), true, 0, "", "", t));
+
+    // The app sees the deadline and releases with audio before the next tick.
+    trace.push_back(record("press", t.press(now, true), true, 0, "", "", t));
+    now += 55000;
+    trace.push_back(record("release", t.release(now), true, 1, "", "", t));
+    deadline = now + VoiceTurn::kTranscribeMs;
+    now = deadline;
+    trace.push_back(record("tick", t.tick(now), true, 0, "", "", t));
 
     // The events, weighted so that turns run to their end as often as they are cut.
     for (long k = 0; k < steps; ++k) {
@@ -119,7 +131,8 @@ int main(int argc, char** argv) {
             act = "release";
             b = chance(75);
             now = std::max(now, pressedAt + (b ? 800 : 50));
-            b = now >= pressedAt + VoiceTurn::kMinTalkMs && now < pressedAt + VoiceTurn::kMaxListenMs;
+            b = now >= pressedAt + VoiceTurn::kMinTalkMs;
+            n = now >= pressedAt + VoiceTurn::kMaxListenMs ? 1 : 0;
             ok = t.release(now);
             if (ok && t.phase() == Phase::Transcribing)
                 deadline = now + VoiceTurn::kTranscribeMs;
@@ -204,6 +217,8 @@ int main(int argc, char** argv) {
                 now = std::max(now, deadline);
             b = now >= deadline;
             ok = t.tick(now);
+            if (ok && t.phase() == Phase::Transcribing)
+                deadline = now + VoiceTurn::kTranscribeMs;
         }
         trace.push_back(record(act, ok, b, n, route, f, t));
     }

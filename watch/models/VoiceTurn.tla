@@ -69,20 +69,22 @@ Press(mic) ==
        /\ UNCHANGED <<connected, current, utterance, heard, unapplied, nextPrompt, awaiting, replies, notices>>
     \/ phase \in {"idle", "waiting", "interrupted"} /\
        IF ~unlocked THEN RefusedSaid("press")
-       ELSE IF mic THEN phase' = "listening" /\ Did("press", TRUE)
+       ELSE IF mic THEN utterance < MaxUtter /\ phase' = "listening" /\ Did("press", TRUE)
                    /\ UNCHANGED <<connected, current, utterance, heard, unapplied, nextPrompt, awaiting, replies, notices>>
               ELSE RefusedSaid("press")
     \/ phase \in {"listening", "transcribing", "choosing", "sending"} /\ Refused("press")
 
-\* A usable hold lasts at least 300 ms and ends before 55 s. A late release can beat the next tick.
-Release(usable) ==
+\* Press reserves room for one recording within the model bound. The timer and finger lift share the handoff.
+FinishRecording(act, due) ==
+    /\ utterance' = utterance + 1 /\ heard' = utterance + 1 /\ phase' = "transcribing"
+    /\ Did(act, TRUE)
+    /\ IF due THEN Notice ELSE UNCHANGED notices
+    /\ UNCHANGED <<connected, current, unapplied, nextPrompt, awaiting, replies>>
+
+Release(long, due) ==
     IF phase # "listening" THEN Refused("release")
-    ELSE IF usable /\ utterance < MaxUtter
-         THEN /\ utterance' = utterance + 1 /\ heard' = utterance + 1 /\ phase' = "transcribing"
-              /\ Did("release", TRUE)
-              /\ UNCHANGED <<connected, current, unapplied, nextPrompt, awaiting, replies, notices>>
-         ELSE /\ ~usable
-              /\ phase' = Settle(Rest(connected, unapplied, awaiting), replies) /\ Notice /\ Did("release", TRUE)
+    ELSE IF long THEN FinishRecording("release", due)
+         ELSE /\ phase' = Settle(Rest(connected, unapplied, awaiting), replies) /\ Notice /\ Did("release", TRUE)
               /\ UNCHANGED <<connected, current, utterance, heard, unapplied, nextPrompt, awaiting, replies>>
 
 Transcript(u) ==
@@ -165,7 +167,8 @@ Back ==
     /\ UNCHANGED <<current, utterance, heard, unapplied, nextPrompt, awaiting, replies, notices>>
 
 Tick(due) ==
-    IF due /\ phase \in {"listening", "transcribing"}
+    IF due /\ phase = "listening" THEN FinishRecording("tick", TRUE)
+    ELSE IF due /\ phase = "transcribing"
     THEN phase' = Settle(Rest(connected, unapplied, awaiting), replies) /\ Notice /\ Did("tick", TRUE)
          /\ UNCHANGED <<connected, current, utterance, heard, unapplied, nextPrompt, awaiting, replies>>
     ELSE Refused("tick")
@@ -190,7 +193,7 @@ Unlock ==
 \* Every action but Choose and Back says no cue.
 Quiet ==
     \/ \E mic \in BOOLEAN : Press(mic)
-    \/ \E usable \in BOOLEAN : Release(usable)
+    \/ \E long, due \in BOOLEAN : Release(long, due)
     \/ \E u \in 0..MaxUtter + 1 : Transcript(u) \/ TranscriptFailed(u)
     \/ \E n \in 0..MaxPrompts + 1 : Applied(n) \/ LostPrompt(n)
     \/ Reply \/ SpeechDone \/ Resume \/ Dismiss \/ Lost

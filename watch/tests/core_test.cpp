@@ -17,6 +17,9 @@
 #include "relay.h"
 #include "screen.h"
 #include "voice_turn.h"
+#include "voice/voice_turn.h"
+
+static_assert(nexus::watch::VoiceTurn::kMaxListenMs == nexus::voice::VoiceTurn::kMaxListenSeconds * 1000);
 
 using namespace nexus::watch;
 
@@ -204,16 +207,26 @@ void turn() {
     CHECK(hold.press(123, true));
     hold.reply("Emma", "Ready.", false);
     CHECK(!hold.tick(55122) && hold.phase() == Phase::Listening);
-    CHECK(hold.tick(55123) && hold.phase() == Phase::Speaking);
-    CHECK(hasNotice(hold, "Nothing was sent") && hold.notices() == 1);
+    CHECK(hold.tick(55123) && hold.phase() == Phase::Transcribing);
+    CHECK(hasNotice(hold, "55-second limit") && hold.notices() == 1);
     CHECK(!hold.tick(55124) && !hold.release(55125) && hold.notices() == 1);
-    CHECK(hold.utterance() == 0 && !hold.transcript(1, "Emma, hi"));
+    CHECK(hold.utterance() == 1 && hold.heard() == 1);
+    CHECK(!hold.tick(70122) && hold.tick(70123) && hold.phase() == Phase::Speaking);
+    CHECK(hasNotice(hold, "No words came back") && !hold.transcript(1, "Emma, hi"));
     CHECK(hold.speechDone() && hold.phase() == Phase::Idle);
 
     // A fresh press gets its own window. Releasing just in time gets the full transcription interval.
-    CHECK(hold.press(60000, true) && hold.release(114999));
-    CHECK(hold.phase() == Phase::Transcribing && hold.heard() == 1);
-    CHECK(!hold.tick(129998) && hold.tick(129999) && hold.phase() == Phase::Idle);
+    CHECK(hold.press(80000, true) && hold.release(134999));
+    CHECK(hold.phase() == Phase::Transcribing && hold.heard() == 2 && hold.notices() == 2);
+    CHECK(!hold.tick(149998) && hold.tick(149999) && hold.phase() == Phase::Idle);
+
+    // A finger lift just after the limit can beat the timer. The words still make exactly one prompt.
+    hold.setAis({"Emma"});
+    CHECK(hold.press(160000, true) && hold.release(215001));
+    CHECK(!hold.tick(215002) && hold.transcript(3, "Emma, hello"));
+    auto kept = hold.choose();
+    CHECK(kept && kept->text == "hello" && hold.unapplied().size() == 1);
+    CHECK(!hold.release(215003) && !hold.transcript(3, "Emma, hello"));
 
     // No AIs from the server yet: said, nothing sent. Two AIs fit: asked, never guessed.
     VoiceTurn u{1, true};
@@ -780,17 +793,19 @@ void capi() {
     up.ais = {"Emma"};
     const std::string upBytes = encode(up);
     CHECK(nw_take(d, upBytes.data(), upBytes.size()) == 1 && nw_phase(d) == NW_IDLE);
-    // A late release beating the next tick must never put the recording on the wire.
+    // At the deadline the host does an ordinary release with the bytes. A later finger lift does nothing.
     nw_client* late = nw_client_new("watch-late", nullptr, 0);
     CHECK(nw_take(late, upBytes.data(), upBytes.size()) == 1);
     nw_unlock(late);
     CHECK(nw_press(late, 1000, 1) == 1);
-    CHECK(nw_release(late, 56000, "audio", 5, "m4a") == 1 && nw_phase(late) == NW_IDLE);
+    CHECK(!nw_release_due(late, 55999) && nw_release_due(late, 56000));
+    CHECK(nw_release(late, 56000, "audio", 5, "m4a") == 1 && nw_phase(late) == NW_TRANSCRIBING);
+    CHECK(!nw_release_due(late, 56001) && !nw_release(late, 56001, nullptr, 0, "m4a"));
     CHECK(nw_tick(late, 56001) == 0 && nw_outbox(late) == 0);
     char* expired = nullptr;
     const std::size_t size = nw_frame(late, &expired);
     WatchFrame sent;
-    CHECK(decode(std::string(expired, size), &sent, nullptr) && !sent.audio);
+    CHECK(decode(std::string(expired, size), &sent, nullptr) && sent.audio == (Audio{1, "m4a", "audio"}));
     nw_free(expired);
     nw_client_free(late);
 

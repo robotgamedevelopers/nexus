@@ -95,18 +95,22 @@ bool VoiceTurn::recordFailed(const std::string& why) {
     return true;
 }
 
+bool VoiceTurn::releaseDue(Ms now) const {
+    return phase_ == Phase::Listening && now >= listenedAt_ && now - listenedAt_ >= kMaxListenMs &&
+           !FAULT("no-listen-timeout");
+}
+
 bool VoiceTurn::release(Ms now) {
     if (phase_ != Phase::Listening)
         return false;
-    // Release can arrive before the next clock tick.
-    if (tick(now))
-        return true;
     if (now < listenedAt_ || now - listenedAt_ < kMinTalkMs) {
         notice("Too short to hear. Hold the button while you talk.");
         phase_ = rest();
         settle();
         return true;
     }
+    if (releaseDue(now))
+        notice("Recording stopped at the " + std::to_string(kMaxListenMs / 1000) + "-second limit.");
     heard_ = ++utterance_;
     deadline_ = now + kTranscribeMs;
     phase_ = Phase::Transcribing;
@@ -273,9 +277,8 @@ void VoiceTurn::unlock() {
 }
 
 bool VoiceTurn::tick(Ms now) {
-    if (phase_ == Phase::Listening && now >= listenedAt_ && now - listenedAt_ >= kMaxListenMs &&
-        !FAULT("no-listen-timeout"))
-        return recordFailed("Recording stopped after 55 seconds. Nothing was sent. Try a shorter message.");
+    if (releaseDue(now))
+        return release(now);
     if (phase_ != Phase::Transcribing || now < deadline_)
         return false;
     notice("No words came back in 15 seconds. Hold the button and try again.");

@@ -32,6 +32,8 @@ void nw_free(void* p);
  * 1 when taken, 0 when not (with a notice when the person needs to know why). */
 int nw_press(nw_client* c, uint64_t now_ms, int mic_allowed);
 void nw_record_failed(nw_client* c, const char* why);
+/* Before nw_tick, finish a due recording through nw_release so the phone receives the audio. */
+int nw_release_due(const nw_client* c, uint64_t now_ms);
 int nw_release(nw_client* c, uint64_t now_ms, const void* audio, size_t audio_len, const char* format);
 /* The reply being read has been read; resume or drop an interrupted one. */
 int nw_speech_done(nw_client* c);

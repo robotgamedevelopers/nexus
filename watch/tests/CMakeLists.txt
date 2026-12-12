@@ -9,6 +9,7 @@
 if(NEXUS_WATCH_STANDALONE)
     add_executable(watch_core_test core_test.cpp)
     target_link_libraries(watch_core_test PRIVATE nexus_watch_core)
+    target_include_directories(watch_core_test PRIVATE ${NEXUS_WATCH_SRC})
     target_compile_options(watch_core_test PRIVATE ${NEXUS_WARNINGS})
     foreach(group match turn frames watchlink phone capi screen accounts twoprompts)
         add_test(NAME watch_unit_${group} COMMAND watch_core_test ${group})
