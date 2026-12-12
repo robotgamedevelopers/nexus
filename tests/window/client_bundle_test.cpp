@@ -125,6 +125,12 @@ int main() {
     o = take(linear + "\n", decision);
     CHECK(o.step == Step::Kept);
     CHECK(read("policy.bundle.json") == packaged);
+    // The same local edit made *after* checking the candidate, before publishing it.
+    std::ofstream("policy.bundle.json.server") << linear;
+    CHECK(!nexus::policy::publishServerBundle(kHome, nexus::sync::uiBundleStamp(linear), why));
+    CHECK(why.empty() && read("policy.bundle.json") == packaged);
+    std::filesystem::remove("policy.bundle.json.server");
+
     // The next link agrees on it (its Hello says it), and the server's is taken then.
     decision.connected(nexus::localBundleStamp(kHome));
     o = take(linear + "\n", decision);
@@ -132,7 +138,20 @@ int main() {
     CHECK(read("policy.bundle.json") == linear + "\n");
     CHECK(read("ui-layer.json") == layer);
 
-    for (const char* f : {"policy.bundle.json", "policy.verdict.json", "ui-layer.json"}) std::filesystem::remove(f);
+    for (const char* f : {"policy.bundle.json", "policy.verdict.json", "ui-layer.json", "policy.bundle.lock"})
+        std::filesystem::remove(f);
+#ifndef _WIN32
+    // A symlink is neither an announced base nor a file the server may replace.
+    std::ofstream("link-target") << packaged;
+    std::filesystem::create_symlink("link-target", "policy.bundle.json");
+    CHECK(nexus::localBundleStamp(kHome).empty());
+    decision.connected({});
+    o = take(linear, decision);
+    CHECK(!o.taken && !o.why.empty());
+    CHECK(std::filesystem::is_symlink("policy.bundle.json") && read("link-target") == packaged);
+    for (const char* f : {"policy.bundle.json", "link-target", "policy.bundle.lock"})
+        std::filesystem::remove(f);
+#endif
     if (failures != 0) {
         std::fprintf(stderr, "client_bundle_test: %d failures\n", failures);
         return 1;

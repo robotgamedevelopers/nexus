@@ -19,6 +19,7 @@ char* nexus_star_watch_v1(NexusPolicyHost*, const char* path);
 uint64_t nexus_star_refresh_v1(NexusPolicyHost*);
 uint64_t nexus_star_adopt_v1(NexusPolicyHost*, const char* path, const char* layer, char** error);
 bool nexus_star_reject_v1(NexusPolicyHost*);
+bool nexus_star_publish_v1(const char* home, const char* expected, char** error);
 char* nexus_star_verdict_v1(NexusPolicyHost*, bool applied, const char* why);
 void nexus_star_close_v1(NexusPolicyHost*);
 void nexus_star_free_v1(char*);
@@ -48,6 +49,13 @@ void strings(PrJsonWriter* w, const char* key, const std::vector<std::string>& v
     prJsonWriterEndArray(w);
 }
 } // namespace
+
+bool publishServerBundle(const std::string& home, const std::string& expected, std::string& why) {
+    char* error = nullptr;
+    const bool taken = nexus_star_publish_v1(home.c_str(), expected.c_str(), &error);
+    why = take(error);
+    return taken;
+}
 
 Host::Host(const char* side) {
     char* error = nullptr;

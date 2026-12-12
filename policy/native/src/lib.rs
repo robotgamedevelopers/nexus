@@ -55,12 +55,100 @@ fn verdict_text(stamp: &str, applied: bool, why: &str) -> Result<Vec<u8>> {
     Ok(serde_json::to_vec(&json!({"bundle": stamp, "applied": applied, "why": why}))?)
 }
 
-// Writes the verdict on the bundle stamped `stamp` into `dir`, whole or not at all (a rename).
+// A command registers before the rename. Keep its stamped answer until the command exits,
+// even if the worker refuses a server bundle between two polls of the latest verdict.
+// A private directory per invocation lets two commands wait for identical bytes, and dropping
+// it removes the reply too. The writer never recreates a departed command's directory.
+pub fn await_verdict(dir: &Path, stamp: &str) -> Result<tempfile::TempDir> {
+    Ok(tempfile::Builder::new().prefix(&reply_prefix(stamp)).tempdir_in(dir)?)
+}
+
+fn reply_prefix(stamp: &str) -> String {
+    format!(".policy-wait-{stamp}-")
+}
+
 fn write_verdict(dir: &Path, stamp: &str, applied: bool, why: &str) -> Result<()> {
-    let text = verdict_text(stamp, applied, why)?;
-    let tmp = dir.join(format!("{VERDICT_FILE}.tmp"));
-    std::fs::write(&tmp, text).with_context(|| format!("writing {}", tmp.display()))?;
-    std::fs::rename(&tmp, dir.join(VERDICT_FILE)).with_context(|| format!("renaming {}", tmp.display()))?;
+    publish_verdict(dir, stamp, applied, why)?;
+    let prefix = reply_prefix(stamp);
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        if !entry.file_name().as_encoded_bytes().starts_with(prefix.as_bytes()) {
+            continue;
+        }
+        // Skip links. A waiter may already have received the latest verdict and exited.
+        let path = entry.path();
+        match std::fs::symlink_metadata(&path) {
+            Ok(meta) if meta.is_dir() => (),
+            Ok(_) => continue,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(e.into()),
+        }
+        if let Err(e) = publish_verdict(&path, stamp, applied, why)
+            && path.try_exists()?
+        {
+            return Err(e);
+        }
+    }
+    Ok(())
+}
+
+// Writes the verdict whole or not at all (a rename).
+fn publish_verdict(dir: &Path, stamp: &str, applied: bool, why: &str) -> Result<()> {
+    let tmp = stage_verdict(dir, stamp, applied, why)?;
+    tmp.persist(dir.join(VERDICT_FILE)).context("publishing the policy verdict")?;
+    Ok(())
+}
+
+// A refusal on the server-bundle worker and a verdict on the frame thread can overlap. Each owns
+// its staging file until the rename, even if the other publishes first.
+fn stage_verdict(dir: &Path, stamp: &str, applied: bool, why: &str) -> Result<tempfile::NamedTempFile> {
+    let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
+    tmp.write_all(&verdict_text(stamp, applied, why)?)?;
+    Ok(tmp)
+}
+
+const BUNDLE_FILE: &str = "policy.bundle.json";
+
+// UiBundle.tla Deliver and LocalEdit: the final comparison and rename are one step relative to
+// nexus-policy apply. Lock a stable sibling, since replacing the bundle changes its inode.
+// Neither compilation nor the wait for a verdict runs under this lock.
+fn publish_bundle(
+    dir: &Path,
+    expected: Option<&str>,
+    replace: impl FnOnce(&Path) -> Result<()>,
+) -> Result<bool> {
+    let lock = std::fs::File::options()
+        .read(true).write(true).create(true).truncate(false)
+        .open(dir.join("policy.bundle.lock"))?;
+    lock.lock().context("locking the policy bundle")?;
+    let path = dir.join(BUNDLE_FILE);
+    if let Some(expected) = expected {
+        // Match uiBundleStamp: absence and an empty file both have the empty stamp.
+        let current = match read(&path) {
+            Ok(bytes) if !bytes.is_empty() => stamp(&bytes),
+            Ok(_) => String::new(),
+            Err(e) if e.downcast_ref::<std::io::Error>()
+                .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound) => String::new(),
+            Err(e) => return Err(e.context("checking the current policy bundle")),
+        };
+        if current != expected {
+            return Ok(false);
+        }
+    }
+    replace(&path)?;
+    Ok(true)
+}
+
+pub fn apply_bundle(dir: &Path, bytes: &[u8]) -> Result<()> {
+    let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
+    tmp.write_all(bytes)?;
+    tmp.as_file().sync_all()?;
+    publish_bundle(dir, None, |path| {
+        tmp.persist(path)?;
+        Ok(())
+    })?;
+    #[cfg(unix)]
+    std::fs::File::open(dir)?.sync_all()?;
     Ok(())
 }
 
@@ -767,6 +855,31 @@ pub unsafe extern "C" fn nexus_star_adopt_v1(
     }
 }
 
+// The validated server file is published only over the version checked by the window.
+// False with no error means that an intervening local apply owns the bundle.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nexus_star_publish_v1(
+    home: *const c_char,
+    expected: *const c_char,
+    err: *mut *mut c_char,
+) -> bool {
+    let result = std::panic::catch_unwind(|| unsafe {
+        let dir = Path::new(arg(home)?);
+        publish_bundle(dir, Some(arg(expected)?), |path| {
+            std::fs::rename(dir.join("policy.bundle.json.server"), path)
+                .context("installing the checked server bundle")
+        })
+    })
+    .unwrap_or_else(|_| Err(anyhow!("policy publication panicked")));
+    match result {
+        Ok(taken) => taken,
+        Err(e) => {
+            unsafe { *err = message(format!("{e:#}")) };
+            false
+        }
+    }
+}
+
 // The window's verdict on the program in use, written beside its bundle (Host::verdict); null, or why it could not be.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn nexus_star_verdict_v1(p: *mut Host, applied: bool, why: *const c_char) -> *mut c_char {
@@ -932,6 +1045,84 @@ pub unsafe extern "C" fn nexus_star_close_v1(p: *mut Host) {
 pub unsafe extern "C" fn nexus_star_free_v1(p: *mut c_char) {
     if !p.is_null() {
         drop(unsafe { CString::from_raw(p) });
+    }
+}
+
+// Split the two writes at publication to exercise the interleavings without a scheduler.
+#[cfg(test)]
+mod publication_tests {
+    use super::*;
+
+    #[test]
+    fn overlapping_verdicts_publish_only_their_own_bytes() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        let dir = home.path();
+        // The former shared staging name might still belong to another writer.
+        let occupied = dir.join("policy.verdict.json.tmp");
+        std::fs::write(&occupied, b"pending")?;
+        let frame = stage_verdict(dir, "local", true, "")?;
+        write_verdict(dir, "server", false, "bad setting")?;
+        assert_eq!(verdict_for(dir, "server"), Some((false, "bad setting".into())));
+        assert_eq!(verdict_for(dir, "local"), None);
+        frame.persist(dir.join(VERDICT_FILE))?;
+        assert_eq!(verdict_for(dir, "local"), Some((true, String::new())));
+        assert_eq!(verdict_for(dir, "server"), None);
+        assert_eq!(std::fs::read(occupied)?, b"pending");
+        assert_eq!(std::fs::read_dir(dir)?.count(), 2);
+        Ok(())
+    }
+
+    #[test]
+    fn a_waiter_keeps_its_answer_across_unrelated_verdicts() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        let dir = home.path();
+        let mine = stamp(b"local");
+        let server = stamp(b"server");
+        let first = await_verdict(dir, &mine)?;
+        let second = await_verdict(dir, &mine)?;
+        let other = await_verdict(dir, &server)?;
+        assert_eq!(verdict_for(first.path(), &mine), None);
+        write_verdict(dir, &mine, true, "")?;
+        assert_eq!(verdict_for(other.path(), &mine), None);
+        write_verdict(dir, &server, false, "bad setting")?;
+        assert_eq!(verdict_for(dir, &mine), None);
+        assert_eq!(verdict_for(other.path(), &server), Some((false, "bad setting".into())));
+        assert_eq!(verdict_for(first.path(), &mine), Some((true, String::new())));
+        drop(first);
+        write_verdict(dir, &server, true, "")?;
+        assert_eq!(verdict_for(second.path(), &mine), Some((true, String::new())));
+        drop(second);
+        drop(other);
+        assert_eq!(std::fs::read_dir(dir)?.count(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn local_apply_wins_on_either_side_of_the_server_commit() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        let dir = home.path();
+        let path = dir.join(BUNDLE_FILE);
+        apply_bundle(dir, b"old")?;
+        let expected = stamp(b"old");
+
+        // A local apply finished during validation. The server must leave its file alone.
+        apply_bundle(dir, b"edit")?;
+        assert!(!publish_bundle(dir, Some(&expected), |_| panic!("replaced a local edit"))?);
+        assert_eq!(read(&path)?, b"edit");
+
+        // The local writer arrives after comparison, immediately before replacement. Its
+        // separate handle cannot acquire the publication lock until the server is done.
+        let other = std::fs::File::options().read(true).write(true).open(dir.join("policy.bundle.lock"))?;
+        assert!(publish_bundle(dir, Some(&stamp(b"edit")), |target| {
+            assert!(matches!(other.try_lock(), Err(std::fs::TryLockError::WouldBlock)));
+            std::fs::write(target, b"server")?;
+            Ok(())
+        })?);
+        other.try_lock()?;
+        drop(other);
+        apply_bundle(dir, b"final")?;
+        assert_eq!(read(&path)?, b"final");
+        Ok(())
     }
 }
 
