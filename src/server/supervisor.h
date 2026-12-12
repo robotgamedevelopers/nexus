@@ -414,8 +414,8 @@ public:
     // is written now. A field put back to the harness's default, which a settings line cannot say, ends the driver
     // at the next quiet point or before the next send. The replacement starts on the defaults.
     Output setOptions(std::string model, std::string effort, Millis now);
-    // The person set the session's account. A driver started under another retires when quiet or before the next send (an
-    // open turn runs to its end first), never counted as a failed start; the next starts under this account.
+    // A change of account lets the open turn finish. A changed login retires the driver at that boundary.
+    // Otherwise it retires when quiet or before the next send. The next driver starts under this account.
     Output setAccount(std::string account, Millis now, bool automatic = false,
                       const std::vector<std::string>* command = nullptr);
     // The person switched the session to another account, and the hub committed it (after setAccount, in the same
@@ -444,9 +444,9 @@ public:
     // its first send carrying a summary of the conversation so far (Config::summarize), with a notice. While not here,
     // no queued prompt is taken, no driver is started, and the AI shows down unless a turn runs on.
     Output setPlace(std::string cwd, bool here, Millis now);
-    // The session's limit changed (its AI's "limit", accounts::limitedFor): a driver started under the other one is
-    // ended quietly once no turn is open, like a change of place (an open turn runs to its end first); the next starts
-    // under this one.
+    // Tightening the limit stops a weaker driver's open turn and retires it as soon as the turn closes.
+    // Loosening lets the turn finish and waits for background work to settle or a deliverable prompt.
+    // A changed login or move off this machine waits only for the open turn.
     Output setLimited(bool limited, Millis now);
     // The timers and limits the policy gives now (policy/limits.h), for what is decided from here on: a deadline already
     // set keeps the value it was set with. Never an effect: nothing is written, started or ended by it.

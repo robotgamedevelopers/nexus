@@ -760,12 +760,15 @@ void testLogoutWaitsForWork() {
     Run r;
     r.begin();
     const auto account = r.image.drivers->supervisor(r.id)->driverAccount();
-    r.proc().out += driver::encode(driver::ChildAgents{1}).line;
+    r.proc().out += driver::encode(driver::ChildAgents{3, {"worker", ""}}).line;
     r.proc().out += driver::encode(driver::Busy{true}).line;
     r.proc().out += driver::encode(driver::Done{r.turn, driver::Outcome::Ok, {}, {}}).line;
     CHECK(r.image.serve());
     CHECK(r.image.drivers->supervisor(r.id)->phase() == Phase::Idle);
-    CHECK(!r.image.drivers->retireForSignOut(account).empty() && r.proc().inOpen);
+    const auto why = r.image.drivers->retireForSignOut(account);
+    CHECK(r.proc().inOpen && contains(why, "ada") && contains(why, "session " + std::to_string(r.id)));
+    CHECK(contains(why, "worker") && contains(why, "unnamed tasks: 2"));
+    CHECK(contains(why, "/stop") && contains(why, "/logout"));
     r.proc().out += driver::encode(driver::ChildAgents{0}).line;
     CHECK(r.image.serve());
     CHECK(!r.image.drivers->retireForSignOut(account).empty() && r.proc().inOpen);

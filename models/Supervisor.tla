@@ -381,15 +381,19 @@ Cleared(x) == (x.told.m # "" /\ x.setting.m = "") \/ (x.told.e # "" /\ x.setting
 Moved(x) == x.ddir # x.dir \/ ~x.here
 \* A driver started under another limit than the session's (Supervisor::retire's driverLimited_ check).
 OtherLimit(x) == x.dlim # x.lim
-\* Idle says no turn is open. A harness or its agents may still work. A reload alone waits for both,
-\* except on a move away, removal or a tighter limit. A send that needs the new driver cannot wait for busy to clear
-\* (RpcWake.tla: a host that wrote its wake stays busy until a send).
-WaitForQuiet(x) ==
-    /\ (x.agents \/ x.busy) /\ x.here /\ ~x.absent /\ ~(x.lim /\ ~x.dlim)
-    /\ x.waiting = <<>> /\ x.cont = 0
-RetireAll(C(_), L(_), x) ==
-    IF x.phase = "idle" /\ ~WaitForQuiet(x) /\ (x.drv # x.account \/ C(x) \/ Moved(x) \/ L(x) \/ x.absent)
+\* Ledger supplies held mail; each other waiting prompt and a continuation need a send.
+Deliverable(x, held) == x.cont # 0 \/ \E i \in 1..Len(x.waiting) : x.waiting[i] \notin held
+\* Idle says no turn is open. A reload waits for agents and harness work, except on a move away,
+\* login change, removal or tighter limit. A host that wrote a wake stays busy until a send (RpcWake).
+WaitForQuiet(x, changedLogin, held) ==
+    /\ (x.agents \/ x.busy) /\ x.here /\ ~changedLogin /\ ~x.absent /\ ~(x.lim /\ ~x.dlim)
+    /\ ~Deliverable(x, held)
+RetireChecked(C(_), L(_), x, changedLogin, held) ==
+    IF x.phase = "idle" /\ ~WaitForQuiet(x, changedLogin, held)
+       /\ (changedLogin \/ x.drv # x.account \/ C(x) \/ Moved(x) \/ L(x) \/ x.absent)
     THEN [QuietEnd(x) EXCEPT !.retiring = TRUE] ELSE x
+\* Ordinary traces have one login and no held mail. MCQuietReload varies both at the retirement boundary.
+RetireAll(C(_), L(_), x) == RetireChecked(C, L, x, FALSE, {})
 RetireWith(C(_), x) == RetireAll(C, OtherLimit, x)
 Retire(x) == RetireWith(Cleared, x)
 

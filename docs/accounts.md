@@ -420,7 +420,8 @@ AI's, shows one row: that email. It is display alone: `accounts.json` is not cha
 signs in, as above.
 
 To clear an existing nexus login, open the AI tab, type `/logout`
-in the AI's prompt, press **Enter**, and confirm. Finish or stop active work using that login and finish
+in the AI's prompt, press **Enter**, and confirm. If nexus lists active work using that login, wait for
+it to finish or type `/stop` in each listed tab, then retry `/logout`. Finish
 or cancel an in-progress sign-in first. nexus clears the credential only when this is the sole open conversation bound to it. Other account slots and the sign-in session in your browser are independent.
 Press **Enter** on the sign-in card to enroll that account again.
 

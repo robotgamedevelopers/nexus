@@ -433,6 +433,17 @@ endif()
 # Since 2026-12-01 every part of these five runs nightly (NIGHTLY: model-large, no time limit): the _rest parts
 # took 5 to 11 s at their quickest on a pull request's runners and up to 33 s on a busy one, and the per-commit model
 # jobs are sized for the busiest runner (.github/model-shards.txt). The walks against Supervisor.tla stay per commit.
+tlc_test(tlc_supervisor_quiet_reload MCQuietReload MCQuietReload.cfg pass)
+tlc_test(tlc_supervisor_witness_reload_away MCQuietReload witnesses/WSupReloadAway.cfg invariant
+         PROPERTY RetiresWhenDue)
+tlc_test(tlc_supervisor_witness_reload_login MCQuietReload witnesses/WSupReloadLogin.cfg invariant
+         PROPERTY RetiresWhenDue)
+tlc_test(tlc_supervisor_witness_reload_busy MCQuietReload witnesses/WSupReloadBusy.cfg invariant
+         PROPERTY RetiresWhenDue)
+tlc_test(tlc_supervisor_witness_reload_held MCQuietReload witnesses/WSupReloadHeld.cfg invariant
+         PROPERTY RetiresWhenDue)
+tlc_test(tlc_supervisor_witness_reload_pending MCQuietReload witnesses/WSupReloadPending.cfg invariant
+         PROPERTY RetiresWhenDue)
 tlc_test(tlc_supervisor MCSupervisor MCSupervisor.cfg pass WORKERS 8 NIGHTLY SPLIT Settles=SettlesOdd+SettlesEven)
 tlc_test(tlc_supervisor_switch MCSupervisor MCSupervisorSwitch.cfg pass WORKERS 4 NIGHTLY
     SPLIT Settles=SettlesOdd+SettlesEven TEMPORALCFG SupervisorSettles.cfg)

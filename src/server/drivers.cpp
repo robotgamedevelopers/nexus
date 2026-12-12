@@ -1608,13 +1608,30 @@ void Drivers::made(sync::SessionId id) {
 }
 
 std::string Drivers::retireForSignOut(const std::string& account) {
+    std::string blockers;
     for (const auto& [id, slot] : slots_) {
-        (void)id;
         const auto& sup = slot.sup;
         if ((sup.driverAccount() == account && sup.holdsWork()) ||
-                (sup.account() == account && !sup.state().waiting.empty()))
-            return "Finish or stop the work using " + account + ", then retry /logout.";
+                (sup.account() == account && !sup.state().waiting.empty())) {
+            if (!blockers.empty()) blockers += ", ";
+            const auto ai = aiOf(id);
+            if (!ai.empty()) blockers += ai + " ";
+            blockers += "(session " + std::to_string(id);
+            if (sup.driverAccount() == account) {
+                auto unnamed = sup.activeAgents() - (sup.state().openTurn != 0);
+                for (const auto& label : sup.childLabels()) {
+                    if (label.empty() || !unnamed) continue;
+                    blockers += ", " + label;
+                    --unnamed;
+                }
+                if (unnamed) blockers += ", unnamed tasks: " + std::to_string(unnamed);
+            }
+            blockers += ")";
+        }
     }
+    if (!blockers.empty())
+        return "Work using " + account + ": " + blockers +
+            ". Wait for it to finish or type /stop in each listed tab, then retry /logout.";
     const auto now = options_.clock();
     for (auto& [id, slot] : slots_)
         if (slot.sup.driverAccount() == account && slot.sup.phase() == Phase::Idle &&

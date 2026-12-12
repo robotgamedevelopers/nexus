@@ -1088,7 +1088,7 @@ void testActivity() {
 // A driver's protocol can be idle while its harness still has work. A reload alone must not kill it.
 // The two reports clear independently. No interrupted turn means no synthetic "please continue".
 void testReloadBetweenTurns() {
-    for (int change = 0; change < 4; ++change) {
+    for (int change = 0; change < 3; ++change) {
         Supervisor s = make();
         s.setOptions("opus", "high", kStart);
         s.prompt("work", kStart);
@@ -1098,8 +1098,7 @@ void testReloadBetweenTurns() {
         auto reload = [&](Millis at) {
             if (change == 0) return s.setOptions("", "", at);
             if (change == 1) return s.setPlace("/next", true, at);
-            if (change == 2) return s.setAccount("work", at);
-            return s.configure({"drv", "--account-email", "changed@example.test"}, "/w", "test", at);
+            return s.setAccount("work", at);
         };
         if (change % 2 == 0) CHECK(reload(kStart + 4).commands.empty());
         Output o = s.message(Done{1, Outcome::Ok, std::nullopt, std::nullopt}, kStart + 5);
@@ -1125,6 +1124,21 @@ void testReloadBetweenTurns() {
     CHECK(hasArgs(s.exited("ok", kStart + 6), {"--account", "next"}));
     o = s.message(Hello{1, "h"}, kStart + 7);
     CHECK(sends(o, 2, "results") && o.effects.empty());   // fresh send, no person entry
+
+    // A changed login cannot keep the previous identity around to take new work.
+    for (bool midTurn : {false, true}) {
+        Supervisor login = working("one");
+        login.message(ChildAgents{1}, kStart + 2);
+        login.message(Busy{true}, kStart + 3);
+        const Done done{1, Outcome::Ok, std::nullopt, std::nullopt};
+        if (!midTurn) login.message(done, kStart + 4);
+        o = login.configure({"drv", "--account-email", "changed@example.test"}, "/w", "test", kStart + 5);
+        if (midTurn) {
+            CHECK(o.commands.empty() && login.state().openTurn == 1);
+            o = login.message(done, kStart + 6);
+        }
+        CHECK(ended(login, o) && login.retiring() && login.state().waiting.empty());
+    }
 
     // A move to another machine cannot await a wake here. The driver may stay busy until it gets
     // a send, and this server cannot give it one. Finish an open turn, then close local input.
@@ -4652,6 +4666,22 @@ Supervisor present(const sync::Duty& duty, std::string& owed, std::vector<std::s
 
 void testComingBack() {
     const auto a = busMessage("nx-1-a", "one"), b = busMessage("nx-1-b", "two");
+    {
+        // Held mail needs no new driver until it can be delivered. A busy harness can keep working.
+        sync::Duty duty = sync::Duty::Off;
+        std::string owed;
+        Supervisor s = present(duty, owed);
+        s.presenceSeen(kStart + 2);
+        s.message(Busy{true}, kStart + 2);
+        s.bus(a, kStart + 3);
+        s.message(Settled{1, false}, kStart + 4);
+        s.message(doneOf(1), kStart + 5);
+        CHECK(s.setPlace("/next", true, kStart + 6).commands.empty());
+        CHECK(s.phase() == Phase::Idle && s.state().waiting == std::vector<std::string>{a});
+        duty = sync::Duty::On;
+        Output o = s.presenceSeen(kStart + 7);
+        CHECK(ended(s, o) && s.state().waiting == std::vector<std::string>{a});
+    }
     {
         // Available: another AI's message never goes into the running turn (AvailableNoSteer); it opens the next.
         sync::Duty duty = sync::Duty::Available;
