@@ -26,5 +26,7 @@ ReportRecovered == /\ Len(Recovered) = 4
                    /\ Recovered[Index].delivered
                    /\ Recovered[Index].audits = 1
                    /\ ~Recovered[Index].pending
+\* A cold adopt that loses a process must also replay its outstanding report.
+LostNotice == LostRecovered
 OneNotice == Observed[Index].notices = (IF committed THEN 1 ELSE 0)
 =============================================================================

@@ -886,9 +886,10 @@ Status JobManager::report_terminal(Entry& e, bool replay) {
     // A crash can split any two writes below. Replay recognizes an existing audit by job id
     // and the notice by the receipt in the same durable session record as its line.
     auto& row = e.record;
+    const bool lost = row.state == JobState::lost;
     const bool cancelled = row.state == JobState::cancelled;
     const auto kind = cancelled ? AuditKind::job_cancel : AuditKind::job_exit;
-    const char* outcome = cancelled ? "cancelled" : "exited";
+    const char* outcome = lost ? "lost" : (cancelled ? "cancelled" : "exited");
     const std::string subject = "job-" + std::to_string(row.id);
     bool logged = false;
     if (replay) {
@@ -902,14 +903,16 @@ Status JobManager::report_terminal(Entry& e, bool replay) {
     Status result;
     if (!logged) {
         Status s = audit_.record(kind, row.principal, subject, outcome,
-                                 cancelled ? "" : "code=" + std::to_string(row.exit_status.code));
+                                 (cancelled || lost) ? "" : "code=" + std::to_string(row.exit_status.code));
         if (!s.ok()) result = audit_gate::done_unrecorded(cancelled ? "job cancel" : "job exit", s);
     }
-    Status line = record_end_line(e, cancelled ? EndedOutcome::ended : EndedOutcome::finished_on_own);
+    const auto reason = lost ? EndedOutcome::driver_unknown
+                             : (cancelled ? EndedOutcome::ended : EndedOutcome::finished_on_own);
+    Status line = record_end_line(e, reason);
     if (!line.ok()) return audit_gate::first_failure(result, line);
 
     core::held::HeldInfo hi;
-    if (held_.get(row.held_id, hi).ok() && hi.record.state == core::held::State::exited &&
+    if (!lost && held_.get(row.held_id, hi).ok() && hi.record.state == core::held::State::exited &&
         !row.held_token.empty() && hi.record.token == row.held_token && hi.record.pid == row.pid) {
         result = audit_gate::first_failure(result, held_.retire(row.held_id));
     }
@@ -1024,11 +1027,11 @@ Status JobManager::adopt_swap() {
                 // Prior core restarted or process gone: terminate any surviving orphan child, mark lost, NEVER auto-restart.
                 if (e.record.pid > 1) terminate_orphan_job(e.record);
                 e.record.state = JobState::lost;
+                e.record.report_pending = true;
                 e.record.ended_unix = clock_.now_seconds();
                 Status ps = store_->upsert(e.record);
                 if (!ps.ok()) return ps;
-                note_audit(audit_.record(AuditKind::job_exit, e.record.principal, "job-" + std::to_string(e.record.id), "lost"));
-                note(record_end_line(e, EndedOutcome::driver_unknown));
+                note(report_terminal(e));
             } else {
                 Status ls = lend_into(e);
                 if (!ls.ok()) return ls;
@@ -1055,10 +1058,10 @@ Status JobManager::adopt_swap() {
                     note_audit(audit_.record(AuditKind::job_adopt, e.record.principal, "job-" + std::to_string(e.record.id), "ok"));
                 }
             }
-        } else if (rec.state == JobState::exited || rec.state == JobState::cancelled) {
+        } else if (rec.state == JobState::exited || rec.state == JobState::cancelled || rec.state == JobState::lost) {
             // A matching live exit can also belong to a row written before report_pending existed.
             core::held::HeldInfo hi;
-            if (!rec.report_pending && rec.held_id != 0 && held_.get(rec.held_id, hi).ok() &&
+            if (rec.state != JobState::lost && !rec.report_pending && rec.held_id != 0 && held_.get(rec.held_id, hi).ok() &&
                 hi.record.state == core::held::State::exited && !rec.held_token.empty() &&
                 hi.record.token == rec.held_token && hi.record.pid == rec.pid) {
                 e.record.report_pending = true;
