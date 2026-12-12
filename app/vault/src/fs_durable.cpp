@@ -224,7 +224,7 @@ Status durable_replace(const std::string& path, const void* data, std::size_t le
 #else
     const std::string tmp = path + ".tmp";
     if (auto f = maybe_fault(FsOp::open_temp, tmp); !f.ok()) return f;
-    ScopedFd fd(::open(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0600));
+    ScopedFd fd(::open(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, 0600));
     if (fd.fd < 0) {
         return Status::fail(ErrorCode::io_error, "cannot open temp file " + tmp, {}, {}, {},
                             "verify vault directory is writable and not a symlink", errno);
@@ -355,7 +355,7 @@ Status secure_read_file(const std::string& path, std::size_t max_bytes, SecretBy
     (void)require_mode_0600;
     return Status::success();
 #else
-    ScopedFd fd(::open(path.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC));
+    ScopedFd fd(::open(path.c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC));
     if (fd.fd < 0) {
         return Status::fail(errno == ENOENT ? ErrorCode::missing_key : ErrorCode::io_error,
                             "cannot open " + path, {}, {}, {}, "ensure file exists and is not a symlink", errno);

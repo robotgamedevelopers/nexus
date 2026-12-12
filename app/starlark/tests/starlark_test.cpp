@@ -5,6 +5,10 @@
 #include <chrono>
 #include <cstdio>
 #include <filesystem>
+#if !defined(_WIN32)
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
 #include <fstream>
 #include <string>
 #include <thread>
@@ -1552,6 +1556,40 @@ void test_c3_empty_dir_sentinel_and_concurrent_reload() {
     std::printf("[PASS] test_c3_empty_dir_sentinel_and_concurrent_reload\n");
 }
 
+
+void test_symlink_and_fifo_star_files_ignored_c3() {
+#if !defined(_WIN32)
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    const fs::path tmp =
+        fs::temp_directory_path(ec) / ("nexus_a13_nofollow_" + std::to_string(static_cast<long long>(::getpid())));
+    fs::remove_all(tmp, ec);
+    fs::create_directories(tmp / "game" / "tools", ec);
+    fs::create_directories(tmp / "prelude", ec);
+    const fs::path secret = tmp / "outside_secret.txt";
+    { std::ofstream f(secret, std::ios::binary); f << "SECRET_DO_NOT_READ_A13\n"; }
+    { std::ofstream f(tmp / "game" / "tools" / "ok.star", std::ios::binary); f << "def ok():\n    return 7\n"; }
+    CHECK(::symlink(secret.c_str(), (tmp / "game" / "tools" / "leak.star").c_str()) == 0);
+    CHECK(::mkfifo((tmp / "game" / "tools" / "hang.star").c_str(), 0600) == 0);
+    { std::ofstream f(tmp / "prelude" / "ok.star", std::ios::binary); f << "def p():\n    return 1\n"; }
+    CHECK(::symlink(secret.c_str(), (tmp / "prelude" / "leak.star").c_str()) == 0);
+    CHECK(::mkfifo((tmp / "prelude" / "hang.star").c_str(), 0600) == 0);
+
+    CapabilityHost cap_host;
+    StarlarkHost host(cap_host);
+    const auto rep1 = host.load_game_tree(tmp.string());
+    CHECK(rep1.ok);
+    CHECK(rep1.module_count == 1);
+    const auto c1 = host.call("game/tools/ok.star", "ok", "[]");
+    CHECK(c1.ok && c1.result_json == "7");
+    const auto rep2 = host.load_from_directory((tmp / "prelude").string());
+    CHECK(rep2.ok);
+    CHECK(rep2.module_count == 1);
+    fs::remove_all(tmp, ec);
+    std::printf("[PASS] test_symlink_and_fifo_star_files_ignored_c3\n");
+#endif
+}
+
 } // namespace
 
 int main() {
@@ -1572,6 +1610,7 @@ int main() {
     test_c1_stack_overflow_guards();
     test_game_tree_dotfiles_and_live_reload_c3();
     test_c3_empty_dir_sentinel_and_concurrent_reload();
+    test_symlink_and_fifo_star_files_ignored_c3();
     std::printf("ALL A13+S1 STARLARK TESTS PASSED\n");
     return 0;
 }

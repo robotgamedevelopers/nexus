@@ -4,7 +4,19 @@
 #include <chrono>
 #include <cstdio>
 #include <filesystem>
-#include <fstream>
+#include <cerrno>
+#if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
+#include <fcntl.h>
+#include <unistd.h>
+#endif
 #include <sys/stat.h>
 #include <sstream>
 
@@ -161,15 +173,65 @@ extern "C" void host_test_reset_trampoline(void* host_ctx) {
 }
 
 bool read_file_exact(const std::filesystem::path& path, std::string& out, std::string& err) {
-    std::ifstream ifs(path, std::ios::binary);
-    if (!ifs.is_open()) {
+    out.clear();
+#if !defined(_WIN32)
+    const int fd = ::open(path.c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+    if (fd < 0) {
+        err = "unable to open regular non-symlink file: " + path.string();
+        return false;
+    }
+    struct stat st {};
+    if (::fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
+        ::close(fd);
+        err = "refusing non-regular Starlark file: " + path.string();
+        return false;
+    }
+    char buf[8192];
+    for (;;) {
+        const ssize_t n = ::read(fd, buf, sizeof buf);
+        if (n > 0) {
+            out.append(buf, static_cast<std::size_t>(n));
+        } else if (n < 0 && errno == EINTR) {
+            continue;
+        } else if (n == 0) {
+            ::close(fd);
+            return true;
+        } else {
+            ::close(fd);
+            err = "failed to read Starlark file: " + path.string();
+            return false;
+        }
+    }
+#else
+    HANDLE h = ::CreateFileW(
+        path.wstring().c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+        OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+    if (h == INVALID_HANDLE_VALUE) {
         err = "unable to open file: " + path.string();
         return false;
     }
-    std::ostringstream ss;
-    ss << ifs.rdbuf();
-    out = ss.str();
+    BY_HANDLE_FILE_INFORMATION info{};
+    if (!::GetFileInformationByHandle(h, &info) ||
+        (info.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)) != 0 ||
+        ::GetFileType(h) != FILE_TYPE_DISK) {
+        ::CloseHandle(h);
+        err = "refusing non-regular or symlink Starlark file: " + path.string();
+        return false;
+    }
+    char buf[8192];
+    for (;;) {
+        DWORD got = 0;
+        if (!::ReadFile(h, buf, sizeof buf, &got, nullptr)) {
+            ::CloseHandle(h);
+            err = "failed to read Starlark file: " + path.string();
+            return false;
+        }
+        if (got == 0) break;
+        out.append(buf, got);
+    }
+    ::CloseHandle(h);
     return true;
+#endif
 }
 
 bool collect_modules_from_dirs(
@@ -201,7 +263,8 @@ bool collect_modules_from_dirs(
                 err = "failed reading directory " + dir + ": " + ec.message();
                 return false;
             }
-            if (!entry.is_regular_file(ec)) {
+            const auto fst = entry.symlink_status(ec);
+            if (ec || std::filesystem::is_symlink(fst) || !std::filesystem::is_regular_file(fst)) {
                 continue;
             }
             std::filesystem::path p = entry.path();
@@ -1049,7 +1112,7 @@ bool stat_file_meta(const std::filesystem::path& p, std::string& out_stamp) {
     return true;
 #else
     struct stat st {};
-    if (::stat(p.c_str(), &st) != 0) return false;
+    if (::lstat(p.c_str(), &st) != 0 || !S_ISREG(st.st_mode)) return false;
     out_stamp += std::to_string(static_cast<long long>(st.st_dev));
     out_stamp.push_back(':');
     out_stamp += std::to_string(static_cast<unsigned long long>(st.st_ino));
@@ -1097,7 +1160,8 @@ bool collect_game_tree_stat_stamp(
         if (!fs::exists(d, ec) || !fs::is_directory(d, ec)) continue;
         for (const auto& entry : fs::directory_iterator(d, ec)) {
             if (ec) break;
-            if (!entry.is_regular_file(ec)) continue;
+            const auto fst = entry.symlink_status(ec);
+            if (ec || fs::is_symlink(fst) || !fs::is_regular_file(fst)) continue;
             const std::string fname = entry.path().filename().string();
             if (fname.empty() || fname[0] == '.') continue;
             if (entry.path().extension() == ".star") {
@@ -1134,14 +1198,10 @@ bool read_game_tree_modules(
     out_modules.reserve(star_files.size());
     std::string digest_acc = "v1:";
     for (const auto& p : star_files) {
-        std::ifstream ifs(p, std::ios::binary);
-        if (!ifs) {
-            out_error = "failed to read Starlark file: " + p.string();
+        std::string content;
+        if (!read_file_exact(p, content, out_error)) {
             return false;
         }
-        std::string content(
-            (std::istreambuf_iterator<char>(ifs)),
-            std::istreambuf_iterator<char>());
         const fs::path rel = fs::relative(p, fs::path(repo_root), ec);
         const std::string rel_s = rel.generic_string();
         digest_acc += rel_s;
