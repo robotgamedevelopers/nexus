@@ -211,7 +211,7 @@
    :rows (
      ("pl-throttle" "A rate limit or an overload (after the vendor program's own retries) owes no automatic recovery: today a harness error is retried at 5 s, 30 s and 120 s. Built and parked on branch rowan/throttle-no-retry (driver code rate-limit, Supervisor.tla NoRecoveryForThrottle with witness WSupThrottleRecovers)")
      ("pl-muse-check" "The Muse health check opens a real Muse session (session/start) on its 30 s and 15 min timers and at a start, whether or not a session uses the account; making the check local conflicts with the locked rule that an AI that cannot run says so before any prompt, so it needs the owner's word, or a session probe run only on a change (a sign-in, the drivers file, check-ais)")
-     ("pl-muse-mint" "Muse mints a key (usage/refresh) at every turn start; read account/read and usage/read on a turn instead, and mint only at sign-in or after an auth failure")
+     ("pl-muse-mint" "Muse reads account/read and usage/read on a turn. After an auth failure, only the next sign-in mints a key.")
      ("pl-muse-grant" "The Muse check after sign-in retries up to 7 times in about 8 s, each a key mint; one attempt, or one retry after at least 30 s")
      ("pl-antigravity-sweep" "Harness model lists expire daily; /update makes the next session refresh across every harness")
      ("pl-one-login" "Codex, Grok, Muse and Antigravity run one vendor program per turn on the account's shared login, with no limit on how many at once; one exclusive lock per account where the vendor's design allows it")
@@ -233,7 +233,8 @@
   (:id "t-pl-throttle" :type :task :title "A rate limit or an overload (after the vendor program's own retries) owes no automatic recovery" :state :todo)
   (:id "t-pl-muse-check" :type :task :title "The Muse health check opens a real Muse session (session/start) on its 30 s and 15 min timers and" :state :done
    :evidence ("models/AIReadiness.tla ContactsOnEvents, witness WReadyTimedSession: tlc_ai_readiness_provider, tlc_ai_readiness_witness_timed_session, tlc_ai_readiness_trace_faulty_timed" "tests/server/ai_health_test.cpp providerChecks" "drivers/rpc/test_check.py test_a_check_reaches_the_provider_only_when_asked"))
-  (:id "t-pl-muse-mint" :type :task :title "Muse mints a key (usage/refresh) at every turn start; read account/read and usage/read on a turn" :state :todo)
+  (:id "t-pl-muse-mint" :type :task :title "Muse uses account/read and usage/read at turn start" :state :done
+   :evidence ("drivers/rpc/test_driver.py test_muse_turns_only_read_the_account_and_usage_cache, test_muse_account_refusals_end_the_driver_without_another_turn, test_out_of_credits_queries_the_usage_read_once" "drivers/rpc/test_muse_account.py test_turn_reads_an_optional_snapshot_only_after_link_verification"))
   (:id "t-pl-muse-grant" :type :task :title "The Muse check after sign-in retries up to 7 times in about 8 s, each a key mint; one attempt, or" :state :todo)
   (:id "t-pl-antigravity-sweep" :type :task :title "Antigravity reuses model-effort discovery across sessions for 24 hours" :state :done
    :evidence ("drivers/rpc/test_refresh_catalog.py test_effort_discovery_is_daily_per_account_and_manual_refresh_bypasses_it; docs/harness-updates.md"))

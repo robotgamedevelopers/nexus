@@ -2638,7 +2638,7 @@ async def muse(rpc, turn):
     await rpc.notify("initialized", {})
     first = await refresh_choices(rpc, "muse", turn.account)
     turn.model = turn.model or first
-    turn.credential(await turn.provider.subscription_tier(rpc, lambda usage: muse_quota(turn, usage)))
+    turn.credential(await turn.provider.turn_tier(rpc, lambda usage: muse_quota(turn, usage)))
     # promptUnmatched: an action no rule allows comes to the driver as approval/request, which allows once only a tool
     # the driver serves this session and rejects every other (Rpc.read, project_tools.muse_choice). The served tools
     # are the only ones: the empty preset and toolset leave Muse no built-in tool. Under denyUnmatched the policy
@@ -2716,8 +2716,14 @@ async def muse_turn(rpc, turn, tid, *, steer=True):
                 turn.block(item["text"])
         if method == "turn/completed" and params["turnId"] == tid:
             await turn.steered_end(rpc)
-            if params["terminal"] == "failed" and turn_quota("muse", params.get("error")):
-                raise usage_limit(quota_reset("muse", params.get("error")))
+            if params["terminal"] == "failed":
+                error = params.get("error")
+                # MSP TurnError.kind explicitly asks for sign-in, including when the
+                # subscription needs attention. Its retryable flag cannot supply that login.
+                if isinstance(error, dict) and error.get("kind") == "authRequired":
+                    raise Failure("Muse requires a new sign-in.", "no-credential", revoked=True)
+                if turn_quota("muse", error):
+                    raise usage_limit(quota_reset("muse", error))
             if params["terminal"] != "completed":
                 raise Failure("Muse did not complete the turn.")
             return
