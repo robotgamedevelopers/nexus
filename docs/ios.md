@@ -58,15 +58,21 @@ code. The macOS window uses the system's `/usr/bin/ssh` and the person's own ssh
   unless `--ssh-port N` at launch names another (a test's own sshd, say).
 - **The device's key.** The app makes an ECDSA P-256 key on first use and keeps it in the Keychain, this device only
   (`kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`, never synchronizable: `src/link/keychain_store.h`), so it is in
-  no iCloud Keychain and no backup another device can restore; it never leaves the device. AfterFirstUnlock, not
-  WhenUnlocked, because the link dials again by itself and may do so while the device is locked; the key file it
-  replaces had the same protection class. A key an older build kept in the client home (`ssh-key`, 0600) is moved
-  into the Keychain at the next connection, the same key, so no server has to take a new line: read, added, read back
-  and matched by its public line, and only then the file removed; a move cut short leaves the file until the
-  Keychain's copy matched (`src/link/device_key_store.h`, `models/DeviceKeyMigration.tla`). A Keychain that cannot be
-  read is an error in the link's line, never a reason to make a new key. Its public line is in the app's Documents
-  (`nexus-ssh-key.pub`, shown by the Files app and a Mac's Finder), and in the window's message when the server does not
-  take it.
+  no iCloud Keychain, and no backup made after it is in the Keychain carries it to another device. A backup made
+  before the move still holds the old key file, and so the same key; an iCloud backup is not end-to-end encrypted
+  unless Advanced Data Protection is on. Rotating the key (a new one, its line given to the servers, the old one
+  removed) would close that, and is a possible later step. A Keychain item outlives the app: deleted and installed
+  again, the app finds the same key, which the servers still trust. AfterFirstUnlock, not WhenUnlocked, because the
+  link dials again by itself and may do so in the seconds after the app goes to the background, when the device may
+  already be locked (the app declares no background modes, so it is not woken later); the key file it replaces had
+  the same protection class. A key an older build kept in the client home (`ssh-key`, 0600) is moved into the Keychain
+  at the next connection, the same key, so no server has to take a new line: read, added, read back and matched by its
+  public line, and only then the file removed; a move cut short leaves the file until the Keychain's copy matched
+  (`src/link/device_key_store.h`, `models/DeviceKeyMigration.tla`). A Keychain that cannot be read is an error in the
+  link's line, never a reason to make a new key. If the Keychain and the old file hold different keys, the link says
+  so and removes neither; deleting the app removes the file (the Keychain item stays), and the Keychain's key is the
+  one used from then on. Its public line is in the app's Documents (`nexus-ssh-key.pub`, shown by the Files app and a
+  Mac's Finder), and in the window's message when the server does not take it.
 - **On the server's machine** the line goes into `~/.ssh/authorized_keys` behind `tools/nexus-ios-gate`, installed in
   `~/.local/bin`, so that the key runs `nexus-server new` and `nexus-server history-page` and nothing else:
 

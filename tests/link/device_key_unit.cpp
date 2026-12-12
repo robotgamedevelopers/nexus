@@ -50,6 +50,7 @@ public:
     std::optional<std::string> item;
     bool up = true;          // false: locked, every call fails
     bool lossy = false;      // add says yes and keeps nothing
+    bool refuses = false;    // add fails (a Keychain error), the store still readable
     int adds = 0;
     Stored read(std::string* value, std::string* why) override {
         steps_.step();
@@ -64,8 +65,8 @@ public:
     bool add(const std::string& value, std::string* why) override {
         steps_.step();
         ++adds;
-        if (!up || item) {
-            *why = up ? "an item is already there" : "locked";
+        if (!up || item || refuses) {
+            *why = !up ? "locked" : item ? "an item is already there" : "refused";
             return false;
         }
         if (!lossy) item = value;
@@ -291,6 +292,24 @@ void a_store_that_cannot_be_read_fails_loud_and_never_makes_a_key() {
     }
 }
 
+// The store can be read but will not take the key (a Keychain error on the add): the pass fails, and the old file is
+// neither removed nor touched, so the key the servers know is kept; the next pass moves it.
+void a_failed_add_leaves_the_file() {
+    World w;
+    w.file.bytes = "key-1";
+    w.store.refuses = true;
+    KeptKey k;
+    std::string why;
+    CHECK(w.pass(&k, &why) == false);
+    CHECK(why.find("cannot keep the device's ssh key in the Keychain: refused") != std::string::npos);
+    CHECK(why.find("old key file is kept") != std::string::npos);
+    CHECK(w.file.bytes == "key-1" && w.file.removes == 0);
+    CHECK(!w.store.item && w.crypto.made == 0);
+    w.store.refuses = false;
+    CHECK(w.pass(&k, &why) == true);
+    CHECK(k.privatePem == "key-1" && w.store.item == "key-1" && !w.file.bytes);
+}
+
 // The store says it kept the key and then does not give it back, or gives back another, or holds another than the
 // file's: the file stays.
 void the_file_stays_until_the_store_gives_its_key_back() {
@@ -447,6 +466,7 @@ int main(int argc, char** argv) {
     a_move_cut_short_at_any_step_keeps_the_key();
     a_fresh_install_cut_short_makes_one_key_that_stays();
     a_store_that_cannot_be_read_fails_loud_and_never_makes_a_key();
+    a_failed_add_leaves_the_file();
     the_file_stays_until_the_store_gives_its_key_back();
     a_file_that_cannot_be_read_or_parsed_fails_loud();
     a_file_that_will_not_go_is_tried_again();
