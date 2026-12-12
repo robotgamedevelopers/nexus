@@ -432,7 +432,19 @@ Status ForgeClient::list_prs(const CallerIdentity& caller, const RepoRef& repo, 
 }
 
 bool check_not_verified(const std::string& check_name) {
+    if (check_name.find("${{") != std::string::npos) return true;
     return !check_name.empty() && check_name.back() == ')' && check_name.find(" (not verified: ") != std::string::npos;
+}
+
+const std::vector<std::string>& nexus_v2_verdict_checks() {
+    static const std::vector<std::string> names = {
+        "app-bus-everywhere",       "app-cutover-everywhere",  "app-drivers-everywhere",  "app-edges-everywhere",
+        "app-everywhere",           "app-migration-everywhere", "app-security-everywhere", "app-starlark-everywhere",
+        "app-store-everywhere",     "app-sync-everywhere",     "app-ui-kit-everywhere",   "app-vault-everywhere",
+        "app-window-everywhere",    "ci-everywhere",           "core-everywhere",         "game-everywhere",
+        "game-fleet-everywhere",    "game-sprint-everywhere",  "game-views-everywhere",   "v2-unified-everywhere",
+    };
+    return names;
 }
 
 Status ForgeClient::ci_status(const CallerIdentity& caller, const RepoRef& repo, const std::string& head_sha40,
@@ -493,9 +505,12 @@ Status ForgeClient::ci_status(const CallerIdentity& caller, const RepoRef& repo,
                 any_pending = true;
             } else if (chk.conclusion != "success" && chk.conclusion != "neutral" && chk.conclusion != "skipped") {
                 any_failed = true;
+            } else if (chk.conclusion == "skipped") {
+                // Skipped is no verdict: it neither fails the commit nor passes it. So is a skipped raw-named check (a
+                // verdict job skipped in a superseded run): a workflow's absent verdict is caught by required_checks.
             } else if (check_not_verified(chk.name)) {
-                // An -everywhere check whose legs did not all finish (.github/everywhere.py): green, but no verdict on
-                // the code. Never read as passed: it is to be run again.
+                // An -everywhere check whose legs did not all finish (.github/everywhere.py), or a raw job name never
+                // evaluated: green, but no verdict on the code. Never read as passed: it is to be run again.
                 any_unverified = true;
             } else {
                 any_passed = true;
@@ -559,6 +574,13 @@ Status ForgeClient::merge_pr(const CallerIdentity& caller, const MergePrRequest&
         return Status{Code::busy, 0, "forge merge_pr: head SHA moved since review (" + live.head_sha + ")"};
     }
 
+    if (req.require_ci_green && req.required_checks.empty()) {
+        (void)audit_.record(AuditKind::capability_refused, caller.principal,
+                      "forge:pr#" + std::to_string(req.pr_number), "refused", "no required check named");
+        return Status{Code::invalid, 0,
+                      "forge merge_pr: green CI needs each workflow's verdict check named (required_checks): a "
+                      "workflow whose run has no jobs yet has no check to read"};
+    }
     if (req.require_ci_green || !req.required_checks.empty()) {
         CiStatusReport ci;
         Status cs = ci_status(caller, req.repo, req.expected_head_sha, ci);
@@ -570,7 +592,8 @@ Status ForgeClient::merge_pr(const CallerIdentity& caller, const MergePrRequest&
             return Status{Code::invalid, 0,
                           ci.overall_state == "not_verified"
                               ? "forge merge_pr: CI is not verified at " + req.expected_head_sha +
-                                    " (a check's legs did not all finish): run it again"
+                                    " (a check's legs did not all finish, or its name was never evaluated): run it "
+                                    "again"
                               : "forge merge_pr: CI is not green at " + req.expected_head_sha};
         }
         for (const std::string& req_name : req.required_checks) {

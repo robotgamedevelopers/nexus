@@ -339,5 +339,122 @@ class Main(unittest.TestCase):
         self.assertIn("| app-ui-kit (windows-msvc) | timed out (limit 2m) | optional |", md)
 
 
+def workflow_verdicts(text):
+    """The verdict checks a workflow gives on a pull request, by the literal name prefix of each verdict job (the job
+    that needs only an -legs job; its name is that prefix and then a ${{ }} title), and what is wrong with it: a verdict
+    whose -legs job judges under another name; a pull_request trigger filtered by paths, paths-ignore, branches,
+    branches-ignore or types (the verdict would be required on pull requests it never runs for, blocking them forever);
+    a workflow that runs on every pull request and gives no verdict (a run with no jobs yet would read as green)."""
+    on = re.search(r"^on:\n((?:[ #].*\n|\n)*)", text, re.M)
+    pr = None
+    if on is not None:
+        m = re.search(r"^  pull_request:[ \t]*\n((?:    .*\n|\n)*)", on.group(1) + "\n", re.M)
+        pr = m.group(1) if m else None
+    jobs_at = re.search(r"^jobs:\n", text, re.M)
+    jobs = {}
+    if jobs_at:
+        parts = re.split(r"^  ([A-Za-z0-9_-]+):[ \t]*\n", text[jobs_at.end():], flags=re.M)
+        jobs = dict(zip(parts[1::2], parts[2::2]))
+    verdicts, problems = [], []
+    for job_id, body in jobs.items():
+        needs = re.search(r"^    needs: \[([A-Za-z0-9_-]+-everywhere-legs)\]$", body, re.M)
+        if needs is None:
+            continue
+        name = re.search(r"^    name: (?:>-\n\s+)?(.*)$", body, re.M)
+        prefix = name.group(1).split("${{")[0].strip() if name else ""
+        legs = jobs.get(needs.group(1), "")
+        judged = re.search(r"everywhere\.py (\S+) ", legs)
+        if not prefix.endswith("-everywhere"):
+            problems.append(f"verdict job {job_id} is named {prefix!r}, not an -everywhere check")
+        if judged is None or judged.group(1) != prefix:
+            problems.append(f"verdict job {job_id} is named {prefix!r} but {needs.group(1)} judges "
+                            f"{judged.group(1) if judged else 'nothing'!r}")
+        verdicts.append(prefix)
+    if pr is not None:
+        filters = re.findall(r"^    (paths|paths-ignore|branches|branches-ignore|types):", pr, re.M)
+        if verdicts and filters:
+            problems.append(f"pull_request is filtered by {', '.join(filters)}: its verdict would block every pull "
+                            "request it does not run for")
+        if not filters and jobs and not verdicts:
+            problems.append("runs on every pull request but gives no -everywhere verdict")
+    if verdicts and pr is None:
+        problems.append("has a verdict but does not run on pull requests")
+    return verdicts, problems
+
+
+def forge_verdicts(root):
+    body = re.search(r"nexus_v2_verdict_checks\(\) \{(.*?)\n\}",
+                     read(os.path.join(root, "app", "edges", "forge.cpp")), re.S)
+    return re.findall(r'"([^"]+)"', body.group(1)) if body else None
+
+
+PLANTED_EDGES = """name: app-edges
+on:
+  push:
+    branches: [v2, main]
+  pull_request:
+  workflow_dispatch:
+jobs:
+  linux:
+    name: app-edges (linux)
+    runs-on: [self-hosted]
+  app-edges-everywhere-legs:
+    name: app-edges-everywhere-legs
+    needs: [linux]
+    steps:
+      - run: python3 -I .github/everywhere.py app-edges-everywhere 2m
+  app-edges-everywhere:
+    name: >-
+      app-edges-everywhere${{ needs.app-edges-everywhere-legs.outputs.marker }}
+    needs: [app-edges-everywhere-legs]
+"""
+
+
+class VerdictNames(unittest.TestCase):
+    """app/edges' merge_pr requires each workflow's verdict check by name (nexus_v2_verdict_checks in
+    app/edges/forge.cpp). The list must be exactly the verdict jobs' own names, every workflow that runs on every pull
+    request must give one, and none may be filtered to some pull requests."""
+
+    def test_planted_workflow_is_read(self):
+        self.assertEqual(workflow_verdicts(PLANTED_EDGES), (["app-edges-everywhere"], []))
+
+    def test_renamed_verdict_job_is_red(self):
+        v, problems = workflow_verdicts(PLANTED_EDGES.replace(
+            "      app-edges-everywhere${{", "      app-edges-verdict${{"))
+        self.assertEqual(v, ["app-edges-verdict"])
+        self.assertTrue(problems)
+        self.assertNotEqual(sorted(v), ["app-edges-everywhere"])
+
+    def test_filtered_pull_request_is_red(self):
+        for planted in ("  pull_request:\n    paths:\n      - app/**\n",
+                        "  pull_request:\n    paths-ignore:\n      - docs/**\n",
+                        "  pull_request:\n    branches: [v2]\n",
+                        "  pull_request:\n    types: [closed]\n"):
+            _, problems = workflow_verdicts(PLANTED_EDGES.replace("  pull_request:\n", planted))
+            self.assertTrue(any("filtered" in p for p in problems), planted)
+
+    def test_pull_request_workflow_without_verdict_is_red(self):
+        cut = PLANTED_EDGES[:PLANTED_EDGES.index("  app-edges-everywhere-legs:")]
+        _, problems = workflow_verdicts(cut)
+        self.assertTrue(any("no -everywhere verdict" in p for p in problems))
+
+    def test_forge_list_matches_workflows(self):
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        if not os.path.exists(os.path.join(root, "app", "edges", "forge.cpp")):
+            self.skipTest("no app/edges on this branch")
+        listed = forge_verdicts(root)
+        self.assertIsNotNone(listed, "nexus_v2_verdict_checks not found in app/edges/forge.cpp")
+        wf_dir = os.path.join(root, ".github", "workflows")
+        wanted, problems = [], []
+        for f in sorted(os.listdir(wf_dir)):
+            if f.endswith((".yml", ".yaml")):
+                v, p = workflow_verdicts(read(os.path.join(wf_dir, f)))
+                wanted += v
+                problems += [f"{f}: {x}" for x in p]
+        self.assertEqual(problems, [])
+        self.assertTrue(wanted)
+        self.assertEqual(sorted(listed), sorted(wanted))
+        self.assertEqual(len(listed), len(set(listed)))
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
