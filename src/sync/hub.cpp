@@ -863,7 +863,7 @@ std::string primaryReceipt(SessionId id) {
     return "nexus:primary:" + std::to_string(id);
 }
 
-// How long a message has waited, in milliseconds, as nexus_bus_status says it: "40s", "18m", "2h 5m".
+// Elapsed milliseconds as nexus_bus_status says them: "40s", "18m", "2h 5m".
 std::string busAge(std::uint64_t ms) {
     const std::uint64_t s = ms / 1000;
     if (s < 60) return std::to_string(s) + "s";
@@ -1349,6 +1349,9 @@ std::vector<Hub::FriendStatus> Hub::friends(bool withPrimary) const {
                         if (!fallbackCredits) f.leastLeft = 0;
                         continue;
                     }
+                    // Account and model windows arrive independently. A roster query never refreshes them.
+                    f.credits.back() += now >= sample.observedMs
+                        ? " (read " + busAge(now - sample.observedMs) + " ago)" : " (age unknown)";
                     if (!model.empty() && (f.model.empty() || !containsInsensitive(f.model, model))) continue;
                     if (fallbackCredits) continue;
                     const unsigned left = 100 - std::min(sample.percent, 100u);
