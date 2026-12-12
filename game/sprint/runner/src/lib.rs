@@ -141,9 +141,122 @@ impl HostExtra {
     }
 }
 
+
+const MAX_VALUE_DEPTH: usize = 64;
+const MAX_VALUE_NODES: usize = 65_536;
+const MAX_VALUE_BYTES: usize = 16 * 1024 * 1024;
+
+fn check_value_budget<'v>(
+    root: Value<'v>,
+    heap: Option<starlark::values::Heap<'v>>,
+    ctx: &str,
+) -> anyhow::Result<()> {
+    let mut stack: Vec<(Value<'v>, usize)> = vec![(root, 0)];
+    let mut nodes_left = MAX_VALUE_NODES;
+    let mut bytes_left = MAX_VALUE_BYTES;
+    while let Some((val, depth)) = stack.pop() {
+        if depth > MAX_VALUE_DEPTH {
+            anyhow::bail!("{ctx}: maximum nesting depth ({MAX_VALUE_DEPTH}) exceeded");
+        }
+        if nodes_left == 0 {
+            anyhow::bail!("{ctx}: value exceeds maximum serialized node budget ({MAX_VALUE_NODES})");
+        }
+        nodes_left -= 1;
+        if let Some(st) = val.unpack_str() {
+            if st.len() > bytes_left {
+                anyhow::bail!("{ctx}: value exceeds maximum serialized byte budget ({MAX_VALUE_BYTES})");
+            }
+            bytes_left -= st.len();
+            continue;
+        }
+        if let Some(list) = starlark::values::list::ListRef::from_value(val) {
+            for item in list.iter() {
+                stack.push((item, depth + 1));
+            }
+        } else if let Some(tuple) = starlark::values::tuple::TupleRef::from_value(val) {
+            for item in tuple.iter() {
+                stack.push((item, depth + 1));
+            }
+        } else if let Some(dict) = starlark::values::dict::DictRef::from_value(val) {
+            for (k, v) in dict.iter() {
+                stack.push((k, depth + 1));
+                stack.push((v, depth + 1));
+            }
+        } else if let Some(st) = starlark::values::structs::StructRef::from_value(val) {
+            for (k, v) in st.iter() {
+                if k.as_str().len() > bytes_left {
+                    anyhow::bail!("{ctx}: value exceeds maximum serialized byte budget ({MAX_VALUE_BYTES})");
+                }
+                bytes_left -= k.as_str().len();
+                stack.push((v, depth + 1));
+            }
+        } else if let Some(rec) = starlark::values::record::Record::from_value(val) {
+            for (k, v) in rec.iter() {
+                if k.len() > bytes_left {
+                    anyhow::bail!("{ctx}: value exceeds maximum serialized byte budget ({MAX_VALUE_BYTES})");
+                }
+                bytes_left -= k.len();
+                stack.push((v, depth + 1));
+            }
+        } else if let Some(h) = heap {
+            if val.get_type() == "set" {
+                if let Ok(iter) = val.iterate(h) {
+                    for item in iter {
+                        stack.push((item, depth + 1));
+                    }
+                }
+            } else if val.get_type() == "enum" {
+                if let Ok(Some(inner)) = val.get_attr("value", h) {
+                    stack.push((inner, depth + 1));
+                }
+            } else if val.get_type() == "namespace" {
+                for k in val.dir_attr() {
+                    if let Ok(Some(v)) = val.get_attr(&k, h) {
+                        stack.push((v, depth + 1));
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+struct LimitedWriter<'a>(&'a mut Vec<u8>);
+impl std::io::Write for LimitedWriter<'_> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        if self.0.len().saturating_add(buf.len()) > MAX_VALUE_BYTES {
+            return Err(std::io::Error::other(format!(
+                "serialized JSON exceeds maximum byte budget ({MAX_VALUE_BYTES})"
+            )));
+        }
+        self.0.extend_from_slice(buf);
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[starlark_module]
+fn register_safe_str_repr(globals: &mut GlobalsBuilder) {
+    fn str<'v>(#[starlark(require = pos)] a: Value<'v>, eval: &mut Evaluator<'v, '_, '_>) -> starlark::Result<String> {
+        if let Some(s) = a.unpack_str() {
+            return Ok(s.to_owned());
+        }
+        check_value_budget(a, Some(eval.heap()), "str").map_err(starlark::Error::new_other)?;
+        Ok(a.to_str())
+    }
+
+    fn repr<'v>(#[starlark(require = pos)] a: Value<'v>, eval: &mut Evaluator<'v, '_, '_>) -> starlark::Result<String> {
+        check_value_budget(a, Some(eval.heap()), "repr").map_err(starlark::Error::new_other)?;
+        Ok(a.to_repr())
+    }
+}
+
 fn to_json(v: Value<'_>) -> anyhow::Result<JsonValue> {
+    check_value_budget(v, None, "sprint to_json")?;
     let mut buf = Vec::new();
-    serde_json::to_writer(&mut buf, &v)?;
+    serde_json::to_writer(LimitedWriter(&mut buf), &v)?;
     Ok(serde_json::from_slice(&buf)?)
 }
 
@@ -504,6 +617,7 @@ fn nexus_builtins(builder: &mut GlobalsBuilder) {
 fn sprint_globals() -> Globals {
     GlobalsBuilder::extended_by(&[LibraryExtension::StructType, LibraryExtension::RecordType])
         .with(nexus_builtins)
+        .with(register_safe_str_repr)
         .build()
 }
 
@@ -1148,6 +1262,36 @@ pub unsafe extern "C" fn nexus_sprint_eval_adhoc(
         Err(_) => {
             let msg = b"panic in nexus_sprint_eval_adhoc";
             unsafe { cb(out_ctx, 0, msg.as_ptr() as *const c_char, msg.len()) };
+        }
+    }
+}
+
+#[cfg(test)]
+mod dos_tests {
+    use super::*;
+
+    #[test]
+    fn dos_dag_deep_nesting_and_string_amplification_blocked() {
+        let globals = sprint_globals();
+        for (name, expr) in [
+            ("dag_return", "def f():\n    x = [1, 1]\n    for _ in range(30):\n        x = [x, x]\n    return x\nf()"),
+            ("deep_return", "def f():\n    x = []\n    for _ in range(500):\n        x = [x]\n    return x\nf()"),
+            ("dag_str", "def f():\n    x = [1, 1]\n    for _ in range(30):\n        x = [x, x]\n    return str(x)\nf()"),
+            ("str_amp", "def f():\n    s = 'A' * 100000\n    return [s] * 300\nf()"),
+        ] {
+            let ast = AstModule::parse("dos.star", expr.to_owned(), &Dialect::Standard).unwrap();
+            let res: Result<JsonValue> = Module::with_temp_heap(|m| {
+                let mut eval = Evaluator::new(&m);
+                bounded(&mut eval)?;
+                let v = eval.eval_module(ast, &globals).map_err(|e| anyhow!("{e}"))?;
+                to_json(v)
+            });
+            let err = res.expect_err(&format!("{name} must be rejected"));
+            let msg = format!("{err}");
+            assert!(
+                msg.contains("depth") || msg.contains("budget"),
+                "{name}: expected depth/budget error, got: {msg}"
+            );
         }
     }
 }
