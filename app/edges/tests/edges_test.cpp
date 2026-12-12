@@ -2394,6 +2394,30 @@ void edges_security_arg_injection_and_path_hardening(const std::string& git_bin,
         CHECK_REFUSED(git.remove_worktree(emma, "relative/repo", base + "/wt"), Code::invalid);
         CHECK_REFUSED(git.create_worktree(emma, base + "/repo", base + "/../wt", "b1", "HEAD", {}), Code::invalid);
         CHECK_REFUSED(git.create_worktree(emma, base + "/../repo", base + "/wt", "b1", "HEAD", {}), Code::invalid);
+
+        // Authority confusion (?, #, \ before @) must not bypass allowed_hosts in bundle_uri or remote_url.
+        for (const char* tricky : {
+                 "https://evil.example?@github.com/bundle.git",
+                 "https://evil.example#@github.com/bundle.git",
+                 "https://evil.example\\@github.com/bundle.git",
+             }) {
+            CloneRequest bad_q;
+            bad_q.remote_url = base + "/origin.git";
+            bad_q.repo = RepoRef{"robotgamedevelopers", "demo"};
+            bad_q.dest_dir = base + "/q_dest";
+            bad_q.bundle_uri = tricky;
+            CloneResult out;
+            const Status st = git.clone(emma, bad_q, out);
+            CHECK(st.code == Code::invalid);
+            CHECK(st.what.find("bundle_uri") != std::string::npos);
+        }
+        {
+            CloneRequest bad_r;
+            bad_r.remote_url = "https://evil.example?@github.com/robotgamedevelopers/demo.git";
+            bad_r.dest_dir = base + "/r_dest";
+            CloneResult out;
+            CHECK_REFUSED(git.clone(emma, bad_r, out), Code::invalid);
+        }
     }
 
     // 3. PlaysRunner::run() refuses run_id containing '/' so inventory paths cannot escape scratch_dir.
@@ -2405,6 +2429,8 @@ void edges_security_arg_injection_and_path_hardening(const std::string& git_bin,
         PlaySpec spec{"nested/escape", emma, base + "/playrepo", "plays/site.yml", {h1},
                       {}, {"vision"}, true, true, base + "/scratch", 120};
         PlayRunResult res;
+        CHECK_REFUSED(runner.run(spec, res), Code::invalid);
+        spec.run_id = ".";
         CHECK_REFUSED(runner.run(spec, res), Code::invalid);
     }
     fs::remove_all(base);

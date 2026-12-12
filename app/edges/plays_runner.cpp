@@ -151,7 +151,7 @@ const PlayRunResult* PlaysRunner::find_run(const std::string& run_id) const {
 
 Status PlaysRunner::run(const PlaySpec& spec, PlayRunResult& out) {
     out = PlayRunResult{};
-    if (spec.run_id.empty() || !is_safe_git_ref(spec.run_id) ||
+    if (spec.run_id.empty() || spec.run_id == "." || spec.run_id == ".." || !is_safe_git_ref(spec.run_id) ||
         spec.run_id.find('/') != std::string::npos || spec.run_id.find('\\') != std::string::npos ||
         !is_absolute_executable_path(cfg_.ansible_playbook_bin) ||
         !is_absolute_executable_path(cfg_.pinned_ssh_bin) ||

@@ -183,6 +183,7 @@ bool split_remote_url(const std::string& url, std::string& host, std::string& pa
         const std::size_t slash = url.find('/', scheme_end);
         if (slash == std::string::npos) return false;
         authority = url.substr(scheme_end, slash - scheme_end);
+        if (authority.find_first_of("?#\\") != std::string::npos) return false;
         path = url.substr(slash + 1);
         const std::size_t at = authority.rfind('@');
         if (at != std::string::npos) authority.erase(0, at + 1);
@@ -200,7 +201,7 @@ bool split_remote_url(const std::string& url, std::string& host, std::string& pa
         const std::size_t colon = url.find(':');
         if (colon == std::string::npos) return false;
         authority = url.substr(0, colon);
-        if (authority.find('/') != std::string::npos) return false;
+        if (authority.find_first_of("/?#\\") != std::string::npos) return false;
         path = url.substr(colon + 1);
         const std::size_t at = authority.rfind('@');
         if (at != std::string::npos) authority.erase(0, at + 1);
