@@ -394,7 +394,8 @@ Status stage_all_into_a2_store(const V1World& world,
     std::uint32_t next_hidden_uid = 451;
     for (std::size_t i = 0; i < world.registry.ais.size(); ++i) {
         const V1Ai& ai = world.registry.ais[i];
-        const bool is_admin_seat = (i == 0 && ai.admin) || (i == 0 && world.registry.ais.size() == 1 && ai.admin);
+        // Preserve admin seat regardless of position in registry.ais (fable-whole.md M30).
+        const bool is_admin_seat = ai.admin;
         AdditiveRecordBuilder b(v10);
         b.add_str(ai.name).add_str(ai.preferred)
          .add_u64(ai.limit ? 1u : 0u).add_u64(ai.admin ? 1u : 0u).add_u64(ai.retire_at_idle ? 1u : 0u)
@@ -768,9 +769,9 @@ Status stage_secrets_into_a3_vault(const V1World& world,
 
     Status st = ensure_seat("server", "server", /*is_admin=*/true, /*is_server=*/true);
     if (!st.ok()) return st;
-    for (std::size_t i = 0; i < world.registry.ais.size(); ++i) {
-        const V1Ai& ai = world.registry.ais[i];
-        st = ensure_seat(ai.name, ai.name, /*is_admin=*/(i == 0 && ai.admin), /*is_server=*/false);
+    for (const V1Ai& ai : world.registry.ais) {
+        // Preserve admin seat in A3 Vault regardless of position in registry.ais (fable-whole.md M30).
+        st = ensure_seat(ai.name, ai.name, /*is_admin=*/ai.admin, /*is_server=*/false);
         if (!st.ok()) return st;
     }
 
@@ -989,7 +990,7 @@ Status verify_v2_stores_equivalence(const V1World& expected, const HandoverOptio
     }
     {
         A2BusStoreBackend bus_backend(*store);
-        nexus::app::bus::ManualClock clock(opts.v1.now_ms);
+        nexus::app::bus::ManualClock clock(resolve_migration_now_ms(opts.v1.now_ms));
         nexus::app::bus::BuiltinSecretScanner scanner;
         nexus::app::bus::NullWakeSink sink;
         nexus::app::bus::BusEngine bus(bus_backend, clock, scanner, sink);
@@ -1233,7 +1234,7 @@ HandoverReport HandoverEngine::dry_run(const HandoverOptions& opts) {
     if (rep.status.ok()) {
         rep.counts.vault_secrets = world.secrets.size();
         A2BusStoreBackend bus_backend(*mem_store);
-        nexus::app::bus::ManualClock clock(opts.v1.now_ms);
+        nexus::app::bus::ManualClock clock(resolve_migration_now_ms(opts.v1.now_ms));
         nexus::app::bus::BuiltinSecretScanner scanner;
         nexus::app::bus::NullWakeSink sink;
         nexus::app::bus::BusEngine bus(bus_backend, clock, scanner, sink);
@@ -1283,9 +1284,9 @@ Status HandoverEngine::perform_rollback_internal(const HandoverOptions& opts,
         nexus::core::record::CoreRecord rec;
         if (nexus::core::record::load(l3_dir, rec, nullptr, /*allow_missing=*/true).ok()) {
             if (rec.probation.active)
-                (void)nexus::core::record::rollback_probation(rec, std::string(reason), static_cast<std::int64_t>(opts.v1.now_ms));
+                (void)nexus::core::record::rollback_probation(rec, std::string(reason), static_cast<std::int64_t>(resolve_migration_now_ms(opts.v1.now_ms)));
             else if (from_health_fail)
-                (void)nexus::core::record::shun_build(rec, opts.v2_build_id, std::string(reason), static_cast<std::int64_t>(opts.v1.now_ms));
+                (void)nexus::core::record::shun_build(rec, opts.v2_build_id, std::string(reason), static_cast<std::int64_t>(resolve_migration_now_ms(opts.v1.now_ms)));
             if (!opts.v1_bootable_on_rollback) {
                 rec.rescue_build = opts.v2_build_id;
                 rec.rescue_reason = std::string(reason);
@@ -1443,9 +1444,10 @@ HandoverReport HandoverEngine::execute_cutover(const HandoverOptions& opts,
 
         nexus::core::record::CoreRecord rec;
         (void)nexus::core::record::set_last_good(rec, {opts.v1_build_id, opts.v1.v1_server_dir, 1, 0, 1, 1});
+        const std::uint64_t probation_start_ms = resolve_migration_now_ms(opts.v1.now_ms);
         (void)nexus::core::record::begin_probation(
             rec, {opts.v2_build_id, opts.v2_boot_executable, 1, 0, 2, 1},
-            static_cast<std::int64_t>(opts.v1.now_ms), static_cast<std::int64_t>(opts.v1.now_ms + 120000));
+            static_cast<std::int64_t>(probation_start_ms), static_cast<std::int64_t>(probation_start_ms + 120000));
         auto sst = nexus::core::record::save(l3_dir, rec);
         if (!sst.ok()) return abort_pre(&world, Status::IoError("L3 save failed: " + sst.what));
     }
@@ -1703,6 +1705,20 @@ Status HandoverEngine::verify_v2_parity(const V1World& expected, const HandoverO
                                         [&](const auto& b) { return b.id == opts.v1_build_id; });
     if (!v1_in_ring) return Status::Corrupt("verify_v2_parity: v1 build missing from L3 good_ring");
     return Status::Ok();
+}
+
+Status stage_v1_world_into_a2_store(const V1World& world,
+                                    nexus::app::store::Store& a2_store,
+                                    HandoverCounts& counts,
+                                    const std::string& blobs_dir,
+                                    bool write_disk_blobs) {
+    return stage_all_into_a2_store(world, a2_store, counts, blobs_dir, write_disk_blobs);
+}
+
+Status stage_v1_world_into_a3_vault(const V1World& world,
+                                    const std::string& vault_dir,
+                                    HandoverCounts& counts) {
+    return stage_secrets_into_a3_vault(world, vault_dir, counts);
 }
 
 } // namespace nexus::app::migration

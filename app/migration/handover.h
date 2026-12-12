@@ -16,6 +16,10 @@
 #include <string_view>
 #include <vector>
 
+namespace nexus::app::store {
+class Store;
+} // namespace nexus::app::store
+
 namespace nexus::app::migration {
 
 enum class HandoverPhase : std::uint8_t {
@@ -294,5 +298,15 @@ private:
     V1ChecksumManifest captured_manifest_;
     std::vector<AdvisoryFileLock> quiesce_locks_;
 };
+
+[[nodiscard]] Status stage_v1_world_into_a2_store(const V1World& world,
+                                                  nexus::app::store::Store& a2_store,
+                                                  HandoverCounts& counts,
+                                                  const std::string& blobs_dir = {},
+                                                  bool write_disk_blobs = false);
+
+[[nodiscard]] Status stage_v1_world_into_a3_vault(const V1World& world,
+                                                  const std::string& vault_dir,
+                                                  HandoverCounts& counts);
 
 } // namespace nexus::app::migration

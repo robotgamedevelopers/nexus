@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <charconv>
+#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
@@ -2177,6 +2178,13 @@ Status check_v1_flock_not_busy(const std::string& lock_target) {
     return check_flock_not_busy(lock_target);
 }
 
+std::uint64_t resolve_migration_now_ms(std::uint64_t explicit_now_ms) noexcept {
+    if (explicit_now_ms != 0) return explicit_now_ms;
+    const auto now = std::chrono::system_clock::now().time_since_epoch();
+    const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(now).count();
+    return ms > 0 ? static_cast<std::uint64_t>(ms) : 1ull;
+}
+
 Status load_v1_world(const V1LoadPaths& paths, V1World& out) {
     return load_v1_world_quiesced(paths, out, /*quiesce_locks_held=*/false);
 }
@@ -2187,7 +2195,8 @@ Status load_v1_world_quiesced(const V1LoadPaths& paths, V1World& out, bool quies
     out.home_dir = paths.home_dir;
     out.v1_server_dir = paths.v1_server_dir;
     out.v1_client_dir = paths.v1_client_dir;
-    out.now_ms = paths.now_ms;
+    const std::uint64_t effective_now_ms = resolve_migration_now_ms(paths.now_ms);
+    out.now_ms = effective_now_ms;
 
     // 1. Check quiescence locks before reading persistent stores.
     Status st;
@@ -2256,7 +2265,7 @@ Status load_v1_world_quiesced(const V1LoadPaths& paths, V1World& out, bool quies
 
         st = read_text_nofollow(paths.v1_server_dir + "/credits", txt, exists);
         if (!st.ok()) return st;
-        if (exists && !(st = parse_v1_credits(txt, paths.now_ms / 1000ull, out.credits)).ok()) return st;
+        if (exists && !(st = parse_v1_credits(txt, effective_now_ms / 1000ull, out.credits)).ok()) return st;
 
         st = read_text_nofollow(paths.v1_server_dir + "/house", txt, exists);
         if (!st.ok()) return st;

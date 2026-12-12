@@ -3,6 +3,8 @@
 // (macOS Client ~/.nexus/client + macOS/Linux Server ~/.nexus/server).
 
 #include "../handover.h"
+#include "../../store/store.h"
+#include "nexus/vault/vault.h"
 #include "../v1_json.h"
 #include "../v1_parsers.h"
 
@@ -554,6 +556,55 @@ void run_unit_tests() {
     CHECK(world.registry.credentials_present);
     CHECK(world.credits.size() == 1 && world.credits[0].account == "johnny-codex");
     CHECK(world.house_records.size() == 2); // torn 3rd line dropped cleanly
+
+    // fable-whole.md M30: default V1LoadPaths::now_ms is 0 (not a hardcoded constant),
+    // injected clock is honored verbatim, and non-first admin AIs keep their admin seat.
+    CHECK(V1LoadPaths{}.now_ms == 0);
+    CHECK(resolve_migration_now_ms(1'796'600'000'000ull) == 1'796'600'000'000ull);
+    CHECK(resolve_migration_now_ms(0) > 1'700'000'000'000ull);
+    {
+        V1World admin_second;
+        admin_second.now_ms = 1'796'600'000'000ull;
+        V1Ai non_admin;
+        non_admin.name = "emma";
+        non_admin.admin = false;
+        V1Ai later_admin;
+        later_admin.name = "rowan";
+        later_admin.admin = true;
+        admin_second.registry.ais.push_back(non_admin);
+        admin_second.registry.ais.push_back(later_admin);
+
+        nexus::app::store::MemFs mfs;
+        std::unique_ptr<nexus::app::store::Store> mstore;
+        nexus::app::store::OpenOptions sopts;
+        sopts.create_if_missing = true;
+        CHECK(nexus::app::store::Store::open(mfs, "/m30_admin", sopts, mstore).is_ok());
+        HandoverCounts mcounts;
+        CHECK(stage_v1_world_into_a2_store(admin_second, *mstore, mcounts, "", /*write_disk_blobs=*/false).ok());
+        auto emma_seat = mstore->get("ai.user_seat", "emma");
+        auto rowan_seat = mstore->get("ai.user_seat", "rowan");
+        CHECK(emma_seat.has_value() && rowan_seat.has_value());
+        nexus::app::store::SchemaVersion sv;
+        nexus::app::store::AdditiveRecordView ev;
+        CHECK(nexus::app::store::AdditiveRecordView::parse(emma_seat->value, sv, ev).is_ok());
+        CHECK(ev.str(0) == "emma" && ev.str(1) != "owner-admin" && ev.u64(2) == 0u && ev.u64(3) == 451u);
+        nexus::app::store::AdditiveRecordView rv;
+        CHECK(nexus::app::store::AdditiveRecordView::parse(rowan_seat->value, sv, rv).is_ok());
+        CHECK(rv.str(0) == "rowan" && rv.str(1) == "owner-admin" && rv.u64(2) == 1u && rv.u64(3) == 0u);
+        CHECK(mstore->close().is_ok());
+
+        ScopedTempDir vault_tmp("m30_admin_vault");
+        HandoverCounts vcounts;
+        CHECK(stage_v1_world_into_a3_vault(admin_second, vault_tmp.str(), vcounts).ok());
+        nexus::app::vault::VaultStore vstore(vault_tmp.str());
+        CHECK(vstore.load().ok());
+        const auto* v_emma = vstore.find_seat("emma");
+        const auto* v_rowan = vstore.find_seat("rowan");
+        const auto* v_server = vstore.find_seat("server");
+        CHECK(v_emma != nullptr && !v_emma->is_admin && !v_emma->is_server);
+        CHECK(v_rowan != nullptr && v_rowan->is_admin && !v_rowan->is_server);
+        CHECK(v_server != nullptr && v_server->is_admin && v_server->is_server);
+    }
     CHECK(world.store.sessions.size() == 4);
     CHECK(world.store.cut_tail_bytes == 5);
     CHECK(world.store.replayed_records == 1);
