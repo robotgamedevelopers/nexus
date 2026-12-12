@@ -1341,6 +1341,10 @@ tlc_test(tlc_window_account_picker_stale_rejected AccountPicker witnesses/WPicke
 # The sign-in card highlights the account a sign-in runs for, never the session's old one (Glenn, 2026-12-01).
 tlc_test(tlc_window_account_picker_old_focus_rejected AccountPicker witnesses/WPickerOldFocus.cfg action PROPERTY FocusOnSignIn)
 tlc_test(tlc_window_account_picker_focus AccountPicker AccountPickerFocus.cfg pass)
+# An in-progress source open during a device move, including the old eager worker ask.
+tlc_test(tlc_picture_device PictureDevice PictureDevice.cfg pass)
+tlc_test(tlc_picture_device_worker PictureDevice witnesses/WPictureWorkerAsk.cfg invariant PROPERTY ExclusiveMove)
+
 # The window's account state for a conversation (models/WindowLogin.tla, src/frame_host.cpp startLogin, settleLogin,
 # activateSignIn, switchAccount and pollLink): a switch only to an account the server says is signed in, one in flight,
 # a pending sign-in always on a live flow, nothing held over a lost link, and no switch waited for once every action is

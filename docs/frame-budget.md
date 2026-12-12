@@ -37,8 +37,8 @@ a fake clock (`tests/window/test_hitch.cpp`, label `unit`).
 (`/bin/sh`) and the real link's thread over a stand-in ssh, and stays inside its working directory. It drives the
 window's own code (`src/frame_host.h` `FrameHost`, the same frame start, rounds and events the app runs) with no
 window: frames are laid out and played into a draw list, not presented. Its images are drawn from a texture cache
-with no task pool, as the app's (main.cpp gives Prax none), on Prax's memory device, so that an image decoded and
-uploaded inside the ask that first draws it is that frame's work here as in the app. Each case runs in a window of its
+with the app's task pool configuration on Prax's memory device. Picture loaders open sources without touching
+the cache. Studio alone requests realizations, so a device move drains the cache's own work before replacement. Each case runs in a window of its
 own and reports every hitch with its frame and phases.
 
 | Case | What it does |

@@ -100,6 +100,8 @@
 #include "pr/kit.h"
 #include "pr/kit_theme.h"
 #include "pr/layout_scene.h"
+#include "picture_pool.h"
+#include "studio_startup.h"
 #include "pr/studio_app.h"
 #include "pr/studio_window.h"
 #include "pr/text.h"
@@ -184,6 +186,7 @@ struct FrameStats {
 };
 
 struct App {
+    GpuStartup gpuStartup;
     Model* model = nullptr;
     View view;
     UiSounds sounds;    // the window's sounds, the path every client shares (ui_sounds.h)
@@ -932,6 +935,10 @@ bool open(void* context, PrStudioWindow* window) {
     return true;
 }
 
+void drawStatus(void* context, PrStudioWindow* window, PrStatus status) {
+    stopOnGpuStartupError(appOf(context).gpuStartup, window, status);
+}
+
 // The terminals and the board end with the window, while its kit still exists. An overlay window that Prax closes
 // before it opened could not draw (its swap chain): the run stops with it, as its last window, and fails.
 void closeWindow(void* context, PrStudioWindow*, PrStatus) {
@@ -981,6 +988,7 @@ void palette(void*, PrStudioWindow* window, const PrAppUserPreferences*, PrKitPa
 
 void beginFrame(void* context, PrStudioWindow* window, const PrAppFrame* f) {
     App& a = appOf(context);
+    a.gpuStartup.ready = true;
     updateLocalCalendar(a.view.calendar);
 #ifdef __APPLE__
     PrSurface prioritySurface{};
@@ -1154,7 +1162,7 @@ void shutdown(void* context, PrStudioApp*) {
     App& a = appOf(context);
     a.frameTrace.flush();
     a.stopping = true;
-    // The pictures loading off the frame thread realize in the app's texture cache, which goes with the run.
+    // Finish all source-open callbacks before the app they wake goes away.
     a.view.pictureLoads.finish();
     // A prompt still up goes, and nothing wakes the app once it has stopped.
     if (a.lock) a.lock->cancel();
@@ -2331,6 +2339,7 @@ int nexusClientMain(int argc, char** argv) {
             .event = event,
             .build = build,
             .laidOut = laidOut,
+            .drawStatus = drawStatus,
             .close = closeWindow,
             .trace = trace,
             .context = &a,
@@ -2348,12 +2357,16 @@ int nexusClientMain(int argc, char** argv) {
             prCompressCodecSetCreateDefault(), prCompressCodecSetDestroy);
         const std::unique_ptr<PrImageCodecSet, decltype(&prImageCodecSetDestroy)> glyphImages(
             glyphCompress ? prImageCodecSetCreateDefault(glyphCompress.get()) : nullptr, prImageCodecSetDestroy);
-        PrStudioAppDesc desc{.fonts = a.fonts, .options = &options, .compress = glyphCompress.get(),
+        const auto pictures = nexus::makePicturePool();
+        PrStudioAppDesc desc{.fonts = a.fonts, .options = &options, .pool = pictures.get(),
+            .compress = glyphCompress.get(),
             .images = glyphImages.get(), .window = a.overlay ? nullptr : &window,
             .lastWindow = PrStudioAppLastWindow_Stop, .start = start, .event = appEvent, .shutdown = shutdown,
             .context = &a};
-        PrStatus status = prStudioAppRun(&desc);
-        if (status == PrStatus_NotSupported)
+        PrStatus status = nexus::runStudio(a.gpuStartup, desc);
+        if (!pictures)
+            std::fprintf(stderr, "nexus: could not start the picture task pool\n");
+        else if (status == PrStatus_NotSupported)
             std::fprintf(stderr, "nexus: no GPU device to render with\n");
         else if (status != PrStatus_Ok)
             std::fprintf(stderr, "nexus: the window could not open or the run could not start (status %d)\n",

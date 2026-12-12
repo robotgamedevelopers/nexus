@@ -62,6 +62,8 @@
 #include "pr/hash.h"
 #include "pr/kit.h"
 #include "pr/kit_theme.h"
+#include "picture_pool.h"
+#include "studio_startup.h"
 #include "pr/studio_app.h"
 #include "pr/studio_window.h"
 #include "pr/text_font.h"
@@ -108,6 +110,7 @@ namespace {
 using namespace nexus;
 
 struct App {
+    GpuStartup gpuStartup;
     Model* model = nullptr;
     View view;
     UiSounds sounds;    // the window's sounds, the path every client shares (ui_sounds.h)
@@ -397,9 +400,14 @@ bool open(void* context, PrStudioWindow* window) {
     return true;
 }
 
+void drawStatus(void* context, PrStudioWindow* window, PrStatus status) {
+    stopOnGpuStartupError(appOf(context).gpuStartup, window, status);
+}
+
 void closeWindow(void* context, PrStudioWindow*, PrStatus) {
     stopClipWrites();     // no copy's pixels reach the window once it goes (clip_write.h)
     App& a = appOf(context);
+    a.view.pictureLoads.finish();   // no source-open callback may wake the app after shutdown
     a.homeKept.keepNow(a.host);
     a.frameTrace.flush();
     stopLock(a);
@@ -427,6 +435,7 @@ void palette(void*, PrStudioWindow* window, const PrAppUserPreferences*, PrKitPa
 // hidden.
 void beginFrame(void* context, PrStudioWindow* window, const PrAppFrame* f) {
     App& a = appOf(context);
+    a.gpuStartup.ready = true;
     updateLocalCalendar(a.view.calendar);
     a.hitch.begin();
     a.safeArea = f->safeArea;
@@ -772,6 +781,7 @@ int main(int argc, char** argv) {
         .event = event,
         .build = build,
         .laidOut = laidOut,
+        .drawStatus = drawStatus,
         .close = closeWindow,
         .trace = trace,
         .context = &a,
@@ -782,10 +792,12 @@ int main(int argc, char** argv) {
         prCompressCodecSetCreateDefault(), prCompressCodecSetDestroy);
     const std::unique_ptr<PrImageCodecSet, decltype(&prImageCodecSetDestroy)> glyphImages(
         glyphCompress ? prImageCodecSetCreateDefault(glyphCompress.get()) : nullptr, prImageCodecSetDestroy);
-    PrStudioAppDesc desc{.fonts = a.fonts, .options = &options, .compress = glyphCompress.get(),
+    const auto pictures = nexus::makePicturePool();
+    PrStudioAppDesc desc{.fonts = a.fonts, .options = &options, .pool = pictures.get(),
+        .compress = glyphCompress.get(),
         .images = glyphImages.get(), .window = &window, .lastWindow = PrStudioAppLastWindow_Stop,
         .event = appEvent, .context = &a};
-    const PrStatus status = prStudioAppRun(&desc);
+    const PrStatus status = nexus::runStudio(a.gpuStartup, desc);
     if (status != PrStatus_Ok)
         std::fprintf(stderr, "nexus: the window could not open or the run could not start (status %d)\n", int(status));
     if (a.link) a.link->close();

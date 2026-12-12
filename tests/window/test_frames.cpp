@@ -51,6 +51,7 @@
 #include "pr/gpu_memory.h"
 #include "pr/png.h"
 #include "pr/texture_cache.h"
+#include "picture_pool.h"
 #include "pr/font_set.h"
 #include "pr/kit.h"
 #include "pr/kit_panel.h"
@@ -257,9 +258,8 @@ struct Window {
     PrUi* ui = nullptr;
     PrKit* kit = nullptr;
     PrDrawList* list = prDrawListCreate();
-    // The window's images drawn as the app draws them: from a texture cache with no task pool (the app gives Prax none,
-    // main.cpp), on a device that needs no GPU (Prax's memory device), so that a texture realized in a frame (an image
-    // decoded and uploaded inside the ask that first draws it) is that frame's work here as in the app.
+    // Same asynchronous cache as Studio, on Prax's memory device so the test needs no GPU.
+    PicturePool pool = makePicturePool();
     PrGpuDevice* device = prGpuMemoryCreate(nullptr);
     PrTextureCache* textures = nullptr;
     Look look;
@@ -308,6 +308,8 @@ struct Window {
         PrKitTheme theme = windowTheme(fonts, true);
         kit = prKitCreate(ui, &theme);
         PrTextureCacheDesc cache = prTextureCacheDescDefault(device);
+        CHECK(pool != nullptr);
+        cache.tasks = pool.get();
         textures = prTextureCacheCreate(&cache);
         prKitSetTextures(kit, textures);
         look.overlay = true;
@@ -356,7 +358,7 @@ struct Window {
     }
 
     ~Window() {
-        view.pictureLoads.finish();     // the loads realize in the cache, which goes below
+        view.pictureLoads.finish();     // source openers must finish before their wake target goes
         host.terminals = nullptr;
         host.board = nullptr;
         view.board = nullptr;
@@ -837,7 +839,7 @@ enum class Arrives { Clipboard, Paste, Drop };
 // An attachment comes to the prompt over an AI's tab with a history, loads, and is sent with Command-Enter; the server
 // takes the upload at once (nexus-receive's answer, no ssh) and its entry for the message comes back, the image drawn
 // in it. Every frame keeps the budget: the bytes are read, and an image's picture decoded and uploaded, off the frame
-// thread (attachments.h, View::pictureLoads), and the stamp, the sending bubble and the sent one draw one picture
+// thread (attachments.h, View::pictureLoads, the cache pool), and the stamp, the sending bubble and the sent one draw one picture
 // (Glenn, 2026-12-02: "I got two big hangs, when i pasted a screenshot, and then when I pressed enter on it"). Each
 // step's worst frame is printed.
 void attachAndSend(Window& w, const char* name, Arrives how, const std::string& bytes) {
@@ -889,8 +891,11 @@ void attachAndSend(Window& w, const char* name, Arrives how, const std::string& 
         const auto list = w.host.attachments().of(tab);
         if (list.size() != 1 || list[0]->state != AttachmentState::Ready) return false;
         const auto stamp = w.view.trayStamps.find(list[0]->id);
-        return stamp != w.view.trayStamps.end() && stamp->second.decided &&
-            (!stamp->second.image || (stamp->second.picture && stamp->second.picture->done));
+        if (stamp == w.view.trayStamps.end() || !stamp->second.decided) return false;
+        if (!stamp->second.image) return true;
+        // The opener may be done while the cache is still decoding the screenshot. Measure through both.
+        const auto info = prTextureCacheInfo(w.textures);
+        return stamp->second.picture && stamp->second.picture->done && info.waiting == 0 && info.inFlight == 0;
     }, 1200));
     w.frames(20, true);
     const double attached = w.worstSince();
