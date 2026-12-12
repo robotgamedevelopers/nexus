@@ -10,3 +10,7 @@ dependencies = ["starlark==0.6.0"]
 
 [tool.setuptools]
 py-modules = ["nexus_policy", "ai_identity", "nova_steer"]
+packages = ["launcher"]
+
+[tool.setuptools.package-data]
+launcher = ["*.star"]

@@ -1591,8 +1591,9 @@
    :note "2026-11-30, origin/main fd007082: drivers/rpc, Python, 6.6k lines. Port to a native verb, with the per-AI tables in Starlark; no Python interpreter ships. Refines t-fn-one-exe.")
   (:id "t-mn-18" :type :task :title "Remove Node: the Claude driver becomes a native verb that drives the claude CLI over its own stream-json protocol, with no Agent SDK and no Node runtime; tables and text in Starlark" :state :todo
    :note "Glenn, 2026-11-30: \"We want to remove node actually.\" and \"Remember the dependency removal discussions we had already?\" (2026-11-29: \"Let's aggressively reduce our dependencies, where we can. Node.js definitely goes.\") The Claude driver becomes a native verb that drives the claude CLI over its own stream-json protocol: no Agent SDK, no Node runtime; its tables and text are in Starlark. The same goal as t-mh-claude-no-node, not a step before it.")
-  (:id "t-mn-19" :type :task :title "nexus_policy.py, nova_steer.py and ai_identity.py ported to Starlark" :state :todo
-   :note "2026-11-30: three Python policy files become Starlark.")
+  (:id "t-mn-19" :type :task :title "nexus_policy.py, nova_steer.py and ai_identity.py ported to Starlark" :state :done
+   :evidence ("policy/test_identity_port.py covers the registry and home refusals" "policy/test_launcher_port.py checks all five harnesses" "policy/test_git_port.py and policy/test_steer_port.py replay route and steering cases")
+   :note "2026-12-12: policy/launcher/*.star holds identity and route decisions, launch arguments, answer validation and steering. Python handles I/O, process isolation and codecs. Four synthetic suites replay db87c4c8 results including identity refusals.")
   (:id "t-mn-20" :type :task :title "The client UI behaviour still in C++ sized and moved" :state :todo
    :note "2026-11-30: not yet surveyed. First a size of the behaviour that is still C++ in the client, then the move to Starlark and data. Continues t-look-settings-sweep and t-personal-policy.")
   (:id "t-mn-21" :type :task :title "Linux and Windows ship the same single binary, and server hosts get only it" :state :todo

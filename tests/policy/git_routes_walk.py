@@ -22,8 +22,7 @@ no list; AIs a and b are ann and bob (ann's home is git-one.example:own/alpha, b
 are own and own-x (one starts with the other); names n1 and n2 alpha and beta; aliases x1 and x2 are the host's name
 with -x1 or -x2. No network, no time, no files but OUT: the launcher's and the drivers' functions are pure.
 
-The launcher's module imports starlark for its rules, which the git hosts' functions never use: when the interpreter
-has none (the model job's python3), a stand-in module is put in its place before the import.
+Run under the policy environment so the launcher uses its packaged Starlark routing rules.
 """
 import json
 import os
@@ -31,16 +30,11 @@ import random
 import shutil
 import subprocess
 import sys
-import types
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent.parent
 sys.path.insert(0, str(ROOT / "policy"))
 sys.path.insert(0, str(ROOT / "drivers" / "rpc"))
-try:
-    import starlark  # noqa: F401
-except ModuleNotFoundError:
-    sys.modules["starlark"] = types.ModuleType("starlark")
 import nexus_policy  # noqa: E402
 from nexus_rpc import git_grant  # noqa: E402
 
