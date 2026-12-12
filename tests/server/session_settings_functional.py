@@ -81,9 +81,11 @@ def row(table, address):
 
 
 def session_line(who, address):
+    # <ai> session <address> <tab name> model <m> effort <e> pip <colour>[ since <time>][: <why>] (#1919 added the pip).
     for line in who.splitlines():
         fields = line.split("\t")
-        if len(fields) == 6 and fields[1] == "session" and fields[2] == address:
+        if len(fields) == 7 and fields[1] == "session" and fields[2] == address:
+            assert fields[6].startswith("pip "), line
             return fields[4], fields[5]
     raise AssertionError(f"no session line for {address} in:\n{who}")
 
