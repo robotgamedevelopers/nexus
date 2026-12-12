@@ -803,6 +803,7 @@ constexpr std::uint32_t kOffArg0 = 16;
 constexpr std::uint32_t kOffArg1 = 24;
 constexpr std::uint32_t kOffArg2 = 32;
 constexpr std::uint32_t kOffArg3 = 40;
+constexpr std::uint32_t kOffArg4 = 48;
 
 constexpr std::uint32_t kAfUnix = 1;
 constexpr std::uint32_t kAfInet = 2;
@@ -816,19 +817,23 @@ constexpr std::uint32_t kIpprotoTcp = 6;
 constexpr std::uint32_t kSockDgram = 2;
 constexpr std::uint32_t kIpprotoUdp = 17;
 constexpr std::uint32_t kIpprotoMptcp = 262;
+constexpr std::uint32_t kMfdNoexecSeal = 0x0008u;
+constexpr std::uint32_t kMfdExec = 0x0010u;
+constexpr std::uint32_t kAtEmptyPath = 0x1000u;
 
 struct ArchNums {
     std::uint32_t audit;
     std::uint32_t socket, socketpair, ptrace;
     std::uint32_t uring_setup, uring_enter, uring_register;
+    std::uint32_t memfd_create, execveat;
     std::uint32_t sendto, sendmsg, sendmmsg, listen, accept, accept4;
 };
 
 ArchNums arch_nums_for(CpuArch arch) {
     if (arch == CpuArch::arm64) {
-        return {0xc00000b7u, 198, 199, 117, 425, 426, 427, 206, 211, 269, 201, 202, 242};
+        return {0xc00000b7u, 198, 199, 117, 425, 426, 427, 279, 281, 206, 211, 269, 201, 202, 242};
     }
-    return {0xc000003eu, 41, 53, 101, 425, 426, 427, 44, 46, 307, 50, 43, 288};
+    return {0xc000003eu, 41, 53, 101, 425, 426, 427, 319, 322, 44, 46, 307, 50, 43, 288};
 }
 
 struct SymInsn {
@@ -882,10 +887,14 @@ void build_seccomp(CpuArch arch, bool net_deny, bool has_ports, bool allow_udp, 
 
     p.push_back({"", kBpfJeqK, a.socket, "socket", ""});
     p.push_back({"", kBpfJeqK, a.socketpair, "pair", ""});
+    p.push_back({"", kBpfJeqK, a.memfd_create, "memfd", ""});
+    p.push_back({"", kBpfJeqK, a.execveat, "execveat", ""});
     for (std::uint32_t nr : {a.ptrace, a.uring_setup, a.uring_enter, a.uring_register}) {
         p.push_back({"", kBpfJeqK, nr, "eperm", ""});
     }
     dst.seccomp_descriptions.push_back("eperm: ptrace and io_uring");
+    dst.seccomp_descriptions.push_back("eperm: memfd_create unless MFD_NOEXEC_SEAL without MFD_EXEC");
+    dst.seccomp_descriptions.push_back("eperm: execveat with AT_EMPTY_PATH");
 
     if (mode == NetSecMode::open && tfo_no_ssh) {
         p.push_back({"", kBpfJeqK, a.sendto, "flags3", ""});
@@ -964,6 +973,17 @@ void build_seccomp(CpuArch arch, bool net_deny, bool has_ports, bool allow_udp, 
     p.push_back({"", kBpfLdWAbs, kOffArg1, "", ""});
     p.push_back({"", kBpfAndK, kSockTypeMask, "", ""});
     p.push_back({"", kBpfJeqK, kSockStream, "allow", "eperm"});
+
+    p.push_back({"memfd", kBpfLdWAbs, kOffArg1, "", ""});
+    p.push_back({"", kBpfAndK, kMfdNoexecSeal, "", ""});
+    p.push_back({"", kBpfJeqK, 0, "eperm", ""});
+    p.push_back({"", kBpfLdWAbs, kOffArg1, "", ""});
+    p.push_back({"", kBpfAndK, kMfdExec, "", ""});
+    p.push_back({"", kBpfJeqK, 0, "allow", "eperm"});
+
+    p.push_back({"execveat", kBpfLdWAbs, kOffArg4, "", ""});
+    p.push_back({"", kBpfAndK, kAtEmptyPath, "", ""});
+    p.push_back({"", kBpfJeqK, 0, "allow", "eperm"});
 
     p.push_back({"allow", kBpfRetK, kSecRetAllow, "", ""});
     p.push_back({"eperm", kBpfRetK, kSecRetErrnoEperm, "", ""});
