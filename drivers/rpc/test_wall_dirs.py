@@ -6,9 +6,11 @@ import os
 from pathlib import Path
 import sys
 import tempfile
+import types
 import unittest
 from unittest import mock
 
+from nexus_rpc import wall_dirs
 from nexus_rpc.codex_account import chat_command
 from nexus_rpc.project_tools import extra_dirs
 
@@ -58,8 +60,17 @@ class ConfiguredDirsAtTheDriver(unittest.TestCase):
                             self.assertRaisesRegex(ValueError, "no AI's wall reaches|protected"):
                         chat_command("/codex", self.root / "acct", str(self.cwd), limited=True, read_dirs=[str(path)])
 
-    @unittest.skipUnless(sys.platform == "darwin", "macOS's file systems ignore case")
     def test_a_floor_entry_in_another_case_is_refused(self):
+        if sys.platform != "darwin":
+            # Here a name in another case is another directory, so the fold is checked as macOS, whose file systems
+            # ignore case, takes it: wall_dirs.refusal with sys.platform darwin, each directory its own real path.
+            stand_in = types.SimpleNamespace(platform="darwin")
+            with mock.patch.object(wall_dirs, "sys", stand_in), mock.patch.object(wall_dirs, "real_path", os.path.realpath):
+                for place in (".SSH", ".Aws", ".CONFIG/sops"):
+                    with self.subTest(place=place):
+                        (self.home / place).mkdir(parents=True, exist_ok=True)
+                        self.assertIn("which no AI's wall reaches", wall_dirs.refusal(str(self.home / place)))
+            return
         for place in (".SSH", ".Aws", ".CONFIG/sops"):
             self.both(self.home / place, "not its own real path|no AI's wall reaches|protected")
 
