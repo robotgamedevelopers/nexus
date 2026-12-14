@@ -197,5 +197,10 @@ inline constexpr const char* kWallReadVariable = "NEXUS_WALL_READ";
 inline constexpr const char* kWallWriteVariable = "NEXUS_WALL_WRITE";
 inline constexpr const char* kWallDenyVariable = "NEXUS_WALL_DENY";
 std::string joinWall(const std::vector<std::string>& paths);
+// NEXUS_AI_WRITERS's value (kAIWritersVariable): `writers`, each once, colon-joined. A writer that is not an absolute
+// path, or holds ':', the list's separator (which would split it into other paths), cannot be named in it: it goes to
+// `left` with why, so the server says so (Drivers::wallEnv) and none is left out silently. An empty entry (no
+// temporary directory) is none.
+std::string aiWritersList(const std::vector<std::string>& writers, std::vector<std::string>* left);
 
 } // namespace nexus::policy

@@ -215,7 +215,11 @@ def directory_refusal(path, grants, home=None):
     ~/Documents, another AI's directory): it must be a directory that is its own real path (real_path: on macOS in the
     case it has on disk too). Never the home directory or above it, nor on the floor (FLOOR), as given or as it
     resolves. Never strictly inside a directory some AI writes (write_grants), whose writer could swap it for a link
-    after this check."""
+    after this check. Never one holding ':', which separates the writers list (WRITERS_VARIABLE) and the wall's lists:
+    the server refuses it by the same words (src/policy/host.cpp configuredDirRefusal), so a driver started by hand
+    cannot be granted what the server's would not."""
+    if ":" in path:
+        return "is not a plain absolute path"
     if not os.path.isabs(path) or not os.path.isdir(path):
         return "is not an existing directory"
     real = real_path(path)

@@ -145,6 +145,21 @@ void configuredDirs() {
 #endif
 }
 
+// NEXUS_AI_WRITERS is colon-joined, so a writer holding ':' (or not absolute) cannot be named in it: it is left out
+// by name with why, never silently, and the rest are each named once.
+void aiWriters() {
+    std::vector<std::string> left;
+    const std::string list = nexus::policy::aiWritersList(
+        {"/w/emma", "", "/w/a:b", "/w/emma", "relative", "/tmp"}, &left);
+    check(list == "/w/emma:/tmp", "the writers list names each plain absolute writer once", list);
+    check(left.size() == 2, "a writer the list cannot name is told, each one", text(left));
+    check(left.size() == 2 && left[0].rfind("/w/a:b is not a plain absolute path", 0) == 0 &&
+            left[0].find(nexus::policy::kAIWritersVariable) != std::string::npos,
+        "a writer holding ':' is told by name, with why", text(left));
+    check(left.size() == 2 && left[1].rfind("relative is not a plain absolute path", 0) == 0,
+        "a writer that is not absolute is told by name", text(left));
+}
+
 } // namespace
 
 int main() {
@@ -349,6 +364,7 @@ int main() {
     check(joinWall({"/a", "/b c"}) == "/a:/b c", "the lists are colon-joined", joinWall({"/a", "/b c"}));
 
     configuredDirs();
+    aiWriters();
 
     if (failures) std::fprintf(stderr, "%d failure(s)\n", failures);
     return failures ? 1 : 0;

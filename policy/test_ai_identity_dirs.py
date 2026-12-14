@@ -135,6 +135,16 @@ class ConfiguredDirectories(unittest.TestCase):
                     self.assertIn("which no AI's wall reaches",
                                   ai_identity.directory_refusal(ai_identity.real_path(self.home / place), set()))
 
+    def test_a_directory_holding_a_colon_is_refused_as_the_server_refuses_it(self):
+        # ':' separates NEXUS_AI_WRITERS and the wall's lists; the server refuses such a directory as "not a plain
+        # absolute path" (src/policy/host.cpp configuredDirRefusal), and a driver started by hand must agree. A real
+        # directory, its own real path, off the floor and inside no AI's writes: the colon is the one reason.
+        colon = self.root / "work" / "a:b"
+        colon.mkdir(parents=True)
+        for key in ("readable_dirs", "writable_dirs"):
+            with self.subTest(key=key):
+                self.refused(key, colon, re.escape(f"{colon} is not a plain absolute path"))
+
     def test_a_directory_inside_any_ais_writes_is_refused(self):
         for key in ("readable_dirs", "writable_dirs"):
             with self.subTest(key=key):

@@ -743,6 +743,21 @@ std::string joinWall(const std::vector<std::string>& paths) {
     return out;
 }
 
+std::string aiWritersList(const std::vector<std::string>& writers, std::vector<std::string>* left) {
+    std::vector<std::string> kept;
+    for (const std::string& w : writers) {
+        if (w.empty()) continue;
+        if (w[0] != '/' || w.find(':') != std::string::npos) {
+            if (left != nullptr)
+                left->push_back(w + " is not a plain absolute path (':' separates " + kAIWritersVariable + "), so the "
+                    "launcher and the driver do not know it as a directory an AI writes; the server's own check still does");
+            continue;
+        }
+        if (std::find(kept.begin(), kept.end(), w) == kept.end()) kept.push_back(w);
+    }
+    return joinWall(kept);
+}
+
 ProcessWall processWall(Host& host, const std::string& path, const WallContext& context, std::string& why) {
     std::unique_ptr<PrJsonWriter, decltype(&prJsonWriterDestroy)> w(prJsonWriterCreate(), prJsonWriterDestroy);
     prJsonWriterBeginObject(w.get());

@@ -869,12 +869,10 @@ std::vector<std::string> Drivers::wallEnv(const std::vector<std::string>& argv, 
     // The one list of directories an AI writes, from this server (each AI's directory in ais.json, its instances', the
     // temporary ones): the launcher adds the registry's homes and writable_dirs (policy/ai_identity.py write_grants)
     // and hands the whole list on to the driver, so every layer refuses a configured directory inside the same ones.
-    std::vector<std::string> writerList;
-    for (const std::string& w : writers)
-        if (!w.empty() && w[0] == '/' && w.find(':') == std::string::npos &&
-            std::find(writerList.begin(), writerList.end(), w) == writerList.end())
-            writerList.push_back(w);
-    env.push_back(std::string(policy::kAIWritersVariable) + "=" + policy::joinWall(writerList));
+    std::vector<std::string> leftOut;
+    env.push_back(std::string(policy::kAIWritersVariable) + "=" + policy::aiWritersList(writers, &leftOut));
+    for (const std::string& l : leftOut)
+        std::fprintf(stderr, "nexus-server: %s leaves out %s\n", policy::kAIWritersVariable, l.c_str());
     env.push_back("NEXUS_CATALOG_DIR=" + (std::filesystem::path(options_.table).parent_path() / "catalogs").string());
     // A nexus_* answer too large for one turn: a head, and the whole of it in a file the AI's wall reads (its work
     // dir), which housekeeping removes (docs/housekeeping.md, "tool output"). Every harness's driver, admin or not.
