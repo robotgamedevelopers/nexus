@@ -314,6 +314,7 @@
      ("fn-git-extra-routes" "Extra git routes: an AI reaches listed repositories beyond its home (git_hosts repos), each route exactly its list")
      ("fn-child-wall" "Child agents run inside the wall: their Bash and file tools get the AI allow-list wall, with ssh keys, keychain, secrets config, credential helpers and other AIs homes unreadable, agent and credential-helper environment stripped, writes only to the child work dirs and tmp, and secrets only through nexus_secrets exec by scoped name")
      ("fn-remote-exec" "Remote exec built into nexus, no raw ssh for children: nexus_ssh extended with exec, put, get and start, status, stop jobs on a named fleet host, the server holding the credential, with a policy per AI and per child, an audit of every call and secrets injected by name; ships with fn-child-wall, which then denies ssh entirely")
+     ("fn-grok-child-batches" "Nexus v1 lets Grok dispatch a batch of child sessions and track each launch")
      ("fn-balance-children" "Nexus v1 automatically balances child sessions across eligible fleet hosts")
      ("fn-same-setup" "Every AI set up the same by construction, so nothing is guessed or made up per AI")
      ("fn-bus-uniform" "Bus receive, wake and send consistent for every AI, with a shared conformance suite")
@@ -344,6 +345,7 @@
      ("fn-git-second-host" "done" "t-fn-git-second-host")
      ("fn-git-route-bound" "done" "t-fn-git-route-bound")
      ("fn-git-extra-routes" "done" "t-git-extra-routes")
+     ("fn-grok-child-batches" "done" "t-fn-grok-child-batches")
      ("fn-balance-children" "done" "t-fn-balance-children")
      ("fn-child-wall" "done" "t-fn-child-wall") ("fn-remote-exec" "done" "t-fn-remote-exec")
      ("fn-same-setup" "done" "t-fn-same-setup") ("fn-bus-uniform" "done" "t-fn-bus-uniform")
@@ -422,6 +424,8 @@
    :evidence ("tests/server/CMakeLists.txt: tlc_git_routes_trace_seed_1..3 (GitRoutesTrace over tests/policy/git_routes_walk.py, the launcher and both drivers' grants) and tlc_git_routes_trace_faulty_{any_repo,any_owner,other_alias,fallback,any_host}_rejected"))
   (:id "t-fn-child-wall" :type :task :title "Child agents run inside the wall: a child agent's tool commands (Bash and the file tools) run inside the same allow-list wall nexus applies to AIs" :state :todo
    :note "Relayed by the other Rowan session (not heard directly). The read set excludes ~/.ssh, the login keychain, the nova-secrets config, git credential helpers and other AIs' homes; SSH_AUTH_SOCK and the credential-helper environment variables are stripped; writes go only to the child's work dirs and tmp; secrets come only through nexus_secrets exec, by scoped name (the existing tool; nothing new is minted). Security roadmap (mas-bandwidth/security, roadmap identity): t-id-children and t-id-benches. Ships together with t-fn-remote-exec: only once a child can reach the fleet through nexus does the wall deny ssh entirely. Builds on t-fn-ssh-gh-mcp and t-fa-ssh-shim.")
+  (:id "t-fn-grok-child-batches" :type :task :title "Nexus v1 lets Grok dispatch a batch of child sessions and track each launch" :state :todo
+   :note "Glenn, 14 December 2026. Johnny reported that Grok children could not launch children of their own. After a conversation clear, the parent was active and the roster showed zero children while he prepared 64 jobs. Diagnose with a direct launch and compare the harness receipt, driver events, health, bus roster and pips. Let the parent submit independent assignments in a batch when nesting is unavailable. Show supported depth, effective capacity, per-child identity, placement and progress. Distinguish queued, working, waiting, finished and refused, with reasons and a next step. Count remote shell jobs separately. Verify one direct child, a 64-task batch, a lower limit with automatic refill, cancellation and a cleared conversation. Preserve completed results, reconcile outstanding work without duplicates and respect stop. Test with real work and measure completions over time.")
   (:id "t-fn-balance-children" :type :task :title "Nexus v1 automatically balances child sessions across eligible fleet hosts" :state :todo
    :said "Please add a roadmap item to v1 so we can have these auto-balance across the fleet."
    :note "Glenn, 14 December 2026. Place each new child session on an eligible healthy machine according to available capacity and load. Preserve its requested model, effort, workspace isolation, permissions and parent. Respect account, session and host limits. Return results and cancellation to the same parent. If capacity runs out, show why the child is queued. Test with a sustained queue of real work targeting about 256 concurrent children across multiple machines. Show placement, working and waiting counts, and completions per host over time. Remove a host during the run and verify that no work runs twice, disappears silently or continues after stop.")
