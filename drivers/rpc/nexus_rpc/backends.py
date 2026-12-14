@@ -2049,7 +2049,7 @@ def served_methods(turn):
         native_send=get("native_bus"), sender=get("bus_sender"), ask_secret=secret_tool.served(turn),
         ledger=get("ledger_ask"),
         source=get("source"), house=get("house"), ui=get("ui"), version=get("version"), discord=get("discord"), bsky=get("bsky"), mail=get("mox_mail"),
-        child_batch=(turn.harness == "grok"))}
+        child_batch=get("harness") == "grok")}
 
 
 def serve_project_methods(rpc, turn, sid):
