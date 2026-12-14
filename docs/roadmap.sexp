@@ -1037,6 +1037,7 @@
      ("ios-notifications" "The \"needs you\" notification on iPhone and iPad, through the system's notification centre")
      ("ios-link-line" "The iOS link's failure line is one short plain line, and names the post-quantum exchange only when that step failed")
      ("ios-account-dialog-overflow" "A long email stays inside the account dialog's box on iPad and iPhone")
+     ("ios-device-key-vault" "The iOS device's ssh key in a nova-secrets store on the device, the Keychain (this device only) keeping only that store's seat key, as Glenn prefers (2026-12-14: \"prefer to use nova secrets\")")
      )
    :columns (("done" "done"))
    :cells (
@@ -1055,7 +1056,10 @@
      ("ios-notifications" "done" "t-ios-notifications")
      ("ios-link-line" "done" "t-ios-link-line")
      ("ios-account-dialog-overflow" "done" "t-ios-account-dialog-overflow")
+     ("ios-device-key-vault" "done" "t-ios-device-key-vault")
      ))
+  (:id "t-ios-device-key-vault" :type :task :title "Hold the iOS device's ssh key in nova-secrets, the Keychain keeping only the seat key" :state :todo
+   :note "Today (PR 1914) the device key is a Keychain item, this device only, never synchronizable (src/link/keychain_store.cpp), because nova-secrets cannot run on iOS: it is built only with the link and the server (CMakeLists.txt, the helper loop inside if(NEXUS_LINK); cmake/ios.cmake turns NEXUS_LINK off); it does its cryptography by starting sops, age-keygen and git (tools/secrets/main.go runProgram, exec.Command), which an iOS app cannot do; its seat key is a plain 0600 file, $HOME/.config/nova-secrets/<seat>.key (tools/secrets/main.go keyFile), which in an iOS app's home is in every device backup; and the server's vault cannot hold it, since this key is what opens the session to the server. The smallest change: an in-process reader of one sops+age seat file linked into the iOS app (age's X25519 or ML-KEM-768+X25519 decryption of the file's data key, no subprocess, no git), the seat file in the app's Application Support marked excluded from backup, and the Keychain, this device only, holding only that seat's age identity. DeviceKeyStore (src/link/device_key_store.h) stays the interface, so models/DeviceKeyMigration.tla and its trace check keep their guarantees: an unreadable store is a loud failure and no key is made, add never overwrites, the file is removed only after a matching readback.")
   (:id "t-ios-header-strip" :type :task :title "Keep header tabs inside the window and reveal the selection beside the clock" :state :todo
    :note "The phone now uses the AI menu and back bar. No mobile device draws a second clock (t-ios-no-header-clock). Where the header shows tabs, their groups share a horizontal scroll lane, leaving the desktop clock outside it. Check narrow selection, dragging past the last tab and the divider on CI before closing.")
   (:id "t-ios-no-header-clock" :type :task :title "No header clock or date on iPad or iPhone, where the system shows both; the room goes to the tabs (owner's ruling for iPad, 2026-12-03; iPhone by the same rule). macOS, Linux and Windows keep theirs" :state :done
