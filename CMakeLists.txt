@@ -747,6 +747,17 @@ add_library(nexus_terminal_watch STATIC src/terminal_watch.cpp)
 target_include_directories(nexus_terminal_watch PUBLIC src)
 target_compile_options(nexus_terminal_watch PRIVATE ${NEXUS_WARNINGS})
 
+# Where the in-app ssh keeps the device's key (src/link/device_key_store.h, models/DeviceKeyMigration.tla): the move of
+# an old key file into a secret store (the Keychain on iOS), over a store, a file and crypto passed in. No OS but the
+# POSIX key file, no crypto, no time, so it builds and is unit-tested everywhere (tests/link device_key_unit) and walked
+# for its traces (tests/model device_key_walk); the iOS and Android links link it. Not on Windows, which has no in-app
+# ssh.
+if(NOT WIN32)
+    add_library(nexus_device_key STATIC src/link/device_key_store.cpp)
+    target_include_directories(nexus_device_key PUBLIC src)
+    target_compile_options(nexus_device_key PRIVATE ${NEXUS_WARNINGS})
+endif()
+
 # The relay (src/relay/relay_wire.h): how the native window on Windows reaches nexus-server through the link run inside
 # WSL2 (nexus-link-relay): its frames, both ends as bytes in and out, and the window's side of the relays' life
 # (relay_life.h, models/RelayLife.tla). No OS, no time, so it builds and is unit-tested
