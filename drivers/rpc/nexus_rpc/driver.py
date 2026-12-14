@@ -35,13 +35,12 @@ BUS_SENDER_LINE = ("\nUse nexus_bus_send to send or reply as yourself. Keep rout
 NO_SANDBOX_LINE = "\nThis nexus server has no packaged sandbox, so you have no project shell."
 MUSE_SHELL_LINE = ("\nMuse's own shell and file tools are off here by design: your shell is the"
                    " nexus MCP tool mcp__nexus__project_shell.")
-GROK_TOOLS_LINE = ("\nYour nexus tools are MCP tools of the nexus_project server: find them with"
-                   " search_tool and call them with use_tool by their full names, for example"
-                   " nexus_project__project_shell. Call no other tool (open_page): nexus refuses it and"
-                   " Grok ends that agent's turn, so tell each sub-agent. A sub-agent you start in"
-                   " the background keeps"
-                   " running after your reply ends, and when it finishes nexus gives you its"
-                   " result in a new turn.")
+GROK_TOOLS_LINE = ("\nYour nexus tools are MCP tools of nexus_project: find with search_tool, call with"
+                   " use_tool (e.g. nexus_project__project_shell). Call no other tool (open_page): nexus"
+                   " refuses it and Grok ends that agent's turn, so tell each sub-agent. Direct sub-agents"
+                   " require subagent_type nexus-worker (depth 1: workers cannot spawn children); for"
+                   " batches of independent tasks use nexus_project__nexus_child_batch. Background"
+                   " sub-agents keep running after your reply ends.")
 ANTIGRAVITY_WORKER_LINE = ("\nYou can start sub-agents with invoke_subagent, TypeName nexus-worker: each has"
                            " your nexus tools and no others.")
 NATIVE_BUS_LINE = "\nUse nexus_bus_send to contact another configured nexus AI."
@@ -1008,6 +1007,27 @@ class Turn:
         return {"isError": False, "content": [{"type": "text", "text": health_text(
             drops, bus, self.capacity(), self.current_meter().snapshot())}]}
 
+    def grok_batch(self):
+        """Return the persistent GrokBatchRunner for Grok turns, or None for other harnesses."""
+        if getattr(self, "harness", None) != "grok":
+            return None
+        args = getattr(self, "args", None)
+        if args is None:
+            return None
+        from .grok_batch import GrokBatchRunner
+        from .subagent_limit import DEFAULT
+        batch = getattr(args, "grok_batch", None)
+        if batch is None:
+            batch = GrokBatchRunner(
+                max_subagents=getattr(self, "max_subagents", DEFAULT),
+                on_change=lambda: self.child_agents(),
+            )
+            args.grok_batch = batch
+        else:
+            batch.state.set_max_subagents(getattr(self, "max_subagents", DEFAULT))
+            batch.set_on_change(lambda: self.child_agents())
+        return batch
+
     def capacity(self):
         """The AI's sub-agent slots, as nexus_health reads them out: for Muse, used of limit and who holds them
         (spawn_slots.SpawnSlots); for another harness, which reports no limit, the sub-agents running, each by the
@@ -1021,6 +1041,10 @@ class Turn:
         said = list(tracker.labels()) if self.agent_count and hasattr(tracker, "labels") else []
         labels = [child_label(label) for label in said[:self.agent_count]]
         labels += [""] * (self.agent_count - len(labels))
+        batch = self.grok_batch()
+        if batch is not None:
+            batch.state.set_native_running(self.agent_count)
+            labels.extend(child_label(label) for label in batch.state.active_labels())
         # A stalled sub-agent (child_agents) is named so here: it runs, but showed no step for child_stall_ms.
         stalled = min(tracker.stalled_count(), self.agent_count) if (
             self.agent_count and hasattr(tracker, "stalled_count")) else 0
@@ -1029,7 +1053,10 @@ class Turn:
                                  for label in labels[-stalled:]]
         # The limit the driver gave the harness (ais.json max_subagents), or none where the harness has no setting.
         limit = getattr(self, "max_subagents", DEFAULT) if knob(self.harness) else None
-        return running_readout(self.harness, labels, len(getattr(self, "programs", ())), limit)
+        out = running_readout(self.harness, labels, len(getattr(self, "programs", ())), limit)
+        if batch is not None:
+            out += "\n" + batch.state.health_line()
+        return out
 
     def kick_job_sweep(self, broker=None):
         """Sweeps the AI's automatic nexus_ssh declarations (broker_tools.sweep_ssh_jobs) in the background: one loop a
@@ -1230,7 +1257,11 @@ class Turn:
         line of 120 characters); a program has none. Labels go only when one says something."""
         if count is not None:
             self.agent_count = count
-        total = self.agent_count + len(self.programs)
+        batch = getattr(getattr(self, "args", None), "grok_batch", None) if getattr(self, "harness", None) == "grok" else None
+        batch_active = batch.state.active_count() if batch is not None else 0
+        if batch is not None:
+            batch.state.set_native_running(self.agent_count)
+        total = self.agent_count + batch_active + len(self.programs)
         tracker = getattr(self, "agents", None)
         # A sub-agent shown stalled (backends.AntigravityAgents.check_stalls; server_limits child_stall_ms) runs on but
         # is no live pip: the count leaves it out, and its label with it (the tracker lists the live first).
@@ -1240,7 +1271,10 @@ class Turn:
         shown = total - stalled
         said = list(tracker.labels()) if live and hasattr(tracker, "labels") else []
         labels = [child_label(label) for label in said[:min(live, MAX_CHILD_LABELS)]]
-        labels += [""] * (min(shown, MAX_CHILD_LABELS) - len(labels))
+        if batch is not None and batch_active:
+            labels.extend(child_label(label) for label in batch.state.active_labels())
+            labels = labels[:MAX_CHILD_LABELS]
+        labels += [""] * max(0, min(shown, MAX_CHILD_LABELS) - len(labels))
         if not any(labels):
             labels = []
         # Each agent's model and effort as its harness reported them at its start (/agents; tracker.runs()); "" where
@@ -1248,7 +1282,10 @@ class Turn:
         said = list(tracker.runs()) if live and hasattr(tracker, "runs") else []
         runs = [(child_label(model or ""), child_label(effort or ""))
                 for model, effort in said[:min(live, MAX_CHILD_LABELS)]]
-        runs += [("", "")] * (min(shown, MAX_CHILD_LABELS) - len(runs))
+        if batch is not None and batch_active:
+            runs.extend((child_label(model or ""), child_label(effort or "")) for model, effort in batch.state.active_runs())
+            runs = runs[:MAX_CHILD_LABELS]
+        runs += [("", "")] * max(0, min(shown, MAX_CHILD_LABELS) - len(runs))
         models = [model for model, _ in runs] if any(model for model, _ in runs) else []
         efforts = [effort for _, effort in runs] if any(effort for _, effort in runs) else []
         self.children = total
@@ -1477,9 +1514,24 @@ class Turn:
                     preempt=self.preempt_handle(),
                     on_tool_call=lambda: setattr(self, "tools_used", True),
                     write_dirs=getattr(self, "write_dir", []), read_dirs=getattr(self, "read_dir", []),
-                    mcp=mcp_spec(None, dial_wall) if dial_wall else None))
+                    mcp=mcp_spec(None, dial_wall) if dial_wall else None,
+                    child_batch=self.grok_batch().handle_tool if self.harness == "grok" else None))
                 self.room = room
                 self.project_socket = socket
+                if self.harness == "grok":
+                    batch = self.grok_batch()
+                    prev_resume = getattr(self.args, "grok_batch_resume", None)
+                    if prev_resume is not None and self.args.resume != prev_resume:
+                        await batch.reconcile_clear()
+                    self.args.grok_batch_resume = self.args.resume
+                    batch.bind_context(
+                        binary=self.binary,
+                        home=home,
+                        cwd=self.cwd,
+                        project_socket=socket,
+                        served_tools=backends.served_methods(self) - {"nexus_child_batch"},
+                        model=getattr(self, "model", None),
+                    )
                 self.mcp_spec = mcp_spec(socket, dial_wall)
                 if dial_wall:
                     from .dial import dial_link
@@ -1634,6 +1686,11 @@ class Turn:
                     else:
                         self.agents = type(self.agents)(self.sid)
             elif not keep:
+                if self.harness == "grok" and getattr(self.args, "grok_batch", None) is not None:
+                    if outcome == "stopped" or self.abandoned:
+                        await self.args.grok_batch.stop("stopped by user" if outcome == "stopped" else "driver stopped")
+                    else:
+                        await self.args.grok_batch.reconcile_clear()
                 self.host = None
                 self.resources = None
                 if self.tool_link is not None:

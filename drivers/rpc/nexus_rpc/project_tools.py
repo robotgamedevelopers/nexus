@@ -773,14 +773,19 @@ class ShellOutput:
 
 HEALTH = "nexus_health"
 HEALTH_TOOL = served.tool(HEALTH)
+CHILD_BATCH = "nexus_child_batch"
+CHILD_BATCH_TOOL = served.tool(CHILD_BATCH)
 
 
 def listed_tools(*, health=False, shell=False, broker=None, toolkit_path=None, reserve=None, fleet_config=None, sprint=None,
                  vault=None, cairn=None, roadmap=None, nova=None, sandbox=None, query_bus=None, native_send=None,
-                 sender=None, ask_secret=None, ledger=None, source=None, house=None, ui=None, version=None, discord=None, bsky=None, mail=None):
+                 sender=None, ask_secret=None, ledger=None, source=None, house=None, ui=None, version=None, discord=None, bsky=None, mail=None,
+                 child_batch=None):
     """The tools this server lists for a session with these bindings. Codex runs with approval_policy never, so every
     one but project_shell must be in codex_account.APPROVED_TOOLS, or Codex refuses its call."""
     tools = ([TOOL] if shell else []) + ([HEALTH_TOOL] if health else [])
+    if child_batch:
+        tools.append(CHILD_BATCH_TOOL)
     if ask_secret:
         tools.append(secret_tool.TOOL)
     if broker:
@@ -1086,7 +1091,7 @@ def room_named_or_removed(room, created):
 
 
 @asynccontextmanager
-async def project_tools(home, cwd, keep_out, sender=None, *, health=None, native_send=None, query_bus=None, ledger=None, source=None, house=None, ui=None, version=None, discord=None, bsky=None, mail=None, roadmap=None, fleet_config=None, vault=None, cairn=None, reserve=None, toolkit_path=None, wall=None, routes=None, admin=False, git_grant=None, broker=None, sprint=None, nova=None, resume=None, link=None, conversation=None, instructions=None, banner=SESSION_BANNER, memory=None, ask_secret=None, vault_set=None, preempt=None, on_tool_call=None, write_dirs=(), read_dirs=(), mcp=None):
+async def project_tools(home, cwd, keep_out, sender=None, *, health=None, native_send=None, query_bus=None, ledger=None, source=None, house=None, ui=None, version=None, discord=None, bsky=None, mail=None, roadmap=None, fleet_config=None, vault=None, cairn=None, reserve=None, toolkit_path=None, wall=None, routes=None, admin=False, git_grant=None, broker=None, sprint=None, nova=None, resume=None, link=None, conversation=None, instructions=None, banner=SESSION_BANNER, memory=None, ask_secret=None, vault_set=None, preempt=None, on_tool_call=None, write_dirs=(), read_dirs=(), mcp=None, child_batch=None):
     """`conversation`, for an Antigravity AI's walled shell: a call that returns its conversation id, for the grants
     of its own harness data (antigravity_grants). `instructions`: the AI's standing instructions, for the room's
     sub-agent definition (antigravity_account.write_project_agents). `banner`: when a result carries the wall's line
@@ -1156,7 +1161,7 @@ async def project_tools(home, cwd, keep_out, sender=None, *, health=None, native
                         health=bool(health), shell=bool(root), broker=broker, toolkit_path=toolkit_path, reserve=reserve,
                         fleet_config=fleet_config, sprint=sprint, vault=vault, cairn=cairn, roadmap=roadmap,
                         nova=nova, sandbox=sandbox, query_bus=query_bus, native_send=native_send,
-                        sender=sender, ask_secret=ask_secret, ledger=ledger, source=source, house=house, ui=ui, version=version, discord=discord, bsky=bsky, mail=mail)}
+                        sender=sender, ask_secret=ask_secret, ledger=ledger, source=source, house=house, ui=ui, version=version, discord=discord, bsky=bsky, mail=mail, child_batch=child_batch)}
                 elif method == "tools/call" and ask_secret and params.get("name") == secret_tool.NAME:
                     # The person's secret dialog through the server (secret_tool.Asker); never the value.
                     result = await ask_secret(params.get("arguments"))
@@ -1196,6 +1201,8 @@ async def project_tools(home, cwd, keep_out, sender=None, *, health=None, native
                         result = {"content": [{"type": "text", "text": str(error)}], "isError": True}
                 elif method == "tools/call" and health and params.get("name") == HEALTH:
                     result = await health()
+                elif method == "tools/call" and child_batch and params.get("name") == CHILD_BATCH:
+                    result = await child_batch(params.get("arguments"))
                 elif method == "tools/call" and ledger and params.get("name") in (bus_tool.OWN, bus_tool.DUTY):
                     result = await ledger(params["name"], params.get("arguments"))
                 elif method == "tools/call" and query_bus and params.get("name") == bus_tool.STATUS:
