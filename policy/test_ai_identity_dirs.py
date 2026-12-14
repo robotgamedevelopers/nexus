@@ -11,7 +11,9 @@ import re
 import subprocess
 import sys
 import tempfile
+import types
 import unittest
+from unittest import mock
 
 import ai_identity
 
@@ -111,8 +113,19 @@ class ConfiguredDirectories(unittest.TestCase):
             with self.subTest(key=key, place=".config, holding ~/.config/nova-bus"):
                 self.refused(key, self.home / ".config", "which no AI's wall reaches")
 
-    @unittest.skipUnless(sys.platform == "darwin", "macOS's file systems ignore case")
     def test_a_floor_entry_in_another_case_is_refused(self):
+        if sys.platform != "darwin":
+            # Here a name in another case is another directory, so the fold is checked as macOS, whose file systems
+            # ignore case, takes it: directory_refusal with sys.platform darwin, each directory its own real path.
+            stand_in = types.SimpleNamespace(platform="darwin")
+            with mock.patch.object(ai_identity, "sys", stand_in), \
+                    mock.patch.object(ai_identity, "real_path", os.path.realpath):
+                for place in (".SSH", ".Aws", "library/keychains"):
+                    with self.subTest(place=place):
+                        (self.home / place).mkdir(parents=True, exist_ok=True)
+                        self.assertIn("which no AI's wall reaches",
+                                      ai_identity.directory_refusal(str(self.home / place), set()))
+            return
         for key in ("readable_dirs", "writable_dirs"):
             for place in (".SSH", ".Aws", "library/keychains"):
                 with self.subTest(key=key, place=place):

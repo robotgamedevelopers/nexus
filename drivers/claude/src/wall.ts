@@ -1166,8 +1166,8 @@ export function wallOptions(account: Account, home: string, cwd: string, stderr:
         limit.allowRead.push(...bothForms(account.configDir));
     }
     // A configured directory is granted only as its own real path: the server checked its name, and a link put in its
-    // place since (by whoever writes its parent) would make the wall grant the link's target (~/.ssh, ~/Documents,
-    // another AI's directory). Refused, never resolved to what it names.
+    // place since (by whoever writes its parent) would make the wall grant the link's target (~/.ssh, the person's
+    // own files, another AI's directory). Refused, never resolved to what it names.
     for (const dir of [...writeDirs, ...readDirs]) {
         const refused = configuredDirRefusal(dir, home, env);
         if (refused !== undefined) {

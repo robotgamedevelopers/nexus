@@ -120,6 +120,16 @@ func floorRoot(root string, homes []string, forRead bool) bool {
 	return root == "/" || inFloor(root, homes, forRead)
 }
 
+// underAny says whether p is, or is inside, one of roots as named, before any root is judged.
+func underAny(p string, roots []string) bool {
+	for _, r := range roots {
+		if under(p, filepath.Clean(r)) {
+			return true
+		}
+	}
+	return false
+}
+
 // within says whether path, as the file system resolves it, is inside one of roots: each a plain root (plainRoot), not
 // on the floor (floorRoot).
 func within(path string, roots []string, homes []string, forRead bool) bool {
@@ -233,14 +243,21 @@ func wallHolds(reads, writes []string, env []string) error {
 			// Judged as it resolves, the form nova-sandbox is given (resolvedGrants): /tmp/x on macOS is
 			// /private/tmp/x, and a link inside a root to a place outside the wall is outside it.
 			real := realPath(clean)
+			outside := fmt.Errorf("%s %s is outside the process wall (docs/policy.md \"The process wall\"): give a "+
+				"%s inside one of %s (a root that is a link, or has one in its path, holds nothing)", flag, g, flag,
+				strings.Join(roots, " "))
+			// A grant under none of the roots as the server named them is outside the wall, whatever else it is (the
+			// home directory, /): that is its cause. One under a named root that is on the floor, or reaches it, is
+			// refused as the floor.
+			if !underAny(clean, roots) && !underAny(real, roots) {
+				return outside
+			}
 			if inFloor(clean, homes, flag == "read") || inFloor(real, homes, flag == "read") {
 				return fmt.Errorf("%s %s is, holds or is inside ~/.ssh, ~/.nexus, ~/.config/nova-bus or a credential "+
 					"store, which no grant reaches", flag, g)
 			}
 			if !within(real, roots, homes, flag == "read") {
-				return fmt.Errorf("%s %s is outside the process wall (docs/policy.md \"The process wall\"): give a "+
-					"%s inside one of %s (a root that is a link, or has one in its path, holds nothing)", flag, g, flag,
-					strings.Join(roots, " "))
+				return outside
 			}
 		}
 		return nil

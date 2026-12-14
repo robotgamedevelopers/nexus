@@ -50,8 +50,8 @@ func outerWallOf(env []string) *outerWall {
 
 // outerRoots is each absolute entry that is its own real path: no component of it a link. A root the caller named
 // that a link replaced since (whoever writes its parent can rename it) holds nothing, never the place the link names
-// (~/.ssh, ~/Documents, another AI's directory); the caller names the resolved form of a root that is a link by design
-// (macOS's /tmp, /private/tmp) beside it.
+// (~/.ssh, the person's own files, another AI's directory); the caller names the resolved form of a root that is a
+// link by design (macOS's /tmp, /private/tmp) beside it.
 func outerRoots(list string) []string {
 	var out []string
 	for _, p := range strings.Split(list, ":") {
