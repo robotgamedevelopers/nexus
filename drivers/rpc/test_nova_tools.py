@@ -156,7 +156,8 @@ class NovaTools(unittest.IsolatedAsyncioTestCase):
         for name in ("project_shell", "nexus_github", "nexus_ssh", "nexus_sprint", "nexus_registry", "nexus_reserve"):
             self.assertIn(name, served)
         listed = listed_tools(shell=True, broker={"ai": "johnny"}, sprint=turn.sprint, vault=turn.vault,
-                              reserve=turn.reserve, nova=HELPER, sandbox=WALL, query_bus=True, native_send=True)
+                              reserve=turn.reserve, nova=HELPER, sandbox=WALL, query_bus=True, native_send=True,
+                              child_batch=True)  # #2044: a Grok turn is listed nexus_child_batch (driver.py)
         self.assertEqual(served, {tool["name"] for tool in listed})
 
 
