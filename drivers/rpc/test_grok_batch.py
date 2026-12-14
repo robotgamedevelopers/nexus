@@ -214,6 +214,62 @@ class GrokBatchRunnerTests(unittest.IsolatedAsyncioTestCase):
             profile = cmd[cmd.index("--agent-profile") + 1]
             self.assertTrue(profile.endswith("/.grok/agents/nexus-worker.md"))
 
+    async def test_grok_idle_never_emits_text_between_turns(self):
+        """Regression for Johnny 2026-12-14 (turn 1578): a late agent_message_chunk during grok_idle must not emit
+        text/text-end with no turn open, while subagent_finished and queue/changed still wake cleanly."""
+        from collections import deque
+        from nexus_rpc import backends
+
+        class FakeRpc:
+            def __init__(self, seq):
+                self.events = deque(seq)
+
+            async def event(self):
+                return self.events.popleft()
+
+        class FakeTurn:
+            harness = "grok"
+            sid = "s-root"
+            adopt = None
+
+            def __init__(self):
+                self.agents = backends.GrokAgents(self.sid)
+                self.counts = []
+                self.deltas = []
+                self.ended = 0
+
+            def child_agents(self, count=None):
+                self.counts.append(count)
+
+            def delta(self, chunk):
+                self.deltas.append(chunk)
+
+            def end(self):
+                self.ended += 1
+
+            def goal(self, state, text=""):
+                pass
+
+        rpc = FakeRpc([
+            ("_x.ai/session_notification", {"sessionId": "s-root", "update": {
+                "sessionUpdate": "subagent_spawned", "subagent_id": "c1", "description": "worker 1",
+            }}),
+            ("session/update", {"sessionId": "s-root", "update": {
+                "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "stray chunk"},
+            }}),
+            ("_x.ai/session_notification", {"sessionId": "s-root", "update": {
+                "sessionUpdate": "subagent_finished", "subagent_id": "c1", "output": "done c1",
+            }}),
+            ("_x.ai/queue/changed", {"sessionId": "s-root", "runningPromptId": "p-next"}),
+        ])
+        turn = FakeTurn()
+        wake_text = await backends.grok_idle(rpc, turn)
+        self.assertEqual(turn.deltas, [])
+        self.assertEqual(turn.ended, 0)
+        self.assertEqual(turn.adopt, "p-next")
+        self.assertIn("done c1", wake_text)
+        self.assertEqual(turn.counts[-1], 0)
+
 
 if __name__ == "__main__":
     unittest.main()

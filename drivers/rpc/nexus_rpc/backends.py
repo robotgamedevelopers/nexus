@@ -2878,12 +2878,23 @@ async def grok_idle(rpc, turn):
     """The host between turns while sub-agents outlive the last one (driver.Turn.idle), as muse_idle: Grok reports
     each one's end (subagent_finished, its output the result) and then begins a turn of its own to give the AI the
     results, a queue/changed naming the prompt it runs (fixtures/grok-1.0.88-subagent-after-turn.json); that is left
-    for the nexus turn that takes it (acp_prompt)."""
-    sid, update = turn.sid, acp_update(turn)
+    for the nexus turn that takes it (acp_prompt).
+
+    Never calls acp_update(turn) here: no turn is open between turns, so a late or child session/update
+    agent_message_chunk must never emit `text` or `text-end` for the previous turn (Johnny, 2026-12-14: turn 1578
+    protocol violation ended the driver and killed running sub-agents)."""
+    sid, agents = turn.sid, turn.agents
     done = {}
     while True:
         method, params = await rpc.event()
-        update(method, params)
+        if agents:
+            turn.child_agents(agents.update(method, params))
+        if method == "_x.ai/models/update":
+            grok_models(turn, params, prefer_current=True)
+        if params.get("sessionId") == sid:
+            report = grok_goal(method, params)
+            if report:
+                turn.goal(report["state"], report.get("text", ""))
         u = params.get("update") if isinstance(params.get("update"), dict) else {}
         if (method == "_x.ai/session_notification" and params.get("sessionId") == sid
                 and u.get("sessionUpdate") == "subagent_finished"):
