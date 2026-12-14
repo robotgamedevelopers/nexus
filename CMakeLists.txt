@@ -1261,6 +1261,21 @@ add_test(NAME build_unit_socket_temp
     COMMAND ${CMAKE_COMMAND} -DCASES=${CMAKE_CURRENT_SOURCE_DIR}/tests/build/socket_temp_cases.txt
         -DRULE=${CMAKE_CURRENT_SOURCE_DIR}/cmake/socket_temp.cmake -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/build/socket_temp_check.cmake)
 set_tests_properties(build_unit_socket_temp PROPERTIES LABELS unit TIMEOUT 30)
+# Rust on a fleet Windows runner is only the pinned toolchain's, through its guard (cmake/pinned_rust.cmake): the
+# refusals and the command, and no cargo run here that goes round cmake/policy.cmake's.
+add_test(NAME build_unit_pinned_rust
+    COMMAND ${CMAKE_COMMAND} -DRULE=${CMAKE_CURRENT_SOURCE_DIR}/cmake/pinned_rust.cmake -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/build/pinned_rust_check.cmake)
+set_tests_properties(build_unit_pinned_rust PROPERTIES LABELS unit TIMEOUT 30)
+# cmake/policy.cmake configured as a Windows runner's job configures it, with a cargo and a rustc planted in the
+# runner user's profile and named in a kept CMakeCache.txt (tests/build/pinned_rust_project_check.cmake): no command
+# takes them. Its planted programs are shell scripts, so not on Windows, where every build's own cargo runs are the case.
+if(UNIX AND NOT CMAKE_HOST_WIN32)
+    add_test(NAME build_unit_pinned_rust_project COMMAND ${CMAKE_COMMAND} "-DROOT=${PROJECT_SOURCE_DIR}"
+        "-DWORK=${CMAKE_BINARY_DIR}/pinned_rust_project" "-DGENERATOR=${CMAKE_GENERATOR}" "-DMAKE_PROGRAM=${CMAKE_MAKE_PROGRAM}"
+        -P "${PROJECT_SOURCE_DIR}/tests/build/pinned_rust_project_check.cmake")
+    set_tests_properties(build_unit_pinned_rust_project PROPERTIES LABELS unit TIMEOUT 30)
+endif()
 # The shipped program reads none of the server's test seams (cmake/no_test_seams.cmake, src/server/test_seams.h) or
 # NEXUS_WSL_RELAY.
 if(TARGET nexus AND (NEXUS_LINK OR WIN32) AND NOT NEXUS_TEST_WSL_RELAY)
@@ -1443,8 +1458,9 @@ if(TARGET nexus_policy AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
     set(NEXUS_POLICY_NATIVE_TESTS OFF)
     if(NOT CMAKE_CROSSCOMPILING)
         set(NEXUS_POLICY_NATIVE_TESTS ON)
-        add_test(NAME policy_unit_native COMMAND ${CMAKE_COMMAND} -E env ${policy_cargo_env} "${NEXUS_CARGO}" test
-            --release --locked --lib --manifest-path "${policy_crate}/Cargo.toml" --target-dir "${policy_cargo_target}")
+        nexus_policy_cargo(policy_native_test_command test --release --locked --lib
+            --manifest-path "${policy_crate}/Cargo.toml" --target-dir "${policy_cargo_target}")
+        add_test(NAME policy_unit_native COMMAND ${policy_native_test_command})
         set_tests_properties(policy_unit_native PROPERTIES LABELS unit TIMEOUT 30)
     endif()
 endif()

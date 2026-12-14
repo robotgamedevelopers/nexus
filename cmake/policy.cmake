@@ -1,5 +1,43 @@
 # Both production hosts embed the same Starlark interpreter. The CLI uses it to preview and apply a fork's rules.
-find_program(NEXUS_CARGO cargo HINTS "$ENV{HOME}/sdk/bin" "$ENV{USERPROFILE}/sdk/bin" "$ENV{HOME}/.cargo/bin" "$ENV{USERPROFILE}/.cargo/bin" REQUIRED)
+include("${CMAKE_CURRENT_LIST_DIR}/pinned_rust.cmake")
+set(policy_runner OFF)
+if(DEFINED ENV{GITHUB_ACTIONS} AND DEFINED ENV{RUNNER_NAME})
+    set(policy_runner ON)
+endif()
+# On a fleet Windows runner, whose jobs share one Windows user, cargo is only the pinned toolchain's, started by its
+# guard (cmake/pinned_rust.cmake, .github/windows-rust-pinned.ps1): no cargo or rustc is looked for there, so none in
+# the runner user's profile, on the PATH or in a kept CMakeCache.txt is ever taken. PowerShell, which runs the guard,
+# is looked for anew at every configure and only on the job's PATH, where the runner found the job's own shell: never
+# read from that cache, or found by a search path it holds.
+nexus_pinned_rust_dir("${CMAKE_HOST_WIN32}" "${policy_runner}" "$ENV{NEXUS_PINNED_RUST}" policy_pinned_rust policy_pinned_rust_error)
+if(policy_pinned_rust_error)
+    message(FATAL_ERROR "nexus: ${policy_pinned_rust_error}")
+endif()
+set(policy_pinned_rust_script)
+if(policy_pinned_rust)
+    if(NEXUS_RUST_TARGET)
+        message(FATAL_ERROR "nexus: the Rust pinned for the Windows runners builds for Windows only, not for ${NEXUS_RUST_TARGET}")
+    endif()
+    set(policy_pinned_rust_script "${PROJECT_SOURCE_DIR}/.github/windows-rust-pinned.ps1")
+    unset(policy_pwsh CACHE)
+    unset(policy_pwsh)
+    find_program(policy_pwsh NAMES pwsh PATHS ENV PATH NO_DEFAULT_PATH NO_CACHE REQUIRED)
+else()
+    find_program(NEXUS_CARGO cargo HINTS "$ENV{HOME}/sdk/bin" "$ENV{USERPROFILE}/sdk/bin" "$ENV{HOME}/.cargo/bin" "$ENV{USERPROFILE}/.cargo/bin" REQUIRED)
+endif()
+# The command that runs cargo with the arguments after `out`, in the environment policy_cargo_env holds when this is
+# called: the machine's cargo, or on a fleet Windows runner the pinned one through its guard.
+function(nexus_policy_cargo out)
+    if(policy_pinned_rust)
+        nexus_pinned_cargo("${policy_pwsh}" "${policy_pinned_rust_script}" "${policy_pinned_rust}" cargo error ${ARGN})
+        if(error)
+            message(FATAL_ERROR "nexus: ${error}")
+        endif()
+    else()
+        set(cargo "${NEXUS_CARGO}" ${ARGN})
+    endif()
+    set(${out} "${CMAKE_COMMAND}" -E env ${policy_cargo_env} ${cargo} PARENT_SCOPE)
+endfunction()
 set(policy_crate "${PROJECT_SOURCE_DIR}/policy/native")
 set(policy_target "${CMAKE_BINARY_DIR}/policy-rust")
 # A cross build (iOS: cmake/ios.cmake) sets NEXUS_RUST_TARGET: the archive the window links is built for that target,
@@ -15,10 +53,13 @@ set(policy_cargo_env)
 set(policy_cargo_target "${policy_target}")
 set(policy_stage_archive)
 # A runner handles one job at a time. Reuse compiled crates there and copy the final archive into this checkout.
-if(DEFINED ENV{GITHUB_ACTIONS} AND DEFINED ENV{RUNNER_NAME})
-    cmake_path(GET NEXUS_CARGO PARENT_PATH policy_cargo_bin)
-    find_program(NEXUS_RUSTC rustc HINTS "${policy_cargo_bin}" REQUIRED)
-    list(APPEND policy_cargo_env "RUSTC=${NEXUS_RUSTC}")
+if(policy_runner)
+    # The pinned Rust's guard names its own rustc, by absolute path.
+    if(NOT policy_pinned_rust)
+        cmake_path(GET NEXUS_CARGO PARENT_PATH policy_cargo_bin)
+        find_program(NEXUS_RUSTC rustc HINTS "${policy_cargo_bin}" REQUIRED)
+        list(APPEND policy_cargo_env "RUSTC=${NEXUS_RUSTC}")
+    endif()
     # blake3's build script reruns when CC or CFLAGS changes, and every crate above it (pagable, starlark_map,
     # starlark_syntax, starlark) is rebuilt with it. ci.yml's build-linux sets CC=clang for the whole job, cache-warm
     # does not, so the cached target directory was stale for every pull request that touched the crate (58 s of a
@@ -49,9 +90,9 @@ endif()
 # only runs them. A cross build has no host to run them on.
 set(policy_native_tests)
 if(NOT CMAKE_CROSSCOMPILING)
-    set(policy_native_tests
-        COMMAND "${CMAKE_COMMAND}" -E env ${policy_cargo_env} "${NEXUS_CARGO}" test --release --locked --lib --no-run
-            --manifest-path "${policy_crate}/Cargo.toml" --target-dir "${policy_cargo_target}")
+    nexus_policy_cargo(policy_native_tests_command test --release --locked --lib --no-run
+        --manifest-path "${policy_crate}/Cargo.toml" --target-dir "${policy_cargo_target}")
+    set(policy_native_tests COMMAND ${policy_native_tests_command})
 endif()
 set(policy_cross_build)
 if(NEXUS_RUST_TARGET)
@@ -64,13 +105,14 @@ if(NEXUS_RUST_TARGET)
             --locked --lib --target "${NEXUS_RUST_TARGET}" --manifest-path "${policy_crate}/Cargo.toml"
             --target-dir "${policy_cargo_target}")
 endif()
+nexus_policy_cargo(policy_build_command build --release --locked --manifest-path "${policy_crate}/Cargo.toml" --target-dir "${policy_cargo_target}")
 add_custom_command(OUTPUT "${policy_archive}" "${policy_tool}"
-    COMMAND "${CMAKE_COMMAND}" -E env ${policy_cargo_env} "${NEXUS_CARGO}" build --release --locked --manifest-path "${policy_crate}/Cargo.toml" --target-dir "${policy_cargo_target}"
+    COMMAND ${policy_build_command}
     ${policy_cross_build}
     ${policy_native_tests}
     ${policy_stage_archive}
     COMMAND "${CMAKE_COMMAND}" -E copy "${policy_cargo_target}/release/nexus-policy${CMAKE_EXECUTABLE_SUFFIX}" "${policy_tool}"
-    DEPENDS "${CMAKE_CURRENT_LIST_FILE}" "${policy_crate}/Cargo.toml" "${policy_crate}/Cargo.lock" "${policy_crate}/build.rs"
+    DEPENDS "${CMAKE_CURRENT_LIST_FILE}" ${policy_pinned_rust_script} "${policy_crate}/Cargo.toml" "${policy_crate}/Cargo.lock" "${policy_crate}/build.rs"
         "${policy_crate}/src/lib.rs" "${policy_crate}/src/main.rs" ${policy_sources} "${PROJECT_SOURCE_DIR}/policy/rules/config.json"
     VERBATIM)
 add_custom_target(nexus_policy_tools DEPENDS "${policy_archive}" "${policy_tool}")

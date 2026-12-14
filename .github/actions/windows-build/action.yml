@@ -3,10 +3,12 @@
 #
 # Everything is kept on the machine between jobs, on D: (C: is nearly full on captain), in a directory of the runner's
 # own, D:\nexus-ci\<runner>: the build directory (build-x64; build-x64-lto with NEXUS_LTO on), Prax's checkout at
-# its pin, Prax's downloads and cargo's target directory. Two runners never share one. rustup (D:\nexus-ci\cargo,
-# D:\nexus-ci\rustup) and the pinned Rust (1.98.1, D:\nexus-ci\rust) are shared by the machine's runners, every byte
-# of both checked against a sha256 pinned in .github/windows-rust-pinned.ps1 (which says how). Nothing is restored
-# from GitHub's cache.
+# its pin, Prax's downloads, cargo's target directory, and Rust (rust: the pinned 1.98.1 and cargo's home). Two
+# runners never share one. Rust is only the toolchain whose sha256s are pinned in .github/windows-rust-pinned.ps1,
+# which unpacks it here and is the one way cargo is started: the job's NEXUS_PINNED_RUST names the directory, and
+# cmake/policy.cmake then builds every cargo command through that script, which checks and holds every file of the
+# toolchain in the process that starts cargo (the script says how, and what one Windows user shared by the machine's
+# jobs still leaves open). No cargo, rustc or rustup is on the job's PATH. Nothing is restored from GitHub's cache.
 #
 # The build directory is configured on every run with every NEXUS_* option (the configure step), then built: MSBuild
 # rebuilds what is newer than its outputs. The runner's one checkout is shared by its build directories (build-x64,
@@ -59,17 +61,15 @@ runs:
         # A build directory whose cached MSVC toolset is gone is started again; the guard checks its planted cases first.
         & ./.github/msvc-stale-build-dir.ps1 -SelfTest
         & ./.github/msvc-stale-build-dir.ps1 "$caches\$buildName"
-        New-Item -ItemType Directory -Force -Path "$caches\$buildName", "$caches\prax-downloads", "$caches\cargo-target", "$root\rustup", "$root\cargo", "$root\tools" | Out-Null
-        $rustupHome = "$root\rustup"
-        $cargoHome = "$root\cargo"
-        # rustup and the toolchain, each checked against its pinned sha256 (the script's planted cases first).
+        New-Item -ItemType Directory -Force -Path "$caches\$buildName", "$caches\prax-downloads", "$caches\cargo-target" | Out-Null
+        # The pinned Rust in the runner's own directory, every file checked against its pinned sha256 (the script's
+        # planted cases first). Nothing of it goes on the PATH or into the environment but where it is: the configure
+        # refuses a Windows runner without NEXUS_PINNED_RUST, and cargo is started by the script alone.
         & ./.github/windows-rust-pinned.ps1 -SelfTest
-        $toolchain = & ./.github/windows-rust-pinned.ps1 -Root $root -Runner $runner
+        $rust = "$caches\rust"
+        $toolchain = & ./.github/windows-rust-pinned.ps1 -Dir $rust
         if ($toolchain -isnot [string] -or -not $toolchain) { throw "windows-rust-pinned.ps1 named no toolchain ('$toolchain')" }
-        "$cargoHome\bin" >> $env:GITHUB_PATH
-        "RUSTUP_HOME=$rustupHome" >> $env:GITHUB_ENV
-        "CARGO_HOME=$cargoHome" >> $env:GITHUB_ENV
-        "RUSTUP_TOOLCHAIN=$toolchain" >> $env:GITHUB_ENV
+        "NEXUS_PINNED_RUST=$rust" >> $env:GITHUB_ENV
         "PRAX_PIN=$pin" >> $env:GITHUB_ENV
         "PRAX_OWNER=$praxOwner" >> $env:GITHUB_ENV
         "NEXUS_CACHES=$caches" >> $env:GITHUB_ENV
