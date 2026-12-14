@@ -1,5 +1,5 @@
 """Per-turn MCP connection to commands run inside the configured project wall."""
-from . import served
+from . import served, wall_dirs
 import asyncio
 from contextlib import asynccontextmanager, contextmanager
 import contextvars
@@ -314,9 +314,10 @@ def with_memory(setup, memory):
 
 
 def extra_dirs(dirs, keep_out=(), account=None):
-    """ais.json's writable_dirs or readable_dirs (the driver's --write-dir or --read-dir), each as its real path, for
-    the wall's --write or --read; ValueError naming the first that is not an existing absolute directory, or that is or
-    overlaps the home itself, a protected directory of the login (PROTECTED), the account or a kept-out directory."""
+    """ais.json's writable_dirs or readable_dirs (the driver's --write-dir or --read-dir), each its own real path, for
+    the wall's --write or --read; ValueError naming the first that is not an existing absolute directory, is not its
+    own real path (a link in any component), or is or overlaps the home itself, a protected directory of the login
+    (PROTECTED), the account or a kept-out directory."""
     home = Path.home().resolve()
     guarded = [(home / p).resolve() for p in PROTECTED] + [Path(p).resolve() for p in keep_out]
     if account:
@@ -325,6 +326,12 @@ def extra_dirs(dirs, keep_out=(), account=None):
     for item in dirs:
         if not os.path.isabs(item) or not Path(item).is_dir():
             raise ValueError(f"The extra directory {item} must be an existing absolute directory.")
+        # Its own real path, off the floor, inside no directory an AI writes (wall_dirs.refusal): never what a link in
+        # it names, since the launcher checked the name and a link put in its place since would make the wall grant
+        # the link's target.
+        refused = wall_dirs.refusal(item)
+        if refused:
+            raise ValueError(f"The extra directory {item} {refused}.")
         path = Path(item).resolve(strict=True)
         if _under(home, path) or any(_under(path, g) or _under(g, path) for g in guarded):
             raise ValueError(f"The extra directory {item} is or overlaps the home or a protected directory; "
