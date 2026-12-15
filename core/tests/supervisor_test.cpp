@@ -3,6 +3,7 @@
 // process & connection preservation, handover transfer, power-loss recovery, crash-loop -> Rescue + recovery out of
 // Rescue, and ALL 7 acceptance failure modes from docs/design/nexus-2.md. Zero real time, sockets, or child processes.
 #include <filesystem>
+#include <limits>
 #include <map>
 #include <set>
 #include <string>
@@ -1281,6 +1282,176 @@ int main() {
             CHECK_OK(fsup.step());
             CHECK(fsup.snapshot().phase == supervisor::Phase::running);
             CHECK(fsup.snapshot().last_good == fb2);
+        }
+    }
+    // Security & durability hardening regressions (hostile manifests, tampered placement repair,
+    // RecordHeldTable overflow, unshun save-failure rollback, NUL-byte ev.detail, INT64_MAX promote retry).
+    {
+        std::printf("-- security/durability hardening: manifest, tamper repair, held overflow, unshun, NUL detail, INT64_MAX\n");
+        Env he("hardening_env");
+        const std::string hroot = he.root;
+
+        // 1a. Hostile manifests: embedded NUL, duplicate schema field, schema.major == 0
+        {
+            std::string id;
+            CHECK_OK(he.sup.place(make_pkg("mf_hostile"), id));
+            const std::string mf_path = hroot + "/apps/" + id + "/manifest";
+            supervisor::ManifestInfo mi{};
+
+            const std::string nul_mf = "NXAPP1\nhash " + id + "\nschema 1 0 0\nsignature abc" + std::string(1, '\0') + "def\n";
+            CHECK_OK(platform::durable_replace(mf_path, nul_mf.data(), nul_mf.size()));
+            CHECK_REFUSED(he.store.read_manifest_info(id, mi), Code::invalid);
+
+            const std::string dup_mf = "NXAPP1\nhash " + id + "\nschema 1 0 0\nschema 2 0 0\nsignature ok\n";
+            CHECK_OK(platform::durable_replace(mf_path, dup_mf.data(), dup_mf.size()));
+            CHECK_REFUSED(he.store.read_manifest_info(id, mi), Code::invalid);
+
+            const std::string zero_mf = "NXAPP1\nhash " + id + "\nschema 0 1 0\nsignature ok\n";
+            CHECK_OK(platform::durable_replace(mf_path, zero_mf.data(), zero_mf.size()));
+            CHECK_REFUSED(he.store.read_manifest_info(id, mi), Code::invalid);
+        }
+
+        // 1b. Signature newline injection in place_package MUST be refused
+        {
+            struct AcceptAny : supervisor::PackageVerifier {
+                platform::Status verify(const std::string&, const supervisor::AppPackage&) override { return {}; }
+            } any_v;
+            supervisor::AppPackage inj = make_pkg("sig_inj");
+            inj.signature = "good\nschema 9 9 0";
+            std::string inj_id;
+            CHECK_REFUSED(supervisor::place_package(hroot, he.store, any_v, inj, inj_id), Code::invalid);
+        }
+
+        // 2. Tampered/corrupted on-disk binary MUST be repaired when place_package is called again
+        {
+            const supervisor::AppPackage good = make_pkg("tamper_repair");
+            std::string tid;
+            CHECK_OK(he.sup.place(good, tid));
+            const std::string srv_path = hroot + "/apps/" + tid + "/server";
+            const std::string corrupt = "CORRUPTED_BYTES";
+            CHECK_OK(platform::durable_replace(srv_path, corrupt.data(), corrupt.size()));
+            CHECK(!he.store.verify_placed_package(tid, supervisor::default_verifier()).ok());
+            std::string tid2;
+            CHECK_OK(he.sup.place(good, tid2));
+            CHECK(tid2 == tid);
+            CHECK_OK(he.store.verify_placed_package(tid, supervisor::default_verifier()));
+        }
+
+        // 3. RecordHeldTable::load MUST NOT wrap UINT64_MAX next_id to 0 or overflow pid > INT64_MAX to negative
+        {
+            const std::string held_root = fs::absolute("hardening_held_root").string();
+            fs::remove_all(held_root);
+            fs::create_directories(held_root);
+            record::CoreRecord rec;
+            rec.held_processes.push_back(
+                {std::to_string(std::numeric_limits<std::uint64_t>::max()), "app", "tok",
+                 std::numeric_limits<std::uint64_t>::max(), 1, 1, {}});
+            CHECK_OK(record::save(held_root, rec));
+            supervisor::RecordHeldTable tbl(held_root);
+            held::HeldSnapshot snap;
+            CHECK_OK(tbl.load(snap));
+            CHECK(snap.next_id == std::numeric_limits<std::uint64_t>::max());
+            CHECK(snap.records.size() == 1);
+            CHECK(snap.records[0].pid >= 0);
+            fs::remove_all(held_root);
+        }
+
+        // 4. Supervisor::unshun MUST roll back in-memory record_.shun if save fails
+        {
+            std::string sb;
+            CHECK_OK(he.sup.place(make_pkg("unshun_fail"), sb));
+            CHECK_OK(he.sup.shun(sb, "bad"));
+            const std::size_t shuns_before = he.sup.snapshot().shun_count;
+            struct FailSaveStore : supervisor::FileRecordStore {
+                bool fail = false;
+                explicit FailSaveStore(std::string r) : FileRecordStore(std::move(r)) {}
+                platform::Status save(const supervisor::SupervisorRecord& r) override {
+                    if (fail) return {Code::os, 0, "injected save failure"};
+                    return FileRecordStore::save(r);
+                }
+            } fstore(hroot);
+            FakeClock fc;
+            FakePeer fp;
+            FakeHeldHost fh;
+            supervisor::Options opts;
+            opts.headless = true;
+            supervisor::Supervisor fsup(hroot, fstore, fh, fp, fc, opts, supervisor::default_verifier());
+            CHECK_OK(fsup.start());
+            CHECK(fsup.snapshot().shun_count == shuns_before);
+            fstore.fail = true;
+            CHECK_REFUSED(fsup.unshun(sb), Code::os);
+            CHECK(fsup.snapshot().shun_count == shuns_before);
+            CHECK(fsup.is_shunned(sb));
+        }
+
+        // 5. Embedded NUL byte in candidate self_check_failed detail MUST NOT poison record::validate
+        {
+            std::string nb;
+            CHECK_OK(he.sup.place(make_pkg("nul_detail"), nb));
+            CHECK_OK(he.sup.swap(nb));
+            const supervisor::PairId cp = he.sup.snapshot().candidate_pair;
+            supervisor::AppEvent ev{};
+            ev.pair = cp;
+            ev.role = supervisor::AppRole::server;
+            ev.kind = supervisor::AppEvent::Kind::self_check_failed;
+            ev.detail = std::string("bad\0detail", 10);
+            he.peer.inbox.push_back(ev);
+            CHECK_OK(he.sup.step());
+            CHECK(he.sup.snapshot().phase == supervisor::Phase::running);
+            CHECK(he.sup.is_shunned(nb));
+        }
+
+        // 6. Promotion retry timer near INT64_MAX MUST NOT signed-overflow (UBSan) or wrap negative
+        {
+            const std::string ov_root = fs::absolute("hardening_overflow_root").string();
+            fs::remove_all(ov_root);
+            fs::create_directories(ov_root);
+            test_signer().install_trusted_keys(ov_root);
+            struct FailSaveStore2 : supervisor::FileRecordStore {
+                bool fail_next = false;
+                int attempts = 0;
+                explicit FailSaveStore2(std::string r) : FileRecordStore(std::move(r)) {}
+                platform::Status save(const supervisor::SupervisorRecord& r) override {
+                    ++attempts;
+                    if (fail_next) { fail_next = false; return {Code::os, 0, "disk full"}; }
+                    return FileRecordStore::save(r);
+                }
+            } ov_store(ov_root);
+            FakeClock ov_clk;
+            ov_clk.now = std::numeric_limits<std::int64_t>::max() - supervisor::kProbationMs - 200;
+            FakePeer ov_peer;
+            FakeHeldHost ov_held;
+            supervisor::Options ov_opts;
+            ov_opts.headless = true;
+            supervisor::Supervisor ov_sup(ov_root, ov_store, ov_held, ov_peer, ov_clk, ov_opts, supervisor::default_verifier());
+            std::string b1, b2;
+            CHECK_OK(ov_sup.place(make_pkg("ov1"), b1));
+            {
+                supervisor::SupervisorRecord init_rec;
+                init_rec.last_good = b1;
+                init_rec.good_ring = {b1};
+                CHECK_OK(ov_store.save(init_rec));
+            }
+            CHECK_OK(ov_sup.start());
+            ov_peer.pass_check(ov_sup.snapshot().last_good_pair, 10);
+            CHECK_OK(ov_sup.step());
+            CHECK_OK(ov_sup.place(make_pkg("ov2"), b2));
+            CHECK_OK(ov_sup.swap(b2));
+            const supervisor::PairId cp = ov_sup.snapshot().candidate_pair;
+            ov_peer.pass_check(cp, 20);
+            CHECK_OK(ov_sup.step());
+            CHECK(ov_sup.snapshot().phase == supervisor::Phase::probation);
+            ov_clk.now = std::numeric_limits<std::int64_t>::max() - 100;
+            ov_peer.send_heartbeats(cp);
+            ov_store.fail_next = true;
+            const int before = ov_store.attempts;
+            CHECK_REFUSED(ov_sup.step(), Code::os);
+            CHECK(ov_store.attempts == before + 1);
+            // Must NOT immediately retry at same timestamp (would happen if promote_retry_at_ms_ wrapped negative!)
+            ov_peer.send_heartbeats(cp);
+            CHECK_OK(ov_sup.step());
+            CHECK(ov_store.attempts == before + 1);
+            fs::remove_all(ov_root);
         }
     }
     return check::finish("core_supervisor_test");

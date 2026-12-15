@@ -32,6 +32,11 @@ Status refuse(const std::string& what) {
     return Status{Code::os, 0, what};
 }
 
+bool elapsed_at_least(std::int64_t now, std::int64_t since, std::int64_t threshold) {
+    if (threshold <= 0) return true;
+    return now >= since && (static_cast<std::uint64_t>(now) - static_cast<std::uint64_t>(since)) >= static_cast<std::uint64_t>(threshold);
+}
+
 }  // namespace
 
 ProcessPeer::ProcessPeer(std::string root, window::Presenter& presenter, boot::Clock& clock, std::int64_t beat_every_ms)
@@ -222,7 +227,7 @@ void ProcessPeer::pump(PairId pair, Pair& p, std::int64_t now) {
         }
         // Core's heartbeat to each ready side, idle or not: its answer is how a hung application is told from a
         // quiet one.
-        if (!side.ended && side.ready && side.session && now - side.last_beat_ms >= beat_every_ms_) {
+        if (!side.ended && side.ready && side.session && elapsed_at_least(now, side.last_beat_ms, beat_every_ms_)) {
             interface::Message beat{};
             beat.kind = interface::MessageKind::heartbeat;
             beat.heartbeat = {side_of(r), ++side.round};
@@ -279,7 +284,7 @@ Status ProcessPeer::request_handover(PairId pair, std::vector<std::uint8_t>& out
     }
     const std::int64_t start = clock_.now_ms();
     auto answered = [&](const Side& side) { return side.ended || !side.ready || side.handed_over; };
-    while (!(answered(p.sides[0]) && answered(p.sides[1])) && clock_.now_ms() - start < kHandoverWaitMs) {
+    while (!(answered(p.sides[0]) && answered(p.sides[1])) && !elapsed_at_least(clock_.now_ms(), start, kHandoverWaitMs)) {
         pump(pair, p, clock_.now_ms());
         clock_.sleep_ms(2);
     }

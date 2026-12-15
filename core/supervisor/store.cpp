@@ -5,6 +5,7 @@
 #include <cerrno>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
 
 #include "crypto/pq_sign.h"
 #include "interface/interface.h"
@@ -110,10 +111,15 @@ Status RecordHeldTable::load(held::HeldSnapshot& out) { out = held::HeldSnapshot
     for (const auto& hp : rec.held_processes) { held::HeldId hid = 0;
         if (!parse_u64(hp.id, hid) || hid == 0) continue;
         held::HeldRecord r;
-        r.id = hid; r.core_epoch = hp.generation; r.token = hp.tag; r.pid = static_cast<std::int64_t>(hp.pid); r.kind = hp.kind;
+        r.id = hid; r.core_epoch = hp.generation; r.token = hp.tag;
+        r.pid = (hp.pid <= static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max()))
+                    ? static_cast<std::int64_t>(hp.pid)
+                    : 0;
+        r.kind = hp.kind;
         unpack_held_state(hp.start_token, r);
         out.records.push_back(std::move(r));
-        if (hid >= out.next_id) out.next_id = hid + 1;
+        if (hid == std::numeric_limits<std::uint64_t>::max()) out.next_id = hid;
+        else if (hid >= out.next_id) out.next_id = hid + 1;
         if (hp.generation > out.last_core_epoch) out.last_core_epoch = hp.generation; }
     return Status{}; }
 
@@ -211,8 +217,9 @@ Status FileRecordStore::read_manifest_info(const std::string& build_id, Manifest
     const std::string dir = app_dir(build_id), mpath = exists(dir + "/manifest.bin") ? (dir + "/manifest.bin") : (dir + "/manifest"); std::string text;
     if (Status s = read_file(mpath, kMaxManifestBytes, text); !s.ok()) return s;
     if (text.empty() || text.back() != '\n') return refuse(Code::invalid, "manifest " + build_id + ": truncated or missing newline");
+    if (text.find('\0') != std::string::npos) return refuse(Code::invalid, "manifest " + build_id + ": embedded NUL byte");
     std::size_t start = 0;
-    bool saw_header = false, saw_hash = false, saw_schema = false, saw_sig = false;
+    bool saw_header = false, saw_hash = false, saw_schema = false, saw_state_epoch = false, saw_sig = false;
     while (start <= text.size()) { std::size_t nl = text.find('\n', start);
         std::string line = nl == std::string::npos ? text.substr(start) : text.substr(start, nl - start);
         if (!line.empty() && line.back() == '\r') line.pop_back();
@@ -222,18 +229,23 @@ Status FileRecordStore::read_manifest_info(const std::string& build_id, Manifest
                 if (p.size() != 1 || p[0] != "NXAPP1") return refuse(Code::invalid, "manifest " + build_id + ": bad header");
                 saw_header = true;
             } else if (p.size() == 2 && p[0] == "hash") {
+                if (saw_hash) return refuse(Code::invalid, "manifest " + build_id + ": duplicate hash field");
                 if (p[1] != build_id) return refuse(Code::invalid, "manifest " + build_id + ": hash mismatch");
                 saw_hash = true;
             } else if ((p.size() == 3 || p.size() == 4) && p[0] == "schema") {
-                if (!parse_u32(p[1], out.schema.major) || !parse_u32(p[2], out.schema.minor)) return refuse(Code::invalid, "manifest " + build_id + ": invalid schema version");
+                if (saw_schema) return refuse(Code::invalid, "manifest " + build_id + ": duplicate schema field");
+                if (!parse_u32(p[1], out.schema.major) || !parse_u32(p[2], out.schema.minor) || out.schema.major == 0) return refuse(Code::invalid, "manifest " + build_id + ": invalid schema version");
                 if (p.size() == 4) { if (!parse_u32(p[3], out.schema.min_minor)) return refuse(Code::invalid, "manifest " + build_id + ": invalid schema min_minor"); }
                 else out.schema.min_minor = out.schema.minor;
                 if (out.schema.min_minor > out.schema.minor) return refuse(Code::invalid, "manifest " + build_id + ": invalid schema version");
                 saw_schema = true;
             } else if (p.size() == 3 && p[0] == "state_epoch") {
+                if (saw_state_epoch) return refuse(Code::invalid, "manifest " + build_id + ": duplicate state_epoch field");
                 if (!parse_u64(p[1], out.min_readable_state_epoch) || !parse_u64(p[2], out.current_state_epoch) || out.min_readable_state_epoch > out.current_state_epoch)
                     return refuse(Code::invalid, "manifest " + build_id + ": invalid state_epoch");
+                saw_state_epoch = true;
             } else if (p.size() >= 2 && p[0] == "signature") {
+                if (saw_sig) return refuse(Code::invalid, "manifest " + build_id + ": duplicate signature field");
                 out.signature = line.substr(std::strlen("signature "));
                 if (out.signature == "-") out.signature.clear();
                 saw_sig = true;
@@ -337,6 +349,7 @@ Status place_impl(const std::string& root, RecordStore& store, PackageVerifier& 
     if (single_lib && pkg.server_bytes != pkg.window_bytes) return refuse(Code::invalid, "place application: server and window bytes must match unified library");
     if (pkg.server_bytes.size() > kMaxAppBinaryBytes || pkg.window_bytes.size() > kMaxAppBinaryBytes) return refuse(Code::too_long, "place package: payload exceeds 256 MiB limit");
     if (pkg.min_readable_state_epoch > pkg.current_state_epoch) return refuse(Code::invalid, "place package: min_readable_state_epoch exceeds current_state_epoch");
+    if (pkg.signature.find_first_of("\r\n\0", 0, 3) != std::string::npos) return refuse(Code::invalid, "place package: signature contains control character");
     out_id = hash_package(pkg);
     Status s = verifier.verify_for_root(root, out_id, pkg); if (!s.ok()) return s;
     if (!(s = durable_make_directory(root)).ok()) return s;
@@ -356,7 +369,10 @@ Status place_impl(const std::string& root, RecordStore& store, PackageVerifier& 
     }
     if (!(s = gc_apps_dir_all(root, retained, out_id)).ok()) return s;
     const std::string dir = apps_root + "/" + out_id;
-    if (FileRecordStore(root).is_placed(out_id)) return Status{};
+    {
+        FileRecordStore check_store(root);
+        if (check_store.is_placed(out_id) && check_store.verify_placed_package(out_id, verifier).ok()) return Status{};
+    }
     if (!(s = durable_make_directory(dir)).ok()) return s;
     if (single_lib) {
         if (!(s = durable_replace(dir + "/" + application_library_name(), pkg.server_bytes.data(), pkg.server_bytes.size(), true)).ok()) return s;
