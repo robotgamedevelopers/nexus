@@ -76,9 +76,12 @@ void ReservePool::expire_leases(std::int64_t now) {
 }
 
 int ReservePool::used_slots() const {
-    int used = 0;
-    for (const ReserveLease& l : leases_) used += lease_taken(l, capacity_);
-    return used;
+    std::int64_t used = 0;
+    for (const ReserveLease& l : leases_) {
+        used += static_cast<std::int64_t>(lease_taken(l, capacity_));
+        if (used >= std::numeric_limits<int>::max()) return std::numeric_limits<int>::max();
+    }
+    return static_cast<int>(used);
 }
 
 int ReservePool::free_slots() const {
@@ -155,9 +158,13 @@ Status ReservePool::execute(const ReserveRequest& req, ReserveReply& reply) {
         if (!req.has_slots || req.slots < 1 || req.slots > kMaxReserveCapacity) {
             return Status{Code::invalid, 0, "reserve set: capacity must be between 1 and 1024"};
         }
+        const int prev_capacity = capacity_;
         capacity_ = req.slots;
         Status ss = store_->save(capacity_, leases_);
-        if (!ss.ok()) return ss;
+        if (!ss.ok()) {
+            capacity_ = prev_capacity;
+            return ss;
+        }
         reply.state = "configured";
         reply.capacity = capacity_;
         reply.available = free_slots();
@@ -233,7 +240,10 @@ Status ReservePool::execute(const ReserveRequest& req, ReserveReply& reply) {
         created.job = req.job;
         leases_.push_back(created);
         Status ss = store_->save(capacity_, leases_);
-        if (!ss.ok()) return ss;
+        if (!ss.ok()) {
+            leases_.pop_back();
+            return ss;
+        }
         reply.state = "held";
         reply.available = free_slots();
         reply.has_lease = true;

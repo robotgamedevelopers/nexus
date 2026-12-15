@@ -9,7 +9,9 @@ std::int64_t next_timer_due(std::int64_t start_unix, std::int64_t period_seconds
     if (now_unix < start_unix) return start_unix;
     const auto span = static_cast<std::uint64_t>(now_unix) - static_cast<std::uint64_t>(start_unix);
     const auto per = static_cast<std::uint64_t>(period_seconds);
-    const auto steps = span / per + 1u;
+    const auto q = span / per;
+    if (q == std::numeric_limits<std::uint64_t>::max()) return std::numeric_limits<std::int64_t>::max();
+    const auto steps = q + 1u;
     if (steps > std::numeric_limits<std::uint64_t>::max() / per) return std::numeric_limits<std::int64_t>::max();
     const auto adv = steps * per;
     const auto max_add = static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max()) -
