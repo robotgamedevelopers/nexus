@@ -736,6 +736,26 @@ void real_git_witnesses(const std::string& git) {
         CHECK(list_commit_identities(fx.runner, store, {"--not"}, ids).code == Code::invalid);
         CHECK(list_commit_identities(fx.runner, store, {"--all"}, ids).code == Code::invalid);
     }
+
+    // Hardening: symlink store_dir and '..' path traversal in store_dir must be refused loudly.
+    {
+        const std::string store = base + "/plain/.git";
+        const std::string sym_store = base + "/sym_store";
+        std::error_code ec;
+        fs::remove(sym_store, ec);
+        fs::create_directory_symlink(store, sym_store);
+        std::vector<CommitIdentity> ids;
+        std::string cap;
+        CHECK(read_commit_identities(fx.runner, sym_store, {}, ids).code == Code::invalid);
+        CHECK(list_commit_identities(fx.runner, sym_store, {"0123456789abcdef0123456789abcdef01234567"}, ids).code ==
+              Code::invalid);
+        CHECK(run_git_capture(fx.runner, sym_store, "rev-parse", {"rev-parse", "HEAD"}, cap).code == Code::invalid);
+
+        const std::string dotdot_store = base + "/plain/../plain/.git";
+        CHECK(read_commit_identities(fx.runner, dotdot_store, {}, ids).code == Code::invalid);
+        CHECK(run_git_capture(fx.runner, dotdot_store, "rev-parse", {"rev-parse", "HEAD"}, cap).code == Code::invalid);
+        fs::remove(sym_store, ec);
+    }
 }
 
 }  // namespace
