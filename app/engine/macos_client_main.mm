@@ -613,16 +613,11 @@ int main(int argc, char** argv) {
         }
         std::vector<std::uint8_t> rgba_1;
         const std::string surf_mod = cfg.repo_root.empty() ? "" : "game/sprint/dashboard.star";
-        if (!surf_mod.empty()) {
-            if (const auto rs = win_v1.render_surface_rgba(
-                    surf_mod, "build_sprint_dashboard", "", 1, cfg.viewport_w, cfg.viewport_h, rgba_1);
-                !rs.ok()) {
-                std::fprintf(stderr, "Nexus.app: render_surface_rgba failed: %s\n", rs.what.c_str());
-                return 1;
-            }
-        } else {
-            const auto rf = win_v1.shell().render_active_frame(1);
-            rasterize_rendered_frame(rf, cfg.viewport_w, cfg.viewport_h, rgba_1);
+        if (const auto rs = win_v1.render_surface_rgba(
+                surf_mod, "build_sprint_dashboard", "", 1, cfg.viewport_w, cfg.viewport_h, rgba_1);
+            !rs.ok()) {
+            std::fprintf(stderr, "Nexus.app: render_surface_rgba failed: %s\n", rs.what.c_str());
+            return 1;
         }
 
         cw::SurfaceDesc desc_1;
@@ -651,15 +646,11 @@ int main(int argc, char** argv) {
         if (const auto ws2 = win_v2.open(nullptr); !ws2.ok()) return 1;
         if (const auto rhs = win_v2.restore_handover(handover); !rhs.ok()) return 1;
         std::vector<std::uint8_t> rgba_2;
-        if (!cfg.repo_root.empty()) {
-            if (const auto rs2 = win_v2.render_surface_rgba(
-                    "game/views/fleet_app.star", "build_fleet_surface", "", 2, cfg.viewport_w, cfg.viewport_h, rgba_2);
-                !rs2.ok()) {
-                return 1;
-            }
-        } else {
-            const auto rf2 = win_v2.shell().render_active_frame(2);
-            rasterize_rendered_frame(rf2, cfg.viewport_w, cfg.viewport_h, rgba_2);
+        const std::string fleet_mod = cfg.repo_root.empty() ? "" : "game/views/fleet_app.star";
+        if (const auto rs = win_v2.render_surface_rgba(
+                fleet_mod, "build_fleet_surface", "", 2, cfg.viewport_w, cfg.viewport_h, rgba_2);
+            !rs.ok()) {
+            return 1;
         }
         cw::SurfaceDesc desc_2 = desc_1;
         desc_2.frame_number = 2;

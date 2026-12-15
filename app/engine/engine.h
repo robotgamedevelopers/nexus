@@ -133,7 +133,8 @@ void rasterize_rendered_frame(
     const window::RenderedFrame& frame,
     std::uint32_t width_px,
     std::uint32_t height_px,
-    std::vector<std::uint8_t>& out_rgba);
+    std::vector<std::uint8_t>& out_rgba,
+    float scale = 1.0f);
 
 // Unified Server-Side Engine (A1-A10, A12, A13 + Game S1-S9).
 class UnifiedServerEngine {
@@ -338,7 +339,8 @@ public:
         std::uint64_t frame_seq,
         std::uint32_t width_px,
         std::uint32_t height_px,
-        std::vector<std::uint8_t>& out_rgba);
+        std::vector<std::uint8_t>& out_rgba,
+        float frame_scale = 0.0f);
 
     [[nodiscard]] core::platform::Status save_handover(std::vector<std::uint8_t>& out) const;
     [[nodiscard]] core::platform::Status restore_handover(const std::vector<std::uint8_t>& data);

@@ -68,7 +68,7 @@ bool present_tick(ci::Session& session, const cp::Handle& connection, cw::Presen
     std::vector<std::uint8_t> expected;
     if (!expect(presenter.readback_presented(actual_width, actual_height, actual).ok(), "read presented pixels") ||
         !expect(reference.render_surface_rgba("game/sprint/dashboard.star", "build_sprint_dashboard",
-                                              "", sequence, width, height, expected).ok(), "render reference") ||
+                                              "", sequence, width, height, expected, scale).ok(), "render reference") ||
         !expect(actual_width == width && actual_height == height && actual == expected,
                 "match presented RGBA pixels to rendered frame")) return false;
 
@@ -113,8 +113,9 @@ int main(int argc, char** argv) {
         expect(ready.kind == ci::MessageKind::channel && ready.channel.name == "app.pair.sync.state" &&
                !ready.channel.payload.empty(), "receive the window sync hello") &&
         present_tick(session, core_end, presenter, reference, 1, 320, 200, 1.0f) &&
-        present_tick(session, core_end, presenter, reference, 2, 481, 300, 2.0f) &&
-        present_tick(session, core_end, presenter, reference, 3, 481, 300, 1.0f);
+        present_tick(session, core_end, presenter, reference, 2, 640, 400, 2.0f) &&
+        present_tick(session, core_end, presenter, reference, 3, 640, 400, 1.0f) &&
+        present_tick(session, core_end, presenter, reference, 4, 481, 300, 2.0f);
     core_end.reset();
     app.join();
     if (!passed && app_options.error_buf[0] != '\0') std::fprintf(stderr, "%s\n", app_options.error_buf);

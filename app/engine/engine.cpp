@@ -362,6 +362,28 @@ void fill_rect_clamped(
     }
 }
 
+void fill_rect_in_points(
+    std::vector<std::uint8_t>& rgba_buf,
+    std::uint32_t w,
+    std::uint32_t h,
+    float x,
+    float y,
+    float width,
+    float height,
+    std::uint32_t rgba,
+    float scale) noexcept {
+    if (scale == 1.0f) {
+        fill_rect_clamped(rgba_buf, w, h, static_cast<int>(x), static_cast<int>(y),
+                          static_cast<int>(width), static_cast<int>(height), rgba);
+        return;
+    }
+    const int left = static_cast<int>(std::lround(x * scale));
+    const int top = static_cast<int>(std::lround(y * scale));
+    const int right = static_cast<int>(std::lround((x + width) * scale));
+    const int bottom = static_cast<int>(std::lround((y + height) * scale));
+    fill_rect_clamped(rgba_buf, w, h, left, top, right - left, bottom - top, rgba);
+}
+
 // Consume one Unicode scalar per bitmap cell. Replace a malformed lead byte
 // without swallowing a subsequent ASCII character.
 std::uint32_t take_glyph_scalar(std::string_view& text) noexcept {
@@ -387,27 +409,23 @@ void draw_text_8x16(
     std::vector<std::uint8_t>& rgba_buf,
     std::uint32_t w,
     std::uint32_t h,
-    int x,
-    int y,
-    int clip_x1,
+    float x,
+    float y,
+    float clip_x1,
     std::string_view text,
-    std::uint32_t rgba) noexcept {
-    int pen_x = x;
+    std::uint32_t rgba,
+    float scale) noexcept {
+    float pen_x = x;
     while (!text.empty()) {
-        if (pen_x + NEXUS_RESCUE_FONT_WIDTH > clip_x1 || pen_x >= static_cast<int>(w)) break;
+        if (pen_x + NEXUS_RESCUE_FONT_WIDTH > clip_x1 ||
+            std::lround(pen_x * scale) >= static_cast<long>(w)) break;
         const std::uint8_t* glyph = nexus_rescue_glyph_8x16(take_glyph_scalar(text));
         if (glyph != nullptr) {
             for (int gy = 0; gy < NEXUS_RESCUE_FONT_HEIGHT; ++gy) {
-                const int py = y + gy;
-                if (py < 0 || py >= static_cast<int>(h)) continue;
                 const std::uint8_t bits = glyph[gy];
                 for (int gx = 0; gx < NEXUS_RESCUE_FONT_WIDTH; ++gx) {
-                    const int px = pen_x + gx;
-                    if (px < 0 || px >= static_cast<int>(w) || px >= clip_x1) continue;
                     if ((bits & (0x80u >> gx)) != 0u) {
-                        blend_pixel(
-                            rgba_buf.data() + (static_cast<std::size_t>(py) * w + px) * 4u,
-                            rgba);
+                        fill_rect_in_points(rgba_buf, w, h, pen_x + gx, y + gy, 1, 1, rgba, scale);
                     }
                 }
             }
@@ -899,7 +917,8 @@ void rasterize_rendered_frame(
     const window::RenderedFrame& frame,
     std::uint32_t width_px,
     std::uint32_t height_px,
-    std::vector<std::uint8_t>& out_rgba) {
+    std::vector<std::uint8_t>& out_rgba,
+    float scale) {
     const std::size_t total = static_cast<std::size_t>(width_px) * height_px * 4u;
     out_rgba.assign(total, 0);
     // Base dark canvas (#13161B)
@@ -910,12 +929,19 @@ void rasterize_rendered_frame(
         out_rgba[i + 3] = 0xFF;
     }
 
+    const auto point = [scale](float coordinate) {
+        return scale == 1.0f ? std::round(coordinate) : coordinate;
+    };
+    const auto text_top_offset = [scale](float height) {
+        const float offset = std::max(0.0f, (height - 16.0f) / 2.0f);
+        return scale == 1.0f ? std::trunc(offset) : offset;
+    };
     for (std::size_t i = 0; i < frame.cmd_count; ++i) {
         const window::DrawCmd& cmd = frame.cmds[i];
-        const int rx = static_cast<int>(std::lround(cmd.rect.x));
-        const int ry = static_cast<int>(std::lround(cmd.rect.y));
-        const int rw = static_cast<int>(std::lround(cmd.rect.w));
-        const int rh = static_cast<int>(std::lround(cmd.rect.h));
+        const float rx = point(cmd.rect.x);
+        const float ry = point(cmd.rect.y);
+        const float rw = point(cmd.rect.w);
+        const float rh = point(cmd.rect.h);
         switch (cmd.kind) {
             case window::DrawCmdKind::FillRect:
             case window::DrawCmdKind::RoundedRect:
@@ -925,7 +951,7 @@ void rasterize_rendered_frame(
             case window::DrawCmdKind::PromptSelection:
             case window::DrawCmdKind::DiagnosticOverlay:
             case window::DrawCmdKind::LockScreenOverlay:
-                fill_rect_clamped(out_rgba, width_px, height_px, rx, ry, rw, rh, cmd.rgba);
+                fill_rect_in_points(out_rgba, width_px, height_px, rx, ry, rw, rh, cmd.rgba, scale);
                 break;
             case window::DrawCmdKind::KnightRiderLamp: {
                 std::uint32_t rgba = cmd.rgba;
@@ -934,40 +960,42 @@ void rasterize_rendered_frame(
                         std::lround(static_cast<float>(rgba & 0xFFu) * cmd.aux_f32));
                     rgba = (rgba & 0xFFFFFF00u) | alpha;
                 }
-                fill_rect_clamped(out_rgba, width_px, height_px, rx, ry, rw, rh, rgba);
+                fill_rect_in_points(out_rgba, width_px, height_px, rx, ry, rw, rh, rgba, scale);
                 break;
             }
             case window::DrawCmdKind::StrokeRect:
-                fill_rect_clamped(out_rgba, width_px, height_px, rx, ry, rw, 1, cmd.rgba);
-                fill_rect_clamped(out_rgba, width_px, height_px, rx, ry + std::max(0, rh - 1), rw, 1, cmd.rgba);
-                fill_rect_clamped(out_rgba, width_px, height_px, rx, ry, 1, rh, cmd.rgba);
-                fill_rect_clamped(out_rgba, width_px, height_px, rx + std::max(0, rw - 1), ry, 1, rh, cmd.rgba);
+                fill_rect_in_points(out_rgba, width_px, height_px, rx, ry, rw, 1, cmd.rgba, scale);
+                fill_rect_in_points(out_rgba, width_px, height_px, rx, ry + std::max(0.0f, rh - 1.0f), rw, 1, cmd.rgba, scale);
+                fill_rect_in_points(out_rgba, width_px, height_px, rx, ry, 1, rh, cmd.rgba, scale);
+                fill_rect_in_points(out_rgba, width_px, height_px, rx + std::max(0.0f, rw - 1.0f), ry, 1, rh, cmd.rgba, scale);
                 break;
             case window::DrawCmdKind::BadgePill:
-                fill_rect_clamped(out_rgba, width_px, height_px, rx, ry, rw, rh, cmd.rgba);
+                fill_rect_in_points(out_rgba, width_px, height_px, rx, ry, rw, rh, cmd.rgba, scale);
                 if (!cmd.text.empty()) {
                     draw_text_8x16(
                         out_rgba, width_px, height_px,
-                        rx + 6, ry + std::max(0, (rh - 16) / 2), rx + rw,
-                        cmd.text, cmd.secondary_rgba != 0 ? cmd.secondary_rgba : 0xFFFFFFFFu);
+                        rx + 6, ry + text_top_offset(rh), rx + rw,
+                        cmd.text, cmd.secondary_rgba != 0 ? cmd.secondary_rgba : 0xFFFFFFFFu, scale);
                 }
                 break;
             case window::DrawCmdKind::TextRun:
                 if (!cmd.text.empty()) {
                     draw_text_8x16(
                         out_rgba, width_px, height_px,
-                        rx, ry + std::max(0, (rh - 16) / 2), rx + std::max(rw, 512),
-                        cmd.text, cmd.rgba != 0 ? cmd.rgba : 0xF3F3F3FFu);
+                        rx, ry + text_top_offset(rh), rx + std::max(rw, 512.0f),
+                        cmd.text, cmd.rgba != 0 ? cmd.rgba : 0xF3F3F3FFu, scale);
                 }
                 break;
             case window::DrawCmdKind::SparklineSegment: {
-                const int x2 = static_cast<int>(std::lround(cmd.x2));
-                const int y2 = static_cast<int>(std::lround(cmd.y2));
-                const int steps = std::max(1, std::max(std::abs(x2 - rx), std::abs(y2 - ry)));
-                for (int s = 0; s <= steps; ++s) {
-                    const int px = rx + ((x2 - rx) * s) / steps;
-                    const int py = ry + ((y2 - ry) * s) / steps;
-                    fill_rect_clamped(out_rgba, width_px, height_px, px, py, 2, 2, cmd.rgba);
+                const float dx = point(cmd.x2) - rx;
+                const float dy = point(cmd.y2) - ry;
+                const int steps = std::max(1, static_cast<int>(std::ceil(std::max(std::abs(dx), std::abs(dy)))));
+                for (int step = 0; step <= steps; ++step) {
+                    const float dx_step = dx * step / steps;
+                    const float dy_step = dy * step / steps;
+                    const float px = rx + (scale == 1.0f ? std::trunc(dx_step) : dx_step);
+                    const float py = ry + (scale == 1.0f ? std::trunc(dy_step) : dy_step);
+                    fill_rect_in_points(out_rgba, width_px, height_px, px, py, 2, 2, cmd.rgba, scale);
                 }
                 break;
             }
@@ -2878,11 +2906,15 @@ Status UnifiedWindowEngine::render_surface_rgba(
     std::uint64_t /*frame_seq*/,
     std::uint32_t width_px,
     std::uint32_t height_px,
-    std::vector<std::uint8_t>& out_rgba) {
+    std::vector<std::uint8_t>& out_rgba,
+    float frame_scale) {
+    const float scale = frame_scale > 0.0f ? frame_scale : cfg_.scale;
+    const float width_points = static_cast<float>(width_px) / scale;
+    const float height_points = static_cast<float>(height_px) / scale;
     shell_.set_viewport(
         window::FormFactor::Desktop,
-        static_cast<float>(width_px) / cfg_.scale,
-        static_cast<float>(height_px) / cfg_.scale);
+        width_points,
+        height_points);
 
     const auto animation = animation_clock_.sample();
     if (win_sync_) {
@@ -2893,40 +2925,42 @@ Status UnifiedWindowEngine::render_surface_rgba(
         apply_draft_submission_results();
     }
 
-    if (!panel_rt_ || panel_rt_->module_name() != surface_module || panel_rt_->fn_name() != surface_fn) {
-        panel_rt_ = std::make_unique<ui_kit::UiPanelRuntime>("main.panel", surface_module, surface_fn);
-        panel_rt_->reserve_steady_state();
-    }
+    if (!surface_module.empty()) {
+        if (!panel_rt_ || panel_rt_->module_name() != surface_module || panel_rt_->fn_name() != surface_fn) {
+            panel_rt_ = std::make_unique<ui_kit::UiPanelRuntime>("main.panel", surface_module, surface_fn);
+            panel_rt_->reserve_steady_state();
+        }
 
-    (void)reload_starlark_if_changed();
-    const std::string reload_err = starlark_last_error();
-    ui_kit::LockedUiPolicy ui_pol{};
-    const auto eval_out = panel_rt_->evaluate(*starlark_, ctx_json, ui_pol, static_cast<float>(height_px));
-    if (!eval_out.ok && !eval_out.used_last_good) {
-        const std::string detail = !reload_err.empty() ? reload_err : eval_out.error;
-        shell_.set_panel_starlark_error(1, surface_module, "script error: " + first_error_line(detail), detail);
-    } else {
-        window::WidgetTree tree = arena_to_widget_tree(panel_rt_->last_good(), panel_rt_->reconciler());
-        shell_.set_panel_tree(1, std::move(tree));
-        if (!reload_err.empty()) {
-            shell_.set_panel_starlark_error(
-                1,
-                surface_module,
-                "script error: " + first_error_line(reload_err) + " - showing the last good version",
-                reload_err);
-        } else if (!eval_out.ok) {
-            shell_.set_panel_starlark_error(
-                1,
-                surface_module,
-                "script error: " + first_error_line(eval_out.error) + " - showing the last good version",
-                eval_out.error);
+        (void)reload_starlark_if_changed();
+        const std::string reload_err = starlark_last_error();
+        ui_kit::LockedUiPolicy ui_pol{};
+        const auto eval_out = panel_rt_->evaluate(*starlark_, ctx_json, ui_pol, height_points);
+        if (!eval_out.ok && !eval_out.used_last_good) {
+            const std::string detail = !reload_err.empty() ? reload_err : eval_out.error;
+            shell_.set_panel_starlark_error(1, surface_module, "script error: " + first_error_line(detail), detail);
         } else {
-            shell_.clear_panel_starlark_error(1);
+            window::WidgetTree tree = arena_to_widget_tree(panel_rt_->last_good(), panel_rt_->reconciler());
+            shell_.set_panel_tree(1, std::move(tree));
+            if (!reload_err.empty()) {
+                shell_.set_panel_starlark_error(
+                    1,
+                    surface_module,
+                    "script error: " + first_error_line(reload_err) + " - showing the last good version",
+                    reload_err);
+            } else if (!eval_out.ok) {
+                shell_.set_panel_starlark_error(
+                    1,
+                    surface_module,
+                    "script error: " + first_error_line(eval_out.error) + " - showing the last good version",
+                    eval_out.error);
+            } else {
+                shell_.clear_panel_starlark_error(1);
+            }
         }
     }
 
     const window::RenderedFrame rf = shell_.render_active_frame(animation.step);
-    rasterize_rendered_frame(rf, width_px, height_px, out_rgba);
+    rasterize_rendered_frame(rf, width_px, height_px, out_rgba, scale);
     return Status{};
 }
 
@@ -3235,13 +3269,8 @@ public:
         const float scale = tick.scale > 0.0f ? tick.scale : 1.0f;
         if (Status gs = core::window::validate_geometry({w, h, scale, {}, false}); !gs.ok()) return gs;
 
-        if (surface_mod_.empty()) {
-            const auto frame = win_.shell().render_active_frame(tick.frame_number);
-            rasterize_rendered_frame(frame, w, h, frame_rgba_);
-        } else {
-            Status rs = win_.render_surface_rgba(surface_mod_, surface_fn_, "", tick.frame_number, w, h, frame_rgba_);
-            if (!rs.ok()) return rs;
-        }
+        if (Status rs = win_.render_surface_rgba(
+                surface_mod_, surface_fn_, "", tick.frame_number, w, h, frame_rgba_, scale); !rs.ok()) return rs;
 
         if (!surface_) surface_ = application::make_surface_bridge();
         std::string error;
