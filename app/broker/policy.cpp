@@ -1640,6 +1640,10 @@ PolicyDecision DefaultPolicyEvaluator::evaluate(const PolicyQuery& query) const 
         }
         dec.key_names.push_back(it->second.secret_name);
         dec.allowed = true;
+    } else if (query.tool == "nexus_bus_status" && (query.action == "name" || query.action == "show sessions")) {
+        // The session directory (session_directory.h): any AI reads every open tab, and names the session it is in.
+        dec.capability = query.action == "name" ? "bus.name" : "bus.show-sessions";
+        dec.allowed = true;
     } else if (dir_.enable_host_nova_bridge && is_nova_bridge_tool_name(query.tool)) {
         dec.capability = "bridge." + query.tool + (query.action.empty() ? "" : "." + query.action);
         if (query.tool == "nexus_cairn" && query.caller.is_child &&

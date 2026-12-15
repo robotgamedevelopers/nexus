@@ -11,6 +11,7 @@
 
 #include "app/broker/json.h"
 #include "app/broker/policy.h"
+#include "app/broker/session_directory.h"
 #include "app/broker/social_services.h"
 #include "app/broker/ssh_github.h"
 #include "app/broker/status_tools.h"
@@ -37,6 +38,8 @@ struct BrokerConfig {
     VaultPromptHost* vault_prompt_host = nullptr;
     VaultSecretStore* vault_store = nullptr;
     SessionManagerHost* session_host = nullptr;
+    // nexus_bus_status name and show sessions (session_directory.h); unset, both are refused as unavailable.
+    SessionDirectoryHost* session_directory = nullptr;
     ClockMsFn clock_ms;
     std::vector<std::string> inherited_env;
     std::string broker_hmac_key;

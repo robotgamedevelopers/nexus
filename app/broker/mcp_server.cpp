@@ -74,7 +74,7 @@ std::vector<ToolSpec> build_broker_tool_registry(bool include_nova_bridge) {
         static constexpr const char* kBridgeSchema = R"({"type":"object","properties":{"action":{"type":"string"},"args":{"type":"array","items":{"type":"string"}},"timeoutSeconds":{"type":"integer"}},"additionalProperties":false})";
         tools.push_back(make_tool("nexus_tools", "Inspect Day-1 bridged nova-tools and nova-sprint verbs.", R"({"type":"object","properties":{"action":{"type":"string"},"tool":{"type":"string"},"name":{"type":"string"},"full":{"type":"boolean"}},"additionalProperties":false})"));
         tools.push_back(make_tool("nexus_bus_send", "Send a nova-bus message with server-pinned --as identity.", R"({"type":"object","properties":{"to":{"oneOf":[{"type":"string"},{"type":"array","items":{"type":"string"}}]},"subject":{"type":"string"},"body":{"type":"string"},"re":{"type":"string"}},"required":["to","subject","body"],"additionalProperties":false})"));
-        tools.push_back(make_tool("nexus_bus_status", "Inspect nova-bus presence, pending queue, or agent status.", R"({"type":"object","properties":{"action":{"type":"string","enum":["who","pending","show"]},"id":{"type":"string"},"args":{"type":"array","items":{"type":"string"}}},"additionalProperties":false})"));
+        tools.push_back(make_tool("nexus_bus_status", "Inspect nova-bus presence, pending queue, or agent status. Action name, with text, names the session you are in (nexus keeps it lowercase). show sessions lists open tabs for all AIs: ID, name, address, model and effort (optional name, then after for more).", R"({"type":"object","properties":{"action":{"type":"string","enum":["who","pending","show","name","show sessions"]},"id":{"type":"string"},"args":{"type":"array","items":{"type":"string"}},"text":{"type":"string","maxLength":1024,"description":"name: the session's name (nexus keeps it lowercase)"},"name":{"type":"string","pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$","description":"show sessions: one AI's tabs"},"after":{"type":"string","pattern":"^[0-9]{1,20}$","description":"show sessions: the last session ID seen"}},"additionalProperties":false})"));
         tools.push_back(make_tool("nexus_cairn", "Run nova-cairn session cairn and memory index operations.", kBridgeSchema));
         tools.push_back(make_tool("nexus_config", "Watch nexus friend configuration changes via nova-config.", R"({"type":"object","properties":{"action":{"type":"string"},"args":{"type":"array","items":{"type":"string"}},"waitSeconds":{"type":"integer"}},"additionalProperties":false})"));
         tools.push_back(make_tool("nexus_registry", "Query or update fleet registry via nova-config.", kBridgeSchema));
@@ -371,6 +371,9 @@ std::string McpServer::handle_json(const CallerContext& caller, std::string_view
         result = handle_discord(caller, tool_args, policy, config_.directory, tls, red);
     } else if (tool_name == "nexus_session_open") {
         result = handle_session_open(caller, tool_args, policy, config_.session_host);
+    } else if (is_session_directory_call(tool_name, tool_args)) {
+        // Answered by the broker from the engine's sessions, never by the host nova-bus (v1 Hub::busStatus).
+        result = handle_session_directory(caller, tool_args, policy, config_.session_directory);
     } else if (config_.directory.enable_host_nova_bridge && is_nova_bridge_tool_name(tool_name)) {
         result = handle_nova_bridge(caller, tool_name, tool_args, policy, config_.directory, runner, config_.inherited_env);
     } else {
