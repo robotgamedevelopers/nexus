@@ -1489,6 +1489,14 @@ std::size_t BusEngine::dispatch_all() {
     {
         std::lock_guard<std::mutex> lock(mu_);
         const BusState st = load_unlocked();
+        // A quiet tick needs one snapshot, not a fresh decode for each live
+        // session. Preserve the normal path for retries and timed transitions.
+        if (fault_ == BusFault::None && std::none_of(st.messages.begin(), st.messages.end(), [](const BusMessage& m) {
+                return m.stage == MessageStage::Queued || m.stage == MessageStage::WakeFailed ||
+                       m.stage == MessageStage::Held || m.stage == MessageStage::TakenPending;
+            })) {
+            return 0;
+        }
         for (const auto& s : st.sessions) {
             if (!s.archived) ids.push_back(s.id);
         }
@@ -1726,23 +1734,25 @@ std::size_t BusEngine::tick() {
             release_held_if_ready_locked(st, now_ms);
 
             const auto due = collect_due_wakes(st, now_ms);
+            // Keep the original due times and stable firing order in the snapshot.
+            // Consume all occurrences in one compaction within this transaction.
+            if (!due.empty()) {
+                auto keep = st.wakes.begin();
+                for (auto it = st.wakes.begin(); it != st.wakes.end(); ++it) {
+                    if (it->due_at_ms <= now_ms) {
+                        if (it->every_ms == 0) continue;
+                        const auto* target = find_ai(st, it->target_ai);
+                        if (!target || target->removed) continue;
+                        it->due_at_ms = next_due(it->start_at_ms, it->every_ms, now_ms);
+                    }
+                    if (keep != it) *keep = std::move(*it);
+                    ++keep;
+                }
+                st.wakes.erase(keep, st.wakes.end());
+            }
             for (const auto& w : due) {
                 const std::string occ = w.id + "@" + std::to_string(w.due_at_ms);
                 const auto* target_ai = find_ai(st, w.target_ai);
-
-                // Consume timer occurrence atomically in ONE store transaction (#1016 §3.6).
-                if (w.every_ms > 0 && target_ai && !target_ai->removed) {
-                    for (auto& sw : st.wakes) {
-                        if (sw.id == w.id) {
-                            sw.due_at_ms = next_due(sw.start_at_ms, sw.every_ms, now_ms);
-                            break;
-                        }
-                    }
-                } else {
-                    st.wakes.erase(std::remove_if(st.wakes.begin(), st.wakes.end(),
-                                                  [&](const ScheduledWake& sw) { return sw.id == w.id; }),
-                                   st.wakes.end());
-                }
 
                 // A live scheduler can tick many times while the recipient is
                 // busy. Advance the original cadence above, but leave only one

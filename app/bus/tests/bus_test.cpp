@@ -56,6 +56,84 @@ public:
     }
 };
 
+void test_due_batch_preserves_order() {
+    MemoryStoreBackend store;
+    ManualClock clock(1'796'000'000'000ull);
+    BuiltinSecretScanner scanner;
+    TestWakeSink sink;
+    BusEngine bus(store, clock, scanner, sink);
+    check(bus.init_home("0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7a4").ok, "batch home");
+    check(bus.add_ai("beta").ok, "batch AI");
+    std::uint64_t sid = 0;
+    check(bus.open_session("beta", sid, {}, "local", true).ok, "batch session");
+    auto add = [&](const char* name, const char* delay, const char* period) {
+        const auto r = bus.schedule(ScheduleRequest{sid, "beta", "beta", name, "body", "", delay,
+                                                   period, *period ? name : ""});
+        check(r.status.ok, "schedule batch");
+    };
+    add("late", "4m", "");
+    add("future", "20m", "");
+    add("periodic", "2m", "5m");
+    add("tie", "2m", "");
+    add("early", "1m", "");
+    clock.advance(4 * 60000);
+    check(bus.tick() == 4, "batch fires four");
+    const auto after = bus.snapshot();
+    check(after.messages.size() == 4 && after.messages[0].subject == "early" &&
+          after.messages[1].subject == "periodic" && after.messages[2].subject == "tie" &&
+          after.messages[3].subject == "late", "stable deadline order");
+    check(after.wakes.size() == 2 && after.wakes[0].subject == "future" &&
+          after.wakes[1].subject == "periodic" && after.wakes[1].due_at_ms == clock.now_ms() + 3 * 60000,
+          "future and rescheduled rows remain in original order");
+    check(bus.tick() == 0, "no duplicate firings");
+    clock.advance(3 * 60000);
+    check(bus.tick() == 0, "pending periodic timer coalesces at next boundary");
+    const auto pending = bus.snapshot();
+    check(pending.wakes.size() == 2 && pending.wakes[1].due_at_ms == clock.now_ms() + 5 * 60000,
+          "coalesced periodic timer preserves its phase");
+    check(bus.dispatch_session(sid).delivered_messages == 4, "deliver the original four occurrences");
+    clock.advance(5 * 60000);
+    check(bus.tick() == 1, "periodic timer fires after delivery at next boundary");
+}
+
+void test_idle_dispatch_loads() {
+    struct CountingStore final : StoreBackend {
+        MemoryStoreBackend inner;
+        std::size_t loads = 0;
+        Status load(StoredState& out) override { return inner.load(out); }
+        Status commit(std::uint64_t v, const StoredState& next) override { return inner.commit(v, next); }
+        bool supports_keyed() const override { return true; }
+        Status load_keyed(KeyedSnapshot& out) override {
+            ++loads;
+            return inner.load_keyed(out);
+        }
+        Status commit_keyed(std::uint64_t v, const KeyedDelta& delta) override {
+            return inner.commit_keyed(v, delta);
+        }
+    } store;
+    ManualClock clock(1'796'000'000'000ull);
+    BuiltinSecretScanner scanner;
+    TestWakeSink sink;
+    BusEngine bus(store, clock, scanner, sink);
+    check(bus.init_home("0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7a4").ok, "idle dispatch home");
+    check(bus.add_ai("alpha").ok, "idle dispatch AI");
+    std::uint64_t first = 0, last = 0;
+    check(bus.open_session("alpha", first).ok, "first session");
+    for (int n = 2; n <= 64; ++n) {
+        check(bus.open_session("alpha", last).ok, "additional session");
+        if (n != 2 && n != 16 && n != 64) continue;
+        store.loads = 0;
+        check(bus.dispatch_all() == 0, "idle dispatch attempts nothing");
+        std::printf("idle loads at %d sessions: %zu\n", n, store.loads);
+        check(store.loads == 1, "idle dispatch loads a single snapshot");
+    }
+    const auto req = SendRequest{first, {}, "alpha." + std::to_string(last), "subject", "text", {}, {}};
+    check(bus.send(req).status.ok, "queue after idle");
+    check(bus.dispatch_all() == 1 && sink.delivered.size() == 1, "deliver after idle");
+    store.loads = 0;
+    check(bus.dispatch_all() == 0 && store.loads == 1, "delivered history remains idle");
+}
+
 void test_failed_start_finish_commit() {
     // Fail only the write after deliver(), leaving the durable take intact.
     struct FinishStore final : StoreBackend {
@@ -1632,6 +1710,8 @@ void test_refused_stored_ai_names_are_reported() {
 
 int main() {
     test_failed_start_finish_commit();
+    test_due_batch_preserves_order();
+    test_idle_dispatch_loads();
     test_session_page_after_id();
     test_continuing_instance_order();
     test_addressing_and_sessions();
