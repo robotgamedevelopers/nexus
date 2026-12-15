@@ -136,27 +136,23 @@ void test_credits_reset_auto_wake_with_queued_prompt_and_reopen(const char* repo
 
         // Phase 2: Advance ManualClock +150s (halfway to resetsAt) -> MUST stay held with zero premature wake/drain.
         clock.advance(150'000ULL);
-        const auto woke_early = server.drivers().check_reset_auto_wakes(clock.now_ms());
         for (unsigned i = 0; i < 4; ++i) {
             (void)server.tick_bus();
             desktop.pump(2);
         }
         const auto* mid_drv = server.drivers().session(alpha_sid);
         const auto* mid_status = desktop.shell().session_status_for(alpha_id);
-        require(woke_early.empty() && mid_drv && mid_drv->open_turn == 0 &&
+        require(mid_drv && mid_drv->open_turn == 0 &&
                     mid_drv->credits.out() && mid_drv->driver_down && mid_drv->queue.size() == 1u &&
+                    mid_drv->queue.front().text == kTurn2Prompt &&
                     mid_status && mid_status->credits_out && mid_status->driver_down &&
                     turn1_sends == 1u && wake_sends == 0u && turn2_sends == 0u &&
                     count_pending_outbox_rows(server.store()) == 0u,
                 "+150s kept credits_out held with zero premature wake or queue drain");
         desktop.verify_render_clean();
 
-        // Phase 3: Advance ManualClock past resetsAt (+155s more = +305s total) -> check_reset_auto_wakes lifts hold,
-        // dispatches wake turn, and on wake settlement queued Turn 2 drains automatically in strict FIFO order!
+        // Poll five seconds late. The recovery wake must precede the queued prompt.
         clock.advance(155'000ULL);
-        const auto woke = server.drivers().check_reset_auto_wakes(clock.now_ms());
-        require(woke.size() == 1u && woke[0] == alpha_sid,
-                "check_reset_auto_wakes lifted credits hold past resetsAt");
         require(desktop.pump_until([&] {
                     (void)server.tick_bus();
                     const auto* drv = server.drivers().session(alpha_sid);
@@ -164,7 +160,7 @@ void test_credits_reset_auto_wake_with_queued_prompt_and_reopen(const char* repo
                     const auto* view = desktop.transcript(alpha_id);
                     return wake_sends == 1u && turn2_sends == 0u &&
                            drv && drv->open_turn == 2 && drv->queue.size() == 1u &&
-                           !drv->driver_down &&
+                           drv->queue.front().text == kTurn2Prompt && !drv->driver_down &&
                            status && !status->driver_down && !status->has_terminal_error &&
                            view && is_visible_stream_prefix(view->streaming_text(), kWakePartial);
                 }, 64),

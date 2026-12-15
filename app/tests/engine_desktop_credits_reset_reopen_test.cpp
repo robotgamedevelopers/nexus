@@ -127,7 +127,7 @@ void test_desktop_credits_reset_reopen(const char* repo_root) {
                     make_text_delta(kTurn2Partial),
                 };
             }
-            if (line.find(R"("type":"user")") != std::string_view::npos) {
+            if (line.find("Credits have reset") != std::string_view::npos) {
                 ++wake_sends;
                 return {
                     R"({"type":"stream_event","parent_tool_use_id":null,"event":{"type":"message_start","message":{"id":"crr-wake"}}})",
@@ -149,13 +149,12 @@ void test_desktop_credits_reset_reopen(const char* repo_root) {
         desktop.select(alpha);
 
         // Before resetsAt (T0 + 100s): no premature spawn or wake; persisted hold + banner intact.
-        const auto early_woke = server.drivers().check_reset_auto_wakes(clock.now_ms());
         (void)server.tick_bus();
         desktop.pump();
         const auto* held_drv = server.drivers().session(alpha_sid);
         const auto* held_st = desktop.shell().session_status_for(alpha_id);
         const auto held_banner = desktop.shell().session_status_banner_for(alpha_id);
-        require(early_woke.empty() && host2.spawned_specs().empty() && wake_sends == 0u &&
+        require(host2.spawned_specs().empty() && wake_sends == 0u &&
                     held_drv && held_drv->credits.out() &&
                     held_drv->credits.reset_at() == resets_at_sec && held_drv->driver_down &&
                     held_st && held_st->credits_out && held_st->driver_down &&
@@ -163,11 +162,14 @@ void test_desktop_credits_reset_reopen(const char* repo_root) {
                 "reopened server before resetsAt preserved credits_out, resetsAt, and banner with zero premature wake");
         desktop.verify_render_clean();
 
-        // 3. Advance clock past resetsAt (T0 + 305s) -> auto-lift + fresh driver spawn + single wake.
-        clock.advance(205'000ULL);
-        const auto woke = server.drivers().check_reset_auto_wakes(clock.now_ms());
-        require(woke.size() == 1u && woke[0] == alpha_sid,
-                "post-reopen check_reset_auto_wakes fired once clock crossed resetsAt");
+        // Drive recovery through the engine on both sides of the persisted deadline.
+        clock.set(resets_at_sec * 1000ULL - 1);
+        (void)server.tick_bus();
+        const auto* before_reset = server.drivers().session(alpha_sid);
+        require(host2.spawned_specs().empty() && wake_sends == 0u &&
+                    before_reset && before_reset->credits.out(),
+                "reopened session stayed held until the last millisecond");
+        clock.advance(1);
         require(desktop.pump_until([&] {
                     (void)server.tick_bus();
                     const auto* v = desktop.transcript(alpha_id);
@@ -233,8 +235,6 @@ void test_desktop_credits_reset_reopen(const char* repo_root) {
         const auto opening = server.open();
         if (!opening.ok()) throw std::runtime_error("open server #3: " + opening.what);
         Desktop desktop(server, cfg);
-        require(server.drivers().check_reset_auto_wakes(clock.now_ms()).empty(),
-                "final reopen had no lingering reset auto-wake");
         (void)server.tick_bus();
         desktop.pump();
         desktop.verify_render_clean();
