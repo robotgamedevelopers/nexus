@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import Any, Awaitable, Callable
 
 from . import grok_account, served
-from .account_runtime import mcp_spec, process_env, walled
+from .account_runtime import acp_session_params, mcp_spec, process_env, walled
 
 TOOL_NAME = "nexus_child_batch"
 SUPPORTED_DEPTH = 1
@@ -451,16 +451,24 @@ async def _run_grok_worker_acp(
     model: str | None,
     timeout_seconds: float,
     on_waiting: Callable[[str, str], None] | None = None,
+    mcp: dict[str, Any] | None = None,
+    dial_fd: int | None = None,
 ) -> str:
-    """Launch one walled Grok nexus-worker ACP child process and run a single prompt to completion."""
+    """Launch one walled Grok nexus-worker ACP child process and run a single prompt to completion. It reaches the
+    parent's project tools as the parent's harness does: `mcp`, the parent's command for them (Turn.mcp_spec: nc on
+    the socket, or nexus-sandbox dial in a Linux wall), and in a Linux wall `dial_fd`, the parent's dial descriptor
+    (dial.py), passed to the worker as it is to the parent."""
     from . import project_tools
 
-    cmd = grok_account.worker_command(binary, home, cwd, project_socket=project_socket)
+    if project_socket and mcp is None:
+        mcp = mcp_spec(project_socket)
+    cmd = grok_account.worker_command(binary, home, cwd, project_socket=project_socket, dial_fd=dial_fd)
     env = process_env("grok", home)
     proc = await asyncio.create_subprocess_exec(
         *walled(cmd, env),
         env=env,
         cwd=str(home / "room"),
+        pass_fds=(dial_fd,) if dial_fd is not None and project_socket else (),
         stdin=asyncio.subprocess.PIPE,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.DEVNULL,
@@ -536,8 +544,8 @@ async def _run_grok_worker_acp(
         async def drive() -> str:
             nonlocal child_sid
             await request("initialize", {"protocolVersion": 1, "clientCapabilities": {}})
-            mcp_servers = [mcp_spec(project_socket)] if project_socket else []
-            created = await request("session/new", {"cwd": str(home / "room"), "mcpServers": mcp_servers})
+            # The parent's session's constructor (account_runtime.acp_session_params), so the two never drift.
+            created = await request("session/new", acp_session_params(str(home / "room"), mcp if project_socket else None))
             child_sid = created.get("sessionId")
             if not isinstance(child_sid, str) or not child_sid:
                 raise RuntimeError("grok worker returned no sessionId")
@@ -615,12 +623,16 @@ class GrokBatchRunner:
         served_tools: set[str],
         model: str | None = None,
         timeout_seconds: float = DEFAULT_TASK_TIMEOUT_SECONDS,
+        mcp: dict[str, Any] | None = None,
+        dial_fd: int | None = None,
     ) -> None:
         self._context = {
             "binary": binary,
             "home": home,
             "cwd": cwd,
             "project_socket": project_socket,
+            "mcp": mcp,
+            "dial_fd": dial_fd,
             "served_tools": set(served_tools),
             "model": model or "",
             "timeout_seconds": timeout_seconds,
@@ -664,6 +676,8 @@ class GrokBatchRunner:
                     model=ctx.get("model"),
                     timeout_seconds=ctx.get("timeout_seconds", DEFAULT_TASK_TIMEOUT_SECONDS),
                     on_waiting=lambda tid, why: (self.state.mark_waiting(tid, why), self._notify()),
+                    mcp=ctx.get("mcp"),
+                    dial_fd=ctx.get("dial_fd"),
                 )
             next_up = self.state.complete(task.id, output)
             self._launch_promoted(next_up)

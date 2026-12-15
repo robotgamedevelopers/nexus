@@ -1522,12 +1522,19 @@ class Turn:
                     child_batch=self.grok_batch().handle_tool if self.harness == "grok" else None))
                 self.room = room
                 self.project_socket = socket
+                self.mcp_spec = mcp_spec(socket, dial_wall)
+                if dial_wall:
+                    from .dial import dial_link
+                    self.dial_fd = await resources.enter_async_context(dial_link(socket))
+                    options["dial_fd"] = self.dial_fd
                 if self.harness == "grok":
                     batch = self.grok_batch()
                     prev_resume = getattr(self.args, "grok_batch_resume", None)
                     if prev_resume is not None and self.args.resume != prev_resume:
                         await batch.reconcile_clear()
                     self.args.grok_batch_resume = self.args.resume
+                    # A child worker reaches the tools as this host's harness does: its command for them, and in a
+                    # Linux wall the dial descriptor this host's resources hold (grok_batch._run_grok_worker_acp).
                     batch.bind_context(
                         binary=self.binary,
                         home=home,
@@ -1535,12 +1542,9 @@ class Turn:
                         project_socket=socket,
                         served_tools=backends.served_methods(self) - {"nexus_child_batch"},
                         model=getattr(self, "model", None),
+                        mcp=self.mcp_spec,
+                        dial_fd=options.get("dial_fd"),
                     )
-                self.mcp_spec = mcp_spec(socket, dial_wall)
-                if dial_wall:
-                    from .dial import dial_link
-                    self.dial_fd = await resources.enter_async_context(dial_link(socket))
-                    options["dial_fd"] = self.dial_fd
                 self.project_enabled = bool(project)
                 options["project_socket"] = socket
                 if project:

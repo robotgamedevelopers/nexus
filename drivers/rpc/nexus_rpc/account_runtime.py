@@ -94,6 +94,16 @@ def mcp_spec(socket, wall=None):
     return {"command": "/usr/bin/nc", "args": ["-U", str(socket)]}
 
 
+def acp_session_params(cwd, mcp=None):
+    """session/new's params for an ACP harness (Grok, Antigravity), the one constructor the parent's session
+    (backends.acp) and each Grok child worker's (grok_batch) are both built by, so the two cannot drift. `mcp` is the
+    command for the driver's project tools (mcp_spec: nc on the socket, or nexus-sandbox dial in a Linux wall), or None
+    for none. ACP's stdio McpServer has four required fields, name, command, args and env, and Grok refuses the whole
+    session/new without any one of them ("data did not match any variant of untagged enum McpServer": every child
+    worker, 2026-12-14, whose entry was mcp_spec's two)."""
+    return {"cwd": cwd, "mcpServers": [{"name": "nexus_project", **mcp, "env": []}] if mcp else []}
+
+
 class EnrollmentRefused(ValueError):
     """A safe, public failure category for a provider enrollment."""
 
