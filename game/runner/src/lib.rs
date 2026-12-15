@@ -98,7 +98,9 @@ fn collect_star_files(root: &Path, sub: &str, out: &mut BTreeMap<String, String>
         return Ok(());
     }
     let canon_root = root.canonicalize()?;
-    for entry in fs::read_dir(&dir).with_context(|| format!("reading {}", dir.display()))? {
+    let canon_dir = dir.canonicalize()?;
+    ensure!(canon_dir.starts_with(&canon_root), "star dir escapes game root");
+    for entry in fs::read_dir(&canon_dir).with_context(|| format!("reading {}", dir.display()))? {
         let entry = entry?;
         let p = entry.path();
         let name = entry.file_name().to_string_lossy().into_owned();
@@ -633,7 +635,9 @@ pub unsafe extern "C" fn nexus_game_bundle_load(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn nexus_game_bundle_free(bundle: *mut NexusGameBundle) {
     if !bundle.is_null() {
-        unsafe { drop(Box::from_raw(bundle)) };
+        let _ = catch_unwind(AssertUnwindSafe(|| unsafe {
+            drop(Box::from_raw(bundle));
+        }));
     }
 }
 
@@ -644,11 +648,14 @@ pub unsafe extern "C" fn nexus_game_bundle_frozen_heap_bytes(
     if bundle.is_null() {
         return 0;
     }
-    let b = unsafe { &*bundle };
-    b.modules
-        .values()
-        .map(|m| m.frozen_heap().allocated_bytes())
-        .sum()
+    catch_unwind(AssertUnwindSafe(|| {
+        let b = unsafe { &*bundle };
+        b.modules
+            .values()
+            .map(|m| m.frozen_heap().allocated_bytes())
+            .sum()
+    }))
+    .unwrap_or(0)
 }
 
 #[unsafe(no_mangle)]
@@ -763,5 +770,40 @@ pub unsafe extern "C" fn nexus_game_eval_adhoc(
             let msg = b"panic in nexus_game_eval_adhoc";
             unsafe { cb(out_ctx, 0, msg.as_ptr() as *const c_char, msg.len()) };
         }
+    }
+}
+
+#[cfg(test)]
+mod security_tests {
+    use super::*;
+    use std::path::PathBuf;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!("nexus-game-sec-{tag}-{}-{nanos}", std::process::id()));
+        fs::create_dir_all(&dir).expect("create temp dir");
+        dir
+    }
+
+    #[test]
+    fn collect_star_files_rejects_symlinked_dir_escape() {
+        let base = temp_dir("dir-escape");
+        let root = base.join("game");
+        let outside = base.join("outside");
+        fs::create_dir_all(&root).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&outside, root.join("policy")).unwrap();
+            let mut out = BTreeMap::new();
+            assert!(collect_star_files(&root, "policy", &mut out).is_err());
+        }
+
+        let _ = fs::remove_dir_all(&base);
     }
 }

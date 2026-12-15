@@ -527,8 +527,38 @@ fn compile_file(
     if !visiting.insert(rel.to_owned()) {
         bail!("cyclic load of {rel}");
     }
-    let full = root.join(rel);
-    let src = fs::read_to_string(&full).with_context(|| format!("reading {}", full.display()))?;
+    if rel.is_empty()
+        || !rel.ends_with(".star")
+        || rel.bytes().any(|b| b < 0x20 || b == 0x7f)
+        || rel.contains('\0')
+    {
+        bail!("invalid starlark module path: {rel}");
+    }
+    let rel_path = Path::new(rel);
+    if rel_path.is_absolute()
+        || rel_path.components().any(|c| {
+            matches!(
+                c,
+                std::path::Component::ParentDir
+                    | std::path::Component::RootDir
+                    | std::path::Component::Prefix(_)
+            )
+        })
+    {
+        bail!("starlark load path escapes sprint root: {rel}");
+    }
+    let canon_root = root
+        .canonicalize()
+        .with_context(|| format!("canonicalizing {}", root.display()))?;
+    let full = root.join(rel_path);
+    let canon_full = full
+        .canonicalize()
+        .with_context(|| format!("resolving {}", full.display()))?;
+    if !canon_full.starts_with(&canon_root) {
+        bail!("starlark load path escapes sprint root via symlink: {rel}");
+    }
+    let src = fs::read_to_string(&canon_full)
+        .with_context(|| format!("reading {}", canon_full.display()))?;
     let ast = AstModule::parse(rel, src, &Dialect::Standard).map_err(|e| anyhow!("{e}"))?;
     let mut imports = Vec::new();
     for load in ast.loads() {
@@ -712,7 +742,7 @@ pub fn run_cli() -> Result<()> {
                 tests_per_iter = run_module_tests(&modules, &extra)?;
                 times_ms.push(t0.elapsed().as_secs_f64() * 1000.0);
             }
-            times_ms.sort_by(|a, b| a.partial_cmp(b).unwrap());
+            times_ms.sort_by(f64::total_cmp);
             let median = times_ms[times_ms.len() / 2];
             let p95 = times_ms[((times_ms.len() * 95) / 100).min(times_ms.len() - 1)];
             println!(
@@ -1149,5 +1179,64 @@ pub unsafe extern "C" fn nexus_sprint_eval_adhoc(
             let msg = b"panic in nexus_sprint_eval_adhoc";
             unsafe { cb(out_ctx, 0, msg.as_ptr() as *const c_char, msg.len()) };
         }
+    }
+}
+
+#[cfg(test)]
+mod security_tests {
+    use super::*;
+    use std::path::PathBuf;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!("nexus-sprint-sec-{tag}-{}-{nanos}", std::process::id()));
+        fs::create_dir_all(&dir).expect("create temp dir");
+        dir
+    }
+
+    #[test]
+    fn compile_file_rejects_absolute_traversal_and_symlink_loads() {
+        let base = temp_dir("load-escape");
+        let root = base.join("root");
+        let outside = base.join("outside");
+        fs::create_dir_all(&root).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+
+        let secret = outside.join("secret.star");
+        fs::write(&secret, "SECRET = 42\n").unwrap();
+
+        // 1. Absolute path load must be rejected.
+        let abs_mod = root.join("abs.star");
+        fs::write(&abs_mod, format!("load({:?}, \"SECRET\")\n", secret.to_string_lossy())).unwrap();
+        let globals = sprint_globals();
+        let (mut done, mut visiting) = (HashMap::new(), HashSet::new());
+        assert!(compile_file(&root, "abs.star", &globals, &mut done, &mut visiting).is_err());
+
+        // 2. Parent traversal load must be rejected.
+        let trav_mod = root.join("trav.star");
+        fs::write(&trav_mod, "load(\"../outside/secret.star\", \"SECRET\")\n").unwrap();
+        let (mut done, mut visiting) = (HashMap::new(), HashSet::new());
+        assert!(compile_file(&root, "trav.star", &globals, &mut done, &mut visiting).is_err());
+
+        // 3. Symlink inside root pointing outside root must be rejected.
+        #[cfg(unix)]
+        {
+            let link = root.join("link.star");
+            std::os::unix::fs::symlink(&secret, &link).unwrap();
+            let (mut done, mut visiting) = (HashMap::new(), HashSet::new());
+            assert!(compile_file(&root, "link.star", &globals, &mut done, &mut visiting).is_err());
+        }
+
+        // 4. Clean in-root relative load succeeds.
+        fs::write(root.join("ok_dep.star"), "VAL = 7\n").unwrap();
+        fs::write(root.join("ok_main.star"), "load(\"ok_dep.star\", \"VAL\")\nOUT = VAL + 1\n").unwrap();
+        let (mut done, mut visiting) = (HashMap::new(), HashSet::new());
+        assert!(compile_file(&root, "ok_main.star", &globals, &mut done, &mut visiting).is_ok());
+
+        let _ = fs::remove_dir_all(&base);
     }
 }
