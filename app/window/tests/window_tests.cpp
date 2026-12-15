@@ -405,6 +405,23 @@ void test_ordered_list_viewport() {
     CHECK(transcript.viewport_line(2) == "15. →");
 }
 
+
+void test_viewport_soft_break_joins_desktop_port() {
+    SessionTranscript tx;
+    HideModeConfig filter;
+    tx.append_streaming_ai(31, "line one\nline two\n\n> quoted one\n> quoted two\n");
+    tx.finish_ai_turn(31);
+    tx.append_person_message("person one\nperson two");
+    (void)tx.viewport(filter, 480, 160);
+    CHECK(tx.viewport_line(0) == "line one line two");
+    CHECK(tx.viewport_line(1) == "");
+    CHECK(tx.viewport_line(2) == "│ quoted one quoted two");
+    // Entries settled after the AI turn stay joined on re-index; person lines stay split.
+    CHECK(tx.viewport_line(3) == ""); // the settled entry's trailing newline row, as before
+    CHECK(tx.viewport_line(4) == "person one");
+    CHECK(tx.viewport_line(5) == "person two");
+}
+
 void test_transcript_slot_rich_display_and_search_offsets() {
     SessionTranscript transcript;
     HideModeConfig filter;
@@ -1457,13 +1474,17 @@ void test_transcript_slot_virtualizes_a_long_reply() {
     shell.set_panel_tree(0u, std::move(tree));
     auto frame = shell.render_active_frame();
     std::size_t line_count = 0;
+    std::string drawn_tail;
     for (std::size_t i = 0; i < frame.cmd_count; ++i) {
         const auto& cmd = frame.cmds[i];
         if (cmd.kind != DrawCmdKind::TranscriptLine) continue;
-        CHECK(cmd.text == "long reply row " + std::to_string(line_count));
+        drawn_tail += cmd.text;
         ++line_count;
     }
+    // Soft-break join: the 4096 source rows are one flowing AI paragraph in the viewport;
+    // virtualization still bounds the drawn rows, starting from the first row.
     CHECK(line_count > 0 && line_count < 32);
+    CHECK(drawn_tail.rfind("long reply row 0", 0) == 0);
 
     CHECK(shell.select_tab(second.tab_id, 1.0).is_ok());
     frame = shell.render_active_frame();
@@ -3330,6 +3351,7 @@ int main() {
     test_issue_1098_image_quote_rich_copy_and_math();
     test_inline_math_symbol_anywhere_1206();
     test_transcript_parse_blocks_desktop_port();
+    test_viewport_soft_break_joins_desktop_port();
     test_knight_rider_nonfinite_dt_desktop_port();
     test_ordered_list_viewport();
     test_transcript_slot_rich_display_and_search_offsets();

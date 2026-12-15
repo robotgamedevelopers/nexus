@@ -1299,11 +1299,51 @@ void SessionTranscript::index_lines(std::size_t entry_index, std::string_view te
                                     bool markdown, ScanProgress scan, ScanProgress* tail) const {
     auto& projection = viewport_projections_[entry_index];
     projection = scan.projection;
+    // Soft-break join (AI markdown only; Stella follow-up on 0922bd03c): consecutive plain or
+    // quote lines accumulate here and emit as one joined display line, matching
+    // parse_transcript_markdown. Person text (markdown == false) never joins.
+    struct Pending {
+        bool active = false;
+        TranscriptBlockKind kind = TranscriptBlockKind::Paragraph;
+        std::string rendered;
+        std::size_t source_start = 0;
+    };
+    Pending pending;
+    const auto emit_wrapped = [&](const std::string& display, TranscriptBlockKind kind, std::size_t source_start,
+                                  bool trailing_newline) {
+        if (!projection.active) {
+            projection = {viewport_text_.size(), source_start, true};
+            viewport_text_.append(text.substr(0, source_start));
+        }
+        const auto offset = projection.size;
+        std::size_t begin = 0;
+        std::size_t cells = 0;
+        for (std::size_t i = 0; i < display.size(); ++i) {
+            if ((static_cast<unsigned char>(display[i]) & 0xc0u) == 0x80u) continue;
+            if (cells == columns) {
+                viewport_lines_.push_back({entry_index, offset + begin, offset + i, kind});
+                begin = i;
+                cells = 0;
+            }
+            ++cells;
+        }
+        viewport_lines_.push_back({entry_index, offset + begin, offset + display.size(), kind});
+        viewport_text_.append(display);
+        if (trailing_newline) viewport_text_ += '\n';
+        projection.size = viewport_text_.size() - projection.begin;
+    };
+    const auto flush_pending = [&](bool trailing_newline) {
+        if (!pending.active) return;
+        emit_wrapped(pending.rendered, pending.kind, pending.source_start, trailing_newline);
+        pending.active = false;
+        pending.rendered.clear();
+    };
     for (;;) {
         const std::size_t start = scan.source;
         const auto newline = text.find('\n', start);
         const std::size_t end = newline == std::string_view::npos ? text.size() : newline;
         if (tail != nullptr && newline == std::string_view::npos) {
+            flush_pending(false);
             // Appending may change parsing and wrapping of the last source line.
             *tail = {start, viewport_lines_.size(), viewport_text_.size(), scan.images, scan.fence_marker, scan.fence_length, projection};
         }
@@ -1360,6 +1400,32 @@ void SessionTranscript::index_lines(std::size_t entry_index, std::string_view te
             transformed = true;
         }
 
+        const bool joinable = markdown && !fence && state.length == 0 && !content.empty() &&
+                              (kind == TranscriptBlockKind::Paragraph || kind == TranscriptBlockKind::Quote);
+        if (joinable && !(tail != nullptr && newline == std::string_view::npos)) {
+            // The display text of this line without any row prefix (quotes carry "│ " once).
+            std::string_view part = line;
+            constexpr std::string_view kQuotePrefix = "│ ";
+            if (kind == TranscriptBlockKind::Quote && part.rfind(kQuotePrefix, 0) == 0) part.remove_prefix(kQuotePrefix.size());
+            if (pending.active && pending.kind == kind) {
+                pending.rendered += " ";
+                pending.rendered.append(part);
+            } else {
+                flush_pending(true);
+                pending.active = true;
+                pending.kind = kind;
+                pending.source_start = start;
+                pending.rendered = kind == TranscriptBlockKind::Quote ? "│ " : "";
+                pending.rendered.append(part);
+            }
+            if (newline == std::string_view::npos) {
+                flush_pending(false);
+                return;
+            }
+            scan.source = end + 1;
+            continue;
+        }
+        flush_pending(true);
         if (!projection.active && (fence || transformed)) {
             // Before the first transformed line, source and display offsets agree.
             projection = {viewport_text_.size(), start, true};
@@ -1387,7 +1453,10 @@ void SessionTranscript::index_lines(std::size_t entry_index, std::string_view te
             }
         }
 
-        if (newline == std::string_view::npos) return;
+        if (newline == std::string_view::npos) {
+            flush_pending(false);
+            return;
+        }
         scan.source = end + 1;
     }
 }
