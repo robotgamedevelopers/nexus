@@ -1,0 +1,3 @@
+setup: as 01
+stimulus: proto::Tool{name:any} with open_turn != 0, !turn_errored
+expected: same clear as 01 (Tool clears unconditionally; Text needs a non-empty delta)

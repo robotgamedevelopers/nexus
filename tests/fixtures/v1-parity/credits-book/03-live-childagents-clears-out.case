@@ -1,0 +1,4 @@
+setup: as 01; prev child count 0
+stimulus: proto::ChildAgents{count>0}
+expected: mark_turn_answered + account-wide clear as 01
+negative: count==0, or open_turn==0 -> no clear (wake_required && prev>0 && count==0 may set wake_pending instead)

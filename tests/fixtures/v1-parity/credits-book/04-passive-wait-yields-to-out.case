@@ -1,0 +1,4 @@
+setup: SessionCursorEngine; set_account_credits_out(A, reset); session has only a passive wait (wake/own unreleased/ssh job); no open_turn/driver_starting/child_agents
+expected: cursor None (Idle); shows_out_of_credits true; the passive wait does NOT promote to Working; lookups and session switch unblocked; peers not Working
+contrast: real Busy/Working (prompt sent, turn trying) keeps Pulse and hides the bubble (TryingIsBlue)
+clear: clear_account_credits_out(A) erases the book entry; the passive wait resumes Working

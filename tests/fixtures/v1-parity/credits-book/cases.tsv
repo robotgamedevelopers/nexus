@@ -1,0 +1,6 @@
+id	row	verdict_today
+01-live-text-clears-out	14	pass
+02-live-tool-clears-out	14	pass
+03-live-childagents-clears-out	14	pass
+04-passive-wait-yields-to-out	26-32	pass
+05-credits-book-cold-clear-swap	33	pass
