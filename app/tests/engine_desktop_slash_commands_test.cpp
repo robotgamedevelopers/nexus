@@ -120,7 +120,11 @@ void test_desktop_slash_command_suite(const char* repo_root) {
 
         // 2. Valid slash commands: /info, /usage, /model (query & set), /effort (query), /stop (idle).
         submit_expecting_notice("/info", "alpha", "/info appended session info notice");
-        submit_expecting_notice("/usage", "", "/usage appended usage notice");
+        // This mock has no quota reading. The next command is a barrier
+        // that verifies /usage neither added a card nor opened a turn.
+        desktop.type_and_submit(alpha, "/usage");
+        submit_expecting_notice("/Extra-Usage now", "nexus never buys usage",
+                                "purchase command refused locally after silent usage query");
         submit_expecting_notice("/model", "Model: default", "/model query reported default");
         submit_expecting_notice("/model sonnet high", "Model set to `sonnet` with `high` effort",
                                 "/model sonnet high updated model and effort");

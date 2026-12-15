@@ -58,9 +58,15 @@ _SLASH_COMMANDS = {
     "/switch": ("account_hint", -1),
 }
 
+# Keep these verbs and the notice in sync with DriverSessionManager::submit_user_command.
+_PURCHASE_COMMANDS = ["/upgrade", "/extra-usage", "/buy", "/billing", "/subscribe", "/purchase", "/top-up", "/topup"]
+_PURCHASE_NOTICE = "nexus never buys usage, changes a plan or turns extra usage on. Do that in the provider's own settings, outside nexus."
+
 def route_slash_command(text):
     # Permit ordinary surrounding whitespace and normalize argument separators.
     words = text.split()
+    if words and words[0].lower() in _PURCHASE_COMMANDS:
+        return {"op": "notice", "args": [_PURCHASE_NOTICE]}
     if not words or words[0] not in _SLASH_COMMANDS:
         return {"op": "prompt", "args": []}
     verb = words[0]
@@ -70,6 +76,8 @@ def route_slash_command(text):
         return {"op": "notice", "args": ["Use /account"]}
     if op == "unavailable":
         return {"op": "notice", "args": [verb + " is unavailable in this client"]}
+    if op == "usage":
+        return {"op": "usage", "args": []}
     if len(args) > max_args:
         usage = {"model": "/model [model [effort]]", "effort": "/effort [effort]"}
         return {"op": "notice", "args": ["Use " + usage.get(op, verb)]}
@@ -81,6 +89,9 @@ def test_route_slash_command():
         ("/model", "model", []),
         ("/effort high", "effort", ["high"]),
         ("/usage", "usage", []),
+        ("  /usage\tignored", "usage", []),
+        ("  /Extra-Usage\nmore", "notice", [_PURCHASE_NOTICE]),
+        ("/buyout", "prompt", []),
         ("/stop", "stop", []),
         ("/info", "info", []),
         ("/info extra", "notice", ["Use /info"]),

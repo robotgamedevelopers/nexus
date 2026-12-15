@@ -2816,12 +2816,7 @@ void test_r244_antigravity_quota_usage_update_and_usage_report() {
     CHECK(meter->tokens->cached_read.value_or(0) == 11500);
 
     const std::string report = mgr->usage_report("agy-u1");
-    CHECK(report.find("Antigravity does not report usage") == std::string::npos);
-    CHECK(report.find("gemini-3-pro 82% left") != std::string::npos);
-    CHECK(report.find("claude-sonnet-4-5 0% left") != std::string::npos);
-    CHECK(report.find("Using G1 credits") != std::string::npos);
-    CHECK(report.find("context 45k/1M") != std::string::npos);
-    CHECK(report.find("tokens 15k in (11.5k cached), 1.1k out") != std::string::npos);
+    CHECK(report == "**Usage**\nUsage 100% used");
     std::printf("  PASS test_r244_antigravity_quota_usage_update_and_usage_report\n");
 }
 
@@ -2854,8 +2849,13 @@ void test_r243_seal_growing_text_before_mid_turn_commands() {
     CHECK(mgr->session("agy-seal")->growing_text == "First half before command. ");
 
     // Mid-turn user slash command `/usage` MUST seal `growing_text` FIRST so notice renders chronologically below!
+    // (A reading is known, so the locked card has a line to show.)
+    CHECK(mgr->apply_antigravity_quota_json(
+                 "agy-seal", R"({"buckets":[{"modelId":"gemini-3-pro","remainingFraction":0.75}]})", 0)
+              .is_ok());
     std::string usage_out;
     CHECK(mgr->submit_user_command("agy-seal", "/usage", &usage_out).is_ok());
+    CHECK(usage_out == "**Usage**\nUsage 25% used");
     CHECK(mgr->session("agy-seal")->growing_text.empty());
 
     // Stream second chunk + end turn.

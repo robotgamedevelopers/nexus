@@ -1559,6 +1559,7 @@ void test_r243_streaming_command_ordering() {
     meter.input_tokens = 90000;
     meter.output_tokens = 14000;
     meter.cached_read_tokens = 60000;
+    meter.quota_windows.push_back({"Cloud Code", 75, 60});
     tx.append_command_notice(format_antigravity_usage(meter), true, "antigravity", &meter);
 
     // Command outputs MUST be strictly BELOW already-shown streaming text!
@@ -1590,7 +1591,7 @@ void test_r243_streaming_command_ordering() {
     for (const auto& b : blocks) {
         if (b.rendered_text.find("Second paragraph already displayed") != std::string::npos) idx_pre = b.block_index;
         if (b.rendered_text.find("switched to Gemini 4 Carbon") != std::string::npos) idx_model = b.block_index;
-        if (b.rendered_text.find("Context: 128000 / 1000000") != std::string::npos) idx_usage = b.block_index;
+        if (b.rendered_text.find("Usage 25% used") != std::string::npos) idx_usage = b.block_index;
         if (b.rendered_text.find("Sub-agents finished after commands") != std::string::npos) idx_post = b.block_index;
     }
     CHECK(idx_pre < blocks.size() && idx_model < blocks.size() && idx_usage < blocks.size() && idx_post < blocks.size());
@@ -1860,15 +1861,9 @@ void test_r244_antigravity_usage_reporting() {
     shell.sync_from_engine(win, sync_ns::LinkPhase::Connected, 20, 0.016, anim);
 
     const std::string rep = shell.format_usage_for_session(55);
-    CHECK(rep.find("Antigravity does not report usage") == std::string::npos);
-    CHECK(rep.find("Cloud Code 84% left") != std::string::npos);
-    CHECK(rep.find("G1 62% left") != std::string::npos);
-    CHECK(rep.find("Context: 256000 / 1000000") != std::string::npos);
-    CHECK(rep.find("410000 input") != std::string::npos);
-    CHECK(rep.find("52000 output") != std::string::npos);
-    CHECK(rep.find("315000 cached") != std::string::npos);
+    CHECK(rep == "**Usage**\nUsage 38% used");
 
-    // Even when Cloud Code/G1 quota windows are absent or metrics are cold zero, NEVER say "Antigravity does not report usage"!
+    // Token counts alone never produce a usage card.
     sync_ns::SessionMeter no_quota;
     no_quota.session_id = 55;
     no_quota.harness = "antigravity";
@@ -1876,21 +1871,18 @@ void test_r244_antigravity_usage_reporting() {
     no_quota.context_size = 1000000;
     no_quota.input_tokens = 5000;
     no_quota.output_tokens = 800;
-    const std::string acp_only = format_antigravity_usage(no_quota);
-    CHECK(acp_only.find("Antigravity does not report usage") == std::string::npos);
-    CHECK(acp_only.find("Context: 4096 / 1000000") != std::string::npos);
-    CHECK(acp_only.find("5000 input") != std::string::npos);
-
-    const std::string cold = format_antigravity_usage(sync_ns::SessionMeter{});
-    CHECK(cold.find("Antigravity does not report usage") == std::string::npos);
-    CHECK(cold.find("Context: 0 / 0") != std::string::npos);
+    CHECK(format_antigravity_usage(no_quota).empty());
+    CHECK(format_antigravity_usage(sync_ns::SessionMeter{}).empty());
+    SessionTranscript empty;
+    empty.append_command_notice("Antigravity does not report usage", true, "antigravity", &no_quota);
+    CHECK(empty.rendered_entries().empty());
 
     // Legacy notice containing "Antigravity does not report usage" is scrubbed and upgraded cleanly!
     shell.append_session_command_notice(55, "**Usage**\nAntigravity does not report usage", "antigravity");
     const auto ents = shell.transcript_for_session(55).rendered_entries();
     CHECK(ents.size() == 1);
     CHECK(ents[0].text.find("Antigravity does not report usage") == std::string::npos);
-    CHECK(ents[0].text.find("Context: 256000 / 1000000") != std::string::npos);
+    CHECK(ents[0].text == rep);
     srv.stop();
 }
 

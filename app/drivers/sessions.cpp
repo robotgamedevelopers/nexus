@@ -2250,10 +2250,9 @@ Status DriverSessionManager::apply_antigravity_quota_json(const std::string& ses
 
 std::string DriverSessionManager::usage_report(const std::string& session_id) const {
     auto it = sessions_.find(session_id);
-    if (it == sessions_.end()) return "**Usage**\nNo subscription bound";
+    if (it == sessions_.end()) return {};
     const auto& s = it->second.snap;
-    const bool active = !s.config.account.empty() || !s.config.account_home.empty() || s.meter.has_value();
-    return format_usage_report(s.config.harness, s.meter, s.config.account_has_fallback, active);
+    return format_usage_report(s.config.harness, s.meter);
 }
 
 Status DriverSessionManager::seal_growing_text(const std::string& session_id) {
@@ -2324,8 +2323,29 @@ Status DriverSessionManager::submit_user_command(const std::string& session_id, 
     if (it == sessions_.end()) return Status::not_found("unknown session: " + session_id);
     Runtime& rt = it->second;
     std::string notice;
-    if (command_text == "/usage" || command_text.rfind("/usage ", 0) == 0) {
+    const auto start = command_text.find_first_not_of(" \t\r\n\f\v");
+    const auto end = command_text.find_first_of(" \t\r\n\f\v", start);
+    const std::string_view verb = start == std::string::npos ? std::string_view{} :
+        std::string_view(command_text).substr(start, end - start);
+    std::string lower_verb(verb);
+    for (char& c : lower_verb) {
+        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c + ('a' - 'A'));
+    }
+
+    // Keep these verbs in sync with the desktop route in game/views/workspace.star.
+    if (lower_verb == "/upgrade" || lower_verb == "/extra-usage" || lower_verb == "/buy" ||
+        lower_verb == "/billing" || lower_verb == "/subscribe" || lower_verb == "/purchase" ||
+        lower_verb == "/top-up" || lower_verb == "/topup") {
+        notice = "nexus never buys usage, changes a plan or turns extra usage on. "
+                 "Do that in the provider's own settings, outside nexus.";
+    } else if (verb == "/usage") {
         notice = usage_report(session_id);
+        if (notice.empty()) {
+            std::fprintf(stderr, "nexus drivers[%s]: /usage: no usage percentage known; no card shown\n",
+                         session_id.c_str());
+            if (notice_out) notice_out->clear();
+            return seal_growing_text(session_id);
+        }
     } else if (command_text == "/model" || command_text.rfind("/model ", 0) == 0) {
         if (command_text.size() > 7) {
             rt.snap.config.model = scrub_text(command_text.substr(7));

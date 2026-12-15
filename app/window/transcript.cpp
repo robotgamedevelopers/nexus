@@ -1041,26 +1041,13 @@ std::string format_agents_table(const sync::SessionAgentsRecord& rec,
 }
 
 std::string format_antigravity_usage(const sync::SessionMeter& meter) {
-    std::string out = "**Usage**";
-    for (const sync::QuotaWindow& qw : meter.quota_windows) {
-        if (qw.remaining_percent >= 0 && !qw.label.empty()) {
-            const int pct = std::clamp(qw.remaining_percent, 0, 100);
-            out += "\n" + qw.label + " " + std::to_string(pct) + "% left";
-        }
+    int most_used = -1;
+    for (const auto& window : meter.quota_windows) {
+        if (window.remaining_percent >= 0 && window.remaining_percent <= 100)
+            most_used = std::max(most_used, 100 - window.remaining_percent);
     }
-    out += "\nContext: " + std::to_string(meter.context_used) + " / " + std::to_string(meter.context_size);
-    if (meter.context_size > 0) {
-        const std::uint64_t pct = (meter.context_used * 100u) / meter.context_size;
-        out += " (" + std::to_string(pct) + "%)";
-    }
-    const std::uint64_t cached = meter.total_cached_tokens();
-    out += "\nTokens: " + std::to_string(meter.input_tokens) + " input, " +
-           std::to_string(meter.output_tokens) + " output, " + std::to_string(cached) + " cached";
-    if (meter.cached_read_tokens > 0 || meter.cached_write_tokens > 0) {
-        out += " (" + std::to_string(meter.cached_read_tokens) + " read, " +
-               std::to_string(meter.cached_write_tokens) + " write)";
-    }
-    return out;
+    if (most_used < 0) return {};
+    return "**Usage**\nUsage " + std::to_string(most_used) + "% used";
 }
 
 void SessionTranscript::commit_shown_streaming_chunk(bool cut) {
@@ -1141,6 +1128,7 @@ void SessionTranscript::append_command_notice(std::string text,
         text = format_antigravity_usage(meter != nullptr ? *meter : sync::SessionMeter{});
     }
 
+    if (text.empty()) return;
     TranscriptEntry n;
     n.entry_id = next_id_++;
     n.kind = TranscriptEntryKind::Notice;
