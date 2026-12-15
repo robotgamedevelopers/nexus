@@ -607,6 +607,7 @@ std::vector<TranscriptBlock> parse_transcript_markdown(std::uint64_t entry_id,
                     // A person's bubble draws what was typed (v1 #1206): no math conversion.
                     return from_person ? raw : replace_math_spans(raw);
                 };
+                bool handled = false;
                 if (trimmed[0] == '#') {
                     b.kind = TranscriptBlockKind::Heading;
                     std::size_t h = 0;
@@ -615,18 +616,23 @@ std::vector<TranscriptBlock> parse_transcript_markdown(std::uint64_t entry_id,
                 } else if (trimmed[0] == '>') {
                     b.kind = TranscriptBlockKind::Quote;
                     std::string qtext = trim_copy(std::string_view(trimmed).substr(1));
-                    while (qtext.rfind("> ", 0) == 0) qtext.erase(0, 2);
-                    if (qtext.rfind(">", 0) == 0) qtext.erase(0, 1);
+                    while (!qtext.empty() && qtext.front() == '>') {
+                        qtext.erase(0, 1);
+                        if (!qtext.empty() && qtext.front() == ' ') qtext.erase(0, 1);
+                    }
                     b.rendered_text = draw_text(qtext);
-                    if (!from_person && pending_quote) {
+                    handled = true;
+                    if (from_person) {
+                        flush_pending();
+                        blocks.push_back(std::move(b));
+                    } else if (pending_quote) {
                         pending_quote->rendered_text += " " + b.rendered_text;
                         pending_quote->raw_markdown += "\n" + b.raw_markdown;
                         bidx = pending_quote->block_index + 1;
                     } else {
-                        if (pending_para) { blocks.push_back(std::move(*pending_para)); pending_para.reset(); }
+                        flush_pending();
                         pending_quote = std::move(b);
                     }
-                    goto line_done;
                 } else if (trimmed.rfind("- ", 0) == 0 || trimmed.rfind("* ", 0) == 0) {
                     b.kind = TranscriptBlockKind::ListItem;
                     b.rendered_text = draw_text(trim_copy(std::string_view(trimmed).substr(2)));
@@ -637,22 +643,21 @@ std::vector<TranscriptBlock> parse_transcript_markdown(std::uint64_t entry_id,
                     b.kind = TranscriptBlockKind::Paragraph;
                     b.rendered_text = draw_text(trimmed);
                 }
-                if (b.kind == TranscriptBlockKind::Paragraph && !from_person) {
-                    if (pending_quote) { blocks.push_back(std::move(*pending_quote)); pending_quote.reset(); }
+                if (!handled && b.kind == TranscriptBlockKind::Paragraph && !from_person) {
                     if (pending_para) {
                         pending_para->rendered_text += " " + b.rendered_text;
                         pending_para->raw_markdown += "\n" + b.raw_markdown;
                         bidx = pending_para->block_index + 1;
                     } else {
+                        flush_pending();
                         pending_para = std::move(b);
                     }
-                } else {
+                } else if (!handled) {
                     flush_pending();
                     blocks.push_back(std::move(b));
                 }
             }
         }
-      line_done:
         if (nl == std::string_view::npos) break;
         start = nl + 1;
     }

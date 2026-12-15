@@ -260,6 +260,10 @@ void test_transcript_parse_blocks() {
     CHECK(quotes.size() == 1 && quotes[0].kind == TranscriptBlockKind::Quote && quotes[0].rendered_text == "q1 q2");
     auto nested = one(">> deep");
     CHECK(nested.size() == 1 && nested[0].rendered_text == "deep");
+    auto person_quotes = one("> a\n> b", true);
+    CHECK(person_quotes.size() == 2 && person_quotes[0].rendered_text == "a" && person_quotes[1].rendered_text == "b");
+    auto nested_bare = one(">>>x");
+    CHECK(nested_bare.size() == 1 && nested_bare[0].rendered_text == "x");
     auto person_quote = one("> $\\to$", true);
     CHECK(person_quote.size() == 1 && person_quote[0].kind == TranscriptBlockKind::Quote &&
           person_quote[0].rendered_text == "$\\to$" && person_quote[0].from_person);
