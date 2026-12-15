@@ -1,0 +1,324 @@
+{
+ "v1": "01058c7a",
+ "command": "/agents",
+ "cases": [
+  {
+   "name": "nothing_at_work",
+   "source": "sync_test.cpp:1017",
+   "session": {
+    "model": "m1",
+    "effort": "high"
+   },
+   "turn_open": false,
+   "children": {
+    "count": 0,
+    "runs": []
+   },
+   "harness": "mock",
+   "expected": "No agents at work",
+   "v2_drivable": true
+  },
+  {
+   "name": "mixed_models_and_efforts",
+   "source": "sync_test.cpp:1018-1031",
+   "session": {
+    "model": "m1",
+    "effort": "high"
+   },
+   "turn_open": true,
+   "children": {
+    "count": 6,
+    "runs": [
+     [
+      "claude-opus-5-5",
+      "high",
+      1
+     ],
+     [
+      "claude-opus-5-5",
+      "medium",
+      1
+     ],
+     [
+      "claude-sonnet-5-5",
+      "low",
+      1
+     ],
+     [
+      "",
+      "",
+      1
+     ],
+     [
+      "grok-4",
+      "",
+      1
+     ],
+     [
+      "claude-opus-5-5",
+      "medium",
+      1
+     ]
+    ]
+   },
+   "harness": "mock",
+   "expected": "| Model | Agents | low | medium | high | — |\n|:--|:-:|:-:|:-:|:-:|:-:|\n| Opus 5.5 | 3 |  | 2 | 1 |  |\n| Sonnet 5.5 | 1 | 1 |  |  |  |\n| grok-4 | 1 |  |  |  | 1 |\n| m1 | 1 |  |  | 1 |  |\n| — | 1 |  |  |  | 1 |\n| **Total** | ==**7**== | **1** | **2** | **2** | **2** |",
+   "v2_drivable": true
+  },
+  {
+   "name": "no_effort_reported_ties_by_name",
+   "source": "sync_test.cpp:1032-1036",
+   "session": {
+    "model": "m1",
+    "effort": "high"
+   },
+   "turn_open": false,
+   "children": {
+    "count": 2,
+    "runs": [
+     [
+      "grok-4",
+      "",
+      1
+     ],
+     [
+      "grok-3",
+      "",
+      1
+     ]
+    ]
+   },
+   "harness": "mock",
+   "expected": "| Model | Agents |\n|:--|:-:|\n| grok-3 | 1 |\n| grok-4 | 1 |\n| **Total** | ==**2**== |",
+   "v2_drivable": true
+  },
+  {
+   "name": "own_turn_only",
+   "source": "conversation.star:105-146",
+   "session": {
+    "model": "gpt-5.5-codex",
+    "effort": "medium"
+   },
+   "turn_open": true,
+   "children": {
+    "count": 0,
+    "runs": []
+   },
+   "harness": "mock",
+   "expected": "| Model | Agents | medium |\n|:--|:-:|:-:|\n| gpt-5.5-codex | 1 | 1 |\n| **Total** | ==**1**== | **1** |",
+   "v2_drivable": true
+  },
+  {
+   "name": "short_model_names",
+   "source": "conversation.star:87-97 (_short_model)",
+   "session": {
+    "model": "claude-opus-5-5[1m]",
+    "effort": "xhigh"
+   },
+   "turn_open": true,
+   "children": {
+    "count": 3,
+    "runs": [
+     [
+      "claude-haiku-4-5-20251001",
+      "low",
+      1
+     ],
+     [
+      "claude-sonnet-5-5",
+      "",
+      1
+     ],
+     [
+      "claude-opus-5-5",
+      "xhigh",
+      1
+     ]
+    ]
+   },
+   "harness": "mock",
+   "expected": "| Model | Agents | low | xhigh | — |\n|:--|:-:|:-:|:-:|:-:|\n| Opus 5.5 | 2 |  | 2 |  |\n| Haiku 4.5 | 1 | 1 |  |  |\n| Sonnet 5.5 | 1 |  |  | 1 |\n| **Total** | ==**4**== | **1** | **2** | **1** |",
+   "v2_drivable": true
+  },
+  {
+   "name": "effort_order_and_unlisted_level",
+   "source": "conversation.star:85,129-135",
+   "session": {
+    "model": "gpt-5.5-codex",
+    "effort": "max"
+   },
+   "turn_open": true,
+   "children": {
+    "count": 4,
+    "runs": [
+     [
+      "gpt-5.5-codex",
+      "turbo",
+      1
+     ],
+     [
+      "gpt-5.5-codex",
+      "minimal",
+      1
+     ],
+     [
+      "gpt-5.5-codex",
+      "none",
+      1
+     ],
+     [
+      "gpt-5.5-codex",
+      "max",
+      1
+     ]
+    ]
+   },
+   "harness": "mock",
+   "expected": "| Model | Agents | none | minimal | max | turbo |\n|:--|:-:|:-:|:-:|:-:|:-:|\n| gpt-5.5-codex | 5 | 1 | 1 | 2 | 1 |\n| **Total** | ==**5**== | **1** | **1** | **2** | **1** |",
+   "v2_drivable": true
+  },
+  {
+   "name": "markdown_escaped_model_name",
+   "source": "conversation.star:5-8,140 (_text)",
+   "session": {
+    "model": "",
+    "effort": ""
+   },
+   "turn_open": false,
+   "children": {
+    "count": 2,
+    "runs": [
+     [
+      "my_model*2",
+      "",
+      2
+     ]
+    ]
+   },
+   "harness": "mock",
+   "expected": "| Model | Agents |\n|:--|:-:|\n| my\\_model\\*2 | 2 |\n| **Total** | ==**2**== |",
+   "v2_drivable": true
+  },
+  {
+   "name": "children_past_reported_models",
+   "source": "hub.cpp:2538-2544",
+   "session": {
+    "model": "grok-4",
+    "effort": ""
+   },
+   "turn_open": true,
+   "children": {
+    "count": 3,
+    "runs": [
+     [
+      "grok-4",
+      "",
+      1
+     ]
+    ]
+   },
+   "harness": "mock",
+   "expected": "| Model | Agents |\n|:--|:-:|\n| grok-4 | 2 |\n| — | 2 |\n| **Total** | ==**4**== |",
+   "v2_drivable": true
+  },
+  {
+   "name": "muse_default_model_from_catalog",
+   "source": "sync_test.cpp:1040-1071",
+   "harness": "muse",
+   "catalog": [
+    {
+     "id": "muse-wonder-1.0",
+     "efforts": [
+      "minimal",
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max"
+     ]
+    },
+    {
+     "id": "muse-spark-1.3",
+     "efforts": [
+      "minimal",
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max"
+     ]
+    }
+   ],
+   "session": {
+    "model": "",
+    "effort": ""
+   },
+   "turn_open": true,
+   "children": {
+    "count": 100,
+    "runs": [
+     [
+      "muse-spark-1.3",
+      "medium",
+      100
+     ]
+    ]
+   },
+   "expected": "| Model | Agents | medium | high |\n|:--|:-:|:-:|:-:|\n| muse-spark-1.3 | 100 | 100 |  |\n| muse-wonder-1.0 | 1 |  | 1 |\n| **Total** | ==**101**== | **100** | **1** |",
+   "v2_drivable": false
+  },
+  {
+   "name": "antigravity_family_model_and_overflow",
+   "source": "sync_test.cpp:1073-1086",
+   "harness": "antigravity",
+   "catalog": [
+    {
+     "id": "gemini-4-neon",
+     "efforts": [
+      "low",
+      "medium",
+      "high",
+      "xhigh"
+     ],
+     "default_effort": "high"
+    },
+    {
+     "id": "gemini-4-carbon",
+     "efforts": [
+      "low",
+      "medium",
+      "high"
+     ],
+     "default_effort": "high"
+    },
+    {
+     "id": "gemini-4-hydrogen",
+     "efforts": [
+      "low",
+      "medium",
+      "high",
+      "xhigh"
+     ],
+     "default_effort": "high"
+    }
+   ],
+   "session": {
+    "model": "gemini",
+    "effort": ""
+   },
+   "turn_open": true,
+   "children": {
+    "count": 1050,
+    "runs": [
+     [
+      "gemini-4-hydrogen",
+      "high",
+      1024
+     ]
+    ]
+   },
+   "expected": "| Model | Agents | high | — |\n|:--|:-:|:-:|:-:|\n| gemini-4-hydrogen | 1024 | 1024 |  |\n| — | 26 |  | 26 |\n| gemini-4-neon | 1 | 1 |  |\n| **Total** | ==**1051**== | **1025** | **26** |",
+   "v2_drivable": false
+  }
+ ]
+}
