@@ -40,8 +40,16 @@ inline constexpr const char* kDutyOffAnswer =
     "come. Nothing is lost. Come back with nexus_duty on (or available).";
 inline constexpr const char* kDutyAvailableAnswer =
     " Messages still come and wake you when idle, but never into a turn you are in.";
+inline constexpr const char* kDutyStateRefusal = "Give state as on, available or off (or none, to ask what it is).";
+inline constexpr const char* kDutyUntilRefusal =
+    "Give until as +<n>m or +<n>h from now, or a UTC time after now such as 2026-12-01T18:00:00Z.";
+inline constexpr const char* kDutyNoteRefusal = "Give the note as one line of at most 200 bytes.";
+// The Claude driver's (drivers/claude/src/bus-sender.ts): v2's MCP server is the layer that refuses it now.
+inline constexpr const char* kDutyNoStateRefusal = "Give until and note with a state.";
+inline constexpr const char* kDutyCallerRefusal = "Ask from a configured nexus AI's conversation.";
 
-// The checks are v1's tools.json schema and Hub::setDuty's: unknown keys, state, until's shape, note's one line.
+// The checks, in v1's order: the schema's (unknown keys, strings), until or note without a state (the driver's), the
+// caller, state, until's shape. Until's time and the note (v1 oneLine) are the host's, so until stays before note.
 BrokerInfraResult handle_duty(const CallerContext& caller, const JsonValue& args, DutyHost* host);
 
 }  // namespace nexus::app::broker

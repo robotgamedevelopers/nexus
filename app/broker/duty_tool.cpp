@@ -40,35 +40,6 @@ bool until_shaped(std::string_view u) {
            digits(u.substr(14, 2)) && digits(u.substr(17, 2));
 }
 
-// One line of valid UTF-8 with no control characters (v1 oneLine).
-bool one_line(std::string_view s, std::size_t max_bytes) {
-    if (s.empty() || s.size() > max_bytes) return false;
-    std::size_t i = 0;
-    while (i < s.size()) {
-        const auto c = static_cast<unsigned char>(s[i]);
-        if (c < 0x20 || c == 0x7f) return false;
-        std::size_t len = 1;
-        if (c >= 0x80) {
-            if (c >= 0xc2 && c <= 0xdf) len = 2;
-            else if (c >= 0xe0 && c <= 0xef) len = 3;
-            else if (c >= 0xf0 && c <= 0xf4) len = 4;
-            else return false;
-            if (i + len > s.size()) return false;
-            for (std::size_t k = 1; k < len; ++k) {
-                if ((static_cast<unsigned char>(s[i + k]) & 0xc0) != 0x80) return false;
-            }
-            const auto c1 = static_cast<unsigned char>(s[i + 1]);
-            if ((c == 0xe0 && c1 < 0xa0) || (c == 0xed && c1 > 0x9f) || (c == 0xf0 && c1 < 0x90) ||
-                (c == 0xf4 && c1 > 0x8f)) {
-                return false;
-            }
-            if (len == 2 && c == 0xc2 && c1 >= 0x80 && c1 <= 0x9f) return false;  // C1 controls
-        }
-        i += len;
-    }
-    return true;
-}
-
 }  // namespace
 
 BrokerInfraResult handle_duty(const CallerContext& caller, const JsonValue& args, DutyHost* host) {
@@ -83,13 +54,12 @@ BrokerInfraResult handle_duty(const CallerContext& caller, const JsonValue& args
             return duty_result(false, "", caller, "nexus_duty: " + kv.first + " must be a string.");
         }
     }
-    // Presence is the AI's own: set from its own conversation, never by a child working for it (v1: "Ask from a
-    // configured nexus AI's conversation").
-    if (caller.is_child) {
-        return duty_result(false, "", caller,
-                           "Your presence is set from your own conversation, not by a child agent: ask from a "
-                           "configured nexus AI's conversation.");
+    // Until or note without a state: refused, as v1's drivers do (the hub alone would ignore them).
+    if (args.find("state") == nullptr && (args.find("until") != nullptr || args.find("note") != nullptr)) {
+        return duty_result(false, "", caller, kDutyNoStateRefusal);
     }
+    // Presence is the AI's own, set from its own conversation, never by a child working for it.
+    if (caller.is_child) return duty_result(false, "", caller, kDutyCallerRefusal);
     DutyAsk ask;
     ask.ai = caller.ai_name;
     ask.session_id = caller.session_id;
@@ -97,23 +67,15 @@ BrokerInfraResult handle_duty(const CallerContext& caller, const JsonValue& args
     (void)args.get_string("until", ask.until);
     (void)args.get_string("note", ask.note);
     const std::string action = ask.state.empty() ? "show" : ask.state;
-    if (!ask.state.empty()) {
-        if (ask.state != "on" && ask.state != "available" && ask.state != "off") {
-            return duty_result(false, "", caller, "Give state as on, available or off (or none, to ask what it is).");
-        }
-        if (!ask.until.empty() && !until_shaped(ask.until)) {
-            return duty_result(false, action, caller,
-                               "Give until as +<n>m or +<n>h from now, or a UTC time after now such as "
-                               "2026-12-01T18:00:00Z.");
-        }
-        if (args.find("note") != nullptr && !one_line(ask.note, kMaxDutyNoteBytes)) {
-            return duty_result(false, action, caller,
-                               "Give the note as one line of at most " + std::to_string(kMaxDutyNoteBytes) + " bytes.");
-        }
-    } else {
+    if (!ask.state.empty() && ask.state != "on" && ask.state != "available" && ask.state != "off") {
+        return duty_result(false, "", caller, kDutyStateRefusal);
+    }
+    if (ask.state.empty()) {  // asks what the presence is (v1 hub): until and note are not used
         ask.until.clear();
         ask.note.clear();
     }
+    // until's shape here; its time (after now, at most a week) and then the note are the host's, in v1's order.
+    if (!ask.until.empty() && !until_shaped(ask.until)) return duty_result(false, action, caller, kDutyUntilRefusal);
     if (host == nullptr) {
         return duty_result(false, action, caller, "nexus_duty: this server keeps no presence (no bus is wired).");
     }

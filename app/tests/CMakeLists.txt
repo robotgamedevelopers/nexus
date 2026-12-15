@@ -205,6 +205,18 @@ if(EXISTS "${PROJECT_SOURCE_DIR}/store/CMakeLists.txt" AND
     target_compile_options(app_duty_bus_test PRIVATE ${test_warnings})
     add_test(NAME app_duty_bus_test COMMAND app_duty_bus_test)
     set_tests_properties(app_duty_bus_test PROPERTIES LABELS unit TIMEOUT 60)
+
+    # The v1-parity fixture for nexus_duty (tests/behaviour/v1-parity/duty), its broker kept by a bus. Built here, not
+    # registered: its nexus_bus_send, nexus_bus_status and nexus_own steps wait on those tools' native ports.
+    set(v1_parity_duty_dir ${PROJECT_SOURCE_DIR}/../tests/behaviour/v1-parity/duty)
+    if(EXISTS ${v1_parity_duty_dir}/duty_parity_test.cpp)
+        add_executable(v1_parity_duty_test EXCLUDE_FROM_ALL ${v1_parity_duty_dir}/duty_parity_test.cpp)
+        target_link_libraries(v1_parity_duty_test PRIVATE nexus_app_broker nexus_app_bus)
+        target_include_directories(v1_parity_duty_test PRIVATE ${PROJECT_SOURCE_DIR}/.. ${PROJECT_SOURCE_DIR}/../core)
+        target_compile_definitions(v1_parity_duty_test PRIVATE
+            NEXUS_DUTY_FIXTURE="${PROJECT_SOURCE_DIR}/../tests/fixtures/v1-parity/duty/cases.json")
+        target_compile_options(v1_parity_duty_test PRIVATE ${test_warnings})
+    endif()
 endif()
 
 app_check_test(app_broker_host_refuse_unauth_admin "AUTH REFUSED"

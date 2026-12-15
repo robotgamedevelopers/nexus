@@ -101,34 +101,52 @@ void test_duty_through_broker_into_bus() {
     CHECK(engine.dispatch_session(r1).attempted_messages == 0);
     CHECK(sink.delivered.empty());
 
-    // Asking reads the presence back; until and note given without state change nothing.
-    text = call(srv, rowan, id++, R"({"note":"other"})", is_err);
+    // Asking reads the presence back; until or note without a state is refused (v1's drivers).
+    text = call(srv, rowan, id++, "{}", is_err);
     CHECK(!is_err && starts(text, "Your presence: off duty until ") && has(text, "(\"reading the design\")"));
+    text = call(srv, rowan, id++, R"({"note":"other"})", is_err);
+    CHECK(is_err && text == "Give until and note with a state.");
 
-    // A refused until keeps the presence as it was.
+    // A refused until keeps the presence as it was; until is checked before the note (v1's order).
     text = call(srv, rowan, id++, R"({"state":"on","until":"+200h"})", is_err);
-    CHECK(is_err && starts(text, "Give until as +<n>m or +<n>h"));
+    CHECK(is_err && text == "Give until as +<n>m or +<n>h from now, or a UTC time after now such as "
+                            "2026-12-01T18:00:00Z.");
+    text = call(srv, rowan, id++, R"({"state":"on","until":"+200h","note":"   "})", is_err);
+    CHECK(is_err && starts(text, "Give until as "));
+    text = call(srv, rowan, id++, R"({"state":"on","until":"+2h","note":"   "})", is_err);
+    CHECK(is_err && text == "Give the note as one line of at most 200 bytes.");
+    text = call(srv, rowan, id++, R"({"state":"on","note":"a\tb"})", is_err);
+    CHECK(is_err && text == "Give the note as one line of at most 200 bytes.");
+    text = call(srv, rowan, id++, std::string(R"({"state":"on","note":")") + std::string(201, 'n') + "\"}", is_err);
+    CHECK(is_err && text == "Give the note as one line of at most 200 bytes.");
     CHECK(engine.presence("rowan").duty == bus::Duty::Off);
 
-    // Back on: "You were off duty since", and the held message goes to rowan.
+    // Back on: v1's return summary, the held message waiting in it; then it goes to rowan.
     clock.advance(60'000);
     const std::string since = bus::utc_time(engine.presence("rowan").since_ms);
     text = call(srv, rowan, id++, R"({"state":"on"})", is_err);
-    CHECK(!is_err && starts(text, "You are on duty. You were off duty since " + since + "."));
+    CHECK(!is_err && text == "[nexus: since you were last here]\nWhat changed while you were away:\n- You are on duty. "
+                             "You were off duty since " + since + ".\nWaiting for you, oldest first:\n- from emma, sent " +
+                             bus::utc_time(1'796'000'000'000ull) + ", \"review\" [held by nexus]\nYour presence: on duty.");
     CHECK(engine.presence("rowan").duty == bus::Duty::On);
     CHECK(engine.dispatch_session(r1).status.ok);
     CHECK(starts(engine.delivery_status("emma", held.message_id), "DELIVERED"));
 
-    // A session that has answered before gets the return summary on coming back.
-    CHECK(engine.mark_session_replied(r1).ok);
+    // Coming back with nothing waiting: "Nothing is in flight.", whatever the session's history.
     text = call(srv, rowan, id++, R"({"state":"off"})", is_err);
     CHECK(!is_err && starts(text, "You are off duty. Other AIs' messages wait for you"));
     const bus::SendReceipt m2 = engine.send(bus::SendRequest{e1, {}, "rowan", "second", "msg 2", {}, {}});
     CHECK(m2.status.ok && m2.stage == bus::MessageStage::Held);
     clock.advance(5'000);
     text = call(srv, rowan, id++, R"({"state":"available"})", is_err);
-    CHECK(!is_err && starts(text, "You are available. You were off duty since "));
-    CHECK(has(text, "[nexus: since you were last here]"));
+    CHECK(!is_err && starts(text, "[nexus: since you were last here]\nWhat changed while you were away:\n- You are "
+                                  "available. You were off duty since "));
+    CHECK(has(text, "\n- from emma, sent ") && has(text, "\"second\" [held by nexus]\nYour presence: available."));
+    CHECK(engine.dispatch_session(r1).status.ok);
+    text = call(srv, rowan, id++, R"({"state":"off"})", is_err);
+    clock.advance(5'000);
+    text = call(srv, rowan, id++, R"({"state":"on"})", is_err);
+    CHECK(!is_err && has(text, "\nNothing is in flight.\nYour presence: on duty.") && !has(text, "Waiting for you"));
 
     // Available, from on duty: v1's answer.
     text = call(srv, rowan, id++, R"({"state":"on"})", is_err);
@@ -141,7 +159,7 @@ void test_duty_through_broker_into_bus() {
     broker::CallerContext ghost = rowan;
     ghost.ai_name = "ghost";
     text = call(srv, ghost, id++, R"({"state":"off"})", is_err);
-    CHECK(is_err && starts(text, "Your presence was not kept: "));
+    CHECK(is_err && text == "Ask from a configured nexus AI's conversation.");
 }
 
 }  // namespace

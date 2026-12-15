@@ -714,12 +714,16 @@ void test_nexus_duty_served_and_checked() {
         CHECK(host.asks[0].state == "off" && host.asks[0].until == "+2h" && host.asks[0].note == "reading the design");
     }
 
-    // No state asks the presence: until and note are not passed on (v1).
+    // No state asks the presence; until or note without a state is refused, as v1's drivers do.
     host.next = DutyAnswer{true, "Your presence: on duty."};
-    text = extract_text(call_tool_json(srv, rowan, 302, "nexus_duty", R"({"note":"ignored"})"), is_err);
+    text = extract_text(call_tool_json(srv, rowan, 302, "nexus_duty", "{}"), is_err);
     CHECK(!is_err && text == "Your presence: on duty.");
-    CHECK(host.asks.size() == 2 && host.asks.back().state.empty() && host.asks.back().note.empty());
-    (void)extract_text(call_tool_json(srv, rowan, 303, "nexus_duty", "{}"), is_err);
+    CHECK(host.asks.size() == 2 && host.asks.back().state.empty());
+    text = extract_text(call_tool_json(srv, rowan, 303, "nexus_duty", R"({"note":"x"})"), is_err);
+    CHECK(is_err && text == "Give until and note with a state.");
+    text = extract_text(call_tool_json(srv, rowan, 3032, "nexus_duty", R"({"until":"+1h"})"), is_err);
+    CHECK(is_err && text == "Give until and note with a state.");
+    (void)extract_text(call_tool_json(srv, rowan, 3031, "nexus_duty", "{}"), is_err);
     CHECK(!is_err && host.asks.size() == 3);
 
     // A host refusal is an error to the AI, with its text.
@@ -728,7 +732,8 @@ void test_nexus_duty_served_and_checked() {
     CHECK(is_err && text == "Your presence was not kept: disk full");
     CHECK(host.asks.size() == 4);
 
-    // Each refused before the host: bad state, until's shape, note's line, unknown or spoofed keys, non-strings.
+    // Each refused before the host: bad state, until's shape, unknown or spoofed keys, non-strings. The note is the
+    // host's to check, after until's time (v1's order): app_duty_bus_test.
     const std::vector<std::string> bad = {
         R"({"state":"away"})",
         R"({"state":"ON"})",
@@ -737,10 +742,6 @@ void test_nexus_duty_served_and_checked() {
         R"({"state":"off","until":"+5d"})",
         R"({"state":"off","until":"+1234567m"})",
         R"({"state":"off","until":"2026-12-01 18:00:00Z"})",
-        R"({"state":"off","note":""})",
-        R"({"state":"off","note":"two\nlines"})",
-        std::string(R"({"state":"off","note":")") + std::string(201, 'n') + R"("})",
-        "{\"state\":\"off\",\"note\":\"bad\xff" "byte\"}",
         R"({"state":"off","why":"x"})",
         R"({"state":"off","ai":"emma"})",
         R"({"state":true})",
@@ -767,8 +768,8 @@ void test_nexus_duty_served_and_checked() {
     // A child agent never sets its AI's presence.
     CallerContext child = rowan;
     child.is_child = true;
-    (void)extract_text(call_tool_json(srv, child, ++id, "nexus_duty", R"({"state":"off"})"), is_err);
-    CHECK(is_err && host.asks.size() == 5);
+    text = extract_text(call_tool_json(srv, child, ++id, "nexus_duty", R"({"state":"off"})"), is_err);
+    CHECK(is_err && text == "Ask from a configured nexus AI's conversation." && host.asks.size() == 5);
 
     // No host wired: refused, never a silent success.
     BrokerConfig bare;
