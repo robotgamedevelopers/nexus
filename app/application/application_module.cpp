@@ -13,6 +13,8 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
@@ -93,6 +95,10 @@ std::string json_escape(std::string_view s) {
             out.append("\\r");
         } else if (ch == '\t') {
             out.append("\\t");
+        } else if (static_cast<unsigned char>(ch) < 0x20u) {
+            char buf[8];
+            std::snprintf(buf, sizeof(buf), "\\u%04x", static_cast<unsigned>(static_cast<unsigned char>(ch)));
+            out.append(buf);
         } else {
             out.push_back(ch);
         }
@@ -101,9 +107,17 @@ std::string json_escape(std::string_view s) {
 }
 
 bool read_text_file(const std::filesystem::path& p, std::string& out) {
+    constexpr std::size_t kMaxStarlarkFileBytes = 4u * 1024u * 1024u;
+    std::error_code ec;
+    const auto sz = std::filesystem::file_size(p, ec);
+    if (ec || sz > kMaxStarlarkFileBytes) return false;
     std::ifstream in(p, std::ios::in | std::ios::binary);
     if (!in.is_open()) return false;
-    out.assign((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    out.resize(static_cast<std::size_t>(sz));
+    if (sz > 0 && !in.read(out.data(), static_cast<std::streamsize>(sz))) {
+        out.clear();
+        return false;
+    }
     return true;
 }
 
@@ -446,13 +460,14 @@ public:
     core::platform::Status on_frame_tick(const core::interface::FrameTick& tick) override {
         if (tick.width_px > 0 && tick.height_px > 0 &&
             (tick.width_px != width_px_ || tick.height_px != height_px_)) {
-            width_px_ = tick.width_px;
-            height_px_ = tick.height_px;
-            scale_ = tick.scale > 0.0f ? tick.scale : 1.0f;
+            const float next_scale = (std::isfinite(tick.scale) && tick.scale > 0.0f) ? tick.scale : 1.0f;
             std::string rerr;
-            if (surface_ && !surface_->resize(width_px_, height_px_, rerr)) {
+            if (surface_ && !surface_->resize(tick.width_px, tick.height_px, rerr)) {
                 return core::platform::Status{core::platform::Code::os, 0, rerr};
             }
+            width_px_ = tick.width_px;
+            height_px_ = tick.height_px;
+            scale_ = next_scale;
             shell_.set_viewport(
                 window::FormFactor::Desktop,
                 static_cast<float>(width_px_) / scale_,
@@ -464,13 +479,14 @@ public:
     core::platform::Status on_input(const core::interface::Input& input) override {
         if (input.kind == core::interface::InputKind::resize &&
             input.width_px > 0 && input.height_px > 0) {
-            width_px_ = input.width_px;
-            height_px_ = input.height_px;
-            scale_ = input.scale > 0.0f ? input.scale : 1.0f;
+            const float next_scale = (std::isfinite(input.scale) && input.scale > 0.0f) ? input.scale : 1.0f;
             std::string rerr;
-            if (surface_ && !surface_->resize(width_px_, height_px_, rerr)) {
+            if (surface_ && !surface_->resize(input.width_px, input.height_px, rerr)) {
                 return core::platform::Status{core::platform::Code::os, 0, rerr};
             }
+            width_px_ = input.width_px;
+            height_px_ = input.height_px;
+            scale_ = next_scale;
             shell_.set_viewport(
                 window::FormFactor::Desktop,
                 static_cast<float>(width_px_) / scale_,
@@ -498,9 +514,13 @@ public:
                     to_window_key_event(input),
                     static_cast<double>(++frame_seq_) * 0.016);
             } else if (input.kind == core::interface::InputKind::text && !input.text.empty()) {
+                constexpr std::size_t kMaxDraftBytes = 1u << 20;
                 auto& draft = shell_.draft_for_session(1001u);
-                draft.text.append(input.text);
-                draft.caret = draft.text.size();
+                if (draft.text.size() < kMaxDraftBytes) {
+                    const std::size_t take = (std::min)(input.text.size(), kMaxDraftBytes - draft.text.size());
+                    draft.text.append(input.text.data(), take);
+                    draft.caret = draft.text.size();
+                }
             }
             break;
         }
@@ -570,10 +590,14 @@ private:
         if (!cfg_.repo_root.empty()) {
             const std::filesystem::path rroot(cfg_.repo_root);
             const std::filesystem::path pdir = rroot / "game" / "prelude";
-            if (std::filesystem::exists(pdir / "ui.star")) {
+            std::error_code fsec;
+            if (std::filesystem::exists(pdir / "ui.star", fsec) && !fsec) {
                 std::vector<std::filesystem::path> files;
-                for (const auto& e : std::filesystem::directory_iterator(pdir)) {
-                    if (e.is_regular_file() && e.path().extension() == ".star") files.push_back(e.path());
+                for (std::filesystem::directory_iterator it(pdir, fsec); !fsec && it != std::filesystem::directory_iterator(); it.increment(fsec)) {
+                    std::error_code reg_ec;
+                    if (it->is_regular_file(reg_ec) && !reg_ec && it->path().extension() == ".star") {
+                        files.push_back(it->path());
+                    }
                 }
                 std::sort(files.begin(), files.end());
                 for (const auto& f : files) {
@@ -654,6 +678,9 @@ private:
         std::uint32_t slot = 0;
         std::uint8_t* dst = nullptr;
         std::uint32_t stride = 0;
+        if (!surface_) {
+            return core::platform::Status{core::platform::Code::os, 0, "bridge window: surface not initialized"};
+        }
         std::string serr;
         if (!surface_->acquire_write_slot(slot, dst, stride, serr)) {
             return core::platform::Status{core::platform::Code::os, 0, serr};
@@ -765,10 +792,11 @@ int run_app_side(
     std::uint32_t init_w = 960u,
     std::uint32_t init_h = 640u,
     float init_scale = 1.0f) {
-    if (!options) return static_cast<int>(core::platform::Code::invalid);
+    if (!options || options->struct_size < sizeof(NexusAppRunOptions)) {
+        return static_cast<int>(core::platform::Code::invalid);
+    }
     options->error_buf[0] = '\0';
-    if (options->struct_size < sizeof(NexusAppRunOptions) ||
-        options->abi_version != NEXUS_APP_ABI_VERSION ||
+    if (options->abi_version != NEXUS_APP_ABI_VERSION ||
         options->connection_handle == core::platform::invalid_handle) {
         write_opt_err(options, "libnexus_application: invalid NexusAppRunOptions");
         return static_cast<int>(core::platform::Code::invalid);
@@ -865,34 +893,42 @@ const BridgeBuildVariant& default_v2_variant() noexcept {
 }
 
 int api_v2_run_window(const NexusAppLaunchArgs* args) {
-    if (!args) return 2;
-    NexusAppRunOptions opts{};
-    opts.struct_size = static_cast<std::uint32_t>(sizeof(opts));
-    opts.abi_version = NEXUS_APP_ABI_VERSION;
-    opts.connection_handle = static_cast<core::platform::native_handle>(args->connection_fd);
-    return run_app_side(
-        core::interface::Side::window,
-        &opts,
-        default_v2_variant(),
-        args->app_dir,
-        args->repo_root,
-        args->initial_width_px,
-        args->initial_height_px,
-        args->initial_scale);
+    if (!args || args->connection_fd < 0) return static_cast<int>(core::platform::Code::invalid);
+    try {
+        NexusAppRunOptions opts{};
+        opts.struct_size = static_cast<std::uint32_t>(sizeof(opts));
+        opts.abi_version = NEXUS_APP_ABI_VERSION;
+        opts.connection_handle = static_cast<core::platform::native_handle>(args->connection_fd);
+        return run_app_side(
+            core::interface::Side::window,
+            &opts,
+            default_v2_variant(),
+            args->app_dir,
+            args->repo_root,
+            args->initial_width_px,
+            args->initial_height_px,
+            args->initial_scale);
+    } catch (...) {
+        return static_cast<int>(core::platform::Code::os);
+    }
 }
 
 int api_v2_run_server(const NexusAppLaunchArgs* args) {
-    if (!args) return 2;
-    NexusAppRunOptions opts{};
-    opts.struct_size = static_cast<std::uint32_t>(sizeof(opts));
-    opts.abi_version = NEXUS_APP_ABI_VERSION;
-    opts.connection_handle = static_cast<core::platform::native_handle>(args->connection_fd);
-    return run_app_side(
-        core::interface::Side::server,
-        &opts,
-        default_v2_variant(),
-        args->app_dir,
-        args->repo_root);
+    if (!args || args->connection_fd < 0) return static_cast<int>(core::platform::Code::invalid);
+    try {
+        NexusAppRunOptions opts{};
+        opts.struct_size = static_cast<std::uint32_t>(sizeof(opts));
+        opts.abi_version = NEXUS_APP_ABI_VERSION;
+        opts.connection_handle = static_cast<core::platform::native_handle>(args->connection_fd);
+        return run_app_side(
+            core::interface::Side::server,
+            &opts,
+            default_v2_variant(),
+            args->app_dir,
+            args->repo_root);
+    } catch (...) {
+        return static_cast<int>(core::platform::Code::os);
+    }
 }
 
 } // namespace
@@ -917,11 +953,25 @@ const NexusAppManifest* bridge_manifest(const BridgeBuildVariant& variant, Nexus
 }
 
 int bridge_run_server(NexusAppRunOptions* options, const BridgeBuildVariant& variant) {
-    return run_app_side(core::interface::Side::server, options, variant);
+    try {
+        return run_app_side(core::interface::Side::server, options, variant);
+    } catch (...) {
+        if (options && options->struct_size >= sizeof(NexusAppRunOptions)) {
+            write_opt_err(options, "libnexus_application: unhandled exception in server side");
+        }
+        return static_cast<int>(core::platform::Code::os);
+    }
 }
 
 int bridge_run_window(NexusAppRunOptions* options, const BridgeBuildVariant& variant) {
-    return run_app_side(core::interface::Side::window, options, variant);
+    try {
+        return run_app_side(core::interface::Side::window, options, variant);
+    } catch (...) {
+        if (options && options->struct_size >= sizeof(NexusAppRunOptions)) {
+            write_opt_err(options, "libnexus_application: unhandled exception in window side");
+        }
+        return static_cast<int>(core::platform::Code::os);
+    }
 }
 
 const NexusApplicationApiV2* bridge_api_v2(const BridgeBuildVariant&) {

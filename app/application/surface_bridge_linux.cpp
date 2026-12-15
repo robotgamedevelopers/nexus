@@ -163,8 +163,19 @@ private:
     }
 
     bool allocate_slots(std::uint32_t width_px, std::uint32_t height_px, std::string& out_error) {
-        const std::uint32_t stride = width_px * 4u;
-        const std::size_t need = static_cast<std::size_t>(stride) * height_px;
+        if (width_px == 0 || height_px == 0 ||
+            width_px > kMaxSurfaceDimensionPx || height_px > kMaxSurfaceDimensionPx) {
+            out_error = "linux surface: dimensions out of bounds";
+            return false;
+        }
+        const std::uint64_t stride64 = static_cast<std::uint64_t>(width_px) * 4u;
+        const std::uint64_t need64 = stride64 * static_cast<std::uint64_t>(height_px);
+        if (stride64 > 0xFFFFFFFFull || need64 == 0 || need64 > kMaxSurfaceSlotBytes) {
+            out_error = "linux surface: surface byte size exceeds cap";
+            return false;
+        }
+        const std::uint32_t stride = static_cast<std::uint32_t>(stride64);
+        const std::size_t need = static_cast<std::size_t>(need64);
         std::array<LinuxSlot, kBridgeSlotCount> next{};
         for (std::size_t i = 0; i < kBridgeSlotCount; ++i) {
             const int fd = create_anonymous_shm_fd(need);

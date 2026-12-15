@@ -60,7 +60,7 @@ public:
 
     bool init(std::uint32_t width_px, std::uint32_t height_px, std::string& out_error) override {
         shutdown();
-        if (width_px == 0 || height_px == 0) {
+        if (width_px == 0 || height_px == 0 || width_px > kMaxSurfaceDimensionPx || height_px > kMaxSurfaceDimensionPx) {
             out_error = "mac surface: non-zero dimensions required";
             return false;
         }
@@ -100,7 +100,7 @@ public:
     bool resize(std::uint32_t width_px, std::uint32_t height_px, std::string& out_error) override {
         if (!initialized_) return init(width_px, height_px, out_error);
         if (width_px == width_px_ && height_px == height_px_) return true;
-        if (width_px == 0 || height_px == 0) {
+        if (width_px == 0 || height_px == 0 || width_px > kMaxSurfaceDimensionPx || height_px > kMaxSurfaceDimensionPx) {
             out_error = "mac surface: zero resize dimension";
             return false;
         }

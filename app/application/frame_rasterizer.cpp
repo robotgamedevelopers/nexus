@@ -1,4 +1,5 @@
 #include "frame_rasterizer.h"
+#include "surface_bridge.h"
 
 #include <algorithm>
 #include <cmath>
@@ -198,11 +199,17 @@ void rasterize_frame_bgra8(
     const RasterOverlayParams& overlay,
     std::uint8_t* dst_bgra,
     std::uint32_t dst_stride_bytes) noexcept {
-    if (!dst_bgra || width_px == 0 || height_px == 0 || dst_stride_bytes < width_px * 4u) return;
+    if (!dst_bgra || width_px == 0 || height_px == 0 ||
+        width_px > kMaxSurfaceDimensionPx || height_px > kMaxSurfaceDimensionPx ||
+        static_cast<std::uint64_t>(dst_stride_bytes) < static_cast<std::uint64_t>(width_px) * 4u) {
+        return;
+    }
 
-    const float eff_scale = scale > 0.0f ? scale : 1.0f;
-    const float alpha = (!overlay.visible) ? 0.0f : (std::max)(0.0f, (std::min)(1.0f, overlay.alpha));
-    const float zoom = (std::max)(0.5f, (std::min)(1.5f, overlay.zoom));
+    const float eff_scale = (std::isfinite(scale) && scale > 0.0f) ? scale : 1.0f;
+    const float raw_alpha = std::isfinite(overlay.alpha) ? overlay.alpha : 0.0f;
+    const float raw_zoom = std::isfinite(overlay.zoom) ? overlay.zoom : 1.0f;
+    const float alpha = (!overlay.visible) ? 0.0f : (std::max)(0.0f, (std::min)(1.0f, raw_alpha));
+    const float zoom = (std::max)(0.5f, (std::min)(1.5f, raw_zoom));
     const int32_t iw = static_cast<int32_t>(width_px);
     const int32_t ih = static_cast<int32_t>(height_px);
     const PixelRect full{0, 0, iw, ih};
