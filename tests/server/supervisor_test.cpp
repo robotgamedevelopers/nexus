@@ -4485,6 +4485,19 @@ Supervisor wide(const std::vector<std::string>& features = {}) {
 void testBusBacklog() {
     const auto a = busMessage("nx-1-a", "one"), b = busMessage("nx-1-b", "two"), c = busMessage("nx-1-c", "three");
     {
+        // A driver without steering gets a second peer arriving mid-turn only after done.
+        Supervisor s = wide();
+        s.message(doneOf(1), kStart + 2);
+        const auto first = s.bus(a, kStart + 3);
+        CHECK((written(first) == std::vector<ServerMessage>{Send{2, a, false, false, true}}));
+        CHECK(written(s.bus(b, kStart + 4)).empty());
+        CHECK(s.state().waiting.size() == 1 && s.state().waiting.front() == b);
+        const auto next = s.message(doneOf(2), kStart + 5);
+        CHECK((written(next) == std::vector<ServerMessage>{Send{3, b, false, false, true}}));
+        CHECK(s.state().waiting.empty());
+        CHECK(written(s.message(doneOf(3), kStart + 6)).empty());
+    }
+    {
         // Three wait while a turn runs: the next turn gives all three, oldest first, saying so.
         Supervisor s = wide();
         for (const auto* m : {&a, &b, &c}) s.prompt(*m, kStart + 2, false);

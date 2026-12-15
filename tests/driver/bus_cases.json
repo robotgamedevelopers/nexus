@@ -1,0 +1,96 @@
+{
+  "about": "Each epoch starts an idle driver. The second resumes the session after restart. In the deferred case a second peer waits at the server until done. A harness with its own background turns can send before its wake is acknowledged. Antigravity parks instead.",
+  "harnesses": ["claude", "codex", "antigravity", "grok", "muse"],
+  "features": ["native-bus", "bus-status", "repeat-wakes"],
+  "ownWakeHarnesses": ["claude", "codex", "grok", "muse"],
+  "epochs": [
+    {
+      "name": "idle recipient answers in the original conversation",
+      "send": {"kind": "send", "turn": 1, "peer": true, "prompt": "Nexus message from ada (id nx-2-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa)\nSent: 2026-12-01T10:00:00Z\nSubject: Review\n\nPlease check."},
+      "deferred": {"kind": "send", "turn": 2, "peer": true, "prompt": "Nexus message from bo (id nx-4-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa)\nSent: 2026-12-01T10:00:01Z\nSubject: New\n\nPlease check this too."},
+      "calls": [
+        {
+          "args": {"to": "ada", "subject": "Re", "body": "Finished.", "reply_to": "nx-2-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+          "receipt": "nx-3-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "error": ""
+        },
+        {
+          "tool": "nexus_bus_status",
+          "args": {"action": "delivery", "id": "nx-3-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},
+          "wire": {"action": "delivery nx-3-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},
+          "receipt": "DELIVERED at 2026-12-01T10:00:00Z: ada was given it in a turn.",
+          "error": ""
+        }
+      ]
+    },
+    {
+      "name": "after restart only the new message wakes the resumed session",
+      "send": {"kind": "send", "turn": 7, "peer": true, "prompt": "Nexus message from ada (id nx-2-cccccccccccccccccccccccccccccccc)\nSent: 2026-12-01T10:01:00Z\nSubject: Follow up\n\nOne more?"},
+      "ownWake": {"args": {"to": "ada", "body": "Completed.", "subject": "Result"}, "receipt": "nx-3-ffffffffffffffffffffffffffffffff", "error": ""},
+      "calls": [
+        {
+          "args": {"to": "ada", "subject": "Re", "body": "Checking.\nOne moment.", "reply_to": "nx-2-cccccccccccccccccccccccccccccccc"},
+          "receipt": "nx-3-dddddddddddddddddddddddddddddddd",
+          "error": ""
+        },
+        {
+          "args": {"to": "ada", "subject": "Re", "body": "Wrong conversation", "reply_to": "nx-8-ffffffffffffffffffffffffffffffff"},
+          "receipt": "",
+          "error": "Reply with the message ID received in this conversation."
+        },
+        {
+          "args": {"to": "ada", "subject": "New thread", "body": "Ready?"},
+          "receipt": "nx-3-eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+          "error": ""
+        },
+        {
+          "args": {"to": "ada", "subject": "Review", "body": "Ready?", "at": "2026-12-02T12:00Z"},
+          "receipt": "Scheduled nw-1-1 for 2026-12-02T12:00Z",
+          "error": ""
+        },
+        {
+          "args": {"to": "ada", "subject": "Review", "body": "Ready?", "in": "30m", "key": "review"},
+          "receipt": "Scheduled nw-1-2 for 2026-12-01T10:31Z",
+          "error": ""
+        },
+        {
+          "args": {"to": "ada", "subject": "Review", "body": "Ready?", "every": "1d", "key": "daily-review", "in": "1h"},
+          "receipt": "Scheduled timer nw-1-3 first at 2026-12-01T11:01Z, then every 1d",
+          "error": ""
+        },
+        {
+          "args": {"to": "ada", "subject": "Review", "body": "Ready?", "key": null, "in": "1h"},
+          "schemaRefusal": "key",
+          "expect": "refused",
+          "error": "A key must be a string. Omit it for an unkeyed message."
+        },
+        {
+          "args": {"to": "ada", "subject": "Two\nlines", "body": "Ready?"},
+          "schemaRefusal": "subject",
+          "expect": "refused",
+          "error": "A subject is one line, with no control characters."
+        },
+        {
+          "args": {"to": "ada", "subject": "Two\u2028lines", "body": "Ready?"},
+          "expect": "refused",
+          "error": "A subject is one line, with no control characters."
+        },
+        {
+          "args": {"to": "ada", "subject": "Review", "body": "Ready?", "key": "review"},
+          "expect": "refused",
+          "error": "A key names a timed message; give at, in or every with it."
+        },
+        {
+          "args": {"to": "ada", "subject": "Review", "body": "Ready?", "at": "2026-12-02T12:00Z", "in": "30m"},
+          "expect": "refused",
+          "error": "Give at or in, not both."
+        },
+        {
+          "args": {"to": "ada", "subject": "Review", "body": "Ready?", "every": "1d"},
+          "expect": "refused",
+          "error": "A timer needs a key (a slug, such as daily-review), so that setting it again replaces it rather than stacking a second one."
+        }
+      ]
+    }
+  ]
+}
