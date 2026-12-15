@@ -1015,6 +1015,8 @@ A server profile can keep `identities.json` next to `policy.star`. The launcher 
 harness, model, pronouns, note, enabled state and `startup` object. Its `home` is the absolute checkout
 of the named `repository`, its `prefix` holds the opening instructions, and `files` lists home documents
 in reading order. Set them together with `nova-config friend set NAME --startup '<json>' --actor NAME`.
+Its optional `git_name` and `git_email` are the AI's own git identity, given to its driver as `GIT_AUTHOR_*` and
+`GIT_COMMITTER_*` (`docs/accounts.md`, "An AI's git identity").
 The profile only selects the registry command, for example:
 
 ```json

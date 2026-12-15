@@ -15,7 +15,8 @@ import sys
 import tempfile
 import time
 
-from ai_identity import WRITERS_VARIABLE, HomeUnreadable, bus_grants, bus_roster, directory_refusal, resolve, write_grants
+from ai_identity import (WRITERS_VARIABLE, HomeUnreadable, bus_grants, bus_roster, directory_refusal, git_identity_env,
+                         resolve, write_grants)
 import nova_steer
 
 import starlark
@@ -778,6 +779,9 @@ def cli():
                     extra.extend(["--git-host", value])
             # Every AI's git gets the push guard, whatever its harness (push_guard).
             push_guard(os.environ)
+            # And its own identity, author and committer, over the login's (ai_identity.git_identity): each driver
+            # gives the four variables to the AI's commands (tests/driver/git_identity_cases.json).
+            os.environ.update(git_identity_env(identity["git_name"], identity["git_email"]))
             if not checking:
                 publish_ai_info(identity, option("--cwd"), defaults.get("model", ""), defaults.get("effort", ""))
             # The project's AGENTS.md for every harness, once per session: it rides the startup context, which each
