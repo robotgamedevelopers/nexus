@@ -43,7 +43,7 @@ void collect_safe_host_env(std::vector<std::string>& dst) {
 
 int usage() {
     std::cerr << "usage: nexus_broker_host --ai NAME --owner OWNER --session ID [--org ORG] [--account ACCT] [--admin] [--child] "
-                 "[--nova-bin-dir DIR] [--dial-fd N | --stdio]\n";
+                 "[--nova-bin-dir DIR] [--source DIR [--build ID] [--source-version V]] [--dial-fd N | --stdio]\n";
     return 2;
 }
 
@@ -54,6 +54,7 @@ int main(int argc, char** argv) {
     bool use_stdio = false;
     bool has_dial = false;
     std::string nova_bin_dir;
+    nexus::app::broker::SourceBinding source;
     nexus::core::platform::native_handle dial_raw = nexus::core::platform::invalid_handle;
 
     for (int i = 1; i < argc; ++i) {
@@ -69,6 +70,9 @@ int main(int argc, char** argv) {
         else if (arg == "--account") { if (!need(caller.account)) return usage(); }
         else if (arg == "--session") { if (!need(caller.session_id)) return usage(); }
         else if (arg == "--nova-bin-dir") { if (!need(nova_bin_dir)) return usage(); }
+        else if (arg == "--source") { if (!need(source.source)) return usage(); }
+        else if (arg == "--build") { if (!need(source.build)) return usage(); }
+        else if (arg == "--source-version") { if (!need(source.version)) return usage(); }
         else if (arg == "--admin") caller.is_admin = true;
         else if (arg == "--child") caller.is_child = true;
         else if (arg == "--stdio") use_stdio = true;
@@ -105,6 +109,16 @@ int main(int argc, char** argv) {
     BrokerConfig cfg;
     cfg.directory.nova_bin_dir = std::move(nova_bin_dir);
     cfg.process_runner = &host_runner;
+    // nexus_source: an absolute source folder, as v1's server line required (docs/driver-protocol.md, "source").
+    if (!source.source.empty() && source.source.front() != '/' && source.source.find(':') == std::string::npos) {
+        std::cerr << "nexus_broker_host: --source must be an absolute path\n";
+        return 2;
+    }
+    if (source.source.empty() && (!source.build.empty() || !source.version.empty())) {
+        std::cerr << "nexus_broker_host: --build or --source-version without --source\n";
+        return 2;
+    }
+    cfg.source = std::move(source);
     cfg.broker_hmac_key = std::move(hmac_key);
     cfg.presented_auth_token = std::move(auth_token);
     collect_safe_host_env(cfg.inherited_env);

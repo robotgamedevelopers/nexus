@@ -66,6 +66,10 @@ add_library(nexus_app_broker STATIC
     broker/social_services.cpp
     broker/status_tools.h
     broker/status_tools.cpp
+    broker/source_regex.h
+    broker/source_regex.cpp
+    broker/source_tool.h
+    broker/source_tool.cpp
     broker/mcp_server.h
     broker/mcp_server.cpp)
 target_include_directories(nexus_app_broker PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/..)

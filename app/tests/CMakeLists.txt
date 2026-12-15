@@ -56,6 +56,15 @@ target_include_directories(app_broker_test PRIVATE ${PROJECT_SOURCE_DIR}/../core
 target_compile_options(app_broker_test PRIVATE ${test_warnings})
 add_test(NAME app_broker_test COMMAND app_broker_test)
 
+# nexus_source (A7): v1's shared source cases (tests/driver/tool_cases.json) answered word for word by the broker.
+add_executable(app_broker_source_test source_tool_test.cpp)
+target_compile_definitions(app_broker_source_test PRIVATE ${test_definitions}
+    NEXUS_REPO_ROOT="${PROJECT_SOURCE_DIR}/..")
+target_link_libraries(app_broker_source_test PRIVATE nexus_app_broker)
+target_include_directories(app_broker_source_test PRIVATE ${PROJECT_SOURCE_DIR}/../core)
+target_compile_options(app_broker_source_test PRIVATE ${test_warnings})
+add_test(NAME app_broker_source_test COMMAND app_broker_source_test)
+
 add_test(NAME app_host_check_only
     COMMAND $<TARGET_FILE:nexus_app_host> server --check-only --module $<TARGET_FILE:nexus_application>)
 add_test(NAME app_host_check_bad_major

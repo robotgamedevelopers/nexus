@@ -12,6 +12,7 @@
 #include "app/broker/json.h"
 #include "app/broker/policy.h"
 #include "app/broker/social_services.h"
+#include "app/broker/source_tool.h"
 #include "app/broker/ssh_github.h"
 #include "app/broker/status_tools.h"
 #include "app/broker/traits.h"
@@ -42,6 +43,8 @@ struct BrokerConfig {
     std::string broker_hmac_key;
     std::string presented_auth_token;
     bool enforce_peer_uid = true;
+    // The running build's source folder, for nexus_source; empty: the build holds none and the tool is not offered.
+    SourceBinding source;
 };
 
 class McpServer {

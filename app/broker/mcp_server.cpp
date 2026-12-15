@@ -92,6 +92,7 @@ McpServer::McpServer(BrokerConfig config)
     : config_(std::move(config)),
       default_policy_(config_.directory),
       tools_(build_broker_tool_registry(config_.directory.enable_host_nova_bridge)) {
+    if (!config_.source.source.empty()) tools_.push_back(make_tool(kSourceToolName, kSourceToolDescription, kSourceToolSchema));
     if (config_.scrub_callback) default_redactor_.set_scrubber(config_.scrub_callback);
     if (config_.starlark_hook != nullptr) default_policy_.set_hook(config_.starlark_hook);
     auto reg = [&](const std::string& s) {
@@ -371,6 +372,8 @@ std::string McpServer::handle_json(const CallerContext& caller, std::string_view
         result = handle_discord(caller, tool_args, policy, config_.directory, tls, red);
     } else if (tool_name == "nexus_session_open") {
         result = handle_session_open(caller, tool_args, policy, config_.session_host);
+    } else if (tool_name == kSourceToolName && !config_.source.source.empty()) {
+        result = handle_source(caller, config_.source, tool_args);
     } else if (config_.directory.enable_host_nova_bridge && is_nova_bridge_tool_name(tool_name)) {
         result = handle_nova_bridge(caller, tool_name, tool_args, policy, config_.directory, runner, config_.inherited_env);
     } else {
