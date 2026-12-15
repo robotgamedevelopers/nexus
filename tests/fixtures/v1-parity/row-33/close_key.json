@@ -1,0 +1,364 @@
+{
+  "row": 33,
+  "what": "Command-W on an AI's tab. The new session's page (before the server made it) closes at once. Two live sessions or more: the lit session (menu open) or the shown one is archived at once when clean, else the window asks \"Archive <session name>?\" (Enter archives, Escape cancels). Dirty: something in the tab's prompt draft, held bubble or queue, a session the server does not hold clean, or ui_flags archive_clean_session_without_asking off. The AI's last live session: v1 at 01058c7a clears it (what /clear does), asking \"Clear <session name>?\" when dirty (this replaced 1.0.18-1.0.23's do-nothing on 2026-12-08). No live session, or AI tabs made closable: the close key's rule.",
+  "drive": {
+    "module": "game/views/sessions.star",
+    "fn": "close_session_key",
+    "args": "[ctx {key, live, lit, shown, new_page, draft, held, queue, session_clean, archive_clean_session_without_asking, closable, label, unnamed}]",
+    "result": "{do: close_new_page | archive | ask | clear | close_tab | problem, session, modal, title, text}"
+  },
+  "cases": [
+    {
+      "id": "new-page-closes-at-once",
+      "args": [
+        {
+          "key": true,
+          "live": 2,
+          "lit": 0,
+          "shown": 2,
+          "new_page": true,
+          "draft": "typed",
+          "held": "",
+          "queue": [],
+          "session_clean": true,
+          "archive_clean_session_without_asking": true,
+          "closable": false,
+          "label": "Tune the solver",
+          "unnamed": "new session"
+        }
+      ],
+      "expect": {
+        "do": "close_new_page"
+      },
+      "cite": "src/view.cpp:8876; tests/window/test_session_menu.cpp:940 commandWClosesTheNewPageAtOnce"
+    },
+    {
+      "id": "clean-archives-unasked",
+      "args": [
+        {
+          "key": true,
+          "live": 2,
+          "lit": 0,
+          "shown": 2,
+          "new_page": false,
+          "draft": "",
+          "held": "",
+          "queue": [],
+          "session_clean": true,
+          "archive_clean_session_without_asking": true,
+          "closable": false,
+          "label": "Tune the solver",
+          "unnamed": "new session"
+        }
+      ],
+      "expect": {
+        "do": "archive",
+        "session": 2
+      },
+      "cite": "src/view.cpp:8880-8881, 8902-8905; PR #1003; tests/window/test_session_menu.cpp:1960 cleanArchivesWithoutAsking"
+    },
+    {
+      "id": "draft-asks",
+      "args": [
+        {
+          "key": true,
+          "live": 2,
+          "lit": 0,
+          "shown": 2,
+          "new_page": false,
+          "draft": "half a thought",
+          "held": "",
+          "queue": [],
+          "session_clean": true,
+          "archive_clean_session_without_asking": true,
+          "closable": false,
+          "label": "Tune the solver",
+          "unnamed": "new session"
+        }
+      ],
+      "expect": {
+        "do": "ask",
+        "modal": "archive_session",
+        "title": "Archive Tune the solver?",
+        "session": 2
+      },
+      "cite": "src/view.cpp:8880, 8906-8912; policy/rules/client/window.star:354; tests/window/test_session_menu.cpp:1901 archiveAsksFirst"
+    },
+    {
+      "id": "held-asks",
+      "args": [
+        {
+          "key": true,
+          "live": 2,
+          "lit": 0,
+          "shown": 2,
+          "new_page": false,
+          "draft": "",
+          "held": "waiting bubble",
+          "queue": [],
+          "session_clean": true,
+          "archive_clean_session_without_asking": true,
+          "closable": false,
+          "label": "Tune the solver",
+          "unnamed": "new session"
+        }
+      ],
+      "expect": {
+        "do": "ask",
+        "modal": "archive_session"
+      },
+      "cite": "src/view.cpp:8881"
+    },
+    {
+      "id": "queue-asks",
+      "args": [
+        {
+          "key": true,
+          "live": 2,
+          "lit": 0,
+          "shown": 2,
+          "new_page": false,
+          "draft": "",
+          "held": "",
+          "queue": [
+            "later"
+          ],
+          "session_clean": true,
+          "archive_clean_session_without_asking": true,
+          "closable": false,
+          "label": "Tune the solver",
+          "unnamed": "new session"
+        }
+      ],
+      "expect": {
+        "do": "ask",
+        "modal": "archive_session"
+      },
+      "cite": "src/view.cpp:8881"
+    },
+    {
+      "id": "server-dirty-asks",
+      "args": [
+        {
+          "key": true,
+          "live": 2,
+          "lit": 0,
+          "shown": 2,
+          "new_page": false,
+          "draft": "",
+          "held": "",
+          "queue": [],
+          "session_clean": false,
+          "archive_clean_session_without_asking": true,
+          "closable": false,
+          "label": "Tune the solver",
+          "unnamed": "new session"
+        }
+      ],
+      "expect": {
+        "do": "ask",
+        "modal": "archive_session",
+        "title": "Archive Tune the solver?"
+      },
+      "cite": "src/view.cpp:8881 sessionLooksClean"
+    },
+    {
+      "id": "flag-off-asks",
+      "args": [
+        {
+          "key": true,
+          "live": 2,
+          "lit": 0,
+          "shown": 2,
+          "new_page": false,
+          "draft": "",
+          "held": "",
+          "queue": [],
+          "session_clean": true,
+          "archive_clean_session_without_asking": false,
+          "closable": false,
+          "label": "Tune the solver",
+          "unnamed": "new session"
+        }
+      ],
+      "expect": {
+        "do": "ask",
+        "modal": "archive_session"
+      },
+      "cite": "src/view.cpp:8880; policy/rules/config.json ui_flags archive_clean_session_without_asking (shipped true)"
+    },
+    {
+      "id": "unnamed-title",
+      "args": [
+        {
+          "key": true,
+          "live": 2,
+          "lit": 0,
+          "shown": 2,
+          "new_page": false,
+          "draft": "x",
+          "held": "",
+          "queue": [],
+          "session_clean": true,
+          "archive_clean_session_without_asking": true,
+          "closable": false,
+          "label": "",
+          "unnamed": "new session"
+        }
+      ],
+      "expect": {
+        "do": "ask",
+        "title": "Archive new session?"
+      },
+      "cite": "src/view.cpp:8909-8911"
+    },
+    {
+      "id": "menu-lit-row-archived",
+      "args": [
+        {
+          "key": true,
+          "live": 2,
+          "lit": 7,
+          "shown": 2,
+          "new_page": false,
+          "draft": "",
+          "held": "",
+          "queue": [],
+          "session_clean": true,
+          "archive_clean_session_without_asking": true,
+          "closable": false,
+          "label": "Tune the solver",
+          "unnamed": "new session"
+        }
+      ],
+      "expect": {
+        "do": "archive",
+        "session": 7
+      },
+      "cite": "src/view.cpp:8878 (lit wins over shown), 9225-9231"
+    },
+    {
+      "id": "no-session-problem",
+      "args": [
+        {
+          "key": true,
+          "live": 2,
+          "lit": 0,
+          "shown": 0,
+          "new_page": false,
+          "draft": "",
+          "held": "",
+          "queue": [],
+          "session_clean": true,
+          "archive_clean_session_without_asking": true,
+          "closable": false,
+          "label": "Tune the solver",
+          "unnamed": "new session"
+        }
+      ],
+      "expect": {
+        "do": "problem",
+        "text": "This tab shows no session that can be archived."
+      },
+      "cite": "src/view.cpp:8888-8891"
+    },
+    {
+      "id": "last-session-clean-clears",
+      "args": [
+        {
+          "key": true,
+          "live": 1,
+          "lit": 0,
+          "shown": 2,
+          "new_page": false,
+          "draft": "",
+          "held": "",
+          "queue": [],
+          "session_clean": true,
+          "archive_clean_session_without_asking": true,
+          "closable": false,
+          "label": "Tune the solver",
+          "unnamed": "new session"
+        }
+      ],
+      "expect": {
+        "do": "clear"
+      },
+      "cite": "src/view.cpp:8892-8895 (runTyped \"/clear\")"
+    },
+    {
+      "id": "last-session-dirty-asks-clear",
+      "args": [
+        {
+          "key": true,
+          "live": 1,
+          "lit": 0,
+          "shown": 2,
+          "new_page": false,
+          "draft": "x",
+          "held": "",
+          "queue": [],
+          "session_clean": true,
+          "archive_clean_session_without_asking": true,
+          "closable": false,
+          "label": "Tune the solver",
+          "unnamed": "new session"
+        }
+      ],
+      "expect": {
+        "do": "ask",
+        "modal": "clear_session",
+        "title": "Clear Tune the solver?"
+      },
+      "cite": "src/view.cpp:8912; policy/rules/client/window.star:358"
+    },
+    {
+      "id": "no-live-session-closes-tab",
+      "args": [
+        {
+          "key": true,
+          "live": 0,
+          "lit": 0,
+          "shown": 0,
+          "new_page": false,
+          "draft": "",
+          "held": "",
+          "queue": [],
+          "session_clean": true,
+          "archive_clean_session_without_asking": true,
+          "closable": false,
+          "label": "Tune the solver",
+          "unnamed": "new session"
+        }
+      ],
+      "expect": {
+        "do": "close_tab"
+      },
+      "cite": "src/view.cpp:8882-8887"
+    },
+    {
+      "id": "closable-last-session-closes-tab",
+      "args": [
+        {
+          "key": true,
+          "live": 1,
+          "lit": 0,
+          "shown": 2,
+          "new_page": false,
+          "draft": "",
+          "held": "",
+          "queue": [],
+          "session_clean": true,
+          "archive_clean_session_without_asking": true,
+          "closable": true,
+          "label": "Tune the solver",
+          "unnamed": "new session"
+        }
+      ],
+      "expect": {
+        "do": "close_tab"
+      },
+      "cite": "src/view.cpp:8882"
+    }
+  ]
+}

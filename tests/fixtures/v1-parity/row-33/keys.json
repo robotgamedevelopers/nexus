@@ -1,0 +1,21 @@
+{
+  "row": 33,
+  "what": "Session keys on an AI tab: Command-N makes a session (press only, never on repeat), Command-Up/Down step sessions (AI tabs only), Command-W archives the session on an AI tab (the close key is rebound there) and closes the tab elsewhere.",
+  "drive": {"module": "game/views/workspace.star", "fn": "dispatch_key", "args": "[chord, active_tab_kind, mac_mode, repeat]"},
+  "cases": [
+    {"id": "cmd-n-makes", "args": ["Command+N", "ai", true, false], "expect": {"handled": true, "intent": "new_session"},
+     "cite": "policy/rules/client/window.star:848 (\"Command+N\", \"new_session\"); PR #934"},
+    {"id": "cmd-n-repeat-makes-none", "args": ["Command+N", "ai", true, true], "expect": {"handled": true, "intent": "noop"},
+     "cite": "window.star bindings act on the press only (R146); tests/window/test_session_menu.cpp:1027 heldCommandNMakesOne; PR #934"},
+    {"id": "cmd-down-next", "args": ["Command+ArrowDown", "ai", true, false], "expect": {"handled": true, "intent": "next_session"},
+     "cite": "window.star:859; src/view.cpp:10659 commandSessionMenu; PR #941"},
+    {"id": "cmd-up-previous", "args": ["Command+ArrowUp", "ai", true, false], "expect": {"handled": true, "intent": "previous_session"},
+     "cite": "window.star:858; PR #941"},
+    {"id": "cmd-down-terminal-no-step", "args": ["Command+ArrowDown", "terminal", true, false], "expect": {"handled": false},
+     "cite": "src/view.cpp:9218-9223 (StepSession acts only when the active tab is TabKind::AI); v2 spec docs/ui-spec/10-keys-behaviour-a.md 10.3 scopes it to AI tabs"},
+    {"id": "cmd-w-ai-archives", "args": ["Command+W", "ai", true, false], "expect": {"handled": true, "intent": "archive_session"},
+     "cite": "window.star:1265-1271 (on an AI tab the close_tab chord binds archive_session); src/view.cpp:9225-9231; PR #944"},
+    {"id": "cmd-w-terminal-closes", "args": ["Command+W", "terminal", true, false], "expect": {"handled": true, "intent": "close_tab"},
+     "cite": "window.star _WINDOW_KEYS close_tab (unchanged off AI tabs)"}
+  ]
+}
