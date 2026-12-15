@@ -530,6 +530,43 @@ def view(ctx):
     CHECK(swapped.reload_modules({ModuleSource{"esc.star", star}}));
     CHECK(swapped.find_by_key("esc", "filter \"quoted\"")->value == "user\noverride");
 
+    // Hardening checks for hand-rolled JSON local_defaults scanner/unescaper:
+    {
+        UiLocalStateMap hbad;
+        hbad.seed_defaults_if_missing("{\"bad\nctrl\":\"v\"}");
+        CHECK(hbad.find("bad\nctrl") == nullptr);
+        hbad.seed_defaults_if_missing("{\"bad\xC3\":\"v\"}");
+        CHECK(hbad.find("bad\xC3") == nullptr);
+        hbad.seed_defaults_if_missing(R"({"trunc_u":"\u12"})");
+        CHECK(hbad.find("trunc_u") == nullptr);
+        hbad.seed_defaults_if_missing(R"({"lone_hi":"\uD800x"})");
+        CHECK(hbad.find("lone_hi") == nullptr);
+        hbad.seed_defaults_if_missing(R"({"lone_lo":"\uDC00"})");
+        CHECK(hbad.find("lone_lo") == nullptr);
+        hbad.seed_defaults_if_missing(R"({"bad_esc":"\q"})");
+        CHECK(hbad.find("bad_esc") == nullptr);
+        hbad.seed_defaults_if_missing("{\"bad_utf8\":\"a\xE2\x82\"}");
+        CHECK(hbad.find("bad_utf8") == nullptr);
+        hbad.seed_defaults_if_missing(R"({"mismatch":[})");
+        CHECK(hbad.find("mismatch") == nullptr);
+        hbad.seed_defaults_if_missing(R"({"nested_surr":["\uD800"]})");
+        CHECK(hbad.find("nested_surr") == nullptr);
+        hbad.seed_defaults_if_missing(std::string(R"({"deep":)") + std::string(10000, '[') + "1" + std::string(10000, ']') + "}");
+        CHECK(hbad.find("deep") == nullptr);
+        hbad.seed_defaults_if_missing(R"({"ovf":1e400})");
+        CHECK(hbad.find("ovf") == nullptr);
+        hbad.seed_defaults_if_missing(R"({"lead0":01})");
+        CHECK(hbad.find("lead0") == nullptr);
+        hbad.seed_defaults_if_missing(R"({"trail_dot":1.})");
+        CHECK(hbad.find("trail_dot") == nullptr);
+        hbad.seed_defaults_if_missing(R"({"garbage":bogus})");
+        CHECK(hbad.find("garbage") == nullptr);
+        // Finite 1e100 and shallow nested JSON remain valid:
+        hbad.seed_defaults_if_missing(R"({"big":1e100,"arr":[1,{"ok":"\u0041"}]})");
+        CHECK(hbad.find("big") != nullptr && hbad.find("big")->custom_json == "1e100");
+        CHECK(hbad.find("arr") != nullptr);
+    }
+
     std::printf("[PASS] test_seed_defaults_json_unescape_and_handover\n");
 }
 
