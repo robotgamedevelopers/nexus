@@ -11,6 +11,21 @@ from pathlib import Path
 _TOOLS = json.loads((Path(__file__).with_name("tools.json")).read_text(encoding="utf-8"))
 
 
+# A tool can share another tool's timeoutArg directly. With no action-specific bounds,
+# its helper wait is the default plus its margin. Never publish this metadata in an MCP schema.
+for _name, _spec in _TOOLS.items():
+    if "timeoutFrom" in _spec:
+        _source = _TOOLS[_spec["timeoutFrom"]]
+        if "timeoutFrom" in _source or "timeoutArg" in _spec or "timeoutSeconds" in _spec:
+            raise ValueError(f"tools.json needs one direct timeout source for {_name}")
+        _spec["timeoutArg"] = _source["timeoutArg"]
+    if "timeoutArg" in _spec and "timeoutSeconds" not in _spec:
+        _arg = _spec["timeoutArg"]
+        _spec["timeoutSeconds"] = {"*": _arg["default"] + _arg["margin"]}
+        _field = _spec["inputSchema"]["properties"]["timeoutSeconds"]
+        _field["description"] = _field["description"].replace("{default}", str(_arg["default"]))
+
+
 def tool(key):
     """The MCP tool listing for `key`: {"name", "description", "inputSchema"}, a fresh copy each call."""
     spec = _TOOLS[key]

@@ -125,8 +125,8 @@ function(nexus_android_targets)
         src/link/inapp_ssh.cpp)
     target_include_directories(nexus_android_link PUBLIC src)
     target_compile_options(nexus_android_link PRIVATE ${NEXUS_WARNINGS})
-    target_link_libraries(nexus_android_link PUBLIC nexus_sync mosh_transport Threads::Threads PRIVATE nexus_libssh2
-        nexus_libcrypto)
+    target_link_libraries(nexus_android_link PUBLIC nexus_sync nexus_device_key mosh_transport Threads::Threads
+        PRIVATE nexus_libssh2 nexus_libcrypto)
 
     # What the app reads at launch, apart from the activity (src/android_launch.h): the intent's extras as arguments,
     # the arguments, and the app's directories. Pure, for its unit test.
