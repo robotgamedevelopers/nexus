@@ -11,6 +11,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <memory>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -200,6 +201,20 @@ void test_inline_math_symbol_anywhere_1206() {
     auto fenced = parse_transcript_markdown(99, "```\na $\\to$ b\n```", false, false);
     CHECK(fenced.size() == 1 && fenced.front().kind == TranscriptBlockKind::CodeBlock &&
           fenced.front().rendered_text == "a $\\to$ b");
+}
+
+
+// A NaN or +Inf dt must not poison phase/lamp levels (Emma, cold review 2026-12-15): a non-finite
+// step is treated as no step, and the bar keeps animating finitely afterwards.
+void test_knight_rider_nonfinite_dt() {
+    KnightRiderBar bar;
+    bar.apply_sync_cursor(sync_ns::CursorState::Busy, 2);
+    AnimationPolicy anim;
+    bar.tick(std::numeric_limits<double>::quiet_NaN(), anim);
+    bar.tick(std::numeric_limits<double>::infinity(), anim);
+    bar.tick(0.050, anim);
+    CHECK(std::isfinite(bar.state().lit_level));
+    for (float level : bar.state().lamp_levels) CHECK(std::isfinite(level));
 }
 
 void test_issue_1098_image_quote_rich_copy_and_math() {
@@ -1973,6 +1988,7 @@ int main() {
     test_chrome_tabs_groups_drag_pips_undo_and_responsive();
     test_pending_dash_perimeter_snapping_all_64_steps();
     test_issue_1098_image_quote_rich_copy_and_math();
+    test_knight_rider_nonfinite_dt();
     test_inline_math_symbol_anywhere_1206();
     test_r239_knight_rider_cursor_and_a10_sync();
     test_terminal_kinetic_scroll_and_audio_cues();

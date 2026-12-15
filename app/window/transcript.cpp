@@ -1529,7 +1529,7 @@ bool KnightRiderBar::on_nudge(bool has_queued_prompts) noexcept {
 }
 
 void KnightRiderBar::tick(double dt_sec, const AnimationPolicy& anim) {
-    if (dt_sec < 0.0) dt_sec = 0.0;
+    if (!std::isfinite(dt_sec) || dt_sec < 0.0) dt_sec = 0.0;
     const bool blue_pulse = (state_.look == sync::CursorLook::Pulse);
     const std::uint32_t count = std::max<std::uint32_t>(1, state_.lamp_count);
     state_.lamp_levels.assign(count, 0.0f);
