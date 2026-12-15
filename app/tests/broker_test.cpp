@@ -1305,7 +1305,9 @@ void test_p_ws_tools_passthrough_parity() {
         r.answers = {sprint_said("SPRINT REFUSED take: hook in first: nova-sprint hook --as emma --role worker\n", 1)};
         const std::string t = extract_text(call_tool_json(srv, emma, id++, "nexus_sprint", R"({"action":"take","args":["c1"]})"), is_err);
         CHECK(is_err);
-        CHECK(r.calls.size() == 1);  // no hook run for the AI
+        // No hook is run for the AI: the verb, then only nova-sprint's own help for who runs it (tools/sprint whoRuns).
+        CHECK(r.calls.size() == 2);
+        CHECK((r.calls[1].spec.argv == std::vector<std::string>{sprint_bin, "help", "take"}));
         CHECK(t.find("nexus did not hook you in") != std::string::npos);
         CHECK(t.find(R"(nexus_sprint {"action":"hook","args":["--role","worker"]}, then take again)") != std::string::npos);
         CHECK(t.find("nova-sprint exited 1") != std::string::npos);
@@ -1368,6 +1370,7 @@ void test_p_ws_tools_passthrough_parity() {
             "  \"Cards\": {\"c1\": {\"state\": \"ready\"}, \"c2\": {\"state\": \"ready\"}, \"c1.r\": {\"of\": \"c1\", \"state\": \"done\"}},\n"
             "  \"Judgements\": {\"j1\": {\"state\": \"open\"}}\n}\nnext: nova-sprint next --as emma\n";
         r.answers = {sprint_said(snap)};
+        r.calls.clear();
         const std::string sh = extract_text(call_tool_json(srv, emma, id++, "nexus_sprint", R"({"action":"show"})"), is_err);
         CHECK(!is_err);
         CHECK(sh.find("sprint epoch=3 seq=912 policy=2 stopped=false (a summary of show") != std::string::npos);
