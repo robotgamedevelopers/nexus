@@ -294,6 +294,12 @@ Status WindowSync::handle_snapshot_chunk(store::ByteSpan body) {
     if (!r.ok() || seq != staging_.snapshot_seq || chunk_idx != staging_.got_chunks) {
         return Status::make(Code::OutOfOrder, "SnapshotChunk seq or index mismatch");
     }
+    // Each record encodes at least kind(4) + key(4) + version(8) + schema(6) + value(4) = 26 bytes.
+    if (rcount > r.remaining() / 26u) {
+        return Status::make(Code::Failed, "malformed SnapshotChunk");
+    }
+    std::vector<store::Record> parsed;
+    parsed.reserve(rcount);
     for (std::uint32_t i = 0; i < rcount && r.ok(); ++i) {
         store::Record rec;
         rec.kind = r.str();
@@ -301,10 +307,13 @@ Status WindowSync::handle_snapshot_chunk(store::ByteSpan body) {
         rec.version = r.u64();
         rec.schema = read_schema(r);
         rec.value = r.bytes();
+        parsed.push_back(std::move(rec));
+    }
+    if (!r.ok() || !r.done()) return Status::make(Code::Failed, "malformed SnapshotChunk");
+    for (auto& rec : parsed) {
         staging_.kinds[rec.kind] = rec.schema;
         staging_.records[store::RecordKey{rec.kind, rec.key}] = std::move(rec);
     }
-    if (!r.ok() || !r.done()) return Status::make(Code::Failed, "malformed SnapshotChunk");
     ++staging_.got_chunks;
     return Status::ok();
 }
@@ -494,7 +503,7 @@ Status WindowSync::handle_sync_error(store::ByteSpan body) {
     store::Reader r(body);
     const std::uint32_t raw_code = r.u32();
     std::string msg = r.str();
-    if (!r.ok() || !r.done() || raw_code > static_cast<std::uint32_t>(Code::GapCompacted)) {
+    if (!r.ok() || !r.done() || raw_code > static_cast<std::uint32_t>(Code::AckEvicted)) {
         return Status::make(Code::Failed, "malformed SyncError");
     }
     Code code = static_cast<Code>(raw_code);
