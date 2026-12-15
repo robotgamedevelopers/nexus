@@ -171,3 +171,18 @@ move: those last two groups are left OPEN here, not re-verified in this pass.
 Nothing in this pass is left UNVERIFIED: every former unverified item is now VERIFIED,
 MISSING, or NOT APPLICABLE above. v1.0.73 itself is #2058 (deploy-only) plus the release
 commit; all other non-behaviour commits in range are release bumps, CI-only, docs/roadmap-only, or test-only.
+
+
+### Designed divergences (do not port the v1 behaviour)
+
+Settled 2026-12-15 from v2 contracts and design docs, so acceptance does not count these as missing:
+(1) Archiving is one-way — no BusEngine call un-archives (`app/bus/bus.h`, `AppBus.tla`
+ArchivedStaysArchived); #1242's carrier therefore requires merge sources to STAY archived, and #1204 is
+the boundary case (a re-requested session must not be archived by a closed load's late answer), still
+`:todo`. (2) Only the person creates sessions; `nexus_session_open` is retired by design (R267) — rows
+10/53 are a removal, not a port. (3) Tab addressing is redesigned in v2 (`app/bus/addressing.cpp`):
+the v1 `nexus-<ai>-*` fan-out does not exist, so only #1170's self-send refusal half applies.
+(4) #2048/#2050 are NOT APPLICABLE (v1 Python `Turn` args-copy has no v2 class). (5) #1156's never-waits
+half holds by construction — v2 has no pending/wait mechanism. Not a divergence: #1701/#1703 (server UI
+bundle) — the one-binary design may obsolete it, but nothing in the tree states that, so it stays MISSING.
+Broker reduced schema (PORTS.md note) likewise has no documented intent found yet — left OPEN.
