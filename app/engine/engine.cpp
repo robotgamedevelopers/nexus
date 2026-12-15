@@ -360,6 +360,27 @@ void fill_rect_clamped(
     }
 }
 
+// Consume one Unicode scalar per bitmap cell. Replace a malformed lead byte
+// without swallowing a subsequent ASCII character.
+std::uint32_t take_glyph_scalar(std::string_view& text) noexcept {
+    const auto lead = static_cast<unsigned char>(text.front());
+    text.remove_prefix(1);
+    if (lead < 0x80u) return lead;
+    if (lead < 0xC2u || lead > 0xF4u) return 0xFFFDu;
+    const unsigned tails = lead < 0xE0u ? 1u : lead < 0xF0u ? 2u : 3u;
+    if (text.size() < tails) return 0xFFFDu;
+    std::uint32_t scalar = lead & (0x3Fu >> tails);
+    for (unsigned i = 0; i < tails; ++i) {
+        const auto next = static_cast<unsigned char>(text[i]);
+        if ((next & 0xC0u) != 0x80u) return 0xFFFDu;
+        scalar = (scalar << 6u) | (next & 0x3Fu);
+    }
+    if ((tails == 2u && scalar < 0x800u) || (tails == 3u && scalar < 0x10000u) ||
+        (scalar >= 0xD800u && scalar <= 0xDFFFu) || scalar > 0x10FFFFu) return 0xFFFDu;
+    text.remove_prefix(tails);
+    return scalar;
+}
+
 void draw_text_8x16(
     std::vector<std::uint8_t>& rgba_buf,
     std::uint32_t w,
@@ -370,9 +391,9 @@ void draw_text_8x16(
     std::string_view text,
     std::uint32_t rgba) noexcept {
     int pen_x = x;
-    for (unsigned char ch : text) {
+    while (!text.empty()) {
         if (pen_x + NEXUS_RESCUE_FONT_WIDTH > clip_x1 || pen_x >= static_cast<int>(w)) break;
-        const std::uint8_t* glyph = nexus_rescue_glyph_8x16(static_cast<std::uint32_t>(ch));
+        const std::uint8_t* glyph = nexus_rescue_glyph_8x16(take_glyph_scalar(text));
         if (glyph != nullptr) {
             for (int gy = 0; gy < NEXUS_RESCUE_FONT_HEIGHT; ++gy) {
                 const int py = y + gy;
