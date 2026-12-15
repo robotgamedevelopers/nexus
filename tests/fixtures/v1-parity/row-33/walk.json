@@ -1,0 +1,381 @@
+{
+  "row": 33,
+  "kind": "walk",
+  "what": "The row's done check as one walk: name a session with /name, make a second with Command-N (a second press makes none), the opening prompt hidden and the new session clean, step with Command-Down (wrapping) and pick with Command-Enter, the per-session scroll and find state back on the switch, archive the clean session from the menu with Command-W and no question, then Command-W on the last, dirty session asks to clear it and Escape leaves everything as it was. The tab title is the AI's name throughout.",
+  "drive": {
+    "module": "game/views/sessions.star",
+    "fn": "session_event",
+    "args": "[state, event] -> {state, effects}; the test threads `state` from each step into the next",
+    "state_read": "tab_title, shown, awaiting, page (new|session), problem, draft, sessions (live, newest first: id, label, clean), archived (ids), menu {open, lit}, modal (null or {kind, title}), output {scroll (top|end), find_open, find_query}, visible_person_entries",
+    "events": "{type: text, send (default true)} the prompt; {key: chord}; {scroll: top|end}; {find: query}; {server: made, id}; {server: entry, session, kind, text}",
+    "effects": "what leaves the window/server pair, in order: {send: create|prompt|archive, ...} to the server, {op: name|notice, ...} from the server's command answer"
+  },
+  "initial": {
+    "ai": "ada",
+    "ai_title": "Ada",
+    "sessions": [
+      {
+        "id": 1,
+        "name": "",
+        "harness_name": "",
+        "prompt_name": "Fix the build",
+        "clean": false
+      }
+    ],
+    "shown": 1,
+    "awaiting": 0,
+    "ui_text": {
+      "session_new_prompt": "Let's begin",
+      "session_unnamed": "new session"
+    },
+    "ui_flags": {
+      "session_menu_wrap_sessions": true,
+      "archive_clean_session_without_asking": true
+    }
+  },
+  "steps": [
+    {
+      "event": {
+        "type": "/name Tune the solver"
+      },
+      "expect": {
+        "state": {
+          "tab_title": "Ada",
+          "shown": 1,
+          "sessions": [
+            {
+              "id": 1,
+              "label": "Tune the solver"
+            }
+          ]
+        },
+        "effects": [
+          {
+            "op": "name",
+            "session": 1,
+            "text": "Tune the solver"
+          }
+        ]
+      },
+      "cite": "policy/rules/server/conversation.star:194-199; PR #942 (the server keeps the name); PR #985 (the tab stays the AI's name)"
+    },
+    {
+      "event": {
+        "type": "/name"
+      },
+      "expect": {
+        "state": {
+          "sessions": [
+            {
+              "id": 1,
+              "label": "Tune the solver"
+            }
+          ]
+        },
+        "effects": [
+          {
+            "op": "notice",
+            "session": 1,
+            "text": "**Name**\nTune the solver"
+          }
+        ]
+      },
+      "cite": "conversation.star:200-205; PR #1022"
+    },
+    {
+      "event": {
+        "scroll": "top"
+      },
+      "expect": {
+        "state": {
+          "output": {
+            "scroll": "top",
+            "find_open": false
+          }
+        }
+      },
+      "cite": "tests/window/test_session_menu.cpp:1307-1352 eachSessionKeepsItsOutputWindow; PR #1029"
+    },
+    {
+      "event": {
+        "find": "apple"
+      },
+      "expect": {
+        "state": {
+          "output": {
+            "scroll": "top",
+            "find_open": true,
+            "find_query": "apple"
+          }
+        }
+      },
+      "cite": "tests/window/test_session_menu.cpp:1330-1334"
+    },
+    {
+      "event": {
+        "key": "Command+N"
+      },
+      "expect": {
+        "state": {
+          "tab_title": "Ada",
+          "awaiting": 1,
+          "page": "new",
+          "output": {
+            "scroll": "end",
+            "find_open": false
+          }
+        },
+        "effects": [
+          {
+            "send": "create",
+            "session": 1,
+            "ai": "ada"
+          }
+        ]
+      },
+      "cite": "src/sync/tab_sessions.cpp:14-38 newSession (mark = highest id of the AI); tests/window/test_session_menu.cpp:847 newSessionIsInstant; PR #934"
+    },
+    {
+      "event": {
+        "key": "Command+N"
+      },
+      "expect": {
+        "state": {
+          "awaiting": 1,
+          "problem": ""
+        },
+        "effects": []
+      },
+      "cite": "src/sync/tab_sessions.cpp:22-24 (a second press while awaiting makes none and says nothing); tests/window/test_session_menu.cpp:1027"
+    },
+    {
+      "event": {
+        "server": "made",
+        "id": 2
+      },
+      "expect": {
+        "state": {
+          "shown": 2,
+          "awaiting": 0,
+          "page": "session",
+          "tab_title": "Ada",
+          "sessions": [
+            {
+              "id": 2,
+              "label": "new session",
+              "clean": true
+            },
+            {
+              "id": 1,
+              "label": "Tune the solver",
+              "clean": false
+            }
+          ],
+          "visible_person_entries": [],
+          "output": {
+            "scroll": "end",
+            "find_open": false
+          }
+        },
+        "effects": [
+          {
+            "send": "prompt",
+            "session": 2,
+            "text": "Let's begin",
+            "opening": true,
+            "hidden": true
+          }
+        ]
+      },
+      "cite": "src/sync/tab_sessions.h PageQueue::open/settle (the opening first, once, marked opening); PR #1011 (never drawn); src/sync/hub.cpp:3027 (made clean); tests/window/test_session_menu.cpp:791 commandNMakesAndShows, :1070 commandNSendsTheOpeningPrompt"
+    },
+    {
+      "event": {
+        "server": "entry",
+        "session": 2,
+        "kind": "ai",
+        "text": "Ready when you are."
+      },
+      "expect": {
+        "state": {
+          "sessions": [
+            {
+              "id": 2,
+              "label": "new session",
+              "clean": true
+            },
+            {
+              "id": 1,
+              "clean": false
+            }
+          ]
+        }
+      },
+      "cite": "src/sync/sessions.h:188-190 keepsClean; PR #1024 (the AI's answer to the opening leaves it clean)"
+    },
+    {
+      "event": {
+        "key": "Command+ArrowDown"
+      },
+      "expect": {
+        "state": {
+          "menu": {
+            "open": true,
+            "lit": 1
+          },
+          "shown": 2
+        }
+      },
+      "cite": "src/session_menu.h:201-219 (opens lit one step from the shown row; nothing shown until Enter); PR #940, #941, #1027"
+    },
+    {
+      "event": {
+        "key": "Command+ArrowDown"
+      },
+      "expect": {
+        "state": {
+          "menu": {
+            "open": true,
+            "lit": 0
+          },
+          "shown": 2
+        }
+      },
+      "cite": "src/session_menu.h:295-300 (wraps); PR #1027"
+    },
+    {
+      "event": {
+        "key": "Command+ArrowDown"
+      },
+      "expect": {
+        "state": {
+          "menu": {
+            "open": true,
+            "lit": 1
+          },
+          "shown": 2
+        }
+      },
+      "cite": "src/session_menu.h:203-206"
+    },
+    {
+      "event": {
+        "key": "Command+Enter"
+      },
+      "expect": {
+        "state": {
+          "menu": {
+            "open": false
+          },
+          "shown": 1,
+          "output": {
+            "scroll": "top",
+            "find_open": true,
+            "find_query": "apple"
+          }
+        }
+      },
+      "cite": "src/view.cpp:10836-10852 (Command-Enter picks; PR #1049); per-session output state back in the switch's own step (PR #1029, #1047; tests/window/test_session_menu.cpp:1359 aSwitchIsCompleteInItsFirstFrame)"
+    },
+    {
+      "event": {
+        "key": "Command+ArrowDown"
+      },
+      "expect": {
+        "state": {
+          "menu": {
+            "open": true,
+            "lit": 0
+          },
+          "shown": 1
+        }
+      },
+      "cite": "src/session_menu.h:212-216 (shown row 1 of 2, Down wraps to row 0: session 2)"
+    },
+    {
+      "event": {
+        "key": "Command+W"
+      },
+      "expect": {
+        "state": {
+          "menu": {
+            "open": false
+          },
+          "modal": null,
+          "shown": 1,
+          "archived": [
+            2
+          ],
+          "sessions": [
+            {
+              "id": 1,
+              "label": "Tune the solver"
+            }
+          ],
+          "tab_title": "Ada"
+        },
+        "effects": [
+          {
+            "send": "archive",
+            "session": 2
+          }
+        ]
+      },
+      "cite": "src/view.cpp:10825-10826 (Command-W passes the open menu, on the lit row), 8902-8905 (clean: archived with no question); PR #944, #1003"
+    },
+    {
+      "event": {
+        "type": "half a thought",
+        "send": false
+      },
+      "expect": {
+        "state": {
+          "draft": "half a thought"
+        }
+      },
+      "cite": "the tab's prompt draft (src/view.cpp:8880 tab.draft)"
+    },
+    {
+      "event": {
+        "key": "Command+W"
+      },
+      "expect": {
+        "state": {
+          "modal": {
+            "kind": "clear_session",
+            "title": "Clear Tune the solver?"
+          },
+          "archived": [
+            2
+          ],
+          "sessions": [
+            {
+              "id": 1
+            }
+          ]
+        },
+        "effects": []
+      },
+      "cite": "src/view.cpp:8892-8912 (last live session, dirty: asks Clear first); policy/rules/client/window.star:358"
+    },
+    {
+      "event": {
+        "key": "Escape"
+      },
+      "expect": {
+        "state": {
+          "modal": null,
+          "draft": "half a thought",
+          "sessions": [
+            {
+              "id": 1,
+              "label": "Tune the solver"
+            }
+          ]
+        },
+        "effects": []
+      },
+      "cite": "policy/rules/client/window.star:343-358 (Escape cancels; nothing changes)"
+    }
+  ]
+}

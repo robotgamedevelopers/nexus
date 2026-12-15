@@ -1,0 +1,177 @@
+{
+  "row": 33,
+  "what": "A session's name in its AI's list: the person's own (/name), else the harness's, else the one the server took from the person's first prompt; for a session from before names, the first person prompt in the transcript that is not a slash command (past Command-N's opening prompt when it came first); else ui_text session_unnamed. The opening prompt names nothing.",
+  "drive": {
+    "module": "game/views/sessions.star",
+    "fn": "session_label",
+    "args": "[info {name, harness_name, prompt_name, first, entries [{kind, text}]}, words {unnamed, opening}]"
+  },
+  "cases": [
+    {
+      "id": "own-name-first",
+      "args": [
+        {
+          "name": "Tune the solver",
+          "harness_name": "Harness title",
+          "prompt_name": "Fix the build",
+          "first": 0,
+          "entries": []
+        },
+        {
+          "unnamed": "new session",
+          "opening": "Let's begin"
+        }
+      ],
+      "expect": "Tune the solver",
+      "cite": "src/sync/tab_sessions.cpp:86-89; PR #942"
+    },
+    {
+      "id": "harness-name-next",
+      "args": [
+        {
+          "name": "",
+          "harness_name": "Refactor the parser",
+          "prompt_name": "Fix the build",
+          "first": 0,
+          "entries": []
+        },
+        {
+          "unnamed": "new session",
+          "opening": "Let's begin"
+        }
+      ],
+      "expect": "Refactor the parser",
+      "cite": "src/sync/tab_sessions.cpp:88"
+    },
+    {
+      "id": "prompt-name-next",
+      "args": [
+        {
+          "name": "",
+          "harness_name": "",
+          "prompt_name": "Fix the build",
+          "first": 0,
+          "entries": []
+        },
+        {
+          "unnamed": "new session",
+          "opening": "Let's begin"
+        }
+      ],
+      "expect": "Fix the build",
+      "cite": "src/sync/tab_sessions.cpp:88"
+    },
+    {
+      "id": "opening-prompt-names-nothing",
+      "args": [
+        {
+          "name": "",
+          "harness_name": "",
+          "prompt_name": "Let's begin",
+          "first": 0,
+          "entries": []
+        },
+        {
+          "unnamed": "new session",
+          "opening": "Let's begin"
+        }
+      ],
+      "expect": "new session",
+      "cite": "src/sync/tab_sessions.cpp:87-89 (a promptName equal to shortName(opening) is passed over); PR #1011, #1024"
+    },
+    {
+      "id": "fallback-skips-opening-and-slash",
+      "args": [
+        {
+          "name": "",
+          "harness_name": "",
+          "prompt_name": "",
+          "first": 0,
+          "entries": [
+            {
+              "kind": "person",
+              "text": "Let's begin"
+            },
+            {
+              "kind": "ai",
+              "text": "Ready."
+            },
+            {
+              "kind": "person",
+              "text": "/name x"
+            },
+            {
+              "kind": "person",
+              "text": "  \n  fix the build\nthen the tests"
+            }
+          ]
+        },
+        {
+          "unnamed": "new session",
+          "opening": "Let's begin"
+        }
+      ],
+      "expect": "fix the build",
+      "cite": "src/sync/tab_sessions.cpp:90-101"
+    },
+    {
+      "id": "opening-only-skipped-at-transcript-start",
+      "args": [
+        {
+          "name": "",
+          "harness_name": "",
+          "prompt_name": "",
+          "first": 4,
+          "entries": [
+            {
+              "kind": "person",
+              "text": "Let's begin"
+            }
+          ]
+        },
+        {
+          "unnamed": "new session",
+          "opening": "Let's begin"
+        }
+      ],
+      "expect": "Let's begin",
+      "cite": "src/sync/tab_sessions.cpp:93 (first = view.first == 0): a tail that starts later has no opening to pass over; tests/sync/sync_test.cpp:3416-3435"
+    },
+    {
+      "id": "no-opening-word-keeps-prompt-name",
+      "args": [
+        {
+          "name": "",
+          "harness_name": "",
+          "prompt_name": "Let's begin",
+          "first": 0,
+          "entries": []
+        },
+        {
+          "unnamed": "new session",
+          "opening": ""
+        }
+      ],
+      "expect": "Let's begin",
+      "cite": "src/sync/tab_sessions.cpp:87 (empty opening: nothing passed over); tests/sync/sync_test.cpp:3432"
+    },
+    {
+      "id": "unnamed-word",
+      "args": [
+        {
+          "name": "",
+          "harness_name": "",
+          "prompt_name": "",
+          "first": 0,
+          "entries": []
+        },
+        {
+          "unnamed": "fresh",
+          "opening": "Let's begin"
+        }
+      ],
+      "expect": "fresh",
+      "cite": "src/sync/tab_sessions.cpp:102; tests/sync/sync_test.cpp:3435"
+    }
+  ]
+}

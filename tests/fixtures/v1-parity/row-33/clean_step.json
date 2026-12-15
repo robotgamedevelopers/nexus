@@ -1,0 +1,174 @@
+{
+  "row": 33,
+  "what": "The server's per-session clean flag (SessionInfo.clean, v2 kSessionClean): set only by the info that makes a session; kept by notices, the AI's entries and tools' entries (Command-N's opening keeps no entry); cleared for good by a person's or a bus entry, a queued prompt, a cleared context, a close or a load.",
+  "drive": {
+    "module": "game/policy/sessions.star",
+    "fn": "session_clean_after",
+    "args": "[prior_clean, made, changes [{kind: info (clean) | entry (entry: person|ai|notice|tool|bus) | queue | clear | close | load}]]"
+  },
+  "cases": [
+    {
+      "id": "made-clean",
+      "args": [
+        false,
+        true,
+        [
+          {
+            "kind": "info",
+            "clean": true
+          }
+        ]
+      ],
+      "expect": true,
+      "cite": "src/sync/hub.cpp:174-193 applyStoredStep; src/sync/hub.cpp:3027"
+    },
+    {
+      "id": "ai-notice-tool-keep",
+      "args": [
+        false,
+        true,
+        [
+          {
+            "kind": "info",
+            "clean": true
+          },
+          {
+            "kind": "entry",
+            "entry": "ai"
+          },
+          {
+            "kind": "entry",
+            "entry": "notice"
+          },
+          {
+            "kind": "entry",
+            "entry": "tool"
+          }
+        ]
+      ],
+      "expect": true,
+      "cite": "src/sync/sessions.h:188-190 keepsClean; PR #1024"
+    },
+    {
+      "id": "person-dirties",
+      "args": [
+        false,
+        true,
+        [
+          {
+            "kind": "info",
+            "clean": true
+          },
+          {
+            "kind": "entry",
+            "entry": "person"
+          }
+        ]
+      ],
+      "expect": false,
+      "cite": "src/sync/hub.cpp:187"
+    },
+    {
+      "id": "bus-dirties",
+      "args": [
+        true,
+        false,
+        [
+          {
+            "kind": "entry",
+            "entry": "bus"
+          }
+        ]
+      ],
+      "expect": false,
+      "cite": "src/sync/sessions.h:186"
+    },
+    {
+      "id": "queue-dirties",
+      "args": [
+        true,
+        false,
+        [
+          {
+            "kind": "queue"
+          }
+        ]
+      ],
+      "expect": false,
+      "cite": "src/sync/hub.cpp:188-189"
+    },
+    {
+      "id": "clear-dirties",
+      "args": [
+        true,
+        false,
+        [
+          {
+            "kind": "clear"
+          }
+        ]
+      ],
+      "expect": false,
+      "cite": "src/sync/hub.cpp:179-180"
+    },
+    {
+      "id": "load-dirties",
+      "args": [
+        true,
+        false,
+        [
+          {
+            "kind": "load"
+          }
+        ]
+      ],
+      "expect": false,
+      "cite": "src/sync/hub.cpp:179-180"
+    },
+    {
+      "id": "later-info-cannot-set",
+      "args": [
+        false,
+        false,
+        [
+          {
+            "kind": "info",
+            "clean": true
+          }
+        ]
+      ],
+      "expect": false,
+      "cite": "src/sync/hub.cpp:184 (only the info that makes it); docs/formats.md:598-610"
+    },
+    {
+      "id": "later-info-keeps",
+      "args": [
+        true,
+        false,
+        [
+          {
+            "kind": "info",
+            "clean": false
+          }
+        ]
+      ],
+      "expect": true,
+      "cite": "src/sync/hub.cpp:184"
+    },
+    {
+      "id": "stays-dirty",
+      "args": [
+        false,
+        false,
+        [
+          {
+            "kind": "entry",
+            "entry": "ai"
+          }
+        ]
+      ],
+      "expect": false,
+      "cite": "docs/formats.md:601 (cleared for good)"
+    }
+  ]
+}

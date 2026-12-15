@@ -1,0 +1,157 @@
+{
+  "row": 33,
+  "what": "The window's judgement of a session's clean state (archivesWithoutAsking), for a server that does not say: clean when the server holds it clean, else when the transcript held from its start is notices, the AI's and tools' entries, past Command-N's opening prompt first (sent or queued). Its answer leaves it clean.",
+  "drive": {
+    "module": "game/views/sessions.star",
+    "fn": "archives_without_asking",
+    "args": "[view {clean, first, entries [{kind, text}], queue [text]}, opening]"
+  },
+  "cases": [
+    {
+      "id": "server-clean",
+      "args": [
+        {
+          "clean": true,
+          "first": 9,
+          "entries": [
+            {
+              "kind": "person",
+              "text": "x"
+            }
+          ],
+          "queue": []
+        },
+        "Let's begin"
+      ],
+      "expect": true,
+      "cite": "src/sync/sessions.h:221"
+    },
+    {
+      "id": "opening-and-answer-clean",
+      "args": [
+        {
+          "clean": false,
+          "first": 0,
+          "entries": [
+            {
+              "kind": "person",
+              "text": "Let's begin"
+            },
+            {
+              "kind": "ai",
+              "text": "Ready."
+            }
+          ],
+          "queue": []
+        },
+        "Let's begin"
+      ],
+      "expect": true,
+      "cite": "src/sync/sessions.h:220-240; PR #1024"
+    },
+    {
+      "id": "opening-queued-clean",
+      "args": [
+        {
+          "clean": false,
+          "first": 0,
+          "entries": [],
+          "queue": [
+            "Let's begin"
+          ]
+        },
+        "Let's begin"
+      ],
+      "expect": true,
+      "cite": "src/sync/sessions.h:236-237"
+    },
+    {
+      "id": "person-after-opening-dirty",
+      "args": [
+        {
+          "clean": false,
+          "first": 0,
+          "entries": [
+            {
+              "kind": "person",
+              "text": "Let's begin"
+            },
+            {
+              "kind": "person",
+              "text": "do the thing"
+            }
+          ],
+          "queue": []
+        },
+        "Let's begin"
+      ],
+      "expect": false,
+      "cite": "src/sync/sessions.h:232-233"
+    },
+    {
+      "id": "opening-second-is-dirty",
+      "args": [
+        {
+          "clean": false,
+          "first": 0,
+          "entries": [
+            {
+              "kind": "notice",
+              "text": "n"
+            },
+            {
+              "kind": "person",
+              "text": "x"
+            },
+            {
+              "kind": "person",
+              "text": "Let's begin"
+            }
+          ],
+          "queue": []
+        },
+        "Let's begin"
+      ],
+      "expect": false,
+      "cite": "src/sync/sessions.h:225-229 (only the first person entry may be the opening)"
+    },
+    {
+      "id": "tail-not-from-start",
+      "args": [
+        {
+          "clean": false,
+          "first": 3,
+          "entries": [
+            {
+              "kind": "ai",
+              "text": "a"
+            }
+          ],
+          "queue": []
+        },
+        "Let's begin"
+      ],
+      "expect": false,
+      "cite": "src/sync/sessions.h:222"
+    },
+    {
+      "id": "no-opening-word",
+      "args": [
+        {
+          "clean": false,
+          "first": 0,
+          "entries": [
+            {
+              "kind": "person",
+              "text": "Let's begin"
+            }
+          ],
+          "queue": []
+        },
+        ""
+      ],
+      "expect": false,
+      "cite": "src/sync/sessions.h:228 (empty opening is none)"
+    }
+  ]
+}

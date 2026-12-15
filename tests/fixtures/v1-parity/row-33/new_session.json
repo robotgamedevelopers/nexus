@@ -1,0 +1,249 @@
+{
+  "row": 33,
+  "what": "Command-N: a create for a new session of the tab's AI (the server copies the shown session's account, model and effort), and the id above which the tab awaits it (the AI's highest id, or the shown). Refused, with the words for the person: the primary conversation, a tab that shows no session, a second press while the first is on its way (silently), and the server's open-session limit (16, all AIs together).",
+  "drive": {
+    "module": "game/views/sessions.star",
+    "fn": "new_session",
+    "args": "[sessions [{id, ai}], ai, shown, awaiting]",
+    "result": "{ok, why, mark, create {session, ai}}"
+  },
+  "cases": [
+    {
+      "id": "makes-one",
+      "args": [
+        [
+          {
+            "id": 1,
+            "ai": "ada"
+          },
+          {
+            "id": 3,
+            "ai": "ada"
+          },
+          {
+            "id": 7,
+            "ai": "cy"
+          }
+        ],
+        "ada",
+        1,
+        0
+      ],
+      "expect": {
+        "ok": true,
+        "mark": 3,
+        "create": {
+          "session": 1,
+          "ai": "ada"
+        }
+      },
+      "cite": "src/sync/tab_sessions.cpp:14-38; PR #934"
+    },
+    {
+      "id": "primary-refused",
+      "args": [
+        [
+          {
+            "id": 1,
+            "ai": "@primary"
+          }
+        ],
+        "@primary",
+        1,
+        0
+      ],
+      "expect": {
+        "ok": false,
+        "why": "The primary conversation is one session."
+      },
+      "cite": "src/sync/tab_sessions.cpp:20"
+    },
+    {
+      "id": "no-shown-refused",
+      "args": [
+        [],
+        "ada",
+        0,
+        0
+      ],
+      "expect": {
+        "ok": false,
+        "why": "This tab shows no session to make another of yet."
+      },
+      "cite": "src/sync/tab_sessions.cpp:21"
+    },
+    {
+      "id": "second-press-silent",
+      "args": [
+        [
+          {
+            "id": 1,
+            "ai": "ada"
+          }
+        ],
+        "ada",
+        1,
+        1
+      ],
+      "expect": {
+        "ok": false,
+        "why": ""
+      },
+      "cite": "src/sync/tab_sessions.cpp:22-24; tests/sync/sync_test.cpp:3197"
+    },
+    {
+      "id": "limit-refused",
+      "args": [
+        [
+          {
+            "id": 1,
+            "ai": "ada"
+          },
+          {
+            "id": 2,
+            "ai": "ada"
+          },
+          {
+            "id": 3,
+            "ai": "ada"
+          },
+          {
+            "id": 4,
+            "ai": "ada"
+          },
+          {
+            "id": 5,
+            "ai": "ada"
+          },
+          {
+            "id": 6,
+            "ai": "ada"
+          },
+          {
+            "id": 7,
+            "ai": "ada"
+          },
+          {
+            "id": 8,
+            "ai": "ada"
+          },
+          {
+            "id": 9,
+            "ai": "ada"
+          },
+          {
+            "id": 10,
+            "ai": "ada"
+          },
+          {
+            "id": 11,
+            "ai": "cy"
+          },
+          {
+            "id": 12,
+            "ai": "cy"
+          },
+          {
+            "id": 13,
+            "ai": "cy"
+          },
+          {
+            "id": 14,
+            "ai": "cy"
+          },
+          {
+            "id": 15,
+            "ai": "cy"
+          },
+          {
+            "id": 16,
+            "ai": "cy"
+          }
+        ],
+        "ada",
+        1,
+        0
+      ],
+      "expect": {
+        "ok": false,
+        "why": "nexus keeps at most 16 sessions open; close one first."
+      },
+      "cite": "src/sync/tab_sessions.cpp:25-26; src/sync/hub.h:247 Limits::sessions = 16"
+    },
+    {
+      "id": "fifteen-open-makes",
+      "args": [
+        [
+          {
+            "id": 1,
+            "ai": "ada"
+          },
+          {
+            "id": 2,
+            "ai": "ada"
+          },
+          {
+            "id": 3,
+            "ai": "ada"
+          },
+          {
+            "id": 4,
+            "ai": "ada"
+          },
+          {
+            "id": 5,
+            "ai": "ada"
+          },
+          {
+            "id": 6,
+            "ai": "ada"
+          },
+          {
+            "id": 7,
+            "ai": "ada"
+          },
+          {
+            "id": 8,
+            "ai": "ada"
+          },
+          {
+            "id": 9,
+            "ai": "ada"
+          },
+          {
+            "id": 10,
+            "ai": "ada"
+          },
+          {
+            "id": 11,
+            "ai": "ada"
+          },
+          {
+            "id": 12,
+            "ai": "ada"
+          },
+          {
+            "id": 13,
+            "ai": "ada"
+          },
+          {
+            "id": 14,
+            "ai": "ada"
+          },
+          {
+            "id": 15,
+            "ai": "ada"
+          }
+        ],
+        "ada",
+        1,
+        0
+      ],
+      "expect": {
+        "ok": true,
+        "mark": 15
+      },
+      "cite": "tests/sync/sync_test.cpp:3203"
+    }
+  ]
+}

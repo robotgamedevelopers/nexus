@@ -1,0 +1,59 @@
+{
+  "row": 33,
+  "what": "The name made from a prompt: its first line with anything on it, trimmed of spaces, tabs and CR, at most 48 characters (UTF-8 sequences, never bytes), cut with U+2026; empty for text with nothing on it.",
+  "drive": {
+    "module": "game/views/sessions.star",
+    "fn": "session_short_name",
+    "args": "[text]"
+  },
+  "cases": [
+    {
+      "id": "first-non-blank-line",
+      "args": [
+        "\n\n  hello world  \nnext"
+      ],
+      "expect": "hello world",
+      "cite": "src/sync/tab_sessions.cpp:65-84"
+    },
+    {
+      "id": "blank-is-empty",
+      "args": [
+        " \n\t "
+      ],
+      "expect": "",
+      "cite": "tests/sync/sync_test.cpp:3346"
+    },
+    {
+      "id": "exactly-48-no-cut",
+      "args": [
+        "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+      ],
+      "expect": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "cite": "src/sync/tab_sessions.cpp:74-80 (kSessionLabelChars = 48, src/sync/tab_sessions.h)"
+    },
+    {
+      "id": "49-cut-with-ellipsis",
+      "args": [
+        "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxy"
+      ],
+      "expect": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx…",
+      "cite": "src/sync/tab_sessions.cpp:80"
+    },
+    {
+      "id": "60-cut",
+      "args": [
+        "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+      ],
+      "expect": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx…",
+      "cite": "tests/sync/sync_test.cpp:3346"
+    },
+    {
+      "id": "utf8-counts-characters",
+      "args": [
+        "éééééééééééééééééééééééééééééééééééééééééééééééééé"
+      ],
+      "expect": "éééééééééééééééééééééééééééééééééééééééééééééééé…",
+      "cite": "src/sync/tab_sessions.cpp:75-78 (continuation bytes 10xxxxxx are not counted)"
+    }
+  ]
+}

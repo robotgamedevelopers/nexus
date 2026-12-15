@@ -1,0 +1,129 @@
+{
+  "row": 33,
+  "what": "The session menu's rows: the AI's live sessions, newest first by id (creation order alone), the shown one marked; none for the primary conversation or a tab with no AI.",
+  "drive": {
+    "module": "game/views/sessions.star",
+    "fn": "session_rows",
+    "args": "[sessions [{id, ai, name}], ai, shown, words {unnamed, opening}]"
+  },
+  "cases": [
+    {
+      "id": "newest-first-shown-marked",
+      "args": [
+        [
+          {
+            "id": 1,
+            "ai": "ada",
+            "name": "Alpha"
+          },
+          {
+            "id": 3,
+            "ai": "ada"
+          },
+          {
+            "id": 2,
+            "ai": "cy",
+            "name": "Other"
+          },
+          {
+            "id": 5,
+            "ai": "ada",
+            "name": "Zeta"
+          }
+        ],
+        "ada",
+        3,
+        {
+          "unnamed": "new session",
+          "opening": "Let's begin"
+        }
+      ],
+      "expect": [
+        {
+          "id": 5,
+          "label": "Zeta",
+          "shown": false
+        },
+        {
+          "id": 3,
+          "label": "new session",
+          "shown": true
+        },
+        {
+          "id": 1,
+          "label": "Alpha",
+          "shown": false
+        }
+      ],
+      "cite": "src/sync/tab_sessions.cpp:105-113; src/sync/tab_sessions.h sessionRows; PR #940"
+    },
+    {
+      "id": "primary-has-none",
+      "args": [
+        [
+          {
+            "id": 1,
+            "ai": "ada",
+            "name": "Alpha"
+          },
+          {
+            "id": 3,
+            "ai": "ada"
+          },
+          {
+            "id": 2,
+            "ai": "cy",
+            "name": "Other"
+          },
+          {
+            "id": 5,
+            "ai": "ada",
+            "name": "Zeta"
+          }
+        ],
+        "@primary",
+        1,
+        {
+          "unnamed": "new session",
+          "opening": "Let's begin"
+        }
+      ],
+      "expect": [],
+      "cite": "src/sync/tab_sessions.cpp:108 (kPrimaryChat = \"@primary\", src/model.h:16)"
+    },
+    {
+      "id": "no-ai-has-none",
+      "args": [
+        [
+          {
+            "id": 1,
+            "ai": "ada",
+            "name": "Alpha"
+          },
+          {
+            "id": 3,
+            "ai": "ada"
+          },
+          {
+            "id": 2,
+            "ai": "cy",
+            "name": "Other"
+          },
+          {
+            "id": 5,
+            "ai": "ada",
+            "name": "Zeta"
+          }
+        ],
+        "",
+        0,
+        {
+          "unnamed": "new session",
+          "opening": "Let's begin"
+        }
+      ],
+      "expect": [],
+      "cite": "src/sync/tab_sessions.cpp:108"
+    }
+  ]
+}
