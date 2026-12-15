@@ -617,11 +617,25 @@ window::WidgetTree arena_to_widget_tree(
     return tree;
 }
 
+constexpr std::uint32_t kMaxSurfaceDimPx = 16384u;
+constexpr std::uint64_t kMaxSurfacePixels = 33554432ull;  // 128 MiB RGBA (supports up to 8K 7680x4320)
+constexpr std::size_t kMaxActiveReserves = 4096u;
+
+bool valid_surface_dims(std::uint32_t width_px, std::uint32_t height_px) noexcept {
+    if (width_px == 0u || height_px == 0u) return false;
+    if (width_px > kMaxSurfaceDimPx || height_px > kMaxSurfaceDimPx) return false;
+    return static_cast<std::uint64_t>(width_px) * static_cast<std::uint64_t>(height_px) <= kMaxSurfacePixels;
+}
+
 void rasterize_rendered_frame(
     const window::RenderedFrame& frame,
     std::uint32_t width_px,
     std::uint32_t height_px,
     std::vector<std::uint8_t>& out_rgba) {
+    if (!valid_surface_dims(width_px, height_px)) {
+        out_rgba.clear();
+        return;
+    }
     const std::size_t total = static_cast<std::size_t>(width_px) * height_px * 4u;
     out_rgba.assign(total, 0);
     // Base dark canvas (#13161B)
@@ -1104,7 +1118,7 @@ std::size_t UnifiedServerEngine::deliver_pending_ended_work_notices() {
 // Callers must not run close() alongside start_driver (or anything that starts a driver: a prompt, a wake): the
 // session manager and its wall wrapper and admin authority have no lock. Called after, a start is refused.
 void UnifiedServerEngine::close() {
-    if (!open_) return;
+    if (!open_ && !store_ && !vault_ && !held_mgr_ && !starlark_ && !starlark_caps_ && !server_sync_) return;
     if (server_sync_) {
         server_sync_->stop();
         server_sync_.reset();
@@ -1133,7 +1147,10 @@ void UnifiedServerEngine::close() {
     }
     if (starlark_caps_) {
         starlark_caps_->set_scrubber(nullptr);
+        starlark_caps_->set_custom_dispatcher(nullptr);
     }
+    starlark_.reset();
+    starlark_caps_.reset();
     if (jobs_audit_) {
         jobs_audit_->set_scrubber(nullptr);
     }
@@ -1153,6 +1170,7 @@ void UnifiedServerEngine::close() {
     stop_sync_channel();
     if (store_) {
         (void)store_->close();
+        store_.reset();
     }
     open_ = false;
 }
@@ -1164,6 +1182,7 @@ Status UnifiedServerEngine::start_sync_channel(sync::ChannelTransport& transport
     server_sync_->set_active_connection(active_sync_conn_id_);
     const auto st = server_sync_->start();
     if (!st.is_ok()) {
+        server_sync_.reset();
         active_sync_conn_id_ = 0;
         return Status{Code::os, 0, "ServerSync::start failed: " + st.message};
     }
@@ -1501,12 +1520,21 @@ bool UnifiedServerEngine::dispatch_starlark_capability(
 
     if (cap == "jobs_reserve_claim") {
         handled = true;
-        std::lock_guard<std::mutex> g(game_mu_);
         const std::string seat = (obj.count("seat") && obj.at("seat").as_string()) ? *obj.at("seat").as_string() : "";
         const std::string card = (obj.count("card_id") && obj.at("card_id").as_string()) ? *obj.at("card_id").as_string() : "";
-        active_reserves_[seat] = card;
-        jobs::OwnedEntry oe;
-        (void)owned_ledger_->declare(seat, "sprint card " + card, "", "sprint release", oe);
+        {
+            std::lock_guard<std::mutex> g(game_mu_);
+            if (active_reserves_.find(seat) == active_reserves_.end() &&
+                active_reserves_.size() >= kMaxActiveReserves) {
+                out_json = "false";
+                return true;
+            }
+            active_reserves_[seat] = card;
+        }
+        if (owned_ledger_) {
+            jobs::OwnedEntry oe;
+            (void)owned_ledger_->declare(seat, "sprint card " + card, "", "sprint release", oe);
+        }
         out_json = "true";
         return true;
     }
@@ -1862,7 +1890,14 @@ UnifiedWindowEngine::UnifiedWindowEngine(EngineConfig cfg)
         static_cast<float>(cfg_.viewport_h) / cfg_.scale);
 }
 
-UnifiedWindowEngine::~UnifiedWindowEngine() = default;
+UnifiedWindowEngine::~UnifiedWindowEngine() {
+    panel_rt_.reset();
+    if (starlark_caps_) {
+        starlark_caps_->set_custom_dispatcher(nullptr);
+    }
+    starlark_.reset();
+    starlark_caps_.reset();
+}
 
 Status UnifiedWindowEngine::open(sync::ChannelTransport* sync_transport) {
     if (open_) return Status{};
@@ -2015,6 +2050,13 @@ Status UnifiedWindowEngine::render_surface_rgba(
     std::uint32_t width_px,
     std::uint32_t height_px,
     std::vector<std::uint8_t>& out_rgba) {
+    if (!open_ || !starlark_) {
+        return Status{Code::invalid, 0, "UnifiedWindowEngine::render_surface_rgba: window engine not open"};
+    }
+    if (!valid_surface_dims(width_px, height_px)) {
+        out_rgba.clear();
+        return Status{Code::invalid, 0, "UnifiedWindowEngine::render_surface_rgba: invalid surface dimensions"};
+    }
     shell_.set_viewport(
         window::FormFactor::Desktop,
         static_cast<float>(width_px) / cfg_.scale,
@@ -2169,6 +2211,9 @@ public:
     Status on_frame_tick(const core::interface::FrameTick& tick) override {
         const std::uint32_t w = tick.width_px > 0 ? tick.width_px : 640u;
         const std::uint32_t h = tick.height_px > 0 ? tick.height_px : 360u;
+        if (!valid_surface_dims(w, h)) {
+            return Status{Code::invalid, 0, "L6WindowHandler::on_frame_tick: invalid surface dimensions"};
+        }
         std::vector<std::uint8_t> rgba;
         if (!surface_mod_.empty()) {
             (void)win_.render_surface_rgba(surface_mod_, surface_fn_, "", tick.frame_number, w, h, rgba);

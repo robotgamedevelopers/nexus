@@ -272,10 +272,10 @@ private:
     bool open_ = false;
     window::WindowShell shell_;
     std::unique_ptr<sync::WindowSync> win_sync_;
-    std::unique_ptr<starlark::CapabilityHost> starlark_caps_;
-    std::unique_ptr<starlark::StarlarkHost> starlark_;
     mutable std::mutex starlark_state_mu_;
     std::string starlark_last_error_;
+    std::unique_ptr<starlark::CapabilityHost> starlark_caps_;
+    std::unique_ptr<starlark::StarlarkHost> starlark_;
     std::unique_ptr<ui_kit::UiPanelRuntime> panel_rt_;
 };
 

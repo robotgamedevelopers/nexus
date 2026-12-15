@@ -149,6 +149,20 @@ int main(int argc, char** argv) {
             cp::Handle h(raw_fd);
             (void)dylib_v1.run(ci::Side::window, h, false, 0, 0);
         });
+        struct ScopedWinTeardown {
+            cp::Handle& core_end;
+            std::thread& thr;
+            cw::DisplayWindow& disp;
+            bool closed = false;
+            void shutdown() {
+                if (closed) return;
+                closed = true;
+                core_end.reset();
+                if (thr.joinable()) thr.join();
+                disp.close();
+            }
+            ~ScopedWinTeardown() { shutdown(); }
+        } win_teardown{core_end_1, win_thread_1, display};
         ci::Session core_sess_1(ci::Role::core);
         ci::Hello hello_1{};
         if (const auto hs = core_sess_1.accept_hello(core_end_1, hello_1); !hs.ok()) return 1;
@@ -252,9 +266,7 @@ int main(int argc, char** argv) {
         std::vector<std::uint8_t> readback;
         if (const auto rbs = display.presenter().readback_presented(rbw, rbh, readback); !rbs.ok()) return 1;
 
-        core_end_1.reset();
-        win_thread_1.join();
-        display.close();
+        win_teardown.shutdown();
 
         std::printf(
             "Nexus.app verify-client ok: backend=apple_cocoa surface=iosurface dylib=%s swap_count=%llu rescue_recovered=1 (%ux%u)\n",
