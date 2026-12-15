@@ -11,6 +11,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -786,6 +787,34 @@ void slice1_aurora_hardening_regressions() {
 
 }  // namespace
 
+
+void open_refuses_corrupt_duplicate_and_max_id() {
+    phase("open_refuses_corrupt_duplicate_and_max_id");
+    auto make_rec = [](held::HeldId id, std::string tok, std::int64_t pid) {
+        held::HeldRecord r;
+        r.id = id; r.core_epoch = 1; r.token = std::move(tok); r.pid = pid;
+        r.kind = "k"; r.argv = {"prog"}; r.state = held::State::exited;
+        r.has_exit_status = true; r.exit_status = ExitStatus{};
+        return r;
+    };
+    {
+        MemoryTable table;
+        table.snap.records.push_back(make_rec(1, "tok1", 100));
+        table.snap.records.push_back(make_rec(std::numeric_limits<held::HeldId>::max(), "tok2", 101));
+        table.snap.next_id = 0;
+        held::Manager mgr;
+        CHECK_REFUSED(mgr.open(&table), Code::too_long);
+    }
+    {
+        MemoryTable table;
+        table.snap.records.push_back(make_rec(7, "tok1", 100));
+        table.snap.records.push_back(make_rec(7, "tok2", 101));
+        table.snap.next_id = 8;
+        held::Manager mgr;
+        CHECK_REFUSED(mgr.open(&table), Code::invalid);
+    }
+}
+
 int main(int argc, char** argv) {
     int ch = children::run(argc, argv);
     if (ch >= 0) return ch;
@@ -890,6 +919,7 @@ int main(int argc, char** argv) {
 #if !defined(_WIN32)
     CHECK(open_descriptors() == before);
 #endif
+    open_refuses_corrupt_duplicate_and_max_id();
     fs::remove_all("work");
     return check::finish("core_held_test");
 }
