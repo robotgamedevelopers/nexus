@@ -1,0 +1,1045 @@
+{
+ "about": "v1's nexus_source, as data (README.md). shared: the 27 cases of tests/driver/tool_cases.json \"source\", which both v1 drivers answer word for word; cases: the rest of v1's behaviour, each answered by v1 itself (generate.py). Each case builds the shared source folder, applies setup, binds the source as binding says (root: the folder; link: a symbolic link to it; gone: a path that is not there; none: no source named), calls nexus_source with arguments, and answers want exactly, or want_shape, or is an error whose text is error exactly or starts with error_starts. schema_excluded: tool.inputSchema refuses these arguments, so through MCP any error passes. within_ms: the answer comes within that long. offered false: tools/list leaves nexus_source out.",
+ "shared": {
+  "corpus": "tests/driver/tool_cases.json",
+  "key": "source",
+  "schema_excluded": [
+   "read more than 2000 lines is refused"
+  ]
+ },
+ "tool": {
+  "name": "nexus_source",
+  "description": "Read the source of the nexus build that is running you: the exact files it was built from. about says which build, version and commit, and where to start; list a directory, read a file (numbered lines), or grep with a regular expression. Paths are relative to the repository root.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "action": {
+     "type": "string",
+     "enum": [
+      "about",
+      "list",
+      "read",
+      "grep"
+     ]
+    },
+    "path": {
+     "type": "string",
+     "maxLength": 4096,
+     "description": "A file or directory relative to the repository root; empty for the root"
+    },
+    "offset": {
+     "type": "integer",
+     "minimum": 1,
+     "description": "read: the first line, from 1 (default 1)"
+    },
+    "limit": {
+     "type": "integer",
+     "minimum": 1,
+     "maximum": 2000,
+     "description": "read: how many lines (default 400, at most 2000)"
+    },
+    "pattern": {
+     "type": "string",
+     "minLength": 1,
+     "maxLength": 4096,
+     "description": "grep: the regular expression to search each line for"
+    }
+   },
+   "required": [
+    "action"
+   ],
+   "additionalProperties": false
+  },
+  "cites": [
+   "drivers/rpc/nexus_rpc/tools.json:996-1039"
+  ]
+ },
+ "default_grep_timeout_ms": 2000,
+ "cases": [
+  {
+   "name": "an unknown action is refused, naming the four",
+   "from": "house_tool.py (same wording as house.ts)",
+   "cites": [
+    "drivers/claude/src/house.ts:323-324",
+    "drivers/rpc/nexus_rpc/house_tool.py:259"
+   ],
+   "binding": {
+    "source": "root",
+    "build": "3f2a1b9c",
+    "version": "0.2.17"
+   },
+   "arguments": {
+    "action": "delete"
+   },
+   "schema_excluded": true,
+   "error": "Unknown action \"delete\": use about, list, read or grep."
+  },
+  {
+   "name": "no action at all is refused as the empty action",
+   "from": "house_tool.py (same wording as house.ts)",
+   "cites": [
+    "drivers/claude/src/house.ts:304,323-324",
+    "drivers/rpc/nexus_rpc/house_tool.py:240,259"
+   ],
+   "binding": {
+    "source": "root",
+    "build": "3f2a1b9c",
+    "version": "0.2.17"
+   },
+   "arguments": {},
+   "schema_excluded": true,
+   "error": "Unknown action \"\": use about, list, read or grep."
+  },
+  {
+   "name": "a path that is not text is refused",
+   "from": "house_tool.py (same wording as house.ts)",
+   "cites": [
+    "drivers/claude/src/house.ts:306-307",
+    "drivers/rpc/nexus_rpc/house_tool.py:243-244"
+   ],
+   "binding": {
+    "source": "root",
+    "build": "3f2a1b9c",
+    "version": "0.2.17"
+   },
+   "arguments": {
+    "action": "list",
+    "path": 3
+   },
+   "schema_excluded": true,
+   "error": "path is text, relative to the repository root."
+  },
+  {
+   "name": "offset 0 is refused",
+   "from": "house_tool.py (same wording as house.ts)",
+   "cites": [
+    "drivers/claude/src/house.ts:312-315,291-293",
+    "drivers/rpc/nexus_rpc/house_tool.py:250-252"
+   ],
+   "binding": {
+    "source": "root",
+    "build": "3f2a1b9c",
+    "version": "0.2.17"
+   },
+   "arguments": {
+    "action": "read",
+    "path": "src/turn.cpp",
+    "offset": 0
+   },
+   "schema_excluded": true,
+   "error": "offset and limit are whole numbers from 1."
+  },
+  {
+   "name": "limit 0 is refused",
+   "from": "house_tool.py (same wording as house.ts)",
+   "cites": [
+    "drivers/claude/src/house.ts:312-315",
+    "drivers/rpc/nexus_rpc/house_tool.py:250-252"
+   ],
+   "binding": {
+    "source": "root",
+    "build": "3f2a1b9c",
+    "version": "0.2.17"
+   },
+   "arguments": {
+    "action": "read",
+    "path": "src/turn.cpp",
+    "limit": 0
+   },
+   "schema_excluded": true,
+   "error": "offset and limit are whole numbers from 1."
+  },
+  {
+   "name": "an offset given as text is refused",
+   "from": "house_tool.py (same wording as house.ts)",
+   "cites": [
+    "drivers/claude/src/house.ts:312-315",
+    "drivers/rpc/nexus_rpc/house_tool.py:250-252"
+   ],
+   "binding": {
+    "source": "root",
+    "build": "3f2a1b9c",
+    "version": "0.2.17"
+   },
+   "arguments": {
+    "action": "read",
+    "path": "src/turn.cpp",
+    "offset": "2"
+   },
+   "schema_excluded": true,
+   "error": "offset and limit are whole numbers from 1."
+  },
+  {
+   "name": "a fractional limit is refused",
+   "from": "house_tool.py (same wording as house.ts)",
+   "cites": [
+    "drivers/claude/src/house.ts:312-315",
+    "drivers/rpc/nexus_rpc/house_tool.py:250-252"
+   ],
+   "binding": {
+    "source": "root",
+    "build": "3f2a1b9c",
+    "version": "0.2.17"
+   },
+   "arguments": {
+    "action": "read",
+    "path": "src/turn.cpp",
+    "limit": 1.5
+   },
+   "schema_excluded": true,
+   "error": "offset and limit are whole numbers from 1."
+  },
+  {
+   "name": "a pattern that is not text is refused",
+   "from": "house_tool.py (same wording as house.ts)",
+   "cites": [
+    "drivers/claude/src/house.ts:318-320",
+    "drivers/rpc/nexus_rpc/house_tool.py:254-256"
+   ],
+   "binding": {
+    "source": "root",
+    "build": "3f2a1b9c",
+    "version": "0.2.17"
+   },
+   "arguments": {
+    "action": "grep",
+    "pattern": 7
+   },
+   "schema_excluded": true,
+   "error": "grep needs a pattern (a regular expression)."
+  },
+  {
+   "name": "an empty pattern is refused",
+   "from": "house_tool.py (same wording as house.ts)",
+   "cites": [
+    "drivers/claude/src/house.ts:214",
+    "drivers/rpc/nexus_rpc/house_tool.py:192-193"
+   ],
+   "binding": {
+    "source": "root",
+    "build": "3f2a1b9c",
+    "version": "0.2.17"
+   },
+   "arguments": {
+    "action": "grep",
+    "pattern": ""
+   },
+   "schema_excluded": true,
+   "error": "grep needs a pattern (a regular expression)."
+  },
+  {
+   "name": "about without a build from the server says unknown",
+   "from": "house_tool.py (same wording as house.ts)",
+   "cites": [
+    "drivers/claude/src/house.ts:131",
+    "drivers/rpc/nexus_rpc/house_tool.py:122"
+   ],
+   "binding": {
+    "source": "root",
+    "version": "0.2.17"
+   },
+   "arguments": {
+    "action": "about"
+   },
+   "want": "build: unknown\nversion: 0.2.17\ncommit: 0123456789abcdef0123456789abcdef01234567\nchanges: none\nfiles: 5\nStart at docs/the-code-that-runs-you.md"
+  },
+  {
+   "name": "about takes the version from NEXUS-SOURCE when the server names none",
+   "from": "house_tool.py (same wording as house.ts)",
+   "cites": [
+    "drivers/claude/src/house.ts:122-132",
+    "drivers/rpc/nexus_rpc/house_tool.py:110-126"
+   ],
+   "setup": [
+    {
+     "write": "NEXUS-SOURCE",
+     "text": "nexus-source 1\ncommit abcdefabcdefabcdefabcdefabcdefabcdefabcd\nchanges 2 files\nversion 9.9.9\nversion 1.1.1\nfiles 7\n"
+    }
+   ],
+   "binding": {
+    "source": "root",
+    "build": "77aa88bb"
+   },
+   "arguments": {
+    "action": "about"
+   },
+   "want": "build: 77aa88bb\nversion: 9.9.9\ncommit: abcdefabcdefabcdefabcdefabcdefabcdefabcd\nchanges: 2 files\nfiles: 7\nStart at docs/the-code-that-runs-you.md"
+  },
+  {
+   "name": "the server's version wins over NEXUS-SOURCE's",
+   "from": "house_tool.py (same wording as house.ts)",
+   "cites": [
+    "drivers/claude/src/house.ts:132",
+    "drivers/rpc/nexus_rpc/house_tool.py:123"
+   ],
+   "setup": [
+    {
+     "write": "NEXUS-SOURCE",
+     "text": "version 9.9.9\n"
+    }
+   ],
+   "binding": {
+    "source": "root",
+    "build": "3f2a1b9c",
+    "version": "0.2.17"
+   },
+   "arguments": {
+    "action": "about"
+   },
+   "want": "build: 3f2a1b9c\nversion: 0.2.17\ncommit: unknown\nchanges: unknown\nfiles: unknown\nStart at docs/the-code-that-runs-you.md"
+  },
+  {
+   "name": "about says unknown for each field NEXUS-SOURCE lacks",
+   "from": "house_tool.py (same wording as house.ts)",
+   "cites": [
+    "drivers/claude/src/house.ts:133-136",
+    "drivers/rpc/nexus_rpc/house_tool.py:124-126"
+   ],
+   "setup": [
+    {
+     "write": "NEXUS-SOURCE",
+     "text": "nexus-source 1\nother thing\n"
+    }
+   ],
+   "binding": {
+    "source": "root"
+   },
+   "arguments": {
+    "action": "about"
+   },
+   "want": "build: unknown\nversion: unknown\ncommit: unknown\nchanges: unknown\nfiles: unknown\nStart at docs/the-code-that-runs-you.md"
+  },
+  {
+   "name": "about without NEXUS-SOURCE is refused",
+   "from": "house_tool.py (same wording as house.ts)",
+   "cites": [
+    "drivers/claude/src/house.ts:118-122",
+    "drivers/rpc/nexus_rpc/house_tool.py:110-119"
+   ],
+   "setup": [
+    {
+     "unlink": "NEXUS-SOURCE"
+    }
+   ],
+   "binding": {
+    "source": "root",
+    "build": "3f2a1b9c",
+    "version": "0.2.17"
+   },
+   "arguments": {
+    "action": "about"
+   },
+   "error": "The source has no NEXUS-SOURCE file, so it cannot say which commit it was built from."
+  },
+  {
+   "name": "a source folder reached through a link is served",
+   "from": "house_tool.py (same wording as house.ts)",
+   "cites": [
+    "drivers/claude/src/house.ts:300-301",
+    "drivers/rpc/nexus_rpc/house_tool.py:235-236"
+   ],
+   "binding": {
+    "source": "link",
+    "build": "3f2a1b9c",
+    "version": "0.2.17"
+   },
+   "arguments": {
+    "action": "list",
+    "path": "src"
+   },
+   "want": "big.txt\nturn.cpp\nwide.txt"
+  },
+  {
+   "name": "a source folder that is gone is refused",
+   "from": "house_tool.py (same wording as house.ts)",
+   "cites": [
+    "drivers/claude/src/house.ts:302-304",
+    "drivers/rpc/nexus_rpc/house_tool.py:237-239"
+   ],
+   "binding": {
+    "source": "gone",
+    "build": "3f2a1b9c",
+    "version": "0.2.17"
+   },
+   "arguments": {
+    "action": "list"
+   },
+   "error": "The source folder of the build serving you is gone; the server may have moved on to another build."
+  },
+  {
+   "name": "an empty directory says so",
+   "from": "house_tool.py (same wording as house.ts)",
+   "cites": [
+    "drivers/claude/src/house.ts:154",
+    "drivers/rpc/nexus_rpc/house_tool.py:142"
+   ],
+   "setup": [
+    {
+     "mkdir": "empty"
+    }
+   ],
+   "binding": {
+    "source": "root",
+    "build": "3f2a1b9c",
+    "version": "0.2.17"
+   },
+   "arguments": {
+    "action": "list",
+    "path": "empty"
+   },
+   "want": "(empty directory)"
+  },
+  {
+   "name": "list sorts by bytes: capitals first, directories marked",
+   "from": "house_tool.py (same wording as house.ts)",
+   "cites": [
+    "drivers/claude/src/house.ts:144-152",
+    "drivers/rpc/nexus_rpc/house_tool.py:135-140"
+   ],
+   "setup": [
+    {
+     "mkdir": "mix/b"
+    },
+    {
+     "write": "mix/Z.txt",
+     "text": "z\n"
+    },
+    {
+     "write": "mix/a.txt",
+     "text": "a\n"
+    },
+    {
+     "write": "mix/_u",
+     "text": ""
+    }
+   ],
+   "binding": {
+    "source": "root",
+    "build": "3f2a1b9c",
+    "version": "0.2.17"
+   },
+   "arguments": {
+    "action": "list",
+    "path": "mix"
+   },
+   "want": "Z.txt\n_u\na.txt\nb/"
+  },
+  {
+   "name": "list a link to a file inside is refused as a file, by its real path",
+   "from": "house_tool.py (same wording as house.ts)",
+   "cites": [
+    "drivers/claude/src/house.ts:141-142",
+    "drivers/rpc/nexus_rpc/house_tool.py:130-132"
+   ],
+   "binding": {
+    "source": "root",
+    "build": "3f2a1b9c",
+    "version": "0.2.17"
+   },
+   "arguments": {
+    "action": "list",
+    "path": "docs/here"
+   },
+   "error": "\"src/turn.cpp\" is a file; read it with action read."
+  },
+  {
+   "name": "an empty file says so",
+   "from": "house_tool.py (same wording as house.ts)",
+   "cites": [
+    "drivers/claude/src/house.ts:165",
+    "drivers/rpc/nexus_rpc/house_tool.py:158-159"
+   ],
+   "setup": [
+    {
+     "write": "src/empty.txt",
+     "text": ""
+    }
+   ],
+   "binding": {
+    "source": "root",
+    "build": "3f2a1b9c",
+    "version": "0.2.17"
+   },
+   "arguments": {
+    "action": "read",
+    "path": "src/empty.txt"
+   },
+   "want": "(empty file)"
+  },
+  {
+   "name": "read limit 2000 exactly is allowed",
+   "from": "house_tool.py (same wording as house.ts)",
+   "cites": [
+    "drivers/claude/src/house.ts:159",
+    "drivers/rpc/nexus_rpc/house_tool.py:148-149"
+   ],
+   "binding": {
+    "source": "root",
+    "build": "3f2a1b9c",
+    "version": "0.2.17"
+   },
+   "arguments": {
+    "action": "read",
+    "path": "src/turn.cpp",
+    "limit": 2000
+   },
+   "want": "     1\t// One turn of an AI.\n     2\tint turn = 0;\n     3\t\n     4\tvoid next() {\n     5\t    turn += 1;\n     6\t}"
+  },
+  {
+   "name": "read the last line alone has no footer",
+   "from": "house_tool.py (same wording as house.ts)",
+   "cites": [
+    "drivers/claude/src/house.ts:177",
+    "drivers/rpc/nexus_rpc/house_tool.py:172-173"
+   ],
+   "binding": {
+    "source": "root",
+    "build": "3f2a1b9c",
+    "version": "0.2.17"
+   },
+   "arguments": {
+    "action": "read",
+    "path": "src/turn.cpp",
+    "offset": 6,
+    "limit": 1
+   },
+   "want": "     6\t}"
+  },
+  {
+   "name": "offset one past the last line is refused",
+   "from": "house_tool.py (same wording as house.ts)",
+   "cites": [
+    "drivers/claude/src/house.ts:166",
+    "drivers/rpc/nexus_rpc/house_tool.py:161"
+   ],
+   "binding": {
+    "source": "root",
+    "build": "3f2a1b9c",
+    "version": "0.2.17"
+   },
+   "arguments": {
+    "action": "read",
+    "path": "src/turn.cpp",
+    "offset": 7
+   },
+   "error": "\"src/turn.cpp\" has 6 lines; offset 7 is past its end."
+  },
+  {
+   "name": "read through a link names the real file in a refusal",
+   "from": "house_tool.py (same wording as house.ts)",
+   "cites": [
+    "drivers/claude/src/house.ts:98,166",
+    "drivers/rpc/nexus_rpc/house_tool.py:94,161"
+   ],
+   "binding": {
+    "source": "root",
+    "build": "3f2a1b9c",
+    "version": "0.2.17"
+   },
+   "arguments": {
+    "action": "read",
+    "path": "docs/here",
+    "offset": 9
+   },
+   "error": "\"src/turn.cpp\" has 6 lines; offset 9 is past its end."
+  },
+  {
+   "name": "read defaults to 400 lines",
+   "from": "house_tool.py (same wording as house.ts)",
+   "cites": [
+    "drivers/claude/src/house.ts:34,312",
+    "drivers/rpc/nexus_rpc/house_tool.py:250"
+   ],
+   "setup": [
+    {
+     "write": "src/four-hundred-one.txt",
+     "unit": "line\n",
+     "count": 401
+    }
+   ],
+   "binding": {
+    "source": "root",
+    "build": "3f2a1b9c",
+    "version": "0.2.17"
+   },
+   "arguments": {
+    "action": "read",
+    "path": "src/four-hundred-one.txt"
+   },
+   "want": "     1\tline\n     2\tline\n     3\tline\n     4\tline\n     5\tline\n     6\tline\n     7\tline\n     8\tline\n     9\tline\n    10\tline\n    11\tline\n    12\tline\n    13\tline\n    14\tline\n    15\tline\n    16\tline\n    17\tline\n    18\tline\n    19\tline\n    20\tline\n    21\tline\n    22\tline\n    23\tline\n    24\tline\n    25\tline\n    26\tline\n    27\tline\n    28\tline\n    29\tline\n    30\tline\n    31\tline\n    32\tline\n    33\tline\n    34\tline\n    35\tline\n    36\tline\n    37\tline\n    38\tline\n    39\tline\n    40\tline\n    41\tline\n    42\tline\n    43\tline\n    44\tline\n    45\tline\n    46\tline\n    47\tline\n    48\tline\n    49\tline\n    50\tline\n    51\tline\n    52\tline\n    53\tline\n    54\tline\n    55\tline\n    56\tline\n    57\tline\n    58\tline\n    59\tline\n    60\tline\n    61\tline\n    62\tline\n    63\tline\n    64\tline\n    65\tline\n    66\tline\n    67\tline\n    68\tline\n    69\tline\n    70\tline\n    71\tline\n    72\tline\n    73\tline\n    74\tline\n    75\tline\n    76\tline\n    77\tline\n    78\tline\n    79\tline\n    80\tline\n    81\tline\n    82\tline\n    83\tline\n    84\tline\n    85\tline\n    86\tline\n    87\tline\n    88\tline\n    89\tline\n    90\tline\n    91\tline\n    92\tline\n    93\tline\n    94\tline\n    95\tline\n    96\tline\n    97\tline\n    98\tline\n    99\tline\n   100\tline\n   101\tline\n   102\tline\n   103\tline\n   104\tline\n   105\tline\n   106\tline\n   107\tline\n   108\tline\n   109\tline\n   110\tline\n   111\tline\n   112\tline\n   113\tline\n   114\tline\n   115\tline\n   116\tline\n   117\tline\n   118\tline\n   119\tline\n   120\tline\n   121\tline\n   122\tline\n   123\tline\n   124\tline\n   125\tline\n   126\tline\n   127\tline\n   128\tline\n   129\tline\n   130\tline\n   131\tline\n   132\tline\n   133\tline\n   134\tline\n   135\tline\n   136\tline\n   137\tline\n   138\tline\n   139\tline\n   140\tline\n   141\tline\n   142\tline\n   143\tline\n   144\tline\n   145\tline\n   146\tline\n   147\tline\n   148\tline\n   149\tline\n   150\tline\n   151\tline\n   152\tline\n   153\tline\n   154\tline\n   155\tline\n   156\tline\n   157\tline\n   158\tline\n   159\tline\n   160\tline\n   161\tline\n   162\tline\n   163\tline\n   164\tline\n   165\tline\n   166\tline\n   167\tline\n   168\tline\n   169\tline\n   170\tline\n   171\tline\n   172\tline\n   173\tline\n   174\tline\n   175\tline\n   176\tline\n   177\tline\n   178\tline\n   179\tline\n   180\tline\n   181\tline\n   182\tline\n   183\tline\n   184\tline\n   185\tline\n   186\tline\n   187\tline\n   188\tline\n   189\tline\n   190\tline\n   191\tline\n   192\tline\n   193\tline\n   194\tline\n   195\tline\n   196\tline\n   197\tline\n   198\tline\n   199\tline\n   200\tline\n   201\tline\n   202\tline\n   203\tline\n   204\tline\n   205\tline\n   206\tline\n   207\tline\n   208\tline\n   209\tline\n   210\tline\n   211\tline\n   212\tline\n   213\tline\n   214\tline\n   215\tline\n   216\tline\n   217\tline\n   218\tline\n   219\tline\n   220\tline\n   221\tline\n   222\tline\n   223\tline\n   224\tline\n   225\tline\n   226\tline\n   227\tline\n   228\tline\n   229\tline\n   230\tline\n   231\tline\n   232\tline\n   233\tline\n   234\tline\n   235\tline\n   236\tline\n   237\tline\n   238\tline\n   239\tline\n   240\tline\n   241\tline\n   242\tline\n   243\tline\n   244\tline\n   245\tline\n   246\tline\n   247\tline\n   248\tline\n   249\tline\n   250\tline\n   251\tline\n   252\tline\n   253\tline\n   254\tline\n   255\tline\n   256\tline\n   257\tline\n   258\tline\n   259\tline\n   260\tline\n   261\tline\n   262\tline\n   263\tline\n   264\tline\n   265\tline\n   266\tline\n   267\tline\n   268\tline\n   269\tline\n   270\tline\n   271\tline\n   272\tline\n   273\tline\n   274\tline\n   275\tline\n   276\tline\n   277\tline\n   278\tline\n   279\tline\n   280\tline\n   281\tline\n   282\tline\n   283\tline\n   284\tline\n   285\tline\n   286\tline\n   287\tline\n   288\tline\n   289\tline\n   290\tline\n   291\tline\n   292\tline\n   293\tline\n   294\tline\n   295\tline\n   296\tline\n   297\tline\n   298\tline\n   299\tline\n   300\tline\n   301\tline\n   302\tline\n   303\tline\n   304\tline\n   305\tline\n   306\tline\n   307\tline\n   308\tline\n   309\tline\n   310\tline\n   311\tline\n   312\tline\n   313\tline\n   314\tline\n   315\tline\n   316\tline\n   317\tline\n   318\tline\n   319\tline\n   320\tline\n   321\tline\n   322\tline\n   323\tline\n   324\tline\n   325\tline\n   326\tline\n   327\tline\n   328\tline\n   329\tline\n   330\tline\n   331\tline\n   332\tline\n   333\tline\n   334\tline\n   335\tline\n   336\tline\n   337\tline\n   338\tline\n   339\tline\n   340\tline\n   341\tline\n   342\tline\n   343\tline\n   344\tline\n   345\tline\n   346\tline\n   347\tline\n   348\tline\n   349\tline\n   350\tline\n   351\tline\n   352\tline\n   353\tline\n   354\tline\n   355\tline\n   356\tline\n   357\tline\n   358\tline\n   359\tline\n   360\tline\n   361\tline\n   362\tline\n   363\tline\n   364\tline\n   365\tline\n   366\tline\n   367\tline\n   368\tline\n   369\tline\n   370\tline\n   371\tline\n   372\tline\n   373\tline\n   374\tline\n   375\tline\n   376\tline\n   377\tline\n   378\tline\n   379\tline\n   380\tline\n   381\tline\n   382\tline\n   383\tline\n   384\tline\n   385\tline\n   386\tline\n   387\tline\n   388\tline\n   389\tline\n   390\tline\n   391\tline\n   392\tline\n   393\tline\n   394\tline\n   395\tline\n   396\tline\n   397\tline\n   398\tline\n   399\tline\n   400\tline\n(lines 1-400 of 401; read on with offset 401)"
+  },
+  {
+   "name": "read is not bounded by the grep size limit",
+   "from": "house_tool.py (same wording as house.ts)",
+   "cites": [
+    "drivers/claude/src/house.ts:157-178",
+    "drivers/rpc/nexus_rpc/house_tool.py:147-173"
+   ],
+   "binding": {
+    "source": "root",
+    "build": "3f2a1b9c",
+    "version": "0.2.17"
+   },
+   "arguments": {
+    "action": "read",
+    "path": "src/big.txt"
+   },
+   "want": "     1\tturn\n     2\tturn\n     3\tturn\n     4\tturn\n     5\tturn\n     6\tturn\n     7\tturn\n     8\tturn\n     9\tturn\n    10\tturn\n    11\tturn\n    12\tturn\n    13\tturn\n    14\tturn\n    15\tturn\n    16\tturn\n    17\tturn\n    18\tturn\n    19\tturn\n    20\tturn\n    21\tturn\n    22\tturn\n    23\tturn\n    24\tturn\n    25\tturn\n    26\tturn\n    27\tturn\n    28\tturn\n    29\tturn\n    30\tturn\n    31\tturn\n    32\tturn\n    33\tturn\n    34\tturn\n    35\tturn\n    36\tturn\n    37\tturn\n    38\tturn\n    39\tturn\n    40\tturn\n    41\tturn\n    42\tturn\n    43\tturn\n    44\tturn\n    45\tturn\n    46\tturn\n    47\tturn\n    48\tturn\n    49\tturn\n    50\tturn\n    51\tturn\n    52\tturn\n    53\tturn\n    54\tturn\n    55\tturn\n    56\tturn\n    57\tturn\n    58\tturn\n    59\tturn\n    60\tturn\n    61\tturn\n    62\tturn\n    63\tturn\n    64\tturn\n    65\tturn\n    66\tturn\n    67\tturn\n    68\tturn\n    69\tturn\n    70\tturn\n    71\tturn\n    72\tturn\n    73\tturn\n    74\tturn\n    75\tturn\n    76\tturn\n    77\tturn\n    78\tturn\n    79\tturn\n    80\tturn\n    81\tturn\n    82\tturn\n    83\tturn\n    84\tturn\n    85\tturn\n    86\tturn\n    87\tturn\n    88\tturn\n    89\tturn\n    90\tturn\n    91\tturn\n    92\tturn\n    93\tturn\n    94\tturn\n    95\tturn\n    96\tturn\n    97\tturn\n    98\tturn\n    99\tturn\n   100\tturn\n   101\tturn\n   102\tturn\n   103\tturn\n   104\tturn\n   105\tturn\n   106\tturn\n   107\tturn\n   108\tturn\n   109\tturn\n   110\tturn\n   111\tturn\n   112\tturn\n   113\tturn\n   114\tturn\n   115\tturn\n   116\tturn\n   117\tturn\n   118\tturn\n   119\tturn\n   120\tturn\n   121\tturn\n   122\tturn\n   123\tturn\n   124\tturn\n   125\tturn\n   126\tturn\n   127\tturn\n   128\tturn\n   129\tturn\n   130\tturn\n   131\tturn\n   132\tturn\n   133\tturn\n   134\tturn\n   135\tturn\n   136\tturn\n   137\tturn\n   138\tturn\n   139\tturn\n   140\tturn\n   141\tturn\n   142\tturn\n   143\tturn\n   144\tturn\n   145\tturn\n   146\tturn\n   147\tturn\n   148\tturn\n   149\tturn\n   150\tturn\n   151\tturn\n   152\tturn\n   153\tturn\n   154\tturn\n   155\tturn\n   156\tturn\n   157\tturn\n   158\tturn\n   159\tturn\n   160\tturn\n   161\tturn\n   162\tturn\n   163\tturn\n   164\tturn\n   165\tturn\n   166\tturn\n   167\tturn\n   168\tturn\n   169\tturn\n   170\tturn\n   171\tturn\n   172\tturn\n   173\tturn\n   174\tturn\n   175\tturn\n   176\tturn\n   177\tturn\n   178\tturn\n   179\tturn\n   180\tturn\n   181\tturn\n   182\tturn\n   183\tturn\n   184\tturn\n   185\tturn\n   186\tturn\n   187\tturn\n   188\tturn\n   189\tturn\n   190\tturn\n   191\tturn\n   192\tturn\n   193\tturn\n   194\tturn\n   195\tturn\n   196\tturn\n   197\tturn\n   198\tturn\n   199\tturn\n   200\tturn\n   201\tturn\n   202\tturn\n   203\tturn\n   204\tturn\n   205\tturn\n   206\tturn\n   207\tturn\n   208\tturn\n   209\tturn\n   210\tturn\n   211\tturn\n   212\tturn\n   213\tturn\n   214\tturn\n   215\tturn\n   216\tturn\n   217\tturn\n   218\tturn\n   219\tturn\n   220\tturn\n   221\tturn\n   222\tturn\n   223\tturn\n   224\tturn\n   225\tturn\n   226\tturn\n   227\tturn\n   228\tturn\n   229\tturn\n   230\tturn\n   231\tturn\n   232\tturn\n   233\tturn\n   234\tturn\n   235\tturn\n   236\tturn\n   237\tturn\n   238\tturn\n   239\tturn\n   240\tturn\n   241\tturn\n   242\tturn\n   243\tturn\n   244\tturn\n   245\tturn\n   246\tturn\n   247\tturn\n   248\tturn\n   249\tturn\n   250\tturn\n   251\tturn\n   252\tturn\n   253\tturn\n   254\tturn\n   255\tturn\n   256\tturn\n   257\tturn\n   258\tturn\n   259\tturn\n   260\tturn\n   261\tturn\n   262\tturn\n   263\tturn\n   264\tturn\n   265\tturn\n   266\tturn\n   267\tturn\n   268\tturn\n   269\tturn\n   270\tturn\n   271\tturn\n   272\tturn\n   273\tturn\n   274\tturn\n   275\tturn\n   276\tturn\n   277\tturn\n   278\tturn\n   279\tturn\n   280\tturn\n   281\tturn\n   282\tturn\n   283\tturn\n   284\tturn\n   285\tturn\n   286\tturn\n   287\tturn\n   288\tturn\n   289\tturn\n   290\tturn\n   291\tturn\n   292\tturn\n   293\tturn\n   294\tturn\n   295\tturn\n   296\tturn\n   297\tturn\n   298\tturn\n   299\tturn\n   300\tturn\n   301\tturn\n   302\tturn\n   303\tturn\n   304\tturn\n   305\tturn\n   306\tturn\n   307\tturn\n   308\tturn\n   309\tturn\n   310\tturn\n   311\tturn\n   312\tturn\n   313\tturn\n   314\tturn\n   315\tturn\n   316\tturn\n   317\tturn\n   318\tturn\n   319\tturn\n   320\tturn\n   321\tturn\n   322\tturn\n   323\tturn\n   324\tturn\n   325\tturn\n   326\tturn\n   327\tturn\n   328\tturn\n   329\tturn\n   330\tturn\n   331\tturn\n   332\tturn\n   333\tturn\n   334\tturn\n   335\tturn\n   336\tturn\n   337\tturn\n   338\tturn\n   339\tturn\n   340\tturn\n   341\tturn\n   342\tturn\n   343\tturn\n   344\tturn\n   345\tturn\n   346\tturn\n   347\tturn\n   348\tturn\n   349\tturn\n   350\tturn\n   351\tturn\n   352\tturn\n   353\tturn\n   354\tturn\n   355\tturn\n   356\tturn\n   357\tturn\n   358\tturn\n   359\tturn\n   360\tturn\n   361\tturn\n   362\tturn\n   363\tturn\n   364\tturn\n   365\tturn\n   366\tturn\n   367\tturn\n   368\tturn\n   369\tturn\n   370\tturn\n   371\tturn\n   372\tturn\n   373\tturn\n   374\tturn\n   375\tturn\n   376\tturn\n   377\tturn\n   378\tturn\n   379\tturn\n   380\tturn\n   381\tturn\n   382\tturn\n   383\tturn\n   384\tturn\n   385\tturn\n   386\tturn\n   387\tturn\n   388\tturn\n   389\tturn\n   390\tturn\n   391\tturn\n   392\tturn\n   393\tturn\n   394\tturn\n   395\tturn\n   396\tturn\n   397\tturn\n   398\tturn\n   399\tturn\n   400\tturn\n(lines 1-400 of 838862; read on with offset 401)"
+  },
+  {
+   "name": "a CR before LF is dropped and a missing final newline still ends a line",
+   "from": "house_tool.py (same wording as house.ts)",
+   "cites": [
+    "drivers/claude/src/house.ts:106-111",
+    "drivers/rpc/nexus_rpc/house_tool.py:101-108"
+   ],
+   "setup": [
+    {
+     "write": "src/crlf.txt",
+     "text": "one\r\ntwo\r\nthree"
+    }
+   ],
+   "binding": {
+    "source": "root",
+    "build": "3f2a1b9c",
+    "version": "0.2.17"
+   },
+   "arguments": {
+    "action": "read",
+    "path": "src/crlf.txt"
+   },
+   "want": "     1\tone\n     2\ttwo\n     3\tthree"
+  },
+  {
+   "name": "bytes that are not UTF-8 read as U+FFFD",
+   "from": "house_tool.py (same wording as house.ts)",
+   "cites": [
+    "drivers/claude/src/house.ts:107",
+    "drivers/rpc/nexus_rpc/house_tool.py:103"
+   ],
+   "setup": [
+    {
+     "write": "src/latin1.txt",
+     "hex": "636166e90a"
+    }
+   ],
+   "binding": {
+    "source": "root",
+    "build": "3f2a1b9c",
+    "version": "0.2.17"
+   },
+   "arguments": {
+    "action": "read",
+    "path": "src/latin1.txt"
+   },
+   "want": "     1\tcaf�"
+  },
+  {
+   "name": "read stops before 1 MiB of output and says how to read on",
+   "from": "house_tool.py (same wording as house.ts)",
+   "cites": [
+    "drivers/claude/src/house.ts:36,168-177",
+    "drivers/rpc/nexus_rpc/house_tool.py:162-173"
+   ],
+   "setup": [
+    {
+     "write": "src/long.txt",
+     "unit": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy\n",
+     "count": 1999
+    }
+   ],
+   "binding": {
+    "source": "root",
+    "build": "3f2a1b9c",
+    "version": "0.2.17"
+   },
+   "arguments": {
+    "action": "read",
+    "path": "src/long.txt",
+    "limit": 2000
+   },
+   "want_shape": {
+    "lines": 1041,
+    "bytes": 1048368,
+    "head": "     1\tyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy",
+    "tail": "(lines 1-1040 of 1999; read on with offset 1041)"
+   }
+  },
+  {
+   "name": "a single line over 1 MiB is refused",
+   "from": "house_tool.py (same wording as house.ts)",
+   "cites": [
+    "drivers/claude/src/house.ts:176",
+    "drivers/rpc/nexus_rpc/house_tool.py:170-171"
+   ],
+   "setup": [
+    {
+     "write": "src/huge-line.txt",
+     "unit": "x",
+     "count": 1048576,
+     "tail": "\n"
+    }
+   ],
+   "binding": {
+    "source": "root",
+    "build": "3f2a1b9c",
+    "version": "0.2.17"
+   },
+   "arguments": {
+    "action": "read",
+    "path": "src/huge-line.txt"
+   },
+   "error": "Line 1 of \"src/huge-line.txt\" is longer than 1 MiB; grep for what you need in it."
+  },
+  {
+   "name": "a NUL past the first 8192 bytes is not binary",
+   "from": "house_tool.py (same wording as house.ts)",
+   "cites": [
+    "drivers/claude/src/house.ts:45,101-103",
+    "drivers/rpc/nexus_rpc/house_tool.py:41,97-98,155-156"
+   ],
+   "setup": [
+    {
+     "write": "src/late-nul.txt",
+     "text": "first\n",
+     "unit": "a",
+     "count": 8192,
+     "tail": "\u0000\n"
+    }
+   ],
+   "binding": {
+    "source": "root",
+    "build": "3f2a1b9c",
+    "version": "0.2.17"
+   },
+   "arguments": {
+    "action": "read",
+    "path": "src/late-nul.txt",
+    "limit": 1
+   },
+   "want": "     1\tfirst\n(lines 1-1 of 2; read on with offset 2)"
+  },
+  {
+   "name": "grep stops at 200 matches",
+   "from": "house_tool.py (same wording as house.ts)",
+   "cites": [
+    "drivers/claude/src/house.ts:37,259-268",
+    "drivers/rpc/nexus_rpc/house_tool.py:214-221"
+   ],
+   "setup": [
+    {
+     "many": "many",
+     "count": 250,
+     "text": "hit\n"
+    }
+   ],
+   "binding": {
+    "source": "root",
+    "build": "3f2a1b9c",
+    "version": "0.2.17"
+   },
+   "arguments": {
+    "action": "grep",
+    "pattern": "hit",
+    "path": "many"
+   },
+   "want": "many/f000.txt:1: hit\nmany/f001.txt:1: hit\nmany/f002.txt:1: hit\nmany/f003.txt:1: hit\nmany/f004.txt:1: hit\nmany/f005.txt:1: hit\nmany/f006.txt:1: hit\nmany/f007.txt:1: hit\nmany/f008.txt:1: hit\nmany/f009.txt:1: hit\nmany/f010.txt:1: hit\nmany/f011.txt:1: hit\nmany/f012.txt:1: hit\nmany/f013.txt:1: hit\nmany/f014.txt:1: hit\nmany/f015.txt:1: hit\nmany/f016.txt:1: hit\nmany/f017.txt:1: hit\nmany/f018.txt:1: hit\nmany/f019.txt:1: hit\nmany/f020.txt:1: hit\nmany/f021.txt:1: hit\nmany/f022.txt:1: hit\nmany/f023.txt:1: hit\nmany/f024.txt:1: hit\nmany/f025.txt:1: hit\nmany/f026.txt:1: hit\nmany/f027.txt:1: hit\nmany/f028.txt:1: hit\nmany/f029.txt:1: hit\nmany/f030.txt:1: hit\nmany/f031.txt:1: hit\nmany/f032.txt:1: hit\nmany/f033.txt:1: hit\nmany/f034.txt:1: hit\nmany/f035.txt:1: hit\nmany/f036.txt:1: hit\nmany/f037.txt:1: hit\nmany/f038.txt:1: hit\nmany/f039.txt:1: hit\nmany/f040.txt:1: hit\nmany/f041.txt:1: hit\nmany/f042.txt:1: hit\nmany/f043.txt:1: hit\nmany/f044.txt:1: hit\nmany/f045.txt:1: hit\nmany/f046.txt:1: hit\nmany/f047.txt:1: hit\nmany/f048.txt:1: hit\nmany/f049.txt:1: hit\nmany/f050.txt:1: hit\nmany/f051.txt:1: hit\nmany/f052.txt:1: hit\nmany/f053.txt:1: hit\nmany/f054.txt:1: hit\nmany/f055.txt:1: hit\nmany/f056.txt:1: hit\nmany/f057.txt:1: hit\nmany/f058.txt:1: hit\nmany/f059.txt:1: hit\nmany/f060.txt:1: hit\nmany/f061.txt:1: hit\nmany/f062.txt:1: hit\nmany/f063.txt:1: hit\nmany/f064.txt:1: hit\nmany/f065.txt:1: hit\nmany/f066.txt:1: hit\nmany/f067.txt:1: hit\nmany/f068.txt:1: hit\nmany/f069.txt:1: hit\nmany/f070.txt:1: hit\nmany/f071.txt:1: hit\nmany/f072.txt:1: hit\nmany/f073.txt:1: hit\nmany/f074.txt:1: hit\nmany/f075.txt:1: hit\nmany/f076.txt:1: hit\nmany/f077.txt:1: hit\nmany/f078.txt:1: hit\nmany/f079.txt:1: hit\nmany/f080.txt:1: hit\nmany/f081.txt:1: hit\nmany/f082.txt:1: hit\nmany/f083.txt:1: hit\nmany/f084.txt:1: hit\nmany/f085.txt:1: hit\nmany/f086.txt:1: hit\nmany/f087.txt:1: hit\nmany/f088.txt:1: hit\nmany/f089.txt:1: hit\nmany/f090.txt:1: hit\nmany/f091.txt:1: hit\nmany/f092.txt:1: hit\nmany/f093.txt:1: hit\nmany/f094.txt:1: hit\nmany/f095.txt:1: hit\nmany/f096.txt:1: hit\nmany/f097.txt:1: hit\nmany/f098.txt:1: hit\nmany/f099.txt:1: hit\nmany/f100.txt:1: hit\nmany/f101.txt:1: hit\nmany/f102.txt:1: hit\nmany/f103.txt:1: hit\nmany/f104.txt:1: hit\nmany/f105.txt:1: hit\nmany/f106.txt:1: hit\nmany/f107.txt:1: hit\nmany/f108.txt:1: hit\nmany/f109.txt:1: hit\nmany/f110.txt:1: hit\nmany/f111.txt:1: hit\nmany/f112.txt:1: hit\nmany/f113.txt:1: hit\nmany/f114.txt:1: hit\nmany/f115.txt:1: hit\nmany/f116.txt:1: hit\nmany/f117.txt:1: hit\nmany/f118.txt:1: hit\nmany/f119.txt:1: hit\nmany/f120.txt:1: hit\nmany/f121.txt:1: hit\nmany/f122.txt:1: hit\nmany/f123.txt:1: hit\nmany/f124.txt:1: hit\nmany/f125.txt:1: hit\nmany/f126.txt:1: hit\nmany/f127.txt:1: hit\nmany/f128.txt:1: hit\nmany/f129.txt:1: hit\nmany/f130.txt:1: hit\nmany/f131.txt:1: hit\nmany/f132.txt:1: hit\nmany/f133.txt:1: hit\nmany/f134.txt:1: hit\nmany/f135.txt:1: hit\nmany/f136.txt:1: hit\nmany/f137.txt:1: hit\nmany/f138.txt:1: hit\nmany/f139.txt:1: hit\nmany/f140.txt:1: hit\nmany/f141.txt:1: hit\nmany/f142.txt:1: hit\nmany/f143.txt:1: hit\nmany/f144.txt:1: hit\nmany/f145.txt:1: hit\nmany/f146.txt:1: hit\nmany/f147.txt:1: hit\nmany/f148.txt:1: hit\nmany/f149.txt:1: hit\nmany/f150.txt:1: hit\nmany/f151.txt:1: hit\nmany/f152.txt:1: hit\nmany/f153.txt:1: hit\nmany/f154.txt:1: hit\nmany/f155.txt:1: hit\nmany/f156.txt:1: hit\nmany/f157.txt:1: hit\nmany/f158.txt:1: hit\nmany/f159.txt:1: hit\nmany/f160.txt:1: hit\nmany/f161.txt:1: hit\nmany/f162.txt:1: hit\nmany/f163.txt:1: hit\nmany/f164.txt:1: hit\nmany/f165.txt:1: hit\nmany/f166.txt:1: hit\nmany/f167.txt:1: hit\nmany/f168.txt:1: hit\nmany/f169.txt:1: hit\nmany/f170.txt:1: hit\nmany/f171.txt:1: hit\nmany/f172.txt:1: hit\nmany/f173.txt:1: hit\nmany/f174.txt:1: hit\nmany/f175.txt:1: hit\nmany/f176.txt:1: hit\nmany/f177.txt:1: hit\nmany/f178.txt:1: hit\nmany/f179.txt:1: hit\nmany/f180.txt:1: hit\nmany/f181.txt:1: hit\nmany/f182.txt:1: hit\nmany/f183.txt:1: hit\nmany/f184.txt:1: hit\nmany/f185.txt:1: hit\nmany/f186.txt:1: hit\nmany/f187.txt:1: hit\nmany/f188.txt:1: hit\nmany/f189.txt:1: hit\nmany/f190.txt:1: hit\nmany/f191.txt:1: hit\nmany/f192.txt:1: hit\nmany/f193.txt:1: hit\nmany/f194.txt:1: hit\nmany/f195.txt:1: hit\nmany/f196.txt:1: hit\nmany/f197.txt:1: hit\nmany/f198.txt:1: hit\nmany/f199.txt:1: hit\n(stopped at 200 matches; narrow the pattern or the path)"
+  },
+  {
+   "name": "grep cuts a line at 300 characters, not bytes",
+   "from": "house_tool.py (same wording as house.ts)",
+   "cites": [
+    "drivers/claude/src/house.ts:38,276-286",
+    "drivers/rpc/nexus_rpc/house_tool.py:218"
+   ],
+   "setup": [
+    {
+     "write": "src/accent.txt",
+     "text": "turn ",
+     "unit": "é",
+     "count": 400,
+     "tail": "\n"
+    }
+   ],
+   "binding": {
+    "source": "root",
+    "build": "3f2a1b9c",
+    "version": "0.2.17"
+   },
+   "arguments": {
+    "action": "grep",
+    "pattern": "^turn",
+    "path": "src/accent.txt"
+   },
+   "want": "src/accent.txt:1: turn ééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé…"
+  },
+  {
+   "name": "a line of exactly 300 characters is not cut",
+   "from": "house_tool.py (same wording as house.ts)",
+   "cites": [
+    "drivers/claude/src/house.ts:276-286",
+    "drivers/rpc/nexus_rpc/house_tool.py:218"
+   ],
+   "setup": [
+    {
+     "write": "src/three-hundred.txt",
+     "unit": "q",
+     "count": 300,
+     "tail": "\n"
+    }
+   ],
+   "binding": {
+    "source": "root",
+    "build": "3f2a1b9c",
+    "version": "0.2.17"
+   },
+   "arguments": {
+    "action": "grep",
+    "pattern": "q",
+    "path": "src/three-hundred.txt"
+   },
+   "want": "src/three-hundred.txt:1: qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq"
+  },
+  {
+   "name": "grep a binary file alone says no matches and one file skipped",
+   "from": "house_tool.py (same wording as house.ts)",
+   "cites": [
+    "drivers/claude/src/house.ts:236-240,270-271",
+    "drivers/rpc/nexus_rpc/house_tool.py:211-213,223-226"
+   ],
+   "binding": {
+    "source": "root",
+    "build": "3f2a1b9c",
+    "version": "0.2.17"
+   },
+   "arguments": {
+    "action": "grep",
+    "pattern": "x",
+    "path": "bin/blob.bin"
+   },
+   "want": "No matches.\n(1 file skipped: over 4 MiB, or binary)"
+  },
+  {
+   "name": "grep a file over 4 MiB alone skips it",
+   "from": "house_tool.py (same wording as house.ts)",
+   "cites": [
+    "drivers/claude/src/house.ts:39,227-231",
+    "drivers/rpc/nexus_rpc/house_tool.py:43,203-205"
+   ],
+   "binding": {
+    "source": "root",
+    "build": "3f2a1b9c",
+    "version": "0.2.17"
+   },
+   "arguments": {
+    "action": "grep",
+    "pattern": "turn",
+    "path": "src/big.txt"
+   },
+   "want": "No matches.\n(1 file skipped: over 4 MiB, or binary)"
+  },
+  {
+   "name": "grep never walks into a link, but a link named as the path is read by its real name",
+   "from": "house_tool.py (same wording as house.ts)",
+   "cites": [
+    "drivers/claude/src/house.ts:182-193",
+    "drivers/rpc/nexus_rpc/house_tool.py:176-189"
+   ],
+   "binding": {
+    "source": "root",
+    "build": "3f2a1b9c",
+    "version": "0.2.17"
+   },
+   "arguments": {
+    "action": "grep",
+    "pattern": "next",
+    "path": "docs/here"
+   },
+   "want": "src/turn.cpp:4: void next() {"
+  },
+  {
+   "name": "grep a directory skips the links in it",
+   "from": "house_tool.py (same wording as house.ts)",
+   "cites": [
+    "drivers/claude/src/house.ts:188-191",
+    "drivers/rpc/nexus_rpc/house_tool.py:185-189"
+   ],
+   "binding": {
+    "source": "root",
+    "build": "3f2a1b9c",
+    "version": "0.2.17"
+   },
+   "arguments": {
+    "action": "grep",
+    "pattern": "next",
+    "path": "docs"
+   },
+   "want": "No matches."
+  },
+  {
+   "name": "grep a path not in the source is refused",
+   "from": "house_tool.py (same wording as house.ts)",
+   "cites": [
+    "drivers/claude/src/house.ts:93-96",
+    "drivers/rpc/nexus_rpc/house_tool.py:89-91"
+   ],
+   "binding": {
+    "source": "root",
+    "build": "3f2a1b9c",
+    "version": "0.2.17"
+   },
+   "arguments": {
+    "action": "grep",
+    "pattern": "x",
+    "path": "nope"
+   },
+   "error": "\"nope\" is not in the source; list its directory to see what is."
+  },
+  {
+   "name": "grep an absolute path is refused",
+   "from": "house_tool.py (same wording as house.ts)",
+   "cites": [
+    "drivers/claude/src/house.ts:87-88",
+    "drivers/rpc/nexus_rpc/house_tool.py:84-85"
+   ],
+   "binding": {
+    "source": "root",
+    "build": "3f2a1b9c",
+    "version": "0.2.17"
+   },
+   "arguments": {
+    "action": "grep",
+    "pattern": "x",
+    "path": "/etc"
+   },
+   "error": "Refused: \"/etc\" is an absolute path; give a path relative to the repository root."
+  },
+  {
+   "name": "a path starting with a backslash is absolute",
+   "from": "house_tool.py (same wording as house.ts)",
+   "cites": [
+    "drivers/claude/src/house.ts:87-88",
+    "drivers/rpc/nexus_rpc/house_tool.py:84-85"
+   ],
+   "binding": {
+    "source": "root",
+    "build": "3f2a1b9c",
+    "version": "0.2.17"
+   },
+   "arguments": {
+    "action": "list",
+    "path": "\\etc"
+   },
+   "error": "Refused: \"\\etc\" is an absolute path; give a path relative to the repository root."
+  },
+  {
+   "name": "a backslash .. segment is refused",
+   "from": "house_tool.py (same wording as house.ts)",
+   "cites": [
+    "drivers/claude/src/house.ts:89-90",
+    "drivers/rpc/nexus_rpc/house_tool.py:86-87"
+   ],
+   "binding": {
+    "source": "root",
+    "build": "3f2a1b9c",
+    "version": "0.2.17"
+   },
+   "arguments": {
+    "action": "list",
+    "path": "src\\..\\docs"
+   },
+   "error": "Refused: \"src\\..\\docs\" holds \"..\"; give a path inside the source, relative to the repository root."
+  },
+  {
+   "name": "the pattern is checked before the path",
+   "from": "house_tool.py (same wording as house.ts)",
+   "cites": [
+    "drivers/claude/src/house.ts:214-226",
+    "drivers/rpc/nexus_rpc/house_tool.py:194-199"
+   ],
+   "binding": {
+    "source": "root",
+    "build": "3f2a1b9c",
+    "version": "0.2.17"
+   },
+   "arguments": {
+    "action": "grep",
+    "pattern": "turn(",
+    "path": "/etc"
+   },
+   "error_starts": "The pattern is not a regular expression: "
+  },
+  {
+   "name": "a NUL late in a file does not make it binary for grep",
+   "from": "house_tool.py (same wording as house.ts)",
+   "cites": [
+    "drivers/claude/src/house.ts:101-103,236",
+    "drivers/rpc/nexus_rpc/house_tool.py:97-98,211"
+   ],
+   "setup": [
+    {
+     "write": "src/late-nul.txt",
+     "unit": "a",
+     "count": 8192,
+     "tail": "\u0000tail\n"
+    }
+   ],
+   "binding": {
+    "source": "root",
+    "build": "3f2a1b9c",
+    "version": "0.2.17"
+   },
+   "arguments": {
+    "action": "grep",
+    "pattern": "tail",
+    "path": "src/late-nul.txt"
+   },
+   "want": "src/late-nul.txt:1: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa…"
+  },
+  {
+   "name": "catastrophic backtracking is stopped at the grep timeout",
+   "from": "house.ts",
+   "cites": [
+    "drivers/claude/src/house.ts:40-44,213-256,296",
+    "drivers/claude/test/unit/house.test.ts:260-273"
+   ],
+   "setup": [
+    {
+     "write": "src/redos.txt",
+     "unit": "a",
+     "count": 40,
+     "tail": "!\n"
+    }
+   ],
+   "binding": {
+    "source": "root",
+    "build": "3f2a1b9c",
+    "version": "0.2.17"
+   },
+   "arguments": {
+    "action": "grep",
+    "pattern": "(a+)+$",
+    "path": "src/redos.txt"
+   },
+   "error": "grep timed out after 2000 ms; narrow the pattern or the path.",
+   "within_ms": 10000
+  },
+  {
+   "name": "with no source folder named, nexus_source is not offered",
+   "from": "house.ts",
+   "cites": [
+    "drivers/claude/src/house.ts:530-549",
+    "drivers/claude/src/house.ts:298",
+    "drivers/claude/test/unit/house.test.ts:56-63"
+   ],
+   "binding": {
+    "source": "none"
+   },
+   "arguments": {
+    "action": "about"
+   },
+   "offered": false,
+   "error_any": true
+  }
+ ]
+}
