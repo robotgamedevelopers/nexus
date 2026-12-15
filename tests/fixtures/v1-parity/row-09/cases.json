@@ -1,0 +1,57 @@
+{
+ "row": 9,
+ "v1": "main 01058c7a (v1.0.73); behaviour from PR #2052 (66ff0ab79, shipped in v1.0.72)",
+ "said_format": "The driver failed the turn: {type}[: {message}][ (at {file}:{line} in {function})]",
+ "said_rules": {
+  "prefix": "The driver failed the turn: ",
+  "message_whitespace": "every run of whitespace (space, tab, newline) becomes one space; leading/trailing dropped",
+  "message_cap": "over 300 characters: the first 299 then U+2026",
+  "empty_message": "no ': ' and no message after the type",
+  "where": "innermost frame inside the driver's own package, by file name only (never a path); none: no suffix",
+  "code": "harness",
+  "stderr": "the same sentence on stderr, in the line 'nexus-rpc-driver: <harness> turn <n>: <said>'"
+ },
+ "turn_cases": [
+  {"id": "type-error", "raised_type": "TypeError", "message": "'GrokBatchRunner' object is not callable",
+   "v1_said": "The driver failed the turn: TypeError: 'GrokBatchRunner' object is not callable (at driver.py:3 in run)"},
+  {"id": "key-error", "raised_type": "KeyError", "message": "'agentCapabilities'",
+   "v1_said": "The driver failed the turn: KeyError: 'agentCapabilities' (at driver.py:3 in run)"},
+  {"id": "runtime-error", "raised_type": "RuntimeError", "message": "an error of the driver's own",
+   "v1_said": "The driver failed the turn: RuntimeError: an error of the driver's own (at driver.py:3 in run)",
+   "before_2052": "escaped Turn.run, ended serve with a traceback; the server saw only the driver exit"},
+  {"id": "empty-message", "raised_type": "RuntimeError", "message": "",
+   "v1_said": "The driver failed the turn: RuntimeError (at driver.py:3 in run)"},
+  {"id": "whitespace-collapsed", "raised_type": "ValueError", "message": "line one\n\tline two   three",
+   "v1_said": "The driver failed the turn: ValueError: line one line two three (at driver.py:3 in run)"},
+  {"id": "long-message-cut", "raised_type": "RuntimeError", "message_repeat": {"char": "x", "count": 400},
+   "v1_said_message": {"char": "x", "count": 299, "then": "…"}}
+ ],
+ "v1_only_cases": [
+  {"id": "innermost-driver-frame", "note": "raised in a library called from driver.py: the driver's frame is named",
+   "v1_said": "The driver failed the turn: AttributeError: no attribute 'agents' (at driver.py:3 in run)"},
+  {"id": "no-driver-frame", "note": "no frame of the driver's package: no '(at ...)' suffix",
+   "v1_said": "The driver failed the turn: AttributeError: no attribute 'agents'"}
+ ],
+ "sequence": {
+  "v1_test": "two turns in a row each fail: lines [error 1, done 1, error 2, done 2], serve exits 0 (the driver serves on)",
+  "row_done_check": "after the failing turns, a further turn succeeds",
+  "who_after_error_while_idle": {"state": "down", "why_prefix": "its last turn ended in an error: ",
+                                 "why_example": "its last turn ended in an error: The driver failed the turn: TypeError: 'GrokBatchRunner' object is not callable (at driver.py:3 in run)"},
+  "who_after_a_good_turn": {"state": "idle"}
+ },
+ "harness_cases": [
+  {"id": "not-json-line", "harness_line": "{not json", "code": "harness",
+   "cause": "The harness sent an RPC line that is not JSON.",
+   "before_2052": "The harness failed to start or returned an invalid or late RPC response."},
+  {"id": "harness-late", "raised_type": "TimeoutError", "message": "late", "code": "harness",
+   "cause": "The harness failed to start or returned an invalid or late RPC response.",
+   "stderr": "nexus-rpc-driver: grok turn 1: TimeoutError: late"},
+  {"id": "harness-not-started", "raised_type": "PermissionError", "args": [13, "Permission denied", "/opt/grok"],
+   "code": "harness", "cause": "The harness failed to start or returned an invalid or late RPC response."}
+ ],
+ "message_ids": [
+  {"code": "harness", "cause": "The driver failed the turn: TypeError: 'GrokBatchRunner' object is not callable (at driver.py:1522 in run)", "id": "turn_failed"},
+  {"code": "harness", "cause": "The harness failed to start or returned an invalid or late RPC response.", "id": "harness_unresponsive"},
+  {"code": "harness", "cause": "The harness sent an RPC line that is not JSON.", "id": "harness_unresponsive"}
+ ]
+}
