@@ -3254,13 +3254,18 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
             (su == "subagent_spawned" || su == "subagent_finished")) {
             const auto parent = params->get_str("sessionId").value_or("");
             const auto id = u->get_str("subagent_id").value_or("");
-            if (parent.empty() || (parent != vendor_sid_ && !active_children_.count(parent)) ||
-                id.empty() || id == vendor_sid_ || id == parent) return Status::ok();
+            if (parent.empty() || id.empty() || id == vendor_sid_ || id == parent) return Status::ok();
             if (su == "subagent_spawned") {
+                if (parent != vendor_sid_ && !active_children_.count(parent)) return Status::ok();
+                if (!grok_child_parents_.emplace(id, parent).second) return Status::ok();
                 record_child_start(id, u->get_str("description").value_or(""),
                                    u->get_str("model").value_or(""), "");
-            } else if (!record_child_end(id)) {
-                return Status::ok();
+            } else {
+                // A parent can finish before its child. Keep only the active child's binding.
+                const auto binding = grok_child_parents_.find(id);
+                if (binding == grok_child_parents_.end() || binding->second != parent) return Status::ok();
+                grok_child_parents_.erase(binding);
+                if (!record_child_end(id)) return Status::ok();
             }
             events_out.push_back(make_child_agents_msg());
             if (!active_children_.empty() || !active_turn)

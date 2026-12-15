@@ -571,6 +571,22 @@ void test_grok_native_children_outlive_parent_reply() {
     }
     notify(63, false, "root");
     CHECK(events.empty());
+
+    // A running grandchild still belongs to the family after its immediate parent finishes.
+    notify(64, true, "root");
+    notify(65, true, "worker-64");
+    CHECK(grok.active_child_count() == 2);
+    notify(64, false, "root");
+    CHECK(grok.active_child_count() == 1);
+    notify(65, false, "elsewhere");
+    CHECK(events.empty() && grok.active_child_count() == 1);
+    notify(65, false, "worker-64");
+    CHECK(grok.active_child_count() == 0);
+    CHECK(events.size() == 2 && std::holds_alternative<proto::ChildAgents>(events[0]) &&
+          std::get<proto::ChildAgents>(events[0]).count == 0 &&
+          std::holds_alternative<proto::Busy>(events[1]) && !std::get<proto::Busy>(events[1]).busy);
+    notify(65, false, "worker-64");
+    CHECK(events.empty());
 }
 
 void test_grok_idle_adapter_suppresses_reply_and_keeps_tool_notices() {
