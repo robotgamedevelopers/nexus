@@ -222,8 +222,13 @@ std::size_t FragmentAssembly::retained_bytes() const noexcept {
 }
 Status FragmentAssembly::feed(const DecodedFragment& frag, bool& complete, std::vector<std::uint8_t>& out_payload) {
     complete = false; out_payload.clear();
+    if (!frag.payload && frag.payload_len > 0) return Status{Code::invalid, 0, "null fragment payload"};
     if (frag.fragment_num >= kMaxFragmentsPerMessage || frag.payload_len > kMaxInstructionBytes) return Status{Code::protocol, 0, "fragment bounds exceeded"};
-    if (frag.fragment_num == 0 && frag.final) { out_payload.assign(frag.payload, frag.payload + frag.payload_len); complete = true; return Status{}; }
+    if (frag.fragment_num == 0 && frag.final) {
+        if (frag.payload_len > 0) out_payload.assign(frag.payload, frag.payload + frag.payload_len);
+        complete = true;
+        return Status{};
+    }
     ++clock_;
     auto it = std::find_if(slots_.begin(), slots_.end(), [&](const Slot& s) { return s.active && s.id == frag.fragment_id; });
     if (it == slots_.end()) {
@@ -246,7 +251,7 @@ Status FragmentAssembly::feed(const DecodedFragment& frag, bool& complete, std::
     if (frag.payload_len > kMaxInstructionBytes - slot.total_bytes) { slot.release(); return Status{Code::protocol, 0, "message too large"}; }
     if (slot.have.size() <= frag.fragment_num) { slot.have.resize(frag.fragment_num + 1, false); slot.parts.resize(frag.fragment_num + 1); }
     slot.have[frag.fragment_num] = true;
-    slot.parts[frag.fragment_num].assign(frag.payload, frag.payload + frag.payload_len);
+    if (frag.payload_len > 0) slot.parts[frag.fragment_num].assign(frag.payload, frag.payload + frag.payload_len); else slot.parts[frag.fragment_num].clear();
     slot.total_bytes += frag.payload_len; ++slot.got;
     if (slot.has_total && slot.got == slot.total) {
         out_payload.reserve(slot.total_bytes);
