@@ -1,0 +1,237 @@
+{
+ "about": "v1 per-dashboard profile selection: a tab's profile key is its id, else its whole name (src/sync/dashboards.h profileId); the client profile maps keys to looks (src/window_app.h dashboardStyle: an unlisted key is a plain page); a window admits a dashboard as a tab in order, skipping a bad one, a repeated name, past 16, and a repeated profile key (src/frame_host.cpp takeDashboards); the page starts at the first showable dashboard (src/sync/dashboards.cpp boardAddress).",
+ "shipped_profiles": {
+  "sprint": {
+   "style": "@sprint",
+   "script": "@sprint",
+   "fit_selector": ".panel.spend"
+  }
+ },
+ "docs_profiles": {
+  "sprint": {
+   "style": "@sprint",
+   "script": "@sprint",
+   "fit_selector": ".panel.spend"
+  },
+  "Build farm": {
+   "origin": "https://build.example",
+   "style": "body { font-size: 18px }",
+   "script": "globalThis.displayMode = 'compact';",
+   "fit_selector": "#results"
+  }
+ },
+ "tab_cases": [
+  {
+   "id": "id-selects-sprint",
+   "profiles": "shipped",
+   "dashboards": [
+    {
+     "name": "Dashboard",
+     "url": "https://board.test/",
+     "id": "sprint"
+    }
+   ],
+   "tabs": [
+    {
+     "name": "Dashboard",
+     "profile_id": "sprint",
+     "look": {
+      "style": "@sprint",
+      "script": "@sprint",
+      "fit_selector": ".panel.spend",
+      "origin": ""
+     }
+    }
+   ]
+  },
+  {
+   "id": "rename-keeps-profile-and-copy-gets-no-tab",
+   "profiles": "shipped",
+   "dashboards": [
+    {
+     "name": "Work queue",
+     "url": "https://board.test/",
+     "id": "sprint"
+    },
+    {
+     "name": "Dashboard",
+     "url": "https://other.test/",
+     "id": ""
+    },
+    {
+     "name": "Copy",
+     "url": "https://copy.test/",
+     "id": "sprint"
+    }
+   ],
+   "tabs": [
+    {
+     "name": "Work queue",
+     "profile_id": "sprint",
+     "look": {
+      "style": "@sprint",
+      "script": "@sprint",
+      "fit_selector": ".panel.spend",
+      "origin": ""
+     }
+    },
+    {
+     "name": "Dashboard",
+     "profile_id": "Dashboard",
+     "look": {
+      "style": "",
+      "script": "",
+      "fit_selector": "",
+      "origin": ""
+     }
+    }
+   ]
+  },
+  {
+   "id": "name-without-id-is-the-key-case-sensitive",
+   "profiles": "shipped",
+   "dashboards": [
+    {
+     "name": "Sprint",
+     "url": "https://a.test/",
+     "id": ""
+    },
+    {
+     "name": "sprint",
+     "url": "https://b.test/",
+     "id": ""
+    }
+   ],
+   "tabs": [
+    {
+     "name": "Sprint",
+     "profile_id": "Sprint",
+     "look": {
+      "style": "",
+      "script": "",
+      "fit_selector": "",
+      "origin": ""
+     }
+    },
+    {
+     "name": "sprint",
+     "profile_id": "sprint",
+     "look": {
+      "style": "@sprint",
+      "script": "@sprint",
+      "fit_selector": ".panel.spend",
+      "origin": ""
+     }
+    }
+   ]
+  },
+  {
+   "id": "named-custom-entry",
+   "profiles": "docs",
+   "dashboards": [
+    {
+     "name": "Build farm",
+     "url": "https://build.example/",
+     "id": ""
+    },
+    {
+     "name": "Other",
+     "url": "https://o.test/",
+     "id": ""
+    }
+   ],
+   "tabs": [
+    {
+     "name": "Build farm",
+     "profile_id": "Build farm",
+     "look": {
+      "origin": "https://build.example",
+      "style": "body { font-size: 18px }",
+      "script": "globalThis.displayMode = 'compact';",
+      "fit_selector": "#results"
+     }
+    },
+    {
+     "name": "Other",
+     "profile_id": "Other",
+     "look": {
+      "style": "",
+      "script": "",
+      "fit_selector": "",
+      "origin": ""
+     }
+    }
+   ]
+  },
+  {
+   "id": "bad-address-and-repeated-name-get-no-tab",
+   "profiles": "shipped",
+   "dashboards": [
+    {
+     "name": "Odd",
+     "url": "file:///tmp/board.html",
+     "id": ""
+    },
+    {
+     "name": "A",
+     "url": "https://a.test/",
+     "id": ""
+    },
+    {
+     "name": "A",
+     "url": "https://a2.test/",
+     "id": ""
+    }
+   ],
+   "tabs": [
+    {
+     "name": "A",
+     "profile_id": "A",
+     "look": {
+      "style": "",
+      "script": "",
+      "fit_selector": "",
+      "origin": ""
+     }
+    }
+   ]
+  }
+ ],
+ "board_address_cases": [
+  {
+   "id": "first-showable",
+   "dashboards": [
+    {
+     "name": "Skipped",
+     "url": "",
+     "id": ""
+    },
+    {
+     "name": "Build",
+     "url": "https://ci.test/",
+     "id": ""
+    }
+   ],
+   "url": "https://ci.test/",
+   "profile_id": "Build"
+  },
+  {
+   "id": "first-with-id",
+   "dashboards": [
+    {
+     "name": "Dashboard",
+     "url": "https://ci.test/",
+     "id": "sprint"
+    }
+   ],
+   "url": "https://ci.test/",
+   "profile_id": "sprint"
+  },
+  {
+   "id": "none",
+   "dashboards": [],
+   "url": "",
+   "profile_id": ""
+  }
+ ]
+}

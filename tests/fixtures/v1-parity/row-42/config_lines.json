@@ -1,0 +1,258 @@
+{
+ "about": "v1 server config `dashboard [id=<id>] <url> <name>` lines (src/sync/dashboards.cpp parseDashboardLine/dashboardProblem, src/server/home.cpp readServerConfig). lines are the values after the `dashboard ` key, numbered from 1 in a config at path; errors carry `<path> line <n>: `; good lines stand beside bad ones.",
+ "cases": [
+  {
+   "id": "id-prefix-keeps-label",
+   "path": "/s/config",
+   "lines": [
+    "id=sprint https://board.test/ Work queue"
+   ],
+   "dashboards": [
+    {
+     "name": "Work queue",
+     "url": "https://board.test/",
+     "id": "sprint",
+     "profile_id": "sprint"
+    }
+   ],
+   "errors": []
+  },
+  {
+   "id": "url-first-line-no-id",
+   "path": "/s/config",
+   "lines": [
+    "https://b.example/x Build farm"
+   ],
+   "dashboards": [
+    {
+     "name": "Build farm",
+     "url": "https://b.example/x",
+     "id": "",
+     "profile_id": "Build farm"
+    }
+   ],
+   "errors": []
+  },
+  {
+   "id": "id-word-after-url-is-part-of-name",
+   "path": "/s/config",
+   "lines": [
+    "https://other.test/ Dashboard id=plain"
+   ],
+   "dashboards": [
+    {
+     "name": "Dashboard id=plain",
+     "url": "https://other.test/",
+     "id": "",
+     "profile_id": "Dashboard id=plain"
+    }
+   ],
+   "errors": []
+  },
+  {
+   "id": "name-keeps-inner-spaces",
+   "path": "/s/config",
+   "lines": [
+    "http://c:2/  Third  one"
+   ],
+   "dashboards": [
+    {
+     "name": "Third  one",
+     "url": "http://c:2/",
+     "id": "",
+     "profile_id": "Third  one"
+    }
+   ],
+   "errors": []
+  },
+  {
+   "id": "tabs-separate-fields",
+   "path": "/s/config",
+   "lines": [
+    "id=sprint\thttps://board.test/\tTabbed"
+   ],
+   "dashboards": [
+    {
+     "name": "Tabbed",
+     "url": "https://board.test/",
+     "id": "sprint",
+     "profile_id": "sprint"
+    }
+   ],
+   "errors": []
+  },
+  {
+   "id": "id-charset-allowed",
+   "path": "/s/config",
+   "lines": [
+    "id=a.b_c-D9 https://x.test/ X"
+   ],
+   "dashboards": [
+    {
+     "name": "X",
+     "url": "https://x.test/",
+     "id": "a.b_c-D9",
+     "profile_id": "a.b_c-D9"
+    }
+   ],
+   "errors": []
+  },
+  {
+   "id": "id-64-bytes-ok",
+   "path": "/s/config",
+   "lines": [
+    "id=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa https://x.test/ X"
+   ],
+   "dashboards": [
+    {
+     "name": "X",
+     "url": "https://x.test/",
+     "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "profile_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    }
+   ],
+   "errors": []
+  },
+  {
+   "id": "id-65-bytes-refused",
+   "path": "/s/config",
+   "lines": [
+    "id=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa https://x.test/ X"
+   ],
+   "dashboards": [],
+   "errors": [
+    "/s/config line 1: a dashboard id has at most 64 ASCII letters, digits, dots, underscores or hyphens"
+   ]
+  },
+  {
+   "id": "empty-id-refused",
+   "path": "/s/config",
+   "lines": [
+    "id= https://plain.test/ Name"
+   ],
+   "dashboards": [],
+   "errors": [
+    "/s/config line 1: dashboard id=<id> needs a non-empty id, an address and a tab name"
+   ]
+  },
+  {
+   "id": "id-alone-refused",
+   "path": "/s/config",
+   "lines": [
+    "id=sprint"
+   ],
+   "dashboards": [],
+   "errors": [
+    "/s/config line 1: dashboard id=<id> needs a non-empty id, an address and a tab name"
+   ]
+  },
+  {
+   "id": "slash-in-id-refused",
+   "path": "/s/config",
+   "lines": [
+    "id=x/y https://plain.test/ Name"
+   ],
+   "dashboards": [],
+   "errors": [
+    "/s/config line 1: a dashboard id has at most 64 ASCII letters, digits, dots, underscores or hyphens"
+   ]
+  },
+  {
+   "id": "id-and-url-without-name-refused",
+   "path": "/s/config",
+   "lines": [
+    "id=sprint https://board.test/"
+   ],
+   "dashboards": [],
+   "errors": [
+    "/s/config line 1: a dashboard is `dashboard <url> <name>`: optionally put id=<id> before the address"
+   ]
+  },
+  {
+   "id": "url-without-name-refused",
+   "path": "/s/config",
+   "lines": [
+    "http://a:1/"
+   ],
+   "dashboards": [],
+   "errors": [
+    "/s/config line 1: a dashboard is `dashboard <url> <name>`: optionally put id=<id> before the address"
+   ]
+  },
+  {
+   "id": "non-web-address-refused",
+   "path": "/s/config",
+   "lines": [
+    "id=sprint ftp://board.test/ Name"
+   ],
+   "dashboards": [],
+   "errors": [
+    "/s/config line 1: the dashboard Name's address ftp://board.test/ is not http:// or https://"
+   ]
+  },
+  {
+   "id": "duplicate-effective-id-refused",
+   "path": "/s/config",
+   "lines": [
+    "id=work https://first.test/ Name",
+    "https://other.test/ work"
+   ],
+   "dashboards": [
+    {
+     "name": "Name",
+     "url": "https://first.test/",
+     "id": "work",
+     "profile_id": "work"
+    }
+   ],
+   "errors": [
+    "/s/config line 2: the dashboard id work is given twice; give each tab its own"
+   ]
+  },
+  {
+   "id": "duplicate-name-refused-even-with-ids",
+   "path": "/s/config",
+   "lines": [
+    "id=a https://a.test/ Same",
+    "id=b https://b.test/ Same"
+   ],
+   "dashboards": [
+    {
+     "name": "Same",
+     "url": "https://a.test/",
+     "id": "a",
+     "profile_id": "a"
+    }
+   ],
+   "errors": [
+    "/s/config line 2: the dashboard name \"Same\" is given twice; give each tab its own"
+   ]
+  },
+  {
+   "id": "good-lines-stand-beside-bad",
+   "path": "/s/config",
+   "lines": [
+    "id=sprint https://board.test/ Work queue",
+    "id= https://plain.test/ Name",
+    "https://ci.test/ Build"
+   ],
+   "dashboards": [
+    {
+     "name": "Work queue",
+     "url": "https://board.test/",
+     "id": "sprint",
+     "profile_id": "sprint"
+    },
+    {
+     "name": "Build",
+     "url": "https://ci.test/",
+     "id": "",
+     "profile_id": "Build"
+    }
+   ],
+   "errors": [
+    "/s/config line 2: dashboard id=<id> needs a non-empty id, an address and a tab name"
+   ]
+  }
+ ]
+}

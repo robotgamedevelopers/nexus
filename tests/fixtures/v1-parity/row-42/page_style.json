@@ -1,0 +1,159 @@
+{
+ "about": "v1 dashboardPageStyle (src/sprint.cpp 187-218): the sheet a window adds to the matching page. fit is the measured panel {top, gap, below} in px; top < 0 means not measured. exact cases compare the whole string; @sprint cases check fragments (the bundled sheet is long).",
+ "exact": [
+  {
+   "id": "no-profile-adds-nothing",
+   "look": {
+    "style": "",
+    "script": "",
+    "fit_selector": "",
+    "origin": ""
+   },
+   "fit": {
+    "top": 10,
+    "gap": 1,
+    "below": 1
+   },
+   "css": ""
+  },
+  {
+   "id": "custom-style-and-fit",
+   "look": {
+    "style": "body { color:red }",
+    "script": "",
+    "fit_selector": "#report",
+    "origin": ""
+   },
+   "fit": {
+    "top": 10,
+    "gap": 1,
+    "below": 1
+   },
+   "css": "body { color:red }\n#report { display: flex; flex-direction: column; box-sizing: border-box; min-height: calc(100vh - 11.00px); margin-bottom: 1.00px; }\n"
+  },
+  {
+   "id": "unmeasured-fit-adds-only-style",
+   "look": {
+    "style": "body { color:red }",
+    "script": "",
+    "fit_selector": "#report",
+    "origin": ""
+   },
+   "fit": {
+    "top": -1,
+    "gap": 0,
+    "below": 0
+   },
+   "css": "body { color:red }"
+  },
+  {
+   "id": "fit-without-style-margin-grows-to-gap",
+   "look": {
+    "style": "",
+    "script": "",
+    "fit_selector": "#totals",
+    "origin": ""
+   },
+   "fit": {
+    "top": 100,
+    "gap": 32,
+    "below": 8
+   },
+   "css": "\n#totals { display: flex; flex-direction: column; box-sizing: border-box; min-height: calc(100vh - 132.00px); margin-bottom: 32.00px; }\n"
+  },
+  {
+   "id": "fit-at-zero",
+   "look": {
+    "style": "",
+    "script": "",
+    "fit_selector": "#t",
+    "origin": ""
+   },
+   "fit": {
+    "top": 0,
+    "gap": 0,
+    "below": 0
+   },
+   "css": "\n#t { display: flex; flex-direction: column; box-sizing: border-box; min-height: calc(100vh - 0.00px); margin-bottom: 0.00px; }\n"
+  },
+  {
+   "id": "style-without-fit-selector",
+   "look": {
+    "style": "p{}",
+    "script": "",
+    "fit_selector": "",
+    "origin": ""
+   },
+   "fit": {
+    "top": 10,
+    "gap": 1,
+    "below": 1
+   },
+   "css": "p{}"
+  }
+ ],
+ "fragments": [
+  {
+   "id": "sprint-stretches-open-cost-breakdown",
+   "look": {
+    "style": "@sprint",
+    "script": "",
+    "fit_selector": ".panel.spend",
+    "origin": ""
+   },
+   "fit": {
+    "top": 547.5,
+    "gap": 32,
+    "below": 64
+   },
+   "has": [
+    ".panel.spend:not(.folded) { display: flex; flex-direction: column; box-sizing: border-box; min-height: calc(100vh - 579.50px); margin-bottom: 64.00px; }",
+    ".panel.spend:not(.folded) > .spend-body { flex: 1 1 auto; }",
+    ".cell.flash { animation-name:nexus-transfer; }"
+   ],
+   "lacks": []
+  },
+  {
+   "id": "sprint-unmeasured-has-no-fit",
+   "look": {
+    "style": "@sprint",
+    "script": "",
+    "fit_selector": ".panel.spend",
+    "origin": ""
+   },
+   "fit": {
+    "top": -1,
+    "gap": 0,
+    "below": 0
+   },
+   "has": [
+    ".cell.flash { animation-name:nexus-transfer; }"
+   ],
+   "lacks": [
+    "min-height: calc("
+   ]
+  },
+  {
+   "id": "custom-never-gets-sprint-rules",
+   "look": {
+    "style": "body { color:red }",
+    "script": "",
+    "fit_selector": "#report",
+    "origin": ""
+   },
+   "fit": {
+    "top": 10,
+    "gap": 1,
+    "below": 1
+   },
+   "has": [
+    "#report {"
+   ],
+   "lacks": [
+    "spend",
+    "sprint",
+    "folded"
+   ]
+  }
+ ]
+}
