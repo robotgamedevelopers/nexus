@@ -83,8 +83,9 @@ def row(table, address):
 def session_line(who, address):
     for line in who.splitlines():
         fields = line.split("\t")
-        # Since #1919 the line goes on with the tab's pip, since when and why: the model and effort are still 4 and 5.
-        if len(fields) >= 6 and fields[1] == "session" and fields[2] == address:
+        # #1919: each session line ends with its pip, since when and why (docs/coming-back.md).
+        if len(fields) == 7 and fields[1] == "session" and fields[2] == address:
+            assert fields[6].startswith(("pip blue", "pip grey", "pip red")), line
             return fields[4], fields[5]
     raise AssertionError(f"no session line for {address} in:\n{who}")
 

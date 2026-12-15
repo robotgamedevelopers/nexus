@@ -243,7 +243,7 @@ class RoomEnvironment(unittest.TestCase):
             (root / "docs-link").symlink_to(docs)
             with mock.patch.dict(os.environ, {"HOME": str(home)}):
                 setup = room_setup([], None, None, path="/usr/bin", reserve=lambda: None, write_dirs=[str(cache)],
-                                   read_dirs=[str(root / "docs-link")])
+                                   read_dirs=[str(docs)])
                 self.assertEqual(setup["writes"], [cache])
                 self.assertEqual(setup["reads"], [docs])
                 argv, _ = shell_command("/wall", "/root", "/scratch", "ls", setup)
@@ -251,8 +251,14 @@ class RoomEnvironment(unittest.TestCase):
                 self.assertEqual([argv[i + 1] for i, a in enumerate(argv) if a == "--write"][:3],
                                  ["/root", "/scratch", str(cache)])
                 # The home itself, a protected directory, the account, a keep-out, a relative or missing path: refused.
+                # And a directory that is a link, or has one in its path, whatever it names: the server checked the
+                # name, and a link put in its place since would make the wall grant its target (~/.ssh, ~/Documents,
+                # another AI's directory).
+                (root / "ssh-link").symlink_to(home / ".ssh")
+                (root / "docs-parent").symlink_to(root)
                 for bad, keep in ((str(home), []), (str(root), []), (str(home / ".ssh"), []), (str(cache), [str(cache)]),
-                                  ("cache", []), (str(root / "missing"), [])):
+                                  ("cache", []), (str(root / "missing"), []), (str(root / "docs-link"), []),
+                                  (str(root / "ssh-link"), []), (str(root / "docs-parent" / "docs"), [])):
                     for key in ("write_dirs", "read_dirs"):
                         with self.subTest(bad=bad, key=key), self.assertRaises(ValueError):
                             room_setup(keep, None, None, path="/usr/bin", **{key: [bad]})
