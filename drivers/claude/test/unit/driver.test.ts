@@ -511,7 +511,8 @@ void test('an init that names an API key ends the turn and the driver', async ()
     assert.ok(host.harness.calls.includes('close'));
 });
 
-void test('paid extra usage (overage) is the account owner\'s choice: the turn goes on, with one notice', async () => {
+void test('paid extra usage (overage) is the account owner\'s choice: the turn goes on, and nothing is shown', async () => {
+    // Glenn, 2026-12-12: "I don't even want to see this in nexus OK?": no line to the server, only the driver's log.
     const { host, driver } = await started();
     driver.feed(line({ kind: 'send', turn: 1, prompt: 'hi' }));
     await settle();
@@ -521,19 +522,18 @@ void test('paid extra usage (overage) is the account owner\'s choice: the turn g
     host.harness.emit(rateLimit(S, { isUsingOverage: true }), ...streamedText(S, 'm1', ['still here']), result(S));
     await settle();
     const out = host.take();
-    const errors = out.filter((m) => m.kind === 'error');
-    assert.equal(errors.length, 1);
-    assert.deepEqual(errors[0], { kind: 'error', cause: 'main is now using paid extra usage',
-        fix: 'nothing to do: nexus carries on; to stop it, turn extra usage off in the Claude settings of this account',
-        code: 'other' });
+    assert.equal(out.filter((m) => m.kind === 'error').length, 0);
+    assert.ok(!out.some((m) => JSON.stringify(m).includes('extra usage')));
     assert.ok(out.some((m) => m.kind === 'text' && m.delta === 'still here'));
     const last = out[out.length - 1];
     assert.ok(last?.kind === 'done' && last.turn === 1 && last.outcome === 'ok');
     assert.equal(host.exitCode, undefined);
     assert.ok(!host.harness.calls.includes('close'));
+    assert.deepEqual(host.logs.filter((l) => l.includes('extra usage')),
+        ['nexus-claude-driver: main is now using paid extra usage; the turn goes on']);
 });
 
-void test('paid extra usage is said once per driver process, not per message or per turn', async () => {
+void test('paid extra usage is logged once per driver process and never written, on every message and turn', async () => {
     const { host, driver } = await started();
     driver.feed(line({ kind: 'send', turn: 1, prompt: 'a' }));
     await settle();
@@ -545,9 +545,10 @@ void test('paid extra usage is said once per driver process, not per message or 
     host.harness.emit(rateLimit(S, { isUsingOverage: true }), result(S));
     await settle();
     const out = host.take();
-    assert.equal(out.filter((m) => m.kind === 'error').length, 1);
+    assert.equal(out.filter((m) => m.kind === 'error').length, 0);
     assert.deepEqual(out.flatMap((m) => m.kind === 'done' ? [[m.turn, m.outcome]] : []), [[1, 'ok'], [2, 'ok']]);
     assert.equal(host.exitCode, undefined);
+    assert.equal(host.logs.filter((l) => l.includes('extra usage')).length, 1);
 });
 
 void test('--resume resumes that session and reports it', async () => {
@@ -1139,6 +1140,92 @@ void test('a --resume id Claude finds unknown only when the turn starts: a new s
     assert.equal(host.exitCode, undefined);
 });
 
+void test('a stopped resume stays pending only if the result reports the session missing', async () => {
+    const why = 'No conversation found with session ID: kept';
+    for (const missing of [true, false]) {
+        const { host, driver } = await started({ resume: 'kept' });
+        const first = host.harness;
+        driver.feed(line({ kind: 'send', turn: 1, prompt: 'first' }));
+        await settle();
+        driver.feed(line({ kind: 'stop', turn: 1 }));
+        await settle();
+        first.emit(result('kept', { subtype: 'error_during_execution', errors: [missing ? why : 'Interrupted'] }));
+        await settle();
+        assert.ok(host.take().some((m) => m.kind === 'done' && m.outcome === 'stopped'));
+        assert.equal(host.harnesses.length, 1);
+        driver.feed(line({ kind: 'send', turn: 2, prompt: 'second' }));
+        await settle();
+        first.emit(result('kept', { subtype: 'error_during_execution', errors: [why] }));
+        await settle();
+        assert.equal(errorOf(host.take()).code, missing ? 'session-not-found' : 'harness');
+        assert.equal(host.harnesses.length, missing ? 2 : 1);
+        if (missing) assert.deepEqual(host.harness.prompts, ['second']);
+    }
+});
+
+void test('a replacement process has to confirm the resume again', async () => {
+    const host = new TestHost();
+    let failed = false;
+    host.prepare = (h) => {
+        const initial = host.harnesses.length === 1;
+        Object.assign(h, { mcpServerStatus: () => Promise.resolve([{
+            name: 'nexus', status: initial && failed ? 'failed' : 'connected', error: 'drop',
+        }]) });
+    };
+    const driver = new Driver(host, { account: 'main', cwd: '/work', resume: 'kept', settingSources: [] });
+    driver.start();
+    await settle();
+    driver.feed(line({ kind: 'send', turn: 1, prompt: 'first' }));
+    await settle();
+    host.harness.emit(result('kept'));
+    await settle();
+    failed = true;
+    driver.feed(line({ kind: 'send', turn: 2, prompt: 'second' }));
+    await settle();
+    assert.equal(host.harnesses.length, 2);
+    assert.equal(host.harness.start.resume, 'kept');
+    host.harness.emit(result('kept', { subtype: 'error_during_execution',
+        errors: ['No conversation found with session ID: kept'] }));
+    await settle();
+    assert.equal(host.harnesses.length, 3);
+    assert.deepEqual(host.harness.prompts, ['second']);
+});
+
+void test('a missing conversation after the resumed query answered never replaces the session or replays a prompt', async () => {
+    for (const source of ['result', 'stream']) {
+        const { host, driver } = await started({ resume: 'kept' });
+        const first = host.harness;
+        driver.feed(line({ kind: 'send', turn: 1, prompt: 'first' }));
+        await settle();
+        first.emit(result('kept'));
+        await settle();
+        assert.ok(host.take().some((m) => m.kind === 'done' && m.outcome === 'ok'));
+
+        driver.feed(line({ kind: 'send', turn: 2, prompt: 'second' }));
+        await settle();
+        const why = 'No conversation found with session ID: kept';
+        if (source === 'result') {
+            first.emit(result('kept', { subtype: 'error_during_execution', errors: [why] }));
+        } else {
+            first.finish(new Error(why));
+        }
+        await settle();
+        const out = host.take();
+        assert.equal(host.harnesses.length, 1);
+        assert.deepEqual(first.prompts, ['first', 'second']);
+        assert.ok(!out.some((m) => m.kind === 'session'));
+        assert.equal(errorOf(out).code, 'harness');
+        assert.equal(errorOf(out).turn, 2);
+        if (source === 'result') {
+            assert.ok(out.some((m) => m.kind === 'done' && m.turn === 2 && m.outcome === 'error'));
+            assert.equal(host.exitCode, undefined);
+        } else {
+            assert.ok(!out.some((m) => m.kind === 'done'));
+            assert.equal(host.exitCode, 1);
+        }
+    }
+});
+
 void test('a model Claude cannot run goes back to the one before from the next turn', async () => {
     const { host, driver } = await started({ model: 'opus' });
     host.untraced = 'a model Claude cannot run';
@@ -1658,6 +1745,37 @@ void test('nexus_ask_secret over the SDK MCP server: writes ask-secret after ser
     }
 });
 
+// The RPC driver runs every case for each of its harnesses in test_secret_tool.py.
+void test('nexus_ask_secret agrees with the shared dialog cases', async () => {
+    interface DialogCase {
+        name: string;
+        request: {account: string; what: string; why: string};
+        reply?: {outcome: 'stored'} | {outcome: 'refused'; reason: string};
+        result: string;
+    }
+    const path = new URL('../../../../../tests/driver/ask_secret_cases.json', import.meta.url);
+    const { cases } = JSON.parse(readFileSync(path, 'utf8')) as {cases: DialogCase[]};
+    assert.ok(cases.length > 0);
+    for (const c of cases) {
+        const { host, driver } = await started();
+        driver.feed(line({ kind: 'server', features: ['secrets'] }));
+        driver.feed(line({ kind: 'send', turn: 1, prompt: 'ask' }));
+        await settle();
+        const { account, what, why } = c.request;
+        const pending = host.harness.start.askSecret(account, what, why);
+        await settle();
+        if (c.reply) {
+            assert.deepEqual(host.take(), [{ kind: 'ask-secret', ask: 1, ...c.request }], c.name);
+            driver.feed(line({ kind: 'secret', ask: 1, ...c.reply }));
+        } else {
+            assert.deepEqual(host.take(), [], c.name);
+        }
+        assert.equal(await pending, c.result, c.name);
+        host.harness.emit(result(S));
+        await settle();
+    }
+});
+
 void test('nexus_ask_secret without a server line naming secrets answers refused: no-client without writing ask-secret', async () => {
     const { host, driver } = await started();
     driver.feed(line({ kind: 'send', turn: 1, prompt: 'ask' }));
@@ -1982,7 +2100,9 @@ void test('nexus_own and nexus_duty ask the server, as the last turn, once it ke
     await settle();
     const ask = host.harness.start.ledger;
     assert.ok(ask);
-    host.take();
+    const sweep = host.take().find(m => m.kind === 'ledger');
+    assert.ok(sweep?.kind === 'ledger' && sweep.action === 'list');
+    driver.feed(line({kind: 'bus-result', nonce: sweep.nonce, receipt: '', error: ''}));
     const declared = ask({action: 'declare', what: 'bench on macbook', until: '+2h', how_to_stop: 'pkill bench'});
     const sent = host.take().find(m => m.kind === 'ledger');
     assert.ok(sent?.kind === 'ledger');
@@ -1998,6 +2118,15 @@ void test('nexus_own and nexus_duty ask the server, as the last turn, once it ke
     // the trace check's cap (tests/model/tlc.cmake, tlc_claude_driver_trace_unit).
     driver.feed(line({kind: 'bus-result', nonce: second.nonce, receipt: 'Off duty: reading.', error: ''}));
     assert.equal((await duty).receipt, 'Off duty: reading.');
+    host.harness.emit(result(S));
+    await settle();
+    const after = host.take().find(m => m.kind === 'ledger');
+    assert.ok(after?.kind === 'ledger' && after.action === 'list');
+    driver.feed(line({kind: 'bus-result', nonce: after.nonce, receipt: '', error: ''}));
+    assert.deepEqual(host.trace.records.map(r => r['op']), [
+        'init', 'checked', 'server', 'send', 'bus-send', 'apply', 'push', 'take', 'bus-send', 'bus-send',
+        'result', 'bus-send',
+    ]);
 });
 
 void test('nexus_own and nexus_duty check their fields before asking', async () => {
@@ -2134,17 +2263,12 @@ void test('nexus_health status meter tracks real Claude fixture shapes, sub-agen
     await settle();
     lost.harness.emit(init(S));
     lost.harness.emit(rateLimit(S, { rateLimitType: 'five_hour', utilization: 0.25 }));
-    lost.harness.emit({
-        ...(result(S, { cost: 0.05 }) as unknown as Record<string, unknown>),
-        modelUsage: { 'claude-opus-5-5': { inputTokens: 200, outputTokens: 20, cacheReadInputTokens: 0, cacheCreationInputTokens: 0, contextWindow: 1000000 } },
-    } as unknown as SDKMessage);
+    // Supply usage with the first (missing-session) result. A successful result would have
+    // confirmed the resume, so a later stream error must keep that conversation's meter.
+    lost.harness.emit(result('gone-meter', { cost: 0.05, subtype: 'error_during_execution',
+        errors: ['No conversation found with session ID: gone-meter'] }));
     await settle();
-    const lostHealthBefore = lost.harness.start.health;
-    assert.ok(lostHealthBefore);
-    assert.match(await lostHealthBefore(), /cost \$0\.05; quota 5h 75% left\.$/u);
-
-    lost.harness.finish(new Error('Claude Code returned an error result: No conversation found with session ID: gone-meter'));
-    await settle();
+    assert.equal(lost.harnesses.length, 2);
     const lostHealthAfter = lost.harness.start.health;
     assert.ok(lostHealthAfter);
     assert.ok((await lostHealthAfter()).endsWith('\nMeter: quota 5h 75% left.'));
