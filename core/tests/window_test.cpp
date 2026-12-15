@@ -818,6 +818,92 @@ void test_slice1_surface_bounds_and_last_frame_preservation() {
     }
 }
 
+
+void test_scale_input_format_and_close_lifecycle() {
+    phase("test_scale_input_format_and_close_lifecycle");
+    const float qnan = std::numeric_limits<float>::quiet_NaN();
+    const float pinf = std::numeric_limits<float>::infinity();
+    const float ninf = -std::numeric_limits<float>::infinity();
+
+    // 1. Subnormal / tiny positive scale that would overflow logical_width/height to +Inf must be rejected.
+    CHECK_REFUSED(win::validate_geometry({1280, 720, 1e-40f, {}, true}), platform::Code::invalid);
+    CHECK_REFUSED(win::validate_geometry({1280, 720, std::numeric_limits<float>::denorm_min(), {}, true}), platform::Code::invalid);
+    CHECK_REFUSED(win::validate_geometry({1280, 720, 0.05f, {}, true}), platform::Code::invalid);
+    CHECK_OK(win::validate_geometry({1280, 720, 0.25f, {}, true}));
+    CHECK_OK(win::validate_geometry({1280, 720, 16.0f, {}, true}));
+
+    win::Presenter p;
+    win::WindowOptions opts;
+    opts.headless = true;
+    opts.initial = {16, 16, 1.0f, {}, true};
+    CHECK_OK(p.open(opts));
+    CHECK_OK(p.activate_initial(1));
+
+    const auto px = solid_rgba(16, 16, 0x11u, 0x22u, 0x33u, 0xFFu);
+    CHECK_OK(p.submit_surface(1, {1, 16, 16, 1.0f, iface::SurfaceKind::shm, 64, win::PixelFormat::rgba8}, px.data()));
+    iface::FrameTick tick{};
+    CHECK_OK(p.tick_frame(tick));
+    CHECK(std::isfinite(tick.width_logical) && std::isfinite(tick.height_logical));
+
+    // 2. SurfaceDesc scale (NaN/Inf/subnormal/negative/huge) and invalid PixelFormat must be refused.
+    for (float bad_s : {qnan, pinf, ninf, 0.0f, -1.0f, 1e-40f, 17.0f}) {
+        CHECK_REFUSED(p.submit_surface(1, {2, 16, 16, bad_s, iface::SurfaceKind::shm, 64, win::PixelFormat::rgba8}, px.data()),
+                      platform::Code::invalid);
+    }
+    CHECK_REFUSED(p.submit_surface(1, {3, 16, 16, 1.0f, iface::SurfaceKind::shm, 64, static_cast<win::PixelFormat>(0)}, px.data()),
+                  platform::Code::invalid);
+    CHECK_REFUSED(p.submit_surface(1, {4, 16, 16, 1.0f, iface::SurfaceKind::shm, 64, static_cast<win::PixelFormat>(99)}, px.data()),
+                  platform::Code::invalid);
+
+    // 3. inject_event must refuse non-finite floats, invalid scale, and out-of-range text_len.
+    {
+        win::WindowEvent ev{};
+        ev.kind = iface::InputKind::pointer_move;
+        ev.x = qnan;
+        CHECK_REFUSED(p.inject_event(ev), platform::Code::invalid);
+        ev.x = 0.0f; ev.y = pinf;
+        CHECK_REFUSED(p.inject_event(ev), platform::Code::invalid);
+        ev.y = 0.0f; ev.dx = ninf;
+        CHECK_REFUSED(p.inject_event(ev), platform::Code::invalid);
+        ev.dx = 0.0f; ev.dy = qnan;
+        CHECK_REFUSED(p.inject_event(ev), platform::Code::invalid);
+        ev.dy = 0.0f; ev.scale = qnan;
+        CHECK_REFUSED(p.inject_event(ev), platform::Code::invalid);
+        ev.scale = 1e-40f;
+        CHECK_REFUSED(p.inject_event(ev), platform::Code::invalid);
+        ev.scale = 1.0f; ev.text_len = static_cast<std::uint8_t>(win::kInputTextMaxBytes + 1);
+        CHECK_REFUSED(p.inject_event(ev), platform::Code::invalid);
+    }
+
+    // 4. to_interface_input must sanitize non-finite floats directly.
+    {
+        win::WindowEvent bad_ev{};
+        bad_ev.kind = iface::InputKind::pointer_move;
+        bad_ev.x = qnan; bad_ev.y = pinf; bad_ev.dx = ninf; bad_ev.dy = qnan; bad_ev.scale = qnan;
+        iface::Input dst{};
+        win::to_interface_input(bad_ev, dst);
+        CHECK(std::isfinite(dst.x) && dst.x == 0.0f);
+        CHECK(std::isfinite(dst.y) && dst.y == 0.0f);
+        CHECK(std::isfinite(dst.dx) && dst.dx == 0.0f);
+        CHECK(std::isfinite(dst.dy) && dst.dy == 0.0f);
+        CHECK(std::isfinite(dst.scale) && dst.scale == 1.0f);
+    }
+
+    // 5. close() must clear queued input events and pop_input() must return false while closed.
+    {
+        win::WindowEvent kev{};
+        kev.kind = iface::InputKind::key_down;
+        kev.key_sym = 'a';
+        CHECK_OK(p.inject_event(kev));
+        p.close();
+        iface::Message msg{};
+        win::OwnerId target = 99;
+        bool is_toggle = true;
+        CHECK(!p.pop_input(msg, target, is_toggle));
+        CHECK(!is_toggle);
+    }
+}
+
 int main() {
     test_geometry_and_refusals();
     test_surface_ring_and_pixel_readback();
@@ -829,5 +915,6 @@ int main() {
     test_inset_only_present_failure_retries_without_duplicate_resize();
     test_zero_alloc_10000_frames_240hz();
     test_slice1_surface_bounds_and_last_frame_preservation();
+    test_scale_input_format_and_close_lifecycle();
     return check::finish("window");
 }

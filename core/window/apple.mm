@@ -20,6 +20,7 @@
 #endif
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 
 namespace nexus::core::window { namespace {
@@ -81,13 +82,16 @@ class AppleHost final : public BackendHost { public: BackendKind kind() const no
                 const NSWindowStyleMask mask = opts.overlay ? NSWindowStyleMaskBorderless
                     : (NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable);
                 window_ = [[NSWindow alloc] initWithContentRect:NSMakeRect(120.0, 120.0, w, h) styleMask:mask backing:NSBackingStoreBuffered defer:NO];
-                window_.releasedWhenClosed = NO; window_.title = opts.title.empty() ? @"nexus" : [NSString stringWithUTF8String:opts.title.c_str()]; if (opts.overlay) {
+                window_.releasedWhenClosed = NO;
+                NSString* win_title = opts.title.empty() ? @"nexus" : [NSString stringWithUTF8String:opts.title.c_str()];
+                window_.title = win_title ? win_title : @"nexus"; if (opts.overlay) {
                     window_.level = NSStatusWindowLevel;
                     window_.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorFullScreenAuxiliary; }
                 NSView* view = window_.contentView;
                 view.wantsLayer = YES; view.layer = layer_;
                 [window_ makeKeyAndOrderFront:nil];
-                in_out_geom.scale = static_cast<float>(window_.backingScaleFactor > 0.0 ? window_.backingScaleFactor : 1.0); if (@available(macOS 12.0, *)) {
+                const double bsf = window_.backingScaleFactor;
+                in_out_geom.scale = static_cast<float>((std::isfinite(bsf) && bsf >= 0.125 && bsf <= 16.0) ? bsf : 1.0); if (@available(macOS 12.0, *)) {
                     const NSEdgeInsets ins = view.safeAreaInsets;
                     in_out_geom.safe_area = {static_cast<float>(ins.top), static_cast<float>(ins.left), static_cast<float>(ins.bottom), static_cast<float>(ins.right)}; }
                 native_display_ = true; }
@@ -121,9 +125,13 @@ class AppleHost final : public BackendHost { public: BackendKind kind() const no
                             if (dst_sl.second) CFRelease(dst_sl.second);
                             dst_sl = {cap.token, found}; } if (IOSurfaceGetWidth(found) != desc.width_px || IOSurfaceGetHeight(found) != desc.height_px)
                             return Status{Code::invalid, 0, "apple surface: IOSurface dimension mismatch"};
+                        const std::size_t imp_stride = IOSurfaceGetBytesPerRow(found);
+                        const std::size_t imp_min = static_cast<std::size_t>(desc.height_px - 1u) * imp_stride + row_bytes;
+                        if (imp_stride < row_bytes || imp_stride > 0x7fffffffull || IOSurfaceGetAllocSize(found) < imp_min)
+                            return Status{Code::invalid, 0, "apple surface: IOSurface stride or alloc too small"};
                         b->release_resources(); CFRetain(found); b->io_surface = found; b->imported_token = cap.token;
                         b->width_px = desc.width_px; b->height_px = desc.height_px;
-                        b->stride = static_cast<std::uint32_t>(IOSurfaceGetBytesPerRow(found)); b->kind = desc.kind; } b->handle = std::move(native_handle); return Status{}; }
+                        b->stride = static_cast<std::uint32_t>(imp_stride); b->kind = desc.kind; } b->handle = std::move(native_handle); return Status{}; }
 #endif
                 IOSurfaceRef target = (!recreate && b->io_surface && b->imported_token == 0) ? b->io_surface : nullptr; const bool fresh = (target == nullptr); if (fresh) {
                     NSDictionary* props = @{(__bridge NSString*)kIOSurfaceWidth : @(desc.width_px), (__bridge NSString*)kIOSurfaceHeight : @(desc.height_px),
@@ -190,9 +198,15 @@ class AppleHost final : public BackendHost { public: BackendKind kind() const no
         if (!native_display_ || !window_) return Status{};
         @autoreleasepool {
             const NSRect r = [window_.contentView bounds];
-            const float s = static_cast<float>(window_.backingScaleFactor > 0.0 ? window_.backingScaleFactor : 1.0);
-            in_out_geom.width_px = std::max<std::uint32_t>(1u, static_cast<std::uint32_t>(r.size.width * s));
-            in_out_geom.height_px = std::max<std::uint32_t>(1u, static_cast<std::uint32_t>(r.size.height * s));
+            const double bsf = window_.backingScaleFactor;
+            const float s = static_cast<float>((std::isfinite(bsf) && bsf >= 0.125 && bsf <= 16.0) ? bsf : 1.0);
+            const auto clamp_dim = [](double v) noexcept -> std::uint32_t {
+                if (!std::isfinite(v) || v < 1.0) return 1u;
+                if (v >= static_cast<double>(kMaxSurfaceDimension)) return static_cast<std::uint32_t>(kMaxSurfaceDimension);
+                return static_cast<std::uint32_t>(v);
+            };
+            in_out_geom.width_px = clamp_dim(static_cast<double>(r.size.width) * static_cast<double>(s));
+            in_out_geom.height_px = clamp_dim(static_cast<double>(r.size.height) * static_cast<double>(s));
             in_out_geom.scale = s; in_out_geom.focused = window_.isKeyWindow != NO;
             if (@available(macOS 12.0, *)) {
                 const NSEdgeInsets ins = window_.contentView.safeAreaInsets;
@@ -220,7 +234,7 @@ class AppleHost final : public BackendHost { public: BackendKind kind() const no
                     we.kind = (t == NSEventTypeLeftMouseDown) ? interface::InputKind::pointer_down
                             : (t == NSEventTypeLeftMouseUp ? interface::InputKind::pointer_up : interface::InputKind::pointer_move);
                     const NSPoint pt = [ev locationInWindow]; we.x = static_cast<float>(pt.x); we.y = static_cast<float>(pt.y);
-                    we.button = static_cast<std::uint32_t>(ev.buttonNumber); out[out_count++] = we;
+                    we.button = (t == NSEventTypeMouseMoved || ev.buttonNumber < 0) ? 0u : static_cast<std::uint32_t>(ev.buttonNumber); out[out_count++] = we;
                 } else if (t == NSEventTypeScrollWheel) {
                     we.kind = interface::InputKind::scroll; we.dx = static_cast<float>(ev.scrollingDeltaX); we.dy = static_cast<float>(ev.scrollingDeltaY);
                     out[out_count++] = we;

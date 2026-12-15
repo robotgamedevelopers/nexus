@@ -14,6 +14,15 @@ namespace {
 bool is_valid_dim(std::uint32_t w, std::uint32_t h) noexcept {
     return w > 0 && h > 0 && w <= kMaxSurfaceDimension && h <= kMaxSurfaceDimension;
 }
+bool is_valid_scale(float s) noexcept {
+    return std::isfinite(s) && s >= 0.125f && s <= 16.0f;
+}
+bool is_valid_pixel_format(PixelFormat fmt) noexcept {
+    return fmt == PixelFormat::rgba8 || fmt == PixelFormat::bgra8;
+}
+float sanitize_finite(float v, float fallback) noexcept {
+    return std::isfinite(v) ? v : fallback;
+}
 bool surface_matches_window(const SurfaceDesc& d, const WindowGeometry& g) noexcept {
     return d.width_px == g.width_px && d.height_px == g.height_px;
 }
@@ -43,7 +52,7 @@ const char* backend_name(BackendKind kind) noexcept {
 
 Status validate_geometry(const WindowGeometry& geom) noexcept {
     if (!is_valid_dim(geom.width_px, geom.height_px)) return Status{Code::invalid, 0, "window geometry: dimensions out of range"};
-    if (!std::isfinite(geom.scale) || geom.scale <= 0.0f || geom.scale > 16.0f) return Status{Code::invalid, 0, "window geometry: invalid display scale"};
+    if (!is_valid_scale(geom.scale)) return Status{Code::invalid, 0, "window geometry: invalid display scale"};
     if (!std::isfinite(geom.safe_area.top) || !std::isfinite(geom.safe_area.left) || !std::isfinite(geom.safe_area.bottom) ||
         !std::isfinite(geom.safe_area.right) || geom.safe_area.top < 0.0f || geom.safe_area.left < 0.0f ||
         geom.safe_area.bottom < 0.0f || geom.safe_area.right < 0.0f) {
@@ -72,9 +81,11 @@ void to_interface_input(const WindowEvent& src, interface::Input& dst) noexcept 
     dst.repeated = src.repeated; dst.composing = src.composing;
     if (src.text_len > 0) dst.text.assign(src.text, std::min<std::size_t>(src.text_len, kInputTextMaxBytes));
     else dst.text.clear();
-    dst.x = src.x; dst.y = src.y; dst.dx = src.dx; dst.dy = src.dy;
+    dst.x = sanitize_finite(src.x, 0.0f); dst.y = sanitize_finite(src.y, 0.0f);
+    dst.dx = sanitize_finite(src.dx, 0.0f); dst.dy = sanitize_finite(src.dy, 0.0f);
     dst.button = src.button; dst.scroll_phase = src.scroll_phase; dst.focused = src.focused;
-    dst.width_px = src.width_px; dst.height_px = src.height_px; dst.scale = src.scale;
+    dst.width_px = src.width_px; dst.height_px = src.height_px;
+    dst.scale = is_valid_scale(src.scale) ? src.scale : 1.0f;
 }
 
 Presenter::Presenter(TraceObserver* observer) : observer_(observer) {}
@@ -114,6 +125,8 @@ void Presenter::close() {
     open_ = false;
     active_owner_ = presented_owner_ = pending_owner_ = pre_rescue_owner_ = 0;
     rescue_active_ = swap_pending_ = stretched_ = pending_layout_present_ = false;
+    ev_head_ = ev_tail_ = ev_count_ = 0;
+    suppress_rescue_release_ = false; suppressed_code_ = suppressed_sym_ = 0;
 }
 
 BackendKind Presenter::backend() const noexcept { return host_ ? host_->kind() : BackendKind::headless; }
@@ -214,6 +227,8 @@ Status Presenter::set_geometry(const WindowGeometry& geom) {
 Status Presenter::write_stream_slot(OwnerStream& stream, const SurfaceDesc& desc, const std::uint8_t* rgba_pixels,
                                     platform::Handle native_handle) {
     if (!is_valid_dim(desc.width_px, desc.height_px)) return Status{Code::invalid, 0, "submit_surface: bad dimensions"};
+    if (!is_valid_scale(desc.scale)) return Status{Code::invalid, 0, "submit_surface: invalid display scale"};
+    if (!is_valid_pixel_format(desc.format)) return Status{Code::invalid, 0, "submit_surface: unsupported pixel format"};
     const std::uint32_t stride = desc.stride != 0 ? desc.stride : desc.width_px * 4u;
     if (stride < desc.width_px * 4u) return Status{Code::invalid, 0, "submit_surface: stride too small"};
     if (!rgba_pixels && !native_handle.valid()) return Status{Code::invalid, 0, "submit_surface: null pixels and handle"};
@@ -464,12 +479,17 @@ void Presenter::enqueue_event(const WindowEvent& ev) noexcept {
 
 Status Presenter::inject_event(const WindowEvent& ev) {
     if (!open_) return Status{Code::closed, 0, "inject_event: window not open"};
+    if (!std::isfinite(ev.x) || !std::isfinite(ev.y) || !std::isfinite(ev.dx) || !std::isfinite(ev.dy) ||
+        !is_valid_scale(ev.scale) || ev.text_len > kInputTextMaxBytes) {
+        return Status{Code::invalid, 0, "inject_event: invalid event payload"};
+    }
     enqueue_event(ev);
     return Status{};
 }
 
 bool Presenter::pop_input(interface::Message& scratch_msg, OwnerId& out_target, bool& out_is_rescue_toggle) {
     out_target = kRescueOwner; out_is_rescue_toggle = false;
+    if (!open_) return false;
     while (ev_count_ > 0) {
         const WindowEvent ev = events_[ev_head_];
         ev_head_ = (ev_head_ + 1) % kInputQueueCapacity;
