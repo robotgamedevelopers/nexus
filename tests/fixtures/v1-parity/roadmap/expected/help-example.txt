@@ -1,0 +1,8 @@
+usage: nova-roadmap example [--out docs/roadmap.sexp] [--dry-run]
+
+Writes a starter data file (the worked example of nova-roadmap help form), making its
+directory. It never writes over a file that is there.
+
+flags:
+  --out <path>  the data file to create (default docs/roadmap.sexp)
+  --dry-run     say what would be written, and write nothing

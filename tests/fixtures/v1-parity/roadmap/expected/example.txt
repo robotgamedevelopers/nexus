@@ -1,0 +1,24 @@
+; docs/roadmap.sexp: the data the tables in ROADMAP.md are generated from (nova-roadmap render).
+(:schema 1
+ :root "goal"
+ :page (:roadmaps ("protocol" "clients"))
+ :nodes
+ ((:id "goal" :type :work-set :children ("protocol" "clients"))
+  (:id "protocol" :type :roadmap :title "Protocol"
+   :rows (("connect" "Connect tokens") ("ipv6" "IPv6" :later t))
+   :columns (("done" "done"))
+   :cells (("connect" "done" "t-connect") ("ipv6" "done" "t-ipv6")))
+  (:id "t-connect" :type :task :title "Connect tokens" :state :done
+   :evidence ("token_test.go: TestConnectToken" "commit 1a2b3c4"))
+  (:id "t-ipv6" :type :task :title "IPv6" :state :todo)
+  (:id "clients" :type :roadmap :title "Clients"
+   :rows (("connect" "Connect") ("send" "Send and receive"))
+   :columns (("go" "Go") ("cs" "C#"))
+   :cells (("connect" "go" "go-connect") ("connect" "cs" "cs-connect")
+           ("send" "go" "go-send") ("send" "cs" "cs-send")))
+  (:id "go-connect" :type :task :title "Go client connects" :state :done :evidence ("client_test.go: TestConnect"))
+  (:id "cs-connect" :type :task :title "C# client connects" :state :doing)
+  (:id "go-send" :type :work-set :children ("go-send-reliable" "go-send-unreliable"))
+  (:id "go-send-reliable" :type :task :title "Go reliable send" :state :done :evidence ("send_test.go: TestReliable"))
+  (:id "go-send-unreliable" :type :task :title "Go unreliable send" :state :todo)
+  (:id "cs-send" :type :task :title "C# send and receive" :state :unknown)))
