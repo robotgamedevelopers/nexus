@@ -177,7 +177,7 @@ endif()
 
 if(NEXUS_CUTOVER_TESTS)
     enable_testing()
-    foreach(t service t1 t2 t3 t4)
+    foreach(t service t1 t2 t3 t3_dial t4)
         add_test(NAME cutover_${t} COMMAND nexus_cutover_e2e --test ${t})
         set_tests_properties(cutover_${t} PROPERTIES TIMEOUT 45)
     endforeach()
