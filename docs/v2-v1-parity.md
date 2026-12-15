@@ -16,7 +16,9 @@ Spec columns: `UI` is `docs/ui-spec/` (part.section, ruling); `Layers` is `docs/
 v1.0.53 to v1.0.64 are carried as roadmap rows, not in the table below (verified per change, 2026-12-15;
 see the appendix). The carrier tasks are not all `v2-v1-*`: AI-admin is `v2-ai-admin-choice`, server-before-login
 is the `before-login` (`bl-*`/`t-bl-*`) area, and merge work is `v2-merge-*`. Two gaps: v1.0.58 #1206
-(inline-math symbol rendering) has no roadmap row and no v2 code — MISSING; the v1.0.59 store `at_ms` stamp
+(inline-math symbol rendering) has no roadmap row; in v2 code it was PARTIALLY IMPLEMENTED at `ab213fd2`
+(broad inline `$...$` rendering already drew one symbol anywhere, but the `\gets`, `\leq`, `\geq`, `\neq`
+aliases were missing and `\le` corrupted `\leq`) — fixed on branch `aurora/inline-math-1206`, PR #2066; the v1.0.59 store `at_ms` stamp
 (`ca152a164`) has no named row — UNVERIFIED. v1.0.65 to v1.0.73 are mapped in the appendix only.
 
 Totals: 53 rows. 31 are already covered in v2 code. 21 are on the roadmap: 20 under nine new `v2` tasks, and one
@@ -114,7 +116,8 @@ Every user-visible change maps to a roadmap task (all `:todo` unless noted): #11
 `v2-v1-fresh-drops-declarations`, `v2-v1-stay-stopped`); #1215 `v2-v1-antigravity-verify`;
 #1216 `v2-v1-large-pasted-images`; #1222 `v2-v1-tab-wrap`; #1225 `v2-v1-one-selection-dialog`;
 #1051 `v2-v1-terminal-undo-close`; #1242 `v2-merge-keeps-archived`; #1293 `v2-merge-close-all-stop`.
-Exceptions: #1206 MISSING and the `at_ms` stamp UNVERIFIED, as noted above; #1155 is CI-only, no behaviour.
+Exceptions: #1206 partially implemented at this baseline (four aliases missing; fix in PR #2066) and the
+`at_ms` stamp UNVERIFIED, as noted above; #1155 is CI-only, no behaviour.
 
 ### v1.0.65 to v1.0.73
 
