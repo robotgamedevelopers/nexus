@@ -39,8 +39,7 @@ class ProcessWall(unittest.IsolatedAsyncioTestCase):
             subprocess.run([go(), "build", "-trimpath", "-o", str(cls.bin / name), "."], cwd=REPO / "tools" / tool,
                            env=env, check=True, timeout=300)
         cls.home, cls.work, cls.tmp = cls.root / "home", cls.root / "home/NexusWorkspaces/ai", cls.root / "tmp"
-        cls.machine_tmp = cls.root / "machine-tmp"
-        for folder in (cls.work, cls.tmp, cls.machine_tmp, cls.home / "Music", cls.home / "Documents"):
+        for folder in (cls.work, cls.tmp, cls.home / "Music", cls.home / "Documents"):
             folder.mkdir(parents=True)
         (cls.home / "Music/song.m4a").write_text("music\n")
         (cls.home / "Documents/letter.txt").write_text("letter\n")
@@ -126,12 +125,8 @@ class ProcessWall(unittest.IsolatedAsyncioTestCase):
 
     async def test_project_shell_reads_and_writes_work_and_tmp_only(self):
         from unittest import mock
-        from nexus_rpc import project_tools, roots
+        from nexus_rpc import roots
         from nexus_rpc.project_tools import shell
-        # The machine's /tmp the wall writes: the root's own, so the stand-in home is outside it wherever the checkout is.
-        patcher = mock.patch.object(project_tools, "MACHINE_TMP", self.machine_tmp)
-        patcher.start()
-        self.addCleanup(patcher.stop)
         # The probe lists the directory above the work directory, which the root rule refuses before it runs (roots.py).
         refused = await asyncio.wait_for(shell(self.bin / "nexus-sandbox", self.work, self.tmp, self.probe()), 60)
         self.assertTrue(refused["isError"])

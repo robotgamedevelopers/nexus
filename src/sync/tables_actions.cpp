@@ -42,6 +42,7 @@ wire::ActionKind actionOut(ActionKind k) {
         case ActionKind::TerminalInput: return wire::ActionKind::TerminalInput;
         case ActionKind::TerminalResize: return wire::ActionKind::TerminalResize;
         case ActionKind::TerminalClose: return wire::ActionKind::TerminalClose;
+        case ActionKind::Load: return wire::ActionKind::Load;
     }
     return wire::ActionKind::None;
 }
@@ -79,6 +80,7 @@ ActionKind actionIn(wire::ActionKind k) {
         case wire::ActionKind::TerminalInput: return ActionKind::TerminalInput;
         case wire::ActionKind::TerminalResize: return ActionKind::TerminalResize;
         case wire::ActionKind::TerminalClose: return ActionKind::TerminalClose;
+        case wire::ActionKind::Load: return ActionKind::Load;
         default: return ActionKind::Unknown;
     }
 }
@@ -104,6 +106,7 @@ std::string writeActionsTables(std::uint64_t start, const std::vector<Action>& h
         x->kind = actionOut(a.kind);
         x->pastes_code = a.pastesCode;
         x->off_machine = a.offMachine;
+        x->opening = a.opening;
         x->session = a.session;
         putText(b.main, x->ai_name, a.aiName, scratch);
         putText(b.main, x->text, a.text, scratch);
@@ -155,6 +158,7 @@ std::vector<Action> readActionsTables(const std::string& diff, int* unknown) {
         if (a.kind != ActionKind::Unknown) {
             a.pastesCode = x.pastes_code;
             a.offMachine = x.off_machine;
+            a.opening = x.opening;
             a.session = x.session;
             a.aiName = textOf(x.ai_name);
             a.text = textOf(x.text);

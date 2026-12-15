@@ -3,6 +3,13 @@
  "now": 1796000000,
  "cases": [
   {
+   "name": "antigravity low AI credit balance in Emma's session",
+   "harness": "antigravity",
+   "form": "reply",
+   "said": "\u26a0 Your AI credits balance is too low to continue.",
+   "resets_at": null
+  },
+  {
    "name": "antigravity quota notice as reply text (what Glenn saw)",
    "harness": "antigravity",
    "form": "reply",

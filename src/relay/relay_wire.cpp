@@ -2,9 +2,9 @@
 
 #include <cstring>
 #include <exception>
+#include <utility>
 
 #include "sync/secrets.h"
-#include "sync/wire.h"
 
 namespace nexus::relay {
 
@@ -70,6 +70,26 @@ std::string frameBytes(FrameKind kind, const std::string& body) {
     return out;
 }
 
+FrameReader::~FrameReader() {
+    wipe(&buffer_);
+}
+
+FrameReader::FrameReader(FrameReader&& other) noexcept
+    : buffer_(std::move(other.buffer_)), at_(other.at_), failure_(std::move(other.failure_)) {
+    other.at_ = 0;
+}
+
+FrameReader& FrameReader::operator=(FrameReader&& other) noexcept {
+    if (this != &other) {
+        wipe(&buffer_);
+        buffer_ = std::move(other.buffer_);
+        at_ = other.at_;
+        failure_ = std::move(other.failure_);
+        other.at_ = 0;
+    }
+    return *this;
+}
+
 void FrameReader::feed(const char* data, std::size_t size) {
     if (failed()) return;
     // What earlier frames used goes before more is added, so the buffer holds at most one partial frame and the bytes
@@ -94,7 +114,7 @@ bool FrameReader::next(Frame* out, std::string* why) {
     std::uint32_t size = 0;
     for (int i = 0; i < 4; ++i)
         size |= static_cast<std::uint32_t>(static_cast<unsigned char>(buffer_[at_ + 1 + i])) << (8 * i);
-    if (kind < static_cast<unsigned char>(FrameKind::Hello) || kind > static_cast<unsigned char>(FrameKind::History)) {
+    if (kind < static_cast<unsigned char>(FrameKind::Hello) || kind > static_cast<unsigned char>(FrameKind::Archived)) {
         failure_ = "a frame of kind " + std::to_string(kind) + ", which the relay protocol has not";
         *why = failure_;
         return false;
@@ -108,7 +128,15 @@ bool FrameReader::next(Frame* out, std::string* why) {
     if (buffer_.size() - at_ - kHeader < size) return false;
     out->kind = static_cast<FrameKind>(kind);
     out->body.assign(buffer_, at_ + kHeader, size);
+    {
+        volatile char* used = buffer_.data() + at_;
+        for (std::size_t i = 0; i < kHeader + size; ++i) used[i] = 0;
+    }
     at_ += kHeader + size;
+    if (at_ == buffer_.size()) {
+        buffer_.clear();
+        at_ = 0;
+    }
     return true;
 }
 
@@ -178,6 +206,62 @@ bool readHistory(const std::string& body, sync::SessionId* id, std::uint64_t* ep
     *before = c.number(8);
     if (!c.ok || c.at != body.size()) {
         *why = "a history frame of " + std::to_string(body.size()) + " bytes, not 24";
+        return false;
+    }
+    return true;
+}
+
+std::string archivedAskFrame(const std::string& ai, sync::SessionId before) {
+    std::string body;
+    putU32(&body, static_cast<std::uint32_t>(ai.size()));
+    body += ai;
+    putU64(&body, before);
+    return frameBytes(FrameKind::ArchivedAsk, body);
+}
+
+bool readArchivedAsk(const std::string& body, std::string* ai, sync::SessionId* before, std::string* why) {
+    Cursor c{body};
+    *ai = c.bytes(static_cast<std::size_t>(c.number(4)));
+    *before = c.number(8);
+    if (!c.ok || c.at != body.size() || ai->empty()) {
+        *why = "an archived-sessions ask that does not read";
+        return false;
+    }
+    return true;
+}
+
+std::string archivedFrame(const ArchivedPage& page) {
+    std::string body;
+    putU32(&body, static_cast<std::uint32_t>(page.ai.size()));
+    body += page.ai;
+    putU64(&body, page.before);
+    body.push_back(page.failed ? 1 : 0);
+    putU32(&body, static_cast<std::uint32_t>(page.why.size()));
+    body += page.why;
+    // A state holds its sessions in id order; the page lists them newest first.
+    std::vector<sync::SessionRef> ordered(page.sessions.rbegin(), page.sessions.rend());
+    body += sync::Sessions(std::move(ordered)).init_diff();
+    return frameBytes(FrameKind::Archived, body);
+}
+
+bool readArchived(const std::string& body, ArchivedPage* out, std::string* why) {
+    Cursor c{body};
+    std::string ai = c.bytes(static_cast<std::size_t>(c.number(4)));
+    const sync::SessionId before = c.number(8);
+    const bool failed = c.number(1) != 0;
+    std::string problem = c.bytes(static_cast<std::size_t>(c.number(4)));
+    const std::string page = c.rest();
+    if (!c.ok || ai.empty()) {
+        *why = "a page of archived sessions that does not read";
+        return false;
+    }
+    if (failed) {
+        *out = ArchivedPage{std::move(ai), before, {}, true, std::move(problem)};
+        return true;
+    }
+    *out = archivedPageOf(std::move(ai), before, page);
+    if (out->failed) {
+        *why = "a page of archived sessions whose sessions do not read";
         return false;
     }
     return true;

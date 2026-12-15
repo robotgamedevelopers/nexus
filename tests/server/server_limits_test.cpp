@@ -82,6 +82,14 @@ int main() {
     CHECK(parseServerLimits("{\"tool_head_bytes\": 1024, \"tool_spill_keep\": 4}", spill, why));
     CHECK(nexus::policy::toolAnswerEnv(spill) == "answer=65536,head=1024,file=67108864,keep=4");
 
+    // A sub-agent shown stalled after no step for child_stall_ms (15 minutes shipped; at least a minute, at most a day).
+    CHECK(shipped.childStallMs == 15 * 60'000);
+    CHECK(std::string(nexus::policy::kChildStallVariable) == "NEXUS_CHILD_STALL_MS");
+    CHECK(refused("{\"child_stall_ms\": 59999}", "child_stall_ms"));
+    CHECK(refused("{\"child_stall_ms\": 86400001}", "child_stall_ms"));
+    ServerLimits stall;
+    CHECK(parseServerLimits("{\"child_stall_ms\": 120000}", stall, why) && stall.childStallMs == 120000);
+
     // A change through the policy, read again on an injected clock: the old values until the clock reaches the next read.
     std::string policyText = "{}";
     std::vector<std::string> said;

@@ -11,14 +11,15 @@
 //     closed and opened again) gets a tab of its own at the end of the terminals, the selection staying where it was:
 //     a window that links again finds every terminal as it left it.
 //   - Keys, text and pastes typed while the tab shows go to the shell as TerminalInput, translated by the screen's own
-//     input rules under the modes the program set (TerminalView::modes, which the paint sets on the copy); a release
-//     and a pointer are the view's (selection, scrolling). The key row (Escape, Tab, Control, the arrows) sends the
-//     same as the keys would.
+//     input rules under the modes the program set (TerminalView::modes, which the paint sets on the copy); the pointer goes
+//     to the program only under its mouse modes. Shift leaves selection to the view. The key row (Escape, Tab,
+//     Control, the arrows) sends the same as the keys would.
 //   - The view's extent, when it changes, goes to the server as TerminalResize.
 //   - A shell that ended stays in its tab with the line that says how (the server writes it on the screen) and takes
 //     no input; one lost to the server's restart shows kTerminalRestarted; either stays until the tab is closed. One
 //     another window closed leaves this window too (ended() is true, and the view closes its tab).
-//   - Command-W, or the key row's close, sends TerminalClose and the tab goes, as on the Mac.
+//   - Command-W, or the key row's close, sends TerminalClose and the tab goes, at once: undo close (terminal_undo.h) is
+//     the desktop's only, so a closed terminal never holds a server slot, outlives the app, or stays in another window.
 //
 // What it keeps: each screen in memory, and nothing in a file, a log or the store; a line it prints names a tab by
 // number, never what it shows or what was typed. Input rides in the action's secret (sync::SecretValue), wiped when
@@ -42,6 +43,7 @@
 #include "sync/actions.h"
 #include "sync/sessions.h"
 #include "sync/terminal_state.h"
+#include "terminal_pointer.h"
 #include "view.h"
 
 struct PrTerminal;
@@ -94,7 +96,7 @@ public:
     // Whether a new terminal can be asked for now: the server runs them, is heard, and runs fewer than its most.
     bool available() const override;
 
-    // An event while the tab `id` shows: a key, text or paste goes to its shell (true, taken); the rest is the view's.
+    // An event while the tab `id` shows: its shell takes keys, text, paste and requested mouse reports.
     bool typed(std::size_t id, const PrAppEvent& e) override;
     // The key row's keys: the bytes the screen's input rules make of `key` with `modifiers`, sent to the tab's shell.
     void key(std::size_t id, PrAppKey key, PrAppModifierFlags modifiers);
@@ -110,10 +112,15 @@ public:
     std::string problem(std::size_t id) override;
     std::string title(std::size_t id) override;
     void setTextScale(float k) override;
+    void setFontFamily(const std::string& family) override;
     bool takeCloseAsked(std::size_t id) override { return closeAsked_.erase(id) != 0; }
 
 private:
+    friend struct RemoteTerminalFrameTest;
     struct Tab {
+        TerminalPointer capture;
+        std::uint8_t button = 0;
+        PrVec2 lastPoint{};
         std::string opener;                 // the token this window named it by; empty for one adopted
         std::uint64_t createAction = 0;     // the number of its TerminalCreate, while it waits for its terminal
         sync::TerminalId terminal = 0;      // 0 while it waits
@@ -131,9 +138,11 @@ private:
 
     Tab* find(std::size_t id);
     void paint(Tab& t);
+    bool pointer(Tab& t, const PrAppEvent& e);
+    void cancelPointer(Tab& t);
     void send(sync::Action action);
     void sendBytes(Tab& t, std::string bytes);
-    PrTextFontDesc font() const;
+    PrTextFontDesc font(const PrFontFamily& family) const;
 
     PrApp* app_;
     PrFontSet* fonts_;
@@ -141,6 +150,7 @@ private:
     LinkPort* link_ = nullptr;
     PrKit* kit_ = nullptr;
     float scale_ = 1;
+    std::string fontFamily_;
     TerminalKeys keys_;
     bool served_ = false, connected_ = false;
     std::size_t count_ = 0;                 // the terminals the state holds

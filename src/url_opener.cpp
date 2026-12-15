@@ -64,10 +64,12 @@ constexpr auto kCloseWait = std::chrono::seconds(2);
 constexpr auto kClosePoll = std::chrono::milliseconds(5);
 
 #if !defined(_WIN32) && !defined(__APPLE__)
+#if !defined(__ANDROID__)
 // How long the opener waits for xdg-open to say whether a browser took the link: gio fails at once with no handler, and
 // a handler that returns at all does so within a second; longer means a browser kept in the foreground (a guess, not a
-// measurement).
+// measurement). Android opens links through its activity (handedBrowser), with no xdg-open.
 constexpr auto kOpenerWait = std::chrono::milliseconds(10000);
+#endif
 // How often the opener looks whether the handler has exited.
 constexpr auto kHandlerPoll = std::chrono::milliseconds(20);
 #endif
@@ -233,8 +235,21 @@ UrlOpener::Browser windowsBrowser(std::function<bool(const std::wstring& url)> s
 }
 #endif
 
+UrlOpener::Browser handedBrowser(std::function<bool(const std::string& url)> open, std::function<void()> unopened) {
+    return [open = std::move(open), unopened = std::move(unopened)](const std::string& url, OpenerCall& call) {
+        if (open && open(url)) return;
+        std::fprintf(stderr, "nexus: the system could not open a link of %zu bytes\n", url.size());
+        if (unopened) call.borrow(unopened);
+    };
+}
+
 UrlOpener::Browser systemBrowser(PrApp* app, std::function<void()> unopened) {
-#if defined(_WIN32)
+#if defined(__ANDROID__)
+    // Android has no xdg-open, and Prax's Android backend opens no URL: only Java can (handedBrowser, which
+    // main_android.cpp gives NexusActivity.openUrl). With nothing handed, every link is said as not opened.
+    (void)app;
+    return handedBrowser({}, std::move(unopened));
+#elif defined(_WIN32)
     (void)app;
     return windowsBrowser([](const std::wstring& url) {
         const HINSTANCE rc = ShellExecuteW(nullptr, L"open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL);

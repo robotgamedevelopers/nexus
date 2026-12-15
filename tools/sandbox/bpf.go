@@ -72,14 +72,16 @@ var archTable = map[string]archNums{
 type netRule int
 
 const (
-	netOpen    netRule = iota // no --net-deny: nothing is promised, no rule
-	netClosed                 // --net-deny: no inet or packet socket of any type
-	netTCPOnly                // --net-deny --net-allow: inet SOCK_STREAM TCP only, for Landlock to check
+	netOpen     netRule = iota // no --net-deny: nothing is promised, no rule
+	netClosed                  // --net-deny: no inet or packet socket of any type
+	netTCPOnly                 // --net-deny --net-allow: inet SOCK_STREAM TCP only, for Landlock to check
+	netTCPPorts                // --net-tcp: every socket kind, but no TCP Fast Open, listen or accept, for Landlock to check TCP
 )
 
 // filterOpts is what the wall asks of the filter.
 type filterOpts struct {
-	net netRule
+	net    netRule
+	listen bool // --net-tcp ephemeral: listen and accept, on a port Landlock let it bind
 }
 
 func filterOptsOf(w *wall) filterOpts {
@@ -89,6 +91,8 @@ func filterOptsOf(w *wall) filterOpts {
 		o.net = netTCPOnly
 	case w.netDeny:
 		o.net = netClosed
+	case len(w.netTCP) > 0 || w.netEphemeral:
+		o.net, o.listen = netTCPPorts, w.netEphemeral
 	}
 	return o
 }
@@ -158,22 +162,26 @@ func buildFilter(arch archNums, o filterOpts) ([]sockFilter, []string) {
 		p = append(p, insn{code: bpfJeqK, k: nr, jt: "eperm"})
 	}
 	names = append(names, "eperm: ptrace", "eperm: io_uring_setup, io_uring_enter, io_uring_register")
-	if o.net == netTCPOnly {
+	guarded := o.net == netTCPOnly || o.net == netTCPPorts
+	if guarded {
 		// TCP Fast Open connects inside sendto/sendmsg/sendmmsg, where Landlock's connect
 		// hook never looks, and listen() without bind() auto-binds a port its bind hook
-		// never sees. So under --net-allow both are refused here.
+		// never sees. So under --net-allow and --net-tcp both are refused here.
 		p = append(p,
 			insn{code: bpfJeqK, k: arch.sendto, jt: "flags3"},
 			insn{code: bpfJeqK, k: arch.sendmmsg, jt: "flags3"},
-			insn{code: bpfJeqK, k: arch.sendmsg, jt: "flags2"},
-			insn{code: bpfJeqK, k: arch.listen, jt: "eperm"},
-			insn{code: bpfJeqK, k: arch.accept, jt: "eperm"},
-			insn{code: bpfJeqK, k: arch.accept4, jt: "eperm"})
-		names = append(names, "eperm: sendto, sendmsg, sendmmsg with MSG_FASTOPEN (a connect Landlock does not see)",
-			"eperm: listen, accept, accept4 on every socket, unix ones included (listen auto-binds a port Landlock does not see)")
+			insn{code: bpfJeqK, k: arch.sendmsg, jt: "flags2"})
+		names = append(names, "eperm: sendto, sendmsg, sendmmsg with MSG_FASTOPEN (a connect Landlock does not see)")
+		if !o.listen {
+			p = append(p,
+				insn{code: bpfJeqK, k: arch.listen, jt: "eperm"},
+				insn{code: bpfJeqK, k: arch.accept, jt: "eperm"},
+				insn{code: bpfJeqK, k: arch.accept4, jt: "eperm"})
+			names = append(names, "eperm: listen, accept, accept4 on every socket, unix ones included (listen auto-binds a port Landlock does not see)")
+		}
 	}
 	p = append(p, insn{code: bpfJmpJA, jt: "allow"})
-	if o.net == netTCPOnly {
+	if guarded {
 		p = append(p,
 			insn{label: "flags3", code: bpfLdWAbs, k: offArg3},
 			insn{code: bpfJmpJA, jt: "fastopen"},
@@ -186,7 +194,7 @@ func buildFilter(arch archNums, o filterOpts) ([]sockFilter, []string) {
 		insn{label: "socket", code: bpfLdWAbs, k: offArg0},
 		insn{code: bpfJeqK, k: afUnix, jt: "eperm"})
 	switch o.net {
-	case netOpen:
+	case netOpen, netTCPPorts:
 		p = append(p, insn{code: bpfJmpJA, jt: "allow"})
 	case netClosed:
 		p = append(p,
@@ -208,14 +216,14 @@ func buildFilter(arch archNums, o filterOpts) ([]sockFilter, []string) {
 			"eperm: socket(AF_INET or AF_INET6) unless SOCK_STREAM with protocol 0 or IPPROTO_TCP (no UDP, raw, ICMP, SCTP or MPTCP)",
 			"eperm: socket of every other family but AF_UNIX and AF_NETLINK (no packet socket)")
 	}
-	if o.net != netOpen {
+	if o.net == netClosed || o.net == netTCPOnly {
 		p = append(p,
 			insn{label: "netlink", code: bpfLdWAbs, k: offArg2},
 			insn{code: bpfJeqK, k: netlinkRoute, jt: "allow", jf: "eperm"})
 		names = append(names, "eperm: socket(AF_NETLINK) unless NETLINK_ROUTE (no sock_diag, which lists other processes' connections)")
 	}
 	pairNotUnix := "allow"
-	if o.net != netOpen {
+	if o.net == netClosed || o.net == netTCPOnly {
 		pairNotUnix = "eperm"
 		names = append(names, "eperm: socketpair of any family but AF_UNIX")
 	}

@@ -43,15 +43,15 @@ void FingerScroll::setRange(double max, double height) {
             phase_ = FingerPhase::Rest;
             return;
         }
-        springFrom(1, springSpeed(p0_, v0_, std::max(0.0, shown_ - start_)), shown_);
+        springFrom(1, springSpeed(p0_, v0_, std::max(0.0, shown_ - start_), tuning), shown_);
     }
 }
 
 double FingerScroll::raw(double y) const { return from_ - (y - y0_); }
 
 double FingerScroll::banded(double r) const {
-    if (r < 0) return -rubberBand(-r, height_);
-    if (r > max_) return max_ + rubberBand(r - max_, height_);
+    if (r < 0) return -rubberBand(-r, height_, tuning);
+    if (r > max_) return max_ + rubberBand(r - max_, height_, tuning);
     return r;
 }
 
@@ -70,7 +70,7 @@ void FingerScroll::down(double y, double t, double now) {
         double lo = 0, hi = past * 64 + height_;
         for (int i = 0; i < 60; ++i) {
             const double mid = (lo + hi) / 2;
-            (rubberBand(mid, height_) < past ? lo : hi) = mid;
+            (rubberBand(mid, height_, tuning) < past ? lo : hi) = mid;
         }
         from_ = top ? -lo : max_ + lo;
     }
@@ -86,7 +86,7 @@ void FingerScroll::move(double y, double t) {
     ys_[samples_ % ys_.size()] = y;
     ++samples_;
     if (phase_ == FingerPhase::Track) {
-        if (std::fabs(y - y0_) < kSlopPixels) return;
+        if (std::fabs(y - y0_) < tuning.touch_slop) return;
         phase_ = FingerPhase::Drag;
         // The content starts moving from here, not with a jump of the slop.
         y0_ = y;
@@ -95,19 +95,19 @@ void FingerScroll::move(double y, double t) {
 }
 
 double FingerScroll::speedAt(double t) const {
-    // The finger's speed (px/s, down the screen) over its moves within kVelocityWindow of the last.
+    // The finger's speed (px/s, down the screen) over its moves within tuning.velocity_window_seconds of the last.
     const std::size_t n = std::min(samples_, times_.size());
     if (n < 2) return 0;
     const std::size_t last = (samples_ - 1) % times_.size();
     std::size_t first = last;
     for (std::size_t k = 1; k < n; ++k) {
         const std::size_t i = (samples_ - 1 - k) % times_.size();
-        if (times_[last] - times_[i] > kVelocityWindow) break;
+        if (times_[last] - times_[i] > tuning.velocity_window_seconds) break;
         first = i;
     }
     const double dt = times_[last] - times_[first];
     // A finger held still before it lifts has no speed.
-    if (dt <= 0 || t - times_[last] > kVelocityWindow) return 0;
+    if (dt <= 0 || t - times_[last] > tuning.velocity_window_seconds) return 0;
     return (ys_[last] - ys_[first]) / dt;
 }
 
@@ -138,7 +138,7 @@ void FingerScroll::cancel(double now) {
 void FingerScroll::release(double v, double t) {
     if (offset_ < 0) return springFrom(-1, v, t);
     if (offset_ > max_) return springFrom(1, v, t);
-    if (std::fabs(v) < kFlingMinSpeed) {
+    if (std::fabs(v) < tuning.fling_min_speed) {
         phase_ = FingerPhase::Rest;
         return;
     }
@@ -182,16 +182,16 @@ void FingerScroll::frame(double now) {
         }
         offset_ = p;
         shown_ = now;
-        if (std::fabs(v) < kFlingMinSpeed) phase_ = FingerPhase::Rest;
+        if (std::fabs(v) < tuning.fling_min_speed) phase_ = FingerPhase::Rest;
         return;
     }
     if (phase_ == FingerPhase::Spring) {
         const double s = std::max(0.0, now - start_);
         // Critically damped from past the end with no speed toward it (springFrom), it never crosses back inside.
-        const double e = springOffset(p0_, v0_, s);
-        const double v = springSpeed(p0_, v0_, s);
-        const bool settled =
-            s >= kSpringMaxSeconds || (std::fabs(e) < kSettlePixels && std::fabs(v) < UiScroll{}.settle_speed);
+        const double e = springOffset(p0_, v0_, s, tuning);
+        const double v = springSpeed(p0_, v0_, s, tuning);
+        const bool settled = s >= tuning.spring_max_seconds ||
+            (std::fabs(e) < tuning.settle_pixels && std::fabs(v) < tuning.settle_speed);
         offset_ = settled ? end_ : end_ + e;
         shown_ = std::max(shown_, now);
         if (settled) phase_ = FingerPhase::Rest;

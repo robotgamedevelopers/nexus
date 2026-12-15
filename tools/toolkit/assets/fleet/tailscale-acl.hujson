@@ -1,0 +1,98 @@
+// nova fleet tailnet policy. Applied by full REPLACE (nova-fleet up writes the whole file; never merged).
+// Every grant names the flow it serves. What is not granted is denied. No addresses: every rule names a tag.
+{
+	// Tags name trust, not membership. Every fleet device carries one trust tag:
+	//   tag:control  the control node: the fleet's trust root
+	//   tag:runner   anything that runs code we did not write: CI runners, benches, sprint workers
+	//   tag:robot    a robotgamedevelopers-only worker: reaches the robot git host, never the other
+	//   tag:git      the git hosts: Forgejo on 443/2222, git-gate over sshd
+	//   tag:infra    managed hosts that never run work
+	//   tag:nova     legacy; only the owner's laptop (kept as it is), which keeps an owner's reach
+	// and a device may add service tags, which name what it serves:
+	//   tag:git-robot, tag:git-mas  which git host (per-org caches and forges)
+	//   tag:monitor  the monitoring host: Prometheus, Loki, the sprint dashboard
+	//   tag:inky     a runner that serves inky to the sprint workers
+	"tagOwners": {
+		"tag:nova":      ["autogroup:admin"],
+		"tag:runner":    ["autogroup:admin"],
+		"tag:robot":     ["autogroup:admin"],
+		"tag:control":   ["autogroup:admin"],
+		"tag:infra":     ["autogroup:admin"],
+		"tag:git":       ["autogroup:admin"],
+		"tag:git-robot": ["autogroup:admin"],
+		"tag:git-mas":   ["autogroup:admin"],
+		"tag:monitor":   ["autogroup:admin"],
+		"tag:inky":      ["autogroup:admin"],
+	},
+
+	"grants": [
+		// The owner's own devices (user-owned) reach everything.
+		{"src": ["autogroup:admin"], "dst": ["tag:control", "tag:runner", "tag:robot", "tag:git", "tag:infra", "tag:nova"], "ip": ["*"]},
+		// People to the forges: the robot forge for any member; the other is admins only (above).
+		{"src": ["autogroup:member"], "dst": ["tag:git-robot"], "ip": ["tcp:443", "tcp:2222"]},
+		// The owner's laptop (tag:nova) keeps the reach it had as the owner's device.
+		{"src": ["tag:nova"], "dst": ["tag:control", "tag:runner", "tag:robot", "tag:git", "tag:infra"], "ip": ["*"]},
+		// The control node drives every machine (Ansible over sshd) and reaches the managed hosts' services.
+		{"src": ["tag:control"], "dst": ["tag:runner", "tag:robot", "tag:git", "tag:infra", "tag:nova"], "ip": ["*"]},
+		// Runners and sprint workers reach the bus (redis) and the sprint store (postgres) on the control node; nothing else there.
+		{"src": ["tag:runner", "tag:robot"], "dst": ["tag:control"], "ip": ["tcp:6379", "tcp:5432"]},
+		// Bench logins and the per-org git caches: git-gate over sshd; Forgejo HTTPS (and Forgejo runners). Both git hosts.
+		{"src": ["tag:runner"], "dst": ["tag:git"], "ip": ["tcp:22", "tcp:443"]},
+		// Robot-only workers: the robot git host only, never the other (caches are per-org).
+		{"src": ["tag:robot"], "dst": ["tag:git-robot"], "ip": ["tcp:22", "tcp:443"]},
+		// Sprint workers call the inky servers: the owner's laptop :8096, an inky runner :8097.
+		{"src": ["tag:runner"], "dst": ["tag:nova"], "ip": ["tcp:8096"]},
+		{"src": ["tag:runner"], "dst": ["tag:inky"], "ip": ["tcp:8097"]},
+		// The monitoring host: its sprint dashboard pulls the sprint server (:8080); Prometheus scrapes node exporters (:9100).
+		{"src": ["tag:monitor"], "dst": ["tag:control"], "ip": ["tcp:8080", "tcp:9100"]},
+		{"src": ["tag:monitor"], "dst": ["tag:runner"], "ip": ["tcp:9100"]},
+		// Hosts push logs to Loki on the monitoring host.
+		{"src": ["tag:runner"], "dst": ["tag:monitor"], "ip": ["tcp:3100"]},
+	],
+
+	// Tailscale SSH is off on every node (sshd is used); these rules only matter if it is turned back on.
+	"ssh": [
+		{"action": "check",  "src": ["autogroup:admin"], "dst": ["tag:runner", "tag:robot", "tag:git", "tag:infra", "tag:nova"], "users": ["autogroup:nonroot"]},
+		{"action": "check",  "src": ["autogroup:admin"], "dst": ["tag:control"], "users": ["autogroup:nonroot"]},
+		{"action": "accept", "src": ["tag:control"], "dst": ["tag:runner", "tag:robot", "tag:git", "tag:infra", "tag:nova"], "users": ["autogroup:nonroot"]},
+	],
+
+	// No nodeAttrs: Funnel is granted to no one.
+	// Checked on every save: a policy that lets a runner move sideways is refused.
+	"tests": [
+		{
+			"src": "tag:runner",
+			"accept": ["tag:control:6379", "tag:control:5432", "tag:git:22", "tag:git:443", "tag:nova:8096", "tag:inky:8097", "tag:monitor:3100"],
+			"deny": [
+				"tag:control:22", "tag:control:8080", "tag:control:9100", "tag:control:5000", "tag:control:7000",
+				"tag:runner:22", "tag:runner:5432", "tag:runner:6379", "tag:runner:8080", "tag:runner:9100",
+				"tag:monitor:22", "tag:monitor:3000", "tag:monitor:9090", "tag:inky:22",
+				"tag:nova:22",
+				"tag:git:2222", "tag:git:3000", "tag:git:3443",
+				"tag:infra:22", "tag:infra:25", "tag:infra:80", "tag:infra:443", "tag:infra:465", "tag:infra:587", "tag:infra:993",
+			],
+		},
+		{
+			"src": "tag:robot",
+			"accept": ["tag:git-robot:22", "tag:git-robot:443", "tag:control:6379"],
+			"deny": ["tag:git-mas:22", "tag:git-mas:443", "tag:git-mas:2222", "tag:control:22", "tag:runner:22"],
+		},
+		{
+			"src": "tag:git",
+			"deny": ["tag:control:22", "tag:control:5432", "tag:control:6379", "tag:runner:22", "tag:infra:22", "tag:git:22", "tag:nova:22"],
+		},
+		{
+			"src": "tag:infra",
+			"deny": ["tag:control:22", "tag:control:5432", "tag:control:6379", "tag:runner:22", "tag:infra:22", "tag:git:22", "tag:nova:22"],
+		},
+		{
+			"src": "tag:control",
+			"accept": ["tag:runner:22", "tag:git:22", "tag:infra:22", "tag:nova:22"],
+		},
+		{
+			"src": "tag:monitor",
+			"accept": ["tag:control:8080", "tag:control:9100", "tag:runner:9100"],
+			"deny": ["tag:control:22", "tag:runner:22", "tag:git:2222"],
+		},
+	],
+}

@@ -35,25 +35,36 @@ bool RelayClient::feed(const char* data, std::size_t size, std::string* why) {
     Frame frame;
     bool applied = false;
     while (reader_.next(&frame, why)) {
+        bool ok = true;
         if (!helloRead_) {
             if (frame.kind != FrameKind::Hello) {
                 *why = std::string(kRelay) + " sent a frame before its hello";
-                return false;
+                ok = false;
+            } else if (!checkHello(frame.body, kWindow, kRelay, why)) {
+                ok = false;
+            } else {
+                helloRead_ = true;
             }
-            if (!checkHello(frame.body, kWindow, kRelay, why)) return false;
-            helloRead_ = true;
-            continue;
-        }
-        if (frame.kind != FrameKind::State) {
+        } else if (frame.kind == FrameKind::Archived) {
+            ArchivedPage page;
+            if (!readArchived(frame.body, &page, why)) {
+                *why = std::string(kRelay) + " sent " + *why;
+                ok = false;
+            } else {
+                pages_.push_back(std::move(page));
+            }
+        } else if (frame.kind != FrameKind::State) {
             *why = std::string(kRelay) + " sent a frame of kind " + std::to_string(static_cast<int>(frame.kind)) +
                 ", which only a window sends";
-            return false;
-        }
-        if (!states_.apply(frame.body, why)) {
+            ok = false;
+        } else if (!states_.apply(frame.body, why)) {
             *why = std::string(kRelay) + " sent " + *why;
-            return false;
+            ok = false;
+        } else {
+            applied = true;
         }
-        applied = true;
+        wipe(&frame.body);
+        if (!ok) return false;
     }
     if (!why->empty()) {
         *why = std::string(kRelay) + " sent " + *why;
@@ -105,6 +116,9 @@ bool RelayServer::feed(const char* data, std::size_t size, std::string* why) {
         } else if (frame.kind == FrameKind::History) {
             r.kind = Request::Kind::History;
             ok = readHistory(frame.body, &r.session, &r.epoch, &r.before, why);
+        } else if (frame.kind == FrameKind::ArchivedAsk) {
+            r.kind = Request::Kind::Archived;
+            ok = readArchivedAsk(frame.body, &r.ai, &r.before, why);
         } else {
             *why = "a frame of kind " + std::to_string(static_cast<int>(frame.kind)) + ", which only a relay sends";
         }

@@ -202,6 +202,16 @@ bool spawnGit(const std::string& dir, const std::vector<std::string>& args, bool
         ::close(o[1]);
         return false;
     }
+    for (const int fd : {o[0], o[1], e[0], e[1]}) {
+        if (::fcntl(fd, F_SETFD, FD_CLOEXEC) != 0) {
+            *why = errnoText("fcntl");
+            ::close(o[0]);
+            ::close(o[1]);
+            ::close(e[0]);
+            ::close(e[1]);
+            return false;
+        }
+    }
     std::vector<std::string> full = {"git", "-C", dir, "--git-dir=" + dir + "/.git", "--work-tree=" + dir,
         "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "commit.gpgsign=false",
         "-c", "tag.gpgsign=false", "-c", "user.name=nexus", "-c", "user.email=nexus@localhost",
@@ -245,9 +255,16 @@ bool spawnGit(const std::string& dir, const std::vector<std::string>& args, bool
     posix_spawn_file_actions_adddup2(&files, e[1], 2);
     posix_spawn_file_actions_addclose(&files, o[0]);
     posix_spawn_file_actions_addclose(&files, e[0]);
+    posix_spawn_file_actions_addclose(&files, o[1]);
+    posix_spawn_file_actions_addclose(&files, e[1]);
     posix_spawnattr_t attr;
     posix_spawnattr_init(&attr);
+#if defined(__APPLE__)
+    posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_CLOEXEC_DEFAULT);
+#else
+    posix_spawn_file_actions_addclosefrom_np(&files, 3);
     posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETPGROUP);
+#endif
     posix_spawnattr_setpgroup(&attr, 0);
     const int rc = posix_spawnp(pid, "git", &files, &attr, argv.data(), envp.data());
     posix_spawn_file_actions_destroy(&files);

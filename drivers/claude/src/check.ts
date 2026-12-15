@@ -6,7 +6,7 @@
 import { accessSync, constants, existsSync, fstatSync, openSync, closeSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
 
 import { isAccount, readAccount, type Account, type AccountRefusal } from './account.js';
-import { claudeArgumentRefusal, claudeToRun, claudeVersionRefusal, findClaudeHere, kClaudeDeadlineMs, runVersion, type VersionRun } from './claude.js';
+import { claudeArgumentRefusal, claudeToRun, claudeVersionRefusal, findClaudeHere, kClaudeDeadlineMs, runForCheck, runVersion, type VersionRun } from './claude.js';
 import { kFeatures, parseArguments, type Arguments } from './driver.js';
 import { openMemoryDir, type MemoryFs } from './memory.js';
 import { encode, kProtocolVersion, type CheckFields, type CheckStep, type DriverMessage } from './protocol.js';
@@ -21,6 +21,15 @@ export const kCheckDeadlineMs = kClaudeDeadlineMs;
 /** The file of a verified account's grant, in its directory (src/server/nexus-claude-auth STORE). */
 export const kVerifiedGrantFile = 'verified-claude.json';
 
+/** The credential helper's read of the OAuth settings its renewal takes from the Claude CLI, and nothing else: no
+ * account, no credential, no network (src/server/nexus-claude-auth `settings`). Exit 0, or 17 when it cannot read them. */
+export function oauthSettingsArgs(claude: string): string[] {
+    return ['settings', '--claude', claude];
+}
+
+/** The helper's exit when the CLI's OAuth settings cannot be read (nexus-claude-auth Refusal(17)). */
+export const kSettingsUnread = 17;
+
 /** The machine a check looks at. Each method throws the operating system's error (with its `code`) when it fails. */
 export interface CheckSystem {
     platform: string;
@@ -32,6 +41,8 @@ export interface CheckSystem {
     executable(path: string): void;     // a file this process may run
     readGrant(path: string): { mode: number; text: string };    // a file, read without following a link
     runVersion(path: string, deadlineMs: number): Promise<VersionRun>;
+    // The credential helper run with `args` (oauthSettingsArgs), under the deadline.
+    runHelper: (helper: string, args: readonly string[], deadlineMs: number) => Promise<VersionRun>;
     // The person's claude when --claude names none (claude.ts findClaude); absent, none is found.
     findClaude?: () => string | undefined;
     // Every tool the driver's MCP server lists with every binding on (tool-check.ts listedTools), listed in-process.
@@ -196,6 +207,39 @@ async function checkClaude(args: Arguments, sys: CheckSystem): Promise<void> {
     }
 }
 
+/**
+ * A verified account's login is renewed by the server through the credential helper, with the OAuth settings it reads
+ * from this Claude's own file: a Claude whose settings it cannot read is one whose login runs out within hours (Claude
+ * Code 2.1.339, 2026-12-07: the driver crash-looped for 7.5 hours once the token ended). So the check reads them, as
+ * the renewal does, asking no provider and reading no credential; a harness update to such a Claude is sent back
+ * (docs/harness-updates.md, "The AIs checked before and after").
+ */
+async function checkRenewal(args: Arguments, sys: CheckSystem): Promise<void> {
+    const verified = args.verified;
+    if (verified === undefined) {
+        return;
+    }
+    const { helper, claude } = verified;
+    const run = await sys.runHelper(helper, oauthSettingsArgs(claude), kCheckDeadlineMs);
+    const fix = `install a Claude Code whose login nexus can renew (\`nexus-server harnesses\` says which version ran `
+        + 'before; a harness update goes back to it by itself), or update nexus';
+    if (run !== 'timeout' && 'status' in run && run.status === 0) {
+        return;
+    }
+    if (run !== 'timeout' && 'status' in run && run.status === kSettingsUnread) {
+        throw new Failed('harness', `the Claude executable ${claude}'s OAuth settings could not be read, so nexus could not `
+            + `renew ${args.account}'s login on it`, fix, { path: claude, status: run.status });
+    }
+    const how = run === 'timeout' ? `did not finish within ${kCheckDeadlineMs / 1000} seconds`
+        : 'error' in run ? `could not be started (${reason(run.error)})`
+        : 'signal' in run ? `was ended by signal ${run.signal}` : `exited with status ${run.status}`;
+    const fields: CheckFields = run === 'timeout' ? { path: helper, errno: 'ETIMEDOUT' }
+        : 'error' in run ? { path: helper, errno: run.error }
+        : 'signal' in run ? { path: helper, signal: run.signal } : { path: helper, status: run.status };
+    throw new Failed('harness', `the credential broker ${helper} ${how} reading the OAuth settings of ${claude}, so nexus `
+        + `could not renew ${args.account}'s login on it`, fix, fields);
+}
+
 /** Every tool the driver lists has a schema every harness takes: one a harness refuses ends every session before
  * its first turn (2026-12-01). */
 async function checkTools(sys: CheckSystem): Promise<void> {
@@ -229,6 +273,7 @@ export async function checkStart(argv: readonly string[], sys: CheckSystem,
         checkLimit(args, sys, tools);
         checkAccount(args, sys, findAccount);
         await checkClaude(args, sys);
+        await checkRenewal(args, sys);
         await checkTools(sys);
         return [hello, { kind: 'ready' }];
     } catch (e) {
@@ -258,6 +303,7 @@ export function realCheckSystem(home: string): CheckSystem {
             }
         },
         runVersion,
+        runHelper: runForCheck,
         findClaude: findClaudeHere,
         tools: listedTools,
     };

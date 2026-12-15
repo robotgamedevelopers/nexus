@@ -88,6 +88,8 @@ tlc_test(tlc_claude_driver_secrets ClaudeDriver MCClaudeDriverSecrets.cfg pass W
 # with two secret asks and two setting values (197,452 states, 20 s on eight workers).
 tlc_test(tlc_claude_driver_two_settings ClaudeDriver MCClaudeDriverTwo.cfg pass WORKERS 8 NIGHTLY)
 tlc_test(tlc_claude_driver_secrets_wide ClaudeDriver MCClaudeDriverSecretsWide.cfg pass WORKERS 8 NIGHTLY)
+tlc_test(tlc_claude_driver_witness_answered_resume WDrvAnsweredResume WDrvAnsweredResume.cfg invariant
+         PROPERTY AnsweredResume)
 tlc_test(tlc_claude_driver_witness_done_left_open WDrvDoneLeftOpen WDrvDoneLeftOpen.cfg invariant PROPERTY OneDone)
 tlc_test(tlc_claude_driver_witness_apply_during_interrupt WDrvApplyDuringInterrupt WDrvApplyDuringInterrupt.cfg
          invariant PROPERTY StopNeverLater)
@@ -171,7 +173,8 @@ endforeach()
 # A turn's stop, end to end (models/TurnStop.tla): the spec on a queue of two, and a reversed witness per property, each
 # one of the failures of 2026-11-29 planted for TLC to reject: a stop that never reaches the server (keylost), a tool
 # command in a group of its own outliving the stopped turn (toolsurvives), the driver then waiting without bound for
-# the harness's output the tool holds (pipeheld), and a stop that discards the queued prompts, which only /clear may;
+# the harness's output the tool holds (pipeheld), and a stop that keeps the queued prompts (Glenn, 2026-12-10: "stop
+# clears queued prompts", superseding the witness of a stop that discarded them);
 # and of 2026-11-30: a turn that ends before the harness answers a message written into it (endsunanswered), and a
 # refused message delivered by an interrupt that ends the harness's sub-agents (interruptkills).
 tlc_test(tlc_turn_stop TurnStop TurnStop.cfg pass)
@@ -180,10 +183,11 @@ tlc_test(tlc_turn_stop TurnStop TurnStop.cfg pass)
 # for as long as its sub-agents run (heldbehindagents).
 tlc_test(tlc_turn_stop_queues TurnStop TurnStopQueues.cfg pass)
 foreach(witness KeyLost:liveness:StopHonoured ToolSurvives:invariant:StopEndsTools PipeHeld:invariant:StopIsClean
-                StopDropsQueue:action:StopKeepsQueue HeldToEnd:invariant:NotHeldAtBoundary
+                StopKeepsQueue:action:StopClearsQueue HeldToEnd:invariant:NotHeldAtBoundary
                 LosesOnStop:invariant:DeliveredOnce EndsUnanswered:invariant:DeliveredOnce
                 InterruptKills:invariant:KeepsAgents
-                HeldBehindAgents:invariant:NotHeldBehindAgents)
+                HeldBehindAgents:invariant:NotHeldBehindAgents
+                SteerDuringTool:action:NoSteerDuringQueueTool)
     string(REPLACE ":" ";" parts "${witness}")
     list(GET parts 0 fault)
     list(GET parts 1 expect)
@@ -205,7 +209,7 @@ tlc_test(tlc_turn_stop_trace_faulty_ends-unanswered_rejected TurnStopTrace TurnS
          PYSCRIPT turn_walk.py DATA TurnStopTraceData SEED 1 STEPS 600 FAULTY ends-unanswered)
 # held-behind-agents walks Antigravity: the driver before 2026-12-02, which held a message once the turn's own
 # prompt was answered though one written into the turn still ran.
-foreach(fault interrupt-kills tool-survives held-behind-agents)
+foreach(fault interrupt-kills tool-survives held-behind-agents steer-during-tool)
     tlc_test(tlc_turn_stop_trace_faulty_${fault}_rejected TurnStopTrace TurnStopTrace.cfg invariant
              PROPERTY TraceMatches PYWALK PYSCRIPT turn_walk.py DATA TurnStopTraceData SEED 1 STEPS 600
              FAULTY ${fault})
@@ -257,6 +261,15 @@ tlc_test(tlc_rpc_child_agents_witness_blind WRpcBlind WRpcBlind.cfg invariant PR
 # only changed how), and for a park that leaves the turn's count standing.
 tlc_test(tlc_rpc_child_agents_witness_park_reap WRpcParkReap WRpcParkReap.cfg invariant PROPERTY NoFalseRestart)
 tlc_test(tlc_rpc_child_agents_witness_park_stale WRpcParkStale WRpcParkStale.cfg invariant PROPERTY ZeroWhenIdle)
+# A parked host that still ends (a stop, a failure, its own work) and the next turn's load in a new process, which agy
+# tells the AI was a server restart: the driver's note says there was none and why (backends.reload_note). A reversed
+# witness for the driver before the note.
+tlc_test(tlc_rpc_child_agents_witness_no_note WRpcNoNote WRpcNoNote.cfg invariant PROPERTY NoFalseNotice)
+tlc_test(tlc_rpc_child_agents_witness_stale_kill WRpcStaleKill WRpcStaleKill.cfg invariant PROPERTY NoPhantomEnded)
+# A sub-agent Antigravity reports running with no step for child_stall_ms is no pip (Stall, CountIsLive): a reversed
+# witness for the driver before it, which counted it live.
+tlc_test(tlc_rpc_child_agents_witness_stall_counted WRpcStallCounted WRpcStallCounted.cfg invariant
+         PROPERTY CountIsLive)
 # The binding: the rpc driver's own walk (drivers/rpc/child_agents_walk.py: serve, Turn and each harness's backend and
 # tracker over a fake harness, the server's rules for a send, a stop and the driver's exit, and the driver's crash),
 # each seed's trace checked against RpcChildAgents.tla (RpcChildAgentsTrace.tla): seed 1 walks Codex, 2 Grok, 3 Muse
@@ -275,6 +288,42 @@ endforeach()
 tlc_test(tlc_rpc_child_agents_trace_faulty_park-reap_rejected RpcChildAgentsTrace RpcChildAgentsTrace.cfg invariant
          PROPERTY TraceMatches PYWALK PYSCRIPT child_agents_walk.py DATA RpcChildAgentsTraceData SEED 4 STEPS 600
          FAULTY park-reap)
+# And the driver before the note, on Antigravity's seed: its first new host after a stop or failure has a send the
+# spec cannot take (the note owed and not given).
+tlc_test(tlc_rpc_child_agents_trace_faulty_no-note_rejected RpcChildAgentsTrace RpcChildAgentsTrace.cfg deadlock
+         PYWALK PYSCRIPT child_agents_walk.py DATA RpcChildAgentsTraceData SEED 4 STEPS 600 FAULTY no-note)
+tlc_test(tlc_rpc_child_agents_trace_faulty_ignore-kill_rejected RpcChildAgentsTrace RpcChildAgentsTrace.cfg invariant
+         PROPERTY TraceMatches PYWALK PYSCRIPT child_agents_walk.py DATA RpcChildAgentsTraceData SEED 4 STEPS 600
+         FAULTY ignore-kill)
+tlc_test(tlc_rpc_child_agents_trace_faulty_stall-counted_rejected RpcChildAgentsTrace RpcChildAgentsTrace.cfg invariant
+         PROPERTY TraceMatches PYWALK PYSCRIPT child_agents_walk.py DATA RpcChildAgentsTraceData SEED 4 STEPS 600
+         FAULTY stall-counted)
+# A Grok AI's child batch (models/GrokChildBatch.tla; drivers/rpc/nexus_rpc/grok_batch.py, nexus_child_batch): the
+# spec per commit, and a reversed witness for each fault of 2026-12-14: the driver before the batch ledger, whose
+# restart wiped every batch (restart-wipes), the child session/new the harness refused for its params (malformed), a
+# restore that leaves the old driver's children running (no-sweep), and the driver that told the children of a turn
+# ended in an error "conversation cleared" (cleared-reason). The binding: the driver's own walk
+# (drivers/rpc/grok_batch_walk.py) checked against the spec (GrokChildBatchTrace.tla), and each planted fault shown
+# rejected (cancel-unstarted: the runner whose cancel promoted a queued task and started no child for it, which this
+# check found). drivers/rpc/test_grok_batch.py holds the code to the same behaviours.
+tlc_test(tlc_grok_child_batch GrokChildBatch GrokChildBatch.cfg pass)
+tlc_test(tlc_grok_child_batch_witness_restart_wipes WGrokBatchRestartWipes witnesses/WGrokBatchRestartWipes.cfg
+         invariant PROPERTY NoSilentLoss)
+tlc_test(tlc_grok_child_batch_witness_malformed_session WGrokBatchMalformedSession
+         witnesses/WGrokBatchMalformedSession.cfg invariant PROPERTY WorkersCanRun)
+tlc_test(tlc_grok_child_batch_witness_no_sweep WGrokBatchNoSweep witnesses/WGrokBatchNoSweep.cfg invariant
+         PROPERTY NoOrphanChild)
+tlc_test(tlc_grok_child_batch_witness_cleared_reason WGrokBatchClearedReason witnesses/WGrokBatchClearedReason.cfg
+         invariant PROPERTY ReasonIsCause)
+foreach(seed 1 2 3 4)
+    tlc_test(tlc_grok_child_batch_trace_seed_${seed} GrokChildBatchTrace GrokChildBatchTrace.cfg pass PYWALK
+             PYSCRIPT grok_batch_walk.py DATA GrokChildBatchTraceData SEED ${seed} STEPS 600)
+endforeach()
+foreach(fault no-persist silent-refuse clear-reason no-sweep malformed cancel-unstarted)
+    tlc_test(tlc_grok_child_batch_trace_faulty_${fault}_rejected GrokChildBatchTrace GrokChildBatchTrace.cfg invariant
+             PROPERTY TraceMatches PYWALK PYSCRIPT grok_batch_walk.py DATA GrokChildBatchTraceData SEED 1 STEPS 600
+             FAULTY ${fault})
+endforeach()
 # A Codex AI's background programs (models/CodexPrograms.tla, backends.codex_programs, Turn.program): a command counts
 # only once its exec_command call returned with it running, never one that ends within its call (Glenn, 2026-12-01:
 # "phantom flashes of cells in the knight rider bar for a few frames"). The spec per commit, two threads and two
@@ -355,6 +404,12 @@ tlc_test(tlc_rpc_tool_link_trace_faulty_silent_no_tell_rejected ToolLinkTrace To
 # a promote that does not compare the account's login with the record's); and the binding, the helper's own walk
 # (drivers/rpc/enroll_walk.py, over a real directory), each fault of the code shown rejected (a deadlock: no step).
 tlc_test(tlc_enroll_journal_spec EnrollJournal EnrollJournal.cfg pass)
+# The Muse checking phase, including recovery on a later sign-in. Reversing the retry rule
+# repeats the subscription check in a single helper, even with the provider unavailable.
+tlc_test(tlc_enroll_journal_muse_grant MuseGrantTrace MuseGrantTrace.cfg pass
+         PYWALK PYSCRIPT muse_grant_walk.py DATA MuseGrantTraceData SEED 1 STEPS 3)
+tlc_test(tlc_enroll_journal_muse_grant_retry MuseGrantTrace MuseGrantTrace.cfg invariant
+         PROPERTY SingleCheck PYWALK PYSCRIPT muse_grant_walk.py DATA MuseGrantTraceData SEED 1 STEPS 3 FAULTY retry)
 tlc_test(tlc_enroll_journal_witness_no_sweep EnrollJournal witnesses/WEnrollNoSweep.cfg invariant
          PROPERTY NoStageLeak)
 tlc_test(tlc_enroll_journal_witness_keep_pending EnrollJournal witnesses/WEnrollKeepPending.cfg invariant
@@ -396,11 +451,14 @@ endforeach()
 # A Muse AI's sub-agent slots (models/SpawnSlots.tla; drivers/rpc/nexus_rpc/spawn_slots.py, backends.muse_slots,
 # muse_owed): a refused spawn is answered in the turn with who holds the slots, and once one frees the AI is told, in
 # the running turn or at its next one, so it never polls. The spec per commit; a reversed witness for the driver
-# before it, which read past root_capacity_exhausted (Known), and for one that drops the line when a slot frees
-# between turns; and the binding, the driver's own walk (drivers/rpc/spawn_slots_walk.py), each fault shown rejected.
+# before it, which read past root_capacity_exhausted (Known), for one that drops the line when a slot frees between
+# turns, and for one that keeps a child Muse answered target_missing among the holders (DisownedNotHeld); and the
+# binding, the driver's own walk (drivers/rpc/spawn_slots_walk.py), each fault shown rejected.
 tlc_test(tlc_rpc_spawn_slots SpawnSlots SpawnSlots.cfg pass)
 tlc_test(tlc_rpc_spawn_slots_witness_deaf WSpawnSlotsDeaf WSpawnSlotsDeaf.cfg invariant PROPERTY Known)
 tlc_test(tlc_rpc_spawn_slots_witness_lost WSpawnSlotsLost WSpawnSlotsLost.cfg invariant PROPERTY Known)
+tlc_test(tlc_rpc_spawn_slots_witness_kept WSpawnSlotsKept WSpawnSlotsKept.cfg invariant PROPERTY DisownedNotHeld
+         NIGHTLY)
 foreach(seed 1 2 3 4)
     tlc_test(tlc_rpc_spawn_slots_trace_seed_${seed} SpawnSlotsTrace SpawnSlotsTrace.cfg pass PYWALK
              PYSCRIPT spawn_slots_walk.py DATA SpawnSlotsTraceData SEED ${seed} STEPS 150)
@@ -410,13 +468,16 @@ foreach(fault deaf lost)
              PROPERTY TraceMatches PYWALK PYSCRIPT spawn_slots_walk.py DATA SpawnSlotsTraceData SEED 1 STEPS 150
              FAULTY ${fault})
 endforeach()
+tlc_test(tlc_rpc_spawn_slots_trace_faulty_kept_rejected SpawnSlotsTrace SpawnSlotsTrace.cfg invariant
+         PROPERTY TraceMatches PYWALK PYSCRIPT spawn_slots_walk.py DATA SpawnSlotsTraceData SEED 1 STEPS 150
+         FAULTY kept NIGHTLY)
 # The wake (models/RpcWake.tla): sub-agents outliving the turn, the driver's wake, the server opening one turn per
 # batch, a crossing wake dropped, a stop with no turn open, the idle host's grace. The spec per commit, its wider
 # instance nightly, a reversed witness each for the driver before #214 (reapatend), the driver of #217, which dropped
 # the result of an agent that ended inside the turn (runningonly), a server that opens a turn for every wake
-# (intoturn), one that skips them (nevertaken), and the driver before the busy line, which showed a kept host grey
-# (grey); and the binding, the driver's own walk (drivers/rpc/wake_walk.py)
-# over Codex's app server, with each fault shown rejected.
+# (intoturn), one that skips them (nevertaken), the driver before the busy line, which showed a kept host grey
+# (grey), and the server whose wake's turn with friend notes named the wake's results again (repeated); and the
+# binding, the driver's own walk (drivers/rpc/wake_walk.py) over Codex's app server, with each fault shown rejected.
 tlc_test(tlc_rpc_wake RpcWake RpcWake.cfg pass NIGHTLY)
 tlc_test(tlc_rpc_wake_wide RpcWake RpcWakeWide.cfg pass WORKERS 4 NIGHTLY)
 foreach(witness ReapAtEnd:invariant:ResultsKept RunningOnly:invariant:ResultsKept IntoTurn:invariant:OneTurn
@@ -432,6 +493,7 @@ foreach(witness ReapAtEnd:invariant:ResultsKept RunningOnly:invariant:ResultsKep
         tlc_test(tlc_rpc_wake_witness_${lower} WWake${fault} WWake${fault}.cfg ${expect})
     endif()
 endforeach()
+tlc_test(tlc_rpc_wake_witness_repeated WWakeRepeated WWakeRepeated.cfg invariant PROPERTY GivenOnce NIGHTLY)
 foreach(seed 1 2 3 4)
     tlc_test(tlc_rpc_wake_trace_seed_${seed} RpcWakeTrace RpcWakeTrace.cfg pass PYWALK SEED ${seed} STEPS 600)
 endforeach()
@@ -439,6 +501,9 @@ foreach(fault running-only reap no-busy)
     tlc_test(tlc_rpc_wake_trace_faulty_${fault}_rejected RpcWakeTrace RpcWakeTrace.cfg invariant PROPERTY TraceMatches
              PYWALK SEED 1 STEPS 600 FAULTY ${fault})
 endforeach()
+# Seed 3: seed 1 takes no wake with friend notes ready while the driver holds results.
+tlc_test(tlc_rpc_wake_trace_faulty_repeat-notes_rejected RpcWakeTrace RpcWakeTrace.cfg invariant PROPERTY TraceMatches
+         PYWALK SEED 3 STEPS 600 FAULTY repeat-notes NIGHTLY)
 # nexus_ask_secret for every rpc harness (models/RpcAskSecret.tla, drivers/rpc/nexus_rpc/secret_tool.py Asker): one
 # ask open, only in an open turn and only once the server said "secrets", numbers minted once, an answer resolving
 # only its own ask, the open ask dropped at a turn's end. The spec per commit and a reversed witness each: a driver
@@ -476,11 +541,38 @@ foreach(fault all-tasks any-run no-clear no-busy no-shells)
              invariant PROPERTY TraceMatches AGENTSWALK SEED 1 STEPS 600 FAULTY ${fault})
 endforeach()
 
+# A harness's own name for the session, as the Claude driver reads it from Claude Code's transcript and the server keeps
+# it (models/HarnessName.tla; drivers/claude/src/session-title.ts): the spec per commit (two names, two title lines a
+# session, two sessions, a restart: 19,880 states, 2 s) and nightly with three title lines (401,564 states, 15 s on two
+# workers); a reversed witness per property, each a planted bug TLC must reject; and the reader's walk
+# (drivers/claude/test/title-walk.ts), each seed's trace a behaviour of the spec, with each fault planted in the walk's
+# reader rejected (TraceMatches).
+tlc_test(tlc_harness_name HarnessName HarnessName.cfg pass)
+tlc_test(tlc_harness_name_wide HarnessName HarnessNameWide.cfg pass NIGHTLY)
+foreach(witness AiWins:invariant:Follows Partial:invariant:WholeLines Keep:invariant:HeldIsRead
+                Repeat:action:OnlyChanges)
+    string(REPLACE ":" ";" parts "${witness}")
+    list(GET parts 0 fault)
+    list(GET parts 1 expect)
+    list(GET parts 2 property)
+    string(TOLOWER "${fault}" lower)
+    tlc_test(tlc_harness_name_witness_${lower} WHarnessName${fault} witnesses/WHarnessName${fault}.cfg ${expect}
+             PROPERTY ${property})
+endforeach()
+foreach(seed 1 2 3 4)
+    tlc_test(tlc_claude_title_trace_seed_${seed} HarnessNameTrace HarnessNameTrace.cfg pass
+             NODEWALK title-walk.js DATA HarnessNameTraceData SEED ${seed} STEPS 400)
+endforeach()
+foreach(fault ai-wins partial keep repeat)
+    tlc_test(tlc_claude_title_trace_faulty_${fault}_rejected HarnessNameTrace HarnessNameTrace.cfg invariant
+             PROPERTY TraceMatches NODEWALK title-walk.js DATA HarnessNameTraceData SEED 1 STEPS 400 FAULTY ${fault})
+endforeach()
+
 # The unit test runs under the sanitizers with the model's programs (cmake --build <dir> --target model_checks).
 add_dependencies(model_checks driver_protocol_test)
 
 foreach(group roundtrip encode_refusals property chunking refusals strings numbers forward secrets house limit steering
-              steering_driver compaction)
+              steering_driver compaction session_name mail)
     add_test(NAME driver_unit_${group} COMMAND driver_protocol_test ${group})
     set_tests_properties(driver_unit_${group} PROPERTIES LABELS unit TIMEOUT 60)
 endforeach()

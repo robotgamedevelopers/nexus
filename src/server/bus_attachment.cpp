@@ -198,17 +198,31 @@ bool prepareBusBody(const std::string& workspace, const std::string& recipient, 
     return prepare(workspace, recipient, messageId, Source{body}, result, why);
 }
 
-bool loadBusBody(const BusMessage& message, std::string& body, std::string& why) {
+bool loadBusBody(const BusMessage& message, std::string& body, std::string& why, std::size_t maxBytes) {
     why.clear();
+    if (message.bodySize() > maxBytes) {
+        why = "staged message body exceeds limit";
+        return false;
+    }
     if (!message.bodyFile) {
         body = message.body;
         return true;
     }
+    struct stat st{};
+    if (::fstat(message.bodyFile->fd, &st) == 0 && st.st_size > 0 &&
+        static_cast<std::uint64_t>(st.st_size) > maxBytes) {
+        why = "staged message body exceeds limit";
+        return false;
+    }
     const Source source{{}, message.bodyFile.get()};
+    if (source.size() > maxBytes) {
+        why = "staged message body exceeds limit";
+        return false;
+    }
     body.assign(static_cast<std::size_t>(source.size()), '\0');
     for (std::uint64_t offset = 0; offset < source.size();) {
         const auto got = source.read(offset, body.data() + offset, static_cast<std::size_t>(source.size() - offset));
-        if (got < 0) {
+        if (got <= 0) {
             body.clear();
             return problem("read the staged message body", why);
         }

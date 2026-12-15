@@ -39,6 +39,7 @@
 #include "sync/secrets.h"
 #include "sync/signin.h"
 #include "sync/terminal_state.h"
+#include "sync/ui_bundle.h"
 
 namespace nexus::sync {
 
@@ -77,6 +78,23 @@ struct SessionInfo {
     std::string primaryName{}; // the primary conversation's AI's own name (setup --name), projected for windows only
     std::string goal{};
     std::uint64_t goalNextMs = 0; // server wall-clock deadline, persisted with the goal and accepted turn
+    // The session's names (AGENTS.md "Sessions"; sync/tab_sessions.h sessionName): the person's own (/name), the
+    // harness's for it (following its renames), and a short one the server took from the person's first prompt in it;
+    // the window shows the first that is not empty.
+    std::string name{};
+    std::string harnessName{};
+    std::string promptName{};
+    // Clean: made new, and nothing in it yet the person typed (AGENTS.md "Sessions": "so there is a dirty flag
+    // per-session, and if not dirty, no confirm"; Glenn, 2026-12-05: "when I cmd-w on a session, "Let's begin" is
+    // marking it dirty, and it shouldn't :)"). The server keeps it (store::Info::clean, applyStoredStep): only the info
+    // that makes a session sets it; notices, and the AI's and its tools' entries (its answer to Command-N's opening
+    // prompt, which keeps no entry), keep it (keepsClean); a person's or a bus entry, a queued prompt, or a cleared
+    // context clears it for good.
+    bool clean = false;
+    // An archived session's (Command-W): when it was archived, in ms of the server's wall clock (0: not known, or not
+    // archived). Only a page of archived sessions carries it (Hub::archivedPage, `nexus-server archived-page`); a live
+    // session's is 0.
+    std::uint64_t archivedMs = 0;
     bool operator==(const SessionInfo&) const = default;
 };
 
@@ -95,8 +113,9 @@ struct SessionEntry {
     // where a message was taken into the turn or at the entry limit (server/supervisor.h Effect::continues).
     bool continues = false;
     // Peer talk (docs/peer-talk.md, models/PeerTalk.tla): another AI's bus message that opens a turn of its own or goes
-    // into such a turn, and the AI's text and tool lines in that turn before anything the person wrote into it. The
-    // window shows it as nothing in hide mode (docs/peer-talk.md). Never the person's entry or a notice.
+    // into such a turn, and the AI's text and tool lines in that turn before anything the person wrote into it. Stock
+    // hide mode ("show") hides the bus and tool entries while keeping the AI's prose; "fold" hides all of it except an
+    // ending question (docs/peer-talk.md). Never the person's entry or a notice.
     bool peer = false;
     // A notice that says the AI's context was compacted (Supervisor's compaction end, or the person's /compact): the
     // window draws it as the light blue compaction bubble, in hide mode too (docs/compaction.md). False otherwise.
@@ -149,6 +168,27 @@ struct Credits {
     bool operator==(const Credits&) const = default;
 };
 
+struct SessionUsage {
+    std::optional<std::uint64_t> contextUsed{};
+    std::optional<std::uint64_t> contextWindow{};
+    std::uint64_t inputTokens = 0;
+    std::uint64_t outputTokens = 0;
+    std::uint64_t cacheReadTokens = 0;
+    std::uint64_t cacheWriteTokens = 0;
+    bool hasTokens = false;
+    std::optional<double> costUsd{};
+    bool empty() const {
+        return !contextUsed && !contextWindow && !hasTokens && !costUsd;
+    }
+    bool operator==(const SessionUsage&) const = default;
+};
+
+// Whether an entry of `kind` leaves a clean session clean (SessionInfo::clean; the same rule as store::Store::apply's):
+// a notice, an AI's entry or a tool's, none of which the person typed. The person's prompt and a bus message do not.
+constexpr bool keepsClean(EntryKind kind) {
+    return kind == EntryKind::Notice || kind == EntryKind::AI || kind == EntryKind::Tool;
+}
+
 struct SessionView {
     SessionId id = 0;
     SessionInfo info;
@@ -167,6 +207,34 @@ struct SessionView {
 };
 
 using SessionRef = std::shared_ptr<const SessionView>;
+
+// Whether Command-W archives the session with no question, as far as its state tells (AGENTS.md "Sessions": "so there
+// is a dirty flag per-session, and if not dirty, no confirm"): the server holds it clean (SessionInfo::clean), or, from
+// what the window holds, nothing from its transcript's start is the person's and nothing is queued: every entry a
+// notice, an AI's or a tool's (keepsClean), but for `opening` first, Command-N's opening prompt (ui_text
+// session_new_prompt) the window sent by itself, sent or queued, which a server from before Action::opening keeps as
+// the person's entry: Glenn, 2026-12-04, it is still "new session until i actually type something", and 2026-12-05,
+// "when I cmd-w on a session, "Let's begin" is marking it dirty, and it shouldn't :)", so neither the opening nor the
+// AI's answer to it makes it dirty. An empty `opening` is none. The window adds its own prompt's draft, queue and held
+// message (view.cpp ArchiveSession).
+inline bool archivesWithoutAsking(const SessionView& v, std::string_view opening = {}) {
+    if (v.info.clean) return true;
+    if (v.first != 0) return false;
+    bool first = true;
+    const auto isOpening = [&](std::string_view text) {
+        const bool was = first;
+        first = false;
+        return was && !opening.empty() && text == opening;
+    };
+    for (const EntryRef& e : v.entries) {
+        if (!e) return false;
+        if (keepsClean(e->kind)) continue;
+        if (e->kind != EntryKind::Person || !isOpening(e->text)) return false;
+    }
+    for (const std::string& q : v.queue)
+        if (!isOpening(q)) return false;
+    return true;
+}
 
 // Whether the serialized sender and body of a Bus entry may be displayed under this session's roster.
 bool visibleBus(std::string_view text, const SessionView& view);
@@ -242,6 +310,12 @@ public:
     const std::vector<TerminalRef>& terminals() const { return *terminals_; }
     bool terminalsServed() const { return terminalsServed_; }
     std::uint64_t terminalEpoch() const { return terminalEpoch_; }
+    // The server's client UI bundle (sync/ui_bundle.h), after the terminals: in the state of the link of a window
+    // that takes it, once its stamp differs from the one the window's Hello said (server/server.cpp stateOf), and in
+    // a diff only where its stamp changed from the state diffed from. Null: none (a server from before it, a window
+    // that does not take it, or a window already in step). Shared, never copied.
+    const UiBundleRef& uiBundle() const { return uiBundle_; }
+    void setUiBundle(UiBundleRef bundle) { uiBundle_ = std::move(bundle); }
     // In id order, no two with one id and none with id 0; throws std::logic_error otherwise.
     void setTerminals(bool served, std::uint64_t epoch, std::vector<TerminalRef> terminals);
     const TerminalView* findTerminal(TerminalId id) const;
@@ -288,6 +362,7 @@ private:
     std::uint64_t nextAction_ = 0;
     std::vector<Dashboard> dashboards_;
     SessionId viewing_ = 0;
+    UiBundleRef uiBundle_;
 };
 
 // A state kept in a file, for `nexus --state` (a screenshot of what a server's state draws) and tests' fixtures: the

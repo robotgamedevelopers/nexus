@@ -12,7 +12,10 @@
 // pollLink). After each step it records the server's state, the state the window last heard, the window's sent bubbles,
 // the look of its cursor and its goal. --faulty-stop-grey records the look the first version of PR 721 showed (a stop
 // pressed shows the idle cell while the server still has the AI at work, until the server applied it and it stopped):
-// TLC rejects it. No clock, no socket, no process.
+// TLC rejects it. Command-N (View::newSession), pressed with nothing else outstanding, is an action too: the walk's
+// server answers its create in order, making a new session of the AI (which the tab then shows, its turn as the walk
+// chooses) or refusing it; until the window hears that answer the record says the tab is pending (Mirror::pending)
+// and its look must be the AI at work. No clock, no socket, no process.
 
 #include "test_link_port.h"
 
@@ -58,6 +61,12 @@ struct Walk {
     std::uint64_t hApplied = 0, hAnswers = 0;
     std::uint64_t base = 0;             // the Ensure actions the first state made the window send: applied, not the model's
     std::set<std::uint64_t> stops;      // --faulty-stop-grey: the stops the old window would show as idle
+    // The AI's sessions: the one the walk's server plays (the tab's), and those Command-N left behind, idle.
+    sync::SessionId current = kSession;
+    // The goal pressed and not yet settled, as the spec's pgoal (its action, the answers heard at the press): Command-N
+    // waits for it (a guard only; the window's own is FrameHost::pressedGoals_).
+    std::uint64_t pressedGoal = 0, pressedAnswers = 0;
+    std::vector<sync::SessionId> left;
 
     explicit Walk(std::uint64_t seed, bool faulty) : rng(seed), faultyStopGrey(faulty) {
         view.model = &model;
@@ -86,15 +95,23 @@ struct Walk {
 
     // The server's state as the window hears it.
     void publish(std::uint64_t applies) {
+        std::vector<sync::SessionRef> views;
+        for (const auto id : left) {
+            auto old = std::make_shared<sync::SessionView>();
+            old->id = id;
+            old->info = {"chat", "claude", "a", "", ""};
+            views.push_back(old);
+        }
         auto chat = std::make_shared<sync::SessionView>();
-        chat->id = kSession;
+        chat->id = current;
         chat->info = {"chat", "claude", "a", "", ""};
         chat->info.goal = goal == "none" ? "" : goal;
         chat->activity = turn ? sync::Activity::Busy : sync::Activity::Idle;
         chat->entries = entries;
         link.state.phase = sync::LinkPhase::Connected;
         link.state.cut.clear();
-        link.state.sessions = sync::Sessions({chat});
+        views.push_back(chat);
+        link.state.sessions = sync::Sessions(views);
         link.state.sessions.setAIs({{"chat", {}}});
         link.state.sessions.setNextAction(base + applies + 1);
         link.changed = true;
@@ -103,39 +120,61 @@ struct Walk {
         hGoal = goal;
         hApplied = applies;
         hAnswers = answers;
+        if (pressedGoal != 0 && pressedGoal <= applies &&
+                (goal == acts[pressedGoal - 1].text || !turn || answers > pressedAnswers))
+            pressedGoal = 0;
     }
 
     void press(const std::string& kind, const std::string& text) {
         const auto before = link.sent.size();
         if (kind == "stop") {
             view.stop();
+        } else if (kind == "new") {
+            view.newSession();
         } else {
             model.set_draft(model.active(), kind == "goal" ? "/goal " + text : "a prompt");
             view.submit(model.active(), false);
         }
         if (link.sent.size() != before + 1) throw std::runtime_error("a press sent other than one action");
         const auto& a = link.sent.back();
-        const auto want = kind == "stop" ? sync::ActionKind::Stop : sync::ActionKind::Send;
+        const auto want = kind == "stop" ? sync::ActionKind::Stop
+            : kind == "new" ? sync::ActionKind::Create : sync::ActionKind::Send;
         if (a.kind != want) throw std::runtime_error("a press sent an action of another kind");
         acts.push_back({kind, text});
+        if (kind == "goal") {
+            pressedGoal = acts.size();
+            pressedAnswers = hAnswers;
+        }
         if (kind == "stop" && faultyStopGrey) stops.insert(acts.size());
     }
 
     void step() {
         const bool room = acts.size() < 12;
-        switch (pick(9)) {
+        const bool page = host.mirror.pending(tab());     // nothing is pressed on a new session's page here
+        switch (pick(12)) {
             case 0:
-                if (room) { press("send", ""); return record("send", ""); }
+                if (room && !page) { press("send", ""); return record("send", ""); }
                 break;
             case 1:
-                if (room) {
+                if (room && !page) {
                     const auto& g = kGoals[pick(2)];
                     press("goal", g);
                     return record("goal", g);
                 }
                 break;
             case 2:
-                if (room) { press("stop", ""); return record("stop", ""); }
+                if (room && !page) { press("stop", ""); return record("stop", ""); }
+                break;
+            case 9:
+            case 10:
+            case 11:
+                // Command-N with nothing outstanding: everything sent applied and heard, no bubble, no pressed goal.
+                if (room && !page && applied == acts.size() && hApplied == applied && pressedGoal == 0 &&
+                        std::none_of(view.outgoing.begin(), view.outgoing.end(),
+                                     [&](const auto& b) { return b.tab == tab(); })) {
+                    press("new", "");
+                    return record("new", "");
+                }
                 break;
             case 3:
                 if (applied < acts.size()) {
@@ -144,6 +183,14 @@ struct Walk {
                     const auto choice = pick(3);
                     if (kind == "stop") {
                         if (choice == 0) turn = false;
+                    } else if (kind == "new") {
+                        if (choice != 0) {      // made: the tab's session is the new one, the old one left idle
+                            left.push_back(current);
+                            current = current + 1;
+                            turn = pick(2) == 0;
+                            goal = "none";
+                            entries.clear();
+                        }
                     } else if (choice == 2) {
                         ++answers;
                         entry(EntryKind::Notice, "refused", true);
@@ -193,7 +240,8 @@ struct Walk {
         r << "[op |-> \"" << op << "\", x |-> \"" << x << "\", sTurn |-> " << (turn ? "TRUE" : "FALSE")
           << ", sGoal |-> \"" << goal << "\", applied |-> " << applied << ", answers |-> " << answers
           << ", n |-> " << acts.size() << ", hTurn |-> " << (hTurn ? "TRUE" : "FALSE") << ", hGoal |-> \"" << hGoal
-          << "\", hApplied |-> " << hApplied << ", hAnswers |-> " << hAnswers << ", outgoing |-> {";
+          << "\", hApplied |-> " << hApplied << ", hAnswers |-> " << hAnswers
+          << ", pending |-> " << (host.mirror.pending(tab()) ? "TRUE" : "FALSE") << ", outgoing |-> {";
         bool first = true;
         for (const auto& b : view.outgoing) {
             if (b.tab != tab()) continue;

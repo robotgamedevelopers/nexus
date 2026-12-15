@@ -5,7 +5,8 @@
 //                                          --faulty-swap-stale | --faulty-rollback-stop |
 //                                          --faulty-interrupt-swaps | --faulty-keep-unreader |
 //                                          --faulty-no-canary | --faulty-canary-adopted |
-//                                          --faulty-retired-lost | --faulty-rollback-restart]
+//                                          --faulty-retired-lost | --faulty-rollback-restart |
+//                                          --faulty-archived-lost]
 //
 // The seed picks the world's start (seeds 57 to 112 are 1 to 56 with the job's supervisor of another build than the
 // target, which halts if it starts it; 113 to 168 with --interrupt; 169 to 224 with both; 1 to 56 go through every one: the server under the job, outside it under a
@@ -51,6 +52,7 @@ constexpr pid_t kJob = 10;
 constexpr pid_t kSup = 20;
 constexpr pid_t kDriver = 300;
 constexpr pid_t kIdleDriver = 301;
+constexpr pid_t kArchDriver = 302;   // a third driver, whose session the person archives while the swap runs
 
 struct World {
     std::string pc = "idle";
@@ -75,6 +77,8 @@ struct World {
     bool idle = false;       // a second driver is idle at the swap (its harness retires at idle)
     bool retired = false;    // the swap's target retired it at once
     bool lost = false;       // a swap back's answer is lost: a start is asked in its gap
+    bool arch = false;       // the person archives the third driver's session during the install
+    bool archived = false;   // it is archived (at the swap): its driver ended by the close
     bool jobSup = true;      // the job's supervisor runs
     pid_t serverPid = 100;
     std::string pending;   // the build a start brings up
@@ -90,7 +94,8 @@ std::string record(const World& w) {
            ", result |-> \"" + w.result + "\", intr |-> " + boolean(w.intr) + ", reads |-> " + boolean(w.reads) +
            ", halted |-> " + boolean(w.halted) + ", breaks |-> " + boolean(w.breaks) + ", force |-> " +
            boolean(w.force) + ", adopted |-> " + boolean(w.adopted) + ", idle |-> " + boolean(w.idle) +
-           ", retired |-> " + boolean(w.retired) + ", lost |-> " + boolean(w.lost) + "]";
+           ", retired |-> " + boolean(w.retired) + ", lost |-> " + boolean(w.lost) + ", arch |-> " + boolean(w.arch) +
+           ", archived |-> " + boolean(w.archived) + "]";
 }
 
 class Walk;
@@ -215,6 +220,11 @@ public:
                 // The idle one: running, until the swap's target retires it at its idle point.
                 (w_.retired ? out->retired : out->drivers)[2] = kIdleDriver;
             }
+            if (w_.arch) {
+                // The third: running, until the person archives its session; then the store holds it closed.
+                if (w_.archived) out->closed.insert(3);
+                else out->drivers[3] = kArchDriver;
+            }
         }
         return true;
     }
@@ -239,6 +249,7 @@ int main(int argc, char** argv) {
         else if (std::strcmp(argv[i], "--faulty-no-canary") == 0) fault = install::Fault::NoCanary;
         else if (std::strcmp(argv[i], "--faulty-canary-adopted") == 0) fault = install::Fault::CanaryAdopted;
         else if (std::strcmp(argv[i], "--faulty-retired-lost") == 0) fault = install::Fault::RetiredLost;
+        else if (std::strcmp(argv[i], "--faulty-archived-lost") == 0) fault = install::Fault::ArchivedLost;
         else if (std::strcmp(argv[i], "--faulty-rollback-restart") == 0) fault = install::Fault::RollbackRestart;
         else args.push_back(argv[i]);
     }
@@ -246,7 +257,7 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "usage: install_walk <seed> <steps> <out.tla> [--faulty-swap-outside | --faulty-early-stop "
                              "| --faulty-no-confirm | --faulty-swap-stale | --faulty-rollback-stop | --faulty-interrupt-swaps "
                              "| --faulty-keep-unreader | --faulty-no-canary | --faulty-canary-adopted "
-                             "| --faulty-retired-lost | --faulty-rollback-restart]\n");
+                             "| --faulty-retired-lost | --faulty-rollback-restart | --faulty-archived-lost]\n");
         return 2;
     }
     const unsigned seed = static_cast<unsigned>(std::stoul(args[0]));
@@ -288,6 +299,9 @@ int main(int argc, char** argv) {
         w.idle = idleRng() % 2 == 0 && w.where != "none";
         std::mt19937 lostRng(seed * 104729u + 3u);
         w.lost = lostRng() % 2 == 0;
+        std::mt19937 archRng(seed * 2654435761u + 11u);
+        archRng.discard(3);
+        w.arch = archRng() % 2 == 0 && w.where != "none";
     }
 
     std::vector<std::string> trace{record(w)};
@@ -346,6 +360,7 @@ int main(int argc, char** argv) {
                 w.draining = w.stale;
                 w.adopted = true;
                 w.retired = w.idle;   // the target retires an idle adopted driver at once
+                w.archived = w.arch;  // the person's archive, while the swap ran
                 return handover::kExitOk;
             }
             if (w.work && !interrupt) {
@@ -443,6 +458,7 @@ int main(int argc, char** argv) {
             : fault == install::Fault::NoCanary ? ", faulty-no-canary"
             : fault == install::Fault::CanaryAdopted ? ", faulty-canary-adopted"
             : fault == install::Fault::RetiredLost ? ", faulty-retired-lost"
+            : fault == install::Fault::ArchivedLost ? ", faulty-archived-lost"
             : fault == install::Fault::RollbackRestart ? ", faulty-rollback-restart"
                                                   : "")
         << ".\n";

@@ -41,6 +41,13 @@ endfunction()
 nexus_ios_shot_test(iphone 402 874 3)
 nexus_ios_shot_test(ipad 1032 1376 2)
 
+# The phone's conversation has a back button in place of the tab strip. Its widths come from the live phone policy.
+set(phone_conversation 402 874 3 --idiom phone --conversation)
+add_test(NAME window_ios_phone_conversation
+    COMMAND nexus_ios_shot ${state} ${work}/phone-conversation.png ${phone_conversation}
+        --compare ${golden}/phone-conversation.png)
+set_tests_properties(window_ios_phone_conversation PROPERTIES LABELS "functional;ios" TIMEOUT 60)
+
 add_test(NAME window_ios_state_shot_planted
     COMMAND nexus_ios_shot ${state} ${work}/planted.png 402 874 3 --lost --compare ${golden}/iphone.png)
 set_tests_properties(window_ios_state_shot_planted PROPERTIES LABELS "functional;ios" TIMEOUT 60 WILL_FAIL TRUE)
@@ -73,16 +80,18 @@ set_tests_properties(window_ios_server_dialog_empty_planted PROPERTIES LABELS "f
     WILL_FAIL TRUE)
 
 # window_ios_account_menu_<device>: the account menu dropped from the active AI's tab, a finger slid onto the second
-# account, at an iPhone's and an iPad's size; window_ios_account_dialog: the /account dialog on an iPad (docs/accounts.md,
+# account, at an iPhone's and an iPad's size; window_ios_account_dialog: the signed-in accounts dialog on an iPad (docs/accounts.md,
 # "Switching accounts"). Their reversed witness, window_ios_account_menu_planted, is the iPad's frame with the dialog
 # in place of the menu, which must not match the menu's golden.
-foreach(device_size "iphone;402;874;3" "ipad;1032;1376;2")
+# This gesture needs a tab to press, even at compact width.
+foreach(device_size "iphone;402;874;3;desktop" "ipad;1032;1376;2;pad")
+    list(GET device_size 4 tabbed_idiom)
     list(GET device_size 0 device)
     list(GET device_size 1 w)
     list(GET device_size 2 h)
     list(GET device_size 3 r)
     add_test(NAME window_ios_account_menu_${device}
-        COMMAND nexus_ios_shot ${state} ${work}/account-menu-${device}.png ${w} ${h} ${r} --accounts menu
+        COMMAND nexus_ios_shot ${state} ${work}/account-menu-${device}.png ${w} ${h} ${r} --idiom ${tabbed_idiom} --accounts menu
             --compare ${golden}/account-menu-${device}.png)
     set_tests_properties(window_ios_account_menu_${device} PROPERTIES LABELS "functional;ios" TIMEOUT 60)
 endforeach()
@@ -90,13 +99,44 @@ add_test(NAME window_ios_account_dialog
     COMMAND nexus_ios_shot ${state} ${work}/account-dialog.png 1032 1376 2 --accounts dialog
         --compare ${golden}/account-dialog.png)
 set_tests_properties(window_ios_account_dialog PROPERTIES LABELS "functional;ios" TIMEOUT 60)
+# The same dialog at an iPhone's size: the long email is cut inside the card (tests/window/test_account_menu.cpp
+# accountDialogRowsStayInTheCard measures it; these two frames are what it looks like).
+add_test(NAME window_ios_account_dialog_iphone
+    COMMAND nexus_ios_shot ${state} ${work}/account-dialog-iphone.png 402 874 3 --accounts dialog
+        --compare ${golden}/account-dialog-iphone.png)
+set_tests_properties(window_ios_account_dialog_iphone PROPERTIES LABELS "functional;ios" TIMEOUT 60)
 add_test(NAME window_ios_account_menu_planted
     COMMAND nexus_ios_shot ${state} ${work}/account-menu-planted.png 1032 1376 2 --accounts dialog
         --compare ${golden}/account-menu-ipad.png)
 set_tests_properties(window_ios_account_menu_planted PROPERTIES LABELS "functional;ios" TIMEOUT 60 WILL_FAIL TRUE)
 
+# window_ios_code_block_<device>: a reply with a code block of indented lines, some too long for the width, at an
+# iPhone's and an iPad's size (docs/ios.md, "Code blocks"): each line keeps its indent and a long one hangs its next line
+# in, never wrapping to the left edge or leaving a line of spaces alone. Their reversed witness,
+# window_ios_code_block_planted, is the iPhone's frame with no code block, which must not match the golden. (The layout
+# itself is asserted by tests/voice/test_phone_layout.cpp aLongCodeLineKeepsItsIndent, red when the indent wraps.)
+foreach(device_size "iphone;402;874;3" "ipad;1032;1376;2")
+    list(GET device_size 0 device)
+    list(GET device_size 1 w)
+    list(GET device_size 2 h)
+    list(GET device_size 3 r)
+    add_test(NAME window_ios_code_block_${device}
+        COMMAND nexus_ios_shot ${state} ${work}/code-block-${device}.png ${w} ${h} ${r} --code-block
+            --compare ${golden}/code-block-${device}.png)
+    set_tests_properties(window_ios_code_block_${device} PROPERTIES LABELS "functional;ios" TIMEOUT 60)
+endforeach()
+add_test(NAME window_ios_code_block_planted
+    COMMAND nexus_ios_shot ${state} ${work}/code-block-planted.png 402 874 3 --compare ${golden}/code-block-iphone.png)
+set_tests_properties(window_ios_code_block_planted PROPERTIES LABELS "functional;ios" TIMEOUT 60 WILL_FAIL TRUE)
+
 # Writes the golden images again (see above): each shot without --compare, straight into tests/ios/golden.
 if(NEXUS_IOS_SIMULATOR)
+    add_custom_target(nexus_ios_phone_golden
+        COMMAND ${CMAKE_CROSSCOMPILING_EMULATOR} $<TARGET_FILE:nexus_ios_shot> ${state}
+            ${golden}/phone-conversation.png ${phone_conversation}
+        DEPENDS nexus_ios_shot
+        COMMENT "Writing tests/ios/golden/phone-conversation.png on the simulator"
+        VERBATIM)
     add_custom_target(nexus_ios_goldens
         COMMAND ${CMAKE_CROSSCOMPILING_EMULATOR} $<TARGET_FILE:nexus_ios_shot> ${state} ${golden}/iphone.png 402 874 3
         COMMAND ${CMAKE_CROSSCOMPILING_EMULATOR} $<TARGET_FILE:nexus_ios_shot> ${state} ${golden}/ipad.png 1032 1376 2
@@ -107,14 +147,21 @@ if(NEXUS_IOS_SIMULATOR)
         COMMAND ${CMAKE_CROSSCOMPILING_EMULATOR} $<TARGET_FILE:nexus_ios_shot> - ${golden}/server-empty.png 402 874 3
             --ask-server ""
         COMMAND ${CMAKE_CROSSCOMPILING_EMULATOR} $<TARGET_FILE:nexus_ios_shot> ${state}
-            ${golden}/account-menu-iphone.png 402 874 3 --accounts menu
+            ${golden}/account-menu-iphone.png 402 874 3 --idiom desktop --accounts menu
         COMMAND ${CMAKE_CROSSCOMPILING_EMULATOR} $<TARGET_FILE:nexus_ios_shot> ${state}
-            ${golden}/account-menu-ipad.png 1032 1376 2 --accounts menu
+            ${golden}/account-menu-ipad.png 1032 1376 2 --idiom pad --accounts menu
         COMMAND ${CMAKE_CROSSCOMPILING_EMULATOR} $<TARGET_FILE:nexus_ios_shot> ${state}
             ${golden}/account-dialog.png 1032 1376 2 --accounts dialog
+        COMMAND ${CMAKE_CROSSCOMPILING_EMULATOR} $<TARGET_FILE:nexus_ios_shot> ${state}
+            ${golden}/account-dialog-iphone.png 402 874 3 --accounts dialog
+        COMMAND ${CMAKE_CROSSCOMPILING_EMULATOR} $<TARGET_FILE:nexus_ios_shot> ${state}
+            ${golden}/code-block-iphone.png 402 874 3 --code-block
+        COMMAND ${CMAKE_CROSSCOMPILING_EMULATOR} $<TARGET_FILE:nexus_ios_shot> ${state}
+            ${golden}/code-block-ipad.png 1032 1376 2 --code-block
         DEPENDS nexus_ios_shot
         COMMENT "Writing tests/ios/golden/iphone.png, ipad.png, status.png, server.png, server-empty.png and the account menu's on the simulator; look at each before committing"
         VERBATIM)
+    add_dependencies(nexus_ios_goldens nexus_ios_phone_golden)
 endif()
 
 # ios_stock_window: the window with no applied policy bundle, as on a new install, is the shipped profile's: Dashboard

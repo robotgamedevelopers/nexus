@@ -6,7 +6,10 @@ import contextlib
 import io
 import json
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
+
+from test_driver import HARNESSES
 
 from nexus_rpc import backends, driver, project_tools, secret_tool
 from nexus_rpc.codex_account import APPROVED_TOOLS
@@ -40,7 +43,7 @@ class Listing(unittest.TestCase):
 
     def test_every_harness_serves_it(self):
         # The approval checks of Grok, Antigravity and Muse take the served list (backends.served_methods).
-        for harness in ("codex", "grok", "muse", "antigravity"):
+        for harness in HARNESSES:
             turn = SimpleNamespace(harness=harness, asker=secret_tool.Asker(Lines()))
             # Only on a server that takes asks: a driver with no such server runs as it did.
             self.assertNotIn("nexus_ask_secret", backends.served_methods(turn))
@@ -58,6 +61,30 @@ class Asking(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.lines = Lines()
         self.asker = secret_tool.Asker(self.lines)
+
+    async def test_shared_dialog_cases(self):
+        # The Claude driver runs these same requests and simulated replies in driver.test.ts.
+        path = Path(__file__).resolve().parents[2] / "tests" / "driver" / "ask_secret_cases.json"
+        cases = json.loads(path.read_text(encoding="utf-8"))["cases"]
+        self.assertTrue(cases)
+        for harness in HARNESSES:
+            for case in cases:
+                with self.subTest(harness=harness, case=case["name"]):
+                    lines = Lines()
+                    asker = secret_tool.Asker(lines)
+                    asker.features(["secrets"])
+                    asker.opened()
+                    turn = SimpleNamespace(harness=harness, asker=asker)
+                    self.assertIn("nexus_ask_secret", backends.served_methods(turn))
+                    pending = asyncio.create_task(secret_tool.served(turn).ask(case["request"]))
+                    await asyncio.sleep(0)
+                    if "reply" in case:
+                        self.assertEqual(lines.lines, [{"kind": "ask-secret", "ask": 1, **case["request"]}])
+                        asker.answer({"kind": "secret", "ask": 1, **case["reply"]})
+                    else:
+                        self.assertEqual(lines.lines, [])
+                    self.assertEqual(await pending, {"content": [{"type": "text", "text": case["result"]}],
+                                                     "isError": False})
 
     async def test_malformed_is_refused_locally(self):
         self.asker.features(["secrets"])
@@ -175,6 +202,38 @@ class DriverLoop(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(code, 1)
         self.assertEqual(written[-1]["kind"], "error")
         self.assertEqual(written[-1]["code"], "protocol")
+
+    async def test_vault_set_round_trip_cancel_and_malformed(self):
+        self.asker_cases = []
+        async def during(args, reader, out):
+            args.asker.opened()
+            # Invalid name refused locally without emitting ask-secret.
+            self.assertIn("refused: malformed", text(await args.asker.set_vault({"name": "1BAD"})))
+            self.assertIn("refused: malformed", text(await args.asker.set_vault({"name": "bad-name"})))
+            # Valid name -> stored
+            first = asyncio.ensure_future(args.asker.set_vault({"name": "MINIMAX_API_KEY"}))
+            for _ in range(5):
+                await asyncio.sleep(0)
+            self.assertEqual(
+                json.loads(out.getvalue().splitlines()[-1]),
+                {"kind": "ask-secret", "ask": 1, "account": "", "what": "MINIMAX_API_KEY", "why": "", "vault": True},
+            )
+            reader.feed_data(b'{"kind":"secret","ask":1,"outcome":"stored"}\n')
+            self.assertEqual(text(await first), "stored")
+            # Cancelled -> "cancelled" (not "refused: cancelled")
+            second = asyncio.ensure_future(args.asker.set_vault({"name": "SECOND_KEY"}))
+            for _ in range(5):
+                await asyncio.sleep(0)
+            reader.feed_data(b'{"kind":"secret","ask":2,"outcome":"refused","reason":"cancelled"}\n')
+            self.assertEqual(text(await second), "cancelled")
+            # Other refusal -> "refused: <reason>"
+            third = asyncio.ensure_future(args.asker.set_vault({"name": "THIRD_KEY"}))
+            for _ in range(5):
+                await asyncio.sleep(0)
+            reader.feed_data(b'{"kind":"secret","ask":3,"outcome":"refused","reason":"no account"}\n')
+            self.assertEqual(text(await third), "refused: no account")
+        code, _, _ = await self.run_serve([{"kind": "server", "features": ["secrets"]}], during)
+        self.assertEqual(code, 0)
 
 
 if __name__ == "__main__":

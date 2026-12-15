@@ -461,6 +461,8 @@ std::string Sessions::diff_from(const Sessions& existing) const {
     change.viewing = viewing_;
     change.terminalsServed = terminalsServed_;
     change.terminalEpoch = terminalEpoch_;
+    // The client UI bundle only where its stamp changed: the reader keeps the one it holds otherwise.
+    if (uiBundle_ && (!existing.uiBundle_ || existing.uiBundle_->stamp != uiBundle_->stamp)) change.uiBundle = uiBundle_;
     for (const TerminalRef& b : *terminals_) {
         const TerminalView* a = existing.findTerminal(b->id);
         if (a != nullptr && (a == b.get() || *a == *b)) {
@@ -557,11 +559,14 @@ void Sessions::apply_string(const std::string& diff) {
     nextAction_ = change.nextAction;
     dashboards_ = std::move(change.dashboards);
     viewing_ = change.viewing;
+    if (change.uiBundle) uiBundle_ = std::move(change.uiBundle);
     unknown_ = unknown;
 }
 
 bool Sessions::operator==(const Sessions& x) const {
     if (nextAction_ != x.nextAction_ || dashboards_ != x.dashboards_ || viewing_ != x.viewing_) return false;
+    if ((uiBundle_ ? uiBundle_->stamp : std::string()) != (x.uiBundle_ ? x.uiBundle_->stamp : std::string()))
+        return false;
     if (requests_ != x.requests_ && *requests_ != *x.requests_) {
         return false;
     }

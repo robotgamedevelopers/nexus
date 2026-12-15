@@ -3,12 +3,16 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"runtime"
 	"strconv"
+	"strings"
 	"syscall"
 	"unsafe"
+
+	"golang.org/x/sys/unix"
 )
 
 // Landlock is the LSM an unprivileged process applies to itself; the kernel keeps it
@@ -54,7 +58,9 @@ func landlockABI() (int, bool) {
 // host is what this kernel offers the wall.
 func host() linuxHost {
 	abi, ok := landlockABI()
-	return linuxHost{landlock: ok, abi: abi, seccomp: seccompAvailable(), resolverDir: resolverDirOf("/etc/resolv.conf")}
+	low, high := ephemeralRange("/proc/sys/net/ipv4/ip_local_port_range")
+	return linuxHost{landlock: ok, abi: abi, seccomp: seccompAvailable(), resolverFile: resolverFileOf("/etc/resolv.conf"),
+		ephemeralLow: low, ephemeralHigh: high}
 }
 
 // wallCheck says whether the wall can be built here: abi, whether --net-deny is
@@ -93,14 +99,23 @@ func execWall(w *wall, env []string) []refusal {
 			return fail("sandbox_failed", "%s could not be added to the landlock ruleset: %v", ru.path, err)
 		}
 	}
+	for _, port := range rs.bindPorts {
+		a := netPort{netBindTCP, uint64(port)}
+		if _, _, errno := syscall.Syscall6(sysAddRule, fd, ruleTypeNetPort, uintptr(unsafe.Pointer(&a)), 0, 0, 0); errno != 0 {
+			return fail("sandbox_failed", "TCP bind port %d could not be added: %v", port, errno)
+		}
+	}
 	for _, port := range rs.connectPorts {
 		a := netPort{netConnectTCP, uint64(port)}
 		if _, _, errno := syscall.Syscall6(sysAddRule, fd, ruleTypeNetPort, uintptr(unsafe.Pointer(&a)), 0, 0, 0); errno != 0 {
-			return fail("sandbox_failed", "--net-allow port %d could not be added: %v", port, errno)
+			return fail("sandbox_failed", "TCP port %d could not be added: %v", port, errno)
 		}
 	}
 	if err := closeInheritedFDs(fdDir()); err != nil {
 		return fail("sandbox_failed", "inherited descriptors could not be closed: %v", err)
+	}
+	if err := keepDialFd(w); err != nil {
+		return fail("sandbox_failed", "the --dial-fd socket could not be kept: %v", err)
 	}
 	// Restriction is per thread and Go moves goroutines between threads: pin this one
 	// to the thread that is restricted, so the exec happens on it. It is never
@@ -124,7 +139,7 @@ func execWall(w *wall, env []string) []refusal {
 // addPath grants mask beneath ru.path. The descriptor is O_PATH, which needs no read
 // permission on the directory itself.
 func addPath(rulesetFd int, ru rule, abi int) error {
-	fd, err := syscall.Open(ru.path, 0x200000|syscall.O_CLOEXEC, 0) // O_PATH
+	fd, err := openRule(ru)
 	if err != nil {
 		return err
 	}
@@ -148,6 +163,30 @@ func addPath(rulesetFd int, ru rule, abi int) error {
 	return nil
 }
 
+// openRule opens ru.path O_PATH. A caller's path (ru.must), checked symlink-free when the wall was built, is opened
+// with openat2 RESOLVE_NO_SYMLINKS, so the kernel refuses it (ELOOP) if any component of it is a link now, rather than
+// following one put there since. A kernel without openat2 (before 5.6), or one whose seccomp profile refuses it, falls
+// back to a plain open, which addPath's stillAt check then holds to the checked path.
+func openRule(ru rule) (int, error) {
+	if ru.must {
+		how := unix.OpenHow{Flags: unix.O_PATH | unix.O_CLOEXEC, Resolve: unix.RESOLVE_NO_SYMLINKS}
+		fd, err := unix.Openat2(unix.AT_FDCWD, ru.path, &how)
+		if err == nil {
+			return fd, nil
+		}
+		if !openat2Missing(err) {
+			return -1, err
+		}
+	}
+	return syscall.Open(ru.path, 0x200000|syscall.O_CLOEXEC, 0) // O_PATH
+}
+
+// openat2Missing says whether openat2 failed for want of the call itself (no such call, the seccomp profile of a
+// container refusing it, or an older struct size), not for the path.
+func openat2Missing(err error) bool {
+	return errors.Is(err, unix.ENOSYS) || errors.Is(err, unix.EPERM) || errors.Is(err, unix.E2BIG)
+}
+
 // stillAt says whether the open descriptor fd is the directory at path itself, as the kernel names it.
 func stillAt(fd int, path string) error {
 	got, err := os.Readlink("/proc/self/fd/" + strconv.Itoa(fd))
@@ -158,4 +197,22 @@ func stillAt(fd int, path string) error {
 		return fmt.Errorf("it is now %s: it changed after it was checked", got)
 	}
 	return nil
+}
+
+// ephemeralRange is the kernel's ephemeral port range as the file says it ("32768\t60999"), or 0, 0.
+func ephemeralRange(path string) (low, high uint16) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return 0, 0
+	}
+	f := strings.Fields(string(b))
+	if len(f) != 2 {
+		return 0, 0
+	}
+	l, err1 := strconv.ParseUint(f[0], 10, 16)
+	h, err2 := strconv.ParseUint(f[1], 10, 16)
+	if err1 != nil || err2 != nil || l == 0 || h < l {
+		return 0, 0
+	}
+	return uint16(l), uint16(h)
 }

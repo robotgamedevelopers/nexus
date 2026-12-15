@@ -27,6 +27,7 @@ public:
     // names an AI's inbox is only its listener's: its bare name may be held by its own hook elsewhere.
     void refresh(const DriverTable& table, std::int64_t nowMs, const std::string& sprintBus = {});
     const std::map<std::string, std::string>& addresses() const { return addresses_; }
+    const std::map<std::string, std::string>& lookupProblems() const { return lookupProblems_; }
     const std::string& problem() const { return problem_; }
     // Each new delivery waits for its own profile's next successful registry query. AIs may have
     // been added or disabled since a previous delivery, including when a refresh is already in flight.
@@ -62,6 +63,7 @@ private:
     std::map<Program, Query> queries_;
     std::map<std::string, Program> owners_;
     std::map<std::string, std::string> addresses_;
+    std::map<std::string, std::string> lookupProblems_;
     std::map<std::string, std::set<std::string>> knownSenders_;
     std::string problem_;
 };

@@ -10,7 +10,9 @@
 // over a file or link that is there (O_EXCL, O_NOFOLLOW).
 #pragma once
 
+#include <cstdint>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "server/reply_image.h"
@@ -59,12 +61,33 @@ public:
     bool copyIn(const std::string& dirName, const Staged& staged, std::string* why) const;
     // Rename files/<from>/ (copied in under a name of its own) to note `id`'s; false with why.
     bool adopt(const std::string& from, const std::string& id, std::string* why);
+    struct PinnedDir {
+        int fd = -1;
+        PinnedDir() = default;
+        explicit PinnedDir(int f) : fd(f) {}
+        PinnedDir(const PinnedDir&) = delete;
+        PinnedDir& operator=(const PinnedDir&) = delete;
+        PinnedDir(PinnedDir&& other) noexcept : fd(other.fd) { other.fd = -1; }
+        PinnedDir& operator=(PinnedDir&& other) noexcept {
+            if (this != &other) {
+                reset();
+                fd = other.fd;
+                other.fd = -1;
+            }
+            return *this;
+        }
+        ~PinnedDir() { reset(); }
+        void reset(int f = -1);
+    };
+
     // Copy note n's files (all, or the one named) into scope.roots[0], the reader's work directory, never over a file
     // or link there: the directory opened without following a last link, its own path checked under the scope, each
     // file made new from it (openat, O_EXCL, O_NOFOLLOW). The names copied, or false with why and nothing copied.
+    // When `workDir` is provided, keeps the pinned O_DIRECTORY|O_NOFOLLOW descriptor open for caller rollback.
     // Reads only the store's files: safe on a worker thread.
     bool copyOut(const sync::BoardNote& n, const std::string& name, const ImageScope& scope,
-                 std::vector<std::string>* copied, std::string* why) const;
+                 std::vector<std::string>* copied, std::string* why, PinnedDir* workDir = nullptr,
+                 std::vector<std::pair<std::uint64_t, std::uint64_t>>* copiedInodes = nullptr) const;
     void removeFiles(const std::string& id) const;
 
     const std::string& dir() const { return dir_; }

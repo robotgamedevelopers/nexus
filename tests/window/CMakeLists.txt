@@ -8,6 +8,32 @@ target_compile_options(nexus_reply_orphan_tests PRIVATE ${NEXUS_WARNINGS})
 add_test(NAME reply_orphan_unit COMMAND nexus_reply_orphan_tests)
 set_tests_properties(reply_orphan_unit PROPERTIES LABELS unit)
 
+# No test shows a window, takes the keyboard focus or plays a sound on the machine it runs on, which may be a person's
+# screen (display_guard.h): every test that reaches the window server refuses without NEXUS_TEST_DISPLAY=1, which only
+# the nightly's Mac jobs set. The scan finds each such test by its calls; the planted copies (a test with its guard
+# removed, C++ and Python) must be found.
+add_test(NAME window_unit_display_guard_scan COMMAND ${CMAKE_COMMAND} -DROOT=${PROJECT_SOURCE_DIR}
+    -P ${CMAKE_CURRENT_SOURCE_DIR}/display_guard_scan.cmake)
+set_tests_properties(window_unit_display_guard_scan PROPERTIES LABELS unit)
+foreach(plant test_platform_priority.mm client_reload_mac.py)
+    string(MAKE_C_IDENTIFIER ${plant} plantName)
+    add_test(NAME window_unit_display_guard_planted_${plantName} COMMAND ${CMAKE_COMMAND} -DROOT=${PROJECT_SOURCE_DIR}
+        -DPLANT=tests/window/${plant} -DWORK=${CMAKE_CURRENT_BINARY_DIR}/display_guard_planted_${plantName}
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/display_guard_scan.cmake)
+    set_tests_properties(window_unit_display_guard_planted_${plantName} PROPERTIES LABELS unit)
+endforeach()
+
+# No toolkit dialogs (dialog_guard_scan.cmake): in src/ nothing names Prax's titled dialog, its command palette or the
+# old dialogCard, and prKitModal is called once, inside modalLayer. The planted copy (a prKitDialog and a second
+# prKitModal at the end of a file) must be found.
+add_test(NAME window_unit_dialog_guard COMMAND ${CMAKE_COMMAND} -DROOT=${PROJECT_SOURCE_DIR}
+    -P ${CMAKE_CURRENT_SOURCE_DIR}/dialog_guard_scan.cmake)
+set_tests_properties(window_unit_dialog_guard PROPERTIES LABELS unit)
+add_test(NAME window_unit_dialog_guard_planted COMMAND ${CMAKE_COMMAND} -DROOT=${PROJECT_SOURCE_DIR}
+    -DPLANT=src/frame_host.cpp -DWORK=${CMAKE_CURRENT_BINARY_DIR}/dialog_guard_planted
+    -P ${CMAKE_CURRENT_SOURCE_DIR}/dialog_guard_scan.cmake)
+set_tests_properties(window_unit_dialog_guard_planted PROPERTIES LABELS unit)
+
 if(NEXUS_WINDOW_LOGIC)
     # The window's unit tests: pure logic only (no OS, no clock, no window, no network).
     add_executable(nexus_window_tests test_window.cpp)
@@ -34,6 +60,19 @@ if(NEXUS_WINDOW_LOGIC)
         file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/live_policy)
         add_test(NAME live_policy_unit COMMAND nexus_live_policy_tests WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/live_policy)
         set_tests_properties(live_policy_unit PROPERTIES LABELS unit)
+        # The never-shown overlay walk. A second verdict on reveal must fail even if the live program is right.
+        tlc_test(tlc_ui_bundle_live_trace UiBundleLiveTrace UiBundleLiveTrace.cfg pass
+                 SIMPLEWALK nexus_live_policy_tests DATA UiBundleLiveTraceData SEED 1 STEPS 3)
+        tlc_test(tlc_ui_bundle_live_trace_duplicate UiBundleLiveTrace UiBundleLiveTrace.cfg invariant
+                 PROPERTY TraceMatches SIMPLEWALK nexus_live_policy_tests DATA UiBundleLiveTraceData SEED 1 STEPS 3
+                 FAULTY duplicate)
+        # SIMPLEWALK inherits CTest's working directory. Keep the two writers of policy.verdict.json separate.
+        if(NEXUS_SERVER_PARTS)
+            foreach(walk tlc_ui_bundle_live_trace tlc_ui_bundle_live_trace_duplicate)
+                file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/${walk}")
+                set_tests_properties(${walk} PROPERTIES WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/${walk}")
+            endforeach()
+        endif()
 
         # The person's customization layer (src/ui_layer.h): a set is live at the next update, a bad one refused with
         # the last good kept, a locked rule never set, undo restores, every change logged (ui_layer_test.cpp). No thread
@@ -41,12 +80,39 @@ if(NEXUS_WINDOW_LOGIC)
         add_executable(nexus_ui_layer_tests ui_layer_test.cpp)
         target_compile_options(nexus_ui_layer_tests PRIVATE ${NEXUS_WARNINGS})
         target_link_libraries(nexus_ui_layer_tests PRIVATE nexus_view)
+        # nexus_ui through the server's answer (src/server/ui_call.h), where the build has the server's parts.
+        if(TARGET nexus_ui_call)
+            target_link_libraries(nexus_ui_layer_tests PRIVATE nexus_ui_call)
+            target_compile_definitions(nexus_ui_layer_tests PRIVATE NEXUS_UI_CALL=1)
+        endif()
         file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/ui_layer)
         add_test(NAME ui_layer_unit COMMAND nexus_ui_layer_tests WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/ui_layer)
         set_tests_properties(ui_layer_unit PROPERTIES LABELS unit)
 
+        # The client UI bundle from the server, the window's side (src/client_bundle.h): checked by the window's own
+        # validator before it is written, written whole when taken, refused and never written, the person's own edit and
+        # layer kept (client_bundle_test.cpp). No thread, no clock, no network; its files are in its own working directory.
+        add_executable(nexus_client_bundle_tests client_bundle_test.cpp)
+        target_compile_options(nexus_client_bundle_tests PRIVATE ${NEXUS_WARNINGS})
+        target_link_libraries(nexus_client_bundle_tests PRIVATE nexus_view)
+        file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/client_bundle)
+        add_test(NAME client_bundle_unit COMMAND nexus_client_bundle_tests
+            WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/client_bundle)
+        set_tests_properties(client_bundle_unit PROPERTIES LABELS unit)
+
+        # The same, through the real server and the window's real link, with nothing polling the link: a hidden window
+        # takes the server's UI (client_bundle_functional.cpp).
+        if(TARGET nexus_link AND NEXUS_SERVER_PROGRAM)
+            add_executable(nexus_client_bundle_functional client_bundle_functional.cpp)
+            target_compile_options(nexus_client_bundle_functional PRIVATE ${NEXUS_WARNINGS})
+            target_link_libraries(nexus_client_bundle_functional PRIVATE nexus_view nexus_link)
+            add_test(NAME window_functional_client_bundle_hidden COMMAND nexus_client_bundle_functional
+                ${NEXUS_SERVER_PROGRAM} ${CMAKE_CURRENT_BINARY_DIR}/client-bundle-functional)
+            set_tests_properties(window_functional_client_bundle_hidden PROPERTIES LABELS functional TIMEOUT 120)
+        endif()
+
         # The travel keys and commands in the shipped profile, through the window's own validator (travel_keys_test.cpp):
-        # no account switch on the arrows (a person's own keys only), output selection on Shift+arrows, /select. Pure
+        # no account switch on the arrows (a person's own keys only), output selection on Shift+arrows, /account. Pure
         # logic; a person's layer is given as text, and the absent bundle it names is in its own working directory.
         add_executable(nexus_travel_keys_tests travel_keys_test.cpp)
         target_compile_options(nexus_travel_keys_tests PRIVATE ${NEXUS_WARNINGS})
@@ -72,6 +138,14 @@ if(NEXUS_WINDOW_LOGIC)
         target_link_libraries(nexus_model_effort_keys_tests PRIVATE nexus_view)
         add_test(NAME model_effort_keys_unit COMMAND nexus_model_effort_keys_tests)
         set_tests_properties(model_effort_keys_unit PROPERTIES LABELS unit)
+
+        # The touch forms of the keys (touch_keys_test.cpp): each account menu row runs its key's binding in the
+        # shipped profile (Command-H, Command-M, Command-E). Pure logic.
+        add_executable(nexus_touch_keys_tests touch_keys_test.cpp)
+        target_compile_options(nexus_touch_keys_tests PRIVATE ${NEXUS_WARNINGS})
+        target_link_libraries(nexus_touch_keys_tests PRIVATE nexus_view)
+        add_test(NAME touch_keys_unit COMMAND nexus_touch_keys_tests)
+        set_tests_properties(touch_keys_unit PROPERTIES LABELS unit)
 
         # Typing never waits on the client rules (keystroke_rules_test.cpp): a plain keystroke runs no Starlark, a
         # command draft and Enter's chords are decided as before. Pure logic.
@@ -260,6 +334,14 @@ if(NEXUS_SERVER_PARTS AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
     endif()
 endif()
 
+# Undo close for terminal tabs (src/terminal_undo.h): which closed terminal Command-Shift-T brings back, and when a
+# kept shell ends, with time as an argument. Pure logic, on every platform.
+add_executable(nexus_terminal_undo_tests test_terminal_undo.cpp)
+target_compile_options(nexus_terminal_undo_tests PRIVATE ${NEXUS_WARNINGS})
+target_include_directories(nexus_terminal_undo_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
+add_test(NAME terminal_undo_unit COMMAND nexus_terminal_undo_tests)
+set_tests_properties(terminal_undo_unit PROPERTIES LABELS unit)
+
 # What a terminal tab's shell is (src/terminal_launch.h): the login shell, or on Windows a WSL2 bash, and what the probe
 # of WSL2 means, from made-up results. Pure logic, on every platform.
 add_executable(nexus_terminal_launch_tests test_terminal_launch.cpp)
@@ -370,6 +452,7 @@ set_tests_properties(ui_audio_output_unit PROPERTIES LABELS unit)
 add_executable(nexus_config_tests test_config.cpp)
 target_compile_options(nexus_config_tests PRIVATE ${NEXUS_WARNINGS})
 target_link_libraries(nexus_config_tests PRIVATE nexus_config)
+target_include_directories(nexus_config_tests PRIVATE "${PROJECT_BINARY_DIR}/generated")
 add_test(NAME config_unit COMMAND nexus_config_tests)
 set_tests_properties(config_unit PROPERTIES LABELS unit)
 
@@ -388,6 +471,13 @@ target_compile_options(nexus_scanner_glow_tests PRIVATE ${NEXUS_WARNINGS})
 target_include_directories(nexus_scanner_glow_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
 add_test(NAME scanner_glow_unit COMMAND nexus_scanner_glow_tests)
 set_tests_properties(scanner_glow_unit PROPERTIES LABELS unit)
+
+# Per-bubble dashed outline geometry for the queued/held bubble (src/pending_dash.h). Pure math.
+add_executable(nexus_pending_dash_tests test_pending_dash.cpp)
+target_compile_options(nexus_pending_dash_tests PRIVATE ${NEXUS_WARNINGS})
+target_include_directories(nexus_pending_dash_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
+add_test(NAME pending_dash_unit COMMAND nexus_pending_dash_tests)
+set_tests_properties(pending_dash_unit PROPERTIES LABELS unit)
 
 # One Command-V's two clipboard reads (src/paste_read.h): forms and text asked together on the press, joined in either
 # order. Pure logic: no clipboard, no clock.
@@ -416,6 +506,8 @@ if(NEXUS_WINDOW)
     target_compile_options(nexus_input_tests PRIVATE ${NEXUS_WARNINGS})
     target_link_libraries(nexus_input_tests PRIVATE nexus_frame prax::png prax::gpu_select prax::draw_select
         prax::image_select prax::compress_select)
+    target_compile_definitions(nexus_input_tests PRIVATE
+        NEXUS_USAGE_CARDS="${PROJECT_SOURCE_DIR}/tests/driver/usage_card_cases.json")
     # `nexus_input_queue_shot --take-queue-shot DIR`, where the server's supervisor is built, draws an empty Enter taking
     # the queue, through the window and the server's own state machine, before and after. A program of its own, run by
     # hand and by no test: linked into nexus_input_tests it made the window's tests build the server, so that a change
@@ -425,7 +517,8 @@ if(NEXUS_WINDOW)
         target_compile_options(nexus_input_queue_shot PRIVATE ${NEXUS_WARNINGS})
         target_link_libraries(nexus_input_queue_shot PRIVATE nexus_frame prax::png prax::gpu_select prax::draw_select
             prax::image_select prax::compress_select nexus_supervisor)
-        target_compile_definitions(nexus_input_queue_shot PRIVATE NEXUS_TAKE_QUEUE_SHOT)
+        target_compile_definitions(nexus_input_queue_shot PRIVATE NEXUS_TAKE_QUEUE_SHOT
+            NEXUS_USAGE_CARDS="${PROJECT_SOURCE_DIR}/tests/driver/usage_card_cases.json")
     endif()
     add_test(NAME window_application COMMAND ${CMAKE_COMMAND} "-DTOOL=${policy_tool}" "-DCHECK=$<TARGET_FILE:nexus_input_tests>"
         "-DROOT=${CMAKE_CURRENT_BINARY_DIR}/window-application" "-DRULES=${PROJECT_SOURCE_DIR}/policy/rules"
@@ -481,7 +574,11 @@ if(NEXUS_WINDOW)
     # A reply the server cut where a message was taken into the turn draws as one text: a link, a code span, bold or a
     # code block the cut fell inside draws whole, and a link completing late moves nothing.
     add_test(NAME window_functional_cut_replies COMMAND nexus_input_tests --cut-replies)
-    set_tests_properties(window_functional_cut_replies PROPERTIES LABELS functional TIMEOUT 30)
+    set_tests_properties(window_functional_cut_replies PROPERTIES LABELS functional TIMEOUT 60)
+    # The usage card, LOCKED (AGENTS.md "The usage card"): every card of tests/driver/usage_card_cases.json draws exactly
+    # its lines, aligned left, with no title, and still across frames.
+    add_test(NAME window_functional_usage_card_locked COMMAND nexus_input_tests --usage-card)
+    set_tests_properties(window_functional_usage_card_locked PROPERTIES LABELS functional TIMEOUT 30)
     # Out of credits: one dark red bubble, in hide mode too, never stacked, gone when the credits are back.
     add_test(NAME window_functional_out_of_credits COMMAND nexus_input_tests --out-of-credits)
     set_tests_properties(window_functional_out_of_credits PROPERTIES LABELS functional TIMEOUT 30)
@@ -491,6 +588,11 @@ if(NEXUS_WINDOW)
     set_tests_properties(window_unit_profile_knobs PROPERTIES LABELS unit TIMEOUT 30)
     # A pasted image is its own rounded bubble, above the prompt and in a sent message: nothing painted behind it, the
     # prompt's left edge, one spacing around and between, no click that removes it, Command-Delete takes them all.
+    # Issue #1098, on one paragraph-image-paragraph fixture: a double-click on a reply's image quotes the image itself,
+    # Copy Image (the right press's menu, or a finger held 1 s) copies its original bytes with a bloop and a subtle
+    # flash inside its frame alone, and a selection across it copies HTML and text in reading order; all still.
+    add_test(NAME window_unit_image_quote_copy COMMAND nexus_input_tests --image-quote-copy)
+    set_tests_properties(window_unit_image_quote_copy PROPERTIES LABELS unit TIMEOUT 30)
     add_test(NAME window_unit_image_bubbles COMMAND nexus_input_tests --image-bubbles)
     set_tests_properties(window_unit_image_bubbles PROPERTIES LABELS unit TIMEOUT 30)
     set_tests_properties(window_functional_cursor_states PROPERTIES LABELS functional TIMEOUT 30)
@@ -503,9 +605,8 @@ if(NEXUS_WINDOW)
     set_tests_properties(window_functional_problem_tab PROPERTIES LABELS functional TIMEOUT 30)
     # Compact work groups: the latest three lines, a double-click that quotes every line and draws no popup, and a
     # double-click on every kind of block.
-    # Peer talk (docs/peer-talk.md): in hide mode it shows nothing (no line, no count, no space: the layout is the one
-    # without it), a turn the person started is never hidden, a question that ends a peer turn shows, peer text growing
-    # is never drawn.
+    # Peer talk (docs/peer-talk.md): in stock hide mode ("show") the AI's prose shows while incoming bus messages and
+    # tool lines hide; under "fold" it shows nothing (no line, no count, no space) except an ending question.
     add_test(NAME window_functional_peer_talk COMMAND nexus_input_tests --peer)
     set_tests_properties(window_functional_peer_talk PROPERTIES LABELS functional TIMEOUT 30)
     add_test(NAME window_functional_work_groups COMMAND nexus_input_tests --work)
@@ -555,6 +656,14 @@ if(NEXUS_WINDOW)
     set_tests_properties(window_functional_prompt_follow PROPERTIES LABELS functional TIMEOUT 30)
     set_tests_properties(window_input_slow PROPERTIES LABELS functional TIMEOUT 60)
 
+    # Undo close's rekey on the real desktop terminals (test_terminal_rekey.cpp): every map keyed by the tab's id moves,
+    # the start thread's too. No shell starts; a probe fills the maps. No clock, no socket.
+    add_executable(nexus_terminal_rekey_tests test_terminal_rekey.cpp)
+    target_compile_options(nexus_terminal_rekey_tests PRIVATE ${NEXUS_WARNINGS})
+    target_link_libraries(nexus_terminal_rekey_tests PRIVATE nexus_terminals)
+    add_test(NAME terminal_rekey_unit COMMAND nexus_terminal_rekey_tests)
+    set_tests_properties(terminal_rekey_unit PROPERTIES LABELS unit TIMEOUT 30)
+
     # A terminal tab with a real shell on a pseudoterminal: a functional test (a process, real time). Its working directory
     # is its own, under the build tree.
     # A stand-in ssh, named ssh in a directory of its own, connects nowhere (fake_ssh.cpp): the test puts it first on the
@@ -577,6 +686,18 @@ if(NEXUS_WINDOW)
     target_link_libraries(nexus_frame_host_tests PRIVATE nexus_frame)
     add_test(NAME frame_host_unit COMMAND nexus_frame_host_tests)
     set_tests_properties(frame_host_unit PROPERTIES LABELS unit TIMEOUT 30)
+
+    # What every window keeps in its client home (test_client_home_keep.cpp, src/client_home_keep.h): each kept item
+    # round-trips through the frame host on the desktop's kind of window and the phone's, and no entry point (main.cpp,
+    # main_ios.cpp, main_android.cpp) opens, reads or wires a kept file itself. Its homes are in its working directory.
+    add_executable(nexus_client_home_keep_tests test_client_home_keep.cpp)
+    target_compile_options(nexus_client_home_keep_tests PRIVATE ${NEXUS_WARNINGS})
+    target_link_libraries(nexus_client_home_keep_tests PRIVATE nexus_frame)
+    target_compile_definitions(nexus_client_home_keep_tests PRIVATE NEXUS_SRC_ROOT="${PROJECT_SOURCE_DIR}")
+    file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/client_home_keep)
+    add_test(NAME client_home_keep_unit COMMAND nexus_client_home_keep_tests
+        WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/client_home_keep)
+    set_tests_properties(client_home_keep_unit PROPERTIES LABELS unit TIMEOUT 30)
 
     # The UI voice's cues (test_ui_audio_cue.cpp): the shipped nudge a little louder than the send blip, one-note cues as
     # before, notes stepping cleanly. Rendered in memory, as the voice plays them: no device, no clock.
@@ -605,9 +726,9 @@ if(NEXUS_WINDOW)
     add_test(NAME terminal_frames_unit COMMAND nexus_terminal_frames_tests)
     set_tests_properties(terminal_frames_unit PROPERTIES LABELS unit TIMEOUT 30)
 
-    # Switching an AI's account (src/account_menu.h): the menu a press on the active AI's tab opens under its highlight,
-    # its gesture, layout and still frames, and the /account, /select and /logout commands, over the real frame code, a
-    # kit with no window and a fake link. The system's fonts, made-up time.
+    # Switching an AI's account (src/account_menu.h): the touch screen's menu under the AI's tab, the signed-in accounts dialog, /account
+    # and /logout commands, and no account menu from a desktop's double-click on the tab, over the real frame code, a kit with no window and a fake link. The system's
+    # fonts, made-up time.
     add_executable(nexus_account_menu_tests test_account_menu.cpp)
     target_compile_options(nexus_account_menu_tests PRIVATE ${NEXUS_WARNINGS})
     target_include_directories(nexus_account_menu_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
@@ -624,6 +745,24 @@ if(NEXUS_WINDOW)
     target_link_libraries(nexus_disconnected_tests PRIVATE nexus_frame)
     add_test(NAME disconnected_unit COMMAND nexus_disconnected_tests)
     set_tests_properties(disconnected_unit PROPERTIES LABELS unit TIMEOUT 30)
+    # The menu of an AI's live sessions under its tab (view.cpp sessionDropMenu, routeSessionMenu; sync/tab_sessions.h),
+    # the tab's text (the AI's name alone, whatever its sessions), Command-N, and the menu Command-Up/Down open. With
+    # --step-shot FILE it draws three sessions after Command-Down to a PNG through the offscreen frame (src/offscreen.h).
+    add_executable(nexus_session_menu_tests test_session_menu.cpp ${PROJECT_SOURCE_DIR}/src/offscreen.cpp)
+    target_compile_options(nexus_session_menu_tests PRIVATE ${NEXUS_WARNINGS})
+    target_include_directories(nexus_session_menu_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
+    target_link_libraries(nexus_session_menu_tests PRIVATE nexus_frame prax::png prax::gpu_select prax::draw_select
+        prax::image_select prax::compress_select)
+    add_test(NAME session_menu_unit COMMAND nexus_session_menu_tests)
+    set_tests_properties(session_menu_unit PROPERTIES LABELS unit TIMEOUT 30)
+    # The prompt's history (src/prompt_history.h, view.cpp routePromptHistory): Up and Down in an empty AI prompt
+    # through what the person sent in the session the tab shows, through the real FrameHost and View. Made-up time.
+    add_executable(nexus_prompt_history_tests test_prompt_history.cpp)
+    target_compile_options(nexus_prompt_history_tests PRIVATE ${NEXUS_WARNINGS})
+    target_include_directories(nexus_prompt_history_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
+    target_link_libraries(nexus_prompt_history_tests PRIVATE nexus_frame)
+    add_test(NAME prompt_history_unit COMMAND nexus_prompt_history_tests)
+    set_tests_properties(prompt_history_unit PROPERTIES LABELS unit TIMEOUT 30)
 
     # The help sheet (/help; src/help_sheet.h, drawn by view.cpp, its input taken by FrameHost through helpInput):
     # opened and closed by its keys with the draft untouched, modal, still across open, held and close, scrolled by
@@ -640,12 +779,27 @@ if(NEXUS_WINDOW)
     # Where every popup stands (view.cpp popupLayer, Prax's centred dialogs): each kind's card at the window's middle,
     # across and down, at three window sizes, the transcript scrolled; over the real frame code as the desktop app
     # builds it, a kit with no window and a fake link. The system's fonts, made-up time.
+    # The policy's modals as the window reads them (window_app.h readModals): what it cannot draw is refused.
+    add_executable(nexus_modals_policy_tests modals_policy_test.cpp)
+    target_compile_options(nexus_modals_policy_tests PRIVATE ${NEXUS_WARNINGS})
+    target_include_directories(nexus_modals_policy_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
+    target_link_libraries(nexus_modals_policy_tests PRIVATE nexus_frame)
+    add_test(NAME modals_policy_unit COMMAND nexus_modals_policy_tests)
+    set_tests_properties(modals_policy_unit PROPERTIES LABELS unit TIMEOUT 30)
+
     add_executable(nexus_popups_tests test_popups.cpp)
     target_compile_options(nexus_popups_tests PRIVATE ${NEXUS_WARNINGS})
     target_include_directories(nexus_popups_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
     target_link_libraries(nexus_popups_tests PRIVATE nexus_frame)
     add_test(NAME popups_unit COMMAND nexus_popups_tests)
     set_tests_properties(popups_unit PROPERTIES LABELS unit TIMEOUT 30)
+    # `nexus_popups_shot DIR` draws every dialog to a PNG (offscreen.h), to look at: run by hand and by no test.
+    add_executable(nexus_popups_shot EXCLUDE_FROM_ALL test_popups.cpp ${PROJECT_SOURCE_DIR}/src/offscreen.cpp)
+    target_compile_options(nexus_popups_shot PRIVATE ${NEXUS_WARNINGS})
+    target_include_directories(nexus_popups_shot PRIVATE ${PROJECT_SOURCE_DIR}/src)
+    target_link_libraries(nexus_popups_shot PRIVATE nexus_frame prax::png prax::gpu_select prax::draw_select
+        prax::image_select prax::compress_select)
+    target_compile_definitions(nexus_popups_shot PRIVATE NEXUS_POPUPS_SHOT)
 
     # Escape out of every modal (view.h kModalKinds, dismissModal): it closes, and plays sounds.cancel once, on the key
     # event. Over the real frame code as the desktop app builds it, a kit with no window and a fake link; made-up time.
@@ -676,7 +830,8 @@ if(NEXUS_WINDOW)
         endforeach()
         # What a press shows ahead of the server (models/PressedLook.tla): FrameHost's sent-prompt look and pressed goal
         # walked over a fake server and link, each trace a behaviour of the spec; the walk of the first version of PR 721
-        # (a stop shown idle from the press: grey ahead of the server) rejected.
+        # (a stop shown idle from the press: grey ahead of the server) rejected. Command-N is walked too: its page shows
+        # the AI at work until its create is answered.
         add_executable(pressed_look_walk pressed_look_walk.cpp)
         target_compile_options(pressed_look_walk PRIVATE ${NEXUS_WARNINGS})
         target_link_libraries(pressed_look_walk PRIVATE nexus_frame)
@@ -745,7 +900,7 @@ if(NEXUS_WINDOW)
     target_link_libraries(nexus_url_opener_tests PRIVATE nexus_frame)
     # Its end over a test clock and stub handlers (no real time, no process): joined when done, a stuck call left after
     # the bound with nothing of the window's to borrow, a stuck handler left, and closing during a handler's wait.
-    set(url_opener_unit_cases done running borrow)
+    set(url_opener_unit_cases done running borrow handed)
     if(UNIX AND NOT APPLE)
         list(APPEND url_opener_unit_cases handler stuckchild closing)
     endif()
@@ -785,6 +940,25 @@ if(NEXUS_WINDOW)
             -DSTATE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/busy.state -DWORK=${CMAKE_CURRENT_BINARY_DIR}/ask_screenshot
             "-DEXTRA=--ask-code;--size;1600x1000" -P ${CMAKE_CURRENT_SOURCE_DIR}/state_screenshot.cmake)
         set_tests_properties(window_ask_screenshot PROPERTIES LABELS functional TIMEOUT 60)
+        # An AI with four live sessions (fixtures/sessions.state: busy.state's session and three more of its AI, at
+        # work, stopped and down): its tab shows the AI's name alone; with --session-menu, one click on the tab has
+        # opened the menu of them under it, newest first, each with its light.
+        add_test(NAME window_sessions_screenshot COMMAND ${CMAKE_COMMAND} -DNEXUS=$<TARGET_FILE:nexus>
+            -DSTATE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/sessions.state -DWORK=${CMAKE_CURRENT_BINARY_DIR}/sessions_screenshot
+            "-DEXTRA=--size;1600x1000" -P ${CMAKE_CURRENT_SOURCE_DIR}/state_screenshot.cmake)
+        set_tests_properties(window_sessions_screenshot PROPERTIES LABELS functional TIMEOUT 60)
+        add_test(NAME window_session_menu_screenshot COMMAND ${CMAKE_COMMAND} -DNEXUS=$<TARGET_FILE:nexus>
+            -DSTATE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/sessions.state
+            -DWORK=${CMAKE_CURRENT_BINARY_DIR}/session_menu_screenshot
+            "-DEXTRA=--size;1600x1000;--session-menu" -P ${CMAKE_CURRENT_SOURCE_DIR}/state_screenshot.cmake)
+        set_tests_properties(window_session_menu_screenshot PROPERTIES LABELS functional TIMEOUT 60)
+        # Command-W's modal (--archive-ask, view.cpp modalCard, window.star _modals archive_session): "Archive
+        # session?", yes and no, a rounded card centred over the dimmed window with the modal outline.
+        add_test(NAME window_archive_screenshot COMMAND ${CMAKE_COMMAND} -DNEXUS=$<TARGET_FILE:nexus>
+            -DSTATE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/sessions.state
+            -DWORK=${CMAKE_CURRENT_BINARY_DIR}/archive_screenshot
+            "-DEXTRA=--size;1600x1000;--archive-ask" -P ${CMAKE_CURRENT_SOURCE_DIR}/state_screenshot.cmake)
+        set_tests_properties(window_archive_screenshot PROPERTIES LABELS functional TIMEOUT 60)
         # A person's message holding a pasted image followed by text (--demo-image, fixtures/benchmarks.png, 1600 x 900):
         # the image its own rounded bubble, one footer_padding above the text's bubble.
         add_test(NAME window_image_bubble_screenshot COMMAND ${CMAKE_COMMAND} -DNEXUS=$<TARGET_FILE:nexus>
@@ -811,8 +985,8 @@ if(NEXUS_WINDOW)
     endif()
 
     # /restart's handshake with the real, built window, in a home of its own under the build directory
-    # (restart_functional.cpp): it waits for the lock, reads restart.txt, opens and says it is up. Skipped (77) where no
-    # window can open.
+    # (restart_functional.cpp): it waits for the lock, reads restart.txt, opens and says it is up. It opens a real
+    # window, so it runs only where display_guard.h allows (the nightly's Mac).
     if(APPLE AND TARGET nexus)
         add_executable(nexus_restart_functional restart_functional.cpp)
         target_compile_options(nexus_restart_functional PRIVATE ${NEXUS_WARNINGS})
@@ -820,7 +994,11 @@ if(NEXUS_WINDOW)
         add_dependencies(nexus_restart_functional nexus)
         add_test(NAME window_functional_restart COMMAND nexus_restart_functional $<TARGET_FILE:nexus>
             ${CMAKE_CURRENT_BINARY_DIR}/restart_functional)
-        set_tests_properties(window_functional_restart PROPERTIES LABELS functional TIMEOUT 60 SKIP_RETURN_CODE 77)
+        set_tests_properties(window_functional_restart PROPERTIES LABELS functional TIMEOUT 60)
+        add_test(NAME window_unit_display_refused_restart COMMAND ${CMAKE_COMMAND}
+            "-DPROGRAMS=$<TARGET_FILE:nexus_restart_functional>|$<TARGET_FILE:nexus>|${CMAKE_CURRENT_BINARY_DIR}/restart_refused"
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/display_refused.cmake)
+        set_tests_properties(window_unit_display_refused_restart PROPERTIES LABELS unit)
     endif()
 
     # On Windows --server-command goes to the WSL2 relay as `-- COMMAND` (since d6b5c093; relay_words.h
@@ -842,6 +1020,38 @@ if(NEXUS_WINDOW AND APPLE)
     add_test(NAME window_functional_foreground_priority COMMAND nexus_platform_priority_tests)
     set_tests_properties(window_functional_foreground_priority PROPERTIES LABELS functional TIMEOUT 15)
 
+    # Issue #1098 on the real clipboard: Copy Image and a selection across an image written by clip_write.h and read
+    # back by another process (osascript) as another app pastes: the original PNG byte for byte, its full-size pixels,
+    # the HTML in reading order, the words in place. It saves the person's clipboard first and puts it back.
+    add_executable(nexus_clipboard_roundtrip clipboard_roundtrip_mac.mm)
+    target_compile_options(nexus_clipboard_roundtrip PRIVATE ${NEXUS_WARNINGS} -fobjc-arc)
+    target_link_libraries(nexus_clipboard_roundtrip PRIVATE nexus_view prax::app_select prax::png "-framework AppKit")
+    add_test(NAME window_functional_clipboard_roundtrip COMMAND nexus_clipboard_roundtrip)
+    set_tests_properties(window_functional_clipboard_roundtrip PROPERTIES LABELS functional TIMEOUT 30)
+
+    # The system hotkey's zoom and fade measured on the window server (src/toggle_motion.h, platform.h scaleOverlay):
+    # frames between hidden and whole, rising and ending exactly whole, nexus's own frame on each, a hide that leaves
+    # nothing behind, and nothing else animated (Glenn, 2026-12-04: "get it back, and lock that in.").
+    add_executable(nexus_toggle_zoom_tests toggle_zoom_test.mm ../../src/platform_mac.mm)
+    target_compile_options(nexus_toggle_zoom_tests PRIVATE ${NEXUS_WARNINGS} -fobjc-arc)
+    target_link_libraries(nexus_toggle_zoom_tests PRIVATE prax::surface nexus_model "-framework AppKit"
+        "-framework CoreGraphics" "-framework QuartzCore" "-framework UserNotifications")
+    add_test(NAME window_functional_toggle_zoom COMMAND nexus_toggle_zoom_tests)
+    set_tests_properties(window_functional_toggle_zoom PROPERTIES LABELS functional TIMEOUT 20)
+
+    # Launch shows nothing: the real nexus started as its login item starts it, watched on the window server
+    # (launch_watch.mm), its fixture profile binding the overlay to a key nobody presses and silencing its start.
+    add_executable(nexus_launch_watch launch_watch.mm)
+    target_compile_options(nexus_launch_watch PRIVATE ${NEXUS_WARNINGS} -fobjc-arc)
+    target_link_libraries(nexus_launch_watch PRIVATE "-framework AppKit" "-framework CoreGraphics")
+    if(TARGET nexus)
+        add_test(NAME window_functional_launch_shows_nothing COMMAND ${CMAKE_COMMAND} "-DTOOL=${policy_tool}"
+            -DNEXUS=$<TARGET_FILE:nexus> -DWATCH=$<TARGET_FILE:nexus_launch_watch>
+            "-DRULES=${PROJECT_SOURCE_DIR}/policy/rules" "-DROOT=${CMAKE_CURRENT_BINARY_DIR}/launch-shows-nothing"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/launch_shows_nothing.cmake")
+        set_tests_properties(window_functional_launch_shows_nothing PROPERTIES LABELS functional TIMEOUT 30)
+    endif()
+
     # Command-Escape through AppKit's real key path to the program (src/key_forward.h): the stop key of 2026-11-29.
     add_executable(nexus_key_forward_tests key_forward_test.mm ../../src/key_forward_mac.mm)
     target_include_directories(nexus_key_forward_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
@@ -849,6 +1059,12 @@ if(NEXUS_WINDOW AND APPLE)
     target_link_libraries(nexus_key_forward_tests PRIVATE "-framework AppKit" "-framework Carbon")
     add_test(NAME window_functional_key_forward COMMAND nexus_key_forward_tests)
     set_tests_properties(window_functional_key_forward PROPERTIES LABELS functional TIMEOUT 15)
+
+    # Both refuse where NEXUS_TEST_DISPLAY is not 1, before any AppKit call (display_guard.h, display_refused.cmake).
+    add_test(NAME window_unit_display_refused COMMAND ${CMAKE_COMMAND}
+        "-DPROGRAMS=$<TARGET_FILE:nexus_platform_priority_tests>;$<TARGET_FILE:nexus_key_forward_tests>"
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/display_refused.cmake)
+    set_tests_properties(window_unit_display_refused PROPERTIES LABELS unit)
 endif()
 
 if(NEXUS_WINDOW_LOGIC)

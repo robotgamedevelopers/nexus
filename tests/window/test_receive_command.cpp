@@ -68,13 +68,25 @@ void signInForward() {
     CHECK(there.arguments.size() == here.arguments.size() + 2 && there.arguments[0] == "-e" &&
           there.arguments[1] == "ssh" &&
           std::vector<std::string>(there.arguments.begin() + 2, there.arguments.end()) == here.arguments);
-    // Codex's callback on 1455, both loopback families, ahead of the host.
+    // Codex's callback on 1455, both loopback families when IPv6 loopback is available, IPv4-only otherwise.
     Command codex;
     CHECK(signInForwardCommand("box", 4321, true, wsl, &codex));
-    const auto at = [&](const std::string& word) {
-        return std::find(codex.arguments.begin(), codex.arguments.end(), word) - codex.arguments.begin();
+    const auto has = [&](const Command& cmd, const std::string& word) {
+        return std::find(cmd.arguments.begin(), cmd.arguments.end(), word) != cmd.arguments.end();
     };
-    CHECK(at("127.0.0.1:1455:127.0.0.1:1455") < at("--") && at("[::1]:1455:127.0.0.1:1455") < at("--"));
+    const auto at = [&](const Command& cmd, const std::string& word) {
+        return std::find(cmd.arguments.begin(), cmd.arguments.end(), word) - cmd.arguments.begin();
+    };
+    CHECK(at(codex, "127.0.0.1:1455:127.0.0.1:1455") < at(codex, "--"));
+    CHECK(has(codex, "[::1]:1455:127.0.0.1:1455") == ipv6LoopbackAvailable());
+    Command codexNoV6;
+    CHECK(signInForwardCommand("box", 4321, true, wsl, &codexNoV6, false));
+    CHECK(at(codexNoV6, "127.0.0.1:1455:127.0.0.1:1455") < at(codexNoV6, "--"));
+    CHECK(!has(codexNoV6, "[::1]:1455:127.0.0.1:1455"));
+    Command codexV6;
+    CHECK(signInForwardCommand("box", 4321, true, wsl, &codexV6, true));
+    CHECK(at(codexV6, "127.0.0.1:1455:127.0.0.1:1455") < at(codexV6, "--") &&
+          at(codexV6, "[::1]:1455:127.0.0.1:1455") < at(codexV6, "--"));
     // Refused: a privileged port, no host, a host ssh would read as an option.
     Command none;
     CHECK(!signInForwardCommand("box", 80, false, wsl, &none));

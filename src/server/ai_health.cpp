@@ -12,6 +12,8 @@
 #include <sys/wait.h>
 #include <unistd.h>
 #if defined(__APPLE__)
+#include <CoreFoundation/CoreFoundation.h>
+#include <dlfcn.h>
 #include <sys/mount.h>
 #include <sys/param.h>
 #else
@@ -20,6 +22,7 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
@@ -92,6 +95,15 @@ Verdict notReady(std::string check, std::string reason, std::string fix) {
     return Verdict{Readiness::NotReady, line(std::move(reason)), line(std::move(fix)), std::move(check)};
 }
 
+// A check that ran out of time: unknown, never not ready (judge). `what` says what was slow.
+Verdict timedOut(const Subject& s, std::string check, const std::string& what) {
+    return Verdict{Readiness::Unknown, line("the start check timed out, which says nothing of whether " + s.name +
+                                            " can start: " + what),
+                   line("Nothing to fix for the timeout: the check runs again by itself, and a start that fails says "
+                        "so in its session. If it keeps timing out, the machine may be loaded."),
+                   std::move(check)};
+}
+
 // A reset time (Unix seconds) as the person reads it: "2026-12-08 06:04 UTC".
 std::string creditsTime(std::uint64_t at) {
     const auto t = static_cast<std::time_t>(at);
@@ -116,9 +128,10 @@ std::string limitFix(const Subject& s) {
         "this user can, not only its directory. nexus never changes the limit for you.";
 }
 
-// The verdict for a directory that could not be listed.
+// The verdict for a directory that could not be listed. `asked` false: it was never opened, because macOS privacy
+// has no grant for it yet (guarded below), so the reason says so in place of the errno.
 Verdict unreadable(const Subject& s, const std::string& what, const std::string& path, int err, FileLook& files,
-                   const std::string& home, const std::string& serverPath) {
+                   const std::string& home, const std::string& serverPath, bool asked = true) {
     const std::string check = what == "home" ? "home" : "cwd";
     const std::string which = what == "home" ? s.name + "'s home " : s.name + "'s directory ";
     if (err == ENOENT || err == ENOTDIR) {
@@ -133,7 +146,8 @@ Verdict unreadable(const Subject& s, const std::string& what, const std::string&
             place == Place::OtherVolume ? " on another volume" :
             place == Place::ProtectedFolder ? " in a protected folder" : "";
         return notReady(check, "macOS privacy does not let nexus-server read " + which + path + where +
-                        " (Operation not permitted), so " + s.name + " cannot start.",
+                        (asked ? " (Operation not permitted)" : " (no grant yet: nexus did not open it, so macOS put "
+                                 "up no prompt)") + ", so " + s.name + " cannot start.",
                         privacyFix(path, place, serverPath, s.name, home));
     }
     if (err == EACCES || err == EPERM) {
@@ -145,6 +159,13 @@ Verdict unreadable(const Subject& s, const std::string& what, const std::string&
                     "Point " + s.name + " at a directory on this machine's own disk, such as " +
                     defaultHome(home, s.name) + " (ais.json, its instance's \"dir\"), and run `nexus-server config "
                     "reload`.");
+}
+
+// The directories an AI's driver is given to work in and read: its work directory, then its old homes.
+std::vector<std::string> guardedDirs(const Subject& s) {
+    std::vector<std::string> dirs = {s.cwd};
+    dirs.insert(dirs.end(), s.reads.begin(), s.reads.end());
+    return dirs;
 }
 
 // Whether a word of a command is a program this process can run: absolute or relative is looked at as it is, a bare
@@ -195,6 +216,23 @@ public:
         const std::string home = homeEnv != nullptr ? homeEnv : "";
         for (const char* folder : {"/Documents", "/Desktop", "/Downloads"})
             if (!home.empty() && under(path, home + folder)) return Place::ProtectedFolder;
+        // A volume under /Volumes is told by its mount point alone: an lstat and a statfs of /Volumes/<name> ask macOS
+        // privacy nothing (measured on mini-m5, 2026-12-04, with a disk image: no request reached tccd), where a look
+        // inside it, with no grant yet, puts up the prompt this check exists to keep away.
+        if (under(path, "/Volumes") && path.size() > std::string("/Volumes/").size()) {
+            const std::string::size_type end = path.find('/', std::string("/Volumes/").size());
+            const std::string mount = path.substr(0, end);
+            struct stat link;
+            // /Volumes/Macintosh HD is a link to /: the boot volume, which needs no grant.
+            if (::lstat(mount.c_str(), &link) == 0 && S_ISLNK(link.st_mode)) return Place::Ordinary;
+            struct statfs fs;
+#if defined(__APPLE__)
+            if (::statfs(mount.c_str(), &fs) == 0 && (fs.f_flags & MNT_LOCAL) == 0) return Place::NetworkVolume;
+#else
+            (void)fs;
+#endif
+            return Place::OtherVolume;
+        }
         // The nearest directory statfs can look at: a volume's mount point is, even when its contents are refused.
         std::string at = path;
         while (!at.empty()) {
@@ -210,6 +248,48 @@ public:
             at.resize(slash);
         }
         return under(path, "/Volumes") ? Place::OtherVolume : Place::Ordinary;
+    }
+    Grant privacy(const std::string& path, Place place) override {
+#if defined(__APPLE__)
+        // TCC's preflight answers what is recorded for this process's responsible process (the launch agent's server)
+        // and never prompts: 0 granted, 1 refused, 2 nothing recorded yet (measured on mini-m5, 2026-12-04). TCC is a
+        // private framework, so it is looked up at run time; without it the place is taken as granted, as before this
+        // check, and the server's log says so once.
+        using Preflight = int (*)(CFStringRef, CFDictionaryRef);
+        static Preflight preflight = [] {
+            void* tcc = ::dlopen("/System/Library/PrivateFrameworks/TCC.framework/TCC", RTLD_LAZY | RTLD_LOCAL);
+            auto f = tcc != nullptr ? reinterpret_cast<Preflight>(::dlsym(tcc, "TCCAccessPreflight")) : nullptr;
+            if (f == nullptr)
+                std::fprintf(stderr, "nexus-server: macOS privacy's preflight (TCCAccessPreflight) is not on this Mac: "
+                             "an AI's directory on another volume is opened unasked, and may put up a prompt\n");
+            return f;
+        }();
+        if (preflight == nullptr) return Grant::Granted;
+        auto ask = [](const char* service) {
+            CFStringRef name = CFStringCreateWithCString(nullptr, service, kCFStringEncodingUTF8);
+            const int answer = preflight(name, nullptr);
+            CFRelease(name);
+            return answer == 0 ? Grant::Granted : answer == 1 ? Grant::Refused : Grant::Unasked;
+        };
+        if (ask("kTCCServiceSystemPolicyAllFiles") == Grant::Granted) return Grant::Granted;
+        switch (place) {
+        case Place::OtherVolume: return ask("kTCCServiceSystemPolicyRemovableVolumes");
+        case Place::NetworkVolume: return ask("kTCCServiceSystemPolicyNetworkVolumes");
+        case Place::ProtectedFolder: {
+            const char* homeEnv = std::getenv("HOME");
+            const std::string home = homeEnv != nullptr ? homeEnv : "";
+            return ask(under(path, home + "/Desktop") ? "kTCCServiceSystemPolicyDesktopFolder" :
+                       under(path, home + "/Downloads") ? "kTCCServiceSystemPolicyDownloadsFolder" :
+                       "kTCCServiceSystemPolicyDocumentsFolder");
+        }
+        case Place::Ordinary: return Grant::Granted;
+        }
+        return Grant::Unasked;
+#else
+        (void)path;
+        (void)place;
+        return Grant::Granted;
+#endif
     }
     bool mac() const override {
 #if defined(__APPLE__)
@@ -369,7 +449,7 @@ std::vector<Subject> subjects(const World& w) {
         }
         s.defaultDir = s.cwd == defaultHome(w.home, ai.name);
         s.limited = accounts::limitedFor(w.registry, ai.name, s.account);
-        s.admin = !s.limited && accounts::adminFor(w.registry, ai.name, s.account);
+        s.admin = isAdmin(w.table, w.registry, sync::SessionInfo{ai.name, s.harness, s.account, {}, {}});
         s.keepsOut = w.registry->keepsOut;
         if (takesReadDirs(s.harness)) s.reads = oldHomesReadable(w.home, w.registry, ai.name);
         if (account != nullptr && account->requiresVerifiedEmail() && s.takesAccount && !w.verifiedHelper.empty() &&
@@ -377,9 +457,18 @@ std::vector<Subject> subjects(const World& w) {
             s.accountEmail = account->email;
             s.command.insert(s.command.end(), {"--account-email", account->email, "--verified-helper",
                                                w.verifiedHelper, "--auth-claude", w.authClaude});
+        } else if (account != nullptr && account->requiresVerifiedEmail() && s.takesAccount &&
+                   !w.verifiedHelperRefused.empty()) {
+            // The build's helper was refused: not ready, saying which helper and which digest (before), never
+            // checked as if it had no verified login.
+            s.helperRefused = w.verifiedHelperRefused;
         }
+        // Left out deliberately, and only then, when no helper was asked for (a check given no program, whose build
+        // is not known) or no Claude CLI is found to name with --auth-claude: the driver's own check then says the
+        // account has no login it can use (account.ts readAccount), which is loud.
         // Checked as a start takes it: a memory directory ais.json names must be there (docs/accounts.md).
         if (s.driverProblem.empty()) addMemory(&s.command, s.harness, w.home, w.registry, ai.name);
+        if (s.driverProblem.empty()) addMaxSubagents(&s.command, s.harness, w.registry, ai.name);
         out.push_back(std::move(s));
     }
     return out;
@@ -395,6 +484,7 @@ std::string fingerprint(const Subject& s) {
     put(s.name);
     put(s.harness);
     put(s.driverProblem.empty() ? "" : "problem");
+    put(s.helperRefused);
     for (const std::string& w : s.command) put(w);
     put("|");
     put(s.cwd);
@@ -457,6 +547,12 @@ std::optional<Verdict> before(const Subject& s, FileLook& files, const std::stri
                         "Add a line `driver " + s.harness + " <program> [<argument>...]` to " + tablePath +
                         " (drivers/claude/drivers.example has each harness's line); it is read at each prompt.");
     }
+    if (!s.helperRefused.empty()) {
+        return notReady("helper", s.name + "'s account " + s.account + " signs in with a verified Claude login, and "
+                        "the credential helper its check runs was refused: " + s.helperRefused + ".",
+                        "Place that build again (`nexus builds place`), then install it again; until then " + s.name +
+                        " is not checked without its verified login.");
+    }
     if (s.takesAccount && s.account.empty()) {
         return notReady("account", s.name + " has no account, and its " + s.harness + " driver needs one.",
                         "Link a " + s.harness + " account to " + s.name + " in ais.json (its \"accounts\" and "
@@ -494,6 +590,13 @@ std::optional<Verdict> before(const Subject& s, FileLook& files, const std::stri
                         "ssh's files).",
                         "Give " + s.name + " a directory of its own: an instance in ais.json with \"dir\": \"" +
                         defaultHome(home, s.name) + "\" (nexus-server makes it), then `nexus-server config reload`.");
+    }
+    // Nothing in a place macOS privacy guards is opened before the server's grant is there (ai_health.h before).
+    if (files.mac()) {
+        for (const std::string& dir : guardedDirs(s)) {
+            if (const Place p = files.place(dir); p != Place::Ordinary && files.privacy(dir, p) != Grant::Granted)
+                return unreadable(s, "cwd", dir, EPERM, files, home, serverPath, false);
+        }
     }
     if (const int e = files.listable(s.cwd); e != 0) {
         return unreadable(s, "cwd", s.cwd, e, files, home, serverPath);
@@ -573,6 +676,12 @@ Verdict judge(const Subject& s, const ProbeResult& r, FileLook& files, const std
                            line("Point the `driver " + s.harness + "` line of the drivers file at the drivers of this "
                                 "nexus-server's build (~/.nexus/server/current/drivers)."), "driver"};
         }
+        // A step of the check that ran out of time (`errno` ETIMEDOUT: a harness or the credential broker past the
+        // driver's deadline) found nothing wrong: it was only slow. A timeout is not a failure (Glenn, 2026-12-04), so
+        // it never shows the AI broken: unknown, with what was slow, and checked again by itself; a start that
+        // really fails says so in its own session. (Studio, 2026-12-12, load average over 100: nexus-claude-auth took
+        // 26 s and exited 0, and every idle tab of rowan's went red on "did not finish within 10 seconds".)
+        if (e.errnoName == "ETIMEDOUT") return timedOut(s, e.check.empty() ? "driver" : e.check, e.cause);
         // The provider could not be reached to check the login (the drivers' reach.py): no lost login, and never told
         // as one. Not ready while it lasts; the check runs again by itself (ReadinessBook recheck), deep, since it
         // stopped short of the provider's answer.
@@ -612,9 +721,8 @@ Verdict judge(const Subject& s, const ProbeResult& r, FileLook& files, const std
     }
     if (!hello) {
         if (r.timedOut) {
-            return notReady("driver", s.name + "'s driver said nothing within " + std::to_string(kProbeMs / 1000) +
-                            " s of its start.", "See ~/.nexus/server/server.log for what it wrote; correct the "
-                            "`driver " + s.harness + "` line of the drivers file, or install the driver again.");
+            return timedOut(s, "driver", s.name + "'s driver said nothing within " + std::to_string(kProbeMs / 1000) +
+                            " s of its start");
         }
         return notReady("driver", s.name + "'s driver ended " + howEnded(r.status) + " before its hello.",
                         "See ~/.nexus/server/server.log for what it wrote; correct the `driver " + s.harness +
@@ -637,10 +745,8 @@ Verdict judge(const Subject& s, const ProbeResult& r, FileLook& files, const std
                             "nexus-server's build (~/.nexus/server/current/drivers)."), "driver"};
     }
     if (r.timedOut) {
-        return notReady("harness", s.name + "'s driver did not finish its start check within " +
-                        std::to_string(kProbeMs / 1000) + " s: its harness, " + s.harness + ", is slow to start or "
-                        "hangs.", "Start " + s.harness + " by hand to see what it waits for (a first-run prompt, an "
-                        "update, a network share); the check runs again by itself.");
+        return timedOut(s, "harness", s.name + "'s driver did not finish its start check within " +
+                        std::to_string(kProbeMs / 1000) + " s: its harness, " + s.harness + ", is slow to start");
     }
     return notReady("driver", s.name + "'s driver ended " + howEnded(r.status) + " without saying it can start.",
                     "See ~/.nexus/server/server.log for what it wrote; install the driver again.");

@@ -152,7 +152,8 @@ AgentEnds == /\ s.agents > 0
 Done == /\ s.phase \in {"working", "stopping"}
         /\ \E taken \in BOOLEAN :
               StepWith([s EXCEPT !.turns = Tail(@), !.phase = "idle", !.into = <<>>,
-                                 !.waiting = IF taken THEN @ ELSE s.into \o @],
+                                 !.waiting = IF taken THEN @ ELSE s.into \o @,
+                                 !.join = @ \/ (s.phase = "working" /\ s.steers /\ Len(s.queue) > 1)],
                        IF taken THEN written \o s.into ELSE written)
         /\ UNCHANGED <<ids, queued, killed>>
 

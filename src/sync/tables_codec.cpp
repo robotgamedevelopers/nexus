@@ -115,7 +115,7 @@ std::string writeTables(const SessionsChange& change) {
     // secret this writer ever puts in a table: the builder then wipes its memory as an actions diff with a value does.
     bool url = false;
     for (const SignInOffer& o : change.offers) {
-        url = url || !o.url.empty();
+        url = url || !o.url.empty() || !o.pasteUrl.empty();
     }
     const wire::TableAllocator wipes = wiping();
     wire::SessionsDiffBuilder b(url ? wipes : wire::TableDefaultAllocator());
@@ -144,8 +144,13 @@ std::string writeTables(const SessionsChange& change) {
         putText(b.main, x->info.catalog, s.info.catalog, scratch);
         putText(b.main, x->info.goal, s.info.goal, scratch);
         x->info.goal_next_ms = s.info.goalNextMs;
+        putText(b.main, x->info.name, s.info.name, scratch);
+        putText(b.main, x->info.harness_name, s.info.harnessName, scratch);
+        putText(b.main, x->info.prompt_name, s.info.promptName, scratch);
+        x->info.archived_ms = s.info.archivedMs;
         putText(b.main, x->info.limit_model, s.info.limitModel, scratch);
         x->info.auto_account = s.info.autoAccount;
+        x->info.clean = s.info.clean;
         putText(b.main, x->primary_name, s.info.primaryName, scratch);
         if (s.info.primaryAccount) {
             auto* choice = added(wire::AccountChoiceEmplace(b.main, x->primary_account));
@@ -233,6 +238,7 @@ std::string writeTables(const SessionsChange& change) {
         wire::Dashboard* w = added(wire::SessionsDiffDashboardsAdd(b.main, d->dashboards));
         putText(b.main, w->name, x.name, scratch);
         putText(b.main, w->url, x.url, scratch);
+        if (!x.id.empty()) putText(b.main, w->id, x.id, scratch);
     }
     d->next_action = change.nextAction;
     for (const SignInOffer& o : change.offers) {
@@ -270,6 +276,10 @@ std::string writeTables(const SessionsChange& change) {
             y->row = row;
             putText(b.main, y->text, text, scratch);
         }
+    }
+    if (change.uiBundle) {
+        putText(b.main, d->ui_bundle_stamp, change.uiBundle->stamp, scratch);
+        putBytes(b.main, d->ui_bundle, change.uiBundle->bytes);
     }
     return saved(b, [](const wire::SessionsDiffBuilder& x) { return wire::SessionsDiffMeasure(x); },
         [](const wire::SessionsDiffBuilder& x, std::uint8_t* out, int64_t n) { return wire::SessionsDiffSave(x, out, n); },
@@ -309,7 +319,7 @@ SessionsChange readTables(const std::string& diff, int* unknown) {
     out.nextAction = d->next_action;
     out.viewing = d->viewing;
     out.dashboards.reserve(static_cast<std::size_t>(d->dashboards.size()));
-    for (const wire::Dashboard& x : d->dashboards) out.dashboards.push_back({textOf(x.name), textOf(x.url)});
+    for (const wire::Dashboard& x : d->dashboards) out.dashboards.push_back({textOf(x.name), textOf(x.url), textOf(x.id)});
     out.sessions.reserve(static_cast<std::size_t>(d->sessions.size()));
     for (const wire::SessionChange& x : d->sessions) {
         SessionChange s;
@@ -328,8 +338,13 @@ SessionsChange readTables(const std::string& diff, int* unknown) {
             s.info.catalog = textOf(x.info.catalog);
             s.info.goal = textOf(x.info.goal);
             s.info.goalNextMs = x.info.goal_next_ms;
+            s.info.name = textOf(x.info.name);
+            s.info.harnessName = textOf(x.info.harness_name);
+            s.info.promptName = textOf(x.info.prompt_name);
+            s.info.archivedMs = x.info.archived_ms;
             s.info.limitModel = textOf(x.info.limit_model);
             s.info.autoAccount = x.info.auto_account;
+            s.info.clean = x.info.clean;
             s.info.primaryName = textOf(x.primary_name);
             if (const auto* choice = wire::AccountChoiceAt(x.primary_account))
                 s.info.primaryAccount = AccountChoice{textOf(choice->name), textOf(choice->label), choice->needs_sign_in,
@@ -442,6 +457,15 @@ SessionsChange readTables(const std::string& diff, int* unknown) {
             }
         }
         out.terminals.push_back(std::move(t));
+    }
+    // The client UI bundle, when the diff carries one: its bytes as sent, and the stamp they make, which must be the
+    // one sent (mosh authenticates the bytes, so a difference is the sender's bug, refused as any malformed diff).
+    if (const std::string stamp = textOf(d->ui_bundle_stamp); !stamp.empty()) {
+        out.uiBundle = makeUiBundle(bytesOf(d->ui_bundle).bytes());
+        if (out.uiBundle->stamp != stamp) {
+            throw BadDiff("sessions diff carries a client UI bundle whose bytes make stamp " + out.uiBundle->stamp +
+                ", not the " + stamp + " it names");
+        }
     }
     return out;
 }

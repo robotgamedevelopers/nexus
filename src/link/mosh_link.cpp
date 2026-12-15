@@ -15,7 +15,6 @@
 #include "timestamp.h"
 
 #include "sync/pacer.h"
-#include "sync/wire.h"
 
 namespace nexus::link {
 

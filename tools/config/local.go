@@ -77,8 +77,8 @@ func openLocal(dir string) (localStore, error) {
 
 // openJournal opens history.jsonl with the checks capabilities.ReadOwned makes: no link, a regular file of this
 // login's that no other can write.
-func openJournal(dir string, flag int) (*os.File, error) {
-	path := filepath.Join(dir, journalFile)
+func (s *localStore) openJournal(flag int) (*os.File, error) {
+	path := filepath.Join(s.dir, journalFile)
 	f, err := os.OpenFile(path, flag|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0o600)
 	if err != nil {
 		return nil, err
@@ -93,6 +93,12 @@ func openJournal(dir string, flag int) (*os.File, error) {
 		f.Close()
 		return nil, errors.New(path + " is not a file of this login's that only it can write")
 	}
+	// Truncate can extend a short file with zeros. Refuse a missing prefix before
+	// either changing the journal or allocating a read buffer for that prefix.
+	if info.Size() < s.Journal {
+		f.Close()
+		return nil, errors.New("invalid config store: the history journal is shorter than its committed length")
+	}
 	return f, nil
 }
 
@@ -105,7 +111,7 @@ func (s *localStore) entries() ([]HistoryEntry, error) {
 	}
 	out := append([]HistoryEntry{}, s.Entries...)
 	if s.Journal > 0 {
-		f, err := openJournal(s.dir, os.O_RDONLY)
+		f, err := s.openJournal(os.O_RDONLY)
 		if err != nil {
 			return nil, err
 		}
@@ -265,11 +271,11 @@ func (s *localStore) Write(_ context.Context, k *kind, op string, before, after 
 			return 0, err
 		}
 	}
+	// Only a store without committed journal bytes can start a new file.
 	created := false
-	f, err := openJournal(s.dir, os.O_RDWR|os.O_CREATE|os.O_EXCL)
-	if errors.Is(err, os.ErrExist) {
-		f, err = openJournal(s.dir, os.O_RDWR)
-	} else {
+	f, err := s.openJournal(os.O_RDWR)
+	if s.Journal == 0 && errors.Is(err, os.ErrNotExist) {
+		f, err = s.openJournal(os.O_RDWR | os.O_CREATE | os.O_EXCL)
 		created = err == nil
 	}
 	if err != nil {

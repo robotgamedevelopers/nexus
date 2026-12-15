@@ -2,17 +2,24 @@
 // src/server/credentials.h) driven by a seeded random walk over the configurations of models/Credentials.tla, each
 // step recorded as CredentialsTraceData.tla for CredentialsTrace.tla, under which TLC checks that it is a behaviour of
 // Credentials.tla. The packaged server rules, run by the policy host in this process; no time, sockets or files but
-// the trace.
+// the trace and, beside it, the policy bundle the walk asks (the packaged rules with a config.json whose git_hosts
+// names the model's second git host: tests/server/git_hosts_bundle.h).
 //
-//   credentials_walk <seed> <steps> <out.tla> [--faulty-personal | --faulty-default-first | --faulty-no-grant]
+//   credentials_walk <seed> <steps> <out.tla> [--faulty-personal | --faulty-default-first | --faulty-no-grant |
+//                                               --faulty-git-default | --faulty-git-any-host]
 //
 // The seam: the walk holds the configuration as the model does (two AIs, "a" and the admin "r"; logins l1, l2;
-// identities i1 for h1 and i2 for h1 and h2; one repository o/p), edits one field at a time, writes it out as
+// identities i1 for h1 and i2 for h1, h2 and h3; one repository o/p), edits one field at a time, writes it out as
 // credentials.json text, and at each call asks the real decision on that text. The outcome and the credential in each
-// record are the policy's. A fault is planted in the walk's use of the decision, as a server that broke a rule would:
-// personal (a refusal for want of a credential runs on the person's own login), default-first (the AI's own login
-// hidden while a default exists), no-grant (every AI asked as the admin). The trace check must reject each.
+// record are the policy's. The model's hosts are the code's this way: h1 is github.com (the model's GitHub), h2 a
+// second git host on the closed list (config.json git_hosts), h3 a host on no git list; every identity logs in as git.
+// A fault is planted in the walk's use of the decision, as a server that broke a rule would: personal (a refusal for
+// want of a credential runs on the person's own login), default-first (the AI's own login hidden while a default
+// exists), no-grant (every AI asked as the admin), git-default (a git call toward the second host that is refused for
+// want of an identity runs on the default's), git-any-host (a git call toward a host that is not on the list is asked
+// as if it were the second host). The trace check must reject each.
 
+#include "git_hosts_bundle.h"
 #include "policy/host.h"
 #include "server/credentials.h"
 
@@ -35,8 +42,17 @@ const std::vector<std::string> kAIs = {"a", "r"};
 const std::string kAdmin = "r";
 const std::vector<std::string> kLogins = {"l1", "l2"};
 const std::vector<std::string> kIdents = {"i1", "i2"};
-const std::map<std::string, std::vector<std::string>> kIdentHosts = {{"i1", {"h1"}}, {"i2", {"h1", "h2"}}};
-const std::vector<std::string> kHosts = {"h1", "h2"};
+const std::map<std::string, std::vector<std::string>> kIdentHosts = {{"i1", {"h1"}}, {"i2", {"h1", "h2", "h3"}}};
+const std::vector<std::string> kHosts = {"h1", "h2", "h3"};
+// The model's hosts as the code names them: h1 is github.com (GitHub), h2 the second git host of the walk's
+// config.json, h3 a host on no git list.
+const std::string kSecondGitHost = "h2";
+const char* const kGitHosts = R"({"h2": {"user": "git", "port": 22, "host_key": "h2"}})";
+std::string code(const std::string& h) { return h == "h1" ? std::string(nexus::server::kGitHubHost) : h; }
+std::vector<std::string> code(std::vector<std::string> hs) {
+    for (auto& h : hs) h = code(h);
+    return hs;
+}
 const std::vector<std::string> kLevels = {"none", "read", "write"};
 // The host grants the model's instance has: {}, {h1}, {h1, h2}.
 const std::vector<std::vector<std::string>> kHostGrants = {{}, {"h1"}, {"h1", "h2"}};
@@ -52,7 +68,7 @@ struct State {
 };
 
 struct Record {
-    std::string op, ai, target, val;
+    std::string op, ai, target, val, host = "none"; // host: a git call's
     bool write = false;
     std::string outcome, cred;
     std::vector<std::string> hosts;
@@ -78,7 +94,7 @@ std::string entry(const std::string& login, const std::string& ident, const std:
     if (ident != kNone) fields.push_back("\"ssh\":" + jsonList({ident}));
     if (repos == kNone) fields.push_back("\"repos\":{}"); // set, to nothing
     else if (repos != kUnset) fields.push_back("\"repos\":{" + q(kRepo) + ":" + q(repos) + "}");
-    if (hs) fields.push_back("\"hosts\":" + jsonList(*hs));
+    if (hs) fields.push_back("\"hosts\":" + jsonList(code(*hs)));
     std::string out = "{";
     for (std::size_t i = 0; i < fields.size(); ++i) out += (i ? "," : "") + fields[i];
     return out + "}";
@@ -93,8 +109,8 @@ std::string json(const State& s) {
     out += "},\"identities\":{";
     bool first = true;
     for (const auto& [n, h] : kIdentHosts) {
-        out += (first ? "" : ",") + q(n) + ":{\"secret\":" + q(upper(n) + "_KEY") + ",\"user\":\"nova\",\"hosts\":" +
-            jsonList(h) + "}";
+        out += (first ? "" : ",") + q(n) + ":{\"secret\":" + q(upper(n) + "_KEY") + ",\"user\":\"git\",\"hosts\":" +
+            jsonList(code(h)) + "}";
         first = false;
     }
     out += "},\"default\":" + entry(s.dflt, s.dfltSSH, s.dfltRepos, s.dfltHosts) + ",\"ais\":{";
@@ -108,6 +124,7 @@ std::string json(const State& s) {
 }
 
 nexus::policy::Host* host = nullptr;
+std::string bundle; // the walk's policy bundle: the packaged rules, and kGitHosts
 
 // One decision on the configuration s, made by the real policy on credentials.json text, as faulty uses it.
 Record call(const State& s, const std::string& op, const std::string& ai, const std::string& target, bool write,
@@ -120,19 +137,33 @@ Record call(const State& s, const std::string& op, const std::string& ai, const 
     State asked = s;
     if (faulty == "default-first" && s.dflt != kNone) asked.own[ai] = kNone;
     const bool admin = ai == kAdmin || faulty == "no-grant";
-    const auto a = nexus::server::decideCredential(*host, "no-such-bundle.json",
-        nexus::server::CredentialAsk{op, ai, admin, op == "github" ? kRepo : target, write}, json(asked), true);
-    if (op == "github") rec.target = "p";
+    nexus::server::CredentialAsk ask{op, ai, admin, op == "github" ? kRepo : code(target), write};
+    if (op == "git") {
+        // target is the git host; the repository is the model's one.
+        rec.host = target;
+        ask.target = kRepo;
+        ask.host = code(faulty == "git-any-host" && target == "h3" ? kSecondGitHost : target);
+    }
+    const auto a = nexus::server::decideCredential(*host, bundle, ask, json(asked), true);
+    if (op == "github" || op == "git") rec.target = "p";
     if (a.ran()) {
         rec.outcome = "ran";
         rec.cred = a.name;
     } else if (a.outcome == "refused-grant" || a.outcome == "refused-credential") {
         rec.outcome = a.outcome;
         rec.cred = kNone;
-        if (faulty == "personal" && a.outcome == "refused-credential") {
+        if (faulty == "personal" && a.outcome == "refused-credential" && op != "git") {
             rec.outcome = "ran";
             rec.cred = "personal";
         }
+        if (faulty == "git-default" && op == "git" && a.outcome == "refused-credential" && target == kSecondGitHost &&
+            s.dfltSSH != kNone) {
+            rec.outcome = "ran";
+            rec.cred = s.dfltSSH;
+        }
+    } else if (op == "git" && a.outcome == "refused-host") {
+        rec.outcome = a.outcome;
+        rec.cred = kNone;
     } else {
         std::fprintf(stderr, "credentials_walk: the walk wrote a file the policy refuses: %s\n%s\n", a.why.c_str(),
             json(asked).c_str());
@@ -176,7 +207,8 @@ std::string row(const Record& rec) {
     };
     if (ends("-repos")) val = repoGrant(rec.val);
     if (ends("-hosts")) val = rec.val == kUnset ? std::string("Unset") : set(rec.hosts);
-    return "[op |-> " + q(rec.op) + ", ai |-> " + q(rec.ai) + ", target |-> " + q(rec.target) + ", write |-> " +
+    return "[op |-> " + q(rec.op) + ", ai |-> " + q(rec.ai) + ", host |-> " + q(rec.host) + ", target |-> " +
+        q(rec.target) + ", write |-> " +
         (rec.write ? "TRUE" : "FALSE") + ", val |-> " + val + ", outcome |-> " + q(rec.outcome) + ", cred |-> " +
         q(rec.cred) + ", own |-> " + fun(s.own) + ", dflt |-> " + q(s.dflt) + ", ownSSH |-> " + fun(s.ownSSH) +
         ", dfltSSH |-> " + q(s.dfltSSH) + ", ownRepos |-> (" + repos + "), dfltRepos |-> " + repoGrant(s.dfltRepos) +
@@ -188,13 +220,15 @@ std::string row(const Record& rec) {
 int main(int argc, char** argv) {
     if (argc < 4) {
         std::fprintf(stderr, "usage: credentials_walk <seed> <steps> <out.tla> "
-                             "[--faulty-personal|--faulty-default-first|--faulty-no-grant]\n");
+                             "[--faulty-personal|--faulty-default-first|--faulty-no-grant|--faulty-git-default|"
+                             "--faulty-git-any-host]\n");
         return 2;
     }
     std::string faulty;
     for (int i = 4; i < argc; ++i) {
         const std::string a = argv[i];
-        if (a == "--faulty-personal" || a == "--faulty-default-first" || a == "--faulty-no-grant") {
+        if (a == "--faulty-personal" || a == "--faulty-default-first" || a == "--faulty-no-grant" ||
+            a == "--faulty-git-default" || a == "--faulty-git-any-host") {
             faulty = a.substr(std::strlen("--faulty-"));
         } else {
             std::fprintf(stderr, "credentials_walk: unknown argument %s\n", a.c_str());
@@ -205,6 +239,11 @@ int main(int argc, char** argv) {
     const std::size_t steps = std::stoul(argv[2]);
     nexus::policy::Host h("server");
     host = &h;
+    bundle = std::string(argv[3]) + ".bundle.json";
+    if (const auto bad = nexus::test::writeGitHostsBundle(NEXUS_POLICY_RULES, bundle, kGitHosts); !bad.empty()) {
+        std::fprintf(stderr, "credentials_walk: %s\n", bad.c_str());
+        return 1;
+    }
     const auto pick = [&](const std::vector<std::string>& xs) {
         return xs[std::uniform_int_distribution<std::size_t>(0, xs.size() - 1)(rng)];
     };
@@ -225,11 +264,13 @@ int main(int argc, char** argv) {
     std::map<std::string, int> counts;
     while (records.size() < steps) {
         Record rec;
-        const int k = below(12);
+        const int k = below(15);
         if (k < 3) {
             rec = call(s, "github", pick(kAIs), kRepo, below(2) == 0, faulty);
         } else if (k < 5) {
             rec = call(s, "ssh", pick(kAIs), pick(kHosts), false, faulty);
+        } else if (k < 8) {
+            rec = call(s, "git", pick(kAIs), pick(kHosts), below(2) == 0, faulty);
         } else {
             const std::string ai = pick(kAIs);
             rec.ai = ai;
@@ -265,7 +306,7 @@ int main(int argc, char** argv) {
         }
         rec.s = s;
         ++counts[rec.op];
-        if (rec.op == "github" || rec.op == "ssh") ++counts[rec.op + " " + rec.outcome];
+        if (rec.op == "github" || rec.op == "ssh" || rec.op == "git") ++counts[rec.op + " " + rec.outcome];
         records.push_back(std::move(rec));
     }
     std::ofstream out(argv[3]);
@@ -279,6 +320,7 @@ int main(int argc, char** argv) {
     for (std::size_t i = 0; i < records.size(); ++i) out << (i ? ",\n    " : "") << row(records[i]);
     out << "\n>>\n=============================================================================\n";
     out.close();
+    std::remove(bundle.c_str());
     if (!out) {
         std::fprintf(stderr, "credentials_walk: cannot write %s\n", argv[3]);
         return 1;

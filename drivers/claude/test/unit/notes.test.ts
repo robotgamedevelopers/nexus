@@ -1,4 +1,4 @@
-// The notes on the Claude driver's tools (docs/notes.md): nexus_bus_send's `at` and `in`, and nexus_bus_status's
+// The notes on the Claude driver's tools (docs/notes.md): nexus_bus_send's `at`, `in`, `key` and `every`, and nexus_bus_status's
 // scheduled, cancel and board verbs, as the driver checks them and hands them to the server. No server, no time.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
@@ -33,12 +33,29 @@ void test('nexus_bus_send takes at or in, not both, and hands either to the serv
     assert.ok(!(await tool.handler(keyed, {})).isError);
     assert.ok((await tool.handler({to: 'ada', subject: 's', body: 'b', key: 'ci-watch'}, {})).isError);
     assert.deepEqual(sent, [keyed]);
+    // A timer: every (a duration, in the grammar of in) with a key repeats; without a key it is refused here, and every
+    // alone counts as timed, so a key with it is taken. The server checks the range (5m to 30d).
+    for (const d of ['5m', '1d', '7d', '1h30m']) assert.ok(schema['every']?.safeParse(d).success, d);
+    for (const d of ['daily', '1 d', '2w', '30']) assert.ok(!schema['every']?.safeParse(d).success, d);
+    sent.length = 0;
+    const daily = {to: 'ada', subject: 'Standup', body: 'Read the night\'s CI.', at: '2026-12-05T08:00Z', every: '1d', key: 'standup'};
+    assert.ok(!(await tool.handler(daily, {})).isError);
+    const repeating = {to: 'ada', subject: 'Queue', body: 'Look.', every: '30m', key: 'queue'};
+    assert.ok(!(await tool.handler(repeating, {})).isError);
+    const keyless = await tool.handler({to: 'ada', subject: 's', body: 'b', every: '1d'}, {});
+    assert.ok(keyless.isError);
+    assert.match(JSON.stringify(keyless.content), /needs a key/u);
+    assert.ok((await tool.handler({to: 'ada', subject: 's', body: 'b', every: '1d', key: 'k', at: '2026-12-05T08:00Z', in: '1h'}, {})).isError);
+    assert.deepEqual(sent, [daily, repeating]);
+    sent.length = 0;
     // On a server without native messaging a timed message is refused, never sent now on the old bus.
     let legacyUsed = false;
     const legacy = {handler: () => { legacyUsed = true; return Promise.resolve({content: []}); }} as never;
     const old = await nativeBusTool(send, legacy, () => false).handler(wake, {});
     assert.ok(old.isError);
+    assert.ok((await nativeBusTool(send, legacy, () => false).handler(repeating, {})).isError);
     assert.equal(legacyUsed, false);
+    assert.deepEqual(sent, []);
 });
 
 void test('nexus_bus_status hands the notes verbs to the server with their arguments, and checks them first', async () => {

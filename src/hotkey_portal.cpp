@@ -1,4 +1,5 @@
 #include "hotkey_portal.h"
+#include "linux_hotkey.h"
 
 #include "dbus_linux.h"
 
@@ -10,6 +11,7 @@
 #include <ctime>
 #include <thread>
 
+#include <fcntl.h>
 #include <poll.h>
 #include <unistd.h>
 
@@ -39,7 +41,7 @@ std::string errorText(const SdBusError& e, int r) {
 class Portal final : public PortalHotkey {
 public:
     explicit Portal(std::function<void()> wake) : wake_(std::move(wake)) {
-        if (::pipe(stop_) != 0) stop_[0] = stop_[1] = -1;
+        if (::pipe2(stop_, O_CLOEXEC) != 0) stop_[0] = stop_[1] = -1;
         thread_ = std::thread([this] { run(); });
     }
 
@@ -283,17 +285,8 @@ std::string portalRequestPath(const std::string& uniqueName, const std::string& 
 }
 
 bool portalHotkeyWanted(const char* currentDesktop) {
-    if (currentDesktop == nullptr) return true;
-    const std::string list = currentDesktop;
-    std::size_t at = 0;
-    while (at <= list.size()) {
-        const std::size_t end = list.find(':', at);
-        const std::string name = list.substr(at, end == std::string::npos ? std::string::npos : end - at);
-        if (name == "GNOME" || name == "KDE") return false;
-        if (end == std::string::npos) break;
-        at = end + 1;
-    }
-    return true;
+    const auto desktop = hotkeyDesktop(currentDesktop ? currentDesktop : "");
+    return desktop != HotkeyDesktop::Gnome && desktop != HotkeyDesktop::Kde;
 }
 
 std::unique_ptr<PortalHotkey> PortalHotkey::start(std::function<void()> wake) {

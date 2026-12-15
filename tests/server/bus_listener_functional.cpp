@@ -337,9 +337,12 @@ void exercise(const fs::path& executable) {
     require(std::none_of(reports.begin(), reports.end(), [](const std::string& r) {
                 return r.find("hook exited") != std::string::npos; }),
             "a refused delivery was reported as a hook failure");
-    // The restart after a refusal backs off: 1 s, then 2 s for a second refusal in a row.
+    // The restart after a refusal backs off: 1 s, then 2 s for a second refusal in a row. A gap between two offers is
+    // the wait plus the time the next hook takes to start and offer, which a loaded runner stretches by more than a
+    // half second (CI, 2026-12-08: the second gap less than 500 ms longer than the first), so the gaps are only
+    // bounded from below, which the wait guarantees; the schedule itself is bus_listener_backoff_test's.
     const auto firstGap = offeredAt[1] - offeredAt[0], secondGap = offeredAt[2] - offeredAt[1];
-    require(secondGap >= 2s && secondGap - firstGap >= 500ms, "repeated refusals did not back off the hook restart");
+    require(firstGap >= 1s && secondGap >= 2s, "repeated refusals did not back off the hook restart");
     require(!fs::exists(home.root / "reader.acked"), "deferred delivery was acknowledged");
     ready = true;
     until(listeners, [&] { return admitted; }, accept, "listener did not admit the deferred message");

@@ -9,3 +9,7 @@ src/tailscale/shim/licences.txt text eol=lf linguist-generated=true
 src/tailscale/pins.cmake text eol=lf
 src/tailscale/go.mod text eol=lf
 src/tailscale/go.sum text eol=lf
+
+# The roadmap: rows two branches add at the same place are both kept. A union that keeps two versions of one line is
+# refused by ci.yml's roadmap job (a key, row or cell twice, or a list that no longer parses) and is resolved by hand.
+docs/roadmap.sexp merge=union

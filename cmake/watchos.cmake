@@ -65,6 +65,10 @@ if(NEXUS_WATCH_TEAM)
 else()
     set(sign "-")
 endif()
+# The app icon (docs/icon/nexus.svg, Stella's), compiled into the bundle's Assets.car; Info.plist.in names it by
+# CFBundleIconName.
+include(${PROJECT_SOURCE_DIR}/cmake/apple_app_icon.cmake)
+nexus_app_icon(nexus_watch_app ${NEXUS_WATCH_PLATFORM_LOWER} watch)
 add_custom_command(TARGET nexus_watch_app POST_BUILD
     COMMAND /usr/bin/codesign --force --sign "${sign}" --timestamp=none "$<TARGET_BUNDLE_DIR:nexus_watch_app>"
     COMMENT "Signing nexus.app (${sign})")

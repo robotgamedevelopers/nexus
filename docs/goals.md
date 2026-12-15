@@ -4,6 +4,15 @@ Type `/goal <objective>` in the AI’s tab to set a goal for that session. Use `
 
 Claude, Codex and Grok manage goals in the harness. For a session using text reminders, nexus sends the objective immediately and repeats it every five minutes. A replacement objective resets that interval. Command–Delete clears the goal along with the composer and held message.
 
+The person's stop (Command–Escape, `/stop`, `/stop all`, the last tab closed) stops the goal too (Glenn, 2026-12-10: "It
+means stop everything. The only thing not done is clearing the context."): a goal is standing work that keeps the AI
+going. Nexus shows none and sends no reminder; a native goal is cleared in the harness by its own `/goal clear` (Codex's
+marked as a goal command, Claude's and Grok's as the typed prompt), recorded by the stop and sent right before the
+person's next prompt, as its own command, once the AI is no longer stopped: never while it is stopped (no turn opens for
+it, and the pip goes grey), never ahead of another AI's message or a wake; what the harness says of it is no reply, and
+a restart keeps it pending (`kPendingGoalClear`; the coordinator, 2026-12-10). The transcript keeps the record that a
+goal was set, and the person can set it again (docs/coming-back.md, "The blank slate").
+
 ## Per harness
 
 Each answer was read from the harness nexus runs, never guessed (2026-12-02, the Studio's installed builds):
@@ -18,14 +27,15 @@ Each answer was read from the harness nexus runs, never guessed (2026-12-02, the
 
 The window gives immediate feedback when you enter a goal. The server records native goal state when the harness confirms it. Clearing or completing the goal removes it. Codex
 also reports objectives that are paused, blocked or limited. Their bar stays hidden until Codex reports them active again. A harness that does not take the command (Claude
-refusing it, or ending the turn without running it) is said in the session in its own words: "The goal command was not
-taken by <AI>'s harness: <cause>", and no goal is shown. A text goal is shown only once its text reached the AI's driver:
-one refused on the way (no driver for the AI, the AI not in ais.json) is not set, and the session says "The goal was not
-set: it did not reach <AI>" under the refusal. The goal shown is always one the AI has (Glenn, 2026-12-02: "Advertising
+refusing it, or ending the turn without running it) shows no goal, and nothing is written into the session: the server
+log has "goal command refused by the harness: <cause>", and the AI is told at its next turn, in its return summary
+(docs/coming-back.md), which no window draws. A text goal is shown only once its text reached the AI's driver: one
+refused on the way (no driver for the AI, the AI not in ais.json) is not set, the refusal itself says why, and the
+server log has "goal not set" (Glenn, 2026-12-04: "remove arll these, log only."). The goal shown is always one the AI has (Glenn, 2026-12-02: "Advertising
 a goal feature and drawing it in big gold bar ... then it does nothding... is pretty lame").
 
-When upgrading a Codex session with an older text reminder, nexus retires the reminder and shows its objective in a
-notice. The person can issue `/goal <objective>` to set it in Codex. When a thread already has an active native goal,
+When upgrading a Codex session with an older text reminder, nexus retires the reminder and says so in the server log
+only ("goal old text reminder ended"). The person can issue `/goal <objective>` to set it in Codex. When a thread already has an active native goal,
 the app-server supplies its objective on attachment. Codex chooses the settings for its autonomous turns. A new
 model or effort selection applies on the next turn nexus starts. Codex 0.167.2 started a second goal turn after the
 first completed in a local Responses fixture. A person's message can enter that turn once, or start an ordinary

@@ -8,7 +8,7 @@
 //   keyboard in logical pixels (androidFrameInsets, the pinned source's own); nexus lays out in the box they leave
 //   (keyboard_room.h roomAboveKeyboard and contentBox). These cases run that whole chain, from the activity's pixels to
 //   nexus's box: points by the density, the input method over the navigation bar taking the larger of the two and never
-//   their sum, a cutout on one side only.
+//   their sum, a cutout on one side only, and no room for a keyboard while a hardware one is attached.
 //
 // Usage: android_form_unit [CASE]   (no CASE: every case)
 
@@ -60,11 +60,11 @@ struct Laid {
 };
 
 // The activity's insets in pixels, through Prax's frame, to nexus's box.
-Laid lay(PrVec2 px, pr_impl::AndroidInsets insets) {
+Laid lay(PrVec2 px, pr_impl::AndroidInsets insets, bool hardwareKeyboard = false) {
     Laid l;
     l.extent = PrVec2{px.x / kRatio, px.y / kRatio};
     l.frame = pr_impl::androidFrameInsets(insets, px, kRatio);
-    l.room = nexus::roomAboveKeyboard(l.extent, l.frame.safeArea, l.frame.keyboard);
+    l.room = nexus::roomAboveKeyboard(l.extent, l.frame.safeArea, l.frame.keyboard, hardwareKeyboard);
     l.box = nexus::contentBox(l.extent, l.frame.safeArea, l.room);
     return l;
 }
@@ -128,6 +128,15 @@ void cutoutOnOneSide() {
     expect(near(l.box.x, kWide - 44), "the box 44 points narrower", text(l.box.x, kWide - 44));
 }
 
+// A hardware keyboard attached is the input (DeviceFacts::hardwareKeyboard): whatever ime inset the system still
+// reports (an input method's toolbar), no room is kept and the content keeps its whole height.
+void hardwareKeyboardKeepsHeight() {
+    const Laid l = lay(kLandscapePx, {.left = 0, .top = 84, .right = 0, .bottom = 98, .ime = 180}, true);
+    expect(l.frame.keyboard.bottom > l.frame.keyboard.top, "the system reports a keyboard band");
+    expect(near(l.room, 0), "no room kept for it", text(l.room, 0));
+    expect(near(l.box.y, kTall - 48 - 56), "the content keeps its height", text(l.box.y, kTall - 48 - 56));
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -136,6 +145,7 @@ int main(int argc, char** argv) {
         {"barsInPoints", barsInPoints},
         {"imeOverTheTaskbar", imeOverTheTaskbar},
         {"cutoutOnOneSide", cutoutOnOneSide},
+        {"hardwareKeyboardKeepsHeight", hardwareKeyboardKeepsHeight},
     };
     int ran = 0;
     for (const auto& [name, run] : cases) {

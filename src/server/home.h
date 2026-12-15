@@ -2,7 +2,7 @@
 // ~/.nexus/client (client_home.h).
 //
 //   config            the server's settings (config.h): `machine <name>`, this machine's name in the fleet, and a
-//                     `dashboard <url> <name>` line for each dashboard the windows show (sync/dashboards.h)
+//                     `dashboard [id=<id>] <url> <name>` line for each dashboard the windows show (sync/dashboards.h)
 //   drivers           which program is each AI's driver (server/driver_table.h)
 //   store/            the sessions and the applied counters (src/store)
 //   server.sock       the control socket, mode 0600
@@ -59,7 +59,7 @@ inline const std::vector<std::string> kServerConfigKeys{"machine", "claude", "bu
 // 2026-11-30; sync/bus_peer.h outsideBusName, docs/accounts.md "AIs outside Nexus").
 inline constexpr bool kPrefixedBusNamesDefault = false;
 
-// The list keys: dashboard, `dashboard <url> <name>` on as many lines as there are dashboards, in the order of the
+// The list keys: dashboard, `dashboard [id=<id>] <url> <name>` on as many lines as there are dashboards, in the order of the
 // windows' tabs (sync/dashboards.h). None is the default: the windows then show no dashboard tab.
 inline const std::vector<std::string> kServerConfigListKeys{"dashboard"};
 
@@ -128,6 +128,16 @@ void addMemoryDir(std::vector<std::string>* command, const std::string& harness,
 // takesNoMemory, whose own memory it turns off.
 void addMemory(std::vector<std::string>* command, const std::string& harness, const std::string& home,
                const accounts::Registry* registry, const std::string& name);
+
+// Whether `harness`'s driver takes "--max-subagents <n>", the sub-agents its AI runs at once (ais.json
+// "max_subagents", docs/accounts.md "How many sub-agents an AI runs"): every driver that takesMemoryDir. Each hands it
+// to its harness by the harness's own setting, where it has one (docs/driver-protocol.md).
+bool takesMaxSubagents(const std::string& harness);
+
+// `command` (a driver's) with "--max-subagents <n>" for the AI `name` (Registry::maxSubagents; with no registry,
+// accounts::kDefaultMaxSubagents) when `harness` takes it; a value the command already gives is replaced.
+void addMaxSubagents(std::vector<std::string>* command, const std::string& harness, const accounts::Registry* registry,
+                     const std::string& name);
 
 // One home (docs/one-home.md): every AI lives in <home_root>/<name>, its own repository checked out there, its memory
 // and its cairns inside it, and its nexus work directory that home. home_root is ais.json's "home_root", else the

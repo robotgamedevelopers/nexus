@@ -93,6 +93,11 @@ Numbers(n) == [i \in 1..n |-> i]
 NoPrompt == <<0, 0>>
 EntryP(p) == [k |-> "P", t |-> 0, p |-> p]
 EntryF(t) == [k |-> "F", t |-> t, p |-> NoPrompt]
+\* Stop is the archive's single-session turn stop (sync::kArchiveClose). A person's plain stop clears every
+\* session of the AI (Hub::blankSlate, StopGrey.tla). This trace excludes crash prefixes of that multi-write operation.
+\* A turn stop writes no transcript entry; the server log says "turn stopped"
+\* (AGENTS.md "The server writes nothing of its own into a conversation"; src/server/supervisor.cpp shownInTranscript).
+\* EntryK names the kind the trace would carry if a stop were written again, so such a trace is refused.
 EntryK    == [k |-> "K", t |-> 0, p |-> NoPrompt]
 \* The server's own prompt, "The session was interrupted. Please continue", written by the recovery that cut turn t
 \* (src/server/supervisor.h kInterruptedPrompt): window 0 is the server, and a turn is cut at most once.
@@ -267,8 +272,8 @@ DriverDone(ord) ==
     /\ ~failed /\ ord[stepIdx] = "apply"
     /\ drvPhase \in {"working", "stopping"}
     /\ mem.open # 0 /\ drvTurn = mem.open
-    /\ LET entry == IF drvPhase = "working" THEN EntryF(mem.open) ELSE EntryK
-           st0   == [mem EXCEPT !.tr = Append(@, entry), !.open = 0]
+    /\ LET st0   == [mem EXCEPT !.tr = IF drvPhase = "working" THEN Append(@, EntryF(mem.open)) ELSE @,
+                                 !.open = 0]
            res   == Advance(st0, "idle")
            dBase == DeliverNow(res.cmds, drvSends, drvStops, 0)
        IN /\ mem' = res.st
@@ -313,7 +318,7 @@ ApplyClientAction(st, ph, c, n) ==
             IF ph = "working"
             THEN [st |-> stA, ph |-> "stopping", cmds |-> <<StopCmd(stA.open, p)>>]
             ELSE IF ph = "starting" /\ stA.waiting # <<>>
-            THEN [st |-> [stA EXCEPT !.waiting = Tail(@), !.tr = Append(@, EntryK)],
+            THEN [st |-> [stA EXCEPT !.waiting = Tail(@)],
                   ph |-> "starting", cmds |-> <<>>]
             ELSE [st |-> stA, ph |-> ph, cmds |-> <<>>]
 

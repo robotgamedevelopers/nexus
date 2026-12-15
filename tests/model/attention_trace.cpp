@@ -1,14 +1,16 @@
 // The attention walk (models/AttentionTrace.tla): src/sync/attention.h's AttentionDesk as the server and one
 // AttentionReporter per window, over a fake link that holds each window's unapplied View actions in order (kept across
 // a drop, as the window's link sends them again), driven by a seeded random walk of the person (select a tab, show or
-// hide: what the window views), the AIs (a question), the link (deliver, drop, relink) and the server
-// (restart). Each step is written as a record of AttentionTraceData.tla with the code's state after it.
+// hide: what the window views), the AIs (a question), the link (deliver, drop, relink), the server
+// (restart) and the window's AttentionNotifier stepping on the server's state (sync). Each step is written as a record
+// of AttentionTraceData.tla with the code's state after it.
 //
-//   attention_trace <seed> <steps> <out.tla> [--faulty-local | --faulty-nomend | --faulty-postviewed]
+//   attention_trace <seed> <steps> <out.tla>
+//                   [--faulty-local | --faulty-nomend | --faulty-postviewed | --faulty-keepseen]
 //
 // The faults break the code as its witnesses break the model, and TLC must reject their traces: local, a window that
 // does not report what it views; nomend, a window that never asks its reporter on a new link; postviewed, the record of
-// a viewed session's event written as marked.
+// a viewed session's event written as marked; keepseen, a window that never tells its notifier of a new server run.
 
 #include <cstdint>
 #include <cstdio>
@@ -30,6 +32,8 @@ constexpr int kSessions = 3;
 
 struct Window {
     AttentionReporter reporter;
+    AttentionNotifier notifier;
+    std::uint64_t run = 0;          // the run the window last stepped its notifier in (the walk's own count)
     std::deque<std::pair<SessionId, std::uint64_t>> inbox;  // unapplied Views and their action numbers
     std::uint64_t next = 1;         // the next action number
     std::uint64_t applied = 0;      // the server's counter for this window (durable: kept across a restart)
@@ -57,6 +61,7 @@ int main(int argc, char** argv) {
     const auto pick = [&](int n) { return static_cast<int>(rng() % static_cast<unsigned>(n)); };
 
     AttentionDesk desk;
+    std::uint64_t run = 1;                      // the server's run: a restart starts the next
     std::vector<Window> windows(kWindows + 1);  // 1-based, as the model's windows
     std::vector<std::string> records;
     bool viewedMarked = false;                  // --faulty-postviewed: a viewed session's event recorded as marked
@@ -96,6 +101,19 @@ int main(int argc, char** argv) {
         }
         o << ">>, linked |-> <<";
         for (int w = 1; w <= kWindows; ++w) o << (w > 1 ? ", " : "") << (windows[w].linked ? "TRUE" : "FALSE");
+        o << ">>, mseq |-> <<";
+        for (int s = 1; s <= kSessions; ++s) o << (s > 1 ? ", " : "") << desk.mark(static_cast<SessionId>(s)).seq;
+        // keepseen's notifier never takes a run: the walk's count stands for it, so that only seen tells.
+        o << ">>, wrun |-> <<";
+        for (int w = 1; w <= kWindows; ++w)
+            o << (w > 1 ? ", " : "") << (fault == "--faulty-keepseen" ? windows[w].run : windows[w].notifier.run());
+        o << ">>, seen |-> <<";
+        for (int w = 1; w <= kWindows; ++w) {
+            o << (w > 1 ? ", " : "") << "<<";
+            for (int s = 1; s <= kSessions; ++s)
+                o << (s > 1 ? ", " : "") << windows[w].notifier.seen(static_cast<SessionId>(s));
+            o << ">>";
+        }
         o << ">>]";
         records.push_back(o.str());
     };
@@ -104,7 +122,7 @@ int main(int argc, char** argv) {
     for (int i = 0; i < steps; ++i) {
         const int w = 1 + pick(kWindows);
         Window& win = windows[w];
-        switch (pick(12)) {
+        switch (pick(13)) {
             case 0: case 1: case 2: {     // the person selects a tab, or shows or hides the window
                 SessionId v = static_cast<SessionId>(pick(kSessions + 1));
                 if (v == win.want) v = (v + 1) % (kSessions + 1);
@@ -148,11 +166,25 @@ int main(int argc, char** argv) {
             case 10: {                    // the server restarts: no marks, no viewers, every link ended
                 if (pick(4) != 0) break;
                 desk = AttentionDesk{};
+                ++run;
                 for (int x = 1; x <= kWindows; ++x) {
                     windows[x].linked = false;
                     ask(x);
                 }
                 record("op |-> \"restart\"");
+                break;
+            }
+            case 11: {                    // the window steps its notifier on the server's state
+                if (!win.linked) break;
+                std::vector<NotifySession> state;
+                for (int s = 1; s <= kSessions; ++s) {
+                    const AttentionMark m = desk.mark(static_cast<SessionId>(s));
+                    if (m.level != AttentionLevel::None) state.push_back({static_cast<SessionId>(s), "ai", m});
+                }
+                if (fault != "--faulty-keepseen") win.notifier.serverRun(run);
+                win.run = run;
+                win.notifier.step(state, win.want, 0, NotifyRules{});
+                record("op |-> \"sync\", w |-> " + std::to_string(w));
                 break;
             }
             default: {                    // a frame: the window asks its reporter with nothing changed

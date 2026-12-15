@@ -1154,6 +1154,14 @@ struct Handover::Run {
                         break;
                     }
                     if (!seen.serving) {
+                        // The process asked to swap is gone without serving again: the swap ended it, and its
+                        // drivers with it. The start brings the server back; the line makes sure nothing after says
+                        // the handover came at a quiet point.
+                        if (swapPid > 0) {
+                            r.out.push_back(kSwapEndedServer);
+                            r.err.push_back("the server (process " + std::to_string(swapPid) + ") asked to swap to " +
+                                            rtgt + " ended without serving again; see server.log");
+                        }
                         next = Step::WStart;
                         break;
                     }
@@ -1390,8 +1398,11 @@ struct Handover::Run {
                     for (const std::string& e : br.err) {
                         r.err.push_back(e);
                     }
-                    explicitExit = true;
-                    explicitCode = kExitRefused;
+                    // A refused rollback of a handover resumed first (not this run's own) is not this run's outcome.
+                    if (didOwn) {
+                        explicitExit = true;
+                        explicitCode = kExitRefused;
+                    }
                     next = Step::Clear;
                 } else {
                     adoptBuildsFailure(br);
@@ -1474,6 +1485,10 @@ struct Handover::Run {
                         next = Step::Unlock;
                         break;
                     }
+                }
+                if (!didOwn) {
+                    // The handover resumed first is done: on with this run's own, which is not a resume.
+                    resumingExplicit = false;
                 }
                 next = didOwn ? Step::Unlock : Step::Inspect;
                 break;
