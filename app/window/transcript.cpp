@@ -932,27 +932,15 @@ std::string format_agents_table(const sync::SessionAgentsRecord& rec,
     return out;
 }
 
+// The locked usage card (v1's, as app/drivers/meter.cpp format_usage_report draws it): "Usage x% used", the most used
+// of the windows reported, and nothing else: no context, tokens, cost or "% left". No window known: "" (no notice).
 std::string format_antigravity_usage(const sync::SessionMeter& meter) {
-    std::string out = "**Usage**";
+    int most = -1;
     for (const sync::QuotaWindow& qw : meter.quota_windows) {
-        if (qw.remaining_percent >= 0 && !qw.label.empty()) {
-            const int pct = std::clamp(qw.remaining_percent, 0, 100);
-            out += "\n" + qw.label + " " + std::to_string(pct) + "% left";
-        }
+        if (qw.remaining_percent >= 0) most = std::max(most, 100 - std::min(qw.remaining_percent, 100));
     }
-    out += "\nContext: " + std::to_string(meter.context_used) + " / " + std::to_string(meter.context_size);
-    if (meter.context_size > 0) {
-        const std::uint64_t pct = (meter.context_used * 100u) / meter.context_size;
-        out += " (" + std::to_string(pct) + "%)";
-    }
-    const std::uint64_t cached = meter.total_cached_tokens();
-    out += "\nTokens: " + std::to_string(meter.input_tokens) + " input, " +
-           std::to_string(meter.output_tokens) + " output, " + std::to_string(cached) + " cached";
-    if (meter.cached_read_tokens > 0 || meter.cached_write_tokens > 0) {
-        out += " (" + std::to_string(meter.cached_read_tokens) + " read, " +
-               std::to_string(meter.cached_write_tokens) + " write)";
-    }
-    return out;
+    if (most < 0) return {};
+    return "**Usage**\nUsage " + std::to_string(most) + "% used";
 }
 
 void SessionTranscript::commit_shown_streaming_chunk(bool cut) {
@@ -1024,6 +1012,7 @@ void SessionTranscript::append_command_notice(std::string text,
     // R244: Never emit "Antigravity does not report usage".
     if (harness == "antigravity" && text.find("Antigravity does not report usage") != std::string::npos) {
         text = format_antigravity_usage(meter != nullptr ? *meter : sync::SessionMeter{});
+        if (text.empty()) return;  // no percentage known: no card at all (the locked usage card)
     }
 
     TranscriptEntry n;

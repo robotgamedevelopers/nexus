@@ -13,7 +13,9 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -1889,14 +1891,158 @@ void test_r244_antigravity_quota_usage_update_and_usage_report() {
     CHECK(meter->tokens->output == 1100);
     CHECK(meter->tokens->cached_read.value_or(0) == 11500);
 
+    // The locked usage card (v1): the most used window, and nothing else: no "% left", no "Using G1 credits" (a
+    // paid-usage notice), no context, tokens or cost, though all of them are known here.
     const std::string report = mgr->usage_report("agy-u1");
-    CHECK(report.find("Antigravity does not report usage") == std::string::npos);
-    CHECK(report.find("gemini-3-pro 82% left") != std::string::npos);
-    CHECK(report.find("claude-sonnet-4-5 0% left") != std::string::npos);
-    CHECK(report.find("Using G1 credits") != std::string::npos);
-    CHECK(report.find("context 45k/1M") != std::string::npos);
-    CHECK(report.find("tokens 15k in (11.5k cached), 1.1k out") != std::string::npos);
+    CHECK(report == "**Usage**\nUsage 100% used");
     std::printf("  PASS test_r244_antigravity_quota_usage_update_and_usage_report\n");
+}
+
+// The usage card, LOCKED (v1 AGENTS.md "The usage card"; owner, 2026-12-08: "This usage dialog is *NOT SUBJECT TO
+// CHANGE*", "never change this again."). Every case of v1's shared corpus, tests/driver/usage_card_cases.json, taken
+// as v2's meter holds it (a lookup's "<weekly> <fable> <short>" and its bucket lines become quota rows the way v1's
+// Hub::setVerifiedQuota and usageLooked report them; a driver's quota lines are its own rows; a failed lookup is no
+// meter) and drawn by format_usage_report: exactly the corpus's card, "" when it is empty.
+void test_usage_card_locked_corpus() {
+#ifdef NEXUS_USAGE_CARD_CASES
+    std::ifstream in(NEXUS_USAGE_CARD_CASES, std::ios::binary);
+    CHECK(in.good());
+    const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    JsonValue doc;
+    CHECK(parse_json(text, doc).is_ok());
+    const JsonValue* cases = doc.get("cases");
+    CHECK(cases != nullptr && cases->as_array() != nullptr);
+    std::size_t seen = 0;
+    for (const JsonValue& c : *cases->as_array()) {
+        const std::string name = c.get_str("name").value_or("");
+        const std::optional<Harness> harness = parse_harness(c.get_str("harness").value_or(""));
+        CHECK(harness.has_value());
+        std::optional<SessionMeter> meter;
+        if (const auto lookup = c.get_str("lookup")) {
+            meter = SessionMeter{};
+            std::vector<std::string> lines;
+            std::size_t start = 0;
+            while (start <= lookup->size()) {
+                const std::size_t nl = lookup->find('\n', start);
+                lines.push_back(lookup->substr(start, nl == std::string::npos ? std::string::npos : nl - start));
+                if (nl == std::string::npos) break;
+                start = nl + 1;
+            }
+            const auto words = [](const std::string& line) {
+                std::vector<std::string> out;
+                std::size_t i = 0;
+                while (i < line.size()) {
+                    const std::size_t j = line.find(' ', i);
+                    out.push_back(line.substr(i, j == std::string::npos ? std::string::npos : j - i));
+                    if (j == std::string::npos) break;
+                    i = j + 1;
+                }
+                return out;
+            };
+            const std::vector<std::string> first = words(lines[0]);
+            CHECK(first.size() >= 3);
+            const auto window = [&](unsigned minutes, const char* model, const std::string& value) {
+                const int pct = std::atoi(value.c_str());
+                if (pct >= 0 && pct <= 100) meter->quota.push_back(MeterQuota{minutes, static_cast<double>(pct), model});
+            };
+            window(10080, "", first[0]);
+            window(10080, "Fable", first[1]);
+            window(300, "", first[2]);
+            for (std::size_t i = 1; i < lines.size(); ++i) {
+                const std::vector<std::string> b = words(lines[i]);
+                CHECK(b.size() >= 3 && b[0] == "bucket");
+                meter->quota.push_back(MeterQuota{static_cast<unsigned>(std::atoi(b[1].c_str())),
+                                                  static_cast<double>(std::atoi(b[2].c_str())),
+                                                  b.size() > 3 ? b[3] : std::string()});
+            }
+        } else if (const JsonValue* quota = c.get("quota")) {
+            CHECK(quota->as_array() != nullptr);
+            if (!quota->as_array()->empty()) meter = SessionMeter{};
+            for (const JsonValue& line : *quota->as_array()) {
+                JsonValue q;
+                CHECK(line.as_string() != nullptr && parse_json(*line.as_string(), q).is_ok());
+                meter->quota.push_back(MeterQuota{static_cast<unsigned>(q.get_u64("minutes").value_or(0)),
+                                                  static_cast<double>(q.get_u64("used_percent").value_or(0)),
+                                                  q.get_str("model").value_or("")});
+            }
+        } else {
+            CHECK(c.get("exit") != nullptr);  // the lookup failed: nothing read
+        }
+        // Context, tokens and cost known beside the quota change nothing: the card is percentages only.
+        if (meter) {
+            meter->context_used = 45000;
+            meter->context_window = 1000000;
+            meter->tokens = MeterTokens{15000, 1100, 11500, std::nullopt};
+            meter->cost_usd = 0.42;
+        }
+        const std::string card = c.get_str("card").value_or("");
+        const std::string want = card.empty() ? std::string() : "**Usage**\n" + card;
+        const std::string got = format_usage_report(*harness, meter);
+        if (got != want) {
+            std::fprintf(stderr, "usage card case %s: got [%s], want [%s]\n", name.c_str(), got.c_str(), want.c_str());
+        }
+        CHECK(got == want);
+        ++seen;
+    }
+    CHECK(seen >= 12);
+    std::printf("  PASS test_usage_card_locked_corpus (%zu cases)\n", seen);
+#else
+    std::printf("  SKIP test_usage_card_locked_corpus (no corpus path)\n");
+#endif
+}
+
+// Every harness's fallback credits used past a spent window (Codex's API rate, Antigravity's G1 credits) never show:
+// the card is the percentage alone. And nothing known (no session, no meter, or a meter without a percentage) is no
+// card: /usage appends no notice, yet still seals the growing block.
+void test_usage_card_no_paid_usage_and_nothing_known() {
+    SessionMeter spent;
+    spent.quota.push_back(MeterQuota{300, 100.0, ""});
+    spent.quota.push_back(MeterQuota{10080, 61.0, ""});
+    for (Harness h : {Harness::Codex, Harness::Antigravity, Harness::Grok, Harness::Muse}) {
+        const std::string card = format_usage_report(h, spent);
+        CHECK(card == "**Usage**\nUsage 100% used");
+        CHECK(card.find("Using") == std::string::npos && card.find("API") == std::string::npos &&
+              card.find("credit") == std::string::npos && card.find("left") == std::string::npos);
+    }
+    CHECK(format_usage_report(Harness::Claude, spent) == "**Usage**\nWeekly 61% used");
+    CHECK(format_usage_report(Harness::Codex, std::nullopt).empty());
+    SessionMeter tokens_only;
+    tokens_only.context_used = 4096;
+    tokens_only.tokens = MeterTokens{5000, 800, std::nullopt, std::nullopt};
+    tokens_only.cost_usd = 1.5;
+    CHECK(format_usage_report(Harness::Antigravity, tokens_only).empty());
+
+    const TempDir tmp("usage-none");
+    st::MemFs fs;
+    std::unique_ptr<st::Store> store;
+    CHECK(st::Store::open(fs, "usage-none", st::OpenOptions{}, store).is_ok());
+    MockProcessHost host;
+    std::unique_ptr<DriverSessionManager> mgr;
+    CHECK(open_test_mgr(*store, host, "g-usage-none", tmp.path.string(), mgr).is_ok());
+    CHECK(mgr->usage_report("no-such-session").empty());
+    SessionConfig cfg;
+    cfg.session_id = "agy-none";
+    cfg.ai_name = "emma";
+    cfg.harness = Harness::Antigravity;
+    cfg.account = "glenn";
+    cfg.binary = "/bin/agy";
+    cfg.account_home = tmp.path.string();
+    cfg.project_dir = tmp.path.string();
+    cfg.include_project_tools = false;
+    CHECK(mgr->create_or_update_session(cfg).is_ok());
+    CHECK(mgr->submit_prompt("agy-none", "write", nullptr, false).is_ok());
+    host.enqueue_stdout_all(
+        R"({"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Half. "}}}})");
+    CHECK(mgr->poll_session("agy-none", 0, 1000).is_ok());
+    CHECK(mgr->session("agy-none")->growing_text == "Half. ");
+    std::string out = "stale";
+    CHECK(mgr->submit_user_command("agy-none", "/usage", &out).is_ok());
+    CHECK(out.empty());
+    CHECK(mgr->session("agy-none")->growing_text.empty());
+    for (const auto& item : mgr->session("agy-none")->transcript) {
+        CHECK(item.kind != SessionSnapshot::TranscriptItem::Kind::Notice);
+    }
+    std::printf("  PASS test_usage_card_no_paid_usage_and_nothing_known\n");
 }
 
 void test_r243_seal_growing_text_before_mid_turn_commands() {
@@ -1928,8 +2074,13 @@ void test_r243_seal_growing_text_before_mid_turn_commands() {
     CHECK(mgr->session("agy-seal")->growing_text == "First half before command. ");
 
     // Mid-turn user slash command `/usage` MUST seal `growing_text` FIRST so notice renders chronologically below!
+    // (A reading is known, so the locked card has a line to show.)
+    CHECK(mgr->apply_antigravity_quota_json(
+                 "agy-seal", R"({"buckets":[{"modelId":"gemini-3-pro","remainingFraction":0.75}]})", 0)
+              .is_ok());
     std::string usage_out;
     CHECK(mgr->submit_user_command("agy-seal", "/usage", &usage_out).is_ok());
+    CHECK(usage_out == "**Usage**\nUsage 25% used");
     CHECK(mgr->session("agy-seal")->growing_text.empty());
 
     // Stream second chunk + end turn.
@@ -5384,6 +5535,8 @@ int main(int argc, char** argv) {
         test_person_steer_preempts_antigravity_mcp_without_cancel();
         test_r244_antigravity_quota_usage_update_and_usage_report();
         test_r243_seal_growing_text_before_mid_turn_commands();
+        test_usage_card_locked_corpus();
+        test_usage_card_no_paid_usage_and_nothing_known();
         test_r249_antigravity_silent_empty_output_and_whitespace_reply_filter();
         test_r250_antigravity_back_to_back_steer_fifo_no_midflight_cancel();
         test_r251_antigravity_agents_manage_subagents_kill_and_kill_all();

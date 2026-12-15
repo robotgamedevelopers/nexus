@@ -1947,10 +1947,9 @@ Status DriverSessionManager::apply_antigravity_quota_json(const std::string& ses
 
 std::string DriverSessionManager::usage_report(const std::string& session_id) const {
     auto it = sessions_.find(session_id);
-    if (it == sessions_.end()) return "**Usage**\nNo subscription bound";
+    if (it == sessions_.end()) return {};
     const auto& s = it->second.snap;
-    const bool active = !s.config.account.empty() || !s.config.account_home.empty() || s.meter.has_value();
-    return format_usage_report(s.config.harness, s.meter, s.config.account_has_fallback, active);
+    return format_usage_report(s.config.harness, s.meter);
 }
 
 Status DriverSessionManager::seal_growing_text(const std::string& session_id) {
@@ -1980,7 +1979,17 @@ Status DriverSessionManager::submit_user_command(const std::string& session_id, 
     Runtime& rt = it->second;
     std::string notice;
     if (command_text == "/usage" || command_text.rfind("/usage ", 0) == 0) {
+        // The locked card (meter.cpp format_usage_report). Nothing known: no notice at all, and the log says so (v1:
+        // conversation.star "/usage"); the growing block is still sealed, as for every command (R243).
         notice = usage_report(session_id);
+        if (notice.empty()) {
+            std::fprintf(stderr, "nexus drivers[%s]: /usage: no usage percentage known; no card shown\n",
+                         session_id.c_str());
+            Status ss = seal_growing_text(session_id);
+            if (!ss.is_ok()) return ss;
+            if (notice_out) notice_out->clear();
+            return Status::ok();
+        }
     } else if (command_text == "/model" || command_text.rfind("/model ", 0) == 0) {
         if (command_text.size() > 7) {
             rt.snap.config.model = scrub_text(command_text.substr(7));

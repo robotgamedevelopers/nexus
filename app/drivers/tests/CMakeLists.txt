@@ -22,6 +22,8 @@ if(APP_DRIVERS_TESTS)
     target_compile_options(app_drivers_test PRIVATE ${app_drivers_test_warnings})
     target_compile_definitions(app_drivers_test PRIVATE
         FAKE_VENDOR_CLI_PATH="$<TARGET_FILE:fake_vendor_cli>"
+        # v1's locked usage card corpus, read by test_usage_card_locked_corpus (no copy, so it can never drift).
+        NEXUS_USAGE_CARD_CASES="${CMAKE_CURRENT_SOURCE_DIR}/../../../tests/driver/usage_card_cases.json"
     )
 
     add_test(NAME app_drivers_unit COMMAND app_drivers_test --unit)

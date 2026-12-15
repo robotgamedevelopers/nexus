@@ -50,9 +50,9 @@ std::string bus_line(const HealthBusStatus& bus);
 std::string health_text(const std::vector<std::pair<std::string, std::string>>& drops, const HealthBusStatus& bus,
                         std::string_view capacity, const std::optional<SessionMeter>& meter);
 
-// R244: Formats `/usage` report including Cloud Code / G1 quota buckets and SessionMeter breakdown.
-std::string format_usage_report(Harness harness, const std::optional<SessionMeter>& meter, bool account_has_fallback,
-                                bool active = true);
+// /usage: the locked usage card (v1's, meter.cpp): "**Usage**" then "Usage x% used" on every harness, Claude's "Weekly x%
+// used" plus a line per model window it supplied; percentages only. Empty when no percentage is known: no notice.
+std::string format_usage_report(Harness harness, const std::optional<SessionMeter>& meter);
 
 // True when `harness` is Antigravity (`useG1Credits`) or `account_has_fallback` (e.g., Codex extra credits).
 bool account_has_fallback_credits(Harness harness, bool account_has_fallback);

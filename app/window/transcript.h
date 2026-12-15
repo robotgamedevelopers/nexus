@@ -329,7 +329,7 @@ struct OutOfCreditsStatus {
     std::string account;
 };
 
-// R244: Antigravity /usage formatter (never emits "Antigravity does not report usage").
+// R244 + the locked usage card (v1): Antigravity /usage, "**Usage**\nUsage x% used" only; "" when no window is known.
 std::string format_antigravity_usage(const sync::SessionMeter& meter);
 
 // v1.0.44 (78d29433): /agents short model name and Markdown table formatter matching server/conversation.star &

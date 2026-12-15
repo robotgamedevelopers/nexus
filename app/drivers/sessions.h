@@ -242,7 +242,8 @@ public:
                               const std::vector<std::pair<std::string, std::string>>& drops,
                               const HealthBusStatus& bus, std::string_view capacity) const;
 
-    // R244: Applies Cloud Code / G1 Antigravity quota JSON and formats `/usage` report.
+    // R244: Applies Cloud Code / G1 Antigravity quota JSON. usage_report is the locked /usage card, "" when no
+    // percentage is known (then /usage appends no notice).
     Status apply_antigravity_quota_json(const std::string& session_id, std::string_view quota_json,
                                         std::uint64_t now_ms);
     std::string usage_report(const std::string& session_id) const;
