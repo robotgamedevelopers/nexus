@@ -1,3 +1,4 @@
+import ast
 import asyncio
 import base64
 import contextlib
@@ -638,7 +639,7 @@ class Protocol(unittest.TestCase):
         # Antigravity AI with writable_dirs failed at start, and none took --read-dir.
         for provider in HARNESSES:
             with self.subTest(provider=provider), \
-                    self.driver(provider, "--write-dir", "/tmp", "--read-dir", "/usr") as (p, account):
+                    self.driver(provider, "--write-dir", os.path.realpath("/tmp"), "--read-dir", "/usr") as (p, account):
                 self.assertEqual(self.reply(p, 1)[-1]["outcome"], "ok")
         for extra in (["--read-dir", "relative"], ["--write-dir", "/"]):
             with self.subTest(extra=extra), self.driver("grok", *extra) as (p, account):
@@ -1658,6 +1659,107 @@ class Protocol(unittest.TestCase):
                 self.assertEqual(reply[-2]["code"], "harness")
                 self.assertEqual("network permission" in reply[-2]["cause"], number <= 2)
                 self.assertEqual("provider's access" in reply[-2]["fix"], number <= 2)
+
+    def test_grok_cancel_after_a_refused_tool_ends_the_turn_not_the_session(self):
+        """Grok 4.7 cancels its whole prompt (stopReason "cancelled") when nexus refuses one call to a tool it does not
+        serve (Johnny, 2026-12-15 14:49Z: nexus_project__nexus_board). That turn ends as completed, saying which tool
+        was refused and why, and the session stays up; a cancel with no refusal of the driver's in the same turn, a
+        sub-agent's refusal, and a harness that dies keep the failure they had."""
+        def ask(tool, child=False):
+            meta = {"x.ai/tool": {"name": "use_tool"}}
+            if child:
+                meta["x.ai/requestingSessionId"] = "child-session"
+            return {"sessionId": "provider-session", "options": [
+                        {"optionId": "allow", "kind": "allow_once", "name": "Allow"},
+                        {"optionId": "reject", "kind": "reject_once", "name": "Reject"}],
+                    "toolCall": {"toolCallId": "call-1", "_meta": meta,
+                                 "rawInput": {"variant": "UseTool", "tool_name": tool, "arguments": {}}}}
+
+        cancelled = {"result": {"stopReason": "cancelled"}}
+        board = "nexus_project__nexus_board"
+        # If the parent kept working, its eventual cancellation has no known
+        # connection to the earlier refusal. Do not convert it into success.
+        for update in ({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "continued"}},
+                       {"sessionUpdate": "tool_call", "toolCallId": "new-call", "title": "later work"}):
+            with self.subTest(activity=update["sessionUpdate"]), self.driver("grok") as (p, home):
+                (home / "prompt-errors.json").write_text(json.dumps({
+                    "permissions": [ask(board)], "response": cancelled,
+                    "after_permission": [{"method": "session/update", "params": {
+                        "sessionId": "provider-session", "update": update}}]}))
+                events = self.reply(p, 1)
+                self.assertEqual(events[-1]["outcome"], "error", events)
+                self.assertEqual(events[-2]["cause"], "The ACP harness ended the turn before completion.")
+
+        # Exercise the native ACP path, independent of nexus_child_batch. The same
+        # host must still be reading all 64 child results after the prompt ends.
+        def child_event(kind, number):
+            method, params = GrokAgentCount.note(kind, f"worker-{number}", session="provider-session")
+            if kind == "subagent_finished":
+                params["update"]["output"] = f"result-{number}"
+            return {"method": method, "params": params}
+
+        with self.driver("grok") as (p, home):
+            deadline = threading.Timer(20, p.kill)
+            deadline.start()
+            try:
+                (home / "prompt-errors.json").write_text(json.dumps({
+                    "events": [child_event("subagent_spawned", i) for i in range(64)],
+                    "permissions": [ask(board)], "response": cancelled,
+                    "after_response": [child_event("subagent_finished", i) for i in range(64)] + [
+                        {"method": "_x.ai/queue/changed", "params": {
+                            "sessionId": "provider-session", "runningPromptId": "subagent-results"}}]}))
+                events = self.reply(p, 1)
+                self.assertEqual(events[-1]["outcome"], "ok", events)
+                self.assertEqual([e["count"] for e in events if e["kind"] == "child-agents"], list(range(1, 65)))
+                for remaining in reversed(range(64)):
+                    self.assertEqual(self.read(p), {"kind": "child-agents", "count": remaining})
+                wake = self.read(p)
+                self.assertEqual(wake["kind"], "wake")
+                self.assertEqual(wake["prompt"], backends.woke([f"worker-{i}: result-{i}" for i in range(64)]))
+                self.assertEqual((home / "methods.log").read_text().split().count("session/prompt"), 1)
+            finally:
+                deadline.cancel()
+                deadline.join()
+
+        with self.driver("grok") as (p, home):
+            def turn(number, scenario):
+                (home / "prompt-errors.json").write_text(json.dumps(scenario))
+                return self.reply(p, number)
+
+            # The refusal, then the cancel: a completed turn naming the tool, no error, the refusal itself kept.
+            events = turn(1, {"permissions": [ask(board)], "response": cancelled})
+            self.assertEqual(events[-1]["outcome"], "ok", events)
+            self.assertEqual([e for e in events if e["kind"] == "error"], [])
+            said = "".join(e["delta"] for e in events if e["kind"] == "text")
+            self.assertEqual(said, f"The turn ended after nexus refused tool {board}: not a tool nexus serves to "
+                                   "this session.")
+            answers = [json.loads(line) for line in (home / "permission-answers.jsonl").read_text().splitlines()]
+            self.assertEqual(answers, [{"jsonrpc": "2.0", "id": "perm-1",
+                                        "result": {"outcome": {"outcome": "selected", "optionId": "reject"}}}])
+            # The session is up: the next turn runs on it as any other.
+            (home / "prompt-errors.json").unlink()
+            self.assertEqual(self.reply(p, 2)[-1]["outcome"], "ok")
+            # A cancel with no refusal in its own turn (the one before had one) fails as it did.
+            events = turn(3, {"response": cancelled})
+            self.assertEqual(events[-1]["outcome"], "error", events)
+            self.assertEqual((events[-2]["code"], events[-2]["cause"]),
+                             ("harness", "The ACP harness ended the turn before completion."))
+            # A sub-agent's refused call ends that sub-agent's turn, never its parent's: the parent's cancel fails.
+            events = turn(4, {"permissions": [ask(board, child=True)], "response": cancelled})
+            self.assertEqual(events[-1]["outcome"], "error", events)
+            self.assertEqual(events[-2]["cause"], "The ACP harness ended the turn before completion.")
+            # The harness dies after the refusal: a driver failure, as before, never a completed turn.
+            events = turn(5, {"permissions": [ask(board)], "exit": 3})
+            self.assertEqual(events[-1]["outcome"], "error", events)
+            self.assertEqual(events[-2]["kind"], "error")
+            self.assertNotIn("refused tool", events[-2]["cause"])
+            self.assertEqual([e for e in events if e["kind"] == "text"], [])
+            p.stdin.close()
+            p.wait(timeout=10)
+            log = p.stderr.read()
+            self.assertEqual(log.count(f"nexus-rpc-driver: refused {board}: not a tool"), 2, log)
+            self.assertEqual(log.count(f"nexus-rpc-driver: refused {board} for a sub-agent: not a tool"), 1, log)
+            self.assertEqual(log.count(f"grok turn 1: cancelled after nexus refused {board}"), 1, log)
 
     def test_provider_terminal_quota_and_unrelated_errors(self):
         for provider in ("codex", "muse", "grok"):
@@ -2838,6 +2940,39 @@ class RpcLines(unittest.TestCase):
             return await driver.Rpc(proc).read()
         return asyncio.run(go())
 
+    def test_grok_child_call_does_not_erase_parent_refusal(self):
+        from test_harness_tools import grok_use_tool
+
+        async def exercise(child):
+            reader = asyncio.StreamReader()
+            rpc = driver.Rpc(SimpleNamespace(stdout=reader), harness="grok")
+            rpc.project_methods = {"nexus_health"}
+            rpc.project_session = "parent"
+            rpc.refusals = []
+            replies = []
+
+            async def record(msg):
+                replies.append(msg["result"]["outcome"]["optionId"])
+
+            rpc.write = record
+            first = grok_use_tool("parent", "nexus_project__missing")
+            second = grok_use_tool("parent", "nexus_project__nexus_health")
+            if child:
+                second["toolCall"]["_meta"]["x.ai/requestingSessionId"] = "worker-42"
+            for n, params in enumerate([first, second]):
+                reader.feed_data(json.dumps({"id": n, "method": "session/request_permission",
+                                             "params": params}).encode() + b"\n")
+            reader.feed_data(b'{"id":3,"result":{"stopReason":"cancelled"}}\n')
+            reader.feed_eof()
+            result = (await rpc.read())["result"]
+            self.assertEqual(replies, ["reject-once", "allow-once"])
+            turn = SimpleNamespace(harness="grok", number=1, refusals=rpc.refusals,
+                                   end=lambda: None, block=lambda text: None)
+            self.assertEqual(backends.grok_cancel_after_refusal(turn, result), child)
+
+        asyncio.run(exercise(True))
+        asyncio.run(exercise(False))
+
     def test_a_line_past_four_mebibytes_is_read(self):
         # A Codex notification or resume carrying a long turn's items: Stella's thread history passed 4 MiB, the old
         # limit, on 2026-11-30, and every turn after failed as "invalid or late".
@@ -2850,6 +2985,13 @@ class RpcLines(unittest.TestCase):
             self.read(b"x" * (driver.RPC_LINE_LIMIT + 1) + b"\n")
         self.assertIn("RPC line longer than", str(caught.exception))
 
+
+    def test_a_line_that_is_not_json_is_the_harnesss(self):
+        # The harness's own line: said as the harness's, never as the driver failing (driver_failure).
+        with self.assertRaises(backends.Failure) as caught:
+            self.read(b"{not json\n")
+        self.assertEqual(caught.exception.code, "harness")
+        self.assertIn("RPC line that is not JSON", str(caught.exception))
 
 class CodexAgentCount(unittest.TestCase):
     """backends.CodexAgents over notifications as Codex's app server writes them (models/RpcChildAgents.tla)."""
@@ -3807,6 +3949,219 @@ class StopCrossingTheEnd(unittest.IsolatedAsyncioTestCase):
         code, closed, _ = await self.run_window("finally", "eof")
         self.assertEqual(code, 0)
         self.assertEqual(closed, [True])
+
+
+class TurnKeepsItsMethods(unittest.TestCase):
+    """A Grok driver's second turn: args.grok_batch holds the runner the first turn made, and Turn copies args, so the
+    copy must not shadow Turn.grok_batch (2026-12-15: every second turn ended "'GrokBatchRunner' object is not
+    callable", reported as an invalid or late RPC response, and the driver was restarted)."""
+
+    def test_second_turn_still_calls_grok_batch(self):
+        args = SimpleNamespace(harness="grok", model="", effort="", cwd=".", bus_status=False, native_bus=False,
+                               bus_sender=None)
+        first = driver.Turn(args, "one", 1)
+        runner = first.grok_batch()
+        self.assertIs(args.grok_batch, runner)
+        second = driver.Turn(args, "two", 2)
+        self.assertTrue(callable(second.grok_batch))
+        self.assertIs(second.grok_batch(), runner)
+        self.assertEqual(second.harness, "grok")
+
+
+
+class DriverFailureSaid(unittest.IsolatedAsyncioTestCase):
+    """A turn the driver's own code fails is said as what it is: the exception's type and message and where it was
+    raised, never "The harness failed to start or returned an invalid or late RPC response" (2026-12-14: "'GrokBatchRunner'
+    object is not callable", from the driver, was told as the harness's). The driver goes on to its next turn. No harness
+    is started: the turn's start raises in-process."""
+
+    async def turns(self, raised, count=2):
+        reader = asyncio.StreamReader()
+        with tempfile.TemporaryDirectory() as home:
+            args = SimpleNamespace(harness="grok", account="test", account_home=Path(home), cwd=home, resume=None,
+                                   limit=None, project_root=None, keep_out=[], instructions="")
+
+            def enrolled(*a):
+                raise raised
+
+            out, err = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), \
+                    patch.object(driver, "enrolled", enrolled), patch.object(driver, "home_for", lambda *a: Path(home)):
+                serving = asyncio.ensure_future(driver.serve(args, reader))
+                for n in range(1, count + 1):
+                    reader.feed_data(json.dumps({"kind": "send", "turn": n, "prompt": "hi"}).encode() + b"\n")
+                    for _ in range(200):
+                        if out.getvalue().count('"kind": "done"') + out.getvalue().count('"kind":"done"') >= n:
+                            break
+                        await asyncio.sleep(0)
+                reader.feed_eof()
+                code = await serving
+        lines = [json.loads(line) for line in out.getvalue().splitlines()]
+        return code, [line for line in lines if line["kind"] in ("error", "done")], err.getvalue()
+
+    async def test_a_driver_bug_is_said_as_its_exception_and_the_driver_goes_on(self):
+        for raised in (TypeError("'GrokBatchRunner' object is not callable"), KeyError("agentCapabilities"),
+                       RuntimeError("an error of the driver's own")):
+            with self.subTest(type(raised).__name__):
+                code, lines, err = await self.turns(raised)
+                self.assertEqual(code, 0)
+                self.assertEqual([(line["kind"], line.get("turn")) for line in lines],
+                                 [("error", 1), ("done", 1), ("error", 2), ("done", 2)])
+                cause = lines[0]["cause"]
+                self.assertTrue(cause.startswith(f"The driver failed the turn: {type(raised).__name__}: "), cause)
+                self.assertIn(str(raised).strip("'"), cause)
+                self.assertRegex(cause, r"\(at driver\.py:\d+ in run\)$")
+                self.assertNotIn("invalid or late", cause)
+                self.assertNotIn("nexus_rpc/", cause)
+                self.assertEqual(lines[0]["code"], "harness")
+                self.assertIn(cause, err)
+
+    async def test_a_harness_late_or_not_started_is_said_as_before(self):
+        for raised in (TimeoutError("late"), PermissionError(13, "Permission denied", "/opt/grok")):
+            with self.subTest(type(raised).__name__):
+                _, lines, _ = await self.turns(raised, count=1)
+                self.assertEqual(lines[0]["cause"],
+                                 "The harness failed to start or returned an invalid or late RPC response.")
+
+
+class TurnTakesOnlyItsArgs(unittest.TestCase):
+    """A turn copies the names driver.TURN_ARGS lists from args, and nothing else: args also keeps objects that outlive
+    a turn, and a copy of all of it shadowed a turn's own (TurnKeepsItsMethods)."""
+
+    # Every name args carries that a turn does not copy, and why.
+    TURN_OWN = {
+        "grok_batch": "Turn's method; args keeps the runner it makes, read as self.args.grok_batch",
+        "meter": "Turn.__init__ sets its own from args.meter (made there when args has none)",
+        "names": "Turn.__init__ sets its own from args.names",
+    }
+    ARGS_ONLY = {
+        "check": "a --check run serves no turn", "check_provider": "a --check run serves no turn",
+        "startup_context_fd": "read once by main", "primary_context_fd": "read once by main",
+        "host_ended": "the process's, read through turn.args", "reset_asked": "the process's, through self.args",
+        "grok_batch_resume": "the process's, through self.args", "job_sweeper": "the process's, through self.args",
+        "sweep_broker": "the process's, through self.args", "sweep_ledger": "the process's, through self.args",
+    }
+    # Names a turn sets on itself after copying them, on purpose (renew, Turn.run, the backends).
+    REFINED = {"cwd", "effort", "instructions", "max_subagents", "model"}
+
+    @staticmethod
+    def sources():
+        package = Path(driver.__file__).parent
+        return {path.name: ast.parse(path.read_text(encoding="utf-8")) for path in sorted(package.glob("*.py"))}
+
+    @staticmethod
+    def is_args(node):
+        text = ast.unparse(node)
+        return text == "args" or text.endswith(".args")
+
+    def args_names(self):
+        """Every name args can carry: main's parser's dests, and every args.<name> = / setattr(args, ...) in the
+        package, the names a for loop hands setattr included."""
+        names = set()
+        for file, tree in self.sources().items():
+            # The names a setattr(args, <loop variable>, ...) takes: the literal tuple its for loop walks.
+            looped = {}
+            for loop in ast.walk(tree):
+                if isinstance(loop, ast.For) and isinstance(loop.iter, (ast.Tuple, ast.List)):
+                    first = loop.target.elts[0] if isinstance(loop.target, ast.Tuple) else loop.target
+                    items = [e.elts[0] if isinstance(e, ast.Tuple) and e.elts else e for e in loop.iter.elts]
+                    for inner in (n for statement in loop.body for n in ast.walk(statement)):
+                        looped[id(inner)] = (first, items)
+            for node in ast.walk(tree):
+                targets = (node.targets if isinstance(node, ast.Assign) else
+                           [node.target] if isinstance(node, (ast.AugAssign, ast.AnnAssign)) else [])
+                for target in targets:
+                    for part in ast.walk(target):
+                        if isinstance(part, ast.Attribute) and self.is_args(part.value):
+                            names.add(part.attr)
+                if not isinstance(node, ast.Call):
+                    continue
+                func = ast.unparse(node.func)
+                if func == "setattr" and self.is_args(node.args[0]):
+                    name = node.args[1]
+                    if isinstance(name, ast.Constant):
+                        names.add(name.value)
+                    else:
+                        variable, items = looped[id(node)]
+                        self.assertEqual(ast.unparse(variable), ast.unparse(name))
+                        names.update(item.value for item in items)
+                elif func.endswith("add_argument") and file == "driver.py":
+                    flag = [a.value for a in node.args if a.value.startswith("--")] or [node.args[0].value]
+                    names.add(flag[0].lstrip("-").replace("-", "_"))
+        return names
+
+    def test_every_name_args_carries_is_copied_or_kept_off(self):
+        names = self.args_names()
+        self.assertIn("harness", names)
+        self.assertIn("grok_batch", names)
+        self.assertIn("toolkit", names)   # a setattr loop's
+        kept = set(self.TURN_OWN) | set(self.ARGS_ONLY)
+        self.assertFalse(driver.TURN_ARGS & kept)
+        # A new name on args is listed in driver.TURN_ARGS when a turn reads it, or here with why it is not.
+        self.assertEqual(names - driver.TURN_ARGS - kept, set())
+        self.assertEqual(driver.TURN_ARGS - names, set())
+
+    def test_names_kept_on_args_are_never_read_through_a_turn(self):
+        """A turn read as turn.<name>, self.<name> in Turn, x.turn.<name>, getattr(<a turn>, "<name>") or the
+        get("<name>") of backends.served_methods."""
+        def a_turn(node, in_turn):
+            text = ast.unparse(node)
+            return text in ("turn", "_turn") or text.endswith((".turn", "._turn")) or (in_turn and text == "self")
+        reads = []
+        for file, tree in self.sources().items():
+            turn_class = next((c for c in tree.body if isinstance(c, ast.ClassDef) and c.name == "Turn"), None)
+            inside = {id(n) for n in ast.walk(turn_class)} if turn_class else set()
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Attribute) and a_turn(node.value, id(node) in inside):
+                    name = node.attr
+                elif (isinstance(node, ast.Call) and len(node.args) >= 2 and isinstance(node.args[1], ast.Constant)
+                      and ast.unparse(node.func) in ("getattr", "hasattr") and a_turn(node.args[0], id(node) in inside)):
+                    name = node.args[1].value
+                elif (isinstance(node, ast.Call) and ast.unparse(node.func) == "get" and len(node.args) == 1
+                      and isinstance(node.args[0], ast.Constant)):
+                    name = node.args[0].value
+                else:
+                    continue
+                if name in self.ARGS_ONLY:
+                    reads.append(f"{file}:{node.lineno} {name}")
+        self.assertEqual(reads, [])
+
+    def test_no_listed_name_is_one_of_turns_own(self):
+        bare = driver.Turn(SimpleNamespace(), "p", 1)
+        for name in driver.TURN_ARGS:
+            self.assertFalse(hasattr(driver.Turn, name), name)   # a method, property or class attribute
+            self.assertNotIn(name, vars(bare), name)              # one Turn.__init__ sets
+        # Nor one a turn sets on itself later (Turn's methods, turn.<name> = in the package), but the ones it refines.
+        later = set()
+        for tree in self.sources().values():
+            turn_class = next((c for c in tree.body if isinstance(c, ast.ClassDef) and c.name == "Turn"), None)
+            inside = {id(n) for n in ast.walk(turn_class)} if turn_class else set()
+            for node in ast.walk(tree):
+                targets = (node.targets if isinstance(node, ast.Assign) else
+                           [node.target] if isinstance(node, (ast.AugAssign, ast.AnnAssign)) else [])
+                for target in targets:
+                    for part in ast.walk(target):
+                        owner = ast.unparse(part.value) if isinstance(part, ast.Attribute) else None
+                        if owner == "turn" or (owner == "self" and id(part) in inside):
+                            later.add(part.attr)
+        self.assertEqual((driver.TURN_ARGS & later) - self.REFINED, set())
+        self.assertIn("mcp_spec", later)
+
+    def test_only_the_listed_names_land_on_a_turn(self):
+        listed = {name: object() for name in driver.TURN_ARGS}
+        unlisted = {"grok_batch": object(), "job_sweeper": object(), "host_ended": "exited", "reset_asked": True,
+                    "mcp_spec": "x", "project_socket": "x", "room": "x", "dial_fd": 9, "anything_new": 1,
+                    "check": True}
+        args = SimpleNamespace(**listed, **unlisted)
+        turn = driver.Turn(args, "p", 1)
+        for name, value in listed.items():
+            self.assertIs(getattr(turn, name), value, name)
+        for name in unlisted:
+            self.assertFalse(name in vars(turn), name)
+        self.assertTrue(callable(turn.grok_batch))
+        self.assertIs(turn.args, args)
+        # A name args lacks is not made on the turn: it reads as its getattr default, as before.
+        self.assertNotIn("toolkit", vars(driver.Turn(SimpleNamespace(harness="grok"), "p", 1)))
 
 
 if __name__ == "__main__":

@@ -1308,5 +1308,45 @@
       ],
       "additionalProperties": false
     }
+  },
+  "nexus_board": {
+    "description": "Help only. Use nexus_bus_status for boards.",
+    "inputSchema": {"type": "object", "properties": {}}
+  },
+  "nexus_child_batch": {
+    "description": "Run independent Grok workers in parallel with automatic refill, results and cancel.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": ["submit", "status", "wait", "results", "cancel"]
+        },
+        "tasks": {
+          "type": "array",
+          "maxItems": 256,
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {"type": "string", "maxLength": 128},
+              "label": {"type": "string", "maxLength": 120},
+              "prompt": {"type": "string", "maxLength": 64000},
+              "host": {"type": "string", "maxLength": 64},
+              "model": {"type": "string", "maxLength": 80}
+            },
+            "required": ["prompt"],
+            "additionalProperties": false
+          }
+        },
+        "batch_id": {"type": "string", "maxLength": 64},
+        "task_id": {"type": "string", "maxLength": 128},
+        "limit": {"type": "integer", "minimum": 1, "maximum": 1024},
+        "timeoutSeconds": {"type": "number", "minimum": 1},
+        "all": {"type": "boolean"},
+        "includeResults": {"type": "boolean"}
+      },
+      "required": ["action"],
+      "additionalProperties": false
+    }
   }
 }
