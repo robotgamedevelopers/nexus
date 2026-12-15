@@ -1660,6 +1660,63 @@ class Protocol(unittest.TestCase):
                 self.assertEqual("network permission" in reply[-2]["cause"], number <= 2)
                 self.assertEqual("provider's access" in reply[-2]["fix"], number <= 2)
 
+    def test_grok_cancel_after_a_refused_tool_ends_the_turn_not_the_session(self):
+        """Grok 4.7 cancels its whole prompt (stopReason "cancelled") when nexus refuses one call to a tool it does not
+        serve (Johnny, 2026-12-15 14:49Z: nexus_project__nexus_board). That turn ends as completed, saying which tool
+        was refused and why, and the session stays up; a cancel with no refusal of the driver's in the same turn, a
+        sub-agent's refusal, and a harness that dies keep the failure they had."""
+        def ask(tool, child=False):
+            meta = {"x.ai/tool": {"name": "use_tool"}}
+            if child:
+                meta["x.ai/requestingSessionId"] = "child-session"
+            return {"sessionId": "provider-session", "options": [
+                        {"optionId": "allow", "kind": "allow_once", "name": "Allow"},
+                        {"optionId": "reject", "kind": "reject_once", "name": "Reject"}],
+                    "toolCall": {"toolCallId": "call-1", "_meta": meta,
+                                 "rawInput": {"variant": "UseTool", "tool_name": tool, "arguments": {}}}}
+
+        cancelled = {"result": {"stopReason": "cancelled"}}
+        board = "nexus_project__nexus_board"
+        with self.driver("grok") as (p, home):
+            def turn(number, scenario):
+                (home / "prompt-errors.json").write_text(json.dumps(scenario))
+                return self.reply(p, number)
+
+            # The refusal, then the cancel: a completed turn naming the tool, no error, the refusal itself kept.
+            events = turn(1, {"permissions": [ask(board)], "response": cancelled})
+            self.assertEqual(events[-1]["outcome"], "ok", events)
+            self.assertEqual([e for e in events if e["kind"] == "error"], [])
+            said = "".join(e["delta"] for e in events if e["kind"] == "text")
+            self.assertEqual(said, f"The turn ended after nexus refused tool {board}: not a tool nexus serves to "
+                                   "this session.")
+            answers = [json.loads(line) for line in (home / "permission-answers.jsonl").read_text().splitlines()]
+            self.assertEqual(answers, [{"jsonrpc": "2.0", "id": "perm-1",
+                                        "result": {"outcome": {"outcome": "selected", "optionId": "reject"}}}])
+            # The session is up: the next turn runs on it as any other.
+            (home / "prompt-errors.json").unlink()
+            self.assertEqual(self.reply(p, 2)[-1]["outcome"], "ok")
+            # A cancel with no refusal in its own turn (the one before had one) fails as it did.
+            events = turn(3, {"response": cancelled})
+            self.assertEqual(events[-1]["outcome"], "error", events)
+            self.assertEqual((events[-2]["code"], events[-2]["cause"]),
+                             ("harness", "The ACP harness ended the turn before completion."))
+            # A sub-agent's refused call ends that sub-agent's turn, never its parent's: the parent's cancel fails.
+            events = turn(4, {"permissions": [ask(board, child=True)], "response": cancelled})
+            self.assertEqual(events[-1]["outcome"], "error", events)
+            self.assertEqual(events[-2]["cause"], "The ACP harness ended the turn before completion.")
+            # The harness dies after the refusal: a driver failure, as before, never a completed turn.
+            events = turn(5, {"permissions": [ask(board)], "exit": 3})
+            self.assertEqual(events[-1]["outcome"], "error", events)
+            self.assertEqual(events[-2]["kind"], "error")
+            self.assertNotIn("refused tool", events[-2]["cause"])
+            self.assertEqual([e for e in events if e["kind"] == "text"], [])
+            p.stdin.close()
+            p.wait(timeout=10)
+            log = p.stderr.read()
+            self.assertEqual(log.count(f"nexus-rpc-driver: refused {board}: not a tool"), 2, log)
+            self.assertEqual(log.count(f"nexus-rpc-driver: refused {board} for a sub-agent: not a tool"), 1, log)
+            self.assertEqual(log.count(f"grok turn 1: cancelled after nexus refused {board}"), 1, log)
+
     def test_provider_terminal_quota_and_unrelated_errors(self):
         for provider in ("codex", "muse", "grok"):
             with self.subTest(provider=provider), self.driver(provider) as (p, home):

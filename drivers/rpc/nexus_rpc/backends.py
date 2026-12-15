@@ -8,6 +8,7 @@ import os
 import re
 import secrets
 import stat
+import sys
 import time
 import uuid
 import logging
@@ -2554,6 +2555,9 @@ async def _acp_prompt(rpc, turn):
         turn._acp_live = True
         if hasattr(turn, "note_acp_step_activity"):
             turn.note_acp_step_activity()
+    # The calls the driver refuses in this prompt (Rpc.read), kept on the turn: Grok's cancel after one is the end of
+    # a turn, never of the session (grok_cancel_after_refusal).
+    turn.refusals = rpc.refusals = []
     try:
         result = await rpc.call("session/prompt", {"sessionId": sid, "prompt": parts}, update, timeout=None,
                                 quota_provider=turn.harness, written=lambda: turn.steering(rpc, *into))
@@ -2561,6 +2565,8 @@ async def _acp_prompt(rpc, turn):
         result = antigravity_silent_completion(turn, exc)
         if result is None:
             raise
+    finally:
+        rpc.refusals = None
     await turn.steered_end(rpc, update)
     update.release()
     metadata = result.get("_meta")
@@ -2579,8 +2585,28 @@ async def _acp_prompt(rpc, turn):
     turn.emit_meter()
     if turn.harness == "grok" and isinstance(metadata, dict):
         grok_completion_limit(metadata)
+    if grok_cancel_after_refusal(turn, result):
+        return
     if result.get("stopReason") != "end_turn":
         raise Failure("The ACP harness ended the turn before completion.")
+
+
+def grok_cancel_after_refusal(turn, result):
+    """Whether a Grok prompt that ended "cancelled" did so over a call the driver refused its own agent in that prompt,
+    and if so, said so as the turn's last words (Johnny, 2026-12-15 14:49Z: Grok 4.7 cancelled the whole prompt over
+    one call to nexus_project__nexus_board, and the session was marked broken). The refusal stands and nothing is
+    replayed: the turn ends completed, naming the tool, and the session stays up. A cancel with no refusal of the
+    driver's in its turn, a sub-agent's refusal, and a harness that dies (Rpc.read's Failure) end as they did."""
+    refused = getattr(turn, "refusals", None)
+    if turn.harness != "grok" or result.get("stopReason") != "cancelled" or not refused:
+        return False
+    from .driver import REFUSAL
+    tool = refused[-1]
+    print(f"nexus-rpc-driver: grok turn {turn.number}: cancelled after nexus refused {tool}; the turn ends completed, "
+          "the session kept", file=sys.stderr, flush=True)
+    turn.end()
+    turn.block(f"The turn ended after nexus refused tool {tool}: {REFUSAL}.")
+    return True
 
 
 MUSE_APPROVAL = "promptUnmatched"

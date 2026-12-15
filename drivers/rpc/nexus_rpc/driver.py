@@ -46,12 +46,27 @@ ANTIGRAVITY_WORKER_LINE = ("\nYou can start sub-agents with invoke_subagent, Typ
 NATIVE_BUS_LINE = "\nUse nexus_bus_send to contact another configured nexus AI."
 
 
+# Why the driver refuses a tool call the harness asks leave for (project_tools.permission).
+REFUSAL = "not a tool nexus serves to this session"
+
+
 def refused_line(params, outcome):
     """The server log's line for a tool call the harness asked leave for and was refused (project_tools.permission),
     or None when it was allowed: the tool's name, never its arguments. Grok ends the turn of the agent whose call was
     refused, a sub-agent's included ("Subagent turn was cancelled: user rejected permission"; its StopCancelled reason
     permission_rejected), so the log says which call it was (Johnny, 2026-12-05: a child calling open_page through
     use_tool, a tool nexus does not serve)."""
+    found = refusal(params, outcome)
+    if found is None:
+        return None
+    name, child = found
+    return (f"nexus-rpc-driver: refused {name}{' for a sub-agent' if child else ''}: {REFUSAL}; the harness may end "
+            "that agent's turn over it")
+
+
+def refusal(params, outcome):
+    """(the tool's name, whether a sub-agent asked) for a call the driver refused (refused_line), or None when it was
+    allowed."""
     params = params if isinstance(params, dict) else {}
     options = [o for o in params.get("options") or [] if isinstance(o, dict)]
     chosen = next((o.get("kind") for o in options if outcome.get("optionId") == o.get("optionId")), None)
@@ -67,8 +82,7 @@ def refused_line(params, outcome):
     asker = meta.get("x.ai/requestingSessionId")
     child = isinstance(asker, str) and asker != params.get("sessionId")
     name = re.sub(r"[\x00-\x1f\x7f]", " ", name)[:160]
-    return (f"nexus-rpc-driver: refused {name}{' for a sub-agent' if child else ''}: not a tool nexus serves to "
-            "this session; the harness may end that agent's turn over it")
+    return name, child
 
 
 def project_line(project):
@@ -251,6 +265,9 @@ class Rpc:
         self.steered = None     # Turn.steer_answer, for the answers to the turn/steer commands
         self.link = None        # the AI's connection to its nexus tools, for a harness that reconnects it (tool_link)
         self.names = None       # the harness's name for its session (harness_name.HarnessName), on a turn's host
+        # The tools the driver refused the AI's own agent in the running prompt, by name (Turn.refusals, set per
+        # prompt by backends._acp_prompt; None outside one): a sub-agent's refusals are not kept.
+        self.refusals = None
 
     async def write(self, obj):
         self.proc.stdin.write(json.dumps({"jsonrpc": "2.0", **obj}).encode() + b"\n")
@@ -281,6 +298,9 @@ class Rpc:
                     reply = {"result": {"outcome": outcome}}
                     if said := refused_line(msg.get("params", {}), outcome):
                         print(said, file=sys.stderr, flush=True)
+                        name, child = refusal(msg.get("params", {}), outcome)
+                        if not child and self.refusals is not None:
+                            self.refusals.append(name)
                 elif msg["method"] == "approval/request" and isinstance(msg.get("params"), dict):
                     # Muse asks, takes a receipt, and waits for approval/decide naming one of its own choices.
                     from .project_tools import muse_choice
