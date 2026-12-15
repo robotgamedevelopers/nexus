@@ -14,6 +14,7 @@
 #include "app/broker/ssh_github.h"
 #include "app/broker/traits.h"
 
+#include <cstddef>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -24,6 +25,9 @@ inline constexpr std::string_view kRoadmapToolName = "nexus_roadmap";
 inline constexpr std::string_view kRoadmapHelper = "nova-roadmap";
 // v1 tools.json "timeoutSeconds": {"*": 15}: how long a call waits for the helper.
 inline constexpr int kRoadmapTimeoutSeconds = 15;
+// v1's bound on one request, as JSON: over it the call says "Tool request exceeds 1 MiB" and runs nothing. The MCP
+// frame must be able to carry a little more than this for the AI to read that answer rather than a JSON-RPC error.
+inline constexpr std::size_t kRoadmapRequestLimitBytes = 1024u * 1024u;
 
 // v1's description and inputSchema for nexus_roadmap, byte for byte the meaning of tools.json.
 const char* roadmap_tool_description();

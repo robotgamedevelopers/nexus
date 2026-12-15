@@ -113,6 +113,11 @@ bool prepare_roadmap_call(const CallerContext& caller, const JsonValue& args, co
     const std::string project = roadmap_project_dir(caller, dir);
     if (!project.empty()) out.argv_tail.push_back(project);
     out.stdin_json = dump_json(args);
+    // v1's driver bound (drivers/claude/src/tool-helper.ts, tool_helper.py call): the request it hands the helper.
+    if (out.stdin_json.size() > kRoadmapRequestLimitBytes) {
+        why = "Tool request exceeds 1 MiB";
+        return false;
+    }
     return true;
 }
 

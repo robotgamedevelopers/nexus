@@ -1,0 +1,30 @@
+nova-roadmap: writes the feature tables in ROADMAP.md from docs/roadmap.sexp, and checks them for drift
+
+how it works: the data (docs/roadmap.sexp, plus the evidence overlay docs/roadmap-evidence/*.sexp)
+is a graph of tasks, read as data and never evaluated. Each area of the roadmap is one table:
+a row per feature, a ✅/❌ cell per column, a complete row and a link to the data. A cell is ✅
+only when every task under it is :done with :evidence (a test or a commit).
+In ROADMAP.md each table sits between two marker lines,
+  <!-- nova-work:<area id>:start -->
+  <!-- nova-work:<area id>:end -->
+and only the bytes between them are generated. Everything else on the page (title, headings,
+prose) is written by hand and kept exactly as it is. When ROADMAP.md does not exist, render
+writes a starter page with a heading and a marker pair per area.
+
+usage:
+  nova-roadmap example [--out docs/roadmap.sexp] [--dry-run]
+  nova-roadmap render [--file docs/roadmap.sexp] [--out ROADMAP.md] [--evidence DIR] [--dry-run]
+  nova-roadmap check [--file docs/roadmap.sexp] [--out ROADMAP.md] [--evidence DIR]
+  nova-roadmap version
+  nova-roadmap help [example | render | check | form]
+
+The data's shape, with a worked example: nova-roadmap help form
+
+exit codes: 0 done (render) or up to date (check); 1 drift (check: a table is not what the
+data renders, or the page is missing); 2 refused (the data or the page is malformed, or a
+bad invocation; the first problem found is named, with what to fix).
+
+example (a first run, in a repository's root):
+  nova-roadmap example
+  nova-roadmap render
+  nova-roadmap check

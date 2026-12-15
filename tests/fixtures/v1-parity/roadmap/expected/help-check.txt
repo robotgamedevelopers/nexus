@@ -1,0 +1,10 @@
+usage: nova-roadmap check [--file docs/roadmap.sexp] [--out ROADMAP.md] [--evidence DIR]
+
+The drift gate, for CI: renders the tables and compares the page on disk with the result,
+byte for byte. Writes nothing. Exit 1 when they differ or the page is missing; the remedy
+is nova-roadmap render, then commit the page.
+
+flags:
+  --file <path>      the data (default docs/roadmap.sexp)
+  --out <path>       the page (default ROADMAP.md)
+  --evidence <dir>   the evidence overlay (default roadmap-evidence/ beside --file, when it exists)

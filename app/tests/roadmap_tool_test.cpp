@@ -177,6 +177,18 @@ void test_refusals() {
     const BrokerInfraResult unk =
         handle_roadmap(emma(), parse(R"({"action":"check","pages":"x"})"), policy, work_dir("/w"), runner, "/b", {});
     CHECK(unk.text.find("takes action, topic, data, dataPath, page, pagePath, source and evidence") != std::string::npos);
+    // v1's 1 MiB request bound, said as v1 says it; nothing runs.
+    JsonValue big = JsonValue::make_object();
+    big.set("action", JsonValue::make_string("render"));
+    big.set("data", JsonValue::make_string(std::string(kRoadmapRequestLimitBytes, ';')));
+    const BrokerInfraResult over = handle_roadmap(emma(), big, policy, work_dir("/w"), runner, "/b", {});
+    CHECK(!over.ok && over.text == "Tool request exceeds 1 MiB" && runner.specs.empty());
+    big.set("data", JsonValue::make_string(std::string(kRoadmapRequestLimitBytes - 64, ';')));
+    runner.next.exit_code = 0;
+    const BrokerInfraResult under = handle_roadmap(emma(), big, policy, work_dir("/w"), runner, "/b", {});
+    CHECK(under.ok && runner.specs.size() == 1);
+    runner.specs.clear();
+    policy.seen.clear();
     DenyAll deny;
     const BrokerInfraResult d =
         handle_roadmap(emma(), parse(R"({"action":"check"})"), deny, work_dir("/w"), runner, "/b", {});
