@@ -424,7 +424,6 @@ void WidgetRenderer::paint_transcript(const WidgetNode& node, std::uint32_t idx,
         }
         if (!popup_active_in_frame_) {
             const auto [from, to] = transcript.viewport_selection_cells(line);
-            const float cell = SessionTranscript::kViewportCellWidth;
             const float select_left = content.x + from * cell;
             const float select_right = std::min(content.x + to * cell, content.x + content.w);
             const float select_top = std::max(content.y, y);
