@@ -57,3 +57,15 @@ target_link_libraries(app_sync_prompt_outbox_test PRIVATE nexus_app_sync Threads
 target_compile_options(app_sync_prompt_outbox_test PRIVATE ${app_sync_warnings})
 add_test(NAME app_sync_prompt_outbox_test COMMAND app_sync_prompt_outbox_test WORKING_DIRECTORY ${run_dir})
 set_tests_properties(app_sync_prompt_outbox_test PROPERTIES LABELS "unit;functional" TIMEOUT 60)
+
+add_executable(app_sync_include_order_test
+    include_order_test.cpp
+    include_order_session_cursor_first.cpp
+    include_order_sync_first.cpp
+    include_order_prompt_outbox_standalone.cpp
+)
+target_compile_definitions(app_sync_include_order_test PRIVATE ${test_defs})
+target_link_libraries(app_sync_include_order_test PRIVATE nexus_app_sync)
+target_compile_options(app_sync_include_order_test PRIVATE ${app_sync_warnings})
+add_test(NAME app_sync_include_order_test COMMAND app_sync_include_order_test WORKING_DIRECTORY ${run_dir})
+set_tests_properties(app_sync_include_order_test PROPERTIES LABELS unit TIMEOUT 60)
