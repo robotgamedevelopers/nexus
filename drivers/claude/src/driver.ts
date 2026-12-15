@@ -14,9 +14,10 @@
 // and fix, then the driver exits.
 //
 // Paid extra usage is the account owner's own choice (Glenn, 2026-12-03: "Yes, allow it" and "All accounts should!"):
-// a turn that starts drawing on it carries on, and the person is told once per driver process with a notice (an
-// `other` error with no turn, `extraUsage`), never a refusal. nexus never turns extra usage on and never buys usage
-// (Glenn, 2026-12-03: "Just don't allow *buying it* from inside nexus OK").
+// a turn that starts drawing on it carries on, never a refusal, and the person is shown nothing of it (Glenn,
+// 2026-12-12: "I don't even want to see this in nexus OK?"): one line in the driver's own log per process
+// (`extraUsage`). nexus never turns extra usage on and never buys usage (Glenn, 2026-12-03: "Just don't allow
+// *buying it* from inside nexus OK").
 //
 // The turn's state machine (the credential check, the push, stop and interrupt, settings, a lost --resume id, the
 // refusals) is models/ClaudeDriver.tla. Each step below that the model names is recorded through Host.step, and the
@@ -62,6 +63,7 @@ import { bskyTool, offerBsky, type BskyBinding, type BskyFields } from './bsky.j
 import { mailTool, offerMail, type MailBinding, type MailFields } from './mail.js';
 import { healthText, healthTool, type HealthBus, type MeterQuota, type MeterSnapshot, type MeterTokens } from './health.js';
 import { toolLinkNote, toolsBack } from './tool-link.js';
+import { wakePrompt } from './wake.js';
 import { runningReadout } from './slots.js';
 import type { SessionTitle } from './session-title.js';
 import { kDefaultMaxSubagents, kMostMaxSubagents, parseMaxSubagents } from './subagents.js';
@@ -70,7 +72,6 @@ import { nativeBusStatus, type BusStatus, busSendTool, ledgerTools, type LedgerA
 import { isAccountName, kTokenFile } from './account.js';
 import {
     cut,
-    cutAtSentence,
     decodeServerLine,
     encode,
     isSecretWhy,
@@ -148,7 +149,7 @@ export interface Changes {
 /** The driver's state as models/ClaudeDriver.tla names it, recorded after each of its steps for the trace check. */
 export interface DriverState {
     phase: 'checking' | 'ready' | 'ended';
-    resume: 'given' | 'none';           // the harness was started with a --resume id
+    resume: 'given' | 'none';           // the query has yet to answer its --resume id
     open: number;                       // the open turn, 0 for none
     stage: 'none' | 'waiting' | 'applying' | 'pushed' | 'taken';
     stopping: boolean;
@@ -662,7 +663,7 @@ export class Driver {
     private session = '';
     private cost: number | undefined;
     private plan = '';
-    private extraUsageSaid = false;              // the notice that the account draws on paid extra usage, once
+    private extraUsageSaid = false;              // the log line that the account draws on paid extra usage, once
     private nativeBus = false;
     private busStatus = false;
     private ledger = false;
@@ -1436,14 +1437,15 @@ export class Driver {
         return true;
     }
 
-    /** The account began drawing on paid extra usage: the turn goes on, and the person is told once per process. */
+    /** The account began drawing on paid extra usage: the turn goes on, nothing is written to the server (the person
+     *  sees nothing of it: Glenn, 2026-12-12, "I don't even want to see this in nexus OK?"), and the driver's own log
+     *  says it once per process. */
     private extraUsage(): void {
         if (this.extraUsageSaid || this.ended) {
             return;
         }
         this.extraUsageSaid = true;
-        this.error(`${this.args.account} is now using paid extra usage`,
-            'nothing to do: nexus carries on; to stop it, turn extra usage off in the Claude settings of this account', 'other');
+        this.host.log(`nexus-claude-driver: ${this.args.account} is now using paid extra usage; the turn goes on`);
     }
 
     private refuseCredential(cause: string, fix: string): void {
@@ -1666,12 +1668,7 @@ export class Driver {
      * crossed it; until then Claude's other messages (its agents' counts among them) go on as they come.
      */
     private wake(m: SDKMessage, replay: boolean, requested: boolean): void {
-        const lines = this.finished.slice(0, 16).map((r) => `- ${cutAtSentence(r, 400)}`);
-        const n = this.finished.length;
-        const agents = n - this.commands;
-        const parts = [...(agents > 0 ? [`${String(agents)} sub-agent${agents === 1 ? '' : 's'}`] : []),
-            ...(this.commands > 0 ? [`${String(this.commands)} background command${this.commands === 1 ? '' : 's'}`] : [])];
-        const head = n > 0 ? `${parts.join(' and ')} finished` : 'Sub-agents finished';
+        const prompt = wakePrompt(this.finished, this.commands);
         this.finished = [];
         this.commands = 0;
         this.held = [m];
@@ -1682,7 +1679,7 @@ export class Driver {
             this.claudeTurn = m.type !== 'result';
             this.syncBusy();
         }
-        this.write({ kind: 'wake', prompt: head + (lines.length > 0 ? `:\n${lines.join('\n')}` : '.') });
+        this.write({ kind: 'wake', prompt });
         this.record('wake');
     }
 
@@ -1796,6 +1793,7 @@ export class Driver {
         this.foldTurnMeter();
         this.args.resume = this.session;
         this.launch(this.session);
+        this.record('relaunch');
         return true;
     }
 
@@ -2411,21 +2409,22 @@ export class Driver {
             return;
         }
         const said = (r.subtype === 'success' ? [r.result] : r.errors).join('; ');
-        this.resultOf(t, r, ok, said);
-        this.record('result', { kind: ok ? 'ok' : isSessionNotFound(said) ? 'lost' : 'error',
+        const lost = !ok && isSessionNotFound(said);
+        this.resultOf(t, r, ok, said, lost);
+        this.record('result', { kind: ok ? 'ok' : lost ? 'lost' : 'error',
             rejectedLimit: t.rejectedLimit });
     }
 
-    private resultOf(t: Turn, r: SDKResultMessage, ok: boolean, said: string): void {
+    private resultOf(t: Turn, r: SDKResultMessage, ok: boolean, said: string, lost: boolean): void {
         if (t.stopping) {
-            this.finish(t, 'stopped', r);
+            this.finish(t, 'stopped', r, lost);
             return;
         }
         if (ok && t.failure === undefined) {
             this.finish(t, 'ok', r);
             return;
         }
-        if (t.failure === undefined && this.resumeLost(said)) {
+        if (t.failure === undefined && lost && this.resumeLost(said)) {
             return;
         }
         const f: Failure = t.failure ?? {
@@ -2455,7 +2454,7 @@ export class Driver {
             ? (t.rejectedLimit === 'usage-limit' ? t.rejectedResetsAt : undefined) ?? f.resetsAt
             : f.code === 'rate-limit' && t.rejectedLimit === 'rate-limit' ? t.rejectedResetsAt : undefined;
         this.error(f.cause, f.fix, f.code, t.turn, resets);
-        this.finish(t, 'error', r);
+        this.finish(t, 'error', r, lost);
     }
 
     private secret(m: SecretAnswer): void {
@@ -2559,7 +2558,10 @@ export class Driver {
         }
     }
 
-    private finish(t: Turn, outcome: 'ok' | 'stopped' | 'error', r?: SDKResultMessage): void {
+    private finish(t: Turn, outcome: 'ok' | 'stopped' | 'error', r?: SDKResultMessage, lost = false): void {
+        // The first answer confirms this process's resume. A withdrawn prompt has no result, and a
+        // missing session still needs recovery even when a stop took precedence over the error.
+        if (r !== undefined && !lost) delete this.args.resume;
         this.cancelAsk();
         // A /goal steer the query never read goes back to the server, which sends it again as the next turn's prompt.
         const again = t.steers.some((st) => !st.pushed && isGoalCommand(st.text));

@@ -1084,6 +1084,10 @@ int window(const std::string& program, const std::string& root) {
     for (const auto& [name, line] : std::vector<std::pair<std::string, std::string>>{
              {"sway", "bindsym Mod1+grave exec " + toggle},
              {"Hyprland", "bind = ALT, grave, exec, " + toggle},
+             {"GNOME-like:Hyprland", "bind = ALT, grave, exec, " + toggle},
+             {"Hyprland:KDE", "bind = ALT, grave, exec, " + toggle},
+             {"sway:GNOME", "bindsym Mod1+grave exec " + toggle},
+             {"KDE-like", "your desktop's keyboard shortcuts"},
              {"KDE", "Keyboard, Shortcuts"}}) {
         ctx.desktop = name;
         Result named;
