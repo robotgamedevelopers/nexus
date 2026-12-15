@@ -1,0 +1,6 @@
+# appendLines (v1 src/server/log_stamp.h:69-80; test tests/server/log_stamp_test.cpp:81-92). One writer request per ready line.
+# Columns: case, input, writer (accept|refuse: refuse answers false to every request), result (true|false), then each request the writer saw, in order.
+batch-one-request-per-line	one\n\ntwo\ntail	accept	true	one\n	\n	two\n	tail
+refusal-stops-at-first	one\ntwo\n	refuse	false	one\n
+empty-input-no-request		accept	true
+single-line	nexus-server: serving\n	accept	true	nexus-server: serving\n
