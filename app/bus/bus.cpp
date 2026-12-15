@@ -1,4 +1,5 @@
 #include "bus.h"
+#include "retention.h"
 
 #include <algorithm>
 
@@ -244,6 +245,7 @@ Status BusEngine::mutate(const std::function<Status(BusState&)>& fn) {
             BusState st;
             if (const Status ds = decode_keyed_snapshot(snap, st); !ds.ok) return ds;
             if (const Status fs = fn(st); !fs.ok) return fs;
+            (void)apply_retention(st, clock_.now_ms());
             KeyedDelta delta = build_keyed_delta(migrating ? KeyedSnapshot{} : snap, st, migrating);
             if (migrating && fault_ == BusFault::MigrateDrop && !st.messages.empty()) {
                 delta.msg_puts.erase(st.messages.back().id);
@@ -262,6 +264,7 @@ Status BusEngine::mutate(const std::function<Status(BusState&)>& fn) {
             if (const Status ds = decode_state(raw.encoded_bytes, st); !ds.ok) return ds;
         }
         if (const Status fs = fn(st); !fs.ok) return fs;
+        (void)apply_retention(st, clock_.now_ms());
         StoredState next;
         next.version = raw.version;
         next.encoded_bytes = encode_state(st);

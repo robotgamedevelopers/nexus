@@ -36,11 +36,13 @@ add_library(nexus_app_bus STATIC
     presence.h
     scheduler.h
     bus.h
+    retention.h
     codec.cpp
     scanner.cpp
     addressing.cpp
     presence.cpp
     scheduler.cpp
+    retention.cpp
     bus.cpp
 )
 target_include_directories(nexus_app_bus PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})

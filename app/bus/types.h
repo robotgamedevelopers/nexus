@@ -337,6 +337,7 @@ struct BusState {
     std::map<std::string, std::string> last_holders;            // lower(short_addr) -> identity
     std::vector<RetiredBridgeStream> retired_bridges;
     std::set<std::string> seen_upstream_ids;
+    std::map<std::string, std::uint64_t> seen_upstream_at;      // upstream id -> first seen (retention.h)
     std::map<std::string, Presence> presences;                  // lower(ai) -> Presence
     std::map<std::uint64_t, std::uint64_t> session_turns;       // session_id -> turn counter
     std::map<std::uint64_t, std::uint64_t> interrupted_turns;   // session_id -> pending restart/interruption notice flag

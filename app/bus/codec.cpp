@@ -1,4 +1,5 @@
 #include "types.h"
+#include "retention.h"
 
 #include <algorithm>
 #include <array>
@@ -433,6 +434,7 @@ void write_meta_records(Writer& w, const BusState& s) {
         w.rec("RETBR"); w.s(rb.stream_name); w.u(rb.session_id); w.s(rb.ai_name); w.u(rb.retired_at_ms);
     }
     for (const auto& uid : s.seen_upstream_ids) { w.rec("SEEN"); w.s(uid); }
+    for (const auto& kv : s.seen_upstream_at) { w.rec("SEENAT"); w.s(kv.first); w.u(kv.second); }
     for (const auto& kv : s.presences) {
         w.rec("PRES"); w.s(kv.first); w.u(static_cast<std::uint64_t>(kv.second.duty));
         w.u(kv.second.since_ms); w.u(kv.second.until_ms); w.s(kv.second.note); w.u(kv.second.generation);
@@ -443,7 +445,37 @@ void write_meta_records(Writer& w, const BusState& s) {
     for (const auto& n : s.session_notices) { w.rec("NOTICE"); w.s(n); }
 }
 
+// A finished message cut to its receipt (retention.h) is written as RCPT: only the fields a receipt keeps, so a
+// delivery costs about 200 bytes of store, not its body (v1: a receipt key, never the body). Read back, it is the
+// same BusMessage: every field it leaves out is at its default (is_receipt).
+void write_receipt_record(Writer& w, const BusMessage& m) {
+    const std::uint64_t flags = (m.from_timer ? 1u : 0u) | (m.own_moved ? 2u : 0u) | (m.stuck_told ? 4u : 0u) |
+                                (m.unknown_told_to_ai ? 8u : 0u);
+    w.rec("RCPT"); w.u(m.seq); w.s(m.id); w.u(m.sent_at_ms); w.u(m.delivered_at_ms);
+    w.s(m.from_ai); w.u(m.from_session); w.s(m.to_address); w.s(m.to_ai); w.u(m.to_session);
+    w.u(m.turn); w.u(static_cast<std::uint64_t>(m.stage)); w.s(m.hold_reason); w.u(flags);
+}
+
+bool read_receipt_fields(Reader& r, BusMessage& m) {
+    std::uint64_t stg = 0, flags = 0;
+    if (!(r.u(m.seq) && r.s(m.id) && r.u(m.sent_at_ms) && r.u(m.delivered_at_ms) &&
+          r.s(m.from_ai) && r.u(m.from_session) && r.s(m.to_address) && r.s(m.to_ai) && r.u(m.to_session) &&
+          r.u(m.turn) && r.u(stg) && stg <= 7 && r.s(m.hold_reason) && r.u(flags) && flags <= 15)) {
+        return false;
+    }
+    m.stage = static_cast<MessageStage>(stg);
+    m.from_timer = (flags & 1u) != 0;
+    m.own_moved = (flags & 2u) != 0;
+    m.stuck_told = (flags & 4u) != 0;
+    m.unknown_told_to_ai = (flags & 8u) != 0;
+    return message_finished(m);  // a receipt of a message still in flight would lose it
+}
+
 void write_msg_record(Writer& w, const BusMessage& m) {
+    if (message_finished(m) && is_receipt(m)) {
+        write_receipt_record(w, m);
+        return;
+    }
     w.rec("MSG"); w.u(m.seq); w.s(m.id); w.s(m.upstream_id);
     w.u(m.sent_at_ms); w.u(m.given_at_ms); w.u(m.delivered_at_ms); w.u(m.moved_at_ms);
     w.s(m.from_server); w.s(m.from_ai); w.s(m.from_address); w.u(m.from_session);
@@ -550,6 +582,10 @@ Status decode_stream(std::string_view bytes, BusState& out, bool allow_items) {
             std::string id;
             if (!r.s(id)) return bad("malformed SEEN");
             out.seen_upstream_ids.insert(std::move(id));
+        } else if (tag == "SEENAT") {
+            std::string id; std::uint64_t at = 0;
+            if (!(r.s(id) && r.u(at))) return bad("malformed SEENAT");
+            out.seen_upstream_at[std::move(id)] = at;
         } else if (tag == "PRES") {
             std::string ai; Presence p; std::uint64_t dv = 0;
             if (!(r.s(ai) && r.u(dv) && dv <= 2 && r.u(p.since_ms) && r.u(p.until_ms) &&
@@ -559,6 +595,10 @@ Status decode_stream(std::string_view bytes, BusState& out, bool allow_items) {
         } else if (tag == "MSG" && allow_items) {
             BusMessage m;
             if (!read_msg_fields(r, m)) return bad("malformed MSG");
+            out.messages.push_back(std::move(m));
+        } else if (tag == "RCPT" && allow_items) {
+            BusMessage m;
+            if (!read_receipt_fields(r, m)) return bad("malformed RCPT");
             out.messages.push_back(std::move(m));
         } else if (tag == "WAKE" && allow_items) {
             ScheduledWake wk;
@@ -620,8 +660,8 @@ Status decode_message(std::string_view bytes, BusMessage& out) {
     auto bad = [&](const std::string& msg) { return Status::Refused("corrupt_store", msg, "restore valid store"); };
     if (!r.header()) return bad("missing or invalid NXBUS header");
     std::string tag;
-    if (!r.next_rec(tag) || tag != "MSG") return bad("expected MSG record");
-    if (!read_msg_fields(r, out)) return bad("malformed MSG");
+    if (!r.next_rec(tag) || (tag != "MSG" && tag != "RCPT")) return bad("expected MSG record");
+    if (tag == "RCPT" ? !read_receipt_fields(r, out) : !read_msg_fields(r, out)) return bad("malformed " + tag);
     if (!r.next_rec(tag) || tag != "END" || !r.eof()) return bad("truncated or trailing bytes in MSG record");
     return Status::Ok();
 }
