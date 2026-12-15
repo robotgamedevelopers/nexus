@@ -132,9 +132,15 @@ def _tokenize(s):
         tokens.append(tok)
     return tokens
 
+def _is_finite_positive(x):
+    if type(x) != "float" and type(x) != "int":
+        return False
+    fx = float(x)
+    return fx > 0.0 and ((fx - fx) == 0.0)
+
 def _ln(x):
     """Bounded Starlark IEEE-float natural logarithm via 2^e normalization + artanh series."""
-    if x <= 0.0:
+    if not _is_finite_positive(x):
         return 0.0
     m = float(x)
     e = 0
@@ -407,3 +413,7 @@ def test_cairn_tool():
     st_ok = cairn_self_talk("2026-12-06: the check: build failed because hash missed; fix: recompute digest.")
     if not st_bad["flagged"] or st_ok["flagged"]:
         fail("self_talk detection mismatch")
+
+    # _ln rejects NaN, Inf, and non-positive values cleanly without returning NaN
+    if _ln(float("nan")) != 0.0 or _ln(float("inf")) != 0.0 or _ln(float("-inf")) != 0.0 or _ln(0.0) != 0.0:
+        fail("_ln must return 0.0 on NaN, Inf, and non-positive inputs")

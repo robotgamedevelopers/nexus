@@ -4,6 +4,10 @@ load("testing.star", "assert_eq", "assert_fails", "assert_true")
 
 VALID_PIN_TYPES = ("str", "int", "bool", "float", "list", "dict")
 
+def _is_finite_float(val):
+    # starlark-rust evaluates NaN == NaN as True, so test trichotomy against 0.0 and (val - val) == 0.0.
+    return (val == 0.0 or val < 0.0 or val > 0.0) and ((val - val) == 0.0)
+
 def _matches_pin_type(val, pin_type):
     t = type(val)
     if pin_type == "str":
@@ -13,7 +17,7 @@ def _matches_pin_type(val, pin_type):
     if pin_type == "bool":
         return t == "bool"
     if pin_type == "float":
-        return t == "float" or t == "int"
+        return t == "int" or (t == "float" and _is_finite_float(val))
     if pin_type == "list":
         return t == "list"
     if pin_type == "dict":
@@ -25,6 +29,10 @@ def pin_spec(pin_type, value, min = None, max = None, choices = None, immutable 
         fail("invalid pin type: " + repr(pin_type))
     if not _matches_pin_type(value, pin_type):
         fail("pin value {} does not match type {}".format(repr(value), pin_type))
+    if min != None and type(min) == "float" and not _is_finite_float(min):
+        fail("pin min must be finite: " + repr(min))
+    if max != None and type(max) == "float" and not _is_finite_float(max):
+        fail("pin max must be finite: " + repr(max))
     if min != None and value < min:
         fail("pin value {} below min {}".format(repr(value), repr(min)))
     if max != None and value > max:
@@ -67,3 +75,10 @@ def test_pin_declarations():
     assert_fails(validate_pin_value(p, 5), "below min")
     assert_fails(validate_pin_value(PINS["s1.trace_format"], "xml"), "not in choices")
     assert_fails(lambda: pin_spec("int", "wrong"), "does not match")
+    fp = pin_spec("float", 1.5, min = 0.0, max = 10.0)
+    assert_true(validate_pin_value(fp, 2.5)["ok"])
+    assert_fails(validate_pin_value(fp, float("nan")), "expected float")
+    assert_fails(validate_pin_value(fp, float("inf")), "expected float")
+    assert_fails(validate_pin_value(fp, float("-inf")), "expected float")
+    assert_fails(lambda: pin_spec("float", float("nan"), min = 0.0, max = 10.0), "does not match")
+    assert_fails(lambda: pin_spec("float", float("inf"), min = 0.0, max = 10.0), "does not match")
