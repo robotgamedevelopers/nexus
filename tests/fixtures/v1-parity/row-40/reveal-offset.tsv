@@ -1,0 +1,7 @@
+case	previous_scroll	span_left	span_right	lane_width	offset
+visible_stays	0	104	200	500	0
+off_right_scrolls	0	1768	1864	300	1564
+off_left_scrolls	1500	0	96	300	0
+resize_shrinks_lane	1240	1768	1864	220	1644
+pill_wider_than_lane	0	832	1000	100	832
+already_scrolled_ok	900	1000	1096	300	900
