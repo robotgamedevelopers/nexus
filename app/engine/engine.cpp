@@ -664,6 +664,88 @@ std::string mint_driver_credential() {
     return out;
 }
 
+using DriverBinaries = std::map<std::string, std::string>;
+
+Status load_driver_binaries(const std::string& state_dir, DriverBinaries& binaries) {
+    const std::string path = state_dir + "/nexus-config/driver-launch.json";
+    bool present = false;
+    std::string text;
+    if (const auto read = read_roster_file(path, present, text); !read.ok()) return read;
+    if (!present) return Status{};
+
+    migration::JsonValue doc;
+    const auto parsed = migration::parse_json(text, doc, true);
+    const auto* version = doc.find("version");
+    const auto* entries = doc.find("binaries");
+    if (!parsed.ok() || !doc.is_object() || doc.obj.size() != 2 || !version || !version->is_int() ||
+        version->i != 1 || !entries || !entries->is_object()) {
+        return Status{Code::invalid, 0, "driver-launch.json requires version 1 and a binaries object"};
+    }
+    for (const auto& [provider, value] : entries->obj) {
+        const auto harness = drivers::parse_harness(provider);
+        if (!harness || *harness == drivers::Harness::Mock)
+            return Status{Code::invalid, 0, "driver-launch.json contains an unsupported driver provider"};
+        if (!value.is_string() || value.s.find('\0') != std::string::npos ||
+            !std::filesystem::path(value.s).is_absolute() || value.s == "/") {
+            return Status{Code::invalid, 0, "driver-launch.json requires an absolute executable path for " + provider};
+        }
+        binaries.emplace(provider, value.s);
+    }
+    return Status{};
+}
+
+Status provision_primary_drivers(const ConfiguredRoster& roster, const DriverBinaries& binaries,
+                                 const std::string& state_dir, const bus::BusState& bus_state,
+                                 drivers::DriverSessionManager& manager) {
+    if (binaries.empty() || roster.ais.empty()) return Status{};
+    if (bus_state.server_guid.empty()) return Status{Code::os, 0, "driver launch could not read the bus registry"};
+
+    std::error_code error;
+    const auto root = std::filesystem::absolute(state_dir, error);
+    if (error) return Status{Code::os, error.value(), "could not resolve the server state directory"};
+    std::map<std::string, std::uint64_t> primary;
+    for (const auto& endpoint : bus_state.sessions) {
+        if (endpoint.archived || endpoint.instance != "local") continue;
+        const auto continuing = bus_state.continuing_sessions.find(endpoint.ai_uid);
+        if (continuing != bus_state.continuing_sessions.end() && continuing->second == endpoint.id)
+            primary.emplace(endpoint.ai_name, endpoint.id);
+    }
+    for (std::size_t i = 0; i < roster.ais.size(); ++i) {
+        const std::string& ai = roster.ais[i];
+        const auto binary = binaries.find(roster.account_providers[i]);
+        const auto session = primary.find(ai);
+        if (binary == binaries.end() || session == primary.end()) continue;
+        const auto harness = drivers::parse_harness(binary->first);
+        if (!harness) return Status{Code::invalid, 0, "driver launch provider no longer has a harness"};
+
+        drivers::SessionConfig config;
+        config.session_id = std::to_string(session->second);
+        config.ai_name = ai;
+        config.harness = *harness;
+        config.account = roster.accounts[i];
+        config.binary = binary->second;
+        config.account_home = (root / "accounts" / config.account).string();
+        config.project_dir = (root / "work" / ai).string();
+        if (const auto* existing = manager.session(config.session_id)) {
+            if (existing->config.ai_name != ai || existing->config.account != config.account ||
+                existing->config.harness != config.harness) {
+                return Status{Code::invalid, 0, "stored primary driver disagrees with the configured AI or account for " + ai};
+            }
+            if (!existing->config.binary.empty()) continue;
+            // Complete launch settings for an existing, matching placeholder while keeping its history.
+            auto completed = existing->config;
+            completed.binary = std::move(config.binary);
+            if (completed.account_home.empty()) completed.account_home = std::move(config.account_home);
+            if (completed.project_dir.empty()) completed.project_dir = std::move(config.project_dir);
+            config = std::move(completed);
+        }
+        if (const auto created = manager.create_or_update_session(config); !created.is_ok()) {
+            return Status{Code::os, 0, "could not provision the primary driver for " + ai + ": " + created.message()};
+        }
+    }
+    return Status{};
+}
+
 bool roster_name_unsafe(const std::string& name) {
     return name.empty() || name.find('/') != std::string::npos || name.find('\\') != std::string::npos ||
            name.find("..") != std::string::npos;
@@ -781,12 +863,16 @@ Status fill_roster_from_config(const std::string& state_dir, ConfiguredRoster& o
     out.ais.reserve(reg.ais.size());
     out.is_admin.reserve(reg.ais.size());
     out.accounts.reserve(reg.ais.size());
+    out.account_providers.reserve(reg.ais.size());
     for (std::size_t i = 0; i < reg.ais.size(); ++i) {
         const bool admin = explicit_admin[i] == 1;
         out.ais.push_back(reg.ais[i].name);
         out.is_admin.push_back(admin);
         std::string acc = reg.ais[i].preferred;
         if (acc.empty() && !reg.ais[i].accounts.empty()) acc = reg.ais[i].accounts.front();
+        const auto account = std::find_if(reg.accounts.begin(), reg.accounts.end(),
+                                          [&](const auto& entry) { return entry.name == acc; });
+        out.account_providers.push_back(account == reg.accounts.end() ? "" : account->provider);
         out.accounts.push_back(std::move(acc));
         if (admin && out.admin_name.empty()) out.admin_name = reg.ais[i].name;
     }
@@ -1138,12 +1224,14 @@ Status UnifiedServerEngine::open(bool is_restart_recovery) {
     }
     ConfiguredRoster loaded;
     if (Status rs = load_configured_roster(cfg_.state_dir, loaded); !rs.ok()) return rs;
+    DriverBinaries binaries;
+    if (Status parsed = load_driver_binaries(cfg_.state_dir, binaries); !parsed.ok()) return parsed;
     roster_owner_ = std::move(loaded.owner);
     roster_org_ = std::move(loaded.workspace_org);
     roster_admin_ = std::move(loaded.admin_name);
-    roster_ais_ = std::move(loaded.ais);
+    roster_ais_ = loaded.ais;
     roster_is_admin_ = std::move(loaded.is_admin);
-    roster_accounts_ = std::move(loaded.accounts);
+    roster_accounts_ = loaded.accounts;
     std::error_code ec;
     std::filesystem::create_directories(cfg_.state_dir + "/store", ec);
     std::filesystem::create_directories(cfg_.state_dir + "/vault", ec);
@@ -1427,6 +1515,12 @@ Status UnifiedServerEngine::open(bool is_restart_recovery) {
     // valid_ai_token refuse it): say so, one line per AI, rather than fail quietly. The refusal itself stands.
     for (const std::string& line : bus::refused_stored_ai_names(bus_->snapshot())) {
         std::fprintf(stderr, "%s\n", line.c_str());
+    }
+
+    if (!binaries.empty()) {
+        if (const auto provisioned = provision_primary_drivers(loaded, binaries, cfg_.state_dir,
+                                                                 bus_->snapshot(), *drivers_);
+            !provisioned.ok()) return provisioned;
     }
 
     // Deliver any pending ended-work notices (e.g., jobs marked lost during restart recovery)

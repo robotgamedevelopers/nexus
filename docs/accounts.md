@@ -209,6 +209,24 @@ driver refuses to start in one line naming the file and the fix, and makes no di
 they were, under the wall, and a session from before does not resume. Editing `accounts.json` and `ais.json` stays open to
 the AI: they hold no secret.
 
+### Native v2 driver launch
+
+The native v2 server can seed the primary session for a configured AI using
+`nexus-config/driver-launch.json` in its server state directory. The operator
+supplies absolute paths to installed vendor executables. For example:
+
+```json
+{"version":1,"binaries":{"claude":"/opt/bin/claude","codex":"/opt/bin/codex"}}
+```
+
+The server selects the executable by the provider of the AI's default account.
+It uses the account's existing home at `accounts/<account>/` and gives a fresh
+session the server's `work/<ai>/` directory. The driver starts on the first
+prompt. The provider account must be enrolled in its native server account
+home. An existing configured driver keeps its launch settings and history. An
+AI whose provider has no configured executable needs a launch entry or an
+existing driver.
+
 ## accounts.json
 
 ```json

@@ -108,6 +108,7 @@ struct ConfiguredRoster {
     std::vector<std::string> ais;
     std::vector<bool> is_admin;
     std::vector<std::string> accounts;
+    std::vector<std::string> account_providers;
     std::string admin_name;
 };
 
