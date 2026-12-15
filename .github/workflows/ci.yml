@@ -418,6 +418,14 @@ jobs:
       CC: clang
       CXX: clang++
     steps:
+      # The time the tier_pr tests must end by (their step's --stop-time, below): 105 s after the job's first step, so a
+      # test still running then is cut by ctest and reported by name as a Timeout, inside the job's 2 minutes, with
+      # every other test's result kept. Without it a test that hangs (its own TIMEOUT is longer than the job) runs until
+      # the CI rule cancels the whole job, and the run says only that it was cancelled: amd-1-1 and amd-1-2 did so four
+      # times in a row on 2026-12-14 and 12-15 (link_e2e_install_swap and link_e2e_swap_keeps_work hung there, main's
+      # pull requests and v2's alike, jobs 151811069777, 151860448824, 152577916694, 152600208184).
+      - name: The tests' deadline
+        run: echo "NEXUS_TESTS_STOP=$(( $(date +%s) + 105 ))" >> "$GITHUB_ENV"
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
@@ -506,9 +514,12 @@ jobs:
       - name: ssh localhost, through this job's own sshd
         run: bash .github/ssh-localhost.sh "$RUNNER_TEMP/ssh-localhost"
       # The fast unit tests and each feature's happy path that builds here (tests/tiers.txt), the link's too
-      # (link_e2e_loopback, link_e2e_signin).
+      # (link_e2e_loopback, link_e2e_signin). Every test ends by the deadline above (ctest --stop-time: a test still
+      # running then is a named Timeout).
       - name: The tier_pr tests
-        run: bash .github/ctest.sh --test-dir "$NEXUS_BUILD" -L '^tier_pr$' -j "$TEST_JOBS" --output-on-failure
+        run: |
+          bash .github/ctest.sh --test-dir "$NEXUS_BUILD" -L '^tier_pr$' -j "$TEST_JOBS" --output-on-failure \
+            --stop-time "$(date -d "@$NEXUS_TESTS_STOP" +%H:%M:%S)"
       - name: Stop this job's sshd
         if: always()
         run: bash .github/ssh-localhost.sh --stop "$RUNNER_TEMP/ssh-localhost"
@@ -829,6 +840,39 @@ jobs:
             echo "::error::the generated code differs from what schema at the pin makes of the schema files: run cmake -P cmake/schema.cmake (or build the target schema_generate) and commit schema/gen, and tests/wire/next/gen"
             exit 1
           fi
+      # v2's core (core/CMakeLists.txt "Generated schema tables") compiles core/gen, checked in, which nothing else
+      # regenerates: the same compiler at the same pin makes it of core/schema's three units (Link.schema; interface/,
+      # package nexuscore; record/, package nexuscorerecord), each checked first. Any difference fails here, a file
+      # core/gen holds that no unit makes too; first a planted copy of core/gen, one byte changed, must be refused.
+      - name: core/gen is what the pin makes of core/schema
+        shell: bash
+        run: |
+          set -euo pipefail
+          pin=$(sed -n 's/^set(NEXUS_SCHEMA_COMMIT \([0-9a-f]\{40\}\))$/\1/p' cmake/schema.cmake)
+          compiler="$HOME/.cache/nexus-ci/$RUNNER_NAME/schema/$pin/schema"
+          [ -n "$pin" ] && [ -x "$compiler" ] || { echo "::error::no schema compiler at the pin '$pin' ($compiler)"; exit 1; }
+          made="$RUNNER_TEMP/core-gen"
+          rm -rf "$made" "$made.units"
+          mkdir -p "$made"
+          for unit in core/schema core/schema/interface core/schema/record; do
+            "$compiler" check "$unit"
+            "$compiler" generate --lang cpp --out "$made.units/$unit" "$unit"
+            cp "$made.units/$unit"/* "$made/"
+          done
+          planted="$RUNNER_TEMP/core-gen-planted"
+          rm -rf "$planted"
+          cp -R core/gen "$planted"
+          printf ' ' >> "$planted/CoreTable.h"
+          if diff -rq "$made" "$planted" > /dev/null; then
+            echo "::error::the comparison passed a core/gen with a byte planted in it"
+            exit 1
+          fi
+          echo "the comparison refused the planted core/gen, as it should"
+          if ! diff -r "$made" core/gen; then
+            echo "::error::core/gen differs from what schema at the pin makes of core/schema: regenerate it with schema generate --lang cpp of core/schema, core/schema/interface and core/schema/record into core/gen, and commit it"
+            exit 1
+          fi
+          echo "core/gen is what schema ${pin:0:12} makes of core/schema"
 
   # The Tailscale shim built alone on macOS and Linux, with its unit tests (.github/workflows/tailscale.yml, which says
   # how its caches are kept so that only a pin change is cold; its functional tests and Windows, tailscale-windows.yml,
