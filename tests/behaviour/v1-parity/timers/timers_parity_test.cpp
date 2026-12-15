@@ -232,7 +232,9 @@ public:
         caller.session_id = "tab-ada-1";
         JsonValue doc;
         std::string why;
-        (void)parse_json(mcp_.handle_json(caller, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}"), doc, why);
+        // Each request its own id: the server refuses an id it has seen in a session (a replay).
+        const std::string rpc = "{\"jsonrpc\":\"2.0\",\"id\":" + std::to_string(++rpc_id_) + ",\"method\":\"tools/list\"}";
+        (void)parse_json(mcp_.handle_json(caller, rpc), doc, why);
         return doc;
     }
 
@@ -318,7 +320,7 @@ void run_call(World& world, const JsonValue& step, Vars& vars, const std::string
     const JsonValue* expect = step.find("expect");
     JsonValue args;
     if (!c || !expect || !c->find("args") || !fill_args(*c->find("args"), vars, i, args)) {
-        check(false, where, "malformed step, or an id it names was never given");
+        check(false, where, "not run: an id it names was never given (an earlier send failed), or the step is malformed");
         return;
     }
     std::int64_t body_fill = 0;
