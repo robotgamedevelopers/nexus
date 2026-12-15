@@ -218,6 +218,45 @@ void audit_append_and_file_persistence() {
     CHECK(static_cast<bool>(std::getline(in, line1)));
     CHECK(static_cast<bool>(std::getline(in, line2)));
     CHECK(line1.find("job_spawn") != std::string::npos && line2.find("reserve_acquire") != std::string::npos);
+#if !defined(_WIN32)
+    struct stat ast {};
+    CHECK(::lstat(log_path.c_str(), &ast) == 0 && (ast.st_mode & 0777) == 0600);
+    // Loosened permissions (0644) are tightened back to 0600 on append.
+    CHECK(::chmod(log_path.c_str(), 0644) == 0);
+    CHECK_OK(audit.record(AuditKind::job_exit, "emma", "job-1", "ok", "rc=0"));
+    CHECK(::lstat(log_path.c_str(), &ast) == 0 && (ast.st_mode & 0777) == 0600);
+
+    // Symlink target MUST be refused at open and append.
+    const std::string link_path = "work/audit-link.log";
+    CHECK(::symlink("audit.log", link_path.c_str()) == 0);
+    FileAuditSink sym_sink(link_path);
+    CHECK(!sym_sink.load_status().ok());
+    AuditRecord rec3{3, 1700000107, AuditKind::job_spawn, "emma", "job-2", "ok", ""};
+    CHECK_REFUSED(sym_sink.append(rec3), Code::invalid);
+#endif
+    // Crash leaving a truncated trailing line without '\n' recovers with newline separation before next append.
+    const std::string partial_path = "work/audit-partial.log";
+    {
+        std::ofstream pf(partial_path, std::ios::binary);
+        pf << "98\t1700000109\tjob_spawn\temma\tgood\tok\tdone\n"
+           << "99\t1700000110\tpartial";
+    }
+    FileAuditSink partial_sink(partial_path);
+    CHECK_OK(partial_sink.load_status());
+    CHECK(partial_sink.all().size() == 1);
+    AuditRecord next_rec{100, 1700000111, AuditKind::job_exit, "emma", "partial", "ok", "recovered"};
+    CHECK_OK(partial_sink.append(next_rec));
+    CHECK(partial_sink.all().size() == 2);
+    FileAuditSink reopened(partial_path);
+    CHECK(reopened.all().size() == 2 && reopened.all()[0].seq == 98 && reopened.all()[1].seq == 100);
+    {
+        std::ifstream pin(partial_path);
+        std::string p1, p2, p3;
+        CHECK(static_cast<bool>(std::getline(pin, p1)));
+        CHECK(static_cast<bool>(std::getline(pin, p2)));
+        CHECK(static_cast<bool>(std::getline(pin, p3)));
+        CHECK(p1.rfind("98\t", 0) == 0 && p2.rfind("99\t", 0) == 0 && p3.rfind("100\t", 0) == 0);
+    }
 }
 
 void walled_job_runner_and_swap_adoption() {

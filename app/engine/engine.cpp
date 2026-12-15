@@ -7,6 +7,7 @@
 #include "core/window/window.h"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <csignal>
@@ -18,6 +19,7 @@
 #include <thread>
 
 #if !defined(_WIN32)
+#include <fcntl.h>
 #include <sys/stat.h>
 #include <signal.h>
 #include <unistd.h>
@@ -32,6 +34,117 @@ namespace {
 using core::platform::Code;
 using core::platform::Handle;
 using core::platform::Status;
+
+std::string trim_trailing_slashes(std::string_view p) {
+    while (p.size() > 1 && p.back() == '/') p.remove_suffix(1);
+    return std::string(p);
+}
+
+#if !defined(_WIN32)
+int open_eintr(const char* path, int flags, mode_t mode = 0) {
+    for (;;) {
+        const int fd = (flags & O_CREAT) != 0 ? ::open(path, flags, mode) : ::open(path, flags);
+        if (fd >= 0 || errno != EINTR) return fd;
+    }
+}
+
+int openat_eintr(int dirfd, const char* name, int flags) {
+    for (;;) {
+        const int fd = ::openat(dirfd, name, flags);
+        if (fd >= 0 || errno != EINTR) return fd;
+    }
+}
+
+Status check_dir_fd_owner_only(int fd, const std::string& path) {
+    struct stat st {};
+    if (::fstat(fd, &st) != 0) {
+        const int err = errno;
+        return Status{Code::os, err, path + ": fstat: " + std::strerror(err)};
+    }
+    if (!S_ISDIR(st.st_mode)) {
+        return Status{Code::exists, 0, path + ": not a directory"};
+    }
+    if (st.st_uid != ::geteuid()) {
+        return Status{Code::invalid, 0, path + ": directory not owned by current user"};
+    }
+    if ((st.st_mode & 077) != 0) {
+        if (::fchmod(fd, 0700) != 0) {
+            const int err = errno;
+            return Status{Code::os, err, path + ": fchmod 0700: " + std::strerror(err)};
+        }
+    }
+    return Status{};
+}
+
+Status ensure_private_dir(const std::string& raw_path, int* out_fd = nullptr) {
+    if (out_fd != nullptr) *out_fd = -1;
+    if (raw_path.empty() || raw_path.find('\0') != std::string::npos) {
+        return Status{Code::invalid, 0, "invalid directory path"};
+    }
+    const std::string path = trim_trailing_slashes(raw_path);
+    if (::mkdir(path.c_str(), 0700) != 0) {
+        const int err = errno;
+        if (err == ENOENT) {
+            const std::filesystem::path parent = std::filesystem::path(path).parent_path();
+            if (!parent.empty() && parent.string() != path) {
+                Status ps = ensure_private_dir(parent.string(), nullptr);
+                if (!ps.ok()) return ps;
+                if (::mkdir(path.c_str(), 0700) != 0 && errno != EEXIST) {
+                    const int err2 = errno;
+                    return Status{Code::os, err2, path + ": mkdir: " + std::strerror(err2)};
+                }
+            } else {
+                return Status{Code::os, err, path + ": mkdir: " + std::strerror(err)};
+            }
+        } else if (err != EEXIST) {
+            return Status{Code::os, err, path + ": mkdir: " + std::strerror(err)};
+        }
+    }
+    const int fd = open_eintr(path.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0) {
+        const int err = errno;
+        if (err == ELOOP || err == ENOTDIR) {
+            return Status{Code::invalid, err, path + ": refusing symbolic link or non-directory"};
+        }
+        return Status{Code::os, err, path + ": open: " + std::strerror(err)};
+    }
+    Handle guard(fd);
+    if (Status cs = check_dir_fd_owner_only(fd, path); !cs.ok()) return cs;
+    if (out_fd != nullptr) *out_fd = static_cast<int>(guard.release());
+    return Status{};
+}
+
+Status ensure_private_subdir(int parent_fd, const std::string& parent_path, const char* name, int* out_fd = nullptr) {
+    if (out_fd != nullptr) *out_fd = -1;
+    const std::string full = trim_trailing_slashes(parent_path) + "/" + name;
+    if (::mkdirat(parent_fd, name, 0700) != 0 && errno != EEXIST) {
+        const int err = errno;
+        return Status{Code::os, err, full + ": mkdirat: " + std::strerror(err)};
+    }
+    const int fd = openat_eintr(parent_fd, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0) {
+        const int err = errno;
+        if (err == ELOOP || err == ENOTDIR) {
+            return Status{Code::invalid, err, full + ": refusing symbolic link or non-directory"};
+        }
+        return Status{Code::os, err, full + ": openat: " + std::strerror(err)};
+    }
+    Handle guard(fd);
+    if (Status cs = check_dir_fd_owner_only(fd, full); !cs.ok()) return cs;
+    if (out_fd != nullptr) *out_fd = static_cast<int>(guard.release());
+    return Status{};
+}
+#else
+Status ensure_private_dir(const std::string& raw_path) {
+    if (raw_path.empty() || raw_path.find('\0') != std::string::npos) {
+        return Status{Code::invalid, 0, "invalid directory path"};
+    }
+    std::error_code ec;
+    std::filesystem::create_directories(trim_trailing_slashes(raw_path), ec);
+    if (ec) return Status{Code::os, ec.value(), raw_path + ": " + ec.message()};
+    return Status{};
+}
+#endif
 
 class EngineJobsClock final : public jobs::Clock {
 public:
@@ -757,11 +870,25 @@ Status UnifiedServerEngine::open(bool is_restart_recovery) {
     if (cfg_.state_dir.empty()) {
         return Status{Code::invalid, 0, "UnifiedServerEngine: empty state_dir"};
     }
-    std::error_code ec;
-    std::filesystem::create_directories(cfg_.state_dir + "/store", ec);
-    std::filesystem::create_directories(cfg_.state_dir + "/vault", ec);
-    std::filesystem::create_directories(cfg_.state_dir + "/work/emma", ec);
-    std::filesystem::create_directories(cfg_.state_dir + "/tmp", ec);
+#if !defined(_WIN32)
+    {
+        int raw_state_fd = -1;
+        if (Status ds = ensure_private_dir(cfg_.state_dir, &raw_state_fd); !ds.ok()) return ds;
+        Handle state_guard(raw_state_fd);
+        for (const char* sub : {"store", "vault", "tmp"}) {
+            if (Status ds = ensure_private_subdir(raw_state_fd, cfg_.state_dir, sub); !ds.ok()) return ds;
+        }
+        int raw_work_fd = -1;
+        if (Status ds = ensure_private_subdir(raw_state_fd, cfg_.state_dir, "work", &raw_work_fd); !ds.ok()) return ds;
+        Handle work_guard(raw_work_fd);
+        if (Status ds = ensure_private_subdir(raw_work_fd, cfg_.state_dir + "/work", "emma"); !ds.ok()) return ds;
+    }
+#else
+    for (const std::string& d : {cfg_.state_dir + "/store", cfg_.state_dir + "/vault",
+                                 cfg_.state_dir + "/work/emma", cfg_.state_dir + "/tmp"}) {
+        if (Status ds = ensure_private_dir(d); !ds.ok()) return ds;
+    }
+#endif
 
     // A2: Durable Transactional Store
     fs_ = store::make_os_fs();
@@ -856,6 +983,9 @@ Status UnifiedServerEngine::open(bool is_restart_recovery) {
     if (Status bs = held_mgr_->begin_app(held_ep); !bs.ok()) return bs;
     jobs_clock_ = std::make_unique<EngineJobsClock>();
     jobs_audit_sink_ = std::make_unique<jobs::FileAuditSink>(cfg_.state_dir + "/jobs_audit.tsv");
+    if (!jobs_audit_sink_->load_status().ok()) {
+        return jobs_audit_sink_->load_status();
+    }
     jobs_audit_ = std::make_unique<jobs::AuditLog>(*jobs_clock_, jobs_audit_sink_.get());
     jobs_audit_->set_scrubber([r = shared_redactor_.get()](std::string_view sv) { return r->scrub(sv); });
     for (const auto& bad : bad_seat_reasons) {
@@ -1037,11 +1167,16 @@ Status UnifiedServerEngine::open(bool is_restart_recovery) {
     if (!cfg_.state_dir.empty()) {
         const std::string broker_dir = cfg_.state_dir + "/broker";
         const std::string gh_empty = broker_dir + "/gh-empty";
-        std::error_code ec;
-        std::filesystem::create_directories(gh_empty, ec);
 #if !defined(_WIN32)
-        (void)::chmod(broker_dir.c_str(), 0700);
-        (void)::chmod(gh_empty.c_str(), 0700);
+        int raw_state_fd = -1;
+        if (Status ds = ensure_private_dir(cfg_.state_dir, &raw_state_fd); !ds.ok()) return ds;
+        Handle state_guard(raw_state_fd);
+        int raw_broker_fd = -1;
+        if (Status ds = ensure_private_subdir(raw_state_fd, cfg_.state_dir, "broker", &raw_broker_fd); !ds.ok()) return ds;
+        Handle broker_guard(raw_broker_fd);
+        if (Status ds = ensure_private_subdir(raw_broker_fd, broker_dir, "gh-empty"); !ds.ok()) return ds;
+#else
+        if (Status ds = ensure_private_dir(gh_empty); !ds.ok()) return ds;
 #endif
         bcfg.directory.github_config_dir = gh_empty;
         bcfg.directory.known_hosts_path = broker_dir + "/known_hosts";
@@ -2265,9 +2400,15 @@ const NexusAppManifest* unified_engine_manifest() noexcept {
 
 Status resolve_state_dir(const std::string& given, const char* env_dir, const char* app_root, std::string& out) {
     namespace fs = std::filesystem;
+    // Copy `given` before clearing `out` so callers passing `out` as both `given` and `out` do not lose it.
+    const std::string given_copy = given;
+    out.clear();
+    if (given_copy.find('\0') != std::string::npos) {
+        return Status{Code::invalid, 0, "--state-dir contains a NUL byte"};
+    }
     // Under core the state lives beside core's home: NEXUS_APP_ROOT is <root>/core and the store <root>/store, where
     // the cutover put it (~/.nexus/core -> ~/.nexus). No throwaway store: with no state dir, refuse.
-    fs::path p(given);
+    fs::path p(given_copy);
     std::string from = "--state-dir";
     if (p.empty() && env_dir && *env_dir) p = env_dir, from = "NEXUS_ENGINE_STATE_DIR";
     if (p.empty() && app_root && *app_root) p = fs::path(app_root) / "..", from = "the parent of NEXUS_APP_ROOT";
@@ -2461,21 +2602,141 @@ Status check_link_bind_address(const std::string& host) {
 
 namespace {
 
-// A file holding a key is the owner's alone: refused if group or others may read or write it.
-Status check_owner_only(const std::string& path) {
+// Atomically opens with O_NOFOLLOW + fstat check (S_ISREG, st_uid == geteuid(), 0600) before reading bytes so mode/uid
+// and symlink checks apply to the exact open inode rather than racing against path resolution.
+Status read_owner_only_file(const std::string& path, std::size_t limit, std::string& out, bool& not_found,
+                            const char* mode_hint) {
+    out.clear();
+    not_found = false;
+    if (path.empty() || path.find('\0') != std::string::npos) {
+        return Status{Code::invalid, 0, path + ": invalid file path"};
+    }
 #if !defined(_WIN32)
+    const int fd = open_eintr(path.c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+    if (fd < 0) {
+        const int err = errno;
+        if (err == ENOENT) {
+            not_found = true;
+            return Status{Code::not_found, err, path + ": " + std::strerror(err)};
+        }
+        if (err == ELOOP) {
+            return Status{Code::invalid, err, path + ": refusing symbolic link"};
+        }
+        return Status{Code::os, err, path + ": " + std::strerror(err)};
+    }
+    Handle file(fd);
     struct stat st {};
-    if (::stat(path.c_str(), &st) != 0) return Status{Code::not_found, errno, path + ": " + std::strerror(errno)};
+    if (::fstat(fd, &st) != 0) {
+        const int err = errno;
+        return Status{Code::os, err, path + ": fstat: " + std::strerror(err)};
+    }
+    if (!S_ISREG(st.st_mode)) {
+        return Status{Code::invalid, 0, path + ": not a regular file"};
+    }
+    if (st.st_uid != ::geteuid()) {
+        return Status{Code::invalid, 0, path + ": not owned by current user"};
+    }
     if ((st.st_mode & 077) != 0) {
         char mode[8];
         std::snprintf(mode, sizeof mode, "%03o", static_cast<unsigned>(st.st_mode & 0777));
-        return Status{Code::invalid, 0, path + " holds a link key, so it is the owner's alone (0600); it is " + mode +
-                                            ": chmod 600 it"};
+        return Status{Code::invalid, 0, path + " " + mode_hint + "; it is " + mode + ": chmod 600 it"};
     }
-#else
-    (void)path;
-#endif
+    std::string bytes;
+    char buffer[4096];
+    for (;;) {
+        const ssize_t n = ::read(fd, buffer, sizeof buffer);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            const int err = errno;
+            core::link::secure_zero(buffer, sizeof buffer);
+            if (!bytes.empty()) core::link::secure_zero(bytes.data(), bytes.size());
+            return Status{Code::os, err, path + ": read: " + std::strerror(err)};
+        }
+        if (n == 0) break;
+        if (static_cast<std::size_t>(n) > limit - bytes.size()) {
+            core::link::secure_zero(buffer, sizeof buffer);
+            if (!bytes.empty()) core::link::secure_zero(bytes.data(), bytes.size());
+            return Status{Code::too_long, 0, path + ": larger than " + std::to_string(limit) + " bytes"};
+        }
+        bytes.append(buffer, static_cast<std::size_t>(n));
+    }
+    core::link::secure_zero(buffer, sizeof buffer);
+    out = std::move(bytes);
     return Status{};
+#else
+    (void)mode_hint;
+    const Status rs = core::platform::read_file(path, limit, out);
+    if (rs.code == Code::not_found) not_found = true;
+    return rs;
+#endif
+}
+
+// Writes to an exclusive 0600 temp file and links into place without overwriting an existing target or following symlinks.
+Status create_owner_only_exclusive(const std::string& path, const std::uint8_t* data, std::size_t len) {
+    if (path.empty() || path.find('\0') != std::string::npos) {
+        return Status{Code::invalid, 0, path + ": invalid file path"};
+    }
+#if !defined(_WIN32)
+    static std::atomic<unsigned long> temp_seq{0};
+    const std::string temp = path + ".tmp." + std::to_string(static_cast<unsigned long>(::getpid())) + "." +
+                             std::to_string(++temp_seq);
+    const int fd = open_eintr(temp.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+    if (fd < 0) {
+        const int err = errno;
+        return Status{Code::os, err, temp + ": open: " + std::strerror(err)};
+    }
+    std::size_t written = 0;
+    while (written < len) {
+        const ssize_t n = ::write(fd, data + written, len - written);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            const int err = errno;
+            ::close(fd);
+            ::unlink(temp.c_str());
+            return Status{Code::os, err, temp + ": write: " + std::strerror(err)};
+        }
+        if (n == 0) {
+            ::close(fd);
+            ::unlink(temp.c_str());
+            return Status{Code::os, 0, temp + ": short write"};
+        }
+        written += static_cast<std::size_t>(n);
+    }
+    while (::fsync(fd) != 0) {
+        if (errno == EINTR) continue;
+        const int err = errno;
+        ::close(fd);
+        ::unlink(temp.c_str());
+        return Status{Code::os, err, temp + ": fsync: " + std::strerror(err)};
+    }
+    if (::close(fd) != 0 && errno != EINTR) {
+        const int err = errno;
+        ::unlink(temp.c_str());
+        return Status{Code::os, err, temp + ": close: " + std::strerror(err)};
+    }
+    if (::link(temp.c_str(), path.c_str()) != 0) {
+        const int err = errno;
+        ::unlink(temp.c_str());
+        if (err == EEXIST) {
+            return Status{Code::exists, err, path + ": already exists"};
+        }
+        if (err == ELOOP) {
+            return Status{Code::invalid, err, path + ": refusing symbolic link"};
+        }
+        return Status{Code::os, err, path + ": link: " + std::strerror(err)};
+    }
+    (void)::unlink(temp.c_str());
+    const std::filesystem::path parent = std::filesystem::path(path).parent_path();
+    const std::string pdir = parent.empty() ? std::string(".") : parent.string();
+    const int dfd = open_eintr(pdir.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (dfd >= 0) {
+        (void)::fsync(dfd);
+        (void)::close(dfd);
+    }
+    return Status{};
+#else
+    return core::platform::durable_replace(path, data, len);
+#endif
 }
 
 }  // namespace
@@ -2484,22 +2745,27 @@ Status load_or_create_link_key(const std::string& path, std::vector<std::uint8_t
     out.clear();
     if (created != nullptr) *created = false;
     std::string bytes;
-    const Status rs = core::platform::read_file(path, 64, bytes);
-    if (rs.code == Code::not_found) {
+    bool not_found = false;
+    Status rs = read_owner_only_file(path, 64, bytes, not_found,
+                                     "holds a link key, so it is the owner's alone (0600)");
+    if (not_found) {
         std::vector<std::uint8_t> key(core::link::kAes256KeyBytes);
         if (Status gs = core::platform::random_bytes(key.data(), key.size()); !gs.ok()) return gs;
-        if (Status ws = core::platform::durable_replace(path, key.data(), key.size()); !ws.ok()) {
-            core::link::secure_zero(key.data(), key.size());
-            return ws;
+        const Status ws = create_owner_only_exclusive(path, key.data(), key.size());
+        if (ws.ok()) {
+            out = std::move(key);
+            if (created != nullptr) *created = true;
+            return Status{};
         }
-        out = std::move(key);
-        if (created != nullptr) *created = true;
-        return Status{};
+        core::link::secure_zero(key.data(), key.size());
+        if (ws.code != Code::exists) return ws;
+        not_found = false;
+        rs = read_owner_only_file(path, 64, bytes, not_found,
+                                  "holds a link key, so it is the owner's alone (0600)");
     }
-    if (!rs.ok()) return rs;
-    if (Status ps = check_owner_only(path); !ps.ok()) {
-        core::link::secure_zero(bytes.data(), bytes.size());
-        return ps;
+    if (!rs.ok()) {
+        if (!bytes.empty()) core::link::secure_zero(bytes.data(), bytes.size());
+        return rs;
     }
     if (bytes.size() != core::link::kAes256KeyBytes) {
         core::link::secure_zero(bytes.data(), bytes.size());
@@ -2538,14 +2804,15 @@ Status open_client_epoch_store(const std::string& state_dir, const std::vector<s
 Status read_connect_file(const std::string& path, core::link::ConnectInfo& out) {
     out = core::link::ConnectInfo{};
     std::string text;
-    if (Status rs = core::platform::read_file(path, 4096, text); !rs.ok()) return rs;
-    Status result = check_owner_only(path);
+    bool not_found = false;
+    Status result = read_owner_only_file(path, 4096, text, not_found,
+                                         "holds a link connect secret, so it is the owner's alone (0600)");
     if (result.ok()) {
         if (const auto ps = core::link::parse_connect(text, out); !ps.ok()) {
             result = Status{Code::invalid, 0, path + ": " + ps.what};
         }
     }
-    core::link::secure_zero(text.data(), text.size());
+    if (!text.empty()) core::link::secure_zero(text.data(), text.size());
     return result;
 }
 
@@ -2676,9 +2943,9 @@ Status run_ssp_client_e2e(
     if (client_cfg.state_dir.empty()) {
         return Status{Code::invalid, 0, "ssp-client: a state directory is required: the link keeps its epochs there"};
     }
-    std::error_code dir_ec;
-    std::filesystem::create_directories(client_cfg.state_dir, dir_ec);
-    if (dir_ec) return Status{Code::os, dir_ec.value(), "ssp-client: " + client_cfg.state_dir + ": " + dir_ec.message()};
+    if (Status ds = ensure_private_dir(client_cfg.state_dir); !ds.ok()) {
+        return Status{ds.code, ds.os_error, "ssp-client: " + ds.what};
+    }
     core::link::FileEpochStore epochs;
     if (const auto es = open_client_epoch_store(client_cfg.state_dir, key, epochs); !es.ok()) {
         return Status{Code::os, 0, "ssp-client epoch store: " + es.what};

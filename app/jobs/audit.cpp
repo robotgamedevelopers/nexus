@@ -1,7 +1,14 @@
 #include "jobs/jobs.h"
 
 #include <chrono>
+#include <cerrno>
+#include <cstring>
 #include <fstream>
+#if !defined(_WIN32)
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
 #include <sstream>
 
 namespace nexus::app::jobs {
@@ -85,12 +92,78 @@ bool audit_kind_from_name(const std::string& name, AuditKind& out) {
 }
 
 FileAuditSink::FileAuditSink(std::string path) : path_(std::move(path)) {
+    if (path_.empty() || path_.find('\0') != std::string::npos) {
+        load_refused_ = true;
+        load_error_ = "audit: invalid audit path";
+        return;
+    }
+    std::string raw;
+#if !defined(_WIN32)
+    int fd = -1;
+    do {
+        fd = ::open(path_.c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+    } while (fd < 0 && errno == EINTR);
+    if (fd < 0) {
+        const int e = errno;
+        if (e == ENOENT) return;
+        load_refused_ = true;
+        load_error_ = "audit: cannot open " + path_ + ": " + std::strerror(e);
+        return;
+    }
+    struct stat st {};
+    if (::fstat(fd, &st) != 0) {
+        const int e = errno;
+        ::close(fd);
+        load_refused_ = true;
+        load_error_ = "audit: fstat failed on " + path_ + ": " + std::strerror(e);
+        return;
+    }
+    if (!S_ISREG(st.st_mode)) {
+        ::close(fd);
+        load_refused_ = true;
+        load_error_ = "audit: not a regular file: " + path_;
+        return;
+    }
+    if (st.st_uid != ::geteuid()) {
+        ::close(fd);
+        load_refused_ = true;
+        load_error_ = "audit: file not owned by current user: " + path_;
+        return;
+    }
+    char buf[8192];
+    for (;;) {
+        const ssize_t n = ::read(fd, buf, sizeof(buf));
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            const int e = errno;
+            ::close(fd);
+            load_refused_ = true;
+            load_error_ = "audit: read failed on " + path_ + ": " + std::strerror(e);
+            return;
+        }
+        if (n == 0) break;
+        raw.append(buf, static_cast<std::size_t>(n));
+    }
+    ::close(fd);
+#else
     std::ifstream in(path_, std::ios::binary);
     if (!in) return;
-    std::string line;
-    while (std::getline(in, line)) {
+    raw.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+#endif
+    if (!raw.empty() && raw.back() != '\n') {
+        had_incomplete_tail_ = true;
+    }
+    std::size_t line_start = 0;
+    while (line_start < raw.size()) {
+        const std::size_t nl = raw.find('\n', line_start);
+        if (nl == std::string::npos) {
+            // Incomplete trailing line (partial write before crash): skip it and separate on next append.
+            break;
+        }
+        std::string line = raw.substr(line_start, nl - line_start);
+        line_start = nl + 1;
         if (line.empty()) continue;
-        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (line.back() == '\r') line.pop_back();
         std::vector<std::string> cols;
         std::size_t pos = 0;
         while (cols.size() < 6) {
@@ -120,16 +193,71 @@ FileAuditSink::FileAuditSink(std::string path) : path_(std::move(path)) {
 }
 
 Status FileAuditSink::append(const AuditRecord& record) {
+    if (load_refused_) {
+        return Status{Code::invalid, 0, load_error_};
+    }
     if (!cache_.empty() && record.seq <= cache_.back().seq) {
         return Status{Code::invalid, 0, "audit: non-monotonic sequence"};
     }
+    std::string line;
+    if (had_incomplete_tail_) line.push_back('\n');
+    line += std::to_string(record.seq) + '\t' + std::to_string(record.timestamp) + '\t' +
+            audit_kind_name(record.kind) + '\t' + sanitize_field(record.actor) + '\t' +
+            sanitize_field(record.subject) + '\t' + sanitize_field(record.outcome) + '\t' +
+            sanitize_field(record.detail) + '\n';
+#if !defined(_WIN32)
+    int fd = -1;
+    do {
+        fd = ::open(path_.c_str(), O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW | O_CLOEXEC, 0600);
+    } while (fd < 0 && errno == EINTR);
+    if (fd < 0) {
+        const int e = errno;
+        return Status{e == ELOOP ? Code::invalid : Code::os, e,
+                      "audit: cannot open " + path_ + ": " + std::strerror(e)};
+    }
+    struct stat st {};
+    if (::fstat(fd, &st) != 0) {
+        const int e = errno;
+        ::close(fd);
+        return Status{Code::os, e, "audit: fstat failed on " + path_ + ": " + std::strerror(e)};
+    }
+    if (!S_ISREG(st.st_mode) || st.st_uid != ::geteuid()) {
+        ::close(fd);
+        return Status{Code::invalid, 0, "audit: unsafe file " + path_};
+    }
+    if ((st.st_mode & 077) != 0) {
+        int rc = 0;
+        while ((rc = ::fchmod(fd, 0600)) != 0 && errno == EINTR) {}
+        if (rc != 0) {
+            const int e = errno;
+            ::close(fd);
+            return Status{Code::os, e, "audit: fchmod 0600 failed on " + path_ + ": " + std::strerror(e)};
+        }
+    }
+    std::size_t done = 0;
+    while (done < line.size()) {
+        const ssize_t w = ::write(fd, line.data() + done, line.size() - done);
+        if (w < 0) {
+            if (errno == EINTR) continue;
+            const int e = errno;
+            ::close(fd);
+            return Status{Code::os, e, "audit: write failed on " + path_ + ": " + std::strerror(e)};
+        }
+        if (w == 0) {
+            ::close(fd);
+            return Status{Code::os, 0, "audit: short write on " + path_};
+        }
+        done += static_cast<std::size_t>(w);
+    }
+    ::close(fd);
+#else
     std::ofstream out(path_, std::ios::app | std::ios::binary);
     if (!out) return Status{Code::os, 0, "audit: cannot open " + path_};
-    out << record.seq << '\t' << record.timestamp << '\t' << audit_kind_name(record.kind) << '\t'
-        << sanitize_field(record.actor) << '\t' << sanitize_field(record.subject) << '\t'
-        << sanitize_field(record.outcome) << '\t' << sanitize_field(record.detail) << '\n';
+    out.write(line.data(), static_cast<std::streamsize>(line.size()));
     out.flush();
     if (!out) return Status{Code::os, 0, "audit: write failed on " + path_};
+#endif
+    had_incomplete_tail_ = false;
     cache_.push_back(record);
     return Status{};
 }
