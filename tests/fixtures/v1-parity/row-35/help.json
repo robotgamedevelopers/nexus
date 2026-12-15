@@ -1,0 +1,13 @@
+{
+  "source": "main 01058c7a policy/rules/client/window.star _COMMAND_HELP (65-104), _REMOVED_COMMANDS (118-119), help-key removal (402-404, PR #1046); tests/policy/window_commands.cpp 135-208",
+  "rows": [
+    {"form": "/model <model> <effort>", "id": "/model", "text": "Switch model", "cite": "window.star:87"},
+    {"form": "/effort <level>", "id": "/effort", "text": "Set effort", "cite": "window.star:88"},
+    {"form": "/account <email>", "id": "/account", "text": "Switch account", "cite": "window.star:92 (PR #973)"},
+    {"form": "/help", "id": "/help", "text": "Show help", "cite": "window.star:98"}
+  ],
+  "absent_ids": ["/select", "/switch", "/login"],
+  "absent_cite": "tests/policy/window_commands.cpp:207-208",
+  "no_help_chords": ["Command+?", "Command+Shift+/", "Command+/"],
+  "no_help_chords_cite": "window.star:402-404; tests/policy/window_commands.cpp:135-152 (no shortcut binds help; Command-? either spelling bound to nothing)"
+}
