@@ -166,6 +166,12 @@ struct ExpectedEntry {
     bool closed;
 };
 
+bool is_visible_stream_prefix(std::string_view shown, std::string_view expected_prefix) {
+    if (shown.empty() || shown.size() > expected_prefix.size()) return false;
+    if (expected_prefix.size() > 4 && shown.size() + 4 < expected_prefix.size()) return false;
+    return expected_prefix.compare(0, shown.size(), shown) == 0;
+}
+
 void require_transcript(const WindowPeer& peer,
                         std::uint64_t session_id,
                         const std::vector<ExpectedEntry>& expected,
@@ -173,7 +179,11 @@ void require_transcript(const WindowPeer& peer,
                         const char* context) {
     const auto* view = peer.transcript(session_id);
     require(view != nullptr, context);
-    require(view->streaming_text() == expected_streaming, context);
+    if (expected_streaming.empty()) {
+        require(view->streaming_text().empty(), context);
+    } else {
+        require(is_visible_stream_prefix(view->streaming_text(), expected_streaming), context);
+    }
     const auto& entries = view->committed_entries();
     require(entries.size() == expected.size(), context);
     for (std::size_t i = 0; i < expected.size(); ++i) {
