@@ -823,6 +823,14 @@ RenderedFrame WindowShell::render_active_frame(std::uint64_t anim_step) {
     if (secret_on_active) {
         renderer_.set_active_modal_id(secret_modal_id_);
     }
+    if (auto banner = active_session_status_banner()) {
+        rendered_diagnostics_ = diagnostics_;
+        const TabState* active = tabs_.find_tab(tabs_.active_tab_id());
+        const std::string title = (active && !active->title.empty()) ? active->title : ("session " + std::to_string(banner->session_id));
+        rendered_diagnostics_.push_back(DiagnosticBannerState{
+            true, 0u, title, std::move(banner->summary), std::move(banner->detail), true});
+        return renderer_.render_frame(active_tree, rendered_diagnostics_.data(), rendered_diagnostics_.size(), lock_, m, anim_step);
+    }
     return renderer_.render_frame(active_tree, diagnostics_.data(), diagnostics_.size(), lock_, m, anim_step);
 }
 
@@ -985,9 +993,91 @@ const sync::SessionMeter* WindowShell::meter_for_session(std::uint64_t session_i
     return it == meters_.end() ? nullptr : &it->second;
 }
 
+SessionStatusBanner format_session_status_banner(const sync::SessionStatusRecord& status) {
+    SessionStatusBanner out;
+    std::uint64_t parsed_sid = 0;
+    if (sync::parse_canonical_session_id(status.session_id, parsed_sid)) {
+        out.session_id = parsed_sid;
+    }
+    if (!status.uncertain_dispatch && !status.has_terminal_error && !status.driver_down &&
+        !status.sign_in_held && !status.credits_out) {
+        return out;
+    }
+
+    out.active = true;
+    auto append_detail = [&](const std::string& part) {
+        if (part.empty()) return;
+        if (!out.detail.empty()) out.detail += " | ";
+        out.detail += part;
+    };
+
+    if (status.uncertain_dispatch) {
+        out.severity = status.driver_down ? SessionStatusSeverity::Error : SessionStatusSeverity::Warning;
+        out.code = status.error_code.empty() ? "dispatch_uncertain" : status.error_code;
+        out.summary = "Prompt delivery unconfirmed — check transcript before retrying";
+        append_detail(status.error_message);
+        if (!status.uncertain_request_id.empty()) {
+            append_detail("request=" + status.uncertain_request_id);
+        }
+        if (status.last_exit_status.has_value()) {
+            append_detail("exit=" + std::to_string(*status.last_exit_status));
+        }
+        return out;
+    }
+
+    if (status.sign_in_held) {
+        out.severity = SessionStatusSeverity::Warning;
+        out.code = status.error_code.empty() ? "sign_in_held" : status.error_code;
+        out.summary = "Sign-in required";
+        append_detail(status.error_message.empty() ? "Driver is held waiting for account sign-in." : status.error_message);
+        return out;
+    }
+
+    if (status.credits_out) {
+        out.severity = SessionStatusSeverity::Warning;
+        out.code = status.error_code.empty() ? "credits_out" : status.error_code;
+        out.summary = "Account out of credits";
+        append_detail(status.error_message.empty() ? "Waiting for account credits reset." : status.error_message);
+        return out;
+    }
+
+    out.severity = SessionStatusSeverity::Error;
+    out.code = status.error_code.empty() ? (status.driver_down ? "driver_down" : "turn_error") : status.error_code;
+    out.summary = status.driver_down ? "Driver stopped" : "Turn failed";
+    if (status.last_exit_status.has_value()) {
+        out.summary += " (exit " + std::to_string(*status.last_exit_status) + ")";
+    }
+    append_detail(status.error_message.empty()
+                      ? (status.driver_down ? "Driver process is not running." : "The last turn ended with an error.")
+                      : status.error_message);
+    return out;
+}
+
 const sync::SessionStatusRecord* WindowShell::session_status_for(std::uint64_t session_id) const noexcept {
     auto it = session_statuses_.find(session_id);
     return it == session_statuses_.end() ? nullptr : &it->second;
+}
+
+std::optional<SessionStatusBanner> WindowShell::session_status_banner_for(std::uint64_t session_id) const {
+    const sync::SessionStatusRecord* st = session_status_for(session_id);
+    if (!st) return std::nullopt;
+    SessionStatusBanner banner = format_session_status_banner(*st);
+    if (!banner.active) return std::nullopt;
+    return banner;
+}
+
+std::optional<SessionStatusBanner> WindowShell::active_session_status_banner() const {
+    const TabState* active = tabs_.find_tab(tabs_.active_tab_id());
+    if (!active || active->group != TabGroup::Ai || active->session_id == 0) return std::nullopt;
+    return session_status_banner_for(active->session_id);
+}
+
+bool WindowShell::tab_has_error(std::uint64_t tab_id) const noexcept {
+    const TabState* t = tabs_.find_tab(tab_id);
+    if (!t || t->group != TabGroup::Ai || t->session_id == 0) return false;
+    const sync::SessionStatusRecord* st = session_status_for(t->session_id);
+    if (!st) return false;
+    return st->uncertain_dispatch || st->has_terminal_error || st->driver_down || st->sign_in_held || st->credits_out;
 }
 
 const sync::SessionAgentsRecord* WindowShell::agents_for_session(std::uint64_t session_id) const noexcept {
