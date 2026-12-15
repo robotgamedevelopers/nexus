@@ -5,6 +5,9 @@
 #   model_nightly  TLC: Window.tla on the three largest instances (the nightly workflow)
 
 set(warnings ${NEXUS_WARNINGS})
+if(NOT MSVC)
+    list(APPEND warnings -Wconversion)
+endif()
 
 add_executable(model_test model_test.cpp)
 target_link_libraries(model_test PRIVATE nexus_model)

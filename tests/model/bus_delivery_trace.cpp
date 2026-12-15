@@ -38,8 +38,8 @@ std::string projection(const DurableStore& store) {
         for (const auto id : store.ids()) {
             const auto* session = store.find(id);
             if (session->info.aiName == name)
-                visible += std::count_if(session->transcript.begin(), session->transcript.end(),
-                    [](const EntryRef& entry) { return entry->kind == EntryKind::Bus; });
+                visible += static_cast<std::size_t>(std::count_if(session->transcript.begin(), session->transcript.end(),
+                    [](const EntryRef& entry) { return entry->kind == EntryKind::Bus; }));
         }
         if (result.size() > 2) result += ", ";
         const auto receipt = store.applied(std::string("nexus:bus:in:") + name + ":" + messageId);

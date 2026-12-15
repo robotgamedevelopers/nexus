@@ -132,7 +132,7 @@ private:
             record("toggle");
         } else if (op == "device") {
             --faults_;
-            device_ = Device((int(device_) + 1 + below(2)) % 3);
+            device_ = Device((static_cast<std::size_t>(device_) + 1u + below(2)) % 3u);
             record("device");
         } else if (op == "die") {
             --faults_;
