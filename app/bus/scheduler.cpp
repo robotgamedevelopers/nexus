@@ -3,6 +3,7 @@
 #include "addressing.h"
 
 #include <algorithm>
+#include <limits>
 #include <set>
 
 namespace nexus::app::bus {
@@ -32,9 +33,14 @@ std::optional<std::uint64_t> parse_single_wake_time(std::string_view at, std::st
                                   "use <n><s|m|h|d>, e.g. 40m or 1h30m");
             return std::nullopt;
         }
+        if (*d > std::numeric_limits<std::uint64_t>::max() - now_ms) {
+            err = Status::Refused("schedule_out_of_range", "wake exceeds the clock range",
+                                  "choose a shorter delay");
+            return std::nullopt;
+        }
         due = now_ms + *d;
     }
-    if (due <= now_ms || due > now_ms + kMaxWakeAheadMs) {
+    if (due <= now_ms || due - now_ms > kMaxWakeAheadMs) {
         err = Status::Refused("schedule_out_of_range", "wake must be strictly in the future and within 30 days",
                               "choose a time between now+1s and now+30d");
         return std::nullopt;
@@ -103,11 +109,8 @@ Status parse_wake_schedule(std::string_view at, std::string_view in, std::string
                                "a repeating timer (`every`) requires a `key` slug so updates replace rather than stack",
                                "pass key=\"<slug>\"");
     }
-    if (at.empty() && in.empty()) {
-        out.due_at_ms = now_ms + *period;
-        out.every_ms = *period;
-        return Status::Ok();
-    }
+    // The default first firing is one interval ahead, with the same bounds as an explicit delay.
+    if (at.empty() && in.empty()) in = every;
     Status err;
     const auto due = parse_single_wake_time(at, in, now_ms, err);
     if (!due) return err;
@@ -145,7 +148,7 @@ ScheduleReceipt schedule_wake(BusState& state, const ScheduleRequest& req, std::
     }
 
     // Target resolution (#1016 §3.6):
-    // Bare <ai> / nexus/<ai> resolves to continuing session at FIRE time;
+    // Bare peer AI resolves to its continuing session at FIRE time;
     // named session addresses resolve to permanent identity at SET time.
     const std::string_view raw_to = req.to.empty() ? std::string_view(author->name) : std::string_view(req.to);
     std::string target_identity;
@@ -176,11 +179,25 @@ ScheduleReceipt schedule_wake(BusState& state, const ScheduleRequest& req, std::
         }
     }
 
+    // As in v1 postWake, a self-wake comes back to its originating tab.
+    // Its permanent identity also forwards to the continuing tab after archive.
+    const auto owner = ascii_lower(author->name);
+    const auto return_session = ascii_lower(target_ai) == owner ? req.from_session : 0;
+    if (is_bare && return_session != 0) {
+        target_identity = session_identity(state, return_session);
+        is_bare = false;
+    }
+    const auto same_timer = [&](const ScheduledWake& w) {
+        const auto existing_session = ascii_lower(w.target_ai) == owner ? w.author_session : 0;
+        return !req.key.empty() && w.key == req.key && ascii_lower(w.author_ai) == owner &&
+               existing_session == return_session;
+    };
+
     std::string replaced_id;
     std::size_t existing_by_author = 0;
     for (const auto& w : state.wakes) {
-        if (ascii_lower(w.author_ai) == ascii_lower(author->name)) {
-            if (!req.key.empty() && w.key == req.key && replaced_id.empty()) {
+        if (ascii_lower(w.author_ai) == owner) {
+            if (same_timer(w) && replaced_id.empty()) {
                 replaced_id = w.id;
             } else {
                 ++existing_by_author;
@@ -193,13 +210,7 @@ ScheduleReceipt schedule_wake(BusState& state, const ScheduleRequest& req, std::
     }
 
     if (!replaced_id.empty() && fault != BusFault::StackScheduled) {
-        state.wakes.erase(
-            std::remove_if(state.wakes.begin(), state.wakes.end(),
-                           [&](const ScheduledWake& w) {
-                               return ascii_lower(w.author_ai) == ascii_lower(author->name) &&
-                                      w.key == req.key;
-                           }),
-            state.wakes.end());
+        state.wakes.erase(std::remove_if(state.wakes.begin(), state.wakes.end(), same_timer), state.wakes.end());
     }
 
     ScheduledWake wk;
@@ -273,21 +284,48 @@ std::uint64_t waiting_until_ms(const BusState& state, std::string_view ai_name) 
 
 std::string format_scheduled_list(const BusState& state, std::string_view ai_name, std::uint64_t caller_session) {
     const std::string low = ascii_lower(ai_name);
-    std::string out;
+    std::vector<const ScheduledWake*> visible;
     for (const auto& w : state.wakes) {
-        if (ascii_lower(w.author_ai) != low && ascii_lower(w.target_ai) != low) continue;
-        if (!out.empty()) out += "\n";
-        out += w.id + "\t" + w.author_ai + " -> " + (w.target_identity.empty() ? w.target_ai : w.target_identity) +
-               "\tdue " + utc_time(w.due_at_ms);
-        if (w.every_ms > 0) out += "\tevery " + duration_text(w.every_ms);
-        if (!w.key.empty()) out += "\tkey=" + w.key;
-        if (caller_session != 0 && w.author_session != 0 && w.author_session != caller_session &&
-            ascii_lower(w.author_ai) == low && ascii_lower(w.target_ai) == low) {
-            out += "\t(set in another session)";
-        }
-        if (!w.subject.empty()) out += "\t" + w.subject;
+        if (ascii_lower(w.author_ai) == low || ascii_lower(w.target_ai) == low) visible.push_back(&w);
     }
-    return out.empty() ? "No scheduled wakes." : out;
+    if (visible.empty()) return "No timed messages pending.";
+    std::stable_sort(visible.begin(), visible.end(), [](const ScheduledWake* a, const ScheduledWake* b) {
+        return a->due_at_ms < b->due_at_ms;
+    });
+
+    std::string out = "Pending " + std::to_string(visible.size());
+    for (const auto* wake : visible) {
+        const auto& w = *wake;
+        const bool authored = ascii_lower(w.author_ai) == low;
+        const bool self = authored && ascii_lower(w.target_ai) == low;
+        out += "\n" + w.id + "  " + utc_time(w.due_at_ms);
+        if (self) out += "  to yourself";
+        else if (authored) out += "  to " + w.target_ai;
+        else out += "  from " + w.author_ai;
+        if (!w.target_identity.empty()) out += "  " + w.target_identity;
+        if (w.every_ms > 0) out += "  every " + duration_text(w.every_ms);
+        if (!w.key.empty()) out += "  key " + w.key;
+        if (self && caller_session != 0 && w.author_session != 0 && w.author_session != caller_session)
+            out += "  set in another session";
+
+        // Match the legacy 100-character preview without splitting a UTF-8 character.
+        std::string_view subject(w.subject);
+        subject = subject.substr(0, subject.find('\n'));
+        const bool shorten = utf8_chars(subject) > 100;
+        if (shorten) {
+            std::size_t chars = 0;
+            for (std::size_t i = 0; i < subject.size(); ++i) {
+                if ((static_cast<unsigned char>(subject[i]) & 0xc0u) != 0x80u && ++chars > 97) {
+                    subject = subject.substr(0, i);
+                    break;
+                }
+            }
+        }
+        out += "  ";
+        out.append(subject.data(), subject.size());
+        if (shorten) out += "...";
+    }
+    return out;
 }
 
 bool board_can_see(const BoardNote& note, std::string_view ai_name) {
@@ -459,6 +497,8 @@ std::string format_board_text(const BusState& state, std::string_view ai_name, b
         if (!board_can_see(n, ai_name)) continue;
         if (!n.taken_by.empty() && !include_taken) continue;
         if (n.taken_by.empty()) ++total_open;
+        // Select the newest visible open notes before grouping by audience.
+        if (!include_taken && total_open > kBoardShown) continue;
         if (n.to_ai.empty()) shared.push_back(&n);
         else if (ascii_lower(n.to_ai) == low && ascii_lower(n.author_ai) == low) priv.push_back(&n);
         else if (ascii_lower(n.to_ai) == low) for_you.push_back(&n);
@@ -471,11 +511,12 @@ std::string format_board_text(const BusState& state, std::string_view ai_name, b
         if (vec.empty()) return;
         std::string sec;
         for (const auto* n : vec) {
-            if (!include_taken && shown >= kBoardShown) break;
             sec += "\n  " + n->id + "\t" + utc_time(n->posted_at_ms) + "\t" + n->author_ai;
             if (!n->to_ai.empty()) sec += " -> " + n->to_ai;
             if (!n->taken_by.empty()) sec += "\t[taken by " + n->taken_by + " at " + utc_time(n->taken_at_ms) + "]";
-            if (!n->files.empty()) sec += "\t[" + std::to_string(n->files.size()) + " file(s)]";
+            if (!n->files.empty()) {
+                sec += "\t[" + std::to_string(n->files.size()) + (n->files.size() == 1 ? " file]" : " files]");
+            }
             sec += "\t" + first_line_preview(n->text);
             ++shown;
         }

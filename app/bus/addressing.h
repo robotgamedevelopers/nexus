@@ -19,6 +19,14 @@ AiEndpoint* find_ai_mut(BusState& state, std::string_view name);
 const SessionEndpoint* find_session(const BusState& state, std::uint64_t id);
 SessionEndpoint* find_session_mut(BusState& state, std::uint64_t id);
 
+struct SessionPage {
+    std::vector<SessionEndpoint> rows;
+    std::optional<std::uint64_t> next_after;
+};
+
+// Select open sessions by ID, independent of the order in a restored snapshot.
+[[nodiscard]] SessionPage session_page(const BusState& state, std::string_view ai, std::uint64_t after);
+
 std::string session_identity(const BusState& state, std::uint64_t session_id);
 std::string session_id_address(const SessionEndpoint& sess);
 std::string session_short_slug_address(const SessionEndpoint& sess);

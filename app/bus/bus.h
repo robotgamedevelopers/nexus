@@ -21,6 +21,7 @@ struct BusOptions {
     SecretPolicy secret_policy = SecretPolicy::Refuse;
     bool auto_dispatch = false;
     bool auto_commit_sink = false;
+    // Retained for source compatibility. Elapsed time cannot establish non-acceptance.
     std::uint64_t pending_lease_ms = 600000;
 };
 
@@ -126,7 +127,6 @@ private:
     Status mutate_writable(const std::function<Status(BusState&)>& fn);
     BusState load_unlocked() const;
     Status load_checked_unlocked(BusState& out) const;
-    void requeue_expired_pending_locked(BusState& st, std::uint64_t now_ms) const;
     void refresh_held_locked(BusState& st, std::uint64_t now_ms) const;
     void release_held_if_ready_locked(BusState& st, std::uint64_t now_ms) const;
     Status reconcile_state_locked(BusState& st, std::uint64_t session_id, bool driver_exited, std::uint64_t now_ms);
@@ -143,6 +143,7 @@ private:
     std::map<std::string, RuntimeAvailability> avail_;
     std::map<std::uint64_t, DriverSessionState> drivers_;
     std::set<std::uint64_t> woke_from_off_;
+    std::set<std::uint64_t> active_deliveries_;
     FriendNotes friend_notes_;
     ReliesOnFn relies_on_fn_;
     OutsideRelayFn outside_relay_fn_;

@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <limits>
 #include <map>
 #include <memory>
 #include <set>
@@ -32,9 +33,11 @@ public:
     ReconcileProbe probe_result = ReconcileProbe::ConfirmedAccepted;
     std::string fail_detail = "mock driver launch failed";
     std::vector<WakeDeliveryRequest> delivered;
+    MemoryStoreBackend* conflict_on_finish = nullptr;
 
     WakeDeliveryOutcome deliver(const WakeDeliveryRequest& req) override {
         delivered.push_back(req);
+        if (conflict_on_finish) conflict_on_finish->inject_conflict_once();
         if (next_kind == WakeDeliveryOutcome::Kind::FailedStart) {
             return WakeDeliveryOutcome{WakeDeliveryOutcome::Kind::FailedStart, {}, fail_detail};
         }
@@ -52,6 +55,107 @@ public:
         return probe_result;
     }
 };
+
+void test_failed_start_finish_commit() {
+    // Fail only the write after deliver(), leaving the durable take intact.
+    struct FinishStore final : StoreBackend {
+        MemoryStoreBackend data;
+        bool fail = false;
+        Status load(StoredState& out) override { return data.load(out); }
+        Status commit(std::uint64_t expected, const StoredState& next) override {
+            if (fail) return Status::Refused("write_failed", "mock finish write failed");
+            return data.commit(expected, next);
+        }
+    } store;
+    struct FailedStartSink final : WakeSink {
+        FinishStore& store;
+        explicit FailedStartSink(FinishStore& s) : store(s) {}
+        WakeDeliveryOutcome deliver(const WakeDeliveryRequest&) override {
+            store.fail = true;
+            return {WakeDeliveryOutcome::Kind::FailedStart, {}, "driver unavailable"};
+        }
+        ReconcileProbe probe_attempt(std::uint64_t, std::uint64_t, const std::string&) override {
+            return ReconcileProbe::StillPending;
+        }
+    } sink(store);
+    ManualClock clock;
+    BuiltinSecretScanner scanner;
+    BusEngine bus(store, clock, scanner, sink);
+    check(bus.init_home("0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7a4").ok, "finish failure: init");
+    check(bus.add_ai("alpha").ok && bus.add_ai("beta").ok, "finish failure: roster");
+    std::uint64_t from = 0, to = 0;
+    check(bus.open_session("alpha", from).ok && bus.open_session("beta", to).ok, "finish failure: sessions");
+    const auto receipt = bus.send(SendRequest{from, {}, "beta", "test", "hello", {}, {}});
+    check(receipt.status.ok, "finish failure: sent");
+    const auto report = bus.dispatch_session(to);
+    store.fail = false;
+    check(!report.status.ok && report.status.code == "write_failed" && report.attempted_messages == 1 &&
+          report.wake_failed_messages == 0 && report.failure_detail == "driver unavailable",
+          "finish failure: surface storage failure with driver detail and no committed wake failure");
+    check(bus.delivery_status("alpha", receipt.message_id).find("awaiting confirmation") != std::string::npos,
+          "finish failure: durable state still pending");
+    check(bus.dispatch_session(to).attempted_messages == 0, "finish failure: no immediate duplicate");
+}
+
+void test_session_page_after_id() {
+    BusState state;
+    AiEndpoint ai;
+    ai.ai_uid = 1;
+    ai.name = "ada";
+    state.ais.push_back(ai);
+    ai.ai_uid = 2;
+    ai.name = "bea";
+    state.ais.push_back(ai);
+    for (std::uint64_t id = 36; id > 0; --id) {
+        SessionEndpoint s;
+        s.id = id;
+        s.ai_uid = id == 5 ? 2 : 1;
+        s.ai_name = id == 5 ? "bea" : "ada";
+        s.archived = id == 3;
+        state.sessions.push_back(s);
+    }
+    const auto first = session_page(state, "ada", 1);
+    check(first.rows.size() == 32 && first.rows.front().id == 2 && first.rows.back().id == 35 &&
+          first.next_after == 35, "session page filters before limiting and orders by numeric id");
+    const auto tail = session_page(state, "ada", 35);
+    check(tail.rows.size() == 1 && tail.rows.front().id == 36 && !tail.next_after,
+          "after cursor excludes last returned id");
+    const auto exact = session_page(state, "*", 4);
+    check(exact.rows.size() == 32 && exact.rows.front().id == 5 && !exact.next_after,
+          "exactly 32 rows do not advertise another page");
+    check(session_page(state, "*", 36).rows.empty(), "end of session directory");
+    state.ais.back().removed = true;
+    check(session_page(state, "*", 4).rows.size() == 31, "removed AI is absent");
+}
+
+void test_continuing_instance_order() {
+    MemoryStoreBackend store;
+    ManualClock clock(1'796'000'000'000ull);
+    BuiltinSecretScanner scanner;
+    TestWakeSink sink;
+    auto bus = std::make_unique<BusEngine>(store, clock, scanner, sink);
+    check(bus->init_home("0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7a4").ok, "continuing: init");
+    check(bus->add_ai("sender").ok && bus->add_ai("receiver").ok, "continuing: register");
+    std::uint64_t sender = 0, original = 0, away = 0, first = 0, second = 0;
+    check(bus->open_session("sender", sender).ok, "continuing: sender");
+    check(bus->open_session("receiver", original).ok, "continuing: original");
+    check(bus->open_session("receiver", away, "other", "portable").ok, "continuing: away");
+    check(bus->open_session("receiver", first).ok, "continuing: first successor");
+    check(bus->open_session("receiver", second).ok, "continuing: second successor");
+    auto expect = [&](std::uint64_t id, const char* label) {
+        const auto receipt = bus->send(SendRequest{sender, {}, "receiver", label, "hello", {}, {}});
+        check(receipt.status.ok && receipt.target_session == id, label);
+    };
+    check(bus->archive_session(original).ok, "continuing: archive original");
+    expect(first, "continuing: prefer lowest default-instance id over older remote");
+    bus = std::make_unique<BusEngine>(store, clock, scanner, sink);
+    check(bus->simulate_restart_recovery().ok, "continuing: restart");
+    expect(first, "continuing: restart preserves chosen session");
+    check(bus->archive_session(first).ok, "continuing: archive first successor");
+    expect(second, "continuing: next default-instance id");
+    check(bus->archive_session(second).ok, "continuing: archive last default-instance tab");
+    expect(away, "continuing: fall back to remaining remote");
+}
 
 void test_addressing_and_sessions() {
     std::printf("-- addressing_and_sessions\n");
@@ -86,6 +190,12 @@ void test_addressing_and_sessions() {
     check(bus.open_session("rowan", r1, "coord", "studio", false).ok, "open rowan session 1");
 
     // Precedence & normalization (#1016 §2.1-2.2)
+    check(bus.set_session_slug(e1, "CORE L3!!").ok, "case-only tab rename");
+    check(bus.snapshot().retired_bridges.empty(), "unchanged normalized address remains live");
+    check(bus.set_session_slug(e2, "core-l3").code == "address_taken", "cannot take sibling address");
+    BusEngine reopened(store, clock, scanner, sink);
+    const auto saved = reopened.snapshot();
+    check(saved.sessions.size() == 3 && saved.sessions[0].slug == "CORE L3!!" && saved.sessions[1].slug == "second", "persist distinct tab labels");
     check(bus.set_session_slug(e1, "code").code == "address_taken", "slug 'code' refused against outside emma-code");
     check(bus.set_session_slug(e1, "test.99").code == "bad_slug", "slug ending in .<digits> refused");
 
@@ -95,6 +205,20 @@ void test_addressing_and_sessions() {
 
     SendReceipt cross_same = bus.send(SendRequest{e1, {}, "emma." + std::to_string(e2), "self-other", "cross session", {}, {}});
     check(cross_same.status.ok && cross_same.target_session == e2, "cross-session same-AI delivery succeeds");
+
+    const auto send_tab = [&](std::uint64_t sender, const std::string& address) {
+        return bus.send(SendRequest{sender, {}, address, "exact tab", "hello tab", {}, {}});
+    };
+    const std::string second_tab = "nexus-emma-" + std::to_string(e2);
+    const auto direct = send_tab(r1, second_tab);
+    check(direct.status.ok && direct.target_session == e2, "tab address selects non-continuing session");
+    check(bus.set_session_slug(e2, "renamed").ok, "rename addressed tab");
+    const auto sibling = send_tab(e1, second_tab);
+    check(sibling.status.ok && sibling.target_session == e2, "same-AI tab address survives rename");
+    check(send_tab(e2, second_tab).status.code == "self_send", "tab address cannot send to itself");
+    check(send_tab(e1, "nexus-rowan-" + std::to_string(e2)).status.code == "unknown_session",
+          "wrong owner never redirects to the owner's continuing session");
+    check(send_tab(r1, "nexus-emma-999").status.code == "unknown_session", "unknown tab refused");
 
     // nexus/ stripping + case-insensitive lookup + short slug lookup
     SendReceipt prefixed = bus.send(SendRequest{r1, {}, "NEXUS/EMMA", "prefixed", "hello emma", {}, {}});
@@ -131,8 +255,25 @@ void test_addressing_and_sessions() {
     SendReceipt good_reply = bus.send(SendRequest{e2, {}, "rowan", "re", "good reply", by_perm.message_id, {}});
     check(good_reply.status.ok, "reply to original sender succeeds");
 
+    // Reply to a reply from e2. Bare emma normally routes to e1.
+    check(bus.dispatch_session(r1).status.ok, "dispatch reply to r1");
+    const auto wrong_tab = bus.send(SendRequest{r1, {}, "emma." + std::to_string(e1),
+                                                "re", "wrong tab", good_reply.message_id, {}});
+    check(!wrong_tab.status.ok && wrong_tab.status.code == "reply_target_mismatch",
+          "explicit sibling tab disagrees with original sender");
+    const auto threaded = bus.send(SendRequest{r1, {}, "NEXUS/EMMA", "re", "follow up", good_reply.message_id, {}});
+    check(threaded.status.ok && threaded.target_session == e2 && threaded.resolved_address == perm_e2,
+          "reply returns to sender tab instead of continuing tab");
+    const auto thread = bus.messages_for_session(e2);
+    check(!thread.empty() && thread.back().id == threaded.message_id &&
+          thread.back().reply_to == good_reply.message_id &&
+          thread.back().prompt.find("In reply to: " + good_reply.message_id) != std::string::npos,
+          "follow-up retains immediate parent in the inbox and prompt");
+
     // Archive continuing session e1 -> continuing advances to e2; untaken mail moves; archived short addr refused
     check(bus.archive_session(e1).ok, "archive e1 succeeds");
+    check(send_tab(r1, "nexus-emma-" + std::to_string(e1)).status.code == "unknown_session",
+          "closed tab refused even when a continuing session exists");
     SendReceipt after_arch_short = bus.send(SendRequest{r1, {}, "emma-core-l3", "s", "should fail", {}, {}});
     check(!after_arch_short.status.ok && after_arch_short.status.code == "archived_short_address" &&
           after_arch_short.status.message.find(guid + ".1") != std::string::npos,
@@ -291,6 +432,167 @@ void test_duty_availability_and_friend_notes() {
     fn.given("emma", 1001);
 }
 
+void test_ack_identity_after_commit_retry() {
+    for (bool legacy : {false, true}) {
+        MemoryStoreBackend store;
+        store.set_legacy_mode(legacy);
+        ManualClock clock(1000);
+        BuiltinSecretScanner scanner;
+        TestWakeSink sink;
+        BusEngine bus(store, clock, scanner, sink);
+        check(bus.init_home("0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7a4").ok, "init ack fixture");
+        check(bus.add_ai("alpha").ok && bus.add_ai("beta").ok, "register ack peers");
+        std::uint64_t from = 0, to = 0;
+        check(bus.open_session("alpha", from).ok && bus.open_session("beta", to).ok, "open ack peers");
+        const auto a = bus.send(SendRequest{from, {}, "beta", "a", "one", {}, {}});
+        const auto b = bus.send(SendRequest{from, {}, "beta", "b", "two", {}, {}});
+        check(a.status.ok && b.status.ok && a.message_id != b.message_id, "distinct message receipts");
+        sink.conflict_on_finish = &store;
+        const auto report = bus.dispatch_session(to);
+        check(report.status.ok && report.attempted_messages == 2 && report.delivered_messages == 2,
+              "a retried acknowledgement counts only committed messages");
+        check(sink.delivered.size() == 1, "one sink call across the acknowledgement retry");
+        if (sink.delivered.empty()) continue;
+        const auto& req = sink.delivered.front();
+        check(req.message_ids == std::vector<std::string>{a.message_id, b.message_id}, "ordered batch identities");
+        BusEngine reopened(store, clock, scanner, sink);
+        const auto msgs = reopened.messages_for_session(to);
+        check(msgs.size() == 2, "both receipts survived reopening");
+        std::set<std::string> ids;
+        for (const auto& m : msgs) {
+            ids.insert(m.id);
+            check(m.origin_session == to && m.attempt == req.expected_attempt &&
+                  m.vendor_turn == "vt-" + std::to_string(req.expected_attempt) &&
+                  m.stage == MessageStage::Delivered, "persisted matching turn acknowledgement");
+        }
+        check(ids == std::set<std::string>{a.message_id, b.message_id}, "exact persisted identities");
+        check(reopened.dispatch_session(to).attempted_messages == 0, "no accepted message replayed");
+    }
+}
+
+void test_archive_during_delivery() {
+    struct ArchivingSink final : WakeSink {
+        BusEngine* bus = nullptr;
+        Status archived;
+        unsigned calls = 0;
+        WakeDeliveryOutcome deliver(const WakeDeliveryRequest& req) override {
+            if (++calls == 1) archived = bus->archive_session(req.session_id);
+            return {WakeDeliveryOutcome::Kind::AcceptedInTurn, "accepted-after-archive", {}};
+        }
+        ReconcileProbe probe_attempt(std::uint64_t, std::uint64_t, const std::string&) override {
+            return ReconcileProbe::ConfirmedNotAccepted;
+        }
+    } sink;
+    MemoryStoreBackend store;
+    ManualClock clock(1000);
+    BuiltinSecretScanner scanner;
+    BusEngine bus(store, clock, scanner, sink);
+    sink.bus = &bus;
+    check(bus.init_home("0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7a4").ok, "archive race init");
+    check(bus.add_ai("sender").ok && bus.add_ai("recipient").ok, "archive race roster");
+    std::uint64_t sender = 0, first = 0, second = 0;
+    check(bus.open_session("sender", sender).ok, "archive race sender");
+    check(bus.open_session("recipient", first, "one", "local", true).ok, "archive race target");
+    check(bus.open_session("recipient", second, "two", "local", true).ok, "archive race successor");
+    const auto sent = bus.send(SendRequest{sender, {}, "recipient." + std::to_string(first),
+                                           "archive race", "accept once", {}, {}});
+    check(sent.status.ok, "archive race enqueue");
+    const auto result = bus.dispatch_session(first);
+    check(sink.archived.code == "delivery_in_progress", "archive deferred during wake callback");
+    check(result.status.ok && result.delivered_messages == 1, "late acceptance belongs to original attempt");
+    check(bus.archive_session(first).ok, "archive succeeds once delivery finishes");
+    check(bus.dispatch_session(second).attempted_messages == 0 && sink.calls == 1,
+          "successor never replays an accepted message");
+    check(bus.delivery_status("sender", sent.message_id).rfind("DELIVERED", 0) == 0,
+          "original sender sees delivery");
+}
+
+void test_copied_bus_restart() {
+    MemoryStoreBackend source;
+    ManualClock clock(10000);
+    BuiltinSecretScanner scanner;
+    TestWakeSink sink;
+    BusEngine bus(source, clock, scanner, sink);
+    check(bus.init_home("0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7a4").ok, "copy: init");
+    check(bus.add_ai("alpha").ok && bus.add_ai("beta").ok, "copy: add AIs");
+    std::uint64_t from = 0, to = 0;
+    check(bus.open_session("alpha", from).ok && bus.open_session("beta", to).ok, "copy: open sessions");
+    const auto first = bus.send(SendRequest{from, {}, "beta", "first", "accepted", {}, {}});
+    check(first.status.ok && bus.dispatch_session(to).delivered_messages == 1, "copy: first delivered");
+    bus.on_driver_state(to, DriverSessionState{});
+    sink.next_kind = WakeDeliveryOutcome::Kind::DispatchedPendingConfirm;
+    const auto second = bus.send(SendRequest{from, {}, "beta", "second", "waiting", {}, {}});
+    check(second.status.ok && bus.dispatch_session(to).attempted_messages == 1, "copy: second pending");
+    const BusState live = bus.snapshot();
+    check(live.messages.size() == 2, "copy: two messages");
+    if (live.messages.size() != 2) return;
+    check(live.messages[0].stage == MessageStage::Delivered &&
+          live.messages[1].stage == MessageStage::TakenPending, "copy: mixed delivery stages");
+
+    // Copy the exact same contents to an inactive replica and an active replacement.
+    for (bool inactive : {true, false}) {
+        auto copy = live;
+        copy.read_only = inactive;
+        MemoryStoreBackend replica;
+        replica.seed_legacy_blob(encode_state(copy));
+        TestWakeSink replacement;
+        BusEngine restored(replica, clock, scanner, replacement);
+        check(restored.migrate_legacy().ok, "copy: restore keyed records");
+        const auto commits = replica.commit_count();
+        const auto result = restored.simulate_restart_recovery();
+        if (inactive) {
+            check(result.code == "read_only", "copy: recovery refuses inactive home");
+            check(replica.commit_count() == commits, "copy: no recovery commit on inactive home");
+            check(encode_state(restored.snapshot()) == encode_state(copy), "copy: inactive stages unchanged");
+        } else {
+            check(result.ok, "copy: active recovery succeeds");
+            const auto recovered = restored.snapshot();
+            check(recovered.messages.size() == 2 && recovered.messages[0] == live.messages[0] &&
+                  recovered.messages[1].id == second.message_id &&
+                  recovered.messages[1].attempt == live.messages[1].attempt &&
+                  recovered.messages[1].stage == MessageStage::Unknown,
+                  "copy: preserve acceptance and mark only uncertain non-authoritative attempt unknown");
+            check(restored.dispatch_session(to).attempted_messages == 0 && replacement.delivered.empty(),
+                  "copy: neither message automatically replayed");
+        }
+    }
+}
+
+void test_concurrent_queued_fifo() {
+    MemoryStoreBackend store;
+    ManualClock clock; // intentionally identical timestamps for all three messages
+    BuiltinSecretScanner scanner;
+    TestWakeSink sink;
+    BusEngine bus(store, clock, scanner, sink);
+    check(bus.init_home("0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7a4").ok, "FIFO init");
+    check(bus.add_ai("emma").ok && bus.add_ai("rowan").ok, "FIFO roster");
+    std::uint64_t from = 0, to = 0;
+    check(bus.open_session("emma", from).ok && bus.open_session("rowan", to).ok, "FIFO sessions");
+    const auto send = [&](const char* body) {
+        return bus.send(SendRequest{from, {}, "rowan." + std::to_string(to), "fifo", body, {}, {}});
+    };
+    check(send("first").status.ok, "FIFO first queued");
+    sink.next_kind = WakeDeliveryOutcome::Kind::DispatchedPendingConfirm;
+    check(bus.dispatch_session(to).attempted_messages == 1, "FIFO first awaiting confirmation");
+    if (sink.delivered.empty()) return;
+    const auto attempt = sink.delivered.front().expected_attempt;
+
+    SendReceipt left, right;
+    std::thread sender([&] { left = send("left"); });
+    right = send("right");
+    sender.join();
+    check(left.status.ok && right.status.ok && left.seq != right.seq, "FIFO distinct receipts");
+    if (left.seq > right.seq) std::swap(left, right);
+    sink.next_kind = WakeDeliveryOutcome::Kind::AcceptedInTurn;
+    check(bus.dispatch_session(to).attempted_messages == 0 && sink.delivered.size() == 1,
+          "FIFO newer batch waits behind pending delivery");
+    check(bus.confirm_vendor_turn(to, attempt, "vt-first").ok, "FIFO first confirmed");
+    check(bus.dispatch_session(to).delivered_messages == 2, "FIFO next batch released");
+    const std::vector<std::string> expected{left.message_id, right.message_id};
+    check(sink.delivered.size() == 2 && sink.delivered.back().message_ids == expected,
+          "FIFO same timestamp ordered by committed sequence");
+}
+
 void test_reconcile_and_wake_failures() {
     std::printf("-- reconcile_and_wake_failures\n");
     MemoryStoreBackend store;
@@ -337,15 +639,240 @@ void test_reconcile_and_wake_failures() {
 
     // Next dispatch on unauth_s includes one-time Unknown explanation
     const SendReceipt m2 = bus.send(SendRequest{e1, {}, "rowan", "next", "after unknown", {}, {}});
+    bus.on_driver_state(unauth_s, DriverSessionState{true, true, 0, clock.now_ms(), false, true});
+    sink.next_kind = WakeDeliveryOutcome::Kind::BusyRetryLater;
+    const auto busy = bus.dispatch_session(unauth_s);
+    check(busy.status.ok && busy.attempted_messages == 1 && busy.delivered_messages == 0 &&
+          !sink.delivered.empty() && sink.delivered.back().is_turn_open_steer,
+          "busy open-turn steer is attempted but not delivered");
+    const auto queued = bus.messages_for_session(unauth_s);
+    const auto retry = std::find_if(queued.begin(), queued.end(), [&](const auto& m) { return m.id == m2.message_id; });
+    check(retry != queued.end() && retry->stage == MessageStage::Queued && retry->attempt == 0 &&
+          retry->given_at_ms == 0, "busy steer retains its message and releases the attempt");
+    bus.on_driver_state(unauth_s, DriverSessionState{true, false, 0, clock.now_ms(), false, false});
     sink.next_kind = WakeDeliveryOutcome::Kind::AcceptedInTurn;
-    check(bus.dispatch_session(unauth_s).status.ok, "dispatch unauth_s after unknown");
+    check(bus.dispatch_session(unauth_s).delivered_messages == 1, "retry delivers only the new message");
+    check(sink.delivered.back().message_ids == std::vector<std::string>{m2.message_id} &&
+          !sink.delivered.back().is_turn_open_steer, "idle retry preserves identity without replaying unknown mail");
     check(sink.delivered.back().prompt.find("unknown status and may have been accepted") != std::string::npos,
           "one-time unknown notice surfaced on next turn");
-    (void)m2;
+    check(bus.dispatch_session(unauth_s).attempted_messages == 0, "idle dispatch cannot repeat accepted mail");
+}
+
+void test_scheduled_list_by_due_time() {
+    BusState state;
+    ScheduledWake later;
+    later.id = "nw-1";
+    later.author_ai = later.target_ai = "emma";
+    later.author_session = 9;
+    later.due_at_ms = 1'796'003'600'000ull;
+    later.every_ms = 600'000;
+    later.key = "review";
+    later.subject = "check";
+    state.wakes.push_back(later);
+    ScheduledWake first;
+    first.id = "nw-2";
+    first.author_ai = "emma";
+    first.target_ai = "rowan";
+    first.due_at_ms = later.due_at_ms - 60'000;
+    first.subject = std::string(96, 'a') + "\xc3\xa9" + "more";
+    state.wakes.push_back(first);
+    ScheduledWake tie = first;
+    tie.id = "nw-3";
+    tie.subject = "same deadline";
+    state.wakes.push_back(tie);
+
+    const auto mine = format_scheduled_list(state, "emma", 8);
+    check(mine.rfind("Pending 3\nnw-2  ", 0) == 0 &&
+          mine.find("\nnw-3  ") < mine.find("\nnw-1  ") && mine.find("\nnw-1  ") != std::string::npos,
+          "scheduled list shows earliest first, preserving equal deadlines");
+    check(mine.find("  to yourself  every 10m  key review  set in another session  check") != std::string::npos,
+          "repeating timer keeps cadence, key and session warning");
+    check(mine.find("  to rowan  " + std::string(96, 'a') + "\xc3\xa9...\n") != std::string::npos,
+          "one-shot preview ends at a character boundary");
+    const auto theirs = format_scheduled_list(state, "rowan");
+    check(theirs.rfind("Pending 2\n", 0) == 0 && theirs.find("  from emma  ") != std::string::npos &&
+          theirs.find("every ") == std::string::npos && theirs.find("nw-1") == std::string::npos,
+          "recipient sees only their one-shots without repeat metadata");
+    check(format_scheduled_list(state, "other") == "No timed messages pending.", "empty scheduled list");
+}
+
+void test_wake_schedule_bounds() {
+    WakeScheduleSpec spec;
+    constexpr std::uint64_t now = 1'704'067'200'000ull; // 2024-01-01T00:00:00Z
+    check(!parse_wake_schedule("", "", "4m59s", "tick", now, spec).ok, "repeat below 5m refused");
+    check(parse_wake_schedule("", "", "5m", "tick", now, spec).ok &&
+          spec.due_at_ms == now + 300'000 && spec.every_ms == 300'000, "5m repeat inclusive");
+    check(parse_wake_schedule("", "1s", "30d", "tick", now, spec).ok &&
+          spec.due_at_ms == now + 1'000 && spec.every_ms == 2'592'000'000ull,
+          "30d repeat inclusive with independently chosen first wake");
+    check(!parse_wake_schedule("", "", "30d1s", "tick", now, spec).ok, "repeat above 30d refused");
+    check(parse_wake_schedule("2024-01-31T00:00Z", "", "", "", now, spec).ok &&
+          spec.due_at_ms == now + 2'592'000'000ull, "UTC wake at 30 days accepted");
+    check(!parse_wake_schedule("2024-01-31T00:00:01Z", "", "", "", now, spec).ok,
+          "UTC wake one second beyond 30 days refused");
+    check(parse_utc("2024-02-29T00:00Z").has_value() && !parse_utc("2100-02-29T00:00Z"),
+          "Gregorian leap year rule");
+    check(!parse_duration("18446744073709551s1s"), "compound millisecond overflow refused");
+    constexpr auto last = std::numeric_limits<std::uint64_t>::max();
+    check(parse_wake_schedule("", "1s", "", "", last - 1000, spec).ok && spec.due_at_ms == last,
+          "representable delay accepted even when the 30-day upper bound would overflow");
+    check(!parse_wake_schedule("", "", "5m", "tick", last - 299'999, spec).ok,
+          "first recurring wake must never wrap into the past");
+}
+
+void test_one_shot_restart() {
+    for (const bool legacy : {false, true}) {
+        MemoryStoreBackend store;
+        store.set_legacy_mode(legacy);
+        ManualClock clock(1'796'000'000'000ull);
+        BuiltinSecretScanner scanner;
+        TestWakeSink sink;
+        std::uint64_t sid = 0;
+        std::string occurrence;
+        {
+            BusEngine bus(store, clock, scanner, sink);
+            check(bus.init_home("0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7a4").ok, "timer: init");
+            check(bus.add_ai("emma").ok, "timer: add AI");
+            check(bus.open_session("emma", sid, {}, "local", true).ok, "timer: open");
+            const auto wake = bus.schedule(ScheduleRequest{sid, "emma", "emma", "reminder", "once", "", "5m", "", ""});
+            check(wake.status.ok, "timer: schedule one-shot");
+            occurrence = wake.id + "@" + std::to_string(wake.due_at_ms);
+        }
+        clock.advance(6 * 60'000);
+        {
+            BusEngine bus(store, clock, scanner, sink);
+            check(bus.simulate_restart_recovery().ok, "timer: resume past deadline");
+            check(bus.snapshot().wakes.size() == 1, "timer: pending across restart");
+            store.inject_conflict_once();
+            check(bus.tick() == 1, "timer: count only the committed firing after CAS retry");
+            const auto state = bus.snapshot();
+            check(state.wakes.empty() && state.fired_occurrences.count(occurrence) == 1,
+                  "timer: consumed schedule and recorded occurrence together");
+            check(state.messages.size() == 1 && state.messages.front().id == occurrence &&
+                  state.messages.front().from_timer, "timer: occurrence queued exactly once");
+        }
+        {
+            BusEngine bus(store, clock, scanner, sink);
+            check(bus.simulate_restart_recovery().ok, "timer: reopen before dispatch");
+            check(bus.tick() == 0, "timer: no duplicate after enqueue");
+            check(bus.dispatch_session(sid).delivered_messages == 1, "timer: deliver queued occurrence");
+        }
+        {
+            BusEngine bus(store, clock, scanner, sink);
+            check(bus.simulate_restart_recovery().ok, "timer: reopen after dispatch");
+            check(bus.tick() == 0 && bus.dispatch_session(sid).attempted_messages == 0,
+                  "timer: delivered one-shot stays consumed");
+            check(sink.delivered.size() == 1 && sink.delivered.front().message_ids == std::vector<std::string>{occurrence},
+                  "timer: sink saw exactly one stable occurrence");
+        }
+    }
+}
+
+void test_lone_overdue_wake() {
+    auto check_wake = [](std::uint64_t delay, bool repeating, bool tick_late, bool expect_overdue) {
+        MemoryStoreBackend store;
+        ManualClock clock(1'796'000'000'997ull);
+        BuiltinSecretScanner scanner;
+        TestWakeSink sink;
+        BusEngine bus(store, clock, scanner, sink);
+        check(bus.init_home("0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7a4").ok, "init overdue home");
+        check(bus.add_ai("emma").ok, "add overdue author");
+        std::uint64_t sid = 0;
+        check(bus.open_session("emma", sid, {}, "local", true).ok, "open overdue session");
+        const auto posted = clock.now_ms();
+        const auto rc = bus.schedule(ScheduleRequest{sid, "emma", "emma", "subject", "original body", "", "5m",
+                                                     repeating ? "5m" : "", repeating ? "repeat" : ""});
+        check(rc.status.ok, "schedule timed note");
+        clock.advance(300'000 + (tick_late ? delay : 0));
+        check(bus.tick() == 1, "fire once");
+        if (!tick_late) clock.advance(delay);
+        check(bus.dispatch_session(sid).attempted_messages == 1, "dispatch lone wake");
+        check(sink.delivered.size() == 1, "one driver invocation");
+        if (sink.delivered.size() != 1) return;
+        const auto& prompt = sink.delivered.front().prompt;
+        check((prompt.find("OVERDUE:") != std::string::npos) == expect_overdue, "overdue threshold and cadence");
+        if (expect_overdue) {
+            check(prompt.find("OVERDUE: due " + utc_time(rc.due_at_ms) + " (1m ago)") != std::string::npos,
+                  "exact due time, lateness rounded down to minutes");
+        }
+        check(prompt.find("posted " + utc_time(posted)) != std::string::npos &&
+              prompt.find("original body") != std::string::npos, "preserve timestamp and original envelope");
+    };
+    check_wake(59'999, false, false, false);
+    check_wake(60'000, false, true, true);
+    check_wake(119'999, false, false, true);
+    check_wake(120'000, true, true, false);
+}
+
+void test_timer_notice_waits_for_idle() {
+    MemoryStoreBackend store;
+    ManualClock clock(1'796'000'000'000ull);
+    BuiltinSecretScanner scanner;
+    TestWakeSink sink;
+    BusEngine bus(store, clock, scanner, sink);
+    check(bus.init_home("0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7a4").ok, "wake notice home");
+    check(bus.add_ai("emma").ok && bus.add_ai("rowan").ok, "wake notice participants");
+    std::uint64_t src = 0, dst = 0;
+    check(bus.open_session("emma", src).ok && bus.open_session("rowan", dst).ok, "wake notice sessions");
+    const ScheduleRequest timer{src, "emma", "rowan", "timer", "delayed payload", "", "1m", "", ""};
+    check(bus.schedule(timer).status.ok, "wake notice scheduled");
+    bus.on_driver_state(dst, DriverSessionState{true, true, 0, clock.now_ms(), false, true});
+    clock.advance(60'000);
+    (void)bus.tick();
+    check(bus.dispatch_session(dst).attempted_messages == 0 && sink.delivered.empty(),
+          "a due wake never steers an open turn even on duty");
+    bus.on_driver_state(dst, DriverSessionState{true, false, 0, clock.now_ms(), false, false});
+    sink.next_kind = WakeDeliveryOutcome::Kind::DispatchedPendingConfirm;
+    check(bus.dispatch_session(dst).attempted_messages == 1, "idle wake awaits confirmation");
+    check(bus.on_driver_exit(dst).ok, "lost confirmation makes timer acceptance uncertain");
+
+    sink.next_kind = WakeDeliveryOutcome::Kind::AcceptedInTurn;
+    bus.on_driver_state(dst, DriverSessionState{true, true, 0, clock.now_ms(), false, true});
+    check(bus.send(SendRequest{src, {}, "rowan", "ordinary", "steer", {}, {}}).status.ok, "queue steer");
+    check(bus.dispatch_session(dst).delivered_messages == 1, "ordinary mail can steer");
+    check(!sink.delivered.empty() && sink.delivered.back().is_turn_open_steer &&
+          sink.delivered.back().prompt.find("delayed payload") == std::string::npos,
+          "an uncertain wake must not leak into the ordinary steer");
+    bus.on_driver_state(dst, DriverSessionState{true, false, 0, clock.now_ms(), false, false});
+    check(bus.send(SendRequest{src, {}, "rowan", "ordinary", "next", {}, {}}).status.ok, "queue next turn");
+    check(bus.dispatch_session(dst).delivered_messages == 1, "new turn takes ordinary mail alone");
+    check(!sink.delivered.empty() && !sink.delivered.back().is_turn_open_steer &&
+          sink.delivered.back().prompt.find("delayed payload") != std::string::npos &&
+          sink.delivered.back().message_ids.size() == 1,
+          "idle turn receives the deferred warning without retrying the timer");
 }
 
 void test_scheduled_and_repeating() {
     std::printf("-- scheduled_and_repeating\n");
+    // A keyed reload must preserve the same deadline tie-break as the legacy blob.
+    for (const bool legacy : {false, true}) {
+        MemoryStoreBackend timings;
+        timings.set_legacy_mode(legacy);
+        ManualClock fixed(1'796'000'000'000ull);
+        BuiltinSecretScanner filters;
+        TestWakeSink observer;
+        BusEngine author(timings, fixed, filters, observer);
+        check(author.init_home("0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7a4").ok, "timer order: home");
+        check(author.add_ai("emma").ok, "timer order: AI");
+        std::uint64_t sid = 0;
+        check(author.open_session("emma", sid, {}, "local", true).ok, "timer order: session");
+        std::vector<std::string> expected;
+        for (int i = 1; i <= 12; ++i) {
+            const auto set = author.schedule(ScheduleRequest{sid, "emma", "emma", "timer", std::to_string(i),
+                                                             "", "1m", "", ""});
+            check(set.status.ok, "timer order: scheduled");
+            expected.push_back(set.id + "@" + std::to_string(set.due_at_ms));
+        }
+        BusEngine reopened(timings, fixed, filters, observer);
+        fixed.advance(60'000);
+        check(reopened.tick() == expected.size(), "timer order: all due");
+        std::vector<std::string> actual;
+        for (const auto& m : reopened.messages_for_session(sid)) {
+            if (m.from_timer) actual.push_back(m.id);
+        }
+        check(actual == expected, "same millisecond timers fire in posting order across the 9/10 boundary");
+    }
     MemoryStoreBackend store;
     ManualClock clock(1'796'000'000'000ull);
     BuiltinSecretScanner scanner;
@@ -367,6 +894,28 @@ void test_scheduled_and_repeating() {
     check(!bus.schedule(ScheduleRequest{e1, "emma", "emma", "s", "b", "2020-01-01T00:00:00Z", "", "", ""}).status.ok,
           "past UTC time refused");
 
+    // Self-wakes are scoped to their return tab. Peer wakes share the author's key across tabs.
+    const auto first = bus.schedule(ScheduleRequest{r1, "rowan", "rowan", "first", "a", "", "1m", "", "watch"});
+    const auto second = bus.schedule(ScheduleRequest{r2, "rowan", "rowan", "second", "b", "", "1m", "", "watch"});
+    const auto newer = bus.schedule(ScheduleRequest{r2, "rowan", "rowan", "newer", "c", "", "1m", "", "watch"});
+    const auto peer = bus.schedule(ScheduleRequest{r1, "rowan", "emma", "peer", "d", "", "1m", "", "watch"});
+    const auto update = bus.schedule(ScheduleRequest{r2, "rowan", "emma", "update", "e", "", "1m", "", "watch"});
+    const auto other = bus.schedule(ScheduleRequest{e1, "emma", "rowan", "other", "f", "", "1m", "", "watch"});
+    check(first.status.ok && second.status.ok && second.replaced_id.empty(), "two self timers coexist across tabs");
+    check(newer.status.ok && newer.replaced_id == second.id, "replacement changes only the second tab");
+    check(peer.status.ok && peer.replaced_id.empty() && update.status.ok && update.replaced_id == peer.id,
+          "peer timer key belongs to author across tabs");
+    check(other.status.ok && other.replaced_id.empty() && bus.snapshot().wakes.size() == 4,
+          "another author has an independent key");
+    check(bus.cancel_wake("emma", other.id).ok && bus.cancel_wake("rowan", update.id).ok,
+          "clean up peer timers");
+    clock.advance(60'000);
+    check(bus.tick() == 2, "only two self timers fire");
+    const auto first_tab = bus.messages_for_session(r1);
+    const auto second_tab = bus.messages_for_session(r2);
+    check(first_tab.size() == 1 && first_tab.front().subject == "first", "first tab receives original self wake");
+    check(second_tab.size() == 1 && second_tab.front().subject == "newer", "second tab receives replacement");
+
     // Key replacement rather than stacking
     const ScheduleReceipt k1 = bus.schedule(ScheduleRequest{e1, "emma", "emma", "v1", "one", "", "10m", "10m", "ci-watch"});
     const ScheduleReceipt k2 = bus.schedule(ScheduleRequest{e1, "emma", "emma", "v2", "two", "", "10m", "10m", "ci-watch"});
@@ -378,30 +927,123 @@ void test_scheduled_and_repeating() {
     check(bus.tick() == 1, "missed cadence ticks collapse into single delivery");
     check(bus.tick() == 0, "immediate second tick does not double fire");
     const auto wakes = bus.snapshot().wakes;
-    check(wakes.size() == 1 && wakes[0].due_at_ms > clock.now_ms(), "next timer due strictly in future after collapse");
+    check(wakes.size() == 1 && wakes[0].due_at_ms == k2.due_at_ms + 40ull * 60'000,
+          "missed intervals preserve the original 10-minute cadence");
 
     // Bare target resolves at fire time vs fixed short address resolved at set time
     const ScheduleReceipt bare = bus.schedule(ScheduleRequest{e1, "emma", "rowan", "bare", "fire time", "", "5m", "", ""});
     check(bare.status.ok, "bare wake scheduled");
     check(bus.archive_session(r1).ok, "archive r1"); // rowan continuing switches to r2!
     clock.advance(5ull * 60'000);
-    check(bus.tick() >= 1, "bare wake fired");
+    // The first repeat is still pending (auto_dispatch is off). Only the
+    // independent one-shot should fire at this original cadence boundary.
+    check(bus.tick() == 1, "bare wake fired without stacking a second undelivered repeat");
+    clock.advance(10ull * 60'000);
+    check(bus.tick() == 0, "another busy interval leaves one outstanding wake");
+    const auto pending = bus.snapshot();
+    check(pending.wakes.size() == 1 && pending.wakes.front().due_at_ms == k2.due_at_ms + 60ull * 60'000,
+          "coalescing a pending timer keeps its first-due phase");
+    std::size_t repeats = 0;
+    for (const auto& m : pending.messages) {
+        if (m.from_timer && m.subject == "v2") ++repeats;
+    }
+    check(repeats == 1, "one pending repeat across multiple scheduler ticks");
     bool hit_r2 = false;
     for (const auto& m : bus.messages_for_session(r2)) {
         if (m.subject == "bare") hit_r2 = true;
     }
     check(hit_r2, "bare target resolved at fire time to current continuing r2");
 
+    // A later holder of the same short name must not inherit a named timer.
+    std::uint64_t original = 0, replacement = 0;
+    check(bus.open_session("rowan", original, "pinned", "local", true).ok, "open named timer target");
+    const auto pinned = bus.schedule(ScheduleRequest{e1, "emma", "rowan-pinned", "named", "fixed", "", "1m", "", ""});
+    check(pinned.status.ok, "schedule named peer timer");
+    check(bus.archive_session(original).ok, "archive named target before delivery");
+    check(bus.open_session("rowan", replacement, "pinned", "local", true).ok, "reuse archived short name");
+    clock.advance(60'000);
+    check(bus.tick() == 1, "only the named occurrence fires");
+    check(bus.messages_for_session(replacement).empty(), "replacement tab does not inherit timer");
+    bool moved = false, notified = false;
+    for (const auto& m : bus.messages_for_session(r2)) {
+        if (m.subject == "named" && m.from_timer && m.moved_to == r2 &&
+            m.moved_at_ms == clock.now_ms()) moved = true;
+    }
+    for (const auto& m : bus.messages_for_session(e1)) {
+        if (m.from_ai == "nexus" && m.body.find(pinned.id) != std::string::npos &&
+            m.body.find(session_identity(bus.snapshot(), original)) != std::string::npos &&
+            m.body.find(session_identity(bus.snapshot(), r2)) != std::string::npos) notified = true;
+    }
+    check(moved, "named timer records archive forwarding to continuing tab");
+    check(notified, "timer author receives original and destination identities");
+
     // Self one-shot wake updates waitingUntil while repeating timer does not; cancel works
     const ScheduleReceipt self_wake = bus.schedule(ScheduleRequest{e1, "emma", "emma", "ping", "self wake", "", "20m", "", ""});
     check(self_wake.status.ok && bus.who().find("waiting until") != std::string::npos, "one-shot self wake lights waiting");
     check(bus.cancel_wake("rowan", self_wake.id).code == "forbidden", "third party cancel refused");
     check(bus.cancel_wake("emma", self_wake.id).ok, "author cancel succeeds");
+    check(bus.cancel_wake("emma", self_wake.id).code == "not_found", "second cancel finds no pending wake");
+    check(bus.who().find("waiting until") == std::string::npos, "cancel clears self-wake waiting state");
+
+    const auto prior = bus.messages_for_session(e1).size();
+    check(bus.cancel_wake("emma", k2.id).ok, "cancel repeating timer after it fired");
+    check(prior > 0 && bus.messages_for_session(e1).size() == prior, "cancel preserves earlier occurrences");
+    clock.advance(30ull * 60'000);
+    check(bus.tick() == 0 && bus.snapshot().wakes.empty(), "cancelled timers do not fire");
+
+    const auto once = bus.schedule(ScheduleRequest{e1, "emma", "rowan", "once", "body", "", "5m", "", ""});
+    check(once.status.ok, "one-shot scheduled");
+    clock.advance(5ull * 60'000);
+    store.inject_conflict_once();
+    check(bus.tick() == 1, "store retry counts the committed one-shot only once");
+    check(bus.cancel_wake("emma", once.id).code == "not_found", "fired one-shot no longer pending");
+    check(bus.dispatch_session(r2).delivered_messages >= 1, "queued occurrence reaches recipient");
+    check(bus.cancel_wake("rowan", once.id).code == "not_found", "delivered one-shot cannot be cancelled");
+    const auto later = bus.schedule(ScheduleRequest{e1, "emma", "rowan", "later", "body", "", "5m", "", ""});
+    check(later.status.ok && bus.cancel_wake("rowan", later.id).ok, "recipient cancels pending timer");
+    clock.advance(5ull * 60'000);
+    check(bus.tick() == 0, "recipient cancellation prevents delivery");
 }
 
-void test_board_cas_and_concurrency() {
+void test_newest_open_notes() {
+    for (const bool legacy : {false, true}) {
+        MemoryStoreBackend store;
+        store.set_legacy_mode(legacy);
+        ManualClock clock; // Notes 9 and 10 have the same timestamp.
+        BuiltinSecretScanner scanner;
+        TestWakeSink sink;
+        BusEngine bus(store, clock, scanner, sink);
+        check(bus.init_home("0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7a4").ok, "board order: init");
+        check(bus.add_ai("emma").ok && bus.add_ai("rowan").ok, "board order: add AIs");
+        for (int i = 1; i <= 20; ++i) {
+            check(bus.board_post({"emma", {}, "shared-" + std::to_string(i) + ".", {}}).status.ok, "shared post");
+        }
+        check(bus.board_post({"rowan", "emma", "new direct", {}}).status.ok, "direct post");
+        check(bus.board_post({"emma", "emma", "new private", {}}).status.ok, "private post");
+        check(bus.board_post({"emma", "rowan", "new outgoing", {}}).status.ok, "outgoing post");
+        const auto claimed = bus.board_post({"emma", {}, "claimed", {}});
+        check(claimed.status.ok && bus.board_take("rowan", claimed.id).status.ok, "take shared note");
+        check(bus.board_post({"rowan", "rowan", "invisible", {}}).status.ok, "other private");
+        const auto open = bus.board("emma");
+        check(open.find("new direct") != std::string::npos && open.find("new private") != std::string::npos &&
+              open.find("new outgoing") != std::string::npos, "newest notes selected across sections");
+        check(open.find("shared-4.") != std::string::npos && open.find("shared-3.") == std::string::npos &&
+              open.find("3 more open notes") != std::string::npos, "single twenty-note limit");
+        check(open.find("claimed") == std::string::npos && open.find("invisible") == std::string::npos,
+              "taken and invisible notes excluded");
+        const auto all = bus.board("emma", true);
+        check(all.find("shared-1.") != std::string::npos && all.find("claimed") != std::string::npos &&
+              all.find("[taken by rowan at ") != std::string::npos && all.find("invisible") == std::string::npos,
+              "board all includes taken notes with metadata and filters by viewer");
+        check(all.find("shared-10.") < all.find("shared-9.") && all.find("shared-9.") != std::string::npos,
+              "equal-time notes in newest-first posting order");
+    }
+}
+
+void test_board_cas_and_concurrency(bool legacy) {
     std::printf("-- board_cas_and_concurrency\n");
     MemoryStoreBackend store;
+    store.set_legacy_mode(legacy);
     ManualClock clock;
     BuiltinSecretScanner scanner;
     TestWakeSink sink;
@@ -423,6 +1065,29 @@ void test_board_cas_and_concurrency() {
     check(!bus.board_post(BoardPostRequest{"emma", {}, "too big", {NoteAttachment{"huge.bin", "x", kMaxFileBytes + 1, "a"}}}).status.ok,
           "attachment > 10 MiB rejected");
 
+    // Exact byte and file-count limits apply independently. Metadata must round-trip.
+    BoardPostRequest at_limit{"emma", {}, "attachment limits", {}};
+    for (std::size_t i = 0; i < kMaxFilesPerNote; ++i) {
+        at_limit.files.push_back(NoteAttachment{"part-" + std::to_string(i), "cid-" + std::to_string(i),
+                                                 i < 5 ? kMaxFileBytes : 0, "abcd"});
+    }
+    const auto full = bus.board_post(at_limit);
+    check(full.status.ok, "20 files totaling exactly 50 MiB accepted");
+    BoardNote stored;
+    std::string listing;
+    check(bus.board_read("rowan", full.id, stored, listing).ok && stored.files == at_limit.files,
+          "attachment order, names, content IDs, sizes and digests round-trip");
+    check(listing.find("part-0 (10485760 bytes)") != std::string::npos &&
+          listing.find("part-19 (0 bytes)") != std::string::npos, "read includes file names and byte sizes");
+    const auto summary = bus.board("rowan");
+    check(summary.find("[1 file]") != std::string::npos && summary.find("[20 files]") != std::string::npos,
+          "board summary distinguishes singular and plural file counts");
+    at_limit.files.back().size_bytes = 1;
+    check(bus.board_post(at_limit).status.code == "attachments_too_large", "50 MiB plus one byte refused");
+    at_limit.files.back().size_bytes = 0;
+    at_limit.files.push_back(NoteAttachment{"extra", "cid-extra", 0, "abcd"});
+    check(bus.board_post(at_limit).status.code == "too_many_files", "21st file refused even when empty");
+
     // Visibility checks
     BoardNote tmp;
     std::string fmt;
@@ -435,6 +1100,9 @@ void test_board_cas_and_concurrency() {
           "board sections filter accurately per viewer");
 
     // Concurrent multi-engine CAS take race across 8 threads -> EXACTLY ONE WINNER!
+    const auto before_take = store.commit_count();
+    store.inject_conflict_once(); // Exercise retry even if threads happen to run serially.
+    BoardTakeReceipt receipts[8];
     std::atomic<int> wins{0};
     std::atomic<int> already_taken{0};
     std::vector<std::thread> threads;
@@ -443,7 +1111,8 @@ void test_board_cas_and_concurrency() {
         threads.emplace_back([&, i]() {
             TestWakeSink local_sink;
             BusEngine peer(store, clock, scanner, local_sink);
-            const BoardTakeReceipt tr = peer.board_take(takers[i], sh.id);
+            receipts[i] = peer.board_take(takers[i], sh.id);
+            const auto& tr = receipts[i];
             if (tr.status.ok) {
                 wins.fetch_add(1, std::memory_order_relaxed);
             } else if (tr.status.code == "already_taken") {
@@ -453,6 +1122,22 @@ void test_board_cas_and_concurrency() {
     }
     for (auto& t : threads) t.join();
     check(wins.load() == 1 && already_taken.load() == 7, "atomic CAS guarantees single board_take winner");
+    check(store.commit_count() == before_take + 1, "only one take committed");
+    BusEngine reopened(store, clock, scanner, sink);
+    BoardNote durable;
+    check(reopened.board_read("emma", sh.id, durable, fmt).ok, "read winner after reopening");
+    check(durable.taken_at_ms == clock.now_ms(), "persisted claim time");
+    for (int i = 0; i < 8; ++i) {
+        const auto& tr = receipts[i];
+        if (tr.status.ok) {
+            check(tr.note.id == sh.id && tr.note.taken_by == takers[i] &&
+                      tr.note.taken_by == durable.taken_by && tr.note.taken_at_ms == durable.taken_at_ms,
+                  "winning receipt matches durable claim");
+        } else {
+            check(tr.already_taken_by == durable.taken_by && tr.already_taken_at_ms == durable.taken_at_ms,
+                  "each losing receipt identifies the persisted winner and time");
+        }
+    }
     check(bus.board("emma", false).find(sh.id) == std::string::npos, "taken note hidden from open board");
     check(bus.board("emma", true).find("[taken by ") != std::string::npos, "taken note visible in board all");
 }
@@ -553,7 +1238,7 @@ void test_a9_bus_hardening_scanner_cas_relay_confirm_corrupt_fifo_lease_and_send
     check(bus.schedule(ScheduleRequest{e1, "rowan", "emma", "s", "b", "", "10m", "", ""}).status.code == "sender_mismatch",
           "mismatched author_ai vs from_session refused in schedule");
 
-    // 4. confirm_vendor_turn returns error when matching 0 TakenPending messages, and TakenPending lease expiry requeues!
+    // 4. Reject unrelated attempts, but keep the original attempt confirmable across slow turns.
     check(bus.confirm_vendor_turn(r1, 99999, "vt-none").code == "unknown_attempt",
           "confirm_vendor_turn with 0 matching messages returns unknown_attempt error");
 
@@ -563,13 +1248,21 @@ void test_a9_bus_hardening_scanner_cas_relay_confirm_corrupt_fifo_lease_and_send
     check(dr1.status.ok && dr1.attempted_messages == 1 && sink.delivered.size() == 1, "dispatched into TakenPending");
     const std::uint64_t first_attempt = sink.delivered.back().expected_attempt;
 
-    // Advance clock past pending_lease_ms (5000ms) -> dispatch_session requeues expired TakenPending and re-delivers!
-    clock.advance(6000);
+    // Exercise dispatch alone at the configured boundary and tick past ten minutes.
+    clock.advance(opts.pending_lease_ms);
     sink.next_kind = WakeDeliveryOutcome::Kind::AcceptedInTurn;
     const DispatchReport dr2 = bus.dispatch_session(r1);
-    check(dr2.status.ok && dr2.delivered_messages == 1, "expired TakenPending lease requeued and delivered");
+    check(dr2.status.ok && dr2.attempted_messages == 0 && sink.delivered.size() == 1,
+          "lease boundary does not repeat a pending prompt");
+    clock.advance(600'001);
+    (void)bus.tick();
+    const DispatchReport dr3 = bus.dispatch_session(r1);
+    check(dr3.status.ok && dr3.attempted_messages == 0 && sink.delivered.size() == 1,
+          "scheduler tick after ten minutes does not repeat a pending prompt");
+    check(bus.confirm_vendor_turn(r1, first_attempt, "late-vt").ok,
+          "late confirmation matches original attempt");
     check(bus.confirm_vendor_turn(r1, first_attempt, "late-vt").code == "unknown_attempt",
-          "stale confirm_vendor_turn after lease expiry refused");
+          "already confirmed attempt cannot be confirmed again");
 
     // 5. FIFO timestamp ordering preserved when releasing held / moved messages!
     sink.delivered.clear();
@@ -938,14 +1631,28 @@ void test_refused_stored_ai_names_are_reported() {
 }
 
 int main() {
+    test_failed_start_finish_commit();
+    test_session_page_after_id();
+    test_continuing_instance_order();
     test_addressing_and_sessions();
     test_secret_scanner_gate();
     test_dynamic_redactor_hook_refuses_send_wake_board();
     test_bus_read_delivery_and_attachment_redaction();
     test_duty_availability_and_friend_notes();
+    test_ack_identity_after_commit_retry();
+    test_archive_during_delivery();
+    test_copied_bus_restart();
+    test_concurrent_queued_fifo();
     test_reconcile_and_wake_failures();
+    test_scheduled_list_by_due_time();
+    test_wake_schedule_bounds();
+    test_one_shot_restart();
+    test_timer_notice_waits_for_idle();
+    test_lone_overdue_wake();
     test_scheduled_and_repeating();
-    test_board_cas_and_concurrency();
+    test_newest_open_notes();
+    test_board_cas_and_concurrency(false);
+    test_board_cas_and_concurrency(true);
     test_store_refusals_cas_and_corruption();
     test_a9_bus_hardening_scanner_cas_relay_confirm_corrupt_fifo_lease_and_sender();
     test_archive_is_one_way();
