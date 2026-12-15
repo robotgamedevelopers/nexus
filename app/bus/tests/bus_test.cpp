@@ -937,7 +937,137 @@ void test_refused_stored_ai_names_are_reported() {
     check(!bus.add_ai("con").ok, "refused-stored: add_ai still refuses the stored name");
 }
 
+const BusMessage* find_message(const BusState& st, const std::string& id) {
+    for (const auto& m : st.messages) {
+        if (m.id == id) return &m;
+    }
+    return nullptr;
+}
+
+// v1.0.50 / v1.0.55 parity (v1 #1134, #1170; docs/peer-talk.md, Addressing a conversation tab).
+void test_tab_addressing() {
+    std::printf("-- tab_addressing\n");
+    MemoryStoreBackend store;
+    ManualClock clock(1'796'000'000'000ull);
+    BuiltinSecretScanner scanner;
+    TestWakeSink sink;
+    BusEngine bus(store, clock, scanner, sink);
+    check(bus.init_home("0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7a4").ok, "tab: init_home");
+    check(bus.add_ai("emma").ok, "tab: add emma");
+    check(bus.add_ai("rowan").ok, "tab: add rowan");
+    std::uint64_t e1 = 0, e2 = 0, e3 = 0, r1 = 0, r2 = 0;
+    check(bus.open_session("emma", e1, {}, "local", true).ok, "tab: open e1");
+    check(bus.open_session("emma", e2, "second", "local", true).ok, "tab: open e2");
+    check(bus.open_session("emma", e3, {}, "local", true).ok, "tab: open e3");
+    check(bus.open_session("rowan", r1, {}, "local", true).ok, "tab: open r1");
+    check(bus.open_session("rowan", r2, {}, "local", true).ok, "tab: open r2");
+    const std::string s_e1 = std::to_string(e1), s_e2 = std::to_string(e2), s_e3 = std::to_string(e3);
+    const std::string s_r1 = std::to_string(r1), s_r2 = std::to_string(r2);
+
+    // One tab: nexus-<ai>-<id> reaches that session (not the continuing e1) and carries a Reply address line.
+    SendReceipt one = bus.send(SendRequest{r2, {}, "nexus-emma-" + s_e2, "tab", "to e2", {}, {}});
+    check(one.status.ok && one.target_session == e2, "tab: nexus-emma-<id> reaches that tab");
+    {
+        const BusState st = bus.snapshot();
+        const BusMessage* m = find_message(st, one.message_id);
+        check(m && m->prompt.find("Reply address: nexus-rowan-" + s_r2) != std::string::npos,
+              "tab: tab-addressed message carries Reply address nexus-<sender>-<id>");
+    }
+    SendReceipt upper = bus.send(SendRequest{r1, {}, "NEXUS-Emma-" + s_e2, "tab", "upper", {}, {}});
+    check(upper.status.ok && upper.target_session == e2, "tab: tab address is case-insensitive");
+
+    // An ordinary AI name still reaches the continuing conversation, envelope unchanged.
+    SendReceipt plain = bus.send(SendRequest{r1, {}, "emma", "plain", "to emma", {}, {}});
+    check(plain.status.ok && plain.target_session == e1, "tab: bare name reaches continuing session");
+    {
+        const BusState st = bus.snapshot();
+        const BusMessage* m = find_message(st, plain.message_id);
+        check(m && m->prompt.find("Reply address:") == std::string::npos, "tab: ordinary envelope has no Reply address");
+    }
+
+    // Stale and wrong-owner addresses are refused and never open a tab.
+    const std::size_t sessions_before = bus.snapshot().sessions.size();
+    SendReceipt stale = bus.send(SendRequest{r1, {}, "nexus-emma-999", "x", "stale", {}, {}});
+    check(!stale.status.ok && stale.status.code == "no_open_tab" &&
+          stale.status.message.rfind("No open tab matches that address.", 0) == 0,
+          "tab: stale tab address refused with v1 reason");
+    SendReceipt wrong = bus.send(SendRequest{r1, {}, "nexus-emma-" + s_r2, "x", "wrong owner", {}, {}});
+    check(!wrong.status.ok && wrong.status.code == "no_open_tab", "tab: wrong-owner tab address refused");
+    SendReceipt ghost = bus.send(SendRequest{r1, {}, "nexus-nobody-*", "x", "no such AI", {}, {}});
+    check(!ghost.status.ok && ghost.status.code == "no_open_tab", "tab: unknown AI tab address refused");
+    check(bus.snapshot().sessions.size() == sessions_before, "tab: refused tab address opened no session");
+    SendReceipt pref = bus.send(SendRequest{r1, {}, "nexus/nexus-emma-" + s_e2, "x", "prefixed", {}, {}});
+    check(!pref.status.ok && pref.status.code != "no_open_tab", "tab: nexus/ prefixed form is not a tab address");
+
+    // All tabs: one message per open tab, each with its own id.
+    SendReceipt all = bus.send(SendRequest{r1, {}, "nexus-emma-*", "all", "every tab", {}, {}});
+    check(all.status.ok && all.message_ids.size() == 3, "tab: nexus-emma-* reaches all three open tabs");
+    {
+        const BusState st = bus.snapshot();
+        std::set<std::uint64_t> got;
+        for (const auto& id : all.message_ids) {
+            if (const BusMessage* m = find_message(st, id)) got.insert(m->to_session);
+        }
+        check(got == std::set<std::uint64_t>{e1, e2, e3}, "tab: wildcard messages go to e1, e2 and e3");
+    }
+
+    // Never back to the sender: all of its own AI's tabs reaches the others; naming only itself is refused.
+    SendReceipt own_all = bus.send(SendRequest{e1, {}, "nexus-emma-*", "own", "my other tabs", {}, {}});
+    {
+        const BusState st = bus.snapshot();
+        bool to_self = false;
+        for (const auto& id : own_all.message_ids) {
+            if (const BusMessage* m = find_message(st, id); m && m->to_session == e1) to_self = true;
+        }
+        check(own_all.status.ok && own_all.message_ids.size() == 2 && !to_self,
+              "tab: send to own AI's tabs skips the sending tab");
+    }
+    SendReceipt own_one = bus.send(SendRequest{e1, {}, "nexus-emma-" + s_e1, "own", "me", {}, {}});
+    check(!own_one.status.ok && own_one.status.code == "self_send" &&
+          own_one.status.message.rfind("That address is this session; nothing is sent to yourself.", 0) == 0,
+          "tab: address naming only the sender refused with v1 reason");
+
+    // Replies: a reply naming the message ID goes back to the sending tab (r2, not continuing r1).
+    SendReceipt back = bus.send(SendRequest{e2, {}, "rowan", "re", "back to r2", one.message_id, {}});
+    check(back.status.ok && back.target_session == r2, "tab: reply by AI name returns to the sending tab");
+    SendReceipt back_tab = bus.send(SendRequest{e2, {}, "nexus-rowan-" + s_r2, "re", "by tab", one.message_id, {}});
+    check(back_tab.status.ok && back_tab.target_session == r2, "tab: reply to the sending tab's address works");
+    SendReceipt other_tab = bus.send(SendRequest{e2, {}, "nexus-rowan-" + s_r1, "re", "wrong tab", one.message_id, {}});
+    check(!other_tab.status.ok && other_tab.status.code == "reply_tab_mismatch" &&
+          other_tab.status.message == "The tab address and the original sender of this reply differ.",
+          "tab: reply whose tab address differs from the original sender refused");
+    SendReceipt all_tabs_reply = bus.send(SendRequest{e2, {}, "nexus-rowan-*", "re", "all", one.message_id, {}});
+    check(!all_tabs_reply.status.ok && all_tabs_reply.status.code == "reply_tab_mismatch",
+          "tab: reply to all of the sender's tabs refused");
+    SendReceipt wrong_ai = bus.send(SendRequest{e2, {}, "emma", "re", "wrong ai", one.message_id, {}});
+    check(!wrong_ai.status.ok && wrong_ai.status.code == "reply_target_mismatch" &&
+          wrong_ai.status.message == "Address the reply to the AI that sent the message.",
+          "tab: reply to another AI refused with v1 reason");
+
+    // A closed (archived) tab's address is stale.
+    check(bus.archive_session(e3).ok, "tab: archive e3");
+    SendReceipt closed = bus.send(SendRequest{r1, {}, "nexus-emma-" + s_e3, "x", "closed", {}, {}});
+    check(!closed.status.ok && closed.status.code == "no_open_tab", "tab: archived tab's address refused");
+
+    // Other callers of resolve_target: one tab resolves, the all-tabs form is an immediate send's alone.
+    {
+        const BusState st = bus.snapshot();
+        const ResolvedTarget t1 = resolve_target(st, "nexus-emma-" + s_e2);
+        check(t1.error.ok && t1.kind == ResolvedTarget::Kind::Session && t1.session_id == e2,
+              "tab: resolve_target takes nexus-<ai>-<id>");
+        const ResolvedTarget tw = resolve_target(st, "nexus-emma-*");
+        check(!tw.error.ok && tw.error.code == "tab_wildcard_send_only", "tab: resolve_target refuses nexus-<ai>-*");
+        check(tab_address("rowan", 7) == "nexus-rowan-7", "tab: tab_address form");
+    }
+
+    // A configured AI of that exact name wins over the tab form.
+    check(bus.add_ai("nexus-emma-" + s_e2).ok, "tab: add AI named like a tab address");
+    SendReceipt named = bus.send(SendRequest{r1, {}, "nexus-emma-" + s_e2, "x", "to the AI", {}, {}});
+    check(named.status.ok && named.target_session != e2, "tab: an AI named like a tab address wins");
+}
+
 int main() {
+    test_tab_addressing();
     test_addressing_and_sessions();
     test_secret_scanner_gate();
     test_dynamic_redactor_hook_refuses_send_wake_board();

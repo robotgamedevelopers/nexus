@@ -635,7 +635,7 @@ SendReceipt BusEngine::send(const SendRequest& req) {
     }
 
     const std::uint64_t now_ms = clock_.now_ms();
-    std::uint64_t auto_dispatch_sid = 0;
+    std::vector<std::uint64_t> auto_dispatch_sids;
     std::string pending_outside_endpoint;
     std::uint64_t pending_outside_seq = 0;
 
@@ -676,7 +676,19 @@ SendReceipt BusEngine::send(const SendRequest& req) {
                 return Status::Refused("missing_sender", "sender session or from_ai is required", "identify sender");
             }
 
-            const ResolvedTarget target = resolve_target(st, req.to);
+            // A tab address (nexus-<ai>-<id>, nexus-<ai>-*) reaches those open tabs alone, never the sender's own
+            // (addressing.h resolve_tab_address; v1 #1134, #1170).
+            const TabTarget tabs = resolve_tab_address(st, req.to, req.from_session);
+            if (tabs.matched && !tabs.error.ok) return tabs.error;
+            ResolvedTarget target;
+            if (tabs.matched) {
+                target.kind = ResolvedTarget::Kind::Session;
+                target.session_id = tabs.sessions.front();
+                target.ai_name = tabs.ai_name;
+                target.canonical_address = session_identity(st, target.session_id);
+            } else {
+                target = resolve_target(st, req.to);
+            }
             if (!target.error.ok) return target.error;
 
             if (target.kind == ResolvedTarget::Kind::Session && req.from_session != 0 &&
@@ -707,8 +719,27 @@ SendReceipt BusEngine::send(const SendRequest& req) {
                 }
                 if (ascii_lower(target.ai_name) != ascii_lower(orig->from_ai)) {
                     return Status::Refused("reply_target_mismatch",
-                                           "reply_to target must match original sender AI '" + orig->from_ai + "'",
-                                           "address the original sender by identity");
+                                           "Address the reply to the AI that sent the message.",
+                                           "address " + orig->from_ai + ", the original sender");
+                }
+                if (tabs.matched && (tabs.sessions.size() != 1 || tabs.sessions.front() != orig->from_session)) {
+                    return Status::Refused("reply_tab_mismatch",
+                                           "The tab address and the original sender of this reply differ.",
+                                           "address " + tab_address(orig->from_ai, orig->from_session) +
+                                               ", or " + orig->from_ai + " by name");
+                }
+                // A reply naming the sender by its AI name goes back to the tab that sent the message (v1 #1134),
+                // while that tab is open; otherwise to the AI's continuing conversation as before.
+                std::string_view bare_to = req.to;
+                if (bare_to.size() >= 6 && ascii_lower(bare_to.substr(0, 6)) == "nexus/") bare_to.remove_prefix(6);
+                if (!tabs.matched && orig->from_session != 0 && find_ai(st, bare_to) != nullptr) {
+                    if (const auto* os = find_session(st, orig->from_session);
+                        os && !os->archived && ascii_lower(os->ai_name) == ascii_lower(target.ai_name) &&
+                        os->id != req.from_session) {
+                        target.kind = ResolvedTarget::Kind::Session;
+                        target.session_id = os->id;
+                        target.canonical_address = session_identity(st, os->id);
+                    }
                 }
             }
 
@@ -729,67 +760,84 @@ SendReceipt BusEngine::send(const SendRequest& req) {
 
             if (!req.upstream_id.empty()) st.seen_upstream_ids.insert(req.upstream_id);
 
-            BusMessage msg;
-            msg.seq = st.next_seq++;
-            msg.id = build_message_id(req.from_session, msg.seq);
-            msg.upstream_id = req.upstream_id;
-            msg.sent_at_ms = now_ms;
-            msg.from_server = st.server_guid;
-            msg.from_ai = from_ai;
-            msg.from_address = from_addr;
-            msg.from_session = req.from_session;
-            msg.to_address = target.canonical_address;
-            msg.to_ai = target.ai_name;
-            msg.to_session = target.session_id;
-            msg.origin_session = target.session_id;
-            msg.reply_to = req.reply_to;
-            msg.subject = subj;
-            msg.body = body;
-            const std::string from_disp = (req.from_session != 0)
-                ? from_addr + " (" + from_ai + "." + std::to_string(req.from_session) + ")"
-                : from_addr;
-            const std::string head = "Nexus message from " + from_disp + " (id " + msg.id + ")\nSent: " + utc_time(now_ms);
-            std::string extra_note;
-            if (target.via_moved_identity) {
-                extra_note = "Note: forwarded from archived session to " + target.canonical_address;
-            }
-            msg.prompt = format_bus_prompt(head, from_ai, req.reply_to, subj, body, extra_note, msg.seq);
+            // One message per tab reached: each has its own id, so each tab replies to the one it was given.
+            const std::vector<std::uint64_t> to_sessions =
+                tabs.matched ? tabs.sessions : std::vector<std::uint64_t>{target.session_id};
+            auto_dispatch_sids.clear();
+            for (std::size_t i = 0; i < to_sessions.size(); ++i) {
+                const std::uint64_t to_sid = to_sessions[i];
+                BusMessage msg;
+                msg.seq = st.next_seq++;
+                msg.id = build_message_id(req.from_session, msg.seq);
+                msg.upstream_id = req.upstream_id;
+                msg.sent_at_ms = now_ms;
+                msg.from_server = st.server_guid;
+                msg.from_ai = from_ai;
+                msg.from_address = from_addr;
+                msg.from_session = req.from_session;
+                msg.to_address = tabs.matched ? session_identity(st, to_sid) : target.canonical_address;
+                msg.to_ai = target.ai_name;
+                msg.to_session = to_sid;
+                msg.origin_session = to_sid;
+                msg.reply_to = req.reply_to;
+                msg.subject = subj;
+                msg.body = body;
+                const std::string from_disp = (req.from_session != 0)
+                    ? from_addr + " (" + from_ai + "." + std::to_string(req.from_session) + ")"
+                    : from_addr;
+                std::string head = "Nexus message from " + from_disp + " (id " + msg.id + ")\nSent: " + utc_time(now_ms);
+                // A tab-addressed message says where the reply goes; an ordinary envelope is unchanged (v1 #1134).
+                if (tabs.matched && req.from_session != 0) {
+                    head += "\nReply address: " + tab_address(from_ai, req.from_session);
+                }
+                std::string extra_note;
+                if (target.via_moved_identity) {
+                    extra_note = "Note: forwarded from archived session to " + target.canonical_address;
+                }
+                msg.prompt = format_bus_prompt(head, from_ai, req.reply_to, subj, body, extra_note, msg.seq);
 
-            if (target.kind == ResolvedTarget::Kind::ContinuingNoLiveSession) {
-                msg.stage = MessageStage::Held;
-                msg.hold_reason = "held, no session";
-            } else {
-                const auto* tsess = find_session(st, target.session_id);
-                bool older_held = false;
-                for (const auto& existing : st.messages) {
-                    if (existing.to_session == target.session_id && existing.stage == MessageStage::Held) {
-                        older_held = true;
-                        break;
+                if (target.kind == ResolvedTarget::Kind::ContinuingNoLiveSession) {
+                    msg.stage = MessageStage::Held;
+                    msg.hold_reason = "held, no session";
+                } else {
+                    const auto* tsess = find_session(st, to_sid);
+                    bool older_held = false;
+                    for (const auto& existing : st.messages) {
+                        if (existing.to_session == to_sid && existing.stage == MessageStage::Held) {
+                            older_held = true;
+                            break;
+                        }
+                    }
+                    const std::string hr = tsess ? compute_hold_reason(st, *tsess, avail_, now_ms, false, {}, older_held)
+                                                 : "held, no session";
+                    if (!hr.empty()) {
+                        msg.stage = MessageStage::Held;
+                        msg.hold_reason = hr;
+                    } else {
+                        msg.stage = MessageStage::Queued;
                     }
                 }
-                const std::string hr = tsess ? compute_hold_reason(st, *tsess, avail_, now_ms, false, {}, older_held)
-                                             : "held, no session";
-                if (!hr.empty()) {
-                    msg.stage = MessageStage::Held;
-                    msg.hold_reason = hr;
+
+                if (i == 0) {
+                    rc.status = Status::Ok();
+                    rc.message_id = msg.id;
+                    rc.seq = msg.seq;
+                    rc.sent_at_ms = msg.sent_at_ms;
+                    rc.stage = msg.stage;
+                    rc.target_session = msg.to_session;
+                    rc.resolved_address = msg.to_address;
+                    rc.status_line = (msg.stage == MessageStage::Held)
+                        ? ("QUEUED since " + utc_time(now_ms) + ": nexus holds it. " + msg.hold_reason)
+                        : ("QUEUED " + utc_time(now_ms) + ": waiting in inbox for " + msg.to_address);
                 } else {
-                    msg.stage = MessageStage::Queued;
+                    rc.status_line += "; " + msg.id + " " +
+                        (msg.stage == MessageStage::Held ? "held for " : "waiting in inbox for ") + msg.to_address;
                 }
+                rc.message_ids.push_back(msg.id);
+
+                if (msg.stage == MessageStage::Queued) auto_dispatch_sids.push_back(msg.to_session);
+                st.messages.push_back(std::move(msg));
             }
-
-            rc.status = Status::Ok();
-            rc.message_id = msg.id;
-            rc.seq = msg.seq;
-            rc.sent_at_ms = msg.sent_at_ms;
-            rc.stage = msg.stage;
-            rc.target_session = msg.to_session;
-            rc.resolved_address = msg.to_address;
-            rc.status_line = (msg.stage == MessageStage::Held)
-                ? ("QUEUED since " + utc_time(now_ms) + ": nexus holds it. " + msg.hold_reason)
-                : ("QUEUED " + utc_time(now_ms) + ": waiting in inbox for " + msg.to_address);
-
-            if (msg.stage == MessageStage::Queued) auto_dispatch_sid = msg.to_session;
-            st.messages.push_back(std::move(msg));
             return Status::Ok();
         });
     }
@@ -818,9 +866,11 @@ SendReceipt BusEngine::send(const SendRequest& req) {
         rc.status_line = "QUEUED " + utc_time(now_ms) + ": relayed to outside endpoint " + pending_outside_endpoint;
         return rc;
     }
-    if (opts_.auto_dispatch && auto_dispatch_sid != 0) {
-        const DispatchReport rep = dispatch_session(auto_dispatch_sid);
-        (void)rep;  // auto-dispatch is best-effort after durable send; queue state already persisted
+    if (opts_.auto_dispatch) {
+        for (const std::uint64_t sid : auto_dispatch_sids) {
+            const DispatchReport rep = dispatch_session(sid);
+            (void)rep;  // auto-dispatch is best-effort after durable send; queue state already persisted
+        }
     }
     return rc;
 }

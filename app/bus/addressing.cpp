@@ -242,6 +242,59 @@ void prune_retired_bridges(BusState& state, std::uint64_t now_ms) {
         state.retired_bridges.end());
 }
 
+std::string tab_address(std::string_view ai_name, std::uint64_t session_id) {
+    return "nexus-" + std::string(ai_name) + "-" + std::to_string(session_id);
+}
+
+TabTarget resolve_tab_address(const BusState& state, std::string_view raw_to, std::uint64_t from_session) {
+    TabTarget res;
+    // Ported from v1 Hub::sendBus (src/sync/hub.cpp): only an unprefixed nexus-<ai>-<id|*> that names no AI.
+    if (raw_to.size() < 6 || ascii_lower(raw_to.substr(0, 6)) != "nexus-") return res;
+    const std::string low = ascii_lower(raw_to);
+    for (const auto& ai : state.ais) {
+        if (ascii_lower(ai.name) == low) return res;
+        for (const auto& ep : ai.outside_endpoints) {
+            if (ascii_lower(ep) == low) return res;
+        }
+    }
+    const auto dash = raw_to.rfind('-');
+    if (dash == std::string_view::npos || dash <= 6) return res;
+    const std::string_view suffix = raw_to.substr(dash + 1);
+    std::uint64_t id = 0;
+    const auto parsed = std::from_chars(suffix.data(), suffix.data() + suffix.size(), id);
+    const bool numeric = !suffix.empty() && parsed.ec == std::errc{} && parsed.ptr == suffix.data() + suffix.size();
+    if (!numeric && suffix != "*") return res;
+    res.matched = true;
+    res.wildcard = !numeric;
+    const std::string ai_low = ascii_lower(raw_to.substr(6, dash - 6));
+    const auto* ai = find_ai(state, ai_low);
+    bool self = false;
+    if (ai && !ai->removed) {
+        res.ai_name = ai->name;
+        for (const auto& s : state.sessions) {
+            if (s.archived || ascii_lower(s.ai_name) != ai_low) continue;
+            if (res.wildcard || s.id == id) {
+                if (from_session != 0 && s.id == from_session) self = true;
+                else res.sessions.push_back(s.id);
+            }
+        }
+        std::sort(res.sessions.begin(), res.sessions.end());
+    }
+    if (res.sessions.empty() && self) {
+        res.error = Status::Refused("self_send",
+                                    "That address is this session; nothing is sent to yourself. Name another tab "
+                                    "(nexus_bus_status show sessions lists them), or give at, in or every to set a "
+                                    "timed message for yourself.",
+                                    "Name another tab (nexus_bus_status show sessions lists them), or give at, in or "
+                                    "every to set a timed message for yourself.");
+    } else if (res.sessions.empty()) {
+        res.error = Status::Refused("no_open_tab", "No open tab matches that address. List open tabs with nexus_bus_status "
+                                    "show sessions.",
+                                    "List open tabs with nexus_bus_status show sessions.");
+    }
+    return res;
+}
+
 ResolvedTarget resolve_target(const BusState& state, std::string_view raw_to) {
     ResolvedTarget res;
     if (raw_to.empty()) {
@@ -364,6 +417,29 @@ ResolvedTarget resolve_target(const BusState& state, std::string_view raw_to) {
         res.kind = ResolvedTarget::Kind::ContinuingNoLiveSession;
         res.canonical_address = ai->name;
         return res;
+    }
+
+    // 3b. Tab address nexus-<ai>-<id> (one open tab; the all-tabs form is an immediate send's alone, BusEngine::send).
+    if (!prefixed) {
+        const TabTarget tab = resolve_tab_address(state, trimmed, 0);
+        if (tab.matched) {
+            if (!tab.error.ok) {
+                res.error = tab.error;
+                return res;
+            }
+            if (tab.wildcard) {
+                res.error = Status::Refused("tab_wildcard_send_only",
+                                            "'" + std::string(raw_to) + "' names every open tab of " + tab.ai_name +
+                                                "; only an immediate send reaches all of them",
+                                            "address one tab as nexus-<ai>-<id>, or the AI by its name");
+                return res;
+            }
+            res.kind = ResolvedTarget::Kind::Session;
+            res.session_id = tab.sessions.front();
+            res.ai_name = tab.ai_name;
+            res.canonical_address = session_identity(state, res.session_id);
+            return res;
+        }
     }
 
     // 4. Live session short addresses: <ai>-<slug> or <ai>.<id> (live holder always wins).

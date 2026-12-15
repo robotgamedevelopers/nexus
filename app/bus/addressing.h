@@ -35,4 +35,20 @@ void prune_retired_bridges(BusState& state, std::uint64_t now_ms);
 
 ResolvedTarget resolve_target(const BusState& state, std::string_view raw_to);
 
+// v1.0.50 tab addresses (v1 #1134, #1170; docs/peer-talk.md, Addressing a conversation tab): nexus-<ai>-<id> names
+// one open tab (session) of <ai> and survives a rename; nexus-<ai>-* names every open tab of <ai>. Never nexus/
+// prefixed, and a configured AI or outside endpoint of that exact name wins. A stale or wrong-owner address is refused
+// and never opens a tab. The sending session is never among the tabs: a send to all of its own AI's tabs reaches the
+// others, and an address naming only the sender is refused (self).
+struct TabTarget {
+    bool matched = false;            // the address has the tab form; error or sessions say the rest
+    bool wildcard = false;           // nexus-<ai>-*
+    std::string ai_name;             // the configured AI's name, as stored
+    std::vector<std::uint64_t> sessions;  // open tabs reached, ascending session id, sender excluded
+    Status error;                    // ok, or why no tab is reached
+};
+TabTarget resolve_tab_address(const BusState& state, std::string_view raw_to, std::uint64_t from_session);
+// The tab address of one session, as show sessions and a Reply address line give it.
+std::string tab_address(std::string_view ai_name, std::uint64_t session_id);
+
 } // namespace nexus::app::bus

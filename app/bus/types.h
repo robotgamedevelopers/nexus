@@ -230,6 +230,8 @@ struct [[nodiscard]] SendReceipt {
     std::string resolved_address;
     std::string status_line;
     bool outside_bridge = false;
+    // Every message the send made, in tab order: one, or one per open tab for nexus-<ai>-* (message_id is the first).
+    std::vector<std::string> message_ids;
 };
 
 struct BridgeReceiveRequest {
