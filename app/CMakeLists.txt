@@ -347,6 +347,12 @@ if(NEXUS_UNIFIED_ENGINE)
         add_test(NAME app_engine_first_turn_desktop_test COMMAND app_engine_first_turn_desktop_test
             "${CMAKE_CURRENT_SOURCE_DIR}/..")
         set_tests_properties(app_engine_first_turn_desktop_test PROPERTIES LABELS "e2e;functional" TIMEOUT 60)
+        add_executable(app_engine_desktop_secret_redaction_test tests/engine_desktop_secret_redaction_test.cpp)
+        target_link_libraries(app_engine_desktop_secret_redaction_test PRIVATE nexus_app_engine)
+        target_compile_options(app_engine_desktop_secret_redaction_test PRIVATE ${app_warnings})
+        add_test(NAME app_engine_desktop_secret_redaction_test COMMAND app_engine_desktop_secret_redaction_test
+            "${CMAKE_CURRENT_SOURCE_DIR}/..")
+        set_tests_properties(app_engine_desktop_secret_redaction_test PROPERTIES LABELS "e2e;functional" TIMEOUT 60)
         add_executable(app_engine_desktop_two_session_switch_test tests/engine_desktop_two_session_switch_test.cpp)
         target_link_libraries(app_engine_desktop_two_session_switch_test PRIVATE nexus_app_engine)
         target_compile_options(app_engine_desktop_two_session_switch_test PRIVATE ${app_warnings})
