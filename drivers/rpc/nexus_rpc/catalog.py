@@ -75,9 +75,11 @@ async def discover(rpc, provider):
 
 
 def acp_values(options):
-    for item in options:
+    for item in options if isinstance(options, list) else ():
+        if not isinstance(item, dict):
+            continue
         if "options" in item:
-            yield from acp_values(item["options"])
+            yield from acp_values(item.get("options"))
         elif "value" in item:
             yield item["value"]
 
@@ -86,18 +88,26 @@ def acp_option(configs, kind):
     """The model or effort entry of an ACP session's configOptions, or None."""
     names = ("model",) if kind == "model" else ("reasoning_effort", "effort")
     category = "model" if kind == "model" else "thought_level"
-    return next((c for c in configs if c.get("category") == category or c.get("id") in names), None)
+    return next((c for c in configs if isinstance(c, dict) and (c.get("category") == category or c.get("id") in names)), None)
 
 
 def acp_catalog(provider, session, efforts=None):
     """Save an ACP session's models. efforts maps a model to the levels it was seen to offer; without it only
     the session's current model has the effort levels the session lists, since ACP lists them for that model alone."""
-    configs = session.get("configOptions", [])
+    if not isinstance(session, dict):
+        return None
+    configs = session.get("configOptions")
+    configs = [c for c in configs if isinstance(c, dict)] if isinstance(configs, list) else []
     model = acp_option(configs, "model") or {}
     effort = acp_option(configs, "effort") or {}
-    legacy = session.get("models") or {}
-    offered = list(acp_values(model.get("options", []))) or [r["modelId"] for r in legacy.get("availableModels", [])]
+    legacy = session.get("models")
+    legacy = legacy if isinstance(legacy, dict) else {}
+    avail = legacy.get("availableModels")
+    offered = list(acp_values(model.get("options"))) or [
+        r["modelId"] for r in (avail if isinstance(avail, list) else ())
+        if isinstance(r, dict) and "modelId" in r
+    ]
     current = model.get("currentValue") or legacy.get("currentModelId")
     if efforts is None:
-        efforts = {current: list(acp_values(effort.get("options", [])))}
+        efforts = {current: list(acp_values(effort.get("options")))}
     return save(provider, [(value, efforts.get(value, []), value == current) for value in offered])

@@ -7,6 +7,7 @@ drivers/claude/src/house.ts is the same for Claude, and both answer the shared c
 ("source") word for word."""
 import os
 import re
+import stat
 
 from . import served
 
@@ -22,6 +23,7 @@ OUTPUT_MAX = 1 << 20          # bytes of output, at most
 GREP_MATCHES = 200
 GREP_LINE = 300               # characters of a matching line shown
 GREP_FILE_MAX = 4 << 20       # a larger file is skipped
+READ_FILE_MAX = 64 << 20      # cap reads so special or runaway files cannot OOM
 SNIFF = 8192                  # a NUL in this many first bytes: binary
 STORY_MAX = 4096              # did, happened, expected: bytes each
 ANSWER_MAX = 16384            # good, comfortable, love: bytes each
@@ -132,8 +134,19 @@ def _read(root, path, offset, limit):
     real, rel = _resolve(root, path)
     if os.path.isdir(real):
         raise Refused(f'"{rel}" is a directory; list it with action list.')
-    with open(real, "rb") as f:
-        data = f.read()
+    fd = os.open(real, os.O_RDONLY | os.O_NONBLOCK)
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            raise Refused(f'"{rel}" is not a regular file.')
+        if info.st_size > READ_FILE_MAX:
+            raise Refused(f'"{rel}" is larger than 64 MiB; grep for what you need in it.')
+        with os.fdopen(fd, "rb", closefd=False) as f:
+            data = f.read(READ_FILE_MAX + 1)
+    finally:
+        os.close(fd)
+    if len(data) > READ_FILE_MAX:
+        raise Refused(f'"{rel}" is larger than 64 MiB; grep for what you need in it.')
     if _binary(data):
         raise Refused(f'"{rel}" is binary; only text files are read.')
     lines = _lines(data)
@@ -182,11 +195,19 @@ def _grep(root, pattern, path):
     out, skipped, more = [], 0, False
     for file, name in _files(real, rel):
         try:
-            if os.path.getsize(file) > GREP_FILE_MAX:
+            fd = os.open(file, os.O_RDONLY | os.O_NONBLOCK)
+            try:
+                info = os.fstat(fd)
+                if not stat.S_ISREG(info.st_mode) or info.st_size > GREP_FILE_MAX:
+                    skipped += 1
+                    continue
+                with os.fdopen(fd, "rb", closefd=False) as f:
+                    data = f.read(GREP_FILE_MAX + 1)
+            finally:
+                os.close(fd)
+            if len(data) > GREP_FILE_MAX:
                 skipped += 1
                 continue
-            with open(file, "rb") as f:
-                data = f.read()
         except OSError:
             skipped += 1
             continue
