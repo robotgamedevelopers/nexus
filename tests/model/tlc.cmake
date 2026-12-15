@@ -27,7 +27,7 @@
 #   BOARDCHURN  with WALK: ON walks the dashboards coming and going (trace_walk --boards-churn)
 #   LINKWALK    optional, in place of WALK: tests/sync's link_walk program; it is run first and writes
 #               LinkTraceData.tla into WORK, with SEED, STEPS and WINDOWS (its windows), and FAULTY one of applier,
-#               mirror, tail, close or ensure
+#               mirror, tail, close, ensure or plain-stop
 #   STRIPWALK   optional, in place of WALK: strip_walk; it is run first and writes AIStripTraceData.tla into WORK,
 #               with SEED, STEPS and AIS (2 or 3), and FAULTY one of forget, wait
 #   GLIDEWALK   optional, in place of WALK: glide_walk; it is run first and writes GlideTraceData.tla into WORK, with
@@ -653,10 +653,10 @@ elseif(DEFINED GLIDEWALK AND NOT "${GLIDEWALK}" STREQUAL "")
 elseif(DEFINED LINKWALK AND NOT "${LINKWALK}" STREQUAL "")
     set(walk_args "${SEED}" "${STEPS}" "${WINDOWS}")
     if(FAULTY STREQUAL "applier" OR FAULTY STREQUAL "mirror" OR FAULTY STREQUAL "tail" OR FAULTY STREQUAL "close" OR
-            FAULTY STREQUAL "ensure")
+            FAULTY STREQUAL "ensure" OR FAULTY STREQUAL "plain-stop")
         list(APPEND walk_args "--faulty-${FAULTY}")
     elseif(DEFINED FAULTY AND NOT FAULTY STREQUAL "")
-        message(FATAL_ERROR "tlc.cmake: FAULTY is ${FAULTY}, not applier, mirror, tail, close or ensure")
+        message(FATAL_ERROR "tlc.cmake: FAULTY is ${FAULTY}, not applier, mirror, tail, close, ensure or plain-stop")
     endif()
     execute_process(COMMAND "${LINKWALK}" ${walk_args} "${WORK}/LinkTraceData.tla"
         RESULT_VARIABLE walk_rc OUTPUT_VARIABLE walk_out ERROR_VARIABLE walk_out TIMEOUT 30)
