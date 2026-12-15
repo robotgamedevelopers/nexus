@@ -224,6 +224,36 @@ void test_knight_rider_nonfinite_dt() {
     for (float level : bar.state().lamp_levels) CHECK(std::isfinite(level));
 }
 
+
+void test_transcript_parse_blocks() {
+    const auto one = [](const std::string& md, bool person = false, bool held = false) {
+        return parse_transcript_markdown(7, md, person, held);
+    };
+    auto quote = one("> hello world");
+    CHECK(quote.size() == 1 && quote[0].kind == TranscriptBlockKind::Quote && quote[0].rendered_text == "hello world");
+    auto bullet = one("- buy milk");
+    CHECK(bullet.size() == 1 && bullet[0].kind == TranscriptBlockKind::ListItem && bullet[0].rendered_text == "buy milk");
+    auto star = one("* buy milk");
+    CHECK(star.size() == 1 && star[0].kind == TranscriptBlockKind::ListItem);
+    auto ordered = one("1. first");
+    CHECK(ordered.size() == 1 && ordered[0].kind == TranscriptBlockKind::ListItem && ordered[0].rendered_text == "first");
+    auto ordered_paren = one("12) twelfth");
+    CHECK(ordered_paren.size() == 1 && ordered_paren[0].kind == TranscriptBlockKind::ListItem &&
+          ordered_paren[0].rendered_text == "twelfth");
+    auto not_ordered = one("2026.5 is not a list");
+    CHECK(not_ordered.size() == 1 && not_ordered[0].kind == TranscriptBlockKind::Paragraph);
+    auto multi = one("# T\n\n> q\n\n- a\n\nplain");
+    CHECK(multi.size() == 4 && multi[0].kind == TranscriptBlockKind::Heading &&
+          multi[1].kind == TranscriptBlockKind::Quote && multi[2].kind == TranscriptBlockKind::ListItem &&
+          multi[3].kind == TranscriptBlockKind::Paragraph);
+    CHECK(multi[0].entry_id == 7 && multi[3].block_index == 3);
+    auto held = one("hi\n> q\n- a", false, true);
+    CHECK(held.size() == 3 && held[0].queued_or_held && held[1].queued_or_held && held[2].queued_or_held);
+    auto person_quote = one("> $\\to$", true);
+    CHECK(person_quote.size() == 1 && person_quote[0].kind == TranscriptBlockKind::Quote &&
+          person_quote[0].rendered_text == "$\\to$" && person_quote[0].from_person);
+}
+
 void test_issue_1098_image_quote_rich_copy_and_math() {
     const std::string md =
         "# Findings\n"
@@ -1995,6 +2025,7 @@ int main() {
     test_chrome_tabs_groups_drag_pips_undo_and_responsive();
     test_pending_dash_perimeter_snapping_all_64_steps();
     test_issue_1098_image_quote_rich_copy_and_math();
+    test_transcript_parse_blocks();
     test_knight_rider_nonfinite_dt();
     test_inline_math_symbol_anywhere_1206();
     test_r239_knight_rider_cursor_and_a10_sync();

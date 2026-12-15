@@ -511,6 +511,16 @@ std::string render_math_unicode(std::string_view latex_source) {
     return trim_copy(s);
 }
 
+// "N. text" / "N) text" ordered list marker (ui-spec 4.4.5): digits, '.' or ')', a space.
+// Returns the marker length including the space, or 0 when the line is not an ordered item.
+std::size_t ordered_list_marker_len(const std::string& line) {
+    std::size_t i = 0;
+    while (i < line.size() && line[i] >= '0' && line[i] <= '9') ++i;
+    if (i == 0 || i + 1 >= line.size()) return 0;
+    if ((line[i] != '.' && line[i] != ')') || line[i + 1] != ' ') return 0;
+    return i + 2;
+}
+
 std::vector<TranscriptBlock> parse_transcript_markdown(std::uint64_t entry_id,
                                                        std::string_view markdown,
                                                        bool from_person,
@@ -596,6 +606,9 @@ std::vector<TranscriptBlock> parse_transcript_markdown(std::uint64_t entry_id,
                 } else if (trimmed.rfind("- ", 0) == 0 || trimmed.rfind("* ", 0) == 0) {
                     b.kind = TranscriptBlockKind::ListItem;
                     b.rendered_text = draw_text(trim_copy(std::string_view(trimmed).substr(2)));
+                } else if (const std::size_t marker = ordered_list_marker_len(trimmed); marker != 0) {
+                    b.kind = TranscriptBlockKind::ListItem;
+                    b.rendered_text = draw_text(trim_copy(std::string_view(trimmed).substr(marker)));
                 } else {
                     b.kind = TranscriptBlockKind::Paragraph;
                     b.rendered_text = draw_text(trimmed);
