@@ -1,5 +1,7 @@
 #include "link/inapp_ssh.h"
 
+#include "link/device_file.h"
+
 #include <fcntl.h>
 #include <netdb.h>
 #include <poll.h>
@@ -58,24 +60,6 @@ bool readFile(const std::string& path, std::string* out) {
     std::ostringstream s;
     s << in.rdbuf();
     *out = s.str();
-    return true;
-}
-
-// Writes `text` to `path` with `mode`, replacing it whole (a temporary file, then rename).
-bool writeFile(const std::string& path, const std::string& text, mode_t mode, std::string* why) {
-    const std::string temporary = path + ".new";
-    const int fd = open(temporary.c_str(), O_WRONLY | O_CREAT | O_TRUNC, mode);
-    if (fd < 0) {
-        *why = "cannot write " + temporary + ": " + std::strerror(errno);
-        return false;
-    }
-    const bool written = write(fd, text.data(), text.size()) == ssize_t(text.size());
-    close(fd);
-    if (!written || rename(temporary.c_str(), path.c_str()) != 0) {
-        *why = "cannot write " + path + ": " + std::strerror(errno);
-        unlink(temporary.c_str());
-        return false;
-    }
     return true;
 }
 
@@ -196,11 +180,12 @@ bool offerMethods(LIBSSH2_SESSION* session, std::string* why) {
     return true;
 }
 
-CommandResult failed(int code, std::string err) {
+CommandResult failed(int code, std::string err, const char* line = "Could not open the server link.") {
     CommandResult r;
     r.end = CommandResult::End::Exited;
     r.code = code;
     r.err = std::move(err);
+    r.failureLine = line;
     return r;
 }
 
@@ -253,10 +238,11 @@ CommandResult runOver(const InAppSshOptions& o, const SshCall& call, int timeout
     const std::string where = call.user + "@" + call.host;
     if (call.user.empty())
         return failed(255, "no user in `" + call.host + "`: the server is named `user@host` in the client config "
-            "(server user@host), since this device has no ssh config to take the user from");
+            "(server user@host), since this device has no ssh config to take the user from", "Enter the server as user@host.");
     DeviceKey key;
     std::string why;
-    if (!deviceKey(o.dir, o.comment, &key, &why)) return failed(255, why);
+    if (!deviceKey(o.dir, o.comment, o.keyStore.get(), &key, &why))
+        return failed(255, why, "Could not prepare this device's key.");
     if (!o.publicCopy.empty()) {
         std::string held;
         if (!readFile(o.publicCopy, &held) || held != key.publicLine + "\n")
@@ -265,7 +251,7 @@ CommandResult runOver(const InAppSshOptions& o, const SshCall& call, int timeout
 
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(timeoutSeconds);
     const int fd = dial(call.host, o.port, 10000, &why);
-    if (fd < 0) return failed(255, why);
+    if (fd < 0) return failed(255, why, "Could not reach the server.");
     LIBSSH2_SESSION* session = libssh2_session_init();
     LIBSSH2_CHANNEL* channel = nullptr;
     CommandResult result;
@@ -279,9 +265,12 @@ CommandResult runOver(const InAppSshOptions& o, const SshCall& call, int timeout
     libssh2_session_set_blocking(session, 1);
     libssh2_session_set_timeout(session, long(timeoutSeconds) * 1000);
     if (!offerMethods(session, &why)) return finish(failed(255, "ssh to " + where + ": " + why));
-    if (libssh2_session_handshake(session, fd) != 0)
-        return finish(
-            failed(255, handshakeFailure(where, libssh2_session_last_errno(session), sshError(session))));
+    if (libssh2_session_handshake(session, fd) != 0) {
+        const int code = libssh2_session_last_errno(session);
+        auto failure = failed(255, handshakeFailure(where, code, sshError(session)), handshakeLine(code));
+        failure.failureCode = code;
+        return finish(std::move(failure));
+    }
 
     // The host key, trusted on first use.
     std::size_t keyLength = 0;
@@ -309,7 +298,7 @@ CommandResult runOver(const InAppSshOptions& o, const SshCall& call, int timeout
         case HostKeyCheck::Changed:
             return finish(failed(255, "ssh to " + where + ": the server's " + type + " host key is not the one kept "
                 "for it in " + knownPath + ". If its keys were made again, remove its line there; otherwise "
-                "something stands between this device and the server"));
+                "something stands between this device and the server", "The server identity has changed."));
         }
     }
 
@@ -317,7 +306,8 @@ CommandResult runOver(const InAppSshOptions& o, const SshCall& call, int timeout
             key.publicLine.size(), key.privatePem.c_str(), key.privatePem.size(), nullptr) != 0)
         return finish(failed(255, "ssh to " + where + ": the server did not take this device's key (" +
             sshError(session) + "). Add this line to " + call.user + "'s ~/.ssh/authorized_keys on " + call.host +
-            " (it is also in this app's Documents, nexus-ssh-key.pub): " + key.publicLine));
+            " (it is also in this app's Documents, nexus-ssh-key.pub): " + key.publicLine,
+            "The server refused this device's key."));
 
     channel = libssh2_channel_open_session(session);
     if (channel == nullptr)
@@ -379,10 +369,16 @@ const char kInAppSshKex[] = "mlkem768x25519-sha256";
 const char kInAppSshHostKeys[] =
     "ecdsa-sha2-nistp256,ecdsa-sha2-nistp384,ecdsa-sha2-nistp521,rsa-sha2-512,rsa-sha2-256";
 
+const char* handshakeLine(int code) {
+    if (code == LIBSSH2_ERROR_KEX_FAILURE) return "The key exchange failed.";
+    if (code == LIBSSH2_ERROR_TIMEOUT) return "The server took too long to answer.";
+    if (code == LIBSSH2_ERROR_SOCKET_DISCONNECT) return "The server closed the connection.";
+    return "The server handshake failed.";
+}
+
 std::string handshakeFailure(const std::string& where, int code, const std::string& message) {
     if (code == LIBSSH2_ERROR_KEX_FAILURE)
-        return "ssh to " + where + ": the handshake failed: the server does not allow " + kInAppSshKex +
-            " (OpenSSH 9.9 or later does)";
+        return "ssh to " + where + ": the handshake failed: key exchange failed (offered " + kInAppSshKex + ")";
     return "ssh to " + where + ": the handshake failed: " + message;
 }
 
@@ -453,9 +449,9 @@ HostKeyCheck checkHostKey(const std::string& text, const std::string& host, cons
         std::istringstream names(hosts);
         std::string name;
         while (std::getline(names, name, ',')) named = named || name == host;
-        if (!named || keptType != type) continue;
-        if (kept == base64Key) return HostKeyCheck::Known;
+        if (!named) continue;
         seen = true;
+        if (keptType == type && kept == base64Key) return HostKeyCheck::Known;
     }
     return seen ? HostKeyCheck::Changed : HostKeyCheck::New;
 }
@@ -465,15 +461,38 @@ std::string knownHostLine(const std::string& host, const std::string& type, cons
 }
 
 bool deviceKey(const std::string& dir, const std::string& comment, DeviceKey* out, std::string* why) {
+    return deviceKey(dir, comment, nullptr, out, why);
+}
+
+KeyCrypto deviceKeyCrypto(const std::string& comment) {
+    KeyCrypto c;
+    c.make = [](std::string* pem, std::string* why) { return makeKey(pem, why); };
+    c.publicLine = [comment](const std::string& pem, std::string* line, std::string* why) {
+        return publicLineOf(pem, comment, line, why);
+    };
+    return c;
+}
+
+bool deviceKey(const std::string& dir, const std::string& comment, SecretStore* store, DeviceKey* out,
+               std::string* why) {
     std::lock_guard<std::mutex> lock(fileLock());
     const std::string path = dir + "/ssh-key";
     DeviceKey key;
-    if (!readFile(path, &key.privatePem)) {
-        if (!makeKey(&key.privatePem, why) || !writeFile(path, key.privatePem, 0600, why)) return false;
-    }
-    if (!publicLineOf(key.privatePem, comment, &key.publicLine, why)) {
-        *why += " (" + path + ")";
-        return false;
+    if (store != nullptr) {
+        PosixKeyFile file(path);
+        KeptKey kept;
+        if (!keepDeviceKey(*store, file, deviceKeyCrypto(comment), &kept, why)) return false;
+        if (!kept.warning.empty()) std::fprintf(stderr, "nexus: %s\n", kept.warning.c_str());
+        key.privatePem = std::move(kept.privatePem);
+        key.publicLine = std::move(kept.publicLine);
+    } else {
+        if (!readFile(path, &key.privatePem)) {
+            if (!makeKey(&key.privatePem, why) || !writeFile(path, key.privatePem, 0600, why)) return false;
+        }
+        if (!publicLineOf(key.privatePem, comment, &key.publicLine, why)) {
+            *why += " (" + path + ")";
+            return false;
+        }
     }
     std::string held;
     if (!readFile(path + ".pub", &held) || held != key.publicLine + "\n")

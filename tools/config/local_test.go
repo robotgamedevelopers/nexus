@@ -172,6 +172,51 @@ func TestAShortJournalIsRefused(t *testing.T) {
 	}
 }
 
+func TestWriteRefusesMissingCommittedHistory(t *testing.T) {
+	for _, damage := range []string{"missing", "short"} {
+		t.Run(damage, func(t *testing.T) {
+			dir := t.TempDir()
+			now := clock()
+			st := reopen(t, dir, now)
+			write(t, st, "harness", "add", "claude", map[string]string{"display_name": "Claude"})
+			journal := filepath.Join(dir, journalFile)
+			state := filepath.Join(dir, stateFile)
+			committed, snapshot := readFile(t, journal), readFile(t, state)
+			prefix := committed[:len(committed)-1]
+			if damage == "missing" {
+				if err := os.Remove(journal); err != nil {
+					t.Fatal(err)
+				}
+			} else if err := os.WriteFile(journal, prefix, 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			st = reopen(t, dir, now)
+			after := Row{Name: "ada", F: map[string]string{"harness": "claude"}}
+			if id, err := st.Write(context.Background(), kinds["friend"], "add", Row{}, after, "rowan", "", false); err == nil || id != 0 {
+				t.Fatalf("write with %s journal returned id %d, error %v", damage, id, err)
+			}
+			if !bytes.Equal(readFile(t, state), snapshot) {
+				t.Fatal("refused write changed state.json")
+			}
+			if damage == "missing" {
+				if _, err := os.Stat(journal); !os.IsNotExist(err) {
+					t.Fatalf("refused write recreated the journal: %v", err)
+				}
+			} else if !bytes.Equal(readFile(t, journal), prefix) {
+				t.Fatal("refused write changed the remaining history")
+			}
+
+			if err := os.WriteFile(journal, committed, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if id := write(t, st, "friend", "add", after.Name, after.F); id != 2 {
+				t.Fatalf("retry after restoring the journal got id %d, want 2", id)
+			}
+		})
+	}
+}
+
 func TestAStoreFromBeforeTheJournalKeepsEveryEntry(t *testing.T) {
 	dir := t.TempDir()
 	legacy := []HistoryEntry{

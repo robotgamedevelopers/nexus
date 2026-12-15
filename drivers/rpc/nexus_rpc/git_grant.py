@@ -397,6 +397,18 @@ def git_config_env(environ):
     return {"GIT_CONFIG_COUNT": str(count), **out} if count else {}
 
 
+# The AI's own git identity, author and committer, which the launcher gives every driver (policy/ai_identity.py
+# git_identity; docs/accounts.md, "An AI's git identity"). git takes them over every config file and every -c.
+GIT_IDENTITY_VARIABLES = ("GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL")
+
+
+def git_identity_env(environ):
+    """The AI's git identity the launcher gave this driver, as an environment of its own: all four variables, or none
+    when any is missing or empty (a driver started by hand), so an AI never commits half as itself."""
+    out = {name: environ.get(name, "") for name in GIT_IDENTITY_VARIABLES}
+    return out if all(out.values()) else {}
+
+
 def with_push_guard(env, hooks):
     """`env` with core.hooksPath = `hooks` added after the git settings it already gives, so an AI's own git runs the
     push guard (docs/security.md, "The push guard")."""

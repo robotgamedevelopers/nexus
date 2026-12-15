@@ -11,10 +11,12 @@ harnesses automatically)."
 
 Type `/update` once in any conversation to mark all harnesses due. The request survives a server restart.
 The next session on each harness requests a binary check and refreshes the models available to its account.
-A successful discovery is reused for up to 24 hours, and only by a Claude driver that names models the same way: one
-written by an older driver (its `format` stamp, `drivers/claude/src/discovery.ts` `kCatalogFormat`) is refreshed at the
-next session. A failed discovery leaves the last successful list available
-and the next session can retry. Antigravity can also refresh earlier when the session advertises changed offerings.
+Each harness shares a successful discovery for up to 24 hours across sessions on the same account.
+The next session refreshes sooner if the clock moved behind the last check or the driver changed how it
+records models (the catalog’s `format` stamp, `kCatalogFormat` for Claude and `CATALOG_FORMAT` for RPC).
+A session already starting when you request an update cannot consume that request. A failed discovery
+keeps the last good list and the next session can retry. Grok and Antigravity also accept changed offerings
+advertised when the session opens.
 
 The daily binary updater continues to run independently. Version pins, idle-time installation and rollback still
 apply. Grok and Antigravity run their binary updaters at a safe moment. Muse reports its installed version and
@@ -22,10 +24,10 @@ requires a manual install.
 
 ## What it does
 
-- **A scheduled check once a day.** For each harness an AI uses, the server reads the version installed (its program's
-  `--version`, which asks no vendor) and, once a day, asks the vendor for the newest version (one small request). It
+- **A scheduled check once a day.** For each harness an AI uses, the server reads the installed version with
+  `--version`. Once a day it asks the vendor for the newest version (one small request). It
   can also check on the first start after `/update`, or when an AI's start is refused for a version too old (the Claude driver's
-  floor), but only once for each version installed. A check asks nothing else of the vendor and installs nothing.
+  floor), but only once for each version installed. A check installs nothing.
 - **An install only at a safe moment.** A newer version is installed only when no AI on that harness has a turn open or
   background work running. While the install runs, every start of that harness's driver runs the version that was
   installed before (the drivers line's program is pinned to its real file), never the version being tried. A harness
@@ -55,6 +57,23 @@ requires a manual install.
 
 Copies nexus keeps to go back to are in `harness-keep/<harness>/<version>` in the server's directory, the one before the
 current version only (a clone on APFS, so it costs no space until the vendor's updater rewrites the file).
+
+### Checking Claude's version offline
+
+The Claude driver's health check runs `claude --version` (`drivers/claude/src/check.ts` and
+`drivers/claude/src/claude.ts`). Rowan measured Claude Code 2.1.346 on Ubuntu 26.04.1 LTS
+(kernel 7.0.0-48-generic) on 2026-12-12. Neither the first run nor the repeat opened a socket or attempted
+a connection. The driver therefore leaves the version command's environment unchanged. This result covers
+that Linux build and the account-free environment below. Recheck when the binary or platform changes.
+
+Rowan used the native `bin/claude.exe` from `@anthropic-ai/claude-code@2.1.346` in a temporary npm prefix
+with no accounts. Each pair of runs started with an empty home and used
+`env -i HOME=<directory> PATH=/usr/bin:/bin TERM=dumb`.
+
+- `strace -f -e trace=socket,connect,sendto,sendmsg,sendmmsg` followed the executable and its children.
+  Both runs exited 0 with zero socket or connect calls. This also checks for attempts that could fail silently.
+- In a separate network namespace (`unshare -n`), both runs exited 0 and printed `2.1.346 (Claude Code)`.
+  The home stayed empty.
 
 ## Turning it off, and pins
 
