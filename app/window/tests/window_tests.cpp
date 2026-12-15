@@ -194,6 +194,9 @@ void test_inline_math_symbol_anywhere_1206() {
                 "$\\ne$ $\\neq$ $\\approx$ $\\pm$ $\\cdot$ $\\infty$") == "→ ← ← ↔ ⇒ × ≤ ≤ ≥ ≥ ≠ ≠ ≈ ± · ∞");
     CHECK(drawn("It costs $5 and $10 today.") == "It costs $5 and $10 today.");
     CHECK(drawn("Write `$\\to$` for an arrow.") == "Write `$\\to$` for an arrow.");
+    CHECK(drawn("Unknown $\\foo$ and $x$ stay.") == "Unknown $\\foo$ and $x$ stay.");
+    auto person = parse_transcript_markdown(99, "a $\\to$ b", true, false);
+    CHECK(person.size() == 1 && person.front().rendered_text == "a $\\to$ b");
     auto fenced = parse_transcript_markdown(99, "```\na $\\to$ b\n```", false, false);
     CHECK(fenced.size() == 1 && fenced.front().kind == TranscriptBlockKind::CodeBlock &&
           fenced.front().rendered_text == "a $\\to$ b");
