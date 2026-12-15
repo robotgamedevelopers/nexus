@@ -419,4 +419,107 @@ Status A2ReserveStore::save(int capacity, const std::vector<jobs::ReserveLease>&
     return store_put(store_, kKindReserve, "state", jl::json_dump(jl::JsonValue(std::move(o))));
 }
 
+// ---- A6OwnedWorkHost ----
+
+namespace {
+
+broker::OwnedWorkItem item_of(const jobs::OwnedEntry& e) {
+    broker::OwnedWorkItem it;
+    it.id = e.id;
+    it.ai_name = e.owner;
+    it.what = e.what;
+    it.how_to_stop = e.how_to_stop;
+    it.declared_unix = e.declared_unix;
+    it.until_unix = e.until_unix;
+    it.past_until = e.past_until;
+    return it;
+}
+
+}  // namespace
+
+bool A6OwnedWorkHost::declare(const std::string& ai_name, const std::string& what, const std::string& until,
+                              const std::string& how_to_stop, broker::OwnedWorkItem& out, std::string& why) {
+    std::lock_guard<std::mutex> g(*mu_);
+    jobs::OwnedEntry e;
+    const Status st = ledger_.declare(ai_name, what, until, how_to_stop, e);
+    if (st.ok()) {
+        out = item_of(e);
+        return true;
+    }
+    // In v1's words (Hub::ledgerAsk).
+    if (st.code == Code::busy) {
+        why = "You hold " + std::to_string(ledger_.list(ai_name).size()) +
+              " declarations, the most there may be; release one first (nexus_own list shows them).";
+    } else if (st.what.rfind("until", 0) == 0) {
+        why = "Give until as +<n>m or +<n>h from now, or a UTC time after now such as 2026-12-01T18:00:00Z.";
+    } else if (st.what.find("how_to_stop") != std::string::npos) {
+        why = "Give how_to_stop as one line of at most " + std::to_string(jobs::kMaxOwnedHowToStopBytes) + " bytes.";
+    } else if (st.what.find("what") != std::string::npos) {
+        why = "Say what you own in what: one line of at most " + std::to_string(jobs::kMaxOwnedWhatBytes) + " bytes.";
+    } else {
+        why = "It was not kept: " + st.what;
+    }
+    return false;
+}
+
+bool A6OwnedWorkHost::release(const std::string& ai_name, const std::string& id, broker::OwnedWorkItem& released,
+                              std::string& why) {
+    std::lock_guard<std::mutex> g(*mu_);
+    for (const auto& e : ledger_.list(ai_name)) {
+        if (e.id != id) continue;
+        const Status st = ledger_.release(ai_name, id);
+        if (!st.ok()) {
+            why = "It was not released: " + st.what;
+            return false;
+        }
+        released = item_of(e);
+        return true;
+    }
+    why = "No declaration " + id + " of yours. nexus_own list shows what you hold.";
+    return false;
+}
+
+std::vector<broker::OwnedWorkItem> A6OwnedWorkHost::list(const std::string& ai_name) {
+    std::lock_guard<std::mutex> g(*mu_);
+    std::vector<broker::OwnedWorkItem> out;
+    for (const auto& e : ledger_.list(ai_name)) out.push_back(item_of(e));
+    return out;
+}
+
+std::vector<broker::EndedWorkNotice> A6OwnedWorkHost::ended_work(const std::string& ai_name) {
+    std::vector<broker::EndedWorkNotice> out;
+    if (ended_ == nullptr || !belongs_) return out;
+    std::lock_guard<std::mutex> g(*mu_);
+    for (const auto& st : ended_->all()) {
+        if (!belongs_(st.session_id, ai_name)) continue;
+        broker::EndedWorkNotice n;
+        bool has = false;
+        if (!ended_->pending_notice(st.session_id, n.id, n.lines, has).ok() || !has) continue;
+        n.conversation = st.session_id;
+        out.push_back(std::move(n));
+    }
+    return out;
+}
+
+std::vector<broker::EndedWorkNotice> A6OwnedWorkHost::release_ended_work(const std::string& ai_name,
+                                                                        std::uint64_t notice_id, std::string& why) {
+    std::vector<broker::EndedWorkNotice> out;
+    if (ended_ == nullptr || !belongs_ || notice_id == 0) return out;
+    std::lock_guard<std::mutex> g(*mu_);
+    for (const auto& st : ended_->all()) {
+        if (!belongs_(st.session_id, ai_name)) continue;
+        broker::EndedWorkNotice n;
+        const Status rs = ended_->release_notice(st.session_id, notice_id, n.lines);
+        if (!rs.ok()) {
+            if (out.empty()) why = "It was not released: " + rs.what;
+            break;
+        }
+        if (n.lines.empty()) continue;
+        n.id = notice_id;
+        n.conversation = st.session_id;
+        out.push_back(std::move(n));
+    }
+    return out;
+}
+
 }  // namespace nexus::app::engine

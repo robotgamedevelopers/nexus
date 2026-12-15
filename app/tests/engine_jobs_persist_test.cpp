@@ -3,6 +3,7 @@
 // across a full UnifiedServerEngine close + reopen on the same state_dir, including a real job
 // submitted through JobManager::submit() and a pre-spawn `starting` row recovered on restart.
 #include "app/engine/engine.h"
+#include "app/engine/jobs_store.h"
 #include "core/platform/platform.h"
 #include "tests/check.h"
 
@@ -21,11 +22,105 @@ namespace engine = nexus::app::engine;
 namespace jobs = nexus::app::jobs;
 namespace platform = nexus::core::platform;
 
+namespace {
+
+std::string own_text(nexus::app::broker::McpServer& srv, const nexus::app::broker::CallerContext& c, int id,
+                     const std::string& args, bool& is_err) {
+    using nexus::app::broker::JsonValue;
+    const std::string reply = srv.handle_json(c, "{\"jsonrpc\":\"2.0\",\"id\":" + std::to_string(id) +
+                                                     ",\"method\":\"tools/call\",\"params\":{\"name\":\"nexus_own\","
+                                                     "\"arguments\":" + args + "}}");
+    JsonValue doc;
+    std::string why;
+    is_err = true;
+    if (!nexus::app::broker::parse_json(reply, doc, why)) return {};
+    const JsonValue* res = doc.find("result");
+    if (res == nullptr) return {};
+    res->get_bool("isError", is_err);
+    const JsonValue* content = res->find("content");
+    if (content == nullptr || !content->is_array() || content->array_val.empty()) return {};
+    std::string txt;
+    content->array_val[0].get_string("text", txt);
+    return txt;
+}
+
+// nexus_own through the broker bound to the engine's A6 ledger (A6OwnedWorkHost): a declaration is the durable
+// ledger's, so what the engine declares itself lists too and a reload keeps it; ended-work notices list with their
+// lines under the id they are then sent with, and release carries the lines; each AI sees only its own.
+void own_tool_bound_to_a6_ledger() {
+    namespace broker = nexus::app::broker;
+    jobs::ManualClock clock{1796083200};  // 2026-12-01T00:00:00Z
+    jobs::MemoryAuditSink sink;
+    jobs::AuditLog audit(clock, &sink);
+    jobs::MemoryOwnedStore owned_store;
+    jobs::MemoryEndedWorkStore ended_store;
+    jobs::OwnedLedger ledger(clock, audit, &owned_store);
+    jobs::EndedWorkTracker ended(clock, audit, &ended_store);
+    std::mutex mu;
+    engine::A6OwnedWorkHost host(ledger, &ended,
+                                 [](const std::string& sid, const std::string& ai) { return sid == "conv-" + ai; }, &mu);
+    broker::BrokerConfig cfg;
+    cfg.owned_work = &host;
+    broker::McpServer srv(std::move(cfg));
+    broker::CallerContext emma{"emma", "glenn", "robotgamedevelopers", false, "s1", false, {}, {}, ""};
+    broker::CallerContext ada{"ada", "glenn", "robotgamedevelopers", false, "s2", false, {}, {}, ""};
+    bool is_err = true;
+
+    std::string t = own_text(srv, emma, 1, R"({"action":"declare","what":"macbook bench","until":"+90m"})", is_err);
+    CHECK(!is_err && t == "Declared own-1: macbook bench. It stays on your ledger, across restarts, until you release "
+                          "it (nexus_own release own-1); at 2026-12-01T01:30:00Z your next turn asks you about it.");
+    // v1: a relative until within seven days, a UTC one after now.
+    t = own_text(srv, emma, 2, R"({"action":"declare","what":"x","until":"+200h"})", is_err);
+    CHECK(is_err && t.find("Give until as +<n>m or +<n>h") == 0);
+    t = own_text(srv, emma, 3, R"({"action":"declare","what":"x","until":"2026-11-30T00:00:00Z"})", is_err);
+    CHECK(is_err && t.find("Give until as +<n>m or +<n>h") == 0);
+
+    // What the engine declares itself (a sprint card's reserve) is on the same ledger.
+    jobs::OwnedEntry oe;
+    CHECK(ledger.declare("emma", "sprint card c-7", "", "sprint release", oe).ok());
+    jobs::OwnedLedger reloaded(clock, audit, &owned_store);
+    CHECK(reloaded.load().ok() && reloaded.list("emma").size() == 2);
+
+    CHECK(ended.start_session("conv-emma").ok());
+    CHECK(ended.note_session_ended("conv-emma", {{"zsh", 102, jobs::EndedOutcome::finished_on_own, 1796140801, 0,
+                                                  false, ""}}).ok());
+    clock.advance(2 * 3600);
+    t = own_text(srv, emma, 4, R"({"action":"list"})", is_err);
+    CHECK(!is_err);
+    CHECK(t.find("[nexus: your ledger]\nWhat became of your previous drivers' background work, not yet confirmed "
+                 "received:\n- notice ended-work-1, conversation conv-emma:\n  - zsh (pid 102): finished on its own") == 0);
+    CHECK(t.find("\nWhat you left running:\n- own-1: macbook bench (declared 2026-12-01T00:00:00Z, past its until time "
+                 "2026-12-01T01:30:00Z). To stop: not given.") != std::string::npos);
+    CHECK(t.find("- own-2: sprint card c-7 (declared ") != std::string::npos);
+
+    t = own_text(srv, ada, 5, R"({"action":"list"})", is_err);
+    CHECK(!is_err && t == "[nexus: your ledger]\nNothing is in flight.");
+    t = own_text(srv, ada, 6, R"({"action":"release","id":"ended-work-1"})", is_err);
+    CHECK(is_err && t == "No notice ended-work-1 of yours waits. nexus_own list shows what does.");
+    t = own_text(srv, ada, 7, R"({"action":"release","id":"own-1"})", is_err);
+    CHECK(is_err && t == "No declaration own-1 of yours. nexus_own list shows what you hold.");
+
+    t = own_text(srv, emma, 8, R"({"action":"release","id":"ended-work-1"})", is_err);
+    CHECK(!is_err && t.find("Released ended-work-1, conversation conv-emma. What it said, now off your ledger:\n- zsh "
+                            "(pid 102): finished on its own") == 0);
+    t = own_text(srv, emma, 9, R"({"action":"release","id":"own-1"})", is_err);
+    CHECK(!is_err && t == "Released own-1: macbook bench.");
+    std::uint64_t nid = 0;
+    std::string block;
+    bool has = true;
+    CHECK(ended.write_notice("conv-emma", nid, block, has).ok() && !has);
+    CHECK(ledger.list("emma").size() == 1);
+}
+
+}  // namespace
+
 int main(int argc, char** argv) {
     if (argc >= 2 && std::strcmp(argv[1], "--child-sleep") == 0) {
         std::this_thread::sleep_for(std::chrono::seconds(10));
         return 0;
     }
+
+    own_tool_bound_to_a6_ledger();
 
     std::string self;
     CHECK(platform::self_path(self).ok());

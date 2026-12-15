@@ -3,7 +3,7 @@
 (* nexus engine, layer A6: jobs, timers, reserve slots, ledger & audit log *)
 (* (app/jobs/jobs.h, docs/design/nexus-2-layers.md A6).                    *)
 (*                                                                         *)
-(* Mode "ok" is the implementation. Nine reversed witnesses:               *)
+(* Mode "ok" is the implementation. Ten reversed witnesses:                *)
 (*   "overcapacity"   Reserve admits slots above capacity or beside excl   *)
 (*   "stacktimer"     Duplicate-key timer stacks instead of replacing      *)
 (*   "dropendedwork"  Server crash/restart drops unconfirmed ended-work    *)
@@ -17,6 +17,9 @@
 (*   "drainfirst3"    Drain reads lent indices 1..2 by position (the       *)
 (*                    drain_end = 3 cap): a plan lent before stdout is     *)
 (*                    eaten, and an output after it is never drained       *)
+(*   "releasesilent"  nexus_own release ended-work-<n> clears the notice   *)
+(*                    without carrying its lines to the AI (v1 #1168:      *)
+(*                    the answer carries every line it clears)             *)
 (*                                                                         *)
 (* Channel layout: a walled job lends stdin, stdout, stderr and the wall   *)
 (* plan (the memfd nexus-wall-exec reads with --plan-fd, one open file     *)
@@ -29,7 +32,7 @@ EXTENDS Integers, FiniteSets, Sequences
 CONSTANTS Owners, Capacity, Timers, Keys, Mode, MaxRestarts, MaxNow, MaxJobs
 
 ASSUME Mode \in {"ok", "overcapacity", "stacktimer", "dropendedwork", "autostart", "symlinkescape", "unwalledjob",
-                 "loseonrestart", "drainplan", "drainfirst3"}
+                 "loseonrestart", "drainplan", "drainfirst3", "releasesilent"}
 ASSUME Capacity >= 2 /\ MaxNow >= 1 /\ MaxJobs >= 1
 
 VARIABLES
@@ -222,6 +225,20 @@ NoticeConfirm ==
                    faultUnwalled, faultAutoRestart, faultDroppedEnded, faultHousekeepEscape, faultAuditShrink, faultLedgerDropped, faultTimerBurst>>
     /\ UNCHANGED chanVars
 
+\* nexus_own release ended-work-<n> (EndedWorkTracker::release_notice): the AI clears a waiting notice itself, written
+\* or not, arrived or not; the answer carries every line it clears, so nothing is lost ("releasesilent" drops them).
+NoticeRelease ==
+    /\ up /\ endedOwed > 0
+    /\ endedOwed' = 0
+    /\ endedCarried' = FALSE
+    /\ endedArrived' = FALSE
+    /\ faultDroppedEnded' = (faultDroppedEnded \/ Mode = "releasesilent")
+    /\ auditKinds' = auditKinds \cup {"own"}
+    /\ UNCHANGED <<up, restarts, now, jobState, jobWalled, jobCommitted, jobsStarted,
+                   timerKey, timerDue, timerLastAt, resHeld, resExcl, resSaid, ownActive,
+                   faultUnwalled, faultAutoRestart, faultHousekeepEscape, faultAuditShrink, faultLedgerDropped, faultTimerBurst>>
+    /\ UNCHANGED chanVars
+
 ----------------------------------------------------------------------------
 \* Engine restart/swap
 
@@ -394,7 +411,7 @@ HelperReadsPlan ==
 
 Next ==
     \/ BeginSpawn(TRUE) \/ BeginSpawn(FALSE) \/ FinishSpawn \/ SpawnJob(TRUE) \/ SpawnJob(FALSE) \/ JobExit \/ RetireJob \/ AutoRestartEnded
-    \/ NoticeWrite \/ NoticePipe \/ NoticeConfirm
+    \/ NoticeWrite \/ NoticePipe \/ NoticeConfirm \/ NoticeRelease
     \/ EngineStopCrash \/ EngineStart
     \/ \E t \in Timers, k \in Keys : PostTimer(t, k)
     \/ \E t \in Timers : DeliverTimer(t) \/ CancelTimer(t)

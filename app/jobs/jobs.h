@@ -246,6 +246,17 @@ public:
                         bool& out_has_notice);
     [[nodiscard]] Status mark_pipe_arrived(const std::string& session_id);
     [[nodiscard]] Status confirm_notice(const std::string& session_id, std::uint64_t notice_id);
+    // nexus_own list (v1 Hub::ledgerAsk "list"): the notice this session's driver will be sent next, its id and lines,
+    // shown while it waits for confirmation. Gives the notice its id now if none was written yet (write_notice then
+    // sends that same id), so the id the AI reads is the one it can release. out_has = false: nothing waits.
+    [[nodiscard]] Status pending_notice(const std::string& session_id, std::uint64_t& out_notice_id,
+                                        std::vector<std::string>& out_lines, bool& out_has);
+    // nexus_own release ended-work-<n> (v1 #1168, rough edge 25; v1 models/EndedWork.tla Release): clears the notice
+    // as a confirmation does, whether or not it was written or arrived, and carries every line it clears into
+    // out_carried, so the AI has them. Newer evidence that came while it was carried stays, as the next notice's.
+    // Nothing waits under that id: ok, with out_carried empty.
+    [[nodiscard]] Status release_notice(const std::string& session_id, std::uint64_t notice_id,
+                                        std::vector<std::string>& out_carried);
     bool inspect(const std::string& session_id, EndedSessionState& out) const;
     std::vector<EndedSessionState> all() const { return sessions_; }
 

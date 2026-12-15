@@ -1868,7 +1868,108 @@ void test_h7_ssh_copy_name_aliases_and_missing_fence() {
     const std::string base = rbuf;
     const std::string work = base + "/real/.nexus/work";
     write_file(work + "/emma/mine.txt", "emma-file\n");
-    write_file(base + "/real/repo/src/main.cpp", "int main() {}\n");
+    write_file(base + "/real/repo/src/main.cpp", "// nexus_own, ported from v1 (Hub::ledgerAsk, Drivers::releaseEndedWork, bus-sender.ts): v1's texts and rules on the
+// broker's own in-memory ledger, and a bound OwnedWorkHost's ended-work notices listed and released with their lines.
+class FakeOwnedHost final : public OwnedWorkHost {
+public:
+    std::vector<EndedWorkNotice> notices;  // all for "emma"
+    OwnedWorkLedger inner;
+    bool declare(const std::string& ai, const std::string& what, const std::string& until, const std::string& how,
+                 OwnedWorkItem& out, std::string& why) override {
+        return inner.declare_item(ai, what, until, how, out, why);
+    }
+    bool release(const std::string& ai, const std::string& id, OwnedWorkItem& released, std::string& why) override {
+        return inner.release_item(ai, id, released, why);
+    }
+    std::vector<OwnedWorkItem> list(const std::string& ai) override { return inner.list(ai); }
+    std::vector<EndedWorkNotice> ended_work(const std::string& ai) override {
+        return ai == "emma" ? notices : std::vector<EndedWorkNotice>{};
+    }
+    std::vector<EndedWorkNotice> release_ended_work(const std::string& ai, std::uint64_t id, std::string&) override {
+        std::vector<EndedWorkNotice> out;
+        if (ai != "emma") return out;
+        for (auto it = notices.begin(); it != notices.end();) {
+            if (it->id == id) {
+                out.push_back(*it);
+                it = notices.erase(it);
+            } else {
+                ++it;
+            }
+        }
+        return out;
+    }
+};
+
+void test_own_v1_texts_and_ended_work_release() {
+    BrokerConfig cfg;
+    cfg.directory = sample_directory();
+    McpServer srv(std::move(cfg));
+    CallerContext emma{"emma", "glenn", "robotgamedevelopers", false, "s-emma", false, {}, {}, ""};
+    CallerContext ada{"ada", "glenn", "robotgamedevelopers", false, "s-ada", false, {}, {}, ""};
+    bool is_err = false;
+    const auto own = [&](const CallerContext& c, int id, const std::string& args) {
+        return extract_text(call_tool_json(srv, c, id, "nexus_own", args), is_err);
+    };
+
+    std::string t = own(emma, 1, R"({"action":"list"})");
+    CHECK(!is_err && t == "[nexus: your ledger]\nNothing is in flight.");
+
+    t = own(emma, 2, R"({"action":"declare","what":"macbook bench","until":"+2h","how_to_stop":"pkill bench"})");
+    CHECK(!is_err && t.find("Declared own-1: macbook bench. It stays on your ledger, across restarts, until you "
+                            "release it (nexus_own release own-1)") == 0);
+
+    // v1's driver: each field with its own action only.
+    t = own(emma, 3, R"({"action":"list","what":"x"})");
+    CHECK(is_err && t == "Give what with declare, and only with it.");
+    t = own(emma, 4, R"({"action":"release"})");
+    CHECK(is_err && t == "Give id with release, and only with it.");
+    // One line, not blank (v1 oneLine): a tab or a blank what is refused in v1's words.
+    t = own(emma, 5, R"({"action":"declare","what":"a\tb"})");
+    CHECK(is_err && t == "Say what you own in what: one line of at most 200 bytes.");
+    t = own(emma, 6, R"({"action":"declare","what":"   "})");
+    CHECK(is_err && t == "Say what you own in what: one line of at most 200 bytes.");
+    t = own(emma, 7, R"({"action":"declare","what":"x","until":"tomorrow"})");
+    CHECK(is_err && t == "Give until as +<n>m or +<n>h from now, or a UTC time after now such as 2026-12-01T18:00:00Z.");
+
+    t = own(emma, 8, R"({"action":"list"})");
+    CHECK(!is_err && t.find("What you left running:\n- own-1: macbook bench (declared ") != std::string::npos &&
+          t.find(". To stop: pkill bench. Its state now: unknown to nexus") != std::string::npos);
+
+    // Another AI's declaration is none of ada's, and its id names nothing ada holds.
+    t = own(ada, 9, R"({"action":"release","id":"own-1"})");
+    CHECK(is_err && t == "No declaration own-1 of yours. nexus_own list shows what you hold.");
+    t = own(emma, 10, R"({"action":"release","id":"job-1"})");
+    CHECK(is_err && t == "Name what to release by the id nexus_own list shows: own-<n>, or ended-work-<n>.");
+    t = own(emma, 11, R"({"action":"release","id":"own-1"})");
+    CHECK(!is_err && t == "Released own-1: macbook bench.");
+    t = own(emma, 12, R"({"action":"release","id":"ended-work-3"})");
+    CHECK(is_err && t == "No notice ended-work-3 of yours waits. nexus_own list shows what does.");
+
+    // Bound: the host's notices are listed with their lines, and released with them (v1 #1168).
+    FakeOwnedHost host;
+    host.notices.push_back({3, "s-emma", {"zsh (pid 102): finished on its own before 2026-12-01T18:00:00Z"}});
+    BrokerConfig bcfg;
+    bcfg.directory = sample_directory();
+    bcfg.owned_work = &host;
+    McpServer bound(std::move(bcfg));
+    const auto bown = [&](const CallerContext& c, int id, const std::string& args) {
+        return extract_text(call_tool_json(bound, c, id, "nexus_own", args), is_err);
+    };
+    t = bown(emma, 20, R"({"action":"list"})");
+    CHECK(!is_err && t == "[nexus: your ledger]\nWhat became of your previous drivers' background work, not yet "
+                          "confirmed received:\n- notice ended-work-3, conversation s-emma:\n  - zsh (pid 102): "
+                          "finished on its own before 2026-12-01T18:00:00Z");
+    t = bown(ada, 21, R"({"action":"release","id":"ended-work-3"})");
+    CHECK(is_err && host.notices.size() == 1);
+    t = bown(emma, 22, R"({"action":"release","id":"ended-work-3"})");
+    CHECK(!is_err && t == "Released ended-work-3, conversation s-emma. What it said, now off your ledger:\n- zsh (pid "
+                          "102): finished on its own before 2026-12-01T18:00:00Z");
+    CHECK(host.notices.empty());
+    t = bown(emma, 23, R"({"action":"declare","what":"via host"})");
+    CHECK(!is_err && host.inner.list("emma").size() == 1 && bound.ledger().list("emma").size() == 1);
+}
+
+int main() {}\n");
 
     // Note 1, the leaf: a root whose canonical last component is not exactly the caller's name is skipped. On
     // POSIX a symlink stands in for what Windows does to "emma." (and a case-insensitive volume to "Emma").
@@ -2489,5 +2590,6 @@ int main() {
     test_github_floor_h10_all_six_bypasses();
     test_h8_openssh_accepts_argv_and_blocks_server_user_keys();
     test_h9_no_tmp_defaults_for_github_and_ssh();
+    test_own_v1_texts_and_ended_work_release();
     return check::finish("app_broker_test");
 }

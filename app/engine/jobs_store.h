@@ -1,5 +1,11 @@
 #pragma once
 
+#include <functional>
+#include <mutex>
+#include <string>
+#include <vector>
+
+#include "app/broker/ssh_github.h"
 #include "app/jobs/jobs.h"
 #include "app/store/store.h"
 
@@ -62,6 +68,34 @@ public:
 
 private:
     store::Store& store_;
+};
+
+// nexus_own's ledger for the broker (broker::OwnedWorkHost): the engine's durable A6 OwnedLedger and EndedWorkTracker,
+// so a declaration lasts across restarts and swaps, and what the engine declares itself shows in nexus_own list.
+// `belongs(session_id, ai)` says whether an ended-work session is the AI's (each AI sees and releases only its own);
+// `mu`, when given, is the mutex the engine holds around its own calls to the ledger and tracker.
+class A6OwnedWorkHost final : public broker::OwnedWorkHost {
+public:
+    using Belongs = std::function<bool(const std::string& session_id, const std::string& ai_name)>;
+    A6OwnedWorkHost(jobs::OwnedLedger& ledger, jobs::EndedWorkTracker* ended, Belongs belongs,
+                    std::mutex* mu = nullptr)
+        : ledger_(ledger), ended_(ended), belongs_(std::move(belongs)), mu_(mu != nullptr ? mu : &own_mu_) {}
+
+    bool declare(const std::string& ai_name, const std::string& what, const std::string& until,
+                 const std::string& how_to_stop, broker::OwnedWorkItem& out, std::string& why) override;
+    bool release(const std::string& ai_name, const std::string& id, broker::OwnedWorkItem& released,
+                 std::string& why) override;
+    std::vector<broker::OwnedWorkItem> list(const std::string& ai_name) override;
+    std::vector<broker::EndedWorkNotice> ended_work(const std::string& ai_name) override;
+    std::vector<broker::EndedWorkNotice> release_ended_work(const std::string& ai_name, std::uint64_t notice_id,
+                                                            std::string& why) override;
+
+private:
+    jobs::OwnedLedger& ledger_;
+    jobs::EndedWorkTracker* ended_;
+    Belongs belongs_;
+    std::mutex own_mu_;
+    std::mutex* mu_;
 };
 
 }  // namespace nexus::app::engine

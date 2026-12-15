@@ -440,6 +440,84 @@ Status EndedWorkTracker::confirm_notice(const std::string& session_id, std::uint
     return audit_.record(AuditKind::ended_notice, session_id, "ended-work-" + std::to_string(notice_id), "confirmed");
 }
 
+namespace {
+
+// The notice's lines as nexus_own list and release give them: each without the notice block's "- " bullet.
+std::vector<std::string> notice_lines(const EndedSessionState& st) {
+    std::vector<std::string> out;
+    const auto add = [&out](const EndedWorkLine& l) {
+        std::string line = format_line(l);
+        if (line.rfind("- ", 0) == 0) line.erase(0, 2);
+        out.push_back(std::move(line));
+    };
+    for (const EndedWorkLine& l : st.pending_lines) add(l);
+    for (const EndedWorkLine& u : st.updates) add(u);
+    if (st.overflow_count > 0) {
+        out.push_back("(" + std::to_string(st.overflow_count) + " older ended-work lines omitted; see server audit log)");
+    }
+    return out;
+}
+
+}  // namespace
+
+Status EndedWorkTracker::pending_notice(const std::string& session_id, std::uint64_t& out_notice_id,
+                                        std::vector<std::string>& out_lines, bool& out_has) {
+    out_notice_id = 0;
+    out_lines.clear();
+    out_has = false;
+    EndedSessionState* st = find(session_id);
+    if (st == nullptr || (st->pending_lines.empty() && st->updates.empty())) return Status{};
+    if (st->carried_notice_id != 0) {
+        out_notice_id = st->carried_notice_id;
+    } else {
+        if (st->active_notice_id == 0) {
+            st->active_notice_id = st->next_notice_seq++;
+            Status s = persist(*st);
+            if (!s.ok()) {
+                --st->next_notice_seq;
+                st->active_notice_id = 0;
+                return s;
+            }
+        }
+        out_notice_id = st->active_notice_id;
+    }
+    out_lines = notice_lines(*st);
+    // Shown as the AI will be sent it next (v1): newer evidence that came while it was carried, after it.
+    for (const EndedWorkLine& l : st->later_updates) {
+        std::string line = format_line(l);
+        if (line.rfind("- ", 0) == 0) line.erase(0, 2);
+        out_lines.push_back(std::move(line));
+    }
+    out_has = true;
+    return Status{};
+}
+
+Status EndedWorkTracker::release_notice(const std::string& session_id, std::uint64_t notice_id,
+                                        std::vector<std::string>& out_carried) {
+    out_carried.clear();
+    EndedSessionState* st = find(session_id);
+    if (st == nullptr || notice_id == 0 || (st->pending_lines.empty() && st->updates.empty())) return Status{};
+    const std::uint64_t current = st->carried_notice_id != 0 ? st->carried_notice_id : st->active_notice_id;
+    if (current != notice_id) return Status{};
+    const EndedSessionState before = *st;
+    out_carried = notice_lines(*st);
+    st->pending_lines.clear();
+    st->updates.clear();
+    st->overflow_count = 0;
+    st->carried_notice_id = 0;
+    st->active_notice_id = 0;
+    st->arrived = false;
+    st->repeated = false;
+    promote_later(*st);
+    Status s = persist(*st);
+    if (!s.ok()) {
+        *st = before;
+        out_carried.clear();
+        return s;
+    }
+    return audit_.record(AuditKind::ended_notice, session_id, "ended-work-" + std::to_string(notice_id), "released");
+}
+
 bool EndedWorkTracker::inspect(const std::string& session_id, EndedSessionState& out) const {
     const EndedSessionState* st = find(session_id);
     if (st == nullptr) return false;

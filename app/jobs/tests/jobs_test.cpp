@@ -658,6 +658,62 @@ void ended_work_three_step_and_updates() {
     CHECK(after_crash.inspect("s3", st3) && st3.pending_lines.size() == 16 && st3.overflow_count == 2);
 }
 
+// nexus_own list and release ended-work-<n> (v1 #1168): the id list shows is the id the notice is then written with,
+// and release clears it as a confirmation does, written or not, carrying every line; newer evidence that came while
+// it was carried stays, as the next notice's. Durable across a reload.
+void ended_work_list_and_release() {
+    phase("ended_work_list_and_release");
+    ManualClock clock{1700001000};
+    MemoryAuditSink sink;
+    AuditLog audit(clock, &sink);
+    MemoryEndedWorkStore store;
+    EndedWorkTracker tracker(clock, audit, &store);
+
+    std::uint64_t id = 0;
+    std::vector<std::string> lines;
+    bool has = true;
+    CHECK_OK(tracker.pending_notice("nobody", id, lines, has));
+    CHECK(!has && id == 0 && lines.empty());
+
+    CHECK_OK(tracker.start_session("s1"));
+    CHECK_OK(tracker.note_session_ended("s1", {{"zsh", 102, EndedOutcome::finished_on_own, 1700001001, 0, false, ""}}));
+    CHECK_OK(tracker.pending_notice("s1", id, lines, has));
+    CHECK(has && id == 1 && lines.size() == 1 && lines[0].rfind("zsh (pid 102): finished on its own", 0) == 0);
+
+    // The id shown survives a reload, and the notice is then written under it.
+    EndedWorkTracker reloaded(clock, audit, &store);
+    CHECK_OK(reloaded.load());
+    std::uint64_t again = 0;
+    CHECK_OK(reloaded.pending_notice("s1", again, lines, has));
+    CHECK(has && again == 1);
+    std::uint64_t written = 0;
+    std::string block;
+    CHECK_OK(reloaded.write_notice("s1", written, block, has));
+    CHECK(has && written == 1);
+
+    // Carried, not arrived: newer evidence waits as later; a wrong id releases nothing.
+    CHECK_OK(reloaded.record_newer_evidence("s1", {"make", 103, EndedOutcome::ended, 1700001002, 1700001003, true, ""}));
+    std::vector<std::string> carried;
+    CHECK_OK(reloaded.release_notice("s1", 2, carried));
+    CHECK(carried.empty());
+    CHECK_OK(reloaded.release_notice("s1", 1, carried));
+    CHECK(carried.size() == 1 && carried[0].find("zsh (pid 102)") == 0);
+    // Released: nothing of it waits; a confirmation of the turn that carried it finds nothing to clear.
+    CHECK_REFUSED(reloaded.confirm_notice("s1", 1), Code::invalid);
+    CHECK_OK(reloaded.release_notice("s1", 1, carried));
+    CHECK(carried.empty());
+    // The newer evidence is the next notice's, under a new id.
+    CHECK_OK(reloaded.pending_notice("s1", id, lines, has));
+    CHECK(has && id == 2 && lines.size() == 1 && lines[0].find("make (pid 103)") == 0);
+    EndedWorkTracker third(clock, audit, &store);
+    CHECK_OK(third.load());
+    EndedSessionState st;
+    CHECK(third.inspect("s1", st) && st.pending_lines.empty() && st.updates.size() == 1 && st.active_notice_id == 2);
+    bool audited = false;
+    for (const auto& r : sink.all()) audited = audited || (r.subject == "ended-work-1" && r.outcome == "released");
+    CHECK(audited);
+}
+
 void timers_cadence_replace_coalesce() {
     phase("timers_cadence_replace_coalesce");
     ManualClock clock{1700000000};
@@ -727,6 +783,11 @@ void owned_ledger_and_ssh_hooks() {
     OwnedEntry oe;
     CHECK_REFUSED(ledger.declare("emma", std::string(201, 'x'), "+1h", "", oe), Code::invalid);
     CHECK_REFUSED(ledger.declare("emma", "two\nlines", "+1h", "", oe), Code::invalid);
+    // v1 (sync::oneLine, untilOf): no control character, not blank; until after now, a relative one within 7 days.
+    CHECK_REFUSED(ledger.declare("emma", "tab\there", "+1h", "", oe), Code::invalid);
+    CHECK_REFUSED(ledger.declare("emma", "   ", "+1h", "", oe), Code::invalid);
+    CHECK_REFUSED(ledger.declare("emma", "x", "+169h", "", oe), Code::invalid);
+    CHECK_REFUSED(ledger.declare("emma", "x", "2023-01-01T00:00:00Z", "", oe), Code::invalid);
     CHECK_OK(ledger.declare("emma", "macbook bench", "+1h", "ssh macbook pkill bench", oe));
     CHECK(oe.id == "own-1" && !oe.past_until);
 
@@ -1023,6 +1084,7 @@ int main(int argc, char** argv) {
     wall_plan_channel_never_drained();
 #endif
     ended_work_three_step_and_updates();
+    ended_work_list_and_release();
     timers_cadence_replace_coalesce();
     owned_ledger_and_ssh_hooks();
     reserve_pool_capacity_exclusive_cap();

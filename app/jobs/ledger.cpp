@@ -9,13 +9,20 @@ namespace nexus::app::jobs {
 
 namespace {
 
+// One line of text an AI gave (v1 sync::oneLine): no control character (C0 or DEL), and not blank. Empty passes here;
+// the caller says whether it may be empty.
 bool single_line(const std::string& s) {
+    bool blank = true;
     for (char ch : s) {
         const auto c = static_cast<unsigned char>(ch);
-        if (c == '\n' || c == '\r' || c == '\0') return false;
+        if (c < 0x20 || c == 0x7f) return false;
+        if (c != ' ') blank = false;
     }
-    return true;
+    return s.empty() || !blank;
 }
+
+// v1 sync::untilOf: a relative until is at most seven days ahead.
+constexpr std::int64_t kMaxRelativeUntilSeconds = 7 * 24 * 3600;
 
 bool parse_uint_slice(const std::string& s, std::size_t pos, std::size_t len, int& out) {
     if (pos + len > s.size()) return false;
@@ -139,6 +146,11 @@ Status OwnedLedger::declare(const std::string& owner, const std::string& what, c
     std::int64_t until_unix = 0;
     Status ps = parse_until_spec(until_spec, now, until_unix);
     if (!ps.ok()) return ps;
+    // v1 (sync::untilOf): an until is after now, and a relative one at most seven days ahead.
+    if (!until_spec.empty() && until_unix <= now) return Status{Code::invalid, 0, "until: not after now"};
+    if (!until_spec.empty() && until_spec[0] == '+' && until_unix - now > kMaxRelativeUntilSeconds) {
+        return Status{Code::invalid, 0, "until: more than 7 days ahead"};
+    }
 
     const std::string id = "own-" + std::to_string(next_id_++);
     Status ss = store_->save_meta(next_id_);
@@ -196,7 +208,8 @@ Status OwnedLedger::note_ssh_job_started(const std::string& owner, const std::st
     }
     std::string what = "nexus_ssh job " + job_id + " on " + host + ": " + command_preview;
     for (char& c : what) {
-        if (c == '\n' || c == '\r' || c == '\0') c = ' ';
+        const auto u = static_cast<unsigned char>(c);
+        if (u < 0x20 || u == 0x7f) c = ' ';
     }
     if (what.size() > kMaxOwnedWhatBytes) what.resize(kMaxOwnedWhatBytes);
     std::string stop = "nexus_ssh action wait, host " + host + ", job " + job_id;

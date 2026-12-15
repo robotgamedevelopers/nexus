@@ -25,14 +25,54 @@ struct OwnedWorkItem {
     std::string what;
     std::string until;
     std::string how_to_stop;
+    std::int64_t declared_unix = 0;  // 0: not known (the in-memory ledger keeps no clock)
+    std::int64_t until_unix = 0;     // 0: no until, or not known
+    bool past_until = false;
+};
+
+// A notice of ended work not yet confirmed received by a driver of the AI's (v1 Hub::ledgerAsk "list"): its id, the
+// conversation it is for, and its lines (each one process: "zsh (pid 102): ...").
+struct EndedWorkNotice {
+    std::uint64_t id = 0;
+    std::string conversation;
+    std::vector<std::string> lines;
+};
+
+// Where nexus_own's ledger is kept. The engine binds its durable A6 ledger and ended-work tracker here
+// (app/engine/jobs_store.h A6OwnedWorkHost), so declarations last across restarts and swaps, and what the engine
+// declares itself (a sprint card's reserve, an ssh job) shows in nexus_own list. Unbound, the broker keeps an
+// in-memory ledger of its own, with no ended work. Every call is for the calling AI only.
+class OwnedWorkHost {
+public:
+    virtual ~OwnedWorkHost() = default;
+    // why: the AI's words for a refusal (v1 Hub::ledgerAsk texts).
+    virtual bool declare(const std::string& ai_name, const std::string& what, const std::string& until,
+                         const std::string& how_to_stop, OwnedWorkItem& out, std::string& why) = 0;
+    virtual bool release(const std::string& ai_name, const std::string& id, OwnedWorkItem& released,
+                         std::string& why) = 0;
+    virtual std::vector<OwnedWorkItem> list(const std::string& ai_name) = 0;
+    virtual std::vector<EndedWorkNotice> ended_work(const std::string& ai_name) = 0;
+    // Each notice ended-work-<notice_id> of the AI's that waits, released, with the lines it carried; empty: none.
+    virtual std::vector<EndedWorkNotice> release_ended_work(const std::string& ai_name, std::uint64_t notice_id,
+                                                            std::string& why) = 0;
 };
 
 class OwnedWorkLedger {
 public:
+    // Binds the engine's durable ledger (nullptr: back to the in-memory one). Not while calls are in flight.
+    void bind(OwnedWorkHost* host) { host_ = host; }
+    bool bound() const { return host_ != nullptr; }
+
     bool declare(const std::string& ai_name, const std::string& what, const std::string& until,
                  const std::string& how_to_stop, std::string& out_id, std::string& why);
+    bool declare_item(const std::string& ai_name, const std::string& what, const std::string& until,
+                      const std::string& how_to_stop, OwnedWorkItem& out, std::string& why);
     bool release(const std::string& ai_name, const std::string& id, std::string& why);
+    bool release_item(const std::string& ai_name, const std::string& id, OwnedWorkItem& released, std::string& why);
     std::vector<OwnedWorkItem> list(const std::string& ai_name) const;
+    std::vector<EndedWorkNotice> ended_work(const std::string& ai_name) const;
+    std::vector<EndedWorkNotice> release_ended_work(const std::string& ai_name, std::uint64_t notice_id,
+                                                    std::string& why);
 
     void link_ssh_job(const std::string& ai_name, const std::string& host, const std::string& job_id,
                       const std::string& own_id);
@@ -40,6 +80,7 @@ public:
                              std::string& out_own_id);
 
 private:
+    OwnedWorkHost* host_ = nullptr;
     mutable std::mutex mu_;
     std::uint64_t next_id_ = 0;
     std::vector<OwnedWorkItem> items_;

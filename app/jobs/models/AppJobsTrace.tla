@@ -12,6 +12,7 @@ Step(r) ==
       [] r.op = "notice_write" -> NoticeWrite
       [] r.op = "notice_pipe"  -> NoticePipe
       [] r.op = "notice_conf"  -> NoticeConfirm
+      [] r.op = "notice_rel"   -> NoticeRelease
       [] r.op = "stop_crash"   -> EngineStopCrash
       [] r.op = "start"        -> EngineStart
       [] r.op = "post_timer"   -> PostTimer(r.t, r.k)

@@ -37,6 +37,8 @@ struct BrokerConfig {
     VaultPromptHost* vault_prompt_host = nullptr;
     VaultSecretStore* vault_store = nullptr;
     SessionManagerHost* session_host = nullptr;
+    // nexus_own's durable ledger and ended-work notices (the engine's A6 ledger); nullptr: in memory, no ended work.
+    OwnedWorkHost* owned_work = nullptr;
     ClockMsFn clock_ms;
     std::vector<std::string> inherited_env;
     std::string broker_hmac_key;
