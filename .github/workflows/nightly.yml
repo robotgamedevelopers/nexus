@@ -32,6 +32,65 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # Windows remains parked. Its server runs under WSL2 and needs a separate native window handoff.
+  mock-first-run:
+    if: (!inputs.only || contains(format(' {0} ', inputs.only), ' mock-first-run '))
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - config: mac-release
+            os: macOS
+            arch: ARM64
+            tools: xcode
+          - config: linux-window
+            os: Linux
+            arch: X64
+            tools: tlc
+    runs-on: [self-hosted, nexus-nightly, "${{ matrix.os }}", "${{ matrix.arch }}", "${{ matrix.tools }}"]
+    timeout-minutes: 7200
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          submodules: recursive
+      - name: The machine's packages
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          need=()
+          for package in libwayland-dev wayland-protocols libxkbcommon-dev libdecor-0-dev libfontconfig-dev pkg-config \
+              fonts-dejavu-core zlib1g-dev libssl-dev lld clang; do
+            dpkg-query -W -f='${Status}' "$package" 2>/dev/null | grep -q 'install ok installed' || need+=("$package")
+          done
+          if [ ${#need[@]} -gt 0 ]; then
+            echo "::error::$(hostname -s) lacks ${need[*]}: they are fleet runner packages; run nova-fleet runner-packages -- -l $(hostname -s)"
+            exit 1
+          fi
+      - uses: ./.github/actions/fleet-build
+        with:
+          name: mock-first-run-${{ matrix.config }}
+      - uses: ./.github/actions/nexus-build
+        with:
+          config: ${{ matrix.config }}
+          dir: ${{ env.NEXUS_BUILD }}
+          targets: setup_functional
+          tlc-uncapped: "ON"
+      - name: Set up a new Mock user and render the primary conversation
+        id: first
+        run: |
+          shots=$(mktemp -d "$RUNNER_TEMP/mock-first.XXXXXX")/shots
+          echo "shots=$shots" >> "$GITHUB_OUTPUT"
+          bash .github/mock-first-run.sh "$NEXUS_BUILD" "$shots"
+      - name: Keep the first window and reply
+        if: always() && steps.first.outputs.shots != ''
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: mock-first-run-${{ matrix.config }}-${{ github.run_attempt }}
+          path: ${{ steps.first.outputs.shots }}/*.png
+          if-no-files-found: error
+
   # The largest instances, on a fleet Linux machine with the memory for them (the model checks are platform independent;
   # mini-m5, 2026-12-03: their `ctest -j 18` of TLC javas took the 18-core Mac to load 367 while per-pull-request jobs
   # had 2 minutes there, and a job ran past 2 hours). On the hosted macos-26 image (3 cores, Prax built cold each night)

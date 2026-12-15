@@ -107,6 +107,7 @@ By hand only while parked (below): `windows` (Windows), `ios.yml`'s `ios-device`
 
 Nightly (`nightly.yml`), with `-L '^tier_nightly$'`:
 
+- `mock-first-run` runs the [Mock provider first run](mock.md#nightly-first-run) with a fresh home and saves the two offscreen screenshots on Linux and macOS. Windows is parked.
 - `macos-debug`, `linux-nightly` and `windows-nightly`: the same configurations. They leave out the model checks, the Claude driver's conformance and the tests that time the real clock, which have their own jobs:
   - the `model*` jobs: `model`, every shard of `.github/model-shards.txt` (label `model`) with no time limit; `model-large`, the largest instances (label `model_nightly`); `model-window`, the tab-label and account-picker traces, whose walks need the window's logic, on macOS; `core-models-v2`, nexus 2 core's checks (core/models), checked out from the v2 branch, since a schedule fires only from main;
   - `claude-driver-macos` and `claude-driver-linux`;
