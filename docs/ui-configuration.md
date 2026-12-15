@@ -32,7 +32,9 @@ build, no deploy, no relaunch, no server restart.
    nothing changes. A refusal no one applied is in the client log alone. Whoever applied a bundle gets the same reason back: the window writes its verdict beside the bundle
    (`policy.verdict.json`: the bundle's stamp, taken or refused, and why), and `nexus-policy apply client` waits up to
    3 s for the verdict on the bundle it wrote, then prints `the window took it`, or exits 1 with the window's reason,
-   or says no window answered (none running). Fix the edit and apply again; the fix is adopted at once, with no
+   or says no window answered (none running). Each waiting command also receives its matching verdict in a temporary
+   directory beside the bundle. It removes the directory on exit. A different server verdict can replace the latest
+   verdict without erasing that answer. Fix the edit and apply again. The fix is adopted at once, with no
    restart (the owner, 2026-12-04: "yes. if you can't update it, you fall back and try again.").
 5. Keep the change: commit it and land it through a pull request the same day (`AGENTS.md`, "Changing how nexus
    looks and behaves"), so every person and every release gets it.
