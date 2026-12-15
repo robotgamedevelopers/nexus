@@ -40,4 +40,11 @@ if(APP_DRIVERS_TESTS)
     )
     add_test(NAME app_drivers_mock_refused COMMAND app_drivers_mock_refused_test --mock-refused)
     set_tests_properties(app_drivers_mock_refused PROPERTIES LABELS unit TIMEOUT 60)
+
+    # /restart of one AI (restart.cpp): the stop path, then a fresh driver; never refused; a sign-in hold stands.
+    add_executable(app_drivers_restart_test restart_test.cpp)
+    target_link_libraries(app_drivers_restart_test PRIVATE nexus_app_drivers_mock_on)
+    target_compile_options(app_drivers_restart_test PRIVATE ${app_drivers_test_warnings})
+    add_test(NAME app_drivers_restart COMMAND app_drivers_restart_test)
+    set_tests_properties(app_drivers_restart PROPERTIES LABELS unit TIMEOUT 60)
 endif()
