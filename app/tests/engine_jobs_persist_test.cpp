@@ -94,7 +94,7 @@ void own_tool_bound_to_a6_ledger() {
     CHECK(t.find("- own-2: sprint card c-7 (declared ") != std::string::npos);
 
     t = own_text(srv, ada, 5, R"({"action":"list"})", is_err);
-    CHECK(!is_err && t == "[nexus: your ledger]\nNothing is in flight.");
+    CHECK(!is_err && t == "[nexus: your ledger]\nNothing is in flight.\nYour presence: on duty.");
     t = own_text(srv, ada, 6, R"({"action":"release","id":"ended-work-1"})", is_err);
     CHECK(is_err && t == "No notice ended-work-1 of yours waits. nexus_own list shows what does.");
     t = own_text(srv, ada, 7, R"({"action":"release","id":"own-1"})", is_err);

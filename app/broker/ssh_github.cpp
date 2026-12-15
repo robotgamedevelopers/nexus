@@ -711,6 +711,14 @@ BrokerInfraResult handle_own(const CallerContext& caller, const JsonValue& args,
         args.get_string("what", what);
         args.get_string("until", until);
         args.get_string("how_to_stop", how);
+        // Given, it is not empty (v1's schema: minLength 1, and until's pattern).
+        if (args.find("how_to_stop") != nullptr && how.empty()) {
+            return make_refusal(action, "", "own.declare", caller.access_domain(), {},
+                                "Give how_to_stop as one line of at most " + std::to_string(kMaxOwnHowToStop) + " bytes.");
+        }
+        if (args.find("until") != nullptr && until.empty()) {
+            return make_refusal(action, "", "own.declare", caller.access_domain(), {}, std::string(kUntilWhy));
+        }
         OwnedWorkItem own;
         if (!ledger.declare_item(caller.ai_name, what, until, how, own, why)) {
             return make_refusal(action, "", "own.declare", caller.access_domain(), {}, why);

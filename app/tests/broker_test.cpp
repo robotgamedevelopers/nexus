@@ -2512,7 +2512,7 @@ void test_own_v1_texts_and_ended_work_release() {
     };
 
     std::string t = own(emma, 1, R"({"action":"list"})");
-    CHECK(!is_err && t == "[nexus: your ledger]\nNothing is in flight.");
+    CHECK(!is_err && t == "[nexus: your ledger]\nNothing is in flight.\nYour presence: on duty.");
 
     t = own(emma, 2, R"({"action":"declare","what":"macbook bench","until":"+2h","how_to_stop":"pkill bench"})");
     CHECK(!is_err && t.find("Declared own-1: macbook bench. It stays on your ledger, across restarts, until you "
@@ -2528,6 +2528,10 @@ void test_own_v1_texts_and_ended_work_release() {
     CHECK(is_err && t == "Say what you own in what: one line of at most 200 bytes.");
     t = own(emma, 6, R"({"action":"declare","what":"   "})");
     CHECK(is_err && t == "Say what you own in what: one line of at most 200 bytes.");
+    t = own(emma, 30, R"({"action":"declare","what":"x","how_to_stop":""})");
+    CHECK(is_err && t == "Give how_to_stop as one line of at most 400 bytes.");
+    t = own(emma, 31, R"({"action":"declare","what":"x","until":""})");
+    CHECK(is_err && t.find("Give until as") == 0);
     t = own(emma, 7, R"({"action":"declare","what":"x","until":"tomorrow"})");
     CHECK(is_err && t == "Give until as +<n>m or +<n>h from now, or a UTC time after now such as 2026-12-01T18:00:00Z.");
 
@@ -2558,7 +2562,7 @@ void test_own_v1_texts_and_ended_work_release() {
     t = bown(emma, 20, R"({"action":"list"})");
     CHECK(!is_err && t == "[nexus: your ledger]\nWhat became of your previous drivers' background work, not yet "
                           "confirmed received:\n- notice ended-work-3, conversation s-emma:\n  - zsh (pid 102): "
-                          "finished on its own before 2026-12-01T18:00:00Z");
+                          "finished on its own before 2026-12-01T18:00:00Z\nYour presence: on duty.");
     t = bown(ada, 21, R"({"action":"release","id":"ended-work-3"})");
     CHECK(is_err && host.notices.size() == 1);
     t = bown(emma, 22, R"({"action":"release","id":"ended-work-3"})");
