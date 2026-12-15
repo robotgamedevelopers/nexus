@@ -3,6 +3,9 @@
 // process & connection preservation, handover transfer, power-loss recovery, crash-loop -> Rescue + recovery out of
 // Rescue, and ALL 7 acceptance failure modes from docs/design/nexus-2.md. Zero real time, sockets, or child processes.
 #include <filesystem>
+#if !defined(_WIN32)
+#include <unistd.h>
+#endif
 #include <map>
 #include <set>
 #include <string>
@@ -1283,5 +1286,41 @@ int main() {
             CHECK(fsup.snapshot().last_good == fb2);
         }
     }
+
+    {
+        const std::string rroot = "work_held_meta_hardening";
+        fs::remove_all(rroot);
+        supervisor::RecordHeldTable htable(rroot);
+        CHECK_OK(htable.save_meta(5, 3));
+
+        // Sanity: valid held.meta loads cleanly.
+        held::HeldSnapshot snap;
+        CHECK_OK(htable.load(snap));
+        CHECK(snap.next_id == 5 && snap.last_core_epoch == 3);
+
+        // Corrupt / truncated held.meta must fail closed (not silently reset to 0/0).
+        CHECK_OK(platform::durable_replace(rroot + "/held.meta", "garbage\n", 8));
+        CHECK_REFUSED(htable.load(snap), Code::invalid);
+        CHECK_OK(platform::durable_replace(rroot + "/held.meta", "12 notanumber\n", 14));
+        CHECK_REFUSED(htable.load(snap), Code::invalid);
+        CHECK_OK(platform::durable_replace(rroot + "/held.meta", "99999999999999999999999999999 1\n", 32));
+        CHECK_REFUSED(htable.load(snap), Code::invalid);
+
+#if !defined(_WIN32)
+        // Symlink held.meta must fail closed.
+        const std::string ext = rroot + "/external_meta";
+        CHECK_OK(platform::durable_replace(ext, "9 9\n", 4));
+        fs::remove(rroot + "/held.meta");
+        CHECK(::symlink("external_meta", (rroot + "/held.meta").c_str()) == 0);
+        CHECK(!htable.load(snap).ok());
+
+        // FIFO held.meta must fail closed immediately without blocking.
+        fs::remove(rroot + "/held.meta");
+        CHECK(::mkfifo((rroot + "/held.meta").c_str(), 0600) == 0);
+        CHECK(!htable.load(snap).ok());
+#endif
+        fs::remove_all(rroot);
+    }
+
     return check::finish("core_supervisor_test");
 }

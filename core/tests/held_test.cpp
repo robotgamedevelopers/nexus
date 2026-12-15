@@ -887,6 +887,38 @@ int main(int argc, char** argv) {
         CHECK(exit_sends == 1);
         CHECK_OK(mgr.shutdown());
     }
+
+    phase("held_epoch_and_id_overflow_refused");
+    {
+        MemoryTable tbl;
+        tbl.snap.last_core_epoch = ~held::Epoch{0};
+        tbl.snap.next_id = 1;
+        held::Manager mgr;
+        CHECK_REFUSED(mgr.open(&tbl), Code::invalid);
+
+        tbl.snap = held::HeldSnapshot{};
+        tbl.snap.last_core_epoch = 1;
+        tbl.snap.next_id = 1;
+        held::HeldRecord max_rec;
+        max_rec.id = ~held::HeldId{0};
+        max_rec.core_epoch = 1;
+        max_rec.state = held::State::exited;
+        tbl.snap.records.push_back(max_rec);
+        CHECK_REFUSED(mgr.open(&tbl), Code::invalid);
+
+        tbl.snap = held::HeldSnapshot{};
+        tbl.snap.last_core_epoch = 1;
+        tbl.snap.next_id = ~held::HeldId{0};
+        CHECK_OK(mgr.open(&tbl));
+        held::Epoch app_ep = 0;
+        CHECK_OK(mgr.begin_app(app_ep));
+        held::SpawnRequest req;
+        req.argv = {"/bin/true"};
+        held::HeldInfo hi;
+        CHECK_REFUSED(mgr.spawn(req, hi), Code::invalid);
+        CHECK_OK(mgr.shutdown());
+    }
+
 #if !defined(_WIN32)
     CHECK(open_descriptors() == before);
 #endif
