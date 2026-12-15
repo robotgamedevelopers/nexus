@@ -59,6 +59,18 @@ if [ -f "$build/CMakeCache.txt" ]; then
       ;;
   esac
 fi
+# A macOS Xcode update removes the prior versioned MacOSX*.sdk path; drop stale CMake cache so configure re-detects the live SDK.
+if [ "$(uname -s)" = Darwin ] && [ -f "$build/CMakeCache.txt" ]; then
+  cached_sysroot=$(sed -n 's/^CMAKE_OSX_SYSROOT:[^=]*=//p' "$build/CMakeCache.txt" | head -n 1)
+  case "$cached_sysroot" in
+    /*)
+      if [ ! -d "$cached_sysroot" ]; then
+        echo "v2-build-env.sh: cached CMAKE_OSX_SYSROOT '$cached_sysroot' no longer exists; clearing CMakeCache.txt and CMakeFiles" >&2
+        rm -rf "$build/CMakeCache.txt" "$build/CMakeFiles"
+      fi
+      ;;
+  esac
+fi
 vars=(
   "V2_BUILD=$build"
   "CCACHE_DIR=$caches/ccache"
