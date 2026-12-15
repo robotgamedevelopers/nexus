@@ -322,6 +322,8 @@ if(NEXUS_UNIFIED_ENGINE)
         set_tests_properties(app_engine_starlark_reload_test PROPERTIES LABELS "unit;functional" TIMEOUT 60)
         add_executable(app_engine_bus_delivery_test tests/engine_bus_delivery_test.cpp)
         target_link_libraries(app_engine_bus_delivery_test PRIVATE nexus_app_engine)
+        target_compile_definitions(app_engine_bus_delivery_test PRIVATE
+            NEXUS_TEST_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/..")
         add_test(NAME app_engine_bus_delivery_test COMMAND app_engine_bus_delivery_test)
         set_tests_properties(app_engine_bus_delivery_test PROPERTIES LABELS unit TIMEOUT 60)
         add_executable(app_engine_window_sync_l3a_test tests/engine_window_sync_l3a_test.cpp)

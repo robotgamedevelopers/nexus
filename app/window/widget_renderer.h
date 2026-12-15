@@ -9,6 +9,7 @@
 #include "transcript.h"
 
 #include <cstddef>
+#include <optional>
 #include <cstdint>
 #include <limits>
 #include <string>
@@ -229,6 +230,7 @@ enum class DrawCmdKind : std::uint8_t {
     PromptSelection,
     ClipPush,
     ClipPop,
+    PromptText, // One visual row. aux_f32 stores the bitmap cell advance.
 };
 
 struct DrawCmd {
@@ -360,6 +362,7 @@ public:
 
     // O(1) spatial grid hit test over last rendered frame.
     const HitEntry* hit_test(float px, float py) const noexcept;
+    std::optional<std::size_t> composer_offset_at(const WidgetNode& node, float px, float py) const noexcept;
     UiAction handle_pointer_click(float px, float py, const ClientLock& lock);
     UiAction route_key(const KeyEvent& ev,
                        const WidgetTree& tree,
@@ -391,6 +394,7 @@ private:
     void push_focus(std::uint32_t wid) noexcept;
 
     FrameArena arena_;
+    float composer_zoom_ = 1.0f;
     float last_vp_w_ = 1000.0f;
     float last_vp_h_ = 780.0f;
 

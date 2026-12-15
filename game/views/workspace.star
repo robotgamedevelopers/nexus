@@ -25,6 +25,76 @@ DEFAULT_WINDOW_COMMANDS = [
     ui.command("zoom.out", "Zoom Out", "Command+-", "view", "zoom_out"),
 ]
 
+# These verbs belong to Nexus even when the current engine has no handler.
+# Unknown slash-leading input stays a prompt (for example, /tmp or /review).
+_SLASH_COMMANDS = {
+    "/info": ("info", 0),
+    "/usage": ("usage", 0),
+    "/model": ("model", 2),
+    "/effort": ("effort", 1),
+    "/stop": ("stop", 0),
+    "/account": ("unavailable", 1),
+    "/agents": ("unavailable", 0),
+    "/clear": ("unavailable", 0),
+    "/close": ("unavailable", 1),
+    "/compact": ("unavailable", 0),
+    "/goal": ("unavailable", -1),
+    "/help": ("unavailable", 0),
+    "/load": ("unavailable", 0),
+    "/logout": ("unavailable", 0),
+    "/loud": ("unavailable", 0),
+    "/merge": ("unavailable", 0),
+    "/name": ("unavailable", -1),
+    "/new": ("unavailable", -1),
+    "/quiet": ("unavailable", 0),
+    "/quit": ("unavailable", 0),
+    "/restart": ("unavailable", 0),
+    "/secrets": ("unavailable", 2),
+    "/terminal": ("unavailable", 0),
+    "/update": ("unavailable", 0),
+    "/login": ("account_hint", -1),
+    "/select": ("account_hint", -1),
+    "/switch": ("account_hint", -1),
+}
+
+def route_slash_command(text):
+    # Permit ordinary surrounding whitespace and normalize argument separators.
+    words = text.split()
+    if not words or words[0] not in _SLASH_COMMANDS:
+        return {"op": "prompt", "args": []}
+    verb = words[0]
+    op, max_args = _SLASH_COMMANDS[verb]
+    args = words[1:]
+    if op == "account_hint":
+        return {"op": "notice", "args": ["Use /account"]}
+    if op == "unavailable":
+        return {"op": "notice", "args": [verb + " is unavailable in this client"]}
+    if len(args) > max_args:
+        usage = {"model": "/model [model [effort]]", "effort": "/effort [effort]"}
+        return {"op": "notice", "args": ["Use " + usage.get(op, verb)]}
+    return {"op": op, "args": args}
+
+def test_route_slash_command():
+    cases = [
+        ("  /model\tsonnet high\n", "model", ["sonnet", "high"]),
+        ("/model", "model", []),
+        ("/effort high", "effort", ["high"]),
+        ("/usage", "usage", []),
+        ("/stop", "stop", []),
+        ("/info", "info", []),
+        ("/info extra", "notice", ["Use /info"]),
+        ("/model a b c", "notice", ["Use /model [model [effort]]"]),
+        ("/select example", "notice", ["Use /account"]),
+        ("/help", "notice", ["/help is unavailable in this client"]),
+        ("/tmp/example", "prompt", []),
+        ("/model_card", "prompt", []),
+        ("note /stop", "prompt", []),
+        ("", "prompt", []),
+    ]
+    for text, op, args in cases:
+        if route_slash_command(text) != {"op": op, "args": args}:
+            fail("unexpected slash command route for " + repr(text))
+
 _REPEATABLE_INTENTS = {"tab_prev": True, "tab_next": True}
 
 def _translate_chord(chord, mac_mode):
@@ -270,8 +340,8 @@ def test_workspace_r248_overlay_prompt_suppression():
     }
     ws_normal = render_workspace(base_state, [ai_surf], palette_open = False)
     comp_normal = ws_normal["root"]["children"][1]["children"][1]["props"]
-    if not comp_normal["show_caret"] or not comp_normal["show_selection"] or comp_normal["selection_range"] != [0, 13]:
-        fail("expected normal workspace AI tab to show prompt caret and selection: " + str(comp_normal))
+    if comp_normal["show_caret"] or not comp_normal["show_selection"] or comp_normal["selection_range"] != [0, 13]:
+        fail("expected normal workspace AI tab to show the prompt selection: " + str(comp_normal))
 
     # Command palette, session_menu, account_menu, phone_menu, picker, and secret_dialog all suppress prompt caret & selection!
     ws_pal = render_workspace(base_state, [ai_surf], palette_open = True, palette_query = "")
@@ -294,7 +364,7 @@ def test_workspace_r248_overlay_prompt_suppression():
     st_other["tab_menus"] = {"stella": "session_menu"}
     ws_other = render_workspace(st_other, [ai_surf])
     comp_other = ws_other["root"]["children"][1]["children"][1]["props"]
-    if not comp_other["show_caret"] or not comp_other["show_selection"]:
+    if comp_other["show_caret"] or not comp_other["show_selection"]:
         fail("menu on inactive tab must not suppress active tab prompt")
 
     if dispatch_key("Escape", "ai", True, overlay_open = True)["intent"] != "dismiss_overlay":

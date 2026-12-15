@@ -1,4 +1,6 @@
 #include "widget_renderer.h"
+#include "prompt_lines.h"
+#include "grapheme.h"
 #include "transcript.h"
 
 #include <algorithm>
@@ -6,6 +8,20 @@
 #include <new>
 
 namespace nexus::app::window {
+
+namespace {
+
+Rect composer_caret(Rect line, float insertion_x, float zoom, bool at_end) noexcept {
+    const float height = std::min(line.h, 28.0f * zoom);
+    const float desired_width = at_end ? height * 0.618034f : std::max(2.0f, 2.5f * zoom);
+    const float width = std::min(line.w, desired_width);
+    const float x = at_end ? insertion_x : insertion_x - width * 0.5f;
+    const float y = line.y + (line.h - height) * 0.5f + 2.0f * zoom;
+    return {std::clamp(x, line.x, line.x + (line.w - width)),
+            std::clamp(y, line.y, line.y + (line.h - height)), width, height};
+}
+
+} // namespace
 
 const char* widget_kind_name(WidgetKind kind) noexcept {
     switch (kind) {
@@ -331,40 +347,51 @@ void WidgetRenderer::paint_node(const WidgetTree& tree,
         break;
     case WidgetKind::Composer: {
         // R248: Suppress prompt focus ring, caret, and selection highlight whenever any menu/popup/modal is open!
-        const bool prompt_active = focused && !popup_active_in_frame_;
+        const bool prompt_active = focused && node.enabled && !popup_active_in_frame_;
         push_cmd(DrawCmd{DrawCmdKind::RoundedRect, r, node.style.radius, node.style.border_width,
                          node.style.fill_rgba, prompt_active ? node.style.accent_rgba : node.style.border_rgba,
                          idx, 0, 0.0f, 0.0f, 0.0f, {}, node.style.text_align});
-        if (prompt_active) {
-            const std::size_t tlen = node.text.size();
-            const std::size_t anchor_pos = std::min(node.selection_anchor, tlen);
-            const std::size_t caret_pos = std::min(node.caret_offset, tlen);
-            const float char_advance = 7.5f * metrics.zoom_k;
-            const float text_x0 = r.x + node.style.padding;
-            const float line_y = r.y + node.style.padding;
-            const float line_h = std::max(16.0f * metrics.zoom_k, r.h - 2.0f * node.style.padding);
-            if (anchor_pos != caret_pos) {
-                const std::size_t sel_from = std::min(anchor_pos, caret_pos);
-                const std::size_t sel_to = std::max(anchor_pos, caret_pos);
-                const float sel_x = std::min(r.x + r.w, text_x0 + static_cast<float>(sel_from) * char_advance);
-                const float sel_w = std::max(2.0f, std::min(r.x + r.w - sel_x,
-                                                            static_cast<float>(sel_to - sel_from) * char_advance));
-                push_cmd(DrawCmd{DrawCmdKind::PromptSelection, Rect{sel_x, line_y, sel_w, line_h},
-                                 3.0f, 0.0f, 0x5CB4EF55u, 0, idx,
-                                 static_cast<std::uint32_t>(sel_from),
-                                 static_cast<float>(sel_to - sel_from), 0.0f, 0.0f,
-                                 std::string_view(node.text).substr(sel_from, sel_to - sel_from),
-                                 TextAlign::Start});
+        const PromptLayout layout(node, r, metrics.zoom_k);
+        if (layout.clip.w <= 0.0f || layout.clip.h <= 0.0f) break;
+
+        const std::size_t sel_from = std::min(layout.anchor, layout.caret);
+        const std::size_t sel_to = std::max(layout.anchor, layout.caret);
+        const float right = layout.clip.x + layout.clip.w;
+        for (std::size_t row = 0, start = layout.first; row < layout.visible_rows; ++row) {
+            const PromptLine line = layout.line_at(start);
+            const Rect rect = layout.row_rect(row);
+            if (prompt_active) {
+                const std::size_t from = std::max(sel_from, line.start);
+                const std::size_t to = std::min(sel_to, line.next);
+                if (from < to) {
+                    const float mark_w = std::min(2.0f * metrics.zoom_k, rect.w);
+                    const float x = std::min(layout.x_at(line, from), right - mark_w);
+                    const float end_x = layout.x_at(line, to) + (to > line.end ? mark_w : 0.0f);
+                    const float width = std::min(right - x, std::max(mark_w, end_x - x));
+                    push_cmd(DrawCmd{DrawCmdKind::PromptSelection, Rect{x, rect.y, width, rect.h},
+                                     3.0f, 0.0f, 0x5CB4EF55u, 0, idx,
+                                     static_cast<std::uint32_t>(from), static_cast<float>(to - from),
+                                     0.0f, 0.0f, layout.text.substr(from, to - from), TextAlign::Start});
+                }
+                if (sel_from == sel_to && layout.owns_caret(line)) {
+                    const bool at_end = layout.caret == node.text.size();
+                    const float gap = at_end && line.start != line.end ? 2.0f * metrics.zoom_k : 0.0f;
+                    const Rect caret = composer_caret(rect, layout.x_at(line, layout.caret) + gap,
+                                                     metrics.zoom_k, at_end);
+                    if (caret.w > 0.0f) {
+                        const float radius = std::min({3.36f * metrics.zoom_k, caret.w * 0.5f, caret.h * 0.5f});
+                        push_cmd(DrawCmd{DrawCmdKind::PromptCaret, caret, radius, 0.0f, 0xFF801FFFu, 0, idx,
+                                         static_cast<std::uint32_t>(layout.caret), 0.0f, 0.0f, 0.0f, {}, TextAlign::Start});
+                    }
+                }
             }
-            const float caret_x = std::min(std::max(text_x0, r.x + r.w - 2.0f),
-                                           text_x0 + static_cast<float>(caret_pos) * char_advance);
-            push_cmd(DrawCmd{DrawCmdKind::PromptCaret, Rect{caret_x, line_y, 2.0f * metrics.zoom_k, line_h},
-                             1.0f, 0.0f, node.style.text_rgba, 0, idx,
-                             static_cast<std::uint32_t>(caret_pos), 0.0f, 0.0f, 0.0f, {}, TextAlign::Start});
-        }
-        if (!node.text.empty() || !node.label.empty()) {
-            push_cmd(DrawCmd{DrawCmdKind::TextRun, r, 0.0f, 0.0f, node.style.text_rgba, 0, idx, 0, 0.0f, 0.0f, 0.0f,
-                             node.text.empty() ? std::string_view(node.label) : std::string_view(node.text), node.style.text_align});
+            if (line.start != line.end) {
+                push_cmd(DrawCmd{DrawCmdKind::PromptText, rect, 0.0f, 0.0f, node.style.text_rgba, 0, idx,
+                                 0, layout.advance, 0.0f, 0.0f,
+                                 layout.text.substr(line.start, line.end - line.start), TextAlign::Start});
+            }
+            if (line.last) break;
+            start = line.next;
         }
         break;
     }
@@ -519,6 +546,7 @@ RenderedFrame WidgetRenderer::render_frame(const WidgetTree& tree,
                                            std::string_view session_status,
                                            bool session_status_error) {
     arena_.reset();
+    composer_zoom_ = metrics.zoom_k;
     last_vp_w_ = std::max(1.0f, metrics.viewport_w);
     last_vp_h_ = std::max(1.0f, metrics.viewport_h);
 
@@ -632,7 +660,8 @@ const HitEntry* WidgetRenderer::hit_test(float px, float py) const noexcept {
     if (hits_ == nullptr || hit_count_ == 0 || grid_heads_ == nullptr || link_hit_idx_ == nullptr || link_next_ == nullptr) {
         return nullptr;
     }
-    if (px < 0.0f || py < 0.0f || px >= last_vp_w_ || py >= last_vp_h_) return nullptr;
+    if (!std::isfinite(px) || !std::isfinite(py) || px < 0.0f || py < 0.0f ||
+        px >= last_vp_w_ || py >= last_vp_h_) return nullptr;
     const float cell_w = std::max(1.0f, last_vp_w_ / static_cast<float>(kGridDim));
     const float cell_h = std::max(1.0f, last_vp_h_ / static_cast<float>(kGridDim));
     const std::size_t gx = static_cast<std::size_t>(std::clamp(static_cast<int>(px / cell_w), 0, static_cast<int>(kGridDim - 1)));
@@ -650,6 +679,15 @@ const HitEntry* WidgetRenderer::hit_test(float px, float py) const noexcept {
         link = link_next_[link];
     }
     return best;
+}
+
+std::optional<std::size_t> WidgetRenderer::composer_offset_at(const WidgetNode& node, float px, float py) const noexcept {
+    if (popup_active_in_frame_ || !boxes_ || node.id >= node_count_ || !boxes_[node.id].visible ||
+        node.kind != WidgetKind::Composer || !node.enabled || !std::isfinite(px) || !std::isfinite(py)) {
+        return std::nullopt;
+    }
+    const PromptLayout layout(node, boxes_[node.id].rect, composer_zoom_);
+    return draft_edit::grapheme::floor(node.text, layout.offset_at(px, py));
 }
 
 UiAction WidgetRenderer::handle_pointer_click(float px, float py, const ClientLock& lock) {

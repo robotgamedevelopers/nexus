@@ -1,9 +1,12 @@
 #include "app/engine/engine.h"
 #include "app/application/surface_bridge.h"
 #include "app/engine/wall_enforcer.h"
+#include "app/window/prompt_clipboard.h"
 
 #include "app/migration/v1_json.h"
 #include "app/starlark/json_lite.h"
+#include "app/window/prompt_lines.h"
+#include "app/window/composer_key_event.h"
 #include "core/crypto/pq_sign.h"
 #include "core/vendor/rescue_font/rescue_font.h"
 #include "core/window/window.h"
@@ -384,27 +387,6 @@ void fill_rect_in_points(
     fill_rect_clamped(rgba_buf, w, h, left, top, right - left, bottom - top, rgba);
 }
 
-// Consume one Unicode scalar per bitmap cell. Replace a malformed lead byte
-// without swallowing a subsequent ASCII character.
-std::uint32_t take_glyph_scalar(std::string_view& text) noexcept {
-    const auto lead = static_cast<unsigned char>(text.front());
-    text.remove_prefix(1);
-    if (lead < 0x80u) return lead;
-    if (lead < 0xC2u || lead > 0xF4u) return 0xFFFDu;
-    const unsigned tails = lead < 0xE0u ? 1u : lead < 0xF0u ? 2u : 3u;
-    if (text.size() < tails) return 0xFFFDu;
-    std::uint32_t scalar = lead & (0x3Fu >> tails);
-    for (unsigned i = 0; i < tails; ++i) {
-        const auto next = static_cast<unsigned char>(text[i]);
-        if ((next & 0xC0u) != 0x80u) return 0xFFFDu;
-        scalar = (scalar << 6u) | (next & 0x3Fu);
-    }
-    if ((tails == 2u && scalar < 0x800u) || (tails == 3u && scalar < 0x10000u) ||
-        (scalar >= 0xD800u && scalar <= 0xDFFFu) || scalar > 0x10FFFFu) return 0xFFFDu;
-    text.remove_prefix(tails);
-    return scalar;
-}
-
 void draw_text_8x16(
     std::vector<std::uint8_t>& rgba_buf,
     std::uint32_t w,
@@ -414,23 +396,28 @@ void draw_text_8x16(
     float clip_x1,
     std::string_view text,
     std::uint32_t rgba,
-    float scale) noexcept {
-    float pen_x = x;
-    while (!text.empty()) {
-        if (pen_x + NEXUS_RESCUE_FONT_WIDTH > clip_x1 ||
-            std::lround(pen_x * scale) >= static_cast<long>(w)) break;
-        const std::uint8_t* glyph = nexus_rescue_glyph_8x16(take_glyph_scalar(text));
+    float scale,
+    float advance = NEXUS_RESCUE_FONT_WIDTH,
+    float clip_height = NEXUS_RESCUE_FONT_HEIGHT,
+    bool prompt = false) noexcept {
+    const int cell_width = std::min(NEXUS_RESCUE_FONT_WIDTH, std::max(1, static_cast<int>(advance)));
+    const int cell_height = std::min(NEXUS_RESCUE_FONT_HEIGHT, static_cast<int>(clip_height));
+    for (std::size_t column = 0; !text.empty(); ++column) {
+        const float offset = static_cast<float>(column) * advance;
+        const float pen_x = x + (scale == 1.0f ? std::round(offset) : offset);
+        if (pen_x + cell_width > clip_x1 || std::lround(pen_x * scale) >= static_cast<long>(w)) break;
+        const auto scalar = prompt ? window::take_prompt_bitmap_cell(text) : window::take_bitmap_scalar(text);
+        const std::uint8_t* glyph = nexus_rescue_glyph_8x16(scalar);
         if (glyph != nullptr) {
-            for (int gy = 0; gy < NEXUS_RESCUE_FONT_HEIGHT; ++gy) {
+            for (int gy = 0; gy < cell_height; ++gy) {
                 const std::uint8_t bits = glyph[gy];
-                for (int gx = 0; gx < NEXUS_RESCUE_FONT_WIDTH; ++gx) {
+                for (int gx = 0; gx < cell_width; ++gx) {
                     if ((bits & (0x80u >> gx)) != 0u) {
                         fill_rect_in_points(rgba_buf, w, h, pen_x + gx, y + gy, 1, 1, rgba, scale);
                     }
                 }
             }
         }
-        pen_x += NEXUS_RESCUE_FONT_WIDTH;
     }
 }
 
@@ -977,6 +964,10 @@ void rasterize_rendered_frame(
                         rx + 6, ry + text_top_offset(rh), rx + rw,
                         cmd.text, cmd.secondary_rgba != 0 ? cmd.secondary_rgba : 0xFFFFFFFFu, scale);
                 }
+                break;
+            case window::DrawCmdKind::PromptText:
+                draw_text_8x16(out_rgba, width_px, height_px, rx, ry + text_top_offset(rh), rx + rw,
+                               cmd.text, cmd.rgba, scale, cmd.aux_f32, rh, true);
                 break;
             case window::DrawCmdKind::TextRun:
                 if (!cmd.text.empty()) {
@@ -1562,6 +1553,65 @@ void UnifiedServerEngine::close() {
     open_ = false;
 }
 
+namespace {
+
+struct SlashRoute {
+    std::string op;
+    std::vector<std::string> args;
+};
+
+std::optional<SlashRoute> route_slash_command(starlark::StarlarkHost* host, std::string_view text) {
+    const auto first = text.find_first_not_of(" \t\r\n\f\v");
+    if (first == std::string_view::npos || text[first] != '/') return SlashRoute{"prompt", {}};
+    if (!host) return std::nullopt;
+    namespace jl = starlark::detail;
+    const auto result = host->call("game/views/workspace.star", "route_slash_command",
+                                   "[" + jl::json_escape(text) + "]");
+    jl::JsonValue value;
+    std::string error;
+    if (!result.ok || !jl::parse_json(result.result_json, value, error)) return std::nullopt;
+    const auto* obj = value.as_object();
+    if (!obj || !obj->count("op") || !obj->count("args")) return std::nullopt;
+    const auto* op = obj->at("op").as_string();
+    const auto* args = obj->at("args").as_array();
+    if (!op || !args || args->size() > 2) return std::nullopt;
+    SlashRoute route{*op, {}};
+    for (const auto& arg : *args) {
+        if (!arg.as_string()) return std::nullopt;
+        route.args.push_back(*arg.as_string());
+    }
+    return route;
+}
+
+drivers::Status apply_slash_command(drivers::DriverSessionManager& drivers,
+                                   const std::string& sid, const std::optional<SlashRoute>& route) {
+    if (route) {
+        const auto& [op, args] = *route;
+        if (op == "info" && args.empty()) return drivers.submit_user_command(sid, "/info");
+        if (op == "usage" && args.empty()) return drivers.submit_user_command(sid, "/usage");
+        if (op == "stop" && args.empty()) return drivers.stop_open_turn(sid);
+        if (op == "model") {
+            return drivers.apply_model_effort_command(sid, true,
+                args.empty() ? "" : args[0], args.size() == 2 ? args[1] : "");
+        }
+        if (op == "effort" && args.size() <= 1) {
+            return drivers.apply_model_effort_command(sid, false, "", args.empty() ? "" : args[0]);
+        }
+        if (op == "notice" && args.size() == 1) return drivers.append_mid_turn_notice(sid, args[0]);
+    }
+    return drivers.append_mid_turn_notice(sid, "Slash command routing is unavailable");
+}
+
+}  // namespace
+
+bool UnifiedWindowEngine::active_draft_is_slash_command() {
+    const auto* tab = shell_.tab_strip().active_tab();
+    if (!tab || tab->group != window::TabGroup::Ai || tab->session_id == 0) return false;
+    const auto& draft = shell_.draft_for_session(tab->session_id);
+    const auto route = route_slash_command(starlark_.get(), draft.text);
+    return route && route->op != "prompt";
+}
+
 sync::Status UnifiedWindowEngine::submit_session_prompt(const std::string& sid, const std::string& prompt,
                                                         std::uint64_t* out_cmd_seq) {
     if (!open_ || !win_sync_) return sync::Status::make(sync::Code::Closed, "window disconnected");
@@ -1593,7 +1643,9 @@ void UnifiedWindowEngine::submit_active_draft() {
         shell_.append_session_command_notice(sid, "Could not send prompt: " + result.message);
         return;
     }
-    draft_submissions_.emplace(sid, DraftSubmission{seq, draft.text});
+    std::optional<std::size_t> slash_position;
+    if (active_draft_is_slash_command()) slash_position = shell_.prompt_history_position(sid);
+    draft_submissions_.emplace(sid, DraftSubmission{seq, draft.text, slash_position});
 }
 
 void UnifiedWindowEngine::apply_draft_submission_results() {
@@ -1607,6 +1659,9 @@ void UnifiedWindowEngine::apply_draft_submission_results() {
 
         const auto sid = it->first;
         if (result->accepted) {
+            if (it->second.slash_position) {
+                shell_.remember_slash_submission(sid, *it->second.slash_position, it->second.text);
+            }
             auto& draft = shell_.draft_for_session(sid);
             if (draft.text == it->second.text && draft.quoted_images.empty() && draft.quoted_text_blocks.empty()) {
                 draft = window::DraftState{};
@@ -1705,7 +1760,14 @@ store::Status UnifiedServerEngine::dispatch_window_prompts(std::uint64_t now_ms)
     auto drained = sync::drain_prompt_outbox(*store_, [this, now_ms](const auto& row) {
         sync::PromptDispatchOutcome result;
         if (window_session_allowed(row.session_id, window_prompt_routes())) {
-            const auto submitted = drivers_->submit_prompt(row.session_id, row.prompt, &result.turn_id, false, now_ms);
+            const auto route = route_slash_command(starlark_.get(), row.prompt);
+            const bool is_prompt = route && route->op == "prompt";
+            const auto submitted = is_prompt
+                ? drivers_->submit_prompt(row.session_id, row.prompt, &result.turn_id, false, now_ms)
+                : apply_slash_command(*drivers_, row.session_id, route);
+            if (!is_prompt && submitted.is_ok()) {
+                result.turn_id = drivers_->session(row.session_id)->open_turn;
+            }
             result.ok = submitted.is_ok();
             // A failed write or persistence error may follow an actual send.
             if (submitted.code() == drivers::Status::Code::Failed) result.error_code = "dispatch_uncertain";
@@ -1739,6 +1801,11 @@ store::Status UnifiedServerEngine::project_driver(const drivers::SessionSnapshot
             input.last_turn_errored = true;
             input.last_error_code = prior.error_code;
             input.last_error_message = prior.error_message;
+        }
+    }
+    for (const auto& prompt : snap.queue) {
+        if (!prompt.is_peer && !prompt.is_wake && !prompt.text.empty()) {
+            input.queued_person_prompts.push_back(prompt.text);
         }
     }
     input.transcript_entries.reserve(snap.transcript.size());
@@ -2652,7 +2719,8 @@ std::string UnifiedServerEngine::handle_rpc_inner(const std::string& caller_ai, 
     auto protected_store_kind = [](const std::string& kind) {
         return kind == "engine_grant" || kind == "roster" ||
                kind == sync::kKindPromptOutbox || kind == sync::kSyncDedupKind ||
-               kind == sync::kKindSessionStatus || kind == sync::kKindSessionTranscript;
+               kind == sync::kKindSessionStatus || kind == sync::kKindSessionTranscript ||
+               kind == sync::kKindSessionPromptQueue;
     };
 
     if (op == "store.put") {
@@ -2966,85 +3034,57 @@ Status UnifiedWindowEngine::render_surface_rgba(
     return Status{};
 }
 
-namespace {
-
-window::KeyEvent window_key_event(const core::interface::Input& input) noexcept {
-    using core::interface::mod::alt;
-    using core::interface::mod::control;
-    using core::interface::mod::shift;
-    using core::interface::mod::super;
-    using window::KeyCode;
-    window::KeyEvent key{};
-#if !defined(__APPLE__)
-    key.mac_mode = false;
-#endif
-    key.shift = (input.modifiers & shift) != 0;
-    key.ctrl = (input.modifiers & control) != 0;
-    key.alt = (input.modifiers & alt) != 0;
-    key.super_or_cmd = (input.modifiers & super) != 0;
-    switch (input.key_sym) {
-    case 8:
-    case 127: key.key = KeyCode::Backspace; break;
-    case 9: key.key = KeyCode::Tab; break;
-    case 10:
-    case 13: key.key = KeyCode::Enter; break;
-    case 27: key.key = KeyCode::Escape; break;
-    case 32: key.key = KeyCode::Space; break;
-    case 'a': case 'A': key.key = KeyCode::CharA; break;
-    case 'f': case 'F': key.key = KeyCode::CharF; break;
-    case 'h': case 'H': key.key = KeyCode::CharH; break;
-    case 'k': case 'K': key.key = KeyCode::CharK; break;
-    case 't': case 'T': key.key = KeyCode::CharT; break;
-    case 'w': case 'W': key.key = KeyCode::CharW; break;
-#if defined(_WIN32)
-    case 0x25: key.key = KeyCode::Left; break;
-    case 0x27: key.key = KeyCode::Right; break;
-    case 0x24: key.key = KeyCode::Home; break;
-    case 0x23: key.key = KeyCode::End; break;
-    case 0x2e: key.key = KeyCode::ForwardDelete; break;
-#elif defined(__APPLE__)
-    case 0xf702: key.key = KeyCode::Left; break;
-    case 0xf703: key.key = KeyCode::Right; break;
-    case 0xf729: key.key = KeyCode::Home; break;
-    case 0xf72b: key.key = KeyCode::End; break;
-    case 0xf728: key.key = KeyCode::ForwardDelete; break;
-#endif
-    default: break;
-    }
-    return key;
-}
-
-}  // namespace
-
 void UnifiedWindowEngine::route_input(const core::interface::Input& input) {
     using core::interface::InputKind;
     const double now_sec =
         std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
     switch (input.kind) {
     case InputKind::pointer_down:
-        if (input.button == 0) (void)shell_.click(input.x, input.y, now_sec);
+        if (input.button == 0) {
+            const bool extend = (input.modifiers & core::interface::mod::shift) != 0;
+            (void)shell_.click(input.x, input.y, now_sec, extend);
+        }
         break;
     case InputKind::key_down: {
-        if (input.composing) break;
-        const window::KeyEvent key = window_key_event(input);
-        if (key.key == window::KeyCode::Enter && !key.shift && !key.alt && !key.ctrl &&
-            shell_.focused_composer_session() != 0) {
-            if (!input.repeated) submit_active_draft();
+        if (window::handle_prompt_clipboard_key(shell_, input, now_sec) || input.composing) break;
+        const window::KeyEvent key = window::window_key_event(input);
+        if (key.key == window::KeyCode::Enter && !key.alt && !key.ctrl &&
+            shell_.focused_composer_session() != 0 &&
+            (!key.shift || (key.super_or_cmd && !input.repeated && active_draft_is_slash_command()))) {
+            if (!input.repeated) {
+                shell_.end_prompt_history();
+                submit_active_draft();
+            }
         } else {
             (void)shell_.key_press(key, now_sec);
         }
         break;
     }
     case InputKind::text:
-        if (!input.composing) (void)shell_.insert_committed_text(input.text, now_sec);
+        if (input.composing) shell_.update_composing_text(input.text, input.key_code, input.key_sym);
+        else (void)shell_.insert_committed_text(input.text, now_sec);
+        break;
+    case InputKind::pointer_move:
+        shell_.move_prompt_selection(input.x, input.y, now_sec);
+        break;
+    case InputKind::pointer_up:
+        if (input.button == 0) {
+            shell_.move_prompt_selection(input.x, input.y, now_sec);
+            shell_.cancel_prompt_selection();
+        }
+        break;
+    case InputKind::pointer_cancel:
+        shell_.cancel_prompt_selection();
+        break;
+    case InputKind::focus:
+        if (!input.focused) {
+            shell_.cancel_prompt_selection();
+            shell_.clear_composing_text();
+        }
         break;
     case InputKind::key_up:
-    case InputKind::pointer_up:
-    case InputKind::pointer_move:
-    case InputKind::pointer_cancel:
     case InputKind::scroll:
     case InputKind::resize:
-    case InputKind::focus:
         break;
     }
 }
@@ -3462,7 +3502,7 @@ int run_unified_l6_side(
         sync_options.expose_kind = [](std::string_view kind) {
             return kind == "roster" || kind == "sprint" || kind == sync::kKindSessionCursor || kind == sync::kKindSessionMeter ||
                    kind == sync::kKindSessionAgents || kind == sync::kKindSessionStatus ||
-                   kind == sync::kKindSessionTranscript;
+                   kind == sync::kKindSessionTranscript || kind == sync::kKindSessionPromptQueue;
         };
         if (Status st = server_eng.start_sync_channel(transport, std::move(sync_options)); !st.ok()) {
             write_opt_error(options, st.what);

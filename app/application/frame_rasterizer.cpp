@@ -1,3 +1,4 @@
+#include "../window/prompt_lines.h"
 #include "frame_rasterizer.h"
 
 #include <algorithm>
@@ -140,14 +141,18 @@ void draw_text_clipped(
     const PixelRect& clip,
     std::string_view text,
     std::uint32_t rgba,
-    float alpha_mul) noexcept {
-    if (text.empty()) return;
-    int32_t cx = rect.x0 + 2;
-    const int32_t cy = rect.y0 + 2;
-    const int32_t max_chars = (std::min)(static_cast<int32_t>(text.size()), 64);
-    for (int32_t i = 0; i < max_chars; ++i) {
+    float alpha_mul,
+    float cell_advance = 0.0f) noexcept {
+    const bool prompt = cell_advance > 0.0f;
+    const int32_t cy = prompt ? rect.y0 + std::max(0, (rect.y1 - rect.y0 - 5) / 2) : rect.y0 + 2;
+    for (std::size_t col = 0; !text.empty() && (prompt || col < 64); ++col) {
+        const int32_t cx = prompt
+            ? rect.x0 + static_cast<int32_t>(std::lround(static_cast<float>(col) * cell_advance))
+            : rect.x0 + 2 + 4 * static_cast<int32_t>(col);
         if (cx + 3 > rect.x1) break;
-        const std::uint16_t bits = glyph_3x5(text[static_cast<std::size_t>(i)]);
+        const auto scalar = prompt ? window::take_prompt_bitmap_cell(text) : static_cast<unsigned char>(text.front());
+        if (!prompt) text.remove_prefix(1);
+        const std::uint16_t bits = glyph_3x5(scalar < 0x80u ? static_cast<char>(scalar) : '?');
         for (int row = 0; row < 5; ++row) {
             for (int col = 0; col < 3; ++col) {
                 const int bit = (4 - row) * 3 + (2 - col);
@@ -160,7 +165,6 @@ void draw_text_clipped(
                 }
             }
         }
-        cx += 4;
     }
 }
 
@@ -287,6 +291,10 @@ void rasterize_frame_bgra8(
                 fill_rect_clipped(dst_bgra, dst_stride_bytes, seg, clip, cmd.rgba, alpha);
                 break;
             }
+            case window::DrawCmdKind::PromptText:
+                draw_text_clipped(dst_bgra, dst_stride_bytes, pr, intersect_rect(clip, pr),
+                                  cmd.text, cmd.rgba, alpha, cmd.aux_f32 * eff_scale * zoom);
+                break;
             case window::DrawCmdKind::TextRun:
                 draw_text_clipped(dst_bgra, dst_stride_bytes, pr, clip, cmd.text, cmd.rgba, alpha);
                 break;

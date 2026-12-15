@@ -1,3 +1,4 @@
+#include "prompt_lines.h"
 #include "window.h"
 
 #include "fs.h"
@@ -1262,6 +1263,27 @@ void test_focused_composer_edits_one_session() {
     CHECK(draft.text == "a\nX");
     shell.renderer().set_focused_widget_id(kInvalidNode);
     CHECK(!shell.insert_committed_text("unfocused", 11.0));
+    shell.renderer().set_focused_widget_id(id);
+    auto& other = shell.draft_for_session(202);
+    other.selection_anchor = 1;
+    other.caret = 4;
+    shell.update_composing_text("漢", 0, 6);
+    shell.update_composing_text("字", 3, 6);
+    shell.update_composing_text("ignored", 1, 1);
+    const auto preview = shell.render_active_frame(3);
+    bool preview_visible = false;
+    for (std::size_t i = 0; i < preview.cmd_count; ++i) {
+        const auto& cmd = preview.cmds[i];
+        if (cmd.kind == DrawCmdKind::PromptText && cmd.text == "o漢字r") preview_visible = true;
+    }
+    CHECK(preview_visible);
+    CHECK(other.text == "other" && other.selection_anchor == 1 && other.caret == 4);
+    WindowShell restored(ChromeConfig{}, PlatformAuthKind::AppleLocalAuthentication, 600.0, false);
+    CHECK(restored.restore_handover(shell.save_handover()).is_ok());
+    CHECK(restored.draft_for_session(202).text == "other");
+    shell.update_composing_text("", 0, 0);
+    CHECK(shell.insert_committed_text("語", 12.0));
+    CHECK(other.text == "o語r" && other.caret == 4 && !other.has_selection());
 }
 
 void test_r248_menu_popup_picker_secret_dialog_suppress_prompt_caret_and_selection() {
@@ -1341,13 +1363,13 @@ void test_r248_menu_popup_picker_secret_dialog_suppress_prompt_caret_and_selecti
     shell.renderer().set_prompt_widget_id(comp_id);
     shell.renderer().set_focused_widget_id(comp_id);
 
-    // 1. Baseline: active tab with no menu/popup draws BOTH prompt caret AND prompt selection highlight!
+    // 1. Baseline: active tab with no menu/popup draws the selection highlight and hides the caret.
     {
         const RenderedFrame rf = shell.render_active_frame(0);
         const auto [carets, selections] = count_prompt_visuals(rf, comp_id);
         CHECK(!shell.is_prompt_suppressed());
         CHECK(rf.focused_widget_id == comp_id);
-        CHECK(carets == 1);
+        CHECK(carets == 0);
         CHECK(selections == 1);
     }
 
@@ -1383,7 +1405,7 @@ void test_r248_menu_popup_picker_secret_dialog_suppress_prompt_caret_and_selecti
         const RenderedFrame rf_restored = shell.render_active_frame(2);
         const auto [rest_carets, rest_sels] = count_prompt_visuals(rf_restored, comp_id);
         CHECK(rf_restored.focused_widget_id == comp_id);
-        CHECK(rest_carets == 1);
+        CHECK(rest_carets == 0);
         CHECK(rest_sels == 1);
         CHECK(shell.draft_for_session(101).text == "Hello selected prompt draft");
         CHECK(shell.draft_for_session(101).selection_anchor == 6);
@@ -1396,7 +1418,7 @@ void test_r248_menu_popup_picker_secret_dialog_suppress_prompt_caret_and_selecti
     {
         const RenderedFrame rf_t1 = shell.render_active_frame(3);
         const auto [c1, s1] = count_prompt_visuals(rf_t1, comp_id);
-        CHECK(c1 == 1 && s1 == 1);
+        CHECK(c1 == 0 && s1 == 1);
     }
     // Switching to tab 2 suppresses tab 2's prompt until tab 2's menu closes!
     CHECK(shell.select_tab(2, 3.0).is_ok());
@@ -1410,7 +1432,7 @@ void test_r248_menu_popup_picker_secret_dialog_suppress_prompt_caret_and_selecti
     {
         const RenderedFrame rf_t2_ok = shell.render_active_frame(5);
         const auto [c2_ok, s2_ok] = count_prompt_visuals(rf_t2_ok, comp_id);
-        CHECK(c2_ok == 1 && s2_ok == 1);
+        CHECK(c2_ok == 0 && s2_ok == 1);
     }
     CHECK(shell.select_tab(1, 3.5).is_ok());
 
@@ -1427,7 +1449,7 @@ void test_r248_menu_popup_picker_secret_dialog_suppress_prompt_caret_and_selecti
         const RenderedFrame rf_after_sec = shell.render_active_frame(7);
         const auto [ca, sa] = count_prompt_visuals(rf_after_sec, comp_id);
         CHECK(rf_after_sec.focused_widget_id == comp_id);
-        CHECK(ca == 1 && sa == 1);
+        CHECK(ca == 0 && sa == 1);
     }
 
     // 5. Declarative WidgetKind::Modal (`modal_open = true`) and Select dropdown (`menu_popup_open = true`) also suppress!
@@ -1444,7 +1466,7 @@ void test_r248_menu_popup_picker_secret_dialog_suppress_prompt_caret_and_selecti
         CHECK(shell.key_press(esc_ev, 4.0).kind == UiActionKind::DismissModal);
         const RenderedFrame rf_mod_closed = shell.render_active_frame(9);
         const auto [cmc, smc] = count_prompt_visuals(rf_mod_closed, m_comp);
-        CHECK(cmc == 1 && smc == 1);
+        CHECK(cmc == 0 && smc == 1);
     }
     {
         auto [s_tree, s_comp] = make_tree(false, true);
@@ -2023,7 +2045,361 @@ void test_secret_dialog_ai_name_takes_the_shared_ai_name_rule() {
     }
 }
 
+void test_slash_prompt_history_remains_per_session() {
+    WindowShell shell(ChromeConfig{}, PlatformAuthKind::AppleLocalAuthentication, 600.0, false);
+    CHECK(shell.open_ai_named_session(1, 101, "first", "").is_ok());
+    CHECK(shell.open_ai_named_session(2, 202, "second", "").is_ok());
+    CHECK(shell.select_tab(1, 0.0).is_ok());
+    WidgetTree tree;
+    WidgetNode composer;
+    composer.kind = WidgetKind::Composer;
+    composer.focusable = true;
+    const auto id = tree.add_node(std::move(composer));
+    shell.set_panel_tree(1, std::move(tree));
+    (void)shell.render_active_frame(1);
+    shell.renderer().set_focused_widget_id(id);
+
+    auto& transcript = shell.transcript_for_session(101);
+    transcript.append_person_message("older");
+    const auto position = shell.prompt_history_position(101);
+    shell.remember_slash_submission(101, position, "/model");
+    shell.remember_slash_submission(101, position, "/model");
+    transcript.append_command_notice("different output");
+    transcript.append_person_message("newer");
+    auto& other = shell.draft_for_session(202);
+    other.text = "unsent from second tab";
+    other.caret = other.selection_anchor = other.text.size();
+
+    auto& draft = shell.draft_for_session(101);
+    double now = 0;
+    const auto up = [&] { (void)shell.key_press(KeyEvent{KeyCode::Up}, ++now); };
+    up();
+    CHECK(draft.text == "newer");
+    up();
+    CHECK(draft.text == "/model");
+    up();
+    CHECK(draft.text == "older");
+
+    CHECK(shell.select_tab(2, ++now).is_ok());
+    (void)shell.render_active_frame(2);
+    shell.renderer().set_focused_widget_id(id);
+    up();
+    CHECK(other.text == "unsent from second tab");
+    CHECK(other.caret == other.text.size());
+    CHECK(shell.select_tab(1, ++now).is_ok());
+    (void)shell.render_active_frame(3);
+    CHECK(draft.text == "older");
+}
+
+void test_focused_prompt_history() {
+    WindowShell shell(ChromeConfig{}, PlatformAuthKind::AppleLocalAuthentication, 600.0, false);
+    CHECK(shell.open_ai_named_session(1, 101, "first", "").is_ok());
+    CHECK(shell.open_ai_named_session(2, 202, "second", "").is_ok());
+    CHECK(shell.select_tab(1, 0.0).is_ok());
+
+    WidgetTree tree;
+    WidgetNode composer;
+    composer.kind = WidgetKind::Composer;
+    composer.focusable = true;
+    const auto id = tree.add_node(std::move(composer));
+    shell.set_panel_tree(1, std::move(tree));
+    (void)shell.render_active_frame(1);
+    shell.renderer().set_focused_widget_id(id);
+
+    auto& transcript = shell.transcript_for_session(101);
+    transcript.append_person_message("earliest");
+    transcript.append_person_message("latest\n🎉");
+    transcript.append_command_notice("command result");
+    transcript.append_person_message("latest\n🎉");
+    transcript.append_bus_message("agent message");
+    shell.transcript_for_session(202).append_person_message("other session");
+
+    auto& draft = shell.draft_for_session(101);
+    double now = 0;
+    const auto key = [&](KeyCode code) { (void)shell.key_press(KeyEvent{code}, ++now); };
+    key(KeyCode::Down);
+    CHECK(draft.text.empty());
+    key(KeyCode::Up);
+    CHECK(draft.text == "latest\n🎉");
+    CHECK(draft.caret == draft.text.size() && !draft.has_selection());
+    key(KeyCode::Up);
+    CHECK(draft.text == "earliest");
+    key(KeyCode::Up);
+    CHECK(draft.text == "earliest");
+    key(KeyCode::Down);
+    CHECK(draft.text == "latest\n🎉");
+    key(KeyCode::Down);
+    CHECK(draft.text.empty() && draft.caret == 0 && !draft.has_selection());
+    key(KeyCode::Down);
+    CHECK(draft.text.empty());
+
+    CHECK(shell.open_tab_menu(1, TabMenuKind::Picker).is_ok());
+    key(KeyCode::Up);
+    CHECK(draft.text.empty());
+    shell.close_tab_menu();
+    shell.renderer().set_focused_widget_id(kInvalidNode);
+    key(KeyCode::Up);
+    CHECK(draft.text.empty());
+    shell.renderer().set_focused_widget_id(id);
+    draft.quoted_text_blocks.push_back("quote");
+    key(KeyCode::Up);
+    CHECK(draft.text.empty() && draft.quoted_text_blocks.size() == 1);
+    draft.quoted_text_blocks.clear();
+    key(KeyCode::Up);
+    draft.caret = draft.selection_anchor = 1;
+    key(KeyCode::Up);
+    CHECK(draft.text == "latest\n🎉");
+    draft.text = "edited";
+    key(KeyCode::Down);
+    CHECK(draft.text == "edited");
+    draft = {};
+    key(KeyCode::Up);
+    key(KeyCode::Escape);
+    key(KeyCode::Down);
+    CHECK(draft.text == "latest\n🎉");
+    draft = {};
+    key(KeyCode::Up);
+    CHECK(shell.select_tab(2, ++now).is_ok());
+    (void)shell.render_active_frame(2);
+    shell.renderer().set_focused_widget_id(id);
+    key(KeyCode::Up);
+    CHECK(shell.draft_for_session(202).text == "other session");
+    CHECK(shell.select_tab(1, ++now).is_ok());
+    (void)shell.render_active_frame(3);
+    shell.renderer().set_focused_widget_id(id);
+    key(KeyCode::Down);
+    CHECK(draft.text == "latest\n🎉");
+}
+
+void test_composer_pointer_selection() {
+    WindowShell shell(ChromeConfig{}, PlatformAuthKind::AppleLocalAuthentication, 600.0, false);
+    shell.set_viewport(FormFactor::Desktop, 800.0f, 600.0f);
+    TabState tab;
+    tab.tab_id = 1;
+    tab.session_id = 101;
+    tab.group = TabGroup::Ai;
+    CHECK(shell.open_tab(tab).is_ok());
+    tab.tab_id = 2;
+    tab.session_id = 202;
+    CHECK(shell.open_tab(tab).is_ok());
+    CHECK(shell.select_tab(1, 0.0).is_ok());
+
+    WidgetTree tree;
+    WidgetNode composer;
+    composer.kind = WidgetKind::Composer;
+    composer.focusable = true;
+    composer.interactive = true;
+    composer.style.fixed_h = 48.0f;
+    const auto id = tree.add_node(std::move(composer));
+    shell.set_panel_tree(0, std::move(tree));
+    auto& draft = shell.draft_for_session(101);
+    draft.text = "a\xc3\xa9z";
+    draft.caret = draft.text.size();
+    draft.selection_anchor = draft.caret;
+
+    const auto frame = shell.render_active_frame();
+    const Rect box = frame.boxes[id].rect;
+    const float x0 = box.x + 8.0f;
+    const float adv = 8.0f * shell.responsive_metrics().zoom_k;
+    const float y = box.y + 12.0f;
+
+    (void)shell.click(x0 + adv * 1.4f, y, 1.0); // nearer the start of é
+    CHECK(draft.caret == 1 && draft.selection_anchor == 1);
+    shell.move_prompt_selection(x0 + adv * 1.6f, y, 1.1);
+    CHECK(draft.caret == 3 && draft.selection_anchor == 1);
+    shell.move_prompt_selection(box.x - 50.0f, y, 1.2);
+    CHECK(draft.caret == 0 && draft.selection_anchor == 1);
+    shell.move_prompt_selection(box.x + box.w + 50.0f, y, 1.3);
+    CHECK(draft.caret == 4 && draft.selection_anchor == 1);
+
+    shell.cancel_prompt_selection();
+    shell.move_prompt_selection(x0, y, 1.4);
+    CHECK(draft.caret == 4 && draft.selection_anchor == 1);
+    (void)shell.click(x0 + adv * 2.0f, y, 1.5, true);
+    CHECK(draft.caret == 3 && draft.selection_anchor == 1);
+    CHECK(shell.open_tab_menu(1, TabMenuKind::SessionMenu).is_ok());
+    shell.move_prompt_selection(x0, y, 1.6);
+    CHECK(draft.caret == 3 && draft.selection_anchor == 1);
+    shell.close_tab_menu();
+    shell.move_prompt_selection(x0, y, 1.7);
+    CHECK(draft.caret == 3 && draft.selection_anchor == 1);
+
+    (void)shell.click(x0 + adv * 3.0f, y, 1.8);
+    CHECK(draft.caret == 4 && draft.selection_anchor == 4);
+    shell.draft_for_session(202).text = "another draft";
+    CHECK(shell.select_tab(2, 2.0).is_ok());
+    shell.move_prompt_selection(x0, y, 2.1);
+    CHECK(draft.caret == 4 && draft.selection_anchor == 4);
+    CHECK(shell.draft_for_session(202).caret == 0);
+}
+
+void test_composer_visual_wrapping_preserves_draft_offsets() {
+    WidgetRenderer renderer;
+    WidgetTree tree;
+    WidgetNode composer;
+    composer.kind = WidgetKind::Composer;
+    composer.focusable = true;
+    composer.style.padding = 4.0f;
+    const auto id = tree.add_node(std::move(composer));
+    renderer.set_prompt_widget_id(id);
+    ClientLock lock(600.0, false);
+    ResponsiveMetrics metrics;
+    metrics.content_right = 48.0f; // Five bitmap columns plus padding.
+    metrics.content_bottom = 72.0f;
+    auto& node = tree.nodes_mut()[id];
+    node.text = "ab cd\n\xC3\xA9xyzw!";
+    node.caret_offset = 8;
+    node.selection_anchor = 8;
+
+    auto render = [&](DrawCmdKind kind) {
+        const auto frame = renderer.render_frame(tree, nullptr, 0, lock, metrics);
+        std::vector<DrawCmd> commands;
+        for (std::size_t i = 0; i < frame.cmd_count; ++i) {
+            const auto& cmd = frame.cmds[i];
+            if (cmd.kind == kind) {
+                commands.push_back(cmd);
+            }
+        }
+        return commands;
+    };
+
+    const auto rows = render(DrawCmdKind::PromptText);
+    CHECK(rows.size() == 3u);
+    CHECK(rows[0].text == "ab cd");
+    CHECK(rows[1].text == "\xC3\xA9xyzw");
+    CHECK(rows[2].text == "!");
+    CHECK(rows[1].rect.y == rows[0].rect.y + 16.0f);
+
+    auto carets = render(DrawCmdKind::PromptCaret);
+    CHECK(carets.size() == 1u);
+    CHECK(carets[0].rect.x + carets[0].rect.w * 0.5f == rows[1].rect.x + 8.0f);
+    CHECK(carets[0].rect.y == rows[1].rect.y);
+    CHECK(carets[0].aux_u32 == 8u);
+
+    const PromptLayout layout(node, Rect{0, 0, 48, 72}, 1.0f);
+    CHECK(layout.offset_at(11.0f, 21.0f) == 8u);
+    CHECK(layout.offset_at(4.0f, 37.0f) == 12u);
+
+    // Preserve selected hard breaks while painting each visual row separately.
+    node.selection_anchor = 3;
+    const auto marks = render(DrawCmdKind::PromptSelection);
+    CHECK(marks.size() == 2u);
+    CHECK(marks[0].text == "cd\n");
+    CHECK(marks[1].text == "\xC3\xA9");
+    CHECK(marks[1].rect.w == 8.0f);
+    CHECK(render(DrawCmdKind::PromptCaret).empty());
+
+    node.text = "ab cdef";
+    node.caret_offset = 3;
+    node.selection_anchor = 3;
+    auto soft = render(DrawCmdKind::PromptText);
+    CHECK(soft.size() == 2u);
+    CHECK(soft[0].text == "ab " && soft[1].text == "cdef");
+    carets = render(DrawCmdKind::PromptCaret);
+    CHECK(carets.size() == 1u && carets[0].rect.y == soft[1].rect.y);
+    CHECK(carets[0].rect.x == soft[1].rect.x);
+
+    metrics.content_right = 72.0f;
+    soft = render(DrawCmdKind::PromptText);
+    CHECK(soft.size() == 1u && soft[0].text == "ab cdef");
+    CHECK(node.text == "ab cdef");
+
+    // Keep the caret visible in a one-row viewport, including the blank row
+    // after a pasted CRLF. Scrolling the view must not rewrite the source.
+    metrics.content_bottom = 24.0f;
+    node.text = "ab\r\n";
+    node.selection_anchor = node.caret_offset = node.text.size();
+    CHECK(render(DrawCmdKind::PromptText).empty());
+    carets = render(DrawCmdKind::PromptCaret);
+    CHECK(carets.size() == 1u && carets[0].aux_u32 == 4u);
+    CHECK(carets[0].rect.y == 4.0f);
+    CHECK(node.text == "ab\r\n");
+
+    // A long paste cannot fill the draw arena with offscreen rows.
+    node.text.assign(256 * 1024, 'z');
+    node.selection_anchor = node.caret_offset = node.text.size();
+    const auto tail = render(DrawCmdKind::PromptText);
+    CHECK(tail.size() == 1u);
+    CHECK(tail[0].text == "zzzzzzzz");
+
+    node.text.clear();
+    node.label = "Message...";
+    const PromptLayout placeholder(node, Rect{0, 0, 48, 72}, 1.0f);
+    CHECK(placeholder.offset_at(45.0f, 21.0f) == 0u);
+}
+
+void test_composer_grapheme_geometry() {
+    WidgetRenderer renderer;
+    WidgetTree tree;
+    WidgetNode composer;
+    composer.kind = WidgetKind::Composer;
+    composer.focusable = true;
+    composer.style.padding = 4.0f;
+    composer.text = u8"漢👩‍💻é界";
+    composer.caret_offset = 3;
+    composer.selection_anchor = 3;
+    const auto id = tree.add_node(std::move(composer));
+    renderer.set_prompt_widget_id(id);
+    ClientLock lock(600.0, false);
+    ResponsiveMetrics metrics;
+    metrics.content_right = 24.0f; // Two cells plus padding.
+    metrics.content_bottom = 40.0f;
+    auto& node = tree.nodes_mut()[id];
+
+    auto render = [&](DrawCmdKind kind) {
+        const auto frame = renderer.render_frame(tree, nullptr, 0, lock, metrics);
+        std::vector<DrawCmd> commands;
+        for (std::size_t i = 0; i < frame.cmd_count; ++i) {
+            if (frame.cmds[i].kind == kind) commands.push_back(frame.cmds[i]);
+        }
+        return commands;
+    };
+
+    const auto rows = render(DrawCmdKind::PromptText);
+    CHECK(rows.size() == 2u);
+    CHECK(rows[0].text == u8"漢👩‍💻");
+    CHECK(rows[1].text == u8"é界");
+
+    const PromptLayout layout(node, Rect{0, 0, 24, 40}, 1.0f);
+    CHECK(layout.offset_at(12.0f, 4.0f) == 3u);
+    CHECK(layout.offset_at(20.0f, 4.0f) == 14u);
+    CHECK(layout.offset_at(12.0f, 20.0f) == 17u);
+
+    // A legacy insertion inside the combined emoji uses the same boundary as
+    // the editor. A wrapped insertion belongs to the beginning of its row.
+    node.selection_anchor = node.caret_offset = 7;
+    auto carets = render(DrawCmdKind::PromptCaret);
+    CHECK(carets.size() == 1u && carets[0].aux_u32 == 3u);
+    CHECK(carets[0].rect.x + carets[0].rect.w * 0.5f == rows[0].rect.x + 8.0f);
+    node.selection_anchor = node.caret_offset = 14;
+    carets = render(DrawCmdKind::PromptCaret);
+    CHECK(carets.size() == 1u && carets[0].aux_u32 == 14u);
+    CHECK(carets[0].rect.x == rows[1].rect.x);
+
+    node.selection_anchor = 3;
+    node.caret_offset = 17;
+    const auto marks = render(DrawCmdKind::PromptSelection);
+    CHECK(marks.size() == 2u);
+    CHECK(marks[0].text == u8"👩‍💻" && marks[0].rect.w == 8.0f);
+    CHECK(marks[1].text == u8"é" && marks[1].rect.w == 8.0f);
+    CHECK(node.text == u8"漢👩‍💻é界");
+
+    // Both bitmap rasterizers consume one whole cluster per glyph position.
+    auto painted = rows[0].text;
+    CHECK(take_prompt_bitmap_cell(painted) == 0x6f22u);
+    CHECK(painted == u8"👩‍💻");
+    CHECK(take_prompt_bitmap_cell(painted) == 0x1f469u && painted.empty());
+    painted = rows[1].text;
+    CHECK(take_prompt_bitmap_cell(painted) == 'e');
+    CHECK(painted == u8"界");
+}
+
 int main() {
+    test_composer_grapheme_geometry();
+    test_composer_visual_wrapping_preserves_draft_offsets();
+    test_composer_pointer_selection();
+    test_focused_prompt_history();
+    test_slash_prompt_history_remains_per_session();
     test_chrome_tabs_groups_drag_pips_undo_and_responsive();
     test_pending_dash_perimeter_snapping_all_64_steps();
     test_issue_1098_image_quote_rich_copy_and_math();

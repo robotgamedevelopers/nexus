@@ -325,6 +325,7 @@ public:
 
     window::WindowShell& shell() noexcept { return shell_; }
     const window::WindowShell& shell() const noexcept { return shell_; }
+    [[nodiscard]] bool active_draft_is_slash_command();
     void submit_active_draft();
     void apply_draft_submission_results();
     [[nodiscard]] sync::Status submit_session_prompt(const std::string& sid, const std::string& prompt,
@@ -361,6 +362,7 @@ private:
     struct DraftSubmission {
         std::uint64_t command_seq;
         std::string text;
+        std::optional<std::size_t> slash_position;
     };
     std::map<std::uint64_t, DraftSubmission> draft_submissions_;
     std::unique_ptr<sync::WindowSync> win_sync_;

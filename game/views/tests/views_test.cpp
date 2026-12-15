@@ -525,16 +525,25 @@ static void test_r248_prompt_caret_and_selection_suppressed_under_menus_and_moda
     CompileReport rep = host.load_from_directory(g_repo_root, true);
     check_str(rep.ok, "load_from_directory for R248 failed: " + rep.error);
 
-    // 1. Active composer shows caret + selection range when no menu/modal is open.
+    // 1. Active composer shows the selection range while preserving the caret offset.
     CallOutcome active_res = host.call(
         "game/views/ui_dsl.star",
         "resolve_composer_prompt_state",
         R"(["draft with highlight", 20, 11, true, false])");
     check_str(active_res.ok, "resolve_composer_prompt_state active failed: " + active_res.error);
-    check(active_res.result_json.find("\"show_caret\":true") != std::string::npos &&
+    check(active_res.result_json.find("\"show_caret\":false") != std::string::npos &&
               active_res.result_json.find("\"show_selection\":true") != std::string::npos &&
               active_res.result_json.find("\"selection_range\":[11,20]") != std::string::npos,
-          "active composer must expose show_caret=true, show_selection=true, and selection_range=[11,20]");
+          "active composer must expose show_caret=false, show_selection=true, and selection_range=[11,20]");
+
+    CallOutcome collapsed_res = host.call(
+        "game/views/ui_dsl.star",
+        "resolve_composer_prompt_state",
+        R"(["draft with highlight", 11, 11, true, false])");
+    check_str(collapsed_res.ok, "resolve_composer_prompt_state collapsed failed: " + collapsed_res.error);
+    check(collapsed_res.result_json.find("\"show_caret\":true") != std::string::npos &&
+              collapsed_res.result_json.find("\"show_selection\":false") != std::string::npos,
+          "active composer with a collapsed selection shows its caret");
 
     // 2. While any menu/popup/dialog is open, both show_caret and show_selection are false while draft offsets stay intact.
     CallOutcome suppressed_res = host.call(

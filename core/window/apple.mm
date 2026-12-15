@@ -1,5 +1,6 @@
 // nexus core, layer 8: Apple (macOS AppKit + iOS UIKit) QuartzCore / IOSurface / CGBitmapContext presenter.
 #include "window/internal.h"
+#include "window/clipboard_shortcut.h"
 
 #include <TargetConditionals.h>
 #if !TARGET_OS_IPHONE
@@ -397,6 +398,11 @@ class AppleHost final : public BackendHost { public: BackendKind kind() const no
                             WindowEvent paste = make_paste_event(value);
                             if (!paste.paste_text.empty()) out[out_count++] = std::move(paste);
                         }
+                    } else if (clipboard_command(we.modifiers, we.key_sym) != ClipboardCommand::none) {
+                        if (t == NSEventTypeKeyDown && !we.repeated) {
+                            we.composing = [input_view hasMarkedText];
+                            out[out_count++] = we;
+                        }
                     } else if (t == NSEventTypeKeyDown) {
                         [input_view interpretNexusEvent:ev key:we];
                         if ((we.modifiers & interface::mod::super) != 0) [NSApp sendEvent:ev];
@@ -557,5 +563,24 @@ private: bool native_display_ = false, has_presented_ = false;
 }  // namespace
 
 std::unique_ptr<BackendHost> make_backend_host() { return std::make_unique<AppleHost>(); }
+
+bool write_native_clipboard_text(std::string_view text) {
+#if !TARGET_OS_IPHONE
+    @autoreleasepool {
+        NSString* value = [[NSString alloc] initWithBytes:text.data() length:text.size()
+                                                 encoding:NSUTF8StringEncoding];
+        NSPasteboardItem* item = [[NSPasteboardItem alloc] init];
+        if (value.length > 0 && [item setString:value forType:NSPasteboardTypeString]) {
+            NSPasteboard* board = NSPasteboard.generalPasteboard;
+            [board clearContents];
+            if ([board writeObjects:@[item]]) return true;
+        }
+        NSLog(@"nexus: clipboard write failed. Try copying the selection again.");
+    }
+#else
+    (void)text;
+#endif
+    return false;
+}
 
 }  // namespace nexus::core::window

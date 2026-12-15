@@ -2018,6 +2018,42 @@ Status DriverSessionManager::append_mid_turn_notice(const std::string& session_i
     return persist_session(rt.snap);
 }
 
+Status DriverSessionManager::apply_model_effort_command(const std::string& session_id, bool model_command,
+                                                        std::string_view model, std::string_view effort) {
+    auto it = sessions_.find(session_id);
+    if (it == sessions_.end()) return Status::not_found("unknown session: " + session_id);
+    Runtime& rt = it->second;
+    auto& cfg = rt.snap.config;
+    if (model.empty() && effort.empty()) {
+        const auto& current = model_command ? cfg.model : cfg.effort;
+        return append_mid_turn_notice(session_id, std::string(model_command ? "Model: " : "Effort: ") +
+                                      (current.empty() ? "default" : current));
+    }
+
+    const std::string previous_model = cfg.model;
+    const std::string previous_effort = cfg.effort;
+    if (!model.empty()) cfg.model = scrub_text(model);
+    if (!effort.empty()) cfg.effort = scrub_text(effort);
+    std::string notice = model_command ? "Model set to `" + cfg.model + "`" : "Effort set to `" + cfg.effort + "`";
+    if (model_command && !effort.empty()) notice += " with `" + cfg.effort + "` effort";
+
+    // Persist settings and their notice together. Update the live adapter only after commit.
+    auto previous_text = rt.snap.growing_text;
+    const auto previous_continuing = rt.snap.growing_continuing;
+    const auto previous_transcript_size = rt.snap.transcript.size();
+    const auto status = append_mid_turn_notice(session_id, notice);
+    if (!status.is_ok()) {
+        cfg.model = previous_model;
+        cfg.effort = previous_effort;
+        rt.snap.growing_text = std::move(previous_text);
+        rt.snap.growing_continuing = previous_continuing;
+        rt.snap.transcript.resize(previous_transcript_size);
+        return status;
+    }
+    if (rt.adapter) rt.adapter->set_parent_model_effort(cfg.model, cfg.effort);
+    return status;
+}
+
 Status DriverSessionManager::submit_user_command(const std::string& session_id, std::string command_text,
                                                  std::string* notice_out) {
     auto it = sessions_.find(session_id);

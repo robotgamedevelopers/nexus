@@ -455,6 +455,22 @@ store::Status drain_prompt_outbox(store::Store& store,
     return store::Status::ok();
 }
 
+bool decode_session_prompt_queue(store::ByteSpan bytes, std::vector<std::string>& out) {
+    store::Reader reader(bytes);
+    if (reader.u8() != 1u) return false;
+    const auto count = reader.u32();
+    if (!reader.ok() || count > bytes.size() / sizeof(std::uint32_t)) return false;
+    std::vector<std::string> prompts;
+    for (std::uint32_t i = 0; i < count; ++i) {
+        auto text = reader.str();
+        if (!reader.ok() || text.empty()) return false;
+        prompts.push_back(std::move(text));
+    }
+    if (!reader.done()) return false;
+    out = std::move(prompts);
+    return true;
+}
+
 store::Status publish_session_projection(store::Store& store,
                                          const SessionProjectionInput& input,
                                          bool* out_changed) {
@@ -506,11 +522,18 @@ store::Status publish_session_projection(store::Store& store,
     st.uncertain_request_id = input.uncertain_request_id;
     const store::Bytes status_bytes = encode_session_status_record(st);
 
+    store::Writer queue;
+    queue.u8(1u);
+    queue.u32(static_cast<std::uint32_t>(input.queued_person_prompts.size()));
+    for (const auto& prompt : input.queued_person_prompts) queue.str(prompt);
+    const auto prev_queue = store.get(kKindSessionPromptQueue, sid_str);
+    const bool queue_same = input.queued_person_prompts.empty()
+        ? !prev_queue.has_value() : prev_queue.has_value() && prev_queue->value == queue.out();
     const auto prev_tx = store.get(kKindSessionTranscript, sid_str);
     const auto prev_st = store.get(kKindSessionStatus, sid_str);
     const bool tx_same = prev_tx.has_value() && prev_tx->value == transcript_bytes;
     const bool st_same = prev_st.has_value() && prev_st->value == status_bytes;
-    if (tx_same && st_same) {
+    if (tx_same && st_same && queue_same) {
         return store::Status::ok();
     }
 
@@ -522,6 +545,10 @@ store::Status publish_session_projection(store::Store& store,
         if (!st_same) {
             store::Status s2 = tx.put(kKindSessionStatus, sid_str, status_bytes);
             if (!s2.is_ok()) return s2;
+        }
+        if (!queue_same) {
+            return input.queued_person_prompts.empty() ? tx.erase(kKindSessionPromptQueue, sid_str)
+                : tx.put(kKindSessionPromptQueue, sid_str, queue.out());
         }
         return store::Status::ok();
     });

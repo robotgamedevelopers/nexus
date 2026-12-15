@@ -25,6 +25,7 @@ namespace nexus::app::sync {
 struct SyncedTranscriptEntry;
 
 inline constexpr const char* kKindPromptOutbox = "__sync_prompt_outbox";
+inline constexpr const char* kKindSessionPromptQueue = "session_prompt_queue";
 inline constexpr const char* kKindSessionStatus = "session_status";
 inline constexpr const char* kCmdSessionSubmitPrompt = "session.submit_prompt";
 
@@ -205,6 +206,7 @@ struct SessionProjectionInput {
     std::string session_id_str;  // if empty, std::to_string(session_id) is used
     std::uint64_t open_turn_id = 0;
     std::vector<SyncedTranscriptEntry> transcript_entries;
+    std::vector<std::string> queued_person_prompts;
     std::string growing_text;
     bool growing_continuing = false;
     bool driver_alive = false;
@@ -219,9 +221,9 @@ struct SessionProjectionInput {
     std::string uncertain_request_id;
 };
 
-// Writes kKindSessionTranscript and kKindSessionStatus in a single atomic A2 Store transaction,
-// skipping the write (returning ok, out_changed=false) when both encoded records are byte-identical
-// to what is already committed in `store`.
+[[nodiscard]] bool decode_session_prompt_queue(store::ByteSpan bytes, std::vector<std::string>& out);
+
+// Publish transcript, person prompt queue, and live status together. An unchanged projection is a no-op.
 [[nodiscard]] store::Status publish_session_projection(store::Store& store,
                                                        const SessionProjectionInput& input,
                                                        bool* out_changed = nullptr);

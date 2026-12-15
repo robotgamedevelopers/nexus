@@ -1,3 +1,5 @@
+#include "../window/composer_key_event.h"
+#include "../window/prompt_clipboard.h"
 #include "application_module.h"
 #include "frame_rasterizer.h"
 #include "handover_envelope.h"
@@ -337,34 +339,6 @@ window::WidgetTree build_widget_tree_from_ui(
     return tree;
 }
 
-window::KeyEvent to_window_key_event(const core::interface::Input& in) noexcept {
-    window::KeyEvent ev{};
-    ev.shift = (in.modifiers & core::interface::mod::shift) != 0u;
-    ev.ctrl = (in.modifiers & core::interface::mod::control) != 0u;
-    ev.alt = (in.modifiers & core::interface::mod::alt) != 0u;
-    ev.super_or_cmd = (in.modifiers & core::interface::mod::super) != 0u;
-    switch (in.key_sym) {
-    case 27: ev.key = window::KeyCode::Escape; break;
-    case '\t': ev.key = window::KeyCode::Tab; break;
-    case '\n':
-    case '\r': ev.key = window::KeyCode::Enter; break;
-    case ' ': ev.key = window::KeyCode::Space; break;
-    case 8:
-    case 127: ev.key = window::KeyCode::Backspace; break;
-    case 'k':
-    case 'K': ev.key = window::KeyCode::CharK; break;
-    case 't':
-    case 'T': ev.key = window::KeyCode::CharT; break;
-    case 'w':
-    case 'W': ev.key = window::KeyCode::CharW; break;
-    case 'f':
-    case 'F': ev.key = window::KeyCode::CharF; break;
-    default: ev.key = window::KeyCode::None; break;
-    }
-    return ev;
-}
-
-
 // Display name for the AI session: admin seat from nexus-config/ais.json, else the first AI.
 // A missing file yields no name. A present file that is not the ais.json shape yields no name.
 struct RosterScan {
@@ -685,8 +659,17 @@ public:
             return render_and_submit(++frame_seq_);
         }
 
+        if (input.kind == core::interface::InputKind::key_down &&
+            window::window_key_event(input).key == window::KeyCode::Escape) {
+            shell_.end_prompt_history();
+        }
         const bool menu_open = shell_.active_tab_menu() != window::TabMenuKind::None;
         const OverlayInputAction act = overlay_.route_input(input, menu_open);
+        if (act != OverlayInputAction::DeliverToUi || input.kind == core::interface::InputKind::pointer_cancel ||
+            (input.kind == core::interface::InputKind::focus && !input.focused)) {
+            shell_.cancel_prompt_selection();
+            shell_.clear_composing_text();
+        }
         switch (act) {
         case OverlayInputAction::PassToCoreRescue:
             return core::platform::Status{};
@@ -698,16 +681,32 @@ public:
         case OverlayInputAction::HiddenBySwitcherOrLauncher:
             break;
         case OverlayInputAction::DeliverToUi:
-            if (input.kind == core::interface::InputKind::pointer_down) {
-                (void)shell_.click(input.x, input.y, static_cast<double>(++frame_seq_) * 0.016);
+            if (input.kind == core::interface::InputKind::pointer_down ||
+                input.kind == core::interface::InputKind::pointer_move ||
+                input.kind == core::interface::InputKind::pointer_up) {
+                // The rasterizer scales the overlay about the center; input uses its inverse.
+                const float zoom = std::clamp(overlay_.zoom(), 0.5f, 1.5f);
+                const float cx = static_cast<float>(width_px_) / scale_ * 0.5f;
+                const float cy = static_cast<float>(height_px_) / scale_ * 0.5f;
+                const float px = cx + (input.x - cx) / zoom;
+                const float py = cy + (input.y - cy) / zoom;
+                const double now_sec = static_cast<double>(++frame_seq_) * 0.016;
+                if (input.kind == core::interface::InputKind::pointer_down && input.button == 0) {
+                    const bool extend = (input.modifiers & core::interface::mod::shift) != 0;
+                    (void)shell_.click(px, py, now_sec, extend);
+                } else if (input.kind == core::interface::InputKind::pointer_move ||
+                           (input.kind == core::interface::InputKind::pointer_up && input.button == 0)) {
+                    shell_.move_prompt_selection(px, py, now_sec);
+                    if (input.kind == core::interface::InputKind::pointer_up) shell_.cancel_prompt_selection();
+                }
             } else if (input.kind == core::interface::InputKind::key_down) {
-                (void)shell_.key_press(
-                    to_window_key_event(input),
-                    static_cast<double>(++frame_seq_) * 0.016);
-            } else if (input.kind == core::interface::InputKind::text && !input.text.empty()) {
-                auto& draft = shell_.draft_for_session(1001u);
-                draft.text.append(input.text);
-                draft.caret = draft.text.size();
+                const double now_sec = static_cast<double>(++frame_seq_) * 0.016;
+                if (!window::handle_prompt_clipboard_key(shell_, input, now_sec) && !input.composing) {
+                    (void)shell_.key_press(window::window_key_event(input), now_sec);
+                }
+            } else if (input.kind == core::interface::InputKind::text) {
+                if (input.composing) shell_.update_composing_text(input.text, input.key_code, input.key_sym);
+                else (void)shell_.insert_committed_text(input.text, static_cast<double>(++frame_seq_) * 0.016);
             }
             break;
         }
@@ -734,7 +733,7 @@ public:
                     if (!val.empty() && val[0] == ' ') val.erase(val.begin());
                     auto& d = shell_.draft_for_session(1001u);
                     d.text = val;
-                    d.caret = d.text.size();
+                    d.selection_anchor = d.caret = d.text.size();
                 }
             }
             panel_.local_state().set_filter("ws.filter", handover_state_.views_filter);

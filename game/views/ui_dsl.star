@@ -376,7 +376,7 @@ def resolve_composer_prompt_state(value = "", caret = 0, selection_anchor = 0, f
         "draft_focused": bool(focused),
         "menu_open": suppressed,
         "focused": active,
-        "show_caret": active,
+        "show_caret": active and not has_sel,
         "show_selection": has_sel,
         "caret": c_pos if active else None,
         "selection_range": sel_range,
@@ -796,10 +796,10 @@ def test_knight_rider_r246_clamp_and_peer_talk():
 
 
 def test_composer_r248_menu_suppression_and_restore():
-    # Active composer with non-empty selection draws both caret and selection range.
+    # Active composer with a non-empty selection draws the selection range.
     comp = ui.composer("ship v2 parity", caret = 14, selection_anchor = 5, focused = True, menu_open = False, key = "chat.prompt")
-    if not comp["props"]["focused"] or not comp["props"]["show_caret"] or not comp["props"]["show_selection"]:
-        fail("expected active composer to show focus, caret, and selection: " + str(comp["props"]))
+    if not comp["props"]["focused"] or comp["props"]["show_caret"] or not comp["props"]["show_selection"]:
+        fail("expected active composer to show focus and selection: " + str(comp["props"]))
     if comp["props"]["selection_range"] != [5, 14] or comp["props"]["caret"] != 14:
         fail("expected selection_range=[5, 14] and caret=14, got " + str(comp["props"]))
 
@@ -817,7 +817,7 @@ def test_composer_r248_menu_suppression_and_restore():
 
     # Restoring after overlay dismissal brings back focus, caret=14, and selection_range=[5, 14].
     restored = ui.suppress_prompt_for_overlay(with_modal["root"]["children"][0], False)["props"]
-    if not restored["focused"] or not restored["show_caret"] or not restored["show_selection"] or restored["caret"] != 14 or restored["selection_range"] != [5, 14]:
+    if not restored["focused"] or restored["show_caret"] or not restored["show_selection"] or restored["caret"] != 14 or restored["selection_range"] != [5, 14]:
         fail("R248 failed to restore composer caret and selection on dismissal: " + str(restored))
 
     # Raw un-suppressed composer under an open modal must be rejected by validate_surface!

@@ -141,11 +141,21 @@ public:
     void clear_panel_starlark_error(std::uint32_t panel_id);
 
     RenderedFrame render_active_frame(std::uint64_t anim_step = 0);
-    UiAction click(float px, float py, double now_sec);
+    UiAction click(float px, float py, double now_sec, bool extend_selection = false);
+    void move_prompt_selection(float px, float py, double now_sec);
+    void cancel_prompt_selection() noexcept { prompt_drag_widget_ = kInvalidNode; }
     // Zero means no editable composer owns keyboard focus.
     std::uint64_t focused_composer_session() const noexcept;
     bool insert_committed_text(std::string_view text, double now_sec);
+    bool transfer_prompt_selection(bool cut, double now_sec, bool (*write_text)(std::string_view));
+    void update_composing_text(std::string_view text, std::size_t offset, std::size_t caret);
+    void clear_composing_text() noexcept;
     UiAction key_press(const KeyEvent& ev, double now_sec);
+
+    // Composer editing and submission end recall while preserving the visible draft.
+    void end_prompt_history() noexcept;
+    std::size_t prompt_history_position(std::uint64_t session_id) const;
+    void remember_slash_submission(std::uint64_t session_id, std::size_t position, std::string text);
 
     // Core L7 Engine swap handover:
     [[nodiscard]] store::Bytes save_handover() const;
@@ -221,6 +231,10 @@ private:
     ReplyImageCache images_;
     UiAudioEngine audio_;
     WidgetRenderer renderer_;
+    std::uint64_t rendered_tab_id_ = 0;
+    std::uint64_t prompt_drag_tab_ = 0;
+    std::uint64_t prompt_drag_session_ = 0;
+    std::uint32_t prompt_drag_widget_ = kInvalidNode;
 
     std::map<std::uint64_t, KnightRiderBar> cursors_;
     std::map<std::uint64_t, TerminalTabView> terminals_;
@@ -240,6 +254,31 @@ private:
     std::map<std::uint64_t, SessionStatusSurface> session_statuses_;
     std::map<std::uint64_t, store::Bytes> last_synced_transcript_raw_;
 
+
+    struct PromptQueue {
+        store::Bytes raw;
+        std::vector<std::string> prompts;
+    };
+    struct SlashSubmission {
+        std::size_t position;
+        std::string text;
+    };
+    std::map<std::uint64_t, PromptQueue> prompt_queues_;
+    std::map<std::uint64_t, std::vector<SlashSubmission>> slash_submissions_;
+    std::vector<std::string> prompt_history(std::uint64_t session_id) const;
+
+    struct PromptRecall {
+        std::uint64_t tab_id;
+        std::uint64_t session_id;
+        std::vector<std::string> newest_first;
+        std::size_t index = 0;
+    };
+    std::optional<PromptRecall> prompt_recall_;
+    std::uint64_t composing_session_ = 0;
+    std::size_t composing_caret_ = 0;
+    std::string composing_text_;
+
+    bool route_prompt_history(const KeyEvent& ev);
     void refresh_secret_overlay();
     void restore_composer_focus();
     void sync_active_draft_to_tree(WidgetTree& tree) const;

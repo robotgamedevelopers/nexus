@@ -292,6 +292,7 @@ void test_link_drop_dedup_and_validation_and_v1_transcript() {
     proj.transcript_entries.push_back(SyncedTranscriptEntry{1u, 1u, SyncedTranscriptKind::Person, true, false, "once-only"});
     proj.transcript_entries.push_back(SyncedTranscriptEntry{2u, 1u, SyncedTranscriptKind::Ai, true, false, "reply"});
     proj.driver_alive = true;
+    proj.queued_person_prompts = {"newest queued"};
 
     bool changed = false;
     CHECK(publish_session_projection(*st, proj, &changed).is_ok());
@@ -308,6 +309,19 @@ void test_link_drop_dedup_and_validation_and_v1_transcript() {
     CHECK(entries[0].text == "once-only" && entries[1].text == "reply");
     auto wstatus = read_replicated_session_status(win, 1u);
     CHECK(wstatus.has_value() && wstatus->driver_alive && !wstatus->has_terminal_error);
+    auto queue = win.get(kKindSessionPromptQueue, "1");
+    std::vector<std::string> prompts;
+    CHECK(queue.has_value() && decode_session_prompt_queue(queue->value, prompts));
+    CHECK(prompts == std::vector<std::string>{"newest queued"});
+
+    // Dispatch promotes the queued prompt to the transcript and removes its queue row.
+    proj.queued_person_prompts.clear();
+    proj.transcript_entries.push_back({3u, 2u, SyncedTranscriptKind::Person, true, false, "newest queued"});
+    CHECK(publish_session_projection(*st, proj, &changed).is_ok() && changed);
+    pump_pair(srv, win);
+    CHECK(!win.get(kKindSessionPromptQueue, "1").has_value());
+    CHECK(read_replicated_session_transcript(win, 1u, open_tid, entries));
+    CHECK(entries.size() == 3u && entries.back().text == "newest queued");
 }
 
 }  // namespace

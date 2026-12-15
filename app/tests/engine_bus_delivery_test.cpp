@@ -231,6 +231,7 @@ void test_window_prompt_turn(bool recover_uncertain) {
     engine::EngineConfig cfg;
     cfg.state_dir = dir.string();
     cfg.driver_process_host_override = &host;
+    cfg.repo_root = NEXUS_TEST_REPO_ROOT;
     cfg.allow_window_prompt = [](const std::string& sid, const std::string& ai) {
         return sid == "42" && ai == "beta";
     };
@@ -388,6 +389,22 @@ void test_window_prompt_turn(bool recover_uncertain) {
         CHECK(replica->list(sync::kKindPromptOutbox).empty());
         CHECK(server.store().list(sync::kKindPromptOutbox, "p/").empty());
     }
+    for (const char* text : {"/model selected high", "  /usage", "/select example", "/info extra"}) {
+        CHECK(window.submit_session_prompt("42", text).is_ok());
+    }
+    CHECK(window.submit_session_prompt("43", "/model forbidden").is_ok());
+    pump();
+    CHECK(target && target->config.model == "selected" && target->config.effort == "high");
+    CHECK(target && target->queue.empty() && target->open_turn == 0);
+    CHECK(target && transcript_contains(*target, "Use /account"));
+    CHECK(target && transcript_contains(*target, "Use /info"));
+    CHECK(target && transcript_contains(*target, "**Usage**"));
+    CHECK(other && other->config.model.empty() && other->config.effort.empty() && other->transcript.empty());
+    CHECK(window.submit_session_prompt("42", "/effort medium").is_ok());
+    CHECK(window.submit_session_prompt("42", "/review document").is_ok());
+    pump();
+    CHECK(target && target->config.model == "selected" && target->config.effort == "medium");
+    CHECK(target && target->open_turn == 2 && transcript_contains(*target, "/review document"));
     server.close();
     std::error_code ec;
     std::filesystem::remove_all(dir, ec);
