@@ -74,6 +74,13 @@ if(NEXUS_WALL_TESTS)
     target_compile_options(wall_fuzz_smoke PRIVATE ${wall_warnings})
     add_test(NAME app_wall_fuzz_smoke COMMAND wall_fuzz_smoke)
     set_tests_properties(app_wall_fuzz_smoke PROPERTIES TIMEOUT 60)
+
+    add_executable(app_wall_adversarial_test tests/wall_adversarial_test.cpp)
+    target_link_libraries(app_wall_adversarial_test PRIVATE nexus_app_wall)
+    target_include_directories(app_wall_adversarial_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
+    target_compile_options(app_wall_adversarial_test PRIVATE ${wall_warnings})
+    add_test(NAME app_wall_adversarial_test COMMAND app_wall_adversarial_test)
+    set_tests_properties(app_wall_adversarial_test PROPERTIES TIMEOUT 60)
 endif()
 
 if(NEXUS_WALL_FUZZ)

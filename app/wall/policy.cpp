@@ -759,7 +759,22 @@ bool ascii_iequals_sv(std::string_view a, std::string_view b) noexcept {
 bool is_loopback_host(const std::string& host) {
     std::string_view h(host);
     if (ascii_iequals_sv(h, "localhost") || h == "::1" || h == "0:0:0:0:0:0:0:1") return true;
-    return h.size() >= 4 && h.compare(0, 4, "127.") == 0;
+    if (h.size() < 7 || h.compare(0, 4, "127.") != 0) return false;
+    std::size_t pos = 4;
+    for (int oct = 1; oct < 4; ++oct) {
+        const std::size_t dot = (oct < 3) ? h.find('.', pos) : h.size();
+        if (dot == std::string_view::npos || dot == pos) return false;
+        const std::string_view part = h.substr(pos, dot - pos);
+        if (part.size() > 3 || (part.size() > 1 && part[0] == '0')) return false;
+        int val = 0;
+        for (char c : part) {
+            if (c < '0' || c > '9') return false;
+            val = val * 10 + (c - '0');
+        }
+        if (val > 255) return false;
+        pos = dot + 1;
+    }
+    return pos == h.size() + 1;
 }
 
 // Landlock constants matching uapi/linux/landlock.h.
