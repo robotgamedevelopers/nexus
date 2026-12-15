@@ -1,0 +1,30 @@
+# desktop	class	window_portal	setup_gsettings_answers	setup_no_gsettings	agree
+# desktop: the session string (XDG_CURRENT_DESKTOP, or session.tsv's marker), <empty> for none.
+# class: src/linux_hotkey.h:20-36 hotkeyDesktop. window_portal: src/hotkey_portal.cpp:287-290 portalHotkeyWanted
+# (src/main.cpp:1118 asks the portal when yes). setup_*: src/server/setup.cpp:1373-1392 (bind-gnome, bind-kde, or
+# step-<class> = the printed "hotkey: " line of steps.tsv). agree: setup binds xor the window asks the portal.
+<empty>	unset	yes	bind-gnome	step-unset	v1-overlap
+GNOME	gnome	no	bind-gnome	step-gnome	yes
+ubuntu:GNOME	gnome	no	bind-gnome	step-gnome	yes
+ubuntu:gnome	gnome	no	bind-gnome	step-gnome	yes
+GNOME-Classic:GNOME	gnome	no	bind-gnome	step-gnome	yes
+GNOME-Flashback:GNOME	gnome	no	bind-gnome	step-gnome	yes
+GNOME:Hyprland	gnome	no	bind-gnome	step-gnome	yes
+KDE	kde	no	bind-kde	bind-kde	yes
+kDe	kde	no	bind-kde	bind-kde	yes
+KDE:plasma	kde	no	bind-kde	bind-kde	yes
+KDE-like	other	yes	step-other	step-other	yes
+GNOME-like:Hyprland	hyprland	yes	step-hyprland	step-hyprland	yes
+Hyprland	hyprland	yes	step-hyprland	step-hyprland	yes
+Hyprland:KDE	hyprland	yes	step-hyprland	step-hyprland	yes
+Hyprland:GNOME	hyprland	yes	step-hyprland	step-hyprland	yes
+sway	sway	yes	step-sway	step-sway	yes
+SWAY	sway	yes	step-sway	step-sway	yes
+sway:GNOME	sway	yes	step-sway	step-sway	yes
+sway:KDE	sway	yes	step-sway	step-sway	yes
+:sway	sway	yes	step-sway	step-sway	yes
+river	river	yes	step-river	step-river	yes
+labwc	labwc	yes	step-labwc	step-labwc	yes
+XFCE	other	yes	step-other	step-other	yes
+ubuntu	other	yes	step-other	step-other	yes
+ubuntu:	other	yes	step-other	step-other	yes

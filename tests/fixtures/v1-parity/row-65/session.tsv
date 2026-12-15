@@ -1,0 +1,10 @@
+# xdg_current_desktop	hyprland_instance_signature	swaysock	session
+# <unset> is an unset variable; <empty> is set to the empty string. Source: src/linux_hotkey.h:12-17 hotkeySession.
+<unset>	instance	<unset>	Hyprland
+<empty>	<empty>	socket	sway
+KDE	instance	socket	KDE
+<unset>	<unset>	<unset>	<empty>
+<empty>	<empty>	<empty>	<empty>
+<empty>	instance	socket	Hyprland
+ubuntu:GNOME	<unset>	socket	ubuntu:GNOME
+<unset>	<empty>	socket	sway
