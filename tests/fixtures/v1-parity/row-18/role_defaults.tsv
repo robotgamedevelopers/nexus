@@ -1,0 +1,4 @@
+role	model	effort	description
+general-purpose	muse-spark-1.3	medium	General-purpose sub-agent with the session's nexus tools, running muse-spark-1.3 at medium effort.
+spark	muse-spark-1.3	medium	Sub-agent with the session's nexus tools, running muse-spark-1.3 at medium effort.
+wonder	muse-wonder-1.0	medium	Sub-agent with the session's nexus tools, running muse-wonder-1.0 at medium effort.
