@@ -1532,6 +1532,26 @@ store::Status UnifiedServerEngine::record_prompt_result(const sync::PromptOutbox
     } else {
         status.open_turn_id = result->turn_id;
     }
+    // A later dispatch does not acknowledge an earlier uncertain delivery.
+    // Keep its request id on the session while subsequent turns progress.
+    if (result && result->error_code != "dispatch_uncertain") {
+        if (const auto prior = store_->get(sync::kKindSessionStatus, row.session_id)) {
+            sync::SessionStatusRecord previous;
+            if (!sync::decode_session_status_record(prior->value, previous))
+                return store::Status::failed("invalid previous session status");
+            if (previous.uncertain_dispatch) {
+                status.uncertain_dispatch = true;
+                status.uncertain_request_id = previous.uncertain_request_id;
+                status.has_terminal_error = true;
+                if (result->ok) {
+                    status.error_code = previous.error_code;
+                    status.error_message = previous.error_message;
+                } else {
+                    status.error_message += " A prior delivery is still unconfirmed.";
+                }
+            }
+        }
+    }
     return sync::write_session_status_record(*store_, status);
 }
 

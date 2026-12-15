@@ -202,9 +202,9 @@ void test_live_and_offline_bus_delivery() {
     std::filesystem::remove_all(dir, ec);
 }
 
-void test_window_prompt_turn() {
+void test_window_prompt_turn(bool recover_uncertain) {
     using namespace nexus::app;
-    const auto dir = make_temp_dir("nexus_engine_window_prompt");
+    const auto dir = make_temp_dir(recover_uncertain ? "nexus_engine_prompt_recovery" : "nexus_engine_window_prompt");
     sync::MemoryChannelPair link;
     drivers::MockProcessHost host;
     engine::EngineConfig cfg;
@@ -241,6 +241,39 @@ void test_window_prompt_turn() {
             CHECK(replica->tick().is_ok());
         }
     };
+    if (recover_uncertain) {
+        // Seed the durable state left by a crash after claiming A, before B.
+        // The first server pump runs recovery and drains B in the same tick.
+        sync::SyncCommand cmd;
+        cmd.client_id = "previous-window";
+        cmd.client_epoch = 1;
+        cmd.name = sync::kCmdSessionSubmitPrompt;
+        std::string a, b;
+        CHECK(server.store().transact([&](store::Transaction& tx) {
+            cmd.cmd_seq = 1;
+            auto st = sync::enqueue_prompt_in_tx(tx, cmd, {"42", "unconfirmed A"}, a);
+            if (!st.is_ok()) return st;
+            cmd.cmd_seq = 2;
+            return sync::enqueue_prompt_in_tx(tx, cmd, {"42", "queued B"}, b);
+        }).is_ok());
+        std::optional<sync::PromptOutboxRecord> claimed;
+        CHECK(sync::claim_next_queued_prompt(server.store(), claimed).is_ok());
+        CHECK(claimed && claimed->request_id == a && a != b);
+        pump();
+        replica->on_link_reconnected();
+        pump();
+        const auto status = sync::read_replicated_session_status(*replica, std::uint64_t{42});
+        CHECK(status && status->uncertain_dispatch && status->uncertain_request_id == a);
+        const auto* snap = server.drivers().session("42");
+        CHECK(snap && snap->open_turn == 1 && snap->queue.empty());
+        CHECK(snap && !transcript_contains(*snap, "unconfirmed A"));
+        CHECK(snap && transcript_contains(*snap, "queued B"));
+        CHECK(server.store().list(sync::kKindPromptOutbox, "p/").empty());
+        server.close();
+        std::error_code ec;
+        std::filesystem::remove_all(dir, ec);
+        return;
+    }
     pump();
     CHECK(replica->ready());
     std::uint64_t refused = 0, accepted = 0;
@@ -273,7 +306,7 @@ void test_window_prompt_turn() {
             CHECK(std::count_if(entries.begin(), entries.end(), [text](const auto& e) { return e.text == text; }) == 1);
         }
         CHECK(replica->list(sync::kKindPromptOutbox).empty());
-        CHECK(server.store().list(sync::kKindPromptOutbox).empty());
+        CHECK(server.store().list(sync::kKindPromptOutbox, "p/").empty());
     }
     server.close();
     std::error_code ec;
@@ -284,7 +317,8 @@ void test_window_prompt_turn() {
 
 int main() {
     test_live_and_offline_bus_delivery();
-    test_window_prompt_turn();
+    test_window_prompt_turn(true);
+    test_window_prompt_turn(false);
     std::printf("app_engine_bus_delivery_test: %d checks, %d failed\n", g_checks, g_failed);
     return g_failed == 0 ? 0 : 1;
 }

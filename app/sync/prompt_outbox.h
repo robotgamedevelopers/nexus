@@ -18,6 +18,8 @@
 
 namespace nexus::app::sync {
 
+struct SyncedTranscriptEntry;
+
 inline constexpr const char* kKindPromptOutbox = "__sync_prompt_outbox";
 inline constexpr const char* kKindSessionStatus = "session_status";
 inline constexpr const char* kCmdSessionSubmitPrompt = "session.submit_prompt";
