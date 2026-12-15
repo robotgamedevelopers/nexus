@@ -16,7 +16,6 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
-#include <fstream>
 #include <iterator>
 #include <memory>
 #include <sstream>
@@ -101,10 +100,7 @@ std::string json_escape(std::string_view s) {
 }
 
 bool read_text_file(const std::filesystem::path& p, std::string& out) {
-    std::ifstream in(p, std::ios::in | std::ios::binary);
-    if (!in.is_open()) return false;
-    out.assign((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-    return true;
+    return core::platform::read_file(p.string(), 16u * 1024u * 1024u, out).ok();
 }
 
 constexpr const char* kEmbeddedTestingStar = R"(
@@ -570,10 +566,19 @@ private:
         if (!cfg_.repo_root.empty()) {
             const std::filesystem::path rroot(cfg_.repo_root);
             const std::filesystem::path pdir = rroot / "game" / "prelude";
-            if (std::filesystem::exists(pdir / "ui.star")) {
+            std::error_code ec;
+            const auto pdir_st = std::filesystem::symlink_status(pdir, ec);
+            const auto ui_st = std::filesystem::symlink_status(pdir / "ui.star", ec);
+            if (!ec && !std::filesystem::is_symlink(pdir_st) && std::filesystem::is_directory(pdir_st) &&
+                !std::filesystem::is_symlink(ui_st) && std::filesystem::is_regular_file(ui_st)) {
                 std::vector<std::filesystem::path> files;
-                for (const auto& e : std::filesystem::directory_iterator(pdir)) {
-                    if (e.is_regular_file() && e.path().extension() == ".star") files.push_back(e.path());
+                for (const auto& e : std::filesystem::directory_iterator(pdir, ec)) {
+                    if (ec) break;
+                    const auto fst = e.symlink_status(ec);
+                    if (!ec && !std::filesystem::is_symlink(fst) && std::filesystem::is_regular_file(fst) &&
+                        e.path().extension() == ".star") {
+                        files.push_back(e.path());
+                    }
                 }
                 std::sort(files.begin(), files.end());
                 for (const auto& f : files) {

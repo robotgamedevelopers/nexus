@@ -11,6 +11,11 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
+#if !defined(_WIN32)
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
 #include <string>
 #include <thread>
 #include <vector>
@@ -330,6 +335,60 @@ void test_live_dso_surface_and_swap_handover() {
         CHECK(child_rc == 0);
         (void)child_h.release();
     }
+#if !defined(_WIN32)
+    // 3. Symlink and FIFO .star files under game/prelude or game/views must not block or escape repo_root:
+    {
+        namespace fs = std::filesystem;
+        std::error_code ec;
+        const fs::path sym_repo =
+            fs::temp_directory_path(ec) / ("nexus_bridge_nofollow_" + std::to_string(static_cast<long long>(::getpid())));
+        fs::remove_all(sym_repo, ec);
+        fs::create_directories(sym_repo / "game" / "prelude", ec);
+        fs::create_directories(sym_repo / "game" / "views", ec);
+        const fs::path src_prelude = fs::path(NEXUS_BRIDGE_REPO_ROOT) / "game" / "prelude";
+        for (const auto& e : fs::directory_iterator(src_prelude, ec)) {
+            if (!ec && e.is_regular_file(ec) && e.path().extension() == ".star") {
+                fs::copy_file(e.path(), sym_repo / "game" / "prelude" / e.path().filename(), ec);
+            }
+        }
+        const fs::path secret = sym_repo / "outside_secret.txt";
+        { std::ofstream f(secret, std::ios::binary); f << "SECRET_DO_NOT_READ\n"; }
+        CHECK(::symlink(secret.c_str(), (sym_repo / "game" / "prelude" / "leak.star").c_str()) == 0);
+        CHECK(::mkfifo((sym_repo / "game" / "prelude" / "hang.star").c_str(), 0600) == 0);
+        CHECK(::symlink(secret.c_str(), (sym_repo / "game" / "views" / "workspace.star").c_str()) == 0);
+
+        (void)::setenv("NEXUS_APPLICATION_REPO_ROOT", sym_repo.c_str(), 1);
+        core_plat::Handle host_h, child_h;
+        CHECK(core_plat::local_pair(host_h, child_h).ok());
+        NexusAppRunOptions ropts{};
+        ropts.struct_size = static_cast<std::uint32_t>(sizeof(ropts));
+        ropts.abi_version = NEXUS_APP_ABI_VERSION;
+        ropts.connection_handle = static_cast<core_plat::native_handle>(child_h.get());
+
+        int child_rc = -1;
+        std::thread child([&]() { child_rc = run_win(&ropts); });
+        core_iface::Session sess(core_iface::Role::core);
+        core_iface::Hello accepted{};
+        CHECK(sess.accept_hello(host_h, accepted).ok());
+        bool got_ready = false, got_surface = false;
+        const auto dl = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (std::chrono::steady_clock::now() < dl && (!got_ready || !got_surface)) {
+            core_iface::Message msg{};
+            bool has = false;
+            CHECK(sess.poll_recv(host_h, msg, has).ok());
+            if (!has) { std::this_thread::sleep_for(std::chrono::milliseconds(5)); continue; }
+            if (msg.kind == core_iface::MessageKind::ready) got_ready = true;
+            else if (msg.kind == core_iface::MessageKind::surface) got_surface = true;
+        }
+        CHECK(got_ready && got_surface);
+        host_h.reset();
+        child.join();
+        CHECK(child_rc == 0);
+        (void)child_h.release();
+        (void)::setenv("NEXUS_APPLICATION_REPO_ROOT", NEXUS_BRIDGE_REPO_ROOT, 1);
+        fs::remove_all(sym_repo, ec);
+    }
+#endif
     presenter.close();
     std::printf("[PASS] live_dso_surface_and_swap_handover\n");
 }

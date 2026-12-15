@@ -2121,6 +2121,29 @@ void test_github_floor_h10_all_six_bypasses() {
             CHECK(is_err && rr.specs.empty());
         }
 
+#if !defined(_WIN32)
+        // aliases.yml as symlink or FIFO refused safely without blocking or following
+        {
+            const auto sym_alias_dir = tmp_base / "sym-alias";
+            std::filesystem::create_directories(sym_alias_dir, ec);
+            ::chmod(sym_alias_dir.c_str(), 0700);
+            const auto target_yml = tmp_base / "outside_aliases.yml";
+            { std::ofstream f(target_yml); f << "# empty\n"; }
+            CHECK(::symlink(target_yml.c_str(), (sym_alias_dir / "aliases.yml").c_str()) == 0);
+            RecordingProcessRunner rr;
+            (void)run_with_cfg(sym_alias_dir, rr);
+            CHECK(is_err && rr.specs.empty());
+
+            const auto fifo_alias_dir = tmp_base / "fifo-alias";
+            std::filesystem::create_directories(fifo_alias_dir, ec);
+            ::chmod(fifo_alias_dir.c_str(), 0700);
+            CHECK(::mkfifo((fifo_alias_dir / "aliases.yml").c_str(), 0600) == 0);
+            RecordingProcessRunner rr2;
+            (void)run_with_cfg(fifo_alias_dir, rr2);
+            CHECK(is_err && rr2.specs.empty());
+        }
+#endif
+
         // extensions/gh-evil refused
         const auto ext_dir = tmp_base / "with-ext";
         std::filesystem::create_directories(ext_dir / "extensions" / "gh-evil", ec);

@@ -5,8 +5,20 @@
 #include <cctype>
 #include <cstring>
 #include <filesystem>
-#include <fstream>
-#include <iterator>
+#include <cerrno>
+#if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
 #include <random>
 #include <set>
 #include <sstream>
@@ -405,6 +417,102 @@ Status parse_cat_file_batch(const std::vector<std::string>& shas, std::string_vi
 
 namespace {
 
+bool read_regular_nofollow(const std::string& path, std::string& out) {
+    out.clear();
+#if !defined(_WIN32)
+    const int fd = ::open(path.c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+    if (fd < 0) return false;
+    struct stat st{};
+    if (::fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
+        ::close(fd);
+        return false;
+    }
+    char buf[8192];
+    for (;;) {
+        const ssize_t n = ::read(fd, buf, sizeof buf);
+        if (n > 0) {
+            out.append(buf, static_cast<std::size_t>(n));
+        } else if (n < 0 && errno == EINTR) {
+            continue;
+        } else if (n == 0) {
+            ::close(fd);
+            return true;
+        } else {
+            ::close(fd);
+            return false;
+        }
+    }
+#else
+    HANDLE h = ::CreateFileA(
+        path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+        FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    BY_HANDLE_FILE_INFORMATION info{};
+    if (!::GetFileInformationByHandle(h, &info) ||
+        (info.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)) != 0 ||
+        ::GetFileType(h) != FILE_TYPE_DISK) {
+        ::CloseHandle(h);
+        return false;
+    }
+    char buf[8192];
+    for (;;) {
+        DWORD got = 0;
+        if (!::ReadFile(h, buf, sizeof buf, &got, nullptr)) {
+            ::CloseHandle(h);
+            return false;
+        }
+        if (got == 0) break;
+        out.append(buf, got);
+    }
+    ::CloseHandle(h);
+    return true;
+#endif
+}
+
+bool write_regular_excl_nofollow(const std::string& path, std::string_view data) {
+#if !defined(_WIN32)
+    const int fd = ::open(path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, 0600);
+    if (fd < 0) return false;
+    struct stat st{};
+    if (::fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
+        ::close(fd);
+        return false;
+    }
+    std::size_t off = 0;
+    while (off < data.size()) {
+        const ssize_t n = ::write(fd, data.data() + off, data.size() - off);
+        if (n > 0) {
+            off += static_cast<std::size_t>(n);
+        } else if (n < 0 && errno == EINTR) {
+            continue;
+        } else {
+            ::close(fd);
+            return false;
+        }
+    }
+    ::close(fd);
+    return true;
+#else
+    HANDLE h = ::CreateFileA(
+        path.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, CREATE_NEW,
+        FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    std::size_t off = 0;
+    while (off < data.size()) {
+        const DWORD chunk = static_cast<DWORD>(std::min<std::size_t>(data.size() - off, 1u << 20));
+        DWORD written = 0;
+        if (!::WriteFile(h, data.data() + off, chunk, &written, nullptr) || written == 0) {
+            ::CloseHandle(h);
+            return false;
+        }
+        off += written;
+    }
+    ::CloseHandle(h);
+    return true;
+#endif
+}
+
+
 // Runs `git --git-dir=<store> <args>` with stdin from in_path (or /dev/null) and stdout into out_path, through the
 // job manager and its wall; stdout never enters the job's log ring. Returns the file's bytes.
 Status run_git_to_file(const CommitIdentityRunner& r, const std::string& store_dir, const std::string& op,
@@ -431,10 +539,9 @@ Status run_git_to_file(const CommitIdentityRunner& r, const std::string& store_d
     if (cr.timed_out || cr.signaled || cr.exit_code != 0) {
         return Status{Code::os, cr.exit_code, "commit identity: git " + op + " failed: " + cr.output};
     }
-    std::ifstream f(out_path, std::ios::binary);
-    if (!f) return Status{Code::os, 0, "commit identity: no answer file from git " + op};
-    out_bytes.assign(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
-    if (f.bad()) return Status{Code::os, 0, "commit identity: cannot read the answer of git " + op};
+    if (!read_regular_nofollow(out_path, out_bytes)) {
+        return Status{Code::os, 0, "commit identity: cannot read regular non-symlink answer of git " + op};
+    }
     return Status{};
 }
 
@@ -527,9 +634,9 @@ Status run_git_capture(const CommitIdentityRunner& runner, const std::string& st
     std::string in_path;
     if (!stdin_bytes.empty()) {
         in_path = files.path(".in");
-        std::ofstream in(in_path, std::ios::binary | std::ios::trunc);
-        in << stdin_bytes;
-        if (!in) return Status{Code::os, 0, "commit identity: cannot write the request file"};
+        if (!write_regular_excl_nofollow(in_path, stdin_bytes)) {
+            return Status{Code::os, 0, "commit identity: cannot write the request file"};
+        }
     }
     return run_git_to_file(runner, store_dir, op, args, in_path, files.path(".capture"), out_bytes);
 }
@@ -546,9 +653,15 @@ Status read_commit_identities(const CommitIdentityRunner& runner, const std::str
     if (shas.empty()) return Status{};
     ScratchFiles files(store_dir);
     {
-        std::ofstream in(files.path(".in"), std::ios::binary | std::ios::trunc);
-        for (const std::string& s : shas) in << s << '\n';
-        if (!in) return Status{Code::os, 0, "commit identity: cannot write the request file"};
+        std::string req_lines;
+        req_lines.reserve(shas.size() * 41u);
+        for (const std::string& s : shas) {
+            req_lines.append(s);
+            req_lines.push_back('\n');
+        }
+        if (!write_regular_excl_nofollow(files.path(".in"), req_lines)) {
+            return Status{Code::os, 0, "commit identity: cannot write the request file"};
+        }
     }
     std::string stream;
     Status rs = run_git_to_file(runner, store_dir, "cat-file", {"cat-file", "--batch"}, files.path(".in"),

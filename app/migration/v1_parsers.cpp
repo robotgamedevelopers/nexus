@@ -1821,7 +1821,7 @@ Status read_regular_nofollow_stat(const std::string& path, std::vector<std::uint
     mtime_ns = 0;
     ino = 0;
 #if !defined(_WIN32)
-    int flags = O_RDONLY | O_CLOEXEC;
+    int flags = O_RDONLY | O_NONBLOCK | O_CLOEXEC;
 #ifdef O_NOFOLLOW
     flags |= O_NOFOLLOW;
 #endif
@@ -1954,7 +1954,7 @@ Status check_flock_not_busy(const std::string& lock_target) {
     if (fs::is_symlink(st)) {
         return Status::Refused("refusing symlink lock target: " + lock_target);
     }
-    int flags = O_RDONLY | O_CLOEXEC;
+    int flags = O_RDONLY | O_NONBLOCK | O_CLOEXEC;
 #ifdef O_NOFOLLOW
     flags |= O_NOFOLLOW;
 #endif

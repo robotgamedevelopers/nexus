@@ -380,13 +380,19 @@ bool validate_gh_config_dir(const std::string& dir, std::string& why) {
             why = "SEC-02 REFUSED: github_config_dir/aliases.yml is not a safe regular file";
             return false;
         }
-        std::ifstream in(aliases_path);
-        if (!in.is_open()) {
-            why = "SEC-02 REFUSED: failed to read github_config_dir/aliases.yml";
+        std::string aliases_bytes;
+        const auto rst = core::platform::read_file(aliases_path.string(), 1024u * 1024u, aliases_bytes);
+        if (!rst.ok()) {
+            why = "SEC-02 REFUSED: failed to read github_config_dir/aliases.yml safely";
             return false;
         }
-        std::string line;
-        while (std::getline(in, line)) {
+        std::size_t pos = 0;
+        while (pos < aliases_bytes.size()) {
+            const std::size_t nl = aliases_bytes.find('\n', pos);
+            const std::size_t end = (nl == std::string::npos) ? aliases_bytes.size() : nl;
+            std::string line = aliases_bytes.substr(pos, end - pos);
+            if (!line.empty() && line.back() == '\r') line.pop_back();
+            pos = (nl == std::string::npos) ? aliases_bytes.size() : (nl + 1);
             std::size_t a = 0;
             while (a < line.size() && std::isspace(static_cast<unsigned char>(line[a]))) ++a;
             std::size_t b = line.size();

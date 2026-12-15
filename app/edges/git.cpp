@@ -4,12 +4,21 @@
 #include <algorithm>
 #include <cctype>
 #include <filesystem>
-#include <fstream>
 #include <random>
 #include <sstream>
 #include <system_error>
 
-#if !defined(_WIN32)
+#if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
+#include <cerrno>
+#include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #endif
@@ -25,6 +34,57 @@ const char* ai_owner_name(AiOwner owner) {
 }
 
 namespace {
+
+
+bool write_regular_nofollow(const std::string& path, std::string_view data) {
+#if !defined(_WIN32)
+    const int fd = ::open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, 0600);
+    if (fd < 0) return false;
+    struct stat st{};
+    if (::fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
+        ::close(fd);
+        return false;
+    }
+    std::size_t off = 0;
+    while (off < data.size()) {
+        const ssize_t n = ::write(fd, data.data() + off, data.size() - off);
+        if (n > 0) {
+            off += static_cast<std::size_t>(n);
+        } else if (n < 0 && errno == EINTR) {
+            continue;
+        } else {
+            ::close(fd);
+            return false;
+        }
+    }
+    ::close(fd);
+    return true;
+#else
+    HANDLE h = ::CreateFileA(
+        path.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, CREATE_ALWAYS,
+        FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    BY_HANDLE_FILE_INFORMATION info{};
+    if (!::GetFileInformationByHandle(h, &info) ||
+        (info.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)) != 0 ||
+        ::GetFileType(h) != FILE_TYPE_DISK) {
+        ::CloseHandle(h);
+        return false;
+    }
+    std::size_t off = 0;
+    while (off < data.size()) {
+        const DWORD chunk = static_cast<DWORD>(std::min<std::size_t>(data.size() - off, 1u << 20));
+        DWORD written = 0;
+        if (!::WriteFile(h, data.data() + off, chunk, &written, nullptr) || written == 0) {
+            ::CloseHandle(h);
+            return false;
+        }
+        off += written;
+    }
+    ::CloseHandle(h);
+    return true;
+#endif
+}
 
 std::string lower_ascii(std::string s) {
     for (char& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
@@ -250,9 +310,10 @@ public:
         if (!ec) fs::create_directories(path_ + "/objects/pack", ec);
         if (!ec) fs::create_directories(path_ + "/refs/heads", ec);
         if (ec) return Status{Code::os, ec.value(), "git: cannot populate scratch GIT_DIR"};
-        std::ofstream head(path_ + "/HEAD", std::ios::binary | std::ios::trunc);
-        head << (head_sha.empty() ? std::string("ref: refs/heads/nexus-push") : head_sha) << "\n";
-        if (!head) return Status{Code::os, 0, "git: cannot write scratch HEAD"};
+        const std::string head_line = (head_sha.empty() ? std::string("ref: refs/heads/nexus-push") : head_sha) + "\n";
+        if (!write_regular_nofollow(path_ + "/HEAD", head_line)) {
+            return Status{Code::os, 0, "git: cannot write scratch HEAD"};
+        }
         return Status{};
     }
 
@@ -266,9 +327,9 @@ public:
         if (!fs::is_directory(objects_dir, ec)) {
             return Status{Code::not_found, 0, "git: borrowed object store missing: " + objects_dir};
         }
-        std::ofstream alt(path_ + "/objects/info/alternates", std::ios::binary | std::ios::trunc);
-        alt << objects_dir << "\n";
-        if (!alt) return Status{Code::os, 0, "git: cannot write scratch alternates"};
+        if (!write_regular_nofollow(path_ + "/objects/info/alternates", objects_dir + "\n")) {
+            return Status{Code::os, 0, "git: cannot write scratch alternates"};
+        }
         return Status{};
     }
 
@@ -1033,9 +1094,9 @@ Status GitEngine::fetch_remote_copy(const CallerIdentity& caller, const PushRequ
     if (!ec) fs::create_directories(out_copy_dir + "/refs/heads", ec);
     if (ec) return Status{Code::os, ec.value(), "git push: cannot create the remote copy"};
     {
-        std::ofstream head(out_copy_dir + "/HEAD", std::ios::binary | std::ios::trunc);
-        head << "ref: refs/heads/nexus-copy\n";
-        if (!head) return Status{Code::os, 0, "git push: cannot write the remote copy's HEAD"};
+        if (!write_regular_nofollow(out_copy_dir + "/HEAD", "ref: refs/heads/nexus-copy\n")) {
+            return Status{Code::os, 0, "git push: cannot write the remote copy's HEAD"};
+        }
     }
     const std::vector<std::string> copy = {"--git-dir=" + out_copy_dir, "-c", "protocol.ext.allow=never",
                                            "-c", "gc.auto=0", "-c", "maintenance.auto=false",
