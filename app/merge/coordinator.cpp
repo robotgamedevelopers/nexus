@@ -213,6 +213,9 @@ Result Coordinator::start(const std::string& ai, SessionId typedIn, bool closeAl
         host_.say(typedIn, text);
         return Result::No(text);
     };
+    if (host_.is_primary(typedIn))
+        return refuse(closeAll ? "The primary conversation is one session: /close all does not apply to it."
+                               : "The primary conversation is one session: there is nothing to merge.");
     if (const auto it = merges_.find(ai); it != merges_.end())
         return refuse(std::string(it->second.run.fresh() ? "A /close all" : "A merge") + " of " + ai +
                       "'s sessions is already under way.");

@@ -50,7 +50,9 @@ struct SourceView {
 class Host {
 public:
     virtual ~Host() = default;
-    // The AI's live (not archived) sessions, in id order.
+    // Whether `id` is the primary conversation: one session, never merged (v1 Hub::startMerge).
+    virtual bool is_primary(SessionId id) = 0;
+    // The AI's live (not archived) sessions, in id order, the primary conversation left out.
     virtual std::vector<SessionId> live_sessions(const std::string& ai) = 0;
     // Any session of the AI, archived ones included. False: no such session.
     virtual bool read(SessionId id, SourceView& out) = 0;
@@ -87,10 +89,10 @@ inline constexpr char kRecordKind[] = "merge";
 
 class Coordinator {
 public:
-    // `rankings`: the policy config's "merge" "ranking", per harness. `inputBytes`: merge.input_bytes, the most of the
-    // merged transcript the pass reads (kept, with the prompt around it, to kPromptLine once escaped).
+    // `rankings`: the policy config's "merge" "ranking", per harness. `inputBytes`: merge.input_bytes (480000 as v1
+    // ships it, policy/rules/config.json), the most of the merged transcript the pass reads (kept, with the prompt around it, to kPromptLine once escaped).
     Coordinator(store::Store& store, Host& host, std::map<std::string, Ranking> rankings,
-                std::size_t inputBytes = 512 * 1024);
+                std::size_t inputBytes = 480000);
 
     // At server start: every merge kept and not ended is taken up again (archived stays archived; a pass that was
     // running is archived and runs again once, on the next serve(); an opening owed is given again under its key).

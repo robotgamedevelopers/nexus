@@ -53,6 +53,16 @@ if(APP_MERGE_TESTS)
     set_tests_properties(app_merge_faulty_nostop PROPERTIES LABELS unit TIMEOUT 60)
 endif()
 
+# The v1-parity seam (tests/behaviour/v1-parity/merge/merge_parity_adapter.h), when built in a tree with v2's broker:
+# the fixture's test links nexus_merge_parity_adapter when the target exists.
+if(TARGET nexus_app_broker AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/behaviour/v1-parity/merge/merge_parity_adapter.h")
+    add_library(nexus_merge_parity_adapter STATIC parity/merge_parity_adapter.cpp)
+    target_include_directories(nexus_merge_parity_adapter PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../..)
+    target_link_libraries(nexus_merge_parity_adapter PUBLIC nexus_app_merge nexus_app_broker)
+    target_compile_definitions(nexus_merge_parity_adapter PRIVATE NEXUS_V2_MERGE_PARITY_ADAPTER=1)
+    target_compile_options(nexus_merge_parity_adapter PRIVATE ${app_merge_warnings})
+endif()
+
 if(APP_MERGE_MODELS)
     enable_testing()
     add_subdirectory(models)

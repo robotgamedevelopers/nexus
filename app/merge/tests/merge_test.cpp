@@ -290,6 +290,8 @@ struct FakeHost : merge::Host {
     bool refusePass = false;
     bool archivedBusy = false;                          // a session archived while at work (must never happen)
 
+    SessionId primary = 0;
+    bool is_primary(SessionId id) override { return id != 0 && id == primary; }
     std::vector<SessionId> live_sessions(const std::string& ai) override {
         std::vector<SessionId> out;
         for (auto& [id, x] : s)
@@ -534,6 +536,14 @@ void coordinator_refuses_without_changing_anything() {
     CHECK(c.start("rowan", a, false).ok);
     const SessionId b = h.add("rowan", "opus", "high");
     CHECK(!c.start("rowan", b, false).ok && has(h.said[b], "already under way"));
+    // The primary conversation is one session: nothing to merge, nothing changed.
+    store::MemFs fs2;
+    auto st2 = openStore(fs2);
+    FakeHost h2;
+    h2.primary = h2.add("rowan", "opus", "high");
+    merge::Coordinator c2(*st2, h2, kRankings);
+    CHECK(!c2.start("rowan", h2.primary, false).ok);
+    CHECK(has(h2.said[h2.primary], "The primary conversation is one session: there is nothing to merge.") && h2.events.empty());
 }
 
 // /close all: the same machine with no pass; the typed tab's model and effort; a busy session stopped first.
