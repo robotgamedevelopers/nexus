@@ -198,7 +198,11 @@ std::string replace_math_spans(std::string_view in) {
                     const bool followed_by_digit =
                         !dbl && (close + 1 < in.size()) && (in[close + 1] >= '0' && in[close + 1] <= '9');
                     if (!looks_currency && !followed_by_digit && body.back() != ' ') {
-                        out += render_math_unicode(body);
+                        // v1 #1206 parity: a span nothing converts (unknown command, plain $x$)
+                        // keeps its dollars, exactly as written.
+                        const std::string rendered = render_math_unicode(body);
+                        if (rendered == trim_copy(body)) out.append(in.substr(i, close + dlen - i));
+                        else out += rendered;
                         i = close + dlen;
                         continue;
                     }
@@ -475,6 +479,7 @@ std::string render_math_unicode(std::string_view latex_source) {
     };
     static constexpr Sub subs[] = {
         {"\\leftrightarrow", "↔"}, {"\\Rightarrow", "⇒"}, {"\\rightarrow", "→"}, {"\\leftarrow", "←"},
+        {"\\leq", "≤"},            {"\\geq", "≥"},         {"\\neq", "≠"},         {"\\gets", "←"},
         {"\\to", "→"},             {"\\le", "≤"},         {"\\ge", "≥"},         {"\\ne", "≠"},
         {"\\approx", "≈"},         {"\\equiv", "≡"},      {"\\times", "×"},      {"\\cdot", "·"},
         {"\\pm", "±"},             {"\\div", "÷"},        {"\\infty", "∞"},      {"\\alpha", "α"},
@@ -558,7 +563,7 @@ std::vector<TranscriptBlock> parse_transcript_markdown(std::uint64_t entry_id,
                 b.image_blob_id = path;
                 b.rendered_text = alt.empty() ? path : (alt + " (" + path + ")");
                 blocks.push_back(std::move(b));
-            } else if (trimmed.size() >= 4 && trimmed.rfind("$$", 0) == 0 &&
+            } else if (!from_person && trimmed.size() >= 4 && trimmed.rfind("$$", 0) == 0 &&
                        trimmed.substr(trimmed.size() - 2) == "$$") {
                 TranscriptBlock b;
                 b.entry_id = entry_id;
@@ -576,20 +581,24 @@ std::vector<TranscriptBlock> parse_transcript_markdown(std::uint64_t entry_id,
                 b.from_person = from_person;
                 b.queued_or_held = queued_or_held;
                 b.raw_markdown = std::string(line);
+                const auto draw_text = [&](const std::string& raw) {
+                    // A person's bubble draws what was typed (v1 #1206): no math conversion.
+                    return from_person ? raw : replace_math_spans(raw);
+                };
                 if (trimmed[0] == '#') {
                     b.kind = TranscriptBlockKind::Heading;
                     std::size_t h = 0;
                     while (h < trimmed.size() && trimmed[h] == '#') ++h;
-                    b.rendered_text = replace_math_spans(trim_copy(std::string_view(trimmed).substr(h)));
+                    b.rendered_text = draw_text(trim_copy(std::string_view(trimmed).substr(h)));
                 } else if (trimmed[0] == '>') {
                     b.kind = TranscriptBlockKind::Quote;
-                    b.rendered_text = replace_math_spans(trim_copy(std::string_view(trimmed).substr(1)));
+                    b.rendered_text = draw_text(trim_copy(std::string_view(trimmed).substr(1)));
                 } else if (trimmed.rfind("- ", 0) == 0 || trimmed.rfind("* ", 0) == 0) {
                     b.kind = TranscriptBlockKind::ListItem;
-                    b.rendered_text = replace_math_spans(trim_copy(std::string_view(trimmed).substr(2)));
+                    b.rendered_text = draw_text(trim_copy(std::string_view(trimmed).substr(2)));
                 } else {
                     b.kind = TranscriptBlockKind::Paragraph;
-                    b.rendered_text = replace_math_spans(trimmed);
+                    b.rendered_text = draw_text(trimmed);
                 }
                 blocks.push_back(std::move(b));
             }
@@ -1520,7 +1529,7 @@ bool KnightRiderBar::on_nudge(bool has_queued_prompts) noexcept {
 }
 
 void KnightRiderBar::tick(double dt_sec, const AnimationPolicy& anim) {
-    if (dt_sec < 0.0) dt_sec = 0.0;
+    if (!std::isfinite(dt_sec) || dt_sec < 0.0) dt_sec = 0.0;
     const bool blue_pulse = (state_.look == sync::CursorLook::Pulse);
     const std::uint32_t count = std::max<std::uint32_t>(1, state_.lamp_count);
     state_.lamp_levels.assign(count, 0.0f);
