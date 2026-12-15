@@ -56,6 +56,8 @@ void test('Claude is shown the argument on every lever with no maximum', async (
             // Number.MAX_SAFE_INTEGER (about 285 million years in seconds), which is no ceiling.
             assert.ok(arg.maximum === undefined || arg.maximum >= Number.MAX_SAFE_INTEGER, `${tool.listing}: ${key} has a ceiling of ${String(arg.maximum)}`);
             assert.match(arg.description ?? '', /no upper limit/u, key);
+            if (['nexus_fleet', 'nexus_sandbox', 'nexus_go_cache_clean'].includes(key))
+                assert.ok(arg.description?.includes(`default ${servedLever(key).default}`), key);
         }
     }
 });
