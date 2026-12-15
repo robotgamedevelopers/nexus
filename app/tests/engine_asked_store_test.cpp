@@ -14,7 +14,7 @@ using nexus::app::engine::A2AskedStore;
 
 namespace {
 
-constexpr std::uint64_t kT0 = 1795996800000ULL;   // 2026-12-01 00:00 UTC
+constexpr std::uint64_t kT0 = 1796083200000ULL;   // 2026-12-01 00:00 UTC
 
 bool contains(const std::string& s, const std::string& part) { return s.find(part) != std::string::npos; }
 

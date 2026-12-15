@@ -16,7 +16,7 @@ namespace {
 using namespace nexus::app::broker;
 using namespace nexus::app::broker::asked;
 
-constexpr std::uint64_t kT0 = 1795996800000ULL;   // 2026-12-01 00:00 UTC
+constexpr std::uint64_t kT0 = 1796083200000ULL;   // 2026-12-01 00:00 UTC
 constexpr std::uint64_t kDay = kDayMs;
 
 bool contains(const std::string& s, const std::string& part) { return s.find(part) != std::string::npos; }
@@ -95,6 +95,7 @@ void test_rounds() {
     CHECK(contains(owed[0].body, "Done since the last round") && contains(owed[0].body, "- A thing") &&
           !contains(owed[0].body, "B thing"));
     CHECK(contains(owed[0].body, "You have 2 rough edges open"));
+    CHECK(next.delivered(owed[0], kT0 + 14 * kDay, nullptr));
     CHECK(contains(next.show("ada").receipt, "Your answer last round (" + round + ")"));
     std::string report;
     CHECK(next.owner_report("", &report) && contains(report, round + "  ") && contains(report, "answered 1"));
@@ -130,18 +131,23 @@ void test_rounds() {
     (void)fine.pass(kT0 + kDay, 7, {"ada"});
     CHECK(fine.rounds().empty());
 
-    // Two rounds the same day are told apart.
+    // A daily schedule: one round a day, named by its UTC day.
     MemoryAskedStore twice;
     AskedRounds t(twice, build("b"));
     CHECK(t.load(nullptr));
     (void)t.pass(kT0, 1, {});
     (void)t.pass(kT0 + kDay, 1, {});
-    CHECK(t.rounds().back().id == "2026-12-02");
+    CHECK(t.rounds().size() == 1 && t.rounds().back().id == "2026-12-02");
+    (void)t.pass(kT0 + kDay + 1, 1, {});
+    CHECK(t.rounds().size() == 1);
     // A round whose append is refused is not opened (all its records or none).
     twice.fail_next = 1;
     const std::size_t kept = twice.records.size();
     (void)t.pass(kT0 + 2 * kDay, 1, {});
-    CHECK(t.rounds().size() == 2 && twice.records.size() == kept && !t.trouble().empty());
+    CHECK(t.rounds().size() == 1 && twice.records.size() == kept && !t.trouble().empty());
+    // The next pass, the store well again, opens it.
+    (void)t.pass(kT0 + 2 * kDay + 1, 1, {});
+    CHECK(t.rounds().size() == 2 && t.rounds().back().id == "2026-12-03");
 }
 
 // v1 house_test plain(): asking is off unless the owner turns it on.
