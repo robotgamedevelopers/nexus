@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <filesystem>
 #include <fstream>
 #include <set>
 #include <sstream>
@@ -37,23 +38,33 @@ void host_invoke_trampoline(
     size_t cap_len,
     const char* args_json_ptr,
     size_t args_json_len,
-    NexusViewsRespBuf* resp) {
-    if (!host_ctx) {
-        const char msg[] = "null CapabilityHost context";
+    NexusViewsRespBuf* resp) noexcept {
+    try {
+        if (!host_ctx) {
+            const char msg[] = "null CapabilityHost context";
+            nexus_views_resp_set(resp, msg, sizeof(msg) - 1, 0);
+            return;
+        }
+        auto* host = static_cast<CapabilityHost*>(host_ctx);
+        std::string cap = (cap_ptr && cap_len > 0) ? std::string(cap_ptr, cap_len) : std::string();
+        std::string args =
+            (args_json_ptr && args_json_len > 0) ? std::string(args_json_ptr, args_json_len) : std::string();
+        std::string out;
+        bool ok = host->dispatch(cap, args, out);
+        nexus_views_resp_set(resp, out.data(), out.size(), ok ? 1 : 0);
+    } catch (...) {
+        const char msg[] = "CapabilityHost::dispatch threw an exception";
         nexus_views_resp_set(resp, msg, sizeof(msg) - 1, 0);
-        return;
     }
-    auto* host = static_cast<CapabilityHost*>(host_ctx);
-    std::string cap(cap_ptr ? cap_ptr : "", cap_len);
-    std::string args(args_json_ptr ? args_json_ptr : "", args_json_len);
-    std::string out;
-    bool ok = host->dispatch(cap, args, out);
-    nexus_views_resp_set(resp, out.data(), out.size(), ok ? 1 : 0);
 }
 
-void test_reset_trampoline(void* host_ctx) {
-    if (host_ctx) {
-        static_cast<CapabilityHost*>(host_ctx)->reset_dry_run_state();
+void test_reset_trampoline(void* host_ctx) noexcept {
+    try {
+        if (host_ctx) {
+            static_cast<CapabilityHost*>(host_ctx)->reset_dry_run_state();
+        }
+    } catch (...) {
+        // Never allow C++ exceptions to unwind across extern "C" into Rust.
     }
 }
 
@@ -77,31 +88,107 @@ std::string get_str(const detail::JsonObject& obj, const char* key, const std::s
     return def;
 }
 
-bool read_file_bytes(const std::string& path, std::string& out, std::string& err) {
-    std::ifstream in(path, std::ios::in | std::ios::binary);
-    if (!in.is_open()) {
-        err = "unable to open file: " + path;
+constexpr size_t kMaxModuleFileBytes = 4u * 1024u * 1024u;
+
+bool is_safe_rel_module_path(const std::string& rel, std::string& err) {
+    if (rel.empty()) {
+        err = "empty module path";
         return false;
     }
-    std::ostringstream ss;
-    ss << in.rdbuf();
-    if (in.bad()) {
-        err = "I/O failure reading file: " + path;
+    if (rel.find('\0') != std::string::npos) {
+        err = "module path contains NUL byte";
         return false;
     }
-    out = ss.str();
+    if (rel[0] == '/' || rel[0] == '\\') {
+        err = "absolute module path forbidden: " + rel;
+        return false;
+    }
+    if (rel.size() >= 2 && rel[1] == ':') {
+        err = "drive-qualified module path forbidden: " + rel;
+        return false;
+    }
+    std::filesystem::path p(rel);
+    if (p.is_absolute()) {
+        err = "absolute module path forbidden: " + rel;
+        return false;
+    }
+    for (const auto& part : p) {
+        if (part == "..") {
+            err = "path traversal forbidden in module path: " + rel;
+            return false;
+        }
+    }
     return true;
 }
 
-std::string join_rel(const std::string& root, const std::string& rel) {
-    if (root.empty()) {
-        return rel;
+bool read_confined_file_bytes(
+    const std::string& repo_root,
+    const std::string& rel,
+    std::string& out,
+    std::string& err) {
+    if (!is_safe_rel_module_path(rel, err)) {
+        return false;
     }
-    char last = root.back();
-    if (last == '/' || last == '\\') {
-        return root + rel;
+    std::error_code ec;
+    std::filesystem::path canon_root = std::filesystem::canonical(std::filesystem::path(repo_root), ec);
+    if (ec) {
+        err = "unable to resolve repo root '" + repo_root + "': " + ec.message();
+        return false;
     }
-    return root + "/" + rel;
+    std::filesystem::path candidate = canon_root / std::filesystem::path(rel);
+    std::filesystem::path canon_target = std::filesystem::canonical(candidate, ec);
+    if (ec) {
+        err = "unable to resolve module file '" + rel + "': " + ec.message();
+        return false;
+    }
+    // Verify canonical target is strictly inside canonical repo_root (blocks symlink escapes).
+    auto root_it = canon_root.begin();
+    auto tgt_it = canon_target.begin();
+    for (; root_it != canon_root.end(); ++root_it, ++tgt_it) {
+        if (tgt_it == canon_target.end() || *root_it != *tgt_it) {
+            err = "module path escapes repo root (symlink traversal refused): " + rel;
+            return false;
+        }
+    }
+    if (tgt_it == canon_target.end()) {
+        err = "module path resolves to repo root directory: " + rel;
+        return false;
+    }
+    if (!std::filesystem::is_regular_file(canon_target, ec) || ec) {
+        err = "module path is not a regular file: " + rel;
+        return false;
+    }
+    uintmax_t fsize = std::filesystem::file_size(canon_target, ec);
+    if (ec) {
+        err = "unable to stat module file '" + rel + "': " + ec.message();
+        return false;
+    }
+    if (fsize > kMaxModuleFileBytes) {
+        err = "module file exceeds 4 MiB limit: " + rel;
+        return false;
+    }
+    std::ifstream in(canon_target, std::ios::in | std::ios::binary);
+    if (!in.is_open()) {
+        err = "unable to open file: " + rel;
+        return false;
+    }
+    out.clear();
+    out.reserve(static_cast<size_t>(fsize));
+    char chunk[16384];
+    while (in.read(chunk, sizeof(chunk)) || in.gcount() > 0) {
+        size_t got = static_cast<size_t>(in.gcount());
+        if (out.size() + got > kMaxModuleFileBytes) {
+            err = "module file grew past 4 MiB limit while reading: " + rel;
+            return false;
+        }
+        out.append(chunk, got);
+        if (in.eof()) break;
+    }
+    if (in.bad()) {
+        err = "I/O failure reading file: " + rel;
+        return false;
+    }
+    return true;
 }
 
 uint64_t fnv1a_update(uint64_t h, const std::string& data) {
@@ -658,6 +745,14 @@ std::vector<std::string> ViewsHost::default_module_paths(
 CompileReport ViewsHost::load_from_sources(
     const std::vector<ModuleSource>& modules, EvalLimits limits, bool run_surface_smoke) {
     std::lock_guard<std::mutex> write_lock(write_mu_);
+    return load_from_sources_locked(modules, limits, run_surface_smoke, nullptr);
+}
+
+CompileReport ViewsHost::load_from_sources_locked(
+    const std::vector<ModuleSource>& modules,
+    EvalLimits limits,
+    bool run_surface_smoke,
+    const std::string* new_digest) {
     CompileReport report;
     auto t0 = std::chrono::steady_clock::now();
 
@@ -856,6 +951,9 @@ CompileReport ViewsHost::load_from_sources(
     next_snap->ui_layer = ui_layer_;
     live_ = next_snap;
     last_error_.clear();
+    if (new_digest) {
+        last_digest_ = *new_digest;
+    }
 
     // Retain ephemeral state for surviving keys and prune keys absent in the updated bundle.
     if (!collected_keys.empty()) {
@@ -883,13 +981,14 @@ CompileReport ViewsHost::load_from_directory(
     bool include_sprint,
     const std::vector<std::string>& extra_rel_paths,
     EvalLimits limits) {
+    std::lock_guard<std::mutex> write_lock(write_mu_);
     auto rels = default_module_paths(include_sprint, extra_rel_paths);
     std::vector<ModuleSource> mods;
     mods.reserve(rels.size());
     for (const auto& rel : rels) {
         std::string bytes;
         std::string rerr;
-        if (!read_file_bytes(join_rel(repo_root, rel), bytes, rerr)) {
+        if (!read_confined_file_bytes(repo_root, rel, bytes, rerr)) {
             std::lock_guard<std::mutex> lock(mu_);
             ++rejected_reloads_;
             last_error_ = rerr;
@@ -901,12 +1000,7 @@ CompileReport ViewsHost::load_from_directory(
         mods.push_back(ModuleSource{rel, std::move(bytes)});
     }
     std::string digest = compute_modules_digest(mods);
-    CompileReport rep = load_from_sources(mods, limits, true);
-    if (rep.ok) {
-        std::lock_guard<std::mutex> lock(mu_);
-        last_digest_ = digest;
-    }
-    return rep;
+    return load_from_sources_locked(mods, limits, true, &digest);
 }
 
 CompileReport ViewsHost::reload_if_changed(
@@ -915,6 +1009,7 @@ CompileReport ViewsHost::reload_if_changed(
     bool* did_reload,
     const std::vector<std::string>& extra_rel_paths,
     EvalLimits limits) {
+    std::lock_guard<std::mutex> write_lock(write_mu_);
     if (did_reload) {
         *did_reload = false;
     }
@@ -924,7 +1019,7 @@ CompileReport ViewsHost::reload_if_changed(
     for (const auto& rel : rels) {
         std::string bytes;
         std::string rerr;
-        if (!read_file_bytes(join_rel(repo_root, rel), bytes, rerr)) {
+        if (!read_confined_file_bytes(repo_root, rel, bytes, rerr)) {
             std::lock_guard<std::mutex> lock(mu_);
             ++rejected_reloads_;
             last_error_ = rerr;
@@ -951,12 +1046,7 @@ CompileReport ViewsHost::reload_if_changed(
     if (did_reload) {
         *did_reload = true;
     }
-    CompileReport rep = load_from_sources(mods, limits, true);
-    if (rep.ok) {
-        std::lock_guard<std::mutex> lock(mu_);
-        last_digest_ = digest;
-    }
-    return rep;
+    return load_from_sources_locked(mods, limits, true, &digest);
 }
 
 std::shared_ptr<const LiveSnapshot> ViewsHost::snapshot() const {

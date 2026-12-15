@@ -97,6 +97,11 @@ public:
         std::string& out_result,
         std::string& out_error,
         FleetLimits lim = FleetLimits{}) const {
+        if (!raw_) {
+            out_result.clear();
+            out_error = "no bundle loaded";
+            return false;
+        }
         SinkCtx ctx{&out_result, &out_error, false};
         nexus_fleet_call_slice(
             raw_,
@@ -138,22 +143,26 @@ private:
         bool ok = false;
     };
 
-    static void on_slice(void* raw_ctx, int32_t ok, const char* ptr, size_t len) {
+    static void on_slice(void* raw_ctx, int32_t ok, const char* ptr, size_t len) noexcept {
         auto* ctx = static_cast<SinkCtx*>(raw_ctx);
         if (!ctx) return;
-        ctx->ok = (ok != 0);
-        if (ok != 0) {
-            if (ctx->result) {
-                if (ptr && len > 0u) ctx->result->assign(ptr, len);
-                else ctx->result->clear();
+        try {
+            ctx->ok = (ok != 0);
+            if (ok != 0) {
+                if (ctx->result) {
+                    if (ptr && len > 0u) ctx->result->assign(ptr, len);
+                    else ctx->result->clear();
+                }
+                if (ctx->error) ctx->error->clear();
+            } else {
+                if (ctx->result) ctx->result->clear();
+                if (ctx->error) {
+                    if (ptr && len > 0u) ctx->error->assign(ptr, len);
+                    else ctx->error->assign("Fleet Starlark call failed");
+                }
             }
-            if (ctx->error) ctx->error->clear();
-        } else {
-            if (ctx->result) ctx->result->clear();
-            if (ctx->error) {
-                if (ptr && len > 0u) ctx->error->assign(ptr, len);
-                else ctx->error->assign("Fleet Starlark call failed");
-            }
+        } catch (...) {
+            ctx->ok = false;
         }
     }
 
