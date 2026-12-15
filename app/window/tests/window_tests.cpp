@@ -409,7 +409,7 @@ void test_viewport_soft_break_joins_desktop_port() {
     SessionTranscript tx;
     HideModeConfig filter;
     SessionTranscript live;
-    live.append_streaming_ai(1, "one\ntw");
+    live.append_streaming_ai(1, "one  \n  tw");
     (void)live.viewport(filter, 480, 160);
     CHECK(live.viewport_line(0) == "one tw");
     live.append_streaming_ai(1, "o\n> a\n> b");
@@ -1694,6 +1694,16 @@ static bool mock_refuse(std::string_view) { return false; }
 static void test_logical_selection() {
     SessionTranscript direct;
     HideModeConfig hide;
+    SessionTranscript list;
+    list.append_streaming_ai(1, "abc\r\n1");
+    (void)list.viewport(hide, 480, 256);
+    CHECK(list.begin_viewport_selection(0, 32));
+    list.extend_viewport_selection(0, 40);
+    CHECK(list.copy_viewport_selection().plain_text == "1");
+    list.append_streaming_ai(1, ". item");
+    (void)list.viewport(hide, 480, 256);
+    CHECK(list.viewport_line(1) == "1. item");
+    CHECK(list.copy_viewport_selection().plain_text == "1");
     direct.append_person_message("abcdef\n42");
     direct.append_tool_line("hidden");
     direct.begin_ai_turn(90);

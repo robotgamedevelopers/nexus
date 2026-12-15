@@ -1365,6 +1365,11 @@ void SessionTranscript::index_lines(std::size_t entry_index, std::string_view te
 
         const bool joinable = markdown && !fence && state.length == 0 && !content.empty() &&
             (kind == TranscriptBlockKind::Paragraph || kind == TranscriptBlockKind::Quote);
+        if (joinable && (newline != std::string_view::npos || scan.join_cells)) {
+            const auto first = line.find_first_not_of(" \t\r");
+            if (first != std::string_view::npos)
+                line = line.substr(first, line.find_last_not_of(" \t\r") - first + 1);
+        }
         const bool join = scan.join_cells && joinable && viewport_lines_.back().kind == kind;
         if (scan.join_cells && !join) {
             if (scan.join_crlf) viewport_text_ += '\r';
@@ -1467,6 +1472,14 @@ TranscriptViewport SessionTranscript::viewport(const HideModeConfig& cfg, float 
             std::floor(static_cast<double>(scroll_y_) / kViewportLineHeight)));
         anchor = viewport_lines_[old_line];
     }
+    // A growing number can become a list marker. Its preceding soft space
+    // then becomes a two-byte CRLF, shifting selection offsets in that tail.
+    const auto old_stream = viewport_projections_.empty() ? 0 : viewport_projections_.size() - 1;
+    const auto boundary = stream_tail_.projection.size;
+    const bool track_break = viewport_selection_ && indexed_stream_size_ != 0 &&
+        stream_tail_.join_cells && stream_tail_.join_crlf &&
+        stream_tail_.projected_bytes < viewport_text_.size() &&
+        viewport_text_[stream_tail_.projected_bytes] == ' ';
     if (reset) {
         viewport_config_ = cfg;
         viewport_columns_ = columns;
@@ -1508,6 +1521,13 @@ TranscriptViewport SessionTranscript::viewport(const HideModeConfig& cfg, float 
         stream_index_dirty_ = false;
         if (!streaming_text_.empty()) {
             index_lines(entries_.size(), streaming_text_, columns, true, stream_start, &stream_tail_);
+        }
+        if (track_break && old_stream < viewport_projections_.size() &&
+            viewport_entry_text(old_stream).size() >= boundary + 2 &&
+            viewport_entry_text(old_stream).substr(boundary, 2) == "\r\n") {
+            for (auto* point : {&viewport_selection_->first, &viewport_selection_->second}) {
+                if (point->first == old_stream && point->second > boundary) ++point->second;
+            }
         }
     }
     indexed_open_turn_ = open_turn;

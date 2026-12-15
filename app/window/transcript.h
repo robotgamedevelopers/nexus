@@ -436,7 +436,7 @@ private:
     // move when the text reflows without moving either selection endpoint.
     using SelectionPoint = std::pair<std::size_t, std::size_t>;
     std::optional<SelectionPoint> viewport_selection_point(std::size_t line, float x) const noexcept;
-    std::optional<std::pair<SelectionPoint, SelectionPoint>> viewport_selection_;
+    mutable std::optional<std::pair<SelectionPoint, SelectionPoint>> viewport_selection_;
 
     struct IndexedLine {
         std::size_t entry_index;
