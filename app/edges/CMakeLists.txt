@@ -106,6 +106,13 @@ if(NEXUS_APP_EDGES_TESTS OR NEXUS_APP_EDGES_MODELS)
     target_compile_options(app_edges_fuzz_smoke PRIVATE ${edges_warnings})
     add_test(NAME app_edges_fuzz_smoke COMMAND app_edges_fuzz_smoke)
     set_tests_properties(app_edges_fuzz_smoke PROPERTIES TIMEOUT 60)
+
+    add_executable(app_edges_adversarial_test tests/edges_adversarial_test.cpp)
+    target_link_libraries(app_edges_adversarial_test PRIVATE nexus_app_edges)
+    target_include_directories(app_edges_adversarial_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../../core/tests")
+    target_compile_options(app_edges_adversarial_test PRIVATE ${edges_warnings})
+    add_test(NAME app_edges_adversarial_test COMMAND app_edges_adversarial_test)
+    set_tests_properties(app_edges_adversarial_test PROPERTIES TIMEOUT 60)
 endif()
 
 if(NEXUS_APP_EDGES_FUZZ)

@@ -107,7 +107,10 @@ Status BenchWorker::run_deal(const WorkDealRequest& req, WorkDealResult& out) {
 
     // 4. Acquire A6 ReservePool slots before spawning any work.
     const std::int64_t deadline = req.deadline_seconds > 0 ? req.deadline_seconds : cfg_.default_deadline_seconds;
-    int minutes = static_cast<int>((deadline + 59) / 60);
+    const std::int64_t max_reserve_secs = static_cast<std::int64_t>(jobs::kMaxReserveMinutes) * 60;
+    const std::int64_t clamped_deadline =
+        deadline <= 0 ? 0 : (deadline > max_reserve_secs ? max_reserve_secs : deadline);
+    int minutes = static_cast<int>((clamped_deadline + 59) / 60);
     if (minutes < jobs::kMinReserveMinutes) minutes = jobs::kMinReserveMinutes;
     if (minutes > jobs::kMaxReserveMinutes) minutes = jobs::kMaxReserveMinutes;
 

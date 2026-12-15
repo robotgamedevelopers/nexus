@@ -225,6 +225,9 @@ Status build_pq_ssh_options(const PqSshPolicy& policy, const std::string& identi
     out_opts.push_back("BatchMode=yes");
     out_opts.push_back(std::string("StrictHostKeyChecking=") + (policy.strict_host_key_checking ? "yes" : "no"));
     if (!policy.user_known_hosts_file.empty()) {
+        if (!is_absolute_executable_path(policy.user_known_hosts_file)) {
+            return Status{Code::invalid, 0, "pq-ssh: UserKnownHostsFile must be a clean absolute path"};
+        }
         out_opts.push_back("UserKnownHostsFile=" + policy.user_known_hosts_file);
     }
     if (!identity_file.empty()) {
@@ -293,7 +296,11 @@ bool is_hex40(const std::string& s) {
 }
 
 bool is_absolute_executable_path(const std::string& path) {
-    if (path.empty() || path.find('\0') != std::string::npos) return false;
+    if (path.empty()) return false;
+    for (char ch : path) {
+        const auto c = static_cast<unsigned char>(ch);
+        if (c < 0x20 || c == 0x7f) return false;
+    }
 #if defined(_WIN32)
     return path.size() >= 3 && std::isalpha(static_cast<unsigned char>(path[0])) && path[1] == ':' &&
            (path[2] == '/' || path[2] == '\\');

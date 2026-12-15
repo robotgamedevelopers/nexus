@@ -482,7 +482,12 @@ Status ForgeClient::ci_status(const CallerIdentity& caller, const RepoRef& repo,
         }
         if (const JsonVal* tc = cr_json.get("total_count"); tc != nullptr && tc->kind == JKind::num_v &&
                                                             std::isfinite(tc->num) && tc->num >= 0) {
-            total_count = static_cast<long long>(tc->num);
+            // 2^63 as double is exact and 1 above LLONG_MAX; saturate before cast to prevent float-cast-overflow UB.
+            if (tc->num >= 9223372036854775808.0) {
+                total_count = std::numeric_limits<long long>::max();
+            } else {
+                total_count = static_cast<long long>(tc->num);
+            }
         }
         for (const JsonVal& run : arr->arr) {
             CheckRunStatus chk;
