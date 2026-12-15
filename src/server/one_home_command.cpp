@@ -9,7 +9,6 @@
 #include <cerrno>
 #include <cstdio>
 #include <cstring>
-#include <fstream>
 
 #include "server/config_repo.h"
 #include "server/home.h"
@@ -55,6 +54,121 @@ bool writeWorking(const std::string& path, const std::string& text, std::string*
     }
     return true;
 }
+
+// Opens name under dir (a directory fd) without following a link at it: a directory when dir is true, else a regular
+// file for reading. -1, with why, when it is a link, not that kind, not this user's, a file with a second hard link
+// (O_NOFOLLOW stops a symbolic link only: a hard link the AI made to a file of this user's it cannot read would be
+// read here and its bytes copied into the AI's exclude), or cannot be opened; -2 when it is not there.
+int openOwn(int dir, const char* name, bool directory, const std::string& shown, std::string* why) {
+    const int flags = O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK | (directory ? O_DIRECTORY : 0);
+    const int fd = ::openat(dir, name, flags);
+    if (fd < 0) {
+        if (errno == ENOENT) return -2;
+        *why = shown + (errno == ELOOP || errno == ENOTDIR || errno == EMLINK
+                            ? " is a link or not a " + std::string(directory ? "directory" : "file") + ": refused, not followed"
+                            : ": " + std::string(std::strerror(errno)));
+        return -1;
+    }
+    struct stat st {};
+    const bool kind = ::fstat(fd, &st) == 0 && (directory ? S_ISDIR(st.st_mode) : S_ISREG(st.st_mode));
+    if (!kind || st.st_uid != ::geteuid() || (!directory && st.st_nlink != 1)) {
+        *why = shown + (!kind                         ? " is not a " + std::string(directory ? "directory" : "file") + ": refused"
+                        : st.st_uid != ::geteuid()    ? std::string(" is not this user's: refused")
+                                                      : " has " + std::to_string(st.st_nlink) +
+                                                            " hard links (a link to another file): refused, not read");
+        ::close(fd);
+        return -1;
+    }
+    return fd;
+}
+
+} // namespace
+
+bool addExcludeLine(const std::string& home, const std::string& line, std::string* why) {
+    struct Fds {
+        int home = -1, git = -1, info = -1, file = -1;
+        ~Fds() {
+            for (int fd : {home, git, info, file}) {
+                if (fd >= 0) ::close(fd);
+            }
+        }
+    } fd;
+    // The home itself is opened without following a link at it either: a home that is a link (to a checkout
+    // elsewhere) is refused, as each step below it is.
+    fd.home = ::open(home.c_str(), O_RDONLY | O_CLOEXEC | O_DIRECTORY | O_NOFOLLOW);
+    if (fd.home < 0) {
+        *why = errno == ELOOP || errno == ENOTDIR ? home + " is a link or not a directory: refused, not followed"
+                                                  : "cannot open " + home + ": " + std::strerror(errno);
+        return false;
+    }
+    fd.git = openOwn(fd.home, ".git", true, home + "/.git", why);
+    if (fd.git == -2) return true;  // not a checkout: nothing to keep out
+    if (fd.git < 0) return false;
+    const std::string infoShown = home + "/.git/info", shown = infoShown + "/exclude";
+    fd.info = openOwn(fd.git, "info", true, infoShown, why);
+    if (fd.info == -2) {
+        if (::mkdirat(fd.git, "info", 0755) != 0 && errno != EEXIST) {
+            *why = "cannot make " + infoShown + ": " + std::strerror(errno);
+            return false;
+        }
+        fd.info = openOwn(fd.git, "info", true, infoShown, why);
+    }
+    if (fd.info < 0) {
+        if (fd.info == -2) *why = infoShown + " went away while it was made";
+        return false;
+    }
+    std::string now;
+    mode_t mode = 0644;
+    fd.file = openOwn(fd.info, "exclude", false, shown, why);
+    if (fd.file == -1) return false;
+    if (fd.file >= 0) {
+        struct stat st {};
+        if (::fstat(fd.file, &st) != 0 || st.st_size > (1 << 20)) {
+            *why = shown + " is over 1 MiB or cannot be read: left as it is";
+            return false;
+        }
+        mode = st.st_mode & 0755;
+        char buf[8192];
+        for (;;) {
+            const ssize_t n = ::read(fd.file, buf, sizeof buf);
+            if (n < 0 && errno == EINTR) continue;
+            if (n < 0) {
+                *why = "cannot read " + shown + ": " + std::strerror(errno);
+                return false;
+            }
+            if (n == 0) break;
+            now.append(buf, static_cast<std::size_t>(n));
+        }
+    }
+    if (now.find("\n" + line + "\n") != std::string::npos || now.rfind(line + "\n", 0) == 0) return true;
+    const std::string text = now + (now.empty() || now.back() == '\n' ? "" : "\n") +
+                             "# nexus: the projects you work on (docs/one-home.md)\n" + line + "\n";
+    const std::string tmp = ".exclude.nexus-" + std::to_string(::getpid());
+    ::unlinkat(fd.info, tmp.c_str(), 0);  // a stale one of ours, or a link planted at the name: removed, never followed
+    const int out = ::openat(fd.info, tmp.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+    if (out < 0) {
+        *why = "cannot write " + infoShown + "/" + tmp + ": " + std::strerror(errno);
+        return false;
+    }
+    std::size_t done = 0;
+    bool ok = true;
+    while (ok && done < text.size()) {
+        const ssize_t n = ::write(out, text.data() + done, text.size() - done);
+        if (n < 0 && errno == EINTR) continue;
+        ok = n > 0;
+        if (ok) done += static_cast<std::size_t>(n);
+    }
+    ok = ok && ::fchmod(out, mode) == 0 && ::fsync(out) == 0;
+    ::close(out);
+    if (!ok || ::renameat(fd.info, tmp.c_str(), fd.info, "exclude") != 0) {
+        *why = "cannot write " + shown + ": " + std::strerror(errno);
+        ::unlinkat(fd.info, tmp.c_str(), 0);
+        return false;
+    }
+    return true;
+}
+
+namespace {
 
 int homeUsage() {
     std::fprintf(stderr,
@@ -146,15 +260,11 @@ int homeCommand(const Paths& paths, const std::vector<std::string>& args, const 
     for (; next < plan.makeDirs.size(); ++next) {
         if (const int e = makeDir(plan.makeDirs[next]); e != 0) return e;
     }
-    if (::access((plan.home + "/.git/info").c_str(), F_OK) == 0 || ::access((plan.home + "/.git").c_str(), F_OK) == 0) {
-        const std::string exclude = plan.home + "/.git/info/exclude";
-        ::mkdir((plan.home + "/.git/info").c_str(), 0755);
-        const std::string now = readSmallFile(exclude);
-        if (now.find("\n" + plan.exclude + "\n") == std::string::npos && now.rfind(plan.exclude + "\n", 0) != 0) {
-            std::ofstream out(exclude, std::ios::app);
-            out << (now.empty() || now.back() == '\n' ? "" : "\n") << "# nexus: the projects you work on (docs/one-home.md)\n"
-                << plan.exclude << "\n";
-        }
+    // A home that is a checkout keeps work/ out of the AI's repository. The AI can write its own .git, so a link there
+    // is refused, never followed: said, and make goes on (the line is only a convenience).
+    if (std::string why; !addExcludeLine(plan.home, plan.exclude, &why)) {
+        std::fprintf(stderr, "nexus-server: home: %s not added to %s/.git/info/exclude: %s\n", plan.exclude.c_str(),
+                     plan.home.c_str(), why.c_str());
     }
     std::string why;
     if (!writeWorking(repo.aisPath(), accounts::aisText(plan.after), &why)) return fail(why);
