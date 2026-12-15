@@ -365,7 +365,37 @@ void noMemory() {
     CHECK(!rd.ok && has(rd.errors, "the top-level \"memory\" is a string, not true or false"));
 }
 
+// A non-default link can still be chosen for a session. Claude maps both paths to the same project folder.
+void claudeProjectFolders() {
+    Registry r = sample();
+    r.ais[0].instances = {{"home", "studio", "/work/other"}, {"code", "Studio", "/work/a.b"}};
+    r.ais[1].instances = {{"main", "studio", "/work/a-b"}};
+    const auto errors = accounts::problems(r);
+    CHECK(errors.size() == 1 && has(errors, "Claude") && has(errors, "home") &&
+          has(errors, "ada") && has(errors, "bo") && has(errors, "/work/a.b") && has(errors, "/work/a-b"));
+
+    auto& other = r.ais[1].instances[0];
+    other.dir = "/work/a/b";
+    CHECK(has(accounts::problems(r), "Claude"));
+    other.dir = "/work/aé b";
+    CHECK(accounts::problems(r).empty());
+    other.dir = "/work/aéb";
+    CHECK(has(accounts::problems(r), "Claude"));
+    other.dir = "/work/a🌟b";  // Two JavaScript code units, so two dashes.
+    CHECK(accounts::problems(r).empty());
+    r.ais[0].instances[1].dir = "/work/a--b";
+    CHECK(has(accounts::problems(r), "Claude"));
+    other.machine = "laptop";
+    CHECK(accounts::problems(r).empty());
+    other.machine = "studio";
+    r.ais[0].accounts = {"work", "cx"};
+    CHECK(accounts::problems(r).empty());
+    r.ais[1].accounts.push_back("cx");
+    CHECK(accounts::problems(r).empty());
+}
+
 void instances() {
+    claudeProjectFolders();
     Registry r = sample();
     r.ais[0].instances = {{"studio", "studio", "/Volumes/nova/ai/rowan"}, {"rocketnet", "studio", "/work/rocketnet"},
                               {"laptop", "macbook.local", "/Users/me"}};
