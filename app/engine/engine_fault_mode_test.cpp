@@ -38,6 +38,8 @@ int main() {
     cfg.repo_root = NEXUS_TEST_REPO_ROOT;
     nexus::app::engine::UnifiedServerEngine eng(cfg);
     check(eng.open().ok(), "eng.open().ok()", __LINE__);
+    check(eng.grant_capability("rowan", "registry.machine.add").ok(),
+          "grant registry.machine.add", __LINE__);
 
     const std::string resp = eng.handle_rpc(
         "rowan",

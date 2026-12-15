@@ -21,6 +21,7 @@
 #include <memory>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <chrono>
 #include <thread>
 #include <utility>
@@ -363,6 +364,209 @@ window::KeyEvent to_window_key_event(const core::interface::Input& in) noexcept 
     return ev;
 }
 
+
+// Display name for the AI session: admin seat from nexus-config/ais.json, else the first AI.
+// A missing file yields no name. A present file that is not the ais.json shape yields no name.
+struct RosterScan {
+    std::string_view s;
+    std::size_t i = 0;
+    bool ok = true;
+
+    void skip() {
+        while (i < s.size() && std::isspace(static_cast<unsigned char>(s[i]))) ++i;
+    }
+    bool peek(char c) {
+        skip();
+        return i < s.size() && s[i] == c;
+    }
+    bool eat(char c) {
+        skip();
+        if (i < s.size() && s[i] == c) {
+            ++i;
+            return true;
+        }
+        ok = false;
+        return false;
+    }
+    bool literal(std::string_view w) {
+        skip();
+        if (s.substr(i, w.size()) != w) {
+            ok = false;
+            return false;
+        }
+        i += w.size();
+        return true;
+    }
+    std::string parse_string() {
+        if (!eat('"')) return {};
+        std::string out;
+        while (ok && i < s.size()) {
+            const char c = s[i++];
+            if (c == '"') return out;
+            if (c == '\\') {
+                if (i >= s.size()) {
+                    ok = false;
+                    return {};
+                }
+                const char e = s[i++];
+                if (e == '"' || e == '\\' || e == '/') out.push_back(e);
+                else if (e == 'n') out.push_back('\n');
+                else if (e == 't') out.push_back('\t');
+                else {
+                    ok = false;
+                    return {};
+                }
+            } else if (static_cast<unsigned char>(c) < 0x20) {
+                ok = false;
+                return {};
+            } else {
+                out.push_back(c);
+            }
+        }
+        ok = false;
+        return {};
+    }
+    void skip_value();
+    void skip_object() {
+        if (!eat('{')) return;
+        if (peek('}')) {
+            eat('}');
+            return;
+        }
+        while (ok) {
+            (void)parse_string();
+            if (!eat(':')) return;
+            skip_value();
+            if (peek('}')) {
+                eat('}');
+                return;
+            }
+            if (!eat(',')) return;
+        }
+    }
+    void skip_array() {
+        if (!eat('[')) return;
+        if (peek(']')) {
+            eat(']');
+            return;
+        }
+        while (ok) {
+            skip_value();
+            if (peek(']')) {
+                eat(']');
+                return;
+            }
+            if (!eat(',')) return;
+        }
+    }
+};
+
+void RosterScan::skip_value() {
+    skip();
+    if (!ok || i >= s.size()) {
+        ok = false;
+        return;
+    }
+    const char c = s[i];
+    if (c == '{') skip_object();
+    else if (c == '[') skip_array();
+    else if (c == '"') (void)parse_string();
+    else if (c == 't') literal("true");
+    else if (c == 'f') literal("false");
+    else if (c == 'n') literal("null");
+    else if (c == '-' || (c >= '0' && c <= '9')) {
+        if (c == '-') ++i;
+        while (i < s.size() && ((s[i] >= '0' && s[i] <= '9') || s[i] == '.' || s[i] == 'e' || s[i] == 'E' || s[i] == '+' || s[i] == '-')) ++i;
+    } else {
+        ok = false;
+    }
+}
+
+std::string roster_display_name(std::string_view text) {
+    RosterScan scan{text, 0, true};
+    if (!scan.eat('{')) return {};
+    std::vector<std::string> names;
+    std::vector<int> admin;
+    bool saw_list = false;
+    if (scan.peek('}')) return {};
+    while (scan.ok) {
+        const std::string key = scan.parse_string();
+        if (!scan.eat(':')) return {};
+        if ((key == "ais" || key == "friends") && !saw_list && scan.peek('[')) {
+            saw_list = true;
+            if (!scan.eat('[')) return {};
+            if (!scan.peek(']')) {
+                while (scan.ok) {
+                    if (!scan.peek('{')) return {};
+                    if (!scan.eat('{')) return {};
+                    std::string name;
+                    int mark = -1;
+                    if (!scan.peek('}')) {
+                        while (scan.ok) {
+                            const std::string field = scan.parse_string();
+                            if (!scan.eat(':')) return {};
+                            if (field == "name" && scan.peek('"')) name = scan.parse_string();
+                            else if (field == "admin" && (scan.peek('t') || scan.peek('f'))) {
+                                const bool is_true = scan.peek('t');
+                                scan.skip_value();
+                                mark = is_true ? 1 : 0;
+                            } else {
+                                scan.skip_value();
+                            }
+                            if (scan.peek('}')) break;
+                            if (!scan.eat(',')) return {};
+                        }
+                    }
+                    if (!scan.eat('}')) return {};
+                    if (name.empty() || name.find('/') != std::string::npos || name.find("..") != std::string::npos) return {};
+                    names.push_back(std::move(name));
+                    admin.push_back(mark);
+                    if (scan.peek(']')) break;
+                    if (!scan.eat(',')) return {};
+                }
+            }
+            if (!scan.eat(']')) return {};
+        } else {
+            scan.skip_value();
+        }
+        if (scan.peek('}')) break;
+        if (!scan.eat(',')) return {};
+    }
+    if (!scan.eat('}') || !scan.ok || !saw_list) return {};
+    scan.skip();
+    if (scan.i != scan.s.size()) return {};
+    bool any = false;
+    for (int m : admin) if (m == 1) any = true;
+    if (any) {
+        for (std::size_t n = 0; n < names.size(); ++n) if (admin[n] == 1) return names[n];
+    }
+    if (!names.empty() && admin[0] != 0) return names[0];
+    if (!names.empty()) return names[0];
+    return {};
+}
+
+std::string configured_session_name(const EffectiveConfig& cfg) {
+    std::vector<std::string> roots;
+    const std::string engine_state = env_or_empty("NEXUS_ENGINE_STATE_DIR");
+    if (!engine_state.empty()) roots.push_back(engine_state);
+    const std::string app_root = env_or_empty("NEXUS_APP_ROOT");
+    if (!app_root.empty()) {
+        std::filesystem::path root(app_root);
+        if (root.filename() == "core") roots.push_back(root.parent_path().string());
+        else roots.push_back(app_root);
+    }
+    if (!cfg.app_dir.empty()) roots.push_back(cfg.app_dir);
+    for (const std::string& root : roots) {
+        const std::filesystem::path ais = std::filesystem::path(root) / "nexus-config" / "ais.json";
+        std::error_code ec;
+        if (!std::filesystem::is_regular_file(ais, ec)) continue;
+        std::string text;
+        if (!read_text_file(ais, text)) return {};
+        return roster_display_name(text);
+    }
+    return {};
+}
+
 class BridgeWindowSession final : public app::runtime::AppHandler {
 public:
     BridgeWindowSession(
@@ -386,7 +590,10 @@ public:
             window::FormFactor::Desktop,
             static_cast<float>(width_px_) / scale_,
             static_cast<float>(height_px_) / scale_);
-        (void)shell_.open_ai_named_session(1u, 1001u, "Emma", cfg_.build_tag);
+        const std::string ai_name = configured_session_name(cfg_);
+        if (!ai_name.empty()) {
+            (void)shell_.open_ai_named_session(1u, 1001u, ai_name, cfg_.build_tag);
+        }
         handover_state_.hide_when_apps_open = {"com.blacktree.Quicksilver"};
         overlay_.set_hide_when_apps_open(handover_state_.hide_when_apps_open);
         load_starlark_bundle();

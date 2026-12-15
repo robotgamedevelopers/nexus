@@ -12,6 +12,7 @@
 #if !defined(_WIN32)
 #include <cerrno>
 #include <csignal>
+#include <pwd.h>
 #include <sys/stat.h>
 #include <thread>
 #include <unistd.h>
@@ -153,6 +154,177 @@ int main() {
     }
 
     fs::remove_all(root);
+
+    // Fresh roster: configured names register vault, bus, cursor, and wall seats. No personal-name fallback.
+    {
+        const fs::path roster_root = fs::temp_directory_path() / ("nexus-engine-roster-test-" + std::to_string(::getpid()));
+        fs::remove_all(roster_root);
+        const fs::path state = roster_root / "state";
+        fs::create_directories(state / "nexus-config");
+        const std::string accounts =
+            "{\"version\":3,\"owner\":\"pat\",\"accounts\":[{\"name\":\"pat-work\",\"provider\":\"claude\",\"billing\":\"subscription\"}]}";
+        const std::string ais =
+            "{\"version\":2,\"ais\":[{\"name\":\"pat-ai-1\",\"accounts\":[\"pat-work\"],\"default\":\"pat-work\",\"admin\":false},"
+            "{\"name\":\"pat-ai-2\",\"accounts\":[\"pat-work\"],\"admin\":true}]}";
+        {
+            std::ofstream out(state / "nexus-config" / "accounts.json", std::ios::binary);
+            out << accounts;
+        }
+        {
+            std::ofstream out(state / "nexus-config" / "ais.json", std::ios::binary);
+            out << ais;
+        }
+        nexus::app::bus::ManualClock clock(1'700'000'000'000ull);
+        nexus::app::engine::EngineConfig cfg;
+        cfg.state_dir = state.string();
+        cfg.clock_override = &clock;
+        nexus::app::engine::UnifiedServerEngine eng(cfg);
+        const auto opened = eng.open();
+        CHECK(opened.ok());
+        if (!opened.ok()) {
+            std::fprintf(stderr, "roster open failed: %s\n", opened.what.c_str());
+        } else {
+            CHECK(eng.transport_caller() == "pat");
+            CHECK(eng.roster_org().empty());
+            CHECK(eng.roster_owner() == "pat");
+            CHECK(eng.broker().directory().owner == "pat");
+            const auto* first = eng.vault().find_seat("pat-ai-1");
+            const auto* second = eng.vault().find_seat("pat-ai-2");
+            const auto* server = eng.vault().find_seat("server");
+            CHECK(first != nullptr && !first->is_admin && !first->is_server);
+            CHECK(second != nullptr && second->is_admin);
+            CHECK(server != nullptr && server->is_server && !server->is_admin);
+            const std::string who = eng.bus().who();
+            CHECK(who.find("pat-ai-1") != std::string::npos);
+            CHECK(who.find("pat-ai-2") != std::string::npos);
+            CHECK(who.find("emma") == std::string::npos);
+            CHECK(who.find("rowan") == std::string::npos);
+            CHECK(fs::is_directory(state / "work" / "pat-ai-1"));
+            CHECK(fs::is_directory(state / "work" / "pat-ai-2"));
+            CHECK(!fs::exists(state / "work" / "emma"));
+            CHECK(eng.active_wall_plan().resolved_cwd.find("pat-ai-2") != std::string::npos);
+            CHECK(eng.active_wall_plan().resolved_cwd.find("emma") == std::string::npos);
+            CHECK(eng.cursor_engine().record_for(1).has_value());
+            const std::string init = eng.handle_rpc(
+                "pat-ai-1", "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}");
+            CHECK(init.find("pat-ai-1") != std::string::npos);
+            CHECK(init.find("\"owner\":\"pat\"") != std::string::npos || init.find("pat") != std::string::npos);
+            CHECK(init.find("emma") == std::string::npos);
+            const std::string missing = eng.handle_rpc("", "{\"op\":\"bus.status\"}");
+            CHECK(missing.find("REFUSED: missing caller identity") != std::string::npos);
+            const std::string stranger = eng.handle_rpc("stranger-ai", "{\"op\":\"bus.status\"}");
+            CHECK(stranger.find("REFUSED: caller is not a configured seat") != std::string::npos);
+            const std::string no_to = eng.handle_rpc("pat-ai-1", "{\"op\":\"bus.send\",\"subject\":\"x\"}");
+            CHECK(no_to.find("REFUSED: missing recipient") != std::string::npos);
+            eng.close();
+        }
+
+        const fs::path marked = roster_root / "marked";
+        fs::create_directories(marked / "nexus-config");
+        {
+            std::ofstream out(marked / "nexus-config" / "accounts.json", std::ios::binary);
+            out << accounts;
+        }
+        {
+            std::ofstream out(marked / "nexus-config" / "ais.json", std::ios::binary);
+            out << "{\"version\":2,\"ais\":[{\"name\":\"pat-ai-1\",\"accounts\":[\"pat-work\"],\"admin\":false},"
+                << "{\"name\":\"pat-ai-2\",\"accounts\":[\"pat-work\"],\"admin\":true}]}";
+        }
+        nexus::app::engine::EngineConfig marked_cfg;
+        marked_cfg.state_dir = marked.string();
+        marked_cfg.clock_override = &clock;
+        nexus::app::engine::UnifiedServerEngine marked_eng(marked_cfg);
+        CHECK(marked_eng.open().ok());
+        CHECK(marked_eng.transport_caller() == "pat");
+        CHECK(marked_eng.roster_org().empty());
+        const auto* marked_first = marked_eng.vault().find_seat("pat-ai-1");
+        const auto* marked_second = marked_eng.vault().find_seat("pat-ai-2");
+        CHECK(marked_first != nullptr && !marked_first->is_admin);
+        CHECK(marked_second != nullptr && marked_second->is_admin);
+        marked_eng.close();
+
+        const fs::path corrupt = roster_root / "corrupt";
+        fs::create_directories(corrupt / "nexus-config");
+        {
+            std::ofstream out(corrupt / "nexus-config" / "accounts.json", std::ios::binary);
+            out << accounts;
+        }
+        {
+            std::ofstream out(corrupt / "nexus-config" / "ais.json", std::ios::binary);
+            out << "{";
+        }
+        nexus::app::engine::EngineConfig bad_cfg;
+        bad_cfg.state_dir = corrupt.string();
+        bad_cfg.clock_override = &clock;
+        nexus::app::engine::UnifiedServerEngine bad_eng(bad_cfg);
+        CHECK(!bad_eng.open().ok());
+
+        const fs::path noadmin = roster_root / "noadmin";
+        fs::create_directories(noadmin / "nexus-config");
+        {
+            std::ofstream out(noadmin / "nexus-config" / "accounts.json", std::ios::binary);
+            out << accounts;
+        }
+        {
+            std::ofstream out(noadmin / "nexus-config" / "ais.json", std::ios::binary);
+            out << R"({"version":2,"ais":[{"name":"pat-ai-1","accounts":["pat-work"],"admin":false}]})";
+        }
+        nexus::app::engine::EngineConfig noadmin_cfg;
+        noadmin_cfg.state_dir = noadmin.string();
+        noadmin_cfg.clock_override = &clock;
+        nexus::app::engine::UnifiedServerEngine noadmin_eng(noadmin_cfg);
+        const auto noadmin_opened = noadmin_eng.open();
+        CHECK(!noadmin_opened.ok());
+        CHECK(noadmin_opened.what.find("admin") != std::string::npos);
+
+        const fs::path emptyais = roster_root / "emptyais";
+        fs::create_directories(emptyais / "nexus-config");
+        {
+            std::ofstream out(emptyais / "nexus-config" / "accounts.json", std::ios::binary);
+            out << accounts;
+        }
+        {
+            std::ofstream out(emptyais / "nexus-config" / "ais.json", std::ios::binary);
+            out << R"({"version":2,"ais":[]})";
+        }
+        nexus::app::engine::EngineConfig empty_cfg;
+        empty_cfg.state_dir = emptyais.string();
+        empty_cfg.clock_override = &clock;
+        nexus::app::engine::UnifiedServerEngine empty_eng(empty_cfg);
+        const auto empty_opened = empty_eng.open();
+        CHECK(!empty_opened.ok());
+        CHECK(empty_opened.what.find("empty") != std::string::npos);
+
+        const fs::path osowner = roster_root / "osowner";
+        fs::create_directories(osowner / "nexus-config");
+        {
+            std::ofstream out(osowner / "nexus-config" / "accounts.json", std::ios::binary);
+            out << R"({"version":3,"accounts":[{"name":"pat-work","provider":"claude","billing":"subscription"}]})";
+        }
+        {
+            std::ofstream out(osowner / "nexus-config" / "ais.json", std::ios::binary);
+            out << R"({"version":2,"ais":[{"name":"pat-ai-1","accounts":["pat-work"],"admin":true}]})";
+        }
+        struct stat st {};
+        CHECK(::stat(osowner.c_str(), &st) == 0);
+        const passwd* pw = ::getpwuid(st.st_uid);
+        CHECK(pw != nullptr && pw->pw_name != nullptr && pw->pw_name[0] != '\0');
+        nexus::app::engine::EngineConfig os_cfg;
+        os_cfg.state_dir = osowner.string();
+        os_cfg.clock_override = &clock;
+        nexus::app::engine::UnifiedServerEngine os_eng(os_cfg);
+        const auto os_opened = os_eng.open();
+        CHECK(os_opened.ok());
+        if (os_opened.ok() && pw != nullptr && pw->pw_name != nullptr) {
+            CHECK(os_eng.transport_caller() == pw->pw_name);
+            CHECK(os_eng.roster_owner() == pw->pw_name);
+            CHECK(os_eng.transport_caller() != "pat-ai-1");
+            os_eng.close();
+        }
+
+        fs::remove_all(roster_root);
+    }
+
     std::printf("app_engine_bridge_test: %d checks, %d failed\n", g_checks, g_failed);
     return g_failed == 0 ? 0 : 1;
 #endif
