@@ -11,6 +11,7 @@ using nexus::core::window::WindowEvent;
 @implementation NexusCoreTextInputView {
     NSAttributedString* markedText_;
     NSRange markedSelection_;
+    NSRect textCaretFraction_;
     std::deque<WindowEvent> input_;
     bool interpreting_;
     bool compositionEvent_;
@@ -33,6 +34,7 @@ using nexus::core::window::WindowEvent;
     interpreting_ = true;
     [self interpretKeyEvents:@[event]];
     interpreting_ = false;
+    if (compositionEvent_ && key.key_sym == 0x1b && self.hasMarkedText) [self cancelComposition];
 
     // Preserve physical keys for ordinary text and editing commands, but keep
     // IME candidate actions (including Return and Escape) out of the app.
@@ -41,6 +43,14 @@ using nexus::core::window::WindowEvent;
         input_.insert(input_.begin() + queued, key);
     }
     return false;
+}
+
+- (void)queueInput:(const WindowEvent&)event { input_.push_back(event); }
+
+- (void)setTextCaretFraction:(NSRect)caret {
+    if (NSEqualRects(caret, textCaretFraction_)) return;
+    textCaretFraction_ = caret;
+    if (self.hasMarkedText) [self.inputContext invalidateCharacterCoordinates];
 }
 
 - (bool)popInput:(WindowEvent&)event {
@@ -71,6 +81,10 @@ using nexus::core::window::WindowEvent;
     if (discarding_) return;
 
     NSString* string = [value isKindOfClass:[NSAttributedString class]] ? [value string] : value;
+    [self queueText:string composing:false caret:0];
+}
+
+- (void)queueText:(NSString*)string composing:(bool)composing caret:(std::size_t)caret {
     NSData* utf8 = [string dataUsingEncoding:NSUTF8StringEncoding];
     const auto* bytes = static_cast<const unsigned char*>(utf8.bytes);
     for (std::size_t start = 0; start < utf8.length;) {
@@ -79,6 +93,11 @@ using nexus::core::window::WindowEvent;
         while (end < utf8.length && (bytes[end] & 0xc0) == 0x80) --end;
         WindowEvent text{};
         text.kind = InputKind::text;
+        text.composing = composing;
+        if (composing) {
+            text.key_code = static_cast<std::uint32_t>(start);
+            text.key_sym = static_cast<std::uint32_t>(caret);
+        }
         text.text_len = static_cast<std::uint8_t>(end - start);
         std::memcpy(text.text, bytes + start, text.text_len);
         input_.push_back(text);
@@ -98,19 +117,33 @@ using nexus::core::window::WindowEvent;
     (void)replacementRange;
     if (discarding_) return;
     if (interpreting_) compositionEvent_ = true;
-    markedText_ = [value isKindOfClass:[NSAttributedString class]]
+    NSAttributedString* next = [value isKindOfClass:[NSAttributedString class]]
         ? [value copy] : [[NSAttributedString alloc] initWithString:value];
-    if (markedText_.length == 0) {
+    if (next.length == 0) {
         [self unmarkText];
         return;
     }
+    markedText_ = next;
     const NSUInteger start = std::min(selectedRange.location, markedText_.length);
     markedSelection_ = NSMakeRange(start, std::min(selectedRange.length, markedText_.length - start));
+    NSString* string = markedText_.string;
+    NSUInteger caret = NSMaxRange(markedSelection_);
+    if (caret > 0 && caret < string.length) {
+        const unichar unit = [string characterAtIndex:caret];
+        if (CFStringIsSurrogateLowCharacter(unit)) --caret;
+    }
+    const auto byteCaret = [[string substringToIndex:caret] lengthOfBytesUsingEncoding:NSUTF8StringEncoding];
+    [self queueText:string composing:true caret:byteCaret];
 }
 
 - (void)unmarkText {
+    if (!self.hasMarkedText) return;
     markedText_ = nil;
     markedSelection_ = NSMakeRange(0, 0);
+    WindowEvent clear{};
+    clear.kind = InputKind::text;
+    clear.composing = true;
+    input_.push_back(clear);
 }
 
 - (BOOL)hasMarkedText { return markedText_.length != 0; }
@@ -126,12 +159,23 @@ using nexus::core::window::WindowEvent;
     return [markedText_ attributedSubstringFromRange:clipped];
 }
 
+- (NSRect)textCaretRect {
+    const NSRect bounds = self.bounds;
+    const NSRect fraction = textCaretFraction_;
+    NSRect anchor = NSMakeRect(NSMinX(bounds), NSMinY(bounds), 1.0, 16.0);
+    if (!NSIsEmptyRect(fraction)) {
+        const CGFloat y = self.isFlipped ? NSMinY(bounds) + NSMinY(fraction) * NSHeight(bounds)
+                                        : NSMaxY(bounds) - NSMaxY(fraction) * NSHeight(bounds);
+        anchor = NSMakeRect(NSMinX(bounds) + NSMinX(fraction) * NSWidth(bounds), y,
+                            NSWidth(fraction) * NSWidth(bounds), NSHeight(fraction) * NSHeight(bounds));
+    }
+    return anchor;
+}
+
 - (NSRect)firstRectForCharacterRange:(NSRange)range actualRange:(NSRangePointer)actualRange {
     (void)range;
     if (actualRange) *actualRange = self.selectedRange;
-    // The raster surface has no native text caret. Anchor at its lower edge.
-    const NSRect anchor = NSMakeRect(NSMinX(self.bounds), NSMinY(self.bounds), 1.0, 16.0);
-    return [self.window convertRectToScreen:[self convertRect:anchor toView:nil]];
+    return [self.window convertRectToScreen:[self convertRect:self.textCaretRect toView:nil]];
 }
 
 - (NSUInteger)characterIndexForPoint:(NSPoint)point {

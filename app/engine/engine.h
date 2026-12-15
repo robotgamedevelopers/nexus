@@ -41,6 +41,8 @@
 #include <utility>
 #include <vector>
 
+namespace nexus::core::window { struct TextCaret; }
+
 namespace nexus::app::engine {
 
 struct EngineConfig {
@@ -343,7 +345,8 @@ public:
         std::uint32_t width_px,
         std::uint32_t height_px,
         std::vector<std::uint8_t>& out_rgba,
-        float frame_scale = 0.0f);
+        float frame_scale = 0.0f,
+        core::window::TextCaret* text_caret = nullptr);
 
     [[nodiscard]] core::platform::Status save_handover(std::vector<std::uint8_t>& out) const;
     [[nodiscard]] core::platform::Status restore_handover(const std::vector<std::uint8_t>& data);

@@ -344,6 +344,19 @@ class AppleHost final : public BackendHost { public: BackendKind kind() const no
             layer_.contents = b->io_surface ? (__bridge id)b->io_surface : (__bridge id)img;
             if (img) CGImageRelease(img);
             [CATransaction commit];
+#if !TARGET_OS_IPHONE
+            const auto& caret = desc.text_caret;
+            NSRect fraction = NSZeroRect;
+            if (caret.width && caret.height && caret.x < desc.width_px && caret.y < desc.height_px &&
+                caret.width <= desc.width_px - caret.x && caret.height <= desc.height_px - caret.y) {
+                fraction = NSMakeRect(static_cast<CGFloat>(caret.x) / desc.width_px,
+                                      static_cast<CGFloat>(caret.y) / desc.height_px,
+                                      static_cast<CGFloat>(caret.width) / desc.width_px,
+                                      static_cast<CGFloat>(caret.height) / desc.height_px);
+            }
+            auto* input_view = static_cast<NexusSurfaceView*>(window_.contentView);
+            [input_view setTextCaretFraction:fraction];
+#endif
         }
         has_presented_ = true;
 #if !TARGET_OS_IPHONE
@@ -354,7 +367,12 @@ class AppleHost final : public BackendHost { public: BackendKind kind() const no
 
     void clear_surface() noexcept override {
         has_presented_ = false;
-        @autoreleasepool { [CATransaction begin]; [CATransaction setDisableActions:YES]; layer_.contents = nil; [CATransaction commit]; }
+        @autoreleasepool {
+#if !TARGET_OS_IPHONE
+            auto* input_view = static_cast<NexusSurfaceView*>(window_.contentView);
+            [input_view setTextCaretFraction:NSZeroRect];
+#endif
+            [CATransaction begin]; [CATransaction setDisableActions:YES]; layer_.contents = nil; [CATransaction commit]; }
     }
 
     Status poll_events(WindowEvent* out, std::size_t cap, std::size_t& out_count, WindowGeometry& in_out_geom) override {
@@ -388,28 +406,26 @@ class AppleHost final : public BackendHost { public: BackendKind kind() const no
                     if (key.length > 0) we.key_sym = [key characterAtIndex:0];
                     if (is_platform_rescue_chord(we, rescue_chord_, intercept_rescue_)) {
                         [input_view cancelComposition];
-                        out[out_count++] = we;
-                    } else if (handle_overlay_quit(ev, t)) {
-                        [input_view cancelComposition];
-                    } else if (is_plain_paste_shortcut(we.modifiers, we.key_sym)) {
+                        [input_view queueInput:we];
+                    } else if (!input_view.hasMarkedText && handle_overlay_quit(ev, t)) {
+                    } else if (!input_view.hasMarkedText && is_plain_paste_shortcut(we.modifiers, we.key_sym)) {
                         if (t == NSEventTypeKeyDown && !we.repeated) {
                             [input_view cancelComposition];
                             NSString* value = [NSPasteboard.generalPasteboard stringForType:NSPasteboardTypeString];
                             WindowEvent paste = make_paste_event(value);
                             if (!paste.paste_text.empty()) out[out_count++] = std::move(paste);
                         }
-                    } else if (clipboard_command(we.modifiers, we.key_sym) != ClipboardCommand::none) {
+                    } else if (!input_view.hasMarkedText && clipboard_command(we.modifiers, we.key_sym) != ClipboardCommand::none) {
                         if (t == NSEventTypeKeyDown && !we.repeated) {
-                            we.composing = [input_view hasMarkedText];
                             out[out_count++] = we;
                         }
                     } else if (t == NSEventTypeKeyDown) {
-                        [input_view interpretNexusEvent:ev key:we];
-                        if ((we.modifiers & interface::mod::super) != 0) [NSApp sendEvent:ev];
+                        if ([input_view interpretNexusEvent:ev key:we]) [NSApp sendEvent:ev];
                     } else {
-                        out[out_count++] = we;
+                        if (!input_view.hasMarkedText) out[out_count++] = we;
                         [NSApp sendEvent:ev];
                     }
+                    continue;
                 } else if (t == NSEventTypeLeftMouseDown || t == NSEventTypeLeftMouseUp ||
                            t == NSEventTypeMouseMoved || t == NSEventTypeLeftMouseDragged) {
                     if (ev.window == window_ &&
@@ -417,7 +433,7 @@ class AppleHost final : public BackendHost { public: BackendKind kind() const no
                         if (t == NSEventTypeLeftMouseDown) [input_view cancelComposition];
                         we.modifiers = map_ns_modifiers(ev.modifierFlags);
                         we.button = static_cast<std::uint32_t>(ev.buttonNumber);
-                        out[out_count++] = we;
+                        [input_view queueInput:we];
                     }
                 } else if (t == NSEventTypeScrollWheel && ev.window == window_) {
                     we.kind = interface::InputKind::scroll; we.dx = static_cast<float>(ev.scrollingDeltaX); we.dy = static_cast<float>(ev.scrollingDeltaY);
@@ -461,7 +477,8 @@ private: bool native_display_ = false, has_presented_ = false;
         if (status != noErr || id.signature != overlay_hotkey_id.signature || id.id != overlay_hotkey_id.id)
             return eventNotHandledErr;
         auto& host = *static_cast<AppleHost*>(context);
-        if (host.hotkey_press_.update(GetEventKind(event) == kEventHotKeyPressed))
+        auto* view = static_cast<NexusSurfaceView*>(host.window_.contentView);
+        if (host.hotkey_press_.update(GetEventKind(event) == kEventHotKeyPressed) && !view.hasMarkedText)
             host.toggle_overlay();
         return noErr;
     }

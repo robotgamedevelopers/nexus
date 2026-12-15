@@ -1,4 +1,5 @@
 #include "app/engine/engine.h"
+#include "app/engine/composer_caret_channel.h"
 #include "app/application/surface_bridge.h"
 #include "app/engine/wall_enforcer.h"
 #include "app/window/prompt_clipboard.h"
@@ -2975,7 +2976,8 @@ Status UnifiedWindowEngine::render_surface_rgba(
     std::uint32_t width_px,
     std::uint32_t height_px,
     std::vector<std::uint8_t>& out_rgba,
-    float frame_scale) {
+    float frame_scale,
+    core::window::TextCaret* text_caret) {
     const float scale = frame_scale > 0.0f ? frame_scale : cfg_.scale;
     const float width_points = static_cast<float>(width_px) / scale;
     const float height_points = static_cast<float>(height_px) / scale;
@@ -3030,6 +3032,7 @@ Status UnifiedWindowEngine::render_surface_rgba(
     }
 
     const window::RenderedFrame rf = shell_.render_active_frame(animation.step);
+    if (text_caret) *text_caret = composer_caret::capture(rf, width_px, height_px, scale);
     rasterize_rendered_frame(rf, width_px, height_px, out_rgba, scale);
     return Status{};
 }
@@ -3311,8 +3314,13 @@ public:
         const float scale = tick.scale > 0.0f ? tick.scale : 1.0f;
         if (Status gs = core::window::validate_geometry({w, h, scale, {}, false}); !gs.ok()) return gs;
 
+        core::window::TextCaret* caret = nullptr;
+#if defined(__APPLE__)
+        core::window::TextCaret frame_caret{};
+        caret = &frame_caret;
+#endif
         if (Status rs = win_.render_surface_rgba(
-                surface_mod_, surface_fn_, "", tick.frame_number, w, h, frame_rgba_, scale); !rs.ok()) return rs;
+                surface_mod_, surface_fn_, "", tick.frame_number, w, h, frame_rgba_, scale, caret); !rs.ok()) return rs;
 
         if (!surface_) surface_ = application::make_surface_bridge();
         std::string error;
@@ -3338,6 +3346,12 @@ public:
         if (!surface_->commit_and_export(slot, tick.frame_number, scale, frame, handle, error)) {
             return Status{Code::os, 0, error};
         }
+#if defined(__APPLE__)
+        if (!(frame_caret == last_sent_caret_)) {
+            if (Status cs = host_.send_channel(conn_, composer_caret::encode(frame_caret)); !cs.ok()) return cs;
+            last_sent_caret_ = frame_caret;
+        }
+#endif
         if (Status ss = host_.submit_surface(conn_, frame, std::move(handle)); !ss.ok()) return ss;
         return host_.send_heartbeat(conn_, tick.frame_number);
     }
@@ -3391,6 +3405,9 @@ private:
     UnifiedWindowEngine& win_;
     L6SyncTransport& transport_;
     std::unique_ptr<application::SurfaceBridge> surface_;
+#if defined(__APPLE__)
+    core::window::TextCaret last_sent_caret_{};
+#endif
     std::vector<std::uint8_t> frame_rgba_;
     std::string surface_mod_;
     std::string surface_fn_;

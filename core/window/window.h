@@ -62,6 +62,15 @@ struct WindowEvent {
     std::string paste_text;
 };
 
+// The prompt caret in top-left coordinates of the surface, in pixels.
+struct TextCaret {
+    std::uint32_t x = 0, y = 0, width = 0, height = 0;
+
+    bool operator==(const TextCaret& other) const noexcept {
+        return x == other.x && y == other.y && width == other.width && height == other.height;
+    }
+};
+
 struct SurfaceDesc {
     std::uint64_t frame_number = 0;
     std::uint32_t width_px = 0, height_px = 0;
@@ -69,6 +78,7 @@ struct SurfaceDesc {
     interface::SurfaceKind kind = interface::SurfaceKind::shm;
     std::uint32_t stride = 0;
     PixelFormat format = PixelFormat::rgba8;
+    TextCaret text_caret{};
 };
 
 struct PresenterSnapshot {

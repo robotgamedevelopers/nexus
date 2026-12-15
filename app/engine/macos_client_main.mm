@@ -2,6 +2,7 @@
 // Core Layer 9 Rescue View (DisplayRuntime), dynamic application.dylib live hot-swap
 // at frame boundaries, crash fallback to Rescue View, and Core Layer 4 SSP client E2E.
 #include "app/engine/engine.h"
+#include "app/engine/composer_caret_channel.h"
 #include "app/runtime/loader.h"
 #include "core/rescue/rescue.h"
 #include "core/window/internal.h"
@@ -264,6 +265,11 @@ private:
             forwarded_window_sync_ |= sync_state_data(message);
             return {};
         }
+        namespace caret = nexus::app::engine::composer_caret;
+        if (message.kind == ci::MessageKind::channel && message.channel.name == caret::kChannelName) {
+            if (pending_frame_ != 0) (void)caret::decode(message.channel, window_caret_);
+            return {};
+        }
         if (message.kind != ci::MessageKind::surface) return {};
         const auto& s = message.surface;
         if (pending_frame_ == 0 || s.frame_number != pending_frame_ ||
@@ -272,7 +278,7 @@ private:
             return {cp::Code::invalid, 0, "application returned an invalid IOSurface frame"};
         }
         const auto format = s.format == 2 ? cw::PixelFormat::bgra8 : cw::PixelFormat::rgba8;
-        const cw::SurfaceDesc desc{s.frame_number, s.width_px, s.height_px, s.scale, s.kind, s.stride, format};
+        const cw::SurfaceDesc desc{s.frame_number, s.width_px, s.height_px, s.scale, s.kind, s.stride, format, window_caret_};
         if (auto st = presenter.submit_surface(kWindowOwner, desc, nullptr, std::move(message.handle)); !st.ok()) {
             return st;
         }
@@ -305,6 +311,7 @@ private:
     std::uint64_t beat_round_ = 0;
     Clock::time_point next_beat_{};
     Clock::time_point beat_timeout_{};
+    cw::TextCaret window_caret_{};
     std::uint64_t pending_frame_ = 0;
     Clock::time_point deadline_{};
 };
