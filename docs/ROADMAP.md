@@ -88,6 +88,15 @@ Every AI set up the same by construction: fleet benches, one nexus executable, s
 <!-- nova-work:fleet-nexus:start -->
 <!-- nova-work:fleet-nexus:end -->
 
+## Nexus v1 — Sprint coordination
+
+Keep the way teams work together in Nexus. People set direction with the leads. The leads coordinate directly, and Sprint follows the agreed work through review, integration and landing. The person should be able to leave for eight hours without visiting each session to keep work moving.
+
+Cards and sessions describe what they need. Nexus chooses where they run, using the [Sprint v3 resource model](#post-v2-fleet-resources-and-sprint-v3). A session can use the same placement service outside a sprint.
+
+<!-- nova-work:sprint-coordination:start -->
+<!-- nova-work:sprint-coordination:end -->
+
 ## Post-v2 fleet resources and Sprint v3
 
 Nexus fleet management owns the resource inventory, tags, discovery queries, reservations, queues and admission controls for every workload. Build and test these with CI, workers and AI sessions before porting Sprint from the v3 branches. Sprint requests resources through the same fleet API as every other client. The benchmark supplies evidence about model fit. Nexus owns the live allocation decision.

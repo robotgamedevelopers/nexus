@@ -2,9 +2,9 @@
 ; The layers of nexus, bottom up. Each is secured before the next starts.
 (:schema 1
  :root "goal"
- :page (:roadmaps ("layers" "takeover" "linux" "window-features" "configuration" "tab-kinds" "tailscale" "lessons-from-pi" "lessons-from-freehand" "client-lock" "ios-parity" "meta-harness" "provider-load" "fleet-nexus" "post-v2-fleet" "minimal-nexus" "friends-asked" "swap-lows" "before-login" "parked" "watch-voice"))
+ :page (:roadmaps ("layers" "takeover" "linux" "window-features" "configuration" "tab-kinds" "tailscale" "lessons-from-pi" "lessons-from-freehand" "client-lock" "ios-parity" "meta-harness" "provider-load" "fleet-nexus" "sprint-coordination" "post-v2-fleet" "minimal-nexus" "friends-asked" "swap-lows" "before-login" "parked" "watch-voice"))
  :nodes
- ((:id "goal" :type :work-set :children ("layers" "takeover" "linux" "window-features" "configuration" "tab-kinds" "tailscale" "lessons-from-pi" "lessons-from-freehand" "client-lock" "ios-parity" "meta-harness" "provider-load" "fleet-nexus" "post-v2-fleet" "minimal-nexus" "friends-asked" "swap-lows" "before-login" "parked" "watch-voice"))
+ ((:id "goal" :type :work-set :children ("layers" "takeover" "linux" "window-features" "configuration" "tab-kinds" "tailscale" "lessons-from-pi" "lessons-from-freehand" "client-lock" "ios-parity" "meta-harness" "provider-load" "fleet-nexus" "sprint-coordination" "post-v2-fleet" "minimal-nexus" "friends-asked" "swap-lows" "before-login" "parked" "watch-voice"))
   ; What the AIs living in nexus asked for, 2026-12-01, when the owner had them asked: "Is nexus a good harness for an AI
   ; to work inside of?", "Is nexus comfortable for you?", "Do you love nexus? If not, what is needed before you can truly
   ; love it". Each row names who asked. They love the table and do not yet trust the house: trust first.
@@ -243,6 +243,58 @@
   (:id "t-pl-one-login" :type :task :title "Codex, Grok, Muse and Antigravity run one vendor program per turn on the account's shared login," :state :todo)
   (:id "t-pl-claude-version" :type :task :title "Check whether the Claude health check's claude --version contacts the network" :state :done
    :evidence ("docs/harness-updates.md, Checking Claude's version offline. Claude Code 2.1.346 on Linux opened no sockets on first or repeat runs and returned its version offline."))
+  (:id "sprint-coordination" :type :roadmap :title "Nexus v1 — Sprint coordination"
+   :rows (
+     ("sc-cards" "Keep direct coordination and track agreed outcomes on Sprint cards")
+     ("sc-dependencies" "Show which cards are ready and what would unblock the rest")
+     ("sc-resources" "Schedule each stage by the resources it needs")
+     ("sc-placement" "Launch sessions on a machine selected by Nexus")
+     ("sc-width" "Keep each team at its requested number of active workers")
+     ("sc-api" "Include API-billed workers in the same dispatch and review process")
+     ("sc-review" "Bind independent reviews to the change that was checked")
+     ("sc-merge" "Merge reviewed cards into one branch and test the combined result")
+     ("sc-progress" "Report completion against agreed scope and show what changed")
+     ("sc-forecast" "Estimate time remaining from observed delivery and dependencies")
+     ("sc-spend" "Track token use and dollar spend through landing")
+     ("sc-continuity" "Prove an eight-hour run without manual dispatch"))
+   :columns (("done" "done"))
+   :cells (
+     ("sc-cards" "done" "t-sc-cards")
+     ("sc-dependencies" "done" "t-sc-dependencies")
+     ("sc-resources" "done" "t-sc-resources")
+     ("sc-placement" "done" "t-sc-placement")
+     ("sc-width" "done" "t-sc-width")
+     ("sc-api" "done" "t-sc-api")
+     ("sc-review" "done" "t-sc-review")
+     ("sc-merge" "done" "t-sc-merge")
+     ("sc-progress" "done" "t-sc-progress")
+     ("sc-forecast" "done" "t-sc-forecast")
+     ("sc-spend" "done" "t-sc-spend")
+     ("sc-continuity" "done" "t-sc-continuity")))
+  (:id "t-sc-cards" :type :task :title "Keep direct coordination and track agreed outcomes on Sprint cards" :state :todo
+   :note "Extend the existing Sprint lifecycle in Nexus. Leads can split work, ask for help and change plans in conversation. Capture each agreed deliverable once with its owner, base revision, acceptance checks and landing branch. Link helpers, patches and handoffs to that card. A conversation or a new helper creates no extra unit of progress.")
+  (:id "t-sc-dependencies" :type :task :title "Show which cards are ready and what would unblock the rest" :state :todo
+   :note "Track required revisions, data, reviews and checks. Detect dependency cycles. If a renderer needs four asset names, show the missing names and who owns them. Release dependents when the required output is verified. Recheck affected consumers when a dependency changes.")
+  (:id "t-sc-resources" :type :task :title "Schedule each stage by the resources it needs" :state :todo
+   :note "Use the Sprint v3 resource model described below. A stage requests capabilities, cores, memory, scratch space, accelerator capacity and any concurrency limits. Nexus chooses a matching host, reserves what the stage uses and returns it on completion. Let several small jobs share a host. Compile on Linux, release the build resources, then queue the same artifact for a Metal check. Include CI and interactive use in availability.")
+  (:id "t-sc-placement" :type :task :title "Launch sessions on a machine selected by Nexus" :state :todo
+   :note "Use the same resource requests for an ordinary session, even with Sprint stopped. Specify the harness, model route, workspace and hardware needs. Nexus supplies the host and reservation to the remote driver, reports the placement and starts the session there. Require no host selection by the person or AI. If no host fits, explain the constraint and wait. Recover a lost reservation without duplicating the session or losing its work.")
+  (:id "t-sc-width" :type :task :title "Keep each team at its requested number of active workers" :state :todo
+   :note "Set targets for individual leads and the group. Refill from ready work as workers finish. Reconcile live harness status with the board and distinguish running, starting, queued, blocked, failed and finished. With 43 running and 20 queued, report 43 active. Count each worker once across nested teams. Show the limiting resource or dependency whenever useful work cannot fill the target.")
+  (:id "t-sc-api" :type :task :title "Include API-billed workers in the same dispatch and review process" :state :todo
+   :note "Use approved model routes, rate limits and spending limits. Account for API capacity separately from machine resources. A rate-limited worker releases idle resources and leaves independent work eligible to run. Preserve the card, checkpoints and total cost across retries. Require approval before exceeding the agreed budget.")
+  (:id "t-sc-review" :type :task :title "Bind independent reviews to the change that was checked" :state :todo
+   :note "Record the reviewer, exact revision, checks, failures and remaining gaps on the card. A replacement patch or a changed dependency reopens the affected checks. Show work awaiting review separately from work that passed on its own.")
+  (:id "t-sc-merge" :type :task :title "Merge reviewed cards into one branch and test the combined result" :state :todo
+   :note "Assemble compatible changes in dependency order on the chosen integration branch. Run shared checks on the resulting revision. If two passing patches disagree on a shader layout, identify the pair, route the conflict to an owner and continue unrelated work. Rerun the affected checks after resolution. Keep integration distinct from promotion to main and respect the chosen landing policy.")
+  (:id "t-sc-progress" :type :task :title "Report completion against agreed scope and show what changed" :state :todo
+   :note "Pin the scope and the completion rule at the start. Count a card once when its checks pass on the required landing branch. Show completed and total cards, percentage, changes since the previous report, blocked work and the tested revision. Show additions, removals and reopened work explicitly. Splitting one card among 64 workers leaves the agreed denominator unchanged.")
+  (:id "t-sc-forecast" :type :task :title "Estimate time remaining from observed delivery and dependencies" :state :todo
+   :note "Use measured time to finish similar cards, remaining dependency chains, queue delays, available resources and review and merge throughput. Show a range, its basis and the reason for changes. Report insufficient evidence when a forecast would be guesswork. Verify that a queue for two Metal slots affects the estimate even when CPU workers are free.")
+  (:id "t-sc-spend" :type :task :title "Track token use and dollar spend through landing" :state :todo
+   :note "Sum input, cached input and output tokens and actual charges by attempt, card, team and sprint. Include failed work, retries, helpers, review and integration. Reconcile totals after a restart without double counting. Distinguish billed amounts, estimates and unavailable usage. Show spend to date, remaining budget and projected cost to finish.")
+  (:id "t-sc-continuity" :type :task :title "Prove an eight-hour run without manual dispatch" :state :todo
+   :note "After the person agrees the scope, worker targets, budget and stop conditions, exercise an eight-hour run with the client closed. Include a driver restart, a lost host and a blocked merge. Recover unfinished work and refill ready slots without prompting each lead. Surface decisions that need the person. On return show what landed, what remains, time and spend. Verify separately that one stop prevents new assignments, retries and refills across all teams, including after restart.")
   ; Glenn, live, 2026-11-30: "Please add all these to roadmap". The fleet worker security layers (plan:
   ; fleet-worker-security-plan.md; the security repo's fleet-workers area names the same layers L0-L5 and points here),
   ; one executable, ssh and GitHub through MCP, every AI set up the same, and the harness parity gaps.
