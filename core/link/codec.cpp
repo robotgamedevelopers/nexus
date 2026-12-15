@@ -83,7 +83,7 @@ Status encode_diff(const WireDiff& diff, std::vector<std::uint8_t>& out) {
 
 namespace detail {
 Status decode_diff_cached(const std::uint8_t* data, std::size_t size, WireDiff& out, std::vector<std::vector<std::uint8_t>>& stash) {
-    for (auto& c : out.chunks) if (c.data.capacity() > 0) stash.push_back(std::move(c.data));
+    for (auto& c : out.chunks) if (c.data.capacity() > 0 && c.data.capacity() <= 8192u && stash.size() < 64u) stash.push_back(std::move(c.data));
     out.opens.clear(); out.chunks.clear(); out.closes.clear(); out.acks.clear();
     if (size == 0) return Status{};
     if (!data || size > kMaxInstructionBytes) return Status{Code::protocol, 0, "bad diff size"};
@@ -175,7 +175,7 @@ namespace detail {
 Status slice_fragments_cached(std::uint64_t fragment_id, std::uint16_t timestamp_ms, std::uint16_t timestamp_reply_ms,
                               const std::vector<std::uint8_t>& payload, std::size_t max_frag_payload,
                               std::vector<std::vector<std::uint8_t>>& out_frames, std::vector<std::vector<std::uint8_t>>& pool) {
-    for (auto& f : out_frames) if (f.capacity() > 0) pool.push_back(std::move(f));
+    for (auto& f : out_frames) if (f.capacity() > 0 && f.capacity() <= 8192u && pool.size() < 64u) pool.push_back(std::move(f));
     out_frames.clear(); if (max_frag_payload == 0) return Status{Code::invalid, 0, "zero fragment limit"};
     std::size_t count = payload.empty() ? 1 : ((payload.size() - 1) / max_frag_payload + 1);
     if (count > kMaxFragmentsPerMessage) return Status{Code::protocol, 0, "exceeds max fragments"};

@@ -1030,6 +1030,120 @@ void test_channel_retirement_and_tombstone() {
     CHECK(server.channels().empty());
 }
 
+
+void test_dos_bounds_and_channel_hardening() {
+    // 1. Bounded chunk_stash and tx_frame_pool in codec.cpp
+    {
+        link::WireDiff big;
+        for (std::uint32_t i = 0; i < 120; ++i) {
+            big.chunks.push_back({1, i * 16, std::vector<std::uint8_t>(16, 0x41)});
+        }
+        std::vector<std::uint8_t> encoded;
+        CHECK_LINK_OK(link::encode_diff(big, encoded));
+        link::WireDiff decoded;
+        std::vector<std::vector<std::uint8_t>> stash;
+        CHECK_LINK_OK(link::detail::decode_diff_cached(encoded.data(), encoded.size(), decoded, stash));
+        CHECK(decoded.chunks.size() == 120);
+        // Second decode recycles previous chunks into stash: stash MUST stay bounded (<= 64).
+        CHECK_LINK_OK(link::detail::decode_diff_cached(nullptr, 0, decoded, stash));
+        CHECK(stash.size() <= 64u);
+
+        std::vector<std::uint8_t> big_payload(80u * 64u, 0x55);
+        std::vector<std::vector<std::uint8_t>> frames, pool;
+        CHECK_LINK_OK(link::detail::slice_fragments_cached(1, 10, 0, big_payload, 64, frames, pool));
+        CHECK(frames.size() == 80u);
+        std::vector<std::uint8_t> small_payload(8, 0x11);
+        CHECK_LINK_OK(link::detail::slice_fragments_cached(2, 11, 0, small_payload, 64, frames, pool));
+        CHECK(pool.size() <= 64u);
+    }
+
+    // 2. Peer channel flood, parity collision, OOO byte amplification, and UINT64_MAX eof_offset pin
+    {
+        TestClock clock;
+        SimNetwork net;
+        SimPort ct(net, true), st(net, false);
+        std::vector<std::uint8_t> key(32, 0x5B);
+        link::Aes256OcbCipher cc, sc, ref_c;
+        CHECK_LINK_OK(link::Aes256OcbCipher::create(key, cc));
+        CHECK_LINK_OK(link::Aes256OcbCipher::create(key, sc));
+        CHECK_LINK_OK(link::Aes256OcbCipher::create(key, ref_c));
+
+        link::MemoryEpochStore ce, se;
+        link::SessionOptions copts; copts.role = link::Role::client; copts.peer = net.server_ep; copts.epochs = &ce;
+        link::SessionOptions sopts; sopts.role = link::Role::server; sopts.epochs = &se; sopts.rx_window_bytes = 4096;
+        link::Session client(copts, cc, ct, clock), server(sopts, sc, st, clock);
+
+        link::ChannelId ch1 = 0;
+        CHECK_LINK_OK(client.open_channel("ch1", ch1));
+        pump(client, server, clock, 6, 10);
+        CHECK(server.channels().size() == 1u);
+
+        std::uint64_t next_seq = server.rx_highest_seq() + 10;
+        std::uint64_t next_state = server.rx_state_num() + 1;
+        auto inject_diff = [&](const link::WireDiff& d) {
+            std::vector<std::uint8_t> db, ib, pkt;
+            CHECK_LINK_OK(link::encode_diff(d, db));
+            link::WireInstruction inst{link::kProtocolVersion, 0, next_state++, 0, 0, db, {}};
+            CHECK_LINK_OK(link::encode_instruction(inst, ib));
+            std::vector<std::vector<std::uint8_t>> frames;
+            CHECK_LINK_OK(link::slice_fragments(next_seq, 100, 0, ib, 1100, frames));
+            for (const auto& f : frames) {
+                CHECK_LINK_OK(ref_c.seal(next_seq++, f.data(), f.size(), pkt));
+                net.to_server.push_back(RelayPacket{net.client_ep, net.server_ep, std::move(pkt)});
+            }
+            CHECK_LINK_OK(server.tick());
+        };
+
+        // 2a. Peer opening a channel with server's own even parity (id=2) MUST be rejected
+        {
+            link::WireDiff bad_parity;
+            bad_parity.opens.push_back({2u, "hijack"});
+            inject_diff(bad_parity);
+            CHECK(server.channels().size() == 1u);
+        }
+
+        // 2b. Peer channel flood MUST be capped at kMaxActiveChannels (512)
+        {
+            for (std::uint32_t batch = 0; batch < 12; ++batch) {
+                link::WireDiff flood;
+                for (std::uint32_t k = 0; k < 50; ++k) {
+                    const link::ChannelId id = 3u + (batch * 50u + k) * 2u;  // valid client odd parity
+                    flood.opens.push_back({id, "f"});
+                }
+                inject_diff(flood);
+            }
+            CHECK(server.channels().size() <= 512u);
+        }
+
+        // 2d. Overlapping OOO chunks MUST be byte-capped at rx_window_bytes (no 256x amplification DoS)
+        {
+            for (std::uint64_t off = 1; off <= 20; ++off) {
+                link::WireDiff ooo;
+                ooo.chunks.push_back({ch1, off, std::vector<std::uint8_t>(2048, 0xAB)});
+                inject_diff(ooo);
+            }
+            CHECK(server.rx_ooo_bytes(ch1) <= 4096u);
+        }
+
+        // 2c. Crafted close with eof_offset = UINT64_MAX MUST NOT pin channel forever
+        {
+            link::WireDiff bad_close;
+            bad_close.closes.push_back({ch1, std::numeric_limits<std::uint64_t>::max()});
+            inject_diff(bad_close);
+            link::ChannelStatus cst{};
+            CHECK(server.channel_status(ch1, cst));
+            CHECK(!cst.remote_eof);
+
+            // A legitimate close at offset 0 afterward still cleanly marks remote_eof
+            link::WireDiff good_close;
+            good_close.closes.push_back({ch1, 0u});
+            inject_diff(good_close);
+            CHECK(server.channel_status(ch1, cst));
+            CHECK(cst.remote_eof);
+        }
+    }
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -1067,6 +1181,7 @@ int main(int argc, char** argv) {
     test_omitted_controls_paced_and_fair();
     test_rto_not_starved_by_frequent_heartbeat();
     test_channel_retirement_and_tombstone();
+    test_dos_bounds_and_channel_hardening();
 
     return check::finish("link");
 }

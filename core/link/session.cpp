@@ -173,6 +173,8 @@ void Session::prune_retired() {
 Status Session::open_channel(const std::string& name, ChannelId& out_id) {
     out_id = 0;
     if (name.empty() || name.size() > kMaxChannelNameBytes) return Status{Code::invalid, 0, "invalid channel name"};
+    const std::size_t max_ch = opts_.max_channels > 0 ? opts_.max_channels : 512u;
+    if (channels_.size() >= max_ch) return Status{Code::busy, 0, "too many open channels"};
     if (next_channel_num_ >= 0x7FFFFFFFu) return Status{Code::nonce_exhausted, 0, "channel id space used up"};  // #1082 H-05
     bool idle = !has_pending_tx();
     ChannelId id = (opts_.role == Role::client) ? (++next_channel_num_ * 2u - 1u) : (++next_channel_num_ * 2u);
@@ -268,6 +270,11 @@ bool Session::channel_status(ChannelId id, ChannelStatus& out) const {
     out = {ch.id, ch.name, ch.open_local, ch.local_closed,
            ch.rx_eof_seen && ch.rx_contiguous >= ch.rx_eof_offset && rx_avail == 0, rx_avail, buf_rem(ch.tx_buf, ch.tx_buf_head)};
     return true;
+}
+
+std::size_t Session::rx_ooo_bytes(ChannelId id) const noexcept {
+    auto it = channels_.find(id);
+    return it == channels_.end() ? 0u : it->second.rx_ooo_bytes;
 }
 
 Status Session::process_packet(const Endpoint& from, const std::vector<std::uint8_t>& raw) {
@@ -378,8 +385,11 @@ Status Session::apply_instruction(const WireInstruction& inst) {
 
 Status Session::apply_diff(const WireDiff& diff, std::uint64_t pkt_state) {
     if (!diff.opens.empty() || !diff.chunks.empty() || !diff.closes.empty()) rx_needs_ack_ = true;
+    const std::size_t max_ch = opts_.max_channels > 0 ? opts_.max_channels : 512u;
     for (const auto& op : diff.opens) {
-        if (op.id == 0 || op.name.empty() || op.name.size() > kMaxChannelNameBytes || channels_.count(op.id) || is_retired(op.id)) continue;
+        const bool peer_parity_ok = (opts_.role == Role::client) ? ((op.id & 1u) == 0u) : ((op.id & 1u) == 1u);
+        if (op.id == 0 || !peer_parity_ok || op.name.empty() || op.name.size() > kMaxChannelNameBytes ||
+            channels_.size() >= max_ch || channels_.count(op.id) || is_retired(op.id)) continue;
         Channel ch;
         ch.id = op.id; ch.name = op.name;
         ch.open_local = ch.open_sent = ch.open_acked = ch.close_sent = ch.close_acked = true;
@@ -408,18 +418,30 @@ Status Session::apply_diff(const WireDiff& diff, std::uint64_t pkt_state) {
             if (gained == 0) continue;
             while (!ch.rx_ooo.empty()) {
                 auto oit = ch.rx_ooo.begin();
-                if (oit->first <= ch.rx_contiguous && oit->second.size() <= ch.rx_contiguous - oit->first) { ch.rx_ooo.erase(oit); continue; }
+                if (oit->first <= ch.rx_contiguous && oit->second.size() <= ch.rx_contiguous - oit->first) {
+                    ch.rx_ooo_bytes -= oit->second.size();
+                    ch.rx_ooo.erase(oit);
+                    continue;
+                }
                 if (oit->first > ch.rx_contiguous) break;
                 std::size_t g = append_slice(oit->first, oit->second);
                 if (g == 0) break;
-                gained += g; ch.rx_ooo.erase(oit);
+                gained += g;
+                ch.rx_ooo_bytes -= oit->second.size();
+                ch.rx_ooo.erase(oit);
             }
             ch.ack_dirty = true; ch.ack_state = ++tx_state_num_;
             notify(Step::deliver, rx_highest_seq_, ch.id, ch.rx_contiguous, peer_, gained);
         } else if (ch.rx_ooo.size() < kMaxOooChunks) {
             auto ex = ch.rx_ooo.find(chunk.offset);
-            if (ex == ch.rx_ooo.end() || ex->second.size() < chunk.data.size()) {
-                ch.rx_ooo[chunk.offset] = chunk.data; ch.ack_ooo = true;
+            const std::size_t prev_sz = (ex != ch.rx_ooo.end()) ? ex->second.size() : 0u;
+            if (ex == ch.rx_ooo.end() || prev_sz < chunk.data.size()) {
+                const std::size_t delta = chunk.data.size() - prev_sz;
+                if (delta <= opts_.rx_window_bytes && ch.rx_ooo_bytes <= opts_.rx_window_bytes - delta) {
+                    ch.rx_ooo[chunk.offset] = chunk.data;
+                    ch.rx_ooo_bytes += delta;
+                    ch.ack_ooo = true;
+                }
             }
             ch.ack_dirty = true;
         }
@@ -427,10 +449,12 @@ Status Session::apply_diff(const WireDiff& diff, std::uint64_t pkt_state) {
     for (const auto& cl : diff.closes) {
         auto it = channels_.find(cl.id);
         if (it == channels_.end()) continue;
-        it->second.rx_eof_seen = true;
-        it->second.rx_eof_offset = std::max(it->second.rx_eof_offset, cl.eof_offset);
-        it->second.ack_dirty = true; it->second.ack_state = ++tx_state_num_;
-        notify(Step::close, rx_highest_seq_, cl.id, it->second.rx_eof_offset, peer_, 0);
+        Channel& ch = it->second;
+        if (cl.eof_offset > ch.rx_contiguous && cl.eof_offset - ch.rx_contiguous > opts_.rx_window_bytes) continue;
+        ch.rx_eof_seen = true;
+        ch.rx_eof_offset = std::max(ch.rx_eof_offset, cl.eof_offset);
+        ch.ack_dirty = true; ch.ack_state = ++tx_state_num_;
+        notify(Step::close, rx_highest_seq_, cl.id, ch.rx_eof_offset, peer_, 0);
     }
     for (const auto& ack : diff.acks) {
         auto it = channels_.find(ack.id);
@@ -483,7 +507,7 @@ Status Session::transmit(std::int64_t now, bool heartbeat_only, const Endpoint& 
     if (cipher_.key_size() != kAes256KeyBytes) return Status{Code::invalid, 0, "post-quantum 256-bit cipher required"};
     if (!to.valid()) return Status{};
     if (tx_seq_ >= kMaxSafeSeq) return Status{Code::nonce_exhausted, 0, "tx sequence limit reached"};
-    for (auto& c : tx_diff_.chunks) if (c.data.capacity() > 0) chunk_stash_.push_back(std::move(c.data));
+    for (auto& c : tx_diff_.chunks) if (c.data.capacity() > 0 && c.data.capacity() <= 8192u && chunk_stash_.size() < 64u) chunk_stash_.push_back(std::move(c.data));
     tx_diff_.opens.clear(); tx_diff_.chunks.clear(); tx_diff_.closes.clear(); tx_diff_.acks.clear();
     bool sent_payload = false, omitted = false;
     auto add_ms = [](std::int64_t base, std::int64_t delta) noexcept {

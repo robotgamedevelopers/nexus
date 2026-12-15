@@ -262,7 +262,7 @@ struct SessionOptions {
     Role role = Role::client;
     Endpoint peer;
     std::size_t max_fragment_payload = kDefaultMaxFragmentPayload, max_diff_bytes = 4096;
-    std::size_t tx_queue_limit = 262144, rx_window_bytes = 65536;
+    std::size_t tx_queue_limit = 262144, rx_window_bytes = 65536, max_channels = 512;
     std::int64_t initial_rto_ms = 200, max_rto_ms = 3000, pacing_ms = 5, heartbeat_ms = 2500, outage_threshold_ms = 8000;
     EpochStore* epochs = nullptr;  // required: a session without one refuses to run
     unsigned counter_bits = kCounterBits;  // 1..kCounterBits; the walks run small widths, as the model does
@@ -286,6 +286,7 @@ public: Session(SessionOptions options, PacketCipher& cipher, DatagramTransport&
     Status close_channel(ChannelId id);
     std::vector<ChannelId> channels() const;
     bool channel_status(ChannelId id, ChannelStatus& out) const;
+    std::size_t rx_ooo_bytes(ChannelId id) const noexcept;
     Status tick();
 
     bool connected() const noexcept { return has_rx_ && peer_.valid(); }
@@ -319,6 +320,7 @@ private: struct Channel {
         bool local_closed = false, close_sent = false, close_acked = false, rx_eof_seen = false, eof_read = false;
         std::uint64_t close_state = 0, rx_contiguous = 0, rx_eof_offset = 0, ack_state = 0, ack_sent_offset = 0;
         std::map<std::uint64_t, std::vector<std::uint8_t>> rx_ooo;
+        std::size_t rx_ooo_bytes = 0;
         std::uint64_t dup_ack_base = 0;
         std::int64_t ack_tx_ms = -1, rto_deadline_ms = -1;
         std::uint32_t dup_ack_count = 0, ack_sent_window = 0;
