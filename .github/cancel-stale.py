@@ -23,18 +23,29 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-API = os.environ.get("GITHUB_API_URL", "https://api.github.com")
-REPO = os.environ["GITHUB_REPOSITORY"]
-TOKEN = os.environ["GITHUB_TOKEN"]
-OWN = int(os.environ.get("GITHUB_RUN_ID", "0"))
+
+def _api():
+    return os.environ.get("GITHUB_API_URL", "https://api.github.com")
+
+
+def _repo():
+    return os.environ["GITHUB_REPOSITORY"]
+
+
+def _token():
+    return os.environ["GITHUB_TOKEN"]
+
+
+def _own():
+    return int(os.environ.get("GITHUB_RUN_ID", "0"))
 
 
 def call(method, path, query=None):
-    url = f"{API}/repos/{REPO}/{path}"
+    url = f"{_api()}/repos/{_repo()}/{path}"
     if query:
         url += "?" + urllib.parse.urlencode(query)
     req = urllib.request.Request(url, method=method, headers={
-        "Authorization": f"Bearer {TOKEN}",
+        "Authorization": f"Bearer {_token()}",
         "Accept": "application/vnd.github+json",
         "X-GitHub-Api-Version": "2022-11-28",
     })
@@ -58,10 +69,11 @@ def runs(event, branch, statuses):
 def sweep(event, branch, statuses, pick):
     """List every matching run first, then cancel the ones pick names (cancelling while paging would shift later pages
     and skip runs); repeat until a pass cancels nothing, at most five passes. pick(run) is a reason, or None to keep."""
+    own = _own()
     total, seen = 0, set()
     for _ in range(5):
         n = 0
-        for run in [r for r in runs(event, branch, statuses) if r["id"] != OWN and r["id"] not in seen]:
+        for run in [r for r in runs(event, branch, statuses) if r["id"] != own and r["id"] not in seen]:
             why = pick(run)
             if why:
                 seen.add(run["id"])
@@ -73,18 +85,24 @@ def sweep(event, branch, statuses, pick):
 
 
 def cancel(run, why):
+    run_id = urllib.parse.quote(str(run["id"]), safe="")
     try:
-        call("POST", f"actions/runs/{run['id']}/cancel")
+        call("POST", f"actions/runs/{run_id}/cancel")
         print(f"cancelled {run['id']} {run['name']} {run['head_sha'][:12]}: {why}")
         return 1
     except urllib.error.HTTPError as e:
-        if e.code == 409:  # finished, or not yet queued, since it was listed
+        e.close()
+        if e.code in (404, 409):  # deleted, finished, or not yet queued, since it was listed
             print(f"skipped {run['id']} {run['name']}: {e.code} {e.reason}")
             return 0
         raise
 
 
 def closed(branch, head_repo):
+    if not branch or not head_repo:
+        print("0 cancelled: missing branch or head repository")
+        return
+
     def pick(run):
         if (run.get("head_repository") or {}).get("full_name") == head_repo:
             return f"its pull request from {branch} is closed"
@@ -94,7 +112,10 @@ def closed(branch, head_repo):
 
 
 def push(sha):
+    if not sha:
+        sys.exit("cancel-stale.py: push requires a non-empty SHA")
     ancestor = {}
+    q_sha = urllib.parse.quote(sha, safe="")
 
     def pick(run):
         old = run["head_sha"]
@@ -103,7 +124,15 @@ def push(sha):
         if old not in ancestor:
             # "ahead": the pushed commit is ahead of old, so old is its ancestor and superseded. A run on any commit that
             # is not an ancestor (newer, or off a rewritten history) is left alone.
-            ancestor[old] = call("GET", f"compare/{old}...{sha}")["status"] == "ahead"
+            q_old = urllib.parse.quote(old, safe="")
+            try:
+                ancestor[old] = call("GET", f"compare/{q_old}...{q_sha}")["status"] == "ahead"
+            except urllib.error.HTTPError as e:
+                e.close()
+                if e.code in (404, 422):
+                    ancestor[old] = False
+                else:
+                    raise
         return f"v2 moved on to {sha[:12]}" if ancestor[old] else None
     n = sweep("push", "v2", ("queued", "waiting", "pending", "requested"), pick)
     print(f"{n} cancelled for v2 at {sha[:12]}")
