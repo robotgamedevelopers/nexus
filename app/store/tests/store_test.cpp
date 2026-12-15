@@ -464,6 +464,35 @@ void test_sync_and_write_io_failures() {
     std::printf("  PASS test_sync_and_write_io_failures\n");
 }
 
+void test_history_pages_keep_matching_transactions_whole() {
+    MemFs mem;
+    std::unique_ptr<Store> s;
+    CHECK(Store::open(mem, "pages", OpenOptions{}, s).is_ok());
+    CHECK(s->transact([](Transaction& tx) { return tx.put("a", "first", bytes_of("1")); }).is_ok());
+    CHECK(s->transact([](Transaction& tx) {
+        CHECK(tx.put("a", "x", bytes_of("2")).is_ok());
+        CHECK(tx.put("a", "y", bytes_of("3")).is_ok());
+        return tx.put("b", "x", bytes_of("4"));
+    }).is_ok());
+    CHECK(s->transact([](Transaction& tx) { return tx.erase("a", "x"); }).is_ok());
+
+    const auto all = s->history({}, {}, 0, 2);
+    CHECK(all.size() == 4 && all.back().tx_seq == 2);
+    const auto tail = s->history({}, {}, all.back().tx_seq, 2);
+    CHECK(tail.size() == 1 && tail.front().op == HistoryOp::Erase);
+    CHECK(s->history({}, {}, tail.back().tx_seq, 2).empty());
+    CHECK(s->history({}, {}, 0, 0).empty());
+
+    const auto kind = s->history("a", {}, 1, 1);
+    CHECK(kind.size() == 2 && kind[0].key == "x" && kind[1].key == "y");
+    const auto key = s->history({}, "x", 0, 1);
+    CHECK(key.size() == 2 && key[0].kind == "a" && key[1].kind == "b");
+    const auto next = s->history({}, "x", key.back().tx_seq, 1);
+    CHECK(next.size() == 1 && next.front().tx_seq == 3);
+    CHECK(s->history("a", "x", 0, 1).size() == 1);
+    std::printf("  PASS test_history_pages_keep_matching_transactions_whole\n");
+}
+
 void test_bounded_history_and_point_in_time() {
     MemFs mem;
     OpenOptions opts;
@@ -748,6 +777,44 @@ void test_schema_additive_rollback_and_breaking_refusal() {
     breaking_m.kinds["cards"] = SchemaVersion{2, 0, 2};
     CHECK(SchemaManifest::rollback_compatible(breaking_m, older_m).code() == Status::Code::Refused);
     std::printf("  PASS test_schema_additive_rollback_and_breaking_refusal\n");
+}
+
+void test_mixed_schema_reader_floor() {
+    for (bool compact : {false, true}) {
+        MemFs mem;
+        OpenOptions writer;
+        writer.manifest.store_major = 2;
+        writer.manifest.rollback_major = 2;
+        writer.manifest.kinds["cards"] = SchemaVersion{2, 0, 2};
+        std::unique_ptr<Store> store;
+        CHECK(Store::open(mem, "mixed", writer, store).is_ok());
+        CHECK(store->transact([](Transaction& tx) {
+            // Both records survive. Key order puts the less restrictive schema last.
+            Status first = tx.put("cards", "a", bytes_of("requires-v2"), SchemaVersion{2, 0, 2});
+            if (!first.is_ok()) return first;
+            return tx.put("cards", "z", bytes_of("additive"), SchemaVersion{2, 1, 1});
+        }).is_ok());
+        if (compact) CHECK(store->compact().is_ok());
+        CHECK(store->close().is_ok());
+
+        // Same store format, older kind reader. A batch header alone cannot decide this.
+        OpenOptions reader = writer;
+        reader.read_only = true;
+        reader.manifest.kinds["cards"] = SchemaVersion{1, 0, 1};
+        CHECK(Store::open(mem, "mixed", reader, store).code() == Status::Code::Refused);
+        CHECK(!store);
+        reader.manifest.store_major = 1;
+        reader.manifest.rollback_major = 1;
+        CHECK(Store::open(mem, "mixed", reader, store).code() == Status::Code::Refused);
+        CHECK(!store);
+
+        CHECK(Store::open(mem, "mixed", writer, store).is_ok());
+        auto a = store->get("cards", "a");
+        auto z = store->get("cards", "z");
+        CHECK(a && str_of(a->value) == "requires-v2");
+        CHECK(z && str_of(z->value) == "additive");
+        CHECK(store->close().is_ok());
+    }
 }
 
 void test_single_writer_memfs_and_dir_removed() {
@@ -1211,6 +1278,36 @@ void test_history_byte_cap_and_non_poisoning_compaction_h5() {
     std::printf("  PASS test_history_byte_cap_and_non_poisoning_compaction_h5\n");
 }
 
+void test_watch_after_history_refills() {
+    MemFs mem;
+    OpenOptions opts;
+    opts.max_history_bytes = 64;
+    opts.auto_compact_bytes = 0;
+    std::unique_ptr<Store> s;
+    CHECK(Store::open(mem, "refill", opts, s).is_ok());
+    const Bytes large(128, 1);
+    CHECK(s->transact([&](Transaction& tx) { return tx.put("k", "a", large); }).is_ok());
+    CHECK(s->history().empty());
+    CHECK(s->transact([](Transaction& tx) { return tx.put("k", "a", Bytes{2}); }).is_ok());
+
+    auto check_window = [&] {
+        std::optional<Record> rec;
+        CHECK(s->get_at("k", "a", 1, rec).is_ok() && rec && rec->value == large);
+        std::vector<WatchEvent> events;
+        CHECK(s->poll_watches(1, events).is_ok());
+        CHECK(events.size() == 1 && events.front().tx_seq == 2);
+        CHECK(s->poll_watches(0, events).code() == Status::Code::NotFound);
+        CHECK(events.empty());
+    };
+    check_window();
+    CHECK(s->compact().is_ok());
+    CHECK(s->close().is_ok());
+    s.reset();
+    CHECK(Store::open(mem, "refill", opts, s).is_ok());
+    check_window();
+    CHECK(s->close().is_ok());
+}
+
 int main(int argc, char** argv) {
     bool run_unit = true;
     bool run_func = true;
@@ -1223,6 +1320,7 @@ int main(int argc, char** argv) {
     }
 
     if (run_unit) {
+        test_watch_after_history_refills();
         std::printf("Running app_store unit tests:\n");
         test_codec_and_crc32c();
         test_multi_record_atomic_transaction();
@@ -1231,10 +1329,12 @@ int main(int argc, char** argv) {
         test_torn_tail_with_embedded_valid_frame_h4();
         test_mid_log_corruption_fails_loudly();
         test_sync_and_write_io_failures();
+        test_history_pages_keep_matching_transactions_whole();
         test_bounded_history_and_point_in_time();
         test_snapshot_compaction_and_crashes();
         test_watches_only_after_durability();
         test_schema_additive_rollback_and_breaking_refusal();
+        test_mixed_schema_reader_floor();
         test_single_writer_memfs_and_dir_removed();
         test_a2_hardening_atomic_decode_format_major_auto_compact_and_get_at_base();
         test_history_byte_cap_and_non_poisoning_compaction_h5();

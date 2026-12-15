@@ -6,6 +6,23 @@ namespace nexus::app::store {
 
 namespace {
 
+// A single kind may have many live and historical versions. Its reader floor
+// must not depend on key order. Preserve the strictest requirement across puts
+// and reconstruct it for snapshots from writers which only recorded the last put.
+void include_version(SchemaVersion& kind, const SchemaVersion& record) {
+    // Keep malformed metadata visible to SchemaManifest::check_readable.
+    if (kind.min_reader_major == 0 || kind.min_reader_major > kind.major) return;
+    if (record.min_reader_major == 0 || record.min_reader_major > record.major) {
+        kind = record;
+        return;
+    }
+    const auto floor = std::max(kind.min_reader_major, record.min_reader_major);
+    if (record.major > kind.major || (record.major == kind.major && record.minor > kind.minor)) {
+        kind = record;
+    }
+    kind.min_reader_major = floor;
+}
+
 Status validate_name(const char* what, const std::string& s, std::size_t max_bytes) {
     if (s.empty()) {
         return Status::refused(std::string(what) + " must not be empty");
@@ -462,12 +479,13 @@ std::vector<HistoryEntry> Store::history(const std::string& kind, const std::str
                                          std::uint64_t after_tx_seq, std::size_t limit) const {
     std::lock_guard<std::mutex> g(mu_);
     std::vector<HistoryEntry> out;
+    if (limit == 0) return out;
     for (const auto& h : history_) {
+        if (out.size() >= limit && h.tx_seq != out.back().tx_seq) break;
         if (h.tx_seq <= after_tx_seq) continue;
         if (!kind.empty() && h.kind != kind) continue;
         if (!key.empty() && h.key != key) continue;
         out.push_back(h);
-        if (out.size() >= limit) break;
     }
     return out;
 }
@@ -504,11 +522,11 @@ Status Store::poll_watches(std::uint64_t after_tx_seq, std::vector<WatchEvent>& 
                            const WatchFilter& filter) const {
     std::lock_guard<std::mutex> g(mu_);
     out.clear();
-    const bool truncated =
-        (history_floor_seq_ > 0) &&
-        (history_.empty() ? (after_tx_seq < seq_) : (after_tx_seq + 1 < history_floor_seq_));
-    if (truncated) {
-        return Status::not_found("history truncated before seq " + std::to_string(history_floor_seq_) +
+    // A folded transaction can still be read at the floor, but its events are gone.
+    // Use the first retained transaction for replay, including after history refills.
+    const auto oldest_cursor = history_.empty() ? seq_ : history_.front().tx_seq - 1;
+    if (after_tx_seq < oldest_cursor) {
+        return Status::not_found("watch history truncated through seq " + std::to_string(oldest_cursor) +
                                  "; resync from get()");
     }
     for (const auto& h : history_) {
@@ -627,7 +645,7 @@ Status Store::apply_batch_bytes(std::uint64_t batch_seq, ByteSpan payload,
                 records_.emplace(RecordKey{dop.kind, dop.key},
                                  Record{dop.kind, dop.key, batch_seq, dop.sv, dop.val});
             }
-            disk_kinds_[dop.kind] = dop.sv;
+            include_version(disk_kinds_[dop.kind], dop.sv);
             history_.push_back(HistoryEntry{next_history_seq_++, batch_seq, HistoryOp::Put, dop.kind, dop.key,
                                             batch_seq, dop.sv, dop.val});
             if (out_events != nullptr) {
@@ -737,6 +755,7 @@ Status Store::decode_snapshot(ByteSpan payload) {
         rec.schema.minor = r.u16();
         rec.schema.min_reader_major = r.u16();
         rec.value = r.bytes();
+        include_version(disk_kinds_[rec.kind], rec.schema);
         records_.emplace(RecordKey{rec.kind, rec.key}, std::move(rec));
     }
 
@@ -761,6 +780,7 @@ Status Store::decode_snapshot(ByteSpan payload) {
         h.schema.minor = r.u16();
         h.schema.min_reader_major = r.u16();
         h.value = r.bytes();
+        if (h.op == HistoryOp::Put) include_version(disk_kinds_[h.kind], h.schema);
         history_.push_back(std::move(h));
     }
 
@@ -782,6 +802,7 @@ Status Store::decode_snapshot(ByteSpan payload) {
             frec.schema.minor = r.u16();
             frec.schema.min_reader_major = r.u16();
             frec.value = r.bytes();
+            include_version(disk_kinds_[frec.kind], frec.schema);
             floor_records_.emplace(RecordKey{frec.kind, frec.key}, std::move(frec));
         }
         if (!r.ok() || !r.done()) {
