@@ -1,6 +1,7 @@
 // nexus application, layer A7: MCP JSON-RPC 2.0 server over Core Layer 1 streams, caller identity, audit, redaction.
 #include "app/broker/mcp_server.h"
 
+#include <cctype>
 #include <chrono>
 #include <set>
 
@@ -52,7 +53,11 @@ bool has_caller_spoof_key(const JsonValue& params) {
         "caller", "ai", "ai_name", "caller_ai", "account", "owner", "is_admin", "admin", "session_id",
         "workspace_org", "is_child", "identity", "as", "from",
     };
-    for (const auto& kv : params.object_val) if (kSpoof.count(kv.first)) return true;
+    for (const auto& kv : params.object_val) {
+        std::string low(kv.first);
+        for (char& c : low) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        if (kSpoof.count(low)) return true;
+    }
     return false;
 }
 

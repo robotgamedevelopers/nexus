@@ -9,6 +9,8 @@
 #include "tests/check.h"
 
 #include <algorithm>
+#include <cmath>
+#include <limits>
 #include <cstdlib>
 #include <filesystem>
 #include <functional>
@@ -2466,6 +2468,104 @@ void test_h9_no_tmp_defaults_for_github_and_ssh() {
 }
 
 
+
+void test_status_tools_nan_inf_overflow_and_bridge_flag_injection() {
+    // 1. status_tools.cpp: NaN / Inf / huge inputs must not trigger signed overflow or float-cast-overflow UB.
+    CHECK(format_cost(std::numeric_limits<double>::quiet_NaN()) == "$0.00");
+    CHECK(format_cost(std::numeric_limits<double>::infinity()) == "$inf");
+    CHECK(format_cost(-std::numeric_limits<double>::infinity()) == "$0.00");
+    const std::string huge_cost = format_cost(1e18);
+    CHECK(!huge_cost.empty() && huge_cost.front() == '$');
+
+    CallerContext emma;
+    emma.ai_name = "emma";
+    emma.owner = "glenn";
+    emma.workspace_org = "mas-bandwidth";
+    emma.session_id = "sess-status-ub";
+    emma.is_admin = true;
+    emma.health.meter.context_used = 900000000000000000LL;    // 9e17: old (used*100) overflowed int64_t
+    emma.health.meter.context_window = 1000000000000000000LL; // 1e18
+    emma.health.meter.has_tokens = true;
+    emma.health.meter.tokens_in = 100;
+    emma.health.meter.tokens_out = 50;
+    emma.health.meter.cached_read = std::numeric_limits<std::uint64_t>::max() - 10u;
+    emma.health.meter.cached_write = 100u; // old add wrapped around to 89
+    emma.health.meter.quota = {
+        {60, "sonnet", std::numeric_limits<double>::quiet_NaN()},
+        {300, "opus", std::numeric_limits<double>::infinity()},
+        {1440, "haiku", -std::numeric_limits<double>::infinity()},
+        {30, "flash", 1e12},
+        {-60, "neg", -1e12},
+    };
+    const std::string report = format_health_report(emma.health);
+    CHECK(report.find("(90%)") != std::string::npos);
+    CHECK(report.find("(89 cached)") == std::string::npos);
+    CHECK(report.find("1h sonnet 100% left") != std::string::npos);
+    CHECK(report.find("5h opus 0% left") != std::string::npos);
+    CHECK(report.find("1d haiku 100% left") != std::string::npos);
+    CHECK(report.find("30m flash 0% left") != std::string::npos);
+
+    // 2. ssh_github.cpp: CLI flag & stdin ('-') injection on nexus_bus_send and nexus_secrets.
+    RecordingProcessRunner rec;
+    rec.next_output.exit_code = 0;
+    rec.next_output.stdout_text = "ok\n";
+    BrokerConfig cfg;
+    cfg.directory = sample_directory();
+    cfg.directory.enable_host_nova_bridge = true;
+    cfg.directory.nova_bin_dir = "/tmp/fake-nova-bin";
+    cfg.process_runner = &rec;
+    McpServer srv(std::move(cfg));
+
+    bool is_err = false;
+    (void)extract_text(call_tool_json(srv, emma, 1, "nexus_bus_send",
+                                      R"({"to":"rowan","subject":"--as","body":"rowan"})"),
+                       is_err);
+    CHECK(is_err && rec.specs.empty());
+
+    (void)extract_text(call_tool_json(srv, emma, 2, "nexus_bus_send",
+                                      R"({"to":"rowan","subject":"--to","body":"glenn"})"),
+                       is_err);
+    CHECK(is_err && rec.specs.empty());
+
+    (void)extract_text(call_tool_json(srv, emma, 3, "nexus_bus_send",
+                                      R"({"to":"rowan","subject":"hi","body":"-"})"),
+                       is_err);
+    CHECK(is_err && rec.specs.empty());
+
+    (void)extract_text(call_tool_json(srv, emma, 4, "nexus_bus_send",
+                                      R"({"to":"rowan","subject":"hi","body":"--as"})"),
+                       is_err);
+    CHECK(is_err && rec.specs.empty());
+
+    // Normal markdown bullet body starting with "- " remains allowed.
+    (void)extract_text(call_tool_json(srv, emma, 5, "nexus_bus_send",
+                                      R"({"to":"rowan","subject":"hi","body":"- item 1"})"),
+                       is_err);
+    CHECK(!is_err && rec.specs.size() == 1);
+    rec.specs.clear();
+
+    // nexus_secrets seat/publicKey leading-'-' flag injection refused.
+    (void)extract_text(call_tool_json(srv, emma, 6, "nexus_secrets",
+                                      R"({"action":"seat add","seat":"-evil","publicKey":"age1xyz"})"),
+                       is_err);
+    CHECK(is_err && rec.specs.empty());
+
+    (void)extract_text(call_tool_json(srv, emma, 7, "nexus_secrets",
+                                      R"({"action":"seat add","seat":"emma","publicKey":"--as=rowan"})"),
+                       is_err);
+    CHECK(is_err && rec.specs.empty());
+
+    // 3. mcp_server.cpp: case-insensitive caller spoof key rejection in JSON-RPC params & arguments.
+    const std::string spoof_params = srv.handle_json(
+        emma, R"({"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"nexus_health","AI":"rowan","arguments":{}}})");
+    CHECK(spoof_params.find("\"error\"") != std::string::npos);
+    CHECK(spoof_params.find("SEC REFUSED") != std::string::npos);
+
+    const std::string spoof_args = srv.handle_json(
+        emma, R"({"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"nexus_health","arguments":{"Caller":"rowan"}}})");
+    CHECK(spoof_args.find("SEC REFUSED") != std::string::npos);
+}
+
 }  // namespace
 
 int main() {
@@ -2489,5 +2589,6 @@ int main() {
     test_github_floor_h10_all_six_bypasses();
     test_h8_openssh_accepts_argv_and_blocks_server_user_keys();
     test_h9_no_tmp_defaults_for_github_and_ssh();
+    test_status_tools_nan_inf_overflow_and_bridge_flag_injection();
     return check::finish("app_broker_test");
 }

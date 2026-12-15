@@ -1061,13 +1061,15 @@ BrokerInfraResult handle_secrets(const CallerContext& caller, const JsonValue& a
     args.get_string("seat", seat);
     args.get_string("publicKey", pubkey);
     if (!seat.empty()) {
-        if (has_ctrl_or_nul(seat) || is_spoof_cli_flag(seat)) {
+        if (has_ctrl_or_nul(seat) || seat.front() == '-' || is_spoof_cli_flag(seat)) {
             return make_refusal(action, seat, dec.capability, dec.domain, {}, "nexus_secrets: invalid seat");
         }
         spec.argv.push_back(seat);
     }
     if (!pubkey.empty()) {
-        if (has_ctrl_or_nul(pubkey)) return make_refusal(action, seat, dec.capability, dec.domain, {}, "nexus_secrets: invalid publicKey");
+        if (has_ctrl_or_nul(pubkey) || pubkey.front() == '-' || is_spoof_cli_flag(pubkey)) {
+            return make_refusal(action, seat, dec.capability, dec.domain, {}, "nexus_secrets: invalid publicKey");
+        }
         spec.argv.push_back(pubkey);
     }
     if (const JsonValue* nv = args.find("names"); nv && nv->is_array()) {
@@ -1204,7 +1206,12 @@ BrokerInfraResult handle_nova_bridge(const CallerContext& caller, std::string_vi
         args.get_string("subject", subject);
         args.get_string("body", body);
         args.get_string("re", re_id);
-        if (recipients.empty() || subject.empty() || body.empty() || has_ctrl_or_nul(subject) || has_nul(body)) {
+        auto is_cli_flag_or_stdin = [](std::string_view sv) {
+            return sv == "-" || (sv.size() >= 2 && sv.front() == '-' && !std::isspace(static_cast<unsigned char>(sv[1])));
+        };
+        if (recipients.empty() || subject.empty() || body.empty() || has_ctrl_or_nul(subject) || has_nul(body) ||
+            subject.front() == '-' || is_spoof_cli_flag(subject) || is_cli_flag_or_stdin(body) ||
+            is_spoof_cli_flag(body)) {
             return make_refusal("send", "nova-bus", "bridge.nexus_bus_send", caller.access_domain(), {},
                                 "nexus_bus_send requires valid to, subject, and body");
         }
