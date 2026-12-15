@@ -228,7 +228,7 @@ void test_json_and_mcp_stringified_args_re_fc59146b() {
     CHECK(health_txt.find("context 12k/200k (6%)") != std::string::npos);
 
     const std::string ver_txt = extract_text(call_tool_json(srv, caller, 5, "nexus_version", "{}"), is_err);
-    CHECK(!is_err && ver_txt == "server: unknown (build none)\nclient: none connected\ncore: 1.0 (schema 12345)");
+    CHECK(!is_err && ver_txt == "server: unknown (build none)\nclient: none connected");
     CHECK(srv.default_audit().snapshot().size() == 5);
 }
 
@@ -2561,12 +2561,12 @@ void test_p_health_v1_cases_and_version_reply() {
           std::string::npos);
     CHECK(format_cost(0.002) == "$0.002" && format_cost(0.0099999) == "$0.01" && format_cost(0.00004) == "<$0.0001");
 
-    // nexus_version: v1's two lines, then v2's core.
+    // nexus_version: v1's two lines, nothing more.
     VersionSnapshot v;
     v.app_version = "1.0.27";
     v.clients = {{"win-1", "1.0.27"}, {"legacy", ""}};
     CHECK(format_version_report(v) ==
-          "server: 1.0.27 (build none)\nclient: 1.0.27 (win-1), unknown (before 1.0.27) (legacy)\ncore: 1.0 (schema 0)");
+          "server: 1.0.27 (build none)\nclient: 1.0.27 (win-1), unknown (before 1.0.27) (legacy)");
     v.clients.clear();
     v.build = "abc123";
     v.commit = "deadbeef";
@@ -2575,17 +2575,27 @@ void test_p_health_v1_cases_and_version_reply() {
     v.schema_build = 73;
     CHECK(format_version_report(v) ==
           "server: 1.0.27 (build abc123, commit deadbeef)\n"
-          "client: none connected (last before swap: 1.0.26 (win-1)); installed Nexus.app 1.0.27\ncore: 1.0 (schema 73)");
+          "client: none connected (last before swap: 1.0.26 (win-1)); installed Nexus.app 1.0.27");
     VersionSnapshot bare;
     bare.app_version = "1.0.27";
-    CHECK(format_version_report(bare) == "server: 1.0.27 (build none)\nclient: none connected\ncore: 1.0 (schema 0)");
+    CHECK(format_version_report(bare) == "server: 1.0.27 (build none)\nclient: none connected");
 
-    // The tool's description is v1's.
-    bool described = false;
+    // An unknown field is refused by name, as v1 does; nexus_health ignores what it is given.
+    const BrokerInfraResult refused = handle_version(CallerContext{}, [] {
+        JsonValue a = JsonValue::make_object();
+        a.set("verbose", JsonValue::make_bool(true));
+        return a;
+    }());
+    CHECK(!refused.ok && refused.refused && refused.text == "Unknown field \"verbose\".");
+    CHECK(handle_version(CallerContext{}, JsonValue::make_object()).ok);
+
+    // The tools' descriptions are v1's.
+    int described = 0;
     for (const auto& t : build_broker_tool_registry(false)) {
-        if (t.name == "nexus_version") described = t.description == "Show the running nexus server and connected client build versions.";
+        if (t.name == "nexus_version" && t.description == "Show the running nexus server and connected client build versions.") ++described;
+        if (t.name == "nexus_health" && t.description == "Check before long work, in one short answer: tools status, bus delivery, sub-agent slots, and session meter (context, tokens, cost, quota).") ++described;
     }
-    CHECK(described);
+    CHECK(described == 2);
     std::printf("  PASS test_p_health_v1_cases_and_version_reply\n");
 }
 

@@ -57,7 +57,7 @@ struct VersionClient {
     std::string id, version;
 };
 
-// What nexus_version reads (v1: src/server/server.cpp formatVersionReply), plus v2's core and schema.
+// What nexus_version reads (v1: src/server/server.cpp formatVersionReply); core and schema are not in its answer.
 struct VersionSnapshot {
     std::uint32_t core_major = 1, core_minor = 0;
     std::uint64_t schema_build = 0;

@@ -163,12 +163,15 @@ std::string format_version_report(const VersionSnapshot& v) {
     else if (!v.swapped_clients.empty()) client += "none connected (last before swap: " + describe(v.swapped_clients) + ")";
     else client += "none connected";
     if (!v.installed_client_version.empty()) client += "; installed Nexus.app " + v.installed_client_version;
-    const std::string core = "core: " + std::to_string(v.core_major) + "." + std::to_string(v.core_minor) +
-                             " (schema " + std::to_string(v.schema_build) + ")";
-    return server + "\n" + client + "\n" + core;
+    return server + "\n" + client;
 }
 
-BrokerInfraResult handle_version(const CallerContext& caller) {
+BrokerInfraResult handle_version(const CallerContext& caller, const JsonValue& args) {
+    // nexus_version takes no fields; v1 refuses the first one given by name (house_tool.py house_fields).
+    if (args.is_object() && !args.object_val.empty()) {
+        return BrokerInfraResult{false, true, "Unknown field \"" + args.object_val.front().first + "\".", "version.read",
+                                 "", "version", caller.access_domain(), {}};
+    }
     return BrokerInfraResult{true, false, format_version_report(caller.versions), "version.read", "", "version",
                              caller.access_domain(), {}};
 }
