@@ -1,0 +1,97 @@
+{
+ "v1": "01058c7a",
+ "prompt": "Switched to another account. Please continue",
+ "prompt_source": "src/server/supervisor.h:107 (kSwitchedPrompt)",
+ "shown_as_person_entry": false,
+ "cases": [
+  {
+   "name": "idle_switch_tells_ai_to_go_on",
+   "source": "supervisor_test.cpp:4132-4155; supervisor.cpp:683-690; hub.cpp:3179-3182",
+   "before": {"turn_open": false, "queued": [], "driver_down": false, "present": true, "stopping": false},
+   "steps": [{"switch": {"from": "first", "to": "second", "by": "person"}}],
+   "sent": ["Switched to another account. Please continue"],
+   "v2_drivable": true
+  },
+  {
+   "name": "switch_into_open_turn_sends_nothing",
+   "source": "supervisor_test.cpp:4153-4167 (second switch while the AI works; a turn running)",
+   "before": {"turn_open": true, "queued": [], "driver_down": false, "present": true, "stopping": false},
+   "steps": [{"switch": {"from": "first", "to": "second", "by": "person"}}, {"turn_ends": "ok"}],
+   "sent": [],
+   "v2_drivable": true
+  },
+  {
+   "name": "two_switches_while_idle_send_one",
+   "source": "supervisor_test.cpp:4189-4198 (the second finds the first's prompt waiting)",
+   "before": {"turn_open": false, "queued": [], "driver_down": false, "present": true, "stopping": false},
+   "steps": [{"switch": {"from": "first", "to": "second", "by": "person"}},
+             {"switch": {"from": "second", "to": "third", "by": "person"}}],
+   "sent": ["Switched to another account. Please continue"],
+   "v2_drivable": true,
+   "v2_note": "v1 holds the prompt waiting until the new driver's Hello; on v2 the first switch opens the turn at once, so the second switch meets an open turn: either way one prompt is sent"
+  },
+  {
+   "name": "same_account_is_no_switch",
+   "source": "hub.cpp:3175-3182 (changes empty: already so, accountSwitched not called)",
+   "before": {"turn_open": false, "queued": [], "driver_down": false, "present": true, "stopping": false},
+   "steps": [{"switch": {"from": "first", "to": "first", "by": "person"}}],
+   "sent": [],
+   "v2_drivable": true
+  },
+  {
+   "name": "model_change_is_no_switch",
+   "source": "hub.h:349-352 (never for a change of model or effort)",
+   "before": {"turn_open": false, "queued": [], "driver_down": false, "present": true, "stopping": false},
+   "steps": [{"model": "model-b"}],
+   "sent": [],
+   "v2_drivable": true
+  },
+  {
+   "name": "person_prompt_waiting_goes_alone",
+   "source": "supervisor_test.cpp:4168-4176",
+   "before": {"turn_open": false, "queued": ["hi"], "driver_down": false, "present": true, "stopping": false},
+   "steps": [{"switch": {"from": "first", "to": "second", "by": "person"}}],
+   "waiting_after": ["hi"],
+   "sent": [],
+   "v2_drivable": false,
+   "v2_note": "v2 has no prompt waiting with no turn open (submit_prompt opens the turn at once); the open-turn case covers it"
+  },
+  {
+   "name": "interrupted_prompt_waiting_is_enough",
+   "source": "supervisor_test.cpp:4177-4188; supervisor.h:111-113 (isServerPrompt)",
+   "before": {"turn_open": false, "queued": ["The session was interrupted. Please continue"], "driver_down": false, "present": true, "stopping": false},
+   "steps": [{"switch": {"from": "first", "to": "second", "by": "person"}}],
+   "waiting_after": ["The session was interrupted. Please continue"],
+   "sent": [],
+   "v2_drivable": false,
+   "v2_note": "v2 has no kInterruptedPrompt waiting state in DriverSessionManager"
+  },
+  {
+   "name": "server_rotation_sends_nothing",
+   "source": "hub.h:349-352 (never for the server's own rotation); supervisor.cpp:655-661",
+   "before": {"turn_open": false, "queued": [], "driver_down": false, "present": true, "stopping": false},
+   "steps": [{"switch": {"from": "first", "to": "second", "by": "server"}}],
+   "sent": [],
+   "v2_drivable": false,
+   "v2_note": "v2's create_or_update_session does not say who switched"
+  },
+  {
+   "name": "server_stopping_sends_nothing",
+   "source": "supervisor_test.cpp:4210-4222; supervisor.cpp:685 (!down_)",
+   "before": {"turn_open": false, "queued": [], "driver_down": false, "present": true, "stopping": true},
+   "steps": [{"switch": {"from": "first", "to": "second", "by": "person"}}],
+   "sent": [],
+   "v2_drivable": false,
+   "v2_note": "no stopping state in DriverSessionManager"
+  },
+  {
+   "name": "ai_not_present_sends_nothing",
+   "source": "supervisor_test.cpp:4217-4221; supervisor.cpp:686 (config_.present)",
+   "before": {"turn_open": false, "queued": [], "driver_down": false, "present": false, "stopping": false},
+   "steps": [{"switch": {"from": "first", "to": "second", "by": "person"}}],
+   "sent": [],
+   "v2_drivable": false,
+   "v2_note": "no presence flag in DriverSessionManager"
+  }
+ ]
+}
