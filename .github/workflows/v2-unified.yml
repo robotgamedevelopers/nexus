@@ -59,7 +59,7 @@ jobs:
           set -euo pipefail
           cargo_bin=$(dirname "$(rustup which --toolchain "$RUSTUP_TOOLCHAIN" cargo)")
           export PATH="$cargo_bin:$PATH"
-          cmake -S . -B "$NEXUS_BUILD" -G Ninja \
+          cmake -S . -B "$NEXUS_BUILD" -G Ninja -DNEXUS_ENGINE_MODELS=OFF \
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_C_COMPILER="$BUILD_CC" \
             -DCMAKE_CXX_COMPILER="$BUILD_CXX" \
