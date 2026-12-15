@@ -721,8 +721,8 @@ Verdict judge(const Subject& s, const ProbeResult& r, FileLook& files, const std
     }
     if (!hello) {
         if (r.timedOut) {
-            return timedOut(s, "driver", s.name + "'s driver said nothing within " + std::to_string(kProbeMs / 1000) +
-                            " s of its start");
+            return timedOut(s, "driver", s.name + "'s driver said nothing within " + policy::timerText(r.timeoutMs) +
+                            " of its start");
         }
         return notReady("driver", s.name + "'s driver ended " + howEnded(r.status) + " before its hello.",
                         "See ~/.nexus/server/server.log for what it wrote; correct the `driver " + s.harness +
@@ -746,7 +746,7 @@ Verdict judge(const Subject& s, const ProbeResult& r, FileLook& files, const std
     }
     if (r.timedOut) {
         return timedOut(s, "harness", s.name + "'s driver did not finish its start check within " +
-                        std::to_string(kProbeMs / 1000) + " s: its harness, " + s.harness + ", is slow to start");
+                        policy::timerText(r.timeoutMs) + ": its harness, " + s.harness + ", is slow to start");
     }
     return notReady("driver", s.name + "'s driver ended " + howEnded(r.status) + " without saying it can start.",
                     "See ~/.nexus/server/server.log for what it wrote; install the driver again.");
@@ -776,7 +776,8 @@ void Probes::start(const Ticket& ticket, const std::vector<std::string>& argv, M
         early_.push_back(std::move(d));
         return;
     }
-    p.deadline = now + deadline_;
+    p.timeoutMs = deadline_;
+    p.deadline = now + p.timeoutMs;
     running_.push_back(std::move(p));
 }
 
@@ -843,6 +844,7 @@ std::vector<Probes::Done> Probes::serve(Millis now) {
             if (p.killed) host_.killGroup(p.pid, SIGKILL);   // what it started, still in its group
             Done d{p.ticket, {}};
             d.result.timedOut = p.timedOut;
+            d.result.timeoutMs = p.timeoutMs;
             d.result.exited = !p.timedOut;
             d.result.status = status;
             std::istringstream lines(p.bytes);
