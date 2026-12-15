@@ -117,6 +117,7 @@ std::string encode_key(const std::vector<std::uint8_t>& key) {
 }
 
 Status decode_key(const std::string& text, std::vector<std::uint8_t>& out) {
+    if (!out.empty()) secure_zero(out.data(), out.size());
     out.clear(); if (text.empty() || text.size() > 64) return Status{Code::protocol, 0, "decode_key: bad length"};
     std::string raw = text;
     ScrubBuf<std::string> scrub_raw{raw};
@@ -130,7 +131,10 @@ Status decode_key(const std::string& text, std::vector<std::uint8_t>& out) {
         int b = (i + 1 < raw.size()) ? b64_val(static_cast<unsigned char>(raw[i + 1])) : -1;
         int c = (i + 2 < raw.size()) ? b64_val(static_cast<unsigned char>(raw[i + 2])) : -2;
         int d = (i + 3 < raw.size()) ? b64_val(static_cast<unsigned char>(raw[i + 3])) : -2;
-        if (a < 0 || b < 0 || c == -1 || d == -1 || (c == -2 && d >= 0)) return Status{Code::protocol, 0, "decode_key: invalid character"};
+        if (a < 0 || b < 0 || c == -1 || d == -1 || (c == -2 && d >= 0)) {
+            secure_zero(dec.data(), dec.size());
+            return Status{Code::protocol, 0, "decode_key: invalid character"};
+        }
         std::uint32_t v = (static_cast<std::uint32_t>(a) << 18) | (static_cast<std::uint32_t>(b) << 12) |
                           (static_cast<std::uint32_t>(c >= 0 ? c : 0) << 6) | static_cast<std::uint32_t>(d >= 0 ? d : 0);
         dec.push_back(static_cast<std::uint8_t>((v >> 16) & 0xFF));
@@ -148,7 +152,17 @@ Status decode_key(const std::string& text, std::vector<std::uint8_t>& out) {
 }
 
 std::string format_connect_line(std::uint16_t port, const std::vector<std::uint8_t>& key) {
-    return "NEXUS CONNECT " + std::to_string(port) + " " + encode_key(key) + "\n";
+    std::string encoded = encode_key(key);
+    ScrubBuf<std::string> scrub{encoded};
+    const std::string port_s = std::to_string(port);
+    std::string out;
+    out.reserve(14 + port_s.size() + 1 + encoded.size() + 1);
+    out += "NEXUS CONNECT ";
+    out += port_s;
+    out += ' ';
+    out += encoded;
+    out += '\n';
+    return out;
 }
 
 // Parsed in place, over views of the output: no stream or line copy holds the key text (#1082 M-03).
