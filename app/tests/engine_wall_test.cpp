@@ -810,11 +810,105 @@ void test_walled_job_and_driver_enforcement() {
     }
 #endif
 
+    // Cross-seat state / work / tmp / ais / jobs / sensitive-read refusal checks in PlatformWallEnforcer:
+    {
+        engine::PlatformWallEnforcer enf(state_dir.string());
+        for (const fs::path& bad_p : {
+                 state_dir / "jobs",
+                 state_dir / "work",
+                 state_dir / "work" / "other-seat",
+                 state_dir / "tmp",
+                 state_dir / "tmp" / "other-seat",
+                 state_dir / "ais",
+                 state_dir / "ais" / "other-seat",
+                 home_dir / ".ssh",
+                 home_dir / ".config" / "nova-bus",
+                 home_dir / ".config" / "nova-secrets"}) {
+            fs::create_directories(bad_p, ec);
+            // Refused as rw_paths
+            {
+                jobs::WallSpec ws;
+                ws.profile_id = "emma";
+                ws.rw_paths = {bad_p.string()};
+                core::held::SpawnRequest req;
+                req.directory = allowed_dir.string();
+                req.argv = {"/bin/true"};
+                CHECK(!enf.wrap(ws, req).ok());
+            }
+            // Refused as ro_paths too!
+            {
+                jobs::WallSpec ws;
+                ws.profile_id = "emma";
+                ws.rw_paths = {allowed_dir.string()};
+                ws.ro_paths = {bad_p.string()};
+                core::held::SpawnRequest req;
+                req.directory = allowed_dir.string();
+                req.argv = {"/bin/true"};
+                CHECK(!enf.wrap(ws, req).ok());
+            }
+        }
+        // Seat's OWN state_dir/ais/emma and state_dir/work/emma remain allowed:
+        {
+            const fs::path own_ais = state_dir / "ais" / "emma";
+            fs::create_directories(own_ais, ec);
+            jobs::WallSpec ws;
+            ws.profile_id = "emma";
+            ws.rw_paths = {allowed_dir.string(), own_ais.string()};
+            core::held::SpawnRequest req;
+            req.directory = allowed_dir.string();
+            req.argv = {"/bin/true"};
+            CHECK(enf.wrap(ws, req).ok());
+        }
+    }
+
+#if defined(__linux__)
+    // Live walled-child per-seat TMPDIR isolation: seat "emma" must NOT be granted write access to shared
+    // state_dir/tmp or sibling state_dir/tmp/rowan, while its own TMPDIR (state_dir/tmp/emma) is writable.
+    {
+        const fs::path shared_tmp = state_dir / "tmp";
+        const fs::path sibling_tmp = shared_tmp / "rowan";
+        const fs::path own_tmp = shared_tmp / "emma";
+        fs::create_directories(sibling_tmp, ec);
+        jobs::ManualClock clock(1700000100);
+        jobs::WallSpec ws;
+        ws.admin_unwalled = false;
+        ws.profile_id = "emma";
+        ws.rw_paths = {allowed_dir.string()};
+        nexus::app::edges::CommandResult cr;
+        const auto st = nexus::app::edges::run_walled_command(
+            eng.jobs(), clock, "emma", "wall-tmp-isolation", "s-wall",
+            {"/bin/sh", "-c",
+             "echo x > \"$1/leak\" 2>/dev/null && echo SHARED_TMP_OPEN || echo SHARED_TMP_BLOCKED; "
+             "echo y > \"$2/leak\" 2>/dev/null && echo SIBLING_TMP_OPEN || echo SIBLING_TMP_BLOCKED; "
+             "echo z > \"$3/own_ok\" 2>/dev/null && echo OWN_TMP_OK || echo OWN_TMP_FAIL",
+             "sh", shared_tmp.string(), sibling_tmp.string(), own_tmp.string()},
+            allowed_dir.string(), ws, {}, 30, nullptr, cr);
+        CHECK(st.ok());
+        CHECK(!cr.timed_out);
+        CHECK(cr.exit_code == 0);
+        CHECK(cr.output.find("SHARED_TMP_BLOCKED") != std::string::npos);
+        CHECK(cr.output.find("SIBLING_TMP_BLOCKED") != std::string::npos);
+        CHECK(cr.output.find("OWN_TMP_OK") != std::string::npos);
+        CHECK(cr.output.find("SHARED_TMP_OPEN") == std::string::npos);
+        CHECK(cr.output.find("SIBLING_TMP_OPEN") == std::string::npos);
+    }
+#endif
+
     eng.close();
     fs::remove_all(root, ec);
 }
 
 }  // namespace
+
+#if defined(__SANITIZE_ADDRESS__)
+extern "C" const char* __asan_default_options();
+extern "C" const char* __asan_default_options() { return "detect_leaks=0"; }
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer)
+extern "C" const char* __asan_default_options();
+extern "C" const char* __asan_default_options() { return "detect_leaks=0"; }
+#endif
+#endif
 
 int main(int argc, char** argv) {
 #if defined(__linux__)

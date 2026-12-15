@@ -834,7 +834,7 @@ Status UnifiedServerEngine::open(bool is_restart_recovery) {
     wall_spec.seat_name = "emma";
     wall_spec.login_home = cfg_.state_dir;
     wall_spec.ai_home = cfg_.state_dir + "/work/emma";
-    wall_spec.tmp_dir = cfg_.state_dir + "/tmp";
+    wall_spec.tmp_dir = cfg_.state_dir + "/tmp/emma";
     wall_spec.cwd = wall_spec.ai_home;
     wall_spec.preflight_command = false;
     wall_spec.argv = {"/bin/echo", "wall-ready"};
