@@ -179,6 +179,29 @@ void test_pending_dash_perimeter_snapping_all_64_steps() {
     }
 }
 
+
+// v1 #1206 (v1.0.58): one-symbol inline math ($\to$) draws as its character anywhere in a text step,
+// not only at its end. Ported from v1 tests/window/test_chat_links.cpp latexSymbols, adapted to v2's
+// broader inline-math rendering (docs/ui-spec 4.4.10): currency and code keep their bytes.
+void test_inline_math_symbol_anywhere_1206() {
+    const auto drawn = [](const std::string& md) {
+        auto blocks = parse_transcript_markdown(99, md, false, false);
+        return blocks.empty() ? std::string() : blocks.front().rendered_text;
+    };
+    CHECK(drawn("strictly in reverse order: Frontier $\\to$ Heavy $\\to$ Pro $\\to$ Flash.") ==
+          "strictly in reverse order: Frontier → Heavy → Pro → Flash.");
+    CHECK(drawn("$\\rightarrow$ $\\leftarrow$ $\\gets$ $\\leftrightarrow$ $\\Rightarrow$ $\\times$ $\\le$ $\\leq$ $\\ge$ $\\geq$ "
+                "$\\ne$ $\\neq$ $\\approx$ $\\pm$ $\\cdot$ $\\infty$") == "→ ← ← ↔ ⇒ × ≤ ≤ ≥ ≥ ≠ ≠ ≈ ± · ∞");
+    CHECK(drawn("It costs $5 and $10 today.") == "It costs $5 and $10 today.");
+    CHECK(drawn("Write `$\\to$` for an arrow.") == "Write `$\\to$` for an arrow.");
+    CHECK(drawn("Unknown $\\foo$ and $x$ stay.") == "Unknown $\\foo$ and $x$ stay.");
+    auto person = parse_transcript_markdown(99, "a $\\to$ b", true, false);
+    CHECK(person.size() == 1 && person.front().rendered_text == "a $\\to$ b");
+    auto fenced = parse_transcript_markdown(99, "```\na $\\to$ b\n```", false, false);
+    CHECK(fenced.size() == 1 && fenced.front().kind == TranscriptBlockKind::CodeBlock &&
+          fenced.front().rendered_text == "a $\\to$ b");
+}
+
 void test_issue_1098_image_quote_rich_copy_and_math() {
     const std::string md =
         "# Findings\n"
@@ -1950,6 +1973,7 @@ int main() {
     test_chrome_tabs_groups_drag_pips_undo_and_responsive();
     test_pending_dash_perimeter_snapping_all_64_steps();
     test_issue_1098_image_quote_rich_copy_and_math();
+    test_inline_math_symbol_anywhere_1206();
     test_r239_knight_rider_cursor_and_a10_sync();
     test_terminal_kinetic_scroll_and_audio_cues();
     test_client_lock_platforms_blanking_and_starlark_refusal();
