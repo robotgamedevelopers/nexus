@@ -1,5 +1,7 @@
 # models: the TLA+ specifications of nexus
 
+These are v1's specifications: the legacy build (`-DNEXUS_V1_LEGACY=ON`) checks them. v2's own specifications live in each layer's `models/` (`core/models`, `app/*/models`, `game/*/models`). `V2-BINDINGS.tsv` gives v2's verdict on each module here: owed (v2 keeps the behaviour, and the spec's port and its trace binding to v2's code are owed, with the v2 home and the PORTS.md row that carries it), obsolete (v2 replaced the mechanism, and the v2 spec of the replacement is named), ported, or untriaged. `v2-bindings-check.sh` checks it (nightly.yml v2-models): a module with no row, a path that is not there, or a TLC trace dump (`*_TTrace_*`) in this directory fails.
+
 Every state machine in nexus has a TLA+ module here (`Overlay.tla`, when the overlay shows and hides, among them). TLC checks each module on a small instance, with reversed witnesses, and the code is bound to the module: the code's own random walk writes traces, and TLC checks that each trace is a behaviour of the module.
 
 This file covers the window's model. The server's durable state has its own directory: `store/` (its README), the layout of the journal under `src/store/`, and the store's lock with the server's start-up order (`StoreLock.tla`). The server's installed builds have

@@ -115,6 +115,14 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+      # Every v1 spec in models/ has v2's verdict in models/V2-BINDINGS.tsv (owed, obsolete, ported or untriaged), and
+      # models/ holds no TLC trace dump; the self-test plants each break and must see it refused.
+      - name: v2's verdict on every v1 spec in models/
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash models/v2-bindings-check.sh
+          bash models/v2-bindings-check.sh --self-test
       - name: Prepare the pinned TLC jar
         shell: bash
         run: |

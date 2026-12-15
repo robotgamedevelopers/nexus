@@ -1,0 +1,134 @@
+# v1 TLA+ models and trace bindings main brought into v2 (card c-models, 2026-12-15), one row per spec module.
+# Scope: every spec module of models/ that main (v1.0.73, 01058c7a) added or changed since v2 last took it (v2 15dd8d9fb).
+# These specs stay in models/ as the legacy build's checks (NEXUS_V1_LEGACY=ON, nightly.yml model/model-large/model-window)
+# and as the reference for v2's port. models/v2-bindings-check.sh checks this file (nightly.yml v2-models runs it).
+#
+# verdict:
+#   owed      v2 keeps the behaviour. The spec is ported into the v2 layer's models/ and bound by a trace walk of the
+#             v2 code in v2_home; until then the binding is owed. v2_model names v2 specs that already state part of it.
+#   obsolete  v2 replaced the mechanism the spec models; v2_model names the v2 spec that models the replacement. The
+#             note names any property the v2 spec must still state.
+#   ported    the spec is in a v2 layer's models/ and bound to v2 code by a trace (none yet).
+# v1_trace: the program whose trace v1 checks against the spec, or "-" (spec and witnesses only).
+# v2_home and v2_model: space-separated paths that exist in this tree, or "-". carrier: the PORTS.md row, roadmap id
+# or ui-spec rule that owns the port.
+#module	v1_trace	verdict	v2_home	v2_model	carrier	note
+Attention	attention_trace	owed	app/sync/server_sync.cpp app/window/window_shell.cpp	-	PORTS 29	per-session attention marks cleared by any window that views the session; no v2 spec states it
+BusMail	bus_mail_walk	owed	app/bus/bus.cpp app/drivers/sessions.cpp	app/bus/models/AppBus.tla	PORTS 21 26	AppBus has NeverSilentlyLost and OneTurnPerMessage; BusMail's receipt, stamp, status and NoneOnlyInACutTurn are not in it
+ClaudeDriver	walk.js driver.test.js	owed	app/drivers/adapters.cpp app/drivers/wall_spec.cpp	app/drivers/models/AppDrivers.tla	PORTS 3	the TS driver is gone in v2 (one C++ adapter per harness); its turn, settings, refusal, secret and answered-resume rules stay and bind to the Claude adapter
+ConfiguredDirs	-	owed	app/wall/policy.cpp app/wall/linux.cpp	app/wall/models/AppWall.tla	PORTS 68	a configured root that is or passes a link holds nothing; AppWall states the floor but not the swap of a granted directory for a link
+Credentials	credentials_walk	owed	game/policy/credentials.star app/broker/ssh_github.cpp	-	PORTS 56 57	for_github, for_ssh, for_git over credentials.json, the second git host (#1338)
+DeviceKeyMigration	device_key_walk	owed	core/link/bootstrap.cpp core/platform	-	PORTS 63	iOS device key in the Keychain, this device only, moved from its file as the same key
+EndedWork	-	owed	app/jobs/ledger.cpp app/drivers/sessions.cpp	app/jobs/models/AppJobs.tla	layers A6 ended-work	AppJobs has EndedWorkNeverLost and NeverAutoRestart; told once, across restarts, never guessed (UnseenOnce) is not in it
+FriendPush	friend_push_walk	owed	app/bus/presence.cpp app/bus/bus.cpp	-	PORTS 21 23	friend notes by kind (stopped, turn-ended, session-broke, off-duty); v2 NoteKind still has Stopped and Human
+GitRoutes	git_routes_walk.py	owed	game/policy/ssh_github.star app/edges/git.cpp app/drivers/wall_spec.cpp	-	PORTS 57	git_hosts, per-AI alias and extra repo routes, matched exactly
+GrokChildBatch	grok_batch_walk.py	owed	app/drivers/adapters.cpp app/broker/mcp_server.cpp app/jobs/ledger.cpp	-	PORTS 1	nexus_child_batch is not served by v2 yet
+HarnessName	title-walk.js	owed	app/drivers/adapters.cpp app/drivers/sessions.cpp	-	PORTS 33	the harness's own session name, second to the person's /name
+HarnessUpdate	harness_update_walk	owed	app/drivers/harness_update.cpp	app/drivers/models/AppDrivers.tla	PORTS covered #1061 #1062	v2 code exists (PORTS: already covered); AppDrivers has VerifiedCliOnly; the update decisions themselves are bound only in v1
+ImageMenu	image_menu_walk	owed	app/window/transcript.cpp	-	ui-spec R237 (#1098)	the ui-spec asks for the v2 port of this spec by name
+Install	install_walk	obsolete	-	core/models/CoreSupervisor.tla app/migration/models/V1ToV2Handover.tla	-	nexus-server install and its handover are replaced by core's signed app install, good ring and rollback; main's change (WInstallArchivedLost, #999) is the swap record's, see SwapAdopt
+InstallTraceSet	install_walk	obsolete	-	core/models/CoreSupervisor.tla	-	goes with Install; its method (many walks checked in one TLC run) is worth reusing for v2 trace checks
+Ledger	ledger_walk	owed	app/bus/presence.cpp app/jobs/ledger.cpp	app/bus/models/AppBus.tla app/jobs/models/AppJobs.tla	PORTS 22	AppBus has NoneWhileOff and AvailableNoMidTurn, AppJobs LedgerNeverDroppedSilently; the return summary (once, folded, per AI) is not in them
+Link	link_walk	obsolete	-	core/models/CoreConnection.tla core/models/CoreLinkEpoch.tla app/sync/models/AppSync.tla	-	mosh's SSP and v1's link are replaced by core/link and app/sync; main's change (#934, sessions in a tab on the link) is carried by TabSessions
+LoopPass	pass_walk	obsolete	-	app/models/AppRuntime.tla core/models/CoreSystem.tla	PORTS 14	v1's serving pass (src/server/pass.h) has no v2 counterpart; main's change (#1888: recovery notices, session-only stops, nothing of the server's in a conversation) is PORTS 14's behaviour
+Merge	merge_walk	owed	app/bus/bus.cpp app/store/store.cpp	app/bus/models/AppBus.tla	PORTS 48 55	no v2 code for /merge or /close all yet; AppBus has ArchivedStaysArchived
+MuseGrantTrace	muse_grant_walk.py	owed	app/drivers/sessions.cpp	-	PORTS 8	a staged Muse grant checked once per sign-in attempt
+Notes	notes_walk	owed	app/bus/scheduler.cpp app/bus/bus.cpp	app/bus/models/AppBus.tla	PORTS 19 20	AppBus has OneTaker and NoStackedScheduled; wakes given as one turn per AI are not in it
+OutOfCredits	credits_walk	owed	app/drivers/credits.cpp app/sync/session_cursor.cpp app/window/transcript.cpp	app/sync/models/AppSyncCursor.tla app/drivers/models/AppDrivers.tla	ui-spec R247 R257	AppSyncCursor has TryingIsBlue, PassiveWaitYieldsToOutOfCredits, CreditsHidesNonBroken; OneBubble and NothingSaidWhileOut are not in it
+PressedLook	pressed_look_walk	owed	app/window/window_shell.cpp app/sync/session_cursor.cpp	app/sync/models/AppSyncCursor.tla	ui-spec appendix-conformance (PressedIsNeverGrey, PendingIsActive)	AppSyncCursor has GreyMeansStopped; the press shown ahead of the server is the window's and is not in it
+PromptHistory	prompt_history_walk	owed	app/window/window_shell.cpp game/views/workspace.star	-	PORTS 35	Up and Down through the session's sent prompts in an empty prompt
+RepeatWakes	notes_walk	owed	app/jobs/timers.cpp app/bus/scheduler.cpp	app/jobs/models/AppJobs.tla app/bus/models/AppBus.tla	PORTS 19 24	AppJobs has TimerOnePerKey and TimerNoBurst, AppBus NoStackedScheduled; drift, receipt id and mid-turn rules are not in them
+RpcChildAgents	child_agents_walk.py	owed	app/drivers/adapters.cpp app/drivers/protocol.cpp	app/drivers/models/AppDrivers.tla	PORTS 10; ui-spec R251	the Python rpc driver is gone in v2; the count, labels and restart note bind to the C++ adapters; AppDrivers has NoChildrenWhenDown
+RpcWake	wake_walk.py	owed	app/drivers/sessions.cpp app/drivers/adapters.cpp	-	layers A8 (resetAt wake)	sub-agent results open a turn of their own, given once
+SessionLife	session_close_walk	owed	app/store/store.cpp app/bus/bus.cpp	app/bus/models/AppBus.tla app/store/models/AppStore.tla	PORTS 33 34	AppBus has ArchivedStaysArchived; ids from the store's durable next id and the open-session limit are not in it
+SessionMenu	session_menu_walk	owed	game/views/workspace.star app/window/window_shell.h	-	PORTS 33 38	the session menu's one gesture
+SpawnSlots	spawn_slots_walk.py	owed	app/drivers/adapters.cpp	-	roadmap t-v2-muse-fixes	Muse sub-agent slots held, a refused spawn, the line that tells a slot is free
+StopGrey	-	owed	app/drivers/sessions.cpp app/bus/presence.cpp app/sync/session_cursor.cpp	app/sync/models/AppSyncCursor.tla	PORTS 49 50; roadmap t-v2-stop-blank-slate	AppSyncCursor has GreyMeansStopped and WaitingNeverGrey; the blank slate (queue, steers, wakes, declarations, agents dropped) is not in it
+Supervisor	supervisor_walk	owed	app/drivers/sessions.cpp	app/drivers/models/AppDrivers.tla	PORTS 15 17 45	AppDrivers has OneTurn, NothingSentWhileHeld, NoQueuedPromptLost; BrokenNeverBusy, the account switch rules and sign-in are not in it
+SwapAdopt	swap_adopt_walk	obsolete	-	core/models/CoreHeld.tla app/models/AppRuntime.tla	-	v1's exec swap record is replaced by children core holds and lends across app swaps (HeldSurviveSwap, NoStaleAdopt); CoreHeld should still state NoOrphan (a closed session's driver never lent on) and SwapKeepsAdoptable (one child not adopted costs no other)
+TabSessions	tab_sessions_walk	owed	app/sync/server_sync.cpp game/views/workspace.star	-	PORTS 33	several live sessions in one AI's tab
+TakeQueue	take_queue_walk	owed	app/drivers/sessions.cpp	app/drivers/models/AppDrivers.tla	PORTS 35	AppDrivers has OldestFirst and QueueMatches; the empty Enter that takes the queue into the turn is not in it
+TerminalPointer	terminal_pointer_walk	owed	core/window app/window/window_shell.cpp	-	PORTS 41	a gesture belongs to the view or to the terminal program
+ToggleMotion	toggle_motion_walk	owed	app/application/overlay_controller.cpp core/window	-	ui-spec appendix-conformance (ToggleMotion.tla)	the hotkey's zoom and fade
+TouchPan	touch_pan_walk	owed	core/window	-	PORTS 44	a finger's drag as a pan on Android
+TurnStop	turn_walk.py	owed	app/drivers/sessions.cpp app/drivers/adapters.cpp	app/drivers/models/AppDrivers.tla	PORTS 49 50; ui-spec R250 R252	AppDrivers has SteersSerializedFifo; the stop reaching every process group and no steer during a queued tool are not in it
+UiBundle	ui_bundle_walk	owed	app/sync/server_sync.cpp app/starlark	game/views/models/GameViewsReload.tla	PORTS 30	GameViewsReload has TestedBeforeLive and LastGoodPreserved; the bundle carried per link to every window is not in it
+UiBundleLive	nexus_live_policy_tests	owed	app/starlark app/application/overlay_controller.cpp	game/views/models/GameViewsReload.tla	PORTS 30 32	a hidden window's live policy generations
+UploadOrder	-	owed	app/window/window_shell.cpp	-	PORTS 43	commands against uploads: queries pass, mutations and goals wait, a stop cancels
+WindowLaterTrace	signin_test	owed	app/drivers/sessions.cpp	-	PORTS 15; roadmap t-bl-window-later	an unclaimed sign-in waits for the login window
+WindowLogin	window_login_walk	owed	app/drivers/sessions.cpp app/window/window_shell.cpp	-	PORTS 15	the window's account state for one conversation
+# Spec modules v2 already had at the split, unchanged by main since: not triaged by c-models (verdict untriaged).
+AIReadiness	-	untriaged	-	-	-	-
+AIStrip	-	untriaged	-	-	-	-
+AccountMenu	-	untriaged	-	-	-	-
+AccountPicker	-	untriaged	-	-	-	-
+Accounts	-	untriaged	-	-	-	-
+BusBodyStaging	-	untriaged	-	-	-	-
+BusDelivery	-	untriaged	-	-	-	-
+BusPeerFilter	-	untriaged	-	-	-	-
+BusRelay	-	untriaged	-	-	-	-
+BusRelease	-	untriaged	-	-	-	-
+BusSprintMail	-	untriaged	-	-	-	-
+ClaudeChildAgents	-	untriaged	-	-	-	-
+ClientLock	-	untriaged	-	-	-	-
+ClientRestart	-	untriaged	-	-	-	-
+CodexGoalDriver	-	untriaged	-	-	-	-
+CodexPrograms	-	untriaged	-	-	-	-
+Compaction	-	untriaged	-	-	-	-
+ConfigJournal	-	untriaged	-	-	-	-
+CreditHandoff	-	untriaged	-	-	-	-
+Disconnected	-	untriaged	-	-	-	-
+DriverEnd	-	untriaged	-	-	-	-
+EnrollJournal	-	untriaged	-	-	-	-
+EnrollmentCancel	-	untriaged	-	-	-	-
+FindCursor	-	untriaged	-	-	-	-
+Glide	-	untriaged	-	-	-	-
+GoalQueue	-	untriaged	-	-	-	-
+GreyCursor	-	untriaged	-	-	-	-
+Hello	-	untriaged	-	-	-	-
+Housekeeping	-	untriaged	-	-	-	-
+LimitChoice	-	untriaged	-	-	-	-
+LoginPreparation	-	untriaged	-	-	-	-
+LoginSwitch	-	untriaged	-	-	-	-
+ManagedService	-	untriaged	-	-	-	-
+MuseRoster	-	untriaged	-	-	-	-
+NoticeTray	-	untriaged	-	-	-	-
+OneHome	-	untriaged	-	-	-	-
+Overlay	-	untriaged	-	-	-	-
+PeerTalk	-	untriaged	-	-	-	-
+PluginTabTrace	-	untriaged	-	-	-	-
+PluginTabs	-	untriaged	-	-	-	-
+ProblemLines	-	untriaged	-	-	-	-
+ProcessWall	-	untriaged	-	-	-	-
+PromptAttachments	-	untriaged	-	-	-	-
+QueueFrames	-	untriaged	-	-	-	-
+Reconnect	-	untriaged	-	-	-	-
+RelayLife	-	untriaged	-	-	-	-
+ReloadRetry	-	untriaged	-	-	-	-
+Renewal	-	untriaged	-	-	-	-
+ReplyImages	-	untriaged	-	-	-	-
+Reserve	-	untriaged	-	-	-	-
+ResumeInterrupted	-	untriaged	-	-	-	-
+RoughEdge	-	untriaged	-	-	-	-
+RpcAskSecret	-	untriaged	-	-	-	-
+Secrets	-	untriaged	-	-	-	-
+SecretsEnded	-	untriaged	-	-	-	-
+ServerTerminals	-	untriaged	-	-	-	-
+SessionGoal	-	untriaged	-	-	-	-
+SignIn	-	untriaged	-	-	-	-
+SignInNotice	-	untriaged	-	-	-	-
+SignInPaste	-	untriaged	-	-	-	-
+SprintHook	-	untriaged	-	-	-	-
+SshJob	-	untriaged	-	-	-	-
+SteerPlace	-	untriaged	-	-	-	-
+Steering	-	untriaged	-	-	-	-
+SwapPoint	-	untriaged	-	-	-	-
+TabLabel	-	untriaged	-	-	-	-
+Tailscale	-	untriaged	-	-	-	-
+TailscaleOrders	-	untriaged	-	-	-	-
+TerminalWatch	-	untriaged	-	-	-	-
+ToolLink	-	untriaged	-	-	-	-
+UiAudio	-	untriaged	-	-	-	-
+VoiceTurn	-	untriaged	-	-	-	-
+Window	-	untriaged	-	-	-	-
+WslForeground	-	untriaged	-	-	-	-
