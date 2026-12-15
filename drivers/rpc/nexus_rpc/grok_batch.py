@@ -1033,6 +1033,11 @@ class GrokBatchRunner:
         if promoted:
             self._notify()
 
+    def _launch_unstarted(self) -> None:
+        """A cancel's refill (GrokBatchState.cancel) starts queued tasks in the state: their children start here, so no
+        task shows working with no child running it."""
+        self._launch_promoted([t for t in self.state.active_tasks() if t.id not in self._jobs])
+
     async def _run_one(self, task: BatchTask) -> None:
         try:
             if self._executor is not None:
@@ -1059,6 +1064,7 @@ class GrokBatchRunner:
         except asyncio.CancelledError:
             if task.state not in TERMINAL_STATES:
                 self.state.cancel(task_id=task.id, reason="cancelled")
+                self._launch_unstarted()
         except Exception as exc:
             next_up = self.state.refuse(
                 task.id,
@@ -1146,6 +1152,7 @@ class GrokBatchRunner:
         if action == "cancel":
             ids = self.state.cancel(task_id=task_id, batch_id=batch_id)
             await self._terminate_ids(ids)
+            self._launch_unstarted()
             self._notify()
             return {
                 "isError": False,

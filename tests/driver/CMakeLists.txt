@@ -304,7 +304,8 @@ tlc_test(tlc_rpc_child_agents_trace_faulty_stall-counted_rejected RpcChildAgents
 # restore that leaves the old driver's children running (no-sweep), and the driver that told the children of a turn
 # ended in an error "conversation cleared" (cleared-reason). The binding: the driver's own walk
 # (drivers/rpc/grok_batch_walk.py) checked against the spec (GrokChildBatchTrace.tla), and each planted fault shown
-# rejected. drivers/rpc/test_grok_batch.py holds the code to the same behaviours.
+# rejected (cancel-unstarted: the runner whose cancel promoted a queued task and started no child for it, which this
+# check found). drivers/rpc/test_grok_batch.py holds the code to the same behaviours.
 tlc_test(tlc_grok_child_batch GrokChildBatch GrokChildBatch.cfg pass)
 tlc_test(tlc_grok_child_batch_witness_restart_wipes WGrokBatchRestartWipes witnesses/WGrokBatchRestartWipes.cfg
          invariant PROPERTY NoSilentLoss)
@@ -318,7 +319,7 @@ foreach(seed 1 2 3 4)
     tlc_test(tlc_grok_child_batch_trace_seed_${seed} GrokChildBatchTrace GrokChildBatchTrace.cfg pass PYWALK
              PYSCRIPT grok_batch_walk.py DATA GrokChildBatchTraceData SEED ${seed} STEPS 600)
 endforeach()
-foreach(fault no-persist silent-refuse clear-reason no-sweep malformed)
+foreach(fault no-persist silent-refuse clear-reason no-sweep malformed cancel-unstarted)
     tlc_test(tlc_grok_child_batch_trace_faulty_${fault}_rejected GrokChildBatchTrace GrokChildBatchTrace.cfg invariant
              PROPERTY TraceMatches PYWALK PYSCRIPT grok_batch_walk.py DATA GrokChildBatchTraceData SEED 1 STEPS 600
              FAULTY ${fault})

@@ -22,7 +22,8 @@ Faults, each of which TLC must reject (TraceMatches violated): --faulty-no-persi
 restart keeps nothing); --faulty-silent-refuse, a refusal with no reason; --faulty-clear-reason, the driver before
 turn_end, which told the children of a turn that ended in an error, or of a host that ended, "conversation cleared";
 --faulty-no-sweep, a restore that leaves the old driver's children running; --faulty-malformed, the child session/new
-the harness refuses for its params (2026-12-14).
+the harness refuses for its params (2026-12-14); --faulty-cancel-unstarted, the runner before _launch_unstarted, whose
+cancel refilled the queue in the state but started no child for the task it promoted (found by this trace check).
 """
 
 import asyncio
@@ -42,7 +43,7 @@ CAP = 2
 MAX_SUBMITS = 100000     # GrokChildBatch.tla MaxSubmits and MaxRestarts: bounds the walk never reaches
 MAX_RESTARTS = 100000
 CONVERSATION = "walk-conversation"
-FAULTS = ("no-persist", "silent-refuse", "clear-reason", "no-sweep", "malformed")
+FAULTS = ("no-persist", "silent-refuse", "clear-reason", "no-sweep", "malformed", "cancel-unstarted")
 LINE = re.compile(r"^- (\S+) \[(\w+)\] batch=")
 FAILED = "grok worker exited before answering"
 PARAMS = str({"code": -32602, "message": "Invalid params", "data": "mcpServers[0]: missing field"})
@@ -170,6 +171,12 @@ class Walk:
                 "its account was signed out", person=False, abandoned=False)
         await self.runner.end(how)
 
+    def parse(self, text):
+        for line in text.splitlines():
+            m = LINE.match(line)
+            if m and m.group(1) in self.read:
+                self.read[m.group(1)] = m.group(2)
+
     async def step(self, op, a):
         r = self.runner
         if op == "submit":
@@ -191,12 +198,14 @@ class Walk:
         elif op == "end":
             await self.end(a)
         elif op == "read":
+            # The status lists 80 tasks and says how many more it left out, to be read by task_id: the AI does so.
             text = (await r.handle_tool({"action": "status"}))["content"][0]["text"]
             self.read = {t: "none" for t in TASKS}
-            for line in text.splitlines():
-                m = LINE.match(line)
-                if m and m.group(1) in self.read:
-                    self.read[m.group(1)] = m.group(2)
+            self.parse(text)
+            if "more tasks omitted; filter by batch_id or task_id" in text:
+                for t in TASKS:
+                    if self.read[t] == "none":
+                        self.parse((await r.handle_tool({"action": "status", "task_id": t}))["content"][0]["text"])
         elif op == "crash":
             # The process dies: it writes nothing more, and some of its children outlive it.
             outlive = {t for t in sorted(self.futs) if self.rng.random() < 0.5}
@@ -273,6 +282,8 @@ def main():
         stack.enter_context(contextlib.redirect_stderr(open("/dev/null", "w")))
         if faulty == "no-persist":
             stack.enter_context(patch.object(grok_batch, "save_ledger", lambda home, record: None))
+        if faulty == "cancel-unstarted":
+            stack.enter_context(patch.object(grok_batch.GrokBatchRunner, "_launch_unstarted", lambda self: None))
         if faulty == "silent-refuse":
             refuse = grok_batch.GrokBatchState.refuse
 

@@ -298,6 +298,29 @@ def killed(runner):
         job.cancel()
 
 
+class GrokBatchCancelRefillTests(unittest.IsolatedAsyncioTestCase):
+    async def test_a_cancel_starts_the_child_its_refill_promoted(self):
+        """Found by the trace check (models/GrokChildBatch.tla): cancelling a running child refilled the queue in the
+        state, but the runner never started the promoted task's child, which then showed working forever."""
+        started = []
+
+        async def execute(task):
+            started.append(task.id)
+            await asyncio.Event().wait()
+
+        runner = grok_batch.GrokBatchRunner(max_subagents=4, executor=execute, sweep=None)
+        await runner.handle_tool({"action": "submit", "limit": 1, "tasks": [
+            {"id": "first", "prompt": "a"}, {"id": "second", "prompt": "b"}]})
+        await asyncio.sleep(0)
+        self.assertEqual(started, ["first"])
+        await runner.handle_tool({"action": "cancel", "task_id": "first"})
+        await asyncio.sleep(0)
+        self.assertEqual(runner.state.tasks["second"].state, "working")
+        self.assertEqual(started, ["first", "second"])
+        self.assertIn("second", runner._jobs)
+        killed(runner)
+
+
 class GrokBatchLedgerTests(unittest.IsolatedAsyncioTestCase):
     """The batch ledger across a driver restart (2026-12-14: the driver was restarted after a crash, and the AI's next
     status said "Tasks: none" for work it had submitted)."""

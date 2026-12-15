@@ -40,7 +40,7 @@ class GrokBatchWalk(unittest.TestCase):
             self.assertGreater(summary["lost-seen"], 0)
 
     def test_a_fault_changes_the_trace(self):
-        faults = ("no-persist", "silent-refuse", "clear-reason", "no-sweep", "malformed")
+        faults = ("no-persist", "silent-refuse", "clear-reason", "no-sweep", "malformed", "cancel-unstarted")
         with tempfile.TemporaryDirectory(dir=HERE) as folder:
             done = self.walks(folder, [("good", 1)] + [(fault, 1, f"--faulty-{fault}") for fault in faults])
             for fault in faults:
