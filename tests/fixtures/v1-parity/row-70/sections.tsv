@@ -1,0 +1,7 @@
+# case	otool_layout (\n = newline)	team_build	local_or_adhoc_build	message
+text-only	  sectname __text\n	accepted	accepted	Renderer has no eager initializer sections
+mod-init-func	  sectname __text\n  sectname __mod_init_func\n	refused	warned	The renderer must defer initialization until activation: __mod_init_func
+init-offsets	  sectname __text\n  sectname __init_offsets\n	refused	warned	The renderer must defer initialization until activation: __init_offsets
+objc-nlclslist	  sectname __text\n  sectname __objc_nlclslist\n	refused	warned	The renderer must defer initialization until activation: __objc_nlclslist
+objc-nlcatlist	  sectname __text\n  sectname __objc_nlcatlist\n	refused	warned	The renderer must defer initialization until activation: __objc_nlcatlist
+no-output		refused	warned	Could not confirm renderer section layout
