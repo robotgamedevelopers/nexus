@@ -1,0 +1,290 @@
+{
+ "row": 13,
+ "v1_version": "1.0.21",
+ "pr": 935,
+ "v1_commit": "4430e1f89",
+ "main": "01058c7a",
+ "behaviour": "The restart notice is given only after a real restart, on every harness",
+ "v2_home": "app/drivers/sessions.cpp (DriverSessionManager: RETURNED/restart text, turn_prompt)",
+ "done_check": "Two turns without a restart carry no notice; a turn after a forced restart carries exactly one",
+ "strings": {
+  "ended": {
+   "stopped": "the person stopped your turn",
+   "failed": "your last turn failed",
+   "exited": "its process had ended by itself",
+   "own_work": "it began work of its own between your turns, which nexus ends while you show stopped",
+   "idle": "nothing of yours was left running on it",
+   "signed_out": "its account was signed out",
+   "tools": "its connection to your nexus tools closed and could not be reconnected"
+  },
+  "joiner": "\n\n",
+  "reload_note_template": "(nexus: if Antigravity told you just now that your subagents and background tasks were stopped due to a server restart, there was no restart. nexus started Antigravity again for this conversation because {ended}; what ran in its old process ended with it.)",
+  "reload_note_harnesses": [
+   "antigravity"
+  ],
+  "stopped_note_template": "(nexus: {parts} of yours stopped: nexus started a new Claude process for this conversation because {why}, and what ran in the old one ended with it. There was no server restart; start again what you still need.)",
+  "stopped_note_prefix": "(nexus: ",
+  "stopped_note_suffix": " There was no server restart; start again what you still need.)",
+  "muse_close_reason_template": "nexus closed this sub-agent: its runtime ended when the Muse host it ran on stopped ({why}). Spawn it again to run its work.",
+  "false_restart_phrases": [
+   "due to server restart",
+   "nexus-server restarted",
+   "server restarted",
+   "(a restart)"
+  ]
+ },
+ "pure": {
+  "reload_note": [
+   {
+    "harness": "antigravity",
+    "loaded": true,
+    "ended": "stopped",
+    "expect": "(nexus: if Antigravity told you just now that your subagents and background tasks were stopped due to a server restart, there was no restart. nexus started Antigravity again for this conversation because the person stopped your turn; what ran in its old process ended with it.)"
+   },
+   {
+    "harness": "antigravity",
+    "loaded": true,
+    "ended": "failed",
+    "expect": "(nexus: if Antigravity told you just now that your subagents and background tasks were stopped due to a server restart, there was no restart. nexus started Antigravity again for this conversation because your last turn failed; what ran in its old process ended with it.)"
+   },
+   {
+    "harness": "antigravity",
+    "loaded": true,
+    "ended": "exited",
+    "expect": "(nexus: if Antigravity told you just now that your subagents and background tasks were stopped due to a server restart, there was no restart. nexus started Antigravity again for this conversation because its process had ended by itself; what ran in its old process ended with it.)"
+   },
+   {
+    "harness": "antigravity",
+    "loaded": true,
+    "ended": "own_work",
+    "expect": "(nexus: if Antigravity told you just now that your subagents and background tasks were stopped due to a server restart, there was no restart. nexus started Antigravity again for this conversation because it began work of its own between your turns, which nexus ends while you show stopped; what ran in its old process ended with it.)"
+   },
+   {
+    "harness": "antigravity",
+    "loaded": true,
+    "ended": "idle",
+    "expect": "(nexus: if Antigravity told you just now that your subagents and background tasks were stopped due to a server restart, there was no restart. nexus started Antigravity again for this conversation because nothing of yours was left running on it; what ran in its old process ended with it.)"
+   },
+   {
+    "harness": "antigravity",
+    "loaded": true,
+    "ended": "signed_out",
+    "expect": "(nexus: if Antigravity told you just now that your subagents and background tasks were stopped due to a server restart, there was no restart. nexus started Antigravity again for this conversation because its account was signed out; what ran in its old process ended with it.)"
+   },
+   {
+    "harness": "antigravity",
+    "loaded": true,
+    "ended": "tools",
+    "expect": "(nexus: if Antigravity told you just now that your subagents and background tasks were stopped due to a server restart, there was no restart. nexus started Antigravity again for this conversation because its connection to your nexus tools closed and could not be reconnected; what ran in its old process ended with it.)"
+   },
+   {
+    "harness": "antigravity",
+    "loaded": true,
+    "ended": null,
+    "expect": null,
+    "why": "first host of the driver's life follows a real restart"
+   },
+   {
+    "harness": "antigravity",
+    "loaded": false,
+    "ended": "failed",
+    "expect": null,
+    "why": "a new conversation (session/new) gets no agy notice"
+   },
+   {
+    "harness": "codex",
+    "loaded": true,
+    "ended": "failed",
+    "expect": null,
+    "why": "harness says nothing of a restart"
+   },
+   {
+    "harness": "grok",
+    "loaded": true,
+    "ended": "failed",
+    "expect": null,
+    "why": "harness says nothing of a restart"
+   },
+   {
+    "harness": "muse",
+    "loaded": true,
+    "ended": "failed",
+    "expect": null,
+    "why": "harness says nothing of a restart"
+   }
+  ],
+  "stopped_note": [
+   {
+    "why": "the login was renewed",
+    "commands": 1,
+    "agents": 1,
+    "expect": "(nexus: 1 background command and 1 sub-agent of yours stopped: nexus started a new Claude process for this conversation because the login was renewed, and what ran in the old one ended with it. There was no server restart; start again what you still need.)"
+   },
+   {
+    "why": "the login was renewed",
+    "commands": 2,
+    "agents": 0,
+    "expect": "(nexus: 2 background commands of yours stopped: nexus started a new Claude process for this conversation because the login was renewed, and what ran in the old one ended with it. There was no server restart; start again what you still need.)"
+   },
+   {
+    "why": "its connection to your nexus tools closed and could not be reconnected",
+    "commands": 0,
+    "agents": 3,
+    "expect": "(nexus: 3 sub-agents of yours stopped: nexus started a new Claude process for this conversation because its connection to your nexus tools closed and could not be reconnected, and what ran in the old one ended with it. There was no server restart; start again what you still need.)"
+   },
+   {
+    "why": "the login was renewed",
+    "commands": 0,
+    "agents": 0,
+    "expect": null,
+    "why_none": "nothing ran: nothing is said"
+   }
+  ],
+  "muse_close_reason": [
+   {
+    "ended": null,
+    "expect": "nexus closed this sub-agent: its runtime ended when the Muse host it ran on stopped (nexus or this AI's driver was started again). Spawn it again to run its work."
+   },
+   {
+    "ended": "failed",
+    "expect": "nexus closed this sub-agent: its runtime ended when the Muse host it ran on stopped (nexus ended it because your last turn failed). Spawn it again to run its work."
+   },
+   {
+    "ended": "stopped",
+    "expect": "nexus closed this sub-agent: its runtime ended when the Muse host it ran on stopped (nexus ended it because the person stopped your turn). Spawn it again to run its work."
+   }
+  ]
+ },
+ "scenarios": [
+  {
+   "id": "S1-two-turns-no-restart",
+   "kind": "plain",
+   "harnesses": [
+    "antigravity",
+    "grok",
+    "codex",
+    "claude"
+   ],
+   "prompts": [
+    "Example first?",
+    "Example second?"
+   ],
+   "expect_prompts": [
+    "Example first?",
+    "Example second?"
+   ],
+   "v2_today": "pass"
+  },
+  {
+   "id": "S2-real-server-restart-mid-turn",
+   "kind": "server_restart_mid_turn",
+   "harnesses": [
+    "antigravity",
+    "codex"
+   ],
+   "prompts": [
+    "Example first?",
+    "Example second?",
+    "Example third?"
+   ],
+   "expect_second": {
+    "notices": 1,
+    "ends_with": "\n\nExample second?",
+    "mentions": "restart",
+    "must_not_contain": [
+     "there was no restart",
+     "There was no server restart"
+    ]
+   },
+   "expect_third": "Example third?",
+   "v2_today": "pass"
+  },
+  {
+   "id": "S3-antigravity-new-host-within-life",
+   "kind": "idle_host_exit",
+   "harnesses": [
+    "antigravity"
+   ],
+   "ended": "exited",
+   "prompts": [
+    "Example first?",
+    "Example second?",
+    "Example third?"
+   ],
+   "expect_prompts": [
+    "Example first?",
+    "(nexus: if Antigravity told you just now that your subagents and background tasks were stopped due to a server restart, there was no restart. nexus started Antigravity again for this conversation because its process had ended by itself; what ran in its old process ended with it.)\n\nExample second?",
+    "Example third?"
+   ],
+   "expect_open_methods": [
+    "session/new",
+    "session/load"
+   ],
+   "v2_today": "fail: v2 sends the bare prompt to the reloaded Antigravity host (no note)"
+  },
+  {
+   "id": "S4-other-harnesses-new-host-no-note",
+   "kind": "idle_host_exit",
+   "harnesses": [
+    "grok",
+    "codex"
+   ],
+   "ended": "exited",
+   "prompts": [
+    "Example first?",
+    "Example second?",
+    "Example third?"
+   ],
+   "expect_prompts": [
+    "Example first?",
+    "Example second?",
+    "Example third?"
+   ],
+   "v2_today": "pass"
+  },
+  {
+   "id": "S5-claude-new-process-with-background-work",
+   "kind": "idle_host_exit_with_children",
+   "harnesses": [
+    "claude"
+   ],
+   "children": {
+    "commands": 0,
+    "agents": 1
+   },
+   "prompts": [
+    "Example first?",
+    "Example second?",
+    "Example third?"
+   ],
+   "expect_second": {
+    "notices": 1,
+    "starts_with": "(nexus: 1 sub-agent of yours stopped: nexus started a new Claude process for this conversation because ",
+    "ends_with": ", and what ran in the old one ended with it. There was no server restart; start again what you still need.)\n\nExample second?",
+    "must_not_contain": [
+     "RETURNED",
+     "nexus-server restarted"
+    ]
+   },
+   "expect_third": "Example third?",
+   "v2_today": "fail: v2 prefixes \"[RETURNED: driver exited while turn/background work was open.]\" instead of v1's stopped note"
+  },
+  {
+   "id": "S6-claude-new-process-nothing-running",
+   "kind": "idle_host_exit",
+   "harnesses": [
+    "claude"
+   ],
+   "ended": "exited",
+   "prompts": [
+    "Example first?",
+    "Example second?"
+   ],
+   "expect_prompts": [
+    "Example first?",
+    "Example second?"
+   ],
+   "v2_today": "pass"
+  }
+ ]
+}
