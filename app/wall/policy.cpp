@@ -516,15 +516,33 @@ std::vector<std::vector<std::string>> tokenize_simple_commands(const std::string
             heredoc_tag.clear();
             continue;
         }
-        if (c == '\\' && i + 1 < line.size()) {
+        if (c == '#' && !in_word) {
+            const std::size_t nl = line.find('\n', i);
+            i = (nl == std::string::npos) ? line.size() : (nl - 1);
+        } else if (c == '\\' && i + 1 < line.size()) {
             word.push_back(line[++i]);
             in_word = true;
-        } else if (c == '\'' || c == '"') {
-            std::size_t close = line.find(c, i + 1);
+        } else if (c == '\'') {
+            std::size_t close = line.find('\'', i + 1);
             std::size_t stop = (close == std::string::npos) ? line.size() : close;
             word.append(line, i + 1, stop - (i + 1));
             in_word = true;
             i = stop;
+        } else if (c == '"') {
+            in_word = true;
+            std::size_t j = i + 1;
+            while (j < line.size()) {
+                if (line[j] == '\\' && j + 1 < line.size() &&
+                    (line[j + 1] == '"' || line[j + 1] == '\\' || line[j + 1] == '$' || line[j + 1] == '`')) {
+                    word.push_back(line[j + 1]);
+                    j += 2;
+                    continue;
+                }
+                if (line[j] == '"') break;
+                word.push_back(line[j]);
+                ++j;
+            }
+            i = j;
         } else if (c == '<' && i + 1 < line.size() && line[i + 1] == '<' &&
                    (i + 2 >= line.size() || line[i + 2] != '<')) {
             flush();
@@ -546,7 +564,7 @@ std::vector<std::vector<std::string>> tokenize_simple_commands(const std::string
                 heredoc_tag = std::move(tag);
                 i = j - 1;
             }
-        } else if (c == ';' || c == '&' || c == '|' || c == '(' || c == ')' || c == '\n') {
+        } else if (c == ';' || c == '&' || c == '|' || c == '(' || c == ')' || c == '`' || c == '\n') {
             end_cmd();
         } else if (c == ' ' || c == '\t') {
             flush();
@@ -566,10 +584,24 @@ std::string basename_posix(const std::string& p) {
 
 std::string landing_path(const std::string& raw, const std::string& cwd, const std::string& login_home) {
     std::string p = raw;
-    for (const std::string& h : {std::string("${HOME}"), std::string("$HOME"), std::string("~")}) {
-        if (p == h || (p.size() > h.size() && p.compare(0, h.size(), h) == 0 && p[h.size()] == '/')) {
-            p = login_home + p.substr(h.size());
-            break;
+    if (p.rfind("${HOME", 0) == 0 && p.size() > 6) {
+        if (p == "${HOME}" || p.rfind("${HOME}/", 0) == 0) {
+            p = login_home + p.substr(7);
+        } else {
+            const unsigned char ch = static_cast<unsigned char>(p[6]);
+            if (!std::isalnum(ch) && ch != '_') {
+                p = login_home;
+            }
+        }
+    } else {
+        for (const std::string& h : {std::string("$HOME"), std::string("~")}) {
+            if (p == h || (p.size() > h.size() && p.compare(0, h.size(), h) == 0 && p[h.size()] == '/')) {
+                p = login_home + p.substr(h.size());
+                break;
+            }
+        }
+        if (!p.empty() && p[0] == '~' && p != "~" && p.rfind("~/", 0) != 0) {
+            p = login_home;
         }
     }
     std::string joined = is_abs(p) ? p : (cwd == "/" ? "/" + p : cwd + "/" + p);
@@ -591,9 +623,16 @@ bool extract_pathlike(const std::string& word, std::string& out_path) {
         w = w.substr(eq + 1);
     }
     const bool looks_like_path = (!w.empty() && (w[0] == '/' || w[0] == '~' || w[0] == '.')) ||
-                                 w.rfind("$HOME", 0) == 0 || w.rfind("${HOME}", 0) == 0;
+                                 w.rfind("$HOME", 0) == 0 || w.rfind("${HOME", 0) == 0;
     if (!looks_like_path) return false;
-    const std::size_t glob = w.find_first_of("*?[");
+    std::size_t glob = std::string::npos;
+    for (std::size_t idx = 0; idx < w.size(); ++idx) {
+        const char ch = w[idx];
+        if (ch == '*' || ch == '?' || ch == '[' || (ch == '{' && (idx == 0 || w[idx - 1] != '$'))) {
+            glob = idx;
+            break;
+        }
+    }
     if (glob != std::string::npos) {
         std::string fixed = w.substr(0, glob);
         if (fixed.empty()) {
@@ -618,9 +657,67 @@ bool is_shell_runner(const std::string& cmd) {
     return base == "sh" || base == "bash" || base == "zsh" || base == "dash";
 }
 
+bool is_cmd_wrapper(const std::string& cmd) {
+    const std::string base = basename_posix(cmd);
+    return base == "env" || base == "command" || base == "exec" || base == "nohup" || base == "nice" ||
+           base == "time" || base == "builtin";
+}
+
+bool is_env_assign(const std::string& w) {
+    const std::size_t eq = w.find('=');
+    if (eq == std::string::npos || eq == 0) return false;
+    if (!(std::isalpha(static_cast<unsigned char>(w[0])) || w[0] == '_')) return false;
+    for (std::size_t k = 1; k < eq; ++k) {
+        if (!(std::isalnum(static_cast<unsigned char>(w[k])) || w[k] == '_')) return false;
+    }
+    return true;
+}
+
+std::vector<std::string> unwrap_command(const std::vector<std::string>& words) {
+    std::size_t i = 0;
+    while (i < words.size()) {
+        if (is_env_assign(words[i])) {
+            ++i;
+            continue;
+        }
+        const std::string base = basename_posix(words[i]);
+        if (!is_cmd_wrapper(base)) break;
+        ++i;
+        while (i < words.size()) {
+            if (words[i] == "--") {
+                ++i;
+                break;
+            }
+            if (base == "env" && is_env_assign(words[i])) {
+                ++i;
+                continue;
+            }
+            if (!words[i].empty() && words[i][0] == '-') {
+                const std::string fl = words[i];
+                ++i;
+                if ((fl == "-u" || fl == "-C" || fl == "-S" || fl == "-n") && i < words.size()) ++i;
+                continue;
+            }
+            break;
+        }
+    }
+    return std::vector<std::string>(words.begin() + static_cast<std::ptrdiff_t>(i), words.end());
+}
+
+bool has_explicit_search_pattern_flag(const std::vector<std::string>& args) {
+    for (const std::string& w : args) {
+        if (w == "--") break;
+        if (w.rfind("-e", 0) == 0 || w.rfind("-f", 0) == 0 || w == "--regexp" || w.rfind("--regexp=", 0) == 0 ||
+            w == "--file" || w.rfind("--file=", 0) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
 RefusalStatus check_commands_impl(const std::vector<std::vector<std::string>>& commands, const std::string& cwd,
                                   const std::string& ai_home, const std::string& login_home,
-                                  const std::string& tmp_dir) {
+                                  const std::string& tmp_dir, int depth = 0) {
     static const char* const kRuleText =
         "nexus forbids any command that acts on /, ~, /Users, /Volumes, /Library, /System, protected directories, "
         "or a directory above your own (find, ls, du, stat, tree, cd, globs such as /*, and mdfind anywhere)";
@@ -668,10 +765,23 @@ RefusalStatus check_commands_impl(const std::vector<std::vector<std::string>>& c
     std::string here = landing_path(cwd.empty() ? (ai_home.empty() ? "/" : ai_home) : cwd, "/", login_home);
     if (forbidden(here)) return fail("command cwd is " + here);
 
-    for (std::vector<std::string> words : commands) {
+    for (const std::vector<std::string>& raw_words : commands) {
+        std::vector<std::string> words = unwrap_command(raw_words);
         if (words.empty()) continue;
         const std::string name = basename_posix(words[0]);
         if (name == "mdfind") return fail("mdfind searches the whole machine");
+        if (is_shell_runner(name) && depth < 8) {
+            for (std::size_t k = 1; k + 1 < words.size(); ++k) {
+                if (words[k] == "--") break;
+                if (!words[k].empty() && words[k][0] == '-' && words[k].rfind("--", 0) != 0 &&
+                    words[k].find('c') != std::string::npos) {
+                    const auto nested = tokenize_simple_commands(words[k + 1]);
+                    const RefusalStatus st = check_commands_impl(nested, here, ai_home, login_home, tmp_dir, depth + 1);
+                    if (!st.ok) return st;
+                    break;
+                }
+            }
+        }
         if (name == "cd" || name == "pushd") {
             std::string target = "~";
             for (std::size_t k = 1; k < words.size(); ++k) {
@@ -687,16 +797,17 @@ RefusalStatus check_commands_impl(const std::vector<std::vector<std::string>>& c
         }
         std::vector<std::string> args(words.begin() + 1, words.end());
         if (is_search_tool(name)) {
-            bool skipped_pattern = false;
-            for (std::size_t k = 0; k < args.size(); ++k) {
-                if (args[k] == "-e" && k + 1 < args.size()) {
+            const bool explicit_pat = has_explicit_search_pattern_flag(args);
+            for (std::size_t k = 0; k < args.size();) {
+                if (args[k] == "--") break;
+                if ((args[k] == "-e" || args[k] == "--regexp") && k + 1 < args.size()) {
                     args.erase(args.begin() + static_cast<std::ptrdiff_t>(k),
                                args.begin() + static_cast<std::ptrdiff_t>(k + 2));
-                    skipped_pattern = true;
-                    break;
+                    continue;
                 }
+                ++k;
             }
-            if (!skipped_pattern) {
+            if (!explicit_pat) {
                 for (std::size_t k = 0; k < args.size(); ++k) {
                     if (!args[k].empty() && args[k][0] != '-') {
                         args.erase(args.begin() + static_cast<std::ptrdiff_t>(k));
@@ -710,7 +821,8 @@ RefusalStatus check_commands_impl(const std::vector<std::vector<std::string>>& c
             if (!extract_pathlike(w, p)) {
                 if (!w.empty() && (w[0] == '-' || w.find('=') != std::string::npos)) continue;
                 const std::string candidate = (here == "/" ? "/" + w : here + "/" + w);
-                if (!exists_dir(candidate)) continue;
+                std::error_code ec;
+                if (!fs::exists(candidate, ec)) continue;
                 p = w;
             }
             const std::string at = landing_path(p, here, login_home);
@@ -1217,8 +1329,15 @@ RefusalStatus check_exec_argv(const std::vector<std::string>& argv, const std::s
         }
     }
     if (argv.empty()) return RefusalStatus{true, {}, {}};
-    if (is_shell_runner(argv[0]) && argv.size() >= 3 && (argv[1] == "-c" || argv[1] == "-lc")) {
-        return check_command_line(argv[2], cwd, ai_home, login_home, tmp_dir);
+    const std::vector<std::string> unwrapped = unwrap_command(argv);
+    if (!unwrapped.empty() && is_shell_runner(unwrapped[0])) {
+        for (std::size_t k = 1; k + 1 < unwrapped.size(); ++k) {
+            if (unwrapped[k] == "--") break;
+            if (!unwrapped[k].empty() && unwrapped[k][0] == '-' && unwrapped[k].rfind("--", 0) != 0 &&
+                unwrapped[k].find('c') != std::string::npos) {
+                return check_command_line(unwrapped[k + 1], cwd, ai_home, login_home, tmp_dir);
+            }
+        }
     }
     return check_commands_impl({argv}, cwd, ai_home, login_home, tmp_dir);
 }

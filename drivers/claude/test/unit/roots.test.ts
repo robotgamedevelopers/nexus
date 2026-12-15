@@ -104,3 +104,28 @@ void test('the sandbox\'s system reads are the model\'s allow-list, entry for en
         assert.ok(!['/', '/System', '/Library', '/Users', '/Volumes', '/Applications', '/System/Volumes/Data'].includes(r), r);
     }
 });
+
+void test('hardened bypasses are refused (comment heredoc, quote desync, wrappers, grep flags, tilde/param/brace, NUL)', () => {
+    const bypasses: Array<[string, string]> = [
+        ['commented_heredoc', '# <<EOF\nfind / -name secret'],
+        ['escaped_dquote_desync', 'echo "\\""; find /'],
+        ['env_mdfind', 'env mdfind foo'],
+        ['env_prefix_mdfind', 'FOO=1 mdfind foo'],
+        ['command_mdfind', 'command mdfind foo'],
+        ['exec_mdfind', 'exec mdfind foo'],
+        ['backtick_ls_root', 'echo `ls /`'],
+        ['nested_sh_c', "sh -c 'find /'"],
+        ['nested_bash_e_c', "bash -e -c 'find /'"],
+        ['grep_attached_f', 'grep -rn -f/dev/null /'],
+        ['rg_long_regexp', 'rg --regexp=secret /Users'],
+        ['grep_attached_e', 'grep -efoo /'],
+        ['tilde_user', 'ls ~glenn'],
+        ['param_home_trim', 'ls ${HOME%/}'],
+        ['brace_expansion', 'ls /{Users,Library}'],
+        ['nul_byte', 'ls /\0'],
+    ];
+    for (const [name, cmd] of bypasses) {
+        const why = rootRefusal(cmd, kAI, kAI, kHome, noDisk);
+        assert.ok(why !== undefined, `${name} (${cmd}) must be refused`);
+    }
+});
