@@ -752,6 +752,70 @@ void owned_ledger_and_ssh_hooks() {
     CHECK(reloaded.list("emma").empty());
 }
 
+void reserve_failed_save_is_retryable() {
+    phase("reserve_failed_save_is_retryable");
+    struct FaultStore final : MemoryReserveStore {
+        bool fail = false;
+        Status save(int capacity, const std::vector<ReserveLease>& leases) override {
+            if (fail) return Status{Code::os, 0, "synthetic reserve save failure"};
+            return MemoryReserveStore::save(capacity, leases);
+        }
+    } store;
+    ManualClock clock{1700000000};
+    AuditLog audit(clock);
+    PolicyCaps caps;
+    caps.grants.insert({"fixture", "reserve.set"});
+    ReservePool pool(clock, audit, &store, &caps);
+    ReserveReply reply;
+    ReserveRequest req;
+    req.owner = "101";
+    req.principal = "fixture";
+    req.action = "set";
+    req.has_slots = true;
+    req.slots = 2;
+    store.fail = true;
+    CHECK_REFUSED(pool.execute(req, reply), Code::os);
+    CHECK(pool.capacity() == 1);
+    store.fail = false;
+    CHECK_OK(pool.execute(req, reply));
+    CHECK(pool.capacity() == 2);
+
+    req.action = "acquire";
+    req.has_slots = false;
+    store.fail = true;
+    CHECK_REFUSED(pool.execute(req, reply), Code::os);
+    CHECK(pool.active_leases().empty());
+    store.fail = false;
+    CHECK_OK(pool.execute(req, reply));
+    CHECK(reply.has_lease);
+    req.lease = reply.your_lease.token;
+    const auto expiry = reply.your_lease.expires_unix;
+
+    req.action = "renew";
+    clock.advance(60);
+    store.fail = true;
+    CHECK_REFUSED(pool.execute(req, reply), Code::os);
+    const auto original = pool.active_leases();
+    CHECK(original.size() == 1 && original.front().expires_unix == expiry);
+    store.fail = false;
+    CHECK_OK(pool.execute(req, reply));
+    CHECK(reply.your_lease.expires_unix == expiry + 60);
+
+    req.action = "release";
+    store.fail = true;
+    CHECK_REFUSED(pool.execute(req, reply), Code::os);
+    const auto pending = pool.active_leases();
+    CHECK(pending.size() == 1 && pending.front().token == req.lease);
+    store.fail = false;
+    CHECK_OK(pool.execute(req, reply));
+    CHECK(reply.state == "released" && reply.available == 2);
+    CHECK_OK(pool.execute(req, reply));
+    CHECK(reply.state == "no_lease");
+    ReservePool restored(clock, audit, &store);
+    CHECK_OK(restored.load());
+    CHECK(restored.capacity() == 2 && restored.active_leases().empty());
+}
+
 void reserve_pool_capacity_exclusive_cap() {
     phase("reserve_pool_capacity_exclusive_cap");
     ManualClock clock{1700000000};
@@ -776,6 +840,19 @@ void reserve_pool_capacity_exclusive_cap() {
     a1.action = "acquire"; a1.owner = "101"; a1.has_slots = true; a1.slots = 3;
     CHECK_OK(pool.execute(a1, rep));
     CHECK(rep.state == "held" && rep.available == 1);
+
+    // A set response preserves the caller's active lease across a capacity decrease.
+    const ReserveLease held = rep.your_lease;
+    sr.owner = a1.owner;
+    sr.slots = 1;
+    CHECK_OK(pool.execute(sr, rep));
+    CHECK(rep.state == "configured" && rep.capacity == 1 && rep.available == 0);
+    CHECK(rep.has_lease && rep.your_lease.token == held.token && rep.your_lease.slots == 3);
+    CHECK(rep.your_lease.expires_unix == held.expires_unix);
+    sr.owner = "102";
+    sr.slots = 4;
+    CHECK_OK(pool.execute(sr, rep));
+    CHECK(!rep.has_lease && rep.available == 1);
 
     // Owner 2 asks for 2 slots -> busy, no-slot hint = 75, available = 1 (`one-slot` check forbidden!).
     ReserveRequest a2;
@@ -1025,6 +1102,7 @@ int main(int argc, char** argv) {
     ended_work_three_step_and_updates();
     timers_cadence_replace_coalesce();
     owned_ledger_and_ssh_hooks();
+    reserve_failed_save_is_retryable();
     reserve_pool_capacity_exclusive_cap();
     housekeeping_safe_posix_and_bug10();
 #if !defined(_WIN32)
