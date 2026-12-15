@@ -164,6 +164,9 @@ void the_ids_are_the_right_ones() {
     // The coordinator's two live cases, and the common ones.
     CHECK(driverMessageId("harness", "The harness failed to start or returned an invalid or late RPC response.") ==
           "harness_unresponsive");
+    // The rpc driver's own failure, said as its exception (driver.driver_failure), is a failed turn, never the harness's.
+    CHECK(driverMessageId("harness", "The driver failed the turn: TypeError: 'GrokBatchRunner' object is not callable "
+                                     "(at driver.py:1522 in run)") == "turn_failed");
     CHECK(driverMessageId("other", "nexus driver policy: cy's home folder (/Volumes/external/cy) can't be read: "
                                    "macOS hasn't given nexus-server access to that drive or folder.") ==
           "home_unreadable");
