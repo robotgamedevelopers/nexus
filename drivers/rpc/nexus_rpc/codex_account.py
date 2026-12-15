@@ -11,7 +11,7 @@ from pathlib import Path
 
 from . import served, wall_dirs
 from .account_runtime import EnrollmentRefused, cache_env, nova_stand_ins
-from .git_grant import git_config_env, push_guard, with_push_guard
+from .git_grant import git_config_env, git_identity_env, push_guard, with_push_guard
 
 PERSONAL_PAID_PLANS = frozenset({"go", "plus", "pro", "prolite", "promax"})
 PROFILE = "nexus-chat"
@@ -293,6 +293,8 @@ def permission_settings(home, cwd, *, keep_out=(), limited=False, write_dirs=(),
         shell_env.update(git_grant.env)
     if hooks:
         shell_env = with_push_guard(shell_env, hooks)
+    # The AI's own git identity (git_grant.git_identity_env), named for its shell as the git settings are.
+    shell_env.update(git_identity_env(os.environ if environ is None else environ))
     return workspace, [
         f'default_permissions="{PROFILE}"',
         f"permissions.{PROFILE}.filesystem={{{filesystem}}}",
@@ -323,9 +325,11 @@ def chat_command(binary, home, cwd, *, keep_out=(), limited=False, write_dirs=()
         # The push guard goes to the admin's git as to every AI's (docs/security.md, "The push guard"). Codex's shell drops
         # an inherited variable whose name holds KEY by default (GIT_CONFIG_KEY_0), leaving a count with no pair, so the
         # launcher's git settings are named again, whole, for its shell.
-        if push_guard(os.environ):
+        # The AI's own git identity is named the same way, beside them (git_grant.git_identity_env).
+        shell_env = {**(git_config_env(os.environ) if push_guard(os.environ) else {}), **git_identity_env(os.environ)}
+        if shell_env:
             settings.append("shell_environment_policy.set={" + ", ".join(
-                f"{name}={json.dumps(value, ensure_ascii=False)}" for name, value in git_config_env(os.environ).items()) + "}")
+                f"{name}={json.dumps(value, ensure_ascii=False)}" for name, value in shell_env.items()) + "}")
         if project_socket:
             settings.extend(['mcp_servers.nexus.command="/usr/bin/nc"',
                              "mcp_servers.nexus.args=" + json.dumps(["-U", str(project_socket)]),

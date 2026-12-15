@@ -1090,6 +1090,35 @@ does not read refuses the whole of `git_hosts` (`docs/policy.md`, "Git hosts"). 
 the AI's next driver launch.
 
 
+### An AI's git identity
+
+Every AI commits under its own name and address, never those of the login the server runs as (owner, 2026-12-14:
+"everybody gets their own identity on git"). The launcher (`nexus_policy ai-driver`) gives each AI's driver
+`GIT_AUTHOR_NAME`, `GIT_AUTHOR_EMAIL`, `GIT_COMMITTER_NAME` and `GIT_COMMITTER_EMAIL`, which git takes over the
+login's `~/.gitconfig`, a checkout's own config and a `-c` on the command line; each driver gives all four to the AI's
+commands, walled or admin, on every harness (Claude through its environment; Codex in its shell's
+`shell_environment_policy.set`; Grok, Muse and Antigravity in the project shell's wall and the harness's own process).
+
+They come from two optional fields of the AI's registry row in nova-config:
+
+| Field | Default | What it is |
+|---|---|---|
+| `startup.git_name` | the AI's name, first letter capitalised (`review` is `Review`) | the name on its commits: 1 to 128 printable characters, no `<` or `>`, no space at either end |
+| `startup.git_email` | `<name>@robotgamedevelopers.ai` | the address on its commits: a plain `local@domain.tld`, no name or brackets |
+
+For example, `nova-config friend set review --startup '{..., "git_email": "review@example.org"}'` (the whole
+startup object, as for any of its fields). The AI's start is refused, with the reason in the server log and in
+`nexus_policy identity`, when its address:
+
+- is malformed (a field above that does not read);
+- is another AI's in the registry, compared in lower case, enabled or not: an address stays its AI's;
+- is a person's the commit guard protects: a `person <address>` line of `~/.config/nova-fleet/commit-guard` (the
+  fleet's push-guard play) or `~/.nexus/server/fleet-config/commit-guard` (`nexus_config` fleet commit-guard). A
+  rules file another user owns or could change refuses every start, as it refuses the guard.
+
+A change takes effect at the AI's next driver start. `nexus_policy identity <profile> <ai>` shows the identity
+(`git_name`, `git_email`) without starting a model.
+
 ### Message bus ownership
 
 For a registry-managed AI, the server uses the AI’s `startup.bus_listener` as its loopback

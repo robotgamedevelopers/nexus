@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
 import subprocess
 import sys
 
@@ -141,6 +142,109 @@ def bus_grants(config):
     return [row for row in bus_roster(config) if row[2]]
 
 
+# ---------------------------------------------------------------------------------------------------------------------
+# Each AI's own git identity (docs/accounts.md, "An AI's git identity"). Every AI's harness runs as the server's login,
+# so git would take that login's identity, the person's own, for every commit an AI makes (owner, 2026-12-14:
+# "everybody gets their own identity on git"). The launcher gives each driver these four variables, which git takes
+# over every config file and a `-c` on the command line, and each driver gives them to the AI's commands, walled or
+# admin (tests/driver/git_identity_cases.json).
+GIT_IDENTITY_VARIABLES = ("GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL")
+# An AI with no startup.git_email is <name>@ this domain; with no startup.git_name, its name capitalised.
+GIT_DEFAULT_DOMAIN = "robotgamedevelopers.ai"
+_GIT_LABEL = r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
+_GIT_EMAIL = re.compile(r"[A-Za-z0-9_%+-]+(?:[.][A-Za-z0-9_%+-]+)*@" + _GIT_LABEL + r"(?:[.]" + _GIT_LABEL + r")+")
+# The commit guard's rules (tools/config/guardraw.go parseRules), where nova-fleet's commit-guard reads them: the
+# push-guard play's file in the login's ~/.config/nova-fleet, and the server's fleet-config directory (nexus_config
+# fleet commit-guard). Each "person <address>" line names an address no AI may commit under.
+COMMIT_GUARD_RULES = (".config/nova-fleet/commit-guard", ".nexus/server/fleet-config/commit-guard")
+
+
+def guard_address(address):
+    """An address as the commit guard compares it (guardraw.go normalAddress): lower case, no whitespace anywhere."""
+    return "".join(c for c in address.lower() if not c.isspace())
+
+
+def default_git_identity(name):
+    return name[:1].upper() + name[1:], f"{name.lower()}@{GIT_DEFAULT_DOMAIN}"
+
+
+def git_identity(name, startup):
+    """(git name, git email) for the AI `name` from its registry row's startup: startup.git_name and startup.git_email
+    when given, else the defaults. A value git would misread or a mail server refuse raises ValueError, naming it."""
+    default_name, default_email = default_git_identity(name)
+    startup = startup if isinstance(startup, dict) else {}
+    git_name = startup.get("git_name", default_name)
+    git_email = startup.get("git_email", default_email)
+    if (not isinstance(git_name, str) or not git_name.strip() or git_name != git_name.strip() or len(git_name) > 128
+            or any(c in "<>" or not c.isprintable() for c in git_name)):
+        raise ValueError(f"{name}: startup.git_name must be a name of 1 to 128 printable characters with no < or > "
+                         "and no space at either end")
+    if not isinstance(git_email, str) or len(git_email) > 254 or not _GIT_EMAIL.fullmatch(git_email):
+        raise ValueError(f"{name}: startup.git_email must be a plain address, local@domain.tld, with no name, brackets "
+                         f"or spaces: {str(git_email)[:80]!r}")
+    return git_name, git_email
+
+
+def guarded_people(home=None):
+    """The person addresses the commit guard refuses an AI's commit under (COMMIT_GUARD_RULES), as it compares them.
+    A rules file that is missing adds none; one another user owns or could change, or that does not read, refuses, as
+    the guard itself does (tools/config/guard.go readGuardRules)."""
+    home = Path(home or Path.home())
+    people = set()
+    for relative in COMMIT_GUARD_RULES:
+        path = home / relative
+        try:
+            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        except FileNotFoundError:
+            continue
+        except OSError as error:
+            raise ValueError(f"the commit guard's rules {path} could not be opened ({error.strerror or error})")
+        with os.fdopen(fd, "rb") as stream:
+            info = os.fstat(fd)
+            if (not stat.S_ISREG(info.st_mode) or info.st_size > 65536 or info.st_mode & 0o022
+                    or info.st_uid != os.geteuid()):
+                raise ValueError(f"the commit guard's rules {path} must be a regular file of this user's, at most "
+                                 "64 KiB, that no one else can change")
+            try:
+                text = stream.read(65537).decode("utf-8")
+            except UnicodeDecodeError:
+                raise ValueError(f"the commit guard's rules {path} are not UTF-8 text")
+        for line in text.split("\n"):
+            kind, _, value = line.strip().partition(" ")
+            if kind == "person" and value.strip():
+                people.add(guard_address(value))
+    return people
+
+
+def check_git_identity(config, name, startup, rows=None, guarded=None):
+    """The AI's own git identity, refused when its address is malformed (git_identity), is another registry AI's, or is
+    a person's the commit guard names (guarded_people): an AI committing under it would be refused at its push, or
+    would speak as someone else. Every row of the registry counts, enabled or not, since an address stays its AI's."""
+    git_name, git_email = git_identity(name, startup)
+    mine = guard_address(git_email)
+    if mine in (guarded_people() if guarded is None else guarded):
+        raise ValueError(f"{name}: startup.git_email {git_email} is a person's address the commit guard protects; "
+                         "an AI commits under its own address")
+    for item in registry_items(config, "list") if rows is None else rows:
+        fields = item.get("fields") if isinstance(item, dict) and item.get("kind") == "friend" else None
+        other = fields.get("name") if isinstance(fields, dict) else None
+        if not isinstance(other, str) or other == name or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", other):
+            continue
+        try:
+            _, theirs = git_identity(other, fields.get("startup"))
+        except ValueError:
+            continue  # its own start refuses it, with its own reason
+        if guard_address(theirs) == mine:
+            raise ValueError(f"{name}: startup.git_email {git_email} is also {other}'s; each AI commits under an "
+                             "address of its own")
+    return git_name, git_email
+
+
+def git_identity_env(git_name, git_email):
+    """The four variables that give git this identity, as author and committer."""
+    return dict(zip(GIT_IDENTITY_VARIABLES, (git_name, git_email, git_name, git_email)))
+
+
 # The floor no configured directory reaches (wall_floor.py, generated from wall_floor.txt, the one list every layer
 # takes): the ssh keys, nexus's own state, nova-bus's settings, the keychains and the person's other logins and
 # credential files, each under HOME.
@@ -242,7 +346,7 @@ def directory_refusal(path, grants, home=None):
     return ""
 
 
-def resolve(config, name, harness=None, writers=None):
+def resolve(config, name, harness=None, writers=None, guarded=None):
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", name):
         raise ValueError("invalid AI name")
     items = registry_items(config, "show", name)
@@ -314,7 +418,8 @@ def resolve(config, name, harness=None, writers=None):
                 raise ValueError(f"{name}: {key}: {d} {refused}")
         return roots
     prompt = "\n\n".join(pieces)
-    return prompt, {"no_sandbox": no_sandbox, "ai": name, "harness": route, "model": model, "home": home,
+    git_name, git_email = check_git_identity(config, name, spec, guarded=guarded)
+    return prompt, {"git_name": git_name, "git_email": git_email, "no_sandbox": no_sandbox, "ai": name, "harness": route, "model": model, "home": home,
                     "repository": spec.get("repository", ""), "pronouns": row.get("pronouns", ""),
                     "writable_dirs": directories("writable_dirs"), "readable_dirs": directories("readable_dirs"),
                     "bus_listener": bus_endpoint(spec.get("bus_listener", "")), "bus_owner": bus_owner(spec),

@@ -21,7 +21,7 @@ from . import result_cap
 from .account_runtime import cache_env, mcp_spec, nova_reserve_dir, nova_stand_ins
 from .tool_link import with_note
 from .antigravity_account import write_project_agents
-from .git_grant import SOCKET_ROOT, push_guard, with_push_guard
+from .git_grant import SOCKET_ROOT, git_identity_env, push_guard, with_push_guard
 from .grok_account import WORKER as GROK_WORKER
 
 COMMAND = "project_shell"
@@ -344,7 +344,9 @@ def extra_dirs(dirs, keep_out=(), account=None):
 def guarded(setup, environ=os.environ):
     """The shell's setup with the push guard the launcher gave this driver (nexus_policy push_guard): its hooks as the
     git's core.hooksPath, after the GitHub grant's settings, and its directory (the hooks and what they run) read in
-    the wall (docs/security.md, "The push guard")."""
+    the wall (docs/security.md, "The push guard"); and with the AI's own git identity the launcher gave it."""
+    # And the AI's own git identity (git_grant.git_identity_env), which the wall's shell would otherwise not have.
+    setup = {**setup, "env": {**setup["env"], **git_identity_env(environ)}}
     hooks = push_guard(environ)
     if not hooks:
         return setup
