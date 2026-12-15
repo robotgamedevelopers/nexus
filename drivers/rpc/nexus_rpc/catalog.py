@@ -12,6 +12,10 @@ from pathlib import Path
 
 from .account_runtime import ACCOUNT
 
+# Bump when a driver changes how it keeps or names offerings, including ACP effort levels.
+# A row from an older driver remains a fallback until discovery succeeds.
+CATALOG_FORMAT = 1
+
 IDENTIFIER = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}")
 
 
@@ -115,29 +119,36 @@ def read_cache(path):
     return {}
 
 
-async def session_catalog(provider, account, fetch, *, directory=None, observed=None, captured=None, observed_at=None, force=False):
-    """Share one successful discovery per account/day/generation. ACP already supplies observed models on open."""
+def current_catalog(entry, captured):
+    """Match the session's generation, the driver's row format and the 24-hour window."""
+    checked = entry.get("checked")
+    return (captured is not None and entry.get("generation") == captured
+            and entry.get("format") == CATALOG_FORMAT and type(checked) in (float, int)
+            and 0 <= time.time() - checked < 86400)
+
+
+async def session_catalog(provider, account, fetch, *, captured, directory=None, observed=None, observed_at=None, force=False):
+    """Share a successful discovery per account/day/generation. Capture before initialize so /update during
+    startup still requires a fresh session. ACP already supplies observed models on open."""
     path = account_path(provider, account, directory)
     async with account_lock(path.with_suffix(".lock")):
         stamp = generation(directory)
         previous = read_cache(path)
         first = next(iter(previous.get("order", [])), None)
-        if stamp is None or (observed is not None and captured != stamp):
+        if stamp is None or captured != stamp:
             return first
         # An older ACP open can complete after a newer open observed a changed offering.
         last_open = previous.get("observed_at")
         if (observed_at is not None and isinstance(last_open, (float, int)) and observed_at < last_open <= time.time()
                 and previous.get("generation") == stamp):
             return first
-        checked = previous.get("checked")
-        if (not force and previous.get("generation") == stamp and isinstance(checked, (float, int))
-                and 0 <= time.time() - checked < 86400
+        if (not force and current_catalog(previous, stamp)
                 and (observed is None or all(previous.get(k) == v for k, v in observed.items()))):
             return first
         catalog = observed if observed is not None else await fetch()
         if not catalog or generation(directory) != stamp:
             return first
-        entry = {**catalog, "checked": time.time(), "generation": stamp}
+        entry = {**catalog, "checked": time.time(), "generation": stamp, "format": CATALOG_FORMAT}
         if observed_at is not None:
             entry["observed_at"] = observed_at
         data = json.dumps(entry, separators=(",", ":"))
