@@ -58,7 +58,10 @@ type wall struct {
 	argv          []string
 }
 
-func resolveNearest(p string) (string, error) {
+// evalSymlinksPrefix resolves symlinks in the deepest existing ancestor of p and re-appends
+// any non-existent tail components, so --deny / --deny-write / --deny-sockets paths whose leaf
+// does not exist yet still resolve symlinked prefixes (such as /tmp -> /private/tmp on macOS).
+func evalSymlinksPrefix(p string) (string, error) {
 	p = filepath.Clean(p)
 	var tail []string
 	cur := p
@@ -114,12 +117,16 @@ func build(s spec, goos string) (*wall, []refusal) {
 		case c == "/":
 			bad = append(bad, refuse("bad_deny", "--deny / would deny everything; name the directory to keep out"))
 			continue
-		case badPath("", c) != "":
-			bad = append(bad, refuse("bad_deny", "--deny %s %s", c, badPath("", c)))
+		case badPath(goos, c) != "":
+			bad = append(bad, refuse("bad_deny", "--deny %s %s", c, badPath(goos, c)))
 			continue
 		}
 		forms := []string{c}
-		if got, err := filepath.EvalSymlinks(c); err == nil && got != c {
+		if got, err := evalSymlinksPrefix(c); err == nil && got != c {
+			if msg := badPath(goos, got); msg != "" {
+				bad = append(bad, refuse("bad_deny", "--deny %s resolves to %s (%s)", c, got, msg))
+				continue
+			}
 			forms = append(forms, got)
 		}
 		for _, f := range forms {
@@ -142,7 +149,7 @@ func build(s spec, goos string) (*wall, []refusal) {
 			continue
 		}
 		forms := []string{c}
-		if got, err := resolveNearest(c); err == nil && got != c {
+		if got, err := evalSymlinksPrefix(c); err == nil && got != c {
 			if msg := badPath(goos, got); msg != "" {
 				bad = append(bad, refuse("bad_deny_write", "--deny-write %s resolves to %s (%s)", c, got, msg))
 				continue
@@ -164,12 +171,16 @@ func build(s spec, goos string) (*wall, []refusal) {
 		case c == "/":
 			bad = append(bad, refuse("bad_deny_sockets", "--deny-sockets / would close every unix socket; name the shared directory, such as /tmp"))
 			continue
-		case badPath("", c) != "":
-			bad = append(bad, refuse("bad_deny_sockets", "--deny-sockets %s %s", c, badPath("", c)))
+		case badPath(goos, c) != "":
+			bad = append(bad, refuse("bad_deny_sockets", "--deny-sockets %s %s", c, badPath(goos, c)))
 			continue
 		}
 		forms := []string{c}
-		if got, err := filepath.EvalSymlinks(c); err == nil && got != c {
+		if got, err := evalSymlinksPrefix(c); err == nil && got != c {
+			if msg := badPath(goos, got); msg != "" {
+				bad = append(bad, refuse("bad_deny_sockets", "--deny-sockets %s resolves to %s (%s)", c, got, msg))
+				continue
+			}
 			forms = append(forms, got)
 		}
 		for _, f := range forms {
