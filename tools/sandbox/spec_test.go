@@ -417,3 +417,39 @@ func TestLinuxOnlyFlags(t *testing.T) {
 	assert.Equal(t, []string{"--read", "/r", "--dial-fd", "3", "--", "x", "--dial-fd", "9"},
 		withDialFd([]string{"--read", "/r", "--dial-fd", "9", "--", "x", "--dial-fd", "9"}, 3), "the command's own words are kept")
 }
+
+// TestDeniedCommandRefusedAtSpecBuild: a command whose resolved target or caller spelling
+// lies under a --deny directory is refused at spec-build time with a structured refusal.
+func TestDeniedCommandRefusedAtSpecBuild(t *testing.T) {
+	t.Parallel()
+	a, _ := dirs(t)
+	deniedDir := mkdir(t, a, "keep")
+	deniedBin := filepath.Join(deniedDir, "denied.sh")
+	allowedBin := filepath.Join(a, "allowed.sh")
+	require.NoError(t, os.WriteFile(deniedBin, []byte("#!/bin/sh\n"), 0o700))
+	require.NoError(t, os.WriteFile(allowedBin, []byte("#!/bin/sh\n"), 0o700))
+
+	linkInsideDeny := filepath.Join(deniedDir, "link-out.sh")
+	require.NoError(t, os.Symlink(allowedBin, linkInsideDeny))
+	linkToDenied := filepath.Join(a, "link-in.sh")
+	require.NoError(t, os.Symlink(deniedBin, linkToDenied))
+
+	cases := []struct {
+		name string
+		cmd  string
+	}{
+		{"command inside deny directory", deniedBin},
+		{"symlink inside deny directory to allowed target", linkInsideDeny},
+		{"symlink outside deny directory to denied target", linkToDenied},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			w, bad := build(spec{writes: []string{a}, denies: []string{deniedDir}, argv: []string{c.cmd}}, "darwin")
+			assert.Nil(t, w)
+			require.NotEmpty(t, bad)
+			assert.Equal(t, "bad_read", bad[0].reason)
+			assert.Contains(t, bad[0].text, "--deny")
+		})
+	}
+}

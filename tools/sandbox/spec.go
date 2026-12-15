@@ -248,6 +248,12 @@ func build(s spec, goos string) (*wall, []refusal) {
 		switch {
 		case rf != nil:
 			bad = append(bad, *rf)
+		case underAny(target, w.denies) || underAny(spelled, w.denies):
+			p := target
+			if !underAny(target, w.denies) {
+				p = spelled
+			}
+			bad = append(bad, refuse("bad_read", "%s is inside a --deny directory (%s), which is never reachable", p, strings.Join(w.denies, " ")))
 		case len(w.execs) > 0 && !slices.Contains(w.execs, target):
 			bad = append(bad, refuse("bad_exec", "%s is not among the --exec files, the only ones that run; name it with --exec", target))
 		case len(w.execs) == 0 && !underAny(target, w.reach(goos)):
