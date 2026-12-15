@@ -31,11 +31,18 @@ void append_delivery_prompt(std::string& out, const BusMessage& msg, std::uint64
                 // #1316: the line also says when the note was set. The posted time is carried in
                 // the wake envelope head ("(posted <time>; id ...)") the message was built with.
                 std::string set_text;
-                if (const auto pp = prompt.find("(posted "); pp != std::string_view::npos) {
-                    const auto semi = prompt.find(';', pp);
-                    if (semi != std::string_view::npos) set_text = std::string(prompt.substr(pp + 8, semi - (pp + 8)));
+                const std::string_view first_line = prompt.substr(0, prompt.find('\n'));
+                if (const auto pp = first_line.find("(posted "); pp != std::string_view::npos) {
+                    const auto semi = first_line.find(';', pp);
+                    if (semi != std::string_view::npos) {
+                        const std::string_view cand = first_line.substr(pp + 8, semi - (pp + 8));
+                        const bool stamp_like = !cand.empty() && cand.size() <= 32 &&
+                            cand.front() >= '0' && cand.front() <= '9' &&
+                            cand.find_first_not_of("0123456789TZ:.+-") == std::string_view::npos;
+                        if (stamp_like) set_text = std::string(cand);
+                    }
                 }
-                if (lone_message) {
+                if (lone_message && !set_text.empty()) {
                     out += "A timed message came due while you were away or busy. It is marked OVERDUE "
                            "with the time it was due, how late it is and when it was set, then its "
                            "subject and text as its author wrote them; weigh whether it is still "
