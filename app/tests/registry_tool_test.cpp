@@ -137,8 +137,8 @@ void test_inventory_shapes_and_hints() {
     (void)inventory_hosts(full, {"zz"}, why);
     CHECK(contains(why, "inventory has no host \"zz\""));
     why.clear();
-    (void)inventory_summary("not json", why);
-    CHECK(contains(why, "is not the JSON nexus expects"));
+    (void)inventory_summary("garbage", why);
+    CHECK(contains(why, "is not the JSON nexus expects (invalid character 'g' looking for beginning of value)"));
 
     CHECK(nova_config_hints("done\nnext: nova-config machine show b1 --actor glenn\n") ==
           "done\nnext: nexus_registry {\"args\":[\"machine\",\"show\",\"b1\"]}\n");
@@ -275,6 +275,43 @@ void test_bridge_nexus_config_structured_request() {
         CHECK(err);
     }
     CHECK(b.runner.specs.size() == ran + 1);
+
+    // v1's own words (tools/config/call.go): the cursor first, configActions, a field the kind has not, runId.
+    CHECK(b.call(emma, "nexus_config", R"({"action":"machine list","waitSeconds":2})", err) == "invalid watch cursor" && err);
+    CHECK(b.call(emma, "nexus_config", R"({"action":"machine list","runId":"r1"})", err) == "runId only applies to fleet jobs" && err);
+    CHECK(contains(b.call(admin, "nexus_config", R"({"action":"machine set","name":"b1","fields":{"colour":"red"}})", err),
+                   "inventory (name: one host), friend watch, or fleet targets|rented|commit-guard|apply|status|cancel;") && err);
+    CHECK(b.runner.specs.size() == ran + 1);
+}
+
+void test_server_dir_grants_and_error_newline() {
+#if !defined(_WIN32)
+    const std::filesystem::path dir = std::filesystem::temp_directory_path() / ("nexus-registry-server-" + std::to_string(::getpid()));
+    std::filesystem::remove_all(dir);
+    std::filesystem::create_directories(dir);
+    const std::string grants = (dir / "tool-grants").string();
+    std::ofstream(grants) << "emma registry.machine.set\n";
+    ::chmod(grants.c_str(), 0600);
+    RecordingRunner runner;
+    BrokerConfig cfg;
+    cfg.directory.nova_bin_dir = "/opt/nova/bin";
+    cfg.directory.server_dir = dir.string();
+    cfg.process_runner = &runner;
+    cfg.inherited_env = {"PATH=/usr/bin:/bin", "HOME=/nonexistent-registry-test"};
+    McpServer srv(std::move(cfg));
+    CallerContext emma{"emma", "glenn", "mas-bandwidth", false, "sess-sd", false, {}, {}, ""};
+    runner.next.exit_code = 0;
+    const std::string reply = srv.handle_json(emma, R"({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"nexus_registry","arguments":{"args":["machine","set","b1","--note","x"]}}})");
+    CHECK(runner.specs.size() == 1);   // granted through <server_dir>/tool-grants
+    const std::string refused = srv.handle_json(emma, R"({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"nexus_registry","arguments":{"args":["machine","remove","b1"]}}})");
+    CHECK(contains(refused, "to " + grants + ";"));
+    // nova-config's failure comes back with its trailing newlines trimmed, as v1's error did.
+    runner.next.exit_code = 1;
+    runner.next.stderr_text = "nova-config: no machine b9\n\n";
+    const std::string failed = srv.handle_json(emma, R"({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"nexus_registry","arguments":{"args":["machine","show","b9"]}}})");
+    CHECK(contains(failed, "\"nova-config: no machine b9\""));
+    std::filesystem::remove_all(dir);
+#endif
 }
 
 }  // namespace
@@ -285,5 +322,6 @@ int main() {
     test_inventory_shapes_and_hints();
     test_bridge_runs_nova_config_as_v1();
     test_bridge_nexus_config_structured_request();
+    test_server_dir_grants_and_error_newline();
     return check::finish("app_registry_tool_test");
 }

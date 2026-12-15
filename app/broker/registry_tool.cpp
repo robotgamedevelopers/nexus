@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cctype>
 #include <climits>
+#include <cstdio>
 #include <map>
 #include <set>
 
@@ -61,6 +62,42 @@ bool plain(std::string_view v) { return !v.empty() && v.front() != '-'; }
 const std::set<std::string, std::less<>>& registry_kinds() {
     static const std::set<std::string, std::less<>> k = {"machine", "service", "friend", "harness", "provider", "model", "rented"};
     return k;
+}
+
+// The fields each kind's add and set take (v1 tools/config/rows.go kinds, fields and extra).
+bool kind_has_field(std::string_view kind, std::string_view field) {
+    static const std::map<std::string, std::set<std::string, std::less<>>, std::less<>> f = {
+        {"machine", {"address", "public", "user", "os", "arch", "cores", "roles", "routes", "runners", "runner_scopes",
+                     "windows_runners", "windows_admin_runners", "runner_env", "note"}},
+        {"service", {"machine", "argv", "seat", "keys", "every", "keepalive", "enabled", "env", "log"}},
+        {"harness", {"display_name"}},
+        {"friend", {"harness", "model", "pronouns", "note", "enabled", "width", "tiers"}},
+        {"provider", {"url", "api", "key", "models_url", "balance_url", "concurrency", "note", "enabled"}},
+        {"model", {"harness", "price_in", "price_out", "price_cache_read", "machine", "note", "enabled"}},
+        {"rented", {"provider", "provider_id", "market", "spot_request", "address", "user", "price", "price_from",
+                    "purpose", "rented_by", "rented_at", "return_by"}},
+    };
+    const auto it = f.find(kind);
+    return it != f.end() && it->second.count(field) > 0;
+}
+
+// Go's encoding/json words for a document that does not start as JSON (v1 parsed the inventory with it).
+std::string go_json_error(std::string_view t, const std::string& ours) {
+    if (t.empty()) return "unexpected end of JSON input";
+    const unsigned char c = static_cast<unsigned char>(t.front());
+    if (std::string_view("{[\"-0123456789tfn").find(static_cast<char>(c)) == std::string_view::npos) {
+        std::string q;
+        if (c == '\'') q = "'\\''";
+        else if (c == '"') q = "'\"'";
+        else if (c >= 0x20 && c < 0x7f) q = std::string("'") + static_cast<char>(c) + "'";
+        else {
+            char buf[16];
+            std::snprintf(buf, sizeof buf, "'\\x%02x'", c);
+            q = buf;
+        }
+        return "invalid character " + q + " looking for beginning of value";
+    }
+    return ours;
 }
 
 std::string json_quote(const std::string& s) { return dump_json(JsonValue::make_string(s)); }
@@ -200,7 +237,7 @@ bool parse_inventory(const std::string& full, InventoryDoc& d, std::string& why)
     std::string_view t(full);
     while (!t.empty() && (t.front() == ' ' || t.front() == '\n' || t.front() == '\t' || t.front() == '\r')) t.remove_prefix(1);
     while (!t.empty() && (t.back() == ' ' || t.back() == '\n' || t.back() == '\t' || t.back() == '\r')) t.remove_suffix(1);
-    if (!parse_json(t, raw, perr, false, 64u * 1024u * 1024u)) return bad(perr);
+    if (!parse_json(t, raw, perr, false, 64u * 1024u * 1024u)) return bad(go_json_error(t, perr));
     if (!raw.is_object()) return bad("not an object");
     for (const auto& kv : raw.object_val) {
         if (kv.first == "_meta") {
@@ -403,6 +440,11 @@ bool tool_grants_allow(const std::string& path, const std::string& ai, const std
 #endif
 }
 
+std::string tool_grants_path(const std::string& server_dir, const std::vector<std::string>& inherited_env) {
+    if (!server_dir.empty()) return server_dir + "/tool-grants";
+    return default_tool_grants_path(inherited_env);
+}
+
 std::string default_tool_grants_path(const std::vector<std::string>& inherited_env) {
     const std::string home = find_env_val(inherited_env, "HOME");
     if (home.empty() || home.front() != '/') return {};
@@ -488,10 +530,12 @@ NovaConfigPlan plan_config_call(const CallerContext& caller, const JsonValue& ar
     static const std::set<std::string_view> allowed = {"action", "kind", "name", "fields", "reason", "since", "limit",
                                                        "after", "waitSeconds", "dryRun", "runId"};
     if (!check_keys(arguments, allowed, plan.refusal)) return plan;
+    // v1 tools/config/call.go configActions, word for word.
     static const std::string invalid =
         "invalid config arguments: action is <kind> list|show|add|set|remove (kind machine, service, friend, harness, "
         "model, provider or rented; name the row in name, a write's fields in fields), history (kind and name narrow "
-        "it) or inventory (name: one host); fields, reason and dryRun go only with add, set or remove";
+        "it), inventory (name: one host), friend watch, or fleet targets|rented|commit-guard|apply|status|cancel; "
+        "fields, reason and dryRun go only with add, set or remove";
     auto str = [&](const char* key, std::string& out) -> bool {
         const JsonValue* v = arguments.find(key);
         if (v == nullptr) return true;
@@ -528,6 +572,18 @@ NovaConfigPlan plan_config_call(const CallerContext& caller, const JsonValue& ar
         std::sort(fields.begin(), fields.end());
     }
 
+    // v1 call.go: the watch cursor is checked before anything else.
+    {
+        const JsonValue* after = arguments.find("after");
+        const JsonValue* wait = arguments.find("waitSeconds");
+        const bool bad_after = after != nullptr && (!after->is_int() || after->int_val < 0);
+        const bool bad_wait = wait != nullptr && (!wait->is_int() || wait->int_val < 0 || wait->int_val > 8);
+        const bool cursor = after != nullptr || (wait != nullptr && wait->is_int() && wait->int_val != 0);
+        if (bad_after || bad_wait || (cursor && action != "friend watch")) {
+            plan.refusal = "invalid watch cursor";
+            return plan;
+        }
+    }
     if (action == "friend watch") {
         plan.refusal = "nova-config: friend watch streams until it is stopped, and a tool call answers once, so nexus_config "
                        "refuses it. Read the AIs now with nexus_config {\"action\":\"friend list\"} (or \"friend show\" with "
@@ -537,11 +593,6 @@ NovaConfigPlan plan_config_call(const CallerContext& caller, const JsonValue& ar
     if (starts_with(action, "fleet ")) {
         plan.refusal = "nexus_config " + action + " is not in nexus v2 yet: in v1 it ran on nexus's own fleet-config store. "
                        "Plays run through nexus_fleet; the registry's rows are nexus_config <kind> list|show and nexus_registry";
-        return plan;
-    }
-    if (!run_id.empty() || arguments.find("after") != nullptr || arguments.find("waitSeconds") != nullptr) {
-        plan.refusal = "invalid config arguments: runId belongs to fleet jobs and after and waitSeconds to friend watch, "
-                       "which nexus_config in v2 does not run";
         return plan;
     }
 
@@ -577,6 +628,9 @@ NovaConfigPlan plan_config_call(const CallerContext& caller, const JsonValue& ar
             plan.refusal = invalid;
             return plan;
         }
+        for (const auto& f : fields) {
+            if (op == "remove" || !kind_has_field(k, f.first)) { plan.refusal = invalid; return plan; }
+        }
         args = {k, op};
         if (!name.empty()) {
             if (!plain(name)) { plan.refusal = invalid; return plan; }
@@ -597,6 +651,7 @@ NovaConfigPlan plan_config_call(const CallerContext& caller, const JsonValue& ar
     const bool admin = caller.is_admin && !caller.is_child;
     plan.refusal = registry_permit(args, admin, caller.ai_name, granted, grants_path, &plan.grant);
     if (!plan.refusal.empty()) return plan;
+    if (!run_id.empty()) { plan.refusal = "runId only applies to fleet jobs"; return plan; }
     plan.writes = write;
     plan.action = action;
     // nexus sets the actor after the permit, which refuses an AI's own --actor.
@@ -689,7 +744,7 @@ std::string finish_nova_config_output(const NovaConfigPlan& plan, std::string te
     }
     if (!why.empty()) {
         ok = false;
-        return why + "\n";
+        return why;
     }
     return shaped;
 }

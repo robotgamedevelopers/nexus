@@ -1135,7 +1135,7 @@ namespace {
 BrokerInfraResult handle_nova_config(const CallerContext& caller, std::string_view tool_name, const JsonValue& args,
                                      const PolicyEvaluator& policy, const BrokerDirectory& dir, ProcessRunner& runner,
                                      const std::vector<std::string>& inherited_env) {
-    const std::string grants_path = default_tool_grants_path(inherited_env);
+    const std::string grants_path = tool_grants_path(dir.server_dir, inherited_env);
     const GrantCheck granted = [&](const std::string& ai, const std::string& cap) {
         return tool_grants_allow(grants_path, ai, cap);
     };
@@ -1174,6 +1174,8 @@ BrokerInfraResult handle_nova_config(const CallerContext& caller, std::string_vi
         if (!text.empty() && text.back() != '\n') text.push_back('\n');
         text += nova_config_hints(out.stderr_text);
     }
+    // An error is said as v1 said it (tools/secrets/mcp.go): its trailing newlines trimmed.
+    if (!ok) while (!text.empty() && text.back() == '\n') text.pop_back();
     return BrokerInfraResult{ok, false, text.empty() ? ("Exit " + std::to_string(out.exit_code)) : text,
                              dec.capability, bin_name, plan.action, dec.domain, dec.key_names};
 }

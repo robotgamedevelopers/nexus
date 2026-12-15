@@ -51,6 +51,10 @@ bool tool_grants_allow(const std::string& path, const std::string& ai, const std
 // the engine's environment. "" when there is no HOME (then nothing is granted).
 std::string default_tool_grants_path(const std::vector<std::string>& inherited_env);
 
+// The server's tool-grants: <server_dir>/tool-grants when the engine names its server directory
+// (BrokerDirectory::server_dir), else default_tool_grants_path.
+std::string tool_grants_path(const std::string& server_dir, const std::vector<std::string>& inherited_env);
+
 // v1 capabilities.Refusal: the refusal of a capability not held, naming who grants it and how.
 std::string capability_refusal(const std::string& grants_path, const std::string& ai, const std::string& capability);
 
