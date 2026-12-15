@@ -19,6 +19,12 @@ if(NEXUS_STARLARK_TESTS)
     add_test(NAME a13_starlark_unit COMMAND nexus_a13_starlark_test)
     set_tests_properties(a13_starlark_unit PROPERTIES TIMEOUT 120)
 
+    add_executable(app_starlark_adversarial_test starlark_adversarial_test.cpp)
+    target_link_libraries(app_starlark_adversarial_test PRIVATE nexus_app_starlark)
+    target_compile_options(app_starlark_adversarial_test PRIVATE ${a13_test_warnings})
+    add_test(NAME app_starlark_adversarial_test COMMAND app_starlark_adversarial_test)
+    set_tests_properties(app_starlark_adversarial_test PROPERTIES TIMEOUT 60)
+
     add_executable(nexus_a13_torture_fuzz starlark_torture_fuzz.cpp)
     target_link_libraries(nexus_a13_torture_fuzz PRIVATE nexus_app_starlark)
     target_compile_options(nexus_a13_torture_fuzz PRIVATE ${a13_test_warnings})

@@ -1488,6 +1488,18 @@ UiEvalResult StarlarkHost::eval_ui(
     const std::string& ctx_json,
     std::vector<uint8_t>& out_arena_bytes,
     std::optional<EvalLimits> limits) const {
+    if (module_name.empty() || fn_name.empty() ||
+        module_name.find('\0') != std::string::npos ||
+        fn_name.find('\0') != std::string::npos ||
+        ctx_json.find('\0') != std::string::npos) {
+        UiEvalResult out{};
+        out.ok = false;
+        out.error = "invalid eval_ui argument (empty name or embedded NUL)";
+        out.err_line = 1;
+        out.err_col = 1;
+        return out;
+    }
+
     std::shared_ptr<const CompiledBundle> snap = live_bundle();
     if (!snap) {
         UiEvalResult out{};
