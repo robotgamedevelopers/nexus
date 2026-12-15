@@ -1,0 +1,5 @@
+# commit (full SHA, robotgamedevelopers/prax)	v1 PR that pinned it	what v1 gets from it
+84f3f94d0e2050d12f5387e55393c7640a6e8968	#844 (7c2ed42f2)	UIKit: a hardware keyboard is the input: the frame says so, and no shortcuts bar shows
+bcbb02699f1c0b90813bc10bb88f127f37f5dedb	#844 (7c2ed42f2)	UIKit: a hardware keyboard is the input only while the system uses it
+c99549fea868b3d0d446d1d8de5a268f1c687623	#844 (7c2ed42f2)	Android: each frame's hardwareKeyboard is the keyboard the activity reported, as on UIKit
+77764d7c5a0518fb8be3ba05082c0a6d7497cb56	#996 (21ec30c59)	A modifier's flagsChanged no longer asks AppKit whether it repeats (macOS modifier key-down reaches the program)

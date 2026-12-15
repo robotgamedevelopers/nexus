@@ -1,0 +1,62 @@
+# v1-parity row 67: each Prax commit v1 ships for keyboard input and modifier repeat (the fixture's
+# required-commits.tsv) is an ancestor of v2's `main` Prax pin (`set(nexus_prax_url_main ...)` in cmake/prax.cmake),
+# so the flip to `main` keeps v1's behaviour. Reads a local clone of robotgamedevelopers/prax; no network.
+#   cmake -DREPO=<nexus checkout> -DPRAX_GIT=<prax clone with the fork's main and the nexus-pin-* branches>
+#         -P tests/behaviour/v1-parity/row-67/prax_main_pin_check.cmake
+# Exit: 0 every commit is in the main pin; fatal error naming the missing ones otherwise. A clone that lacks a commit
+# is a fatal error too (fetch the fork), never a pass.
+if(NOT REPO)
+    get_filename_component(REPO "${CMAKE_CURRENT_LIST_DIR}/../../../.." ABSOLUTE)
+endif()
+if(NOT PRAX_GIT OR NOT IS_DIRECTORY "${PRAX_GIT}")
+    message(FATAL_ERROR "PRAX_GIT (a local clone of robotgamedevelopers/prax) is not given or not a directory")
+endif()
+find_program(GIT git REQUIRED)
+
+file(STRINGS "${REPO}/cmake/prax.cmake" pin_lines REGEX "^set\\(nexus_prax_url_main ")
+list(LENGTH pin_lines n)
+if(NOT n EQUAL 1)
+    message(FATAL_ERROR "cmake/prax.cmake has ${n} `set(nexus_prax_url_main ...)` lines, not 1")
+endif()
+if(NOT pin_lines MATCHES "/prax/tar\\.gz/([0-9a-f]+)\\)$")
+    message(FATAL_ERROR "nexus_prax_url_main is not a codeload URL of a commit: ${pin_lines}")
+endif()
+set(main_pin "${CMAKE_MATCH_1}")
+string(LENGTH "${main_pin}" pin_length)
+if(NOT pin_length EQUAL 40)
+    message(FATAL_ERROR "nexus_prax_url_main names ${main_pin}, not a full 40-digit commit")
+endif()
+
+execute_process(COMMAND "${GIT}" -C "${PRAX_GIT}" cat-file -e "${main_pin}^{commit}" RESULT_VARIABLE rc)
+if(NOT rc EQUAL 0)
+    message(FATAL_ERROR "the main pin ${main_pin} is not in ${PRAX_GIT}: fetch the fork")
+endif()
+
+file(STRINGS "${REPO}/tests/fixtures/v1-parity/row-67/required-commits.tsv" rows REGEX "^[0-9a-f]")
+set(missing "")
+set(count 0)
+foreach(row IN LISTS rows)
+    string(REGEX MATCH "^[0-9a-f]+" commit "${row}")
+    math(EXPR count "${count} + 1")
+    execute_process(COMMAND "${GIT}" -C "${PRAX_GIT}" cat-file -e "${commit}^{commit}" RESULT_VARIABLE rc)
+    if(NOT rc EQUAL 0)
+        message(FATAL_ERROR "required commit ${commit} is not in ${PRAX_GIT}: fetch the fork")
+    endif()
+    execute_process(COMMAND "${GIT}" -C "${PRAX_GIT}" merge-base --is-ancestor "${commit}" "${main_pin}"
+                    RESULT_VARIABLE rc)
+    if(rc EQUAL 1)
+        string(SUBSTRING "${commit}" 0 8 short)
+        list(APPEND missing "${short}")
+    elseif(NOT rc EQUAL 0)
+        message(FATAL_ERROR "git merge-base failed (${rc}) for ${commit}")
+    endif()
+endforeach()
+if(count EQUAL 0)
+    message(FATAL_ERROR "the fixture names no required commit")
+endif()
+list(LENGTH missing m)
+string(SUBSTRING "${main_pin}" 0 8 pin_short)
+if(m GREATER 0)
+    message(FATAL_ERROR "v1-parity row 67: ${m} of ${count} v1 Prax commits are not in the main pin ${pin_short}: ${missing}")
+endif()
+message(STATUS "v1-parity row 67: all ${count} v1 Prax commits are in the main pin ${pin_short}")
