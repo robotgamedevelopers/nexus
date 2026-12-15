@@ -2530,7 +2530,13 @@ void waitingOnAReplyIsBlue() {
     store::MemFs shared;
     std::uint64_t num = 1;
     std::uint64_t wall = kT0;
-    Rig g(shared, root, num);
+    // bo pays with an account of its own: a usage limit on it, with no other account to move to, is out of credits
+    // (Drivers' rotation, Supervisor::rotationExhausted), which case 9 needs; an AI with no account is never out.
+    Rig g(shared, root, num, [](accounts::Registry& reg) {
+        reg.accounts = {accounts::Account{"c-bo", "claude", accounts::Billing::Subscription}};
+        reg.ais[1].accounts = {"c-bo"};
+        reg.ais[1].preferred = "c-bo";
+    });
     g.hub->goalsWith([&wall] { return wall; });
     // An AI's turns all done: a message written into a turn and not taken in opens the next one (Supervisor::giveBack).
     const auto rest = [&](const std::string& ai) {
