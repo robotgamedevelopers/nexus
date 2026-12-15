@@ -270,20 +270,25 @@ void test_desktop_two_windows_wake_during_open_turn(const char* repo_root) {
         win_a.verify_render_clean();
         win_b.verify_render_clean();
 
+        const auto both_streaming = [&](std::string_view expected) {
+            for (unsigned i = 0; i < 64; ++i) {
+                pump_all(1);
+                const auto* va = win_a.transcript(alpha_id);
+                const auto* vb = win_b.transcript(alpha_id);
+                if (va && vb &&
+                    test::is_visible_stream_prefix(va->streaming_text(), expected) &&
+                    test::is_visible_stream_prefix(vb->streaming_text(), expected) &&
+                    win_a.cursor_look(alpha_id) == sync::CursorLook::Pulse &&
+                    win_b.cursor_look(alpha_id) == sync::CursorLook::Pulse) {
+                    return true;
+                }
+            }
+            return false;
+        };
+
         // Phase 2: Window A submits Turn 1 -> both stream live -> advance clock +65s while Turn 1 is open.
         win_a.type_and_submit(alpha_a, kTurn1Prompt, [&] { pump_all(4); });
-        for (unsigned i = 0; i < 64; ++i) {
-            pump_all(1);
-            const auto* va = win_a.transcript(alpha_id);
-            const auto* vb = win_b.transcript(alpha_id);
-            if (va && vb &&
-                test::is_visible_stream_prefix(va->streaming_text(), kTurn1Partial) &&
-                test::is_visible_stream_prefix(vb->streaming_text(), kTurn1Partial) &&
-                win_a.cursor_look(alpha_id) == sync::CursorLook::Pulse &&
-                win_b.cursor_look(alpha_id) == sync::CursorLook::Pulse) {
-                break;
-            }
-        }
+        test::require(both_streaming(kTurn1Partial), "both windows streamed the initial reply");
         test::require(sends == 1u && host.spawned_specs().size() == 1u &&
                           server.drivers().session(alpha_sid)->open_turn == 1,
                       "Phase 2: Turn 1 open and streaming on both windows");
@@ -307,16 +312,7 @@ void test_desktop_two_windows_wake_during_open_turn(const char* repo_root) {
 
         // Complete Turn 1 -> due wake drains cleanly next on the same warm driver.
         test::enqueue_completion(host, "alpha", kTurn1Tail, kTurn1Full);
-        for (unsigned i = 0; i < 64; ++i) {
-            pump_all(1);
-            const auto* va = win_a.transcript(alpha_id);
-            const auto* vb = win_b.transcript(alpha_id);
-            if (sends == 2u && va && vb &&
-                test::is_visible_stream_prefix(va->streaming_text(), kWakePartial) &&
-                test::is_visible_stream_prefix(vb->streaming_text(), kWakePartial)) {
-                break;
-            }
-        }
+        test::require(both_streaming(kWakePartial), "both windows streamed the deferred wake");
         test::require(sends == 2u && host.spawned_specs().size() == 1u,
                       "Phase 3: due wake drained cleanly after Turn 1 settled");
         win_a.verify_render_clean();
@@ -347,16 +343,7 @@ void test_desktop_two_windows_wake_during_open_turn(const char* repo_root) {
 
         // Phase 4: Window B submits follow-up Turn 2 -> both windows stream & settle identically.
         win_b.type_and_submit(alpha_b, kTurn2Prompt, [&] { pump_all(4); });
-        for (unsigned i = 0; i < 64; ++i) {
-            pump_all(1);
-            const auto* va = win_a.transcript(alpha_id);
-            const auto* vb = win_b.transcript(alpha_id);
-            if (va && vb &&
-                test::is_visible_stream_prefix(va->streaming_text(), kTurn2Partial) &&
-                test::is_visible_stream_prefix(vb->streaming_text(), kTurn2Partial)) {
-                break;
-            }
-        }
+        test::require(both_streaming(kTurn2Partial), "both windows streamed the follow-up reply");
         test::enqueue_completion(host, "alpha", kTurn2Tail, kTurn2Full);
         pump_all();
 
