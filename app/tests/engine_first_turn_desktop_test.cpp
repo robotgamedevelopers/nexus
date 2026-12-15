@@ -142,8 +142,9 @@ void test_first_turn(const char* repo_root) {
     fs::create_directory(config_dir);
     write_fixture(config_dir / "accounts.json",
                   R"({"version":3,"owner":"pat","accounts":[{"name":"fixture","provider":"claude","billing":"subscription"}]})");
+    // Select the fixture's admin seat so its mock launch specification has no platform wall wrapper.
     write_fixture(config_dir / "ais.json",
-                  R"({"version":2,"ais":[{"name":"alpha","accounts":["fixture"],"admin":true},{"name":"beta","accounts":["fixture"]}]})");
+                  R"({"version":2,"ais":[{"name":"alpha","accounts":["fixture"],"admin":false},{"name":"beta","accounts":["fixture"],"admin":true}]})");
     const auto binary = (state.path.root_path() / "fixture/bin/claude").generic_string();
     write_fixture(config_dir / "driver-launch.json",
                   R"({"version":1,"binaries":{"claude":")" + binary + R"("}})");

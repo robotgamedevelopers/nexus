@@ -387,7 +387,7 @@ def _session_body():
         ui.composer(key = "ws.session.composer"),
     ], key = "ws.session.body")
 
-def render_ai_session(_ctx):
+def render_ai_session(_ctx = None):
     return ui.surface("nexus.ai.session", "AI session", root = _session_body())
 
 def render_workspace(state, surfaces = [], palette_open = False, palette_query = "", theme_layer = {}):
@@ -659,3 +659,7 @@ def test_workspace_load_session_picker():
     empty["failed"] = True
     if _render_session_loader(empty)["children"] or dispatch_session_loader_key(empty, "Enter")["intent"] != "noop":
         fail("a failed empty request must not suggest it succeeded or issue a restore")
+
+def test_ai_session_without_frame_context():
+    if render_ai_session()["id"] != "nexus.ai.session":
+        fail("the window requests the AI surface without a context argument")
