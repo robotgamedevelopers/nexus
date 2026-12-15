@@ -130,6 +130,8 @@ public:
     virtual ~TurnStreamRedactor() = default;
     virtual std::string feed(std::string_view chunk) = 0;
     virtual std::string finish() = 0;
+    // Record a cut only if some input is still buffered. After each feed or
+    // finish, take the resolved cuts as offsets into that call's output.
     virtual bool mark_cut() = 0;
     virtual std::vector<std::size_t> take_cuts() = 0;
 };

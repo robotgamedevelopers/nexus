@@ -788,6 +788,8 @@ void test_driver_prompts_metadata_notices_and_cut_seal() {
         }
     }
     CHECK(ai_text.find("before_cut ") != std::string::npos);
+    CHECK(ai_text.find("mk_prompt_sec") == std::string::npos);
+    CHECK(ai_text.find("ret_445566") == std::string::npos);
     CHECK(ai_text.find("after_cut_tail_ok") != std::string::npos);
 
     // Persisted A2 Store record must contain zero raw secrets!
@@ -796,6 +798,8 @@ void test_driver_prompts_metadata_notices_and_cut_seal() {
     const std::string raw_store(reinterpret_cast<const char*>(srec.value.data()), srec.value.size());
     CHECK(raw_store.find(reg_secret) == std::string::npos);
     CHECK(raw_store.find(live_secret) == std::string::npos);
+    CHECK(raw_store.find("mk_prompt_sec") == std::string::npos);
+    CHECK(raw_store.find("ret_445566") == std::string::npos);
     CHECK(raw_store.find("after_cut_tail_ok") != std::string::npos);
 
     eng.close();
