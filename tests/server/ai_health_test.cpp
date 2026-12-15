@@ -622,10 +622,22 @@ void judge() {
     CHECK(v.check == "commit" && has(v.reason, "juno cannot commit in its own home") && v.fix == "Install the drivers.");
     v = j(juno, output({hello, R"({"kind":"error","code":"other","cause":"Muse refused to start a session: The harness refused session/start: workspace root is not allowed","fix":"Read the reason.","check":"session"})"}));
     CHECK(v.check == "session" && has(v.reason, "cannot start a conversation") && has(v.reason, "workspace root is not allowed"));
+    // A check that ran out of time found nothing wrong: unknown, never not ready, so no tab of the AI goes red on it
+    // (a timeout is not a failure). The Studio, 2026-12-12: the credential broker took 26 s under a load average over
+    // 100, exited 0 by hand, and rowan's idle tabs went red on its 10 s deadline.
     v = j(juno, output({hello}, true));
-    CHECK(v.check == "harness" && has(v.reason, "slow to start"));
+    CHECK(v.state == Readiness::Unknown && v.check == "harness" && has(v.reason, "slow to start") &&
+          has(v.reason, "timed out"));
     v = j(juno, output({}, true));
-    CHECK(v.check == "driver" && has(v.reason, "said nothing"));
+    CHECK(v.state == Readiness::Unknown && v.check == "driver" && has(v.reason, "said nothing"));
+    v = j(s[1], output({R"({"kind":"hello","protocol":1,"harness":"claude","features":["limit","check"]})",
+        R"({"kind":"error","code":"other","cause":"the credential broker /b/nexus-claude-auth did not finish within 10 seconds reading the OAuth settings of /c/claude, so nexus could not renew mas's login on it","fix":"install a Claude Code whose login nexus can renew","check":"harness","path":"/b/nexus-claude-auth","errno":"ETIMEDOUT"})"}));
+    CHECK(v.state == Readiness::Unknown && v.check == "harness" && has(v.reason, "timed out") &&
+          has(v.reason, "did not finish within 10 seconds") && !has(v.fix, "install"));
+    // Any other end of the same step is still not ready: only the timeout is spared.
+    v = j(s[1], output({R"({"kind":"hello","protocol":1,"harness":"claude","features":["limit","check"]})",
+        R"({"kind":"error","code":"other","cause":"the credential broker /b/nexus-claude-auth exited with status 3 reading the OAuth settings of /c/claude","fix":"install a Claude Code whose login nexus can renew","check":"harness","path":"/b/nexus-claude-auth","status":3})"}));
+    CHECK(v.state == Readiness::NotReady && v.check == "harness");
     v = j(juno, output({}, false, 1 << 8));
     CHECK(v.check == "driver" && has(v.reason, "before its hello"));
     health::ProbeResult spawn;
