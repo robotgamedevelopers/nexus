@@ -589,6 +589,15 @@ std::string render_math_unicode(std::string_view latex_source) {
 
 namespace {
 
+// "N. text" / "N) text" ordered list marker (ui-spec 4.4.5): digits, '.' or ')', a space.
+std::size_t ordered_list_marker_len(std::string_view line) {
+    std::size_t i = 0;
+    while (i < line.size() && line[i] >= '0' && line[i] <= '9') ++i;
+    if (i == 0 || i + 1 >= line.size()) return 0;
+    if ((line[i] != '.' && line[i] != ')') || line[i + 1] != ' ') return 0;
+    return i + 2;
+}
+
 TranscriptBlock parse_transcript_line(std::string_view trimmed, bool from_person, bool allow_image) {
     TranscriptBlock b;
     if (allow_image && trimmed.rfind("![", 0) == 0 &&
@@ -597,7 +606,7 @@ TranscriptBlock parse_transcript_line(std::string_view trimmed, bool from_person
         b.rendered_text = b.image_alt.empty() ? b.image_path : (b.image_alt + " (" + b.image_path + ")");
         return b;
     }
-    if (trimmed.size() >= 4 && trimmed.rfind("$$", 0) == 0 &&
+    if (!from_person && trimmed.size() >= 4 && trimmed.rfind("$$", 0) == 0 &&
         trimmed.substr(trimmed.size() - 2) == "$$") {
         b.kind = TranscriptBlockKind::MathDisplay;
         b.rendered_text = render_math_unicode(trimmed.substr(2, trimmed.size() - 4));
@@ -614,10 +623,18 @@ TranscriptBlock parse_transcript_line(std::string_view trimmed, bool from_person
         b.rendered_text = draw_text(trim_copy(std::string_view(trimmed).substr(h)));
     } else if (trimmed[0] == '>') {
         b.kind = TranscriptBlockKind::Quote;
-        b.rendered_text = draw_text(trim_copy(std::string_view(trimmed).substr(1)));
+        std::string qtext = trim_copy(std::string_view(trimmed).substr(1));
+        while (!qtext.empty() && qtext.front() == '>') {
+            qtext.erase(0, 1);
+            if (!qtext.empty() && qtext.front() == ' ') qtext.erase(0, 1);
+        }
+        b.rendered_text = draw_text(qtext);
     } else if (trimmed.rfind("- ", 0) == 0 || trimmed.rfind("* ", 0) == 0) {
         b.kind = TranscriptBlockKind::ListItem;
         b.rendered_text = draw_text(trim_copy(std::string_view(trimmed).substr(2)));
+    } else if (const std::size_t marker = ordered_list_marker_len(trimmed); marker != 0) {
+        b.kind = TranscriptBlockKind::ListItem;
+        b.rendered_text = draw_text(trim_copy(trimmed.substr(marker)));
     } else {
         b.kind = TranscriptBlockKind::Paragraph;
         b.rendered_text = draw_text(trimmed);
@@ -638,12 +655,20 @@ std::vector<TranscriptBlock> parse_transcript_markdown(std::uint64_t entry_id,
     std::size_t fence_lines = 0;
     std::string fence_buf;
     std::size_t image_count = 0;
+    // Soft-break join (AI only, ui-spec 4.4): consecutive plain/quote lines accumulate and
+    // flush on a blank line, any other block, or end of input. Person text keeps line feeds.
+    std::optional<TranscriptBlock> pending_para, pending_quote;
+    const auto flush_pending = [&]() {
+        if (pending_para) { blocks.push_back(std::move(*pending_para)); pending_para.reset(); }
+        if (pending_quote) { blocks.push_back(std::move(*pending_quote)); pending_quote.reset(); }
+    };
 
     while (start <= markdown.size()) {
         const std::size_t nl = markdown.find('\n', start);
         const std::string_view line = (nl == std::string_view::npos) ? markdown.substr(start) : markdown.substr(start, nl - start);
         const std::string trimmed = trim_copy(line);
 
+        if (trimmed.empty() && fence.length == 0) flush_pending();
         if (advance_markdown_fence(trimmed, fence)) {
             if (fence.length != 0) {
                 fence_lines = 0;
@@ -657,6 +682,7 @@ std::vector<TranscriptBlock> parse_transcript_markdown(std::uint64_t entry_id,
                 b.queued_or_held = queued_or_held;
                 b.raw_markdown = fence_buf;
                 b.rendered_text = fence_buf;
+                flush_pending();
                 blocks.push_back(std::move(b));
             }
         } else if (fence.length != 0) {
@@ -676,11 +702,25 @@ std::vector<TranscriptBlock> parse_transcript_markdown(std::uint64_t entry_id,
                 block.image_key = std::to_string(entry_id) + ":" + block.image_path;
                 block.image_blob_id = block.image_path;
             }
-            blocks.push_back(std::move(block));
+            std::optional<TranscriptBlock>* pending = nullptr;
+            if (!from_person && block.kind == TranscriptBlockKind::Paragraph) pending = &pending_para;
+            if (!from_person && block.kind == TranscriptBlockKind::Quote) pending = &pending_quote;
+            if (pending != nullptr && *pending) {
+                (*pending)->rendered_text += " " + block.rendered_text;
+                (*pending)->raw_markdown += "\n" + block.raw_markdown;
+                bidx = (*pending)->block_index + 1;
+            } else if (pending != nullptr) {
+                flush_pending();
+                *pending = std::move(block);
+            } else {
+                flush_pending();
+                blocks.push_back(std::move(block));
+            }
         }
         if (nl == std::string_view::npos) break;
         start = nl + 1;
     }
+    flush_pending();
     return blocks;
 }
 
@@ -2033,7 +2073,7 @@ bool KnightRiderBar::on_nudge(bool has_queued_prompts) noexcept {
 }
 
 void KnightRiderBar::tick(double dt_sec, const AnimationPolicy& anim) {
-    if (dt_sec < 0.0) dt_sec = 0.0;
+    if (!std::isfinite(dt_sec) || dt_sec < 0.0) dt_sec = 0.0;
     const bool blue_pulse = (state_.look == sync::CursorLook::Pulse);
     const std::uint32_t count = std::max<std::uint32_t>(1, state_.lamp_count);
     state_.lamp_levels.assign(count, 0.0f);
