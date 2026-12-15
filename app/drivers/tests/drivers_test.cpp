@@ -543,6 +543,36 @@ void test_codex_turn_zero() {
 
 
 
+void test_grok_native_children_outlive_parent_reply() {
+    HarnessAdapter grok(Harness::Grok);
+    std::vector<proto::DriverMessage> events;
+    CHECK(grok.feed_vendor_line(R"({"id":1,"result":{"sessionId":"root"}})", 0, events).is_ok());
+    auto notify = [&](unsigned i, bool spawn, const std::string& parent) {
+        const std::string line = R"({"method":"_x.ai/session_notification","params":{"sessionId":")" +
+            parent + R"(","update":{"sessionUpdate":")" + (spawn ? "subagent_spawned" : "subagent_finished") +
+            R"(","subagent_id":"worker-)" + std::to_string(i) + R"(","description":"Shard","model":"grok-fake","will_wake":true}}})";
+        CHECK(grok.feed_vendor_line(line, spawn ? 1 : 0, events).is_ok());
+    };
+    notify(0, true, "elsewhere");
+    CHECK(grok.active_child_count() == 0);
+    for (unsigned i = 0; i < 64; ++i) notify(i, true, "root");
+    CHECK(grok.active_child_count() == 64);
+    CHECK(!events.empty() && std::holds_alternative<proto::ChildAgents>(events.front()));
+    const auto& roster = std::get<proto::ChildAgents>(events.front());
+    CHECK(roster.count == 64 && roster.labels.size() == 64 && roster.labels.front() == "Shard");
+    CHECK(roster.models.size() == 64 && roster.models.back() == "grok-fake");
+    CHECK(grok.feed_vendor_line(R"({"id":2,"result":{"stopReason":"end_turn"}})", 1, events).is_ok());
+    CHECK(!events.empty() && std::holds_alternative<proto::Done>(events.back()));
+    CHECK(grok.active_child_count() == 64);
+    for (unsigned i = 0; i < 64; ++i) {
+        notify(i, false, "root");
+        CHECK(grok.active_child_count() == 63u - i);
+        for (const auto& event : events) CHECK(!std::holds_alternative<proto::Wake>(event));
+    }
+    notify(63, false, "root");
+    CHECK(events.empty());
+}
+
 void test_grok_idle_adapter_suppresses_reply_and_keeps_tool_notices() {
     HarnessAdapter adapter(Harness::Grok);
     const char* chunk = R"({"method":"session/update","params":{"sessionId":"root","update":{"sessionUpdate":"agent_message_chunk","content":{"text":"late text"}}}})";
@@ -6723,6 +6753,7 @@ int main(int argc, char** argv) {
         test_codex_token_usage_meter();
         test_claude_turn_zero();
         test_codex_turn_zero();
+        test_grok_native_children_outlive_parent_reply();
         test_grok_idle_adapter_suppresses_reply_and_keeps_tool_notices();
         test_session_manager_ignores_unowned_text_and_preserves_background_activity();
         test_codex_idless_and_partial();

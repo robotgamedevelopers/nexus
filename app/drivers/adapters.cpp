@@ -3248,6 +3248,25 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
                 }
             }
         }
+        // Native Grok reports children under update, including after the parent
+        // reply ends. Grok queues its own follow-up, so never submit a second prompt.
+        if (harness_ == Harness::Grok && u && u->is_object() &&
+            (su == "subagent_spawned" || su == "subagent_finished")) {
+            const auto parent = params->get_str("sessionId").value_or("");
+            const auto id = u->get_str("subagent_id").value_or("");
+            if (parent.empty() || (parent != vendor_sid_ && !active_children_.count(parent)) ||
+                id.empty() || id == vendor_sid_ || id == parent) return Status::ok();
+            if (su == "subagent_spawned") {
+                record_child_start(id, u->get_str("description").value_or(""),
+                                   u->get_str("model").value_or(""), "");
+            } else if (!record_child_end(id)) {
+                return Status::ok();
+            }
+            events_out.push_back(make_child_agents_msg());
+            if (!active_children_.empty() || !active_turn)
+                events_out.push_back(proto::Busy{!active_children_.empty()});
+            return Status::ok();
+        }
         const auto ev_type = params->get_str("type").value_or("");
         const auto sub_sid = params->get_str("subagentSessionId").value_or("");
         if (ev_type == "subagent_started" && !sub_sid.empty()) {
