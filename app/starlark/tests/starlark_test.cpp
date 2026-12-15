@@ -1552,6 +1552,67 @@ void test_c3_empty_dir_sentinel_and_concurrent_reload() {
     std::printf("[PASS] test_c3_empty_dir_sentinel_and_concurrent_reload\n");
 }
 
+void test_concurrent_eval_ui_capabilities_and_worker_teardown() {
+    CapabilityHost cap_host;
+    StarlarkHost host(cap_host);
+    const std::string ui_src = R"(
+load("ui.star", "ui")
+
+def view(ctx):
+    return ui.surface(
+        id = "panel.tsan",
+        title = "TSan",
+        root = ui.column([ui.badge("ok " + str(ctx["round"]))]),
+    )
+
+def emit_step(r):
+    trace.emit("ui.render", {"round": r})
+    return r
+)";
+    auto init_rep = host.load_modules(with_user_module("ui_tsan.star", ui_src));
+    CHECK(init_rep.ok);
+
+    // Spawn and join multiple waves of short-lived C++ threads so EvalWorker + WorkerSync::drop
+    // are exercised repeatedly alongside concurrent CapabilityHost::dispatch and live reloads.
+    std::atomic<bool> failed{false};
+    for (int wave = 0; wave < 4; ++wave) {
+        std::vector<std::thread> threads;
+        for (int t = 0; t < 4; ++t) {
+            threads.emplace_back([&, wave, t]() {
+                std::vector<uint8_t> arena;
+                for (int k = 0; k < 12; ++k) {
+                    const int round = wave * 100 + t * 12 + k;
+                    auto ur = host.eval_ui(
+                        "ui_tsan.star",
+                        "view",
+                        "{\"round\":" + std::to_string(round) + "}",
+                        arena);
+                    if (!ur.ok || arena.empty()) {
+                        failed.store(true);
+                        return;
+                    }
+                    auto cr = host.call("ui_tsan.star", "emit_step", "[" + std::to_string(round) + "]");
+                    if (!cr.ok) {
+                        failed.store(true);
+                        return;
+                    }
+                    std::string out;
+                    (void)cap_host.dispatch(
+                        "store_txn",
+                        "{\"ops\":[{\"op\":\"set\",\"key\":\"k\",\"value\":1}]}",
+                        out);
+                    (void)cap_host.audit_log();
+                }
+            });
+        }
+        CHECK(host.load_modules(with_user_module("ui_tsan.star", ui_src)).ok);
+        for (auto& th : threads) {
+            th.join();
+        }
+    }
+    CHECK(!failed.load());
+    std::printf("[PASS] test_concurrent_eval_ui_capabilities_and_worker_teardown\n");
+}
 } // namespace
 
 int main() {
@@ -1572,6 +1633,7 @@ int main() {
     test_c1_stack_overflow_guards();
     test_game_tree_dotfiles_and_live_reload_c3();
     test_c3_empty_dir_sentinel_and_concurrent_reload();
+    test_concurrent_eval_ui_capabilities_and_worker_teardown();
     std::printf("ALL A13+S1 STARLARK TESTS PASSED\n");
     return 0;
 }

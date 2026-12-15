@@ -194,6 +194,12 @@ public:
         const std::vector<std::string>& extra_rel_paths = {});
 
 private:
+    CompileReport load_from_sources_locked(
+        const std::vector<ModuleSource>& modules,
+        EvalLimits limits,
+        bool run_surface_smoke,
+        const std::string* new_digest);
+
     mutable std::mutex write_mu_;
     mutable std::mutex mu_;
     CapabilityHost live_caps_;

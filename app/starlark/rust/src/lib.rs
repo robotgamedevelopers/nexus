@@ -1869,45 +1869,246 @@ struct EvalWorkerState {
     shutdown: bool,
 }
 
+// On Unix, synchronize EvalWorker via pthread_mutex_t / pthread_cond_t rather than
+// std::sync::{Mutex,Condvar}: Rust's Linux futex implementation in precompiled libstd bypasses
+// Clang TSan's synchronization interceptors while libc calls (memcpy/realloc/free) remain
+// intercepted, causing false cross-thread data race reports across EvalWorker::execute handoffs.
+#[cfg(unix)]
+mod worker_sync {
+    use std::cell::UnsafeCell;
+    use std::ffi::c_void;
+
+    #[repr(C, align(16))]
+    struct OpaquePthread([u128; 8]);
+
+    extern "C" {
+        fn pthread_mutex_init(mutex: *mut c_void, attr: *const c_void) -> i32;
+        fn pthread_mutex_destroy(mutex: *mut c_void) -> i32;
+        fn pthread_mutex_lock(mutex: *mut c_void) -> i32;
+        fn pthread_mutex_unlock(mutex: *mut c_void) -> i32;
+        fn pthread_cond_init(cond: *mut c_void, attr: *const c_void) -> i32;
+        fn pthread_cond_destroy(cond: *mut c_void) -> i32;
+        fn pthread_cond_wait(cond: *mut c_void, mutex: *mut c_void) -> i32;
+        fn pthread_cond_signal(cond: *mut c_void) -> i32;
+    }
+
+    pub(super) struct WorkerSync<T> {
+        mu: UnsafeCell<OpaquePthread>,
+        cv_work: UnsafeCell<OpaquePthread>,
+        cv_done: UnsafeCell<OpaquePthread>,
+        state: UnsafeCell<T>,
+    }
+
+    unsafe impl<T: Send> Send for WorkerSync<T> {}
+    unsafe impl<T: Send> Sync for WorkerSync<T> {}
+
+    impl<T> WorkerSync<T> {
+        // Construct directly inside the heap Arc before pthread_*_init so the mutex/condvar
+        // addresses are pinned for their entire lifetime.
+        pub(super) fn new_arc(val: T) -> std::sync::Arc<Self> {
+            let arc = std::sync::Arc::new(Self {
+                mu: UnsafeCell::new(OpaquePthread([0; 8])),
+                cv_work: UnsafeCell::new(OpaquePthread([0; 8])),
+                cv_done: UnsafeCell::new(OpaquePthread([0; 8])),
+                state: UnsafeCell::new(val),
+            });
+            unsafe {
+                assert_eq!(pthread_mutex_init(arc.mu.get() as *mut c_void, std::ptr::null()), 0);
+                assert_eq!(pthread_cond_init(arc.cv_work.get() as *mut c_void, std::ptr::null()), 0);
+                assert_eq!(pthread_cond_init(arc.cv_done.get() as *mut c_void, std::ptr::null()), 0);
+            }
+            arc
+        }
+
+        pub(super) fn with_lock<R>(&self, f: impl FnOnce(&mut T) -> R) -> R {
+            unsafe {
+                assert_eq!(pthread_mutex_lock(self.mu.get() as *mut c_void), 0);
+                struct Unlock(*mut c_void);
+                impl Drop for Unlock {
+                    fn drop(&mut self) {
+                        unsafe {
+                            let _ = pthread_mutex_unlock(self.0);
+                        }
+                    }
+                }
+                let _unlock = Unlock(self.mu.get() as *mut c_void);
+                f(&mut *self.state.get())
+            }
+        }
+
+        pub(super) fn wait_work<R>(
+            &self,
+            mut pred: impl FnMut(&T) -> bool,
+            f: impl FnOnce(&mut T) -> R,
+        ) -> R {
+            unsafe {
+                assert_eq!(pthread_mutex_lock(self.mu.get() as *mut c_void), 0);
+                struct Unlock(*mut c_void);
+                impl Drop for Unlock {
+                    fn drop(&mut self) {
+                        unsafe {
+                            let _ = pthread_mutex_unlock(self.0);
+                        }
+                    }
+                }
+                let _unlock = Unlock(self.mu.get() as *mut c_void);
+                // Re-derive &T on each wake so no reference aliases across pthread_cond_wait.
+                while !pred(&*self.state.get()) {
+                    assert_eq!(
+                        pthread_cond_wait(self.cv_work.get() as *mut c_void, self.mu.get() as *mut c_void),
+                        0
+                    );
+                }
+                f(&mut *self.state.get())
+            }
+        }
+
+        pub(super) fn notify_work(&self) {
+            unsafe {
+                let _ = pthread_cond_signal(self.cv_work.get() as *mut c_void);
+            }
+        }
+
+        pub(super) fn notify_done(&self) {
+            unsafe {
+                let _ = pthread_cond_signal(self.cv_done.get() as *mut c_void);
+            }
+        }
+
+        pub(super) fn submit_and_wait(&self, prep: impl FnOnce(&mut T), mut done_pred: impl FnMut(&T) -> bool) {
+            unsafe {
+                assert_eq!(pthread_mutex_lock(self.mu.get() as *mut c_void), 0);
+                struct Unlock(*mut c_void);
+                impl Drop for Unlock {
+                    fn drop(&mut self) {
+                        unsafe {
+                            let _ = pthread_mutex_unlock(self.0);
+                        }
+                    }
+                }
+                let _unlock = Unlock(self.mu.get() as *mut c_void);
+                prep(&mut *self.state.get());
+                self.notify_work();
+                // Re-derive &T on each wake so no reference aliases across pthread_cond_wait.
+                while !done_pred(&*self.state.get()) {
+                    assert_eq!(
+                        pthread_cond_wait(self.cv_done.get() as *mut c_void, self.mu.get() as *mut c_void),
+                        0
+                    );
+                }
+            }
+        }
+    }
+
+    impl<T> Drop for WorkerSync<T> {
+        fn drop(&mut self) {
+            unsafe {
+                // Establish a TSan-visible unlock->lock happens-before edge from the worker's
+                // last mutex release before destroying the pthread primitives, since Rust's
+                // Arc atomic refcount decrement is uninstrumented by Clang TSan.
+                if pthread_mutex_lock(self.mu.get() as *mut c_void) == 0 {
+                    let _ = pthread_mutex_unlock(self.mu.get() as *mut c_void);
+                }
+                let _ = pthread_cond_destroy(self.cv_done.get() as *mut c_void);
+                let _ = pthread_cond_destroy(self.cv_work.get() as *mut c_void);
+                let _ = pthread_mutex_destroy(self.mu.get() as *mut c_void);
+            }
+        }
+    }
+}
+
+#[cfg(not(unix))]
+mod worker_sync {
+    pub(super) struct WorkerSync<T> {
+        mu: std::sync::Mutex<T>,
+        cv: std::sync::Condvar,
+    }
+
+    impl<T> WorkerSync<T> {
+        pub(super) fn new_arc(val: T) -> std::sync::Arc<Self> {
+            std::sync::Arc::new(Self {
+                mu: std::sync::Mutex::new(val),
+                cv: std::sync::Condvar::new(),
+            })
+        }
+
+        pub(super) fn with_lock<R>(&self, f: impl FnOnce(&mut T) -> R) -> R {
+            let mut guard = self.mu.lock().unwrap_or_else(|e| e.into_inner());
+            f(&mut guard)
+        }
+
+        pub(super) fn wait_work<R>(
+            &self,
+            mut pred: impl FnMut(&T) -> bool,
+            f: impl FnOnce(&mut T) -> R,
+        ) -> R {
+            let mut guard = self.mu.lock().unwrap_or_else(|e| e.into_inner());
+            while !pred(&guard) {
+                guard = self.cv.wait(guard).unwrap_or_else(|e| e.into_inner());
+            }
+            f(&mut guard)
+        }
+
+        pub(super) fn notify_work(&self) {
+            self.cv.notify_one();
+        }
+
+        pub(super) fn notify_done(&self) {
+            self.cv.notify_one();
+        }
+
+        pub(super) fn submit_and_wait(&self, prep: impl FnOnce(&mut T), mut done_pred: impl FnMut(&T) -> bool) {
+            let mut guard = self.mu.lock().unwrap_or_else(|e| e.into_inner());
+            prep(&mut guard);
+            self.cv.notify_one();
+            while !done_pred(&guard) {
+                guard = self.cv.wait(guard).unwrap_or_else(|e| e.into_inner());
+            }
+        }
+    }
+}
+
+use worker_sync::WorkerSync;
+
 struct EvalWorker {
     stack_size: usize,
-    shared: Arc<(std::sync::Mutex<EvalWorkerState>, std::sync::Condvar)>,
+    shared: Arc<WorkerSync<EvalWorkerState>>,
     handle: Option<std::thread::JoinHandle<()>>,
 }
 
 impl EvalWorker {
     fn spawn(stack_size: usize) -> std::io::Result<Self> {
-        let shared = Arc::new((
-            std::sync::Mutex::new(EvalWorkerState {
-                task: None,
-                done: false,
-                shutdown: false,
-            }),
-            std::sync::Condvar::new(),
-        ));
+        let shared = WorkerSync::new_arc(EvalWorkerState {
+            task: None,
+            done: false,
+            shutdown: false,
+        });
         let worker_shared = Arc::clone(&shared);
         let handle = std::thread::Builder::new()
             .name("nexus-starlark-eval".to_owned())
             .stack_size(stack_size)
             .spawn(move || {
                 IN_EVAL_WORKER_STACK.with(|c| c.set(stack_size));
-                let (mu, cv) = &*worker_shared;
                 loop {
-                    let task = {
-                        let mut guard = mu.lock().unwrap_or_else(|e| e.into_inner());
-                        while guard.task.is_none() && !guard.shutdown {
-                            guard = cv.wait(guard).unwrap_or_else(|e| e.into_inner());
-                        }
-                        if guard.shutdown && guard.task.is_none() {
-                            break;
-                        }
-                        guard.task.take()
+                    let task = worker_shared.wait_work(
+                        |s| s.task.is_some() || s.shutdown,
+                        |s| {
+                            if s.shutdown && s.task.is_none() {
+                                None
+                            } else {
+                                Some(s.task.take())
+                            }
+                        },
+                    );
+                    let Some(task) = task else {
+                        break;
                     };
                     if let Some(t) = task {
                         unsafe { (t.run)(t.data) };
-                        let mut guard = mu.lock().unwrap_or_else(|e| e.into_inner());
-                        guard.done = true;
-                        cv.notify_one();
+                        worker_shared.with_lock(|s| {
+                            s.done = true;
+                            worker_shared.notify_done();
+                        });
                     }
                 }
             })?;
@@ -1937,16 +2138,13 @@ impl EvalWorker {
             run: trampoline::<R, F>,
             data: (&mut frame as *mut Frame<R, F>) as *mut c_void,
         };
-        let (mu, cv) = &*self.shared;
-        {
-            let mut guard = mu.lock().unwrap_or_else(|e| e.into_inner());
-            guard.done = false;
-            guard.task = Some(task);
-            cv.notify_one();
-            while !guard.done {
-                guard = cv.wait(guard).unwrap_or_else(|e| e.into_inner());
-            }
-        }
+        self.shared.submit_and_wait(
+            |s| {
+                s.done = false;
+                s.task = Some(task);
+            },
+            |s| s.done,
+        );
         match frame.result.expect("EvalTask completed without result") {
             Ok(val) => val,
             Err(payload) => std::panic::resume_unwind(payload),
@@ -1963,12 +2161,10 @@ impl EvalWorker {
 /// loop as soon as it sees shutdown.
 impl Drop for EvalWorker {
     fn drop(&mut self) {
-        let (mu, cv) = &*self.shared;
-        {
-            let mut guard = mu.lock().unwrap_or_else(|e| e.into_inner());
-            guard.shutdown = true;
-            cv.notify_one();
-        }
+        self.shared.with_lock(|s| {
+            s.shutdown = true;
+            self.shared.notify_work();
+        });
         drop(self.handle.take());
     }
 }
@@ -3187,15 +3383,13 @@ def deep_repr():
     #[test]
     fn eval_worker_drop_survives_worker_killed_without_unwinding() {
         let worker = EvalWorker::spawn(EVAL_STACK_MIN_BYTES).expect("spawn eval worker");
-        {
-            let (mu, cv) = &*worker.shared;
-            let mut guard = mu.lock().unwrap_or_else(|e| e.into_inner());
-            guard.task = Some(EvalTask {
+        worker.shared.with_lock(|s| {
+            s.task = Some(EvalTask {
                 run: kill_current_thread_without_unwinding,
                 data: std::ptr::null_mut(),
             });
-            cv.notify_one();
-        }
+            worker.shared.notify_work();
+        });
         // Before the fix this drop joined the dead worker and panicked.
         drop(worker);
     }
