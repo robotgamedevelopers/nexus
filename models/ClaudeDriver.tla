@@ -6,8 +6,8 @@
 (*                                                                         *)
 (*   phase     the harness's credential check: checking, ready, or ended   *)
 (*             (the driver exits; nothing more is written)                 *)
-(*   resume    the harness was started with a --resume id ("given"), which *)
-(*             Claude may not know; a new session starts with "none"      *)
+(*   resume    an unanswered --resume id ("given"), which the harness      *)
+(*             may not know; a new or answered session has "none"          *)
 (*   open      the open turn, 0 for none                                   *)
 (*   stage     the open turn's prompt: waiting (behind the credential check*)
 (*             or an unanswered interrupt), applying (its settings going   *)
@@ -86,7 +86,7 @@ Kinds == {"text", "text-end", "tool", "ask-secret", "bus-send", "wake", "done-ok
           "error-model-limit", "error-rate-limit"}
 
 VARIABLES phase, resume, open, stage, stopping, textOpen, failure, intFor, pending, carry, inUse, last,
-          secrets, asking, asks, bus, own, woke, sent, dones, wrote, want, turnWant, act
+          secrets, asking, asks, bus, own, woke, sent, dones, wrote, want, turnWant, answered, act
 
 \* The server's features and the asks. Only the server's line changes bus; every other step keeps it (S, StopWith,
 \* SecretWith, and the steps that keep secretVars or driver).
@@ -94,12 +94,13 @@ secretVars == <<secrets, asking, asks, bus>>
 wakeVars == <<own, woke>>
 driver == <<phase, resume, open, stage, stopping, textOpen, failure, intFor, pending, carry, inUse, last,
             secrets, asking, asks, bus, own, woke>>
-ghost == <<sent, dones, want, turnWant>>
+ghost == <<sent, dones, want, turnWant, answered>>
 vars == <<driver, ghost, wrote, act>>
 
 TypeOK ==
     /\ phase \in {"checking", "ready", "ended"}
     /\ resume \in {"none", "given"}
+    /\ answered \in BOOLEAN
     /\ open \in 0..MaxTurn
     /\ stage \in Stages
     /\ (open = 0) <=> (stage = "none")
@@ -136,6 +137,7 @@ CloseText == IF textOpen THEN <<W("text-end", open)>> ELSE <<>>
 InitWith(r) ==
     /\ phase = "checking"
     /\ resume = r
+    /\ answered = FALSE
     /\ open = 0
     /\ stage = "none"
     /\ stopping = FALSE
@@ -163,7 +165,7 @@ Init == \E r \in Resumes : InitWith(r)
 
 \* The open turn ends with its done (finish): its unapplied settings go back to wait for the next send, under any
 \* newer ones, and any open secret ask is dropped. `before` is what is written ahead of the done.
-FinishWith(outcome, before) ==
+FinishWith(outcome, before, kind, clear) ==
     /\ wrote' = before \o <<W("done-" \o outcome, open)>>
     /\ dones' = [dones EXCEPT ![open] = @ + 1]
     /\ open' = 0
@@ -175,9 +177,12 @@ FinishWith(outcome, before) ==
     /\ carry' = NoChanges
     /\ pending' = Over(carry, pending)
     /\ own' = "none"
-    /\ UNCHANGED <<phase, resume, intFor, inUse, last, secrets, asks, sent, want, turnWant, woke>>
+    \* A withdrawn prompt has no result. A lost session remains unconfirmed even if a stop wins.
+    /\ answered' = (answered \/ kind \in {"ok", "error"})
+    /\ resume' = IF clear /\ kind \in {"ok", "error"} THEN None ELSE resume
+    /\ UNCHANGED <<phase, intFor, inUse, last, secrets, asks, sent, want, turnWant, woke>>
 
-Finish(outcome) == FinishWith(outcome, CloseText)
+Finish(outcome) == FinishWith(outcome, CloseText, None, TRUE)
 
 \* No usable credential (protocol rule 11): the open turn's text block ended, the error with the turn, its done, exit.
 RefuseWith(close) ==
@@ -193,7 +198,7 @@ RefuseWith(close) ==
     /\ asking' = 0
     /\ carry' = NoChanges
     /\ own' = "none"
-    /\ UNCHANGED <<resume, intFor, pending, inUse, last, secrets, asks, sent, want, turnWant, woke>>
+    /\ UNCHANGED <<answered, resume, intFor, pending, inUse, last, secrets, asks, sent, want, turnWant, woke>>
 
 Refuse == RefuseWith(CloseText)
 
@@ -205,6 +210,7 @@ NotFoundEnds(settings, outcome) ==
     /\ phase # "ended"
     /\ resume = "given"
     /\ resume' = "none"
+    /\ answered' = FALSE
     /\ phase' = "checking"
     /\ intFor' = 0
     /\ asking' = 0
@@ -231,6 +237,7 @@ NotFoundOn(settings) ==
     /\ phase # "ended"
     /\ resume = "given"
     /\ resume' = "none"
+    /\ answered' = FALSE
     /\ phase' = "checking"
     /\ intFor' = 0
     /\ asking' = 0
@@ -289,7 +296,7 @@ Send(n) ==
     /\ sent' = sent \cup {n}
     /\ turnWant' = want
     /\ wrote' = <<>>
-    /\ UNCHANGED <<phase, resume, stopping, textOpen, failure, intFor, inUse, secretVars, dones, want, wakeVars>>
+    /\ UNCHANGED <<phase, resume, stopping, textOpen, failure, intFor, inUse, secretVars, answered, dones, want, wakeVars>>
 
 \* A send with the harness's own turn held (woke): that turn runs as this one's. The server's send names the wake
 \* (w) when it opened for it: the held turn is all of it; otherwise the send crossed the wake, and its prompt goes in
@@ -310,7 +317,7 @@ SendOwn(n, w) ==
     /\ sent' = sent \cup {n}
     /\ turnWant' = IF w THEN turnWant ELSE want
     /\ wrote' = <<>>
-    /\ UNCHANGED <<phase, resume, stopping, textOpen, failure, intFor, inUse, secretVars, dones, want>>
+    /\ UNCHANGED <<phase, resume, stopping, textOpen, failure, intFor, inUse, secretVars, answered, dones, want>>
 
 \* A stop ends what runs when it arrives: a prompt not yet read by the query is withdrawn and the turn ends at once;
 \* one the query runs is interrupted, and any open secret ask is cancelled so the tool call settles without waiting on
@@ -343,7 +350,7 @@ Settings(c) ==
     /\ want' = Over(want, c)
     /\ wrote' = <<>>
     /\ UNCHANGED <<phase, resume, open, stage, stopping, textOpen, failure, intFor, carry, inUse, last,
-                   secretVars, sent, dones, turnWant, wakeVars>>
+                   secretVars, answered, sent, dones, turnWant, wakeVars>>
 
 \* The server's answer to ask `a`: settles the open ask when `a` is it, and is skipped otherwise (docs/secrets.md).
 SecretWith(a, match) ==
@@ -367,6 +374,17 @@ EndInput ==
 
 -----------------------------------------------------------------------------
 \* The driver's own steps.
+
+\* A renewed login or a tool outage at a turn boundary starts another process on the same session.
+Relaunch ==
+    /\ phase = "ready" /\ stage = "waiting" /\ ~stopping /\ intFor = 0
+    /\ phase' = "checking"
+    /\ resume' = "given"
+    /\ answered' = FALSE
+    /\ woke' = FALSE
+    /\ wrote' = <<>>
+    /\ UNCHANGED <<open, stage, stopping, textOpen, failure, intFor, pending, carry, inUse, last,
+                   secretVars, own, sent, dones, want, turnWant>>
 
 CheckPass ==
     /\ phase = "checking"
@@ -515,15 +533,17 @@ ResultError(window) ==
     \* rejected window turns it into a limit.
     ELSE IF failure = "unreachable" THEN "error-unreachable" ELSE "error-harness"
 
-ResultWindow(kind, window, refuse, lost) ==
+ResultWindowWith(kind, window, refuse, lost, clear) ==
     /\ Running
     /\ asking = 0
     /\ (own # "first" \/ stopping)
-    /\ IF stopping THEN Finish("stopped")
-       ELSE IF kind = "ok" /\ failure = None THEN Finish("ok")
+    /\ IF stopping THEN FinishWith("stopped", CloseText, kind, clear)
+       ELSE IF kind = "ok" /\ failure = None THEN FinishWith("ok", CloseText, kind, clear)
        ELSE IF failure = "no-credential" THEN refuse
        ELSE IF failure = None /\ kind = "lost" /\ resume = "given" THEN lost
-       ELSE FinishWith("error", CloseText \o <<W(ResultError(window), open)>>)
+       ELSE FinishWith("error", CloseText \o <<W(ResultError(window), open)>>, kind, clear)
+
+ResultWindow(kind, window, refuse, lost) == ResultWindowWith(kind, window, refuse, lost, TRUE)
 
 \* The end of the harness's own turn inside a send that crossed the wake: the send's own prompt is next, behind every
 \* operation before it, as any turn's.
@@ -606,7 +626,9 @@ NextSecretsWith(StopOp(_), ApplyOp, ResultOp(_), RefuseOp, NotFoundOp, AskOp, Se
 NextWith(StopOp(_), ApplyOp, ResultOp(_), RefuseOp, NotFoundOp) ==
     NextSecretsWith(StopOp, ApplyOp, ResultOp, RefuseOp, NotFoundOp, Ask, Secret)
 
-Next == NextWith(Stop, Apply, Result, Refuse, NotFound)
+\* In the fair exploration, allow a relaunch once per answer. Arbitrarily many replacements
+\* before any prompt is taken can prevent progress. Finite real traces have no such restriction.
+Next == NextWith(Stop, Apply, Result, Refuse, NotFound) \/ (answered /\ S(Relaunch))
 
 \* The driver's own steps, the harness's answers, and the server's bounded reply to an open secret ask (Secrets.tla
 \* EveryRequestEnds: answered at once or by its deadline) are taken up; otherwise the server need do nothing. The
@@ -621,10 +643,13 @@ Spec ==
     /\ WF_vars(S(OwnEnd))
 
 \* Without the fairness: what a finite code trace is checked against.
-SafeSpec == Init /\ [][Next]_vars
+SafeSpec == Init /\ [][Next \/ S(Relaunch)]_vars
 
 -----------------------------------------------------------------------------
 \* Properties
+
+\* After this process has answered, a subsequent missing-session error may never replay a prompt.
+AnsweredResume == answered => resume = None
 
 \* Every send gets exactly one done: none while its turn is open (the driver may exit then, and the server cuts it),
 \* one once it has closed.
