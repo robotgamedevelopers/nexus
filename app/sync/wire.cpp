@@ -299,6 +299,7 @@ Status decode_window_handover(store::ByteSpan data, const SyncVersion& expected_
     for (std::uint32_t i = 0; i < kcount && r.ok(); ++i) {
         std::string k = r.str();
         store::SchemaVersion sv{r.u16(), r.u16(), r.u16()};
+        if (!r.ok()) break;
         out_kinds.emplace(std::move(k), sv);
     }
 
@@ -311,6 +312,7 @@ Status decode_window_handover(store::ByteSpan data, const SyncVersion& expected_
         rec.version = r.u64();
         rec.schema = {r.u16(), r.u16(), r.u16()};
         rec.value = r.bytes();
+        if (!r.ok()) break;
         out_records.emplace(store::RecordKey{rec.kind, rec.key}, std::move(rec));
     }
 
@@ -322,6 +324,7 @@ Status decode_window_handover(store::ByteSpan data, const SyncVersion& expected_
         cmd.cmd_seq = r.u64();
         cmd.name = r.str();
         cmd.payload = r.bytes();
+        if (!r.ok()) break;
         out_pending_cmds.push_back(std::move(cmd));
     }
 
@@ -330,12 +333,19 @@ Status decode_window_handover(store::ByteSpan data, const SyncVersion& expected_
     for (std::uint32_t i = 0; i < bcount && r.ok(); ++i) {
         std::string bid = r.str();
         store::Bytes bd = r.bytes();
+        if (!r.ok()) break;
         out_blobs.emplace(std::move(bid), std::move(bd));
     }
     std::uint64_t ep = 0;
     if (r.ok() && !r.done()) ep = r.u64();
+    if (!r.ok() || !r.done()) {
+        out_kinds.clear();
+        out_records.clear();
+        out_pending_cmds.clear();
+        out_blobs.clear();
+        return Status::make(Code::Failed, "corrupt handover payload");
+    }
     if (out_client_epoch) *out_client_epoch = ep;
-    if (!r.ok() || !r.done()) return Status::make(Code::Failed, "corrupt handover payload");
     return Status::ok();
 }
 

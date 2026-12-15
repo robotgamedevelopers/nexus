@@ -2831,6 +2831,163 @@ void review_r5_outbox_past_cap_drops_link() {
     r.srv->stop();
 }
 
+
+void test_sync_framing_reconnect_and_bounds_hardening() {
+    using namespace nexus::app::sync;
+    namespace store = nexus::app::store;
+
+    // 1. Reconnect clears partial rx_frames_ so a mid-frame drop cannot corrupt the next link.
+    {
+        store::MemFs fs;
+        std::unique_ptr<store::Store> st;
+        CHECK(store::Store::open(fs, "reconn-rx", {}, st).is_ok());
+        CHECK(st->transact([](store::Transaction& tx) {
+            return tx.put("k", "a", store::Bytes{'1'}, {1, 0, 1});
+        }).is_ok());
+        MemoryChannelPair ch;
+        ServerSync srv(*st, ch.server_side());
+        CHECK(srv.start().is_ok());
+        WindowSync win(ch.window_side());
+
+        // Inject a truncated half-frame on sync.state before reconnect.
+        store::Writer wb;
+        wb.u8(1); wb.u64(0); wb.u64(0);
+        store::Bytes full = wire::encode_frame(SyncVersion{}, wire::MsgType::ServerHello, wb.out());
+        CHECK(full.size() > 12u);
+        ch.inject_server_to_window(kChannelState, store::ByteSpan(full.data(), 10u));
+        // Read the 10 partial bytes into win's rx_frames_[kChannelState].
+        CHECK(win.tick().is_ok());
+
+        // Link drops mid-frame and reconnects cleanly.
+        ch.window_side().drop_link("mid-frame drop");
+        win.on_link_reconnected();
+        CHECK(win.tick().is_ok());
+        CHECK(srv.tick().is_ok());
+        Status ws = win.tick();
+        CHECK(ws.is_ok());
+        CHECK(win.ready());
+        CHECK(win.applied_seq() == st->seq());
+    }
+
+    // 2. handle_sync_error accepts Code::AckEvicted (not misclassified as malformed SyncError).
+    {
+        MemoryChannelPair ch;
+        WindowSync win(ch.window_side());
+        store::Writer we;
+        we.u32(static_cast<std::uint32_t>(Code::AckEvicted));
+        we.str("ack evicted");
+        store::Bytes frame = wire::encode_frame(SyncVersion{}, wire::MsgType::SyncError, we.out());
+        ch.inject_server_to_window(kChannelState, frame);
+        Status ws = win.tick();
+        CHECK(ws.code == Code::AckEvicted);
+        CHECK(win.last_error().code == Code::AckEvicted);
+        CHECK(win.last_error().message == "ack evicted");
+    }
+
+    // 3. Malformed SnapshotChunk resets staging_ so partial records do not linger.
+    {
+        MemoryChannelPair ch;
+        WindowSync win(ch.window_side());
+        // Valid SnapshotBegin(seq=1, chunks=2, kcount=0)
+        store::Writer wb;
+        wb.u64(1); wb.u32(2); wb.u32(0);
+        ch.inject_server_to_window(kChannelState, wire::encode_frame(SyncVersion{}, wire::MsgType::SnapshotBegin, wb.out()));
+        CHECK(win.tick().is_ok());
+
+        // Truncated SnapshotChunk(seq=1, idx=0, rcount=2) with 1 record then EOF
+        store::Writer wc;
+        wc.u64(1); wc.u32(0); wc.u32(2);
+        wc.str("k"); wc.str("a"); wc.u64(1); wc.u16(1); wc.u16(0); wc.u16(1); wc.bytes(store::Bytes{'x'});
+        ch.inject_server_to_window(kChannelState, wire::encode_frame(SyncVersion{}, wire::MsgType::SnapshotChunk, wc.out()));
+        Status s1 = win.tick();
+        CHECK(s1.code == Code::Failed);
+
+        // Follow-up SnapshotChunk without a new SnapshotBegin must be refused (staging_ was cleared).
+        store::Writer wc2;
+        wc2.u64(1); wc2.u32(0); wc2.u32(0);
+        ch.inject_server_to_window(kChannelState, wire::encode_frame(SyncVersion{}, wire::MsgType::SnapshotChunk, wc2.out()));
+        Status s2 = win.tick();
+        CHECK(s2.code == Code::Refused);
+    }
+
+    // 4. staging_blobs_ is bounded against unbounded concurrent partial blob DoS.
+    {
+        MemoryChannelPair ch;
+        WindowSync win(ch.window_side());
+        bool saw_cap = false;
+        for (int i = 0; i < 80; ++i) {
+            store::Writer wb;
+            wb.str("blob-" + std::to_string(i));
+            wb.u64(1024);
+            wb.u32(0x12345678u);
+            wb.u64(0);
+            wb.bytes(store::Bytes{'a'});
+            ch.inject_server_to_window(kChannelBlob, wire::encode_frame(SyncVersion{}, wire::MsgType::BlobChunk, wb.out()));
+            Status ws = win.tick();
+            if (!ws.is_ok()) {
+                CHECK(ws.code == Code::Busy);
+                saw_cap = true;
+                break;
+            }
+        }
+        CHECK(saw_cap);
+
+        // Existing blob restarted at offset=0 must also enforce kMaxStagingBlobBytes (32 MiB) against other blobs' bytes,
+        // while subtracting the restarted blob's own prior bytes.
+        MemoryChannelPair ch2;
+        WindowSync win2(ch2.window_side());
+        auto send_chunk = [&](const std::string& id, std::uint64_t total, std::uint64_t off, std::size_t nbytes) -> Status {
+            store::Writer wb;
+            wb.str(id);
+            wb.u64(total);
+            wb.u32(0x12345678u);
+            wb.u64(off);
+            wb.bytes(store::Bytes(nbytes, std::uint8_t{'b'}));
+            ch2.inject_server_to_window(kChannelBlob, wire::encode_frame(SyncVersion{}, wire::MsgType::BlobChunk, wb.out()));
+            return win2.tick();
+        };
+        // Stage 29.5 MiB across fill-0..fill-8 (8 * 3.5 MiB + 1.5 MiB; each < 4 MiB so 1 tick consumes it).
+        constexpr std::size_t kChunk = 3584u * 1024u;  // 3.5 MiB
+        for (int i = 0; i < 8; ++i) {
+            CHECK(send_chunk("fill-" + std::to_string(i), 8u * 1024u * 1024u, 0, kChunk).is_ok());
+        }
+        CHECK(send_chunk("fill-8", 8u * 1024u * 1024u, 0, 1536u * 1024u).is_ok());
+        // Stage "restart-me" with 2.5 MiB (total = 32.0 MiB <= 32 MiB).
+        CHECK(send_chunk("restart-me", 8u * 1024u * 1024u, 0, 2560u * 1024u).is_ok());
+        // Legitimate offset=0 restart of "restart-me" with 2.0 MiB -> other_bytes(29.5 MiB) + 2.0 MiB = 31.5 MiB <= 32 MiB.
+        CHECK(send_chunk("restart-me", 8u * 1024u * 1024u, 0, 2048u * 1024u).is_ok());
+        // Over-cap offset=0 restart of "restart-me" with 3.0 MiB -> 29.5 + 3.0 = 32.5 MiB > 32 MiB -> Busy!
+        Status cap_s = send_chunk("restart-me", 8u * 1024u * 1024u, 0, 3072u * 1024u);
+        CHECK(cap_s.code == Code::Busy);
+    }
+
+    // 5. decode_window_handover leaves output containers clean when payload is truncated.
+    {
+        store::Writer w;
+        w.u32(wire::kHandoverMagic);
+        wire::write_version(w, SyncVersion{});
+        w.str("c1");
+        w.u64(1);
+        w.u64(1);
+        w.u32(5);  // claims 5 kinds, but only 1 is present
+        w.str("k1"); w.u16(1); w.u16(0); w.u16(1);
+        std::uint32_t crc = store::crc32c(w.out());
+        w.u32(crc);
+        store::Bytes bad = w.take();
+
+        SyncVersion ov;
+        std::string cid;
+        std::uint64_t aseq = 0, ncmd = 0;
+        std::map<std::string, store::SchemaVersion> kinds;
+        std::map<store::RecordKey, store::Record> recs;
+        std::vector<SyncCommand> cmds;
+        std::map<std::string, store::Bytes> blobs;
+        Status ds = wire::decode_window_handover(bad, SyncVersion{}, ov, cid, aseq, ncmd, kinds, recs, cmds, blobs);
+        CHECK(!ds.is_ok());
+        CHECK(kinds.empty());
+    }
+}
+
 int main(int argc, char** argv) {
     bool do_unit = true, do_func = true;
     if (argc > 1) {
@@ -2880,6 +3037,7 @@ int main(int argc, char** argv) {
         review_r4_wire1_window_steps_through_dedup_only_txs();
         review_r5_refused_state_hellos_keep_outbox_bounded();
         review_r5_outbox_past_cap_drops_link();
+        test_sync_framing_reconnect_and_bounds_hardening();
     }
     if (do_func) {
         test_functional_posix_or_win32_store_sync();

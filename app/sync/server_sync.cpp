@@ -794,7 +794,7 @@ Status ServerSync::handle_command(store::ByteSpan body, bool* stalled) {
                 res.payload.assign(why.begin(), why.end());
             }
         }
-    } else if (cmd.cmd_seq > client.last_cmd_seq + 1 && !client.hello_seen && client.client_epoch != 0) {
+    } else if (cmd.cmd_seq - client.last_cmd_seq > 1 && !client.hello_seen && client.client_epoch != 0) {
         // The epoch was entered by a command, before its hello (sync.state and sync.cmd are not
         // ordered against each other). The record may lag the window's watermark, so this is not
         // known to be out of order: hold it unanswered and judge it once the hello's watermark is
@@ -813,7 +813,7 @@ Status ServerSync::handle_command(store::ByteSpan body, bool* stalled) {
         client.parked.emplace_back(body.begin(), body.end());
         client.parked_bytes += sz;
         return Status::ok();
-    } else if (cmd.cmd_seq > client.last_cmd_seq + 1) {
+    } else if (cmd.cmd_seq - client.last_cmd_seq > 1) {
         res.accepted = false;
         res.code = static_cast<std::uint32_t>(Code::OutOfOrder);
     } else {
