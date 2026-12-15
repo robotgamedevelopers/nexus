@@ -149,6 +149,11 @@ void test_dual_peer_steers_in_one_open_turn(const char* repo_root) {
                 }),
                 "peer steer 1 reached alpha's live driver");
 
+        const auto* first = server.drivers().session(alpha_sid);
+        require(first && first->in_flight_steers.size() == 1u && first->delivered_steers.empty(),
+                "first steer awaits acknowledgment");
+        const auto first_id = first->in_flight_steers.front();
+
         bus::SendRequest sreq2;
         sreq2.from_ai = "gamma";
         sreq2.to = "alpha";
@@ -168,6 +173,14 @@ void test_dual_peer_steers_in_one_open_turn(const char* repo_root) {
                     desktop.shell().cursor_for_session(alpha_id).state().look == sync::CursorLook::Pulse,
                 "both peer steers delivered with distinct uuids while turn 1 stayed open");
         desktop.verify_render_clean();
+
+        const auto* both = server.drivers().session(alpha_sid);
+        require(both && both->in_flight_steers.size() == 2u && both->delivered_steers.empty(),
+                "both steers await acknowledgment");
+        const auto& pending = both->in_flight_steers;
+        const auto second_id = pending.front() == first_id ? pending.back() : pending.front();
+        require(second_id != first_id && (pending.front() == first_id || pending.back() == first_id),
+                "second steer has its own delivery ID");
 
         // Pre-steer boundary result closes initial stream leg while keeping open_turn == 1 for the 2 steers.
         enqueue_completion(host, "alpha", kTurn1Suffix, kTurn1Full);
@@ -189,6 +202,13 @@ void test_dual_peer_steers_in_one_open_turn(const char* repo_root) {
             "alpha",
             std::string(R"({"type":"command_lifecycle","state":"started","command_uuid":")") +
                 peer1_uuid + R"("})");
+        require(desktop.pump_until([&] {
+                    const auto* drv = server.drivers().session(alpha_sid);
+                    return drv && drv->open_turn == 1 &&
+                           drv->delivered_steers == std::vector<std::uint64_t>{first_id} &&
+                           drv->in_flight_steers == std::vector<std::uint64_t>{second_id};
+                }),
+                "first acknowledgment leaves only the second steer pending");
         host.enqueue_stdout(
             "alpha",
             std::string(R"({"type":"command_lifecycle","state":"started","command_uuid":")") +
@@ -226,6 +246,11 @@ void test_dual_peer_steers_in_one_open_turn(const char* repo_root) {
                 }),
                 "Turn 1 settled cleanly after both peer steers acked and completed");
         desktop.verify_render_clean();
+
+        const auto* settled = server.drivers().session(alpha_sid);
+        require(settled && settled->in_flight_steers.empty() &&
+                    settled->delivered_steers == std::vector<std::uint64_t>{first_id, second_id},
+                "started and completed events confirm each steer exactly once");
 
         // Phase 3: Submit follow-up Turn 2 on alpha -> streams & settles cleanly with zero bleed onto beta/gamma.
         desktop.type_and_submit(alpha, kTurn2Prompt);

@@ -10,7 +10,6 @@ namespace {
 
 using namespace nexus::app;
 using namespace nexus::app::test;
-namespace ci = nexus::core::interface;
 
 constexpr char kTurn1Prompt[] = "Turn 1: live window handover while mid-turn peer steer is in flight.";
 constexpr char kTurn1Partial[] = "Turn 1 partial before handover ";
@@ -27,113 +26,6 @@ constexpr char kTurn2Prompt[] = "Turn 2: follow-up submitted on Window 2 after h
 constexpr char kTurn2Partial[] = "Turn 2 on Window 2 ";
 constexpr char kTurn2Suffix[] = "done.";
 constexpr char kTurn2Full[] = "Turn 2 on Window 2 done.";
-
-sync::ServerOptions make_sync_options() {
-    sync::ServerOptions options;
-    options.expose_kind = [](std::string_view kind) {
-        return kind == "roster" || kind == sync::kKindSessionCursor ||
-               kind == sync::kKindSessionStatus || kind == sync::kKindSessionTranscript ||
-               kind == sync::kKindSessionPromptQueue || kind == sync::kKindSessionName ||
-               kind == sync::kKindSessionAgents || kind == sync::kKindSessionMeter ||
-               kind == sync::kKindSessionWaits;
-    };
-    return options;
-}
-
-class HandoverDesktop {
-public:
-    HandoverDesktop(engine::UnifiedServerEngine& server,
-                    const engine::EngineConfig& config,
-                    const std::vector<std::uint8_t>& handover_blob)
-        : server_(server), window_(config) {
-        require(server_.start_sync_channel(link_.server_side(), make_sync_options()).ok(),
-                "restart local WindowSync server for handed-over window");
-        require(window_.open(&link_.window_side(), /*await_handover=*/true).ok(),
-                "open handed-over desktop window awaiting handover");
-        require(window_.restore_handover(handover_blob).ok(),
-                "restore window handover blob");
-        pump();
-        require(window_.window_sync() && window_.window_sync()->ready(),
-                "handed-over desktop WindowSync became ready");
-    }
-    ~HandoverDesktop() { server_.stop_sync_channel(); }
-
-    void render_once() {
-        require(window_.render_surface_rgba("game/sprint/dashboard.star", "build_sprint_dashboard",
-                                            "", ++frame_, 640, 360, rgba_, 1.0f, nullptr, true)
-                    .ok(),
-                "render handed-over desktop frame");
-    }
-
-    void pump(unsigned rounds = 8) {
-        for (unsigned i = 0; i < rounds; ++i) {
-            server_.pump_sync();
-            render_once();
-        }
-    }
-
-    template <class Pred>
-    bool pump_until(Pred&& pred, unsigned max_rounds = 48) {
-        for (unsigned i = 0; i < max_rounds; ++i) {
-            if (pred()) return true;
-            server_.pump_sync();
-            render_once();
-        }
-        return pred();
-    }
-
-    window::TabState tab(std::string_view title) const {
-        for (const auto& t : window_.shell().tab_strip().tabs()) {
-            if (t.group == window::TabGroup::Ai && t.title == title) return t;
-        }
-        throw std::runtime_error("configured AI tab did not appear in handed-over window");
-    }
-
-    void select(const window::TabState& t) {
-        auto& sh = window_.shell();
-        require(sh.select_tab(t.tab_id, 0).is_ok(), "select AI tab on handed-over window");
-        pump();
-        require(sh.focused_composer_session() == t.session_id,
-                "selected tab composer owns focus on handed-over window");
-    }
-
-    void type_and_submit(const window::TabState& t, std::string_view prompt) {
-        auto& sh = window_.shell();
-        select(t);
-        ci::Input text;
-        text.kind = ci::InputKind::text;
-        text.text = std::string(prompt);
-        window_.route_input(text);
-        require(sh.draft_for_session(t.session_id).text == prompt,
-                "typed text reached draft on handed-over window");
-        ci::Input enter;
-        enter.kind = ci::InputKind::key_down;
-        enter.key_sym = 13;
-        window_.route_input(enter);
-        pump();
-        require(sh.draft_for_session(t.session_id).text.empty(),
-                "accepted command cleared draft on handed-over window");
-    }
-
-    void verify_render_clean() {
-        const auto frame = window_.shell().render_active_frame(++frame_, window_.window_sync());
-        require(!frame.arena_overflow && !frame.locked && !frame.content_blanked &&
-                    frame.node_count > 0u && frame.cmd_count > 0u,
-                "handed-over render_active_frame clean");
-    }
-
-    window::WindowShell& shell() { return window_.shell(); }
-    const window::SessionTranscript* transcript(std::uint64_t id) const {
-        return window_.shell().find_transcript_for_session(id);
-    }
-
-private:
-    engine::UnifiedServerEngine& server_;
-    sync::MemoryChannelPair link_;
-    engine::UnifiedWindowEngine window_;
-    std::vector<std::uint8_t> rgba_;
-    std::uint64_t frame_ = 0;
-};
 
 void test_steer_live_window_handover_and_reopen(const char* repo_root) {
     Scratch state("nexus-steer-ho");
@@ -251,7 +143,7 @@ void test_steer_live_window_handover_and_reopen(const char* repo_root) {
         window1.reset();
         require(server.server_sync() == nullptr, "Window 1 detached cleanly before handover restore");
 
-        HandoverDesktop window2(server, config, window_blob);
+        Desktop window2(server, config, &window_blob);
         const auto alpha2 = window2.tab("alpha");
         const auto beta2 = window2.tab("beta");
         require(alpha2.session_id == alpha_id && beta2.session_id == beta_id,
