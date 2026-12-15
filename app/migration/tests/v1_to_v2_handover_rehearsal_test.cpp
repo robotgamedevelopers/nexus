@@ -15,6 +15,7 @@
 #include <fstream>
 #include <future>
 #include <iterator>
+#include <limits>
 #include <map>
 #include <random>
 #include <string>
@@ -535,6 +536,225 @@ void check_rollback_refused_without_cutover(const std::string& root, HostKind ho
     CHECK(tree_bytes(root) == before);
 }
 
+template <std::size_t N>
+std::string raw_bytes(const char (&arr)[N]) {
+    return std::string(arr, N - 1);
+}
+
+void run_hostile_input_hardening_tests() {
+    // 1. Path traversal & normalization bypass in v1 JSON / abs-dir gates
+    CHECK(!is_v1_abs_dir("/Users/alice/../etc"));
+    CHECK(!is_v1_abs_dir("/Users/alice/work/../../Users/alice/.nexus"));
+    CHECK(!is_v1_abs_dir("/Users/alice/./nexus"));
+    CHECK(!is_v1_abs_dir("/Users/alice\\nexus"));
+    CHECK(is_v1_abs_dir("/Users/alice/nexus"));
+    {
+        V1Registry reg;
+        CHECK(parse_v1_accounts_json(R"({"version":2,"accounts":[{"name":"acct","provider":"claude"}]})", reg).ok());
+        for (const char* bad_hr : {
+                 "/Users/alice/work/../../Users/alice/.nexus",
+                 "/Users/alice/",
+                 "/Users/alice//.nexus/",
+                 "/Users/alice/../alice/.nexus"}) {
+            reg.home_root = bad_hr;
+            reg.ais.clear();
+            CHECK(validate_v1_registry(reg, "/Users/alice").code == StatusCode::Refused);
+        }
+        reg.home_root = "//";
+        reg.ais.clear();
+        CHECK(validate_v1_registry(reg, "/Users/alice").code == StatusCode::Refused);
+        reg.home_root = "/Users/alice/nexus";
+        reg.limit_keeps_out = {"//"};
+        CHECK(validate_v1_registry(reg, "/Users/alice").code == StatusCode::Refused);
+        reg.limit_keeps_out.clear();
+        V1Ai ai;
+        ai.name = "emma";
+        ai.accounts = {"acct"};
+        ai.cairns_dir = "/tmp/../etc";
+        reg.ais = {ai};
+        CHECK(validate_v1_registry(reg, "/Users/alice").code == StatusCode::Refused);
+        reg.ais[0].cairns_dir = "//";
+        CHECK(validate_v1_registry(reg, "/Users/alice").code == StatusCode::Refused);
+        reg.ais[0].cairns_dir.clear();
+        reg.ais[0].memory_dir = "///";
+        CHECK(validate_v1_registry(reg, "/Users/alice").code == StatusCode::Refused);
+        reg.ais[0].memory_dir.clear();
+        reg.ais[0].old_homes = {"//"};
+        CHECK(validate_v1_registry(reg, "/Users/alice").code == StatusCode::Refused);
+        reg.ais[0].old_homes.clear();
+        reg.ais[0].instances = {{"main", "studio", "//"}};
+        CHECK(validate_v1_registry(reg, "/Users/alice").code == StatusCode::Refused);
+    }
+    {
+        // Control chars / traversal in sprint record IDs and tab-layout strings
+        V1SprintState sp;
+        CHECK(parse_v1_sprint_bundle_json(
+                  R"({"consumers":[{"id":"../../etc"}]})", sp).code == StatusCode::Corrupt);
+        CHECK(parse_v1_sprint_bundle_json(
+                  R"({"rows":[{"id":"bad/id"}]})", sp).code == StatusCode::Corrupt);
+        CHECK(parse_v1_sprint_bundle_json(
+                  R"({"judges":[{"id":"bad\u0007id"}]})", sp).code == StatusCode::Corrupt);
+        CHECK(parse_v1_sprint_bundle_json(
+                  R"({"streams":[{"id":"s1","repo":"r/n\u0001"}]})", sp).code == StatusCode::Corrupt);
+        V1ClientHomeState cli;
+        CHECK(parse_v1_tab_layout_json(R"({"selected":"emma\n"})", cli).code == StatusCode::Corrupt);
+        CHECK(parse_v1_tab_layout_json(R"({"tabs":[{"key":"k\u001b"}]})", cli).code == StatusCode::Corrupt);
+    }
+
+    // 2. Deeply-nested & oversized JSON DoS gates
+    {
+        std::string deep(40, '[');
+        deep.append(40, ']');
+        JsonValue doc;
+        CHECK(parse_json(deep, doc).code == StatusCode::Corrupt);
+
+        std::string huge = "\"";
+        huge.append(kMaxJsonBytes + 16u, 'a');
+        huge.push_back('"');
+        CHECK(parse_json(huge, doc).code == StatusCode::Corrupt);
+    }
+
+    // 3. Embedded NUL, malformed UTF-8, control chars, and traversal in text & binary v1 codecs
+    {
+        V1NotesState ns;
+        CHECK(parse_v1_notes_text(std::string("nexus-notes 2\n4:next1:25:epoch1:a4:note5:..\x5c\x5c"), ns).code == StatusCode::Corrupt);
+        ns.epoch = raw_bytes("abc\0def");
+        CHECK(parse_v1_notes_text(encode_v1_notes(ns), ns).code == StatusCode::Corrupt);
+        ns = V1NotesState{};
+        ns.epoch = "\xFF\xFE";
+        CHECK(parse_v1_notes_text(encode_v1_notes(ns), ns).code == StatusCode::Corrupt);
+        ns = V1NotesState{};
+        ns.epoch = "0123456789abcdef";
+        ns.board.push_back({"nb-1", "emma", "", 1000, "hi", "", 0, {{"evil\\x", 1, {}, {}}}});
+        CHECK(parse_v1_notes_text(encode_v1_notes(ns), ns).code == StatusCode::Corrupt);
+    }
+    {
+        std::vector<V1KeptDraft> kd;
+        CHECK(parse_v1_kept_drafts(raw_bytes("nexus kept drafts 2\ndraft local emma 3\na\0b\n"), kd).code ==
+              StatusCode::Corrupt);
+        CHECK(parse_v1_kept_drafts("nexus kept drafts 2\ndraft local emma 2\n\xFF\xFE\n", kd).code ==
+              StatusCode::Corrupt);
+
+        std::vector<V1ComposerEntry> comp;
+        CHECK(parse_v1_composers(raw_bytes("nexus composers 1\ncomposer local emma 3 1\na\0b\nc\n"), comp).code ==
+              StatusCode::Corrupt);
+        CHECK(parse_v1_composers("nexus composers 1\ncomposer local emma 2 1\n\xC3\x28\nc\n", comp).code ==
+              StatusCode::Corrupt);
+    }
+    {
+        std::string sel, scale;
+        CHECK(parse_v1_selected_tab("nexus selected tab 2\nai emma\nbad\n", sel).code == StatusCode::Corrupt);
+        CHECK(parse_v1_selected_tab(raw_bytes("nexus selected tab 2\nai\0emma\n"), sel).code == StatusCode::Corrupt);
+        CHECK(parse_v1_selected_tab("nexus selected tab 2\n\xFF\xFE\n", sel).code == StatusCode::Corrupt);
+
+        CHECK(parse_v1_text_scale("nexus text scale 1\n1.0\n2.0\n", scale).code == StatusCode::Corrupt);
+        CHECK(parse_v1_text_scale("nexus text scale 1\n\xFF\n", scale).code == StatusCode::Corrupt);
+
+        std::vector<std::string> terms;
+        CHECK(parse_v1_terminals("nexus terminals 1\nterminal /tmp/../etc\n", terms).code == StatusCode::Corrupt);
+        CHECK(parse_v1_terminals("nexus terminals 1\nterminal relative/dir\n", terms).code == StatusCode::Corrupt);
+        CHECK(parse_v1_terminals("nexus terminals 1\nterminal /tmp/\xFF\n", terms).code == StatusCode::Corrupt);
+    }
+    {
+        V1ServerSettings srv;
+        CHECK(parse_v1_server_config("dashboard https://a.b \xFF\xFE\n", srv).code == StatusCode::Corrupt);
+        V1DriverTable drv;
+        CHECK(parse_v1_drivers("driver claude \xFF\n", drv).code == StatusCode::Corrupt);
+        std::vector<V1HouseRecord> hr;
+        CHECK(parse_v1_house("k=\xFF\n", hr).code == StatusCode::Corrupt);
+        V1ClientConfig cfg;
+        CHECK(parse_v1_client_config(raw_bytes("server-command a\0b\n"), cfg).code == StatusCode::Corrupt);
+    }
+    {
+        // Integer overflow on session_id == UINT64_MAX and UTF-8/NUL checks in NXSN store
+        V1StoreState st_src;
+        st_src.next_session = 2;
+        V1Session s1;
+        s1.id = 1;
+        s1.info.ai_name = "\xFF\xFE";
+        s1.info.harness = "claude";
+        st_src.sessions[1] = s1;
+        V1StoreState tmp;
+        CHECK(parse_v1_store_bytes(encode_v1_snapshot_file(1, encode_v1_snapshot_payload(st_src)), true, {}, false, tmp)
+                  .code == StatusCode::Corrupt);
+
+        V1SessionInfo info_max;
+        info_max.ai_name = "emma";
+        info_max.harness = "claude";
+        const auto rec_max = encode_v1_log_record(
+            1, encode_v1_record_payload(std::numeric_limits<std::uint64_t>::max(),
+                                        {V1Change{V1Change::Kind::SetInfo, {}, {}, {}, info_max}},
+                                        "c1", 1));
+        V1StoreState tmp2;
+        CHECK(parse_v1_store_bytes({}, false, rec_max, true, tmp2).code == StatusCode::Corrupt);
+    }
+
+#if !defined(_WIN32)
+    // 4. Symlink / intermediate-dir symlink / manifest traversal / deep tree DoS on POSIX
+    {
+        ScopedTempDir host_dir("hardening_fs");
+        const std::string outside = host_dir.str() + "/outside";
+        fs::create_directories(outside);
+        write_file_mode(outside + "/secret.txt", "leak", 0600);
+
+        const std::string srv = host_dir.str() + "/server";
+        fs::create_directories(srv);
+        // Hostile ais.json with traversal ai.name -> capture_v1_manifest(known_registry=nullptr) MUST refuse!
+        fs::create_directories(srv + "/nexus-config");
+        write_file_mode(srv + "/nexus-config/accounts.json",
+                        R"({"version":2,"accounts":[{"name":"a1","provider":"claude"}]})", 0600);
+        write_file_mode(srv + "/nexus-config/ais.json",
+                        R"({"version":2,"ais":[{"name":"../../outside","accounts":["a1"]}]})", 0600);
+        V1LoadPaths p;
+        p.host = HostKind::Linux;
+        p.home_dir = host_dir.str();
+        p.v1_server_dir = srv;
+        V1ChecksumManifest m;
+        CHECK(capture_v1_manifest(p, nullptr, m).code == StatusCode::Refused);
+    }
+    {
+        ScopedTempDir sym_dir("hardening_sym");
+        const std::string ext = sym_dir.str() + "/ext_cfg";
+        fs::create_directories(ext);
+        write_file_mode(ext + "/accounts.json", R"({"version":2,"accounts":[]})", 0600);
+
+        const std::string srv = sym_dir.str() + "/server";
+        fs::create_directories(srv);
+        CHECK(::symlink(ext.c_str(), (srv + "/nexus-config").c_str()) == 0);
+        V1LoadPaths p;
+        p.host = HostKind::Linux;
+        p.home_dir = sym_dir.str();
+        p.v1_server_dir = srv;
+        V1World w;
+        CHECK(load_v1_world(p, w).code == StatusCode::Refused);
+
+        // Symlinked v1_server_dir itself
+        const std::string srv_link = sym_dir.str() + "/server_link";
+        CHECK(::symlink(ext.c_str(), srv_link.c_str()) == 0);
+        p.v1_server_dir = srv_link;
+        CHECK(load_v1_world(p, w).code == StatusCode::Refused);
+
+        // Deeply nested dir > 64 levels -> refused cleanly
+        const std::string deep_srv = sym_dir.str() + "/deep_srv";
+        fs::path cur = deep_srv;
+        fs::create_directories(cur);
+        for (int i = 0; i < 70; ++i) {
+            cur /= "d";
+            fs::create_directory(cur);
+        }
+        p.v1_server_dir = deep_srv;
+        V1ChecksumManifest m;
+        CHECK(capture_v1_manifest(p, nullptr, m).code == StatusCode::Refused);
+
+        // Symlink advisory lock target -> refused
+        const std::string lock_link = sym_dir.str() + "/lock_link";
+        CHECK(::symlink((ext + "/accounts.json").c_str(), lock_link.c_str()) == 0);
+        AdvisoryFileLock lk;
+        CHECK(AdvisoryFileLock::try_acquire_exclusive(lock_link, lk).code == StatusCode::Refused);
+    }
+#endif
+}
+
 void run_unit_tests() {
     ScopedTempDir rb_dir("unit_rollback_fixture");
     check_rollback_refused_without_cutover(rb_dir.str(), HostKind::MacOs);
@@ -708,6 +928,7 @@ void run_unit_tests() {
         CHECK(!verify_v1_manifest(fx.opts.v1, &world.registry, m_before).ok());
     }
 #endif
+    run_hostile_input_hardening_tests();
     std::printf("app_migration_unit: all v1.0.38/v1.0.39 codec, OS advisory lock & ino/mtime_ns gates passed\n");
 }
 
