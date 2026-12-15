@@ -162,6 +162,7 @@ public:
     const SessionTranscript* find_transcript_for_session(std::uint64_t session_id) const noexcept;
     const sync::SessionMeter* meter_for_session(std::uint64_t session_id) const noexcept;
     const sync::SessionAgentsRecord* agents_for_session(std::uint64_t session_id) const noexcept;
+    const sync::SessionStatusRecord* session_status_for(std::uint64_t session_id) const noexcept;
     std::string format_usage_for_session(std::uint64_t session_id) const;
     std::string format_agents_for_session(std::uint64_t session_id,
                                           const std::map<std::string, std::string>& default_efforts = {},
@@ -201,6 +202,8 @@ private:
     std::map<std::uint64_t, OutOfCreditsStatus> session_credits_;
     std::map<std::uint64_t, sync::SessionMeter> meters_;
     std::map<std::uint64_t, sync::SessionAgentsRecord> session_agents_;
+    std::map<std::uint64_t, sync::SessionStatusRecord> session_statuses_;
+    std::map<std::uint64_t, store::Bytes> last_synced_transcript_raw_;
 
     void refresh_secret_overlay();
     void restore_composer_focus();

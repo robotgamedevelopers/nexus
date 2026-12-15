@@ -159,6 +159,7 @@ struct SyncCommand {
     std::uint64_t cmd_seq = 0;
     std::string name;
     store::Bytes payload;
+    std::uint64_t client_epoch = 0;
 };
 
 struct CommandResult {
@@ -490,3 +491,4 @@ private:
 }  // namespace nexus::app::sync
 
 #include "session_cursor.h"
+#include "prompt_outbox.h"

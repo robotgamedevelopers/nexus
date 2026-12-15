@@ -706,6 +706,50 @@ void WindowShell::sync_from_engine(sync::WindowSync& win,
             } else {
                 session_agents_.erase(t.session_id);
             }
+            if (auto st = sync::read_replicated_session_status(win, t.session_id)) {
+                session_statuses_[t.session_id] = std::move(*st);
+            } else {
+                session_statuses_.erase(t.session_id);
+            }
+            if (auto tx_rec = win.get(sync::kKindSessionTranscript, std::to_string(t.session_id))) {
+                auto prev = last_synced_transcript_raw_.find(t.session_id);
+                if (prev == last_synced_transcript_raw_.end() || prev->second != tx_rec->value) {
+                    std::uint64_t parsed_sid = 0;
+                    std::uint64_t open_turn = 0;
+                    std::vector<sync::SyncedTranscriptEntry> entries;
+                    if (sync::decode_synced_transcript(tx_rec->value, parsed_sid, open_turn, entries) &&
+                        parsed_sid == t.session_id) {
+                        SessionTranscript& dst = transcripts_[t.session_id];
+                        dst.clear();
+                        for (const auto& e : entries) {
+                            switch (e.kind) {
+                                case sync::SyncedTranscriptKind::Person:
+                                    dst.append_person_message(e.text);
+                                    break;
+                                case sync::SyncedTranscriptKind::Ai:
+                                    if (e.sealed) {
+                                        const std::uint64_t tid = e.turn_id != 0 ? e.turn_id : 1u;
+                                        dst.begin_ai_turn(tid);
+                                        dst.append_streaming_ai(tid, e.text);
+                                        dst.finish_ai_turn(tid);
+                                    } else {
+                                        const std::uint64_t tid = open_turn != 0 ? open_turn : (e.turn_id != 0 ? e.turn_id : 1u);
+                                        dst.begin_ai_turn(tid);
+                                        dst.append_streaming_ai(tid, e.text);
+                                    }
+                                    break;
+                                case sync::SyncedTranscriptKind::CommandNotice:
+                                    dst.append_command_notice(e.text, false);
+                                    break;
+                            }
+                        }
+                        if (open_turn != 0 && !dst.has_open_turn()) {
+                            dst.begin_ai_turn(open_turn);
+                        }
+                        last_synced_transcript_raw_[t.session_id] = tx_rec->value;
+                    }
+                }
+            }
         }
     }
     images_.sync_with_window(win, ++frame_counter_);
@@ -939,6 +983,11 @@ const SessionTranscript* WindowShell::find_transcript_for_session(std::uint64_t 
 const sync::SessionMeter* WindowShell::meter_for_session(std::uint64_t session_id) const noexcept {
     auto it = meters_.find(session_id);
     return it == meters_.end() ? nullptr : &it->second;
+}
+
+const sync::SessionStatusRecord* WindowShell::session_status_for(std::uint64_t session_id) const noexcept {
+    auto it = session_statuses_.find(session_id);
+    return it == session_statuses_.end() ? nullptr : &it->second;
 }
 
 const sync::SessionAgentsRecord* WindowShell::agents_for_session(std::uint64_t session_id) const noexcept {
