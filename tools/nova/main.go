@@ -18,6 +18,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 
 	"nexus.local/capabilities"
@@ -154,6 +156,11 @@ func fleetAllowed(cmd command, context []string) error {
 		return nil
 	}
 	if len(context) == 2 && capabilities.Granted(filepath.Dir(context[0]), context[1], fleetCapability) {
+		if why := grantedPlayShape(cmd.Args); why != "" {
+			return errors.New("fleet.run runs a play with --check, --diff and, after --, only -l/--limit, -t/--tags, " +
+				"--skip-tags, --list-hosts, --list-tasks and -v; " + why + " needs ais.json's admin mark (only the admin " +
+				"AI administers the fleet)")
+		}
 		return nil
 	}
 	grants, principal := "<server-dir>", ""
@@ -162,6 +169,55 @@ func fleetAllowed(cmd command, context []string) error {
 	}
 	return errors.New("only plays, show, check, rented and help, with their own arguments, run without the admin " +
 		"mark; this call " + capabilities.Refusal(grants, principal, fleetCapability).Error())
+}
+
+// A host pattern or tag list for ansible-playbook's -l, -t and --skip-tags: words, commas, globs and the pattern
+// operators, never "@" (a file ansible reads) or anything a shell or a Jinja template would take.
+var playSelector = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._,:*!&-]{0,255}$`)
+
+// grantedPlayShape says why a play's arguments are beyond what the fleet.run capability runs, or "" when they are within
+// it. fleet.run runs the fleet's own plays on the fleet's own hosts; it never names an inventory script (--inventory
+// runs it as the server's login), ansible's -e (any variable, ansible_ssh_common_args or ansible_become_exe among
+// them, is a command), a connection, a module path or a vault file, and never runs up or commit-guard. Each of those
+// runs code the AI chose, unwalled, as the login that holds the ssh agent and the record's password: the admin's.
+func grantedPlayShape(args []string) string {
+	if len(args) == 0 {
+		return "no verb"
+	}
+	switch verb := args[0]; verb {
+	case "up", "commit-guard":
+		return verb
+	}
+	rest := args[1:]
+	for len(rest) > 0 && rest[0] != "--" {
+		if rest[0] != "--check" && rest[0] != "--diff" {
+			return "the argument " + strconv.Quote(rest[0])
+		}
+		rest = rest[1:]
+	}
+	if len(rest) == 0 {
+		return ""
+	}
+	rest = rest[1:]
+	for i := 0; i < len(rest); i++ {
+		a := rest[i]
+		switch {
+		case a == "--check" || a == "--diff" || a == "--list-hosts" || a == "--list-tasks":
+		case a == "-v" || a == "-vv" || a == "-vvv" || a == "-vvvv":
+		case a == "-l" || a == "--limit" || a == "-t" || a == "--tags" || a == "--skip-tags":
+			if i+1 >= len(rest) || !playSelector.MatchString(rest[i+1]) {
+				return "the argument " + strconv.Quote(a) + " without a plain host pattern or tag list"
+			}
+			i++
+		default:
+			name, value, ok := strings.Cut(a, "=")
+			if ok && (name == "--limit" || name == "--tags" || name == "--skip-tags") && playSelector.MatchString(value) {
+				continue
+			}
+			return "the ansible-playbook argument " + strconv.Quote(a)
+		}
+	}
+	return ""
 }
 
 // mcpCall runs one tool call: its arguments decoded, its command found and run. The exit status is the command's,
