@@ -1,0 +1,29 @@
+{
+ "about": "v1's server config as v2's migration reads it (app/migration/v1_parsers.cpp parse_v1_server_config): id= lines from #1894 must carry name, url and id across, not take `id=...` for the address.",
+ "cases": [
+  {
+   "id": "id-line",
+   "text": "dashboard id=sprint https://board.test/ Work queue\n",
+   "dashboards": [
+    {
+     "name": "Work queue",
+     "url": "https://board.test/",
+     "id": "sprint",
+     "profile_id": "sprint"
+    }
+   ]
+  },
+  {
+   "id": "url-first-line",
+   "text": "dashboard https://other.test/ Dashboard id=plain\n",
+   "dashboards": [
+    {
+     "name": "Dashboard id=plain",
+     "url": "https://other.test/",
+     "id": "",
+     "profile_id": "Dashboard id=plain"
+    }
+   ]
+  }
+ ]
+}

@@ -1,0 +1,110 @@
+{
+ "about": "v1 client-profile `dashboards` validation (src/window_app.cpp readSurface 759-792; policy/native/src/lib.rs named_dashboards refuses a repeated name before the map is built). text is the profile JSON verbatim (a repeated key must reach the reader).",
+ "cases": [
+  {
+   "id": "full-entry-ok",
+   "text": "{\"dashboards\":{\"Orders\":{\"style\":\"#wordmark{height:56px}\",\"script\":\"globalThis.label='Orders';\",\"fit_selector\":\"#totals\",\"origin\":\"http://board.test:8080\"}}}",
+   "ok": true,
+   "looks": {
+    "Orders": {
+     "style": "#wordmark{height:56px}",
+     "script": "globalThis.label='Orders';",
+     "fit_selector": "#totals",
+     "origin": "http://board.test:8080"
+    }
+   }
+  },
+  {
+   "id": "empty-strings-do-nothing",
+   "text": "{\"dashboards\":{\"X\":{\"style\":\"\",\"script\":\"\"}}}",
+   "ok": true,
+   "looks": {
+    "X": {
+     "style": "",
+     "script": "",
+     "fit_selector": "",
+     "origin": ""
+    }
+   }
+  },
+  {
+   "id": "no-dashboards-key-ok",
+   "text": "{}",
+   "ok": true,
+   "looks": {}
+  },
+  {
+   "id": "non-string-script",
+   "text": "{\"dashboards\":{\"Orders\":{\"script\":42}}}",
+   "ok": false,
+   "error": "dashboards.Orders.script must be style, script, fit_selector or origin (strings)"
+  },
+  {
+   "id": "unknown-field",
+   "text": "{\"dashboards\":{\"Orders\":{\"unknown\":\"\"}}}",
+   "ok": false,
+   "error": "dashboards.Orders.unknown must be style, script, fit_selector or origin (strings)"
+  },
+  {
+   "id": "repeated-name",
+   "text": "{\"dashboards\":{\"Orders\":{},\"Orders\":{}}}",
+   "ok": false,
+   "error": "dashboards needs unique names",
+   "error_at_profile_import": "duplicate dashboard name \"Orders\""
+  },
+  {
+   "id": "origin-with-path",
+   "text": "{\"dashboards\":{\"Orders\":{\"origin\":\"https://board.test/path\"}}}",
+   "ok": false,
+   "error": "dashboards.Orders.origin needs an HTTP(S) origin without a path"
+  },
+  {
+   "id": "origin-trailing-slash",
+   "text": "{\"dashboards\":{\"Orders\":{\"origin\":\"https://board.test/\"}}}",
+   "ok": false,
+   "error": "dashboards.Orders.origin needs an HTTP(S) origin without a path"
+  },
+  {
+   "id": "origin-not-web",
+   "text": "{\"dashboards\":{\"Orders\":{\"origin\":\"ftp://board.test\"}}}",
+   "ok": false,
+   "error": "dashboards.Orders.origin needs an HTTP(S) origin without a path"
+  },
+  {
+   "id": "origin-with-userinfo",
+   "text": "{\"dashboards\":{\"Orders\":{\"origin\":\"https://user@board.test\"}}}",
+   "ok": false,
+   "error": "dashboards.Orders.origin needs an HTTP(S) origin without a path"
+  },
+  {
+   "id": "origin-no-host",
+   "text": "{\"dashboards\":{\"Orders\":{\"origin\":\"https://\"}}}",
+   "ok": false,
+   "error": "dashboards.Orders.origin needs an HTTP(S) origin without a path"
+  },
+  {
+   "id": "dashboards-not-object",
+   "text": "{\"dashboards\":[]}",
+   "ok": false,
+   "error": "dashboards must map tab names to objects"
+  },
+  {
+   "id": "entry-not-object",
+   "text": "{\"dashboards\":{\"Orders\":\"x\"}}",
+   "ok": false,
+   "error": "dashboards needs a valid tab name and an object for each dashboard"
+  },
+  {
+   "id": "empty-name",
+   "text": "{\"dashboards\":{\"\":{}}}",
+   "ok": false,
+   "error": "dashboards needs a valid tab name and an object for each dashboard"
+  },
+  {
+   "id": "name-65-bytes",
+   "text": "{\"dashboards\":{\"NNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNN\":{}}}",
+   "ok": false,
+   "error": "dashboards needs a valid tab name and an object for each dashboard"
+  }
+ ]
+}
