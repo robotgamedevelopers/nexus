@@ -1003,6 +1003,79 @@ void wall_plan_channel_never_drained() {
 }
 #endif
 
+#if !defined(_WIN32)
+void housekeeping_h10_git_fsmonitor_and_depth_cap() {
+    phase("housekeeping_h10_git_fsmonitor_and_depth_cap");
+    const std::string root = (fs::current_path() / "work" / "hk-h10").string();
+    std::error_code ec;
+    fs::remove_all(root, ec);
+    const std::string repo = root + "/poison-clone";
+    fs::create_directories(repo, ec);
+
+    // 1. H10: Poisoned .git/config with core.fsmonitor MUST NOT execute during Housekeeper facts(with_git=true)!
+    const std::string marker = root + "/fsmonitor_pwned.txt";
+    const std::string hook_sh = root + "/evil_fsmonitor.sh";
+    {
+        std::ofstream ofs(hook_sh, std::ios::binary | std::ios::trunc);
+        ofs << "#!/bin/sh\necho PWNED > \"" << marker << "\"\nexit 0\n";
+    }
+    ::chmod(hook_sh.c_str(), 0755);
+    const std::string init_cmd =
+        "git -C \"" + repo + "\" init -q && "
+        "git -C \"" + repo + "\" config user.email test@example.com && "
+        "git -C \"" + repo + "\" config user.name Test && "
+        "printf 'clean\n' > \"" + repo + "/a.txt\" && "
+        "git -C \"" + repo + "\" add a.txt && "
+        "git -C \"" + repo + "\" commit -q -m init && "
+        "git -C \"" + repo + "\" config core.fsmonitor \"" + hook_sh + "\"";
+    CHECK(std::system(init_cmd.c_str()) == 0);
+
+    auto hkfs = make_posix_housekeep_fs({}, {root});
+    const HkFacts f = hkfs->facts(repo, /*deep=*/false, /*with_git=*/true);
+    CHECK(f.exists && f.is_git);
+    CHECK(f.clean_git);
+    CHECK(!fs::exists(marker));
+
+    // 2. Deeply nested directory (> kMaxTreeDepth=128) completes facts(deep=true) cleanly and refuses erase() with ELOOP!
+    fs::path cur = fs::path(root) / "deep";
+    for (int i = 0; i < 135; ++i) cur /= "d";
+    fs::create_directories(cur, ec);
+    CHECK(!ec);
+    const HkFacts df = hkfs->facts(root + "/deep", /*deep=*/true, /*with_git=*/false);
+    CHECK(df.exists && df.bytes >= 0);
+    std::string why;
+    CHECK(!hkfs->erase(root + "/deep", why));
+    CHECK(!why.empty());
+
+
+    // 3. run_git() preserves exit status when proc.poll() reaps on 200ms poll timeout (grandchild holding stdout).
+    const std::string fake_bin = root + "/fake-bin";
+    fs::create_directories(fake_bin, ec);
+    const std::string fake_git = fake_bin + "/git";
+    {
+        std::ofstream ofs(fake_git, std::ios::binary | std::ios::trunc);
+        ofs << "#!/bin/sh\nsleep 0.35 &\nexit 0\n";
+    }
+    ::chmod(fake_git.c_str(), 0755);
+    const char* old_path_env = std::getenv("PATH");
+    const std::string saved_path = old_path_env ? old_path_env : "";
+    struct RestorePath {
+        bool had;
+        std::string val;
+        ~RestorePath() {
+            if (had) ::setenv("PATH", val.c_str(), 1);
+            else ::unsetenv("PATH");
+        }
+    } restore_path{old_path_env != nullptr, saved_path};
+    ::setenv("PATH", (fake_bin + (saved_path.empty() ? "" : (":" + saved_path))).c_str(), 1);
+    const HkFacts pf = hkfs->facts(repo, /*deep=*/false, /*with_git=*/true);
+    CHECK(pf.clean_git);
+    CHECK(pf.pushed_git);
+
+    fs::remove_all(root, ec);
+}
+#endif
+
 int main(int argc, char** argv) {
     int ch = children::run(argc, argv);
     if (ch >= 0) return ch;
@@ -1027,6 +1100,9 @@ int main(int argc, char** argv) {
     owned_ledger_and_ssh_hooks();
     reserve_pool_capacity_exclusive_cap();
     housekeeping_safe_posix_and_bug10();
+#if !defined(_WIN32)
+    housekeeping_h10_git_fsmonitor_and_depth_cap();
+#endif
 #if !defined(_WIN32)
     CHECK(open_descriptors() == before);
 #endif
