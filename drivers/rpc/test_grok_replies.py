@@ -98,12 +98,18 @@ class GrokResultWakes(unittest.IsolatedAsyncioTestCase):
         self.assertIn("c00: result-00", first)
 
     async def test_result_queue_before_parent_ack_preserves_its_reply(self):
+        await self.check_crossing_reply({"will_wake": True})
+
+    async def test_running_result_without_will_wake_keeps_host(self):
+        await self.check_crossing_reply({})
+
+    async def check_crossing_reply(self, flags):
         turn = self.turn()
         own = "subagent-completed-c00"
         reply = "wake turn reply"
         rpc = FakeACP(prompt_events=[
             notice("subagent_spawned", 0),
-            completed(0, will_wake=True),
+            completed(0, **flags),
             queue(own),
             ("session/update", {"sessionId": ROOT, "update": {
                 "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": reply},
@@ -120,8 +126,48 @@ class GrokResultWakes(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(turn.children, 0)
             self.assertIsNotNone(turn.host)
             first = await asyncio.wait_for(turn.idle(), 1)
-            self.assertIn("c00: result-00", first)
+            self.assertEqual(first, backends.woke(["c00: result-00 " + "ab " * 200] if flags else []))
             turn.renew(first, 2, True)
             await asyncio.wait_for(backends.acp_prompt(rpc, turn), 1)
             delta.assert_called_once_with(reply)
         self.assertEqual(len(rpc.prompts), 1)
+
+    async def test_no_pending_work_reaps_host(self):
+        for events in ([], [completed(0, will_wake=False)],
+                       [("_x.ai/queue/changed", {"sessionId": "other", "runningPromptId": "subagent-completed-1"})],
+                       [queue("ordinary-prompt")]):
+            with self.subTest(events=events):
+                turn = self.turn()
+                turn.account_home = None
+                turn.host = (SimpleNamespace(returncode=None), FakeACP(prompt_events=events))
+                turn.resources = SimpleNamespace(aclose=mock.AsyncMock())
+                with mock.patch.object(driver, "emit"), mock.patch.object(driver, "process_env"), \
+                        mock.patch.object(driver, "reap", new_callable=mock.AsyncMock) as reap:
+                    await turn.run()
+                    self.assertIsNone(turn.host)
+                    reap.assert_awaited_once()
+
+    async def test_pending_summary_alone_expires_at_idle_grace(self):
+        turn = self.turn()
+        turn.agents.update(*completed(0, will_wake=True))
+        turn.host = (SimpleNamespace(returncode=None), FakeACP())
+        with mock.patch.object(driver, "IDLE_GRACE", 0), mock.patch.object(turn, "release") as release:
+            self.assertIsNone(await asyncio.wait_for(turn.idle(), 1))
+            release.assert_awaited_once_with(why=driver.ENDED_IDLE)
+
+    async def test_crossing_completion_follows_its_own_prompt(self):
+        turn = self.turn()
+        own = "subagent-completed-1"
+        parent = {"sessionId": ROOT, "promptId": "person"}
+        wake = {"sessionId": ROOT, "promptId": own}
+        method = "_x.ai/session/prompt_complete"
+        rpc = FakeACP(prompt_events=[queue(own), (method, wake), (method, parent),
+                                     notice("turn_completed", 1, prompt_id=own)])
+        with mock.patch.object(driver, "emit"), mock.patch.object(backends, "grok_completion_limit") as limit:
+            await backends.acp_prompt(rpc, turn)
+            limit.assert_called_once_with(parent)
+            summary = await asyncio.wait_for(backends.grok_idle(rpc, turn), 1)
+            turn.renew(summary, 2, True)
+            await asyncio.wait_for(backends.acp_prompt(rpc, turn), 1)
+            self.assertEqual(limit.call_args_list, [mock.call(parent), mock.call(wake)])
+            self.assertEqual(len(rpc.prompts), 1)

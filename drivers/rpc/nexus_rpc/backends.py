@@ -2393,6 +2393,13 @@ def executor_failure(said):
     return Failure("Antigravity failed the turn: its agent could not start: " + " ".join(said.split())[:300])
 
 
+def grok_result_started(method, params, sid):
+    if method != "_x.ai/queue/changed" or not isinstance(params, dict) or params.get("sessionId") != sid:
+        return False
+    running = params.get("runningPromptId")
+    return isinstance(running, str) and running.startswith("subagent-completed-")
+
+
 def acp_update(turn, *, queued_wake=None):
     """The handler of an ACP turn's notifications: its replies, its sub-agents, its quota and, for Grok, its goal.
     On Antigravity a reply that opens with its agent executor error is never shown as the AI's words: it fails the
@@ -2438,12 +2445,12 @@ def acp_update(turn, *, queued_wake=None):
 
     def update(method, params):
         if queued_wake is not None:
-            running = params.get("runningPromptId")
-            starts_wake = (method == "_x.ai/queue/changed" and params.get("sessionId") == sid
-                           and isinstance(running, str) and running.startswith("subagent-completed-"))
-            # The result prompt can start while session/prompt's response (or a steer acknowledgement) is in flight.
-            # Its transcript belongs to the next Nexus turn, whose reader will adopt this queue entry.
-            if starts_wake or (queued_wake and method != "_x.ai/session/prompt_complete"):
+            # The result prompt can start before session/prompt or a steer is acknowledged.
+            # A crossing completion belongs to the wake only when its prompt ID matches.
+            wake_completion = (method == "_x.ai/session/prompt_complete" and queued_wake
+                               and params.get("promptId") == queued_wake[0][1]["runningPromptId"])
+            if grok_result_started(method, params, sid) or (
+                    queued_wake and (method != "_x.ai/session/prompt_complete" or wake_completion)):
                 if len(queued_wake) >= MAX_PENDING_EVENTS:
                     raise Failure("The harness sent too many pending notifications.")
                 queued_wake.append((method, params))

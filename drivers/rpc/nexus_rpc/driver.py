@@ -1747,7 +1747,11 @@ class Turn:
             # A turn that ends well while sub-agents it started still run, or with results of theirs the AI has not
             # had, keeps the host for them: they go on, and their results wake the AI (Turn.idle, docs/driver-protocol.md
             # "Waking the AI"). Any other end reaps it. models/RpcWake.tla, TurnEndWith and Keeps("fixed").
-            grok_wake = self.harness == "grok" and getattr(getattr(self, "agents", None), "wake_count", 0)
+            # The provider can start a result prompt without sending will_wake on its last child.
+            grok_wake = self.harness == "grok" and (
+                getattr(getattr(self, "agents", None), "wake_count", 0)
+                or any(backends.grok_result_started(method, params, self.sid)
+                       for method, params in getattr(rpc, "events", ())))
             keep = (outcome == "ok" and not self.abandoned and self.harness in IDLE
                     and (self.children > 0 or self.results or grok_wake
                          or (self.codex_goal is not None and self.codex_goal.active))
