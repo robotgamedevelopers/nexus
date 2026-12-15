@@ -1,6 +1,7 @@
 #include "app/engine/engine.h"
 #include "app/engine/composer_caret_channel.h"
 #include "app/engine/composer_checkpoint.h"
+#include "app/engine/roster_selection.h"
 #include "app/application/surface_bridge.h"
 #include "app/engine/wall_enforcer.h"
 #include "app/window/prompt_clipboard.h"
@@ -3298,6 +3299,13 @@ Status UnifiedWindowEngine::open(sync::ChannelTransport* sync_transport, bool aw
 
     { auto _s = shell_.select_tab(1, 0.0); (void)_s; }
 
+    if (!cfg_.roster_selection_path.empty()) {
+        roster_selection_ = std::make_unique<RosterSelection>(cfg_.roster_selection_path);
+        if (const auto status = roster_selection_->load(); !status.ok()) {
+            std::fprintf(stderr, "nexus window: roster selection: %s\n", status.what.c_str());
+        }
+    }
+
     starlark_caps_ = std::make_unique<starlark::CapabilityHost>();
     starlark_caps_->set_custom_dispatcher(
         [this](const std::string& cap, const std::string& args, std::string& out, bool& handled) {
@@ -3490,6 +3498,20 @@ void UnifiedWindowEngine::sync_roster_tabs() {
                          assigned.message().c_str());
         }
     }
+    if (roster_selection_) {
+        if (restore_roster_selection_) roster_selection_->restore(shell_);
+        restore_roster_selection_ = false;
+        roster_selection_ready_ = true;
+    }
+}
+
+void UnifiedWindowEngine::checkpoint_roster_selection() {
+    if (!roster_selection_ready_ || awaiting_window_handover_) return;
+    const auto status = roster_selection_->save(shell_);
+    if (!status.ok() && !reported_roster_selection_write_error_) {
+        std::fprintf(stderr, "nexus window: could not save roster selection: %s\n", status.what.c_str());
+    }
+    reported_roster_selection_write_error_ = !status.ok();
 }
 
 Status UnifiedWindowEngine::render_surface_rgba(
@@ -3753,6 +3775,7 @@ void UnifiedWindowEngine::route_input(const core::interface::Input& input) {
     case InputKind::key_up:
         break;
     }
+    checkpoint_roster_selection();
     checkpoint_composers();
 }
 
@@ -3822,6 +3845,7 @@ Status UnifiedWindowEngine::restore_command_recovery(sync::WindowSync& synchroni
 }
 
 Status UnifiedWindowEngine::save_handover(std::vector<std::uint8_t>& out) {
+    checkpoint_roster_selection();
     apply_draft_submission_results();
     if (const auto status = flush_composer_checkpoint(); !status.ok()) return status;
 
@@ -3872,6 +3896,8 @@ Status UnifiedWindowEngine::restore_handover(const std::vector<std::uint8_t>& da
     }
     shell_.restore_handover_state(std::move(shell_state));
     roster_revision_.reset();
+    restore_roster_selection_ = false;
+    roster_selection_ready_ = false;
     awaiting_window_handover_ = false;
     checkpoint_composers();
     return {};
@@ -4322,11 +4348,16 @@ int run_unified_l6_side(
         return 0;
     }
 
-    if (cfg.composer_checkpoint_path.empty()) {
+    if (cfg.composer_checkpoint_path.empty() || cfg.roster_selection_path.empty()) {
         std::string local_dir;
         if (resolve_state_dir(cfg.state_dir, std::getenv("NEXUS_ENGINE_STATE_DIR"),
                               std::getenv("NEXUS_APP_ROOT"), local_dir).ok()) {
-            cfg.composer_checkpoint_path = local_dir + "/l6-composers.bin";
+            if (cfg.composer_checkpoint_path.empty()) {
+                cfg.composer_checkpoint_path = local_dir + "/l6-composers.bin";
+            }
+            if (cfg.roster_selection_path.empty()) {
+                cfg.roster_selection_path = local_dir + "/l6-roster-selection.bin";
+            }
         }
     }
     UnifiedWindowEngine win_eng(cfg);

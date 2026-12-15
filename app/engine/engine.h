@@ -98,6 +98,7 @@ struct EngineConfig {
     std::function<bool(const std::string&, const std::string&)> allow_window_prompt;
     // The local L6 host enables roster-backed prompt routing for its paired window.
     bool local_roster_window = false;
+    std::string roster_selection_path;
 };
 
 // AI roster and owner loaded from <state_dir>/nexus-config/{accounts,ais}.json.
@@ -332,6 +333,7 @@ private:
 };
 
 class ComposerCheckpoint;
+class RosterSelection;
 
 // Unified Window-Side Engine (A10 WindowSync + A13/ui_kit + S1/S3/S9 Views + A11 WindowShell).
 class UnifiedWindowEngine {
@@ -377,6 +379,7 @@ public:
     [[nodiscard]] core::platform::Status restore_handover(const std::vector<std::uint8_t>& data);
 
 private:
+    void checkpoint_roster_selection();
     void checkpoint_composers();
     core::platform::Status flush_composer_checkpoint();
     core::platform::Status save_command_recovery(sync::WindowSync& synchronizer, store::Bytes& out) const;
@@ -407,6 +410,10 @@ private:
     std::unique_ptr<sync::WindowSync> win_sync_;
     std::optional<std::pair<std::uint64_t, std::uint64_t>> roster_revision_;
     std::size_t roster_visible_tab_count_ = 0;
+    std::unique_ptr<RosterSelection> roster_selection_;
+    bool restore_roster_selection_ = true;
+    bool roster_selection_ready_ = false;
+    bool reported_roster_selection_write_error_ = false;
     std::unique_ptr<starlark::CapabilityHost> starlark_caps_;
     std::unique_ptr<starlark::StarlarkHost> starlark_;
     mutable std::mutex starlark_state_mu_;

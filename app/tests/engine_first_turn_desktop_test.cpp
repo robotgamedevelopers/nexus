@@ -114,6 +114,10 @@ public:
         require(shell.draft_for_session(tab.session_id).text.empty(), "accepted command cleared beta draft");
     }
 
+    std::uint64_t selected_session() const {
+        return window_.shell().focused_composer_session();
+    }
+
     const window::SessionTranscript* transcript(std::uint64_t id) const {
         return window_.shell().find_transcript_for_session(id);
     }
@@ -162,6 +166,7 @@ void test_first_turn(const char* repo_root) {
     bus::ManualClock clock;
     engine::EngineConfig config;
     config.state_dir = state.path.string();
+    config.roster_selection_path = (state.path / "desktop-selection.bin").string();
     config.game_dir = repo_root;
     config.day1_bridge_nova_clis = false;
     config.server_guid = "0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7a9";
@@ -209,7 +214,7 @@ void test_first_turn(const char* repo_root) {
         Desktop desktop(server, config);
         const auto beta = desktop.tab("beta");
         require(beta.session_id == beta_id, "reopened roster retained beta's session identity");
-        desktop.select(beta);
+        require(desktop.selected_session() == beta_id, "reopened desktop restored the selected composer");
         require_completed(desktop, beta_id);
         const auto* durable = server.drivers().session(std::to_string(beta_id));
         require(durable && durable->open_turn == 0 && durable->next_turn == 2 &&

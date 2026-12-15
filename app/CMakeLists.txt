@@ -129,6 +129,7 @@ if(NEXUS_UNIFIED_ENGINE)
         engine/engine.h
         engine/engine.cpp
         engine/composer_checkpoint.h
+        engine/roster_selection.h
         engine/wall_enforcer.h
         engine/wall_enforcer.cpp
         engine/jobs_store.h
@@ -458,6 +459,15 @@ if(NEXUS_UNIFIED_ENGINE)
         add_test(NAME app_engine_copy_roots_test COMMAND app_engine_copy_roots_test
                  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_copy_roots_test)
         set_tests_properties(app_engine_copy_roots_test PROPERTIES LABELS unit TIMEOUT 60)
+
+        add_executable(app_engine_roster_selection_test tests/engine_roster_selection_test.cpp)
+        target_link_libraries(app_engine_roster_selection_test PRIVATE nexus_app_engine)
+        target_include_directories(app_engine_roster_selection_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../core)
+        target_compile_options(app_engine_roster_selection_test PRIVATE ${app_warnings})
+        file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_roster_selection_test)
+        add_test(NAME app_engine_roster_selection_test COMMAND app_engine_roster_selection_test
+                 WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_roster_selection_test)
+        set_tests_properties(app_engine_roster_selection_test PROPERTIES LABELS unit TIMEOUT 60)
 
         add_executable(app_engine_jobs_persist_test tests/engine_jobs_persist_test.cpp)
         target_link_libraries(app_engine_jobs_persist_test PRIVATE nexus_app_engine)
