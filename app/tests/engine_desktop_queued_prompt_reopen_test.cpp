@@ -195,46 +195,31 @@ void test_queued_prompt_survives_crash_and_reopen(const char* repo_root) {
         const auto* first_stream = wait_for_stream(desktop, alpha_id);
         require(reopened_host.spawned_specs().size() == 1u && turn1_replays == 0u && first_stream != nullptr,
                 "explicit recovery prompt spawned fresh driver on reopened host");
-        const bool turn2_ran_first = (turn2_sends == 1u && recovery_sends == 0u);
-        require(turn2_ran_first
-                    ? is_visible_stream_prefix(first_stream->streaming_text(), kTurn2Partial)
-                    : (recovery_sends == 1u && is_visible_stream_prefix(first_stream->streaming_text(), kRecoveryPartial)),
-                "reopened fresh driver streamed active turn cleanly");
+        require(turn2_sends == 1u && recovery_sends == 0u &&
+                    is_visible_stream_prefix(first_stream->streaming_text(), kTurn2Partial),
+                "queued Turn 2 streamed before the recovery prompt");
         require(desktop.pump_until([&] {
                     const auto* drv = server.drivers().session(alpha_sid);
                     const auto* status = desktop.shell().session_status_for(alpha_id);
                     return drv && drv->open_turn == 2 && !drv->driver_down &&
+                           drv->queue.size() == 1u && drv->queue.front().text == kRecoveryPrompt &&
                            status && !status->driver_down && !status->has_terminal_error &&
                            desktop.shell().cursor_for_session(alpha_id).state().look == sync::CursorLook::Pulse;
                 }),
                 "reopened recovery turn cleared driver_down and has_terminal_error");
         desktop.verify_render_clean();
 
-        if (turn2_ran_first) {
-            enqueue_completion(reopened_host, "alpha", kTurn2Suffix, kTurn2Full);
-            require(desktop.pump_until([&] {
-                        (void)server.tick_bus();
-                        const auto* drv = server.drivers().session(alpha_sid);
-                        const auto* view = desktop.transcript(alpha_id);
-                        return recovery_sends == 1u && drv && drv->open_turn == 3 && drv->queue.empty() &&
-                               view && is_visible_stream_prefix(view->streaming_text(), kRecoveryPartial);
-                    }, 64),
-                    "recovery prompt drained next in strict FIFO order on reopened host");
-            desktop.verify_render_clean();
-            enqueue_completion(reopened_host, "alpha", kRecoverySuffix, kRecoveryFull);
-        } else {
-            enqueue_completion(reopened_host, "alpha", kRecoverySuffix, kRecoveryFull);
-            require(desktop.pump_until([&] {
-                        (void)server.tick_bus();
-                        const auto* drv = server.drivers().session(alpha_sid);
-                        const auto* view = desktop.transcript(alpha_id);
-                        return turn2_sends == 1u && drv && drv->open_turn == 3 && drv->queue.empty() &&
-                               view && is_visible_stream_prefix(view->streaming_text(), kTurn2Partial);
-                    }, 64),
-                    "queued Turn 2 drained next on reopened host");
-            desktop.verify_render_clean();
-            enqueue_completion(reopened_host, "alpha", kTurn2Suffix, kTurn2Full);
-        }
+        enqueue_completion(reopened_host, "alpha", kTurn2Suffix, kTurn2Full);
+        require(desktop.pump_until([&] {
+                    (void)server.tick_bus();
+                    const auto* drv = server.drivers().session(alpha_sid);
+                    const auto* view = desktop.transcript(alpha_id);
+                    return recovery_sends == 1u && drv && drv->open_turn == 3 && drv->queue.empty() &&
+                           view && is_visible_stream_prefix(view->streaming_text(), kRecoveryPartial);
+                }, 64),
+                "recovery prompt drained next in strict FIFO order on reopened host");
+        desktop.verify_render_clean();
+        enqueue_completion(reopened_host, "alpha", kRecoverySuffix, kRecoveryFull);
 
         require(desktop.pump_until([&] {
                     (void)server.tick_bus();
