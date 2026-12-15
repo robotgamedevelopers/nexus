@@ -147,7 +147,7 @@ func readGuardRules(name string) (guardRules, error) {
 func readGuardLog(project string, revisions []string) ([]guardCommit, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
-	args := []string{"--no-replace-objects", "--no-pager", "-C", project, "-c", "log.showSignature=false", "log", "--no-decorate", "--no-notes", "--no-show-signature", "-z", guardFormat}
+	args := []string{"--no-replace-objects", "--no-pager", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "protocol.ext.allow=never", "-c", "diff.external=", "-c", "core.sshCommand=/usr/bin/false", "-C", project, "-c", "log.showSignature=false", "log", "--no-decorate", "--no-notes", "--no-show-signature", "-z", guardFormat}
 	args = append(args, revisions...)
 	args = append(args, "--")
 	cmd := exec.CommandContext(ctx, "/usr/bin/git", args...)

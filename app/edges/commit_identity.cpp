@@ -416,17 +416,31 @@ Status run_git_to_file(const CommitIdentityRunner& r, const std::string& store_d
         return refuse("git and shell must be exact absolute paths");
     }
     // Positional parameters only: no path or argument is ever parsed by the shell.
+    // H10 hardening: disable repo-local fsmonitor, hooks, ext protocol, external diff, sshCommand, and pager.
     static const std::string script =
         "g=$1; d=$2; i=$3; o=$4; shift 4; "
-        "exec \"$g\" --git-dir=\"$d\" --no-replace-objects -c core.commitGraph=false \"$@\" <\"$i\" >\"$o\"";
+        "exec \"$g\" --git-dir=\"$d\" --no-replace-objects -c core.commitGraph=false "
+        "-c core.fsmonitor=false -c core.hooksPath=/dev/null -c protocol.ext.allow=never "
+        "-c core.pager=cat -c diff.external= -c core.sshCommand=/usr/bin/false "
+        "\"$@\" <\"$i\" >\"$o\"";
     std::vector<std::string> argv = {r.shell_path, "-c", script, "nexus-commit-identity", r.git_path, store_dir,
                                      in_path.empty() ? std::string("/dev/null") : in_path, out_path};
     for (const std::string& a : args) argv.push_back(a);
+    std::vector<std::string> git_env;
+    git_env.reserve(r.env.size() + 3);
+    for (const std::string& e : r.env) {
+        // Preserve explicitly constructed GIT_SSH_COMMAND (needed by GitEngine::list_remote_heads over PQ-SSH);
+        // strip all other GIT_* variables so no ambient git config/dir/exec overrides leak in.
+        if (e.rfind("GIT_", 0) != 0 || e.rfind("GIT_SSH_COMMAND=", 0) == 0) git_env.push_back(e);
+    }
+    git_env.emplace_back("GIT_CONFIG_NOSYSTEM=1");
+    git_env.emplace_back("GIT_CONFIG_GLOBAL=/dev/null");
+    git_env.emplace_back("GIT_TERMINAL_PROMPT=0");
     WallSpec wall = r.wall;
     wall.rw_paths.push_back(store_dir);
     CommandResult cr;
     Status rs = run_walled_command(*r.jobs, *r.clock, r.principal, "git-identity-" + op, r.session_id, argv, store_dir,
-                                   wall, r.env, r.deadline_seconds, nullptr, cr);
+                                   wall, git_env, r.deadline_seconds, nullptr, cr);
     if (!rs.ok()) return rs;
     if (cr.timed_out || cr.signaled || cr.exit_code != 0) {
         return Status{Code::os, cr.exit_code, "commit identity: git " + op + " failed: " + cr.output};
