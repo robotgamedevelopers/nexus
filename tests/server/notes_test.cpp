@@ -4,6 +4,8 @@
 // drivers are a fake host's; files only under this test's working directory. No socket, no network.
 
 #include <errno.h>
+#include <sys/stat.h>
+#include <unistd.h>
 #include <signal.h>
 
 #include <algorithm>
@@ -1090,6 +1092,44 @@ int main() {
     storeNeverMakesItsParent();
     storeRaces();
     storeOutsideUnopened();
+    // Symlink on notes.tmp and FIFO in stored note files must fail closed without hanging or clobbering.
+    {
+        namespace fs = std::filesystem;
+        std::error_code ec;
+        const fs::path root = fs::current_path() / "notes-posix-hardening";
+        fs::remove_all(root, ec);
+        fs::create_directories(root / "store");
+        fs::create_directories(root / "work");
+        server::NoteStore ns((root / "store").string());
+        std::string why;
+        CHECK(ns.open(&why));
+        const fs::path victim = root / "victim.txt";
+        {
+            std::ofstream v(victim, std::ios::trunc);
+            v << "UNTOUCHED\n";
+        }
+        CHECK(::symlink(victim.c_str(), (root / "store" / "notes.tmp").c_str()) == 0);
+        CHECK(!ns.save(&why));
+        {
+            std::ifstream v(victim);
+            std::string got;
+            std::getline(v, got);
+            CHECK(got == "UNTOUCHED");
+        }
+        fs::remove(root / "store" / "notes.tmp", ec);
+
+        // FIFO placed inside stored note attachment dir must not hang NoteStore::save.
+        fs::create_directories(root / "store" / "files" / "n-fifo");
+        CHECK(::mkfifo((root / "store" / "files" / "n-fifo" / "f.bin").c_str(), 0600) == 0);
+        sync::BoardNote n;
+        n.id = "n-fifo";
+        n.files.push_back(sync::NoteFile{"f.bin", 4});
+        server::ImageScope scope;
+        scope.roots.push_back((root / "work").string());
+        std::vector<std::string> copied;
+        CHECK(!ns.copyOut(n, "f.bin", scope, &copied, &why));
+        fs::remove_all(root, ec);
+    }
     wakeForOneself();
     wakeSurvivesRestartAndGoesToAFriend();
     idsNeverReused();

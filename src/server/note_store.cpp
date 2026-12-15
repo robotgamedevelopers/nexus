@@ -25,14 +25,21 @@ namespace fs = std::filesystem;
 namespace {
 
 bool writeSynced(const std::string& path, const std::string& data, std::string* why) {
-    const int fd = ::open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+    const int fd = ::open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, 0600);
     if (fd < 0) {
         if (why) *why = "cannot write " + path;
+        return false;
+    }
+    struct stat st{};
+    if (::fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
+        ::close(fd);
+        if (why) *why = "cannot write " + path + ": not a regular file";
         return false;
     }
     std::size_t done = 0;
     while (done < data.size()) {
         const ssize_t n = ::write(fd, data.data() + done, data.size() - done);
+        if (n < 0 && errno == EINTR) continue;
         if (n <= 0) {
             ::close(fd);
             if (why) *why = "cannot write " + path;
@@ -392,7 +399,7 @@ bool NoteStore::copyOut(const sync::BoardNote& n, const std::string& name, const
     }
     std::string failed;
     for (const std::string& f : names) {
-        const int in = ::open((fs::path(dir_) / "files" / n.id / f).c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+        const int in = ::open((fs::path(dir_) / "files" / n.id / f).c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
         struct stat st{};
         const bool ok = in >= 0 && ::fstat(in, &st) == 0 && S_ISREG(st.st_mode) &&
                         copyFd(in, dir, f, static_cast<std::uint64_t>(st.st_size), true, &failed);

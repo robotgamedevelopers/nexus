@@ -11,6 +11,9 @@
 //   house_test           runs every group
 //   house_test <group>   runs one: records edges fixed asked plain source commands
 
+#include <sys/stat.h>
+#include <unistd.h>
+
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
@@ -366,11 +369,45 @@ void moved() {
     fs::remove_all(root, ec);
 }
 
+void posixSymlinkAndFifo() {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    const fs::path root = fs::current_path() / "house-posix-hardening";
+    fs::remove_all(root, ec);
+    fs::create_directories(root);
+    const fs::path victim = root / "victim.txt";
+    {
+        FILE* f = std::fopen(victim.c_str(), "wb");
+        CHECK(f != nullptr);
+        std::fputs("SECRET_UNCHANGED\n", f);
+        std::fclose(f);
+    }
+    const fs::path sym = root / "sym.log";
+    CHECK(::symlink(victim.c_str(), sym.c_str()) == 0);
+
+    const Disk d = posixDisk();
+    std::string out;
+    CHECK(!d.read(sym.string(), &out));
+    std::string why;
+    CHECK(!d.append(sym.string(), "# hdr", "injected\n", &why));
+    // Victim must remain untouched.
+    CHECK(d.read(victim.string(), &out));
+    CHECK(out == "SECRET_UNCHANGED\n");
+
+    const fs::path fifo = root / "hang.fifo";
+    CHECK(::mkfifo(fifo.c_str(), 0600) == 0);
+    CHECK(!d.read(fifo.string(), &out));
+    CHECK(!d.append(fifo.string(), "# hdr", "nope\n", &why));
+
+    fs::remove_all(root, ec);
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
     const std::map<std::string, void (*)()> groups{{"records", records}, {"edges", edges}, {"fixed", fixed},
-        {"asked", asked}, {"plain", plain}, {"source", source}, {"commands", commands}, {"moved", moved}};
+        {"asked", asked}, {"plain", plain}, {"source", source}, {"commands", commands}, {"moved", moved},
+        {"posix_hardening", posixSymlinkAndFifo}};
     if (argc == 2) {
         const auto g = groups.find(argv[1]);
         if (g == groups.end()) {

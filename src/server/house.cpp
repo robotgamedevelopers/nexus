@@ -212,15 +212,30 @@ Source parseSource(std::string dir, std::string build, std::string_view facts, s
 }
 
 namespace {
+constexpr std::size_t kMaxHouseFileBytes = 16 * 1024 * 1024;
+
 bool readWhole(const std::string& path, std::string* text) {
-    const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
+    const int fd = ::open(path.c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
     if (fd < 0) return false;
+    struct stat st{};
+    if (::fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
+        ::close(fd);
+        return false;
+    }
     text->clear();
     char buffer[64 * 1024];
     for (;;) {
         const ssize_t n = ::read(fd, buffer, sizeof buffer);
         if (n < 0 && errno == EINTR) continue;
-        if (n <= 0) break;
+        if (n < 0) {
+            ::close(fd);
+            return false;
+        }
+        if (n == 0) break;
+        if (static_cast<std::size_t>(n) > kMaxHouseFileBytes - text->size()) {
+            ::close(fd);
+            return false;
+        }
         text->append(buffer, static_cast<std::size_t>(n));
     }
     ::close(fd);
@@ -292,10 +307,15 @@ Disk posixDisk() {
                 return fail("cannot make the directory for");
             }
         }
-        struct stat st{};
-        const bool fresh = ::stat(path.c_str(), &st) != 0 || st.st_size == 0;
-        const int fd = ::open(path.c_str(), O_RDWR | O_APPEND | O_CREAT | O_CLOEXEC, 0600);
+        const int fd = ::open(path.c_str(), O_RDWR | O_APPEND | O_CREAT | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, 0600);
         if (fd < 0) return fail("cannot open");
+        struct stat st{};
+        if (::fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
+            ::close(fd);
+            errno = EINVAL;
+            return fail("not a regular file");
+        }
+        const bool fresh = st.st_size == 0;
         // A last line a crash cut (no newline) was never receipted: it goes, so that it is neither read as a record
         // nor made the head of this one.
         char last = '\n';
