@@ -169,4 +169,30 @@ After the first merge (`6afcc425c`), `origin/v2` moved to `15dd8d9fb` (#2060, th
 
 ## Build and test
 
-(filled in as results come)
+Built on hetzner2 (`/srv/v2sync`; every build in an `mr31-build` slot; clang 21.1.8, cmake 4.2.3, Rust 1.98.1, cargo offline against the fleet's warmed registry). Nothing was built on the Studio. The tree is the merge `6afcc425c`, plus `2542e007` for the cutover. `e7a726da` changed only docs, CI and PORTS. Tests ran as the non-root user `rowan`; under root, three core tests refuse to run (`lock_test.cpp:99`, `geteuid() != 0`).
+
+| Suite | Command (as its CI runs it) | Result |
+|---|---|---|
+| core | `cmake -S core -B b/core -G Ninja -DCMAKE_BUILD_TYPE=Release`; build; `ctest -LE '^nightly$'` | pass, 46/46 |
+| app | `cmake -S app -B b/app ...`; build; `ctest -LE '^nightly$'` | build pass; 24/25. `app_broker_test` SEGFAULT (for Emma, below) |
+| game | `cmake -S game -B b/game ...`; build; `ctest -LE '^nightly$'` | pass, 4/4 |
+| v2 unified (v2-unified.yml linux) | `cmake -S . -B b/unified`; build of the workflow's target list; its `ctest -R` set | pass, 23/23 |
+| app-cutover (gcc) | `cmake -S app/cutover -DNEXUS_CUTOVER_TESTS=ON -DNEXUS_STARLARK_CARGO_OFFLINE=ON`; build; `ctest -LE '^nightly$'` | pass, 7/7 (after the fix above) |
+| legacy linux-pr (ci.yml linux config) | `cmake -S . -DNEXUS_V1_LEGACY=ON -DNEXUS_WINDOW=OFF -DNEXUS_WINDOW_LOGIC=ON -DNEXUS_LINK=ON -DNEXUS_SANDBOX_TOOLS=OFF -DNEXUS_OWN_OPTIMIZATION=-O0`; full build; `ctest -L '^unit$'` | build pass; 507/508 as `rowan`. `policy_unit_native` is environmental: its cargo is the CI runner's toolchain, not executable by `rowan` (`permission denied`). It passes as root. |
+| legacy linux-window (ci.yml linux-window config) | `... -DNEXUS_WINDOW=ON ...`; full build; `ctest -L '^unit$'` | build pass; 551/552 as `rowan` (the same `policy_unit_native` environment case, which passes as root) |
+| stock_window_unit (#2062) | linux-window build; `ctest -R '^stock_window_unit$'` | **pass**. Policy heap counted: client rules 341,920 to 347,144 bytes, server rules 314,304, against the 2,097,152-byte limit. The sync fixes the #2062 failure through main's #946: each policy compiles on a thread of its own, so the limit counts only that policy's memory. |
+
+CI on draft PR #2067 (for CI only, not to be merged): see the PR's checks. The app-cutover Linux legs failed at `6afcc425c`/`e7a726da` and are fixed at `2542e007`.
+
+## For Emma: the app workflow (F0.3)
+
+- **`app_broker_test` fails as a non-root user, and it fails on v2 itself.**
+  - On hetzner2 as `rowan` (login shell), v2 `15dd8d9fb`'s own `app/` build fails the same way (rc 139); as root it passes. So the failure is not from the sync, which changes nothing under `app/` except `app/cutover/cutover_e2e.cpp:452`.
+  - Symptom: `app/tests/broker_test.cpp:414 FAILED: !is_err` (the mas-bandwidth `nexus_github` call errs), then `:416`, `:417 runner.specs.size() == 1`.
+  - The segfault: line 418 reads `runner.specs[0]` with `specs` empty. The test should stop after a failed size check.
+  - The error path probably depends on the user's environment (`gh` or the home directory).
+- I made no other change to the app workflow.
+
+## For Stella: roster
+
+There are no collisions. Main has no change under `app/`, so `app/engine`'s roster and identity code is v2's, untouched. The v1-side roster behaviour main added (`@primary`, `primary-admin`, the `stopped` state, setup `--sandboxed`, `isAdmin` covering the primary conversation) is in `PORTS.md` as port items for the roster work.
