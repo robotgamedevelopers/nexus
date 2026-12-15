@@ -695,6 +695,17 @@ void hub_usage_says_why() {
     CHECK(w.hub.apply(act(ActionKind::Send, 1, "/usage")) && w.hub.takeUsageAsked() == Names{"cx"});
     w.hub.usageLooked("cx", UsageReading{22, -1, 71, false, 0}, {LookupEnd::Read, 0, {}});
     CHECK(entries() == before + 1 && w.last(1) == "**Usage**\nUsage 71% used");
+    // The switch and /usage share a single Antigravity read. A later snapshot drops retired model windows.
+    CHECK(w.to(1, "agy") && w.hub.takeUsageAsked() == Names{"agy"});
+    CHECK(w.hub.apply(act(ActionKind::Send, 1, "/usage")) && w.hub.takeUsageAsked().empty());
+    w.hub.usageLooked("agy", UsageReading{-1, -1, -1, false, 0, {{300, 12, "a"}, {300, 91, "b"}}});
+    CHECK(w.last(1) == "**Usage**\nUsage 91% used");
+    w.now += kFive - 1;
+    CHECK(usage() == "**Usage**\nUsage 91% used" && w.hub.takeUsageAsked().empty());
+    ++w.now;
+    CHECK(usage() == "**Usage**\nUsage 91% used" && w.hub.takeUsageAsked() == Names{"agy"});
+    w.hub.usageLooked("agy", UsageReading{-1, -1, -1, false, 0, {{300, 23, "a"}}});
+    CHECK(usage() == "**Usage**\nUsage 23% used" && w.hub.takeUsageAsked().empty());
     // An account not signed in is not looked up, and shows nothing.
     w.now += kFive;
     CHECK(w.to(1, "two") && w.hub.takeUsageAsked() == Names{"two"});
@@ -703,7 +714,7 @@ void hub_usage_says_why() {
     before = entries();
     CHECK(w.hub.apply(act(ActionKind::Send, 1, "/usage")) && entries() == before && loggedNothingShown());
     CHECK(w.hub.takeUsageAsked().empty());
-    // Grok, Muse and Antigravity with no reading: nothing.
+    // Grok with no reading: nothing.
     CHECK(w.to(1, "grok"));
     before = entries();
     CHECK(w.hub.apply(act(ActionKind::Send, 1, "/usage")) && entries() == before && loggedNothingShown());
