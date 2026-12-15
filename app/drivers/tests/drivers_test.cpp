@@ -5799,7 +5799,10 @@ void test_posix_host_oversized_stdout_line_recovery() {
     std::vector<std::string> all_lines;
     std::size_t total_dropped = 0;
     bool eof = false;
-    for (int i = 0; i < 200 && !eof; ++i) {
+    // A short pipe read can return immediately. Keep the original 20 s budget
+    // even when the writer splits its 1.1 MiB across more than 200 polls.
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+    while (!eof && std::chrono::steady_clock::now() < deadline) {
         std::vector<std::string> chunk;
         const Status rs = proc->read_lines(100, chunk, eof);
         CHECK(rs.is_ok());
