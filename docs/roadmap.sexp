@@ -2,9 +2,9 @@
 ; The layers of nexus, bottom up. Each is secured before the next starts.
 (:schema 1
  :root "goal"
- :page (:roadmaps ("v2" "patrick" "nexus-2" "layers" "takeover" "linux" "window-features" "configuration" "tab-kinds" "tailscale" "lessons-from-pi" "lessons-from-freehand" "client-lock" "ios-parity" "meta-harness" "provider-load" "fleet-nexus" "post-v2-fleet" "minimal-nexus" "friends-asked" "swap-lows" "before-login" "parked" "watch-voice"))
+ :page (:roadmaps ("v2" "patrick" "sprint-essence" "nexus-2" "layers" "takeover" "linux" "window-features" "configuration" "tab-kinds" "tailscale" "lessons-from-pi" "lessons-from-freehand" "client-lock" "ios-parity" "meta-harness" "provider-load" "fleet-nexus" "post-v2-fleet" "minimal-nexus" "friends-asked" "swap-lows" "before-login" "parked" "watch-voice"))
  :nodes
- ((:id "goal" :type :work-set :children ("v2" "patrick" "nexus-2" "layers" "takeover" "linux" "window-features" "configuration" "tab-kinds" "tailscale" "lessons-from-pi" "lessons-from-freehand" "client-lock" "ios-parity" "meta-harness" "provider-load" "fleet-nexus" "post-v2-fleet" "minimal-nexus" "friends-asked" "swap-lows" "before-login" "parked" "watch-voice"))
+ ((:id "goal" :type :work-set :children ("v2" "patrick" "sprint-essence" "nexus-2" "layers" "takeover" "linux" "window-features" "configuration" "tab-kinds" "tailscale" "lessons-from-pi" "lessons-from-freehand" "client-lock" "ios-parity" "meta-harness" "provider-load" "fleet-nexus" "post-v2-fleet" "minimal-nexus" "friends-asked" "swap-lows" "before-login" "parked" "watch-voice"))
   ; The v2 milestone: what nexus 2.0 ships (Glenn, 2026-12-04): "We do our whole security roadmap, in v2." "nexus becomes
   ; secure. v2." "(plus the whole layer rework: nexus core, application layer, scripting layer)" and "plus the whole
   ; integration of nova-tools/nova-sprint, reimplemented from scratch inside application layer and scripting layer (with
@@ -483,6 +483,51 @@
   (:id "t-patrick-v1-restart" :type :task :title "Post-L3 v1 behaviour: /restart restarts the AI's driver cleanly without losing the conversation" :state :todo)
   (:id "t-patrick-v1-provider-notices" :type :task :title "Post-L3 v1 behaviour: provider notices (usage limits, revoked network permission, account notices; v2-v1-provider-notices)" :state :todo)
   (:id "t-patrick-v1-065-069" :type :task :title "Post-L3 v1 behaviour: v1.0.65-1.0.69 behaviours ported to v2" :state :todo)
+  ; The essence of nova-sprint, inside nexus: the next v2 layer after the Patrick layers (queue, roster, window, app,
+  ; install, acceptance). Agreed with Glenn, 2026-12-15; not started. Glenn, 2026-12-15: "I would like us to capture the
+  ; minimal essence of nova sprint inside nexus"; "Cards are good. We need better resource management and balancing (like
+  ; nova sprint v3)"; "The dependencies, merging and all that is good. AIs still need "ya mule!" to stay at width.";
+  ; "you guys aren't slowing down work intentionally, it just is what it is." Why: on 2026-12-14 ad hoc work reached more
+  ; width than nova-sprint ever did ("the point of nova sprint was to obtain width") and broke on structure: one hand
+  ; merge point, 2 Mac build slots, staging one AI could not read, no automatic stop. Rows are in build order. Left out on
+  ; purpose: roles, hooks, seats, step-by-step card procedure, dealing ceremony (scaffolding the better models no longer
+  ; need). Related: robotgamedevelopers/ideas ROADMAP.md, "The counterweight: nova-sprint's near bitter lesson" (e1d7bf0).
+  ; Build on what exists (Glenn, 2026-12-15: "Yes, now interestingly inside nexus, already the message bus, and the board
+  ; have enabled things VERY CLOSE to nova sprint, in an ad hoc manner."): board notes with exactly-one-taker board take
+  ; are the card claim; the bus with delivery receipts and timed or repeating wakes (at/in/every + key) is the dealing and
+  ; the driver's prod; who, pips and live children are the width monitor; nexus_reserve is the seed of the v3 resource
+  ; arbiter. The essence adds what those lack: dependencies, a done check, readable results, the independent check plus
+  ; automerge, the unmerged cap, stops, and the meter.
+  (:id "sprint-essence" :type :roadmap :title "The essence of nova-sprint, inside nexus"
+   :rows (
+     ("se-cards" "1. Cards: a goal, a done check, one owner, and a result everyone can read")
+     ("se-dependencies" "2. Dependencies between cards: a card waits on the cards it names")
+     ("se-resources" "3. Resources as nexus reserve, from nova-sprint v3: tags, measured resources, leases bound to connections, a central fair queue with priority, per-source round robin and a head-of-line reservation, CI first, timed person claims; port nova-sprint's docs/SPEC-V3.md (robotgamedevelopers/nova-sprint, branch origin/v3/main), a settled design, rather than designing anew")
+     ("se-check-automerge" "4. An independent check, then automerge when it passes, except for architecture, security and interface changes")
+     ("se-backpressure" "5. Backpressure: a cap on unmerged cards per stream")
+     ("se-stops" "6. Stops: a manual cord, plus automatic pauses on conflict or waiting-work thresholds")
+     ("se-mule" "7. The mule driver (\"ya mule!\"): a width target per AI; nexus watches live workers and wakes an AI below target with cards while cards wait; backpressure, not the AI's pace, sets the limit")
+     ("se-meter" "8. The meter: correct cards per hour, and time from done to merged")
+     )
+   :columns (("done" "done"))
+   :cells (
+     ("se-cards" "done" "t-se-cards")
+     ("se-dependencies" "done" "t-se-dependencies")
+     ("se-resources" "done" "t-se-resources")
+     ("se-check-automerge" "done" "t-se-check-automerge")
+     ("se-backpressure" "done" "t-se-backpressure")
+     ("se-stops" "done" "t-se-stops")
+     ("se-mule" "done" "t-se-mule")
+     ("se-meter" "done" "t-se-meter")
+     ))
+  (:id "t-se-cards" :type :task :title "Cards: goal, done check, one owner, a result everyone can read" :state :todo)
+  (:id "t-se-dependencies" :type :task :title "Dependencies between cards" :state :todo)
+  (:id "t-se-resources" :type :task :title "Resources as nexus reserve: port nova-sprint v3's SPEC-V3.md (tags, measured resources, connection-bound leases, central fair queue, CI first, timed person claims)" :state :todo :note "Port, not a new design: nova-sprint docs/SPEC-V3.md on robotgamedevelopers/nova-sprint branch origin/v3/main is settled. Glenn, 2026-12-15: \"We need better resource management and balancing (like nova sprint v3)\". On 2026-12-14 two Mac build slots were one of the points width broke on.")
+  (:id "t-se-check-automerge" :type :task :title "Independent check, then automerge when it passes (not architecture, security or interface changes)" :state :todo)
+  (:id "t-se-backpressure" :type :task :title "Backpressure: a cap on unmerged cards per stream" :state :todo)
+  (:id "t-se-stops" :type :task :title "Stops: a manual cord, automatic pauses on conflict or waiting-work thresholds" :state :todo)
+  (:id "t-se-mule" :type :task :title "The mule driver: a width target per AI, nexus wakes an AI below target while cards wait" :state :todo :note "Glenn, 2026-12-15: \"AIs still need 'ya mule!' to stay at width.\" and \"you guys aren't slowing down work intentionally, it just is what it is.\" The limit on width is backpressure (se-backpressure) and stops (se-stops), never the AI's own pace.")
+  (:id "t-se-meter" :type :task :title "The meter: correct cards per hour, time from done to merged" :state :todo)
   ; nexus 2, the next major release, on branch v2 (Glenn, 2026-12-04): nexus core -> application layer -> scripting layer.
   ; The core's internal layers were settled with Glenn on 2026-12-04 (docs/design/nexus-2.md).
   (:id "nexus-2" :type :roadmap :title "nexus 2: core, application, scripting"

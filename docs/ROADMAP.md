@@ -184,6 +184,55 @@ Glenn-approved delivery sequence to bring `v2` to a fresh-Mac real Claude turn f
 
 <!-- nova-work:patrick:end -->
 
+## The essence of nova-sprint, inside nexus
+
+The next v2 layer after the Patrick layers (queue, roster, window, app, install, acceptance); agreed with Glenn on
+2026-12-15, not started. Glenn, 2026-12-15: "I would like us to capture the minimal essence of nova sprint inside
+nexus"; "Cards are good. We need better resource management and balancing (like nova sprint v3)"; "The dependencies,
+merging and all that is good. AIs still need "ya mule!" to stay at width."; "you guys aren't slowing down work
+intentionally, it just is what it is."
+
+Why: on 2026-12-14 ad hoc work reached more width than nova-sprint ever did ("the point of nova sprint was to obtain
+width"), and it broke on structure: one hand merge point, 2 Mac build slots, staging one AI couldn't read, no automatic
+stop. The pieces below are in build order. Piece 3 ports nova-sprint's settled `docs/SPEC-V3.md`
+(robotgamedevelopers/nova-sprint, branch `origin/v3/main`) rather than designing anew.
+
+### Build on what exists
+
+Glenn, 2026-12-15: "Yes, now interestingly inside nexus, already the message bus, and the board have enabled things
+VERY CLOSE to nova sprint, in an ad hoc manner." So the design builds on what nexus already has, never beside it:
+
+- board notes with exactly-one-taker `board take` are the card claim;
+- the bus, with delivery receipts and timed or repeating wakes (`at`/`in`/`every` with a `key`), is the dealing and
+  the driver's prod;
+- `who`, pips and live children are the width monitor;
+- `nexus_reserve` is the seed of the v3 resource arbiter.
+
+The essence adds what those lack: dependencies between cards, a done check, results everyone can read, the independent
+check plus automerge, the unmerged cap, stops, and the meter.
+
+**Left out on purpose:** roles, hooks, seats, step-by-step card procedure, dealing ceremony: scaffolding the better
+models no longer need. Related idea: robotgamedevelopers/ideas `ROADMAP.md`, "The counterweight: nova-sprint's near
+bitter lesson" (e1d7bf0).
+
+<!-- nova-work:sprint-essence:start -->
+
+| feature | done |
+|---|:---:|
+| 1. Cards: a goal, a done check, one owner, and a result everyone can read | ❌ |
+| 2. Dependencies between cards: a card waits on the cards it names | ❌ |
+| 3. Resources as nexus reserve, from nova-sprint v3: tags, measured resources, leases bound to connections, a central fair queue with priority, per-source round robin and a head-of-line reservation, CI first, timed person claims; port nova-sprint's docs/SPEC-V3.md (robotgamedevelopers/nova-sprint, branch origin/v3/main), a settled design, rather than designing anew | ❌ |
+| 4. An independent check, then automerge when it passes, except for architecture, security and interface changes | ❌ |
+| 5. Backpressure: a cap on unmerged cards per stream | ❌ |
+| 6. Stops: a manual cord, plus automatic pauses on conflict or waiting-work thresholds | ❌ |
+| 7. The mule driver ("ya mule!"): a width target per AI; nexus watches live workers and wakes an AI below target with cards while cards wait; backpressure, not the AI's pace, sets the limit | ❌ |
+| 8. The meter: correct cards per hour, and time from done to merged | ❌ |
+| complete | 0% |
+
+[Source data](roadmap.sexp)
+
+<!-- nova-work:sprint-essence:end -->
+
 ## nexus 2: core, application, scripting
 
 The next major release, on branch `v2`: nexus core (never breaks; as small as possible, minimal dependencies,
