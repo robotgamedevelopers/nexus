@@ -302,7 +302,7 @@ jobs:
             launcher=(-DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
                       -DCMAKE_OBJCXX_COMPILER_LAUNCHER=ccache)
           fi
-          cmake -S . -DNEXUS_V1_LEGACY=ON -B build -DCMAKE_BUILD_TYPE=Release -DNEXUS_LINK=OFF -DNEXUS_TLC_UNCAPPED=ON "${launcher[@]}"
+          cmake -S . -DNEXUS_V1_LEGACY=ON -B build -DCMAKE_BUILD_TYPE=Release -DNEXUS_LINK=OFF -DNEXUS_TLC_UNCAPPED=ON ${launcher[@]+"${launcher[@]}"}
       - name: Build the label, account-picker and window-login trace programs
         run: cmake --build build --parallel "$JOBS" --target label_walk account_picker_trace window_login_walk
       - name: Check tab-label, account-picker and window-login traces

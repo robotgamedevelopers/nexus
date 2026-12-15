@@ -177,12 +177,15 @@ runs:
         set -euo pipefail
         start=$(date +%s)
         if [ -n "$SELECTION" ]; then
+          selected=()
           read -r -a selected <<< "$SELECTION"
-          bash .github/build-tests.sh "$DIR" "${selected[@]}"
-          if [ -z "$TARGETS" ]; then
-            echo "built in $(( $(date +%s) - start )) s"
-            ccache --show-log-stats
-            exit 0
+          if [ "${#selected[@]}" -gt 0 ]; then
+            bash .github/build-tests.sh "$DIR" "${selected[@]}"
+            if [ -z "$TARGETS" ]; then
+              echo "built in $(( $(date +%s) - start )) s"
+              ccache --show-log-stats
+              exit 0
+            fi
           fi
         fi
         targets=()
