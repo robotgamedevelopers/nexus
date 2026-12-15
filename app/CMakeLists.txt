@@ -68,6 +68,7 @@ add_library(nexus_app_broker STATIC
     broker/status_tools.cpp
     broker/source_regex.h
     broker/source_regex.cpp
+    broker/source_regex_unicode.inc
     broker/source_tool.h
     broker/source_tool.cpp
     broker/mcp_server.h

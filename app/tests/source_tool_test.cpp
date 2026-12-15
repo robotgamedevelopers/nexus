@@ -246,6 +246,11 @@ void test_on_its_own() {
     CHECK(call(srv, R"({"action":"list","path":"hollow"})").text == "(empty directory)");
     spill(root / "src/crlf.txt", "one\r\ntwo\r\n");
     CHECK(call(srv, R"({"action":"read","path":"src/crlf.txt"})").text == "     1\tone\n     2\ttwo");
+    spill(root / "NEXUS-SOURCE", "commit abc\nversion \nchanges none\nfiles 3\n");
+    {
+        McpServer bare(config_for(root.string()));
+        CHECK(call(bare, R"({"action":"about"})").text.rfind("build: unknown\nversion: unknown\ncommit: abc\n", 0) == 0);
+    }
     fs::remove(root / "NEXUS-SOURCE");
     const Answer no_facts = call(srv, R"({"action":"about"})");
     CHECK(no_facts.is_error &&
@@ -290,6 +295,18 @@ void test_regex_as_python_answers() {
         {"\\.", "a.b", true}, {"\\.", "ab", false}, {"a\\Z", "ba", true}, {"\\Aa", "ba", false},
         {"(a*)*b", "aaaac", false}, {"(?#c)x", "x", true}, {"()", "q", true}, {"a+?b", "aab", true},
         {"\\d\\D", "1a", true}, {"[\\w-]+@", "foo-bar@", true}, {"\\t", "a\tb", true},
+        // The compat review's cases (working/v2w/compat-p-source.md): "{}" is the literal "{}"; \d is Unicode
+        // unless (?a); (?a) makes \w \d \s \b ASCII; a repeat after a comment repeats what came before it;
+        // \N{...} names and aliases; verbose mode and scoped flags as Python reads them.
+        {"Foo{}", "Foo{}", true}, {"Foo{}", "Fooo", false}, {"b{}", "abc", false}, {"{}", "{}", true},
+        {"\\d{1,3}", "\xD9\xA3", true}, {"(?a)\\d", "\xD9\xA3", false}, {"(?a)\\w", "\xC3\xA9", false},
+        {"\\w", "\xC3\xA9", true}, {"(?a)\\bx", "\xC3\xA9x", true}, {"\\bx", "\xC3\xA9x", false},
+        {"X(?#c)??Y", "Y", true}, {"a(?#c)*b", "b", true}, {"\\N{EM DASH}", "\xE2\x80\x94", true},
+        {"\\N{em dash}", "\xE2\x80\x94", true}, {"\\N{LINE FEED}x", "x", false}, {"\\N{BOM}", "\xEF\xBB\xBF", true},
+        {"\\N{CJK UNIFIED IDEOGRAPH-4E00}", "\xE4\xB8\x80", true}, {"\\N{HANGUL SYLLABLE GA}", "\xEA\xB0\x80", true},
+        {"(?x) a b # c", "ab", true}, {"(?x) a b # c", "a b", false}, {"(?i:a)B", "Ab", false},
+        {"(?i:a)B", "AB", true}, {"(?i)\\u212a", "k", true}, {"(?i)s", "\xC5\xBF", true}, {"(?ai)s", "\xC5\xBF", false},
+        {"\\b", "", false}, {"\\B", "", true}, {"(?i)[^k]", "\xE2\x84\xAA", false},
     };
     for (const Case& c : cases) {
         source_regex::Regex re;
@@ -313,8 +330,17 @@ void test_regex_as_python_answers() {
         {"[z-a]", "bad character range z-a at position 1"},
         {"(?<=a)b", "lookaround is not supported: nexus matches in linear time at position 0"},
         {"(a)\\1", "backreferences are not supported: nexus matches in linear time at position 3"},
-        {"(?x)a", "verbose mode (?x) is not supported at position 2"},
-        {"a{1001}", "a repeat count over 1000 is not supported at position 2"},
+        {"a{1001}", "a repeat count over 1000 is not supported at position 1"},
+        {"a*+", "an atomic group or possessive repeat is not supported: nexus matches in linear time at position 1"},
+        {"(?>a)", "an atomic group or possessive repeat is not supported: nexus matches in linear time at position 0"},
+        {"(?au)x", "bad inline flags: flags 'a', 'u' and 'L' are incompatible at position 4"},
+        {"(?P<n>a)(?P<n>b)", "redefinition of group name 'n' as group 2; was group 1 at position 12"},
+        {"(?<n>a)", "unknown extension ?<n at position 1"},
+        {"\\N{NOPE}", "undefined character name 'NOPE' at position 0"},
+        {"(?a)(?u)x", "ASCII and UNICODE flags are incompatible"},
+        {"(\\1)", "cannot refer to an open group at position 1"},
+        {"(?<=a+)b", "look-behind requires fixed-width pattern"},
+        {"\\1(a)", "invalid group reference 1 at position 1"},
     };
     for (const auto& [pattern, want] : refused) {
         source_regex::Regex re;

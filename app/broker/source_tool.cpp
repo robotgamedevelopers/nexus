@@ -3,6 +3,7 @@
 #include "app/broker/source_tool.h"
 
 #include <algorithm>
+#include <cerrno>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
@@ -116,8 +117,9 @@ bool is_dir(const std::string& real) {
 }
 
 std::string read_whole(const std::string& file) {
+    errno = 0;
     std::ifstream in(fs::path(file), std::ios::binary);
-    if (!in) read_failed(std::make_error_code(std::errc::permission_denied));
+    if (!in) read_failed(std::error_code(errno != 0 ? errno : EIO, std::generic_category()));
     std::string data((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
     if (in.bad()) read_failed(std::make_error_code(std::errc::io_error));
     return data;
@@ -172,8 +174,13 @@ std::string about(const std::string& root, const SourceBinding& binding) {
         const std::string* v = get(key);
         return v != nullptr ? *v : std::string("unknown");
     };
+    // v1: build or "unknown"; version from the server, else NEXUS-SOURCE's when not empty, else "unknown".
+    const std::string* told_version = get("version");
+    const std::string version = !binding.version.empty()                           ? binding.version
+                                : told_version != nullptr && !told_version->empty() ? *told_version
+                                                                                    : std::string("unknown");
     return join({"build: " + (binding.build.empty() ? std::string("unknown") : binding.build),
-                 "version: " + (!binding.version.empty() ? binding.version : or_unknown("version")),
+                 "version: " + version,
                  "commit: " + or_unknown("commit"), "changes: " + or_unknown("changes"),
                  "files: " + or_unknown("files"), std::string("Start at ") + kStart});
 }
