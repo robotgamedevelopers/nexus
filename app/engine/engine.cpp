@@ -1386,7 +1386,12 @@ bool UnifiedServerEngine::dispatch_starlark_capability(
                 const std::string* op = io->count("op") ? io->at("op").as_string() : nullptr;
                 const std::string* kind = io->count("kind") ? io->at("kind").as_string() : nullptr;
                 const std::string* name = io->count("name") ? io->at("name").as_string() : nullptr;
-                if (!op || !kind || !name) return store::Status::refused("missing op/kind/name");
+                if (!op || !kind || !name || kind->empty() || name->empty()) {
+                    return store::Status::refused("missing or empty op/kind/name");
+                }
+                if (*kind == "history") {
+                    return store::Status::refused("forbidden: cannot write fleet_history directly");
+                }
                 const auto prev_rec = tx.get("fleet_" + *kind, *name);
                 const std::string before_s = prev_rec ? bytes_to_str(prev_rec->value) : "null";
                 std::string after_s = "null";
@@ -1456,8 +1461,10 @@ bool UnifiedServerEngine::dispatch_starlark_capability(
             }
             matched.push_back(raw);
         }
-        const bool more = max_count > 0 && static_cast<std::int64_t>(matched.size()) > max_count;
-        if (more) matched.resize(static_cast<std::size_t>(max_count));
+        constexpr std::int64_t kMaxHistoryItems = 500;
+        const std::int64_t eff_max = max_count <= 0 ? 0 : std::min(max_count, kMaxHistoryItems);
+        const bool more = static_cast<std::int64_t>(matched.size()) > eff_max;
+        if (more) matched.resize(static_cast<std::size_t>(eff_max));
         std::string items = "[";
         for (std::size_t i = 0; i < matched.size(); ++i) {
             if (i > 0) items += ",";
@@ -1471,7 +1478,23 @@ bool UnifiedServerEngine::dispatch_starlark_capability(
 
     if (cap == "host_has_grant") {
         handled = true;
-        out_json = "true";
+        const std::string actor = (obj.count("actor") && obj.at("actor").as_string()) ? *obj.at("actor").as_string() : "";
+        const std::string grant = (obj.count("grant") && obj.at("grant").as_string()) ? *obj.at("grant").as_string() : "";
+        if (actor.empty() || grant.empty()) {
+            out_json = "false";
+            return true;
+        }
+        bool allowed = false;
+        if (cfg_.bridge_caps != nullptr) {
+            allowed = cfg_.bridge_caps->granted(actor, grant);
+        } else if (vault_ != nullptr) {
+            const vault::SeatRecord* rec = vault_->find_seat(actor);
+            allowed = (rec != nullptr && rec->ai_name == actor && rec->is_admin);
+        }
+        if (!allowed && jobs_audit_ != nullptr) {
+            (void)jobs_audit_->record(jobs::AuditKind::capability_refused, actor, "host_has_grant", "refused", grant);
+        }
+        out_json = allowed ? "true" : "false";
         return true;
     }
 

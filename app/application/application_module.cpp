@@ -12,6 +12,7 @@
 #include "window_shell.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cctype>
 #include <cstdlib>
 #include <cstring>
@@ -93,6 +94,12 @@ std::string json_escape(std::string_view s) {
             out.append("\\r");
         } else if (ch == '\t') {
             out.append("\\t");
+        } else if (static_cast<unsigned char>(ch) < 0x20u) {
+            static constexpr char kHex[] = "0123456789abcdef";
+            const auto uc = static_cast<unsigned char>(ch);
+            out.append("\\u00");
+            out.push_back(kHex[(uc >> 4) & 0xf]);
+            out.push_back(kHex[uc & 0xf]);
         } else {
             out.push_back(ch);
         }
@@ -518,13 +525,28 @@ public:
             std::istringstream iss(text);
             std::string key;
             while (iss >> key) {
-                if (key == "filter") iss >> handover_state_.views_filter;
-                else if (key == "card") iss >> handover_state_.views_selected_card;
-                else if (key == "scroll") iss >> handover_state_.views_scroll_y;
-                else if (key == "draft") {
+                if (key == "filter") {
+                    std::string v;
+                    if (iss >> v) {
+                        if (v.size() > 256u) v.resize(256u);
+                        handover_state_.views_filter = std::move(v);
+                    }
+                } else if (key == "card") {
+                    std::string v;
+                    if (iss >> v) {
+                        if (v.size() > 256u) v.resize(256u);
+                        handover_state_.views_selected_card = std::move(v);
+                    }
+                } else if (key == "scroll") {
+                    float sc = 0.0f;
+                    if (iss >> sc && std::isfinite(sc) && sc >= 0.0f) {
+                        handover_state_.views_scroll_y = sc;
+                    }
+                } else if (key == "draft") {
                     std::string val;
                     std::getline(iss, val);
                     if (!val.empty() && val[0] == ' ') val.erase(val.begin());
+                    if (val.size() > 65536u) val.resize(65536u);
                     auto& d = shell_.draft_for_session(1001u);
                     d.text = val;
                     d.caret = d.text.size();
