@@ -28,6 +28,12 @@ class PersonalPolicy(unittest.TestCase):
         was = os.environ.get("HOME")
         os.environ["HOME"] = str(self.own_home)
         self.addCleanup(lambda: os.environ.pop("HOME") if was is None else os.environ.update(HOME=was))
+        # The server's list of directories an AI writes (src/server/drivers.cpp wallEnv): this test's temporary one, so
+        # where the system's temporary directory is (/tmp on Linux) decides no configured directory's case.
+        writers = os.environ.get("NEXUS_AI_WRITERS")
+        os.environ["NEXUS_AI_WRITERS"] = str(self.tmp)
+        self.addCleanup(lambda: os.environ.pop("NEXUS_AI_WRITERS", None) if writers is None
+                        else os.environ.update(NEXUS_AI_WRITERS=writers))
 
     def check(self, *extra):
         return subprocess.run([*self.command, "check", str(self.profile), "review", *extra],
@@ -364,7 +370,11 @@ class PersonalPolicy(unittest.TestCase):
             self.assertIn('"harness": "codex"', prompt)
             self.assertEqual(flags[flags.index("--model") + 1], "selected")
         self.assertNotIn("--write-dir", flags)
-        startup["writable_dirs"] = ["/shared/cache", "/shared/build"]
+        # Configured directories are real ones, each its own real path (directory_refusal).
+        shared = Path(os.path.realpath(root)) / "shared"
+        for d in ("cache", "build", "docs", "own"):
+            (shared / d).mkdir(parents=True)
+        startup["writable_dirs"] = [str(shared / "cache"), str(shared / "build")]
         publish()
         flags, _ = json.loads(subprocess.check_output(command, text=True))
         self.assertEqual([flags[i+1] for i, flag in enumerate(flags) if flag == "--write-dir"], startup["writable_dirs"])
@@ -489,7 +499,7 @@ class PersonalPolicy(unittest.TestCase):
         self.assertEqual(launch("codex")[0], github["codex"])
         # Every harness takes readable_dirs and writable_dirs (the Nexus parity audit, 2026-11-30): read-only
         # directories were Claude's alone, and the launcher refused them for every other harness.
-        startup["readable_dirs"] = ["/shared/docs"]
+        startup["readable_dirs"] = [str(shared / "docs")]
         for harness in ("codex", "grok", "muse", "antigravity"):
             with self.subTest(harness=harness):
                 fixture["items"][0]["fields"]["harness"] = harness
@@ -499,7 +509,7 @@ class PersonalPolicy(unittest.TestCase):
                 run = subprocess.run(each, capture_output=True, text=True)
                 self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
                 flags, _ = json.loads(run.stdout)
-                self.assertEqual([flags[i+1] for i, flag in enumerate(flags) if flag == "--read-dir"], ["/shared/docs"])
+                self.assertEqual([flags[i+1] for i, flag in enumerate(flags) if flag == "--read-dir"], [str(shared / "docs")])
                 self.assertEqual([flags[i+1] for i, flag in enumerate(flags) if flag == "--write-dir"],
                                  startup["writable_dirs"])
         fixture["items"][0]["fields"]["harness"] = "codex"
@@ -527,7 +537,7 @@ class PersonalPolicy(unittest.TestCase):
         self.assertEqual(flags[flags.index("--bus-sender") + 1], "review@127.0.0.1:6379")
         # The registry's old startup.no_sandbox grants nothing: the driver is limited as any other.
         startup["no_sandbox"] = True
-        startup["writable_dirs"] = [str(root)]
+        startup["writable_dirs"] = [str(shared / "own")]
         publish()
         flags, _ = json.loads(subprocess.check_output(claude, text=True))
         self.assertNotIn("--no-sandbox", flags)

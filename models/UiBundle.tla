@@ -39,7 +39,7 @@ CONSTANTS Windows, Bundles, Valid, None, Faults
 
 ASSUME None \notin Bundles
 ASSUME \A w \in Windows : Valid[w] \subseteq Bundles
-ASSUME Faults \subseteq {"unsticky", "no-check", "no-base"}
+ASSUME Faults \subseteq {"unsticky", "no-check", "no-base", "frame-only", "sample-only"}
 
 VARIABLES
     srv,        \* the server's client bundle
@@ -184,4 +184,40 @@ WritesOnlyOverBase == [][\A w \in Windows : Wrote(w) => local[w] = base[w]]_vars
 
 \* What a window is handed it takes in: every bundle in flight is settled.
 Settles == \A w \in Windows : (inflight[w] # None) ~> (inflight[w] = None)
+
+----------------------------------------------------------------------------
+
+\* Local reload in one window (WindowApplication, checked by UiBundleLive).
+\* local[w] identifies the new file even after Host::reject restores the
+\* previous program. Model each load as a fresh generation. "context" passes
+\* the canned probes but fails app.window on the current tab layout.
+\* Loading and emitting a verdict are one step as seen by any reader on the
+\* host thread. The timer needs no frame, even before the first reveal.
+LiveStart == [kind |-> "good", live |-> 0, previous |-> 0,
+              verdict |-> "none", writes |-> 0, shown |-> FALSE]
+
+LiveKinds == {"good", "bad", "context"}
+
+LiveLoad(w, kind, app, after) ==
+    /\ LocalEdit(w, local[w] + 1)
+    /\ LET skip == "frame-only" \in Faults /\ ~app.shown
+           accept == kind = "good" \/ ("sample-only" \in Faults /\ kind = "context")
+       IN after = [kind |-> kind,
+                   live |-> IF skip \/ accept THEN local'[w] ELSE app.live,
+                   previous |-> app.live,
+                   verdict |-> IF skip THEN "none" ELSE IF accept THEN "yes" ELSE "no",
+                   writes |-> IF skip THEN 0 ELSE 1,
+                   shown |-> app.shown]
+
+\* A repeated timer tick or a frame consumes the checked generation without
+\* another verdict. The old sample-only timer accepted a context-specific
+\* failure and a previously shown window then refused it again on the frame.
+LiveRead(w, frame, app, after) ==
+    /\ UNCHANGED vars
+    /\ LET again == frame /\ app.shown /\ "sample-only" \in Faults
+                    /\ app.kind = "context" /\ app.live = local[w]
+       IN after = [app EXCEPT !.shown = @ \/ frame,
+                             !.live = IF again THEN app.previous ELSE @,
+                             !.writes = IF again THEN @ + 1 ELSE @,
+                             !.verdict = IF again THEN "no" ELSE "none"]
 =============================================================================

@@ -17,6 +17,9 @@
 (*           its action number                                             *)
 (*   owned   the accounts this tab claimed (LinkSignIn::claimSessions)     *)
 (*   sel     the action number of the account switch it waits for, 0 none *)
+(*   picked  the target of an explicit saved-account switch, watched for  *)
+(*           a sign-in request until a new choice or link loss. The walk  *)
+(*           has no AI/tool replies, which would also end the watch.      *)
 (* Each state the server sends is taken whole (React): a switch the server *)
 (* applied is no longer waited for, a claim refused or whose flow went is  *)
 (* dropped, and the pending sign-in settles: signed in, it switches the    *)
@@ -44,6 +47,8 @@
 (*   LostHoldsNothing  a lost link leaves no sign-in or claim pending       *)
 (*   SelectionSettles  with the link up and every action answered or cut,  *)
 (*                     the window waits for no switch                      *)
+(*   PickSettles       after the switch is answered, only a switched,     *)
+(*                     signed-in account can still be watched             *)
 (*   ChoiceSwitches    a pick on the card of another account the server    *)
 (*                     says is signed in sends the switch to it, unless    *)
 (*                     one is in flight already                            *)
@@ -57,12 +62,14 @@
 (*   "stuck-cut"  the window before 2026-12-01: a switch the relay cut was  *)
 (*                waited for until some later action was applied, the      *)
 (*                account menu and card hidden; SelectionSettles must fail *)
-(*   "double"     a settle that switches while another switch is in flight; *)
-(*                OneSwitchInFlight must fail                              *)
+(*   "double"     an old login kept across a new switch, then settled      *)
+(*                during it; OneSwitchInFlight must fail                  *)
 (*   "blind"      a menu pick that does not check the account is signed    *)
 (*                in; SwitchOnTruth must fail                              *)
 (*   "keep"       a lost link that keeps the pending sign-in;              *)
 (*                LostHoldsNothing must fail                               *)
+(*   "ignore"     leave the deliberate choice pending after the server     *)
+(*                reports that it needs signing in; PickSettles must fail *)
 (*   "card-login" the window before 2026-12-04: every row of the card was  *)
 (*                a sign-in alone, so a signed-in row sent nothing and a   *)
 (*                conversation on a signed-out account could not be taken  *)
@@ -82,15 +89,15 @@ NoOut == [k |-> "", x |-> "", prev |-> "", f |-> 0, n |-> 0]
 Bys == {"none", "open", "mine", "other"}
 
 VARIABLES acct, need, offer, flows, queue, applied, link, sent,   \* the server and the link
-          login, claim, owned, sel, out, op                          \* the window, and the step's send
-vars == <<acct, need, offer, flows, queue, applied, link, sent, login, claim, owned, sel, out, op>>
+          login, claim, owned, sel, picked, out, op                          \* the window, and the step's send
+vars == <<acct, need, offer, flows, queue, applied, link, sent, login, claim, owned, sel, picked, out, op>>
 server == <<acct, need, offer, flows>>
-window == <<login, claim, owned, sel>>
+window == <<login, claim, owned, sel, picked>>
 
 Init ==
     /\ acct \in Accts /\ need \in [Accts -> BOOLEAN] /\ flows = 0
     /\ offer = [x \in Accts |-> NoFlow] /\ queue = <<>> /\ applied = 0 /\ link = "up" /\ sent = 0
-    /\ login = NoLogin /\ claim = [x \in Accts |-> NoClaim] /\ owned = {} /\ sel = 0 /\ out = NoOut /\ op = "init"
+    /\ login = NoLogin /\ claim = [x \in Accts |-> NoClaim] /\ owned = {} /\ sel = 0 /\ picked = "" /\ out = NoOut /\ op = "init"
 
 \* The window sends an action: numbered, after every other it sent.
 Send(k, x, prev, f) ==
@@ -111,7 +118,21 @@ Sel1 == IF sel # 0 /\ applied' >= sel THEN 0 ELSE sel
 Ended(x) == IF login.act # 0 THEN applied' >= login.act
             ELSE login.flow # 0 /\ ~(offer'[x].by = "mine" /\ offer'[x].id = login.flow)
 
-React ==
+\* startSessionLogin with a roster entry that needs signing in. It is called from a person's choice and from
+\* settlePickedLogin on the new server snapshot, after claims and switch acknowledgements have been reconciled.
+Enroll(x, from, f, c, o, l) ==
+    IF f.by = "other" \/ c[x].on
+    THEN /\ login' = l /\ claim' = c /\ owned' = o /\ UNCHANGED sent /\ out' = NoOut
+    ELSE IF f.by = "mine"
+         THEN /\ login' = [x |-> x, from |-> from, act |-> 0, flow |-> IF Fault = "reopen" THEN 0 ELSE f.id]
+              /\ claim' = c /\ owned' = o /\ UNCHANGED sent /\ out' = NoOut
+         ELSE /\ sent < MaxAct /\ sent' = sent + 1
+              /\ out' = [k |-> "claim", x |-> x, prev |-> "", f |-> 0, n |-> sent + 1]
+              /\ login' = [x |-> x, from |-> from, act |-> sent + 1, flow |-> 0]
+              /\ claim' = [c EXCEPT ![x] = [on |-> TRUE, flow |-> 0, act |-> sent + 1]]
+              /\ owned' = o \cup {x}
+
+Settle ==
     IF login = NoLogin
     THEN /\ claim' = Claims1 /\ sel' = Sel1 /\ UNCHANGED <<login, owned, sent>> /\ out' = NoOut
     ELSE LET x == login.x IN
@@ -125,6 +146,15 @@ React ==
              /\ login' = NoLogin /\ claim' = [Claims1 EXCEPT ![x] = NoClaim] /\ sel' = Sel1
              /\ out' = NoOut /\ UNCHANGED <<owned, sent>>
          ELSE /\ claim' = Claims1 /\ sel' = Sel1 /\ out' = NoOut /\ UNCHANGED <<login, owned, sent>>
+
+\* The walk has one tab and no outside account switches. When the picked action is acknowledged the server is
+\* either on its target or still on the previous account. A refusal needs a switch after enrollment. A later
+\* sign-out on the new account needs only enrollment. A plain sign-out without a deliberate pick does neither.
+React ==
+    IF Fault # "ignore" /\ picked # "" /\ Sel1 = 0 /\ need'[picked]
+    THEN /\ picked' = "" /\ sel' = Sel1
+         /\ Enroll(picked, IF acct' = picked THEN "-" ELSE acct', offer'[picked], Claims1, owned, NoLogin)
+    ELSE /\ UNCHANGED picked /\ Settle
 
 \* The queue after React: the switch it sent, if any, goes last.
 Queued(q) == IF out' # NoOut THEN Append(q, out') ELSE q
@@ -182,6 +212,7 @@ SignOut(x) ==
 \* stops waiting for a switch among them.
 Lost(how) ==
     /\ link = "up" /\ link' = "down"
+    /\ picked' = ""
     /\ login' = IF Fault = "keep" THEN login ELSE NoLogin
     /\ claim' = [x \in Accts |-> NoClaim] /\ owned' = {}
     /\ offer' = [x \in Accts |-> IF offer[x].by = "mine" THEN [offer[x] EXCEPT !.by = "open"] ELSE offer[x]]
@@ -203,25 +234,21 @@ StartAs(x, sl, name) ==
     /\ link = "up" /\ UNCHANGED <<acct, need, offer, flows, applied, link>>
     /\ op' = name
     /\ IF sl /\ sel # 0 THEN UNCHANGED <<window, queue, sent>> /\ out' = NoOut
-       ELSE IF ~need[x] THEN
-            IF sl /\ acct # x THEN Send("set", x, acct, 0) /\ sel' = sent + 1 /\ UNCHANGED <<login, claim, owned>>
-            ELSE UNCHANGED <<window, queue, sent>> /\ out' = NoOut
        ELSE LET old == login.x
-                replaced == old # "" /\ old # x
+                \* The newest choice supersedes even a pending sign-in for another account. The double witness
+                \* keeps that old sign-in when switching and lets its completion send a second switch.
+                replaced == old # "" /\ old # x /\ (need[x] \/ Fault # "double")
                 C1 == IF replaced /\ old \in owned THEN [claim EXCEPT ![old] = NoClaim] ELSE claim
                 O1 == IF replaced /\ old \in owned THEN owned \ {old} ELSE owned
                 L1 == IF replaced THEN NoLogin ELSE login
-                from == IF sl THEN acct ELSE "-"
-            IN IF offer[x].by = "other" \/ C1[x].on THEN
-                   /\ login' = L1 /\ claim' = C1 /\ owned' = O1 /\ UNCHANGED <<sel, queue, sent>> /\ out' = NoOut
-               ELSE IF offer[x].by = "mine" THEN
-                   /\ login' = [x |-> x, from |-> from, act |-> 0,
-                                flow |-> IF Fault = "reopen" THEN 0 ELSE offer[x].id]
-                   /\ claim' = C1 /\ owned' = O1 /\ UNCHANGED <<sel, queue, sent>> /\ out' = NoOut
-               ELSE /\ Send("claim", x, "", 0)
-                    /\ login' = [x |-> x, from |-> from, act |-> sent + 1, flow |-> 0]
-                    /\ claim' = [C1 EXCEPT ![x] = [on |-> TRUE, flow |-> 0, act |-> sent + 1]]
-                    /\ owned' = O1 \cup {x} /\ UNCHANGED sel
+            IN IF ~need[x] THEN
+                   /\ login' = L1 /\ claim' = C1 /\ owned' = O1
+                   /\ IF sl /\ acct # x
+                      THEN /\ Send("set", x, acct, 0) /\ sel' = sent + 1 /\ picked' = x
+                      ELSE /\ picked' = "" /\ UNCHANGED <<sel, queue, sent>> /\ out' = NoOut
+               ELSE /\ picked' = "" /\ UNCHANGED sel
+                    /\ Enroll(x, IF sl THEN acct ELSE "-", offer[x], C1, O1, L1)
+                    /\ queue' = Queued(queue)
 
 Start(x, sl) == StartAs(x, sl, IF sl THEN "select" ELSE "login")
 
@@ -241,15 +268,18 @@ Card ==
           /\ ~claim[acct].on
        THEN /\ Send("card", acct, "", offer[acct].id)
             /\ claim' = [claim EXCEPT ![acct] = [on |-> TRUE, flow |-> offer[acct].id, act |-> sent + 1]]
-            /\ owned' = owned \cup {acct} /\ UNCHANGED <<login, sel>>
+            /\ owned' = owned \cup {acct} /\ UNCHANGED <<login, sel, picked>>
        ELSE UNCHANGED <<window, queue, sent>> /\ out' = NoOut
 
-\* A pick in the account menu: FrameHost's switchAccount.
+\* The menu ignores a click on the current account. Other picks use startLogin too, including when the
+\* account has come to need signing in since the menu opened.
 Pick(x) ==
-    /\ link = "up" /\ UNCHANGED <<acct, need, offer, flows, applied, link>> /\ op' = "pick"
-    /\ IF sel = 0 /\ acct # x /\ (~need[x] \/ Fault = "blind")
-       THEN Send("set", x, acct, 0) /\ sel' = sent + 1 /\ UNCHANGED <<login, claim, owned>>
-       ELSE UNCHANGED <<window, queue, sent>> /\ out' = NoOut
+    IF acct = x
+    THEN /\ link = "up" /\ UNCHANGED <<server, applied, link, window, queue, sent>> /\ out' = NoOut /\ op' = "pick"
+    ELSE IF Fault = "blind" /\ need[x] /\ sel = 0
+         THEN /\ link = "up" /\ UNCHANGED <<server, applied, link, login, claim, owned, picked>> /\ op' = "pick"
+              /\ Send("set", x, acct, 0) /\ sel' = sent + 1
+         ELSE StartAs(x, TRUE, "pick")
 
 Next ==
     \/ Apply \/ Back \/ \E how \in {"resend", "cut"} : Lost(how)
@@ -260,20 +290,22 @@ Next ==
 Spec == Init /\ [][Next]_vars
 
 \* What TLC tells states apart by: every variable but op, the step's name for the trace, which no property reads.
-View == <<acct, need, offer, flows, queue, applied, link, sent, login, claim, owned, sel, out>>
+View == <<acct, need, offer, flows, queue, applied, link, sent, login, claim, owned, sel, picked, out>>
 
 ----------------------------------------------------------------------------
 TypeOK ==
     /\ acct \in Accts /\ need \in [Accts -> BOOLEAN] /\ flows \in 0..MaxFlow
     /\ offer \in [Accts -> [id : 0..MaxFlow, by : Bys]] /\ applied \in 0..MaxAct /\ sent \in 0..MaxAct
     /\ link \in {"up", "down"} /\ sel \in 0..MaxAct /\ owned \subseteq Accts
+    /\ picked \in Accts \cup {""}
     /\ login \in [x : Accts \cup {""}, from : Accts \cup {"-"}, act : 0..MaxAct, flow : 0..MaxFlow]
     /\ claim \in [Accts -> [on : BOOLEAN, flow : 0..MaxFlow, act : 0..MaxAct]]
 
 SwitchOnTruth == out.k = "set" => ~need[out.x] /\ out.prev = acct /\ out.x # acct
 OneSwitchInFlight == \A i \in DOMAIN queue : queue[i].k = "set" => queue[i].n = sel
 FlowLive == login # NoLogin /\ need[login.x] => (login.act # 0 /\ applied < login.act) \/ offer[login.x].by = "mine"
-LostHoldsNothing == link = "down" => login = NoLogin /\ \A x \in Accts : ~claim[x].on
+LostHoldsNothing == link = "down" => login = NoLogin /\ picked = "" /\ \A x \in Accts : ~claim[x].on
 SelectionSettles == link = "up" /\ queue = <<>> => sel = 0
+PickSettles == picked # "" /\ sel = 0 => picked = acct /\ ~need[picked]
 ChoiceSwitches == \A x \in Accts : op = "choose-" \o x /\ x # acct /\ ~need[x] => out.k = "set" \/ sel # 0
 =============================================================================

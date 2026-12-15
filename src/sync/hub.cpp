@@ -748,6 +748,7 @@ bool Hub::closeSession(const Action& action, std::string* why, const std::string
     turnOpen_.erase(id);
     driverRestarted_.erase(id);
     activitySince_.erase(id);
+    pipWhy_.erase(id);
     toolSince_.erase(id);
     children_.erase(id);
     childCounts_.erase(id);
@@ -1148,8 +1149,25 @@ std::string Hub::busStatus(SessionId from, const std::string& action,
                     // The primary conversation is one session with no tab address (a send names it by its AI).
                     const std::string at = f.name == kPrimaryChat ? std::to_string(id)
                                                                   : "nexus-" + f.name + "-" + std::to_string(id);
+                    // Its pip as the window draws it, since when, and why (refresh, pipWhy_; Glenn, 2026-12-12: a
+                    // tab's pip went red and the AI in it could not see why): blue at work, grey waiting for the
+                    // person, red broken (src/cursor.h).
+                    std::string pip = "\tpip " + std::string(s->activity == Activity::Down ? "red"
+                        : s->activity == Activity::Idle ? "grey" : "blue");
+                    if (const auto since = activitySince_.find(id); since != activitySince_.end() && since->second.second)
+                        pip += " since " + busSentLine(since->second.second).substr(6);
+                    if (const auto why = pipWhy_.find(id); why != pipWhy_.end() && !why->second.empty()) {
+                        std::string text = why->second;
+                        for (char& c : text) if (c == '\n' || c == '\t' || c == '\r') c = ' ';
+                        if (text.size() > 300) {   // whole UTF-8 characters, as friends() cuts
+                            std::size_t end = 300;
+                            while (end > 0 && (static_cast<unsigned char>(text[end]) & 0xC0) == 0x80) --end;
+                            text = text.substr(0, end) + "...";
+                        }
+                        pip += ": " + text;
+                    }
                     line(f.name + "\tsession\t" + at + "\t" + title + "\tmodel " +
-                         setting.model + "\teffort " + setting.effort);
+                         setting.model + "\teffort " + setting.effort + pip);
                 }
                 std::string credits = f.outOfCredits ? "out of credits, back " + resetText(f.resetAt) : std::string{};
                 for (const auto& window : f.credits) credits += (credits.empty() ? "" : ", ") + window;
@@ -4197,6 +4215,7 @@ void Hub::needSignIn(const std::string& account) {
         return;
     }
     signInEffects(signIns_.need(id, account, a->provider));
+    if (takers_ && !takers_()) noteAccount(account, kSignInWaiting);
 }
 
 bool Hub::requestSignIn(const std::string& account, std::string* said) {
@@ -4227,7 +4246,9 @@ bool Hub::requestSignIn(const std::string& account, std::string* said) {
     }
     const bool before = desk_.busy(account);
     needSignIn(account);
+    const auto flow = signIns_.flowOf(account);
     *said = before ? "needs sign-in: its login is being stored, or asked for by a paste" :
+        flow && flow->second == SignInState::Needed ? kSignInWaiting :
         signIns_.live(account) ? "needs sign-in: the person signs it in in the browser from nexus's window" :
         desk_.busy(account) ? "needs sign-in: the person pastes its login in nexus's window, which is too old to "
                               "sign in in the browser" :
@@ -5526,17 +5547,20 @@ std::string Hub::switchModelAfterLimit(SessionId id) {
     info.model = offer.limitModel;
     std::erase(driver.exhaustedAccounts, info.account);
     driver.modelLimitPending = false;
-    const std::string words = "Switched to " + modelWords(info.model, info.effort) + ": out of " + was + " credits";
+    const std::string destination = modelWords(info.model, {}) + ". Out of " + was + " credits";
+    const std::string words = std::string(kAccountSwitchPrefix) + destination;
+    // The same full-line marker as a switch without an email. No part of the reason is a label to trim.
+    const auto notice = std::make_shared<const SessionEntry>(SessionEntry{EntryKind::Notice, words, true,
+        static_cast<std::uint32_t>(kAccountSwitchPrefix.size())});
     std::string name = info.aiName;
     if (!name.empty() && name[0] >= 'a' && name[0] <= 'z') name[0] = static_cast<char>(name[0] - 'a' + 'A');
-    const std::vector<SessionChange> changes{SessionChange{entry(EntryKind::Notice, words), {}}, infoChange(info),
+    const std::vector<SessionChange> changes{SessionChange{notice, {}}, infoChange(info),
         SessionChange{nullptr, {}, std::move(driver)}};
     if (!storeCommit(id, changes, std::string(), 0, nullptr)) return {};
     // The notification (Glenn, 2026-12-02: "(and put up a notification)"), by the attention path every window's
     // notifications follow, with its flags (notifications, quiet AIs, interval): posted only while no window views the
     // session; the notice above is what a viewing window shows.
-    attentionEvent(id, AttentionReason::Failed, name + " switched to " + modelWords(info.model, {}) + ": out of " + was +
-        " credits");
+    attentionEvent(id, AttentionReason::Failed, name + " switched to " + destination);
     refresh(id);
     if (responder_) responder_->configured(id, info);
     return words;
@@ -5652,13 +5676,33 @@ void Hub::refresh(SessionId id) {
     // An AI the health check found cannot run shows down (steady red) rather than idle: grey means stopped and waiting
     // for input, and a prompt to it would not run (AGENTS.md: a failure is the log and the red cursor, never a transcript
     // item; models/GreyCursor.tla GreyMeansStopped). Work that runs still shows as it is.
+    // Why the pip shows what it does (pipWhy_), set beside each colour it can take here.
+    std::string pipWhy;
+    if (view.activity == Activity::Down) {
+        const auto ends = driverEnds_.find(id);
+        pipWhy = ends != driverEnds_.end() && !ends->second.first.empty() ? "its driver is down: " + ends->second.first
+                                                                          : std::string("its driver is down");
+    } else if (view.activity != Activity::Idle) {
+        pipWhy = "a turn or its harness's work runs";
+    }
     if (view.activity == Activity::Idle) {
         const auto h = health_.find(stored->info.aiName);
-        if (h != health_.end() && h->second.readiness == Readiness::NotReady) view.activity = Activity::Down;
-        else if (running_.contains(id) ||
-                 (waiting_.contains(id) && pendingShowsWork(stopped(stored->info.aiName), view.credits.out)))
+        if (h != health_.end() && h->second.readiness == Readiness::NotReady) {
+            view.activity = Activity::Down;
+            pipWhy = "the health check found " + stored->info.aiName + " not ready" +
+                     (h->second.reason.empty() ? std::string() : ": " + h->second.reason);
+        } else if (running_.contains(id)) {
             view.activity = Activity::Working;
+            pipWhy = "a file job runs";
+        } else if (waiting_.contains(id) && pendingShowsWork(stopped(stored->info.aiName), view.credits.out)) {
+            view.activity = Activity::Working;
+            pipWhy = "pending work it waits on: a wake, a ledger declaration or a reply";
+        } else {
+            pipWhy = stopped(stored->info.aiName) ? "stopped by the person; waiting for their prompt"
+                                                  : "waiting for the person";
+        }
     }
+    pipWhy_[id] = std::move(pipWhy);
     view.activeAgents = activity == activity_.end() ? 0 : activity->second.second;
     view.compacting = compacting_.contains(id);
     view.attention = attention_.mark(id);
