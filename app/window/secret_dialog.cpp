@@ -175,9 +175,18 @@ Status SecretDialogController::type_char(char ch) {
 
 void SecretDialogController::backspace() {
     if (!card_.open || card_.pill.secret_bytes.empty()) return;
-    volatile char* p = const_cast<volatile char*>(&card_.pill.secret_bytes.back());
-    *p = '\0';
-    card_.pill.secret_bytes.pop_back();
+    // Remove one complete UTF-8 codepoint (scrubbing every popped byte) so backspace never slices mid-codepoint.
+    auto pop_scrub = [&]() -> unsigned char {
+        const unsigned char b = static_cast<unsigned char>(card_.pill.secret_bytes.back());
+        volatile char* p = const_cast<volatile char*>(&card_.pill.secret_bytes.back());
+        *p = '\0';
+        card_.pill.secret_bytes.pop_back();
+        return b;
+    };
+    while (!card_.pill.secret_bytes.empty()) {
+        const unsigned char b = pop_scrub();
+        if ((b & 0xC0u) != 0x80u) break;
+    }
     card_.error_message.clear();
 }
 

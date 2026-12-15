@@ -405,8 +405,18 @@ ResponsiveMetrics compute_responsive_metrics(const ChromeConfig& cfg,
                                              bool voice_bar_enabled) {
     ResponsiveMetrics m;
     m.form_factor = ff;
-    m.viewport_w = std::max(100.0f, viewport_w);
-    m.viewport_h = std::max(100.0f, viewport_h);
+    const auto clamp_dim = [](float v) noexcept {
+        if (!std::isfinite(v) || v < 100.0f) return 100.0f;
+        return std::min(v, 16384.0f);
+    };
+    const auto clamp_inset = [](float v) noexcept {
+        if (!std::isfinite(v) || v < 0.0f) return 0.0f;
+        return std::min(v, 4096.0f);
+    };
+    m.viewport_w = clamp_dim(viewport_w);
+    m.viewport_h = clamp_dim(viewport_h);
+    safe = SafeInsets{clamp_inset(safe.top), clamp_inset(safe.bottom),
+                      clamp_inset(safe.left), clamp_inset(safe.right)};
     m.safe = safe;
     m.zoom_k = (ff == FormFactor::Desktop) ? cfg.zoom_k : cfg.default_zoom_mobile;
     m.scanner_share_percent = std::clamp(cfg.scanner_share_percent, 1.0f, 100.0f);
