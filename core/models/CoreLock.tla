@@ -20,12 +20,14 @@
 (*             (NoWedge fails)                                             *)
 (*   "dirlock" a mkdir lock: the holder dies and the directory stays        *)
 (*             (NoWedge fails)                                             *)
+(*   "noflock" opens without flock: two processes both believe they hold   *)
+(*             the lock (Mutex fails)                                      *)
 (***************************************************************************)
 EXTENDS Naturals, FiniteSets
 
 CONSTANTS Procs, Mode, MaxFiles
 
-ASSUME Mode \in {"flock", "unlink", "inherit", "dirlock"}
+ASSUME Mode \in {"flock", "unlink", "inherit", "dirlock", "noflock"}
 
 VARIABLES
     file,      \* the file the lock path names: 0 for none
@@ -64,8 +66,8 @@ Open(p) ==
 Flock(p) ==
     /\ alive[p] /\ ~believes[p] /\ opened[p] # 0
     /\ LET f == opened[p] IN
-         IF held[f] = {}
-           THEN /\ held' = [held EXCEPT ![f] = {p}]
+         IF held[f] = {} \/ Mode = "noflock"
+           THEN /\ held' = [held EXCEPT ![f] = held[f] \cup {p}]
                 /\ believes' = [believes EXCEPT ![p] = TRUE]
                 /\ UNCHANGED opened
            ELSE /\ opened' = [opened EXCEPT ![p] = 0]
@@ -75,7 +77,7 @@ Flock(p) ==
 \* release: empty the holder's id, unlock, close (Mode "unlink": and unlink the path).
 Release(p) ==
     /\ alive[p] /\ believes[p]
-    /\ held' = [held EXCEPT ![opened[p]] = {}]
+    /\ held' = [held EXCEPT ![opened[p]] = held[opened[p]] \ {p}]
     /\ believes' = [believes EXCEPT ![p] = FALSE]
     /\ opened' = [opened EXCEPT ![p] = 0]
     /\ file' = IF Mode = "unlink" THEN 0 ELSE file

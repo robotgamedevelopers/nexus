@@ -43,8 +43,8 @@ foreach(seed RANGE 1 ${NEXUS_CORE_TRACE_SEEDS})
     core_tlc(core_tlc_lock_trace_${seed} CoreLockTrace CoreLockTrace.cfg pass
              WALK core_lock_walk DATA CoreLockTraceData SEED ${seed} STEPS 400)
 endforeach()
-core_tlc(core_tlc_lock_trace_faulty CoreLockTrace CoreLockTrace.cfg invariant PROPERTY Matches
-         WALK core_lock_walk DATA CoreLockTraceData SEED 1 STEPS 400 FAULTY noflock)
+core_tlc(core_tlc_lock_trace_faulty CoreLockTrace witnesses/WLockTraceNoFlock.cfg invariant PROPERTY Mutex
+         NODEADLOCK WALK core_lock_walk DATA CoreLockTraceData SEED 1 STEPS 400 FAULTY noflock)
 
 # The durable replace (CoreDurable.tla).
 core_tlc(core_tlc_durable CoreDurable CoreDurable.cfg pass NODEADLOCK)
@@ -56,8 +56,9 @@ foreach(seed RANGE 1 ${NEXUS_CORE_TRACE_SEEDS})
     core_tlc(core_tlc_durable_trace_${seed} CoreDurableTrace CoreDurableTrace.cfg pass
              WALK core_durable_walk DATA CoreDurableTraceData SEED ${seed} STEPS 400)
 endforeach()
-core_tlc(core_tlc_durable_trace_faulty CoreDurableTrace CoreDurableTrace.cfg invariant PROPERTY Matches
-         WALK core_durable_walk DATA CoreDurableTraceData SEED 1 STEPS 400 FAULTY inplace)
+core_tlc(core_tlc_durable_trace_faulty CoreDurableTrace witnesses/WDurableTraceInplace.cfg invariant
+         PROPERTY WholeInMemory NODEADLOCK WALK core_durable_walk DATA CoreDurableTraceData SEED 1 STEPS 400
+         FAULTY inplace)
 
 # Process reap (CoreReap.tla).
 core_tlc(core_tlc_reap CoreReap CoreReap.cfg pass NODEADLOCK)
@@ -86,8 +87,8 @@ foreach(seed RANGE 1 ${NEXUS_CORE_TRACE_SEEDS})
     core_tlc(core_tlc_boot_trace_${seed} CoreBootTrace CoreBootTrace.cfg pass
              WALK core_boot_walk DATA CoreBootTraceData SEED ${seed} STEPS 300)
 endforeach()
-core_tlc(core_tlc_boot_trace_faulty CoreBootTrace CoreBootTrace.cfg invariant PROPERTY Matches
-         WALK core_boot_walk DATA CoreBootTraceData SEED 1 STEPS 1 FAULTY earlypromote)
+core_tlc(core_tlc_boot_trace_faulty CoreBootTrace witnesses/WBootTraceEarlypromote.cfg invariant PROPERTY FallbackGood
+         NODEADLOCK WALK core_boot_walk DATA CoreBootTraceData SEED 1 STEPS 1 FAULTY earlypromote)
 
 # Core record (CoreRecord.tla, layer 3).
 core_tlc(core_tlc_record CoreRecord CoreRecord.cfg pass NODEADLOCK)
@@ -190,8 +191,9 @@ foreach(seed RANGE 1 ${NEXUS_CORE_TRACE_SEEDS})
     core_tlc(core_tlc_interface_trace_${seed} CoreInterfaceTrace CoreInterfaceTrace.cfg pass
              WALK core_interface_walk DATA CoreInterfaceTraceData SEED ${seed} STEPS 300)
 endforeach()
-core_tlc(core_tlc_interface_trace_faulty CoreInterfaceTrace CoreInterfaceTrace.cfg invariant PROPERTY Matches
-         WALK core_interface_walk DATA CoreInterfaceTraceData SEED 1 STEPS 10 FAULTY rescueleak)
+core_tlc(core_tlc_interface_trace_faulty CoreInterfaceTrace witnesses/WInterfaceTraceRescueLeak.cfg invariant
+         PROPERTY RescueNeverDelivered NODEADLOCK WALK core_interface_walk DATA CoreInterfaceTraceData SEED 1
+         STEPS 10 FAULTY rescueleak)
 
 # Application supervisor (CoreSupervisor.tla, layer 7).
 core_tlc(core_tlc_supervisor CoreSupervisor CoreSupervisor.cfg pass)
@@ -222,8 +224,9 @@ foreach(seed RANGE 1 ${NEXUS_CORE_TRACE_SEEDS})
     core_tlc(core_tlc_supervisor_trace_${seed} CoreSupervisorTrace CoreSupervisorTrace.cfg pass
              WALK core_supervisor_walk DATA CoreSupervisorTraceData SEED ${seed} STEPS 250)
 endforeach()
-core_tlc(core_tlc_supervisor_trace_faulty CoreSupervisorTrace CoreSupervisorTrace.cfg invariant PROPERTY Matches
-         WALK core_supervisor_walk DATA CoreSupervisorTraceData SEED 1 STEPS 1 FAULTY earlygood)
+core_tlc(core_tlc_supervisor_trace_faulty CoreSupervisorTrace witnesses/WSupervisorTraceEarlygood.cfg invariant
+         PROPERTY LastGoodPromoted NODEADLOCK WALK core_supervisor_walk DATA CoreSupervisorTraceData SEED 1 STEPS 1
+         FAULTY earlygood)
 
 # Composed cross-layer system (CoreSystem.tla, Pillar 2: Boot + Record + Link + Held + Interface + Supervisor).
 core_tlc(core_tlc_system CoreSystem CoreSystem.cfg pass)
@@ -247,8 +250,9 @@ foreach(seed RANGE 1 ${NEXUS_CORE_TRACE_SEEDS})
     core_tlc(core_tlc_window_trace_${seed} WindowPresenterTrace WindowPresenterTrace.cfg pass NODEADLOCK
              WALK core_window_walk DATA WindowPresenterTraceData SEED ${seed} STEPS 250)
 endforeach()
-core_tlc(core_tlc_window_trace_faulty WindowPresenterTrace WindowPresenterTrace.cfg invariant PROPERTY Matches NODEADLOCK
-         WALK core_window_walk DATA WindowPresenterTraceData SEED 1 STEPS 10 FAULTY blankswap)
+core_tlc(core_tlc_window_trace_faulty WindowPresenterTrace witnesses/WWindowTraceBlankSwap.cfg invariant
+         PROPERTY NoBlankOnSwap NODEADLOCK WALK core_window_walk DATA WindowPresenterTraceData SEED 1 STEPS 10
+         FAULTY blankswap)
 
 # Rescue view (RescueView.tla, layer 9).
 core_tlc(core_tlc_rescue RescueView RescueView.cfg pass)

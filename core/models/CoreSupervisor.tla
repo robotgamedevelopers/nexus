@@ -400,8 +400,9 @@ FrameSwitch ==
     /\ phase' = "probation"
     /\ lastGood' = IF Mode = "earlygood" THEN cand ELSE lastGood
     /\ goodRing' = IF Mode = "earlygood" THEN PushRing(goodRing, cand) ELSE goodRing
+    /\ probation' = IF Mode = "earlygood" THEN 0 ELSE probation
     /\ UNCHANGED <<
-        placedMem, placedDisk, placedSigned, promoted, probation, shun, failed, cand, candCompat,
+        placedMem, placedDisk, placedSigned, promoted, shun, failed, cand, candCompat,
         candHello, candSelfCheck, candReady, candHasSurface, candAlive, liveCands,
         candHbOk, probReady, lgAlive, lgReadyToPresent, lgCrashes, swapFromRunning, connUp, heldAlive,
         diskFull, ballast, enospcBricked, skippedRing, rescueBuild, recordUnreadable, clobberedUnreadable, crashes, daemon, marked, shell
