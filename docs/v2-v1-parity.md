@@ -21,8 +21,9 @@ is the `before-login` (`bl-*`/`t-bl-*`) area, and merge work is `v2-merge-*`. Tw
 aliases were missing and `\le` corrupted `\leq`) — fixed on branch `aurora/inline-math-1206`, PR #2066; the v1.0.59 store `at_ms` stamp
 (`aa0bcece4`, inside #1209; an earlier draft cited a wrong hash, `ca152a164`, which does not exist) has no named row — UNVERIFIED. v1.0.65 to v1.0.73 are mapped in the appendix only.
 
-Totals: 53 rows. 31 are already covered in v2 code. 21 are on the roadmap: 20 under nine new `v2` tasks, and one
-(row 37) is the post-v2 fleet roadmap carried over from `main`. 1 (row 21) is test infrastructure with no behaviour.
+Totals: 53 rows. 30 are covered in v2 code outright; row 25 is split (spark covered, wonder effort on the
+roadmap), so 22 rows have a roadmap half: 21 under ten new `t-v2-*` tasks, and one (row 37) is the post-v2 fleet
+roadmap carried over from `main`. 1 (row 21) is test infrastructure with no behaviour.
 No row is spec only: every behaviour is either in v2 code or has a task.
 
 | # | v1 release, PR, commit | Fix or behaviour change | Spec | v2 code, or roadmap task |
@@ -62,7 +63,7 @@ No row is spec only: every behaviour is either in v2 code or has a task.
 | 33 | v1.0.44, #1126, `453d6804`, `3255fe7d` | Credits book applied on cold start, after `/clear` and on swap adoption | UI R261; Layers A2/A10 | Covered: `app/drivers/sessions.cpp` (`apply_credits_book_if_idle`) |
 | 34 | v1.0.44, #1126, `3255fe7d` | Parked Antigravity host keeps idle children's role, model and effort | UI R260; Layers A8 | Covered: `app/drivers/adapters.cpp` (`park_antigravity_turn`) |
 | 35 | v1.0.45, #1129, `c5d97f19` | `nexus_ssh` private run: one named vault secret to an approved fleet process; output discarded | Layers A3/A7 | Roadmap `t-v2-fleet-vault-job` |
-| 36 | v1.0.45, #1129, `777f0431`, `8302ee76` | Any registered fleet member may be chosen per job, in v1 and v2 | Layers A3/A7 | Roadmap `t-v2-fleet-vault-job`; note on `t-fn-remote-exec` |
+| 36 | v1.0.45, #1129, `777f0431`, `8302ee76` | Any registered fleet member may be chosen per job, in v1 and v2 | Layers A3/A7 | Roadmap `t-v2-fleet-vault-job` (with a related note on the v1-area `t-fn-remote-exec`, not a milestone-`v2` carrier) |
 | 37 | v1.0.45, #1129, `106222c1`, `b6767fc5`, `bcd0d57f`, `b40bd321`, `16566f68` | Post-v2 fleet resource model and Sprint v3 plan (roadmap only) | roadmap | Roadmap `post-v2-fleet` (ported) |
 | 38 | v1.0.46, #1130, `c54443d1`, `a7842d5d` | Antigravity "Your AI credits balance is too low to continue." is the red account bubble | UI 2.9, R264; Layers A8 | Roadmap `t-v2-provider-notices` |
 | 39 | v1.0.47, #1131, `754a0274`, `2cec4c79` | One delivery notice before reply text that arrives while the person's newer message is unconfirmed; `beforePrompt` | UI 2.9, R265; Layers A8 | Roadmap `t-v2-turn-boundary-order` |
@@ -91,8 +92,8 @@ Verdicts: VERIFIED (source evidence found), MISSING (no v2 code and no roadmap t
 
 ### Rows 1 to 53 (v1.0.36 to v1.0.52)
 
-All 53 rows re-verified: every named file and symbol exists, every roadmap task id exists. Totals hold:
-31 covered in v2 code, 21 on the roadmap, 1 (row 21) test-only. One substantive drift: row 25 says Muse
+All 53 rows re-verified: every named file and symbol exists, every roadmap task id exists. Totals hold with the row-25 split counted on both sides:
+30 covered outright, 22 with a roadmap half, 1 (row 21) test-only. One substantive drift: row 25 says Muse
 `wonder` defaults to high; v1 #1217 changed it to medium (recorded in `t-v2-muse-fixes`), but v2 code at this
 checkout still says high (`app/drivers/adapters.cpp`, muse-wonder-1.0 line). Thin-evidence row 22 only (settling test: drive a session Out, then feed a 100% quota with fallback and assert the Out clears and the CreditsBook is cleared):
 named files/symbols exist but the exact behaviour wording has no literal source hit — counted VERIFIED on the
