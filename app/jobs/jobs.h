@@ -7,6 +7,7 @@
 #include <array>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <set>
 #include <string>
 #include <string_view>
@@ -48,7 +49,17 @@ class CapabilityChecker {
 public:
     virtual ~CapabilityChecker() = default;
     [[nodiscard]] virtual bool granted(const std::string& principal, const std::string& capability) const = 0;
+    // The change that grants it, for the refusal's way out (v1 tools/capabilities WayOut's "how").
+    [[nodiscard]] virtual std::string grant_how(const std::string& principal, const std::string& capability) const {
+        return "adding the line \"" + (principal.empty() ? std::string("<your AI name>") : principal) + " " +
+               capability + "\" to the server's grants";
+    }
 };
+
+// The one line an AI is given for a capability it does not hold (v1 tools/capabilities Refusal and WayOut, the words
+// of tests/policy/refusal_cases.json): which capability, who grants it, the change that grants it, how to ask.
+std::string capability_refusal(const CapabilityChecker* caps, const std::string& principal,
+                               const std::string& capability);
 
 // ---- Unified Append-Only Audit Log ----
 
@@ -616,6 +627,13 @@ public:
                                   int& out_available, bool* out_held_by_owner = nullptr) noexcept;
     int capacity() const { return capacity_; }
     std::vector<ReserveLease> active_leases();
+    // Lease tokens are 16 bytes from the OS CSPRNG (v1 tools/reserve: crypto/rand), never derived from the clock or
+    // a counter (state.md L6). Tests may inject the source; a source that fails refuses the acquire (PR #1354).
+    using TokenRng = std::function<bool(std::uint8_t* out, std::size_t count)>;
+    void set_token_rng(TokenRng rng) {
+        std::lock_guard<std::mutex> lock(mu_);
+        token_rng_ = std::move(rng);
+    }
 
 private:
     Clock& clock_;
@@ -623,14 +641,21 @@ private:
     MemoryReserveStore fallback_store_;
     ReserveStore* store_;
     CapabilityChecker* caps_;
+    TokenRng token_rng_;
     int capacity_ = 1;
-    std::uint64_t token_seq_ = 0;
     std::vector<ReserveLease> leases_;
+    // Every public call holds it: nexus_reserve run waits for its slot and renews its lease from the thread that
+    // runs the call, beside the engine's own calls (v1 serialised them with flock on the ledger directory).
+    std::mutex mu_;
 
+    Status execute_locked(const ReserveRequest& request, ReserveReply& reply);
+    // Saves the ledger the call would leave and only then makes it the pool's: a store write that fails leaves
+    // memory as it was, so memory and disk never diverge (state.md M11).
+    Status commit(int capacity, std::vector<ReserveLease> leases);
     void expire_leases(std::int64_t now);
     int used_slots() const;
     int free_slots() const;
-    std::string next_token();
+    Status next_token(std::string& out_token);
 };
 
 // ---- Safe Housekeeping (housekeep-run, SEC-06 O_NOFOLLOW, BUG-10 PID+start-time, mdworker) ----

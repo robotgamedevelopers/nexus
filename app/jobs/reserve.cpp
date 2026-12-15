@@ -18,6 +18,21 @@ int lease_taken(const ReserveLease& l, int capacity) {
 
 }  // namespace
 
+std::string capability_refusal(const CapabilityChecker* caps, const std::string& principal,
+                               const std::string& capability) {
+    const std::string who = principal.empty() ? "this AI" : principal;
+    std::string how;
+    if (caps != nullptr) {
+        how = caps->grant_how(principal, capability);
+    } else {
+        how = "adding the line \"" + (principal.empty() ? std::string("<your AI name>") : principal) + " " +
+              capability + "\" to the server's grants";
+    }
+    return "requires the " + capability + " capability, which " + who + " does not hold; the person, or the AI " +
+           "marked admin in ais.json, grants it by " + how + "; ask for it with nexus_bus_send to the admin AI, or " +
+           "ask the person in your tab, naming " + capability + " and what you need it for";
+}
+
 Status MemoryReserveStore::load(int& capacity, std::vector<ReserveLease>& leases) {
     capacity = capacity_;
     leases = leases_;
@@ -64,6 +79,7 @@ ReservePool::ReservePool(Clock& clock, AuditLog& audit, ReserveStore* store, Cap
 }
 
 Status ReservePool::load() {
+    std::lock_guard<std::mutex> lock(mu_);
     Status s = store_->load(capacity_, leases_);
     if (leases_.capacity() < 64) leases_.reserve(64);
     return s;
@@ -86,26 +102,44 @@ int ReservePool::free_slots() const {
     return capacity_ >= used ? capacity_ - used : 0;
 }
 
-std::string ReservePool::next_token() {
-    ++token_seq_;
-    std::uint64_t h = 14695981039346656037ull;
-    const std::uint64_t vals[] = {static_cast<std::uint64_t>(clock_.now_seconds()), token_seq_};
-    for (std::uint64_t v : vals) {
-        for (int b = 0; b < 8; ++b) h = (h ^ ((v >> (b * 8)) & 0xffu)) * 1099511628211ull;
+Status ReservePool::next_token(std::string& out_token) {
+    std::uint8_t raw[16]{};
+    if (token_rng_) {
+        if (!token_rng_(raw, sizeof raw)) return Status{Code::os, 0, "reserve: token RNG failed"};
+    } else {
+        Status rs = core::platform::random_bytes(raw, sizeof raw);
+        if (!rs.ok()) {
+            return Status{rs.code == Code::ok ? Code::os : rs.code, rs.os_error,
+                          "reserve: CSPRNG failed minting lease token"};
+        }
     }
-    char buf[33];
-    std::snprintf(buf, sizeof buf, "%016llx%016llx", static_cast<unsigned long long>(h),
-                  static_cast<unsigned long long>(token_seq_));
-    return buf;
+    static constexpr char kHex[] = "0123456789abcdef";
+    out_token.clear();
+    out_token.reserve(32);
+    for (std::uint8_t b : raw) {
+        out_token.push_back(kHex[(b >> 4) & 0x0fu]);
+        out_token.push_back(kHex[b & 0x0fu]);
+    }
+    return Status{};
+}
+
+Status ReservePool::commit(int capacity, std::vector<ReserveLease> leases) {
+    Status ss = store_->save(capacity, leases);
+    if (!ss.ok()) return ss;
+    capacity_ = capacity;
+    leases_ = std::move(leases);
+    return Status{};
 }
 
 std::vector<ReserveLease> ReservePool::active_leases() {
+    std::lock_guard<std::mutex> lock(mu_);
     expire_leases(clock_.now_seconds());
     return leases_;
 }
 
 bool ReservePool::check_slot(std::string_view owner, int want_slots, bool exclusive,
                              int& out_available, bool* out_held_by_owner) noexcept {
+    std::lock_guard<std::mutex> lock(mu_);
     expire_leases(clock_.now_seconds());
     out_available = free_slots();
     if (out_held_by_owner != nullptr) *out_held_by_owner = false;
@@ -125,8 +159,30 @@ bool ReservePool::check_slot(std::string_view owner, int want_slots, bool exclus
 }
 
 Status ReservePool::execute(const ReserveRequest& req, ReserveReply& reply) {
+    std::lock_guard<std::mutex> lock(mu_);
+    return execute_locked(req, reply);
+}
+
+Status ReservePool::execute_locked(const ReserveRequest& in, ReserveReply& reply) {
     reset_reply_reusing_cap(reply, kPoolName);
-    if (req.owner.empty() && req.action != "set") {
+    // set is judged first, its grant and then its capacity, and then answers as status does with the new capacity,
+    // the caller's own lease included (v1 operate: set becomes status).
+    ReserveRequest req = in;
+    const bool set = in.action == "set";
+    int set_capacity = capacity_;
+    if (set) {
+        if (caps_ == nullptr || in.principal.empty() || !caps_->granted(in.principal, "reserve.set")) {
+            (void)audit_.record(AuditKind::capability_refused, in.principal, "reserve.set", "refused");
+            return Status{Code::invalid, 0, "reserve: " + capability_refusal(caps_, in.principal, "reserve.set")};
+        }
+        if (!in.has_slots || in.slots < 1 || in.slots > kMaxReserveCapacity) {
+            return Status{Code::invalid, 0, "reserve: slots must be between 1 and 1024"};
+        }
+        set_capacity = in.slots;
+        req.action = "status";
+        req.has_slots = false;
+    }
+    if (req.owner.empty() && !set && req.action != "status") {
         return Status{Code::invalid, 0, "reserve: owner is required"};
     }
     const int minutes = req.has_minutes ? req.minutes : 15;
@@ -143,50 +199,48 @@ Status ReservePool::execute(const ReserveRequest& req, ReserveReply& reply) {
     if (needs_lease != !req.lease.empty()) {
         return Status{Code::invalid, 0, "reserve: supply the lease only for renew or release"};
     }
+    if (req.has_slots && req.action != "acquire") {
+        return Status{Code::invalid, 0, "reserve: slots applies to set, acquire or run"};
+    }
 
     const std::int64_t now = clock_.now_seconds();
     expire_leases(now);
 
-    if (req.action == "set") {
-        if (caps_ == nullptr || req.principal.empty() || !caps_->granted(req.principal, "reserve.set")) {
-            (void)audit_.record(AuditKind::capability_refused, req.principal, "reserve.set", "refused");
-            return Status{Code::invalid, 0, "reserve set: reserve.set capability required"};
-        }
-        if (!req.has_slots || req.slots < 1 || req.slots > kMaxReserveCapacity) {
-            return Status{Code::invalid, 0, "reserve set: capacity must be between 1 and 1024"};
-        }
-        capacity_ = req.slots;
-        Status ss = store_->save(capacity_, leases_);
-        if (!ss.ok()) return ss;
-        reply.state = "configured";
-        reply.capacity = capacity_;
-        reply.available = free_slots();
-        return audit_.record(AuditKind::reserve_set, req.principal, "pool", "ok",
-                             "capacity=" + std::to_string(capacity_));
+    bool configured = false;
+    if (set) {
+        if (Status ss = commit(set_capacity, leases_); !ss.ok()) return ss;
+        Status as = audit_.record(AuditKind::reserve_set, req.principal, "pool", "ok",
+                                  "capacity=" + std::to_string(capacity_));
+        if (!as.ok()) return as;
+        configured = true;
     }
 
     int want = 1;
     if (req.has_slots) {
-        if (req.action != "acquire") return Status{Code::invalid, 0, "reserve: slots applies only to acquire or set"};
         if (req.has_exclusive && req.exclusive) {
             return Status{Code::invalid, 0, "reserve: exclusive takes every slot; give slots or exclusive, not both"};
         }
         want = req.slots;
         if (want < 1 || want > capacity_) {
-            return Status{Code::invalid, 0, "reserve: slots must be between 1 and pool capacity"};
+            return Status{Code::invalid, 0,
+                          "reserve: slots is the number of slots to take, 1 to this host's capacity, " +
+                              std::to_string(capacity_) + "; " + std::to_string(want) + " asked"};
         }
     }
 
     reply.capacity = capacity_;
     reply.available = free_slots();
 
-    ReserveLease* mine = nullptr;
-    for (ReserveLease& l : leases_) {
-        if (l.owner == req.owner) { mine = &l; break; }
+    const ReserveLease* mine = nullptr;
+    std::size_t mine_at = 0;
+    if (!req.owner.empty()) {
+        for (std::size_t i = 0; i < leases_.size(); ++i) {
+            if (leases_[i].owner == req.owner) { mine = &leases_[i]; mine_at = i; break; }
+        }
     }
 
-    if (req.action == "status") {
-        reply.state.assign("status");
+    if (req.action == "status" || configured) {
+        reply.state.assign(configured ? "configured" : "status");
         if (mine != nullptr) { reply.has_lease = true; copy_lease_reusing_cap(reply.your_lease, *mine); }
         return Status{};
     }
@@ -197,8 +251,6 @@ Status ReservePool::execute(const ReserveRequest& req, ReserveReply& reply) {
             if (req.job || mine->job) {
                 reply.state = "busy";
                 reply.exit_code_hint = kReserveNoSlotExit;
-                reply.has_lease = true;
-                reply.your_lease = *mine;
                 (void)audit_.record(AuditKind::reserve_busy, req.owner, "pool", "busy");
                 return Status{};
             }
@@ -222,7 +274,7 @@ Status ReservePool::execute(const ReserveRequest& req, ReserveReply& reply) {
         }
         ReserveLease created;
         created.owner = req.owner;
-        created.token = next_token();
+        if (Status ts = next_token(created.token); !ts.ok()) return ts;
         const std::int64_t ttl = static_cast<std::int64_t>(minutes) * 60;
         if (now > std::numeric_limits<std::int64_t>::max() - ttl) {
             return Status{Code::invalid, 0, "reserve: timestamp overflow"};
@@ -231,20 +283,20 @@ Status ReservePool::execute(const ReserveRequest& req, ReserveReply& reply) {
         created.exclusive = want_excl;
         created.slots = want_excl ? capacity_ : want;
         created.job = req.job;
-        leases_.push_back(created);
-        Status ss = store_->save(capacity_, leases_);
-        if (!ss.ok()) return ss;
+        std::vector<ReserveLease> next = leases_;
+        next.push_back(created);
+        if (Status ss = commit(capacity_, std::move(next)); !ss.ok()) return ss;
         reply.state = "held";
         reply.available = free_slots();
         reply.has_lease = true;
         reply.your_lease = created;
-        return audit_.record(AuditKind::reserve_acquire, req.owner, created.token, "ok",
+        return audit_.record(AuditKind::reserve_acquire, req.owner, "lease", "ok",
                              "slots=" + std::to_string(created.slots));
     }
 
     if (req.action == "renew" || req.action == "release") {
         if (mine != nullptr && mine->job && !req.job) {
-            return Status{Code::invalid, 0, "reserve: a running job owns this lease"};
+            return Status{Code::invalid, 0, "reserve: the command owns this lease"};
         }
         if (mine == nullptr) {
             if (req.action == "release") {
@@ -254,31 +306,27 @@ Status ReservePool::execute(const ReserveRequest& req, ReserveReply& reply) {
             return Status{Code::not_found, 0, "reserve: no active reservation to renew"};
         }
         if (mine->token != req.lease) {
-            return Status{Code::invalid, 0, "reserve: lease token does not match the active reservation"};
+            return Status{Code::invalid, 0, "reserve: the lease does not match the active reservation"};
         }
+        std::vector<ReserveLease> next = leases_;
         if (req.action == "release") {
-            const std::string tok = mine->token;
-            leases_.erase(std::remove_if(leases_.begin(), leases_.end(),
-                                         [&](const ReserveLease& l) { return l.owner == req.owner; }),
-                          leases_.end());
-            Status ss = store_->save(capacity_, leases_);
-            if (!ss.ok()) return ss;
+            next.erase(next.begin() + static_cast<std::ptrdiff_t>(mine_at));
+            if (Status ss = commit(capacity_, std::move(next)); !ss.ok()) return ss;
             reply.state = "released";
             reply.available = free_slots();
-            return audit_.record(AuditKind::reserve_release, req.owner, tok, "ok");
+            return audit_.record(AuditKind::reserve_release, req.owner, "lease", "ok");
         }
         const std::int64_t ttl = static_cast<std::int64_t>(minutes) * 60;
         if (now > std::numeric_limits<std::int64_t>::max() - ttl) {
             return Status{Code::invalid, 0, "reserve: timestamp overflow"};
         }
-        mine->expires_unix = now + ttl;
-        ReserveLease updated = *mine;
-        Status ss = store_->save(capacity_, leases_);
-        if (!ss.ok()) return ss;
+        next[mine_at].expires_unix = now + ttl;
+        const ReserveLease updated = next[mine_at];
+        if (Status ss = commit(capacity_, std::move(next)); !ss.ok()) return ss;
         reply.state = "held";
         reply.has_lease = true;
         reply.your_lease = updated;
-        return audit_.record(AuditKind::reserve_renew, req.owner, updated.token, "ok");
+        return audit_.record(AuditKind::reserve_renew, req.owner, "lease", "ok");
     }
 
     return Status{Code::invalid, 0, "reserve: unknown reservation action"};

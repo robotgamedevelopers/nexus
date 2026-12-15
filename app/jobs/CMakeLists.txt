@@ -36,6 +36,8 @@ add_library(nexus_app_jobs STATIC
     timers.cpp
     ledger.cpp
     reserve.cpp
+    reserve_tool.h
+    reserve_tool.cpp
     housekeep.cpp
 )
 target_include_directories(nexus_app_jobs PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/..")
@@ -68,6 +70,27 @@ if(NEXUS_APP_JOBS_TESTS OR NEXUS_APP_JOBS_MODELS)
     add_test(NAME app_jobs_drain_unit_test COMMAND app_jobs_drain_unit_test
              WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/run/app_jobs_drain_unit_test")
     set_tests_properties(app_jobs_drain_unit_test PROPERTIES LABELS unit TIMEOUT 30)
+
+    # nexus_reserve parity with v1: the tool over the pool and a scripted job host (no processes, no sleeps).
+    add_executable(app_jobs_reserve_tool_test tests/reserve_tool_test.cpp)
+    target_link_libraries(app_jobs_reserve_tool_test PRIVATE nexus_app_jobs)
+    target_include_directories(app_jobs_reserve_tool_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../../core/tests")
+    target_compile_options(app_jobs_reserve_tool_test PRIVATE ${jobs_warnings})
+    add_test(NAME app_jobs_reserve_tool_test COMMAND app_jobs_reserve_tool_test)
+    set_tests_properties(app_jobs_reserve_tool_test PROPERTIES LABELS unit TIMEOUT 30)
+    add_test(NAME app_jobs_reserve_tool_process_test COMMAND app_jobs_reserve_tool_test --process)
+    set_tests_properties(app_jobs_reserve_tool_process_test PROPERTIES LABELS functional TIMEOUT 60)
+
+    # v1's own answers (the v1-parity fixture, rowan/v2w-fix-reserve) replayed against the port, once the fixture is
+    # in the tree.
+    add_executable(app_jobs_reserve_fixture_test tests/reserve_fixture_test.cpp)
+    target_link_libraries(app_jobs_reserve_fixture_test PRIVATE nexus_app_jobs)
+    target_compile_options(app_jobs_reserve_fixture_test PRIVATE ${jobs_warnings})
+    set(reserve_fixture "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/fixtures/v1-parity/reserve/cases.json")
+    if(EXISTS "${reserve_fixture}")
+        add_test(NAME app_jobs_reserve_fixture_test COMMAND app_jobs_reserve_fixture_test "${reserve_fixture}")
+        set_tests_properties(app_jobs_reserve_fixture_test PROPERTIES LABELS "unit;v1-parity" TIMEOUT 30)
+    endif()
 
     add_executable(app_jobs_walk tests/jobs_walk.cpp)
     target_link_libraries(app_jobs_walk PRIVATE nexus_app_jobs)
