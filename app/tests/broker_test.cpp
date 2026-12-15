@@ -1128,8 +1128,8 @@ void test_spot5_host_nova_bridge_real_mock_executables() {
     CHECK(!is_err && cairn_out.find("BIN=nova-cairn AI=emma LEAK= ARGS=memory search --as emma slice2") != std::string::npos);
 
     const std::string reg_out = extract_text(
-        call_tool_json(srv, emma, id++, "nexus_registry", R"({"action":"machine list"})"), is_err);
-    CHECK(!is_err && reg_out.find("BIN=nova-config AI=emma LEAK= ARGS=machine list --as emma") != std::string::npos);
+        call_tool_json(srv, emma, id++, "nexus_registry", R"({"args":["machine","list"]})"), is_err);
+    CHECK(!is_err && reg_out.find("BIN=nova-config AI=emma LEAK= ARGS=machine list\n") != std::string::npos);
 
     const std::string fleet_out = extract_text(
         call_tool_json(srv, emma, id++, "nexus_fleet", R"({"action":"health"})"), is_err);
