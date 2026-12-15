@@ -5347,6 +5347,39 @@ void test_no_credential_sign_in_hold_clears_and_resumes() {
 }
 
 
+
+#if !defined(_WIN32)
+void test_drivers_anti_fifo_memory_and_muse_session() {
+    namespace fs_std = std::filesystem;
+    TempDir td("anti-fifo");
+    const fs_std::path& base = td.path;
+    std::error_code ec;
+
+    // 1. FIFO at AI-writable MEMORY.md -> read_memory_markdown must refuse immediately without hanging!
+    const fs_std::path srv_home = base / "server_home";
+    const fs_std::path mem_dir = srv_home / "ais" / "alice" / "memory";
+    fs_std::create_directories(mem_dir, ec);
+    CHECK(::mkfifo((mem_dir / "MEMORY.md").c_str(), 0600) == 0);
+    std::string content;
+    Status ms = read_memory_markdown(mem_dir.string(), srv_home.string(), {}, content);
+    CHECK(!ms.is_ok());
+    CHECK(content.empty());
+
+    // 2. FIFO at Muse .session.lock and session.jsonl -> settle_muse_session_subagents must not hang!
+    const fs_std::path mhome = base / "muse_home";
+    const fs_std::path sdir = mhome / ".local" / "share" / "muse" / "sessions" / "2026" / "12" / "12" / "sid-fifo-1";
+    fs_std::create_directories(sdir, ec);
+    CHECK(::mkfifo((sdir / ".session.lock").c_str(), 0600) == 0);
+    CHECK(settle_muse_session_subagents(mhome.string(), "sid-fifo-1").empty());
+
+    fs_std::remove(sdir / ".session.lock", ec);
+    CHECK(::mkfifo((sdir / "session.jsonl").c_str(), 0600) == 0);
+    CHECK(settle_muse_session_subagents(mhome.string(), "sid-fifo-1").empty());
+
+    std::printf("  PASS test_drivers_anti_fifo_memory_and_muse_session\n");
+}
+#endif
+
 int main(int argc, char** argv) {
     bool run_unit = true;
     bool run_func = true;
@@ -5416,6 +5449,7 @@ int main(int argc, char** argv) {
         test_posix_host_oversized_stdout_line_recovery();
 #if !defined(_WIN32)
         test_posix_spawn_no_execvp_env_leak();
+        test_drivers_anti_fifo_memory_and_muse_session();
 #endif
     }
 

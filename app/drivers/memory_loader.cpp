@@ -424,7 +424,7 @@ Status read_memory_markdown(std::string_view memory_dir, std::string_view server
         if (errno == ENOENT) return Status::ok();
         return Status::failed("cannot open AI memory directory " + dir_str + ": errno " + std::to_string(errno));
     }
-    const int mfd = ::openat(dfd, "MEMORY.md", O_RDONLY | O_NOFOLLOW);
+    const int mfd = ::openat(dfd, "MEMORY.md", O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
     ::close(dfd);
     if (mfd < 0) {
         if (errno == ENOENT) return Status::ok();
