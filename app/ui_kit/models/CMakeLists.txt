@@ -49,9 +49,19 @@ foreach(seed IN ITEMS 1 2 3)
         WALK nexus_ui_kit_walk DATA GameUiSurfaceTraceData SEED ${seed} STEPS 30)
 endforeach()
 
-add_ui_kit_tlc_test(ui_kit_trace_faulty_broken_drops_last_good GameUiSurfaceTrace GameUiSurfaceTrace.cfg invariant
-    PROPERTY Matches NODEADLOCK ON
+add_ui_kit_tlc_test(ui_kit_trace_faulty_broken_drops_last_good GameUiSurfaceTrace
+    witnesses/WGameUiTraceBrokenDropsLastGood.cfg invariant
+    PROPERTY LastGoodPreserved NODEADLOCK ON
     WALK nexus_ui_kit_walk DATA GameUiSurfaceTraceData SEED 1 STEPS 10 FAULTY broken_drops_last_good)
-add_ui_kit_tlc_test(ui_kit_trace_faulty_unwatched_wake GameUiSurfaceTrace GameUiSurfaceTrace.cfg invariant
-    PROPERTY Matches NODEADLOCK ON
+add_ui_kit_tlc_test(ui_kit_trace_faulty_unwatched_wake GameUiSurfaceTrace
+    witnesses/WGameUiTraceUnwatchedWake.cfg invariant
+    PROPERTY UnwatchedMutationNoEval NODEADLOCK ON
     WALK nexus_ui_kit_walk DATA GameUiSurfaceTraceData SEED 2 STEPS 10 FAULTY unwatched_wake)
+add_ui_kit_tlc_test(ui_kit_trace_faulty_reload_loses_draft GameUiSurfaceTrace
+    witnesses/WGameUiTraceReloadLosesDraft.cfg invariant
+    PROPERTY DraftPreservedAcrossReload NODEADLOCK ON
+    WALK nexus_ui_kit_walk DATA GameUiSurfaceTraceData SEED 1 STEPS 10 FAULTY reload_loses_draft)
+add_ui_kit_tlc_test(ui_kit_trace_faulty_locked_rule_bypass GameUiSurfaceTrace
+    witnesses/WGameUiTraceLockedRuleBypass.cfg invariant
+    PROPERTY LockedRulesAlwaysIntact NODEADLOCK ON
+    WALK nexus_ui_kit_walk DATA GameUiSurfaceTraceData SEED 2 STEPS 10 FAULTY locked_rule_bypass)

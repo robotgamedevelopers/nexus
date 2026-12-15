@@ -160,7 +160,7 @@ UnwatchedWrite ==
 
 WatchedWrite ==
     /\ hasLastGood
-    /\ watchedDirty' = TRUE
+    /\ watchedDirty' = IF bannerActive THEN watchedDirty ELSE TRUE
     /\ lastUnwatchedWoke' = FALSE
     /\ lastOp' = "watched_write"
     /\ UNCHANGED <<hasLastGood, lastGoodRev, bannerActive, bannerHasFix, draftRev,
