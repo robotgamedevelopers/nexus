@@ -16,6 +16,51 @@
 #include <string>
 #include <thread>
 #include <vector>
+#include <chrono>
+#include <cstdint>
+#include <cstdlib>
+#if defined(_WIN32)
+#include <process.h>
+#else
+#include <unistd.h>
+#endif
+
+namespace {
+struct ScopedUniqueTempDir {
+    std::filesystem::path path;
+    explicit ScopedUniqueTempDir(const char* prefix) {
+        std::error_code ec;
+        const std::filesystem::path base = std::filesystem::temp_directory_path(ec);
+#if !defined(_WIN32)
+        std::string tmpl = (base / (std::string(prefix) + "-XXXXXX")).string();
+        if (char* created = ::mkdtemp(tmpl.data())) {
+            path = created;
+            return;
+        }
+#endif
+        static std::atomic<std::uint64_t> seq{0};
+        const auto now = static_cast<std::uint64_t>(
+            std::chrono::steady_clock::now().time_since_epoch().count());
+#if defined(_WIN32)
+        const auto pid = static_cast<std::uint64_t>(::_getpid());
+#else
+        const auto pid = static_cast<std::uint64_t>(::getpid());
+#endif
+        path = base / (std::string(prefix) + "-" + std::to_string(pid) + "-" +
+                       std::to_string(now) + "-" + std::to_string(++seq));
+        std::filesystem::create_directories(path, ec);
+    }
+    ~ScopedUniqueTempDir() {
+        if (!path.empty()) {
+            std::error_code ec;
+            std::filesystem::remove_all(path, ec);
+        }
+    }
+    ScopedUniqueTempDir(const ScopedUniqueTempDir&) = delete;
+    ScopedUniqueTempDir& operator=(const ScopedUniqueTempDir&) = delete;
+};
+}  // namespace
+
 
 #if !defined(_WIN32)
 #include <sys/stat.h>
@@ -1062,8 +1107,9 @@ void test_a3_vault_crash_atomicity_hrp_aad_lease_gen_and_missing_seat() {
 void test_c13_first_boot_seat_crash_recovery() {
     namespace fs_std = std::filesystem;
     std::error_code ec;
-    const fs_std::path root = fs_std::temp_directory_path() / "nexus-vault-c13-first-boot-crash";
-    fs_std::remove_all(root, ec);
+    const ScopedUniqueTempDir tmp_guard("nexus-vault-c13-first-boot-crash");
+    const fs_std::path root = tmp_guard.path / "vault";
+    (void)ec;
 
     // (a) Crash before keys/server.nxkey is written: registry.nvmeta MUST NOT exist yet on disk!
     {
@@ -1121,8 +1167,9 @@ void test_c13_first_boot_seat_crash_recovery() {
 void test_h15_rekey_mint_intent_crash_preserves_secrets() {
     phase("security.md H15: failed rekey/mint intent never loses later secrets on restart");
     std::error_code ec;
-    const fs_std::path root = fs_std::temp_directory_path() / "nexus_vault_test_h15_intent";
-    fs_std::remove_all(root, ec);
+    const ScopedUniqueTempDir tmp_guard("nexus_vault_test_h15_intent");
+    const fs_std::path root = tmp_guard.path / "vault";
+    (void)ec;
 
     PqIdentity id, new_id;
     CHECK_OK(generate_pq_identity(new_id));
