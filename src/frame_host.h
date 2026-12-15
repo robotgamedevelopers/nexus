@@ -468,9 +468,9 @@ struct FrameHost {
     // The window's own account state for `session`, for the trace walk (tests/window/window_login_walk.cpp,
     // models/WindowLogin.tla): its pending sign-in (account, the account it switches from, "-" for none, its claim's
     // action and the flow it reopened), each account's claim (its flow and action), the accounts the tab claimed, and
-    // the action number of the switch it waits for.
+    // the switch it waits for and the deliberate choice it watches for an enrollment refusal.
     struct LoginTrace {
-        std::string account, from = "-";
+        std::string account, from = "-", picked;
         std::uint64_t action = 0, flow = 0, selection = 0;
         std::map<std::string, std::pair<std::uint64_t, std::uint64_t>> claims;
         std::vector<std::string> owned;
@@ -483,7 +483,7 @@ private:
     // Actions the link lost before the server acknowledged them (LinkState::cut): a message among them goes back to its
     // tab as a pending message, and the problem line says what happened. Never silent.
     void showCut(const std::vector<std::uint64_t>& cut);
-    // A press, followed until it is a tap (released within kTapSlop of where it went down) or not (View::tapEndsEditing).
+    // A press, followed until it is a tap (released within ui_scroll.touch_slop of where it went down) or not (View::tapEndsEditing).
     void watchTap(const PrAppEvent& e);
     bool tapping_ = false;
     PrVec2 tapDown_{};
