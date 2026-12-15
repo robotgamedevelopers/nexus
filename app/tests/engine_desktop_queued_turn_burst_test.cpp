@@ -38,6 +38,12 @@ constexpr char kAnswer2[] = "Answer 2: second turn done.";
 constexpr char kPrompt3[] = "Prompt 3: third in FIFO queue.";
 constexpr char kAnswer3[] = "Answer 3: third turn done.";
 
+bool is_visible_stream_prefix(std::string_view shown, std::string_view expected_prefix) {
+    if (shown.empty() || shown.size() > expected_prefix.size()) return false;
+    if (expected_prefix.size() > 4 && shown.size() + 4 < expected_prefix.size()) return false;
+    return expected_prefix.compare(0, shown.size(), shown) == 0;
+}
+
 void require(bool ok, const char* message) {
     if (!ok) throw std::runtime_error(message);
 }
@@ -343,7 +349,7 @@ void test_queued_turn_burst_and_midturn_notice(const char* repo_root) {
         require(desktop.pump_until([&] {
                     const auto* st = desktop.transcript(alpha_id);
                     const auto* drv = server.drivers().session(alpha_sid);
-                    return drv && drv->open_turn == 1 && st && !st->streaming_text().empty();
+                    return drv && drv->open_turn == 1 && st && is_visible_stream_prefix(st->streaming_text(), kPart1);
                 }),
                 "turn 1 opened and displayed partial streaming text");
         require(sent_order == std::vector<int>({1}), "only prompt 1 dispatched initially");
