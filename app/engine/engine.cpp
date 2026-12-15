@@ -2903,7 +2903,7 @@ Status UnifiedWindowEngine::render_surface_rgba(
     const std::string& surface_module,
     const std::string& surface_fn,
     const std::string& ctx_json,
-    std::uint64_t /*frame_seq*/,
+    std::uint64_t frame_seq,
     std::uint32_t width_px,
     std::uint32_t height_px,
     std::vector<std::uint8_t>& out_rgba,
@@ -2916,7 +2916,9 @@ Status UnifiedWindowEngine::render_surface_rgba(
         width_points,
         height_points);
 
-    const auto animation = animation_clock_.sample();
+    const auto animation = cfg_.frame_time_override
+        ? animation_clock_.sample(cfg_.frame_time_override(frame_seq))
+        : animation_clock_.sample();
     if (win_sync_) {
         (void)win_sync_->tick();
         window::AnimationPolicy anim{};

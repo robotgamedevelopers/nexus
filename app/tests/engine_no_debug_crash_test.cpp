@@ -66,6 +66,15 @@ void check_side_survives_debug_crash(const std::string& mode, ci::Side side, con
     CHECK(sess.recv(core_conn, rmsg).ok());
     CHECK(rmsg.kind == ci::MessageKind::ready);
 
+    // Only the window initiates sync. Consume its initial hello before testing echo.
+    if (side == ci::Side::window) {
+        ci::Message sync_hello{};
+        CHECK(sess.recv(core_conn, sync_hello).ok());
+        CHECK(sync_hello.kind == ci::MessageKind::channel);
+        CHECK(sync_hello.channel.name == "app.pair.sync.state");
+        CHECK(!sync_hello.channel.payload.empty());
+    }
+
     // Send the removed `nexus.debug.crash` channel message!
     {
         ci::Message crash_msg;

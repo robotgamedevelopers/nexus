@@ -82,13 +82,18 @@ int main(int argc, char** argv) {
     if (argc != 2) return 2;
     ae::EngineConfig config;
     config.repo_root = argv[1];
+    config.frame_time_override = [](std::uint64_t frame) {
+        return ae::AnimationClock::Clock::time_point{} + 17ms * static_cast<std::int64_t>(frame);
+    };
+    // Match the real window's connecting state without feeding it a server snapshot.
+    nexus::app::sync::MemoryChannelPair reference_link;
     ae::UnifiedWindowEngine reference(config);
 
     cw::Presenter presenter;
     cw::WindowOptions options{};
     options.headless = false;
     options.initial = {320, 200, 1.0f, {}, true};
-    if (!expect(reference.open(nullptr).ok(), "open reference renderer") ||
+    if (!expect(reference.open(&reference_link.window_side()).ok(), "open reference renderer") ||
         !expect(presenter.open(options).ok(), "open native surface presenter") ||
         !expect(presenter.activate_initial(1).ok(), "activate presenter stream")) return 1;
 
