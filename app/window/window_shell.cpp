@@ -754,6 +754,9 @@ Status WindowShell::select_tab(std::uint64_t tab_id, double now_sec) {
     end_prompt_history();
     if (pending_archive_ && pending_archive_->tab_id != tab_id) pending_archive_.reset();
     if (previous != tab_id && tab_menu_for(previous) == TabMenuKind::SessionMenu) close_tab_menu(previous);
+    if (previous != tab_id && renderer_.prompt_widget_id() != kInvalidNode) {
+        renderer_.set_focused_widget_id(kInvalidNode);
+    }
     if (transcript_find_tab_ != tabs_.active_tab_id()) transcript_find_.reset();
     (void)audio_.play(CueSlot::Tab, lock_.draws_content(), now_sec);
     return Status::ok();
@@ -1025,6 +1028,18 @@ void WindowShell::set_panel_tree(std::uint32_t, WidgetTree tree) {
     rendered_tab_id_ = 0;
     painted_transcript_session_ = 0;
     live_tree_ = std::move(tree);
+    const auto& nodes = live_tree_.nodes();
+    const auto composer = std::find_if(nodes.begin(), nodes.end(), [](const WidgetNode& node) {
+        return node.kind == WidgetKind::Composer && node.visible && node.enabled && node.focusable;
+    });
+    const auto prompt = composer == nodes.end() ? kInvalidNode : composer->id;
+    const auto previous_prompt = renderer_.prompt_widget_id();
+    if (prompt != previous_prompt) {
+        renderer_.set_prompt_widget_id(prompt);
+        if (prompt != kInvalidNode || renderer_.focused_widget_id() == previous_prompt) {
+            renderer_.set_focused_widget_id(kInvalidNode);
+        }
+    }
     if (secrets_.is_open()) {
         refresh_secret_overlay();
     }
@@ -1434,7 +1449,8 @@ std::uint64_t WindowShell::focused_composer_session() const noexcept {
     if (!lock_.draws_content() || is_prompt_suppressed() ||
         (transcript_find_open() && transcript_find_->focused)) return 0;
     const TabState* active = tabs_.find_tab(tabs_.active_tab_id());
-    if (active == nullptr || active->session_id == 0) return 0;
+    if (active == nullptr || active->group != TabGroup::Ai || active->session_id == 0 ||
+        active->tab_id != rendered_tab_id_) return 0;
     const auto id = renderer_.focused_widget_id();
     if (id >= live_tree_.nodes().size()) return 0;
     const WidgetNode& node = live_tree_.nodes()[id];

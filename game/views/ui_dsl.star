@@ -246,6 +246,9 @@ def grid(children = [], columns = 2, gap = 12, key = None):
 def scroll(child, row_height = 0, total_rows = 0, viewport_rows = 0, follow = False, key = None):
     return _node("scroll", {"row_height": row_height, "total_rows": total_rows, "viewport_rows": viewport_rows, "follow": bool(follow)}, [child] if child != None else [], key)
 
+def transcript_slot(key = None):
+    return _node("scroll", {"session_transcript": True}, [], key)
+
 def card(title = "", body = None, footer = None, tone = "neutral", outline = False, key = None):
     ch = []
     if body != None:
@@ -717,7 +720,7 @@ ui = struct(
     short_agent_model_name = short_agent_model_name, format_agents_table = format_agents_table, filter_transcript_entries = filter_transcript_entries, layout_transcript_items = layout_transcript_items, anchor_scroll_for_hide_toggle = anchor_scroll_for_hide_toggle,
     resolve_composer_prompt_state = resolve_composer_prompt_state, suppress_prompt_for_overlay = suppress_prompt_for_overlay,
     validate_surface = validate_surface, ephemeral_keys = ephemeral_keys, surface_matches_watch = surface_matches_watch,
-    column = column, row = row, stack = stack, split = split, grid = grid, scroll = scroll,
+    column = column, row = row, stack = stack, split = split, grid = grid, scroll = scroll, transcript_slot = transcript_slot,
     card = card, section = section, collapsible = collapsible, tabs = tabs, modal = modal, toolbar = toolbar,
     text = text, badge = badge, markdown = markdown, code_diff = code_diff, kv_list = kv_list, data_table = data_table, empty_state = empty_state,
     cursor_pip = cursor_pip, knight_rider = knight_rider, meter = meter, sparkline = sparkline,

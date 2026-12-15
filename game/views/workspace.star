@@ -381,8 +381,14 @@ def test_session_switch_keys():
 def _session_transcript():
     return ui.transcript_slot(key = "ws.session.transcript")
 
+def _session_body():
+    return ui.column([
+        _session_transcript(),
+        ui.composer(key = "ws.session.composer"),
+    ], key = "ws.session.body")
+
 def render_ai_session(_ctx):
-    return ui.surface("nexus.ai.session", "AI session", root = _session_transcript())
+    return ui.surface("nexus.ai.session", "AI session", root = _session_body())
 
 def render_workspace(state, surfaces = [], palette_open = False, palette_query = "", theme_layer = {}):
     idiom = state.get("idiom", "desktop")
@@ -405,7 +411,7 @@ def render_workspace(state, surfaces = [], palette_open = False, palette_query =
     if active_surface != None:
         main_pane = active_surface["root"]
     elif active_tab.get("kind") == "ai":
-        main_pane = _session_transcript()
+        main_pane = _session_body()
     else:
         main_pane = ui.empty_state("No active surface", "Open a tab or select an AI.")
 

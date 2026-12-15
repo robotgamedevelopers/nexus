@@ -4,6 +4,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdint>
+#include <string_view>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -18,6 +19,67 @@ using namespace std::chrono_literals;
 bool expect(bool condition, const char* description) {
     if (!condition) std::fprintf(stderr, "engine surface: %s\n", description);
     return condition;
+}
+
+bool stock_ai_composer(const ae::EngineConfig& config) {
+    ae::UnifiedWindowEngine engine(config);
+    if (!expect(engine.open().ok(), "open stock game tree")) return false;
+    auto& shell = engine.shell();
+
+    nexus::app::window::TabState tab;
+    tab.tab_id = 2;
+    tab.session_id = 101;
+    tab.title = "Fixture AI";
+    if (!expect(shell.open_tab(tab).is_ok(), "open first AI tab")) return false;
+    tab.tab_id = 3;
+    tab.session_id = 202;
+    tab.title = "Other Fixture";
+    if (!expect(shell.open_tab(tab).is_ok(), "open second AI tab")) return false;
+
+    std::vector<std::uint8_t> rgba;
+    cw::TextCaret caret{};
+    const auto render = [&](std::uint64_t frame) {
+        return engine.render_surface_rgba("game/sprint/dashboard.star", "build_sprint_dashboard", "",
+                                           frame, 640, 400, rgba, 1.0f, &caret, true).ok();
+    };
+    const auto type = [&](std::string_view text) {
+        ci::Input input{};
+        input.kind = ci::InputKind::text;
+        input.text = text;
+        engine.route_input(input);
+    };
+
+    if (!expect(render(1), "paint dashboard") ||
+        !expect(shell.focused_composer_session() == 0 && caret.width == 0, "dashboard has no composer")) {
+        return false;
+    }
+    type("dashboard input");
+    if (!expect(shell.select_tab(2, 0.0).is_ok() && render(2), "paint selected stock AI view") ||
+        !expect(shell.focused_composer_session() == 101 && (caret.width != 0),
+                "stock AI composer accepts typing without a click")) return false;
+
+    type("Café");
+    ci::Input input{};
+    input.kind = ci::InputKind::key_down;
+    input.key_sym = 8;
+    engine.route_input(input);
+    type("e");
+    if (!expect(render(3), "paint edited draft") ||
+        !expect(shell.draft_for_session(101).text == "Cafe" && (caret.width != 0),
+                "native text and editing keys reach the selected draft")) return false;
+
+    if (!expect(shell.select_tab(3, 0.0).is_ok(), "select other AI") ||
+        !expect(shell.focused_composer_session() == 0, "stale frame cannot edit the new selection") ||
+        !expect(render(4) && shell.focused_composer_session() == 202, "focus the second AI draft")) return false;
+    type("other");
+    if (!expect(shell.draft_for_session(202).text == "other", "second AI has its own draft") ||
+        !expect(shell.select_tab(1, 0.0).is_ok() && render(5) && caret.width == 0, "return to dashboard")) {
+        return false;
+    }
+    type("dashboard input");
+    return expect(shell.select_tab(2, 0.0).is_ok() && render(6) && (caret.width != 0) &&
+                      shell.draft_for_session(101).text == "Cafe" && shell.draft_for_session(202).text == "other",
+                  "returning to the first AI restores its own edited draft");
 }
 
 bool receive(ci::Session& session, const cp::Handle& connection, ci::Message& message) {
@@ -85,6 +147,7 @@ int main(int argc, char** argv) {
     config.frame_time_override = [](std::uint64_t frame) {
         return ae::AnimationClock::Clock::time_point{} + 17ms * static_cast<std::int64_t>(frame);
     };
+    if (!stock_ai_composer(config)) return 1;
     // Match the real window's connecting state without feeding it a server snapshot.
     nexus::app::sync::MemoryChannelPair reference_link;
     ae::UnifiedWindowEngine reference(config);

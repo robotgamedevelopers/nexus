@@ -499,11 +499,12 @@ void build_tree_recursive(
     if (wn.kind == window::WidgetKind::Scroll) {
         if (const auto* slot = arena.find_prop(src_idx, "session_transcript")) {
             wn.session_transcript = slot->as_bool().value_or(false);
+            if (wn.session_transcript) wn.style.flex_grow = 1.0f;
         }
     }
     wn.style.accent_rgba = tone_accent_rgba(un.tone);
-    wn.enabled = (un.flags & 1u) == 0u;
-    wn.checked = rn ? rn->open_or_checked : ((un.flags & 2u) != 0u);
+    wn.enabled = !un.has_flag(ui_kit::kNodeFlagDisabled);
+    wn.checked = rn ? rn->open_or_checked : un.has_flag(ui_kit::kNodeFlagOpenOrChecked);
     wn.label = std::string(arena.str(un.label_str));
     wn.text = std::string(arena.str(un.value_str));
     if (wn.text.empty() && !wn.label.empty() && wn.kind == window::WidgetKind::Text) {
@@ -513,6 +514,10 @@ void build_tree_recursive(
         wn.action_id = std::string(arena.str(arena.actions()[un.action_idx].target_str));
         wn.interactive = true;
         wn.focusable = true;
+    }
+    if (wn.kind == window::WidgetKind::Composer) {
+        wn.focusable = wn.enabled;
+        wn.style.fill_rgba = 0x272728FFu;
     }
     if (wn.kind == window::WidgetKind::Meter) {
         if (const auto* p = arena.find_prop(src_idx, "percent")) {
@@ -3333,15 +3338,16 @@ void UnifiedWindowEngine::sync_roster_tabs() {
 }
 
 Status UnifiedWindowEngine::render_surface_rgba(
-    const std::string& surface_module,
-    const std::string& surface_fn,
+    const std::string& default_module,
+    const std::string& default_fn,
     const std::string& ctx_json,
     std::uint64_t frame_seq,
     std::uint32_t width_px,
     std::uint32_t height_px,
     std::vector<std::uint8_t>& out_rgba,
     float frame_scale,
-    core::window::TextCaret* text_caret) {
+    core::window::TextCaret* text_caret,
+    bool follow_active_tab) {
     const float scale = frame_scale > 0.0f ? frame_scale : cfg_.scale;
     const float width_points = static_cast<float>(width_px) / scale;
     const float height_points = static_cast<float>(height_px) / scale;
@@ -3362,9 +3368,15 @@ Status UnifiedWindowEngine::render_surface_rgba(
         apply_draft_submission_results();
     }
 
+    const auto* tab = shell_.tab_strip().active_tab();
+    const bool show_ai = follow_active_tab && tab && tab->group == window::TabGroup::Ai && tab->session_id != 0;
+    const std::string surface_module = show_ai ? "game/views/workspace.star" : default_module;
+    const std::string surface_fn = show_ai ? "render_ai_session" : default_fn;
+
     bool rules_reloaded = false;
     if (!surface_module.empty()) {
         if (!panel_rt_ || panel_rt_->module_name() != surface_module || panel_rt_->fn_name() != surface_fn) {
+            if (follow_active_tab) shell_.set_panel_tree(1, window::WidgetTree{});
             panel_rt_ = std::make_unique<ui_kit::UiPanelRuntime>("main.panel", surface_module, surface_fn);
             panel_rt_->reserve_steady_state();
         }
@@ -3395,6 +3407,9 @@ Status UnifiedWindowEngine::render_surface_rgba(
                 shell_.clear_panel_starlark_error(1);
             }
         }
+    } else if (follow_active_tab && panel_rt_) {
+        shell_.set_panel_tree(1, window::WidgetTree{});
+        panel_rt_.reset();
     }
 
     if (rules_reloaded) unnamed_session_.clear();
@@ -3776,7 +3791,8 @@ public:
         caret = &frame_caret;
 #endif
         if (Status rs = win_.render_surface_rgba(
-                surface_mod_, surface_fn_, "", tick.frame_number, w, h, frame_rgba_, scale, caret); !rs.ok()) return rs;
+                surface_mod_, surface_fn_, "", tick.frame_number, w, h, frame_rgba_, scale, caret,
+                /*follow_active_tab=*/true); !rs.ok()) return rs;
 
         if (!surface_) surface_ = application::make_surface_bridge();
         std::string error;
