@@ -475,12 +475,12 @@ class Walk:
             real_reaped(turn)
 
         def tracked(real):
-            def update(tracker, method, params):
+            def update(tracker, method, params, **kwargs):
                 tag = params.get("_walk")
                 if walk.faulty == "blind" and tag == "start":
                     n = len(tracker.running)    # read, and passed by
                 else:
-                    n = real(tracker, method, params)
+                    n = real(tracker, method, params, **kwargs)
                 if tag in ("start", "end", "step"):
                     walk.reading = True
                 return n
