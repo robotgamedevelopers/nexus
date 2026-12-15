@@ -1,0 +1,2414 @@
+{
+ "source": "nexus main 01058c7a5 (release 1.0.73)",
+ "ais": [
+  "ada",
+  "bo",
+  "cy",
+  "dee"
+ ],
+ "placeholders": {
+  "{T}": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$",
+  "id": "^nb-[0-9a-f]{16}-[1-9][0-9]*$"
+ },
+ "bindPattern": "^Posted (nb-[^ ]+) on ",
+ "schema": {
+  "tool": "nexus_bus_status",
+  "actions": [
+   "board",
+   "board all",
+   "board post",
+   "board read",
+   "board save",
+   "board take"
+  ],
+  "properties": [
+   "id",
+   "text",
+   "to",
+   "attach",
+   "name"
+  ],
+  "attachMaxItems": 20
+ },
+ "scenarios": [
+  {
+   "name": "empty-board",
+   "cite": [
+    "src/sync/notes.cpp:569-573"
+   ],
+   "steps": [
+    {
+     "as": "cy",
+     "args": {
+      "action": "board"
+     },
+     "isError": false,
+     "text": "Shared\n(none)\n\nFor you\n(none)\n\nPrivate\n(none)"
+    },
+    {
+     "as": "cy",
+     "args": {
+      "action": "board all"
+     },
+     "isError": false,
+     "text": "Shared\n(none)\n\nFor you\n(none)\n\nPrivate\n(none)"
+    }
+   ]
+  },
+  {
+   "name": "sections-read-take",
+   "cite": [
+    "src/sync/notes.cpp:485,546-589",
+    "src/sync/notes.cpp:518-540",
+    "src/server/drivers.cpp:3667-3678,3732-3809",
+    "tests/server/notes_test.cpp:191-228"
+   ],
+   "steps": [
+    {
+     "setup": "file",
+     "ai": "ada",
+     "path": "log.txt",
+     "content": "0123456789"
+    },
+    {
+     "as": "ada",
+     "args": {
+      "action": "board post",
+      "text": "Who takes the build?\nIt is red."
+     },
+     "isError": false,
+     "text": "Posted {S} on the shared board.",
+     "bind": "S"
+    },
+    {
+     "as": "ada",
+     "args": {
+      "action": "board post",
+      "text": "For you",
+      "to": "bo",
+      "attach": [
+       "log.txt"
+      ]
+     },
+     "isError": false,
+     "text": "Posted {D} on bo's part of the board, with 1 file(s).",
+     "bind": "D"
+    },
+    {
+     "as": "ada",
+     "args": {
+      "action": "board post",
+      "text": "Remember the profile",
+      "to": "ada"
+     },
+     "isError": false,
+     "text": "Posted {P} on your private board.",
+     "bind": "P"
+    },
+    {
+     "as": "ada",
+     "args": {
+      "action": "board"
+     },
+     "isError": false,
+     "text": "Shared\n{S}  {T}  from ada  Who takes the build?\n\nFor you\n(none)\n\nPrivate\n{P}  {T}  from ada  Remember the profile\n\nPosted by you for others\n{D}  {T}  from ada to bo  [1 file]  For you"
+    },
+    {
+     "as": "bo",
+     "args": {
+      "action": "board"
+     },
+     "isError": false,
+     "text": "Shared\n{S}  {T}  from ada  Who takes the build?\n\nFor you\n{D}  {T}  from ada  [1 file]  For you\n\nPrivate\n(none)"
+    },
+    {
+     "as": "cy",
+     "args": {
+      "action": "board"
+     },
+     "isError": false,
+     "text": "Shared\n{S}  {T}  from ada  Who takes the build?\n\nFor you\n(none)\n\nPrivate\n(none)"
+    },
+    {
+     "as": "cy",
+     "args": {
+      "action": "board read",
+      "id": "{S}"
+     },
+     "isError": false,
+     "text": "{S} from ada on the shared board, posted {T}\n\nWho takes the build?\nIt is red."
+    },
+    {
+     "as": "bo",
+     "args": {
+      "action": "board read",
+      "id": "{D}"
+     },
+     "isError": false,
+     "text": "{D} from ada to bo, posted {T}\n\nFor you\n\nFiles (board save {D} [<name>] copies them into your work directory):\n  log.txt  10 bytes"
+    },
+    {
+     "as": "ada",
+     "args": {
+      "action": "board read",
+      "id": "{P}"
+     },
+     "isError": false,
+     "text": "{P} from ada (private), posted {T}\n\nRemember the profile"
+    },
+    {
+     "as": "cy",
+     "args": {
+      "action": "board read",
+      "id": "{D}"
+     },
+     "isError": true,
+     "text": "No note {D} on your board (nexus_bus_status board lists it)."
+    },
+    {
+     "as": "cy",
+     "args": {
+      "action": "board read",
+      "id": "{P}"
+     },
+     "isError": true,
+     "text": "No note {P} on your board (nexus_bus_status board lists it)."
+    },
+    {
+     "as": "bo",
+     "args": {
+      "action": "board read",
+      "id": "{P}"
+     },
+     "isError": true,
+     "text": "No note {P} on your board (nexus_bus_status board lists it)."
+    },
+    {
+     "as": "cy",
+     "args": {
+      "action": "board read",
+      "id": "nb-99999"
+     },
+     "isError": true,
+     "text": "No note nb-99999 on your board (nexus_bus_status board lists it)."
+    },
+    {
+     "as": "cy",
+     "args": {
+      "action": "board take",
+      "id": "{D}"
+     },
+     "isError": true,
+     "text": "No note {D} on your board (nexus_bus_status board lists it)."
+    },
+    {
+     "as": "cy",
+     "args": {
+      "action": "board take",
+      "id": "{P}"
+     },
+     "isError": true,
+     "text": "No note {P} on your board (nexus_bus_status board lists it)."
+    },
+    {
+     "as": "cy",
+     "args": {
+      "action": "board save",
+      "id": "{D}"
+     },
+     "isError": true,
+     "text": "No note {D} on your board (nexus_bus_status board lists it)."
+    },
+    {
+     "as": "bo",
+     "args": {
+      "action": "board take",
+      "id": "{S}"
+     },
+     "isError": false,
+     "text": "Took {S} off the board."
+    },
+    {
+     "as": "cy",
+     "args": {
+      "action": "board take",
+      "id": "{S}"
+     },
+     "isError": true,
+     "text": "{S} was already taken by bo at {T}."
+    },
+    {
+     "as": "cy",
+     "args": {
+      "action": "board read",
+      "id": "{S}"
+     },
+     "isError": true,
+     "text": "{S} was already taken by bo at {T}."
+    },
+    {
+     "as": "cy",
+     "args": {
+      "action": "board save",
+      "id": "{S}"
+     },
+     "isError": true,
+     "text": "{S} was already taken by bo at {T}."
+    },
+    {
+     "as": "bo",
+     "args": {
+      "action": "board take",
+      "id": "{S}"
+     },
+     "isError": true,
+     "text": "{S} was already taken by bo at {T}."
+    },
+    {
+     "as": "ada",
+     "args": {
+      "action": "board take",
+      "id": "{D}"
+     },
+     "isError": true,
+     "text": "log.txt is already in your work directory; nothing was copied. Move it aside, or save the others one by one with board save {D} <name>."
+    },
+    {
+     "expect": "file",
+     "ai": "ada",
+     "path": "log.txt",
+     "content": "0123456789"
+    },
+    {
+     "as": "bo",
+     "args": {
+      "action": "board take",
+      "id": "{D}"
+     },
+     "isError": false,
+     "text": "Took {D} off the board (1 file(s) copied into {work:bo})."
+    },
+    {
+     "expect": "file",
+     "ai": "bo",
+     "path": "log.txt",
+     "content": "0123456789"
+    },
+    {
+     "as": "ada",
+     "args": {
+      "action": "board take",
+      "id": "{D}"
+     },
+     "isError": true,
+     "text": "{D} was already taken by bo at {T}."
+    },
+    {
+     "as": "cy",
+     "args": {
+      "action": "board"
+     },
+     "isError": false,
+     "text": "Shared\n(none)\n\nFor you\n(none)\n\nPrivate\n(none)"
+    },
+    {
+     "as": "cy",
+     "args": {
+      "action": "board all"
+     },
+     "isError": false,
+     "text": "Shared\n{S}  {T}  from ada  taken by bo at {T}  Who takes the build?\n\nFor you\n(none)\n\nPrivate\n(none)"
+    },
+    {
+     "as": "ada",
+     "args": {
+      "action": "board all"
+     },
+     "isError": false,
+     "text": "Shared\n{S}  {T}  from ada  taken by bo at {T}  Who takes the build?\n\nFor you\n(none)\n\nPrivate\n{P}  {T}  from ada  Remember the profile\n\nPosted by you for others\n{D}  {T}  from ada to bo  [1 file]  taken by bo at {T}  For you"
+    },
+    {
+     "as": "bo",
+     "args": {
+      "action": "board all"
+     },
+     "isError": false,
+     "text": "Shared\n{S}  {T}  from ada  taken by bo at {T}  Who takes the build?\n\nFor you\n{D}  {T}  from ada  [1 file]  taken by bo at {T}  For you\n\nPrivate\n(none)"
+    },
+    {
+     "as": "ada",
+     "args": {
+      "action": "board"
+     },
+     "isError": false,
+     "text": "Shared\n(none)\n\nFor you\n(none)\n\nPrivate\n{P}  {T}  from ada  Remember the profile"
+    }
+   ]
+  },
+  {
+   "name": "directed-take-and-prefix",
+   "cite": [
+    "src/sync/notes.cpp:485,531-540",
+    "src/server/drivers.cpp:3409-3411,3672-3678"
+   ],
+   "steps": [
+    {
+     "as": "ada",
+     "args": {
+      "action": "board post",
+      "text": "ping",
+      "to": "bo"
+     },
+     "isError": false,
+     "text": "Posted {X} on bo's part of the board.",
+     "bind": "X"
+    },
+    {
+     "as": "ada",
+     "args": {
+      "action": "board take",
+      "id": "{X}"
+     },
+     "isError": false,
+     "text": "Took {X} off the board."
+    },
+    {
+     "as": "bo",
+     "args": {
+      "action": "board take",
+      "id": "{X}"
+     },
+     "isError": true,
+     "text": "{X} was already taken by ada at {T}."
+    },
+    {
+     "as": "ada",
+     "args": {
+      "action": "board post",
+      "text": "hi there",
+      "to": "nexus/bo"
+     },
+     "isError": false,
+     "text": "Posted {N} on bo's part of the board.",
+     "bind": "N"
+    },
+    {
+     "as": "bo",
+     "args": {
+      "action": "board"
+     },
+     "isError": false,
+     "text": "Shared\n(none)\n\nFor you\n{N}  {T}  from ada  hi there\n\nPrivate\n(none)"
+    },
+    {
+     "as": "bo",
+     "args": {
+      "action": "board take",
+      "id": "{N}"
+     },
+     "isError": false,
+     "text": "Took {N} off the board."
+    },
+    {
+     "as": "cy",
+     "args": {
+      "action": "board post",
+      "text": "mine alone",
+      "to": "cy"
+     },
+     "isError": false,
+     "text": "Posted {C} on your private board.",
+     "bind": "C"
+    },
+    {
+     "as": "ada",
+     "args": {
+      "action": "board take",
+      "id": "{C}"
+     },
+     "isError": true,
+     "text": "No note {C} on your board (nexus_bus_status board lists it)."
+    },
+    {
+     "as": "cy",
+     "args": {
+      "action": "board take",
+      "id": "{C}"
+     },
+     "isError": false,
+     "text": "Took {C} off the board."
+    },
+    {
+     "as": "cy",
+     "args": {
+      "action": "board all"
+     },
+     "isError": false,
+     "text": "Shared\n(none)\n\nFor you\n(none)\n\nPrivate\n{C}  {T}  from cy  taken by cy at {T}  mine alone"
+    }
+   ]
+  },
+  {
+   "name": "listing-newest-20",
+   "cite": [
+    "src/sync/notes.cpp:546-577",
+    "src/sync/notes.h:34",
+    "tests/server/notes_test.cpp:230-246"
+   ],
+   "steps": [
+    {
+     "as": "ada",
+     "args": {
+      "action": "board post",
+      "text": "note 1\nsecond line"
+     },
+     "isError": false,
+     "text": "Posted {L1} on the shared board.",
+     "bind": "L1"
+    },
+    {
+     "as": "ada",
+     "args": {
+      "action": "board post",
+      "text": "note 2\nsecond line"
+     },
+     "isError": false,
+     "text": "Posted {L2} on the shared board.",
+     "bind": "L2"
+    },
+    {
+     "as": "ada",
+     "args": {
+      "action": "board post",
+      "text": "note 3\nsecond line"
+     },
+     "isError": false,
+     "text": "Posted {L3} on the shared board.",
+     "bind": "L3"
+    },
+    {
+     "as": "ada",
+     "args": {
+      "action": "board post",
+      "text": "note 4\nsecond line"
+     },
+     "isError": false,
+     "text": "Posted {L4} on the shared board.",
+     "bind": "L4"
+    },
+    {
+     "as": "ada",
+     "args": {
+      "action": "board post",
+      "text": "note 5\nsecond line"
+     },
+     "isError": false,
+     "text": "Posted {L5} on the shared board.",
+     "bind": "L5"
+    },
+    {
+     "as": "ada",
+     "args": {
+      "action": "board post",
+      "text": "note 6\nsecond line"
+     },
+     "isError": false,
+     "text": "Posted {L6} on the shared board.",
+     "bind": "L6"
+    },
+    {
+     "as": "ada",
+     "args": {
+      "action": "board post",
+      "text": "note 7\nsecond line"
+     },
+     "isError": false,
+     "text": "Posted {L7} on the shared board.",
+     "bind": "L7"
+    },
+    {
+     "as": "ada",
+     "args": {
+      "action": "board post",
+      "text": "note 8\nsecond line"
+     },
+     "isError": false,
+     "text": "Posted {L8} on the shared board.",
+     "bind": "L8"
+    },
+    {
+     "as": "ada",
+     "args": {
+      "action": "board post",
+      "text": "note 9\nsecond line"
+     },
+     "isError": false,
+     "text": "Posted {L9} on the shared board.",
+     "bind": "L9"
+    },
+    {
+     "as": "ada",
+     "args": {
+      "action": "board post",
+      "text": "note 10\nsecond line"
+     },
+     "isError": false,
+     "text": "Posted {L10} on the shared board.",
+     "bind": "L10"
+    },
+    {
+     "as": "ada",
+     "args": {
+      "action": "board post",
+      "text": "note 11\nsecond line"
+     },
+     "isError": false,
+     "text": "Posted {L11} on the shared board.",
+     "bind": "L11"
+    },
+    {
+     "as": "ada",
+     "args": {
+      "action": "board post",
+      "text": "note 12\nsecond line"
+     },
+     "isError": false,
+     "text": "Posted {L12} on the shared board.",
+     "bind": "L12"
+    },
+    {
+     "as": "ada",
+     "args": {
+      "action": "board post",
+      "text": "note 13\nsecond line"
+     },
+     "isError": false,
+     "text": "Posted {L13} on the shared board.",
+     "bind": "L13"
+    },
+    {
+     "as": "ada",
+     "args": {
+      "action": "board post",
+      "text": "note 14\nsecond line"
+     },
+     "isError": false,
+     "text": "Posted {L14} on the shared board.",
+     "bind": "L14"
+    },
+    {
+     "as": "ada",
+     "args": {
+      "action": "board post",
+      "text": "note 15\nsecond line"
+     },
+     "isError": false,
+     "text": "Posted {L15} on the shared board.",
+     "bind": "L15"
+    },
+    {
+     "as": "ada",
+     "args": {
+      "action": "board post",
+      "text": "note 16\nsecond line"
+     },
+     "isError": false,
+     "text": "Posted {L16} on the shared board.",
+     "bind": "L16"
+    },
+    {
+     "as": "ada",
+     "args": {
+      "action": "board post",
+      "text": "note 17\nsecond line"
+     },
+     "isError": false,
+     "text": "Posted {L17} on the shared board.",
+     "bind": "L17"
+    },
+    {
+     "as": "ada",
+     "args": {
+      "action": "board post",
+      "text": "note 18\nsecond line"
+     },
+     "isError": false,
+     "text": "Posted {L18} on the shared board.",
+     "bind": "L18"
+    },
+    {
+     "as": "ada",
+     "args": {
+      "action": "board post",
+      "text": "note 19\nsecond line"
+     },
+     "isError": false,
+     "text": "Posted {L19} on the shared board.",
+     "bind": "L19"
+    },
+    {
+     "as": "ada",
+     "args": {
+      "action": "board post",
+      "text": "note 20\nsecond line"
+     },
+     "isError": false,
+     "text": "Posted {L20} on the shared board.",
+     "bind": "L20"
+    },
+    {
+     "as": "ada",
+     "args": {
+      "action": "board post",
+      "text": "note 21\nsecond line"
+     },
+     "isError": false,
+     "text": "Posted {L21} on the shared board.",
+     "bind": "L21"
+    },
+    {
+     "as": "ada",
+     "args": {
+      "action": "board post",
+      "text": "note 22\nsecond line"
+     },
+     "isError": false,
+     "text": "Posted {L22} on the shared board.",
+     "bind": "L22"
+    },
+    {
+     "as": "ada",
+     "args": {
+      "action": "board post",
+      "text": "note 23\nsecond line"
+     },
+     "isError": false,
+     "text": "Posted {L23} on the shared board.",
+     "bind": "L23"
+    },
+    {
+     "as": "ada",
+     "args": {
+      "action": "board post",
+      "text": "note 24\nsecond line"
+     },
+     "isError": false,
+     "text": "Posted {L24} on the shared board.",
+     "bind": "L24"
+    },
+    {
+     "as": "ada",
+     "args": {
+      "action": "board post",
+      "text": "note 25\nsecond line"
+     },
+     "isError": false,
+     "text": "Posted {L25} on the shared board.",
+     "bind": "L25"
+    },
+    {
+     "as": "bo",
+     "args": {
+      "action": "board take",
+      "id": "{L25}"
+     },
+     "isError": false,
+     "text": "Took {L25} off the board."
+    },
+    {
+     "as": "cy",
+     "args": {
+      "action": "board"
+     },
+     "isError": false,
+     "text": "Shared\n{L24}  {T}  from ada  note 24\n{L23}  {T}  from ada  note 23\n{L22}  {T}  from ada  note 22\n{L21}  {T}  from ada  note 21\n{L20}  {T}  from ada  note 20\n{L19}  {T}  from ada  note 19\n{L18}  {T}  from ada  note 18\n{L17}  {T}  from ada  note 17\n{L16}  {T}  from ada  note 16\n{L15}  {T}  from ada  note 15\n{L14}  {T}  from ada  note 14\n{L13}  {T}  from ada  note 13\n{L12}  {T}  from ada  note 12\n{L11}  {T}  from ada  note 11\n{L10}  {T}  from ada  note 10\n{L9}  {T}  from ada  note 9\n{L8}  {T}  from ada  note 8\n{L7}  {T}  from ada  note 7\n{L6}  {T}  from ada  note 6\n{L5}  {T}  from ada  note 5\n\nFor you\n(none)\n\nPrivate\n(none)\n\n4 more open notes not shown; board all lists every note, the taken ones too."
+    },
+    {
+     "as": "cy",
+     "args": {
+      "action": "board all"
+     },
+     "isError": false,
+     "text": "Shared\n{L25}  {T}  from ada  taken by bo at {T}  note 25\n{L24}  {T}  from ada  note 24\n{L23}  {T}  from ada  note 23\n{L22}  {T}  from ada  note 22\n{L21}  {T}  from ada  note 21\n{L20}  {T}  from ada  note 20\n{L19}  {T}  from ada  note 19\n{L18}  {T}  from ada  note 18\n{L17}  {T}  from ada  note 17\n{L16}  {T}  from ada  note 16\n{L15}  {T}  from ada  note 15\n{L14}  {T}  from ada  note 14\n{L13}  {T}  from ada  note 13\n{L12}  {T}  from ada  note 12\n{L11}  {T}  from ada  note 11\n{L10}  {T}  from ada  note 10\n{L9}  {T}  from ada  note 9\n{L8}  {T}  from ada  note 8\n{L7}  {T}  from ada  note 7\n{L6}  {T}  from ada  note 6\n{L5}  {T}  from ada  note 5\n{L4}  {T}  from ada  note 4\n{L3}  {T}  from ada  note 3\n{L2}  {T}  from ada  note 2\n{L1}  {T}  from ada  note 1\n\nFor you\n(none)\n\nPrivate\n(none)"
+    }
+   ]
+  },
+  {
+   "name": "listing-cut-across-sections",
+   "cite": [
+    "src/sync/notes.cpp:549-577"
+   ],
+   "steps": [
+    {
+     "as": "cy",
+     "args": {
+      "action": "board post",
+      "text": "my own, oldest",
+      "to": "cy"
+     },
+     "isError": false,
+     "text": "Posted {O} on your private board.",
+     "bind": "O"
+    },
+    {
+     "as": "ada",
+     "args": {
+      "action": "board post",
+      "text": "shared 1"
+     },
+     "isError": false,
+     "text": "Posted {M1} on the shared board.",
+     "bind": "M1"
+    },
+    {
+     "as": "ada",
+     "args": {
+      "action": "board post",
+      "text": "shared 2"
+     },
+     "isError": false,
+     "text": "Posted {M2} on the shared board.",
+     "bind": "M2"
+    },
+    {
+     "as": "ada",
+     "args": {
+      "action": "board post",
+      "text": "shared 3"
+     },
+     "isError": false,
+     "text": "Posted {M3} on the shared board.",
+     "bind": "M3"
+    },
+    {
+     "as": "ada",
+     "args": {
+      "action": "board post",
+      "text": "shared 4"
+     },
+     "isError": false,
+     "text": "Posted {M4} on the shared board.",
+     "bind": "M4"
+    },
+    {
+     "as": "ada",
+     "args": {
+      "action": "board post",
+      "text": "shared 5"
+     },
+     "isError": false,
+     "text": "Posted {M5} on the shared board.",
+     "bind": "M5"
+    },
+    {
+     "as": "ada",
+     "args": {
+      "action": "board post",
+      "text": "shared 6"
+     },
+     "isError": false,
+     "text": "Posted {M6} on the shared board.",
+     "bind": "M6"
+    },
+    {
+     "as": "ada",
+     "args": {
+      "action": "board post",
+      "text": "shared 7"
+     },
+     "isError": false,
+     "text": "Posted {M7} on the shared board.",
+     "bind": "M7"
+    },
+    {
+     "as": "ada",
+     "args": {
+      "action": "board post",
+      "text": "shared 8"
+     },
+     "isError": false,
+     "text": "Posted {M8} on the shared board.",
+     "bind": "M8"
+    },
+    {
+     "as": "ada",
+     "args": {
+      "action": "board post",
+      "text": "shared 9"
+     },
+     "isError": false,
+     "text": "Posted {M9} on the shared board.",
+     "bind": "M9"
+    },
+    {
+     "as": "ada",
+     "args": {
+      "action": "board post",
+      "text": "shared 10"
+     },
+     "isError": false,
+     "text": "Posted {M10} on the shared board.",
+     "bind": "M10"
+    },
+    {
+     "as": "ada",
+     "args": {
+      "action": "board post",
+      "text": "shared 11"
+     },
+     "isError": false,
+     "text": "Posted {M11} on the shared board.",
+     "bind": "M11"
+    },
+    {
+     "as": "ada",
+     "args": {
+      "action": "board post",
+      "text": "shared 12"
+     },
+     "isError": false,
+     "text": "Posted {M12} on the shared board.",
+     "bind": "M12"
+    },
+    {
+     "as": "ada",
+     "args": {
+      "action": "board post",
+      "text": "shared 13"
+     },
+     "isError": false,
+     "text": "Posted {M13} on the shared board.",
+     "bind": "M13"
+    },
+    {
+     "as": "ada",
+     "args": {
+      "action": "board post",
+      "text": "shared 14"
+     },
+     "isError": false,
+     "text": "Posted {M14} on the shared board.",
+     "bind": "M14"
+    },
+    {
+     "as": "ada",
+     "args": {
+      "action": "board post",
+      "text": "shared 15"
+     },
+     "isError": false,
+     "text": "Posted {M15} on the shared board.",
+     "bind": "M15"
+    },
+    {
+     "as": "ada",
+     "args": {
+      "action": "board post",
+      "text": "shared 16"
+     },
+     "isError": false,
+     "text": "Posted {M16} on the shared board.",
+     "bind": "M16"
+    },
+    {
+     "as": "ada",
+     "args": {
+      "action": "board post",
+      "text": "shared 17"
+     },
+     "isError": false,
+     "text": "Posted {M17} on the shared board.",
+     "bind": "M17"
+    },
+    {
+     "as": "ada",
+     "args": {
+      "action": "board post",
+      "text": "shared 18"
+     },
+     "isError": false,
+     "text": "Posted {M18} on the shared board.",
+     "bind": "M18"
+    },
+    {
+     "as": "ada",
+     "args": {
+      "action": "board post",
+      "text": "shared 19"
+     },
+     "isError": false,
+     "text": "Posted {M19} on the shared board.",
+     "bind": "M19"
+    },
+    {
+     "as": "ada",
+     "args": {
+      "action": "board post",
+      "text": "shared 20"
+     },
+     "isError": false,
+     "text": "Posted {M20} on the shared board.",
+     "bind": "M20"
+    },
+    {
+     "as": "cy",
+     "args": {
+      "action": "board"
+     },
+     "isError": false,
+     "text": "Shared\n{M20}  {T}  from ada  shared 20\n{M19}  {T}  from ada  shared 19\n{M18}  {T}  from ada  shared 18\n{M17}  {T}  from ada  shared 17\n{M16}  {T}  from ada  shared 16\n{M15}  {T}  from ada  shared 15\n{M14}  {T}  from ada  shared 14\n{M13}  {T}  from ada  shared 13\n{M12}  {T}  from ada  shared 12\n{M11}  {T}  from ada  shared 11\n{M10}  {T}  from ada  shared 10\n{M9}  {T}  from ada  shared 9\n{M8}  {T}  from ada  shared 8\n{M7}  {T}  from ada  shared 7\n{M6}  {T}  from ada  shared 6\n{M5}  {T}  from ada  shared 5\n{M4}  {T}  from ada  shared 4\n{M3}  {T}  from ada  shared 3\n{M2}  {T}  from ada  shared 2\n{M1}  {T}  from ada  shared 1\n\nFor you\n(none)\n\nPrivate\n(none)\n\n1 more open note not shown; board all lists every note, the taken ones too."
+    },
+    {
+     "as": "ada",
+     "args": {
+      "action": "board"
+     },
+     "isError": false,
+     "text": "Shared\n{M20}  {T}  from ada  shared 20\n{M19}  {T}  from ada  shared 19\n{M18}  {T}  from ada  shared 18\n{M17}  {T}  from ada  shared 17\n{M16}  {T}  from ada  shared 16\n{M15}  {T}  from ada  shared 15\n{M14}  {T}  from ada  shared 14\n{M13}  {T}  from ada  shared 13\n{M12}  {T}  from ada  shared 12\n{M11}  {T}  from ada  shared 11\n{M10}  {T}  from ada  shared 10\n{M9}  {T}  from ada  shared 9\n{M8}  {T}  from ada  shared 8\n{M7}  {T}  from ada  shared 7\n{M6}  {T}  from ada  shared 6\n{M5}  {T}  from ada  shared 5\n{M4}  {T}  from ada  shared 4\n{M3}  {T}  from ada  shared 3\n{M2}  {T}  from ada  shared 2\n{M1}  {T}  from ada  shared 1\n\nFor you\n(none)\n\nPrivate\n(none)"
+    },
+    {
+     "as": "bo",
+     "args": {
+      "action": "board take",
+      "id": "{M20}"
+     },
+     "isError": false,
+     "text": "Took {M20} off the board."
+    },
+    {
+     "as": "cy",
+     "args": {
+      "action": "board"
+     },
+     "isError": false,
+     "text": "Shared\n{M19}  {T}  from ada  shared 19\n{M18}  {T}  from ada  shared 18\n{M17}  {T}  from ada  shared 17\n{M16}  {T}  from ada  shared 16\n{M15}  {T}  from ada  shared 15\n{M14}  {T}  from ada  shared 14\n{M13}  {T}  from ada  shared 13\n{M12}  {T}  from ada  shared 12\n{M11}  {T}  from ada  shared 11\n{M10}  {T}  from ada  shared 10\n{M9}  {T}  from ada  shared 9\n{M8}  {T}  from ada  shared 8\n{M7}  {T}  from ada  shared 7\n{M6}  {T}  from ada  shared 6\n{M5}  {T}  from ada  shared 5\n{M4}  {T}  from ada  shared 4\n{M3}  {T}  from ada  shared 3\n{M2}  {T}  from ada  shared 2\n{M1}  {T}  from ada  shared 1\n\nFor you\n(none)\n\nPrivate\n{O}  {T}  from cy  my own, oldest"
+    }
+   ]
+  },
+  {
+   "name": "first-line-cut",
+   "cite": [
+    "src/sync/notes.cpp:48-57"
+   ],
+   "steps": [
+    {
+     "as": "ada",
+     "args": {
+      "action": "board post",
+      "text": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nrest"
+     },
+     "isError": false,
+     "text": "Posted {F} on the shared board.",
+     "bind": "F"
+    },
+    {
+     "as": "bo",
+     "args": {
+      "action": "board"
+     },
+     "isError": false,
+     "text": "Shared\n{F}  {T}  from ada  aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa...\n\nFor you\n(none)\n\nPrivate\n(none)"
+    },
+    {
+     "as": "bo",
+     "args": {
+      "action": "board read",
+      "id": "{F}"
+     },
+     "isError": false,
+     "text": "{F} from ada on the shared board, posted {T}\n\naaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nrest"
+    }
+   ]
+  },
+  {
+   "name": "post-refusals",
+   "cite": [
+    "src/sync/notes.cpp:487-516",
+    "src/sync/notes.h:33-35"
+   ],
+   "steps": [
+    {
+     "as": "ada",
+     "args": {
+      "action": "board post",
+      "text": "x",
+      "to": "zed"
+     },
+     "isError": true,
+     "text": "Post to an AI of this nexus, to yourself, or (no `to`) to the shared board; zed is not one."
+    },
+    {
+     "as": "ada",
+     "args": {
+      "action": "board post",
+      "text": " \n\t"
+     },
+     "isError": true,
+     "text": "A note needs text."
+    },
+    {
+     "as": "ada",
+     "args": {
+      "action": "board post",
+      "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+     },
+     "isError": true,
+     "text": "A note is at most 4000 characters."
+    },
+    {
+     "as": "ada",
+     "args": {
+      "action": "board post",
+      "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+     },
+     "isError": false,
+     "text": "Posted {A} on the shared board.",
+     "bind": "A"
+    },
+    {
+     "as": "ada",
+     "args": {
+      "action": "board post",
+      "text": "éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé"
+     },
+     "isError": false,
+     "text": "Posted {E} on the shared board.",
+     "bind": "E"
+    },
+    {
+     "as": "ada",
+     "args": {
+      "action": "board post",
+      "text": "ééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé"
+     },
+     "isError": true,
+     "text": "A note is at most 4000 characters."
+    },
+    {
+     "as": "bo",
+     "args": {
+      "action": "board"
+     },
+     "isError": false,
+     "text": "Shared\n{E}  {T}  from ada  ééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé...\n{A}  {T}  from ada  xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx...\n\nFor you\n(none)\n\nPrivate\n(none)"
+    }
+   ]
+  },
+  {
+   "name": "open-cap-50",
+   "cite": [
+    "src/sync/notes.cpp:508-512",
+    "src/sync/notes.h:35"
+   ],
+   "steps": [
+    {
+     "as": "ada",
+     "args": {
+      "action": "board post",
+      "text": "n1"
+     },
+     "isError": false,
+     "text": "Posted {K1} on the shared board.",
+     "bind": "K1"
+    },
+    {
+     "as": "ada",
+     "args": {
+      "action": "board post",
+      "text": "n2"
+     },
+     "isError": false,
+     "text": "Posted {K2} on the shared board.",
+     "bind": "K2"
+    },
+    {
+     "as": "ada",
+     "args": {
+      "action": "board post",
+      "text": "n3"
+     },
+     "isError": false,
+     "text": "Posted {K3} on the shared board.",
+     "bind": "K3"
+    },
+    {
+     "as": "ada",
+     "args": {
+      "action": "board post",
+      "text": "n4"
+     },
+     "isError": false,
+     "text": "Posted {K4} on the shared board.",
+     "bind": "K4"
+    },
+    {
+     "as": "ada",
+     "args": {
+      "action": "board post",
+      "text": "n5"
+     },
+     "isError": false,
+     "text": "Posted {K5} on the shared board.",
+     "bind": "K5"
+    },
+    {
+     "as": "ada",
+     "args": {
+      "action": "board post",
+      "text": "n6"
+     },
+     "isError": false,
+     "text": "Posted {K6} on the shared board.",
+     "bind": "K6"
+    },
+    {
+     "as": "ada",
+     "args": {
+      "action": "board post",
+      "text": "n7"
+     },
+     "isError": false,
+     "text": "Posted {K7} on the shared board.",
+     "bind": "K7"
+    },
+    {
+     "as": "ada",
+     "args": {
+      "action": "board post",
+      "text": "n8"
+     },
+     "isError": false,
+     "text": "Posted {K8} on the shared board.",
+     "bind": "K8"
+    },
+    {
+     "as": "ada",
+     "args": {
+      "action": "board post",
+      "text": "n9"
+     },
+     "isError": false,
+     "text": "Posted {K9} on the shared board.",
+     "bind": "K9"
+    },
+    {
+     "as": "ada",
+     "args": {
+      "action": "board post",
+      "text": "n10"
+     },
+     "isError": false,
+     "text": "Posted {K10} on the shared board.",
+     "bind": "K10"
+    },
+    {
+     "as": "ada",
+     "args": {
+      "action": "board post",
+      "text": "n11"
+     },
+     "isError": false,
+     "text": "Posted {K11} on the shared board.",
+     "bind": "K11"
+    },
+    {
+     "as": "ada",
+     "args": {
+      "action": "board post",
+      "text": "n12"
+     },
+     "isError": false,
+     "text": "Posted {K12} on the shared board.",
+     "bind": "K12"
+    },
+    {
+     "as": "ada",
+     "args": {
+      "action": "board post",
+      "text": "n13"
+     },
+     "isError": false,
+     "text": "Posted {K13} on the shared board.",
+     "bind": "K13"
+    },
+    {
+     "as": "ada",
+     "args": {
+      "action": "board post",
+      "text": "n14"
+     },
+     "isError": false,
+     "text": "Posted {K14} on the shared board.",
+     "bind": "K14"
+    },
+    {
+     "as": "ada",
+     "args": {
+      "action": "board post",
+      "text": "n15"
+     },
+     "isError": false,
+     "text": "Posted {K15} on the shared board.",
+     "bind": "K15"
+    },
+    {
+     "as": "ada",
+     "args": {
+      "action": "board post",
+      "text": "n16"
+     },
+     "isError": false,
+     "text": "Posted {K16} on the shared board.",
+     "bind": "K16"
+    },
+    {
+     "as": "ada",
+     "args": {
+      "action": "board post",
+      "text": "n17"
+     },
+     "isError": false,
+     "text": "Posted {K17} on the shared board.",
+     "bind": "K17"
+    },
+    {
+     "as": "ada",
+     "args": {
+      "action": "board post",
+      "text": "n18"
+     },
+     "isError": false,
+     "text": "Posted {K18} on the shared board.",
+     "bind": "K18"
+    },
+    {
+     "as": "ada",
+     "args": {
+      "action": "board post",
+      "text": "n19"
+     },
+     "isError": false,
+     "text": "Posted {K19} on the shared board.",
+     "bind": "K19"
+    },
+    {
+     "as": "ada",
+     "args": {
+      "action": "board post",
+      "text": "n20"
+     },
+     "isError": false,
+     "text": "Posted {K20} on the shared board.",
+     "bind": "K20"
+    },
+    {
+     "as": "ada",
+     "args": {
+      "action": "board post",
+      "text": "n21"
+     },
+     "isError": false,
+     "text": "Posted {K21} on the shared board.",
+     "bind": "K21"
+    },
+    {
+     "as": "ada",
+     "args": {
+      "action": "board post",
+      "text": "n22"
+     },
+     "isError": false,
+     "text": "Posted {K22} on the shared board.",
+     "bind": "K22"
+    },
+    {
+     "as": "ada",
+     "args": {
+      "action": "board post",
+      "text": "n23"
+     },
+     "isError": false,
+     "text": "Posted {K23} on the shared board.",
+     "bind": "K23"
+    },
+    {
+     "as": "ada",
+     "args": {
+      "action": "board post",
+      "text": "n24"
+     },
+     "isError": false,
+     "text": "Posted {K24} on the shared board.",
+     "bind": "K24"
+    },
+    {
+     "as": "ada",
+     "args": {
+      "action": "board post",
+      "text": "n25"
+     },
+     "isError": false,
+     "text": "Posted {K25} on the shared board.",
+     "bind": "K25"
+    },
+    {
+     "as": "ada",
+     "args": {
+      "action": "board post",
+      "text": "n26"
+     },
+     "isError": false,
+     "text": "Posted {K26} on the shared board.",
+     "bind": "K26"
+    },
+    {
+     "as": "ada",
+     "args": {
+      "action": "board post",
+      "text": "n27"
+     },
+     "isError": false,
+     "text": "Posted {K27} on the shared board.",
+     "bind": "K27"
+    },
+    {
+     "as": "ada",
+     "args": {
+      "action": "board post",
+      "text": "n28"
+     },
+     "isError": false,
+     "text": "Posted {K28} on the shared board.",
+     "bind": "K28"
+    },
+    {
+     "as": "ada",
+     "args": {
+      "action": "board post",
+      "text": "n29"
+     },
+     "isError": false,
+     "text": "Posted {K29} on the shared board.",
+     "bind": "K29"
+    },
+    {
+     "as": "ada",
+     "args": {
+      "action": "board post",
+      "text": "n30"
+     },
+     "isError": false,
+     "text": "Posted {K30} on the shared board.",
+     "bind": "K30"
+    },
+    {
+     "as": "ada",
+     "args": {
+      "action": "board post",
+      "text": "n31"
+     },
+     "isError": false,
+     "text": "Posted {K31} on the shared board.",
+     "bind": "K31"
+    },
+    {
+     "as": "ada",
+     "args": {
+      "action": "board post",
+      "text": "n32"
+     },
+     "isError": false,
+     "text": "Posted {K32} on the shared board.",
+     "bind": "K32"
+    },
+    {
+     "as": "ada",
+     "args": {
+      "action": "board post",
+      "text": "n33"
+     },
+     "isError": false,
+     "text": "Posted {K33} on the shared board.",
+     "bind": "K33"
+    },
+    {
+     "as": "ada",
+     "args": {
+      "action": "board post",
+      "text": "n34"
+     },
+     "isError": false,
+     "text": "Posted {K34} on the shared board.",
+     "bind": "K34"
+    },
+    {
+     "as": "ada",
+     "args": {
+      "action": "board post",
+      "text": "n35"
+     },
+     "isError": false,
+     "text": "Posted {K35} on the shared board.",
+     "bind": "K35"
+    },
+    {
+     "as": "ada",
+     "args": {
+      "action": "board post",
+      "text": "n36"
+     },
+     "isError": false,
+     "text": "Posted {K36} on the shared board.",
+     "bind": "K36"
+    },
+    {
+     "as": "ada",
+     "args": {
+      "action": "board post",
+      "text": "n37"
+     },
+     "isError": false,
+     "text": "Posted {K37} on the shared board.",
+     "bind": "K37"
+    },
+    {
+     "as": "ada",
+     "args": {
+      "action": "board post",
+      "text": "n38"
+     },
+     "isError": false,
+     "text": "Posted {K38} on the shared board.",
+     "bind": "K38"
+    },
+    {
+     "as": "ada",
+     "args": {
+      "action": "board post",
+      "text": "n39"
+     },
+     "isError": false,
+     "text": "Posted {K39} on the shared board.",
+     "bind": "K39"
+    },
+    {
+     "as": "ada",
+     "args": {
+      "action": "board post",
+      "text": "n40"
+     },
+     "isError": false,
+     "text": "Posted {K40} on the shared board.",
+     "bind": "K40"
+    },
+    {
+     "as": "ada",
+     "args": {
+      "action": "board post",
+      "text": "n41"
+     },
+     "isError": false,
+     "text": "Posted {K41} on the shared board.",
+     "bind": "K41"
+    },
+    {
+     "as": "ada",
+     "args": {
+      "action": "board post",
+      "text": "n42"
+     },
+     "isError": false,
+     "text": "Posted {K42} on the shared board.",
+     "bind": "K42"
+    },
+    {
+     "as": "ada",
+     "args": {
+      "action": "board post",
+      "text": "n43"
+     },
+     "isError": false,
+     "text": "Posted {K43} on the shared board.",
+     "bind": "K43"
+    },
+    {
+     "as": "ada",
+     "args": {
+      "action": "board post",
+      "text": "n44"
+     },
+     "isError": false,
+     "text": "Posted {K44} on the shared board.",
+     "bind": "K44"
+    },
+    {
+     "as": "ada",
+     "args": {
+      "action": "board post",
+      "text": "n45"
+     },
+     "isError": false,
+     "text": "Posted {K45} on the shared board.",
+     "bind": "K45"
+    },
+    {
+     "as": "ada",
+     "args": {
+      "action": "board post",
+      "text": "n46"
+     },
+     "isError": false,
+     "text": "Posted {K46} on the shared board.",
+     "bind": "K46"
+    },
+    {
+     "as": "ada",
+     "args": {
+      "action": "board post",
+      "text": "n47"
+     },
+     "isError": false,
+     "text": "Posted {K47} on the shared board.",
+     "bind": "K47"
+    },
+    {
+     "as": "ada",
+     "args": {
+      "action": "board post",
+      "text": "n48"
+     },
+     "isError": false,
+     "text": "Posted {K48} on the shared board.",
+     "bind": "K48"
+    },
+    {
+     "as": "ada",
+     "args": {
+      "action": "board post",
+      "text": "n49"
+     },
+     "isError": false,
+     "text": "Posted {K49} on the shared board.",
+     "bind": "K49"
+    },
+    {
+     "as": "ada",
+     "args": {
+      "action": "board post",
+      "text": "n50"
+     },
+     "isError": false,
+     "text": "Posted {K50} on the shared board.",
+     "bind": "K50"
+    },
+    {
+     "as": "ada",
+     "args": {
+      "action": "board post",
+      "text": "one more"
+     },
+     "isError": true,
+     "text": "You have 50 notes on the board, the most one AI may have; take one off (board take <id>) first."
+    },
+    {
+     "as": "ada",
+     "args": {
+      "action": "board post",
+      "text": "one more",
+      "to": "ada"
+     },
+     "isError": true,
+     "text": "You have 50 notes on the board, the most one AI may have; take one off (board take <id>) first."
+    },
+    {
+     "as": "bo",
+     "args": {
+      "action": "board post",
+      "text": "bo is not capped by ada"
+     },
+     "isError": false,
+     "text": "Posted {B} on the shared board.",
+     "bind": "B"
+    },
+    {
+     "as": "bo",
+     "args": {
+      "action": "board take",
+      "id": "{K1}"
+     },
+     "isError": false,
+     "text": "Took {K1} off the board."
+    },
+    {
+     "as": "ada",
+     "args": {
+      "action": "board post",
+      "text": "one more"
+     },
+     "isError": false,
+     "text": "Posted {K51} on the shared board.",
+     "bind": "K51"
+    }
+   ]
+  },
+  {
+   "name": "attach-scope-and-limits",
+   "cite": [
+    "src/server/note_store.cpp:192-207,270-333",
+    "src/sync/notes.cpp:500-507",
+    "src/server/drivers.cpp:3679-3731"
+   ],
+   "steps": [
+    {
+     "setup": "file",
+     "ai": "ada",
+     "path": "real.txt",
+     "content": "real"
+    },
+    {
+     "setup": "symlink",
+     "ai": "ada",
+     "path": "link.txt",
+     "target": "real.txt"
+    },
+    {
+     "setup": "hardlink",
+     "ai": "ada",
+     "path": "hard.txt",
+     "target": "real.txt"
+    },
+    {
+     "setup": "dir",
+     "ai": "ada",
+     "path": "adir"
+    },
+    {
+     "setup": "file",
+     "ai": "ada",
+     "path": "a/same.txt",
+     "content": "one"
+    },
+    {
+     "setup": "file",
+     "ai": "ada",
+     "path": "b/same.txt",
+     "content": "two"
+    },
+    {
+     "setup": "sparse",
+     "ai": "ada",
+     "path": "big.bin",
+     "size": 10485761
+    },
+    {
+     "setup": "sparse",
+     "ai": "ada",
+     "path": "max.bin",
+     "size": 10485760
+    },
+    {
+     "setup": "file",
+     "ai": "bo",
+     "path": "secret.txt",
+     "content": "bo's"
+    },
+    {
+     "setup": "sparse",
+     "ai": "ada",
+     "path": "nine1.bin",
+     "size": 9437184
+    },
+    {
+     "setup": "sparse",
+     "ai": "ada",
+     "path": "nine2.bin",
+     "size": 9437184
+    },
+    {
+     "setup": "sparse",
+     "ai": "ada",
+     "path": "nine3.bin",
+     "size": 9437184
+    },
+    {
+     "setup": "sparse",
+     "ai": "ada",
+     "path": "nine4.bin",
+     "size": 9437184
+    },
+    {
+     "setup": "sparse",
+     "ai": "ada",
+     "path": "nine5.bin",
+     "size": 9437184
+    },
+    {
+     "setup": "sparse",
+     "ai": "ada",
+     "path": "nine6.bin",
+     "size": 9437184
+    },
+    {
+     "as": "ada",
+     "args": {
+      "action": "board post",
+      "text": "t",
+      "attach": [
+       "/nexus-v1-parity-outside/x.txt"
+      ]
+     },
+     "isError": true,
+     "text": "/nexus-v1-parity-outside/x.txt is outside your work directory and your own temporary directory; attach only files from those (nexus's file rule)."
+    },
+    {
+     "as": "ada",
+     "args": {
+      "action": "board post",
+      "text": "t",
+      "attach": [
+       "../bo/secret.txt"
+      ]
+     },
+     "isError": true,
+     "text": "../bo/secret.txt is outside your work directory and your own temporary directory; attach only files from those (nexus's file rule)."
+    },
+    {
+     "as": "ada",
+     "args": {
+      "action": "board post",
+      "text": "t",
+      "attach": [
+       "{work:bo}/secret.txt"
+      ]
+     },
+     "isError": true,
+     "text": "{work:bo}/secret.txt is outside your work directory and your own temporary directory; attach only files from those (nexus's file rule)."
+    },
+    {
+     "as": "ada",
+     "args": {
+      "action": "board post",
+      "text": "t",
+      "attach": [
+       "./real.txt"
+      ]
+     },
+     "isError": true,
+     "text": "./real.txt is outside your work directory and your own temporary directory; attach only files from those (nexus's file rule)."
+    },
+    {
+     "as": "ada",
+     "args": {
+      "action": "board post",
+      "text": "t",
+      "attach": [
+       "missing.txt"
+      ]
+     },
+     "isError": true,
+     "text": "missing.txt: no such file."
+    },
+    {
+     "as": "ada",
+     "args": {
+      "action": "board post",
+      "text": "t",
+      "attach": [
+       "link.txt"
+      ]
+     },
+     "isError": true,
+     "text": "link.txt goes through a symbolic link; attach the file by its own path."
+    },
+    {
+     "as": "ada",
+     "args": {
+      "action": "board post",
+      "text": "t",
+      "attach": [
+       "hard.txt"
+      ]
+     },
+     "isError": true,
+     "text": "hard.txt has other hard links, which may be outside your work directory; attach a copy."
+    },
+    {
+     "as": "ada",
+     "args": {
+      "action": "board post",
+      "text": "t",
+      "attach": [
+       "adir"
+      ]
+     },
+     "isError": true,
+     "text": "adir is not a regular file."
+    },
+    {
+     "as": "ada",
+     "args": {
+      "action": "board post",
+      "text": "t",
+      "attach": [
+       "a/same.txt",
+       "b/same.txt"
+      ]
+     },
+     "isError": true,
+     "text": "Two files are named same.txt; a note's files have one name each."
+    },
+    {
+     "as": "ada",
+     "args": {
+      "action": "board post",
+      "text": "t",
+      "attach": [
+       "big.bin"
+      ]
+     },
+     "isError": true,
+     "text": "big.bin is over 10 MB, the most one attached file may be."
+    },
+    {
+     "as": "ada",
+     "args": {
+      "action": "board post",
+      "text": "t",
+      "attach": [
+       "nine1.bin",
+       "nine2.bin",
+       "nine3.bin",
+       "nine4.bin",
+       "nine5.bin",
+       "nine6.bin"
+      ]
+     },
+     "isError": true,
+     "text": "The files come to over 50 MB, the most one note may carry."
+    },
+    {
+     "as": "bo",
+     "args": {
+      "action": "board"
+     },
+     "isError": false,
+     "text": "Shared\n(none)\n\nFor you\n(none)\n\nPrivate\n(none)"
+    },
+    {
+     "as": "ada",
+     "args": {
+      "action": "board post",
+      "text": "ten exactly",
+      "attach": [
+       "max.bin"
+      ]
+     },
+     "isError": false,
+     "text": "Posted {Z} on the shared board, with 1 file(s).",
+     "bind": "Z"
+    },
+    {
+     "as": "ada",
+     "args": {
+      "action": "board post",
+      "text": "by its whole path",
+      "attach": [
+       "{work:ada}/a/same.txt"
+      ]
+     },
+     "isError": false,
+     "text": "Posted {W} on the shared board, with 1 file(s).",
+     "bind": "W"
+    },
+    {
+     "as": "bo",
+     "args": {
+      "action": "board read",
+      "id": "{W}"
+     },
+     "isError": false,
+     "text": "{W} from ada on the shared board, posted {T}\n\nby its whole path\n\nFiles (board save {W} [<name>] copies them into your work directory):\n  same.txt  3 bytes"
+    },
+    {
+     "as": "bo",
+     "args": {
+      "action": "board read",
+      "id": "{Z}"
+     },
+     "isError": false,
+     "text": "{Z} from ada on the shared board, posted {T}\n\nten exactly\n\nFiles (board save {Z} [<name>] copies them into your work directory):\n  max.bin  10485760 bytes"
+    }
+   ]
+  },
+  {
+   "name": "save-never-overwrites",
+   "cite": [
+    "src/server/note_store.cpp:365-424",
+    "src/server/drivers.cpp:3732-3809"
+   ],
+   "steps": [
+    {
+     "setup": "file",
+     "ai": "ada",
+     "path": "build.log",
+     "content": "red at step 4"
+    },
+    {
+     "setup": "file",
+     "ai": "ada",
+     "path": "notes.md",
+     "content": "two"
+    },
+    {
+     "as": "ada",
+     "args": {
+      "action": "board post",
+      "text": "logs",
+      "attach": [
+       "build.log",
+       "notes.md"
+      ]
+     },
+     "isError": false,
+     "text": "Posted {L} on the shared board, with 2 file(s).",
+     "bind": "L"
+    },
+    {
+     "as": "bo",
+     "args": {
+      "action": "board read",
+      "id": "{L}"
+     },
+     "isError": false,
+     "text": "{L} from ada on the shared board, posted {T}\n\nlogs\n\nFiles (board save {L} [<name>] copies them into your work directory):\n  build.log  13 bytes\n  notes.md  3 bytes"
+    },
+    {
+     "as": "bo",
+     "args": {
+      "action": "board save",
+      "id": "{L}",
+      "name": "notes.md"
+     },
+     "isError": false,
+     "text": "Saved (1 file(s) copied into {work:bo})."
+    },
+    {
+     "expect": "file",
+     "ai": "bo",
+     "path": "notes.md",
+     "content": "two"
+    },
+    {
+     "expect": "no-file",
+     "ai": "bo",
+     "path": "build.log"
+    },
+    {
+     "as": "bo",
+     "args": {
+      "action": "board save",
+      "id": "{L}"
+     },
+     "isError": true,
+     "text": "notes.md is already in your work directory; nothing was copied. Move it aside, or save the others one by one with board save {L} <name>."
+    },
+    {
+     "expect": "no-file",
+     "ai": "bo",
+     "path": "build.log"
+    },
+    {
+     "as": "bo",
+     "args": {
+      "action": "board save",
+      "id": "{L}",
+      "name": "build.log"
+     },
+     "isError": false,
+     "text": "Saved (1 file(s) copied into {work:bo})."
+    },
+    {
+     "expect": "file",
+     "ai": "bo",
+     "path": "build.log",
+     "content": "red at step 4"
+    },
+    {
+     "as": "bo",
+     "args": {
+      "action": "board save",
+      "id": "{L}",
+      "name": "nope.txt"
+     },
+     "isError": true,
+     "text": "{L} carries no file named nope.txt."
+    },
+    {
+     "setup": "file",
+     "ai": "cy",
+     "path": "build.log",
+     "content": "cy's own"
+    },
+    {
+     "as": "cy",
+     "args": {
+      "action": "board save",
+      "id": "{L}"
+     },
+     "isError": true,
+     "text": "build.log is already in your work directory; nothing was copied. Move it aside, or save the others one by one with board save {L} <name>."
+    },
+    {
+     "expect": "file",
+     "ai": "cy",
+     "path": "build.log",
+     "content": "cy's own"
+    },
+    {
+     "expect": "no-file",
+     "ai": "cy",
+     "path": "notes.md"
+    },
+    {
+     "as": "cy",
+     "args": {
+      "action": "board save",
+      "id": "{L}",
+      "name": "notes.md"
+     },
+     "isError": false,
+     "text": "Saved (1 file(s) copied into {work:cy})."
+    },
+    {
+     "expect": "file",
+     "ai": "cy",
+     "path": "build.log",
+     "content": "cy's own"
+    },
+    {
+     "as": "dee",
+     "args": {
+      "action": "board save",
+      "id": "{L}"
+     },
+     "isError": false,
+     "text": "Saved (2 file(s) copied into {work:dee})."
+    },
+    {
+     "as": "bo",
+     "args": {
+      "action": "board"
+     },
+     "isError": false,
+     "text": "Shared\n{L}  {T}  from ada  [2 files]  logs\n\nFor you\n(none)\n\nPrivate\n(none)"
+    },
+    {
+     "as": "ada",
+     "args": {
+      "action": "board post",
+      "text": "plain"
+     },
+     "isError": false,
+     "text": "Posted {Q} on the shared board.",
+     "bind": "Q"
+    },
+    {
+     "as": "bo",
+     "args": {
+      "action": "board save",
+      "id": "{Q}"
+     },
+     "isError": true,
+     "text": "{Q} carries no files."
+    },
+    {
+     "as": "bo",
+     "args": {
+      "action": "board take",
+      "id": "{L}"
+     },
+     "isError": true,
+     "text": "build.log is already in your work directory; nothing was copied. Move it aside, or save the others one by one with board save {L} <name>."
+    },
+    {
+     "as": "bo",
+     "args": {
+      "action": "board"
+     },
+     "isError": false,
+     "text": "Shared\n{Q}  {T}  from ada  plain\n{L}  {T}  from ada  [2 files]  logs\n\nFor you\n(none)\n\nPrivate\n(none)"
+    },
+    {
+     "setup": "remove",
+     "ai": "dee",
+     "path": "build.log"
+    },
+    {
+     "setup": "remove",
+     "ai": "dee",
+     "path": "notes.md"
+    },
+    {
+     "as": "dee",
+     "args": {
+      "action": "board take",
+      "id": "{L}"
+     },
+     "isError": false,
+     "text": "Took {L} off the board (2 file(s) copied into {work:dee})."
+    },
+    {
+     "expect": "file",
+     "ai": "dee",
+     "path": "build.log",
+     "content": "red at step 4"
+    },
+    {
+     "as": "bo",
+     "args": {
+      "action": "board save",
+      "id": "{L}"
+     },
+     "isError": true,
+     "text": "{L} was already taken by dee at {T}."
+    },
+    {
+     "as": "bo",
+     "args": {
+      "action": "board read",
+      "id": "{L}"
+     },
+     "isError": true,
+     "text": "{L} was already taken by dee at {T}."
+    }
+   ]
+  },
+  {
+   "name": "race-take-with-file",
+   "cite": [
+    "src/server/drivers.cpp:3738-3809",
+    "src/sync/notes.cpp:531-540",
+    "docs/notes.md (The board)"
+   ],
+   "repeat": 8,
+   "steps": [
+    {
+     "setup": "file",
+     "ai": "ada",
+     "path": "claim.txt",
+     "content": "the task"
+    },
+    {
+     "as": "ada",
+     "args": {
+      "action": "board post",
+      "text": "claim me",
+      "attach": [
+       "claim.txt"
+      ]
+     },
+     "isError": false,
+     "text": "Posted {R} on the shared board, with 1 file(s).",
+     "bind": "R"
+    },
+    {
+     "race": {
+      "takers": [
+       "bo",
+       "cy",
+       "dee"
+      ],
+      "args": {
+       "action": "board take",
+       "id": "{R}"
+      }
+     },
+     "winnerText": "Took {R} off the board (1 file(s) copied into {work:{winner}}).",
+     "loserText": "{R} was already taken by {winner} at {T}.",
+     "winnerFile": {
+      "path": "claim.txt",
+      "content": "the task"
+     }
+    },
+    {
+     "as": "ada",
+     "args": {
+      "action": "board all"
+     },
+     "isError": false,
+     "text": "Shared\n{R}  {T}  from ada  [1 file]  taken by {winner} at {T}  claim me\n\nFor you\n(none)\n\nPrivate\n(none)"
+    }
+   ]
+  },
+  {
+   "name": "race-take-no-file",
+   "cite": [
+    "src/sync/notes.cpp:531-540"
+   ],
+   "repeat": 16,
+   "steps": [
+    {
+     "as": "ada",
+     "args": {
+      "action": "board post",
+      "text": "first to take it does it"
+     },
+     "isError": false,
+     "text": "Posted {R} on the shared board.",
+     "bind": "R"
+    },
+    {
+     "race": {
+      "takers": [
+       "ada",
+       "bo",
+       "cy",
+       "dee"
+      ],
+      "args": {
+       "action": "board take",
+       "id": "{R}"
+      }
+     },
+     "winnerText": "Took {R} off the board.",
+     "loserText": "{R} was already taken by {winner} at {T}."
+    },
+    {
+     "as": "cy",
+     "args": {
+      "action": "board"
+     },
+     "isError": false,
+     "text": "Shared\n(none)\n\nFor you\n(none)\n\nPrivate\n(none)"
+    }
+   ]
+  },
+  {
+   "name": "argument-refusals",
+   "cite": [
+    "drivers/claude/src/bus-sender.ts:24-34"
+   ],
+   "steps": [
+    {
+     "as": "ada",
+     "args": {
+      "action": "board read"
+     },
+     "isError": true,
+     "text": "Give the id with board read."
+    },
+    {
+     "as": "ada",
+     "args": {
+      "action": "board save"
+     },
+     "isError": true,
+     "text": "Give the id with board save."
+    },
+    {
+     "as": "ada",
+     "args": {
+      "action": "board take"
+     },
+     "isError": true,
+     "text": "Give the id with board take."
+    },
+    {
+     "as": "ada",
+     "args": {
+      "action": "board",
+      "id": "nb-1"
+     },
+     "isError": true,
+     "text": "board takes no id."
+    },
+    {
+     "as": "ada",
+     "args": {
+      "action": "board post",
+      "text": "x",
+      "id": "nb-1"
+     },
+     "isError": true,
+     "text": "board post takes no id."
+    },
+    {
+     "as": "ada",
+     "args": {
+      "action": "board take",
+      "id": "nb-x1"
+     },
+     "isError": true,
+     "text": "Give an id as scheduled or board lists it (nw-… or nb-…)."
+    },
+    {
+     "as": "ada",
+     "args": {
+      "action": "board post"
+     },
+     "isError": true,
+     "text": "Give the note's text."
+    },
+    {
+     "as": "ada",
+     "args": {
+      "action": "board all",
+      "text": "x"
+     },
+     "isError": true,
+     "text": "board all takes no text."
+    },
+    {
+     "as": "ada",
+     "args": {
+      "action": "board",
+      "to": "bo"
+     },
+     "isError": true,
+     "text": "Only board post takes to and attach."
+    },
+    {
+     "as": "ada",
+     "args": {
+      "action": "board read",
+      "id": "nb-1",
+      "attach": [
+       "a"
+      ]
+     },
+     "isError": true,
+     "text": "Only board post takes to and attach."
+    },
+    {
+     "as": "ada",
+     "args": {
+      "action": "board take",
+      "id": "nb-1",
+      "name": "x"
+     },
+     "isError": true,
+     "text": "Only board save takes name."
+    },
+    {
+     "as": "ada",
+     "args": {
+      "action": "board post",
+      "text": "x",
+      "name": "x"
+     },
+     "isError": true,
+     "text": "Only board save takes name."
+    },
+    {
+     "as": "ada",
+     "args": {
+      "action": "board",
+      "taking": "open"
+     },
+     "isError": true,
+     "text": "board takes no taking, on or off."
+    }
+   ]
+  }
+ ]
+}
