@@ -283,6 +283,7 @@ private:
     Status replay_record(std::span<const std::uint8_t> rec, std::uint64_t seq);
     Status replay_snapshot(std::span<const std::uint8_t> snap);
     std::uint64_t legacy_session(const std::string& tab, bool make);
+    Status compact_journal();
     Bytes encode_snapshot() const;
     void compact_if_due();
 
@@ -302,6 +303,7 @@ private:
     std::string cause_;     // what failed first: said with every later refusal, as a compaction's failure is said nowhere else
     std::uint64_t compact_at_ = 0;  // after a compaction refused: the log's size at which the next is tried
     std::string note_;      // a compaction refused, not yet said (take_note)
+    std::string read_only_; // why the store takes no steps (its data read, not writable as it is); empty: it does
     bool batching_ = false;
     std::map<std::uint64_t, Session> sessions_;
     std::uint64_t next_session_ = 1;

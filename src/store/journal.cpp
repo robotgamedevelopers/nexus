@@ -4,6 +4,7 @@
 #include "store/journal.h"
 
 #include <algorithm>
+#include <limits>
 
 namespace nexus::store {
 
@@ -11,6 +12,8 @@ namespace {
 
 constexpr std::uint32_t kMagic = 0x4E53584E;  // "NXSN"
 constexpr std::uint32_t kFormat = 1;
+// The highest number a u64 holds: the run of records read at open ends there, as nothing can follow it.
+constexpr std::uint64_t kU64Max = std::numeric_limits<std::uint64_t>::max();
 
 Bytes record_bytes(std::uint64_t seq, std::span<const std::uint8_t> payload) {
     Bytes out(Journal::kRecordHeader + payload.size());
@@ -41,8 +44,10 @@ bool has(const std::vector<std::string>& names, const char* name) {
 }
 
 // The whole records in the log from byte `from` on whose number is past `last` (and within the log's length of it, so
-// that random bytes are not checksummed at every offset): how many, and the highest number. Every offset is tried, as
-// the damage may have hit a header.
+// that random bytes are not checksummed at every offset): how many, and the number of the furthest. Every offset is
+// tried, as the damage may have hit a header. "Past" is counted as the u64 counts, wrapping: after a run that ends at
+// 2^64 - 1, a whole record numbered 0, 1, ... (what an append that wrapped wrote) is past it, so it is kept aside, never
+// cut unkept.
 void whole_after(const Bytes& log, std::uint64_t from, std::uint64_t last, std::uint64_t& whole, std::uint64_t& upto) {
     whole = upto = 0;
     for (std::uint64_t at = from; log.size() - at >= Journal::kRecordHeader; ++at) {
@@ -51,14 +56,16 @@ void whole_after(const Bytes& log, std::uint64_t from, std::uint64_t last, std::
         if (n == 0 || n > log.size() - at - Journal::kRecordHeader)
             continue;
         const std::uint64_t seq = get_u64(p + 8);
-        if (seq <= last || seq - last > log.size())
+        const std::uint64_t past = seq - last;    // wraps: 0 - (2^64 - 1) is 1
+        if (past == 0 || past > log.size())
             continue;
         std::uint32_t crc = crc32c(std::span<const std::uint8_t>(p, 4));
         crc = crc32c(std::span<const std::uint8_t>(p + 8, 8 + std::size_t(n)), crc);
         if (crc != get_u32(p + 4))
             continue;
+        if (whole == 0 || past > upto - last)
+            upto = seq;
         ++whole;
-        upto = std::max(upto, seq);
         at += Journal::kRecordHeader + n - 1;
     }
 }
@@ -193,7 +200,8 @@ Status Journal::open(Recovery& out) {
         if (crc != get_u32(p + 4) && fault_ != Fault::AcceptTorn)
             break;
         std::uint64_t seq = get_u64(p + 8);
-        if (count > 0 && seq != prev + 1)
+        // One after another: nothing follows the highest u64 (prev + 1 would wrap to 0).
+        if (count > 0 && (prev == kU64Max || seq != prev + 1))
             break;
         spans.emplace_back(at, seq);
         prev = seq;
@@ -310,6 +318,11 @@ Status Journal::append(std::span<const std::uint8_t> payload) {
     if (payload.size() > max_payload_)
         return Status::refused("journal " + dir_ + ": a record of " + std::to_string(payload.size()) +
                                " bytes is past the " + std::to_string(max_payload_) + " its length holds");
+    // Record numbers never wrap: past the highest, the record is refused before anything changes, and the journal goes
+    // on, its records readable (Journal.tla AppendRec's seq < MaxSeq, RefuseAtMax).
+    if (last_ >= max_seq_)
+        return Status::refused("journal " + dir_ + ": record " + std::to_string(last_) + " is the highest record "
+                               "number, so no record can follow it; the journal holds what it has and takes no more");
     // The record waits in memory for the batch's one write (sync).
     Bytes rec = record_bytes(last_ + 1, payload);
     unwritten_.insert(unwritten_.end(), rec.begin(), rec.end());
@@ -364,6 +377,12 @@ Status Journal::compact(std::span<const std::uint8_t> snapshot) {
         return Status::refused("journal " + dir_ + ": a snapshot of " + std::to_string(snapshot.size()) +
                                " bytes is past the " + std::to_string(max_payload_) + " its length holds, so the "
                                "log is not compacted; the snapshot and the log stay as they are, and the log grows");
+    // At the highest record number the journal takes no more records, so a compaction gains nothing: refused, nothing
+    // changed (Journal.tla CreateSnapTmp's seq < MaxSeq, RefuseAtMax).
+    if (last_ >= max_seq_)
+        return Status::refused("journal " + dir_ + ": record " + std::to_string(last_) + " is the highest record "
+                               "number, and the journal takes no more records, so the log is not compacted; the "
+                               "snapshot and the log stay as they are, readable");
     Status s = sync();
     if (!s.is_ok())
         return s;

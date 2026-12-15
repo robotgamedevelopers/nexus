@@ -46,7 +46,7 @@ endif()
 add_custom_target(store_checks DEPENDS store_test durable_test journal_walk store_lock_walk session_close_walk)
 add_dependencies(model_checks store_checks)
 
-foreach(group codec memfs journal journal_crash store ids store_crash driver migrate dequeue formats entry_time instance closed names archived clean ended_work lock
+foreach(group codec memfs journal journal_crash store ids at_max store_crash driver migrate dequeue formats entry_time instance closed names archived clean ended_work lock
               start_order turn_mail)
     add_test(NAME store_unit_${group} COMMAND store_test ${group})
     set_tests_properties(store_unit_${group} PROPERTIES LABELS unit TIMEOUT 60)
@@ -134,6 +134,8 @@ store_tlc_test(tlc_journal_spec   Journal Journal.cfg     pass WORKERS 8)
 store_tlc_test(tlc_journal_lens   Journal JournalLens.cfg pass NIGHTLY)
 store_tlc_test(tlc_journal_rot    Journal JournalRot.cfg  pass NIGHTLY)
 store_tlc_test(tlc_journal_large  Journal JournalLarge.cfg pass WORKERS 8 NIGHTLY)
+# Record numbers at their highest (MaxSeq 2): append and compaction refused there, and a journal at it still opens.
+store_tlc_test(tlc_journal_max    Journal JournalMax.cfg  pass)
 
 # Reversed witnesses: each broken variant must be rejected by the invariant named.
 store_tlc_test(tlc_journal_witness_accept_torn    Journal witnesses/JAcceptTorn.cfg       invariant PROPERTY NoTornAccepted)
@@ -157,10 +159,22 @@ store_tlc_test(tlc_journal_witness_no_aside       Journal witnesses/JNoAside.cfg
 store_tlc_test(tlc_journal_witness_cut_fails      Journal witnesses/JCutFails.cfg         invariant PROPERTY NoAckedLost)
 store_tlc_test(tlc_journal_witness_refuse_covered Journal witnesses/JRefuseCovered.cfg    invariant
                PROPERTY RefusesOnlyWithCause)
+# Record numbers that wrap past the highest (main before the bound: record 0 after 2^64 - 1), and a compaction at the
+# highest number, which the code refuses.
+store_tlc_test(tlc_journal_witness_wrap_seq       Journal witnesses/JWrapSeq.cfg          invariant PROPERTY NoWrap)
+store_tlc_test(tlc_journal_witness_wrap_seq_order Journal witnesses/JWrapSeqOrder.cfg     action
+               PROPERTY SeqNeverDecreases)
+store_tlc_test(tlc_journal_witness_compact_at_max Journal witnesses/JCompactAtMax.cfg     invariant PROPERTY NoWrap)
 
 # Trace binding: the real journal's random walks on MemFs, each a behaviour of Journal.tla.
 foreach(seed 1 2 3 4 5)
     store_tlc_test(tlc_journal_trace_seed_${seed} JournalTrace JournalTrace.cfg pass WALK ${seed} 1000)
+endforeach()
+# The same with the highest record number lowered (--max-seq; the trace binds MaxSeq to it), so each walk reaches it:
+# every append and compaction there refused (the step refuse, the spec's RefuseAtMax), and the journal opened at it.
+foreach(seed 1 2 3)
+    store_tlc_test(tlc_journal_trace_max_seq_seed_${seed} JournalTrace JournalTrace.cfg pass
+                   WALK ${seed} 1000 --max-seq 200)
 endforeach()
 # The same with damage to the log's durable bytes (--rot), checked without the two properties damage may break.
 # Seeds whose walk opens from the snapshot at least once (Recovery::from_snapshot).
