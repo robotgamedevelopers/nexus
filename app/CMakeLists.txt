@@ -365,6 +365,12 @@ if(NEXUS_UNIFIED_ENGINE)
         add_test(NAME app_engine_desktop_error_recovery_test COMMAND app_engine_desktop_error_recovery_test
             "${CMAKE_CURRENT_SOURCE_DIR}/..")
         set_tests_properties(app_engine_desktop_error_recovery_test PROPERTIES LABELS "e2e;functional" TIMEOUT 60)
+        add_executable(app_engine_desktop_multi_window_sync_test tests/engine_desktop_multi_window_sync_test.cpp)
+        target_link_libraries(app_engine_desktop_multi_window_sync_test PRIVATE nexus_app_engine)
+        target_compile_options(app_engine_desktop_multi_window_sync_test PRIVATE ${app_warnings})
+        add_test(NAME app_engine_desktop_multi_window_sync_test COMMAND app_engine_desktop_multi_window_sync_test
+            "${CMAKE_CURRENT_SOURCE_DIR}/..")
+        set_tests_properties(app_engine_desktop_multi_window_sync_test PROPERTIES LABELS "e2e;functional" TIMEOUT 60)
         add_executable(app_engine_driver_signin_test tests/engine_driver_signin_test.cpp)
         target_link_libraries(app_engine_driver_signin_test PRIVATE nexus_app_engine)
         add_test(NAME app_engine_driver_signin_test COMMAND app_engine_driver_signin_test)
