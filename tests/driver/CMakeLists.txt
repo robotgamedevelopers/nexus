@@ -298,6 +298,31 @@ tlc_test(tlc_rpc_child_agents_trace_faulty_ignore-kill_rejected RpcChildAgentsTr
 tlc_test(tlc_rpc_child_agents_trace_faulty_stall-counted_rejected RpcChildAgentsTrace RpcChildAgentsTrace.cfg invariant
          PROPERTY TraceMatches PYWALK PYSCRIPT child_agents_walk.py DATA RpcChildAgentsTraceData SEED 4 STEPS 600
          FAULTY stall-counted)
+# A Grok AI's child batch (models/GrokChildBatch.tla; drivers/rpc/nexus_rpc/grok_batch.py, nexus_child_batch): the
+# spec per commit, and a reversed witness for each fault of 2026-12-14: the driver before the batch ledger, whose
+# restart wiped every batch (restart-wipes), the child session/new the harness refused for its params (malformed), a
+# restore that leaves the old driver's children running (no-sweep), and the driver that told the children of a turn
+# ended in an error "conversation cleared" (cleared-reason). The binding: the driver's own walk
+# (drivers/rpc/grok_batch_walk.py) checked against the spec (GrokChildBatchTrace.tla), and each planted fault shown
+# rejected. drivers/rpc/test_grok_batch.py holds the code to the same behaviours.
+tlc_test(tlc_grok_child_batch GrokChildBatch GrokChildBatch.cfg pass)
+tlc_test(tlc_grok_child_batch_witness_restart_wipes WGrokBatchRestartWipes witnesses/WGrokBatchRestartWipes.cfg
+         invariant PROPERTY NoSilentLoss)
+tlc_test(tlc_grok_child_batch_witness_malformed_session WGrokBatchMalformedSession
+         witnesses/WGrokBatchMalformedSession.cfg invariant PROPERTY WorkersCanRun)
+tlc_test(tlc_grok_child_batch_witness_no_sweep WGrokBatchNoSweep witnesses/WGrokBatchNoSweep.cfg invariant
+         PROPERTY NoOrphanChild)
+tlc_test(tlc_grok_child_batch_witness_cleared_reason WGrokBatchClearedReason witnesses/WGrokBatchClearedReason.cfg
+         invariant PROPERTY ReasonIsCause)
+foreach(seed 1 2 3 4)
+    tlc_test(tlc_grok_child_batch_trace_seed_${seed} GrokChildBatchTrace GrokChildBatchTrace.cfg pass PYWALK
+             PYSCRIPT grok_batch_walk.py DATA GrokChildBatchTraceData SEED ${seed} STEPS 600)
+endforeach()
+foreach(fault no-persist silent-refuse clear-reason no-sweep malformed)
+    tlc_test(tlc_grok_child_batch_trace_faulty_${fault}_rejected GrokChildBatchTrace GrokChildBatchTrace.cfg invariant
+             PROPERTY TraceMatches PYWALK PYSCRIPT grok_batch_walk.py DATA GrokChildBatchTraceData SEED 1 STEPS 600
+             FAULTY ${fault})
+endforeach()
 # A Codex AI's background programs (models/CodexPrograms.tla, backends.codex_programs, Turn.program): a command counts
 # only once its exec_command call returned with it running, never one that ends within its call (Glenn, 2026-12-01:
 # "phantom flashes of cells in the knight rider bar for a few frames"). The spec per commit, two threads and two
