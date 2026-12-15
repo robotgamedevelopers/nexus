@@ -16,6 +16,10 @@ FORBIDDEN_ROOTS = ["/.ssh", "/.nexus", "/.config", "/Library", "/Music", "/Docum
 def _safe_root(path, home):
     if not path or not path.startswith("/") or ":" in path:
         return False
+    if path != "/":
+        for seg in path[1:].split("/"):
+            if not seg or seg == "." or seg == "..":
+                return False
     if path in ["/", "/Users", "/home", home]:
         return False
     for f in FORBIDDEN_ROOTS:
@@ -74,7 +78,7 @@ def test_housekeeping_policy():
         "free_percent": 8,
         "free_gib": 80,
         "keep_pins": ["/Users/glenn/NexusWorkspaces/emma/cairns"],
-        "work_roots": ["/Users/glenn/NexusWorkspaces/emma", "/Users/glenn/.ssh", "/"],
+        "work_roots": ["/Users/glenn/NexusWorkspaces/emma", "/Users/glenn/.ssh", "/Users/glenn/NexusWorkspaces/../.ssh", "/"],
         "candidates": [
             {"path": "/Users/glenn/NexusWorkspaces/emma/build", "kind": "build", "idle_hours": 1},
             {"path": "/Users/glenn/NexusWorkspaces/emma/cairns/s1", "kind": "spill", "idle_hours": 100},
@@ -83,7 +87,7 @@ def test_housekeeping_policy():
     })
     if not plan["under_pressure"]:
         fail("8% free should trigger pressure")
-    if "/Users/glenn/.ssh" in plan["roots"] or "/" in plan["roots"]:
+    if "/Users/glenn/.ssh" in plan["roots"] or "/Users/glenn/NexusWorkspaces/../.ssh" in plan["roots"] or "/" in plan["roots"]:
         fail("forbidden root escaped housekeeping floor")
     if "/Users/glenn/NexusWorkspaces/emma/build" not in plan["prune"]:
         fail("build dir under disk pressure should prune")

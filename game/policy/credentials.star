@@ -119,7 +119,13 @@ def resolve_credentials(ask, config = {}):
         return _ok_msg([expected], domain, secret = expected, service = op)
 
     if op == "github":
-        if target.startswith("mas-bandwidth/") and (owner != "glenn" or domain != "mas-bandwidth"):
+        t = target.strip().lower()
+        for pfx in ["https://github.com/", "http://github.com/", "github.com/"]:
+            if t.startswith(pfx):
+                t = t[len(pfx):]
+                break
+        t = t.lstrip("/")
+        if (t.startswith("mas-bandwidth/") or t == "mas-bandwidth") and (owner != "glenn" or domain != "mas-bandwidth"):
             return _fail_msg("repository '" + target + "' requires owner glenn in mas-bandwidth domain")
         return _ok_msg(["GH_CENTRAL_TOKEN"], domain, secret = "GH_CENTRAL_TOKEN", service = "github")
 
@@ -171,3 +177,6 @@ def test_credentials_policy():
         fail("R241 secrets.set should bind live masked prompt to vault/emma/glenn")
     if p_ch["outcome"] != "refused" or p_raw["outcome"] != "refused":
         fail("R241 secrets.set must refuse child subagent and raw secret values")
+    g_case = resolve_credentials({"ai": "muse", "owner": "patrick", "workspace_org": "robotgamedevelopers", "op": "github", "target": "MAS-BANDWIDTH/nexus"})
+    if g_case["outcome"] != "refused":
+        fail("mixed-case mas-bandwidth/ github target must refuse")
