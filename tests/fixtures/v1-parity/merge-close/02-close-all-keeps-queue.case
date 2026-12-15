@@ -1,3 +1,0 @@
-setup: as 01
-input: /close all
-expected: plain /close stop semantics (turn, children, background ended; queue KEPT), then archive; one fresh session; queued p stays with archived S2; nothing on the ledger

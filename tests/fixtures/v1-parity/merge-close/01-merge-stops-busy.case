@@ -1,3 +1,3 @@
 setup: AI with S1 idle, S2 busy (open turn + child + background job + queued prompt p + continuation)
 input: /merge
-expected: S2's work stopped first (stop_open_turn), then archived; queue/continuation dropped; never waits, never refuses for busyness; background job killed; nothing written to the merge ledger for a plain stop
+expected: S2's work stopped first (stop_open_turn), then archived; queue/continuation dropped; never waits, never refuses for busyness; background job killed; nothing spared onto the merge ledger (the stop still writes its merge-stop store record carrying the dropped prompts, #1302)

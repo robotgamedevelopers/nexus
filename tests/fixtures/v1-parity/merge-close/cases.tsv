@@ -1,6 +1,6 @@
 id	v1	verdict_today
 01-merge-stops-busy	#1209-#1293	gap
-02-close-all-keeps-queue	#1209	gap
+02-close-all-drops-queue	#1209-#1293-76f390c70	gap
 03-dropped-stopped-survive-restart	#1302	gap
 04-failed-merge-gives-back-once	#1293	gap
 05-archiving-pass-revives-nothing	#1242	gap
