@@ -1,7 +1,10 @@
 # v2 parity with the v1.0.x point releases
 
-Every fix and behaviour change v1.0.36 to v1.0.52 shipped from `main`, mapped to where the v2 spec states it and to the
-v2 code that already does it or the roadmap task that will. Nothing is left unmapped. Before v1.0.36, the v2 spec and
+Every fix and behaviour change v1.0.36 to v1.0.73 shipped from `main` (v1 baseline `01058c7a`, release 1.0.73),
+mapped to where the v2 spec states it and to the v2 code that already does it or the roadmap task that will
+(v2 baseline `ab213fd2`, `origin/v2`). Re-verified 2026-12-15 (F0.4). Where a change could not be proven from
+source it is marked UNVERIFIED below, never counted as covered; where neither v2 code nor a roadmap task names
+it, it is marked MISSING. Before v1.0.36, the v2 spec and
 roadmap were synced to v1.0.35 (`docs/design/nexus-2-layers.md`; roadmap rows `v2-wall-broker-hardening`,
 `v2-store-v1035-migration`, `v2-availability-and-health`, `v2-agy-g1-credits`, `v2-ended-work`,
 `v2-version-and-hello`), and the UI spec to v1.0.43 (rulings R237 to R259).
@@ -10,11 +13,11 @@ Spec columns: `UI` is `docs/ui-spec/` (part.section, ruling); `Layers` is `docs/
 "v1.0.36 to v1.0.52", by layer. The last column names the v2 code that already covers a fix, or the roadmap task in
 `docs/roadmap.sexp` (milestone `v2`) that is still open. Commits are on `main`.
 
-v1.0.53 to v1.0.64 and after (PRs #1138 to #1302, #1051 merged late, and the open #1301) are carried as roadmap rows,
-not in the table below: milestone `v2` rows `v2-v1-*` from `v2-v1-stop-blank-slate` on, each naming its v1 PRs, plus
-`linux-setup-undo-lines`, `linux-needs-sandbox-first`, `android-links-browser` and the `before-login` area ported from
-`main`. Where a later v1 ruling changed a row of this table (row 25's `wonder` at high is now medium, v1 #1217; rows 39
-and 44's delivery notice is removed, v1 #1154), the roadmap row says so.
+v1.0.53 to v1.0.64 are carried as roadmap rows, not in the table below (verified per change, 2026-12-15;
+see the appendix). The carrier tasks are not all `v2-v1-*`: AI-admin is `v2-ai-admin-choice`, server-before-login
+is the `before-login` (`bl-*`/`t-bl-*`) area, and merge work is `v2-merge-*`. Two gaps: v1.0.58 #1206
+(inline-math symbol rendering) has no roadmap row and no v2 code — MISSING; the v1.0.59 store `at_ms` stamp
+(`ca152a164`) has no named row — UNVERIFIED. v1.0.65 to v1.0.73 are mapped in the appendix only.
 
 Totals: 53 rows. 31 are already covered in v2 code. 21 are on the roadmap: 20 under nine new `v2` tasks, and one
 (row 37) is the post-v2 fleet roadmap carried over from `main`. 1 (row 21) is test infrastructure with no behaviour.
@@ -75,3 +78,63 @@ No row is spec only: every behaviour is either in v2 code or has a task.
 | 51 | v1.0.50, #1134, `bc7a44fa`, `3c813fc4` | Tab-addressed messages carry a reply address; ordinary envelopes unchanged | Layers A9 | Roadmap `t-v2-tab-addressing` |
 | 52 | v1.0.51, #1135, `e0891e70`, `8b4aa275`, `2b54f9dd` | Codex `max_concurrent_turns`: one arrival-ordered budget per account | Layers A8 | Roadmap `t-v2-codex-account-budget` |
 | 53 | v1.0.52, #1136, `27dbf9ef`, `a5fdaf04` | Only the person creates sessions; `nexus_session_open` retired; `session-open` skipped as unknown | UI 3.7, 7.16, 10.10, 10.17, R267; Layers A3/A7 | Roadmap `t-v2-retire-session-open` |
+
+
+## Appendix — re-verification and v1.0.53 to v1.0.73 (F0.4, 2026-12-15)
+
+Method: each row's named v2 file/symbol was grep-checked in this checkout and each roadmap id checked in
+`docs/roadmap.sexp`; v1 changes were taken from `git log` between successive release tags on `origin/main`.
+Verdicts: VERIFIED (source evidence found), MISSING (no v2 code and no roadmap task names it), UNVERIFIED
+(quick source check inconclusive — v2 is a rewrite, so absence of a grep hit is not proof of absence).
+
+### Rows 1 to 53 (v1.0.36 to v1.0.52)
+
+All 53 rows re-verified: every named file and symbol exists, every roadmap task id exists. Totals hold:
+31 covered in v2 code, 21 on the roadmap, 1 (row 21) test-only. One substantive drift: row 25 says Muse
+`wonder` defaults to high; v1 #1217 changed it to medium (recorded in `t-v2-muse-fixes`), but v2 code at this
+checkout still says high (`app/drivers/adapters.cpp`, muse-wonder-1.0 line). Thin-evidence rows 6, 7, 20, 22, 31:
+named files/symbols exist but the exact behaviour wording has no literal source hit — counted VERIFIED on the
+named symbol, flagged here rather than upgraded silently.
+
+### v1.0.53 to v1.0.64
+
+Every user-visible change maps to a roadmap task (all `:todo` unless noted): #1138 `v2-v1-overdue-timers-one-turn`;
+#1139/#1153/#1177 `v2-v1-usage-card-locked`; #1141/#1176 `v2-v1-who-children`; #1142 `v2-v1-friend-notes-collapse`;
+#1140/#1164 `v2-v1-fable-catalog`; #1146 `v2-v1-held-blank-line`; #1144/#1149/#1150 `v2-ai-admin-choice` (:doing);
+#1156 `v2-v1-usage-never-waits`; #1154 superseded into `v2-v1-turn-boundary-order`; #1158 `v2-v1-claude-oauth-check`;
+#1159/#1185-88/#1191-92 `v2-v1-server-audit-fixes`; #1160 `v2-v1-house-receipt`; #1161/#1199-1202
+`v2-v1-install-audit-fixes`; #1162/#1163 `before-login` rows; #1165/#1166/#1180 `v2-v1-kept-host-tool-calls`;
+#1167/#1181/#1182 `v2-v1-project-tools`; #1168 `v2-v1-own-release-ended-work`; #1169 `v2-v1-sentence-cut`;
+#1170 `v2-v1-no-self-delivery`; #1171 `v2-v1-bus-status-both`; #1172 `v2-v1-return-brief`; #1174/#1175/#1184
+`v2-v1-child-counts`; #1173/#1178 `v2-v1-antigravity-edges`; #1183 `v2-v1-claude-resume-notfound`;
+#1189 `v2-v1-git-grant-close`; #1190 `v2-v1-offduty-goal-order`; #1193/#1195-98 `v2-v1-window-audit-fixes`;
+#1204 `v2-v1-reload-after-closed-load`; #1207 `v2-v1-new-terminal-close`; #1209 `v2-merge-close-all-stop`;
+#1211/#1217 `v2-v1-muse-fixes`; #1213 `v2-v1-session-model-effort`; #1214 `v2-v1-slash-any-send-key`;
+#1219/#1223/#1272 stop set (`v2-v1-stop-blank-slate`, `v2-v1-stop-all-last-tab`, `v2-v1-grey-pip`,
+`v2-v1-fresh-drops-declarations`, `v2-v1-stay-stopped`); #1215 `v2-v1-antigravity-verify`;
+#1216 `v2-v1-large-pasted-images`; #1222 `v2-v1-tab-wrap`; #1225 `v2-v1-one-selection-dialog`;
+#1051 `v2-v1-terminal-undo-close`; #1242 `v2-merge-keeps-archived`; #1293 `v2-merge-close-all-stop`.
+Exceptions: #1206 MISSING and the `at_ms` stamp UNVERIFIED, as noted above; #1155 is CI-only, no behaviour.
+
+### v1.0.65 to v1.0.73
+
+Covered in v2 code: #1298 image quote/Copy Image (`app/window/transcript.{h,cpp}`), #1330 commit guard reads
+raw commit objects (`app/edges/commit_identity.{h,cpp}`), #1861 symlink dir never granted as its target
+(`app/drivers/wall_spec.cpp`). On the roadmap: #1295/#1301/#1302 stop and merge set (`t-v2-stop-blank-slate`,
+`t-v2-stay-stopped`, `t-v2-stop-all-last-tab`, `t-v2-grey-pip`, `t-v2-stop-clears-harness-later`,
+`t-v2-merge-close-all-stop`), #1338 `t-v2-git-domains`, #1914 `ios-ssh-edges`, #1708 `t-fn-toolbox-loud`,
+#1733 `t-v2-fable-catalog` (theme only; #1733 not named), #1747 `t-fn-parity-images`. Note: the
+`t-v2-stop-clears-harness-later` note still calls v1 #1301 "open"; #1301 is merged in v1.0.65 — the note is stale.
+
+MISSING (no v2 code, no naming task): #1316 lone overdue timed message marked with lateness (the existing task
+covers only #1138's two-or-more case); v1.0.69 extra per-AI git routes (`6e32fe0a3`); #1701/#1703 UI bundle
+from the server (v2's one-binary design may obsolete the mechanism, but nothing in the tree states that);
+#2044 `nexus_child_batch`, #2054 GrokChildBatch model, #2049 per-AI git identity from the launcher, and #1823
+sandbox hardening (v2 `app/wall/policy.cpp` still grants `com.apple.SecurityServer` and keeps `/dev/shm` execute).
+
+UNVERIFIED (v2 rewrite; quick grep inconclusive, no naming task found): #1313, #1322, #2045, #2046, #2048,
+#2050, #2051, #2052, #1773, #1900, and the v1.0.72 window/client tail (#1707, #1710, #1713, #1719, #1731,
+#1764, #1767, #1777, #1778, #1780, #1783, #1786, #1797, #1837, #1841, #1846, #1855, #1859, #1860, #1870,
+#1871, #1879, #1888, #1894, #1909, #1911, #1919, #1979). These need a behaviour-level pass against the v2
+window/drivers before anyone claims parity either way. v1.0.73 itself is #2058 (deploy-only) plus the release
+commit; all other non-behaviour commits in range are release bumps, CI-only, docs/roadmap-only, or test-only.
