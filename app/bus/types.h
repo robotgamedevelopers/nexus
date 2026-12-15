@@ -345,6 +345,17 @@ struct BusState {
     std::set<std::string> fired_occurrences;                    // "<wake_id>@<due_ms>"
     std::vector<BoardNote> board;
     std::vector<std::string> session_notices;                   // human/system audit notices attached to sessions
+    // Stopped by the person (app/common/stop_rule.h; v1 Hub::stopped, "nexus:stopped:<ai>"): lower(ai) -> since_ms.
+    // Durable, so a server that starts again finds the AI stopped; only the person's prompt takes it out.
+    std::map<std::string, std::uint64_t> stopped;
+};
+
+// What the bus half of the person's blank slate did (BusEngine::stop_by_person; v1 Hub::blankSlate).
+struct BusBlankSlate {
+    bool was_stopped = false;               // the AI was already stopped (the stop is idempotent)
+    std::size_t self_wakes_cancelled = 0;   // wakes and timers the AI set for itself, one-shot or repeating
+    std::size_t own_messages_dropped = 0;   // waiting mail the AI sent itself (its own fired wakes): RETURNED
+    std::size_t peer_messages_held = 0;     // other AIs' (and nexus's) waiting mail: held until the person prompts
 };
 
 struct DriverSessionState {
@@ -364,7 +375,9 @@ enum class BusFault : std::uint8_t {
     DeliverWhileOff = 4,
     SecretMessage = 5,
     StackScheduled = 6,
-    MigrateDrop = 7
+    MigrateDrop = 7,
+    // The person's stop is not recorded: its negative control (bus_test stop_and_stay_stopped, AppStopHold.tla).
+    StopNotRecorded = 8
 };
 
 // Codec & pure string/time helpers (codec.cpp).

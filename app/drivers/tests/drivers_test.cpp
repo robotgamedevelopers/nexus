@@ -5347,6 +5347,92 @@ void test_no_credential_sign_in_hold_clears_and_resumes() {
 }
 
 
+// Stop and stay stopped (app/common/stop_rule.h; v1 #1272, #1295): the person's stop interrupts the open turn, drops
+// the person's queue and steers, keeps another AI's prompt; nothing but the person opens a turn after it, also across a
+// restart of the manager; the person's prompt goes first, then what was held.
+void test_stop_blank_slate_and_stay_stopped() {
+    st::MemFs mem;
+    std::unique_ptr<st::Store> store;
+    CHECK(st::Store::open(mem, "stop-blank", st::OpenOptions{}, store).is_ok());
+    MockProcessHost host;
+    std::vector<std::string> sent;
+    host.set_reply_handler([&](std::string_view line) -> std::vector<std::string> {
+        sent.emplace_back(line);
+        return {};
+    });
+    std::unique_ptr<DriverSessionManager> mgr;
+    CHECK(open_test_mgr(*store, host, "g-stop", "/srv", mgr).is_ok());
+    SessionConfig cfg;
+    cfg.session_id = "s-stop";
+    cfg.ai_name = "emma";
+    cfg.harness = Harness::Mock;
+    cfg.binary = "/bin/mock";
+    CHECK(mgr->create_or_update_session(cfg).is_ok());
+
+    std::uint64_t t1 = 0;
+    CHECK(mgr->submit_prompt("s-stop", "person-A", &t1).is_ok() && t1 == 1);
+    CHECK(mgr->submit_prompt("s-stop", "person-queued", nullptr, false).is_ok());
+    CHECK(mgr->submit_prompt("s-stop", "peer-queued", nullptr, /*is_peer=*/true).is_ok());
+    CHECK(mgr->session("s-stop")->queue.size() == 2);
+
+    DriverBlankSlate slate;
+    const std::size_t before_stop = sent.size();
+    CHECK(mgr->blank_slate("s-stop", &slate).is_ok());
+    CHECK(slate.turn_stopped && sent.size() == before_stop + 1);  // the interrupt went to the harness
+    CHECK(slate.prompts_dropped == 1 && slate.peer_prompts_kept == 1);
+    CHECK(mgr->session("s-stop")->stopped_by_person);
+    CHECK(mgr->session("s-stop")->queue.size() == 1 && mgr->session("s-stop")->queue.front().text == "peer-queued");
+
+    // The stopped turn ends: nothing drains, no peer steer, no wake opens a turn.
+    proto::Done d1;
+    d1.turn = 1;
+    d1.outcome = proto::Outcome::Ok;
+    host.enqueue_stdout_all(proto::encode_driver_message(d1));
+    CHECK(mgr->poll_session("s-stop", 0, 1000ULL).is_ok());
+    CHECK(mgr->session("s-stop")->open_turn == 0);
+    const std::size_t after_turn = sent.size();
+    CHECK(mgr->submit_prompt("s-stop", "peer-later", nullptr, true, 1100ULL).is_ok());
+    CHECK(!mgr->send_automated_wake("s-stop", "harness wake", 1200ULL).is_ok());
+    CHECK(mgr->session("s-stop")->wake_pending);
+    (void)mgr->check_reset_auto_wakes(1300ULL);
+    CHECK(mgr->session("s-stop")->open_turn == 0 && sent.size() == after_turn);
+    CHECK(mgr->session_activity("s-stop", 1300ULL) == SessionActivity::Idle);  // grey although work waits
+
+    // A restart of the manager finds the session stopped.
+    mgr.reset();
+    CHECK(open_test_mgr(*store, host, "g-stop", "/srv", mgr).is_ok());
+    CHECK(mgr->session("s-stop") != nullptr && mgr->session("s-stop")->stopped_by_person);
+    CHECK(mgr->session("s-stop")->queue.size() == 2);
+    (void)mgr->check_reset_auto_wakes(1400ULL);
+    CHECK(mgr->session("s-stop")->open_turn == 0);
+
+    // The person's prompt ends the stop and goes first; the held peer prompts follow, in order.
+    std::uint64_t tp = 0;
+    const std::size_t before_person = sent.size();
+    CHECK(mgr->submit_prompt("s-stop", "person-B", &tp, false, 1500ULL).is_ok());
+    CHECK(tp != 0 && !mgr->session("s-stop")->stopped_by_person);
+    CHECK(sent.size() > before_person && sent.back().find("person-B") != std::string::npos);
+    CHECK(mgr->session("s-stop")->queue.size() == 2 && mgr->session("s-stop")->queue.front().text == "peer-queued");
+    proto::Done d2;
+    d2.turn = tp;
+    d2.outcome = proto::Outcome::Ok;
+    host.enqueue_stdout_all(proto::encode_driver_message(d2));
+    CHECK(mgr->poll_session("s-stop", 0, 1600ULL).is_ok());
+    CHECK(mgr->session("s-stop")->open_turn != 0 && sent.back().find("peer-queued") != std::string::npos);
+
+    // end_stop_by_person (an empty Enter) ends a stop and lets what was held go, sending nothing of its own.
+    CHECK(mgr->blank_slate("s-stop", &slate).is_ok());
+    CHECK(mgr->session("s-stop")->queue.size() == 1);  // peer-later kept
+    proto::Done d3;
+    d3.turn = mgr->session("s-stop")->open_turn;
+    d3.outcome = proto::Outcome::Ok;
+    host.enqueue_stdout_all(proto::encode_driver_message(d3));
+    CHECK(mgr->poll_session("s-stop", 0, 1700ULL).is_ok());
+    CHECK(mgr->session("s-stop")->open_turn == 0);
+    CHECK(mgr->end_stop_by_person("s-stop", 1800ULL).is_ok());
+    CHECK(mgr->session("s-stop")->open_turn != 0 && sent.back().find("peer-later") != std::string::npos);
+}
+
 int main(int argc, char** argv) {
     bool run_unit = true;
     bool run_func = true;
@@ -5392,6 +5478,7 @@ int main(int argc, char** argv) {
         test_v1_0_44_max_subagents_child_models_and_swap_credits();
         test_h2_person_prompt_wakes_down_driver_and_respects_holds();
         test_h10_queue_drains_on_error_and_fifo_no_overtake();
+        test_stop_blank_slate_and_stay_stopped();
         test_h10_ratelimit_drain_wake_preserve_and_peer_flag();
         test_dead_pipe_start_and_preempt_propagate_failed();
         test_stdout_framing_oversized_and_unparseable_preserves_done();

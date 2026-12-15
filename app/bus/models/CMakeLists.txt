@@ -49,3 +49,8 @@ app_bus_tlc(app_bus_tlc_trace_faulty AppBusTrace AppBusTrace.cfg invariant PROPE
             WALK app_bus_walk DATA AppBusTraceData SEED 1 STEPS 300 FAULTY silentlylost)
 app_bus_tlc(app_bus_tlc_trace_faulty_migratedrop AppBusTrace AppBusTrace.cfg invariant PROPERTY Matches
             WALK app_bus_walk DATA AppBusTraceData SEED 1 STEPS 300 FAULTY migratedrop)
+
+# Stop and stay stopped (app/common/stop_rule.h; v1 #1272, #1295): the model, and its negative control.
+app_bus_tlc(app_bus_tlc_stophold AppStopHold AppStopHold.cfg pass)
+app_bus_tlc(app_bus_tlc_stophold_notrecorded AppStopHold witnesses/WAppStopHoldNotRecorded.cfg invariant
+            PROPERTY NoTurnWhileStopped)

@@ -40,6 +40,8 @@ add_library(nexus_app_sync STATIC
     window_sync.cpp
 )
 target_include_directories(nexus_app_sync PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+# app/common: header-only rules shared with the bus and drivers (the stop rule).
+target_include_directories(nexus_app_sync PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/..)
 target_link_libraries(nexus_app_sync PUBLIC nexus_app_store)
 target_compile_options(nexus_app_sync PRIVATE ${app_sync_warnings})
 

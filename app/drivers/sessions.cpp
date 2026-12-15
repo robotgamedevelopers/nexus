@@ -3,6 +3,7 @@
 #if !defined(_WIN32)
 #include <unistd.h>
 #endif
+#include "common/stop_rule.h"
 #include "common/structural_scan.h"
 
 #include "json.h"
@@ -38,6 +39,7 @@ Bytes serialize_session(const SessionSnapshot& s) {
     o["durable_live"] = s.durable_live;
     o["driver_down"] = s.driver_down;
     o["sign_in_held"] = s.sign_in_held;
+    o["stopped_by_person"] = s.stopped_by_person;
     o["wake_pending"] = s.wake_pending;
     o["return_owed"] = JsonValue(static_cast<std::uint64_t>(s.return_owed));
     o["return_carried"] = s.return_carried;
@@ -144,6 +146,7 @@ Status deserialize_session(ByteSpan raw, SessionSnapshot& out) {
     out.durable_live = doc.get_bool("durable_live").value_or(false);
     out.driver_down = doc.get_bool("driver_down").value_or(false);
     out.sign_in_held = doc.get_bool("sign_in_held").value_or(false);
+    out.stopped_by_person = doc.get_bool("stopped_by_person").value_or(false);
     out.wake_pending = doc.get_bool("wake_pending").value_or(false);
     out.return_owed = static_cast<std::uint32_t>(doc.get_u64("return_owed").value_or(0));
     out.return_carried = doc.get_bool("return_carried").value_or(false);
@@ -980,7 +983,8 @@ Status DriverSessionManager::drain_queue_internal(Runtime& rt, std::uint64_t now
     // tried again at the next event. A prompt whose line is over the cap can never be sent: it leaves the queue
     // with a notice the person sees, and the next one is tried, so it never holds up the prompts behind it.
     while (true) {
-        if (rt.snap.queue.empty() || rt.snap.open_turn != 0 || rt.snap.driver_down || rt.snap.sign_in_held) {
+        if (rt.snap.queue.empty() || rt.snap.open_turn != 0 || rt.snap.driver_down || rt.snap.sign_in_held ||
+            !stop_rule::opensByItself(rt.snap.stopped_by_person)) {
             return Status::ok();
         }
         const SessionSnapshot::QueuedPrompt& front = rt.snap.queue.front();
@@ -1030,6 +1034,39 @@ Status DriverSessionManager::submit_prompt(const std::string& session_id, std::s
     if (it == sessions_.end()) return Status::not_found("unknown session: " + session_id);
     Runtime& rt = it->second;
 
+    // Stopped by the person (stop_rule.h): another AI's prompt waits in the queue, held, until the person prompts;
+    // the person's prompt ends the stop and goes first, ahead of everything that waited (v1 #1272, #1295).
+    bool person_first = false;
+    if (rt.snap.stopped_by_person) {
+        if (is_peer) {
+            std::string scrubbed = scrub_text(prompt);
+            if (!queued_prompt_fits(rt, scrubbed, is_peer)) return Status::refused(std::string(kPromptLineTooLarge));
+            rt.snap.queue.push_back(SessionSnapshot::QueuedPrompt{std::move(scrubbed), is_peer, false});
+            if (turn_out) *turn_out = 0;
+            Status ps = persist_session(rt.snap);
+            if (!ps.is_ok()) rt.snap.queue.pop_back();
+            return ps;
+        }
+        rt.snap.stopped_by_person = false;
+        person_first = true;
+        if (rt.snap.open_turn != 0 && !faults_.allow_overlapping_turns) {
+            // The stopped turn has not closed yet: the person's prompt is the next to open.
+            std::string scrubbed = scrub_text(prompt);
+            if (!queued_prompt_fits(rt, scrubbed, is_peer)) {
+                rt.snap.stopped_by_person = true;
+                return Status::refused(std::string(kPromptLineTooLarge));
+            }
+            rt.snap.queue.push_front(SessionSnapshot::QueuedPrompt{std::move(scrubbed), false, false});
+            if (turn_out) *turn_out = 0;
+            Status ps = persist_session(rt.snap);
+            if (!ps.is_ok()) {
+                rt.snap.queue.pop_front();
+                rt.snap.stopped_by_person = true;
+            }
+            return ps;
+        }
+    }
+
     // With a turn open, the prompt goes behind the queue; one that could never be sent is refused now, before it
     // is queued. A failed persist takes it back out, so a prompt the caller is told failed is never sent later.
     if (rt.snap.open_turn != 0 && !faults_.allow_overlapping_turns) {
@@ -1065,7 +1102,7 @@ Status DriverSessionManager::submit_prompt(const std::string& session_id, std::s
         rt.snap.driver_down = false;
         cleared_down = true;
     }
-    if (!rt.snap.queue.empty()) {
+    if (!rt.snap.queue.empty() && !person_first) {
         // Never overtake an already-queued prompt: append behind existing entries (FIFO) and drain front.
         std::string scrubbed = scrub_text(prompt);
         if (!queued_prompt_fits(rt, scrubbed, is_peer)) {
@@ -1192,6 +1229,9 @@ Status DriverSessionManager::steer_open_turn(const std::string& session_id, std:
     if (rt.snap.open_turn == 0 || !rt.proc) {
         return Status::refused("no open turn to steer");
     }
+    if (!person && !stop_rule::opensByItself(rt.snap.stopped_by_person)) {
+        return Status::refused("stopped by the person: held until the person prompts");
+    }
     if (text.size() > max_write_line_bytes(rt.snap.config.harness)) {
         return Status::refused(std::string(kSteerLineTooLarge));
     }
@@ -1269,6 +1309,69 @@ Status DriverSessionManager::steer_open_turn(const std::string& session_id, std:
     return persist_session(rt.snap);
 }
 
+Status DriverSessionManager::blank_slate(const std::string& session_id, DriverBlankSlate* out) {
+    if (out) *out = DriverBlankSlate{};
+    auto it = sessions_.find(session_id);
+    if (it == sessions_.end()) return Status::not_found("unknown session: " + session_id);
+    Runtime& rt = it->second;
+    DriverBlankSlate rep;
+    // The stop first: nothing below, and nothing after, opens a turn until the person prompts.
+    rt.snap.stopped_by_person = true;
+    // What waits: another AI's prompt is kept (held); the person's queued prompts, wakes and the driver's own wake
+    // are dropped (stop_rule.h keptByStop). Steers not yet written into the stopped turn: the person's are dropped,
+    // another AI's are kept as its prompts, behind the queue.
+    std::deque<SessionSnapshot::QueuedPrompt> kept;
+    for (auto& q : rt.snap.queue) {
+        if (stop_rule::keptByStop(q.is_peer && !q.is_wake)) {
+            kept.push_back(std::move(q));
+        } else {
+            ++rep.prompts_dropped;
+        }
+    }
+    for (auto& st : rt.snap.pending_steers) {
+        if (stop_rule::keptByStop(!st.person)) {
+            kept.push_back(SessionSnapshot::QueuedPrompt{std::move(st.text), true, false});
+        } else {
+            ++rep.steers_dropped;
+        }
+    }
+    rep.peer_prompts_kept = kept.size();
+    rt.snap.queue = std::move(kept);
+    rt.snap.pending_steers.clear();
+    if (rt.adapter) rt.adapter->set_has_pending_steers(false);
+    rt.snap.wake_pending = false;
+    // What runs: the open turn, and the sub-agents it started, are stopped at the harness (its interrupt). The
+    // harness reports the turn's end and its children's count, as for any stop.
+    Status ws = Status::ok();
+    if ((rt.snap.open_turn != 0 || rt.snap.child_count > 0) && rt.proc && rt.adapter) {
+        const std::string line =
+            rt.adapter->encode_stop(rt.next_req_id++, rt.snap.open_turn, rt.snap.vendor_session_id);
+        ws = rt.proc->write_line(line);
+        rep.turn_stopped = ws.is_ok();
+    }
+    Status ps = persist_session(rt.snap);
+    if (out) *out = rep;
+    if (!ws.is_ok()) return ws;
+    return ps;
+}
+
+Status DriverSessionManager::end_stop_by_person(const std::string& session_id, std::uint64_t now_ms) {
+    auto it = sessions_.find(session_id);
+    if (it == sessions_.end()) return Status::not_found("unknown session: " + session_id);
+    Runtime& rt = it->second;
+    if (!rt.snap.stopped_by_person) return Status::ok();
+    rt.snap.stopped_by_person = false;
+    Status ps = persist_session(rt.snap);
+    if (!ps.is_ok()) return ps;
+    // What was held goes now, in order: the queue, then a held wake.
+    Status ds = drain_queue_internal(rt, now_ms);
+    if (!ds.is_ok()) return ds;
+    if (rt.snap.open_turn == 0 && rt.snap.wake_pending && !rt.snap.driver_down && !rt.snap.sign_in_held) {
+        return send_automated_wake(session_id, "Automated wake: the person prompted; resuming held work.", now_ms);
+    }
+    return Status::ok();
+}
+
 Status DriverSessionManager::stop_open_turn(const std::string& session_id) {
     auto it = sessions_.find(session_id);
     if (it == sessions_.end()) return Status::not_found("unknown session: " + session_id);
@@ -1284,6 +1387,13 @@ Status DriverSessionManager::send_automated_wake(const std::string& session_id, 
     if (it == sessions_.end()) return Status::not_found("unknown session: " + session_id);
     Runtime& rt = it->second;
 
+    if (!stop_rule::opensByItself(rt.snap.stopped_by_person)) {
+        // Held, never lost: it goes once the person has prompted (v1 #1272: no recovery, limit or harness wake opens
+        // a turn of a stopped AI).
+        rt.snap.wake_pending = true;
+        (void)persist_session(rt.snap);
+        return Status::refused("stopped by the person: the wake is held until the person prompts");
+    }
     if (!faults_.wake_while_throttled &&
         !rt.snap.credits.can_auto_send(now_ms, rt.snap.config.harness, rt.snap.config.account_has_fallback)) {
         rt.snap.wake_pending = true;
@@ -1366,7 +1476,7 @@ Status DriverSessionManager::resume_after_sign_in(const std::string& session_id,
     Status ps = persist_session(rt.snap);
     if (!ps.is_ok()) return ps;
 
-    if (!rt.snap.driver_down && rt.snap.open_turn == 0) {
+    if (!rt.snap.driver_down && rt.snap.open_turn == 0 && stop_rule::opensByItself(rt.snap.stopped_by_person)) {
         if (!rt.snap.queue.empty()) {
             SessionSnapshot::QueuedPrompt next_p = std::move(rt.snap.queue.front());
             rt.snap.queue.pop_front();
@@ -1905,7 +2015,8 @@ std::vector<std::string> DriverSessionManager::check_reset_auto_wakes(std::uint6
         if (rt.snap.credits.check_reset_auto_wake(now_ms, rt.snap.config.harness,
                                                   rt.snap.config.account_has_fallback)) {
             rt.snap.driver_down = false;
-            if (rt.snap.wake_pending && rt.snap.open_turn == 0 && !rt.snap.sign_in_held) {
+            if (rt.snap.wake_pending && rt.snap.open_turn == 0 && !rt.snap.sign_in_held &&
+                stop_rule::opensByItself(rt.snap.stopped_by_person)) {
                 Status ws = open_turn_internal(rt, "Credits have reset; resuming queued/pending work.",
                                                true, now_ms, nullptr);
                 if (ws.is_ok()) woke.push_back(sid);
@@ -2080,8 +2191,10 @@ SessionActivity DriverSessionManager::session_activity(const std::string& sessio
     if (s.open_turn != 0) return SessionActivity::Busy;
     const bool fallback = account_has_fallback_credits(s.config.harness, s.config.account_has_fallback);
     const bool credits_out = s.credits.out() && !fallback;
-    // v1.0.44 (453d6804): passive wakes held behind Out of credits MUST NOT report Busy!
-    if (!credits_out && !s.driver_down && !s.sign_in_held && !s.turn_errored) {
+    // v1.0.44 (453d6804): passive wakes held behind Out of credits MUST NOT report Busy! Nor while stopped by the
+    // person (stop_rule.h pendingShowsWork): what only waits shows grey.
+    if (stop_rule::pendingShowsWork(s.stopped_by_person, credits_out) && !s.driver_down && !s.sign_in_held &&
+        !s.turn_errored) {
         if ((s.wake_pending || !s.queue.empty()) &&
             s.credits.can_auto_send(now_ms, s.config.harness, s.config.account_has_fallback)) {
             return SessionActivity::Busy;

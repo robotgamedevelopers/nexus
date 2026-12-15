@@ -2831,6 +2831,108 @@ void review_r5_outbox_past_cap_drops_link() {
     r.srv->stop();
 }
 
+// Stop and stay stopped, the grey pip (app/common/stop_rule.h pendingShowsWork; v1 #1295, models/StopGrey.tla): once
+// the person stops an AI, only what runs shows at work; what waits shows grey; the stop survives a restart and a state
+// update, and only the person's prompt ends it.
+void test_stop_grey_pip() {
+    using sync_ns::Activity;
+    sync_ns::PendingWaitLedger ledger;
+    ledger.eager_notes_loaded = true;
+    ledger.primary_sessions["stella"] = 1;
+    ledger.open_sessions = {1};
+    sync_ns::SessionActivityInputs in;
+    in.session_id = 1;
+    in.ai = "stella";
+    in.stopped = true;
+
+    // Pending only: grey (each of these is Busy or Working when not stopped).
+    in.queued_prompts = true;
+    CHECK(sync_ns::compute_activity(in, ledger) == Activity::Idle);
+    in.queued_prompts = false;
+    in.queued_wakeable_bus = true;
+    CHECK(sync_ns::compute_activity(in, ledger) == Activity::Idle);
+    in.queued_wakeable_bus = false;
+    in.recovery_owed = true;
+    CHECK(sync_ns::compute_activity(in, ledger) == Activity::Idle);
+    in.recovery_owed = false;
+    in.goal = "keep going";
+    CHECK(sync_ns::compute_activity(in, ledger) == Activity::Idle);
+    in.goal.clear();
+    ledger.wakes.push_back({"wk-s", "stella", "stella", 0, 0, false, false});
+    ledger.ownerships.push_back({"own-s", "stella", 0, "bench", false});
+    CHECK(sync_ns::compute_activity(in, ledger) == Activity::Idle);
+    CHECK(!sync_ns::has_active_trying(in));
+    in.stopped = false;
+    CHECK(sync_ns::compute_activity(in, ledger) == Activity::Working);  // the same waits, not stopped: at work
+    in.stopped = true;
+
+    // What runs shows, stopped or not: a turn, a sub-agent, a starting driver, a running nexus_ssh job.
+    in.open_turn = true;
+    CHECK(sync_ns::compute_activity(in, ledger) == Activity::Busy);
+    in.open_turn = false;
+    in.child_agents = 1;
+    CHECK(sync_ns::compute_activity(in, ledger) == Activity::Working);
+    in.child_agents = 0;
+    in.driver_starting = true;
+    CHECK(sync_ns::compute_activity(in, ledger) == Activity::Busy);
+    in.driver_starting = false;
+    ledger.ssh_jobs.push_back({"ssh-s", 1, false, false});
+    CHECK(sync_ns::compute_activity(in, ledger) == Activity::Working);
+    ledger.ssh_jobs.back().finished = true;  // finished, not collected: only pending now
+    CHECK(sync_ns::compute_activity(in, ledger) == Activity::Idle);
+    // Down stays down.
+    in.crashed = true;
+    CHECK(sync_ns::compute_activity(in, ledger) == Activity::Down);
+
+    // The engine: blank_slate stops every session of the AI, drops its self-wakes and declarations, and survives.
+    auto dir = std::filesystem::current_path() / "a10_sync_stop_grey";
+    std::filesystem::remove_all(dir);
+    std::filesystem::create_directories(dir);
+    auto fs = store_ns::make_os_fs();
+    std::unique_ptr<store_ns::Store> store;
+    CHECK(store_ns::Store::open(*fs, dir.string(), store_ns::OpenOptions{}, store).is_ok());
+    auto engine = std::make_unique<sync_ns::SessionCursorEngine>(*store);
+    CHECK(engine->open(false).is_ok());
+    CHECK(engine->register_session("alpha", 1, true).is_ok());
+    CHECK(engine->register_session("beta", 2, true).is_ok());
+    CHECK(engine->schedule_wake({"wk-a", "alpha", "alpha", 0, 0, false, false}).is_ok());
+    CHECK(engine->schedule_wake({"wk-b", "beta", "alpha", 0, 0, true, false}).is_ok());  // beta's, retrying
+    CHECK(engine->declare_ownership({"own-a", "alpha", 0, "bench", false}).is_ok());
+    sync_ns::SessionActivityInputs a;
+    a.session_id = 1;
+    a.ai = "alpha";
+    a.queued_wakeable_bus = true;
+    CHECK(engine->set_session_state(a).is_ok());
+    CHECK(engine->activity_for(1) == Activity::Busy);
+
+    CHECK(engine->blank_slate("alpha").is_ok());
+    CHECK(engine->stopped("alpha") && !engine->stopped("beta"));
+    CHECK(engine->activity_for(1) == Activity::Idle);  // grey although mail and a peer's wake wait
+    CHECK(engine->set_session_state(a).is_ok());       // a state update (stopped = false) keeps the stop
+    CHECK(engine->activity_for(1) == Activity::Idle);
+    CHECK(engine->register_session("alpha", 3, false).is_ok());  // a new tab of a stopped AI is stopped
+    CHECK(engine->record_for(3).has_value());
+    CHECK(engine->stopped("alpha"));
+
+    engine = std::make_unique<sync_ns::SessionCursorEngine>(*store);  // a restart finds it stopped
+    CHECK(engine->open(true).is_ok());
+    CHECK(engine->stopped("alpha"));
+    CHECK(engine->activity_for(1) == Activity::Idle);
+
+    CHECK(engine->prompted_by_person("alpha").is_ok());
+    CHECK(!engine->stopped("alpha"));
+    CHECK(engine->activity_for(1) == Activity::Busy);  // the waiting mail shows again
+    a.queued_wakeable_bus = false;
+    CHECK(engine->set_session_state(a).is_ok());
+    // alpha's own wake and declaration went with the stop; beta's retrying wake for alpha is kept: still at work.
+    CHECK(engine->activity_for(1) == Activity::Working);
+    CHECK(engine->mark_wake_delivered("wk-b").is_ok());
+    CHECK(engine->activity_for(1) == Activity::Idle);
+    engine.reset();
+    store.reset();
+    std::filesystem::remove_all(dir);
+}
+
 int main(int argc, char** argv) {
     bool do_unit = true, do_func = true;
     if (argc > 1) {
@@ -2844,6 +2946,7 @@ int main(int argc, char** argv) {
         test_handover_zero_resync_and_idempotent_commands();
         test_blobs_and_version_mismatch_refusals();
         test_session_cursor_pending_waits();
+        test_stop_grey_pip();
         test_close_primary_never_wakes_a_closed_session();
         test_late_state_update_never_reopens_a_closed_session();
         test_failed_close_keeps_memory_and_disk_agreeing();

@@ -937,6 +937,96 @@ void test_refused_stored_ai_names_are_reported() {
     check(!bus.add_ai("con").ok, "refused-stored: add_ai still refuses the stored name");
 }
 
+// Stop and stay stopped (app/common/stop_rule.h; v1 #1272, #1295): the person's stop holds every other AI's message
+// and wake, drops the AI's own wakes, survives a restart, and only the person's prompt ends it.
+void test_stop_and_stay_stopped(bool fault) {
+    std::printf("-- stop_and_stay_stopped%s\n", fault ? " (fault: stop not recorded)" : "");
+    MemoryStoreBackend store;
+    ManualClock clock(1'796'000'000'000ull);
+    BuiltinSecretScanner scanner;
+    TestWakeSink sink;
+    std::unique_ptr<BusEngine> bus = std::make_unique<BusEngine>(store, clock, scanner, sink);
+    if (fault) bus->set_fault_for_test(BusFault::StopNotRecorded);
+    check(bus->init_home("0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7a4").ok, "stop: init_home");
+    check(bus->add_ai("emma").ok && bus->add_ai("rowan").ok, "stop: add emma, rowan");
+    std::uint64_t e1 = 0, r1 = 0;
+    check(bus->open_session("emma", e1, {}, "local", true).ok, "stop: open e1");
+    check(bus->open_session("rowan", r1, {}, "local", true).ok, "stop: open r1");
+
+    // Waiting before the stop: a peer message, rowan's own one-shot and repeating wakes, emma's wake for rowan.
+    const SendReceipt before = bus->send(SendRequest{e1, {}, "rowan", "before", "waiting before the stop", {}, {}});
+    const ScheduleReceipt own_once = bus->schedule(ScheduleRequest{r1, "rowan", "rowan", "own", "once", "", "5m", "", ""});
+    const ScheduleReceipt own_every =
+        bus->schedule(ScheduleRequest{r1, "rowan", "rowan", "own", "every", "", "5m", "10m", "ci-watch"});
+    const ScheduleReceipt emma_wake = bus->schedule(ScheduleRequest{e1, "emma", "rowan", "peer", "wake", "", "5m", "", ""});
+    const ScheduleReceipt rowan_for_emma =
+        bus->schedule(ScheduleRequest{r1, "rowan", "emma", "for emma", "kept", "", "5m", "", ""});
+    check(before.status.ok && own_once.status.ok && own_every.status.ok && emma_wake.status.ok &&
+          rowan_for_emma.status.ok, "stop: seeded");
+
+    BusBlankSlate slate;
+    check(bus->stop_by_person("rowan", &slate).ok, "stop: stop_by_person ok");
+    check(!bus->stop_by_person("nobody").ok, "stop: unknown AI refused");
+    check(slate.self_wakes_cancelled == 2, "stop: both of rowan's own wakes (one-shot and timer) cancelled");
+    check(slate.peer_messages_held == 1, "stop: emma's waiting message kept, held");
+    std::size_t kept_wakes = 0;
+    for (const auto& w : bus->snapshot().wakes) {
+        if (w.id == emma_wake.id || w.id == rowan_for_emma.id) ++kept_wakes;
+    }
+    check(kept_wakes == 2 && bus->snapshot().wakes.size() == 2, "stop: emma's wake for rowan and rowan's for emma kept");
+
+    // A restart finds rowan stopped (durable), then nothing but the person opens a turn of it.
+    bus = std::make_unique<BusEngine>(store, clock, scanner, sink);
+    if (fault) bus->set_fault_for_test(BusFault::StopNotRecorded);
+    const bool stopped_after_restart = bus->stopped("rowan");
+    const SendReceipt during = bus->send(SendRequest{e1, {}, "rowan", "during", "sent while stopped", {}, {}});
+    clock.advance(6ull * 60'000);
+    (void)bus->tick();
+    const DispatchReport rep = bus->dispatch_session(r1);
+    const std::string during_status = bus->delivery_status("emma", during.message_id);
+    if (fault) {
+        // Negative control: with the stop not recorded, the same steps give rowan's mail to its driver.
+        check(!stopped_after_restart && rep.delivered_messages > 0,
+              "fault witness: without the recorded stop, a stopped AI's mail is delivered");
+        return;
+    }
+    check(stopped_after_restart, "stop: a restarted bus finds rowan stopped");
+    check(bus->stopped("rowan") && !bus->stopped("emma"), "stop: only rowan stopped");
+    check(during.status.ok && during.stage == MessageStage::Held &&
+          during.status_line.find("STOPPED: the person stopped rowan") != std::string::npos,
+          "stop: send receipt to a stopped AI says STOPPED");
+    check(rep.attempted_messages == 0 && rep.delivered_messages == 0, "stop: dispatch gives a stopped AI nothing");
+    check(during_status.rfind("QUEUED since", 0) == 0 && during_status.find("STOPPED") != std::string::npos,
+          "stop: delivery status says QUEUED ... STOPPED");
+    std::size_t held_for_rowan = 0;
+    bool own_fired = false;
+    for (const auto& m : bus->messages_for_session(r1)) {
+        if (m.stage == MessageStage::Held && m.hold_reason.find("STOPPED") != std::string::npos) ++held_for_rowan;
+        if (m.from_timer && m.from_ai == "rowan") own_fired = true;
+    }
+    check(held_for_rowan == 3, "stop: before, during, and emma's fired wake all held, none lost");
+    check(!own_fired, "stop: rowan's own cancelled wakes never fire");
+    check(bus->who().find("rowan\t") != std::string::npos &&
+          bus->who().find("\tstopped\tnexus holds messages and wakes") != std::string::npos,
+          "stop: who shows rowan stopped");
+    check(bus->stop_by_person("rowan", &slate).ok && slate.was_stopped, "stop: a second stop is idempotent");
+
+    // Off duty and back on does not end the stop: only the person does.
+    check(bus->set_duty("rowan", Duty::On, {}, {}, r1).ok, "stop: duty On");
+    check(bus->dispatch_session(r1).delivered_messages == 0, "stop: duty On does not lift the stop");
+
+    // The person's prompt ends it; held mail goes, in order.
+    check(bus->prompted_by_person("rowan").ok && !bus->stopped("rowan"), "stop: the person's prompt ends the stop");
+    const DispatchReport after = bus->dispatch_session(r1);
+    check(after.delivered_messages == 3, "stop: all held mail delivered after the person's prompt");
+    check(bus->delivery_status("emma", before.message_id).rfind("DELIVERED", 0) == 0 &&
+          bus->delivery_status("emma", during.message_id).rfind("DELIVERED", 0) == 0,
+          "stop: emma's messages delivered");
+    check(!sink.delivered.empty() && sink.delivered.back().prompt.find("waiting before the stop") <
+                                         sink.delivered.back().prompt.find("sent while stopped"),
+          "stop: held mail keeps its order");
+}
+
 int main() {
     test_addressing_and_sessions();
     test_secret_scanner_gate();
@@ -950,6 +1040,8 @@ int main() {
     test_a9_bus_hardening_scanner_cas_relay_confirm_corrupt_fifo_lease_and_sender();
     test_archive_is_one_way();
     test_refused_stored_ai_names_are_reported();
+    test_stop_and_stay_stopped(false);
+    test_stop_and_stay_stopped(true);
     {
         // Per-record O(1) commit + one-time legacy single-blob migration.
         MemoryStoreBackend store;

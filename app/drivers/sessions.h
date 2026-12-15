@@ -70,6 +70,7 @@ struct SessionSnapshot {
     bool driver_down = false;
     std::optional<int> last_exit_status;
     bool sign_in_held = false;
+    bool stopped_by_person = false; // the person's stop (app/common/stop_rule.h): only the person opens a turn
     bool wake_pending = false;
     std::uint32_t child_count = 0; // active background subagents (does NOT make turn_open == true)
     std::vector<std::string> child_labels;
@@ -123,6 +124,14 @@ struct SessionSnapshot {
 };
 
 enum class SessionActivity { Working, Busy, Idle, Down };
+
+// What the driver half of the person's blank slate did (DriverSessionManager::blank_slate).
+struct DriverBlankSlate {
+    std::size_t prompts_dropped = 0;    // the person's queued prompts and queued wakes
+    std::size_t steers_dropped = 0;     // the person's steers not yet written into the stopped turn
+    std::size_t peer_prompts_kept = 0;  // other AIs' prompts, held until the person prompts
+    bool turn_stopped = false;          // an interrupt was written to the harness
+};
 
 // Engine Layer A8: Durable Multi-Harness Session Coordinator backed by Engine Layer A2 `app/store`.
 class TurnStreamRedactor {
@@ -215,6 +224,14 @@ public:
 
     // Stops the open turn safely.
     Status stop_open_turn(const std::string& session_id);
+
+    // Stop and stay stopped (app/common/stop_rule.h; v1 #1272, #1295, Responder::blankSlate). The driver's half of
+    // the person's stop: the session is stopped (durably), the person's queued prompts and steers and any wake are
+    // dropped, other AIs' prompts kept, and the open turn and its sub-agents are stopped at the harness. While it is
+    // stopped no peer prompt, steer, wake or drain opens a turn; a person's submit_prompt ends the stop and goes
+    // first. end_stop_by_person is the person's act that sends nothing (an empty Enter, a limit's choice).
+    Status blank_slate(const std::string& session_id, DriverBlankSlate* out = nullptr);
+    Status end_stop_by_person(const std::string& session_id, std::uint64_t now_ms = 0);
 
     // Requests an automated wake (`resetAt` recovery or background subagent wake); blocked while held!
     Status send_automated_wake(const std::string& session_id, std::string prompt, std::uint64_t now_ms,

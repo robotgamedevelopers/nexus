@@ -1,5 +1,7 @@
 #include "bus.h"
 
+#include "common/stop_rule.h"
+
 #include <algorithm>
 
 namespace nexus::app::bus {
@@ -418,6 +420,7 @@ Status BusEngine::remove_ai(std::string name) {
                 ++it;
             }
         }
+        st.stopped.erase(ai_low);
         ai->removed = true;
         friend_notes_.forget(ai->name);
         return Status::Ok();
@@ -900,8 +903,14 @@ std::string BusEngine::delivery_status(std::string_view caller_ai, std::string_v
                 return "QUEUED since " + utc_time(m.sent_at_ms) + ": nexus holds it. " + m.hold_reason;
             case MessageStage::Queued:
                 return "QUEUED " + utc_time(m.sent_at_ms) + ": waiting in inbox for " + m.to_address;
-            case MessageStage::TakenPending:
-                return "QUEUED " + utc_time(m.given_at_ms) + ": awaiting confirmation from " + m.to_address;
+            case MessageStage::TakenPending: {
+                std::string line = "QUEUED " + utc_time(m.given_at_ms) + ": awaiting confirmation from " + m.to_address;
+                if (st.stopped.count(ascii_lower(m.to_ai)) != 0) {
+                    line += " STOPPED: the person stopped " + m.to_ai + ", so that turn opens only once the person "
+                            "prompts " + m.to_ai + ". There is no need to send it again.";
+                }
+                return line;
+            }
             case MessageStage::WakeFailed:
                 return "WAKE FAILED " + utc_time(m.sent_at_ms) + ": " + m.wake_error;
             case MessageStage::Unknown:
@@ -927,6 +936,9 @@ std::string BusEngine::who() const {
         Presence p;
         if (const auto pit = st.presences.find(ascii_lower(ai.name)); pit != st.presences.end()) p = pit->second;
         out += "\n" + ai.name + "\t" + presence_line(p, now_ms);
+        if (st.stopped.count(ascii_lower(ai.name)) != 0) {
+            out += "\tstopped\tnexus holds messages and wakes for it until the person prompts it";
+        }
         if (const auto until = waiting_until_ms(st, ai.name); until != 0) {
             out += "\twaiting until " + utc_minute(until);
         }
@@ -1020,6 +1032,84 @@ Presence BusEngine::presence(std::string_view ai_name) const {
     const BusState st = load_unlocked();
     const auto it = st.presences.find(ascii_lower(ai_name));
     return it != st.presences.end() ? it->second : Presence{};
+}
+
+Status BusEngine::stop_by_person(std::string_view ai_name, BusBlankSlate* out) {
+    if (out) *out = BusBlankSlate{};
+    const std::uint64_t now_ms = clock_.now_ms();
+    std::lock_guard<std::mutex> lock(mu_);
+    BusBlankSlate report;
+    const Status ms = mutate_writable([&](BusState& st) {
+        report = BusBlankSlate{};
+        const auto* ai = find_ai(st, ai_name);
+        if (!ai || ai->removed) {
+            return Status::Refused("unknown_ai", "AI '" + std::string(ai_name) + "' not found", "use active AI");
+        }
+        const std::string ai_low = ascii_lower(ai->name);
+        // The stop first (v1 Hub::blankSlate: setStopped before anything): nothing below, or after, opens a turn.
+        report.was_stopped = st.stopped.count(ai_low) != 0;
+        if (!report.was_stopped && fault_ != BusFault::StopNotRecorded) st.stopped[ai_low] = now_ms;
+
+        // Every wake the AI set for itself, one-shot or repeating, is cancelled; one another AI (or nexus) set for it,
+        // and one it set for another AI, are kept (v1 notes.h cancelSelfWakes).
+        for (auto it = st.wakes.begin(); it != st.wakes.end();) {
+            if (ascii_lower(it->author_ai) == ai_low && ascii_lower(it->target_ai) == ai_low) {
+                it = st.wakes.erase(it);
+                ++report.self_wakes_cancelled;
+            } else {
+                ++it;
+            }
+        }
+
+        // What waits for it: another AI's (or nexus's) mail is kept, held until the person prompts (keptByStop); the
+        // AI's own (a wake of its own that already fired, a note to itself) is dropped, RETURNED with why. Mail
+        // already given to its driver (pending) is the stopped turn's, and is reconciled as that turn ends.
+        for (auto& m : st.messages) {
+            if (ascii_lower(m.to_ai) != ai_low) continue;
+            if (m.stage != MessageStage::Queued && m.stage != MessageStage::Held &&
+                m.stage != MessageStage::WakeFailed) {
+                continue;
+            }
+            const bool peer = ascii_lower(m.from_ai) != ai_low;
+            if (stop_rule::keptByStop(peer)) {
+                m.stage = MessageStage::Held;
+                m.hold_reason = stopped_hold_reason(ai->name);
+                ++report.peer_messages_held;
+            } else {
+                m.stage = MessageStage::Returned;
+                m.hold_reason = "dropped by the person's stop: " + ai->name + " set it for itself, and every stop of "
+                                "the person's is a blank slate";
+                ++report.own_messages_dropped;
+            }
+        }
+        return Status::Ok();
+    });
+    if (ms.ok && out) *out = report;
+    return ms;
+}
+
+Status BusEngine::prompted_by_person(std::string_view ai_name) {
+    const std::uint64_t now_ms = clock_.now_ms();
+    std::lock_guard<std::mutex> lock(mu_);
+    return mutate_writable([&](BusState& st) {
+        const auto* ai = find_ai(st, ai_name);
+        if (!ai || ai->removed) {
+            return Status::Refused("unknown_ai", "AI '" + std::string(ai_name) + "' not found", "use active AI");
+        }
+        // The person's prompt ends the stop; what was held for the AI is released in order, behind that prompt (the
+        // caller gives the person's prompt to the driver first, then dispatches).
+        if (st.stopped.erase(ascii_lower(ai->name)) == 0) return Status::Ok();
+        release_held_if_ready_locked(st, now_ms);
+        return Status::Ok();
+    });
+}
+
+bool BusEngine::stopped(std::string_view ai_name) const {
+    std::lock_guard<std::mutex> lock(mu_);
+    BusState st;
+    // A store that cannot be read answers stopped: never open a turn on a guess (fail closed).
+    if (const Status ls = load_checked_unlocked(st); !ls.ok) return true;
+    return st.stopped.count(ascii_lower(ai_name)) != 0;
 }
 
 void BusEngine::set_availability(std::string ai_name, RuntimeAvailability avail) {
@@ -1204,6 +1294,10 @@ DispatchReport BusEngine::dispatch_session(std::uint64_t session_id, DispatchScr
                     return rep;
                 }
                 const Presence fast_pres = find_presence_ci(scratch.st, fast_sess->ai_name);
+                if (scratch.st.stopped.count(ascii_lower(fast_sess->ai_name)) != 0) {
+                    rep.status = Status::Ok();
+                    return rep;  // stopped by the person: nothing opens a turn of it (stop_rule.h opensByItself)
+                }
                 if (fast_pres.duty == Duty::Off || (fast_pres.duty == Duty::Available && fast_turn_open) || !any_for_sess) {
                     rep.status = Status::Ok();
                     return rep;
@@ -1222,6 +1316,17 @@ DispatchReport BusEngine::dispatch_session(std::uint64_t session_id, DispatchScr
             const Presence pres = st.presences.count(ai_low) ? st.presences.at(ai_low) : Presence{};
             const DriverSessionState drv = drivers_.count(session_id) ? drivers_.at(session_id) : DriverSessionState{};
 
+            if (st.stopped.count(ai_low) != 0) {
+                // Stopped by the person: every message for it is held (compute_hold_reason), none is given.
+                for (auto& m : st.messages) {
+                    if (m.to_session == session_id &&
+                        (m.stage == MessageStage::Queued || m.stage == MessageStage::WakeFailed)) {
+                        m.stage = MessageStage::Held;
+                        m.hold_reason = stopped_hold_reason(sess->ai_name);
+                    }
+                }
+                return Status::Ok();
+            }
             if (pres.duty == Duty::Off && fault_ != BusFault::DeliverWhileOff) {
                 return Status::Ok(); // held cleanly while off duty
             }

@@ -30,6 +30,8 @@ const char* kind_name(NoteKind kind);
 std::optional<NoteKind> kind_named(std::string_view name);
 
 // Returns empty when a session can receive peer mail now; otherwise a human-readable hold reason.
+// The hold reason of every message and wake for an AI the person stopped (v1 Hub::holdReason's STOPPED line).
+std::string stopped_hold_reason(std::string_view ai_name);
 std::string compute_hold_reason(const BusState& state, const SessionEndpoint& sess,
                                 const std::map<std::string, RuntimeAvailability>& avail_map,
                                 std::uint64_t now_ms, bool from_timer = false,
