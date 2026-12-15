@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 
 namespace nexus::app::drivers::proto {
 
@@ -138,6 +139,11 @@ std::string sanitize_bounded_line(std::string_view raw, std::size_t max_bytes) {
         }
     }
     return out;
+}
+
+unsigned clamp_u32(std::uint64_t v) {
+    constexpr std::uint64_t kMax = std::numeric_limits<unsigned>::max();
+    return v > kMax ? std::numeric_limits<unsigned>::max() : static_cast<unsigned>(v);
 }
 
 bool has_line_breaker(std::string_view s) {
@@ -413,7 +419,11 @@ Status decode_driver_message(std::string_view line, DriverMessage& out) {
     if (*kind == "hello") {
         auto p = doc.get_i64("protocol");
         auto h = doc.get_str("harness");
-        if (!p || !h || h->empty()) return Status::refused("invalid hello");
+        if (!p || !h || h->empty() ||
+            *p < static_cast<std::int64_t>(std::numeric_limits<int>::min()) ||
+            *p > static_cast<std::int64_t>(std::numeric_limits<int>::max())) {
+            return Status::refused("invalid hello");
+        }
         out = Hello{static_cast<int>(*p), *h, parse_str_array(doc.get("features"))};
     } else if (*kind == "credential") {
         out = Credential{parse_billing(doc.get_str("billing").value_or("none")), doc.get_str("plan").value_or("")};
@@ -444,15 +454,17 @@ Status decode_driver_message(std::string_view line, DriverMessage& out) {
         auto pct = doc.get_u64("usedPercent");
         if (!mins || !pct) return Status::refused("invalid quota message");
         Quota q;
-        q.minutes = static_cast<unsigned>(*mins);
-        q.used_percent = static_cast<unsigned>(*pct);
+        q.minutes = clamp_u32(*mins);
+        q.used_percent = clamp_u32(*pct);
         q.model = doc.get_str("model").value_or("");
         q.resets_at = doc.get_u64("resetsAt");
         q.has_fallback_credits = doc.get_bool("hasFallbackCredits").value_or(false);
         out = std::move(q);
     } else if (*kind == "child-agents") {
         auto cnt = doc.get_u64("count");
-        if (!cnt) return Status::refused("invalid child-agents count");
+        if (!cnt || *cnt > std::numeric_limits<std::uint32_t>::max()) {
+            return Status::refused("invalid child-agents count");
+        }
         ChildAgents ca;
         ca.count = static_cast<std::uint32_t>(*cnt);
         for (const auto& lbl : parse_str_array(doc.get("labels"))) {
@@ -555,8 +567,8 @@ Status decode_driver_message(std::string_view line, DriverMessage& out) {
                 auto pct = item.get_u64("usedPercent");
                 if (mins && pct) {
                     Quota q;
-                    q.minutes = static_cast<unsigned>(*mins);
-                    q.used_percent = static_cast<unsigned>(*pct);
+                    q.minutes = clamp_u32(*mins);
+                    q.used_percent = clamp_u32(*pct);
                     q.model = item.get_str("model").value_or("");
                     mu.quota.push_back(std::move(q));
                 }

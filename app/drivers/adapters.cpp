@@ -6,6 +6,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <initializer_list>
+#include <limits>
 
 #if !defined(_WIN32)
 #include <dirent.h>
@@ -61,12 +62,18 @@ const JsonValue* find_acp_config(const JsonValue& configs_arr, std::string_view 
     return nullptr;
 }
 
+unsigned clamp_u32(std::uint64_t v) {
+    constexpr std::uint64_t kMax = std::numeric_limits<unsigned>::max();
+    return v > kMax ? std::numeric_limits<unsigned>::max() : static_cast<unsigned>(v);
+}
+
 std::optional<std::uint64_t> parse_iso8601_utc_seconds(std::string_view s) {
     if (s.size() < 20 || s[4] != '-' || s[7] != '-' || (s[10] != 'T' && s[10] != ' ') ||
         s[13] != ':' || s[16] != ':') {
         return std::nullopt;
     }
     auto num = [&](std::size_t pos, std::size_t len, int& out) -> bool {
+        if (pos + len > s.size()) return false;
         int v = 0;
         for (std::size_t i = 0; i < len; ++i) {
             const char c = s[pos + i];
@@ -82,13 +89,43 @@ std::optional<std::uint64_t> parse_iso8601_utc_seconds(std::string_view s) {
         return std::nullopt;
     }
     if (mo < 1 || mo > 12 || dy < 1 || dy > 31 || hr > 23 || mn > 59 || sc > 60) return std::nullopt;
+
+    std::size_t tz_pos = 19;
+    if (tz_pos < s.size() && (s[tz_pos] == '.' || s[tz_pos] == ',')) {
+        ++tz_pos;
+        const std::size_t frac_start = tz_pos;
+        while (tz_pos < s.size() && s[tz_pos] >= '0' && s[tz_pos] <= '9') ++tz_pos;
+        if (tz_pos == frac_start) return std::nullopt;
+    }
+    if (tz_pos >= s.size()) return std::nullopt;
+    std::int64_t tz_offset_secs = 0;
+    if (s[tz_pos] == 'Z' || s[tz_pos] == 'z') {
+        if (tz_pos + 1 != s.size()) return std::nullopt;
+    } else if (s[tz_pos] == '+' || s[tz_pos] == '-') {
+        const std::int64_t sign = (s[tz_pos] == '+') ? 1 : -1;
+        ++tz_pos;
+        int tzh = 0, tzm = 0;
+        if (!num(tz_pos, 2, tzh)) return std::nullopt;
+        tz_pos += 2;
+        const bool had_colon = (tz_pos < s.size() && s[tz_pos] == ':');
+        if (had_colon) ++tz_pos;
+        if (had_colon || tz_pos < s.size()) {
+            if (!num(tz_pos, 2, tzm)) return std::nullopt;
+            tz_pos += 2;
+        }
+        if (tz_pos != s.size() || tzh > 23 || tzm > 59) return std::nullopt;
+        tz_offset_secs = sign * (static_cast<std::int64_t>(tzh) * 3600 + static_cast<std::int64_t>(tzm) * 60);
+    } else {
+        return std::nullopt;
+    }
+
     std::int64_t y = yr - (mo <= 2 ? 1 : 0);
     const std::int64_t era = (y >= 0 ? y : y - 399) / 400;
     const std::int64_t yoe = y - era * 400;
     const std::int64_t doy = (153 * (mo + (mo > 2 ? -3 : 9)) + 2) / 5 + dy - 1;
     const std::int64_t doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
     const std::int64_t days = era * 146097 + doe - 719468;
-    const std::int64_t secs = days * 86400 + hr * 3600 + mn * 60 + sc;
+    const std::int64_t secs = days * 86400 + hr * 3600 + mn * 60 + sc - tz_offset_secs;
     return secs >= 0 ? std::optional<std::uint64_t>(static_cast<std::uint64_t>(secs)) : std::nullopt;
 }
 
@@ -219,7 +256,9 @@ std::optional<std::uint64_t> extract_steer_id_from_doc(const JsonValue& doc) {
     std::uint64_t val = 0;
     for (char c : tail) {
         if (c < '0' || c > '9') return std::nullopt;
-        val = val * 10u + static_cast<std::uint64_t>(c - '0');
+        const std::uint64_t d = static_cast<std::uint64_t>(c - '0');
+        if (val > (std::numeric_limits<std::uint64_t>::max() - d) / 10u) return std::nullopt;
+        val = val * 10u + d;
     }
     return val;
 }
@@ -595,9 +634,9 @@ bool parse_image_magic_and_extent(const std::vector<std::uint8_t>& d, std::strin
             if (marker == 0xD8u || marker == 0x01u || (marker >= 0xD0u && marker <= 0xD7u)) { at += 2; continue; }
             if (marker == 0xD9u || marker == 0xDAu) return false;
             const std::size_t seglen = (static_cast<std::size_t>(d[at + 2]) << 8) | d[at + 3];
-            if (seglen < 2) return false;
+            if (seglen < 2 || seglen > d.size() - (at + 2)) return false;
             if (marker >= 0xC0u && marker <= 0xCFu && marker != 0xC4u && marker != 0xC8u && marker != 0xCCu) {
-                if (at + 9 > d.size()) return false;
+                if (seglen < 7 || at + 9 > d.size()) return false;
                 h = (static_cast<std::uint32_t>(d[at + 5]) << 8) | d[at + 6];
                 w = (static_cast<std::uint32_t>(d[at + 7]) << 8) | d[at + 8];
                 return w > 0 && h > 0;
@@ -697,7 +736,9 @@ std::string collect_prompt_with_images(std::string_view source, std::string_view
         for (const auto& nm : names) {
             const std::string rel = "incoming/" + hex_name + "/" + nm;
             for (std::size_t st_pos : positions) {
-                if (source.substr(st_pos).rfind(rel, 0) == 0) {
+                const std::size_t end_pos = st_pos + rel.size();
+                if (end_pos <= source.size() && source.substr(st_pos, rel.size()) == rel &&
+                    (end_pos == source.size() || is_incoming_boundary(source[end_pos]))) {
                     named.push_back(Candidate{st_pos, rel, hex_name, nm});
                     break;
                 }
@@ -721,7 +762,11 @@ std::string collect_prompt_with_images(std::string_view source, std::string_view
         while (buf.size() < cap) {
             const std::size_t want = std::min<std::size_t>(sizeof(tmp), cap - buf.size());
             const ssize_t nr = ::read(ffd, tmp, want);
-            if (nr <= 0) break;
+            if (nr < 0) {
+                if (errno == EINTR) continue;
+                break;
+            }
+            if (nr == 0) break;
             buf.insert(buf.end(), tmp, tmp + nr);
         }
         ::close(ffd);
@@ -747,7 +792,9 @@ std::string collect_prompt_with_images(std::string_view source, std::string_view
             for (const auto& nm : names) {
                 const std::string rel = "incoming/" + hex_name + "/" + nm;
                 for (std::size_t st_pos : positions) {
-                    if (source.substr(st_pos).rfind(rel, 0) == 0) {
+                    const std::size_t end_pos = st_pos + rel.size();
+                    if (end_pos <= source.size() && source.substr(st_pos, rel.size()) == rel &&
+                        (end_pos == source.size() || is_incoming_boundary(source[end_pos]))) {
                         named.push_back(Candidate{st_pos, rel, hex_name, nm});
                         break;
                     }
@@ -875,7 +922,11 @@ std::optional<std::pair<std::string, std::string>> read_antigravity_transcript_r
     std::size_t off = 0;
     while (off < to_read) {
         const ssize_t nr = ::read(file_fd, raw.data() + off, to_read - off);
-        if (nr <= 0) break;
+        if (nr < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        if (nr == 0) break;
         off += static_cast<std::size_t>(nr);
     }
     ::close(file_fd);
@@ -1151,22 +1202,22 @@ Status parse_antigravity_quota(const JsonValue& doc, std::uint64_t now_ms, std::
         if (!model.empty() && !is_valid_catalog_id(model)) continue;
 
         double used_pct_f = -1.0;
-        if (auto rf = b.get_double("remainingFraction")) {
+        if (auto rf = b.get_double("remainingFraction"); rf && std::isfinite(*rf)) {
             const double clamped = std::max(0.0, std::min(1.0, *rf));
             used_pct_f = (1.0 - clamped) * 100.0;
-        } else if (auto rp = b.get_double("remainingPercent")) {
+        } else if (auto rp = b.get_double("remainingPercent"); rp && std::isfinite(*rp)) {
             const double norm = (*rp <= 1.0 && *rp >= 0.0 && b.get_bool("fraction").value_or(false)) ? (*rp * 100.0) : *rp;
             used_pct_f = 100.0 - std::max(0.0, std::min(100.0, norm));
-        } else if (auto up = b.get_double("usedPercent")) {
+        } else if (auto up = b.get_double("usedPercent"); up && std::isfinite(*up)) {
             used_pct_f = std::max(0.0, std::min(100.0, *up));
-        } else if (auto uf = b.get_double("usedFraction")) {
+        } else if (auto uf = b.get_double("usedFraction"); uf && std::isfinite(*uf)) {
             used_pct_f = std::max(0.0, std::min(100.0, *uf)) * 100.0;
         }
-        if (used_pct_f < 0.0) continue;
+        if (used_pct_f < 0.0 || !std::isfinite(used_pct_f)) continue;
 
         proto::Quota q;
         q.model = model;
-        q.minutes = static_cast<unsigned>(b.get_u64("windowDurationMins").value_or(
+        q.minutes = clamp_u32(b.get_u64("windowDurationMins").value_or(
             b.get_u64("windowMinutes").value_or(300)));
         if (q.minutes == 0) q.minutes = 300;
         q.used_percent = static_cast<unsigned>(std::max(0, std::min(100, static_cast<int>(used_pct_f + 0.5))));
@@ -1178,7 +1229,10 @@ Status parse_antigravity_quota(const JsonValue& doc, std::uint64_t now_ms, std::
         } else if (auto rs = b.get_u64("resetsAt")) {
             q.resets_at = *rs;
         } else if (auto sec_left = b.get_u64("resetInSeconds")) {
-            q.resets_at = (now_ms / 1000ULL) + *sec_left;
+            const std::uint64_t now_s = now_ms / 1000ULL;
+            q.resets_at = (*sec_left > std::numeric_limits<std::uint64_t>::max() - now_s)
+                              ? std::numeric_limits<std::uint64_t>::max()
+                              : (now_s + *sec_left);
         }
         out.push_back(std::move(q));
     }
@@ -3212,8 +3266,8 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
             for (const char* k : {"primary", "secondary"}) {
                 if (const JsonValue* w = lim->get(k); w && w->is_object()) {
                     proto::Quota q;
-                    q.minutes = static_cast<unsigned>(w->get_u64("windowDurationMins").value_or(0));
-                    q.used_percent = static_cast<unsigned>(w->get_u64("usedPercent").value_or(0));
+                    q.minutes = clamp_u32(w->get_u64("windowDurationMins").value_or(0));
+                    q.used_percent = clamp_u32(w->get_u64("usedPercent").value_or(0));
                     q.resets_at = w->get_u64("resetsAt");
                     q.has_fallback_credits = has_fb;
                     if (q.minutes > 0) events_out.push_back(std::move(q));
