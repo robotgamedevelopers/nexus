@@ -17,6 +17,7 @@ from .driver import Rpc
 
 
 async def account_catalog(provider, binary, home, *, directory=None):
+    captured = generation(directory)
     module = importlib.import_module(f".{provider}_account", __package__)
     room = home / "room"
     command = await asyncio.to_thread(module.chat_command, binary, home, str(room))
@@ -33,7 +34,6 @@ async def account_catalog(provider, binary, home, *, directory=None):
                 init = await rpc.call("initialize", {"protocolVersion": 1, "clientCapabilities": {}})
                 if provider == "grok" and any(a.get("id") == "cached_token" for a in init.get("authMethods", [])):
                     await rpc.call("authenticate", {"methodId":"cached_token", "_meta":{"headless":True}})
-                captured = generation(directory)
                 observed_at = time.time()
                 result = await rpc.call("session/new", {"cwd":str(room), "mcpServers":[]})
                 efforts = None
@@ -48,7 +48,8 @@ async def account_catalog(provider, binary, home, *, directory=None):
             else:
                 await rpc.call("initialize", {"clientInfo":{"name":"nexus","version":"1"}, "capabilities":{"experimentalApi":True}})
                 await rpc.notify("initialized", {})
-                return await session_catalog(provider, home.name, lambda: listed_catalog(rpc, provider), directory=directory, force=True)
+                return await session_catalog(provider, home.name, lambda: listed_catalog(rpc, provider),
+                                             captured=captured, directory=directory, force=True)
     finally:
         if proc.returncode is None:
             proc.kill()

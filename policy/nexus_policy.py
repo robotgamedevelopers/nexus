@@ -15,7 +15,8 @@ import sys
 import tempfile
 import time
 
-from ai_identity import HomeUnreadable, bus_grants, bus_roster, resolve
+from ai_identity import (WRITERS_VARIABLE, HomeUnreadable, bus_grants, bus_roster, directory_refusal, git_identity_env,
+                         resolve, write_grants)
 import nova_steer
 
 import starlark
@@ -696,7 +697,19 @@ def cli():
                 for row in rows:
                     print("\t".join(row))
                 return 0
-            instructions, identity = resolve(config, args.ai, args.harness)
+            # The one list of directories an AI writes (ai_identity.write_grants): the server's (WRITERS_VARIABLE) with
+            # the registry's homes and writable_dirs, computed once here. Every configured directory is checked against
+            # it, and the driver is handed it, so each layer refuses a directory inside the same ones.
+            writers = None
+            if args.command == "ai-driver" and "--no-sandbox" not in args.arguments:
+                writers = write_grants(config)
+                for pos in range(len(args.arguments) - 1):
+                    if args.arguments[pos] in ("--read-dir", "--write-dir"):
+                        refused = directory_refusal(args.arguments[pos + 1], writers)
+                        if refused:
+                            raise ValueError(f"{args.ai}: {args.arguments[pos]} {args.arguments[pos + 1]} {refused}")
+                os.environ[WRITERS_VARIABLE] = ":".join(sorted(w for w in writers if ":" not in w))
+            instructions, identity = resolve(config, args.ai, args.harness, writers=writers)
             if args.command == "identity":
                 print(json.dumps(identity))
                 return 0
@@ -766,6 +779,9 @@ def cli():
                     extra.extend(["--git-host", value])
             # Every AI's git gets the push guard, whatever its harness (push_guard).
             push_guard(os.environ)
+            # And its own identity, author and committer, over the login's (ai_identity.git_identity): each driver
+            # gives the four variables to the AI's commands (tests/driver/git_identity_cases.json).
+            os.environ.update(git_identity_env(identity["git_name"], identity["git_email"]))
             if not checking:
                 publish_ai_info(identity, option("--cwd"), defaults.get("model", ""), defaults.get("effort", ""))
             # The project's AGENTS.md for every harness, once per session: it rides the startup context, which each

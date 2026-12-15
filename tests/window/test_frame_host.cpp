@@ -181,6 +181,24 @@ void dashboardsAreTheServersList() {
     CHECK(w.host.dashboardUrl("Dashboard").empty());
 }
 
+void dashboardProfilesSurviveRenames() {
+    Window w("");
+    policy::Host profile("client");
+    w.view.windowApp.update(profile, "dashboard", "", false, false, 0, 2);
+    const auto look = [&](const std::string& label) {
+        return w.view.windowApp.surface.dashboardStyle(w.host.dashboardId(label));
+    };
+    w.link.dashboards({{"Dashboard", "https://board.test/", "sprint"}});
+    w.host.pollLink();
+    CHECK(look("Dashboard").style == "@sprint" && look("Dashboard").script == "@sprint");
+    w.link.dashboards({{"Work queue", "https://board.test/", "sprint"}, {"Dashboard", "https://other.test/"},
+        {"Copy", "https://copy.test/", "sprint"}});
+    w.host.pollLink();
+    CHECK(look("Work queue").style == "@sprint" && look("Work queue").script == "@sprint");
+    CHECK(w.host.dashboardId("Dashboard") == "Dashboard" && look("Dashboard") == DashboardStyle{});
+    CHECK(w.host.dashboardUrl("Copy").empty());
+}
+
 // A dashboard the window cannot show (a bad address), a name given twice, and one past the most a window shows get no
 // tab; the rest of the list does.
 void aDashboardTheWindowCannotShowHasNoTab() {
@@ -453,6 +471,45 @@ void signInSentencesAreThePolicys() {
     w.view.windowApp.surface.words.sign_in_server_machine = "Only on the server's machine (fixture).";
     CHECK(w.view.activateSignIn() && w.link.sent.empty());
     CHECK(w.view.signInFeedback(tab) == "Only on the server's machine (fixture).");
+}
+
+// Opening a page already claimed elsewhere must use the same profile words as reopening it.
+// Change the words between the card and Enter so stale feedback cannot satisfy the next check.
+void signInOwnerSentencesFollowTheProfile() {
+    Window w("chat");
+    auto session = std::make_shared<sync::SessionView>();
+    session->id = 10;
+    session->info = {"chat", "claude", "personal", "", ""};
+    w.link.state.phase = sync::LinkPhase::Connected;
+    w.link.state.sessions = sync::Sessions({session});
+    w.link.state.sessions.setAIs({{"chat", {{"personal", "Personal", true}}}});
+    w.link.state.sessions.setNextAction(1);
+    auto offer = sync::SignInOffer{.id = 41, .account = "personal", .provider = "claude", .opener = "elsewhere"};
+    w.link.state.sessions.setOffers({offer});
+    w.link.changed = true;
+    w.host.pollLink();
+    const auto tab = w.model.tab(w.model.active()).id;
+    auto& words = w.view.windowApp.surface.words;
+    CHECK(words.sign_in_other_window == "This sign-in is open in another nexus window.");
+    CHECK(words.sign_in_other_tab == "Continue this sign-in in the tab that started it.");
+    w.link.sent.clear();
+    words.sign_in_other_window = "Another window (card).";
+    w.view.accountAction("sign_in:personal");
+    CHECK(w.view.signInFeedback(tab) == "Another window (card).");
+    words.sign_in_other_window = "Another window (Enter).";
+    CHECK(w.view.activateSignIn());
+    CHECK(w.view.signInFeedback(tab) == "Another window (Enter).");
+    CHECK(w.link.sent.empty());
+
+    offer.opener = w.host.signIn.opener.token();
+    w.link.state.sessions.setOffers({offer});
+    w.link.changed = true;
+    w.host.pollLink();
+    w.host.signIn.claimSessions["personal"] = 11;
+    words.sign_in_other_tab = "Another tab (Enter).";
+    CHECK(w.view.activateSignIn());
+    CHECK(w.view.signInFeedback(tab) == "Another tab (Enter).");
+    CHECK(w.link.sent.empty());
 }
 
 void remoteSignInCardClaimsTheSelectedAccount() {
@@ -1839,6 +1896,7 @@ void outOfCreditsClearsAndTurnsBlueOnThePress() {
 
 int main() {
     signInSentencesAreThePolicys();
+    signInOwnerSentencesFollowTheProfile();
     directSwitchDuringLogin();
     accountSwitchShowsOnThePress();
     modelShowsOnThePress();
@@ -1878,6 +1936,7 @@ int main() {
     savedStateShowsTheSelectedEmailWithoutStartingSignIn();
     extensionTargetsItsConfiguredConversation();
     dashboardsAreTheServersList();
+    dashboardProfilesSurviveRenames();
     aDashboardTheWindowCannotShowHasNoTab();
     theFirstStateWithNoDashboardsLeavesNoTab();
     removedTabIsNoChoice();
