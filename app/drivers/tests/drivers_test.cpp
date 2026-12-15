@@ -195,6 +195,51 @@ void test_claude_streamed() { CHECK(claude_final_case("streamed", true, false));
 void test_claude_unstreamed() { CHECK(claude_final_case("unstreamed", false, false)); }
 void test_claude_distinct_ids() { CHECK(claude_final_case("distinct", true, true)); }
 
+void test_claude_fallback_identity() {
+    HarnessAdapter adapter(Harness::Claude);
+    std::vector<proto::DriverMessage> events;
+    std::string trace;
+    const auto feed = [&](std::string_view line, std::uint64_t turn = 42) {
+        CHECK(adapter.feed_vendor_line(line, turn, events).is_ok());
+        for (const auto& event : events) {
+            if (const auto* text = std::get_if<proto::Text>(&event)) {
+                CHECK(text->turn == turn);
+                trace += text->delta;
+            } else if (const auto* end = std::get_if<proto::TextEnd>(&event)) {
+                CHECK(end->turn == turn);
+                trace += '|';
+            }
+        }
+    };
+    const auto start = R"({"type":"stream_event","event":{"type":"message_start","message":{"id":"m1"}}})";
+    const auto delta = R"({"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"streamed"}}})";
+    const auto stop = R"({"type":"stream_event","event":{"type":"message_stop"}})";
+    const auto complete = R"({"type":"assistant","message":{"id":"m1","content":[{"type":"text","text":"complete"}]}})";
+
+    feed(start);
+    feed(delta);
+    feed(complete);
+    CHECK(trace == "streamed");
+
+    // A distinct assistant packet can arrive before the earlier stream's stop.
+    const auto fallback = R"({"type":"assistant","message":{"id":"m2","content":[{"type":"text","text":"first"},{"type":"text","text":"second"}]}})";
+    feed(fallback);
+    feed(stop);
+    feed(fallback);
+    CHECK(trace == "streamed|first|second|");
+
+    // A packet without an ID cannot borrow an unrelated streamed ID.
+    feed(R"({"type":"assistant","message":{"content":[{"type":"text","text":"unidentified"}]}})");
+    CHECK(trace == "streamed|first|second|unidentified|");
+
+    // A start without any text deltas still permits fallback. Reusing an ID
+    // in a new turn also must not inherit the preceding turn's dedup state.
+    feed(start, 43);
+    feed(stop, 43);
+    feed(complete, 43);
+    CHECK(trace == "streamed|first|second|unidentified|complete|");
+}
+
 void test_claude_boundaries() {
 // v1 drivers/claude/test/unit/driver.test.ts:1031: Claude can split a word across blocks.
     {
@@ -6446,6 +6491,7 @@ int main(int argc, char** argv) {
         test_claude_streamed();
         test_claude_unstreamed();
         test_claude_distinct_ids();
+        test_claude_fallback_identity();
         test_claude_boundaries();
         test_codex_will_retry();
         test_codex_no_retry_quota_fallback();

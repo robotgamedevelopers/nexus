@@ -2336,7 +2336,9 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
                     if (const JsonValue* d = ev->get("delta"); d && d->get_str("type") == "text_delta") {
                         const auto delta = d->get_str("text").value_or("");
                         if (!delta.empty()) {
-                            claude_reported_messages_.insert(claude_message_id_);
+                            if (!claude_message_id_.empty()) {
+                                claude_reported_messages_.insert(claude_message_id_);
+                            }
                             in_text_block_ = true;
                             events_out.push_back(proto::Text{active_turn, delta});
                         }
@@ -2344,6 +2346,7 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
                 } else if (et == "message_stop") {
                     // Claude can split a word between two content blocks.
                     (void)seal_text_block(active_turn, events_out);
+                    claude_message_id_.clear();
                 }
             }
             return Status::ok();
@@ -2351,7 +2354,7 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
         if (type == "assistant") {
             if (const JsonValue* msg = doc.get("message")) {
                 if (const JsonValue* content = msg->get("content"); content && content->as_array()) {
-                    const auto mid = msg->get_str("id").value_or(claude_message_id_);
+                    const auto mid = msg->get_str("id").value_or("");
                     const bool fallback = active_turn && !doc.get("error") &&
                         doc.get_str("parent_tool_use_id").value_or("").empty() &&
                         !claude_reported_messages_.count(mid);
@@ -2360,6 +2363,7 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
                             const auto text = blk.get_str("text").value_or("");
                             if (text.empty()) continue;
                             if (!mid.empty()) claude_reported_messages_.insert(mid);
+                            (void)seal_text_block(active_turn, events_out);
                             events_out.push_back(proto::Text{active_turn, text});
                             events_out.push_back(proto::TextEnd{active_turn});
                         } else if (blk.get_str("type").value_or("") == "tool_use") {
