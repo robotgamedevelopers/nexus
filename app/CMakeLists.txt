@@ -389,7 +389,8 @@ if(NEXUS_UNIFIED_ENGINE)
                 peer_while_sign_in_held two_windows_tool_call wake_while_credits_out peer_while_credits_out
                 wake_while_sign_in_held repeating_wake_reopen wake_while_crashed two_windows_steer_sync
                 two_windows_credits_sync two_windows_sign_in_sync repeating_wake_replace_reopen starlark_reload_during_open_turn
-                board_non_admin_visibility two_windows_board_sync two_windows_image_sync two_windows_child_agents)
+                board_non_admin_visibility two_windows_board_sync two_windows_image_sync two_windows_child_agents
+                two_windows_secret_dialog two_windows_usage_meter two_windows_wake_sync two_windows_peer_bus)
             set(target app_engine_desktop_${scenario}_test)
             add_executable(${target} tests/engine_desktop_${scenario}_test.cpp)
             target_link_libraries(${target} PRIVATE nexus_app_engine)
