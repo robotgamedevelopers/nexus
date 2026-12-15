@@ -13,6 +13,7 @@ import uuid
 import logging
 
 from . import secret_tool
+from .account_runtime import acp_session_params, mcp_spec
 from .catalog import (CATALOG_FORMAT, account_lock, account_path, acp_models, acp_option, acp_values, catalog_root,
                       current_catalog, generation, listed_catalog, read_cache, session_catalog, write_json)
 from .codex_goal import CodexGoal, goal_request
@@ -2058,14 +2059,20 @@ def serve_project_methods(rpc, turn, sid):
         rpc.project_session = sid
 
 
+def acp_mcp(turn):
+    """The command the harness starts for the turn's project tools: the one the driver chose at the host's start
+    (Turn.mcp_spec: nexus-sandbox dial in a Linux wall), else nc on its socket; None with no project tools."""
+    if not getattr(turn, "project_socket", None):
+        return None
+    return getattr(turn, "mcp_spec", None) or mcp_spec(turn.project_socket)
+
+
 async def acp(rpc, turn):
     captured = generation()
     init = await rpc.call("initialize", {"protocolVersion": 1, "clientCapabilities": {}})
-    options = {"cwd": turn.cwd, "mcpServers": []}
-    if getattr(turn, "project_socket", None):
-        # nc on the socket, or in a Linux wall nexus-sandbox dial (account_runtime.mcp_spec, dial.py).
-        spec = getattr(turn, "mcp_spec", None) or {"command": "/usr/bin/nc", "args": ["-U", str(turn.project_socket)]}
-        options["mcpServers"] = [{"name": "nexus_project", **spec, "env": []}]
+    # nc on the socket, or in a Linux wall nexus-sandbox dial (account_runtime.mcp_spec, dial.py); the params by the
+    # constructor a Grok child worker's session takes too (account_runtime.acp_session_params, grok_batch).
+    options = acp_session_params(turn.cwd, acp_mcp(turn))
     caps = init["agentCapabilities"]
     if turn.harness == "antigravity":
         if not caps.get("_meta", {}).get("antigravity", {}).get("systemPrompt", {}).get("append"):
