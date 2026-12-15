@@ -2427,6 +2427,14 @@ def acp_update(turn):
         if report:
             turn.goal(report["state"], report.get("text", ""))
         u = params.get("update", {})
+        # Parent activity after a refusal breaks the association with a later
+        # cancellation. Child completions and accounting updates do not.
+        if (turn.harness == "grok" and getattr(turn, "refusals", None)
+                and params.get("sessionId") == sid and isinstance(u, dict)
+                and method in ("session/update", "_x.ai/session_notification")
+                and u.get("sessionUpdate") in ("agent_message_chunk", "agent_thought_chunk", "user_message_chunk",
+                                               "plan", "tool_call", "tool_call_delta_chunk", "subagent_spawned")):
+            turn.refusals.clear()
         if method == "session/update" and params.get("sessionId") == sid and isinstance(u, dict):
             su = u.get("sessionUpdate")
             if su in ("tool_call", "tool_call_update"):
@@ -2557,7 +2565,7 @@ async def _acp_prompt(rpc, turn):
             turn.note_acp_step_activity()
     # The calls the driver refuses in this prompt (Rpc.read), kept on the turn: Grok's cancel after one is the end of
     # a turn, never of the session (grok_cancel_after_refusal).
-    turn.refusals = rpc.refusals = []
+    turn.refusals = rpc.refusals = [] if turn.harness == "grok" else None
     try:
         result = await rpc.call("session/prompt", {"sessionId": sid, "prompt": parts}, update, timeout=None,
                                 quota_provider=turn.harness, written=lambda: turn.steering(rpc, *into))
