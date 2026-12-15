@@ -539,7 +539,31 @@ void readdir_fails() {
     CHECK(names.empty());
 }
 
+struct ScopedWorkDir {
+    std::filesystem::path orig;
+    std::filesystem::path dir;
+    ScopedWorkDir() {
+        orig = std::filesystem::current_path();
+        const auto pid = static_cast<unsigned long>(::getpid());
+        const auto tick = static_cast<unsigned long long>(
+            std::chrono::steady_clock::now().time_since_epoch().count());
+        dir = orig / ("run-" + std::to_string(pid) + "-" + std::to_string(tick));
+        std::error_code ec;
+        std::filesystem::remove_all(dir, ec);
+        std::filesystem::create_directories(dir);
+        std::filesystem::current_path(dir);
+    }
+    ~ScopedWorkDir() {
+        std::error_code ec;
+        if (!orig.empty()) std::filesystem::current_path(orig, ec);
+        if (!dir.empty()) std::filesystem::remove_all(dir, ec);
+    }
+    ScopedWorkDir(const ScopedWorkDir&) = delete;
+    ScopedWorkDir& operator=(const ScopedWorkDir&) = delete;
+};
+
 int main(int argc, char** argv) {
+    ScopedWorkDir scoped_work_dir;
     if (argc > 1 && std::string(argv[1]) == "readdir_fails") {
         readdir_fails();
         if (failures != 0) {
