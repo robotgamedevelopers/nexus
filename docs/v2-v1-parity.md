@@ -101,7 +101,7 @@ named symbol, flagged here rather than upgraded silently.
 ### v1.0.53 to v1.0.64
 
 Every user-visible change maps to a roadmap task (all `:todo` unless noted): #1138 `v2-v1-overdue-timers-one-turn`;
-#1139/#1153/#1177 `v2-v1-usage-card-locked`; #1141/#1176 `v2-v1-who-children`; #1142 `v2-v1-friend-notes-collapse`;
+#1139/#1153/#1177 `v2-v1-usage-card-locked` (v2 `format_usage_report` still emits the old R244 card, not the locked `Usage x% used` form — verified in `app/drivers/meter.cpp`); #1141/#1176 `v2-v1-who-children`; #1142 `v2-v1-friend-notes-collapse`;
 #1140/#1164 `v2-v1-fable-catalog`; #1146 `v2-v1-held-blank-line`; #1144/#1149/#1150 `v2-ai-admin-choice` (:doing);
 #1156 `v2-v1-usage-never-waits` (never-waits half VERIFIED in code — no pending/wait mechanism exists in v2; the carrier still shapes the lookup-end answer); #1154 superseded into `v2-v1-turn-boundary-order`; #1158 `v2-v1-claude-oauth-check`;
 #1159/#1185-88/#1191-92 `v2-v1-server-audit-fixes`; #1160 `v2-v1-house-receipt`; #1161/#1199-1202
@@ -185,4 +185,8 @@ the v1 `nexus-<ai>-*` fan-out does not exist, so only #1170's self-send refusal 
 (4) #2048/#2050 are NOT APPLICABLE (v1 Python `Turn` args-copy has no v2 class). (5) #1156's never-waits
 half holds by construction — v2 has no pending/wait mechanism. Not a divergence: #1701/#1703 (server UI
 bundle) — the one-binary design may obsolete it, but nothing in the tree states that, so it stays MISSING.
-Broker reduced schema (PORTS.md note) likewise has no documented intent found yet — left OPEN.
+Broker schema: ROADMAP-CARRIED, not a gap — the reduced bridge is the documented interim
+(`docs/design/nexus-2-nova-bus-bridge.md`: "The bridge is temporary: A9 replaces nova-bus"), with
+`t-v2-a9`/`t-v2-a7` doing and the Starlark native tools carried; `nexus_duty`/`nexus_ask_secret` are
+driver-served by design, never broker items. The literal tool name `nexus_child_batch` (#2044) was
+never specified for v2 and stays MISSING above.
