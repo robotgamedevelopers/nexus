@@ -12,6 +12,11 @@ add_executable(app_drivers_walk drivers_walk.cpp)
 target_link_libraries(app_drivers_walk PRIVATE nexus_app_drivers_mock_on)
 target_compile_options(app_drivers_walk PRIVATE ${app_drivers_test_warnings})
 
+# The Grok child batch's trace walk (models/GrokChildBatchTrace.tla).
+add_executable(app_drivers_grok_batch_walk grok_batch_walk.cpp)
+target_link_libraries(app_drivers_grok_batch_walk PRIVATE nexus_app_drivers)
+target_compile_options(app_drivers_grok_batch_walk PRIVATE ${app_drivers_test_warnings})
+
 if(APP_DRIVERS_TESTS)
     add_executable(fake_vendor_cli fake_vendor_cli.cpp)
     target_link_libraries(fake_vendor_cli PRIVATE nexus_app_drivers)
@@ -38,6 +43,13 @@ if(APP_DRIVERS_TESTS)
     target_compile_definitions(app_drivers_mock_refused_test PRIVATE
         FAKE_VENDOR_CLI_PATH="$<TARGET_FILE:fake_vendor_cli>"
     )
+    # The Grok child batch (nexus_child_batch): state, ledger, restart, end reasons, worker session/new.
+    add_executable(app_drivers_grok_batch_test grok_batch_test.cpp)
+    target_link_libraries(app_drivers_grok_batch_test PRIVATE nexus_app_drivers)
+    target_compile_options(app_drivers_grok_batch_test PRIVATE ${app_drivers_test_warnings})
+    add_test(NAME app_drivers_grok_batch COMMAND app_drivers_grok_batch_test)
+    set_tests_properties(app_drivers_grok_batch PROPERTIES LABELS unit TIMEOUT 60)
+
     add_test(NAME app_drivers_mock_refused COMMAND app_drivers_mock_refused_test --mock-refused)
     set_tests_properties(app_drivers_mock_refused PROPERTIES LABELS unit TIMEOUT 60)
 endif()
