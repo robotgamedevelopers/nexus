@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 )
@@ -131,6 +132,24 @@ func wallEnv(env []string) []string {
 	return out
 }
 
+// sameOrBelow says whether path is the directory keep, or below it, as the file system sees them: by identity, not
+// spelling. A case-insensitive volume (macOS's default) takes /work/EMMA for /work/emma, and a Unicode form another
+// for the same name, so a keep-out compared only by its letters is passed by another spelling of it.
+func sameOrBelow(path, keep string) bool {
+	k, err := os.Stat(keep)
+	if err != nil {
+		return false
+	}
+	for p := path; ; p = filepath.Dir(p) {
+		if info, err := os.Stat(p); err == nil && os.SameFile(info, k) {
+			return true
+		}
+		if parent := filepath.Dir(p); parent == p {
+			return false
+		}
+	}
+}
+
 // wallHolds says why a grant is outside the wall, or nil when every one is inside: each read in the read list, each
 // write in the write list, both as given and as the file system resolves it.
 func wallHolds(reads, writes []string, env []string) error {
@@ -160,7 +179,7 @@ func wallHolds(reads, writes []string, env []string) error {
 			clean := filepath.Clean(g)
 			for _, p := range []string{clean, realPath(clean)} {
 				for _, d := range denied {
-					if p == d || strings.HasPrefix(p, d+"/") {
+					if p == d || strings.HasPrefix(p, d+"/") || sameOrBelow(p, d) {
 						return fmt.Errorf("%s %s is inside %s, a directory this AI is kept out of", flag, g, d)
 					}
 				}
