@@ -1,0 +1,14 @@
+# v1 delivery rows for "/" lines that are no command (PR #1023, take_queue.cpp at 645387427), hold_on_enter true.
+# Data for the port of the prompt-key plan; the row-36 test checks the command split (slash_lines.tsv), not this table,
+# because v2 has no prompt-key plan to drive yet (see README).
+# id	key	text	queued	busy	held	want_delivery	want_nudge	want_interrupt
+D01	Enter	/usr/local is full	0	1	0	Hold	0	0
+D02	Enter	/usr/local is full	0	0	1	Hold	0	0
+D03	Command+Enter	/usr/local is full	0	1	1	Release	1	1
+D04	Command+Enter	/usr/local is full	0	0	1	Release	1	0
+D05	Command+Enter	/usr/local is full	0	1	0	Release	0	0
+D06	Command+Shift+Enter	/usr/local is full	0	1	0	Release	1	1
+D07	Command+Shift+Enter	/usr/local is full	0	0	0	Release	1	0
+D08	Enter	/info	0	1	1	Send	0	0
+D09	Enter	/info	0	0	0	Send	0	0
+D10	Command+Enter	/info	0	1	1	Queue	0	0

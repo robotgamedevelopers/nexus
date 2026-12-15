@@ -1,0 +1,22 @@
+# v1 knight rider row (PR #1055, view.cpp 5782-5792 at bc872fa45): does the bar share its row with the person's bubbles?
+# v1: after = anything drawn after the transcript; lastIsPerson = last entry is the person's && !after;
+#     ownLine = (pending && after) || (strip_above && (pending || lastIsPerson)); shares = !ownLine && (lastIsPerson || pending).
+# Whatever is drawn after the transcript always stands above the bar (it is in flow before it); with shares=0 the person's
+# bubbles stand above the bar too. pending = sending, queued or held. strip_above = KnightRiderLayout::above (v1 fit.above).
+# after: none | growing | compacting | credits | signin | problem | cut.
+# id	last_is_person	pending	after	strip_above	want_shares_person_row	from
+K01	1	0	none	0	1	test_input.cpp nothingDrawsUnderTheScanner (bc872fa45): no notice, person beside the bar
+K02	1	1	none	0	1	test_input.cpp nothingDrawsUnderTheScanner (bc872fa45): no notice, held bubble
+K03	1	0	compacting	0	0	test_input.cpp nothingDrawsUnderTheScanner (bc872fa45): Compacting… above the bar
+K04	1	1	compacting	0	0	test_input.cpp nothingDrawsUnderTheScanner (bc872fa45)
+K05	1	0	credits	0	0	test_input.cpp nothingDrawsUnderTheScanner (bc872fa45): Out of credits above the bar
+K06	1	1	credits	0	0	test_input.cpp nothingDrawsUnderTheScanner (bc872fa45)
+K07	1	0	signin	0	0	test_input.cpp nothingDrawsUnderTheScanner (bc872fa45): Signing in… above the bar
+K08	1	1	signin	0	0	test_input.cpp nothingDrawsUnderTheScanner (bc872fa45)
+K09	1	0	problem	0	0	test_input.cpp nothingDrawsUnderTheScanner (bc872fa45): The prompt could not be sent. above the bar
+K10	1	1	problem	0	0	test_input.cpp nothingDrawsUnderTheScanner (bc872fa45)
+K11	1	0	growing	0	0	view.cpp 5508-5512 (bc872fa45): a growing reply is drawn after the transcript
+K12	1	0	cut	0	0	view.cpp 5547-5551 (bc872fa45): the cut line is drawn after the transcript
+K13	1	0	none	1	0	view.cpp 5792 (bc872fa45): a strip past the person share takes its own line
+K14	0	0	none	0	0	view.cpp 5790 (bc872fa45): last entry the AI's, nothing pending
+K15	0	1	none	0	1	view.cpp 5792 (bc872fa45): pending bubbles share the bar's row when nothing is after the transcript
