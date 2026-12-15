@@ -29,7 +29,7 @@ The merge had 23 conflicted paths and about 80 hunks. Everything else merged cle
 | CI | `.github/workflows/cache-warm.yml` | v2's `only` list and `core` toolchains job; runner matrix is the union (v2's `vision-1..8` plus main's `hetzner2-1..8`); `macos` is main's (pinned per runner `mini-m5-1..3`, with the runner-name check) plus `submodules: recursive` | v2 owns the core job. Main's per-runner warming of the Macs is a v1 CI fix. |
 | CI | `.github/workflows/nightly.yml` | hunks 1–3: v2's (`v2-models`, `v2-nightly-tier`, `v2-nightly-windows` replace main's `core-models-v2`); hunk 4: v2's `-DNEXUS_V1_LEGACY=ON`, plus main's `nexus_live_policy_tests` target and `ui_bundle_live_trace` family | v2's nightly on this branch is v2's design. Main's new legacy trace is added to the legacy build. |
 | docs | `docs/roadmap.sexp` | union, by hunk (below) | Rows from both sides are kept. Main's factual updates to v1 rows are taken. |
-| docs | `docs/ROADMAP.md` | main's rule: tables left out, prose from both sides | Main's #950 `roadmap-page-empty.sh` step came into `ci.yml` through the clean merge and fails on committed tables. It also ends conflicts on the page. `render --dry-run` fits all 24 areas and 571 rows. |
+| docs | `docs/ROADMAP.md` | v2's rule: the page is rendered by `nova-roadmap render` from the merged `roadmap.sexp`, with its tables committed. `check` says "up to date" (26 areas, 586 rows). | v2's roadmap owner asked for the rendered page. In `ci.yml`'s `roadmap` job (v2 branch only), main's empty-page guard is replaced by a `check` step (no drift). `roadmap-page-empty.sh` and `roadmap-publish` stay for main. The page is never merged by hand. |
 | docs | `README.md`, `AGENTS.md`, `docs/{accounts,ci-tiers,coming-back,driver-protocol,house,policy,secrets,setup}.md` | both, by hunk (below) | v2's status notes and design links are kept, along with main's statements of v1 behaviour that is live. |
 
 ### Not resolved here, owned elsewhere
@@ -64,7 +64,7 @@ Checks on the result: there are no conflict markers, no id is duplicated, and ev
 
 The page is rendered from the resolved sexp, using v2's page (`:2:`) as the base, so every line of v2's hand-written prose is kept. Main's prose outside the tables, compared with the base: its two new sections (Post-v2 fleet resources, The server runs before anyone logs in) are already on v2's page with the same prose; v2's before-login paragraph also adds "Carried from v1's roadmap (v1 #1162, #1163)". The only other change main made is the intro lines, covered next.
 
-#### Page policy (decided: main's, see table above)
+#### Page policy (decided: v2's rendered page, see table above; the empty-markers variant below was not used)
 
 Main #950 (eef3cb2b7) commits ROADMAP.md with every nova-work marker pair empty. The tables are published on the `roadmap` branch, and ci.yml runs `.github/roadmap-page-empty.sh docs/ROADMAP.md`, which fails on any committed table. v2 commits the tables, and v2's ci.yml has no such check.
 
@@ -151,6 +151,13 @@ Hunks are numbered in file order, as in the worktree's conflict markers.
 - Window: `tab_move_bias`, `/account` Command-Shift-Enter, `/stop all`, `/new <name>`, `/terminal`, `/close` taking no words, `/close all` (archive all but one), hold_on_enter paragraph joining, and the Copy Image menu with long-press `image_long_press_ms` (v2 has a 1098 image-quote test, but no long-press or Copy Image key found).
 - Test hygiene: `NEXUS_SILENT=1` on all non-personal window runs, and the `refuseWithoutTestDisplay` / `NEXUS_TEST_DISPLAY` guard with its scan (AGENTS.md). Nothing like it exists for v2's app/window tests.
 - Already in v2 app, no port needed: max_subagents default 1024 with the Muse 64 clamp (`app/drivers`), SessionMeter, and ended-work notices.
+
+## Second merge: current v2
+
+After the first merge (`6afcc425c`), `origin/v2` moved to `15dd8d9fb` (#2060, the sprint-essence and team-works areas; the #1301 row fix). It was merged into the branch:
+- `docs/roadmap.sexp` merged cleanly.
+- `docs/ROADMAP.md` was rendered again from the merged sexp with `nova-roadmap render`.
+- `check` says up to date. The sprint-essence and team-works areas, and the `v2-v1-stop-clears-harness-later` row (done), are present.
 
 ## Build and test
 

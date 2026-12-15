@@ -2,9 +2,9 @@
 ; The layers of nexus, bottom up. Each is secured before the next starts.
 (:schema 1
  :root "goal"
- :page (:roadmaps ("v2" "patrick" "nexus-2" "layers" "takeover" "linux" "window-features" "configuration" "tab-kinds" "tailscale" "lessons-from-pi" "lessons-from-freehand" "client-lock" "ios-parity" "meta-harness" "provider-load" "fleet-nexus" "post-v2-fleet" "minimal-nexus" "friends-asked" "swap-lows" "before-login" "parked" "watch-voice"))
+ :page (:roadmaps ("v2" "patrick" "sprint-essence" "team-works" "nexus-2" "layers" "takeover" "linux" "window-features" "configuration" "tab-kinds" "tailscale" "lessons-from-pi" "lessons-from-freehand" "client-lock" "ios-parity" "meta-harness" "provider-load" "fleet-nexus" "post-v2-fleet" "minimal-nexus" "friends-asked" "swap-lows" "before-login" "parked" "watch-voice"))
  :nodes
- ((:id "goal" :type :work-set :children ("v2" "patrick" "nexus-2" "layers" "takeover" "linux" "window-features" "configuration" "tab-kinds" "tailscale" "lessons-from-pi" "lessons-from-freehand" "client-lock" "ios-parity" "meta-harness" "provider-load" "fleet-nexus" "post-v2-fleet" "minimal-nexus" "friends-asked" "swap-lows" "before-login" "parked" "watch-voice"))
+ ((:id "goal" :type :work-set :children ("v2" "patrick" "sprint-essence" "team-works" "nexus-2" "layers" "takeover" "linux" "window-features" "configuration" "tab-kinds" "tailscale" "lessons-from-pi" "lessons-from-freehand" "client-lock" "ios-parity" "meta-harness" "provider-load" "fleet-nexus" "post-v2-fleet" "minimal-nexus" "friends-asked" "swap-lows" "before-login" "parked" "watch-voice"))
   ; The v2 milestone: what nexus 2.0 ships (Glenn, 2026-12-04): "We do our whole security roadmap, in v2." "nexus becomes
   ; secure. v2." "(plus the whole layer rework: nexus core, application layer, scripting layer)" and "plus the whole
   ; integration of nova-tools/nova-sprint, reimplemented from scratch inside application layer and scripting layer (with
@@ -67,7 +67,7 @@
      ("v2-wall-broker-hardening" "(b) Wall and broker parity through v1.0.35 (A5, A7, S2): wallFloor (SEC-09), codex_socket_root (~/.nexus/git), nexus_ssh automatic nexus_own ledger declare/release, --read-dir/--write-dir/--keep-out/--deny-write across all drivers, Linux --dial-fd, SSH_AUTH_SOCK strip, ssh_stand_ins, primary push guard, GitHub SEC-02 blocks, cairn SEC-01, per-AI TMPDIR, and unbounded timeoutSeconds")
      ("v2-wall-udp-dns-only" "(b) A walled driver's UDP is name resolution only: today it reaches any host and port over UDP, local and LAN services included, and takes inbound datagrams; resolve over TCP 53 (RES_OPTIONS=use-vc) or through a resolver in a network namespace (A5) (#1270)")
      ("v2-wall-net-tcp-operator" "(b) A walled driver's extra TCP ports (SessionConfig::net_tcp) come only from operator-owned config, never from anything the AI writes, and the ports the nexus server itself listens on (Postgres, the bus) are refused (A5) (#1270)")
-     ("v2-wall-deny-write-safe" "(b) deny_write that hostile names and symlink swaps cannot fool: a safe Linux design replacing the refusal at start being added in #1270 (open), and the macOS rename-an-ancestor gap v1 shares closed or documented (A5) (#1270)")
+     ("v2-wall-deny-write-safe" "(b) deny_write that hostile names and symlink swaps cannot fool: a safe Linux design replacing the refusal at start that #1270 added (merged into v2, 2026-12-10), and the macOS rename-an-ancestor gap v1 shares closed or documented (A5) (#1270)")
      ("v2-store-v1035-migration" "(d) 1.0 store and schema migration through v1.0.35 (A1, A2, A10): read 1.0 stores cleanly including tags 0xA9-0xAE, Nexus.schema kSchemaBuild (0x39584af31757bb13), credits book, and ui-layer.json")
      ("v2-quote-and-copy-images" "(d) Quote displayed reply images by double-click, copy images at original resolution across remote windows (Copy Image over A10 sync.blob), and copy paragraph-image-paragraph selections cleanly to rich and plain clipboard targets (GitHub #1098, #1075, #1076; A10, A11, S3 — exact behaviour follows v1 #1298, which adds a 1 s long press to copy on touch screens and a copy that plays the tab bloop and flashes the image white) (v1 #1298)")
      ("v2-v1-retire-session-open" "(d) v1.0.52 parity: only the person creates sessions; retire nexus_session_open from the broker, drivers and window (A7, A8, A11; UI R267)")
@@ -86,7 +86,7 @@
      ("v2-v1-stay-stopped" "(d) A stopped AI stays stopped until the person acts (a prompt, queue, empty Enter, limit choice or Command-N): no timer, wake, recovery, limit wake, goal reminder or other AI's message opens a turn, senders get a STOPPED receipt, and held messages follow the person's prompt, which goes first (v1 #1272, #1295)")
      ("v2-v1-grey-pip" "(d) The pip is grey whenever an AI is stopped or nothing of its runs, out of credits included; work that is only pending (a wake, a declaration, a waiting prompt, an owed recovery) never shows blue while stopped (v1 #1219, #1272)")
      ("v2-v1-fresh-drops-declarations" "(d) A fresh conversation drops the old conversation's declarations, and a finished nexus_ssh job's declaration is released by itself (v1 #1219)")
-     ("v2-v1-stop-clears-harness-later" "(d) Coming in v1: a stop also clears the harness's own tasks and timers by ending the driver at its first idle point and resuming the same harness session on the next prompt, and Claude durable crons and RemoteTrigger are refused when made (v1 #1301, open)")
+     ("v2-v1-stop-clears-harness-later" "(d) v1.0.65 parity: a stop also clears the harness's own tasks and timers by ending the driver at its first idle point and resuming the same harness session on the next prompt, and Claude durable crons and RemoteTrigger are refused when made (v1 #1301, merged 2026-12-10, in v1.0.65)")
      ("v2-v1-new-terminal-close" "(d) /new [name], /terminal and /close typed in any AI prompt make a session, open a terminal tab and close the session with no confirm, and /close or Command-W on an AI's last session is /clear, Command-W asking only when the session is dirty (v1 #1207)")
      ("v2-v1-slash-any-send-key" "(d) Every slash command runs on Enter, Command-Enter and Command-Shift-Enter alike (v1 #1214)")
      ("v2-v1-tab-wrap" "(d) Command-Left and Command-Right wrap round the ends of the tab row, with the session menu open or not, so tab_navigation_wrap defaults to true (v1 #1222)")
@@ -357,7 +357,7 @@
   (:id "t-v2-stay-stopped" :type :task :title "A stopped AI stays stopped: one durable stopped state, held mail and wakes, the person's prompt first (A2, A8, A9)" :state :todo :doc ("docs/design/nexus-2-sessions-and-addresses.md" "docs/design/nexus-2-layers.md" "docs/ui-spec/appendix-rulings.md") :note "Glenn, 2026-12-09: \"When I go /stop I want everything to end. No timers. Don't wake up unless I talk to you. Also, I don't want other AIs to wake up that AI on messaging.\" / \"stay stopped.\" v1: one stopped state per AI, durable (nexus:stopped:<ai>); one rule in one place (src/sync/stop_rule.h opensByItself, pendingShowsWork) read by both waking and the pip; send receipt and delivery stage read QUEUED ... STOPPED ... once the person prompts <ai>; mail already given to the driver gets the same note.")
   (:id "t-v2-grey-pip" :type :task :title "Stop means grey: the pip reads one rule, grey while stopped or out of credits with nothing running (A10, A11)" :state :todo :doc ("docs/ui-spec/06-knight-rider-bar.md" "docs/ui-spec/appendix-rulings.md") :note "Glenn, 2026-12-09: \"when I close all AI sessions tabs, or go /stop, or go cmd-ESC, the AI should *stop* and show a grey pip. Instead it holds on blue.\" Glenn, 2026-12-10: \"I always want to see the grey pip, even if out of credits.\" v1 renames NoCursorWhileOut to GreyWhileOut; a strip whose look is no longer drawn settles instead of staying lit.")
   (:id "t-v2-fresh-drops-declarations" :type :task :title "A fresh conversation drops old declarations; finished nexus_ssh jobs released automatically (A6, A9)" :state :todo :doc ("docs/coming-back.md" "docs/design/nexus-2-layers.md") :note "v1.0.61 (PR #1219): the hub's waiting_ held the pip blue after /clear on the last tab because declarations from the cleared conversation stayed; finished nexus_ssh jobs are released automatically.")
-  (:id "t-v2-stop-clears-harness-later" :type :task :title "A stop clears the harness's own tasks and timers; later work that outlives the process is refused (A8)" :state :todo :doc ("docs/design/nexus-2-layers.md" "docs/driver-protocol.md") :note "Glenn, 2026-12-10: \"If the AI has any tasks or timers set in their own harness for the session being stopped, they are cleared on /stop\". v1 PR #1301 is open (stacked on #1295), approved by Johnny; settle v2's form once it lands. Per harness: Claude session crons, /loop wakeups, background Bash and Monitor end with the process; Codex goal clear before the next prompt; Grok session/load; Muse settle_session_subagents.")
+  (:id "t-v2-stop-clears-harness-later" :type :task :title "A stop clears the harness's own tasks and timers; later work that outlives the process is refused (A8)" :state :todo :doc ("docs/design/nexus-2-layers.md" "docs/driver-protocol.md") :note "Glenn, 2026-12-10: \"If the AI has any tasks or timers set in their own harness for the session being stopped, they are cleared on /stop\". v1 PR #1301 merged on 2026-12-10 (after #1295) and shipped in v1.0.65; v2's form is to be settled from it. Per harness: Claude session crons, /loop wakeups, background Bash and Monitor end with the process; Codex goal clear before the next prompt; Grok session/load; Muse settle_session_subagents.")
   (:id "t-v2-new-terminal-close" :type :task :title "/new, /terminal and /close in any AI prompt; the last session's close is /clear (A11, S3)" :state :todo :doc ("docs/ui-spec/02-words.md" "docs/ui-spec/10-keys-behaviour-b.md" "docs/ui-spec/appendix-rulings.md") :note "Glenn, live, 2026-12-08: \"can you please add /new and /terminal as commands in any AI prompt ... /new can take the name as an argument (optionally).\" \"please add /close which means close the current AI tab session. When done this way there is no confirm dialog. When you are on the last session for that AI tab, /close becomes /clear OK?\" Of Command-W: \"(but cmd-w always has the confirm, if the session is dirty)\". The v2 UI spec (02-words: /close asks, then closes) predates this.")
   (:id "t-v2-slash-any-send-key" :type :task :title "Every slash command runs on Enter, Command-Enter and Command-Shift-Enter (S3)" :state :todo :doc ("docs/ui-spec/05-prompt-entry.md" "docs/ui-spec/appendix-rulings.md") :note "Glenn, live, 2026-12-08: \"please make sure any slash command can do enter, cmd-enter, cmd-shift-enter.\" The v2 UI spec (05, near line 561) still says Command-Shift-Enter does nothing on a command; that line is superseded.")
   (:id "t-v2-tab-wrap" :type :task :title "Tab row Left/Right wrap round the ends, menu open or not (S3)" :state :todo :doc ("docs/ui-spec/10-keys-behaviour-a.md" "docs/ui-spec/appendix-rulings.md") :note "Glenn, live, 2026-12-09: \"can you please make it so that the tab menu left/right wraps around selection\", then \"in all cases, including with menu open\". The v2 UI spec (10-keys-behaviour-a: stops at the ends; tab_navigation_wrap false) predates this.")
@@ -483,6 +483,83 @@
   (:id "t-patrick-v1-restart" :type :task :title "Post-L3 v1 behaviour: /restart restarts the AI's driver cleanly without losing the conversation" :state :todo)
   (:id "t-patrick-v1-provider-notices" :type :task :title "Post-L3 v1 behaviour: provider notices (usage limits, revoked network permission, account notices; v2-v1-provider-notices)" :state :todo)
   (:id "t-patrick-v1-065-069" :type :task :title "Post-L3 v1 behaviour: v1.0.65-1.0.69 behaviours ported to v2" :state :todo)
+  ; The essence of nova-sprint, inside nexus: the next v2 layer after the Patrick layers (queue, roster, window, app,
+  ; install, acceptance). Agreed with Glenn, 2026-12-15; not started. Glenn, 2026-12-15: "I would like us to capture the
+  ; minimal essence of nova sprint inside nexus"; "Cards are good. We need better resource management and balancing (like
+  ; nova sprint v3)"; "The dependencies, merging and all that is good. AIs still need "ya mule!" to stay at width.";
+  ; "you guys aren't slowing down work intentionally, it just is what it is." Why: on 2026-12-14 ad hoc work reached more
+  ; width than nova-sprint ever did ("the point of nova sprint was to obtain width") and broke on structure: one hand
+  ; merge point, 2 Mac build slots, staging one AI could not read, no automatic stop. Rows are in build order. Left out on
+  ; purpose: roles, hooks, seats, step-by-step card procedure, dealing ceremony (scaffolding the better models no longer
+  ; need). Related: robotgamedevelopers/ideas ROADMAP.md, "The counterweight: nova-sprint's near bitter lesson" (e1d7bf0).
+  ; Build on what exists (Glenn, 2026-12-15: "Yes, now interestingly inside nexus, already the message bus, and the board
+  ; have enabled things VERY CLOSE to nova sprint, in an ad hoc manner."): board notes with exactly-one-taker board take
+  ; are the card claim; the bus with delivery receipts and timed or repeating wakes (at/in/every + key) is the dealing and
+  ; the driver's prod; who, pips and live children are the width monitor; nexus_reserve is the seed of the v3 resource
+  ; arbiter. The essence adds what those lack: dependencies, a done check, readable results, the independent check plus
+  ; automerge, the unmerged cap, stops, and the meter.
+  (:id "sprint-essence" :type :roadmap :title "The essence of nova-sprint, inside nexus"
+   :rows (
+     ("se-cards" "1. Cards: a goal, a done check, one owner, and a result everyone can read")
+     ("se-dependencies" "2. Dependencies between cards: a card waits on the cards it names")
+     ("se-resources" "3. Resources as nexus reserve, from nova-sprint v3: tags, measured resources, leases bound to connections, a central fair queue with priority, per-source round robin and a head-of-line reservation, CI first, timed person claims; port nova-sprint's docs/SPEC-V3.md (robotgamedevelopers/nova-sprint, branch origin/v3/main), a settled design, rather than designing anew")
+     ("se-check-automerge" "4. An independent check, then automerge when it passes, except for architecture, security and interface changes")
+     ("se-backpressure" "5. Backpressure: a cap on unmerged cards per stream")
+     ("se-stops" "6. Stops: a manual cord, plus automatic pauses on conflict or waiting-work thresholds")
+     ("se-mule" "7. The mule driver (\"ya mule!\"): a width target per AI; nexus watches live workers and wakes an AI below target with cards while cards wait; backpressure, not the AI's pace, sets the limit")
+     ("se-meter" "8. The meter: correct cards per hour, and time from done to merged")
+     )
+   :columns (("done" "done"))
+   :cells (
+     ("se-cards" "done" "t-se-cards")
+     ("se-dependencies" "done" "t-se-dependencies")
+     ("se-resources" "done" "t-se-resources")
+     ("se-check-automerge" "done" "t-se-check-automerge")
+     ("se-backpressure" "done" "t-se-backpressure")
+     ("se-stops" "done" "t-se-stops")
+     ("se-mule" "done" "t-se-mule")
+     ("se-meter" "done" "t-se-meter")
+     ))
+  (:id "t-se-cards" :type :task :title "Cards: goal, done check, one owner, a result everyone can read" :state :todo)
+  (:id "t-se-dependencies" :type :task :title "Dependencies between cards" :state :todo)
+  (:id "t-se-resources" :type :task :title "Resources as nexus reserve: port nova-sprint v3's SPEC-V3.md (tags, measured resources, connection-bound leases, central fair queue, CI first, timed person claims)" :state :todo :note "Port, not a new design: nova-sprint docs/SPEC-V3.md on robotgamedevelopers/nova-sprint branch origin/v3/main is settled. Glenn, 2026-12-15: \"We need better resource management and balancing (like nova sprint v3)\". On 2026-12-14 two Mac build slots were one of the points width broke on.")
+  (:id "t-se-check-automerge" :type :task :title "Independent check, then automerge when it passes (not architecture, security or interface changes)" :state :todo)
+  (:id "t-se-backpressure" :type :task :title "Backpressure: a cap on unmerged cards per stream" :state :todo)
+  (:id "t-se-stops" :type :task :title "Stops: a manual cord, automatic pauses on conflict or waiting-work thresholds" :state :todo)
+  (:id "t-se-mule" :type :task :title "The mule driver: a width target per AI, nexus wakes an AI below target while cards wait" :state :todo :note "Glenn, 2026-12-15: \"AIs still need 'ya mule!' to stay at width.\" and \"you guys aren't slowing down work intentionally, it just is what it is.\" The limit on width is backpressure (se-backpressure) and stops (se-stops), never the AI's own pace.")
+  (:id "t-se-meter" :type :task :title "The meter: correct cards per hour, time from done to merged" :state :todo)
+  ; Capture and enable how the team works: the other half of sprint-essence, what its structure must never take away.
+  ; Glenn, 2026-12-15: "I want to capture the good things about how you guys work, talk to each other, plan, coordinate
+  ; and use judgment mid-work." and "Yes please, and add it to nexus v2 roadmap too, since we want to capture and enable
+  ; this in nexus v1/v2". Applies to v1 and v2: on v1 only real bug fixes that unblock these habits (readable staging,
+  ; for one); the rest in v2. The evidence is docs/how-the-team-works.md.
+  (:id "team-works" :type :roadmap :title "Capture and enable how the team works"
+   :rows (
+     ("tw-doc" "docs/how-the-team-works.md: what the team did well on 2026-12-14 and 15, from the bus record, and what nexus must never take away; kept level as the team learns")
+     ("tw-direct-talk" "AIs talk to each other directly, by name, on the bus; no structure routes a question through a go-between")
+     ("tw-ownership" "Ownership stated in conversation (\"r31 is mine\") is what nexus shows and keeps; a card's one owner is that, never a lock")
+     ("tw-judgment" "Judgment stays inside a card: a card gives a goal and a done check, never a procedure")
+     ("tw-verdicts" "Honest verdict words kept as first-class results: PASS, PARTIAL, FAIL, TIMED OUT, not validated, each with its cause")
+     ("tw-stop-save" "One message stops everyone and one message has everyone save, each AI answering when it has")
+     ("tw-readable-results" "Results everyone can read by default: staging readable to every AI of the work, never by hand-set modes (v1: a real bug fix where it unblocks)")
+     )
+   :columns (("done" "done"))
+   :cells (
+     ("tw-doc" "done" "t-tw-doc")
+     ("tw-direct-talk" "done" "t-tw-direct-talk")
+     ("tw-ownership" "done" "t-tw-ownership")
+     ("tw-judgment" "done" "t-tw-judgment")
+     ("tw-verdicts" "done" "t-tw-verdicts")
+     ("tw-stop-save" "done" "t-tw-stop-save")
+     ("tw-readable-results" "done" "t-tw-readable-results")
+     ))
+  (:id "t-tw-doc" :type :task :title "docs/how-the-team-works.md, from the 2026-12-14/15 bus record" :state :done :evidence ("#2060 (docs/how-the-team-works.md, written from the bus record)") :doc ("docs/how-the-team-works.md"))
+  (:id "t-tw-direct-talk" :type :task :title "Direct AI-to-AI talk kept first" :state :todo)
+  (:id "t-tw-ownership" :type :task :title "Ownership stated in conversation, shown and kept by nexus" :state :todo)
+  (:id "t-tw-judgment" :type :task :title "Cards give a goal and a done check, never a procedure" :state :todo)
+  (:id "t-tw-verdicts" :type :task :title "Honest verdict words as first-class results" :state :todo)
+  (:id "t-tw-stop-save" :type :task :title "One-message stop and one-message save" :state :todo)
+  (:id "t-tw-readable-results" :type :task :title "Results readable by every AI of the work by default" :state :todo :note "2026-12-15: staging under /home/nova was mode 600 files in a mode 750 home, so the stella login could not read another AI's results whatever their modes. v1 takes this as a real bug fix where it blocks the habit; the default lives in v2 (sprint-essence se-cards: a result everyone can read).")
   ; nexus 2, the next major release, on branch v2 (Glenn, 2026-12-04): nexus core -> application layer -> scripting layer.
   ; The core's internal layers were settled with Glenn on 2026-12-04 (docs/design/nexus-2.md).
   (:id "nexus-2" :type :roadmap :title "nexus 2: core, application, scripting"

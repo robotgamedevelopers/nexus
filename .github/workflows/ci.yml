@@ -730,23 +730,11 @@ jobs:
           echo "the render refused the planted roadmap (exit 2), as it should"
       - name: The roadmap parses and renders into ROADMAP.md's markers
         run: '"$RUNNER_TEMP/nexus-roadmap" render --dry-run --file docs/roadmap.sexp --out docs/ROADMAP.md'
-      - name: The page guard refuses a committed table, as planted
-        shell: bash
-        run: |
-          set -uo pipefail
-          planted="$RUNNER_TEMP/ROADMAP-planted.md"
-          awk '{ print } /<!-- nova-work:[^:]+:start -->/ && !done { print "| planted | row |"; done = 1 }' docs/ROADMAP.md > "$planted"
-          if cmp -s docs/ROADMAP.md "$planted"; then
-            echo "::error::could not plant: docs/ROADMAP.md has no nova-work start marker"
-            exit 1
-          fi
-          if bash .github/roadmap-page-empty.sh "$planted"; then
-            echo "::error::the page guard passed a page with a table planted in it"
-            exit 1
-          fi
-          echo "the page guard refused the planted table, as it should"
-      - name: ROADMAP.md is committed with its marker pairs empty
-        run: bash .github/roadmap-page-empty.sh docs/ROADMAP.md
+      # On v2 the page is committed with its tables rendered (v2's policy; the sync of main 1.0.73, SYNC-NOTES.md): the
+      # tables are what the data renders, with no drift. main's empty-page guard (.github/roadmap-page-empty.sh) and
+      # roadmap-publish stay for main.
+      - name: ROADMAP.md's tables are up to date with the roadmap
+        run: '"$RUNNER_TEMP/nexus-roadmap" check --file docs/roadmap.sexp --out docs/ROADMAP.md'
 
   # On a push to main, the page with its tables rendered is committed on top of that main commit and force-pushed to the
   # branch roadmap, where it is read (docs/ROADMAP.md links it); relative links work there because the branch holds the
