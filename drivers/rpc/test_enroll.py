@@ -13,7 +13,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from urllib.parse import urlencode, urlsplit
 
 from nexus_rpc import antigravity_account, codex_account, muse_account
@@ -31,6 +31,7 @@ from nexus_rpc.enroll import (
     Portal,
     enrollment_lock,
     link_from,
+    prepare,
     recover,
     run,
     quiet_input,
@@ -907,8 +908,9 @@ class EnrollmentRecovery(unittest.TestCase):
                 self.assertFalse(stage.exists())
                 self.assertIsNotNone(enrolled(home, "codex"))
 
+    @patch("nexus_rpc.enroll.time.monotonic", return_value=10)
     def test_muse_rechecks_rotated_staged_grant_without_overwriting_an_active_grant(
-        self,
+        self, clock,
     ):
         for active in (False, True):
             with self.subTest(active=active), tempfile.TemporaryDirectory() as root:
@@ -917,7 +919,7 @@ class EnrollmentRecovery(unittest.TestCase):
                 old = muse_account.grant_stamp(home)
                 with muse_account.staged_login(home) as (stage, promote):
                     self.write_grant(stage, "muse", "new-fixture")
-                    login = self.finished_login(home, "muse", stage, promote, status=1)
+                    login = self.muse_login(home, stage, promote)
 
                     def transient(binary, stage):
                         self.write_grant(stage, "muse", "rotated-fixture")
@@ -925,10 +927,19 @@ class EnrollmentRecovery(unittest.TestCase):
 
                     with patch.object(
                         muse_account, "check_grant", side_effect=transient
-                    ):
+                    ) as check:
                         login.poll()
-                    self.assertEqual(login.state()["phase"], "saving")
+                        clock.return_value += 60
+                        self.assertEqual(login.state()["phase"], "failed")
+                        check.assert_called_once_with("/fixture", stage)
                 self.assertEqual(muse_account.grant_stamp(home), old)
+                with patch.object(muse_account, "check_grant", side_effect=transient) as check:
+                    sleep = Mock()
+                    with self.assertRaises(OSError) as unavailable:
+                        prepare(home, "muse", muse_account, "/fixture", sleep=sleep)
+                    self.assertEqual(unavailable.exception.errno, errno.EAGAIN)
+                    check.assert_called_once_with("/fixture", stage)
+                    sleep.assert_not_called()
 
                 def recheck(binary, stage, active=active):
                     if active:
@@ -942,6 +953,47 @@ class EnrollmentRecovery(unittest.TestCase):
                 self.assertEqual(enrolled(home, "muse") is not None, active)
                 self.assertEqual(muse_account.grant_stamp(home) == old, not active)
                 self.assertFalse(stage.exists())
+
+    def muse_login(self, home, stage, promote):
+        login = Login(
+            "muse", "fixture", home, ["/fixture"], {}, login_home=stage,
+            module=muse_account, binary="/fixture", prior=muse_account.grant_stamp(home),
+            promote=promote,
+        )
+        login.process = Mock()
+        login.process.poll.return_value = 1
+        return login
+
+    @patch("nexus_rpc.enroll.time.monotonic", return_value=10)
+    def test_muse_disk_retries_never_repeat_subscription_check(self, clock):
+        from nexus_rpc import enroll
+
+        for approved in (False, True):
+            with self.subTest(approved=approved), tempfile.TemporaryDirectory() as root:
+                home = Path(root)
+                with muse_account.staged_login(home) as (stage, promote):
+                    self.write_grant(stage, "muse", "new-fixture")
+                    login = self.muse_login(home, stage, promote)
+                    # Lose the approval write, or the later receipt write.
+                    publish = enroll._publish
+
+                    def interrupt(*args, **kwargs):
+                        if "replaces" in kwargs:
+                            raise OSError(errno.ENOSPC, "fixture")
+                        return publish(*args, **kwargs)
+
+                    fault = (
+                        patch.object(enroll, "store_receipt", side_effect=OSError(errno.ENOSPC, "fixture"))
+                        if approved else patch.object(enroll, "_publish", side_effect=interrupt)
+                    )
+                    with patch.object(muse_account, "check_grant", return_value=True) as check:
+                        with fault:
+                            login.poll()
+                        clock.return_value += 60
+                        self.assertEqual(login.state()["phase"], "signed-in" if approved else "failed")
+                        check.assert_called_once_with("/fixture", stage)
+                    self.assertEqual(enrolled(home, "muse") is not None, approved)
+                    self.assertEqual((home / PENDING).exists(), not approved)
 
     def test_fresh_or_revoked_account_does_not_infer_a_receipt_from_provider_files(
         self,

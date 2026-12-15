@@ -1,0 +1,35 @@
+# The wall's floor: the places under the home directory that no AI's configured directory (ais.json writable_dirs,
+# readable_dirs, reads) is, holds or is inside, no nexus_sandbox grant reaches and no wall root holds, at every layer
+# (src/policy/host.cpp configuredDirRefusal, policy/ai_identity.py, tools/nova, tools/sandbox, the Claude and RPC
+# drivers). One entry per line, relative to the home directory. This file is the one list: run
+# `python3 policy/wall_floor_gen.py` after editing it, which writes each layer's copy; policy/test_wall_floor.py fails
+# while any copy differs. A read inside ~/.nexus/server/builds (the server's install) is the one exception, in code.
+.ssh
+.nexus
+.config/nova-bus
+.config/nova-secrets
+.local/share/nova
+Library/Keychains
+.config/gh
+.git-credentials
+.config/git/credentials
+.netrc
+_netrc
+.config/sops
+.gnupg
+.aws
+.azure
+.config/gcloud
+.docker
+.kube
+.npmrc
+.pypirc
+.cargo/credentials
+.cargo/credentials.toml
+.codex
+.claude
+.claude.json
+.gemini
+.grok
+.config/muse
+.local/share/muse

@@ -1648,7 +1648,7 @@ void fableAuto(Server& s, const std::string& dir, const std::string& fake, bool 
     CHECK(s.sup().model() == "opus");     // the continuation went to a driver told Opus
     const auto transcript = s.transcript();
     CHECK(std::count_if(transcript.begin(), transcript.end(), [](const std::string& line) {
-        return has(line, "Switched to Opus (medium): out of Fable credits"); }) == 1);
+        return has(line, "Switched to Opus. Out of Fable credits"); }) == 1);
     CHECK(std::count(transcript.begin(), transcript.end(), "F Second section done.") == 1);
     // Nothing of the account: not out, no "Out of credits", not known out.
     CHECK(!s.hub->state().find(kAda)->credits.out);

@@ -95,6 +95,7 @@ class Goals(unittest.IsolatedAsyncioTestCase):
         # An additional autonomous goal turn after the first send uses Nexus's regular wake/turn handoff.
         self.pipe.event("turn/started", dict(threadId="parent", turn=dict(id="native-next")))
         wake = await backends.codex_idle(self.rpc, self.turn)
+        self.assertEqual(wake, "Codex started a turn to continue its goal.")
         self.turn.renew(wake, 2, True)
         self.pipe.event("thread/goal/updated", dict(threadId="parent", goal={
             "threadId": "parent", "objective": "Local wire fixture", "status": "complete"}))
