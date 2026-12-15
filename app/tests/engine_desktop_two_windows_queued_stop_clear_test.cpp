@@ -122,7 +122,7 @@ void require_four_entries(WindowPeer& peer, std::uint64_t sid,
                   context);
 }
 
-void test_two_windows_queued_stop_drain(const char* repo_root) {
+void test_two_windows_queued_stop_clear(const char* repo_root) {
     test::Scratch state("nexus-two-win-qstop");
     (void)test::write_roster_fixtures(
         state.path,
@@ -391,13 +391,13 @@ void test_two_windows_queued_stop_drain(const char* repo_root) {
 int main(int argc, char** argv) {
     try {
         if (argc < 2 || !argv[1] || argv[1][0] == '\0') {
-            throw std::runtime_error("usage: app_engine_desktop_two_windows_queued_stop_drain_test <repo-root>");
+            throw std::runtime_error("usage: app_engine_desktop_two_windows_queued_stop_clear_test <repo-root>");
         }
-        test_two_windows_queued_stop_drain(argv[1]);
+        test_two_windows_queued_stop_clear(argv[1]);
     } catch (const std::exception& e) {
         std::cerr << "FAIL: " << e.what() << "\n";
         return 1;
     }
-    std::cout << "app_engine_desktop_two_windows_queued_stop_drain_test: PASS\n";
+    std::cout << "app_engine_desktop_two_windows_queued_stop_clear_test: PASS\n";
     return 0;
 }
