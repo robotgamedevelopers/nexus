@@ -1,3 +1,9 @@
+// Seam (2026-12-15): v2 keeps the layer in the store, not in files, so the server is given the port's layer
+// (app/broker/ui_tool.h ThemeStarUiLayer over the real game/views/theme.star) on an in-memory store of the two records
+// the engine keeps (client.ui_layer layer and history, each the text v1 kept in ui-layer.json and
+// ui-layer-history.jsonl); seeds go into those records and the "after" checks read them back. {DIR} is the layer's
+// place as the server names it.
+//
 // v1 parity, nexus_ui: drives v2's MCP surface (app/broker McpServer, JSON-RPC tools/list and tools/call) with v1's
 // recorded behaviour (tests/fixtures/v1-parity/ui/cases.json, README.md beside it) and compares what comes back: the
 // tool's listing, each call's text and isError, and the two files a change writes in the client home
@@ -12,11 +18,14 @@
 // Expected to fail on v2 until nexus_ui is ported: v2's broker has no such tool today.
 #include "app/broker/json.h"
 #include "app/broker/mcp_server.h"
+#include "app/broker/ui_tool.h"
+#include "starlark.h"
 
 #include <cctype>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
+#include <map>
 #include <fstream>
 #include <sstream>
 #include <string>
@@ -45,17 +54,17 @@ struct Places {
     std::string host, dir;
 };
 
+// The store's two records for the layer, by name: absent when the optional is empty.
+struct LayerRecords {
+    std::map<std::string, std::string> text;  // "layer", "history"
+};
+
 std::string readFile(const fs::path& path, bool* exists = nullptr) {
     std::ifstream in(path, std::ios::binary);
     if (exists) *exists = bool(in);
     std::stringstream text;
     text << in.rdbuf();
     return text.str();
-}
-
-void writeFile(const fs::path& path, const std::string& text) {
-    std::ofstream out(path, std::ios::binary | std::ios::trunc);
-    out << text;
 }
 
 std::string replaceAll(std::string text, const std::string& from, const std::string& to) {
@@ -142,6 +151,7 @@ struct Run {
     McpServer& server;
     CallerContext caller;
     Places places;
+    LayerRecords& records;
     long id = 0;
     int pass = 0, fail = 0;
 
@@ -194,14 +204,11 @@ struct Run {
     void step(const JsonValue& s) {
         std::string id;
         s.get_string("id", id);
-        const fs::path layer = fs::path(places.dir) / "ui-layer.json";
-        const fs::path history = fs::path(places.dir) / "ui-layer-history.jsonl";
         if (const JsonValue* seed = s.find("seed")) {
-            for (const auto& [file, path] : {std::pair<const char*, fs::path>{"layer", layer}, {"history", history}}) {
+            for (const char* file : {"layer", "history"}) {
                 const JsonValue* text = seed->find(file);
-                std::error_code ec;
-                if (text == nullptr || text->is_null()) fs::remove(path, ec);
-                else writeFile(path, text->string_val);
+                if (text == nullptr || text->is_null()) records.text.erase(file);
+                else records.text[file] = text->string_val;
             }
         }
         JsonValue params = JsonValue::make_object();
@@ -247,15 +254,17 @@ struct Run {
                        dump_json(*expect.find("json")) : wantText) + "\n    got " + shorten(text) + "\n";
         }
         if (const JsonValue* after = s.find("after")) {
-            for (const auto& [file, path] : {std::pair<const char*, fs::path>{"layer", layer}, {"history", history}}) {
+            for (const char* file : {"layer", "history"}) {
                 const JsonValue* want = after->find(file);
-                bool exists = false;
-                const std::string got = readFile(path, &exists);
+                const auto it = records.text.find(file);
+                const bool exists = it != records.text.end();
+                const std::string got = exists ? it->second : std::string();
+                const std::string name = std::string("client.ui_layer ") + file;
                 if (want == nullptr || want->is_null()) {
-                    if (exists) why += std::string("  ") + path.filename().string() + " exists; v1 wrote none:\n    " + shorten(got) + "\n";
+                    if (exists) why += "  " + name + " exists; v1 wrote none:\n    " + shorten(got) + "\n";
                 } else if (!exists || !matches(fill(want->string_val, places), got, false)) {
-                    why += std::string("  ") + path.filename().string() + " differs:\n    v1  " + shorten(want->string_val) +
-                           "\n    got " + (exists ? shorten(got) : std::string("(no file)")) + "\n";
+                    why += "  " + name + " differs:\n    v1  " + shorten(want->string_val) + "\n    got " +
+                           (exists ? shorten(got) : std::string("(no record)")) + "\n";
                 }
             }
         }
@@ -276,23 +285,44 @@ int main(int argc, char** argv) {
         return 2;
     }
 
-    // A fresh home for the server: v1 answers on $HOME/.nexus/client, the client home of the server's machine.
-    const fs::path home = fs::absolute("v1-parity-ui-home");
-    std::error_code ec;
-    fs::remove_all(home, ec);
-    const fs::path dir = home / ".nexus" / "client";
-    fs::create_directories(dir);
 #if !defined(_WIN32)
-    setenv("HOME", home.string().c_str(), 1);
     char name[256] = {};
     const std::string host = gethostname(name, sizeof name - 1) == 0 && name[0] ? name : "this server's machine";
 #else
-    _putenv_s("HOME", home.string().c_str());
     const std::string host = "this server's machine";
 #endif
+    const std::string where = "the store's client.ui_layer";
+
+    // The window's rules, as the engine loads them.
+    nexus::starlark::CapabilityHost caps;
+    nexus::starlark::StarlarkHost star(caps);
+    if (!star.load_modules({{"game/views/theme.star", readFile(NEXUS_V1_PARITY_UI_THEME_STAR)}}).ok) {
+        std::fprintf(stderr, "cannot load %s\n", NEXUS_V1_PARITY_UI_THEME_STAR);
+        return 2;
+    }
+    LayerRecords records;
+    nexus::app::broker::ThemeStarUiLayer layer(
+        nexus::app::broker::UiPlace{host, where},
+        [&star](const std::string& fn, const std::string& args, std::string& out, std::string& err) {
+            return star.call_into("game/views/theme.star", fn, args, out, err);
+        },
+        [&records](std::string& l, bool& le, std::string& h, bool& he, std::string&) {
+            const auto li = records.text.find("layer"), hi = records.text.find("history");
+            le = li != records.text.end();
+            he = hi != records.text.end();
+            l = le ? li->second : std::string();
+            h = he ? hi->second : std::string();
+            return true;
+        },
+        [&records](const std::string& l, const std::string& h, std::string&) {
+            records.text["layer"] = l;
+            records.text["history"] = h;
+            return true;
+        });
 
     BrokerConfig config;
     config.enforce_peer_uid = false;
+    config.ui_layer_host = &layer;
     McpServer server(std::move(config));
     CallerContext caller;
     caller.ai_name = kAi;
@@ -300,10 +330,9 @@ int main(int argc, char** argv) {
     caller.workspace_org = "example-org";
     caller.session_id = "v1-parity-ui";
 
-    Run run{server, caller, Places{host, dir.string()}};
+    Run run{server, caller, Places{host, where}, records};
     run.toolsList(*cases.find("tools_list"));
     for (const auto& s : cases.find("steps")->array_val) run.step(s);
-    fs::remove_all(home, ec);
 
     const int total = run.pass + run.fail;
     std::printf("v1 parity nexus_ui: %d of %d v1 cases pass\n", run.pass, total);

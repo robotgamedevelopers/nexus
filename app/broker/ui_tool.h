@@ -17,6 +17,8 @@
 #include <cstdint>
 #include <functional>
 #include <string>
+#include <utility>
+#include <vector>
 
 #include "app/broker/json.h"
 #include "app/broker/policy.h"
@@ -51,21 +53,25 @@ BrokerInfraResult handle_ui(const CallerContext& caller, const JsonValue& args, 
 // UTC now as v1 wrote it in the layer's log, 2026-12-05T12:00:00Z.
 std::string utc_now_iso8601();
 
-// v2's layer: the v1 request answered with the window's own Starlark validator, game/views/theme.star apply_layer_op
-// (its locked list, root keys and merged-theme checks), over the layer and history `load` reads; `save` is called only
-// when the validator takes a change, with the whole new layer and history. History entries are theme.star's, with v1's
-// "who", "ai" and "time" added, so undo stays theme.star's own.
+// v2's layer: v1's layer (policy/native/src/ui_layer.rs, lib.rs ui_call) answered over the store, with the window's own
+// Starlark rules (game/views/theme.star) as the validator. The layer and its log are kept as v1 kept them, as text:
+// the layer document {"settings":{...},"version":1} (pretty, keys sorted) and the log one compact JSON line per change
+// (n, time, who, ai, verb, key, before, after, undoes), so a migrated v1 layer and log are read as they are. Each change
+// is planned as v1 planned it (undo takes back the last set or unset still in effect and is itself logged), refused when
+// theme.star's check_locked names the key locked, checked with theme.star's resolve_theme over the whole candidate
+// layer, and only then saved. Answers are v1's JSON, keys sorted, numbers in their shortest round-trip form.
 class ThemeStarUiLayer final : public UiLayerHost {
 public:
     // Runs `fn` of theme.star with `args_json` (a JSON array); false with `error` when the call itself failed.
     using StarCall = std::function<bool(const std::string& fn, const std::string& args_json, std::string& result_json,
                                         std::string& error)>;
-    // The layer (a JSON object) and history (a JSON array); empty strings for none yet.
-    using Load = std::function<bool(std::string& layer_json, std::string& history_json, std::string& error)>;
-    using Save = std::function<bool(const std::string& layer_json, const std::string& history_json, std::string& error)>;
-    using WallMsFn = std::function<std::uint64_t()>;
+    // The layer document's text and the log's text; `*_exists` false when there is none yet (v1: no file).
+    using Load = std::function<bool(std::string& layer_text, bool& layer_exists, std::string& history_text,
+                                    bool& history_exists, std::string& error)>;
+    // Called only when a change is taken: the whole new layer document and the whole log with its new line.
+    using Save = std::function<bool(const std::string& layer_text, const std::string& history_text, std::string& error)>;
 
-    ThemeStarUiLayer(UiPlace place, StarCall star, Load load, Save save, WallMsFn wall_ms = {});
+    ThemeStarUiLayer(UiPlace place, StarCall star, Load load, Save save);
 
     UiPlace place() const override { return place_; }
     std::string call(const std::string& request_json) override;
@@ -75,7 +81,15 @@ private:
     StarCall star_;
     Load load_;
     Save save_;
-    WallMsFn wall_ms_;
 };
+
+// The root keys theme.star's ALLOWED_ROOT_KEYS lets a layer set, and its LOCKED_KEYS with their reasons, as theme.star
+// has them (theme.star has no function that returns them; app_ui_tool_test fails when these drift from it).
+const std::vector<std::string>& theme_star_settable_roots();
+const std::vector<std::pair<std::string, std::string>>& theme_star_locked_rules();
+
+// JSON as v1 (serde_json) writes it: object keys sorted, numbers in their shortest round-trip form; compact, or pretty
+// with two spaces.
+std::string ui_json(const JsonValue& value, bool pretty = false);
 
 }  // namespace nexus::app::broker

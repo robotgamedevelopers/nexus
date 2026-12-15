@@ -68,6 +68,11 @@ if(TARGET nexus_app_starlark)
 endif()
 add_test(NAME app_ui_tool_test COMMAND app_ui_tool_test)
 set_tests_properties(app_ui_tool_test PROPERTIES LABELS "unit" TIMEOUT 60)
+# v1 parity for nexus_ui (tests/behaviour/v1-parity/ui): off by default, as it records v1's words where v2 differs.
+option(NEXUS_V1_PARITY_TESTS "Build the v1 parity behaviour tests" OFF)
+if(NEXUS_V1_PARITY_TESTS AND TARGET nexus_app_starlark)
+    add_subdirectory(${PROJECT_SOURCE_DIR}/../tests/behaviour/v1-parity/ui v1_parity_ui)
+endif()
 
 add_test(NAME app_host_check_only
     COMMAND $<TARGET_FILE:nexus_app_host> server --check-only --module $<TARGET_FILE:nexus_application>)
