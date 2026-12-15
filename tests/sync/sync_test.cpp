@@ -1720,17 +1720,22 @@ void hub_model_limit_auto_switch() {
     hub.reportSignedIn("one", true);
     hub.reportSignedIn("two", true);
     const std::string words = hub.switchModelAfterLimit(1);
-    CHECK(words == "Switched to Opus (medium): out of Fable credits");
+    CHECK(words == "Switched to Opus. Out of Fable credits");
     const auto* result = store.find(1);
     CHECK(result->info.model == "opus" && result->info.effort == "medium" && result->info.account == "one");
     CHECK(!result->driver.modelLimitPending && result->driver.continuationPrompt == "continue my work");
     CHECK(result->driver.exhaustedAccounts.empty());
     CHECK(!result->transcript.empty() && result->transcript.back()->kind == EntryKind::Notice &&
           result->transcript.back()->text == words);
+    // The mirror copies this marker into the window's entry, selecting the full blue switch line.
+    if (!result->transcript.empty()) {
+        const auto& notice = *result->transcript.back();
+        CHECK(switchLine(Entry{notice.kind, notice.text, notice.accountEmailEnd}) == words);
+    }
     CHECK(r.configuredTo.size() == 1 && r.configuredTo[0].second.model == "opus");
     // The notification: no window views the session, so it is marked, with the switch's words.
     const AttentionMark mark = hub.attention().mark(1);
-    CHECK(mark.level == AttentionLevel::NeedsYou && mark.text == "Ada switched to Opus: out of Fable credits");
+    CHECK(mark.level == AttentionLevel::NeedsYou && mark.text == "Ada switched to Opus. Out of Fable credits");
     // Nothing of the account: not known out, no "Out of credits".
     CHECK(hub.creditChecks().known("one").verdict != CreditVerdict::Out);
     CHECK(!hub.state().find(1)->credits.out);

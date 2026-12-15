@@ -86,7 +86,7 @@ void FingerScroll::move(double y, double t) {
     ys_[samples_ % ys_.size()] = y;
     ++samples_;
     if (phase_ == FingerPhase::Track) {
-        if (std::fabs(y - y0_) < kSlopPixels) return;
+        if (std::fabs(y - y0_) < tuning.touch_slop) return;
         phase_ = FingerPhase::Drag;
         // The content starts moving from here, not with a jump of the slop.
         y0_ = y;
@@ -95,19 +95,19 @@ void FingerScroll::move(double y, double t) {
 }
 
 double FingerScroll::speedAt(double t) const {
-    // The finger's speed (px/s, down the screen) over its moves within kVelocityWindow of the last.
+    // The finger's speed (px/s, down the screen) over its moves within tuning.velocity_window_seconds of the last.
     const std::size_t n = std::min(samples_, times_.size());
     if (n < 2) return 0;
     const std::size_t last = (samples_ - 1) % times_.size();
     std::size_t first = last;
     for (std::size_t k = 1; k < n; ++k) {
         const std::size_t i = (samples_ - 1 - k) % times_.size();
-        if (times_[last] - times_[i] > kVelocityWindow) break;
+        if (times_[last] - times_[i] > tuning.velocity_window_seconds) break;
         first = i;
     }
     const double dt = times_[last] - times_[first];
     // A finger held still before it lifts has no speed.
-    if (dt <= 0 || t - times_[last] > kVelocityWindow) return 0;
+    if (dt <= 0 || t - times_[last] > tuning.velocity_window_seconds) return 0;
     return (ys_[last] - ys_[first]) / dt;
 }
 
@@ -138,7 +138,7 @@ void FingerScroll::cancel(double now) {
 void FingerScroll::release(double v, double t) {
     if (offset_ < 0) return springFrom(-1, v, t);
     if (offset_ > max_) return springFrom(1, v, t);
-    if (std::fabs(v) < kFlingMinSpeed) {
+    if (std::fabs(v) < tuning.fling_min_speed) {
         phase_ = FingerPhase::Rest;
         return;
     }
@@ -182,7 +182,7 @@ void FingerScroll::frame(double now) {
         }
         offset_ = p;
         shown_ = now;
-        if (std::fabs(v) < kFlingMinSpeed) phase_ = FingerPhase::Rest;
+        if (std::fabs(v) < tuning.fling_min_speed) phase_ = FingerPhase::Rest;
         return;
     }
     if (phase_ == FingerPhase::Spring) {
