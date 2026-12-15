@@ -1,0 +1,9 @@
+# id	harness	ai	model	effort	pending	model_after_limit	expect_words	expect_marker	expect_notification	expect_model	expect_effort
+S1	claude	ada	fable	medium	1	opus	Switched to Opus. Out of Fable credits	12	Ada switched to Opus. Out of Fable credits	opus	medium
+S2	claude	ada		medium	1	opus	Switched to Opus. Out of Fable credits	12	Ada switched to Opus. Out of Fable credits	opus	medium
+S3	claude	quill	fable	high	1	opus	Switched to Opus. Out of Fable credits	12	Quill switched to Opus. Out of Fable credits	opus	high
+S4	claude	ada	sonnet	low	1	haiku	Switched to Haiku. Out of Sonnet credits	12	Ada switched to Haiku. Out of Sonnet credits	haiku	low
+S5	codex	ada	fable	medium	1	opus	-	0	-	fable	medium
+S6	claude	ada	fable	medium	0	opus	-	0	-	fable	medium
+S7	claude	ada	opus	medium	1	opus	-	0	-	opus	medium
+S8	claude	ada	fable	medium	1		-	0	-	fable	medium
