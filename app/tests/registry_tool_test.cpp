@@ -142,7 +142,7 @@ void test_inventory_shapes_and_hints() {
 
     CHECK(nova_config_hints("done\nnext: nova-config machine show b1 --actor glenn\n") ==
           "done\nnext: nexus_registry {\"args\":[\"machine\",\"show\",\"b1\"]}\n");
-    CHECK(nova_config_hints("ok (run: nova-fleet rented)") == "ok (run: nexus_fleet {\"action\":\"rented\"})");
+    CHECK(nova_config_hints("ok, run: nova-fleet rented") == "ok, run: nexus_fleet {\"action\":\"rented\"}");
     CHECK(nova_config_hints("next: nova-config a | b") == "next: nova-config a | b");
     CHECK(nova_config_hints("xnext: nova-config a") == "xnext: nova-config a");
 }
