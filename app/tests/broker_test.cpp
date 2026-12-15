@@ -819,6 +819,16 @@ void test_f8_authenticated_hmac_session_peer_uid_and_id_replay() {
     CHECK(verify_broker_session_token(key, non_admin, valid_tok));
     // Presenting non-admin token with --admin CallerContext MUST fail!
     CHECK(!verify_broker_session_token(key, escalated, valid_tok));
+    // Long (> 64 byte) HMAC key path (KH = SHA-256(key)) + uppercase hex token + block-boundary claim lengths.
+    const std::string long_key(96u, 'K');
+    const std::string long_tok = mint_broker_session_token(long_key, non_admin);
+    CHECK(long_tok.size() == 64 && verify_broker_session_token(long_key, non_admin, long_tok));
+    std::string upper_tok = long_tok;
+    for (char& c : upper_tok) {
+        if (c >= 'a' && c <= 'f') c = static_cast<char>(c - 'a' + 'A');
+    }
+    CHECK(verify_broker_session_token(long_key, non_admin, upper_tok));
+    CHECK(!verify_broker_session_token(long_key, escalated, long_tok));
 
     BrokerConfig bad_cfg;
     bad_cfg.directory = sample_directory();
