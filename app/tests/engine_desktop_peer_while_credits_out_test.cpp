@@ -137,14 +137,13 @@ void test_peer_bus_while_target_credits_out_and_reopen(const char* repo_root) {
         require(server.bus().send(sreq).status.ok, "peer bus send beta -> alpha accepted while alpha credit-held");
 
         clock.advance(150'000ULL);
-        const auto woke_early = server.drivers().check_reset_auto_wakes(clock.now_ms());
         for (unsigned i = 0; i < 6; ++i) {
             (void)server.tick_bus();
             desktop.pump(2);
         }
         const auto* held_drv = server.drivers().session(alpha_sid);
         const auto* held_status = desktop.shell().session_status_for(alpha_id);
-        require(woke_early.empty() && alpha_peer_sends == 0u && alpha_wake_sends == 0u &&
+        require(alpha_peer_sends == 0u && alpha_wake_sends == 0u &&
                     alpha_t1_sends == 1u && beta_sends == 0u &&
                     host.spawned_specs().size() == spawns_while_held &&
                     held_drv && held_drv->open_turn == 0 && held_drv->credits.out() && held_drv->driver_down &&
@@ -152,12 +151,8 @@ void test_peer_bus_while_target_credits_out_and_reopen(const char* repo_root) {
                 "peer bus message did not prematurely spawn or deliver while alpha was credits_out");
         desktop.verify_render_clean();
 
-        // Phase 3: Advance ManualClock past resetsAt (+155s more = +305s total) -> check_reset_auto_wakes lifts hold,
-        // recovery wake settles, and pending peer bus message delivers cleanly to alpha!
+        // Let the normal engine poll discover the expired hold.
         clock.advance(155'000ULL);
-        const auto woke = server.drivers().check_reset_auto_wakes(clock.now_ms());
-        require(woke.size() == 1u && woke[0] == alpha_sid,
-                "check_reset_auto_wakes lifted credits hold past resetsAt");
         require(desktop.pump_until([&] {
                     (void)server.tick_bus();
                     const auto* drv = server.drivers().session(alpha_sid);

@@ -68,7 +68,7 @@ void test_desktop_wake_while_credits_out(const char* repo_root) {
                 make_text_delta(kSchedWakePartial),
             };
         }
-        if (line.find(R"("type":"user")") != std::string_view::npos) {
+        if (line.find("Credits have reset") != std::string_view::npos) {
             ++auto_wake_sends;
             return {
                 R"({"type":"stream_event","parent_tool_use_id":null,"event":{"type":"message_start","message":{"id":"wco-auto"}}})",
@@ -143,7 +143,6 @@ void test_desktop_wake_while_credits_out(const char* repo_root) {
         //    Alpha must remain held with zero premature spawn or wake delivery.
         clock.advance(150'000ULL);
         for (unsigned i = 0; i < 6; ++i) {
-            (void)server.drivers().check_reset_auto_wakes(clock.now_ms());
             (void)server.tick_bus();
             desktop.pump(2);
         }
@@ -157,13 +156,8 @@ void test_desktop_wake_while_credits_out(const char* repo_root) {
                 "scheduled wake due before resetsAt did NOT prematurely spawn or deliver while credits_out");
         desktop.verify_render_clean();
 
-        // 4. Advance clock past resetsAt (+155s more = +305s total) -> check_reset_auto_wakes
-        //    lifts credits_out/driver_down; complete whichever wake opens first, then the other.
+        // Let the normal engine poll discover the expired hold.
         clock.advance(155'000ULL);
-        const auto woke = server.drivers().check_reset_auto_wakes(clock.now_ms());
-        require(woke.size() == 1u && woke[0] == alpha_sid,
-                "check_reset_auto_wakes fired once clock crossed resetsAt");
-
         // Pump and complete both the auto-reset wake and the deferred scheduled wake cleanly.
         bool auto_completed = false;
         bool sched_completed = false;
@@ -184,15 +178,15 @@ void test_desktop_wake_while_credits_out(const char* repo_root) {
                     }
                     const auto* drv = server.drivers().session(alpha_sid);
                     const auto* st = desktop.shell().session_status_for(alpha_id);
-                    return sched_completed && drv && drv->open_turn == 0 &&
+                    return auto_completed && sched_completed && drv && drv->open_turn == 0 &&
                            !drv->credits.out() && !drv->driver_down && drv->queue.empty() &&
                            st && !st->credits_out && !st->driver_down && !st->has_terminal_error &&
                            v && v->streaming_text().empty();
                 }, 64),
                 "post-reset auto-wake and deferred scheduled wake settled cleanly");
 
-        require(scheduled_wake_sends == 1u,
-                "deferred scheduled wake delivered exactly once after credits reset");
+        require(auto_wake_sends == 1u && scheduled_wake_sends == 1u,
+                "credit recovery and deferred scheduled wake each dispatched once");
         const auto cleared_banner = desktop.shell().session_status_banner_for(alpha_id);
         require(!cleared_banner.has_value() || !cleared_banner->active,
                 "active error banner cleared after credits reset and wake completion");
@@ -200,14 +194,15 @@ void test_desktop_wake_while_credits_out(const char* repo_root) {
 
         const auto* view = desktop.transcript(alpha_id);
         require(view != nullptr, "alpha transcript present after wake settlement");
-        bool saw_sched_answer = false;
+        unsigned recovery_answers = 0;
+        unsigned scheduled_answers = 0;
         for (const auto& entry : view->committed_entries()) {
-            if (entry.kind == window::TranscriptEntryKind::Ai && entry.closed &&
-                entry.text == kSchedWakeAnswer) {
-                saw_sched_answer = true;
-            }
+            if (entry.kind != window::TranscriptEntryKind::Ai || !entry.closed) continue;
+            if (entry.text == kAutoWakeAnswer) ++recovery_answers;
+            if (entry.text == kSchedWakeAnswer) ++scheduled_answers;
         }
-        require(saw_sched_answer, "settled transcript contains deferred scheduled wake answer");
+        require(recovery_answers == 1u && scheduled_answers == 1u,
+                "settled transcript contains exactly one reply for each wake");
         settled_entries = view->committed_entries();
         spawns_before_reopen = host.spawned_specs().size();
     }
@@ -219,8 +214,6 @@ void test_desktop_wake_while_credits_out(const char* repo_root) {
         const auto opening = server.open();
         if (!opening.ok()) throw std::runtime_error("reopen server: " + opening.what);
         Desktop desktop(server, config);
-        require(server.drivers().check_reset_auto_wakes(clock.now_ms()).empty(),
-                "reopened server had no lingering reset auto-wake");
         (void)server.tick_bus();
         desktop.pump();
         desktop.verify_render_clean();
@@ -237,7 +230,7 @@ void test_desktop_wake_while_credits_out(const char* repo_root) {
                         view->committed_entries()[i].text == settled_entries[i].text,
                     "reopened transcript entry matched verbatim");
         }
-        require(turn1_sends == 1u && scheduled_wake_sends == 1u &&
+        require(turn1_sends == 1u && auto_wake_sends == 1u && scheduled_wake_sends == 1u &&
                     host.spawned_specs().size() == spawns_before_reopen,
                 "reopen caused zero duplicate sends or driver relaunches");
     }
