@@ -37,6 +37,9 @@
 
 namespace nexus::sync {
 
+// The control reply while nobody has claimed the offer, including a window connected but still hidden.
+inline constexpr char kSignInWaiting[] = "needs sign-in: waiting for the nexus window";
+
 // A flow's deadline: 10 minutes from its process's start. A guess, not a measurement: long enough to sign in, two-step
 // check included; short enough that a page left unfinished does not hold the account's process for long.
 constexpr std::uint64_t kSignInDeadlineMs = 10 * 60 * 1000;

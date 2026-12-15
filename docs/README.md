@@ -54,7 +54,7 @@ Escape hides it too, and so does switching away: Command-Tab, a click on another
 
 Each AI the server holds (its `ais.json`, `docs/accounts.md`) has a tab, and an AI added or removed there
 gets or loses its tab as soon as the server applies the change (`nexus-server config reload`). The dashboards come
-first: one tab for each `dashboard <url> <name>` line in the server's config (`docs/accounts.md`), in its order,
+first: one tab for each `dashboard [id=<id>] <url> <name>` line in the server's config (`docs/accounts.md`), in its order,
 labelled with its name, and none when it has no such line. Cmd-1 to Cmd-0 select the first ten. Drag a tab to
 reorder the tabs; the order is kept across launches. The [shipped keyboard profile](policy.md#start-with-the-keyboard-driven-client) enables message staging. Enter holds ordinary text locally and an empty Enter releases the held text. With an empty composer and no local hold, Command-Enter gives feedback without interrupting a turn. For the other send and interrupt cases, see [prompt controls](ui-configuration.md#prompt-controls). Cmd-Escape is stop. Cmd-plus and Cmd-minus make all text larger and smaller,
 and the size is kept across launches.
@@ -197,8 +197,8 @@ per-platform Claude (`npm ci --omit=dev --omit=optional`): 61 MiB on macOS arm64
 It runs only on a subscription: it removes every API-key variable from Claude's environment, loads no Claude settings
 files unless told to, and refuses any session that would bill an API key or another provider, with a `no-credential`
 error saying why and what to do. Paid extra usage an account has turned on is the account owner's choice: the turn
-goes on, and the person is told once per driver process ("<account> is now using paid extra usage"). nexus never
-buys usage, changes a plan or turns extra usage on. Its login is the account its `--account <name>` names, and
+goes on silently, with no notice to the person (Glenn, 2026-12-12: "I don't even want to see this in nexus OK?"),
+only one line in the driver's own log per process. nexus never buys usage, changes a plan or turns extra usage on. Its login is the account its `--account <name>` names, and
 nothing else: the token in `~/.nexus/server/accounts/<name>/oauth-token` reaches Claude on a descriptor, never in an
 environment, and Claude keeps its own state in `~/.nexus/server/harness/claude/<name>` as `CLAUDE_CONFIG_DIR`. Any
 `CLAUDE_CONFIG_DIR` or `CLAUDE_CODE_OAUTH_TOKEN` the server's environment carries is removed; the Keychain's login and

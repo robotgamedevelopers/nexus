@@ -273,13 +273,16 @@ as the server's login item. On a desktop it also:
   prints the one line that undoes it, `hotkey: to undo this, run: ...` (it gives KWin back exactly the keys it had);
   pass that line on to the person. Run setup from a terminal in the Plasma session: where KWin does not answer, it
   binds nothing and prints the steps in System Settings instead. On any other desktop it prints the one line to bind,
-  by the desktop's name in `XDG_CURRENT_DESKTOP`; add it to the desktop's shortcuts. With `<nexus>` standing for
+  using the first supported name in `XDG_CURRENT_DESKTOP` (colon-separated, case-insensitive). If it is empty,
+  setup recognizes Hyprland by `HYPRLAND_INSTANCE_SIGNATURE` and sway by `SWAYSOCK`. With `<nexus>` standing for
   `~/.nexus/server/current/bin/nexus`: sway, `bindsym Mod1+grave exec <nexus> --toggle` in `~/.config/sway/config`, then
   `swaymsg reload` (with no such file, copy `/etc/sway/config` there first: sway reads yours in place of its own); Hyprland, `bind = ALT, grave, exec, <nexus> --toggle`; river and labwc get their own line too.
   Tested live on GNOME 46 and sway 1.9 (Ubuntu 24.04), at scales 1, 1.25 and 2, and on KDE Plasma 6.6 (Ubuntu 26.04).
-  Beside that line, on Hyprland the window itself asks the desktop's GlobalShortcuts portal for the key (not on GNOME
-  or KDE, whose key setup binds, nor on sway, river or labwc, which have no such portal); Hyprland binds what its
-  config says, and the window's stderr says whether the portal bound it. On sway, river, labwc, Hyprland and KDE the
+  Outside GNOME and KDE the window also asks for Alt-\` through the GlobalShortcuts portal. Check the window's
+  stderr to see if the portal bound the key. If it did, skip the manual binding to avoid toggling twice.
+  Otherwise add the printed line (on Hyprland, in `~/.config/hypr/hyprland.conf`). Test from another app:
+  one press should reveal the hidden overlay and the next should hide it. Repeat after a fresh login.
+  On sway, river, labwc, Hyprland and KDE the
   overlay is a wlr-layer-shell surface over the whole screen, bars and panels included; on GNOME it is a fullscreen
   window;
 - says when the desktop has no default web browser. The sign-in page opens in one on this machine (its page returns
