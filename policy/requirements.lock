@@ -1,0 +1,8 @@
+# What nexus setup installs from the network into the drivers' Python (src/server/setup.cpp pythonSteps), each a wheel
+# held by its sha256 (--require-hashes, --only-binary :all:): starlark, nexus_policy's one dependency
+# (policy/pyproject.toml), and setuptools, the build backend of nexus's own two packages, which are then built with it
+# and no build isolation, so nothing unpinned is fetched or run. The hashes are PyPI's for each release's wheel.
+setuptools==84.2.1 \
+    --hash=sha256:ca140b45d5325a9478f880e351484f62fef15f336462e449ca0c03c873d589c2
+starlark==0.6.0 \
+    --hash=sha256:43e35f5471fb086fa88925ef46400cf784e1ee1571a59f5318a27d72e5d05372
