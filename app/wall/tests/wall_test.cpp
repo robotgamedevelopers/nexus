@@ -2,10 +2,12 @@
 // for Engine Layer A5 (app/wall/). Every refusal, command floor rule, Vault EnvArgvGuard, SSH stand-in/strip,
 // push-guard, egress allow-list, sibling isolation, and OS kernel deny/allow is exercised on live processes.
 #include <algorithm>
+#include <array>
 #include <cerrno>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <optional>
 #if !defined(_WIN32)
 #include <signal.h>
 #endif
@@ -540,7 +542,8 @@ void test_egress_ports_and_deny_write_plans(const std::string& base) {
         return false;
     };
 
-    // 1) Linux: port 443 to any host, Landlock connect rule, seccomp admits TCP streams and UDP datagrams (DNS).
+    // 1) Linux: port 443 to any host, Landlock connect rule; seccomp tcp_only blocks SOCK_DGRAM by default
+    //    (failing closed against arbitrary UDP egress) and only admits UDP datagrams when allow_dns_udp is opted in.
     {
         WallPolicySpec s = spec();
         s.net_egress_tcp = {443};
@@ -551,9 +554,90 @@ void test_egress_ports_and_deny_write_plans(const std::string& base) {
         CHECK(std::find(p.linux_plan.connect_ports.begin(), p.linux_plan.connect_ports.end(), 443) !=
               p.linux_plan.connect_ports.end());
         CHECK(p.linux_plan.connect_ports.size() == 1);  // 443 and nothing else
-        CHECK(has_desc(p, "TCP streams and UDP datagrams"));
+        CHECK(has_desc(p, "non-TCP inet or non-netlink sockets"));
+        CHECK(!has_desc(p, "TCP streams and UDP datagrams"));
         CHECK(!has_desc(p, "all non-AF_NETLINK inet/packet sockets"));
         CHECK(p.wall_line.find("egress=tcp:443") != std::string::npos);
+
+        // Explicit opt-in: allow_dns_udp admits UDP datagrams for resolvers.
+        s.allow_dns_udp = true;
+        const WallPlan p_udp = build_plan(s, lin);
+        CHECK(p_udp.ok());
+        CHECK(has_desc(p_udp, "TCP streams and UDP datagrams"));
+
+        // BPF evaluation on both x86_64 and arm64: verify SOCK_DGRAM is blocked by default under tcp_only,
+        // SOCK_STREAM is allowed, and allow_dns_udp=true opts in to UDP datagrams while still blocking SOCK_RAW.
+        struct TestSeccompData {
+            std::uint32_t nr = 0;
+            std::uint32_t arch = 0;
+            std::uint64_t ip = 0;
+            std::array<std::uint64_t, 6> args{};
+        };
+        auto eval_bpf = [](const std::vector<BpfInsn>& prog, const TestSeccompData& d) -> std::optional<std::uint32_t> {
+            unsigned char bytes[64];
+            static_assert(sizeof(TestSeccompData) == 64, "seccomp_data is 64 bytes");
+            std::memcpy(bytes, &d, sizeof bytes);
+            std::uint32_t acc = 0;
+            std::size_t pc = 0;
+            for (std::size_t steps = 0; steps <= prog.size() && pc < prog.size(); ++steps) {
+                const BpfInsn& in = prog[pc];
+                switch (in.code) {
+                    case 0x20:
+                        if (in.k > 60 || (in.k % 4) != 0) return std::nullopt;
+                        std::memcpy(&acc, bytes + in.k, 4);
+                        ++pc;
+                        break;
+                    case 0x54: acc &= in.k; ++pc; break;
+                    case 0x05: pc += 1 + static_cast<std::size_t>(in.k); break;
+                    case 0x15: pc += 1 + (acc == in.k ? in.jt : in.jf); break;
+                    case 0x25: pc += 1 + (acc > in.k ? in.jt : in.jf); break;
+                    case 0x35: pc += 1 + (acc >= in.k ? in.jt : in.jf); break;
+                    case 0x45: pc += 1 + ((acc & in.k) != 0 ? in.jt : in.jf); break;
+                    case 0x06: return in.k;
+                    default: return std::nullopt;
+                }
+            }
+            return std::nullopt;
+        };
+        constexpr std::uint32_t kRetAllow = 0x7fff0000u;
+        constexpr std::uint32_t kRetEperm = 0x00050001u;  // SECCOMP_RET_ERRNO | EPERM
+        for (CpuArch arch : {CpuArch::x86_64, CpuArch::arm64}) {
+            HostCapabilities h = lin;
+            h.arch = arch;
+            const std::uint32_t audit_arch = (arch == CpuArch::arm64) ? 0xc00000b7u : 0xc000003eu;
+            const std::uint32_t nr_socket = (arch == CpuArch::arm64) ? 198u : 41u;
+
+            WallPolicySpec s_def = spec();
+            s_def.net_egress_tcp = {443};
+            const WallPlan p_def = build_plan(s_def, h);
+            CHECK(p_def.ok() && !p_def.linux_plan.seccomp_program.empty());
+
+            WallPolicySpec s_opt = s_def;
+            s_opt.allow_dns_udp = true;
+            const WallPlan p_opt = build_plan(s_opt, h);
+            CHECK(p_opt.ok() && !p_opt.linux_plan.seccomp_program.empty());
+
+            for (std::uint64_t fam : {2ull, 10ull}) {  // AF_INET, AF_INET6
+                for (std::uint64_t stype : {2ull, 2ull | 0x80000ull, 2ull | 0x800ull}) {  // SOCK_DGRAM | flags
+                    for (std::uint64_t proto : {0ull, 17ull}) {  // 0, IPPROTO_UDP
+                        TestSeccompData d{nr_socket, audit_arch, 0, {fam, stype, proto, 0, 0, 0}};
+                        CHECK(eval_bpf(p_def.linux_plan.seccomp_program, d) == kRetEperm);
+                        CHECK(eval_bpf(p_opt.linux_plan.seccomp_program, d) == kRetAllow);
+                    }
+                }
+                for (std::uint64_t stype : {1ull, 1ull | 0x80000ull}) {  // SOCK_STREAM | CLOEXEC
+                    for (std::uint64_t proto : {0ull, 6ull}) {  // 0, IPPROTO_TCP
+                        TestSeccompData d{nr_socket, audit_arch, 0, {fam, stype, proto, 0, 0, 0}};
+                        CHECK(eval_bpf(p_def.linux_plan.seccomp_program, d) == kRetAllow);
+                        CHECK(eval_bpf(p_opt.linux_plan.seccomp_program, d) == kRetAllow);
+                    }
+                }
+                // SOCK_RAW must stay denied in both modes.
+                TestSeccompData raw_d{nr_socket, audit_arch, 0, {fam, 3ull, 1ull, 0, 0, 0}};
+                CHECK(eval_bpf(p_def.linux_plan.seccomp_program, raw_d) == kRetEperm);
+                CHECK(eval_bpf(p_opt.linux_plan.seccomp_program, raw_d) == kRetEperm);
+            }
+        }
     }
     // 2) The finding's state: net_deny with no ports is closed (no inet socket at all).
     {
@@ -576,6 +660,13 @@ void test_egress_ports_and_deny_write_plans(const std::string& base) {
         HostCapabilities old_kernel = lin;
         old_kernel.landlock_abi = 3;
         CHECK(contains_code(build_plan(s, old_kernel).refusals, "net_unenforceable"));
+        s = spec();
+        s.allow_dns_udp = true;  // refused without net_egress_tcp
+        CHECK(contains_code(build_plan(s, lin).refusals, "bad_net"));
+        s = spec();
+        s.net_deny = false;
+        s.allow_dns_udp = true;  // refused without net_deny
+        CHECK(contains_code(build_plan(s, lin).refusals, "bad_net"));
     }
     // 4) macOS: any-host TCP 443 and the system resolver.
     {
