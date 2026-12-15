@@ -44,11 +44,11 @@ std::vector<std::string_view> driverMessageIds();
 
 // What the person is told of a failure with this id. Glenn, live, 2026-11-29: "Hide these. they don't really add value
 // to me. they are just noise." and "if the session is broken, just make the cursor red. the end." So a failure is
-// never a transcript item: it goes to the server log with its cause, and a broken session shows its state cursor red.
-//   Shown   - an answer to something the person just asked for (a model, an effort, a setting, a pasted image, a
-//             conversation that restarts fresh): not a failure of the session, so it stays a notice.
-//   Quiet   - the server stopping, or a session that starts afresh with a summary: logged, shown nowhere, and the session is not broken (it is idle again when the
-//             server is back).
+// normally logged with its cause, and a broken session shows its state cursor red.
+//   Shown   - an answer to the person's request, or a toolbox failure that prevents the AI starting
+//             (t-fn-toolbox-loud). The latter stays a failed turn as well as a notice.
+//   Quiet   - the server stopping, a session that starts afresh with a summary, or an account drawing on paid extra
+//             usage: logged, shown nowhere, and the session is not broken (it is idle again when the server is back).
 //   Broken  - everything else (sign-in needed, a limit, a harness that failed or will not start, a crash, a turn that
 //             ended in an error): logged, and the session's state cursor is red until it works again.
 enum class MessageShown { Shown, Quiet, Broken };
