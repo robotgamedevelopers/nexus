@@ -11,6 +11,7 @@
 #   bash models/v2-bindings-check.sh [repo-root]        check the tree (default: this script's checkout)
 #   bash models/v2-bindings-check.sh --self-test        the check must fail on each planted break, in a scratch copy
 set -euo pipefail
+export LC_ALL=C
 
 check() {
   local root=$1 ledger=$1/models/V2-BINDINGS.tsv bad=0
