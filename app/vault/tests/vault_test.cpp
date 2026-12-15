@@ -12,6 +12,7 @@
 #include <filesystem>
 #include <fstream>
 #include <map>
+#include <memory>
 #include <atomic>
 #include <string>
 #include <thread>
@@ -1233,6 +1234,97 @@ void test_h15_rekey_mint_intent_crash_preserves_secrets() {
     fs_std::remove_all(root, ec);
 }
 
+void test_rekey_mint_roll_forward_when_rename_landed() {
+    phase("audit r1 vault-seat: rekey/mint keep the commit intent when the live vault rename landed");
+    std::error_code ec;
+    const fs_std::path root = fs_std::temp_directory_path() / "nexus_vault_test_rename_landed";
+    const std::string seats_dir = (root / "seats").string();
+    // Fails the directory fsync of seats/ (after the rename) for calls first_fail..last_fail.
+    auto fail_seats_dir_sync = [&](int first_fail, int last_fail) {
+        auto calls = std::make_shared<int>(0);
+        fs::set_fault_hook_for_test([=](fs::FsOp op, const std::string& path) -> Status {
+            if (op == fs::FsOp::sync_dir && path == seats_dir) {
+                const int n = ++*calls;
+                if (n >= first_fail && n <= last_fail) {
+                    return Status::fail(ErrorCode::io_error, "simulated EIO on seats/ fsync after rename");
+                }
+            }
+            return Status::success();
+        });
+    };
+
+    // 1. rekey with update_local_key: the fsync after the live rename fails once.
+    fs_std::remove_all(root, ec);
+    PqIdentity old_id, new_id;
+    CHECK_OK(generate_pq_identity(new_id));
+    {
+        VaultStore vs(root.string());
+        CHECK_OK(vs.load());
+        CHECK_OK(vs.create_seat_identity("emma", "emma", Owner::glenn, old_id));
+        CHECK_OK(vs.accept_secret("emma", "TOKEN", SecretBytes("SYNTH-SECRET-landed-0001"), old_id, 256));
+        fail_seats_dir_sync(2, 2); // 1 = staged vault, 2 = live vault
+        const Status rs = vs.rekey_seat("emma", old_id, new_id.pub.bech32, true, &new_id);
+        fs::set_fault_hook_for_test({});
+        CHECK_OK(rs);
+    }
+    {
+        VaultStore vs(root.string());
+        CHECK_OK(vs.load());
+        PqIdentity disk_id;
+        CHECK_OK(vs.load_local_identity("emma", disk_id));
+        CHECK(disk_id.pub.bech32 == new_id.pub.bech32);
+        SecretBytes out;
+        CHECK_OK(vs.unwrap_secret("emma", "emma", "TOKEN", disk_id, out));
+        CHECK(out.view_utf8() == "SYNTH-SECRET-landed-0001");
+    }
+
+    // 2. rekey without update_local_key, every later seats/ fsync failing: error, intent kept, next load completes.
+    fs_std::remove_all(root, ec);
+    PqIdentity old2, new2;
+    CHECK_OK(generate_pq_identity(new2));
+    {
+        VaultStore vs(root.string());
+        CHECK_OK(vs.load());
+        CHECK_OK(vs.create_seat_identity("emma", "emma", Owner::glenn, old2));
+        CHECK_OK(vs.accept_secret("emma", "TOKEN", SecretBytes("SYNTH-SECRET-landed-0002"), old2, 256));
+        fail_seats_dir_sync(2, 1000);
+        CHECK_REFUSED(vs.rekey_seat("emma", old2, new2.pub.bech32, false, nullptr), ErrorCode::io_error);
+        fs::set_fault_hook_for_test({});
+        CHECK(fs_std::exists(root / "intents" / "emma.intent", ec));
+    }
+    {
+        VaultStore vs(root.string());
+        CHECK_OK(vs.load());
+        const SeatRecord* rec = vs.find_seat("emma");
+        CHECK(rec != nullptr && rec->pq_recipient == new2.pub.bech32);
+        SecretBytes out;
+        CHECK_OK(vs.unwrap_secret("emma", "emma", "TOKEN", new2, out));
+        CHECK(out.view_utf8() == "SYNTH-SECRET-landed-0002");
+    }
+
+    // 3. first mint: the fsync after the live rename fails once. The registry must get the minted public keys.
+    fs_std::remove_all(root, ec);
+    PqIdentity id3;
+    {
+        VaultStore vs(root.string());
+        CHECK_OK(vs.load());
+        CHECK_OK(vs.create_seat_identity("emma", "emma", Owner::glenn, id3));
+        fail_seats_dir_sync(2, 2);
+        const Status ms = vs.mint_identity_keys("emma", id3);
+        fs::set_fault_hook_for_test({});
+        CHECK_OK(ms);
+    }
+    {
+        VaultStore vs(root.string());
+        CHECK_OK(vs.load());
+        const std::string msg = "SYNTH-MESSAGE-mint-landed";
+        std::vector<std::uint8_t> sig;
+        CHECK_OK(vs.sign_with_minted_key("emma", "emma", "ID_EMMA", id3, msg.data(), msg.size(), "ssh", sig));
+        CHECK(vs.verify_with_minted_key("emma", "ID_EMMA", msg.data(), msg.size(), "ssh", sig));
+    }
+    fs_std::remove_all(root, ec);
+}
+
 } // namespace
 
 int main() {
@@ -1245,5 +1337,6 @@ int main() {
     test_a3_vault_crash_atomicity_hrp_aad_lease_gen_and_missing_seat();
     test_c13_first_boot_seat_crash_recovery();
     test_h15_rekey_mint_intent_crash_preserves_secrets();
+    test_rekey_mint_roll_forward_when_rename_landed();
     return check::finish("vault_unit_test");
 }

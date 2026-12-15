@@ -45,6 +45,18 @@ bool is_mas_key_name(std::string_view key_name) {
 
 VaultStore::VaultStore(std::string root_dir) : root_dir_(std::move(root_dir)) {}
 
+namespace {
+
+// durable_replace can fail after its rename landed (the directory fsync fails). Then the live file already holds
+// the new bytes, and an intent that describes them must not be dropped.
+bool live_file_holds(const std::string& path, const std::vector<std::uint8_t>& blob) {
+    SecretBytes live;
+    if (!fs::secure_read_file(path, 16u * 1024u * 1024u, live, true).ok()) return false;
+    return live.size() == blob.size() && std::equal(blob.begin(), blob.end(), live.data());
+}
+
+} // namespace
+
 std::string VaultStore::seat_file_path(std::string_view seat) const {
     return root_dir_ + "/seats/" + std::string(seat) + ".nv2";
 }
@@ -865,7 +877,25 @@ Status VaultStore::rekey_seat(std::string_view seat, const PqIdentity& old_or_re
 
     // 3. Apply vault + registry first; replace local .nxkey LAST so old key is never lost before vault+registry match.
     if (Status sws = fs::durable_replace(seat_file_path(seat), new_blob.data(), new_blob.size()); !sws.ok()) {
-        return abort_rekey(sws, true);
+        if (!live_file_holds(seat_file_path(seat), new_blob)) return abort_rekey(sws, true);
+        // The rename landed: the live vault is sealed to the new recipient. Dropping the intent now would leave
+        // registry and key naming the old recipient, and neither identity could open the seat. Roll forward.
+        if (!encoded_key.empty()) wipe_memory(encoded_key.data(), encoded_key.size());
+        if (Status rf = recover_intents(); !rf.ok() || std::filesystem::exists(intent_file_path(seat), ec)) {
+            return Status::fail(ErrorCode::io_error,
+                                "rekey of seat '" + std::string(seat) + "' reached disk but is not yet durable (" +
+                                    sws.message + "); its commit intent is kept",
+                                std::string(seat), rec->pq_recipient, new_pk.bech32,
+                                "keep the new identity; the next VaultStore::load() completes the rekey", sws.os_error);
+        }
+        record_audit({"rekey_seat", rec->ai_name, rec->seat, owner_name(rec->owner), {new_pk.bech32}, "ok",
+                      "rolled forward after " + sws.message});
+        if (secret_observer_ && new_identity) {
+            secret_observer_(std::string(seat) + ":seed", new_identity->seed);
+            secret_observer_(std::string(seat) + ":x25519_sk", new_identity->x25519_sk);
+            secret_observer_(std::string(seat) + ":mlkem_dk", new_identity->mlkem_dk);
+        }
+        return Status::success();
     }
     auto it = seats_.find(seat);
     const std::string prev_rec = it->second.pq_recipient;
@@ -985,7 +1015,24 @@ Status VaultStore::mint_identity_keys(std::string_view seat, const PqIdentity& i
         return abort_mint(iws, false);
     }
     if (Status sws = fs::durable_replace(seat_file_path(seat), blob.data(), blob.size()); !sws.ok()) {
-        return abort_mint(sws, true);
+        if (!live_file_holds(seat_file_path(seat), blob)) return abort_mint(sws, true);
+        // The rename landed: the live vault holds the new key seeds. Keep the intent so the registry gets the
+        // matching public keys; dropping it would leave signatures that never verify.
+        if (secret_observer_) {
+            for (const auto& kv : payload.key_seeds) secret_observer_(kv.first, kv.second);
+        }
+        if (Status rf = recover_intents(); !rf.ok() || std::filesystem::exists(intent_file_path(seat), ec)) {
+            return Status::fail(ErrorCode::io_error,
+                                "minted keys for seat '" + std::string(seat) + "' reached disk but are not yet durable (" +
+                                    sws.message + "); the commit intent is kept",
+                                std::string(seat), {}, {}, "the next VaultStore::load() records the public keys",
+                                sws.os_error);
+        }
+        std::vector<std::string> key_names;
+        for (const auto& m : minted) key_names.push_back(m.key_name);
+        record_audit({"mint_identity_keys", rec.ai_name, rec.seat, owner_name(rec.owner), std::move(key_names), "ok",
+                      "rolled forward after " + sws.message});
+        return Status::success();
     }
     if (secret_observer_) {
         for (const auto& kv : payload.key_seeds) secret_observer_(kv.first, kv.second);
