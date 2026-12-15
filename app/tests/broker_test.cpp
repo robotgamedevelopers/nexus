@@ -1,4 +1,3 @@
-#include <fstream>
 // nexus application, layer A7: comprehensive security, MCP parity, PQ SSH/TLS, and audit verification tests.
 #include "app/broker/confined_io.h"
 #include "app/broker/json.h"
@@ -19,9 +18,7 @@
 #include <string>
 #include <thread>
 #include <vector>
-#if defined(_WIN32)
-#include <process.h>
-#else
+#if !defined(_WIN32)
 #include <fcntl.h>
 #include <limits.h>
 #include <stdlib.h>
@@ -2213,16 +2210,18 @@ void test_h8_openssh_accepts_argv_and_blocks_server_user_keys() {
     runner.next_output.exit_code = 0;
     runner.next_output.stdout_text = "ok\n";
 
-    const std::filesystem::path h8_root =
-        std::filesystem::temp_directory_path() / ("nexus-h8-ws-" + std::to_string(
-#if defined(_WIN32)
-            static_cast<unsigned long>(::_getpid())
-#else
-            static_cast<unsigned long>(::getpid())
-#endif
-        ));
     std::error_code h8_ec;
-    std::filesystem::create_directories(h8_root, h8_ec);
+#if defined(_WIN32)
+    // Service accounts can have TEMP under Windows, outside permitted workspace roots.
+    // Use a fresh directory in the test build tree, leaving the copy policy untouched.
+    const auto h8_root = std::filesystem::current_path() /
+        ("nexus-h8-ws-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    const bool created = std::filesystem::create_directory(h8_root, h8_ec);
+    CHECK(created);
+    if (!created) return;
+#else
+    const auto h8_root = make_unique_temp_dir("nexus-h8-ws");
+#endif
     const std::filesystem::path h8_file = h8_root / "fictional.txt";
     {
         std::ofstream ofs(h8_file, std::ios::binary);
