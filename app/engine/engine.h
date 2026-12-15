@@ -30,6 +30,7 @@
 #include "core/platform/platform.h"
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <set>
@@ -101,6 +102,16 @@ void rasterize_rendered_frame(
     std::vector<std::uint8_t>& out_rgba);
 
 // Unified Server-Side Engine (A1-A10, A12, A13 + Game S1-S9).
+// The warning for a secret too short for the shared redactor to hold (vault::RedactorConfig::min_secret_len): it
+// names the secret and never holds any part of its value. Startup and the broker both print it, to stderr.
+inline constexpr std::size_t kRedactorMinSecretLen = 6;
+std::string short_secret_warning(std::string_view name);
+
+// The broker's view of the engine's shared vault::Redactor. `warn` takes short_secret_warning's line; empty, it goes
+// to stderr. Exposed for tests.
+std::unique_ptr<broker::SecretRedactor> make_vault_broker_redactor(vault::Redactor& redactor,
+                                                                   std::function<void(const std::string&)> warn = {});
+
 class UnifiedServerEngine {
 public:
     explicit UnifiedServerEngine(EngineConfig cfg);
