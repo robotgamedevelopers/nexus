@@ -22,8 +22,8 @@ from . import reach, secret_tool
 from .account_runtime import enrolled, home_for, linux_wall, mcp_spec, process_env, remove_receipt_if_current, walled
 from .ai_dirs import Refused, memory_text, place_text
 from . import backends
-from .backends import (BACKENDS, IDLE, PROMPTS, RESET_QUERIES, Failure, own_work, quota_reset, rate_limit, turn_quota,
-                       quota_notice, turn_throttle, usage_limit)
+from .backends import (BACKENDS, IDLE, MAX_PENDING_EVENTS, PROMPTS, RESET_QUERIES, Failure, own_work, quota_reset,
+                       quota_notice, rate_limit, turn_quota, turn_throttle, usage_limit)
 from .tool_link import RECONNECT, ToolLink
 from .codex_account import work_temp_parent
 from .codex_goal import goal_request
@@ -35,16 +35,18 @@ BUS_SENDER_LINE = ("\nUse nexus_bus_send to send or reply as yourself. Keep rout
 NO_SANDBOX_LINE = "\nThis nexus server has no packaged sandbox, so you have no project shell."
 MUSE_SHELL_LINE = ("\nMuse's own shell and file tools are off here by design: your shell is the"
                    " nexus MCP tool mcp__nexus__project_shell.")
-GROK_TOOLS_LINE = ("\nYour nexus tools are MCP tools of the nexus_project server: find them with"
-                   " search_tool and call them with use_tool by their full names, for example"
-                   " nexus_project__project_shell. Call no other tool (open_page): nexus refuses it and"
-                   " Grok ends that agent's turn, so tell each sub-agent. A sub-agent you start in"
-                   " the background keeps"
-                   " running after your reply ends, and when it finishes nexus gives you its"
-                   " result in a new turn.")
+GROK_TOOLS_LINE = ("\nFind nexus_project tools with search_tool. Only use_tool with listed names."
+                   " Board actions use nexus_project__nexus_bus_status. A refused call can cancel all children."
+                   " Tell workers too. Direct children need subagent_type nexus-worker (depth 1)."
+                   " For parallel independent work call nexus_project__nexus_child_batch once with action submit,"
+                   " tasks and the requested limit. Batches refill automatically. Background children can outlive your reply.")
 ANTIGRAVITY_WORKER_LINE = ("\nYou can start sub-agents with invoke_subagent, TypeName nexus-worker: each has"
                            " your nexus tools and no others.")
 NATIVE_BUS_LINE = "\nUse nexus_bus_send to contact another configured nexus AI."
+
+
+# Why the driver refuses a tool call the harness asks leave for (project_tools.permission).
+REFUSAL = "not a tool nexus serves to this session"
 
 
 def refused_line(params, outcome):
@@ -53,6 +55,25 @@ def refused_line(params, outcome):
     refused, a sub-agent's included ("Subagent turn was cancelled: user rejected permission"; its StopCancelled reason
     permission_rejected), so the log says which call it was (Johnny, 2026-12-05: a child calling open_page through
     use_tool, a tool nexus does not serve)."""
+    found = refusal(params, outcome)
+    if found is None:
+        return None
+    name, child = found
+    return (f"nexus-rpc-driver: refused {name}{' for a sub-agent' if child else ''}: {REFUSAL}; the harness may end "
+            "that agent's turn over it")
+
+
+def child_request(params):
+    params = params if isinstance(params, dict) else {}
+    call = params.get("toolCall") if isinstance(params.get("toolCall"), dict) else {}
+    meta = call.get("_meta") if isinstance(call.get("_meta"), dict) else {}
+    asker = meta.get("x.ai/requestingSessionId")
+    return isinstance(asker, str) and asker != params.get("sessionId")
+
+
+def refusal(params, outcome):
+    """(the tool's name, whether a sub-agent asked) for a call the driver refused (refused_line), or None when it was
+    allowed."""
     params = params if isinstance(params, dict) else {}
     options = [o for o in params.get("options") or [] if isinstance(o, dict)]
     chosen = next((o.get("kind") for o in options if outcome.get("optionId") == o.get("optionId")), None)
@@ -60,16 +81,12 @@ def refused_line(params, outcome):
         return None
     call = params.get("toolCall") if isinstance(params.get("toolCall"), dict) else {}
     raw = call.get("rawInput") if isinstance(call.get("rawInput"), dict) else {}
-    meta = call.get("_meta") if isinstance(call.get("_meta"), dict) else {}
     name = next((n for n in (raw.get("tool_name"), call.get("name"), call.get("title")) if isinstance(n, str) and n),
                 "an unnamed tool")
     if isinstance(raw.get("subagent_type"), str):
         name += f" (sub-agent type {raw['subagent_type']})"
-    asker = meta.get("x.ai/requestingSessionId")
-    child = isinstance(asker, str) and asker != params.get("sessionId")
     name = re.sub(r"[\x00-\x1f\x7f]", " ", name)[:160]
-    return (f"nexus-rpc-driver: refused {name}{' for a sub-agent' if child else ''}: not a tool nexus serves to "
-            "this session; the harness may end that agent's turn over it")
+    return name, child_request(params)
 
 
 def project_line(project):
@@ -239,7 +256,8 @@ def refused(method, err):
 
 
 class Rpc:
-    def __init__(self, proc):
+    def __init__(self, proc, *, harness=None):
+        self.harness = harness
         self.proc = proc
         self.project_methods = set()
         self.project_session = None
@@ -251,6 +269,9 @@ class Rpc:
         self.steered = None     # Turn.steer_answer, for the answers to the turn/steer commands
         self.link = None        # the AI's connection to its nexus tools, for a harness that reconnects it (tool_link)
         self.names = None       # the harness's name for its session (harness_name.HarnessName), on a turn's host
+        # The tools the driver refused the AI's own agent in the running prompt, by name (Turn.refusals, set per
+        # prompt by backends._acp_prompt; None outside one): a sub-agent's refusals are not kept.
+        self.refusals = None
 
     async def write(self, obj):
         self.proc.stdin.write(json.dumps({"jsonrpc": "2.0", **obj}).encode() + b"\n")
@@ -268,7 +289,10 @@ class Rpc:
                 raise Failure(f"The harness sent an RPC line longer than the {RPC_LINE_LIMIT} bytes nexus reads.") from err
             if not line:
                 raise Failure("The harness closed its RPC stream.")
-            msg = json.loads(line)
+            try:
+                msg = json.loads(line)
+            except ValueError as err:   # the harness's own line, never the driver's: said so (driver_failure)
+                raise Failure("The harness sent an RPC line that is not JSON.") from err
             if "id" in msg and "method" in msg:
                 # Only the project tools registered for this turn may receive one-time approval.
                 decide = None
@@ -276,8 +300,13 @@ class Rpc:
                     from .project_tools import permission
                     outcome = permission(msg.get("params", {}), self.project_session, self.project_methods)
                     reply = {"result": {"outcome": outcome}}
+                    if self.refusals is not None and not child_request(msg.get("params")):
+                        self.refusals.clear()  # Child requests can interleave with the parent response.
                     if said := refused_line(msg.get("params", {}), outcome):
                         print(said, file=sys.stderr, flush=True)
+                        name, child = refusal(msg.get("params", {}), outcome)
+                        if not child and self.refusals is not None:
+                            self.refusals.append(name)
                 elif msg["method"] == "approval/request" and isinstance(msg.get("params"), dict):
                     # Muse asks, takes a receipt, and waits for approval/decide naming one of its own choices.
                     from .project_tools import muse_choice
@@ -299,6 +328,16 @@ class Rpc:
                 continue
             if "method" not in msg and isinstance(msg.get("id"), str) and msg["id"].startswith(DECIDE):
                 continue    # the answer to one of our approval/decide commands: the outcome comes as events
+            # Codex can report this before thread/start answers. Do not queue it behind a call
+            # that may never return. Once the root thread is known, ignore its children's failures.
+            if (self.harness == "codex" and msg.get("method") == "mcpServer/startupStatus/updated"
+                    and "id" not in msg):
+                params = msg.get("params")
+                if (isinstance(params, dict) and params.get("name") == "nexus" and params.get("status") == "failed"
+                        and (self.goal is None or params.get("threadId") == self.goal.sid)):
+                    why = redacted(params.get("error") or params.get("failureReason"))
+                    raise Failure("Codex could not load the nexus toolbox" + (f": {why}" if why else "."),
+                                  fix="Check the nexus tool server and restart the session.")
             if self.link is not None and msg.get("method") == "mcpServer/forfeited" and "id" not in msg:
                 # The harness ended the connection to the AI's tools: tell it to reconnect (tool_link).
                 params = msg.get("params")
@@ -367,7 +406,7 @@ class Rpc:
                     event = (msg["method"], msg.get("params") or {})
                     if handle:
                         handle(*event)
-                    elif len(self.events) < 4096:
+                    elif len(self.events) < MAX_PENDING_EVENTS:
                         self.events.append(event)
                     else:
                         raise Failure("The harness sent too many pending notifications.")
@@ -402,7 +441,7 @@ class Rpc:
                         code = "turn-ended"
                     elif quota_provider and turn_quota(quota_provider, err):
                         raise usage_limit(quota_reset(quota_provider, err))
-                    elif quota_provider and turn_throttle(err):
+                    elif quota_provider and turn_throttle(quota_provider, err):
                         raise rate_limit(quota_provider)
                     else:
                         code = "harness"
@@ -454,9 +493,32 @@ class _PreemptHandle:
         return asyncio.create_task(_wait())
 
 
+# The names a turn copies from args, as they are when it opens; nothing else on args ever lands on a turn. args is also
+# where objects that outlive a turn are kept (args.grok_batch, the GrokBatchRunner Turn.grok_batch makes; the job
+# sweeper, the sweep broker and ledger, host_ended, reset_asked, grok_batch_resume, the meter, the names), read through
+# turn.args, and a copy of the whole of it shadowed Turn's own: one over Turn.grok_batch made every later turn of the
+# process fail with "'GrokBatchRunner' object is not callable". A name read through a turn (turn.<name>, getattr(turn,
+# "<name>", ...)) is listed here; test_driver's TurnTakesOnlyItsArgs fails on one that is neither listed nor kept off.
+TURN_ARGS = frozenset({
+    # The command line (main's parser): the harness, its account, the workspace and its walls, the AI's settings.
+    "harness", "binary", "account", "cwd", "project_root", "limit", "write_dir", "read_dir", "keep_out", "no_memory",
+    "account_capacity", "max_subagents", "no_sandbox", "bus_sender", "git_alias", "git_host", "memory_dir", "resume",
+    "model", "effort",
+    # What main makes of it before serving: the account's provider module and home, the work routes, the instructions.
+    "provider", "account_home", "work_routes", "instructions",
+    # serve's: the server's ask-secret broker (secret_tool.served, Turn.run opens it).
+    "asker",
+    # The server line's tool bindings and features (serve, kind "server").
+    "roadmap", "vault", "cairn", "reserve", "tool_principal", "fleet_config", "sprint", "toolkit", "sandbox", "nova",
+    "native_bus", "bus_status", "ledger_ask", "repeat_wakes", "source", "house", "ui", "version", "discord", "mox_mail",
+    "bsky",
+})
+
+
 class Turn:
     def __init__(self, args, prompt, number):
-        self.__dict__.update(vars(args))
+        # Only the names TURN_ARGS lists, and only those args has (a turn reads a missing one as its getattr default).
+        self.__dict__.update({key: value for key, value in vars(args).items() if key in TURN_ARGS})
         self.args = args
         self.names = getattr(args, "names", None)   # harness_name.HarnessName: serve's, across the process's turns
         self.prompt = prompt
@@ -627,6 +689,12 @@ class Turn:
             self.args.host_ended = why
         if self.tool_link is not None:
             self.tool_link.end()    # its connections end with the host: no drop (tool_link)
+        batch = getattr(self.args, "grok_batch", None) if self.harness == "grok" else None
+        if batch is not None:
+            # The batch's children use the host's project socket, which closes below: they end now, told why
+            # (grok_batch.host_end), never left running on a dead socket.
+            from .grok_batch import host_end
+            await batch.end(host_end(why, person=why == ENDED_STOPPED, abandoned=self.abandoned))
         await reap(proc, None, stopped=True)
         if getattr(rpc, "tail", None) is not None:
             rpc.tail.close()
@@ -997,6 +1065,28 @@ class Turn:
         return {"isError": False, "content": [{"type": "text", "text": health_text(
             drops, bus, self.capacity(), self.current_meter().snapshot())}]}
 
+    def grok_batch(self):
+        """Return the persistent GrokBatchRunner for Grok turns, or None for other harnesses."""
+        if getattr(self, "harness", None) != "grok":
+            return None
+        args = getattr(self, "args", None)
+        if args is None:
+            return None
+        from .grok_batch import GrokBatchRunner
+        from .subagent_limit import DEFAULT
+        batch = getattr(args, "grok_batch", None)
+        if batch is None:
+            batch = GrokBatchRunner(
+                max_subagents=getattr(self, "max_subagents", DEFAULT),
+                on_change=lambda: self.child_agents(),
+            )
+            batch.state.set_native_running(getattr(self, "agent_count", 0))
+            args.grok_batch = batch
+        else:
+            batch.state.set_max_subagents(getattr(self, "max_subagents", DEFAULT))
+            batch.set_on_change(lambda: self.child_agents())
+        return batch
+
     def capacity(self):
         """The AI's sub-agent slots, as nexus_health reads them out: for Muse, used of limit and who holds them
         (spawn_slots.SpawnSlots); for another harness, which reports no limit, the sub-agents running, each by the
@@ -1010,6 +1100,9 @@ class Turn:
         said = list(tracker.labels()) if self.agent_count and hasattr(tracker, "labels") else []
         labels = [child_label(label) for label in said[:self.agent_count]]
         labels += [""] * (self.agent_count - len(labels))
+        batch = self.grok_batch()
+        if batch is not None:
+            labels.extend(child_label(label) for label in batch.state.active_labels())
         # A stalled sub-agent (child_agents) is named so here: it runs, but showed no step for child_stall_ms.
         stalled = min(tracker.stalled_count(), self.agent_count) if (
             self.agent_count and hasattr(tracker, "stalled_count")) else 0
@@ -1018,7 +1111,10 @@ class Turn:
                                  for label in labels[-stalled:]]
         # The limit the driver gave the harness (ais.json max_subagents), or none where the harness has no setting.
         limit = getattr(self, "max_subagents", DEFAULT) if knob(self.harness) else None
-        return running_readout(self.harness, labels, len(getattr(self, "programs", ())), limit)
+        out = running_readout(self.harness, labels, len(getattr(self, "programs", ())), limit)
+        if batch is not None:
+            out += "\n" + batch.state.health_line()
+        return out
 
     def kick_job_sweep(self, broker=None):
         """Sweeps the AI's automatic nexus_ssh declarations (broker_tools.sweep_ssh_jobs) in the background: one loop a
@@ -1118,6 +1214,10 @@ class Turn:
         self.args.resume = sid
         if self.names is not None:
             self.names.session(sid)
+        batch = getattr(self.args, "grok_batch", None) if self.harness == "grok" else None
+        if batch is not None and getattr(self.args, "account_home", None) is not None:
+            # A new conversation's id, known now: its batch ledger is written under it from here on.
+            batch.attach_ledger(self.args.account_home, sid)
         if getattr(self, "room", None):
             from .project_tools import keep_room
             keep_room(self.room, sid)
@@ -1219,7 +1319,12 @@ class Turn:
         line of 120 characters); a program has none. Labels go only when one says something."""
         if count is not None:
             self.agent_count = count
-        total = self.agent_count + len(self.programs)
+        batch = getattr(getattr(self, "args", None), "grok_batch", None) if getattr(self, "harness", None) == "grok" else None
+        if batch is not None and count is not None:
+            # A native child may be the only worker that can free a slot for the queue.
+            batch.update_native_running(count)
+        batch_active = batch.state.active_count() if batch is not None else 0
+        total = self.agent_count + batch_active + len(self.programs)
         tracker = getattr(self, "agents", None)
         # A sub-agent shown stalled (backends.AntigravityAgents.check_stalls; server_limits child_stall_ms) runs on but
         # is no live pip: the count leaves it out, and its label with it (the tracker lists the live first).
@@ -1229,7 +1334,10 @@ class Turn:
         shown = total - stalled
         said = list(tracker.labels()) if live and hasattr(tracker, "labels") else []
         labels = [child_label(label) for label in said[:min(live, MAX_CHILD_LABELS)]]
-        labels += [""] * (min(shown, MAX_CHILD_LABELS) - len(labels))
+        if batch is not None and batch_active:
+            labels.extend(child_label(label) for label in batch.state.active_labels())
+            labels = labels[:MAX_CHILD_LABELS]
+        labels += [""] * max(0, min(shown, MAX_CHILD_LABELS) - len(labels))
         if not any(labels):
             labels = []
         # Each agent's model and effort as its harness reported them at its start (/agents; tracker.runs()); "" where
@@ -1237,7 +1345,10 @@ class Turn:
         said = list(tracker.runs()) if live and hasattr(tracker, "runs") else []
         runs = [(child_label(model or ""), child_label(effort or ""))
                 for model, effort in said[:min(live, MAX_CHILD_LABELS)]]
-        runs += [("", "")] * (min(shown, MAX_CHILD_LABELS) - len(runs))
+        if batch is not None and batch_active:
+            runs.extend((child_label(model or ""), child_label(effort or "")) for model, effort in batch.state.active_runs())
+            runs = runs[:MAX_CHILD_LABELS]
+        runs += [("", "")] * max(0, min(shown, MAX_CHILD_LABELS) - len(runs))
         models = [model for model, _ in runs] if any(model for model, _ in runs) else []
         efforts = [effort for _, effort in runs] if any(effort for _, effort in runs) else []
         self.children = total
@@ -1466,7 +1577,8 @@ class Turn:
                     preempt=self.preempt_handle(),
                     on_tool_call=lambda: setattr(self, "tools_used", True),
                     write_dirs=getattr(self, "write_dir", []), read_dirs=getattr(self, "read_dir", []),
-                    mcp=mcp_spec(None, dial_wall) if dial_wall else None))
+                    mcp=mcp_spec(None, dial_wall) if dial_wall else None,
+                    child_batch=self.grok_batch().handle_tool if self.harness == "grok" else None))
                 self.room = room
                 self.project_socket = socket
                 self.mcp_spec = mcp_spec(socket, dial_wall)
@@ -1474,6 +1586,26 @@ class Turn:
                     from .dial import dial_link
                     self.dial_fd = await resources.enter_async_context(dial_link(socket))
                     options["dial_fd"] = self.dial_fd
+                if self.harness == "grok":
+                    batch = self.grok_batch()
+                    prev_resume = getattr(self.args, "grok_batch_resume", None)
+                    if prev_resume is not None and self.args.resume != prev_resume:
+                        await batch.reconcile_clear()
+                    self.args.grok_batch_resume = self.args.resume
+                    # The conversation's batch ledger: a driver restarted restores it (grok_batch.attach_ledger).
+                    batch.attach_ledger(home, self.args.resume)
+                    # A child worker reaches the tools as this host's harness does: its command for them, and in a
+                    # Linux wall the dial descriptor this host's resources hold (grok_batch._run_grok_worker_acp).
+                    batch.bind_context(
+                        binary=self.binary,
+                        home=home,
+                        cwd=self.cwd,
+                        project_socket=socket,
+                        served_tools=backends.served_methods(self) - {"nexus_child_batch"},
+                        model=getattr(self, "model", None),
+                        mcp=self.mcp_spec,
+                        dial_fd=options.get("dial_fd"),
+                    )
                 self.project_enabled = bool(project)
                 options["project_socket"] = socket
                 if project:
@@ -1541,7 +1673,7 @@ class Turn:
                 raise
             finally:
                 os.close(stderr)
-            rpc = Rpc(proc)
+            rpc = Rpc(proc, harness=self.harness)
             rpc.tail, rpc.started = tail, started
             rpc.names = self.names
             if self.tool_link is not None and self.harness == "muse":
@@ -1582,7 +1714,7 @@ class Turn:
             resets = {"resets_at": at} if at else {}
             error(code, cause, account=self.account, turn=self.number, fix=exc.fix if code == exc.code else None, **resets)
             fatal = code == "no-credential"
-        except (TimeoutError, OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
+        except (TimeoutError, OSError) as exc:
             self.end()
             # The server's log keeps the driver's stderr: what went wrong, so a failure is never only "invalid or late".
             print(f"nexus-rpc-driver: {self.harness} turn {self.number}: {type(exc).__name__}: {str(exc)[:300]}",
@@ -1592,6 +1724,15 @@ class Turn:
                 "The harness failed to start or returned an invalid or late RPC response.",
                 turn=self.number,
             )
+        except Exception as exc:
+            # The driver's own code failed (a bug of its own, or an answer of the harness's it could not read): said as
+            # what it is, the exception and where, never as the harness failing to start (2026-12-14: "'GrokBatchRunner'
+            # object is not callable" was told as an invalid or late RPC response). Still the harness code, so the
+            # server recovers the turn, and counts a failure on a build, as it did.
+            self.end()
+            said = driver_failure(exc)
+            print(f"nexus-rpc-driver: {self.harness} turn {self.number}: {said}", file=sys.stderr, flush=True)
+            error("harness", said, turn=self.number)
         finally:
             self.ending = True
             self.clear_parent_tools(push=False)
@@ -1606,8 +1747,14 @@ class Turn:
             # A turn that ends well while sub-agents it started still run, or with results of theirs the AI has not
             # had, keeps the host for them: they go on, and their results wake the AI (Turn.idle, docs/driver-protocol.md
             # "Waking the AI"). Any other end reaps it. models/RpcWake.tla, TurnEndWith and Keeps("fixed").
+            # The provider can start a result prompt without sending will_wake on its last child.
+            grok_wake = self.harness == "grok" and (
+                getattr(getattr(self, "agents", None), "wake_count", 0)
+                or any(backends.grok_result_started(method, params, self.sid)
+                       for method, params in getattr(rpc, "events", ())))
             keep = (outcome == "ok" and not self.abandoned and self.harness in IDLE
-                    and (self.children > 0 or bool(self.results) or (self.codex_goal is not None and self.codex_goal.active))
+                    and (self.children > 0 or self.results or grok_wake
+                         or (self.codex_goal is not None and self.codex_goal.active))
                     and proc is not None and proc.returncode is None)
             # One that ends well with nothing kept, on a harness that parks, parks: the host stays, nothing on it, so
             # the next turn runs in this process (PARKS; models/RpcChildAgents.tla EndWith). agy keeps its prompt open
@@ -1623,6 +1770,10 @@ class Turn:
                     else:
                         self.agents = type(self.agents)(self.sid)
             elif not keep:
+                if self.harness == "grok" and getattr(self.args, "grok_batch", None) is not None:
+                    # Its children end with the host, each told the real cause (grok_batch.turn_end).
+                    from .grok_batch import turn_end
+                    await self.args.grok_batch.end(turn_end(outcome, self.abandoned))
                 self.host = None
                 self.resources = None
                 if self.tool_link is not None:
@@ -1660,6 +1811,21 @@ class Turn:
                 # Stopped or not: finished jobs' declarations go now, and while any is held, every SWEEP_EVERY.
                 self.kick_job_sweep()
         return fatal
+
+
+def driver_failure(exc):
+    """The cause of a turn the driver's own code failed: the exception's type and message, and the innermost frame of
+    the driver's that raised it, by file name and line (never a path; the server's message table reads the words)."""
+    where = ""
+    tb = exc.__traceback__
+    while tb is not None:
+        frame = tb.tb_frame
+        if Path(frame.f_code.co_filename).parent == Path(__file__).parent:
+            where = f" (at {Path(frame.f_code.co_filename).name}:{tb.tb_lineno} in {frame.f_code.co_name})"
+        tb = tb.tb_next
+    text = " ".join(str(exc).split())
+    text = text if len(text) <= 300 else text[:299] + "\u2026"
+    return f"The driver failed the turn: {type(exc).__name__}" + (f": {text}" if text else "") + where
 
 
 # How long a harness is given to exit by itself once its input is closed, in seconds.
@@ -2177,7 +2343,7 @@ def check_session(args, provider):
             raise
         finally:
             os.close(stderr)
-        rpc = Rpc(proc)
+        rpc = Rpc(proc, harness=args.harness)
         rpc.tail, rpc.started = tail, started
         try:
             await start(rpc, home)

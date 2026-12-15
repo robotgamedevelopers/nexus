@@ -1,0 +1,10 @@
+{
+  "about": "How every harness's git commits under its AI's own identity (docs/accounts.md, 'An AI's git identity'): the launcher (nexus_policy ai-driver) gives each driver GIT_AUTHOR_NAME, GIT_AUTHOR_EMAIL, GIT_COMMITTER_NAME and GIT_COMMITTER_EMAIL, which git takes over every config file and every -c, and the driver puts all four in the environment of the AI's git, walled or admin. drivers/rpc/test_git_identity_cases.py answers every harness but claude, drivers/claude/test/unit/git-identity-cases.test.ts answers claude; each fails if a harness of the driver is missing here or does not carry the identity.",
+  "harnesses": {
+    "claude": {"walled": "the driver's environment reaches Claude's commands through the git hardening, the cache directories and the credential scrub, none of which touches the four", "admin": "the driver's environment reaches Claude's commands whole"},
+    "codex": {"walled": "shell_environment_policy.set names the four beside the grant's and the guard's settings", "admin": "shell_environment_policy.set names the four, with the launcher's git settings when there are any"},
+    "grok": {"walled": "project_shell: guarded() adds the four to the shell's environment, each passed through the wall with --env; the harness's own process has them (process_env)", "admin": "project_shell with no wall runs in the driver's own environment"},
+    "antigravity": {"walled": "project_shell: guarded() adds the four to the shell's environment, each passed through the wall with --env; the harness's own process has them (process_env)", "admin": "project_shell with no wall runs in the driver's own environment"},
+    "muse": {"walled": "project_shell: guarded() adds the four to the shell's environment, each passed through the wall with --env; the harness's own process has them (process_env)", "admin": "project_shell with no wall runs in the driver's own environment"}
+  }
+}
