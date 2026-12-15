@@ -8,13 +8,15 @@ import os
 import re
 import secrets
 import stat
+import sys
 import time
 import uuid
 import logging
 
 from . import secret_tool
-from .catalog import (account_lock, account_path, acp_models, acp_option, acp_values, catalog_root, generation,
-                      listed_catalog, read_cache, session_catalog, write_json)
+from .account_runtime import acp_session_params, mcp_spec
+from .catalog import (CATALOG_FORMAT, account_lock, account_path, acp_models, acp_option, acp_values, catalog_root,
+                      current_catalog, generation, listed_catalog, read_cache, session_catalog, write_json)
 from .codex_goal import CodexGoal, goal_request
 from .codex_images import CodexTurnImages
 from . import image_fit
@@ -22,6 +24,13 @@ from .codex_account import PERSONAL_PAID_PLANS
 from . import spawn_slots
 from .spawn_slots import SpawnSlots
 from pathlib import Path
+
+
+MAX_PENDING_EVENTS = 4096
+
+# The Claude build copies this same file next to wake.js. Keep display summaries separate from the
+# full Codex result envelope: the latter is what the model receives.
+WAKE = json.loads(Path(__file__).with_name("wake.json").read_text(encoding="utf-8"))
 
 
 class Failure(Exception):
@@ -96,25 +105,56 @@ def grok_quota_kind(fields):
 
 
 def rate_limit(provider):
-    return Failure(f"The {provider} provider throttled the turn or was overloaded, after its program's own retries.",
-                   "rate-limit")
+    return Failure(f"The {provider} provider reported a rate limit or overload.", "rate-limit")
 
 
-# HTTP statuses that say the provider throttled or is overloaded: Nexus does not try again on top of the program's own
-# retries (docs/driver-protocol.md rate-limit).
-THROTTLE_STATUSES = {429, 503, 529}
+def grok_completion_limit(fields):
+    # A prompt can be refused in the completion notice or the result's _meta after session/prompt succeeded.
+    if grok_quota_kind(fields):
+        raise usage_limit()
+    if turn_throttle("grok", fields):
+        raise rate_limit("grok")
 
 
-def turn_throttle(error):
-    """Whether a provider's turn failure is a throttle or an overload, from its typed fields only."""
+# These are HTTP statuses. A JSON-RPC refusal normally has a negative code and a provider-specific detail.
+THROTTLE_STATUSES = (429, 503, 529)
+
+
+def antigravity_throttle(error, data, fields):
+    # ACP may give only the text of the gateway refusal. ResourceExhausted is also
+    # used when a particular model has run out of quota. Account limits are
+    # classified first by turn_quota; leave per-model refusals on their own path.
+    words = " ".join(s for s in (error.get("message"), fields.get("message"), fields.get("reason"),
+                                fields.get("status"), data) if isinstance(s, str))
+    if re.search(r"\b(?:QUOTA_EXHAUSTED|GEMINI_ENTERPRISE_USER_QUOTA_EXHAUSTED|STOP_REASON_QUOTA_EXHAUSTED)\b"
+                 r"|\bquota on this model\b", words, re.I):
+        return False
+    return (error.get("code") in THROTTLE_STATUSES or
+            bool(re.search(r"\b(?:RATE_LIMIT_EXCEEDED|MODEL_CAPACITY_EXHAUSTED|RESOURCE_EXHAUSTED)\b"
+                           r"|\brpc error: code = ResourceExhausted desc =", words)))
+
+
+def turn_throttle(provider, error):
+    """Recognize terminal provider refusals only, never words in an assistant reply."""
     if not isinstance(error, dict):
         return False
-    if error.get("code") in THROTTLE_STATUSES:
-        return True
+    if provider == "muse":
+        # turn/start data.kind=overloaded is a local MSP server refusal.
+        # The upstream HTTP status is only available from turn/retryScheduled.
+        return False
     data = error.get("data", error)
     fields = data if isinstance(data, dict) else {}
+    if provider == "antigravity":
+        return antigravity_throttle(error, data, fields)
+    if error.get("code") in THROTTLE_STATUSES:
+        return True
+    if provider == "grok":
+        # The prompt completion enum differs from the RPC refusal's kind.
+        if "errorKind" in fields:
+            return fields["errorKind"] == "rate_limited"
+        return fields.get("kind") in ("rate_limited", "global_rate_limit", "service_unavailable", "concurrency_limit")
     info = fields.get("codexErrorInfo")
-    if info in ("rateLimitExceeded", "serverOverloaded") or fields.get("kind") == "global_rate_limit":
+    if info in ("rateLimitExceeded", "serverOverloaded"):
         return True
     return isinstance(info, dict) and any(
         isinstance(detail, dict) and detail.get("httpStatusCode") in THROTTLE_STATUSES for detail in info.values())
@@ -562,9 +602,9 @@ def take_instructions(turn):
     return owed
 
 
-async def refresh_choices(rpc, provider, account):
+async def refresh_choices(rpc, provider, account, captured):
     try:
-        return await session_catalog(provider, account, lambda: listed_catalog(rpc, provider))
+        return await session_catalog(provider, account, lambda: listed_catalog(rpc, provider), captured=captured)
     except (Failure, OSError, ValueError, KeyError, TypeError):
         logging.warning("%s did not provide a new model catalog", provider)
         return next(iter(read_cache(account_path(provider, account)).get("order", [])), None)
@@ -1063,7 +1103,11 @@ class GrokAgents:
         self.running = {}   # child session: the description Grok gave it at its spawn
         self.models = {}    # child session: the model Grok gave it at its spawn (/agents); Grok gives no effort
 
-    def update(self, method, params):
+        self.finished_wakes = set()  # root children whose completion was already collected on this host
+        self.wake_count = 0
+        self.wake_previews = []
+
+    def update(self, method, params, *, idle=False):
         """Takes one notification from the harness; returns the number of agents running."""
         session = params.get("sessionId")
         update = params.get("update") if method == self.METHOD and isinstance(session, str) and session in self.family else None
@@ -1079,7 +1123,22 @@ class GrokAgents:
             elif kind == "subagent_finished":
                 self.running.pop(child, None)
                 self.models.pop(child, None)
+                will_wake = update.get("will_wake")
+                if (session == self.root and (will_wake is True or (idle and will_wake is None))
+                        and child not in self.finished_wakes):
+                    self.finished_wakes.add(child)
+                    self.wake_count += 1
+                    if len(self.wake_previews) < WAKE["maxLines"]:
+                        result = update.get("output") or update.get("error") or update.get("status") or "no result text"
+                        self.wake_previews.append(f"{child}: {result}"[:WAKE["maxChars"] + 1])
         return len(self.running)
+
+    def take_wake(self):
+        """Take the pending summaries at a queue transition. Replay suppression lasts for the host."""
+        prompt = woke(self.wake_previews, count=self.wake_count)
+        self.wake_count = 0
+        self.wake_previews.clear()
+        return prompt
 
     def labels(self):
         """What each running sub-agent works on: the description Grok reported at its spawn; "" where none."""
@@ -1647,6 +1706,7 @@ class AntigravityAgents:
 
 
 async def codex(rpc, turn):
+    captured = generation()
     # sessionMcp: Muse refuses a session/start carrying config.mcpServers (the served tools) without it.
     await rpc.call("initialize", {
         "clientInfo": {"name": "nexus", "version": "1"},
@@ -1663,7 +1723,7 @@ async def codex(rpc, turn):
     if expected and not matches_personal(expected, auth.get("email"), auth.get("planType")):
         raise Failure("Sign in to the Personal workspace for the selected ChatGPT email.", "no-credential", revoked=True)
     turn.credential(subscription("codex", auth.get("planType")))
-    first = await refresh_choices(rpc, "codex", turn.account)
+    first = await refresh_choices(rpc, "codex", turn.account, captured)
     turn.model = turn.model or first
     # Older app servers can decline the optional quota method. They can still serve the turn.
     snapshot = await rpc.call("account/rateLimits/read", {}, optional=True)
@@ -1742,8 +1802,8 @@ async def codex_prompt(rpc, turn):
     prompt, images = with_images(turn, True)
     results, turn.results = turn.results, {}
     if results:
-        given = "\n\n".join(f"Sub-agent {path} finished. Its result:\n{text_}" for path, text_ in results.items())
-        prompt = ("[nexus: your sub-agents finished while no turn was open. Their results follow.]\n\n"
+        given = "\n\n".join(WAKE["codexResult"].format(path=path) + "\n" + text_ for path, text_ in results.items())
+        prompt = (WAKE["codexIntro"] + "\n\n"
                   + sentence_cut(given, 65536)
                   + ("" if turn.wake else "\n\n---\n\n" + prompt))
     opts = {"threadId": sid, "input": [text(prompt)] + [
@@ -1841,7 +1901,7 @@ async def codex_turn(rpc, turn, tid):
                 error = completed.get("error") or failure_notice
                 if turn_quota("codex", error):
                     raise usage_limit()
-                if turn_throttle(error):
+                if turn_throttle("codex", error):
                     raise rate_limit("codex")
                 # Terminal provider metadata only. Never copy arbitrary error bodies into the health readout.
                 if isinstance(error, dict) and error.get("message") in (
@@ -1915,7 +1975,7 @@ async def codex_idle(rpc, turn):
         tid = codex_started(turn, method, params)
         if tid:
             turn.adopt = tid
-            return "Codex started a turn to continue its goal."
+            return WAKE["codexGoal"]
         codex_background(turn, method, params)
     return woke([f"{path}: {result}" for path, result in turn.results.items()])
 
@@ -1955,7 +2015,7 @@ async def acp_efforts(rpc, sid, configs):
     return efforts, last
 
 
-async def account_efforts(rpc, sid, configs, home, *, force=False, captured=None, directory=None):
+async def account_efforts(rpc, sid, configs, home, *, captured, force=False, directory=None):
     """Reuse this account's successful discovery for a day; ACP reports the available models on session open."""
     model = acp_option(configs, "model") or {}
     offered = list(acp_values(model.get("options", [])))
@@ -1969,8 +2029,7 @@ async def account_efforts(rpc, sid, configs, home, *, force=False, captured=None
         try:
             data = json.loads(path.read_text())
             levels = data["levels"]
-            if (captured is not None and data.get("generation", "") == captured
-                    and 0 <= time.time() - data["checked"] < 86400 and data["offered"] == offered
+            if (current_catalog(data, captured) and data["offered"] == offered
                     and isinstance(levels, dict) and levels.get(current) == current_levels
                     and all(isinstance(group, list) and all(isinstance(v, str) for v in group)
                             for group in levels.values())):
@@ -1985,15 +2044,14 @@ async def account_efforts(rpc, sid, configs, home, *, force=False, captured=None
 
     # A second session waiting on the same account can reuse the first session's completed check.
     async with account_lock(path.with_suffix(".lock")):
-        if captured is None:
-            captured = generation(directory)
         cached = None if force else recent()
         if cached is not None:
             return cached, configs
         levels, restored = await acp_efforts(rpc, sid, configs)
         defaults = getattr(rpc, "_acp_default_efforts", None) if rpc is not None else None
         if levels is not None and captured is not None and captured == generation(directory):
-            payload = {"checked": time.time(), "generation": captured, "offered": offered, "levels": levels}
+            payload = {"checked": time.time(), "generation": captured, "format": CATALOG_FORMAT,
+                       "offered": offered, "levels": levels}
             if isinstance(defaults, dict) and defaults:
                 payload["defaults"] = defaults
             write_json(path, json.dumps(payload))
@@ -2013,7 +2071,8 @@ def served_methods(turn):
         roadmap=get("roadmap"), nova=get("nova"), sandbox=get("sandbox"), query_bus=get("bus_status"),
         native_send=get("native_bus"), sender=get("bus_sender"), ask_secret=secret_tool.served(turn),
         ledger=get("ledger_ask"),
-        source=get("source"), house=get("house"), ui=get("ui"), version=get("version"), discord=get("discord"), bsky=get("bsky"), mail=get("mox_mail"))}
+        source=get("source"), house=get("house"), ui=get("ui"), version=get("version"), discord=get("discord"), bsky=get("bsky"), mail=get("mox_mail"),
+        child_batch=get("harness") == "grok")}
 
 
 def serve_project_methods(rpc, turn, sid):
@@ -2022,13 +2081,20 @@ def serve_project_methods(rpc, turn, sid):
         rpc.project_session = sid
 
 
+def acp_mcp(turn):
+    """The command the harness starts for the turn's project tools: the one the driver chose at the host's start
+    (Turn.mcp_spec: nexus-sandbox dial in a Linux wall), else nc on its socket; None with no project tools."""
+    if not getattr(turn, "project_socket", None):
+        return None
+    return getattr(turn, "mcp_spec", None) or mcp_spec(turn.project_socket)
+
+
 async def acp(rpc, turn):
+    captured = generation()
     init = await rpc.call("initialize", {"protocolVersion": 1, "clientCapabilities": {}})
-    options = {"cwd": turn.cwd, "mcpServers": []}
-    if getattr(turn, "project_socket", None):
-        # nc on the socket, or in a Linux wall nexus-sandbox dial (account_runtime.mcp_spec, dial.py).
-        spec = getattr(turn, "mcp_spec", None) or {"command": "/usr/bin/nc", "args": ["-U", str(turn.project_socket)]}
-        options["mcpServers"] = [{"name": "nexus_project", **spec, "env": []}]
+    # nc on the socket, or in a Linux wall nexus-sandbox dial (account_runtime.mcp_spec, dial.py); the params by the
+    # constructor a Grok child worker's session takes too (account_runtime.acp_session_params, grok_batch).
+    options = acp_session_params(turn.cwd, acp_mcp(turn))
     caps = init["agentCapabilities"]
     if turn.harness == "antigravity":
         if not caps.get("_meta", {}).get("antigravity", {}).get("systemPrompt", {}).get("append"):
@@ -2057,7 +2123,6 @@ async def acp(rpc, turn):
         opened.append(True)
         owed()
 
-    captured = generation()
     observed_at = time.time()
     result = await session(
         replaying,
@@ -2279,9 +2344,10 @@ def is_wake_or_peer_turn(turn):
         return True
     if (line.startswith("Note from ") or line.startswith("Timer from ")) and "; id nw-" in line and line.endswith(")"):
         return True
-    if line.startswith("Sub-agents finished") or re.match(r"^\d+ sub-agents? finished\b", line):
+    if line.startswith(WAKE["empty"].removesuffix(".")):
         return True
-    return False
+    return any(re.match(r"^\d+ " + re.escape(noun + WAKE["finished"]) + r"\b", line)
+               for noun in WAKE["agents"].values())
 
 
 def antigravity_silent_completion(turn, exc):
@@ -2308,6 +2374,7 @@ def antigravity_silent_completion(turn, exc):
     return result
 
 
+TOOLBOX_LINE = re.compile(r"agent executor error:\s*building toolbox:[^\r\n]*[\r\n]")
 REFUSED_TOOL = re.compile(r'building toolbox: tool "?([^"\s]+)"? advertises an invalid parameter schema')
 SERVED_PREFIX = "mcp_nexus_project_"
 
@@ -2321,13 +2388,22 @@ def executor_failure(said):
         name = tool.group(1).removeprefix(SERVED_PREFIX)
         return Failure(f"Antigravity failed the turn: it refused the nexus tool {name}, whose parameter schema is invalid to agy"
                        + (f" ({why})" if why else "") + ". No turn can run until that tool's schema is fixed.")
+    if turn_throttle("antigravity", {"message": said}):
+        return rate_limit("antigravity")
     return Failure("Antigravity failed the turn: its agent could not start: " + " ".join(said.split())[:300])
 
 
-def acp_update(turn):
+def grok_result_started(method, params, sid):
+    if method != "_x.ai/queue/changed" or not isinstance(params, dict) or params.get("sessionId") != sid:
+        return False
+    running = params.get("runningPromptId")
+    return isinstance(running, str) and running.startswith("subagent-completed-")
+
+
+def acp_update(turn, *, queued_wake=None):
     """The handler of an ACP turn's notifications: its replies, its sub-agents, its quota and, for Grok, its goal.
     On Antigravity a reply that opens with its agent executor error is never shown as the AI's words: it fails the
-    turn (executor_failure), at once when agy names the refused tool, else when the prompt ends (acp_prompt)."""
+    turn (executor_failure), once a refused schema or a full toolbox error line arrives, else at step or prompt end."""
     sid, agents = turn.sid, turn.agents
     held = []
 
@@ -2341,7 +2417,9 @@ def acp_update(turn):
         held.append(chunk)
         text = "".join(held)
         if text.startswith(EXECUTOR_ERROR):
-            if REFUSED_TOOL.search(text):
+            # The prompt may stay open on any toolbox failure, including failures before
+            # a schema is read. A chunk can end anywhere in a tool name or the cause.
+            if REFUSED_TOOL.search(text) or TOOLBOX_LINE.match(text):
                 raise executor_failure(text)
         elif not EXECUTOR_ERROR.startswith(text) and not _may_be_antigravity_notice(text):
             release()
@@ -2366,17 +2444,36 @@ def acp_update(turn):
             held = []
 
     def update(method, params):
+        if queued_wake is not None:
+            # The result prompt can start before session/prompt or a steer is acknowledged.
+            # A crossing completion belongs to the wake only when its prompt ID matches.
+            wake_completion = (method == "_x.ai/session/prompt_complete" and queued_wake
+                               and params.get("promptId") == queued_wake[0][1]["runningPromptId"])
+            if grok_result_started(method, params, sid) or (
+                    queued_wake and (method != "_x.ai/session/prompt_complete" or wake_completion)):
+                if len(queued_wake) >= MAX_PENDING_EVENTS:
+                    raise Failure("The harness sent too many pending notifications.")
+                queued_wake.append((method, params))
+                return
         if agents:
             turn.child_agents(agents.update(method, params))
         if turn.harness == "grok" and method == "_x.ai/models/update":
             grok_models(turn, params, prefer_current=True)
         if (turn.harness == "grok" and method == "_x.ai/session/prompt_complete"
-                and params.get("sessionId") == sid and grok_quota_kind(params)):
-            raise usage_limit()
+                and params.get("sessionId") == sid):
+            grok_completion_limit(params)
         report = grok_goal(method, params) if turn.harness == "grok" and params.get("sessionId") == sid else None
         if report:
             turn.goal(report["state"], report.get("text", ""))
         u = params.get("update", {})
+        # Parent activity after a refusal breaks the association with a later
+        # cancellation. Child completions and accounting updates do not.
+        if (turn.harness == "grok" and getattr(turn, "refusals", None)
+                and params.get("sessionId") == sid and isinstance(u, dict)
+                and method in ("session/update", "_x.ai/session_notification")
+                and u.get("sessionUpdate") in ("agent_message_chunk", "agent_thought_chunk", "user_message_chunk",
+                                               "plan", "tool_call", "tool_call_delta_chunk", "subagent_spawned")):
+            turn.refusals.clear()
         if method == "session/update" and params.get("sessionId") == sid and isinstance(u, dict):
             su = u.get("sessionUpdate")
             if su in ("tool_call", "tool_call_update"):
@@ -2453,21 +2550,24 @@ async def _acp_prompt(rpc, turn):
     results, if one waits (grok_idle), read to its turn_completed, then, unless this turn opened for that wake, the
     prompt."""
     sid, caps = turn.sid, turn.caps
-    update = acp_update(turn)
     own = turn.adopt
     turn.adopt = None
     rpc.interrupt = {"method": "session/cancel", "params": {"sessionId": sid}}
-    while own:
-        method, params = await rpc.event()
-        update(method, params)
-        u = params.get("update") if isinstance(params.get("update"), dict) else {}
-        if (method == "_x.ai/session_notification" and params.get("sessionId") == sid
-                and u.get("sessionUpdate") == "turn_completed" and u.get("prompt_id") == own):
-            update.end_step()
-            acp_usage(turn, u.get("usage"), replace_live=True)
-            break
-    if turn.wake and own:
-        return
+    if own:
+        update = acp_update(turn)
+        while True:
+            method, params = await rpc.event()
+            update(method, params)
+            u = params.get("update") if isinstance(params.get("update"), dict) else {}
+            if (method == "_x.ai/session_notification" and params.get("sessionId") == sid
+                    and u.get("sessionUpdate") == "turn_completed" and u.get("prompt_id") == own):
+                update.end_step()
+                acp_usage(turn, u.get("usage"), replace_live=True)
+                break
+        if turn.wake:
+            return
+    queued_wake = [] if turn.harness == "grok" else None
+    update = acp_update(turn, queued_wake=queued_wake)
     if (turn.model, turn.effort) != (turn.session_model, turn.session_effort):
         # A model or effort chosen since the host started.
         await acp_select(rpc, turn, sid, turn.configs, False, model=turn.model != turn.session_model)
@@ -2505,6 +2605,9 @@ async def _acp_prompt(rpc, turn):
         turn._acp_live = True
         if hasattr(turn, "note_acp_step_activity"):
             turn.note_acp_step_activity()
+    # The calls the driver refuses in this prompt (Rpc.read), kept on the turn: Grok's cancel after one is the end of
+    # a turn, never of the session (grok_cancel_after_refusal).
+    turn.refusals = rpc.refusals = [] if turn.harness == "grok" else None
     try:
         result = await rpc.call("session/prompt", {"sessionId": sid, "prompt": parts}, update, timeout=None,
                                 quota_provider=turn.harness, written=lambda: turn.steering(rpc, *into))
@@ -2512,7 +2615,13 @@ async def _acp_prompt(rpc, turn):
         result = antigravity_silent_completion(turn, exc)
         if result is None:
             raise
+    finally:
+        rpc.refusals = None
     await turn.steered_end(rpc, update)
+    if queued_wake:
+        if len(rpc.events) + len(queued_wake) > MAX_PENDING_EVENTS:
+            raise Failure("The harness sent too many pending notifications.")
+        rpc.events.extend(queued_wake)
     update.release()
     metadata = result.get("_meta")
     if turn.harness == "grok":
@@ -2528,10 +2637,30 @@ async def _acp_prompt(rpc, turn):
         if turn.harness == "antigravity":
             await antigravity_quota(turn)
     turn.emit_meter()
-    if turn.harness == "grok" and isinstance(metadata, dict) and grok_quota_kind(metadata):
-        raise usage_limit()
+    if turn.harness == "grok" and isinstance(metadata, dict):
+        grok_completion_limit(metadata)
+    if grok_cancel_after_refusal(turn, result):
+        return
     if result.get("stopReason") != "end_turn":
         raise Failure("The ACP harness ended the turn before completion.")
+
+
+def grok_cancel_after_refusal(turn, result):
+    """Whether a Grok prompt that ended "cancelled" did so over a call the driver refused its own agent in that prompt,
+    and if so, said so as the turn's last words (Johnny, 2026-12-15 14:49Z: Grok 4.7 cancelled the whole prompt over
+    one call to nexus_project__nexus_board, and the session was marked broken). The refusal stands and nothing is
+    replayed: the turn ends completed, naming the tool, and the session stays up. A cancel with no refusal of the
+    driver's in its turn, a sub-agent's refusal, and a harness that dies (Rpc.read's Failure) end as they did."""
+    refused = getattr(turn, "refusals", None)
+    if turn.harness != "grok" or result.get("stopReason") != "cancelled" or not refused:
+        return False
+    from .driver import REFUSAL
+    tool = refused[-1]
+    print(f"nexus-rpc-driver: grok turn {turn.number}: cancelled after nexus refused {tool}; the turn ends completed, "
+          "the session kept", file=sys.stderr, flush=True)
+    turn.end()
+    turn.block(f"The turn ended after nexus refused tool {tool}: {REFUSAL}.")
+    return True
 
 
 MUSE_APPROVAL = "promptUnmatched"
@@ -2630,13 +2759,14 @@ def muse_model(model):
 
 
 async def muse(rpc, turn):
+    captured = generation()
     # sessionMcp: Muse refuses a session/start carrying config.mcpServers (the served tools) without it.
     await rpc.call("initialize", {
         "clientInfo": {"name": "nexus", "version": "1"},
         "capabilities": {"experimentalApi": True, "requestedCapabilities": ["sessionMcp"]},
     })
     await rpc.notify("initialized", {})
-    first = await refresh_choices(rpc, "muse", turn.account)
+    first = await refresh_choices(rpc, "muse", turn.account, captured)
     turn.model = turn.model or first
     turn.credential(await turn.provider.subscription_tier(rpc, lambda usage: muse_quota(turn, usage)))
     # promptUnmatched: an action no rule allows comes to the driver as approval/request, which allows once only a tool
@@ -2690,14 +2820,16 @@ async def muse_turn(rpc, turn, tid, *, steer=True):
     """Reads the turn tid of the session to its end: its replies, its sub-agents and its quota. Messages the
     server writes into it go to Muse as they come (fixtures/muse-1.4.25-steer-wait.json)."""
     sid, agents = turn.sid, turn.agents
-    def muse_input(said):
-        body, imgs = with_images(turn, True, prompt=said)
-        return [text(body)] + [muse_image(kind, data) for _, kind, data in imgs]
-
     if steer:
         await turn.steering(rpc, "turn/steer", lambda said: {"commandId": uuid7(), "sessionId": sid,
-                                                             "expectedTurnId": tid, "input": muse_input(said)})
+                                                             "expectedTurnId": tid, "input": muse_input(turn, said)})
     await muse_owed(rpc, turn, tid)
+    # Muse 1.4.7 reports the provider status on each retry, not on the terminal modelError.
+    # Only the most recent retry of this session and turn can explain its final refusal.
+    last_retry = None
+    # item/delta can name only the item (fixtures/muse-1.4.25-steer-wait.json).
+    # Remember which open items belong to this turn, including those opened before a retry.
+    open_items = set()
     while True:
         method, params = await rpc.event()
         if method == "usage/changed":
@@ -2705,8 +2837,28 @@ async def muse_turn(rpc, turn, tid, *, steer=True):
             continue
         if params.get("sessionId") != sid:
             continue
-        if method == "session/tokenUsage" and params.get("turnId") == tid:
+        if method == "turn/retryScheduled" and params.get("turnId") == tid:
+            # errorKind is opaque. A later retry replaces the entire observation, even without a status.
+            last_retry = {"errorKind": params.get("errorKind"), "httpStatus": params.get("httpStatus")}
+        # A successful model step ends the retry sequence. A later failure can have a different cause.
+        elif method == "session/tokenUsage" and params.get("turnId") == tid:
+            last_retry = None
             muse_usage(turn, params)
+        elif method in ("item/started", "item/completed"):
+            item = params.get("item")
+            if isinstance(item, dict) and item.get("turnId") == tid:
+                last_retry = None
+                item_id = item.get("itemId")
+                if isinstance(item_id, str):
+                    if method == "item/started":
+                        open_items.add(item_id)
+                    else:
+                        open_items.discard(item_id)
+        elif method == "item/delta":
+            item_id = params.get("itemId")
+            if (params.get("turnId") == tid or
+                    ("turnId" not in params and isinstance(item_id, str) and item_id in open_items)):
+                last_retry = None
         turn.child_agents(agents.update(method, params))
         await muse_recovered(rpc, sid, method, params, host_ended(turn))
         await muse_slots(rpc, turn, method, params, tid)
@@ -2719,8 +2871,19 @@ async def muse_turn(rpc, turn, tid, *, steer=True):
             if params["terminal"] == "failed" and turn_quota("muse", params.get("error")):
                 raise usage_limit(quota_reset("muse", params.get("error")))
             if params["terminal"] != "completed":
+                error = params.get("error")
+                if (params["terminal"] == "failed" and isinstance(error, dict)
+                        and error.get("kind") == "modelError" and last_retry is not None
+                        and last_retry["httpStatus"] in THROTTLE_STATUSES):
+                    raise rate_limit("muse")
                 raise Failure("Muse did not complete the turn.")
             return
+
+
+def muse_input(turn, said):
+    """MSP TurnInputPart for both turn/start and turn/steer (Muse 1.4.25, `muse schema generate-json-schema`)."""
+    body, images = with_images(turn, True, prompt=said)
+    return [text(body)] + [muse_image(kind, data) for _, kind, data in images]
 
 
 def muse_image(kind, data):
@@ -2741,14 +2904,11 @@ async def muse_prompt(rpc, turn):
         await muse_turn(rpc, turn, own, steer=turn.wake)
     if turn.wake:
         return
-    prompt, images = with_images(turn, True)
-    # Muse 1.4.25's MSP TurnInputPart takes an image part: its media type, base64 bytes, and pixel width and height
-    # together (`muse schema generate-json-schema`).
     opts = {
         "sessionId": sid,
         "commandId": uuid7(),
         "input": ([text(turn.instructions + "\n\n")] if take_instructions(turn) else [])
-        + [text(prompt)] + [muse_image(kind, data) for _, kind, data in images],
+        + muse_input(turn, turn.prompt),
         "displayText": turn.prompt,
     }
     if turn.model and turn.model != turn.session_model:
@@ -2805,23 +2965,28 @@ async def grok_idle(rpc, turn):
     """The host between turns while sub-agents outlive the last one (driver.Turn.idle), as muse_idle: Grok reports
     each one's end (subagent_finished, its output the result) and then begins a turn of its own to give the AI the
     results, a queue/changed naming the prompt it runs (fixtures/grok-1.0.88-subagent-after-turn.json); that is left
-    for the nexus turn that takes it (acp_prompt)."""
-    sid, update = turn.sid, acp_update(turn)
-    done = {}
+    for the nexus turn that takes it (acp_prompt).
+
+    Never calls acp_update(turn) here: no turn is open between turns, so a late or child session/update
+    agent_message_chunk must never emit `text` or `text-end` for the previous turn (Johnny, 2026-12-14: turn 1578
+    protocol violation ended the driver and killed running sub-agents)."""
+    sid, agents = turn.sid, turn.agents
     while True:
         method, params = await rpc.event()
-        update(method, params)
-        u = params.get("update") if isinstance(params.get("update"), dict) else {}
-        if (method == "_x.ai/session_notification" and params.get("sessionId") == sid
-                and u.get("sessionUpdate") == "subagent_finished"):
-            result = u.get("output") or u.get("error") or u.get("status") or "no result text"
-            done[u.get("subagent_id")] = f"{u.get('subagent_id') or 'sub-agent'}: {result}"
+        if agents:
+            turn.child_agents(agents.update(method, params, idle=True))
+        if method == "_x.ai/models/update":
+            grok_models(turn, params, prefer_current=True)
+        if params.get("sessionId") == sid:
+            report = grok_goal(method, params)
+            if report:
+                turn.goal(report["state"], report.get("text", ""))
         running = params.get("runningPromptId")
         if (method == "_x.ai/queue/changed" and params.get("sessionId") == sid and isinstance(running, str)
                 and running):
             rpc.events.appendleft((method, params))
             turn.adopt = running
-            return woke(list(done.values()))
+            return agents.take_wake() if agents else woke([])
 
 
 def sentence_cut(text, limit):
@@ -2837,13 +3002,17 @@ def sentence_cut(text, limit):
     return text[:space].rstrip() if space > 0 and text[:space].strip() else text[:limit]
 
 
-def woke(results):
-    """The prompt of a wake as the session shows it: each finished sub-agent and the start of its result, cut at a
-    sentence's end, the whole line within 400 characters (sentence_cut)."""
-    lines = [r if len(r) <= 400 else sentence_cut(r, 398) + " …" for r in results[:16]]
-    head = (f"{len(results)} sub-agent{'s' if len(results) != 1 else ''} finished" if results
-            else "Sub-agents finished")
-    return head + (":\n" + "\n".join(f"- {line}" for line in lines) if lines else ".")
+def woke(results, *, count=None):
+    """The wake summary the session shows, counting even results beyond the display limit."""
+    if count is None:
+        count = len(results)
+    if not count:
+        return WAKE["empty"]
+    noun = WAKE["agents"]["one" if count == 1 else "many"]
+    limit = WAKE["maxChars"]
+    lines = [r if len(r) <= limit else sentence_cut(r, limit - 2) + " …" for r in results[:WAKE["maxLines"]]]
+    return (f"{count} {noun}" + WAKE["finished"] + WAKE["intro"]
+            + "\n".join(WAKE["bullet"] + line for line in lines))
 
 
 # What a parked host (driver.PARKS) sends that is work of its own: a session's text, thought, plan or tool, or a
