@@ -1,0 +1,8 @@
+case	lane_width	span_left	span_right	span_measured	clock_advance	margin_left_in	margin_right_in	margin_left	margin_right	clock_width	lane_after
+roomy	1000	0	96	1	150	16	22.4	16	22.4	150	811.6
+narrow_390	390	832	928	1	150	16	22.4	16	22.4	150	201.6
+narrow_fits_tight	250	0	96	1	150	16	22.4	16	22.4	115.6	96
+pill_eats_date	160	0	140	1	150	16	22.4	0	20	0	140
+pill_wider_lane	100	0	140	1	150	16	22.4	0	0	0	100
+right_margin_only	110	0	96	1	150	16	22.4	0	14	0	96
+unmeasured	200	0	140	0	150	16	22.4	16	22.4	150	11.6
