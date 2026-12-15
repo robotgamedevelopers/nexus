@@ -69,6 +69,11 @@ struct Settings {
     bool build = true, nodeModules = true, cache = true, temp = true, tlc = true, spill = true, jobs = true;
     bool clones = false;                        // false: clones are listed only (the default)
     std::vector<std::string> roots;             // managed: the AIs' work roots and directories, and `roots`
+    // The roots no AI can write (policy housekeeping.host_roots, each also a root): the only places housekeeping runs
+    // git, to judge a clone clean and pushed. A clone anywhere else is one an AI may write, and git run in it as this
+    // user would run what the AI planted in its .git (a filter, fsmonitor, a hook); such a clone is kept, never
+    // removed, and the log says why. None by default.
+    std::vector<std::string> hostRoots;
     std::vector<std::string> temps;             // the temporary directories: only nexus's own entries in them
     std::vector<std::string> tempPrefixes = {"nx-work-", "nexus-bus-", "nexus-discovery-", "nexus-module."};
     std::string jobsDir;                        // ~/.nexus-jobs
@@ -113,6 +118,10 @@ struct Facts {
     bool busy = false;            // a process works in it (its working directory is it or inside it), or a live session
     bool clean = false;           // a clone: nothing uncommitted, nothing stashed ...
     bool pushed = false;          // ... and every commit of its branches and HEAD is on a remote branch
+    // A clone in which housekeeping runs no git, and why: it is not under a host root (Run), or its .git is not
+    // provably this user's alone (the Fs: a link, a gitfile, an entry another user owns or that group or others may
+    // write). Such a clone is kept whatever else holds: clean and pushed are never known for it.
+    std::string gitRefused;
     std::string resolved;         // the path as the file system resolves it
     bool operator==(const Facts&) const = default;
 };
@@ -123,7 +132,8 @@ public:
     // The names of the directories in `dir`, links left out; none when it cannot be read.
     virtual std::vector<std::string> dirs(const std::string& dir) = 0;
     // The facts of `path`: always its markers and whether it is busy; with `deep`, the tree's newest time and size;
-    // with `git`, a clone's clean and pushed.
+    // with `git`, a clone's clean and pushed, or gitRefused when its .git is not provably this user's alone (then no
+    // git runs). Run asks for `git` only for a clone under a host root.
     virtual Facts facts(const std::string& path, bool deep, bool git) = 0;
     // Set `path` aside in its own directory (one rename, so nothing can start in it after the last check), as `aside`.
     virtual bool setAside(const std::string& path, const std::string& aside, std::string* why) = 0;
@@ -158,6 +168,21 @@ struct Judgement {
 };
 Judgement judge(Kind kind, const Facts& facts, const Settings& settings, std::int64_t now, bool managed);
 
+// Whether housekeeping may run git in a clone at `path`: it is under one of the settings' host roots.
+bool hostOnly(const std::string& path, const Settings& settings);
+// Host roots are refused at load (the policy's answer, fromPolicy, and the run's --host-root, parseArgs) until the
+// guards they need are in: the .git walk covering include.path, includeIf and .git/commondir; signatures never shown
+// (log.showSignature, gpg.program); and each host root checked against the AIs' directories and the temporary
+// directories on resolved, case-folded paths. A non-empty host_roots then turns housekeeping off, saying so.
+inline constexpr std::string_view kHostRootsRefused =
+    "housekeeping's host_roots is refused by this build: git in a host root waits for the .git walk to cover "
+    "include.path, includeIf and .git/commondir, for signatures never to be shown, and for host roots to be checked "
+    "against the AI and temporary directories on resolved, case-folded paths; leave host_roots empty";
+
+// Why a clone outside every host root is kept (Facts::gitRefused).
+inline constexpr std::string_view kNotHostRoot =
+    "it is not under a host root (housekeeping.host_roots), so an AI may write it";
+
 // Whether `path` is somewhere housekeeping may act: strictly inside a root, a temporary directory or the jobs
 // directory, and inside none of the settings' keep list.
 bool managed(const std::string& path, const Settings& settings);
@@ -175,7 +200,8 @@ public:
     const std::string& reason() const { return reason_; }
     // What the scan listed and has not judged yet, in the order they will be.
     const std::vector<std::string>& pending() const;
-    // Every line so far, and the last step's (empty for the scan and the end).
+    // Every line so far, and the last step's (empty for the scan and the end). The scan adds a `kept` line for each
+    // clone it runs no git in (Facts::gitRefused), so the log says why; last() never names those.
     const std::vector<Line>& lines() const { return lines_; }
     std::optional<Line> last() const { return last_; }
     // A summary of the run in a few lines: what went, what would, what is listed, what was kept, and the bytes.
@@ -190,6 +216,7 @@ private:
     void scan();
     void walk(const std::string& dir, const std::string& name, int depth, bool inTemp, bool inJobs);
     void claim();
+    Facts cloneFacts(const Candidate& c);
 
     Fs& fs_;
     Settings settings_;

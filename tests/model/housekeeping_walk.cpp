@@ -172,6 +172,7 @@ int main(int argc, char** argv) {
     Settings settings;
     settings.home = "/h";
     settings.roots = {"/w"};
+    settings.hostRoots = {"/w"};   // the walk's clone g is the host's: its clean and pushed come from git
     if (fault == Fault::Outside) settings.roots.push_back("/out");
     settings.temps = {"/t"};
     settings.quietSeconds = settings.cloneQuietSeconds = kQuiet;

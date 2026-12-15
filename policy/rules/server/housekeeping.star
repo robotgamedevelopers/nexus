@@ -5,7 +5,9 @@ The owner, 2026-12-01: "No AI should ever need to do that manually....", "both l
 The answer is the run's settings. The roots are the directories the process wall lets the AIs write (config
 process_wall.work_roots, and each AI's own directory on this machine) and config housekeeping.roots; in them, only
 what can be made again (build output, node_modules, caches past their size, TLC states, the drivers' spilled tool answers, nexus's own temporary
-directories, ssh jobs whose exit came home) goes, and whole clones are listed only. The server drops any root that is
+directories, ssh jobs whose exit came home) goes, and whole clones are listed only, and only those under host_roots
+(roots no AI writes): housekeeping runs git in no other clone, since git there would run what an AI planted in its .git
+as the person; such a clone is kept and the log says why. The server drops any root that is
 the root, the home directory or above it, or in ~/.nexus, ~/.ssh, ~/.config, ~/Library or a person's own folders
 (housekeeping.cpp kPersonal), whatever this returns
 (src/server/housekeeping.cpp rootFloor).
@@ -53,8 +55,17 @@ def _unique(paths):
             out.append(path)
     return out
 
+def _within(path, root):
+    return path == root or path.startswith(root + "/")
+
+def _overlaps(path, roots):
+    for root in roots:
+        if _within(path, root) or _within(root, path):
+            return True
+    return False
+
 def housekeeping(context, config):
-    """context: home, ai_dirs, temp. config: housekeeping.*, process_wall.work_roots."""
+    """context: home, ai_dirs, temp. config: housekeeping.* (host_roots too), process_wall.work_roots."""
     home = context["home"]
     settings = config.get("housekeeping", {})
     out = {}
@@ -65,7 +76,12 @@ def housekeeping(context, config):
     out["remove"] = remove
     work = [_expand(root, home) for root in config.get("process_wall", {}).get("work_roots", ["~/NexusWorkspaces"])]
     extra = [_expand(root, home) for root in settings.get("roots", [])]
-    out["roots"] = _unique(work + context.get("ai_dirs", []) + extra)
+    ai = work + context.get("ai_dirs", [])
+    # Host roots: where housekeeping may run git to judge a clone, so never a place an AI can write. Any that is,
+    # holds or sits in an AI's work root or directory is dropped; every clone outside them is kept, never removed.
+    hosts = [_expand(root, home) for root in settings.get("host_roots", [])]
+    out["host_roots"] = _unique([root for root in hosts if not _overlaps(root, ai)])
+    out["roots"] = _unique(ai + extra + out["host_roots"])
     out["temps"] = _unique(context.get("temp", []))
     out["jobs"] = home + "/.nexus-jobs"
     out["keep"] = _unique([_expand(path, home) for path in settings.get("keep", [])])

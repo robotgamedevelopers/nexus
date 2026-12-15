@@ -34,10 +34,15 @@ public:
             if (parent(p) == dir) out.push_back(p.substr(dir.size() + 1));
         return out;
     }
-    Facts facts(const std::string& path, bool, bool) override {
+    // As the real Fs: a clone's clean and pushed are known only when git is asked for (and the clone is not refused).
+    Facts facts(const std::string& path, bool, bool git) override {
         ++looks;
         const auto it = nodes.find(path);
-        return it == nodes.end() ? Facts{} : it->second;
+        if (it == nodes.end()) return Facts{};
+        Facts f = it->second;
+        if (git && f.git) gitAsked.push_back(path);
+        if (!git || !f.gitRefused.empty()) f.clean = f.pushed = false;
+        return f;
     }
     bool setAside(const std::string& path, const std::string& aside, std::string* why) override {
         if (failAside) {
@@ -73,7 +78,7 @@ public:
     }
 
     std::map<std::string, Facts> nodes;
-    std::vector<std::string> asides, erased;
+    std::vector<std::string> asides, erased, gitAsked;
     bool failAside = false;
     int looks = 0;
 };
