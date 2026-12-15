@@ -1,0 +1,11 @@
+# PORTS row 29 (PR #968): a click on a system notification about one of an AI's sessions shows that session.
+# Window: tabs ada (showing A1) and bo (showing B1); ada has a second session A2. The person is on bo's tab when A2
+# asks a question ("Which branch?"), so a notification posts for A2.
+# Columns: the click's session; whether the click lands (showSession's return); the active tab after; the session
+# ada's tab shows after; the View the window reports after its next attention step ("-": none asserted).
+# Source: main 01058c7a src/frame_host.cpp:2538-2556 (FrameHost::showSession; the pass at 2547-2554, Mirror::show via switchSession);
+# tests/window/test_frame_host.cpp:1402-1454 (notificationClickShowsItsSession); docs/ui-configuration.md (clicking it
+# shows nexus on that AI's tab, showing the session the notice is about); AGENTS.md "AI tabs".
+case	posted_for	click	lands	active_tab	ada_tab_shows	view
+click-other-session	A2	A2	yes	ada	A2	A2
+click-unknown-session	A2	S99	no	-	-	-
