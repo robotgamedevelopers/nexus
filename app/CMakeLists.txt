@@ -206,6 +206,9 @@ if(NEXUS_UNIFIED_ENGINE)
         nexus_core_sign_program(nexus-engine)
 
         add_executable(nexus_unified_client_app MACOSX_BUNDLE engine/macos_client_main.mm)
+        set(unified_icon "${CMAKE_CURRENT_SOURCE_DIR}/../core/cmake/nexus.icns")
+        set_source_files_properties("${unified_icon}" PROPERTIES MACOSX_PACKAGE_LOCATION "Resources")
+        target_sources(nexus_unified_client_app PRIVATE "${unified_icon}")
         target_link_libraries(nexus_unified_client_app PRIVATE
             nexus_app_engine
             "-framework AppKit"

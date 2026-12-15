@@ -6,6 +6,8 @@
     <string>en</string>
     <key>CFBundleExecutable</key>
     <string>Nexus</string>
+    <key>CFBundleIconFile</key>
+    <string>nexus</string>
     <key>CFBundleIdentifier</key>
     <string>com.mas-bandwidth.nexus.v2</string>
     <key>CFBundleInfoDictionaryVersion</key>
