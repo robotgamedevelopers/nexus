@@ -39,7 +39,7 @@ GROK_TOOLS_LINE = ("\nFind nexus_project tools with search_tool. Only use_tool w
                    " Board actions use nexus_project__nexus_bus_status. A refused call can cancel all children."
                    " Tell workers too. Direct children need subagent_type nexus-worker (depth 1)."
                    " For parallel independent work call nexus_project__nexus_child_batch once with action submit,"
-                   " tasks and the requested limit. Check status before refilling.")
+                   " tasks and the requested limit. Batches refill automatically. Background children can outlive your reply.")
 ANTIGRAVITY_WORKER_LINE = ("\nYou can start sub-agents with invoke_subagent, TypeName nexus-worker: each has"
                            " your nexus tools and no others.")
 NATIVE_BUS_LINE = "\nUse nexus_bus_send to contact another configured nexus AI."
@@ -295,6 +295,8 @@ class Rpc:
                     from .project_tools import permission
                     outcome = permission(msg.get("params", {}), self.project_session, self.project_methods)
                     reply = {"result": {"outcome": outcome}}
+                    if self.refusals is not None:
+                        self.refusals.clear()  # Only the latest tool decision can explain a cancellation.
                     if said := refused_line(msg.get("params", {}), outcome):
                         print(said, file=sys.stderr, flush=True)
                         name, child = refusal(msg.get("params", {}), outcome)

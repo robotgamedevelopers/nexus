@@ -519,6 +519,8 @@ for line in sys.stdin:
                 answer = json.loads(sys.stdin.readline())
                 with open(home / "permission-answers.jsonl", "a") as f:
                     f.write(json.dumps(answer) + "\n")
+            for notification in fault.get("after_permission", []):
+                event(notification["method"], **notification["params"])
             # The harness dies in the prompt, with no result.
             if "exit" in fault:
                 os._exit(fault["exit"])

@@ -1677,6 +1677,19 @@ class Protocol(unittest.TestCase):
 
         cancelled = {"result": {"stopReason": "cancelled"}}
         board = "nexus_project__nexus_board"
+        # If the parent kept working, its eventual cancellation has no known
+        # connection to the earlier refusal. Do not convert it into success.
+        for update in ({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "continued"}},
+                       {"sessionUpdate": "tool_call", "toolCallId": "new-call", "title": "later work"}):
+            with self.subTest(activity=update["sessionUpdate"]), self.driver("grok") as (p, home):
+                (home / "prompt-errors.json").write_text(json.dumps({
+                    "permissions": [ask(board)], "response": cancelled,
+                    "after_permission": [{"method": "session/update", "params": {
+                        "sessionId": "provider-session", "update": update}}]}))
+                events = self.reply(p, 1)
+                self.assertEqual(events[-1]["outcome"], "error", events)
+                self.assertEqual(events[-2]["cause"], "The ACP harness ended the turn before completion.")
+
         # Exercise the native ACP path, independent of nexus_child_batch. The same
         # host must still be reading all 64 child results after the prompt ends.
         def child_event(kind, number):
