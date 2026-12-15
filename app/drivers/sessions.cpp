@@ -544,7 +544,13 @@ Status DriverSessionManager::recover_from_store(
             }
         }
 
-        bool mutated = false;
+        // Older servers could durably queue an empty user submission. Drop it on recovery so it
+        // cannot become an invisible turn ahead of valid queued work.
+        const auto empty_prompts = std::remove_if(s.queue.begin(), s.queue.end(), [](const auto& prompt) {
+            return !prompt.is_peer && !prompt.is_wake && prompt.text.empty();
+        });
+        bool mutated = empty_prompts != s.queue.end();
+        s.queue.erase(empty_prompts, s.queue.end());
         // EndedWork / cut-turn recovery: an un-adopted driver started before crash with no observed exit MUST emit
         // an explicit RETURNED notice and never silently drop unconfirmed notices!
         if (!adopted_proc && (s.durable_live || s.open_turn != 0)) {
@@ -1143,6 +1149,7 @@ Status DriverSessionManager::drain_queue_internal(Runtime& rt, std::uint64_t now
 
 Status DriverSessionManager::submit_prompt(const std::string& session_id, std::string prompt,
                                            std::uint64_t* turn_out, bool is_peer, std::uint64_t now_ms) {
+    if (!is_peer && prompt.empty()) return Status::refused("prompt is empty");
     if (now_ms > 0) last_now_ms_ = now_ms;
     const std::uint64_t effective_now = (now_ms > 0) ? now_ms : last_now_ms_;
     auto it = sessions_.find(session_id);

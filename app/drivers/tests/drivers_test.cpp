@@ -3283,6 +3283,98 @@ void test_v1_0_38_to_42_ports_and_slice2_inline_fixes() {
     std::printf("  PASS test_v1_0_38_to_42_ports_and_slice2_inline_fixes\n");
 }
 
+void test_empty_user_submit_never_opens_or_queues_a_turn() {
+    st::MemFs mem;
+    std::unique_ptr<st::Store> store;
+    CHECK(st::Store::open(mem, "empty-submit", st::OpenOptions{}, store).is_ok());
+    MockProcessHost host;
+    std::vector<proto::Send> sent;
+    host.set_reply_handler([&](std::string_view line) -> std::vector<std::string> {
+        proto::ServerMessage message;
+        CHECK(proto::decode_server_message(line, message).is_ok());
+        const auto* send = std::get_if<proto::Send>(&message);
+        CHECK(send != nullptr);
+        if (send) sent.push_back(*send);
+        return {};
+    });
+    std::unique_ptr<DriverSessionManager> mgr;
+    CHECK(open_test_mgr(*store, host, "g-empty", "/srv", mgr).is_ok());
+    SessionConfig cfg;
+    cfg.session_id = "s-empty";
+    cfg.ai_name = "fixture";
+    cfg.harness = Harness::Mock;
+    cfg.binary = "/bin/mock";
+    CHECK(mgr->create_or_update_session(cfg).is_ok());
+
+    const std::string kind(DriverSessionManager::kSessionKind);
+    const auto original = store->get(kind, cfg.session_id);
+    CHECK(original.has_value());
+    std::uint64_t turn = 99;
+    CHECK(mgr->submit_prompt(cfg.session_id, "", &turn).code() == st::Status::Code::Refused);
+    CHECK(turn == 99);
+    CHECK(sent.empty());
+    const auto* snap = mgr->session(cfg.session_id);
+    CHECK(!snap->driver_alive && snap->open_turn == 0 && snap->next_turn == 1);
+    CHECK(snap->queue.empty() && snap->transcript.empty());
+    CHECK(store->get(kind, cfg.session_id)->value == original->value);
+
+    CHECK(mgr->submit_prompt(cfg.session_id, "first", &turn).is_ok());
+    CHECK(turn == 1 && sent.size() == 1);
+    const auto active = store->get(kind, cfg.session_id);
+    CHECK(mgr->submit_prompt(cfg.session_id, "", &turn).code() == st::Status::Code::Refused);
+    CHECK(turn == 1 && sent.size() == 1 && snap->queue.empty());
+    CHECK(store->get(kind, cfg.session_id)->value == active->value);
+
+    // Attachment publication prepends a relative incoming path even when there is no typed text.
+    const std::string attachment = "incoming/0123456789abcdef01234567/file.txt\n";
+    CHECK(mgr->submit_prompt(cfg.session_id, attachment, &turn).is_ok());
+    CHECK(turn == 0 && snap->queue.size() == 1);
+    host.enqueue_stdout_all(proto::encode_driver_message(proto::Done{1, proto::Outcome::Ok, {}, {}}));
+    CHECK(mgr->poll_session(cfg.session_id, 0, 1000).is_ok());
+    CHECK(sent.size() == 2 && sent.back().prompt == attachment && snap->open_turn == 2);
+
+    host.enqueue_stdout_all(proto::encode_driver_message(proto::Done{2, proto::Outcome::Ok, {}, {}}));
+    CHECK(mgr->poll_session(cfg.session_id, 0, 1100).is_ok());
+    CHECK(mgr->send_automated_wake(cfg.session_id, "", 1200, &turn).is_ok());
+    CHECK(turn == 3 && sent.size() == 3 && sent.back().wake && sent.back().prompt.empty());
+    CHECK(snap->transcript.size() == 2);
+
+    host.enqueue_stdout_all(proto::encode_driver_message(proto::Done{3, proto::Outcome::Ok, {}, {}}));
+    CHECK(mgr->poll_session(cfg.session_id, 0, 1300).is_ok());
+    // The bus wake sink delivers through submit_prompt with peer origin.
+    CHECK(mgr->submit_prompt(cfg.session_id, "", &turn, /*is_peer=*/true).is_ok());
+    CHECK(turn == 4 && sent.size() == 4 && sent.back().peer && sent.back().prompt.empty());
+}
+
+void test_empty_user_queue_entry_is_removed_on_recovery() {
+    st::MemFs mem;
+    std::unique_ptr<st::Store> store;
+    CHECK(st::Store::open(mem, "empty-submit-recovery", st::OpenOptions{}, store).is_ok());
+    const std::string kind(DriverSessionManager::kSessionKind);
+    const std::string raw = R"({"session_id":"saved","ai_name":"fixture","harness":"mock","binary":"/bin/mock",
+        "queue":[{"text":"","is_peer":false,"is_wake":false},
+                 {"text":"first real prompt","is_peer":false,"is_wake":false},
+                 {"text":"","is_peer":true,"is_wake":true}]})";
+    CHECK(store->transact([&](st::Transaction& tx) {
+        return tx.put(kind, "saved", st::Bytes(raw.begin(), raw.end()), st::SchemaVersion{1, 0, 1});
+    }).is_ok());
+    MockProcessHost host;
+    for (int reopen = 0; reopen < 2; ++reopen) {
+        std::unique_ptr<DriverSessionManager> mgr;
+        CHECK(open_test_mgr(*store, host, "g-empty", "/srv", mgr).is_ok());
+        const auto* snap = mgr->session("saved");
+        CHECK(snap != nullptr && snap->queue.size() == 2);
+        CHECK(snap->queue.front().text == "first real prompt");
+        CHECK(snap->queue.back().is_wake && snap->queue.back().text.empty());
+        CHECK(snap->transcript.empty());
+        const auto saved = store->get(kind, "saved");
+        CHECK(saved.has_value());
+        JsonValue record;
+        CHECK(parse_json(std::string(saved->value.begin(), saved->value.end()), record).is_ok());
+        CHECK(record.get("queue")->as_array()->size() == 2);
+    }
+}
+
 void test_v1_0_44_max_subagents_child_models_and_swap_credits() {
     // 1. d25197c2: raise default per-session max_subagents from 32 to 1024, clamping Muse to 64 slots.
     {
@@ -6388,6 +6480,8 @@ int main(int argc, char** argv) {
         test_r250_antigravity_back_to_back_steer_fifo_no_midflight_cancel();
         test_r251_antigravity_agents_manage_subagents_kill_and_kill_all();
         test_zero_alloc_steady_state_line_scanner_and_adversarial();
+        test_empty_user_submit_never_opens_or_queues_a_turn();
+        test_empty_user_queue_entry_is_removed_on_recovery();
         test_v1_0_38_to_42_ports_and_slice2_inline_fixes();
         test_v1_0_44_max_subagents_child_models_and_swap_credits();
         test_h2_person_prompt_wakes_down_driver_and_respects_holds();
