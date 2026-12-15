@@ -43,6 +43,7 @@ import { decide, type Resolve } from './egress.js';
 import { laterWorkRefusal } from './later-work.js';
 import { rootToolRefusal } from './roots.js';
 import { kSandboxBinVariable } from './tools.js';
+import { kWallFloor } from './wall-floor.js';
 
 /**
  * Where people keep their files, by platform: the folders a limited AI's shell may not read (with HOME, wherever
@@ -278,6 +279,46 @@ export function novaReserveDir(lstat: (p: string) => { isDirectory(): boolean; i
     } catch {
         return undefined;
     }
+}
+
+/**
+ * Why an AI's configured directory (ais.json writable_dirs or readable_dirs, --write-dir or --read-dir) is not granted,
+ * or undefined: the launcher checked its name (policy/ai_identity.py directory_refusal), and the driver checks again on
+ * the same rules before it grants one. Its own real path (realpath(3), which on macOS gives each component's case on
+ * disk), so no link in it makes the wall grant the link's target; off the floor (kWallFloor, policy/wall_floor.txt);
+ * strictly inside no directory an AI writes (NEXUS_AI_WRITERS, the list the server and the launcher hand on), whose
+ * writer could put a link in its place. On macOS, whose file systems ignore case by default, compared in one case.
+ */
+export function configuredDirRefusal(dir: string, home: string, env: Readonly<Record<string, string | undefined>>,
+    realpath: (p: string) => string = realpathSync.native, platform: string = process.platform): string | undefined {
+    const fold = (p: string): string => (platform === 'darwin' ? p.toLowerCase() : p);
+    const under = (p: string, r: string): boolean => fold(p) === fold(r) || r === '/' || fold(p).startsWith(`${fold(r)}/`);
+    const named = dir.replace(/\/+$/, '') || '/';
+    let real: string;
+    try {
+        real = realpath(named);
+    } catch {
+        return 'is not an existing directory';
+    }
+    if (real !== named) {
+        return `is not its own real path (it is ${real}): name the directory itself, with no link in it, in ais.json`;
+    }
+    const homes = new Set([home.replace(/\/+$/, '')]);
+    try { homes.add(realpath(home)); } catch { /* not there: as given */ }
+    for (const h of homes) {
+        if (under(h, real)) return 'is the home directory or holds it';
+        for (const store of kWallFloor) {
+            if (under(real, `${h}/${store}`) || under(`${h}/${store}`, real)) {
+                return `is, holds or is inside ~/${store}, which no AI's wall reaches`;
+            }
+        }
+    }
+    for (const w of (env['NEXUS_AI_WRITERS'] ?? '').split(':').filter((p) => isAbsolute(p) && p !== '/')) {
+        if (fold(w) !== fold(real) && under(real, w)) {
+            return `is inside ${w}, a directory an AI writes, which could put a link in its place`;
+        }
+    }
+    return undefined;
 }
 
 /** The descriptor Claude reads the token from. */
@@ -1052,7 +1093,7 @@ export function hasWildcard(path: string): boolean {
  */
 export function wallOptions(account: Account, home: string, cwd: string, stderr: (data: string) => void,
     egressPort: number, env: Readonly<Record<string, string | undefined>>,
-    layers: { hook: boolean } = { hook: true }, limited = false, keepsOut: readonly string[] = [], writeDirs: readonly string[] = [],
+    layers: { hook: boolean; projectSettings?: boolean } = { hook: true }, limited = false, keepsOut: readonly string[] = [], writeDirs: readonly string[] = [],
     readDirs: readonly string[] = [], memoryDir?: string, claudePath?: string): WallOptions {
     // Claude's sandbox reads its paths as patterns: a wildcard character in one would grant or deny other places than it
     // names, so a home, directory or keep-out holding one refuses the start, as a configured directory does.
@@ -1062,6 +1103,8 @@ export function wallOptions(account: Account, home: string, cwd: string, stderr:
     [home, cwd, ...keepsOut, ...(memoryDir === undefined ? [] : [memoryDir])].forEach(refuseWildcard);
     const programs = programsOf(home, process.execPath, kDriverDir, env, claudePath);
     const wall = wallOf(home, cwd, account.configDir, realpathSync, programs, env);
+    // Protect the parent as well as its files, including when it did not exist at the startup check.
+    if (layers.projectSettings) wall.config.push(...bothForms(cwd).map(dir => dir + '/.claude'));
     const writable = [...new Set([home, cwd, tmpdir(), '/tmp', '/private/tmp', '/var/folders',
         ...(memoryDir === undefined ? [] : [memoryDir])])];
     // An AI that is not limited is held to the process wall the server names (processWallDirs, docs/policy.md "The
@@ -1122,6 +1165,15 @@ export function wallOptions(account: Account, home: string, cwd: string, stderr:
     }
     if (limit && wide) {
         widenToWall(limit, wide, [...wall.secrets, ...wall.config, ...keepsOut]);
+    }
+    // A configured directory is granted only as its own real path: the server checked its name, and a link put in its
+    // place since (by whoever writes its parent) would make the wall grant the link's target (~/.ssh, the person's
+    // own files, another AI's directory). Refused, never resolved to what it names.
+    for (const dir of [...writeDirs, ...readDirs]) {
+        const refused = configuredDirRefusal(dir, home, env);
+        if (refused !== undefined) {
+            throw new Error(`Configured directory ${dir} ${refused}`);
+        }
     }
     const directories = [...new Set(writeDirs.map(dir => realpathSync(dir)))];
     // Keep Claude state scoped to this AI's own project state (never the whole shared account.configDir, which holds
