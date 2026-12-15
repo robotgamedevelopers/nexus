@@ -4,10 +4,12 @@
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use starlark::environment::{FrozenModule, Globals, Module};
+use std::sync::OnceLock;
+use starlark::environment::{FrozenModule, Globals, GlobalsBuilder, Module};
 use starlark::eval::{Evaluator, ReturnFileLoader};
+use starlark::starlark_module;
 use starlark::syntax::{AstModule, Dialect};
-use starlark::values::FrozenHeapName;
+use starlark::values::{FrozenHeapName, Value as StarValue};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::{CStr, CString, c_char};
 use std::io::{Read, Write};
@@ -124,6 +126,99 @@ pub fn read(path: &Path) -> Result<Vec<u8>> {
     Ok(data)
 }
 
+const MAX_VALUE_DEPTH: usize = 64;
+const MAX_VALUE_NODES: usize = 65_536;
+const MAX_VALUE_BYTES: usize = 256 * 1024;
+
+/// Iterative (zero-recursion) depth, node-count, and string-byte budget check protecting
+/// `serde_json::to_writer`, `str()`, and `repr()` from stack overflow on deeply nested lists
+/// and OOM/CPU hang on exponential DAGs ("billion laughs") or aliased-string amplification.
+fn check_value_budget<'v>(
+    root: StarValue<'v>,
+    heap: Option<starlark::values::Heap<'v>>,
+    ctx: &str,
+) -> Result<()> {
+    let mut stack: Vec<(StarValue<'v>, usize)> = vec![(root, 0)];
+    let mut nodes_left = MAX_VALUE_NODES;
+    let mut bytes_left = MAX_VALUE_BYTES;
+    while let Some((val, depth)) = stack.pop() {
+        ensure!(depth <= MAX_VALUE_DEPTH, "{ctx}: maximum nesting depth ({MAX_VALUE_DEPTH}) exceeded");
+        ensure!(nodes_left > 0, "{ctx}: value exceeds maximum serialized node budget ({MAX_VALUE_NODES})");
+        nodes_left -= 1;
+        if let Some(st) = val.unpack_str() {
+            ensure!(st.len() <= bytes_left, "{ctx}: value exceeds maximum serialized byte budget ({MAX_VALUE_BYTES})");
+            bytes_left -= st.len();
+            continue;
+        }
+        if let Some(list) = starlark::values::list::ListRef::from_value(val) {
+            for item in list.iter() {
+                stack.push((item, depth + 1));
+            }
+        } else if let Some(tuple) = starlark::values::tuple::TupleRef::from_value(val) {
+            for item in tuple.iter() {
+                stack.push((item, depth + 1));
+            }
+        } else if let Some(dict) = starlark::values::dict::DictRef::from_value(val) {
+            for (k, v) in dict.iter() {
+                stack.push((k, depth + 1));
+                stack.push((v, depth + 1));
+            }
+        } else if let Some(st) = starlark::values::structs::StructRef::from_value(val) {
+            for (k, v) in st.iter() {
+                ensure!(k.as_str().len() <= bytes_left, "{ctx}: value exceeds maximum serialized byte budget ({MAX_VALUE_BYTES})");
+                bytes_left -= k.as_str().len();
+                stack.push((v, depth + 1));
+            }
+        } else if let Some(rec) = starlark::values::record::Record::from_value(val) {
+            for (k, v) in rec.iter() {
+                ensure!(k.len() <= bytes_left, "{ctx}: value exceeds maximum serialized byte budget ({MAX_VALUE_BYTES})");
+                bytes_left -= k.len();
+                stack.push((v, depth + 1));
+            }
+        } else if let Some(h) = heap {
+            if val.get_type() == "set" {
+                if let Ok(iter) = val.iterate(h) {
+                    for item in iter {
+                        stack.push((item, depth + 1));
+                    }
+                }
+            } else if val.get_type() == "enum" {
+                if let Ok(Some(inner)) = val.get_attr("value", h) {
+                    stack.push((inner, depth + 1));
+                }
+            } else if val.get_type() == "namespace" {
+                for k in val.dir_attr() {
+                    if let Ok(Some(v)) = val.get_attr(&k, h) {
+                        stack.push((v, depth + 1));
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[starlark_module]
+fn register_safe_str_repr(globals: &mut GlobalsBuilder) {
+    fn str<'v>(#[starlark(require = pos)] a: StarValue<'v>, eval: &mut Evaluator<'v, '_, '_>) -> starlark::Result<String> {
+        if let Some(s) = a.unpack_str() {
+            return Ok(s.to_owned());
+        }
+        check_value_budget(a, Some(eval.heap()), "str").map_err(starlark::Error::new_other)?;
+        Ok(a.to_str())
+    }
+
+    fn repr<'v>(#[starlark(require = pos)] a: StarValue<'v>, eval: &mut Evaluator<'v, '_, '_>) -> starlark::Result<String> {
+        check_value_budget(a, Some(eval.heap()), "repr").map_err(starlark::Error::new_other)?;
+        Ok(a.to_repr())
+    }
+}
+
+fn policy_globals() -> &'static Globals {
+    static GLOBALS: OnceLock<Globals> = OnceLock::new();
+    GLOBALS.get_or_init(|| GlobalsBuilder::standard().with(register_safe_str_repr).build())
+}
+
 fn bounded(eval: &mut Evaluator) -> Result<()> {
     eval.set_max_tick_count(50_000)?;
     eval.set_max_heap_size(2 * 1024 * 1024)?;
@@ -171,7 +266,7 @@ fn compile(
             let mut eval = Evaluator::new(&module);
             bounded(&mut eval)?;
             eval.set_loader(&loader);
-            eval.eval_module(ast, &Globals::standard())
+            eval.eval_module(ast, policy_globals())
                 .map_err(|e| anyhow!("{e}"))?;
         }
         module
@@ -322,6 +417,7 @@ impl Program {
             let answer = eval
                 .eval_function(function, &args, &[])
                 .map_err(|e| anyhow!("{e}"))?;
+            check_value_budget(answer, Some(heap), "policy answer")?;
             let mut output = Vec::new();
             serde_json::to_writer(Limited(&mut output), &answer)?;
             Ok(String::from_utf8(output)?)
@@ -893,5 +989,62 @@ mod tests {
         assert!(reader.read(with_layer.clone(), compile(&mut calls)).unwrap().is_some());
         assert!(reader.read(with_layer, compile(&mut calls)).unwrap().is_none());
         assert_eq!(calls, 1);
+    }
+
+    #[test]
+    fn dos_deep_nesting_dag_and_str_amplification_rejected() {
+        let mut sources = BTreeMap::new();
+        sources.insert(
+            "server.star".to_owned(),
+            r#"
+def decide(event, context, config):
+    if event == "deep":
+        x = []
+        for _ in range(500):
+            x = [x]
+        return x
+    if event == "dag_return":
+        x = [1, 1]
+        for _ in range(30):
+            x = [x, x]
+        return x
+    if event == "dag_str":
+        x = [1, 1]
+        for _ in range(30):
+            x = [x, x]
+        return {"s": str(x)}
+    if event == "dag_repr":
+        x = [1, 1]
+        for _ in range(30):
+            x = [x, x]
+        return {"r": repr(x)}
+    if event == "deep_str":
+        x = []
+        for _ in range(500):
+            x = [x]
+        return {"s": str(x)}
+    return {"ok": True}
+"#
+            .to_owned(),
+        );
+        let bundle = Bundle {
+            version: 1,
+            side: "server".to_owned(),
+            sources,
+            config: json!({}),
+        };
+        let prog = Program::new(bundle, "server").expect("compile policy");
+        for ev in ["deep", "dag_return", "dag_str", "dag_repr", "deep_str"] {
+            let err = prog
+                .decide(ev, json!({}))
+                .expect_err(&format!("{ev} must be rejected"));
+            let msg = format!("{err}");
+            assert!(
+                msg.contains("depth") || msg.contains("budget"),
+                "{ev}: expected depth/budget error, got: {msg}"
+            );
+        }
+        let ok = prog.decide("ok", json!({})).expect("normal decide passes");
+        assert!(ok.contains("true"));
     }
 }
