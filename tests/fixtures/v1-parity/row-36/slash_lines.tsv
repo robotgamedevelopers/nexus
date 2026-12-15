@@ -1,0 +1,16 @@
+# v1 locked prompting table for "/" lines (PR #1023, window.star _nexus_command:239-241 and :1444 at 01058c7a).
+# A draft is a Nexus command when its first whitespace-separated word is /help or in prompt_commands (stock: the
+# _COMMANDS table, window.star:191-229). Any other text, "/" first or not, is a prompt and keeps every row of the table.
+# id	text	want_command	from
+S01	/usr/local is full	0	take_queue.cpp (645387427)
+S02	/frobnicate	0	take_queue.cpp (645387427)
+S03	  /tmp/x.log	0	take_queue.cpp (645387427)
+S04	/info	1	take_queue.cpp (645387427)
+S05	/model opus	1	take_queue.cpp (645387427)
+S06	/goal ship it	1	take_queue.cpp (645387427)
+S07	/usage	1	take_queue.cpp (645387427)
+S08	/help me	1	window.star _nexus_command:241 (01058c7a): first word /help
+S09	/Info	0	window.star _nexus_command:241 (01058c7a): names are matched exactly
+S10		0	window.star _nexus_command:241 (01058c7a): empty
+S11	   	0	window.star _nexus_command:241 (01058c7a): blank
+S12	hello /info	0	window.star _nexus_command:241 (01058c7a): the command must be the first word
