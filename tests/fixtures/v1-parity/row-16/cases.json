@@ -1,0 +1,945 @@
+{
+ "row": 16,
+ "v1": "1.0.21",
+ "prs": [
+  "#948",
+  "#951"
+ ],
+ "main": "01058c7a5",
+ "wall": "/opt/nexus/bin/nexus-sandbox",
+ "NEXUS_SANDBOX_BIN": "/opt/nexus/bin/sandbox",
+ "env_token": "{ENV}: one '--env NAME' pair per name of the spawn's environment, sorted, except PATH HOME LANG TERM (account_runtime.walled)",
+ "launch": [
+  {
+   "id": "grok-chat-dialogue",
+   "harness": "grok",
+   "admin": false,
+   "login": false,
+   "check": false,
+   "project": false,
+   "dial_fd": null,
+   "home": "/srv/nexus-test/harness/grok/acct-ember",
+   "binary": "/srv/nexus-test/harness-binaries/grok-1.0.88-linux-x86_64/grok",
+   "cwd": "/srv/nexus-test/harness/grok/acct-ember/room",
+   "expect_argv": [
+    "/opt/nexus/bin/nexus-sandbox",
+    "{ENV}",
+    "--exec",
+    "/srv/nexus-test/harness-binaries/grok-1.0.88-linux-x86_64/grok",
+    "--read",
+    "/srv/nexus-test/harness/grok/acct-ember",
+    "--write",
+    "/srv/nexus-test/harness/grok/acct-ember/.grok",
+    "--net-tcp",
+    "443",
+    "--",
+    "/srv/nexus-test/harness-binaries/grok-1.0.88-linux-x86_64/grok",
+    "agent",
+    "--no-leader",
+    "--agent-profile",
+    "/srv/nexus-test/harness/grok/acct-ember/nexus-agent.md",
+    "stdio"
+   ],
+   "source": [
+    "drivers/rpc/nexus_rpc/grok_account.py:141-159",
+    "drivers/rpc/nexus_rpc/grok_account.py:241-255",
+    "drivers/rpc/nexus_rpc/account_runtime.py:60-85"
+   ]
+  },
+  {
+   "id": "grok-chat-project-tools",
+   "harness": "grok",
+   "admin": false,
+   "login": false,
+   "check": false,
+   "project": true,
+   "dial_fd": 7,
+   "home": "/srv/nexus-test/harness/grok/acct-ember",
+   "binary": "/srv/nexus-test/harness-binaries/grok-1.0.88-linux-x86_64/grok",
+   "cwd": "/srv/nexus-test/projects/lantern",
+   "expect_argv": [
+    "/opt/nexus/bin/nexus-sandbox",
+    "{ENV}",
+    "--exec",
+    "/srv/nexus-test/harness-binaries/grok-1.0.88-linux-x86_64/grok",
+    "--read",
+    "/srv/nexus-test/harness/grok/acct-ember",
+    "--write",
+    "/srv/nexus-test/harness/grok/acct-ember/.grok",
+    "--net-tcp",
+    "443",
+    "--exec",
+    "/opt/nexus/bin/nexus-sandbox",
+    "--dial-fd",
+    "7",
+    "--",
+    "/srv/nexus-test/harness-binaries/grok-1.0.88-linux-x86_64/grok",
+    "agent",
+    "--no-leader",
+    "--agent-profile",
+    "/srv/nexus-test/harness/grok/acct-ember/nexus-bus-agent.md",
+    "stdio"
+   ],
+   "source": [
+    "drivers/rpc/nexus_rpc/grok_account.py:148-159",
+    "drivers/rpc/nexus_rpc/grok_account.py:241-255",
+    "drivers/rpc/nexus_rpc/account_runtime.py:60-74"
+   ]
+  },
+  {
+   "id": "grok-admin-still-walled",
+   "harness": "grok",
+   "admin": true,
+   "login": false,
+   "check": false,
+   "project": false,
+   "dial_fd": null,
+   "home": "/srv/nexus-test/harness/grok/acct-ember",
+   "binary": "/srv/nexus-test/harness-binaries/grok-1.0.88-linux-x86_64/grok",
+   "cwd": "/srv/nexus-test/harness/grok/acct-ember/room",
+   "expect_argv": [
+    "/opt/nexus/bin/nexus-sandbox",
+    "{ENV}",
+    "--exec",
+    "/srv/nexus-test/harness-binaries/grok-1.0.88-linux-x86_64/grok",
+    "--read",
+    "/srv/nexus-test/harness/grok/acct-ember",
+    "--write",
+    "/srv/nexus-test/harness/grok/acct-ember/.grok",
+    "--net-tcp",
+    "443",
+    "--",
+    "/srv/nexus-test/harness-binaries/grok-1.0.88-linux-x86_64/grok",
+    "agent",
+    "--no-leader",
+    "--agent-profile",
+    "/srv/nexus-test/harness/grok/acct-ember/nexus-agent.md",
+    "stdio"
+   ],
+   "source": [
+    "drivers/rpc/nexus_rpc/grok_account.py:141-159 (no admin branch: every Grok start is walled)"
+   ]
+  },
+  {
+   "id": "grok-login",
+   "harness": "grok",
+   "admin": false,
+   "login": true,
+   "check": false,
+   "project": false,
+   "dial_fd": null,
+   "home": "/srv/nexus-test/harness/grok/acct-ember",
+   "binary": "/srv/nexus-test/harness-binaries/grok-1.0.88-linux-x86_64/grok",
+   "cwd": "/srv/nexus-test/harness/grok/acct-ember/room",
+   "expect_argv": [
+    "/opt/nexus/bin/nexus-sandbox",
+    "{ENV}",
+    "--exec",
+    "/srv/nexus-test/harness-binaries/grok-1.0.88-linux-x86_64/grok",
+    "--read",
+    "/srv/nexus-test/harness/grok/acct-ember",
+    "--write",
+    "/srv/nexus-test/harness/grok/acct-ember/.grok",
+    "--net-tcp",
+    "443",
+    "--",
+    "/srv/nexus-test/harness-binaries/grok-1.0.88-linux-x86_64/grok",
+    "login",
+    "--device-auth"
+   ],
+   "source": [
+    "drivers/rpc/nexus_rpc/grok_account.py:174-175"
+   ]
+  },
+  {
+   "id": "grok-version-probe-has-no-dial",
+   "harness": "grok",
+   "admin": false,
+   "login": false,
+   "check": true,
+   "project": true,
+   "dial_fd": 7,
+   "home": "/srv/nexus-test/harness/grok/acct-ember",
+   "binary": "/srv/nexus-test/harness-binaries/grok-1.0.88-linux-x86_64/grok",
+   "cwd": "/srv/nexus-test/projects/lantern",
+   "expect_argv": [
+    "/opt/nexus/bin/nexus-sandbox",
+    "{ENV}",
+    "--exec",
+    "/srv/nexus-test/harness-binaries/grok-1.0.88-linux-x86_64/grok",
+    "--read",
+    "/srv/nexus-test/harness/grok/acct-ember",
+    "--write",
+    "/srv/nexus-test/harness/grok/acct-ember/.grok",
+    "--net-tcp",
+    "443",
+    "--",
+    "/srv/nexus-test/harness-binaries/grok-1.0.88-linux-x86_64/grok",
+    "--version"
+   ],
+   "source": [
+    "drivers/rpc/nexus_rpc/grok_account.py:243-252 (probe = _command(binary, home) on Linux: no project socket, no dial)"
+   ]
+  },
+  {
+   "id": "grok-project-without-dial-refused",
+   "harness": "grok",
+   "admin": false,
+   "login": false,
+   "check": false,
+   "project": true,
+   "dial_fd": null,
+   "home": "/srv/nexus-test/harness/grok/acct-ember",
+   "binary": "/srv/nexus-test/harness-binaries/grok-1.0.88-linux-x86_64/grok",
+   "cwd": "/srv/nexus-test/projects/lantern",
+   "expect_refusal": "Grok's project tools on Linux need the driver's dial descriptor.",
+   "source": [
+    "drivers/rpc/nexus_rpc/grok_account.py:148-149"
+   ]
+  },
+  {
+   "id": "grok-no-wall-in-build-refused",
+   "harness": "grok",
+   "admin": false,
+   "login": false,
+   "check": false,
+   "project": false,
+   "dial_fd": null,
+   "home": "/srv/nexus-test/harness/grok/acct-ember",
+   "binary": "/srv/nexus-test/harness-binaries/grok-1.0.88-linux-x86_64/grok",
+   "cwd": "/srv/nexus-test/harness/grok/acct-ember/room",
+   "no_wall": true,
+   "expect_refusal": "Isolated Grok accounts on Linux need this build's nexus-sandbox (NEXUS_SANDBOX_BIN).",
+   "source": [
+    "drivers/rpc/nexus_rpc/grok_account.py:143-145",
+    "drivers/rpc/nexus_rpc/account_runtime.py:51-57"
+   ]
+  },
+  {
+   "id": "agy-chat-dialogue",
+   "harness": "antigravity",
+   "admin": false,
+   "login": false,
+   "check": false,
+   "project": false,
+   "dial_fd": null,
+   "home": "/srv/nexus-test/harness/antigravity/acct-fern",
+   "binary": "/srv/nexus-test/harness-binaries/antigravity-1.2.3-linux-x86_64/agy",
+   "cwd": "/srv/nexus-test/harness/antigravity/acct-fern/room",
+   "expect_argv": [
+    "/opt/nexus/bin/nexus-sandbox",
+    "{ENV}",
+    "--exec",
+    "/srv/nexus-test/harness-binaries/antigravity-1.2.3-linux-x86_64/agy",
+    "--read",
+    "/srv/nexus-test/harness/antigravity/acct-fern",
+    "--write",
+    "/srv/nexus-test/harness/antigravity/acct-fern/.gemini",
+    "--write",
+    "/srv/nexus-test/harness/antigravity/acct-fern/tmp",
+    "--net-tcp",
+    "443",
+    "--net-tcp",
+    "ephemeral",
+    "--",
+    "/srv/nexus-test/harness-binaries/antigravity-1.2.3-linux-x86_64/agy",
+    "acp",
+    "--disable-telemetry",
+    "--gemini-dir",
+    "/srv/nexus-test/harness/antigravity/acct-fern/.gemini",
+    "--cli_dir_name=.",
+    "--agent",
+    "nexus-dialogue",
+    "--sandbox"
+   ],
+   "source": [
+    "drivers/rpc/nexus_rpc/antigravity_account.py:286-300",
+    "drivers/rpc/nexus_rpc/account_runtime.py:60-85"
+   ]
+  },
+  {
+   "id": "agy-chat-project-outside-home",
+   "harness": "antigravity",
+   "admin": false,
+   "login": false,
+   "check": false,
+   "project": true,
+   "dial_fd": 5,
+   "home": "/srv/nexus-test/harness/antigravity/acct-fern",
+   "binary": "/srv/nexus-test/harness-binaries/antigravity-1.2.3-linux-x86_64/agy",
+   "cwd": "/srv/nexus-test/projects/lantern",
+   "expect_argv": [
+    "/opt/nexus/bin/nexus-sandbox",
+    "{ENV}",
+    "--exec",
+    "/srv/nexus-test/harness-binaries/antigravity-1.2.3-linux-x86_64/agy",
+    "--read",
+    "/srv/nexus-test/harness/antigravity/acct-fern",
+    "--read",
+    "/srv/nexus-test/projects/lantern",
+    "--write",
+    "/srv/nexus-test/harness/antigravity/acct-fern/.gemini",
+    "--write",
+    "/srv/nexus-test/harness/antigravity/acct-fern/tmp",
+    "--net-tcp",
+    "443",
+    "--net-tcp",
+    "ephemeral",
+    "--exec",
+    "/opt/nexus/bin/nexus-sandbox",
+    "--dial-fd",
+    "5",
+    "--",
+    "/srv/nexus-test/harness-binaries/antigravity-1.2.3-linux-x86_64/agy",
+    "acp",
+    "--disable-telemetry",
+    "--gemini-dir",
+    "/srv/nexus-test/harness/antigravity/acct-fern/.gemini",
+    "--cli_dir_name=.",
+    "--agent",
+    "nexus-project",
+    "--sandbox"
+   ],
+   "source": [
+    "drivers/rpc/nexus_rpc/antigravity_account.py:292-300"
+   ]
+  },
+  {
+   "id": "agy-chat-project-inside-home",
+   "harness": "antigravity",
+   "admin": false,
+   "login": false,
+   "check": false,
+   "project": true,
+   "dial_fd": 5,
+   "home": "/srv/nexus-test/harness/antigravity/acct-fern",
+   "binary": "/srv/nexus-test/harness-binaries/antigravity-1.2.3-linux-x86_64/agy",
+   "cwd": "/srv/nexus-test/harness/antigravity/acct-fern/room/project-lantern",
+   "expect_argv": [
+    "/opt/nexus/bin/nexus-sandbox",
+    "{ENV}",
+    "--exec",
+    "/srv/nexus-test/harness-binaries/antigravity-1.2.3-linux-x86_64/agy",
+    "--read",
+    "/srv/nexus-test/harness/antigravity/acct-fern",
+    "--write",
+    "/srv/nexus-test/harness/antigravity/acct-fern/.gemini",
+    "--write",
+    "/srv/nexus-test/harness/antigravity/acct-fern/tmp",
+    "--net-tcp",
+    "443",
+    "--net-tcp",
+    "ephemeral",
+    "--exec",
+    "/opt/nexus/bin/nexus-sandbox",
+    "--dial-fd",
+    "5",
+    "--",
+    "/srv/nexus-test/harness-binaries/antigravity-1.2.3-linux-x86_64/agy",
+    "acp",
+    "--disable-telemetry",
+    "--gemini-dir",
+    "/srv/nexus-test/harness/antigravity/acct-fern/.gemini",
+    "--cli_dir_name=.",
+    "--agent",
+    "nexus-project",
+    "--sandbox"
+   ],
+   "source": [
+    "drivers/rpc/nexus_rpc/antigravity_account.py:292-294 (cwd under home adds no read)"
+   ]
+  },
+  {
+   "id": "agy-admin-still-walled",
+   "harness": "antigravity",
+   "admin": true,
+   "login": false,
+   "check": false,
+   "project": false,
+   "dial_fd": null,
+   "home": "/srv/nexus-test/harness/antigravity/acct-fern",
+   "binary": "/srv/nexus-test/harness-binaries/antigravity-1.2.3-linux-x86_64/agy",
+   "cwd": "/srv/nexus-test/harness/antigravity/acct-fern/room",
+   "expect_argv": [
+    "/opt/nexus/bin/nexus-sandbox",
+    "{ENV}",
+    "--exec",
+    "/srv/nexus-test/harness-binaries/antigravity-1.2.3-linux-x86_64/agy",
+    "--read",
+    "/srv/nexus-test/harness/antigravity/acct-fern",
+    "--write",
+    "/srv/nexus-test/harness/antigravity/acct-fern/.gemini",
+    "--write",
+    "/srv/nexus-test/harness/antigravity/acct-fern/tmp",
+    "--net-tcp",
+    "443",
+    "--net-tcp",
+    "ephemeral",
+    "--",
+    "/srv/nexus-test/harness-binaries/antigravity-1.2.3-linux-x86_64/agy",
+    "acp",
+    "--disable-telemetry",
+    "--gemini-dir",
+    "/srv/nexus-test/harness/antigravity/acct-fern/.gemini",
+    "--cli_dir_name=.",
+    "--agent",
+    "nexus-dialogue",
+    "--sandbox"
+   ],
+   "source": [
+    "drivers/rpc/nexus_rpc/antigravity_account.py:266-300 (no admin branch)"
+   ]
+  },
+  {
+   "id": "agy-login",
+   "harness": "antigravity",
+   "admin": false,
+   "login": true,
+   "check": false,
+   "project": false,
+   "dial_fd": null,
+   "home": "/srv/nexus-test/harness/antigravity/acct-fern",
+   "binary": "/srv/nexus-test/harness-binaries/antigravity-1.2.3-linux-x86_64/agy",
+   "cwd": "/srv/nexus-test/harness/antigravity/acct-fern/room",
+   "expect_argv": [
+    "/opt/nexus/bin/nexus-sandbox",
+    "{ENV}",
+    "--exec",
+    "/srv/nexus-test/harness-binaries/antigravity-1.2.3-linux-x86_64/agy",
+    "--read",
+    "/srv/nexus-test/harness/antigravity/acct-fern",
+    "--write",
+    "/srv/nexus-test/harness/antigravity/acct-fern/.gemini",
+    "--write",
+    "/srv/nexus-test/harness/antigravity/acct-fern/tmp",
+    "--net-tcp",
+    "443",
+    "--net-tcp",
+    "ephemeral",
+    "--",
+    "/srv/nexus-test/harness-binaries/antigravity-1.2.3-linux-x86_64/agy",
+    "acp",
+    "--disable-telemetry",
+    "--gemini-dir",
+    "/srv/nexus-test/harness/antigravity/acct-fern/.gemini",
+    "--cli_dir_name=.",
+    "--login"
+   ],
+   "source": [
+    "drivers/rpc/nexus_rpc/antigravity_account.py:297-299",
+    "drivers/rpc/nexus_rpc/antigravity_account.py:317-318"
+   ]
+  },
+  {
+   "id": "agy-project-without-dial-refused",
+   "harness": "antigravity",
+   "admin": false,
+   "login": false,
+   "check": false,
+   "project": true,
+   "dial_fd": null,
+   "home": "/srv/nexus-test/harness/antigravity/acct-fern",
+   "binary": "/srv/nexus-test/harness-binaries/antigravity-1.2.3-linux-x86_64/agy",
+   "cwd": "/srv/nexus-test/projects/lantern",
+   "expect_refusal": "Antigravity's project tools on Linux need the driver's dial descriptor.",
+   "source": [
+    "drivers/rpc/nexus_rpc/antigravity_account.py:272-273"
+   ]
+  },
+  {
+   "id": "agy-no-wall-in-build-refused",
+   "harness": "antigravity",
+   "admin": false,
+   "login": false,
+   "check": false,
+   "project": false,
+   "dial_fd": null,
+   "home": "/srv/nexus-test/harness/antigravity/acct-fern",
+   "binary": "/srv/nexus-test/harness-binaries/antigravity-1.2.3-linux-x86_64/agy",
+   "cwd": "/srv/nexus-test/harness/antigravity/acct-fern/room",
+   "no_wall": true,
+   "expect_refusal": "Isolated Antigravity accounts on Linux need this build's nexus-sandbox (NEXUS_SANDBOX_BIN).",
+   "source": [
+    "drivers/rpc/nexus_rpc/antigravity_account.py:267-269"
+   ]
+  }
+ ],
+ "walled": [
+  {
+   "id": "env-names-sorted-keeps-dropped",
+   "command": [
+    "/opt/nexus/bin/nexus-sandbox",
+    "--exec",
+    "/srv/nexus-test/harness-binaries/grok-1.0.88-linux-x86_64/grok",
+    "--",
+    "/srv/nexus-test/harness-binaries/grok-1.0.88-linux-x86_64/grok",
+    "agent"
+   ],
+   "env": [
+    "TMPDIR",
+    "HOME",
+    "PATH",
+    "GROK_HOME",
+    "LANG",
+    "TERM",
+    "BROWSER"
+   ],
+   "expect": [
+    "/opt/nexus/bin/nexus-sandbox",
+    "--env",
+    "BROWSER",
+    "--env",
+    "GROK_HOME",
+    "--env",
+    "TMPDIR",
+    "--exec",
+    "/srv/nexus-test/harness-binaries/grok-1.0.88-linux-x86_64/grok",
+    "--",
+    "/srv/nexus-test/harness-binaries/grok-1.0.88-linux-x86_64/grok",
+    "agent"
+   ],
+   "source": [
+    "drivers/rpc/nexus_rpc/account_runtime.py:45-48",
+    "drivers/rpc/nexus_rpc/account_runtime.py:77-85"
+   ]
+  },
+  {
+   "id": "not-the-wall-unchanged",
+   "command": [
+    "/usr/bin/sandbox-exec",
+    "-p",
+    "x",
+    "/srv/nexus-test/harness-binaries/grok-1.0.88-linux-x86_64/grok"
+   ],
+   "env": [
+    "GROK_HOME",
+    "PATH"
+   ],
+   "expect": [
+    "/usr/bin/sandbox-exec",
+    "-p",
+    "x",
+    "/srv/nexus-test/harness-binaries/grok-1.0.88-linux-x86_64/grok"
+   ],
+   "source": [
+    "drivers/rpc/nexus_rpc/account_runtime.py:82-83"
+   ]
+  },
+  {
+   "id": "wall-without-separator-unchanged",
+   "command": [
+    "/opt/nexus/bin/nexus-sandbox",
+    "check"
+   ],
+   "env": [
+    "GROK_HOME"
+   ],
+   "expect": [
+    "/opt/nexus/bin/nexus-sandbox",
+    "check"
+   ],
+   "source": [
+    "drivers/rpc/nexus_rpc/account_runtime.py:82-83"
+   ]
+  },
+  {
+   "id": "only-keeps-no-env-flags",
+   "command": [
+    "/opt/nexus/bin/nexus-sandbox",
+    "--exec",
+    "/srv/nexus-test/harness-binaries/grok-1.0.88-linux-x86_64/grok",
+    "--",
+    "/srv/nexus-test/harness-binaries/grok-1.0.88-linux-x86_64/grok"
+   ],
+   "env": [
+    "PATH",
+    "HOME",
+    "LANG",
+    "TERM"
+   ],
+   "expect": [
+    "/opt/nexus/bin/nexus-sandbox",
+    "--exec",
+    "/srv/nexus-test/harness-binaries/grok-1.0.88-linux-x86_64/grok",
+    "--",
+    "/srv/nexus-test/harness-binaries/grok-1.0.88-linux-x86_64/grok"
+   ],
+   "source": [
+    "drivers/rpc/nexus_rpc/account_runtime.py:84-85"
+   ]
+  }
+ ],
+ "mcp": [
+  {
+   "id": "mcp-in-linux-wall-is-dial",
+   "socket": "/srv/nexus-test/run/project.sock",
+   "wall": "/opt/nexus/bin/nexus-sandbox",
+   "dial_fd": 3,
+   "expect": {
+    "command": "/opt/nexus/bin/nexus-sandbox",
+    "args": [
+     "dial"
+    ]
+   },
+   "note": "v1 maps the driver's socket to the harness's descriptor 3 via the wall's --dial-fd; the MCP command takes no fd argument",
+   "source": [
+    "drivers/rpc/nexus_rpc/account_runtime.py:88-94",
+    "drivers/rpc/nexus_rpc/account_runtime.py:60-64"
+   ]
+  },
+  {
+   "id": "mcp-elsewhere-is-nc",
+   "socket": "/srv/nexus-test/run/project.sock",
+   "wall": null,
+   "dial_fd": null,
+   "expect": {
+    "command": "/usr/bin/nc",
+    "args": [
+     "-U",
+     "/srv/nexus-test/run/project.sock"
+    ]
+   },
+   "source": [
+    "drivers/rpc/nexus_rpc/account_runtime.py:92-94"
+   ]
+  },
+  {
+   "id": "acp-session-params-four-fields",
+   "cwd": "/srv/nexus-test/projects/lantern",
+   "mcp": {
+    "command": "/opt/nexus/bin/nexus-sandbox",
+    "args": [
+     "dial"
+    ]
+   },
+   "expect": {
+    "cwd": "/srv/nexus-test/projects/lantern",
+    "mcpServers": [
+     {
+      "name": "nexus_project",
+      "command": "/opt/nexus/bin/nexus-sandbox",
+      "args": [
+       "dial"
+      ],
+      "env": []
+     }
+    ]
+   },
+   "source": [
+    "drivers/rpc/nexus_rpc/account_runtime.py:97-104"
+   ]
+  }
+ ],
+ "check": [
+  {
+   "id": "linux-grok-no-wall-in-build",
+   "harness": "grok",
+   "name": "Grok",
+   "platform": "linux",
+   "NEXUS_SANDBOX_BIN": "/opt/nexus/bin/sandbox",
+   "wall_present": false,
+   "expect": {
+    "check": "harness",
+    "cause": "Grok conversations on Linux run only inside nexus-sandbox, and this server's build has none at /opt/nexus/bin/nexus-sandbox.",
+    "fix": "Install a complete nexus-server build (nexus-sandbox is staged beside nexus-server).",
+    "fields": {
+     "path": "/opt/nexus/bin/nexus-sandbox",
+     "errno": "ENOENT"
+    }
+   },
+   "source": [
+    "drivers/rpc/nexus_rpc/driver.py:2181-2188"
+   ]
+  },
+  {
+   "id": "linux-agy-no-variable",
+   "harness": "antigravity",
+   "name": "Antigravity",
+   "platform": "linux",
+   "NEXUS_SANDBOX_BIN": "",
+   "wall_present": false,
+   "expect": {
+    "check": "harness",
+    "cause": "Antigravity conversations on Linux run only inside nexus-sandbox, and this server's build has none at nexus-sandbox.",
+    "fix": "Install a complete nexus-server build (nexus-sandbox is staged beside nexus-server).",
+    "fields": {
+     "path": "nexus-sandbox",
+     "errno": "ENOENT"
+    }
+   },
+   "source": [
+    "drivers/rpc/nexus_rpc/driver.py:2182-2188"
+   ]
+  },
+  {
+   "id": "linux-grok-kernel-cannot-hold",
+   "harness": "grok",
+   "name": "Grok",
+   "platform": "linux",
+   "NEXUS_SANDBOX_BIN": "/opt/nexus/bin/sandbox",
+   "wall_present": true,
+   "wall_check": {
+    "exit": 1,
+    "stdout": "landlock abi 3 is below 6\nmore\n",
+    "stderr": ""
+   },
+   "expect": {
+    "check": "harness",
+    "cause": "Grok conversations on Linux run only inside nexus-sandbox, and this machine cannot hold its wall: landlock abi 3 is below 6.",
+    "fix": "nexus-sandbox needs Landlock ABI 6 or newer (Linux 6.12; on WSL2, wsl --update brings a kernel that has it), with Landlock among the kernel's security modules.",
+    "fields": {
+     "path": "/opt/nexus/bin/nexus-sandbox",
+     "status": 1
+    }
+   },
+   "source": [
+    "drivers/rpc/nexus_rpc/driver.py:2189-2205"
+   ]
+  },
+  {
+   "id": "linux-grok-check-silent-nonzero",
+   "harness": "grok",
+   "name": "Grok",
+   "platform": "linux",
+   "NEXUS_SANDBOX_BIN": "/opt/nexus/bin/sandbox",
+   "wall_present": true,
+   "wall_check": {
+    "exit": 3,
+    "stdout": "",
+    "stderr": ""
+   },
+   "expect": {
+    "check": "harness",
+    "cause": "Grok conversations on Linux run only inside nexus-sandbox, and this machine cannot hold its wall: exit status 3.",
+    "fix": "nexus-sandbox needs Landlock ABI 6 or newer (Linux 6.12; on WSL2, wsl --update brings a kernel that has it), with Landlock among the kernel's security modules.",
+    "fields": {
+     "path": "/opt/nexus/bin/nexus-sandbox",
+     "status": 3
+    }
+   },
+   "source": [
+    "drivers/rpc/nexus_rpc/driver.py:2200"
+   ]
+  },
+  {
+   "id": "linux-grok-check-timeout",
+   "harness": "grok",
+   "name": "Grok",
+   "platform": "linux",
+   "NEXUS_SANDBOX_BIN": "/opt/nexus/bin/sandbox",
+   "wall_present": true,
+   "wall_check": {
+    "timeout": true
+   },
+   "expect": {
+    "check": "harness",
+    "cause": "nexus-sandbox did not say within 10 seconds whether this machine can hold Grok's wall.",
+    "fix": "Run nexus-sandbox check on this machine.",
+    "fields": {
+     "path": "/opt/nexus/bin/nexus-sandbox",
+     "errno": "ETIMEDOUT"
+    }
+   },
+   "source": [
+    "drivers/rpc/nexus_rpc/driver.py:144",
+    "drivers/rpc/nexus_rpc/driver.py:2192-2195"
+   ]
+  },
+  {
+   "id": "linux-grok-wall-holds",
+   "harness": "grok",
+   "name": "Grok",
+   "platform": "linux",
+   "NEXUS_SANDBOX_BIN": "/opt/nexus/bin/sandbox",
+   "wall_present": true,
+   "wall_check": {
+    "exit": 0,
+    "stdout": "ok\n",
+    "stderr": ""
+   },
+   "expect": null,
+   "source": [
+    "drivers/rpc/nexus_rpc/driver.py:2199"
+   ]
+  },
+  {
+   "id": "other-os-grok-neither",
+   "harness": "grok",
+   "name": "Grok",
+   "platform": "win32",
+   "NEXUS_SANDBOX_BIN": "",
+   "wall_present": false,
+   "expect": {
+    "check": "harness",
+    "cause": "Grok conversations run only inside the macOS sandbox or, on Linux, nexus-sandbox, and this machine has neither.",
+    "fix": "Run this AI's nexus-server on a Mac, or on Linux (on Windows, inside WSL2).",
+    "fields": {
+     "path": "/usr/bin/sandbox-exec",
+     "errno": "ENOENT"
+    }
+   },
+   "source": [
+    "drivers/rpc/nexus_rpc/driver.py:2169-2180"
+   ]
+  },
+  {
+   "id": "no-sandbox-flag-skips",
+   "harness": "grok",
+   "name": "Grok",
+   "platform": "linux",
+   "no_sandbox": true,
+   "NEXUS_SANDBOX_BIN": "",
+   "wall_present": false,
+   "expect": null,
+   "source": [
+    "drivers/rpc/nexus_rpc/driver.py:2164-2165"
+   ]
+  }
+ ],
+ "fetch": {
+  "platforms": [
+   {
+    "system": "linux",
+    "machine": "x86_64",
+    "expect": [
+     "linux",
+     "x86_64"
+    ]
+   },
+   {
+    "system": "linux",
+    "machine": "amd64",
+    "expect": [
+     "linux",
+     "x86_64"
+    ]
+   },
+   {
+    "system": "linux",
+    "machine": "aarch64",
+    "expect": [
+     "linux",
+     "aarch64"
+    ]
+   },
+   {
+    "system": "darwin",
+    "machine": "arm64",
+    "expect": [
+     "macos",
+     "aarch64"
+    ]
+   },
+   {
+    "system": "win32",
+    "machine": "AMD64",
+    "expect_refusal": "no vendor build is fetched for win32 on amd64: nexus fetches for Linux and macOS, on x86-64 and arm64 (on Windows, run nexus in WSL2)"
+   },
+   {
+    "system": "linux",
+    "machine": "riscv64",
+    "expect_refusal": "no vendor build is fetched for linux on riscv64: nexus fetches for Linux and macOS, on x86-64 and arm64 (on Windows, run nexus in WSL2)"
+   }
+  ],
+  "grok": [
+   {
+    "plat": [
+     "linux",
+     "x86_64"
+    ],
+    "url": "https://x.ai/cli/grok-1.0.88-linux-x86_64",
+    "sha256": "a33013fe73ea63d2f18df636f90f84060a88712f9932b77cda0447dd83b4bfe5",
+    "dir": "grok-1.0.88-linux-x86_64",
+    "program": "grok"
+   },
+   {
+    "plat": [
+     "linux",
+     "aarch64"
+    ],
+    "url": "https://x.ai/cli/grok-1.0.88-linux-aarch64",
+    "sha256": "55f285af4b68fe53cc2f45b00a4392c8c4871509671e0185e0237804194ccf29",
+    "dir": "grok-1.0.88-linux-aarch64",
+    "program": "grok"
+   }
+  ],
+  "antigravity": [
+   {
+    "plat": [
+     "linux",
+     "x86_64"
+    ],
+    "manifest": "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/linux_amd64.json",
+    "program": "agy",
+    "archive_member": "antigravity",
+    "digest": "sha512 of the archive, from the manifest"
+   },
+   {
+    "plat": [
+     "linux",
+     "aarch64"
+    ],
+    "manifest": "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/linux_arm64.json",
+    "program": "agy"
+   },
+   {
+    "plat": [
+     "macos",
+     "x86_64"
+    ],
+    "expect_refusal": "Antigravity's updater has no build for macos x86_64"
+   }
+  ],
+  "refusals": [
+   {
+    "id": "grok-hash-mismatch",
+    "what": "https://x.ai/cli/grok-1.0.88-linux-x86_64",
+    "algorithm": "sha256",
+    "got": "<sha256 of the body>",
+    "expect": "https://x.ai/cli/grok-1.0.88-linux-x86_64: its SHA256 is <got>, and the vendor's is a33013fe73ea63d2f18df636f90f84060a88712f9932b77cda0447dd83b4bfe5: not kept"
+   },
+   {
+    "id": "not-https",
+    "url": "http://x.ai/cli/grok-1.0.88-linux-x86_64",
+    "expect": "http://x.ai/cli/grok-1.0.88-linux-x86_64 is not an HTTPS address"
+   },
+   {
+    "id": "unknown-harness",
+    "harness": "claude",
+    "expect": "nexus fetches Grok, Antigravity and Muse, not claude"
+   },
+   {
+    "id": "agy-manifest-incomplete",
+    "manifest_body": {
+     "version": "1.2.3"
+    },
+    "expect": "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/linux_amd64.json does not name a version, an archive and its SHA-512"
+   },
+   {
+    "id": "agy-archive-no-program",
+    "expect": "<archive url> does not hold one program named antigravity"
+   },
+   {
+    "id": "bad-version",
+    "version": "../x",
+    "expect": "the vendor's version '../x' is not a version"
+   }
+  ],
+  "cli": {
+   "usage": "usage: python -m nexus_rpc.harness_fetch <grok|antigravity|muse> <absolute directory>",
+   "usage_exit": 2,
+   "refused_line": "nexus_rpc.harness_fetch: <harness>: <reason>",
+   "refused_exit": 1,
+   "ok_stdout": "<directory>/<harness>-<version>-<os>-<arch>/<program>",
+   "ok_exit": 0
+  },
+  "source": [
+   "drivers/rpc/nexus_rpc/harness_fetch.py:1-17",
+   "drivers/rpc/nexus_rpc/harness_fetch.py:36-49",
+   "drivers/rpc/nexus_rpc/harness_fetch.py:58-67",
+   "drivers/rpc/nexus_rpc/harness_fetch.py:70-123",
+   "drivers/rpc/nexus_rpc/harness_fetch.py:149-172",
+   "drivers/rpc/nexus_rpc/harness_fetch.py:175-192"
+  ]
+ }
+}
