@@ -66,6 +66,8 @@ add_library(nexus_app_broker STATIC
     broker/social_services.cpp
     broker/status_tools.h
     broker/status_tools.cpp
+    broker/asked.h
+    broker/asked.cpp
     broker/mcp_server.h
     broker/mcp_server.cpp)
 target_include_directories(nexus_app_broker PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/..)
@@ -131,7 +133,9 @@ if(NEXUS_UNIFIED_ENGINE)
         engine/wall_enforcer.h
         engine/wall_enforcer.cpp
         engine/jobs_store.h
-        engine/jobs_store.cpp)
+        engine/jobs_store.cpp
+        engine/asked_store.h
+        engine/asked_store.cpp)
     target_include_directories(nexus_app_engine PUBLIC
         ${CMAKE_CURRENT_SOURCE_DIR}/..
         ${CMAKE_CURRENT_SOURCE_DIR}/../core
@@ -363,6 +367,13 @@ if(NEXUS_UNIFIED_ENGINE)
         add_test(NAME app_engine_jobs_persist_test COMMAND app_engine_jobs_persist_test
                  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_jobs_persist_test)
         set_tests_properties(app_engine_jobs_persist_test PROPERTIES LABELS unit TIMEOUT 60)
+
+        add_executable(app_engine_asked_store_test tests/engine_asked_store_test.cpp)
+        target_link_libraries(app_engine_asked_store_test PRIVATE nexus_app_engine)
+        target_include_directories(app_engine_asked_store_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../core)
+        target_compile_options(app_engine_asked_store_test PRIVATE ${app_warnings})
+        add_test(NAME app_engine_asked_store_test COMMAND app_engine_asked_store_test)
+        set_tests_properties(app_engine_asked_store_test PROPERTIES LABELS unit TIMEOUT 60)
 
         add_executable(app_engine_jobs_walk tests/engine_jobs_walk.cpp)
         target_link_libraries(app_engine_jobs_walk PRIVATE nexus_app_engine)

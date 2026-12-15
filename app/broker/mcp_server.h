@@ -9,6 +9,7 @@
 #include <string_view>
 #include <vector>
 
+#include "app/broker/asked.h"
 #include "app/broker/json.h"
 #include "app/broker/policy.h"
 #include "app/broker/social_services.h"
@@ -37,6 +38,8 @@ struct BrokerConfig {
     VaultPromptHost* vault_prompt_host = nullptr;
     VaultSecretStore* vault_store = nullptr;
     SessionManagerHost* session_host = nullptr;
+    // nexus_asked's round store (app/broker/asked.h): served only when set.
+    asked::AskedRounds* asked_rounds = nullptr;
     ClockMsFn clock_ms;
     std::vector<std::string> inherited_env;
     std::string broker_hmac_key;
