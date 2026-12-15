@@ -248,7 +248,8 @@ public:
             OwnedEntry e;
             if (!get_str(in, e.id) || !get_str(in, e.owner) || !get_str(in, e.what) ||
                 !get_i64(in, e.declared_unix) || !get_i64(in, e.until_unix) || !get_str(in, e.how_to_stop) ||
-                !get_str(in, e.ssh_host) || !get_str(in, e.ssh_job) || !get_bool(in, e.past_until)) break;
+                !get_str(in, e.ssh_host) || !get_str(in, e.ssh_job) || !get_bool(in, e.past_until) ||
+                !get_bool(in, e.released)) break;
             entries.push_back(std::move(e));
         }
         return Status{};
@@ -282,7 +283,7 @@ private:
         for (const auto& e : es) {
             put_str(out, e.id); put_str(out, e.owner); put_str(out, e.what);
             put_i64(out, e.declared_unix); put_i64(out, e.until_unix); put_str(out, e.how_to_stop);
-            put_str(out, e.ssh_host); put_str(out, e.ssh_job); put_bool(out, e.past_until);
+            put_str(out, e.ssh_host); put_str(out, e.ssh_job); put_bool(out, e.past_until); put_bool(out, e.released);
         }
         return out ? Status{} : Status{Code::os, 0, "disk owned flush"};
     }

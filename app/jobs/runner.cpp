@@ -294,7 +294,7 @@ std::string format_line(const EndedWorkLine& l) {
     std::ostringstream o;
     if (!l.text.empty()) {
         o << l.text;
-    } else if (l.outcome == EndedOutcome::driver_unknown) {
+    } else if (l.outcome == EndedOutcome::driver_unknown && (l.label.empty() || l.label == "previous driver")) {
         o << "your previous driver, and the background programs and sub-agents it ran: unknown. nexus did not see "
              "that driver end (the server ended without ending it: a crash, a kill, a power loss or a failed swap), so "
              "it cannot say whether any of it still runs, or how it ended; check before starting anything again";
@@ -320,6 +320,10 @@ std::string format_line(const EndedWorkLine& l) {
                      "it again";
                 break;
             case EndedOutcome::driver_unknown:
+                // A job of its own nexus could not adopt across a restart (JobManager::adopt_swap): it ended what it
+                // found of it, and started none of it again.
+                o << "unknown: nexus restarted without seeing it end, and ended what was left of it at "
+                  << utc_of(l.at_unix) << "; check it before starting it again";
                 break;
         }
         if (!l.detail.empty() && l.outcome != EndedOutcome::asked_unknown) o << " (" << l.detail << ")";
