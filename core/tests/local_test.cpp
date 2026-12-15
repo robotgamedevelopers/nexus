@@ -414,6 +414,17 @@ void timed_io() {
 }
 
 // To another process: the child connects, receives one end of a pair, and writes into it.
+void terminal_cloexec() {
+#if !defined(_WIN32) && (!defined(__APPLE__) || TARGET_OS_OSX)
+    Handle ctl, term;
+    Status st = open_terminal(ctl, term, 80, 24);
+    if (st.ok()) {
+        CHECK((::fcntl(static_cast<int>(ctl.get()), F_GETFD) & FD_CLOEXEC) != 0);
+        CHECK((::fcntl(static_cast<int>(term.get()), F_GETFD) & FD_CLOEXEC) != 0);
+    }
+#endif
+}
+
 void pass_to_child() {
     const std::string name = endpoint("child");
     Listener listener;
@@ -458,6 +469,8 @@ int main(int argc, char** argv) {
     pass_refusals();
     phase("timed_io");
     timed_io();
+    phase("terminal_cloexec");
+    terminal_cloexec();
     phase("pass_to_child");
     pass_to_child();
 #if !defined(_WIN32)

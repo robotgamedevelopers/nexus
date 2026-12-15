@@ -11,6 +11,9 @@
 #include "check.h"
 #include "link/link.h"
 #include "platform/platform.h"
+#if !defined(_WIN32)
+#include <fcntl.h>
+#endif
 
 #define CHECK_LINK_OK(status)                                                      \
     do {                                                                           \
@@ -538,6 +541,11 @@ void test_real_udp_loopback_roam() {
     CHECK(srv_sock.local_port() != 0);
     CHECK_LINK_OK(cli_port.first.open_bound("127.0.0.1", 0));
     CHECK_LINK_OK(cli_port.second.open_bound("127.0.0.1", 0));
+#if !defined(_WIN32)
+    CHECK((::fcntl(static_cast<int>(srv_sock.native_fd()), F_GETFD) & FD_CLOEXEC) != 0);
+    CHECK((::fcntl(static_cast<int>(cli_port.first.native_fd()), F_GETFD) & FD_CLOEXEC) != 0);
+    CHECK((::fcntl(static_cast<int>(cli_port.second.native_fd()), F_GETFD) & FD_CLOEXEC) != 0);
+#endif
     CHECK(cli_port.first.local_port() != cli_port.second.local_port());
 
     std::vector<std::uint8_t> key(32, 0x7E);

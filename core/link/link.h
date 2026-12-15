@@ -81,6 +81,7 @@ public: UdpSocket() = default;
     Status open_bound(const std::string& bind_host, std::uint16_t port);
     void close() noexcept;
     bool valid() const noexcept { return fd_ != -1; }
+    std::intptr_t native_fd() const noexcept { return fd_; }
     std::uint16_t local_port() const noexcept { return port_; }
     Status send(const Endpoint& to, const std::uint8_t* data, std::size_t size) override;
     Status receive(Endpoint& from, std::vector<std::uint8_t>& out_packet, bool& got) override;
