@@ -1,6 +1,6 @@
 # PORTS: every v1 change since the split, and where it lands in v2 (v2 wide push, card x-ports)
 
-Generated 2026-12-15 15:09Z (Tue Dec 15 10:09:12 EST 2026). Owner: Rowan (x-ports, mapper and aggregator). Refreshed every 20 minutes from the card reports in `/Volumes/nova/ai/rowan/working/v2w/` until every card has reported or 3 hours have passed.
+Generated 2026-12-15 15:09Z (Tue Dec 15 10:09:24 EST 2026). Owner: Rowan (x-ports, mapper and aggregator). Refreshed every 20 minutes from the card reports in `/Volumes/nova/ai/rowan/working/v2w/` until every card has reported or 3 hours have passed.
 
 ## SUMMARY
 
@@ -9,12 +9,12 @@ Generated 2026-12-15 15:09Z (Tue Dec 15 10:09:12 EST 2026). Owner: Rowan (x-port
 - **Feature rows:** 152 (missing 102, partial 50), plus 2 flip guard and 5 v2 findings that cards carry.
 - **Coverage:** 64 open rows have a running or parked card; 95 open rows have only a proposed new card (19 proposed cards below).
 - **Cards:** 123 of 124 have reported or are parked; still running: c-models.
-- Ports done on branches (unmerged; most need a "for Stella" engine wiring patch before an AI reaches them): P1, P19, P20, P22, P23, P27, P28 (all three), P29, P31, P48, P49, P50 + stop set, P61 (registry, cairn, roadmap), P62/S5, S1, S2, S8, t-v2-no-self-delivery, t-v2-overdue-timers-one-turn, merge rows. Still running: p-own, p-reserve, p-bus-blob, c-models.
+- Ports done on branches (unmerged; most need a "for Stella" engine wiring patch before an AI reaches them): P1, P19, P20, P22, P23, P27, P28 (all three), P29, P31, P48, P49 (compat FAIL), P50 + stop set, P61 (registry, cairn, roadmap, reserve), P62/S5, S1, S2, S7 own, S8, F1 (H3), F2 (H6), t-v2-no-self-delivery, t-v2-overdue-timers-one-turn, t-v2-own-release-ended-work, merge rows.
 - Compat reviews: p-tab-address PASS; p-asked, p-child-batch, p-duty, p-health, p-notices, p-registry, p-rough-edge, p-sandbox, p-session-name, p-source, p-ui, p-usage, p-ws-tools PARTIAL (mostly engine wiring and small wording divergences); p-restart FAIL (a queued prompt survives /restart, against Glenn's 12-11 rule): redo it on p-stop's blank slate.
 - Three v2 tools were broken outright (found by p-registry, p-sandbox, p-roadmap): the bridge passed --as to nova-config, nova-sandbox and nova-roadmap, which take none, so every call failed. Fixed on those branches; check nexus_reserve the same way.
 - Security gaps raised by compat: p-registry does not redact the PG password from output; p-sandbox has no test guarding the helper env filter (SSH_AUTH_SOCK).
 - Parked by Stella (secrets, credentials, remote): p-ask-secret, p-secrets, p-net-creds, p-ssh, p-fleet; row-08 stopped (credentials).
-- Fixture cards (row-NN, fix-*): tests that fail on v2 today, as designed. None is wired into the build: each needs one CMake line outside its paths, for one integrator (column "wired into build?"); run them under label v1-parity, excluded from per-commit CI until each port lands.
+- Fixture cards (row-NN, fix-*): tests that fail on v2 today, as designed. PARITY-MATRIX wired all 66 into one tests/behaviour/v1-parity/CMakeLists.txt on rowan/v2w-parity-integration f410be3a3: on the base, 2 passed (v1 controls), 68 failed, 0 timed out, 1 crash (stop, SIGSEGV). Next: run that suite against each port branch (or one branch combining the ports).
 - Real bugs found by fixtures: row-53 (journal silently loses committed history), row-29 (self-wake to the wrong session; fixed on p-timers), row-02 (no ACP permission answerer), row-03 (no missing-conversation handling), row-04 (#1745 still fails, disputing Aurora's VERIFIED).
 - Corrections folded in: P12 done check (a 30 KB Grok result arrives whole); P55 commit aa0bcece4; P45 core already holds; F4 (H8) fixed by #1290 in the base; P4 back to partial.
 - Legacy compatibility: c-policy (50/50), c-drivers-py (806/806), c-window (300/300), c-ci (567 tier_pr, root-only failures) green on the sync head.
