@@ -15,8 +15,6 @@ from .tool_helper import log_line
 
 # A play or a sandboxed build can run for hours: the call's own timeoutSeconds, of any length (no ceiling), or
 # tools.json's timeoutArg default for each of these tools (roadmap t-fh-own-timeout). The helper never sees the argument.
-NAMES = ("nexus_fleet", "nexus_sandbox", "nexus_go_cache_clean")
-TIMEOUT = max(served.lever(name)[0] for name in NAMES)
 # What the result keeps: the end of a long play (its recap and its failure) matters most.
 KEEP = 131072
 
@@ -50,7 +48,7 @@ def argv(helper, name, sandbox, fleet=(), work_dir=None):
     return [helper, "mcp-call", tool, *sandboxed, *(fleet if tool == "fleet" else [])]
 
 
-async def _run(command, body, progress, timeout=TIMEOUT):
+async def _run(command, body, progress, timeout):
     """Run nexus-nova; each output line to progress as it comes. Returns (exit, output kept)."""
     proc = await asyncio.create_subprocess_exec(
         *command, env=dict(os.environ), start_new_session=True, stdin=asyncio.subprocess.PIPE,

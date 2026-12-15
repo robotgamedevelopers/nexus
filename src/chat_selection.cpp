@@ -227,7 +227,7 @@ std::string ChatSelection::linkAt(PrVec2 point, PrLayoutNode leaf) const {
 }
 
 bool ChatSelection::event(const PrAppEvent& e, PrLayoutNode viewport, const std::function<bool(const std::string&)>& copy,
-                          const std::function<void(const std::string&)>& open, bool macMode) {
+                          const std::function<void(const std::string&)>& open, bool macMode, double linkSlop) {
     if (paragraphs_.empty() && images_.empty()) return false;
     const auto mods = PrAppModifierFlags(e.modifiers & ~PrAppModifierFlag_CapsLock);
     if (e.kind == PrAppEventKind_KeyDown && e.keyboard.key == PrAppKey('C') &&
@@ -256,7 +256,7 @@ bool ChatSelection::event(const PrAppEvent& e, PrLayoutNode viewport, const std:
     // scroll's, and its lift only opens the link it was pressed on.
     if (touching_ && dragging_ && (e.kind == PrAppEventKind_PointerMove || e.kind == PrAppEventKind_PointerUp)) {
         const auto pos = e.pointer.position;
-        if (std::abs(pos.x - pressedAt_.x) > 3 || std::abs(pos.y - pressedAt_.y) > 3) pressedLink_.clear();
+        if (std::abs(pos.x - pressedAt_.x) > linkSlop || std::abs(pos.y - pressedAt_.y) > linkSlop) pressedLink_.clear();
         if (e.kind == PrAppEventKind_PointerUp) {
             dragging_ = false;
             touching_ = false;
@@ -343,7 +343,7 @@ bool ChatSelection::event(const PrAppEvent& e, PrLayoutNode viewport, const std:
             return true;
         }
     }
-    if (std::abs(pos.x - pressedAt_.x) > 3 || std::abs(pos.y - pressedAt_.y) > 3) pressedLink_.clear();
+    if (std::abs(pos.x - pressedAt_.x) > linkSlop || std::abs(pos.y - pressedAt_.y) > linkSlop) pressedLink_.clear();
     if (hit.node) select(hit);
     if (e.kind == PrAppEventKind_PointerUp) {
         dragging_ = false;

@@ -965,7 +965,7 @@ public:
     // A model limit held session `id`'s interrupted work for a choice (DriverState::modelLimitPending): when the server
     // policy says so (switch_model_after_limit, stock true for Claude out of Fable: Glenn, 2026-12-02), the session
     // moves to model_after_limit's model on the same account at the same effort, the work goes on there, the
-    // transcript says "Switched to Opus (medium): out of Fable credits" and an unseen session raises a notification.
+    // transcript says "Switched to Opus. Out of Fable credits" and an unseen session raises a notification.
     // No account is marked out, pinned or rotated (OutOfCredits.tla ModelLimit, AutoSwitch). Returns the switch's
     // words, empty when nothing was switched (the policy said no, no model is offered, or the commit failed: the
     // choice stays offered).
