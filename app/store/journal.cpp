@@ -108,7 +108,7 @@ bool log_covered_by_snapshot(const Bytes& log, std::size_t from, std::uint64_t s
     }
     std::uint64_t last_seen = 0;
     std::size_t last_end = 0;
-    for (std::size_t at = from; log.size() - at >= Journal::kBatchHeaderBytes; ++at) {
+    for (std::size_t at = from; at <= log.size() && log.size() - at >= Journal::kBatchHeaderBytes; ++at) {
         const ParsedHeader h = parse_header(log.data() + at, kBatchMagic);
         if (!h.header_ok || h.seq == 0 || h.seq > snap_seq) {
             continue;
@@ -210,7 +210,7 @@ Status Journal::open(std::uint16_t reader_major, bool read_only, Recovery& out) 
                                    std::to_string(sh.min_reader_major) + ", build supports major " +
                                    std::to_string(reader_major));
         }
-        if (snap.size() != kSnapshotHeaderBytes + sh.payload_bytes) {
+        if (snap.size() - kSnapshotHeaderBytes != sh.payload_bytes) {
             return Status::failed("journal " + dir_ + ": corrupt snapshot size (expected " +
                                   std::to_string(kSnapshotHeaderBytes + sh.payload_bytes) + " bytes, got " +
                                   std::to_string(snap.size()) + "); restore from backup");
