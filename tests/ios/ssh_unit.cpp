@@ -1,5 +1,6 @@
 // Unit tests of the in-app ssh (src/link/inapp_ssh.h): reading the link's ssh commands, the device key's public line
-// (against one OpenSSH's ssh-keygen wrote), the known-hosts decision, the device key kept in a directory, the key
+// (against one OpenSSH's ssh-keygen wrote), the known-hosts decision, the device key kept in a directory, the device
+// key moved from that file into a store (a fake Keychain) the same key, with real throwaway keys, the key
 // exchange offered (post-quantum alone, and in this build's libssh2), the handshake's failure line, and the runner's
 // answers that need no connection. No sockets and no network: the one address resolved is numeric, which getaddrinfo
 // answers without asking anyone. Run on a simulator device; its one argument is a directory of its own, under the build
@@ -12,6 +13,7 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -89,14 +91,21 @@ void known_hosts_trust_on_first_use() {
     CHECK(checkHostKey("", "mac", "ecdsa-sha2-nistp256", "AAAAkey") == HostKeyCheck::New);
     CHECK(checkHostKey(line + "\n", "mac", "ecdsa-sha2-nistp256", "AAAAkey") == HostKeyCheck::Known);
     CHECK(checkHostKey(line + "\n", "mac", "ecdsa-sha2-nistp256", "AAAAother") == HostKeyCheck::Changed);
-    // Another host, or another type of key from the same host, is new, as OpenSSH has it.
+    // Only a new host (or a different port) gets first use. A new algorithm still has to match a saved pin.
     CHECK(checkHostKey(line + "\n", "space", "ecdsa-sha2-nistp256", "AAAAother") == HostKeyCheck::New);
-    CHECK(checkHostKey(line + "\n", "mac", "ssh-rsa", "AAAAother") == HostKeyCheck::New);
+    CHECK(checkHostKey(line, "[mac]:2222", "ssh-rsa", "AAAAother") == HostKeyCheck::New);
+    CHECK(checkHostKey(line, "mac", "ssh-rsa", "AAAAother") == HostKeyCheck::Changed);
+    CHECK(checkHostKey(line, "mac", "ssh-rsa", "AAAAkey") == HostKeyCheck::Changed);
     // Hosts named together, comments and blank lines.
     const std::string text = "# kept\n\nspace,mac ecdsa-sha2-nistp256 AAAAkey\n";
     CHECK(checkHostKey(text, "mac", "ecdsa-sha2-nistp256", "AAAAkey") == HostKeyCheck::Known);
     CHECK(checkHostKey(text, "mac", "ecdsa-sha2-nistp256", "AAAAnew") == HostKeyCheck::Changed);
     CHECK(checkHostKey(text, "stud", "ecdsa-sha2-nistp256", "AAAAnew") == HostKeyCheck::New);
+    CHECK(checkHostKey(text, "mac", "ssh-rsa", "AAAAother") == HostKeyCheck::Changed);
+    // Existing files may already list multiple pins. An exact match anywhere still counts.
+    const std::string both = text + "mac ssh-rsa AAAAother\n";
+    CHECK(checkHostKey(both, "mac", "ssh-rsa", "AAAAother") == HostKeyCheck::Known);
+    CHECK(checkHostKey(both, "mac", "ssh-rsa", "AAAAkey") == HostKeyCheck::Changed);
 }
 
 void device_key_is_made_once_and_kept(const std::string& dir) {
@@ -125,6 +134,76 @@ void device_key_is_made_once_and_kept(const std::string& dir) {
     unlink((dir + "/ssh-key").c_str());
 }
 
+// A fake Keychain: one item, and a lock.
+class FakeKeychain : public SecretStore {
+public:
+    std::optional<std::string> item;
+    bool locked = false;
+    Stored read(std::string* value, std::string* why) override {
+        if (locked) {
+            *why = "locked";
+            return Stored::Failed;
+        }
+        if (!item) return Stored::Missing;
+        *value = *item;
+        return Stored::Found;
+    }
+    bool add(const std::string& value, std::string* why) override {
+        if (locked || item) {
+            *why = "refused";
+            return false;
+        }
+        item = value;
+        return true;
+    }
+};
+
+bool exists(const std::string& path) {
+    struct stat s{};
+    return stat(path.c_str(), &s) == 0;
+}
+
+// With a store, the device's key is kept there: a key file an older build made is moved, the same key, so no server
+// pins another; a fresh device makes its key straight into the store; a store that cannot be read makes no key. Real
+// P-256 keys, made for the test and thrown away; none is printed.
+void device_key_moves_into_the_store(const std::string& dir) {
+    const std::string path = dir + "/ssh-key";
+    unlink(path.c_str());
+    unlink((path + ".pub").c_str());
+    DeviceKey old;
+    std::string why;
+    CHECK(deviceKey(dir, "nexus-ios", &old, &why));   // the older build's file
+    CHECK(exists(path));
+
+    FakeKeychain keychain;
+    keychain.locked = true;
+    DeviceKey moved;
+    CHECK(!deviceKey(dir, "nexus-ios", &keychain, &moved, &why));   // locked: loud, the file kept, nothing made
+    CHECK(why.find("A new key is not made") != std::string::npos);
+    CHECK(exists(path) && !keychain.item);
+
+    keychain.locked = false;
+    CHECK(deviceKey(dir, "nexus-ios", &keychain, &moved, &why));
+    CHECK(moved.publicLine == old.publicLine && moved.privatePem == old.privatePem);
+    CHECK(keychain.item == old.privatePem);
+    CHECK(!exists(path) && !exists(path + ".new"));
+    CHECK(exists(path + ".pub"));   // the public line stays where the person reads it
+
+    DeviceKey again;
+    CHECK(deviceKey(dir, "nexus-ios", &keychain, &again, &why));
+    CHECK(again.publicLine == old.publicLine);
+    CHECK(!exists(path));
+
+    // A fresh device: the key is made in the store, never as a file.
+    FakeKeychain fresh;
+    DeviceKey made;
+    CHECK(deviceKey(dir, "nexus-ios", &fresh, &made, &why));
+    CHECK(fresh.item == made.privatePem && made.publicLine != old.publicLine);
+    CHECK(made.publicLine.rfind("ecdsa-sha2-nistp256 ", 0) == 0);
+    CHECK(!exists(path));
+    unlink((path + ".pub").c_str());
+}
+
 // The runner offers the post-quantum hybrid alone, and this build's libssh2 has it (a session made, no connection).
 void offers_post_quantum_key_exchange_only() {
     CHECK(std::string(kInAppSshKex) == "mlkem768x25519-sha256");
@@ -137,12 +216,17 @@ void offers_post_quantum_key_exchange_only() {
     CHECK(offered);
 }
 
-// A failed handshake is one short line, and names the post-quantum exchange only when that step is what failed.
+// A generic key exchange error does not prove the server rejected the offered algorithm.
 void handshake_failure_names_the_step_that_failed() {
+    CHECK(std::string(handshakeLine(LIBSSH2_ERROR_KEX_FAILURE)) == "The key exchange failed.");
+    for (int code : {LIBSSH2_ERROR_BANNER_RECV, LIBSSH2_ERROR_SOCKET_DISCONNECT, LIBSSH2_ERROR_TIMEOUT, 0}) {
+        const std::string caption = handshakeLine(code);
+        CHECK(!caption.empty() && caption.size() <= 48 && caption.find_first_of("\t\r\n") == std::string::npos);
+        CHECK(caption.find("quantum") == std::string::npos && caption.find("mlkem") == std::string::npos);
+    }
     const std::string kex =
         handshakeFailure("me@host", LIBSSH2_ERROR_KEX_FAILURE, "Unable to exchange encryption keys");
-    CHECK(kex == "ssh to me@host: the handshake failed: the server does not allow mlkem768x25519-sha256 (OpenSSH 9.9 "
-                 "or later does)");
+    CHECK(kex == "ssh to me@host: the handshake failed: key exchange failed (offered mlkem768x25519-sha256)");
     for (const int code : {LIBSSH2_ERROR_BANNER_RECV, LIBSSH2_ERROR_SOCKET_DISCONNECT, LIBSSH2_ERROR_TIMEOUT}) {
         const std::string line = handshakeFailure("me@host", code, "Failed getting banner");
         CHECK(line == "ssh to me@host: the handshake failed: Failed getting banner");
@@ -173,6 +257,8 @@ void runner_answers_without_a_connection(const std::string& dir) {
     Connect connect;
     CHECK(!bootstrap(b, run, &connect, &why));
     CHECK(why.find("no user") != std::string::npos);
+    CHECK(!bootstrap(b, run, &connect, &why, true));
+    CHECK(why == "Enter the server as user@host.");
 
     const CommandResult refused = run(Command{"/usr/bin/ssh", {"-N", "-L", "1:2:3", "x"}, "ssh -N"}, 5);
     CHECK(refused.end == CommandResult::End::NotStarted);
@@ -191,6 +277,7 @@ int main(int argc, char** argv) {
     public_line_matches_openssh();
     known_hosts_trust_on_first_use();
     device_key_is_made_once_and_kept(dir);
+    device_key_moves_into_the_store(dir);
     offers_post_quantum_key_exchange_only();
     handshake_failure_names_the_step_that_failed();
     runner_answers_without_a_connection(dir);

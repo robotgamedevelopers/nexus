@@ -29,6 +29,7 @@ import { catalogAccount, readAccountCatalog, refreshGeneration, sessionModel } f
 import { parseArguments, kSecretMcpToolName, kSecretToolName, nexusMcpServer, type Harness, type HarnessStart } from './driver.js';
 import { brokerTmps, cacheEnv, claudeTmpOf, harnessEnv, makeClaudeTmp, scrub, withoutCredentials } from './env.js';
 import { kDefaultMaxSubagents, withSubagentLimit } from './subagents.js';
+import { checkProjectSettings } from './project-settings.js';
 import { runProcess } from './run.js';
 import { realHomeFs, realToolsSystem, sandboxHomeFiles, sandboxTools } from './tools.js';
 import { hardenedGitEnv, kDriverDir, rootHooks, wallOptions, spawnWithToken } from './wall.js';
@@ -106,6 +107,7 @@ function aiTmp(): string {
     return ownTmp;
 }
 function startHarness(start: HarnessStart, account: Account): Harness {
+    const projectSettings = checkProjectSettings(start.cwd, start.settingSources);
     const routes = gitRoutes(start.gitHosts ?? []);
     if (routes.home) grant ??= gitHostGrant(routes.home, env);
     if (start.gitRemote) grant ??= gitGrant(start.gitRemote, env);
@@ -113,7 +115,7 @@ function startHarness(start: HarnessStart, account: Account): Harness {
     // Claude's own temporary directory, made private before the wall names it (env.ts claudeTmpOf).
     if (!start.noSandbox) makeClaudeTmp(claudeTmpOf(env['TMPDIR'] ?? tmpdir()));
     const wall = start.noSandbox ? undefined : wallOptions(account, process.env['HOME'] ?? '', start.cwd, (data) => process.stderr.write(data),
-        egressPort, env, {hook: true}, start.limited, start.keepsOut, start.writeDirs, start.readDirs, start.memoryDir, start.claudePath);
+        egressPort, env, {hook: true, projectSettings}, start.limited, start.keepsOut, start.writeDirs, start.readDirs, start.memoryDir, start.claudePath);
     if ((grant || extraGrant) && wall?.sandbox.network) {
         Object.assign(wall.sandbox.network, {allowUnixSockets: [...(grant?.sockets ?? []), ...(extraGrant?.sockets ?? [])]});
         wall.sandbox.filesystem?.allowRead?.push(join(kDriverDir, 'bin/git-remote-nexusgit'));

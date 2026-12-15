@@ -138,7 +138,7 @@ def project_profile(profile):
             '(allow network-outbound (literal (param "SOCKET")))\n')
 
 
-def _command(binary, home, project_socket=None, dial_fd=None):
+def _command(binary, home, project_socket=None, dial_fd=None, *, worker=False):
     sandbox = Path("/usr/bin/sandbox-exec")
     wall = linux_wall() if LINUX else None
     if LINUX and wall is None:
@@ -157,8 +157,10 @@ def _command(binary, home, project_socket=None, dial_fd=None):
         # only, on any host. DNS goes over UDP, which the kernel cannot narrow by port: macOS allows mDNSResponder.
         return wall_command(wall, executable, reads=[home], writes=[home / ".grok"], net=["443"],
                             dial_fd=dial_fd if project_socket else None)
+    agent_path = (home / ".grok" / "agents" / (WORKER + ".md") if worker
+                  else home / ("nexus-bus-agent.md" if project_socket else "nexus-agent.md"))
     paths = {"BINARY": executable, "ACCOUNT": home, "ROOM": home / "room",
-             "DATA": home / ".grok", "AGENT": home / ("nexus-bus-agent.md" if project_socket else "nexus-agent.md")}
+             "DATA": home / ".grok", "AGENT": agent_path}
     profile = _SANDBOX
     if project_socket:
         paths["SOCKET"] = project_socket
@@ -251,3 +253,9 @@ def chat_command(binary, home: Path, cwd: str, *, project_socket=None, dial_fd=N
     if version.returncode or not audited(version.stdout):
         raise ValueError("This Grok build has not been verified for isolated conversations.")
     return [*cmd, "agent", "--no-leader", "--agent-profile", str(home / ("nexus-bus-agent.md" if project_socket else "nexus-agent.md")), "stdio"]
+
+
+def worker_command(binary, home: Path, cwd: str, *, project_socket=None, dial_fd=None) -> list[str]:
+    """Start a walled Grok nexus-worker child session (depth 1, served nexus_project tools only, no nesting)."""
+    cmd = _command(binary, home, project_socket, dial_fd, worker=True)
+    return [*cmd, "agent", "--no-leader", "--agent-profile", str(home / ".grok" / "agents" / (WORKER + ".md")), "stdio"]
