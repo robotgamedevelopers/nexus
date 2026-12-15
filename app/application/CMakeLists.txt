@@ -142,4 +142,19 @@ if(APP_BRIDGE_TESTS)
     target_compile_options(application_bridge_test PRIVATE ${bridge_warnings})
     add_test(NAME application_bridge_test COMMAND application_bridge_test)
     set_tests_properties(application_bridge_test PROPERTIES TIMEOUT 30)
+
+    add_executable(application_security_test tests/application_security_test.cpp)
+    target_include_directories(application_security_test PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/.."
+        "${CMAKE_CURRENT_SOURCE_DIR}/../.."
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../core")
+    target_link_libraries(application_security_test PRIVATE
+        nexus_app_bridge
+        nexus_core_window
+        nexus_core_interface
+        nexus_core_platform)
+    target_compile_options(application_security_test PRIVATE ${bridge_warnings})
+    add_test(NAME application_security_test COMMAND application_security_test)
+    set_tests_properties(application_security_test PROPERTIES TIMEOUT 30)
 endif()

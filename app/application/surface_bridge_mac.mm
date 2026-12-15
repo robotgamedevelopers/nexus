@@ -15,6 +15,7 @@
 #include <cerrno>
 #include <cstdio>
 #include <cstring>
+#include <cmath>
 #include <mutex>
 #include <thread>
 
@@ -203,7 +204,7 @@ public:
         out_meta.frame_number = frame_seq;
         out_meta.width_px = width_px_;
         out_meta.height_px = height_px_;
-        out_meta.scale = scale > 0.0f ? scale : 1.0f;
+        out_meta.scale = (std::isfinite(scale) && scale > 0.0f) ? scale : 1.0f;
         out_meta.kind = core::interface::SurfaceKind::iosurface;
         out_meta.stride = stride;
         out_meta.format = 2u; // PixelFormat::bgra8
@@ -235,9 +236,21 @@ public:
 
 private:
     bool allocate_slots(std::uint32_t width_px, std::uint32_t height_px, std::string& out_error) {
+        constexpr std::uint32_t kMaxSurfaceDim = 16384u;
+        constexpr std::uint64_t kMaxSurfaceBytes = 256ull * 1024ull * 1024ull;
+        if (width_px == 0 || height_px == 0 || width_px > kMaxSurfaceDim || height_px > kMaxSurfaceDim) {
+            out_error = "mac surface: dimensions out of bounds (1..16384)";
+            return false;
+        }
+        const std::uint64_t row_bytes64 = static_cast<std::uint64_t>(width_px) * 4ull;
+        const std::uint64_t need64 = row_bytes64 * static_cast<std::uint64_t>(height_px);
+        if (row_bytes64 > 0xFFFFFFFFull || need64 == 0 || need64 > kMaxSurfaceBytes) {
+            out_error = "mac surface: buffer byte size out of bounds";
+            return false;
+        }
         std::array<MachSlot, kBridgeSlotCount> next{};
         @autoreleasepool {
-            const std::uint32_t row_bytes = width_px * 4u;
+            const std::uint32_t row_bytes = static_cast<std::uint32_t>(row_bytes64);
             NSDictionary* props = @{
                 (__bridge NSString*)kIOSurfaceWidth : @(width_px),
                 (__bridge NSString*)kIOSurfaceHeight : @(height_px),

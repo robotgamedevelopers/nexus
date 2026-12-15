@@ -6,6 +6,7 @@
 #include <vector>
 
 #if defined(__APPLE__)
+#include <cerrno>
 #include <sys/wait.h>
 #include <unistd.h>
 #endif
@@ -42,6 +43,9 @@ Status run_plutil_lint(const std::string& plist_path) {
     }
     int status = 0;
     while (::waitpid(pid, &status, 0) < 0) {
+        if (errno != EINTR) {
+            return Status{Code::os, errno, "waitpid failed for plutil"};
+        }
     }
     if (WIFEXITED(status) && WEXITSTATUS(status) == 0) {
         return Status{};

@@ -1,5 +1,6 @@
 #include "handover_envelope.h"
 
+#include <cmath>
 #include <cstring>
 
 namespace nexus::app::application {
@@ -142,17 +143,27 @@ bool decode_bridge_handover(const std::uint8_t* data, std::size_t len, AppWindow
     std::uint32_t expected_crc = 0;
     if (!crc_r.u32(expected_crc) || compute_crc32(data, body_len) != expected_crc) return false;
 
+    AppWindowBridgeHandover tmp{};
     Reader r{data, body_len};
     std::uint32_t magic = 0, ver = 0;
     if (!r.u32(magic) || !r.u32(ver) || magic != kHandoverMagic || ver != kHandoverVersion) return false;
-    if (!r.u64(out.generation) || !r.bytes(out.window_shell_bytes) || !r.bytes(out.ui_kit_bytes)) return false;
+    if (!r.u64(tmp.generation) || !r.bytes(tmp.window_shell_bytes) || !r.bytes(tmp.ui_kit_bytes)) return false;
 
+    constexpr std::size_t kMinSessionBytes = 12u; // u64 sid + u32 ecount
+    constexpr std::size_t kMinEntryBytes = 17u;   // u64 + 5*u8 + u32 len
+    constexpr std::size_t kMaxTotalEntries = 65536u;
     std::uint32_t sess_count = 0;
-    if (!r.u32(sess_count) || sess_count > 1024) return false;
+    if (!r.u32(sess_count) || sess_count > 1024 || static_cast<std::size_t>(sess_count) > r.rem / kMinSessionBytes) {
+        return false;
+    }
+    std::size_t total_entries = 0;
     for (std::uint32_t i = 0; i < sess_count; ++i) {
         std::uint64_t sid = 0;
         std::uint32_t ecount = 0;
         if (!r.u64(sid) || !r.u32(ecount) || ecount > 65536) return false;
+        if (static_cast<std::size_t>(ecount) > r.rem / kMinEntryBytes) return false;
+        if (ecount > kMaxTotalEntries - total_entries) return false;
+        total_entries += ecount;
         std::vector<window::TranscriptEntry> vec;
         vec.reserve(ecount);
         for (std::uint32_t j = 0; j < ecount; ++j) {
@@ -169,24 +180,29 @@ bool decode_bridge_handover(const std::uint8_t* data, std::size_t len, AppWindow
             e.from_person = fp != 0;
             vec.push_back(std::move(e));
         }
-        out.transcripts.emplace(sid, std::move(vec));
+        tmp.transcripts.emplace(sid, std::move(vec));
     }
 
     std::uint8_t vis = 0, keyed = 0;
-    if (!r.f32(out.views_scroll_y) || !r.str(out.views_filter) || !r.str(out.views_selected_card)) return false;
-    if (!r.u8(vis) || !r.u8(keyed) || !r.f32(out.overlay_alpha) || !r.f32(out.overlay_zoom)) return false;
-    out.overlay_visible = vis != 0;
-    out.overlay_keyed = keyed != 0;
+    if (!r.f32(tmp.views_scroll_y) || !r.str(tmp.views_filter) || !r.str(tmp.views_selected_card)) return false;
+    if (!r.u8(vis) || !r.u8(keyed) || !r.f32(tmp.overlay_alpha) || !r.f32(tmp.overlay_zoom)) return false;
+    if (!std::isfinite(tmp.views_scroll_y) || !std::isfinite(tmp.overlay_alpha) || !std::isfinite(tmp.overlay_zoom)) {
+        return false;
+    }
+    tmp.overlay_visible = vis != 0;
+    tmp.overlay_keyed = keyed != 0;
 
     std::uint32_t app_n = 0;
-    if (!r.u32(app_n) || app_n > 256) return false;
-    out.hide_when_apps_open.reserve(app_n);
+    if (!r.u32(app_n) || app_n > 256 || static_cast<std::size_t>(app_n) > r.rem / 4u) return false;
+    tmp.hide_when_apps_open.reserve(app_n);
     for (std::uint32_t i = 0; i < app_n; ++i) {
         std::string a;
         if (!r.str(a)) return false;
-        out.hide_when_apps_open.push_back(std::move(a));
+        tmp.hide_when_apps_open.push_back(std::move(a));
     }
-    return r.rem == 0;
+    if (r.rem != 0) return false;
+    out = std::move(tmp);
+    return true;
 }
 
 } // namespace nexus::app::application
