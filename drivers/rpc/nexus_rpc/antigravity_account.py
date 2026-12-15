@@ -113,12 +113,19 @@ def write_project_agents(config, mcp=None, *, instructions=None, project=None):
 
 # This private CLI settings file also guards file access if a saved session used another agent.
 # Isolated agy cannot read global ~/.gemini IDE settings, so enable AI credits past the 5-hour window here.
+#
+# agy's own tools are denied outright. Every MCP call is an ask, never a deny: agy then asks nexus over ACP
+# (session/request_permission), and project_tools.permission allows only a tool nexus serves, on nexus_project, on
+# the turn's own session; anything else, a second or renamed server included, is refused. Up to agy 1.5.29 a deny of
+# mcp(*) was not applied to MCP calls and agy asked nexus anyway (fixtures/antigravity-1.5.16-subagent-spawn.json);
+# agy 1.5.30 applies it, before asking, so a deny there refused every nexus tool of a tab it started (Emma's "worker"
+# tab, 2026-12-12: "Permission denied for mcp(nexus_project/project_shell). Matches user-configured deny rule.").
 _SETTINGS = json.dumps({
     "useG1Credits": True,
-    "permissions": {"deny": [
-        "read_file(*)", "write_file(*)", "command(*)", "read_url(*)", "execute_url(*)",
-        "mcp(*)",
-    ]},
+    "permissions": {
+        "deny": ["read_file(*)", "write_file(*)", "command(*)", "read_url(*)", "execute_url(*)"],
+        "ask": ["mcp(*)"],
+    },
 }) + "\n"
 
 # system.sb supplies dyld, system frameworks and certificate trust. No generic subprocess,

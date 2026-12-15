@@ -965,7 +965,7 @@ public:
     // A model limit held session `id`'s interrupted work for a choice (DriverState::modelLimitPending): when the server
     // policy says so (switch_model_after_limit, stock true for Claude out of Fable: Glenn, 2026-12-02), the session
     // moves to model_after_limit's model on the same account at the same effort, the work goes on there, the
-    // transcript says "Switched to Opus (medium): out of Fable credits" and an unseen session raises a notification.
+    // transcript says "Switched to Opus. Out of Fable credits" and an unseen session raises a notification.
     // No account is marked out, pinned or rotated (OutOfCredits.tla ModelLimit, AutoSwitch). Returns the switch's
     // words, empty when nothing was switched (the policy said no, no model is offered, or the commit failed: the
     // choice stays offered).
@@ -1313,6 +1313,9 @@ private:
     // When each session's shown state (0 idle, 1 working, 2 down) last changed, and its newest tool entry came (refresh,
     // goalClock_): what friends() says of how long.
     std::map<SessionId, std::pair<int, std::uint64_t>> activitySince_;
+    // Why each session's pip shows the colour it does (refresh): what `who <name>` says beside it, so an AI asked "why
+    // is your pip red?" reads the cause from nexus (Glenn, 2026-12-12: a red pip no one could explain).
+    std::map<SessionId, std::string> pipWhy_;
     mutable std::map<std::string, std::uint64_t> lastOnline_;  // by AI: when friends() last found it online
     std::uint64_t startedMs_ = 0;                              // when this hub first took its AIs (useAccounts)
     std::map<SessionId, std::pair<EntryRef, std::uint64_t>> toolSince_;

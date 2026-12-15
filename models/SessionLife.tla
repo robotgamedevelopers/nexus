@@ -28,8 +28,9 @@
 \* and the AI's answer to it are no work (Glenn, 2026-12-05: "when I cmd-w on a session, "Let's begin" is marking it
 \* dirty, and it shouldn't :)"): the session stays as it was (Opening). Command-W archives a clean session with no question (Unasked: the window's
 \* rule, sync::archivesWithoutAsking, over the server's flag); a dirty one closes only by a close the person confirmed
-\* (Archive: Command-W's archive after its yes). Either is the same archive on the server. A loaded session is dirty:
-\* what it holds is its past.
+\* (Archive: Command-W's archive after its yes). Either is the same archive on the server. Load clears the server's
+\* clean flag but adds no work. With the complete history the window can still recognize a session without work
+\* (sync::archivesWithoutAsking). SessionLifeTrace checks the server flag separately.
 \*
 \* models/SessionLifeTrace.tla binds the code to this spec: tests/store/session_close_walk.cpp drives the real Hub over
 \* a DurableStore on MemFs (batches, flushes and crashes) and records what the store holds after each step.
@@ -46,7 +47,7 @@ VARIABLES next,     \* the id the next session made gets (SessionStore::nextId)
           back,     \* the sessions loaded, and not closed since (a ghost)
           toldBack, \* the loads a window has been told of (after their flush), and not closed since
           issued,   \* every id a window has been told of
-          work,     \* the sessions with work in them: not clean (store::Info::clean false)
+          work,     \* sessions with work in their history, including across archive and load
           unasked,  \* the sessions Command-W archived with no question, and not loaded since
           dWork, dUnasked   \* what of those is durable
 vars == <<next, open, closed, archived, turn, count, dNext, dOpen, dClosed, dArchived, dTurn, told, back, toldBack,
@@ -101,7 +102,7 @@ Work(i) == i \in open /\ WorkBody(i)
 Opening(i) == i \in open /\ UNCHANGED vars
 
 \* Command-W with no question (view.cpp ArchiveSession, sync::archivesWithoutAsking): the same archive, of a clean
-\* session only.
+\* session only. A partial view may ask even then.
 UnaskedOk(i) == i \in open /\ (i \notin work \/ Bug = "dirtyunasked")
 UnaskedBody(i) == LeaveBody(i, TRUE) /\ unasked' = unasked \cup {i} /\ UNCHANGED work
 Unasked(i) == UnaskedOk(i) /\ UnaskedBody(i)
@@ -117,8 +118,7 @@ LoadBody(i) == /\ open' = open \cup {IF Bug = "renumber" THEN next ELSE i}
                /\ turn' = IF Bug = "stale" THEN turn ELSE turn \ {i}
                /\ count' = count + 1
                /\ told' = told \ {i} /\ back' = back \cup {i}
-               \* Loaded, it is dirty: what it holds is its archived past (sync::applyStoredStep).
-               /\ work' = work \cup {IF Bug = "renumber" THEN next ELSE i} /\ unasked' = unasked \ {i}
+               /\ UNCHANGED work /\ unasked' = unasked \ {i}
                /\ UNCHANGED <<toldBack, issued>> /\ UNCHANGED Durable
 Load(i) == LoadOk(i) /\ LoadBody(i)
 
