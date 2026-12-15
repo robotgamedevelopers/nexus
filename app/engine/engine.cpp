@@ -9,7 +9,7 @@
 #include "app/window/prompt_lines.h"
 #include "app/window/composer_key_event.h"
 #include "core/crypto/pq_sign.h"
-#include "core/vendor/rescue_font/rescue_font.h"
+#include "app/window/transcript_glyph.h"
 #include "core/window/window.h"
 
 #include <algorithm>
@@ -402,7 +402,10 @@ void draw_text_8x16(
     float scale,
     float advance = NEXUS_RESCUE_FONT_WIDTH,
     float clip_height = NEXUS_RESCUE_FONT_HEIGHT,
-    bool prompt = false) noexcept {
+    bool prompt = false,
+    float clip_y0 = -std::numeric_limits<float>::infinity(),
+    float clip_y1 = std::numeric_limits<float>::infinity(),
+    bool transcript = false) noexcept {
     const int cell_width = std::min(NEXUS_RESCUE_FONT_WIDTH, std::max(1, static_cast<int>(advance)));
     const int cell_height = std::min(NEXUS_RESCUE_FONT_HEIGHT, static_cast<int>(clip_height));
     for (std::size_t column = 0; !text.empty(); ++column) {
@@ -410,13 +413,18 @@ void draw_text_8x16(
         const float pen_x = x + (scale == 1.0f ? std::round(offset) : offset);
         if (pen_x + cell_width > clip_x1 || std::lround(pen_x * scale) >= static_cast<long>(w)) break;
         const auto scalar = prompt ? window::take_prompt_bitmap_cell(text) : window::take_bitmap_scalar(text);
-        const std::uint8_t* glyph = nexus_rescue_glyph_8x16(scalar);
+        const std::uint8_t* glyph = transcript ? window::transcript_glyph_8x16(scalar)
+                                               : nexus_rescue_glyph_8x16(scalar);
         if (glyph != nullptr) {
             for (int gy = 0; gy < cell_height; ++gy) {
                 const std::uint8_t bits = glyph[gy];
                 for (int gx = 0; gx < cell_width; ++gx) {
                     if ((bits & (0x80u >> gx)) != 0u) {
-                        fill_rect_in_points(rgba_buf, w, h, pen_x + gx, y + gy, 1, 1, rgba, scale);
+                        const float top = std::max(y + gy, clip_y0);
+                        const float bottom = std::min(y + gy + 1.0f, clip_y1);
+                        if (top < bottom) {
+                            fill_rect_in_points(rgba_buf, w, h, pen_x + gx, top, 1, bottom - top, rgba, scale);
+                        }
                     }
                 }
             }
@@ -488,6 +496,11 @@ void build_tree_recursive(
     window::WidgetNode wn;
     wn.id = un.id;
     wn.kind = map_ui_kind(un.kind);
+    if (wn.kind == window::WidgetKind::Scroll) {
+        if (const auto* slot = arena.find_prop(src_idx, "session_transcript")) {
+            wn.session_transcript = slot->as_bool().value_or(false);
+        }
+    }
     wn.style.accent_rgba = tone_accent_rgba(un.tone);
     wn.enabled = (un.flags & 1u) == 0u;
     wn.checked = rn ? rn->open_or_checked : ((un.flags & 2u) != 0u);
@@ -932,6 +945,9 @@ void rasterize_rendered_frame(
         const float offset = std::max(0.0f, (height - 16.0f) / 2.0f);
         return scale == 1.0f ? std::trunc(offset) : offset;
     };
+    struct Clip { float right; float top; float bottom; };
+    const Clip full{width_px / scale, 0.0f, height_px / scale};
+    std::vector<Clip> clips;
     for (std::size_t i = 0; i < frame.cmd_count; ++i) {
         const window::DrawCmd& cmd = frame.cmds[i];
         const float rx = point(cmd.rect.x);
@@ -1018,9 +1034,23 @@ void rasterize_rendered_frame(
                 }
                 break;
             }
-            case window::DrawCmdKind::ClipPush:
-            case window::DrawCmdKind::ClipPop:
+            case window::DrawCmdKind::ClipPush: {
+                const auto clip = clips.empty() ? full : clips.back();
+                clips.push_back({std::min(clip.right, rx + rw), std::max(clip.top, ry),
+                                 std::min(clip.bottom, ry + rh)});
                 break;
+            }
+            case window::DrawCmdKind::ClipPop:
+                if (!clips.empty()) clips.pop_back();
+                break;
+            case window::DrawCmdKind::TranscriptLine: {
+                const auto clip = clips.empty() ? full : clips.back();
+                const float advance = cmd.aux_f32 > 0.0f ? cmd.aux_f32 : NEXUS_RESCUE_FONT_WIDTH;
+                draw_text_8x16(out_rgba, width_px, height_px, rx, ry + text_top_offset(rh),
+                               std::min(clip.right, rx + rw), cmd.text, cmd.rgba, scale, advance,
+                               NEXUS_RESCUE_FONT_HEIGHT, false, clip.top, clip.bottom, true);
+                break;
+            }
         }
     }
 }
@@ -3465,13 +3495,17 @@ void UnifiedWindowEngine::route_input(const core::interface::Input& input) {
     case InputKind::pointer_up:
         if (input.button == 0) {
             shell_.release_session_menu_pointer(input.x, input.y, now_sec);
-            shell_.move_prompt_selection(input.x, input.y, now_sec);
+            if (!shell_.update_transcript_drag(input.x, input.y, true, now_sec)) {
+                shell_.move_prompt_selection(input.x, input.y, now_sec);
+            }
             shell_.cancel_prompt_selection();
         }
         break;
     case InputKind::pointer_move:
         shell_.move_session_menu_pointer(input.x, input.y);
-        shell_.move_prompt_selection(input.x, input.y, now_sec);
+        if (!shell_.update_transcript_drag(input.x, input.y, false, now_sec)) {
+            shell_.move_prompt_selection(input.x, input.y, now_sec);
+        }
         break;
     case InputKind::focus:
         if (input.focused) break;
@@ -3480,10 +3514,11 @@ void UnifiedWindowEngine::route_input(const core::interface::Input& input) {
     case InputKind::pointer_cancel:
         shell_.cancel_session_menu_pointer();
         shell_.cancel_prompt_selection();
+        shell_.cancel_transcript_drag();
         break;
     case InputKind::key_down: {
         if (input.composing || handle_session_switch_key(input, now_sec) ||
-            window::handle_prompt_clipboard_key(shell_, input, now_sec)) break;
+            window::handle_window_clipboard_key(shell_, input, now_sec)) break;
         const window::KeyEvent key = window::window_key_event(input);
         if (key.key == window::KeyCode::Enter && !key.alt && !key.ctrl &&
             shell_.focused_composer_session() != 0 &&
@@ -3501,9 +3536,13 @@ void UnifiedWindowEngine::route_input(const core::interface::Input& input) {
         if (input.composing) shell_.update_composing_text(input.text, input.key_code, input.key_sym);
         else (void)shell_.insert_committed_text(input.text, now_sec);
         break;
-    case InputKind::key_up:
     case InputKind::scroll:
+        (void)shell_.scroll_transcript_at(input.x, input.y, input.dy, now_sec);
+        break;
     case InputKind::resize:
+        shell_.cancel_transcript_drag();
+        break;
+    case InputKind::key_up:
         break;
     }
 }

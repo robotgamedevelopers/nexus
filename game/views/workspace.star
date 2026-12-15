@@ -378,6 +378,12 @@ def test_session_switch_keys():
     if bridge_session_switch_intent("ArrowDown", False, False, False) != None:
         fail("bridge must leave closed-menu plain arrows alone")
 
+def _session_transcript():
+    return ui.transcript_slot(key = "ws.session.transcript")
+
+def render_ai_session(_ctx):
+    return ui.surface("nexus.ai.session", "AI session", root = _session_transcript())
+
 def render_workspace(state, surfaces = [], palette_open = False, palette_query = "", theme_layer = {}):
     idiom = state.get("idiom", "desktop")
     if idiom not in ["desktop", "tablet", "phone"]:
@@ -396,7 +402,12 @@ def render_workspace(state, surfaces = [], palette_open = False, palette_query =
     for s in surfaces:
         surf_map[s["id"]] = s
     active_surface = surf_map.get(active_tab.get("surface_id", ""), None)
-    main_pane = active_surface["root"] if active_surface != None else ui.empty_state("No active surface", "Open a tab or select an AI.")
+    if active_surface != None:
+        main_pane = active_surface["root"]
+    elif active_tab.get("kind") == "ai":
+        main_pane = _session_transcript()
+    else:
+        main_pane = ui.empty_state("No active surface", "Open a tab or select an AI.")
 
     tab_menus = state.get("tab_menus", {})
     active_tab_menu = str(tab_menus.get(active_id, "")) if type(tab_menus) == "dict" else ""

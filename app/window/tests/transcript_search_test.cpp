@@ -18,7 +18,7 @@ int main() {
     const std::array extended{
         TranscriptSearchEntry{1, newer}, TranscriptSearchEntry{2, older},
         TranscriptSearchEntry{3, newer}, TranscriptSearchEntry{4, newer}};
-    const auto entries = std::span(extended).subspan(1, 2);
+    const std::array entries{extended[1], extended[2]};
     search.set_query("AA");
     search.refresh(entries, 1, 2);
     CHECK(search.pending());

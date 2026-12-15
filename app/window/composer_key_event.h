@@ -29,6 +29,7 @@ inline KeyEvent window_key_event(const core::interface::Input& input) noexcept {
     case 32: key.key = KeyCode::Space; break;
     case 'a': case 'A': key.key = KeyCode::CharA; break;
     case 'f': case 'F': key.key = KeyCode::CharF; break;
+    case 'g': case 'G': key.key = KeyCode::CharG; break;
     case 'h': case 'H': key.key = KeyCode::CharH; break;
     case 'k': case 'K': key.key = KeyCode::CharK; break;
     case 'n': case 'N': key.key = KeyCode::CharN; break;

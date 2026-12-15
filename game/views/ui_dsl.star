@@ -683,8 +683,11 @@ def anchor_scroll_for_hide_toggle(prev_layout, next_layout, scroll_y, viewport_h
     anchor_id = anchor.get("id")
     for ni in next_items:
         if ni.get("id") == anchor_id:
-            return max(0.0, min(next_max, float(ni["top"]) + into))
-    # Fallback when anchor entry was hidden in next mode: land at first shown item after it.
+            top = float(ni["top"])
+            height = float(ni["bottom"]) - top
+            offset = into if into < height else max(0.0, height - 1.0)
+            return max(0.0, min(next_max, top + offset))
+    # A hidden entry's offset does not transfer to a different entry.
     seen_ids = {}
     past_anchor = False
     for it in prev_items:
@@ -694,7 +697,7 @@ def anchor_scroll_for_hide_toggle(prev_layout, next_layout, scroll_y, viewport_h
             seen_ids[it.get("id")] = True
     for ni in next_items:
         if ni.get("id") in seen_ids:
-            return max(0.0, min(next_max, float(ni["top"]) + into))
+            return max(0.0, min(next_max, float(ni["top"])))
     return next_max
 
 def surface_matches_watch(surf, mutated_key):

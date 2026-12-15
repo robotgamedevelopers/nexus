@@ -14,7 +14,7 @@ namespace nexus::app::window {
 
 namespace {
 inline constexpr std::uint32_t kHandoverMagic = 0x3148574Eu;  // "NWH1"
-inline constexpr std::uint16_t kHandoverVersion = 4u;
+inline constexpr std::uint16_t kHandoverVersion = 5u;
 
 std::uint32_t float_to_bits(float v) noexcept {
     std::uint32_t bits = 0;
@@ -180,6 +180,7 @@ store::Bytes encode_window_handover(const WindowHandoverState& st) {
         w.u8(tr.next_chunk_continues ? 1u : 0u);
         w.str(tr.streaming_text);
         w.u32(float_to_bits(tr.scroll_y));
+        w.u8(static_cast<std::uint8_t>((tr.following_latest ? 1u : 0u) | (tr.unread_tail ? 2u : 0u)));
         w.u32(static_cast<std::uint32_t>(tr.entries.size()));
         for (const TranscriptEntry& e : tr.entries) {
             w.u64(e.entry_id);
@@ -219,7 +220,7 @@ Status decode_window_handover(store::ByteSpan data, WindowHandoverState& out) {
     store::Reader r(data.subspan(0, payload_len));
     if (r.u32() != kHandoverMagic) return Status::refused("window handover bad magic");
     const std::uint16_t version = r.u16();
-    if (version != 1u && version != 2u && version != 3u && version != kHandoverVersion) {
+    if (version < 1u || version > kHandoverVersion) {
         return Status::refused("window handover unsupported version");
     }
 
@@ -377,6 +378,13 @@ Status decode_window_handover(store::ByteSpan data, WindowHandoverState& out) {
             tr.next_chunk_continues = r.u8() != 0;
             tr.streaming_text = r.str();
             tr.scroll_y = bits_to_float(r.u32());
+            if (version >= 5u) {
+                const std::uint8_t flags = r.u8();
+                tr.following_latest = (flags & 1u) != 0;
+                tr.unread_tail = (flags & 2u) != 0;
+            } else {
+                tr.following_latest = tr.scroll_y <= 0.0f;
+            }
             const std::uint32_t entry_cnt = r.u32();
             if (!r.ok() || entry_cnt > 1000000u) return Status::refused("window handover invalid entry count");
             tr.entries.reserve(entry_cnt);
@@ -434,6 +442,12 @@ void WindowShell::set_authenticator(std::unique_ptr<LockAuthenticator> auth) {
 }
 
 void WindowShell::set_viewport(FormFactor ff, float width_pt, float height_pt, SafeInsets safe, bool phone_in_tab) {
+    painted_transcript_session_ = 0;
+    if (form_factor_ != ff || viewport_w_ != width_pt || viewport_h_ != height_pt ||
+        safe_.top != safe.top || safe_.left != safe.left ||
+        safe_.right != safe.right || safe_.bottom != safe.bottom || phone_in_tab_ != phone_in_tab) {
+        cancel_transcript_drag();
+    }
     form_factor_ = ff;
     viewport_w_ = width_pt;
     viewport_h_ = height_pt;
@@ -733,12 +747,14 @@ void WindowShell::sync_active_draft_to_tree(WidgetTree& tree) const {
 Status WindowShell::select_tab(std::uint64_t tab_id, double now_sec) {
     cancel_prompt_selection();
     const std::uint64_t previous = tabs_.active_tab_id();
+    if (tabs_.active_tab_id() != tab_id) cancel_transcript_drag();
     Status s = tabs_.select_tab(tab_id);
     if (!s.is_ok()) return s;
     clear_composing_text();
     end_prompt_history();
     if (pending_archive_ && pending_archive_->tab_id != tab_id) pending_archive_.reset();
     if (previous != tab_id && tab_menu_for(previous) == TabMenuKind::SessionMenu) close_tab_menu(previous);
+    if (transcript_find_tab_ != tabs_.active_tab_id()) transcript_find_.reset();
     (void)audio_.play(CueSlot::Tab, lock_.draws_content(), now_sec);
     return Status::ok();
 }
@@ -857,6 +873,7 @@ Status WindowShell::close_tab(std::uint64_t tab_id, double now_sec) {
     if (pending_archive_ && pending_archive_->tab_id == tab_id) pending_archive_.reset();
     close_tab_menu(tab_id);
     tab_sessions_.erase(tab_id);
+    if (transcript_find_tab_ != tabs_.active_tab_id()) transcript_find_.reset();
     (void)audio_.play(CueSlot::Close, lock_.draws_content(), now_sec);
     return Status::ok();
 }
@@ -934,8 +951,7 @@ void WindowShell::sync_from_engine(sync::WindowSync& win,
                     std::vector<sync::SyncedTranscriptEntry> entries;
                     if (sync::decode_synced_transcript(tx_rec->value, parsed_sid, open_turn, entries) &&
                         parsed_sid == t.session_id) {
-                        SessionTranscript& dst = transcripts_[t.session_id];
-                        dst.clear();
+                        SessionTranscript dst;
                         for (const auto& e : entries) {
                             switch (e.kind) {
                                 case sync::SyncedTranscriptKind::Person:
@@ -961,6 +977,7 @@ void WindowShell::sync_from_engine(sync::WindowSync& win,
                         if (open_turn != 0 && !dst.has_open_turn()) {
                             dst.begin_ai_turn(open_turn);
                         }
+                        transcripts_[t.session_id].adopt_synced_content(std::move(dst));
                         last_synced_transcript_raw_[t.session_id] = tx_rec->value;
                     }
                 }
@@ -988,6 +1005,7 @@ std::uint64_t WindowShell::request_unlock(double now_sec) {
 void WindowShell::relock(LockReason why) {
     cancel_prompt_selection();
     pending_archive_.reset();
+    cancel_transcript_drag();
     if (auth_) auth_->cancel();
     lock_.relock(why);
 }
@@ -1005,6 +1023,7 @@ Status WindowShell::game_attempt_lock_override(const std::string& action) {
 
 void WindowShell::set_panel_tree(std::uint32_t, WidgetTree tree) {
     rendered_tab_id_ = 0;
+    painted_transcript_session_ = 0;
     live_tree_ = std::move(tree);
     if (secrets_.is_open()) {
         refresh_secret_overlay();
@@ -1182,6 +1201,24 @@ RenderedFrame WindowShell::render_active_frame(std::uint64_t anim_step, const sy
     WidgetTree& active_tree = secret_on_active ? overlay_tree_ : live_tree_;
     rendered_tab_id_ = tabs_.active_tab_id();
     sync_active_draft_to_tree(active_tree);
+    const TabState* tab = tabs_.active_tab();
+    if (!tab || transcript_find_tab_ != tab->tab_id || transcript_find_session_ != tab->session_id) {
+        transcript_find_.reset();
+    }
+    SessionTranscript* transcript = nullptr;
+    if (tab && tab->group == TabGroup::Ai) {
+        const auto it = transcripts_.find(tab->session_id);
+        if (it != transcripts_.end()) transcript = &it->second;
+    }
+    for (WidgetNode& node : active_tree.nodes_mut()) {
+        if (node.session_transcript) {
+            node.transcript = transcript;
+            node.session_id = transcript == nullptr ? 0 : tab->session_id;
+            node.transcript_find = !secret_on_active && active_tab_menu() == TabMenuKind::None &&
+                                           transcript_find_ ? &*transcript_find_ : nullptr;
+            node.transcript_hide_mode = &hide_mode_;
+        }
+    }
     if (secret_on_active) {
         renderer_.set_active_modal_id(secret_modal_id_);
         pending_archive_.reset();
@@ -1200,12 +1237,102 @@ RenderedFrame WindowShell::render_active_frame(std::uint64_t anim_step, const sy
     const auto question = archive_question_open() ? std::optional<QuestionOverlay>(archive_question(m)) : std::nullopt;
     const auto* banner = status_banner_for_tab(tabs_.active_tab_id());
     const NativeTabStrip strip{rendered_tab_strip_, tabs_, chrome_.tab_style};
-    return renderer_.render_frame(active_tree, diagnostics_.data(), diagnostics_.size(), lock_, m, anim_step,
+    const auto frame = renderer_.render_frame(active_tree, diagnostics_.data(), diagnostics_.size(), lock_, m, anim_step,
                                   question ? &*question : nullptr,
                                   rendered_menu_tab_ ? &session_menu_overlay_ : nullptr,
                                   native_tab_strip_drawn_ ? &strip : nullptr,
                                   banner ? std::string_view(banner->summary) : std::string_view{},
                                   banner && banner->severity == SessionStatusSeverity::Error);
+    painted_transcript_session_ = !secret_on_active && !frame.content_blanked && transcript != nullptr
+                                      ? tab->session_id
+                                      : 0;
+    return frame;
+}
+
+bool WindowShell::scroll_transcript_at(float x, float y, float delta_y, double now_sec) {
+    if (archive_question_open() || active_tab_menu() != TabMenuKind::None ||
+        !std::isfinite(delta_y) || delta_y == 0.0f || !lock_.draws_content() ||
+        painted_transcript_session_ == 0 || is_prompt_suppressed()) {
+        return false;
+    }
+    const TabState* tab = tabs_.find_tab(tabs_.active_tab_id());
+    if (!tab || tab->group != TabGroup::Ai || tab->session_id != painted_transcript_session_) return false;
+    const auto hit = renderer_.transcript_viewport_at(live_tree_, x, y);
+    if (!hit) return false;
+
+    auto& transcript = transcripts_.at(tab->session_id);
+    const auto viewport = transcript.viewport(hide_mode_, hit->w, hit->h);
+    const double wanted = static_cast<double>(viewport.scroll_y) - delta_y;
+    const float next_scroll_y = static_cast<float>(std::clamp(wanted, 0.0, static_cast<double>(viewport.max_scroll_y)));
+    transcript.scroll_to(next_scroll_y, viewport.max_scroll_y);
+    (void)lock_.input(now_sec);
+    return true;
+}
+
+namespace {
+
+std::size_t transcript_line_at(const TranscriptViewport& viewport, float y) {
+    const double line_y = std::max(0.0, static_cast<double>(viewport.scroll_y) + y);
+    return static_cast<std::size_t>(std::min(static_cast<double>(viewport.line_count - 1),
+                                            std::floor(line_y / SessionTranscript::kViewportLineHeight)));
+}
+
+}  // namespace
+
+SessionTranscript* WindowShell::active_viewport_transcript() noexcept {
+    if (archive_question_open() || active_tab_menu() != TabMenuKind::None ||
+        !lock_.draws_content() || painted_transcript_session_ == 0 ||
+        is_prompt_suppressed()) return nullptr;
+    const auto* tab = tabs_.find_tab(tabs_.active_tab_id());
+    if (!tab || tab->group != TabGroup::Ai || tab->session_id != painted_transcript_session_) return nullptr;
+    const auto found = transcripts_.find(tab->session_id);
+    return found == transcripts_.end() ? nullptr : &found->second;
+}
+
+void WindowShell::cancel_transcript_drag() noexcept {
+    if (!transcript_drag_) return;
+    const auto found = transcripts_.find(transcript_drag_->session_id);
+    if (found != transcripts_.end()) found->second.clear_viewport_selection();
+    transcript_drag_.reset();
+}
+
+bool WindowShell::update_transcript_drag(float px, float py, bool released, double now_sec) {
+    if (!transcript_drag_) return false;
+    auto* transcript = active_viewport_transcript();
+    if (!transcript || transcript_drag_->session_id != painted_transcript_session_ ||
+        !std::isfinite(px) || !std::isfinite(py) || !lock_.input(now_sec)) {
+        cancel_transcript_drag();
+        return false;
+    }
+
+    const auto rect = transcript_drag_->content;
+    auto viewport = transcript->viewport(hide_mode_, rect.w, rect.h);
+    if (viewport.line_count == 0) {
+        cancel_transcript_drag();
+        return false;
+    }
+
+    const float local_y = py - rect.y;
+    const float inside_y = std::clamp(local_y, 0.0f, std::nextafter(rect.h, 0.0f));
+    if (!released && local_y != inside_y) {
+        const float overshoot = std::clamp(local_y - inside_y, -rect.h, rect.h);
+        transcript->set_scroll_y(viewport.scroll_y + overshoot);
+        viewport = transcript->viewport(hide_mode_, rect.w, rect.h);
+        transcript->set_scroll_y(viewport.scroll_y);
+    }
+    transcript->extend_viewport_selection(transcript_line_at(viewport, inside_y), px - rect.x);
+    if (released) transcript_drag_.reset();
+    return true;
+}
+
+bool WindowShell::transfer_transcript_selection(double now_sec, bool (*write_text)(std::string_view)) {
+    auto* transcript = active_viewport_transcript();
+    if (!transcript || !write_text || !transcript->has_viewport_selection()) return false;
+    const auto focused = renderer_.focused_widget_id();
+    if (focused >= live_tree_.nodes().size() || live_tree_.nodes()[focused].transcript != transcript ||
+        !lock_.input(now_sec)) return false;
+    const auto bundle = transcript->copy_viewport_selection();
+    return bundle.has_content && write_text(bundle.plain_text);
 }
 
 UiAction WindowShell::click(float px, float py, double now_sec, bool extend_selection,
@@ -1218,6 +1345,7 @@ UiAction WindowShell::click(float px, float py, double now_sec, bool extend_sele
         (void)request_unlock(now_sec);
         return UiAction{UiActionKind::PromptUnlock, kInvalidNode, "prompt_unlock", 0};
     }
+    cancel_transcript_drag();
     if (archive_question_open()) {
         if (archive_question(responsive_metrics()).card.contains(px, py)) return {};
         pending_archive_.reset();
@@ -1243,6 +1371,36 @@ UiAction WindowShell::click(float px, float py, double now_sec, bool extend_sele
         return tab_action;
     }
     UiAction act = renderer_.handle_pointer_click(px, py, lock_);
+    if (act.kind == UiActionKind::JumpToTranscriptLatest) {
+        const TabState* tab = tabs_.find_tab(tabs_.active_tab_id());
+        if (tab == nullptr || tab->group != TabGroup::Ai || tab->session_id != act.session_id ||
+            secrets_.is_open() || active_tab_menu() != TabMenuKind::None) {
+            return UiAction{};
+        }
+        const auto transcript = transcripts_.find(act.session_id);
+        if (transcript != transcripts_.end()) transcript->second.jump_to_latest();
+        return act;
+    }
+    if (transcript_find_open()) {
+        auto& bar = *transcript_find_;
+        if (act.action_id == "transcript_find_previous") bar.search.previous();
+        else if (act.action_id == "transcript_find_next") bar.search.next();
+        else if (act.action_id == "transcript_find_field") bar.focused = true;
+        else bar.focused = false;
+    }
+    if (auto* transcript = active_viewport_transcript(); transcript && act.kind == UiActionKind::None) {
+        std::uint32_t widget = kInvalidNode;
+        if (const auto area = renderer_.transcript_viewport_at(live_tree_, px, py, &widget)) {
+            const auto viewport = transcript->viewport(hide_mode_, area->w, area->h);
+            if (viewport.line_count != 0 &&
+                transcript->begin_viewport_selection(transcript_line_at(viewport, py - area->y), px - area->x)) {
+                transcript_drag_ = TranscriptDrag{painted_transcript_session_, *area};
+                renderer_.set_focused_widget_id(widget);
+                return UiAction{};
+            }
+        }
+        transcript->clear_viewport_selection();
+    }
     if (act.kind == UiActionKind::SendDiagnosticToAi && act.diag_index < diagnostics_.size()) {
         const DiagnosticBannerState& d = diagnostics_[act.diag_index];
         ai_diagnostics_.push_back("Panel '" + d.panel_name + "' Starlark error: " + d.summary + "\n" + d.error_detail);
@@ -1273,7 +1431,8 @@ UiAction WindowShell::click(float px, float py, double now_sec, bool extend_sele
 }
 
 std::uint64_t WindowShell::focused_composer_session() const noexcept {
-    if (!lock_.draws_content() || is_prompt_suppressed()) return 0;
+    if (!lock_.draws_content() || is_prompt_suppressed() ||
+        (transcript_find_open() && transcript_find_->focused)) return 0;
     const TabState* active = tabs_.find_tab(tabs_.active_tab_id());
     if (active == nullptr || active->session_id == 0) return 0;
     const auto id = renderer_.focused_widget_id();
@@ -1286,8 +1445,10 @@ std::uint64_t WindowShell::focused_composer_session() const noexcept {
 
 bool WindowShell::insert_committed_text(std::string_view text, double now_sec) {
     clear_composing_text();
+    if (text.empty() || !lock_.input(now_sec)) return false;
+    if (insert_transcript_find_text(text)) return true;
     const auto sid = focused_composer_session();
-    if (sid == 0 || text.empty() || !lock_.input(now_sec)) return false;
+    if (sid == 0) return false;
     end_prompt_history();
     auto& draft = draft_for_session(sid);
     draft_edit::replace_selection(draft.text, draft.caret, draft.selection_anchor, text);
@@ -1369,7 +1530,8 @@ bool WindowShell::route_prompt_history(const KeyEvent& ev) {
     // A history key belongs only to the active conversation's focused composer.
     const TabState* tab = tabs_.find_tab(tabs_.active_tab_id());
     const auto focus = renderer_.focused_widget_id();
-    if (!lock_.draws_content() || is_prompt_suppressed() || !find_query_.empty() ||
+    if (!lock_.draws_content() || is_prompt_suppressed() ||
+        (transcript_find_open() && transcript_find_->focused) ||
         tab == nullptr || tab->group != TabGroup::Ai || tab->session_id == 0 ||
         focus >= live_tree_.nodes().size()) return false;
     const WidgetNode& node = live_tree_.nodes()[focus];
@@ -1433,6 +1595,49 @@ void WindowShell::move_prompt_selection(float px, float py, double now_sec) {
     } else {
         cancel_prompt_selection();
     }
+}
+
+static void update_transcript_find(TranscriptFindBar& bar, std::string_view query) {
+    if (query != bar.search.query()) bar.revealed.reset();
+    bar.search.set_query(query);
+    bar.caret = std::min(bar.caret, bar.search.query().size());
+    bar.selection_anchor = std::min(bar.selection_anchor, bar.search.query().size());
+}
+
+static void edit_transcript_find(TranscriptFindBar& bar, const KeyEvent& ev, bool command) {
+    const auto& text = bar.search.query();
+    if (ev.key == KeyCode::CharA) {
+        bar.selection_anchor = 0;
+        bar.caret = text.size();
+    } else if (ev.key == KeyCode::Backspace || ev.key == KeyCode::ForwardDelete) {
+        auto next = text;
+        draft_edit::erase(next, bar.caret, bar.selection_anchor, ev.key == KeyCode::ForwardDelete);
+        update_transcript_find(bar, next);
+    } else {
+        const bool forward = ev.key == KeyCode::Right || ev.key == KeyCode::End;
+        draft_edit::move(text, bar.caret, bar.selection_anchor, forward, ev.shift,
+                         command || ev.key == KeyCode::Home || ev.key == KeyCode::End);
+    }
+}
+
+bool WindowShell::transcript_find_open() const noexcept {
+    const TabState* tab = tabs_.active_tab();
+    return transcript_find_ && tab && transcript_find_tab_ == tab->tab_id &&
+           transcript_find_session_ == tab->session_id && lock_.draws_content();
+}
+
+bool WindowShell::insert_transcript_find_text(std::string_view text) {
+    if (!lock_.draws_content() || secrets_.is_open() || active_tab_menu() != TabMenuKind::None ||
+        !transcript_find_open() || !transcript_find_->focused) return false;
+    auto& bar = *transcript_find_;
+    auto next = bar.search.query();
+    const auto newline = text.find_first_of("\r\n");
+    // Insert only enough bytes to reach the limit and check its UTF-8 boundary.
+    const auto fragment = text.substr(0, std::min(newline, ::nexus::window::TranscriptSearch::query_limit + 4));
+    draft_edit::replace_selection(next, bar.caret, bar.selection_anchor, fragment);
+    update_transcript_find(bar, next);
+    find_query_ = bar.search.query();
+    return true;
 }
 
 bool WindowShell::transfer_prompt_selection(bool cut, double now_sec,
@@ -1560,6 +1765,31 @@ UiAction WindowShell::key_press(const KeyEvent& ev, double now_sec) {
     const ResponsiveMetrics m = responsive_metrics();
     WidgetTree& active_tree = secret_on_active ? overlay_tree_ : live_tree_;
     renderer_.set_active_menu_open(active_tab_menu() != TabMenuKind::None || secret_on_active);
+    if (!secret_on_active && active_tab_menu() == TabMenuKind::None && transcript_find_ &&
+        transcript_find_open()) {
+        auto& bar = *transcript_find_;
+        const bool command = ev.mac_mode ? ev.super_or_cmd : ev.ctrl || ev.alt;
+        if (!command && ev.key == KeyCode::Escape) {
+            transcript_find_.reset();
+            renderer_.set_focused_widget_id(renderer_.prompt_widget_id());
+            return UiAction{UiActionKind::FocusChanged, renderer_.focused_widget_id(), {}, 0};
+        }
+        if ((command && ev.key == KeyCode::CharG) || (!command && bar.focused && ev.key == KeyCode::Enter)) {
+            if (ev.shift) bar.search.previous();
+            else bar.search.next();
+            return UiAction{};
+        }
+        if (bar.focused && ((command && ev.key == KeyCode::CharA) ||
+                            ev.key == KeyCode::Backspace || ev.key == KeyCode::ForwardDelete ||
+                            ev.key == KeyCode::Left || ev.key == KeyCode::Right ||
+                            ev.key == KeyCode::Home || ev.key == KeyCode::End)) {
+            edit_transcript_find(bar, ev, command);
+            find_query_ = bar.search.query();
+            return UiAction{};
+        }
+        if (bar.focused && ev.key == KeyCode::Space) return UiAction{};
+        if (ev.key == KeyCode::Tab) bar.focused = false;
+    }
     UiAction act = renderer_.route_key(ev, active_tree, lock_, m);
     if (act.kind == UiActionKind::ShortcutNewSession) {
         const TabState* tab = tabs_.active_tab();
@@ -1578,7 +1808,21 @@ UiAction WindowShell::key_press(const KeyEvent& ev, double now_sec) {
             }
         }
     }
-    if (act.kind == UiActionKind::ShortcutUndoCloseTab) {
+    if (act.kind == UiActionKind::ShortcutFind) {
+        const TabState* tab = tabs_.find_tab(tabs_.active_tab_id());
+        if (!secret_on_active && active_tab_menu() == TabMenuKind::None && tab && tab->group == TabGroup::Ai) {
+            (void)transcript_for_session(tab->session_id);
+            if (!transcript_find_open()) {
+                transcript_find_.emplace();
+                transcript_find_->search.set_query(find_query_);
+            }
+            transcript_find_tab_ = tab->tab_id;
+            transcript_find_session_ = tab->session_id;
+            transcript_find_->focused = true;
+            transcript_find_->selection_anchor = 0;
+            transcript_find_->caret = transcript_find_->search.query().size();
+        }
+    } else if (act.kind == UiActionKind::ShortcutUndoCloseTab) {
         (void)undo_close_tab(now_sec);
     } else if (act.kind == UiActionKind::ShortcutCloseTab && tabs_.active_tab_id() != 0) {
         if (ev.repeated || secret_on_active) return {};
@@ -1624,6 +1868,7 @@ Status WindowShell::restore_handover(store::ByteSpan data) {
     Status s = decode_window_handover(data, st);
     if (!s.is_ok()) return s;
     pending_archive_.reset();
+    painted_transcript_session_ = 0;
     tabs_.replace_all(std::move(st.tabs), st.active_tab_id, std::move(st.closed_tabs));
     end_prompt_history();
     tab_sessions_.clear();
@@ -1644,6 +1889,8 @@ Status WindowShell::restore_handover(store::ByteSpan data) {
         tv.restore_handover(term_st);
         terminals_.emplace(term_st.tab_id, std::move(tv));
     }
+    transcript_find_.reset();
+    cancel_transcript_drag();
     transcripts_.clear();
     for (const auto& kv : st.session_transcripts) {
         SessionTranscript tx;

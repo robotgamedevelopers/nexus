@@ -173,12 +173,18 @@ public:
     void cancel_session_menu_pointer() noexcept { pressed_menu_session_ = 0; }
     void move_prompt_selection(float px, float py, double now_sec);
     void cancel_prompt_selection() noexcept { prompt_drag_widget_ = kInvalidNode; }
+    bool update_transcript_drag(float px, float py, bool released, double now_sec);
+    void cancel_transcript_drag() noexcept;
+    bool transfer_transcript_selection(double now_sec, bool (*write_text)(std::string_view));
+    bool scroll_transcript_at(float x, float y, float delta_y, double now_sec);
     // Zero means no editable composer owns keyboard focus.
     std::uint64_t focused_composer_session() const noexcept;
     bool insert_committed_text(std::string_view text, double now_sec);
     bool transfer_prompt_selection(bool cut, double now_sec, bool (*write_text)(std::string_view));
     void update_composing_text(std::string_view text, std::size_t offset, std::size_t caret);
     void clear_composing_text() noexcept;
+    bool transcript_find_open() const noexcept;
+    bool insert_transcript_find_text(std::string_view text);
     UiAction key_press(const KeyEvent& ev, double now_sec);
 
     // Composer editing and submission end recall while preserving the visible draft.
@@ -251,6 +257,7 @@ public:
 private:
     ChromeConfig chrome_;
     FormFactor form_factor_ = FormFactor::Desktop;
+    std::uint64_t painted_transcript_session_ = 0;
     float viewport_w_ = 1000.0f;
     float viewport_h_ = 780.0f;
     SafeInsets safe_;
@@ -276,6 +283,16 @@ private:
     std::map<std::uint64_t, DraftState> drafts_;
     std::map<std::uint64_t, TranscriptSelection> selections_;
     std::map<std::uint64_t, SessionTranscript> transcripts_;
+
+    struct TranscriptDrag {
+        std::uint64_t session_id;
+        Rect content;
+    };
+    std::optional<TranscriptDrag> transcript_drag_;
+    SessionTranscript* active_viewport_transcript() noexcept;
+    std::optional<TranscriptFindBar> transcript_find_;
+    std::uint64_t transcript_find_tab_ = 0;
+    std::uint64_t transcript_find_session_ = 0;
     std::map<std::uint64_t, TranscriptLayoutCache> layout_caches_;
     std::map<std::uint64_t, OutOfCreditsStatus> session_credits_;
     std::map<std::uint64_t, sync::SessionMeter> meters_;

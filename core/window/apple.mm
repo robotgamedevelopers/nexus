@@ -436,8 +436,11 @@ class AppleHost final : public BackendHost { public: BackendKind kind() const no
                         [input_view queueInput:we];
                     }
                 } else if (t == NSEventTypeScrollWheel && ev.window == window_) {
-                    we.kind = interface::InputKind::scroll; we.dx = static_cast<float>(ev.scrollingDeltaX); we.dy = static_cast<float>(ev.scrollingDeltaY);
-                    out[out_count++] = we;
+                    if (translate_mac_scroll(window_.contentView, ev.locationInWindow, ev.scrollingDeltaX,
+                                             ev.scrollingDeltaY, ev.hasPreciseScrollingDeltas, we)) {
+                        we.modifiers = map_ns_modifiers(ev.modifierFlags);
+                        out[out_count++] = we;
+                    }
                 }
                 [NSApp sendEvent:ev];
             }

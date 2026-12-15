@@ -82,7 +82,8 @@ target_link_libraries(nexus_app_bridge PUBLIC
     nexus_ui_kit
     nexus_core_window
     nexus_core_interface
-    nexus_core_platform)
+    nexus_core_platform
+    PRIVATE nexus_core_rescue_font)
 if(APPLE)
     target_link_libraries(nexus_app_bridge PUBLIC
         "-framework IOSurface"

@@ -4,7 +4,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
-#include <span>
+#include <array>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -15,14 +15,30 @@ namespace nexus::window {
 // Unit boundaries keep a hit within one drawable text fragment.
 struct TranscriptSearchEntry {
     std::uint64_t id;
-    std::span<const std::string_view> units;
+    template <std::size_t N>
+    TranscriptSearchEntry(std::uint64_t id, const std::array<std::string_view, N>& units)
+        : id(id), units_(units.data()), size_(N) {}
+
+    TranscriptSearchEntry(std::uint64_t id, std::string_view text)
+        : id(id), text_(text), size_(1) {}
+
+    std::size_t size() const noexcept { return size_; }
+    std::string_view unit(std::size_t i) const noexcept { return units_ ? units_[i] : text_; }
+
+private:
+    std::string_view text_;
+    const std::string_view* units_ = nullptr;
+    std::size_t size_ = 0;
 };
 
 struct TranscriptSearchHit {
     std::uint64_t entry_id;
     std::size_t unit;
     std::size_t offset;
-    bool operator==(const TranscriptSearchHit&) const = default;
+    bool operator==(const TranscriptSearchHit& rhs) const noexcept {
+        return entry_id == rhs.entry_id && unit == rhs.unit && offset == rhs.offset;
+    }
+    bool operator!=(const TranscriptSearchHit& rhs) const noexcept { return !(*this == rhs); }
 };
 
 class TranscriptSearch {
@@ -48,18 +64,24 @@ public:
 
     // A change to text, visibility, or display-unit order must change revision.
     // Each call scans newly available entries. A single oversized entry gets its own call.
-    void refresh(std::span<const TranscriptSearchEntry> entries, std::uint64_t revision,
+    template <typename Entries>
+    void refresh(const Entries& entries, std::uint64_t revision, std::size_t budget = frame_budget) {
+        refresh(entries.size(), [&entries](std::size_t i) { return entries[i]; }, revision, budget);
+    }
+
+    template <typename EntryAt>
+    void refresh(std::size_t count, EntryAt entry_at, std::uint64_t revision,
                  std::size_t budget = frame_budget) {
         if (revision_ != revision) {
             revision_ = revision;
-            reset(query_.empty() ? 0 : entries.size());
+            reset(query_.empty() ? 0 : count);
         }
         if (budget == 0 || !pending()) return;
         std::size_t spent = 0;
         do {
-            const auto& entry = entries[remaining_ - 1];
+            const auto entry = entry_at(remaining_ - 1);
             std::size_t bytes = 0;
-            for (const auto unit : entry.units) bytes += unit.size();
+            for (std::size_t i = 0; i < entry.size(); ++i) bytes += entry.unit(i).size();
             if (spent > 0 && bytes > budget - spent) break;
             spent += std::max<std::size_t>(bytes, 1);
             --remaining_;
@@ -78,14 +100,26 @@ public:
             }
         }
         scanned_hits_ = hits_.size();
-        if (!pending()) held_.reset();
+        if (!pending() && held_) {
+            for (std::size_t i = hits_.size(); i-- > 0;) {
+                const auto& hit = hits_[i];
+                if (hit.entry_id > held_->entry_id ||
+                    (hit.entry_id == held_->entry_id &&
+                     (hit.unit > held_->unit || (hit.unit == held_->unit && hit.offset > held_->offset)))) {
+                    cursor_ = i;
+                    break;
+                }
+            }
+            held_.reset();
+        }
     }
 
     const std::string& query() const noexcept { return query_; }
     bool pending() const noexcept { return remaining_ > 0 && !capped_; }
     bool capped() const noexcept { return capped_; }
     // Newest to oldest, including the last match in each entry first.
-    std::span<const TranscriptSearchHit> hits() const noexcept { return hits_; }
+    const std::vector<TranscriptSearchHit>& hits() const noexcept { return hits_; }
+    std::size_t current_number() const noexcept { return cursor_ ? hits_.size() - *cursor_ : 0; }
     std::optional<TranscriptSearchHit> current() const {
         return cursor_ ? std::optional{hits_[*cursor_]} : std::nullopt;
     }
@@ -117,8 +151,8 @@ private:
     }
 
     void append_hits(const TranscriptSearchEntry& entry) {
-        for (std::size_t i = entry.units.size(); i-- > 0;) {
-            std::string text(entry.units[i]);
+        for (std::size_t i = entry.size(); i-- > 0;) {
+            std::string text(entry.unit(i));
             for (char& c : text) c = fold(c);
             const std::size_t first = hits_.size();
             const std::size_t room = hit_limit - first;

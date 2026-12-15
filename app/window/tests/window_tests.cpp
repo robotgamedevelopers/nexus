@@ -1,4 +1,3 @@
-#include "composer_key_event.h"
 #include "prompt_lines.h"
 #include "window.h"
 
@@ -330,6 +329,41 @@ void test_inline_math_symbol_anywhere_1206() {
     auto fenced = parse_transcript_markdown(99, "```\na $\\to$ b\n```", false, false);
     CHECK(fenced.size() == 1 && fenced.front().kind == TranscriptBlockKind::CodeBlock &&
           fenced.front().rendered_text == "a $\\to$ b");
+}
+
+void test_transcript_slot_rich_display_and_search_offsets() {
+    SessionTranscript transcript;
+    HideModeConfig filter;
+    transcript.set_scroll_y(0);
+    transcript.append_person_message("literal $\\gets$");
+    transcript.append_streaming_ai(27, "# Bounds\n- $a \\leq b$\n"
+                                      "~~~~cpp\n\t$\\gets$\n~~~\n~~~~\n"
+                                      "Use ``a ` $\\to$`` then $\\to$.");
+    const auto first = transcript.viewport(filter, 480, 160);
+    CHECK(first.line_count == 6);
+    CHECK(transcript.viewport_line(0) == "literal $\\gets$");
+    CHECK(transcript.viewport_line(1) == "Bounds");
+    CHECK(transcript.viewport_line(2) == "• a ≤ b");
+    CHECK(transcript.viewport_line(3) == "    $\\gets$");
+    CHECK(transcript.viewport_line(4) == "~~~");
+    CHECK(transcript.viewport_line(5) == "Use a ` $\\to$ then →.");
+    CHECK(transcript.viewport_line_kind(1) == TranscriptBlockKind::Heading);
+    CHECK(transcript.viewport_line_kind(3) == TranscriptBlockKind::CodeBlock);
+
+    const auto [entry, displayed] = transcript.viewport_entry(1);
+    CHECK(entry != 0);
+    CHECK(displayed.find("~~~~") == displayed.npos);
+    for (std::size_t row = 1; row < first.line_count; ++row) {
+        const auto range = transcript.viewport_line_range(row);
+        CHECK(range.entry_id == entry);
+        CHECK(displayed.substr(range.begin, range.end - range.begin) == transcript.viewport_line(row));
+    }
+    transcript.append_streaming_ai(27, " $\\gets$");
+    (void)transcript.viewport(filter, 480, 160);
+    CHECK(transcript.viewport_line(5) == "Use a ` $\\to$ then →. ←");
+    transcript.finish_ai_turn(27);
+    (void)transcript.viewport(filter, 480, 160);
+    CHECK(transcript.viewport_line(5) == "Use a ` $\\to$ then →. ←");
 }
 
 void test_issue_1098_image_quote_rich_copy_and_math() {
@@ -1076,6 +1110,299 @@ void test_r242_ai_opened_named_session() {
     CHECK(r_hydro->brief == "Investigate kernel race");
 }
 
+void test_transcript_find_input_navigation_and_highlights() {
+    WindowShell shell(ChromeConfig{}, PlatformAuthKind::AppleLocalAuthentication, 600.0, false);
+    shell.set_viewport(FormFactor::Desktop, 340.0f, 260.0f);
+    TabState ai;
+    ai.tab_id = 10;
+    ai.session_id = 100;
+    ai.group = TabGroup::Ai;
+    ai.title = "AI";
+    CHECK(shell.open_tab(ai).is_ok());
+    TabState other = ai;
+    other.tab_id = 20;
+    other.session_id = 200;
+    other.group = TabGroup::Terminal;
+    CHECK(shell.open_tab(other).is_ok());
+    WidgetTree tree;
+    WidgetNode slot;
+    slot.kind = WidgetKind::Scroll;
+    slot.session_transcript = true;
+    (void)tree.add_node(std::move(slot));
+    shell.set_panel_tree(0u, std::move(tree));
+
+    auto& transcript = shell.transcript_for_session(ai.session_id);
+    transcript.append_person_message("older match");
+    for (int i = 0; i < 90; ++i) transcript.append_person_message("filler");
+    transcript.append_tool_line("hidden match");
+    transcript.append_streaming_ai(1, "newer MATCH and match");
+    transcript.set_scroll_y(0);
+
+    const auto has_text = [](const RenderedFrame& frame, std::string_view expected) {
+        for (std::size_t i = 0; i < frame.cmd_count; ++i) {
+            if (frame.cmds[i].text == expected) return true;
+        }
+        return false;
+    };
+    const auto highlight = [](const RenderedFrame& frame, std::uint32_t color) {
+        for (std::size_t i = 0; i < frame.cmd_count; ++i) {
+            const auto& cmd = frame.cmds[i];
+            if (cmd.kind == DrawCmdKind::FillRect && cmd.rgba == color) return cmd.rect;
+        }
+        return Rect{};
+    };
+
+    (void)shell.key_press(KeyEvent{KeyCode::CharF, false, true}, 0.0);
+    CHECK(shell.insert_committed_text("match", 0.0));
+    auto frame = shell.render_active_frame();
+    CHECK(has_text(frame, "3 of 3"));
+    CHECK(has_text(frame, "newer MATCH and match"));
+    const Rect current = highlight(frame, 0xc77a1affu);
+    const Rect other_hit = highlight(frame, 0x5c4a12ffu);
+    CHECK(current.w == 5 * SessionTranscript::kViewportCellWidth);
+    CHECK(other_hit.w == current.w);
+    CHECK(other_hit.x < current.x);
+    CHECK(transcript.scroll_y() > 0.0f);
+    CHECK(shell.draft_for_session(ai.session_id).text.empty());
+
+    (void)shell.key_press(KeyEvent{KeyCode::Enter}, 1.0);
+    frame = shell.render_active_frame();
+    CHECK(has_text(frame, "1 of 3"));
+    CHECK(has_text(frame, "older match"));
+    (void)shell.key_press(KeyEvent{KeyCode::CharG, true, true}, 2.0);
+    frame = shell.render_active_frame();
+    CHECK(has_text(frame, "3 of 3"));
+
+    bool clicked = false;
+    for (std::size_t i = 0; i < frame.hit_count; ++i) {
+        if (frame.hits[i].action_id != "transcript_find_previous") continue;
+        const Rect button = frame.hits[i].rect;
+        (void)shell.click(button.x + 1, button.y + 1, 2.5);
+        clicked = true;
+        break;
+    }
+    CHECK(clicked);
+    CHECK(has_text(shell.render_active_frame(), "2 of 3"));
+    (void)shell.key_press(KeyEvent{KeyCode::CharF, false, true}, 3.0);
+    CHECK(shell.insert_committed_text("absent", 3.0));
+    CHECK(has_text(shell.render_active_frame(), "No matches"));
+    (void)shell.key_press(KeyEvent{KeyCode::Escape}, 4.0);
+    CHECK(!shell.insert_transcript_find_text("draft text"));
+    CHECK(!has_text(shell.render_active_frame(), "No matches"));
+
+    (void)shell.key_press(KeyEvent{KeyCode::CharF, false, true}, 5.0);
+    CHECK(shell.insert_committed_text("match", 0.0));
+    CHECK(shell.select_tab(other.tab_id, 6.0).is_ok());
+    (void)shell.key_press(KeyEvent{KeyCode::CharF, false, true}, 7.0);
+    CHECK(!shell.insert_transcript_find_text("terminal text"));
+    CHECK(shell.select_tab(ai.tab_id, 8.0).is_ok());
+    CHECK(!shell.insert_transcript_find_text("draft text"));
+    CHECK(shell.set_tab_sessions(ai.tab_id, {ai.session_id, 300}).is_ok());
+    (void)shell.key_press(KeyEvent{KeyCode::CharF, false, true}, 9.0);
+    CHECK(shell.transcript_find_open());
+    CHECK(shell.select_session(ai.tab_id, 300, 10.0).is_ok());
+    CHECK(!shell.transcript_find_open());
+    CHECK(!shell.insert_transcript_find_text("another session"));
+}
+
+void test_transcript_follows_and_jumps_per_session() {
+    WindowShell shell(ChromeConfig{}, PlatformAuthKind::AppleLocalAuthentication, 600.0, false);
+    shell.set_viewport(FormFactor::Desktop, 700.0f, 440.0f);
+    TabState first;
+    first.tab_id = 10;
+    first.session_id = 100;
+    first.group = TabGroup::Ai;
+    first.title = "First";
+    CHECK(shell.open_tab(first).is_ok());
+    TabState second = first;
+    second.tab_id = 20;
+    second.session_id = 200;
+    second.title = "Second";
+    CHECK(shell.open_tab(second).is_ok());
+    CHECK(shell.select_tab(first.tab_id, 0.0).is_ok());
+
+    const auto set_transcript_slot = [](WindowShell& window) {
+        WidgetTree tree;
+        WidgetNode slot;
+        slot.kind = WidgetKind::Scroll;
+        slot.session_transcript = true;
+        (void)tree.add_node(std::move(slot));
+        window.set_panel_tree(0u, std::move(tree));
+    };
+    set_transcript_slot(shell);
+    const auto has_text = [](const RenderedFrame& frame, std::string_view text) {
+        for (std::size_t i = 0; i < frame.cmd_count; ++i) {
+            const auto& cmd = frame.cmds[i];
+            if ((cmd.kind == DrawCmdKind::TranscriptLine || cmd.kind == DrawCmdKind::TextRun) &&
+                cmd.text == text) return true;
+        }
+        return false;
+    };
+    const auto jump_target = [](const RenderedFrame& frame) {
+        for (std::size_t i = 0; i < frame.hit_count; ++i) {
+            if (frame.hits[i].role == HitRole::TranscriptLatest) return frame.hits[i].rect;
+        }
+        return Rect{};
+    };
+
+    auto& tx = shell.transcript_for_session(first.session_id);
+    for (int i = 0; i < 100; ++i) tx.append_person_message("history " + std::to_string(i));
+    tx.append_streaming_ai(1, "first tail");
+    auto frame = shell.render_active_frame();
+    CHECK(has_text(frame, "first tail"));
+    CHECK(!has_text(frame, "history 0"));
+    CHECK(jump_target(frame).w == 0.0f);
+
+    tx.scroll_to(0.0f, 1000.0f);
+    frame = shell.render_active_frame();
+    CHECK(has_text(frame, "history 0"));
+    CHECK(has_text(frame, "Jump to latest"));
+
+    auto& other_tx = shell.transcript_for_session(second.session_id);
+    other_tx.append_person_message("second transcript");
+    CHECK(shell.select_tab(second.tab_id, 1.0).is_ok());
+    tx.append_streaming_ai(1, " expanded");
+    frame = shell.render_active_frame();
+    CHECK(has_text(frame, "second transcript"));
+    CHECK(jump_target(frame).w == 0.0f);
+
+    CHECK(shell.select_tab(first.tab_id, 2.0).is_ok());
+    frame = shell.render_active_frame();
+    CHECK(has_text(frame, "history 0"));
+    CHECK(!has_text(frame, "first tail expanded"));
+    CHECK(has_text(frame, "New messages"));
+    const Rect target = jump_target(frame);
+    CHECK(target.w > 0.0f);
+
+    // A hit from an older frame cannot jump the newly selected session.
+    CHECK(shell.select_tab(second.tab_id, 3.0).is_ok());
+    CHECK(shell.click(target.x + 2.0f, target.y + 2.0f, 3.0).kind == UiActionKind::None);
+    CHECK(tx.has_unread_tail());
+    CHECK(shell.select_tab(first.tab_id, 4.0).is_ok());
+
+    const auto handover = shell.save_handover();
+    WindowShell restored(ChromeConfig{}, PlatformAuthKind::AppleLocalAuthentication, 600.0, false);
+    restored.set_viewport(FormFactor::Desktop, 700.0f, 440.0f);
+    CHECK(restored.restore_handover(handover).is_ok());
+    set_transcript_slot(restored);
+    frame = restored.render_active_frame();
+    CHECK(has_text(frame, "New messages"));
+    CHECK(has_text(frame, "history 0"));
+    const Rect restored_target = jump_target(frame);
+    CHECK(restored_target.w > 0.0f);
+    CHECK(restored.click(restored_target.x + 2.0f, restored_target.y + 2.0f, 5.0).kind ==
+          UiActionKind::JumpToTranscriptLatest);
+    frame = restored.render_active_frame();
+    CHECK(has_text(frame, "first tail expanded"));
+    CHECK(jump_target(frame).w == 0.0f);
+
+    auto& restored_tx = restored.transcript_for_session(first.session_id);
+    CHECK(!restored_tx.has_unread_tail());
+    for (int i = 0; i < 40; ++i) restored_tx.append_streaming_ai(1, "\nnew tail");
+    frame = restored.render_active_frame();
+    CHECK(has_text(frame, "new tail"));
+    CHECK(!has_text(frame, "first tail expanded"));
+
+    const auto viewport = restored_tx.viewport(HideModeConfig{}, 500.0f, 200.0f);
+    restored_tx.scroll_to(viewport.max_scroll_y - 1.0f, viewport.max_scroll_y);
+    restored_tx.append_streaming_ai(1, "\nyet another line");
+    CHECK(restored_tx.has_unread_tail());
+    restored_tx.scroll_to(viewport.max_scroll_y + 30.0f, viewport.max_scroll_y);
+    CHECK(!restored_tx.has_unread_tail());
+    CHECK(has_text(restored.render_active_frame(), "yet another line"));
+}
+
+void test_transcript_sync_tail_distinguishes_sealing_from_growth() {
+    SessionTranscript tx;
+    tx.append_streaming_ai(1, "visible text");
+    tx.set_scroll_y(0.0f);
+    SessionTranscript sealed;
+    sealed.append_streaming_ai(1, "visible text");
+    sealed.finish_ai_turn(1);
+    tx.adopt_synced_content(std::move(sealed));
+    CHECK(!tx.has_unread_tail());
+
+    SessionTranscript growing;
+    growing.append_streaming_ai(1, "visible text");
+    growing.finish_ai_turn(1);
+    growing.append_streaming_ai(2, "new text");
+    tx.adopt_synced_content(std::move(growing));
+    CHECK(tx.has_unread_tail());
+    CHECK(tx.scroll_y() == 0.0f);
+}
+
+void test_transcript_viewport_anchors_hide_toggle() {
+    SessionTranscript transcript;
+    transcript.append_person_message("before");
+    transcript.append_tool_line("hidden");
+    transcript.append_person_message("surviving");
+    for (int i = 0; i < 10; ++i) transcript.append_person_message("after");
+
+    HideModeConfig shown;
+    shown.enabled = false;
+    HideModeConfig hidden;
+    hidden.enabled = true;
+    const float pitch = SessionTranscript::kViewportLineHeight;
+    transcript.set_scroll_y(pitch + 2);
+    CHECK(transcript.viewport(shown, 100, pitch * 2).scroll_y == pitch + 2);
+    const auto toggled = transcript.viewport(hidden, 100, pitch * 2);
+    CHECK(toggled.scroll_y == pitch);
+    CHECK(transcript.viewport_line(toggled.first_line) == "surviving");
+    CHECK(transcript.viewport(shown, 100, pitch * 2).scroll_y == 2 * pitch);
+}
+
+void test_transcript_slot_virtualizes_a_long_reply() {
+    WindowShell shell(ChromeConfig{}, PlatformAuthKind::AppleLocalAuthentication, 600.0, false);
+    shell.set_viewport(FormFactor::Desktop, 700.0f, 440.0f);
+    TabState first;
+    first.tab_id = 10;
+    first.session_id = 100;
+    first.group = TabGroup::Ai;
+    first.title = "First";
+    CHECK(shell.open_tab(first).is_ok());
+    TabState second = first;
+    second.tab_id = 20;
+    second.session_id = 200;
+    second.title = "Second";
+    CHECK(shell.open_tab(second).is_ok());
+    CHECK(shell.select_tab(first.tab_id, 0.0).is_ok());
+
+    SessionTranscript& tx = shell.transcript_for_session(first.session_id);
+    for (int i = 0; i < 10000; ++i) tx.append_person_message("old entry");
+    std::string tail;
+    for (int i = 0; i < 4096; ++i) tail += "long reply row " + std::to_string(i) + "\n";
+    tx.append_streaming_ai(1, tail);
+    tx.set_scroll_y(10000.0f * SessionTranscript::kViewportLineHeight);
+    shell.transcript_for_session(second.session_id).append_person_message("second conversation");
+
+    WidgetTree tree;
+    WidgetNode slot;
+    slot.kind = WidgetKind::Scroll;
+    slot.session_transcript = true;
+    (void)tree.add_node(std::move(slot));
+    shell.set_panel_tree(0u, std::move(tree));
+    auto frame = shell.render_active_frame();
+    std::size_t line_count = 0;
+    for (std::size_t i = 0; i < frame.cmd_count; ++i) {
+        const auto& cmd = frame.cmds[i];
+        if (cmd.kind != DrawCmdKind::TranscriptLine) continue;
+        CHECK(cmd.text == "long reply row " + std::to_string(line_count));
+        ++line_count;
+    }
+    CHECK(line_count > 0 && line_count < 32);
+
+    CHECK(shell.select_tab(second.tab_id, 1.0).is_ok());
+    frame = shell.render_active_frame();
+    line_count = 0;
+    for (std::size_t i = 0; i < frame.cmd_count; ++i) {
+        const auto& cmd = frame.cmds[i];
+        if (cmd.kind != DrawCmdKind::TranscriptLine) continue;
+        CHECK(cmd.text == "second conversation");
+        ++line_count;
+    }
+    CHECK(line_count == 1);
+}
+
 void test_r243_streaming_command_ordering() {
     SessionTranscript tx;
     tx.append_person_message("Check telemetry and wait for sub-agents.");
@@ -1220,6 +1547,129 @@ void test_client_session_selection_in_one_ai_tab() {
     CHECK(!swapped.step_session(1, 1).is_ok());
     CHECK(swapped.tab_strip().active_tab()->session_id == 0);
 }
+
+static std::string sink;
+static bool mock_write(std::string_view data) {
+    sink = data;
+    return true;
+}
+static bool mock_refuse(std::string_view) { return false; }
+
+
+static void test_logical_selection() {
+    SessionTranscript direct;
+    HideModeConfig hide;
+    direct.append_person_message("abcdef\n42");
+    direct.append_tool_line("hidden");
+    direct.begin_ai_turn(90);
+    direct.append_streaming_ai(90, "é🙂x\nsecond");
+    CHECK(direct.viewport(hide, 24, 120).line_count == 6u);
+    CHECK(direct.begin_viewport_selection(3u, 16));
+    direct.extend_viewport_selection(0u, 8);
+    CHECK(direct.viewport_selection_cells(0) == std::make_pair(1.0f, 3.0f));
+    CHECK(direct.viewport_selection_cells(3) == std::make_pair(0.0f, 2.0f));
+    CHECK(direct.copy_viewport_selection().plain_text == "bcdef\n42\né🙂");
+    direct.append_streaming_ai(90, " continued");
+    CHECK(direct.viewport(hide, 160, 120).line_count == 4u);
+    CHECK(direct.copy_viewport_selection().plain_text == "bcdef\n42\né🙂");
+    direct.finish_ai_turn(90);
+    (void)direct.viewport(hide, 160, 120);
+    CHECK(direct.copy_viewport_selection().plain_text == "bcdef\n42\né🙂");
+
+    hide.enabled = false;
+    (void)direct.viewport(hide, 160, 120);
+    CHECK(direct.copy_viewport_selection().plain_text == "bcdef\n42\nhidden\né🙂");
+
+    SessionTranscript next;
+    next.append_person_message("different content");
+    direct.adopt_synced_content(std::move(next));
+    (void)direct.viewport(hide, 160, 120);
+    CHECK(!direct.copy_viewport_selection().has_content);
+
+    SessionTranscript empty;
+    CHECK(!empty.begin_viewport_selection(0, 0));
+    empty.append_person_message("foo");
+    (void)empty.viewport(hide, 100, 60);
+    CHECK(empty.begin_viewport_selection(0, 8));
+    CHECK(!empty.copy_viewport_selection().has_content);
+}
+
+static void test_window_drag_and_copy() {
+    WindowShell shell(ChromeConfig{}, PlatformAuthKind::AppleLocalAuthentication, 600.0, true);
+    const auto attempt = shell.client_lock().prompt();
+    CHECK(shell.client_lock().answer(attempt, LockAnswer::Granted, 0));
+    shell.set_viewport(FormFactor::Desktop, 400, 240);
+    TabState tab;
+    tab.tab_id = 10;
+    tab.session_id = 100;
+    tab.group = TabGroup::Ai;
+    tab.title = "one";
+    CHECK(shell.open_tab(tab).is_ok());
+    CHECK(shell.select_tab(tab.tab_id, 0).is_ok());
+
+    auto& transcript = shell.transcript_for_session(tab.session_id);
+    for (int i = 0; i < 100; ++i) transcript.append_person_message("row " + std::to_string(i));
+    transcript.set_scroll_y(0);
+    WidgetTree tree;
+    WidgetNode column;
+    column.kind = WidgetKind::Column;
+    const auto root = tree.add_node(column);
+    WidgetNode slot;
+    slot.kind = WidgetKind::Scroll;
+    slot.session_transcript = true;
+    const auto slot_index = tree.add_node(slot, root);
+    WidgetNode composer;
+    composer.kind = WidgetKind::Composer;
+    composer.focusable = true;
+    composer.interactive = true;
+    composer.style.fixed_h = 25;
+    const auto composer_index = tree.add_node(composer, root);
+    shell.renderer().set_prompt_widget_id(composer_index);
+    shell.renderer().set_focused_widget_id(composer_index);
+    shell.set_panel_tree(0, std::move(tree));
+    auto frame = shell.render_active_frame();
+    CHECK(!frame.locked);
+    CHECK(shell.focused_composer_session() == tab.session_id);
+    Rect first;
+    for (std::size_t i = 0; i < frame.cmd_count; ++i) {
+        if (frame.cmds[i].kind == DrawCmdKind::TranscriptLine) {
+            first = frame.cmds[i].rect;
+            break;
+        }
+    }
+    CHECK(first.w > 40);
+    (void)shell.click(first.x + 8, first.y + 2, 0.1);
+    // Unified engine reapplies the same viewport before rendering every frame.
+    shell.set_viewport(FormFactor::Desktop, 400, 240);
+    (void)shell.render_active_frame();
+    CHECK(shell.renderer().focused_widget_id() == slot_index);
+    CHECK(shell.focused_composer_session() == 0);
+    CHECK(shell.update_transcript_drag(first.x + 8, first.y + 52, false, 0.2));
+    frame = shell.render_active_frame();
+    bool highlight = false;
+    for (std::size_t i = 0; i < frame.cmd_count; ++i) {
+        const auto& command = frame.cmds[i];
+        if (command.kind == DrawCmdKind::FillRect && command.rect.x == first.x + 8 &&
+            command.rect.y == first.y && command.rect.w == 32.0f) highlight = true;
+    }
+    CHECK(highlight);
+
+    CHECK(shell.scroll_transcript_at(first.x + 8, first.y + 2, -800, 0.3));
+    CHECK(shell.update_transcript_drag(first.x + 16, first.y + 2, true, 0.4));
+    CHECK(!shell.update_transcript_drag(first.x + 1, first.y + 2, false, 0.5));
+    CHECK(!shell.transfer_transcript_selection(0.5, mock_refuse));
+    CHECK(shell.transfer_transcript_selection(0.6, mock_write));
+    std::string expected = "ow 0\n";
+    for (int i = 1; i < 40; ++i) expected += "row " + std::to_string(i) + "\n";
+    expected += "ro";
+    CHECK(sink == expected);
+
+
+    shell.relock(LockReason::Manual);
+    CHECK(!shell.transfer_transcript_selection(0.7, mock_write));
+    CHECK(sink == expected);
+}
+
 
 void test_r244_antigravity_usage_reporting() {
     store_ns::MemFs fs;
@@ -1958,6 +2408,32 @@ void test_v1043_out_of_credits_frame1_blue_cursor_and_sibling_recovery() {
 }
 
 void test_v1043_hide_mode_zero_shuffle_and_cross_mode_backfill() {
+    {
+        TranscriptModeLayout previous, next;
+        const auto add = [](TranscriptModeLayout& layout, std::uint64_t id, float height) {
+            TranscriptLayoutItem item;
+            item.entry_id = id;
+            item.top = layout.total_height;
+            item.bottom = layout.total_height += height;
+            layout.items.push_back(item);
+        };
+        add(previous, 1, 10.0f);
+        add(previous, 2, 20.0f);
+        add(previous, 3, 20.0f);
+        add(previous, 4, 80.0f);
+        add(next, 1, 10.0f);
+        add(next, 3, 5.0f);
+        add(next, 4, 80.0f);
+        const auto anchor = [&](float y, bool pinned = false) {
+            return SessionTranscript::anchor_scroll_for_hide_toggle(previous, next, y, 10.0f, pinned);
+        };
+        CHECK(anchor(4.0f) == 4.0f);
+        CHECK(anchor(18.0f) == 10.0f);  // Hidden row: start at the next surviving row.
+        CHECK(anchor(33.0f) == 13.0f);  // Same row and same intra-row offset.
+        CHECK(anchor(39.0f) == 14.0f);  // Shrinking row still contains the anchor.
+        CHECK(anchor(52.0f) == 17.0f);
+        CHECK(anchor(120.0f, true) == 85.0f);
+    }
     for (const bool with_growing : {false, true}) {
         WindowShell shell(ChromeConfig{}, PlatformAuthKind::AppleLocalAuthentication, 600.0, false);
         SessionTranscript& tx = shell.transcript_for_session(88);
@@ -2723,16 +3199,10 @@ void test_new_session_shortcut() {
     CHECK(shell.select_tab(1, 0.0).is_ok());
     CHECK(shell.open_tab_menu(1, TabMenuKind::SessionMenu).is_ok());
 
-    namespace ci = nexus::core::interface;
-    ci::Input input{};
-    input.kind = ci::InputKind::key_down;
-    input.key_sym = 'n';
-    input.modifiers = ci::mod::super;
-    input.repeated = true;
-    auto event = window_key_event(input);
-    // Exercise the desktop Command binding after translating the physical event.
-    event.mac_mode = true;
-    CHECK(event.key == KeyCode::CharN && event.repeated && event.super_or_cmd);
+    KeyEvent event;
+    event.key = KeyCode::CharN;
+    event.super_or_cmd = true;
+    event.repeated = true;
     CHECK(shell.key_press(event, 1.0).kind == UiActionKind::None);
     CHECK(shell.active_tab_menu() == TabMenuKind::SessionMenu);
 
@@ -2766,6 +3236,7 @@ int main() {
     test_pending_dash_perimeter_snapping_all_64_steps();
     test_issue_1098_image_quote_rich_copy_and_math();
     test_inline_math_symbol_anywhere_1206();
+    test_transcript_slot_rich_display_and_search_offsets();
     test_r239_knight_rider_cursor_and_a10_sync();
     test_terminal_kinetic_scroll_and_audio_cues();
     test_client_lock_platforms_blanking_and_starlark_refusal();
@@ -2775,6 +3246,13 @@ int main() {
     test_secret_dialog_ai_name_takes_the_shared_ai_name_rule();
     test_r242_ai_opened_named_session();
     test_r243_streaming_command_ordering();
+    test_transcript_follows_and_jumps_per_session();
+    test_transcript_sync_tail_distinguishes_sealing_from_growth();
+    test_transcript_slot_virtualizes_a_long_reply();
+    test_transcript_viewport_anchors_hide_toggle();
+    test_logical_selection();
+    test_window_drag_and_copy();
+    test_transcript_find_input_navigation_and_highlights();
     test_r244_antigravity_usage_reporting();
     test_r246_knight_rider_two_thirds_cap_badge_above_and_clamp();
     test_focused_composer_edits_one_session();

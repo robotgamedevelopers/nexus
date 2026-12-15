@@ -168,18 +168,88 @@ bool parse_inline_image_line(std::string_view line, std::string& out_alt, std::s
     return !out_path.empty() && (out_path.front() == '/' || (out_path.size() > 2 && out_path[1] == ':'));
 }
 
+struct CodeSpan {
+    std::size_t open;
+    std::size_t close;
+    std::size_t length;
+};
+
+std::vector<CodeSpan> inline_code_spans(std::string_view text) {
+    if (text.find('`') == std::string_view::npos) return {};
+    struct Delimiter {
+        std::size_t begin;
+        std::size_t length;
+        std::size_t next = std::string_view::npos;
+    };
+    std::vector<Delimiter> delimiters;
+    for (auto begin = text.find('`'); begin != std::string_view::npos;) {
+        auto end = text.find_first_not_of("`", begin);
+        if (end == std::string_view::npos) end = text.size();
+        delimiters.push_back({begin, end - begin});
+        begin = text.find('`', end);
+    }
+    std::map<std::size_t, std::size_t> last;
+    for (std::size_t i = delimiters.size(); i-- > 0;) {
+        auto [position, inserted] = last.emplace(delimiters[i].length, i);
+        if (!inserted) {
+            delimiters[i].next = position->second;
+            position->second = i;
+        }
+    }
+    std::vector<CodeSpan> spans;
+    for (std::size_t i = 0; i < delimiters.size(); ++i) {
+        const auto& open = delimiters[i];
+        if (open.next == std::string_view::npos) continue;
+        auto preceding = open.begin;
+        while (preceding > 0 && text[preceding - 1] == '\\') --preceding;
+        if ((open.begin - preceding) % 2 != 0) continue;
+        spans.push_back({open.begin, delimiters[open.next].begin, open.length});
+        i = open.next;
+    }
+    return spans;
+}
+
+struct MarkdownFence {
+    char marker = 0;
+    std::size_t length = 0;
+};
+
+bool advance_markdown_fence(std::string_view line, MarkdownFence& state) noexcept {
+    if (line.empty() || (line.front() != '`' && line.front() != '~')) return false;
+    const auto marker = line.front();
+    auto length = line.find_first_not_of(marker);
+    if (length == std::string_view::npos) length = line.size();
+    if (length < 3) return false;
+    const auto info = line.substr(length);
+    if (state.length == 0) {
+        if (marker == '`' && info.find('`') != std::string_view::npos) return false;
+        state = {marker, length};
+        return true;
+    }
+    if (state.marker != marker || length < state.length ||
+        info.find_first_not_of(" \t\r") != std::string_view::npos) return false;
+    state = {};
+    return true;
+}
+
 std::string replace_math_spans(std::string_view in) {
     std::string out;
     out.reserve(in.size());
+    const auto code = inline_code_spans(in);
+    auto span = code.begin();
     std::size_t i = 0;
     while (i < in.size()) {
-        if (in[i] == '`') {
-            std::size_t end = in.find('`', i + 1);
-            if (end != std::string_view::npos) {
-                out.append(in.substr(i, end - i + 1));
-                i = end + 1;
-                continue;
-            }
+        if (span != code.end() && i == span->open) {
+            const auto end = span->close + span->length;
+            out.append(in.substr(i, end - i));
+            i = end;
+            ++span;
+            continue;
+        }
+        if (in[i] == '\\' && i + 1 < in.size() && in[i + 1] == '$') {
+            out.append(in.substr(i, 2));
+            i += 2;
+            continue;
         }
         if (in[i] == '$') {
             const bool dbl = (i + 1 < in.size() && in[i + 1] == '$');
@@ -188,7 +258,8 @@ std::string replace_math_spans(std::string_view in) {
             // Currency heuristic: `$5` or `$10` (digit immediately after opening `$` with no closing `$` math tokens)
             if (start < in.size() && in[start] != ' ') {
                 const std::size_t close = dbl ? in.find("$$", start) : in.find('$', start);
-                if (close != std::string_view::npos && close > start) {
+                if (close != std::string_view::npos && close > start &&
+                    (span == code.end() || close < span->open)) {
                     const std::string_view body = in.substr(start, close - start);
                     const bool looks_currency =
                         !dbl && body.find('\\') == std::string_view::npos &&
@@ -493,8 +564,13 @@ std::string render_math_unicode(std::string_view latex_source) {
         const std::size_t flen = std::strlen(rule.from);
         const std::size_t tlen = std::strlen(rule.to);
         while ((pos = s.find(rule.from, pos)) != std::string::npos) {
-            s.replace(pos, flen, rule.to);
-            pos += tlen;
+            const auto end = pos + flen;
+            if (end < s.size() && ((s[end] >= 'a' && s[end] <= 'z') || (s[end] >= 'A' && s[end] <= 'Z'))) {
+                pos = end;
+            } else {
+                s.replace(pos, flen, rule.to);
+                pos += tlen;
+            }
         }
     }
     for (const char* cmd : {"\\text{", "\\mathrm{"}) {
@@ -511,6 +587,46 @@ std::string render_math_unicode(std::string_view latex_source) {
     return trim_copy(s);
 }
 
+namespace {
+
+TranscriptBlock parse_transcript_line(std::string_view trimmed, bool from_person, bool allow_image) {
+    TranscriptBlock b;
+    if (allow_image && trimmed.rfind("![", 0) == 0 &&
+        parse_inline_image_line(trimmed, b.image_alt, b.image_path)) {
+        b.kind = TranscriptBlockKind::ImagePoster;
+        b.rendered_text = b.image_alt.empty() ? b.image_path : (b.image_alt + " (" + b.image_path + ")");
+        return b;
+    }
+    if (trimmed.size() >= 4 && trimmed.rfind("$$", 0) == 0 &&
+        trimmed.substr(trimmed.size() - 2) == "$$") {
+        b.kind = TranscriptBlockKind::MathDisplay;
+        b.rendered_text = render_math_unicode(trimmed.substr(2, trimmed.size() - 4));
+        return b;
+    }
+    const auto draw_text = [&](std::string_view raw) {
+        // A person's bubble draws what was typed (v1 #1206): no math conversion.
+        return from_person ? std::string(raw) : replace_math_spans(raw);
+    };
+    if (trimmed[0] == '#') {
+        b.kind = TranscriptBlockKind::Heading;
+        std::size_t h = 0;
+        while (h < trimmed.size() && trimmed[h] == '#') ++h;
+        b.rendered_text = draw_text(trim_copy(std::string_view(trimmed).substr(h)));
+    } else if (trimmed[0] == '>') {
+        b.kind = TranscriptBlockKind::Quote;
+        b.rendered_text = draw_text(trim_copy(std::string_view(trimmed).substr(1)));
+    } else if (trimmed.rfind("- ", 0) == 0 || trimmed.rfind("* ", 0) == 0) {
+        b.kind = TranscriptBlockKind::ListItem;
+        b.rendered_text = draw_text(trim_copy(std::string_view(trimmed).substr(2)));
+    } else {
+        b.kind = TranscriptBlockKind::Paragraph;
+        b.rendered_text = draw_text(trimmed);
+    }
+    return b;
+}
+
+}  // namespace
+
 std::vector<TranscriptBlock> parse_transcript_markdown(std::uint64_t entry_id,
                                                        std::string_view markdown,
                                                        bool from_person,
@@ -518,7 +634,8 @@ std::vector<TranscriptBlock> parse_transcript_markdown(std::uint64_t entry_id,
     std::vector<TranscriptBlock> blocks;
     std::size_t start = 0;
     std::size_t bidx = 0;
-    bool in_fence = false;
+    MarkdownFence fence;
+    std::size_t fence_lines = 0;
     std::string fence_buf;
     std::size_t image_count = 0;
 
@@ -527,9 +644,9 @@ std::vector<TranscriptBlock> parse_transcript_markdown(std::uint64_t entry_id,
         const std::string_view line = (nl == std::string_view::npos) ? markdown.substr(start) : markdown.substr(start, nl - start);
         const std::string trimmed = trim_copy(line);
 
-        if (trimmed.rfind("```", 0) == 0) {
-            if (!in_fence) {
-                in_fence = true;
+        if (advance_markdown_fence(trimmed, fence)) {
+            if (fence.length != 0) {
+                fence_lines = 0;
                 fence_buf.clear();
             } else {
                 TranscriptBlock b;
@@ -541,67 +658,25 @@ std::vector<TranscriptBlock> parse_transcript_markdown(std::uint64_t entry_id,
                 b.raw_markdown = fence_buf;
                 b.rendered_text = fence_buf;
                 blocks.push_back(std::move(b));
-                in_fence = false;
             }
-        } else if (in_fence) {
-            if (!fence_buf.empty()) fence_buf.push_back('\n');
+        } else if (fence.length != 0) {
+            if (fence_lines++ != 0) fence_buf.push_back('\n');
             fence_buf.append(line.data(), line.size());
         } else if (!trimmed.empty()) {
-            std::string alt, path;
-            if (parse_inline_image_line(trimmed, alt, path) && image_count < ReplyImageCache::kMaxPerReply) {
+            TranscriptBlock block = parse_transcript_line(trimmed, from_person,
+                image_count < ReplyImageCache::kMaxPerReply);
+            block.entry_id = entry_id;
+            block.block_index = bidx++;
+            block.from_person = from_person;
+            block.queued_or_held = queued_or_held;
+            block.raw_markdown = block.kind == TranscriptBlockKind::ImagePoster ||
+                                 block.kind == TranscriptBlockKind::MathDisplay ? trimmed : std::string(line);
+            if (block.kind == TranscriptBlockKind::ImagePoster) {
                 ++image_count;
-                TranscriptBlock b;
-                b.entry_id = entry_id;
-                b.block_index = bidx++;
-                b.kind = TranscriptBlockKind::ImagePoster;
-                b.from_person = from_person;
-                b.queued_or_held = queued_or_held;
-                b.raw_markdown = trimmed;
-                b.image_alt = alt;
-                b.image_path = path;
-                b.image_key = std::to_string(entry_id) + ":" + path;
-                b.image_blob_id = path;
-                b.rendered_text = alt.empty() ? path : (alt + " (" + path + ")");
-                blocks.push_back(std::move(b));
-            } else if (trimmed.size() >= 4 && trimmed.rfind("$$", 0) == 0 &&
-                       trimmed.substr(trimmed.size() - 2) == "$$") {
-                TranscriptBlock b;
-                b.entry_id = entry_id;
-                b.block_index = bidx++;
-                b.kind = TranscriptBlockKind::MathDisplay;
-                b.from_person = from_person;
-                b.queued_or_held = queued_or_held;
-                b.raw_markdown = trimmed;
-                b.rendered_text = render_math_unicode(std::string_view(trimmed).substr(2, trimmed.size() - 4));
-                blocks.push_back(std::move(b));
-            } else {
-                TranscriptBlock b;
-                b.entry_id = entry_id;
-                b.block_index = bidx++;
-                b.from_person = from_person;
-                b.queued_or_held = queued_or_held;
-                b.raw_markdown = std::string(line);
-                const auto draw_text = [&](const std::string& raw) {
-                    // A person's bubble draws what was typed (v1 #1206): no math conversion.
-                    return from_person ? raw : replace_math_spans(raw);
-                };
-                if (trimmed[0] == '#') {
-                    b.kind = TranscriptBlockKind::Heading;
-                    std::size_t h = 0;
-                    while (h < trimmed.size() && trimmed[h] == '#') ++h;
-                    b.rendered_text = draw_text(trim_copy(std::string_view(trimmed).substr(h)));
-                } else if (trimmed[0] == '>') {
-                    b.kind = TranscriptBlockKind::Quote;
-                    b.rendered_text = draw_text(trim_copy(std::string_view(trimmed).substr(1)));
-                } else if (trimmed.rfind("- ", 0) == 0 || trimmed.rfind("* ", 0) == 0) {
-                    b.kind = TranscriptBlockKind::ListItem;
-                    b.rendered_text = draw_text(trim_copy(std::string_view(trimmed).substr(2)));
-                } else {
-                    b.kind = TranscriptBlockKind::Paragraph;
-                    b.rendered_text = draw_text(trimmed);
-                }
-                blocks.push_back(std::move(b));
+                block.image_key = std::to_string(entry_id) + ":" + block.image_path;
+                block.image_blob_id = block.image_path;
             }
+            blocks.push_back(std::move(block));
         }
         if (nl == std::string_view::npos) break;
         start = nl + 1;
@@ -974,7 +1049,12 @@ void SessionTranscript::commit_shown_streaming_chunk(bool cut) {
     };
     if (!cut && !next_chunk_continues_ &&
         std::all_of(streaming_text_.begin(), streaming_text_.end(), is_ascii_space)) {
+        if (viewport_selection_ &&
+            std::max(viewport_selection_->first, viewport_selection_->second).first == entries_.size()) {
+            clear_viewport_selection();
+        }
         streaming_text_.clear();
+        stream_index_dirty_ = true;
         streaming_entry_id_ = 0;
         next_chunk_continues_ = false;
         return;
@@ -1010,6 +1090,7 @@ void SessionTranscript::append_streaming_ai(std::uint64_t turn_id, std::string_v
     if (delta.empty()) return;
     if (streaming_entry_id_ == 0) streaming_entry_id_ = next_id_++;
     streaming_text_.append(delta.data(), delta.size());
+    note_new_content();
 }
 
 void SessionTranscript::append_person_message(std::string text) {
@@ -1021,6 +1102,7 @@ void SessionTranscript::append_person_message(std::string text) {
     e.from_person = true;
     e.text = std::move(text);
     entries_.push_back(std::move(e));
+    note_new_content();
 }
 
 void SessionTranscript::append_command_notice(std::string text,
@@ -1044,6 +1126,7 @@ void SessionTranscript::append_command_notice(std::string text,
     n.from_person = false;
     n.text = std::move(text);
     entries_.push_back(std::move(n));
+    note_new_content();
 }
 
 bool entry_asks_question(std::string_view reply) {
@@ -1151,6 +1234,7 @@ void SessionTranscript::append_peer_ai(std::string text, bool continues) {
     e.peer = true;
     e.text = std::move(text);
     entries_.push_back(std::move(e));
+    note_new_content();
 }
 
 void SessionTranscript::finish_ai_turn(std::uint64_t turn_id) {
@@ -1162,13 +1246,420 @@ void SessionTranscript::finish_ai_turn(std::uint64_t turn_id) {
 }
 
 void SessionTranscript::clear() {
+    clear_viewport_selection();
+    viewport_columns_ = 0;
+    viewport_lines_.clear();
+    viewport_projections_.clear();
+    viewport_text_.clear();
     next_id_ = 1;
     open_turn_id_ = 0;
     streaming_entry_id_ = 0;
     next_chunk_continues_ = false;
     streaming_text_.clear();
-    scroll_y_ = 0.0f;
+    jump_to_latest();
     entries_.clear();
+}
+
+namespace {
+
+bool same_viewport_filter(const HideModeConfig& a, const HideModeConfig& b) {
+    return a.enabled == b.enabled && a.peer_talk == b.peer_talk &&
+           a.kinds == b.kinds && a.notice_fragments == b.notice_fragments &&
+           a.hidden_tool_prefixes == b.hidden_tool_prefixes &&
+           a.show_tools == b.show_tools && a.show_notices == b.show_notices;
+}
+
+}  // namespace
+
+void SessionTranscript::index_lines(std::size_t entry_index, std::string_view text, std::size_t columns,
+                                    bool markdown, ScanProgress scan, ScanProgress* tail) const {
+    auto& projection = viewport_projections_[entry_index];
+    projection = scan.projection;
+    for (;;) {
+        const std::size_t start = scan.source;
+        const auto newline = text.find('\n', start);
+        const std::size_t end = newline == std::string_view::npos ? text.size() : newline;
+        if (tail != nullptr && newline == std::string_view::npos) {
+            // Appending may change parsing and wrapping of the last source line.
+            *tail = {start, viewport_lines_.size(), viewport_text_.size(), scan.images, scan.fence_marker, scan.fence_length, projection};
+        }
+
+        auto line = text.substr(start, end - start);
+        const bool crlf = newline != std::string_view::npos && !line.empty() && line.back() == '\r';
+        if (crlf) line.remove_suffix(1);
+        const auto front = line.find_first_not_of(" \t");
+        const auto content = front == std::string_view::npos ? std::string_view{} : line.substr(front);
+        MarkdownFence state{scan.fence_marker, scan.fence_length};
+        const bool fence = markdown && advance_markdown_fence(content, state);
+        scan.fence_marker = state.marker;
+        scan.fence_length = state.length;
+        auto kind = state.length != 0 ? TranscriptBlockKind::CodeBlock : TranscriptBlockKind::Paragraph;
+        std::string rendered;
+        bool transformed = false;
+        if (markdown && state.length == 0 && !fence && !content.empty() &&
+            (content[0] == '#' || content[0] == '>' || content.rfind("- ", 0) == 0 ||
+             content.rfind("* ", 0) == 0 || content.rfind("![", 0) == 0 ||
+             content.find_first_of("$`") != std::string_view::npos)) {
+            auto block = parse_transcript_line(content, false, scan.images < ReplyImageCache::kMaxPerReply);
+            kind = block.kind;
+            if (kind == TranscriptBlockKind::ImagePoster) ++scan.images;
+            if (kind == TranscriptBlockKind::ListItem) rendered = "• ";
+            if (kind == TranscriptBlockKind::Quote) rendered = "│ ";
+            const auto& block_text = block.rendered_text;
+            if (kind == TranscriptBlockKind::ImagePoster || kind == TranscriptBlockKind::MathDisplay) {
+                rendered += block_text;
+            } else {
+                std::size_t start_text = 0;
+                for (const auto& span : inline_code_spans(block_text)) {
+                    rendered.append(block_text, start_text, span.open - start_text);
+                    rendered.append(block_text, span.open + span.length, span.close - span.open - span.length);
+                    start_text = span.close + span.length;
+                }
+                rendered.append(block_text, start_text, block_text.size() - start_text);
+            }
+            transformed = rendered != line;
+            line = rendered;
+        } else if (kind == TranscriptBlockKind::CodeBlock && !fence && line.find('\t') != std::string_view::npos) {
+            std::size_t column = 0;
+            for (unsigned char byte : line) {
+                if (byte == '\t') {
+                    const auto spaces = 4 - column % 4;
+                    rendered.append(spaces, ' ');
+                    column += spaces;
+                } else {
+                    rendered += static_cast<char>(byte);
+                    if ((byte & 0xc0u) != 0x80u) ++column;
+                }
+            }
+            line = rendered;
+            transformed = true;
+        }
+
+        if (!projection.active && (fence || transformed)) {
+            // Before the first transformed line, source and display offsets agree.
+            projection = {viewport_text_.size(), start, true};
+            viewport_text_.append(text.substr(0, start));
+        }
+        if (!fence) {
+            const auto offset = projection.active ? projection.size : start;
+            std::size_t begin = 0;
+            std::size_t cells = 0;
+            for (std::size_t i = 0; i < line.size(); ++i) {
+                if ((static_cast<unsigned char>(line[i]) & 0xc0u) == 0x80u) continue;
+                if (cells == columns) {
+                    viewport_lines_.push_back({entry_index, offset + begin, offset + i, kind});
+                    begin = i;
+                    cells = 0;
+                }
+                ++cells;
+            }
+            viewport_lines_.push_back({entry_index, offset + begin, offset + line.size(), kind});
+            if (projection.active) {
+                viewport_text_.append(line);
+                if (crlf) viewport_text_ += '\r';
+                if (newline != std::string_view::npos) viewport_text_ += '\n';
+                projection.size = viewport_text_.size() - projection.begin;
+            }
+        }
+
+        if (newline == std::string_view::npos) return;
+        scan.source = end + 1;
+    }
+}
+
+void SessionTranscript::set_scroll_y(float y) noexcept {
+    if (!std::isfinite(y)) return;
+    scroll_y_ = std::max(0.0f, y);
+    following_latest_ = false;
+}
+
+void SessionTranscript::scroll_to(float y, float max_y) noexcept {
+    if (!std::isfinite(y) || !std::isfinite(max_y) || max_y < 0.0f) return;
+    if (y >= max_y) {
+        jump_to_latest();
+    } else {
+        set_scroll_y(y);
+    }
+}
+
+void SessionTranscript::jump_to_latest() noexcept {
+    scroll_y_ = 0.0f;
+    following_latest_ = true;
+    unread_tail_ = false;
+}
+
+TranscriptViewport SessionTranscript::viewport(const HideModeConfig& cfg, float width, float height) const {
+    if (!std::isfinite(width) || !std::isfinite(height) || width <= 0.0f || height <= 0.0f) {
+        return {};
+    }
+    const auto columns = static_cast<std::size_t>(std::clamp(width / kViewportCellWidth, 1.0f, 65536.0f));
+    const bool folds = cfg.enabled && cfg.peer_talk == PeerTalkMode::Fold;
+    const bool open_turn = has_open_turn();
+    const bool entries_changed = indexed_entries_ != entries_.size();
+    const bool filter_changed = !same_viewport_filter(cfg, viewport_config_);
+    const bool reset = viewport_columns_ != columns || filter_changed ||
+                       (folds && (entries_changed || indexed_open_turn_ != open_turn));
+    std::optional<IndexedLine> anchor;
+    if (filter_changed && !following_latest_ && viewport_columns_ != 0 && !viewport_lines_.empty()) {
+        const auto old_line = static_cast<std::size_t>(std::min(
+            static_cast<double>(viewport_lines_.size() - 1),
+            std::floor(static_cast<double>(scroll_y_) / kViewportLineHeight)));
+        anchor = viewport_lines_[old_line];
+    }
+    if (reset) {
+        viewport_config_ = cfg;
+        viewport_columns_ = columns;
+        indexed_entries_ = 0;
+        committed_lines_ = 0;
+        committed_text_ = 0;
+    }
+    if (reset || entries_changed || stream_index_dirty_ || indexed_stream_size_ != streaming_text_.size()) {
+        ++viewport_revision_;
+        viewport_projections_.resize(entries_.size() + 1);
+        ScanProgress stream_start{};
+        if (!reset && !entries_changed && !stream_index_dirty_ &&
+            indexed_stream_size_ != 0 && indexed_stream_size_ < streaming_text_.size()) {
+            stream_start = stream_tail_;
+            viewport_lines_.resize(stream_start.rows);
+            viewport_text_.resize(stream_start.projected_bytes);
+        } else {
+            viewport_lines_.resize(committed_lines_);
+            viewport_text_.resize(committed_text_);
+        }
+        for (std::size_t i = indexed_entries_; i < entries_.size(); ++i) {
+            const TranscriptEntry& entry = entries_[i];
+            if (folds && entry.peer) {
+                const auto shown = peer_shown(entries_, i, open_turn, false);
+                if (shown == PeerShown::Undecided) break;
+                if (shown == PeerShown::Hidden) continue;
+            } else if (cfg.hides_entry(entry)) {
+                continue;
+            }
+            index_lines(i, entry.text, columns, entry.kind == TranscriptEntryKind::Ai && !entry.from_person,
+                        {}, nullptr);
+        }
+        indexed_entries_ = entries_.size();
+        if (reset || entries_changed) {
+            committed_lines_ = viewport_lines_.size();
+            committed_text_ = viewport_text_.size();
+        }
+        indexed_stream_size_ = streaming_text_.size();
+        stream_index_dirty_ = false;
+        if (!streaming_text_.empty()) {
+            index_lines(entries_.size(), streaming_text_, columns, true, stream_start, &stream_tail_);
+        }
+    }
+    indexed_open_turn_ = open_turn;
+    const auto count = viewport_lines_.size();
+    const double line_h = kViewportLineHeight;
+    const double max_scroll = std::max(0.0, static_cast<double>(count) * line_h - height);
+    if (anchor) {
+        const auto line = std::lower_bound(viewport_lines_.begin(), viewport_lines_.end(), *anchor,
+            [](const IndexedLine& candidate, const IndexedLine& prior) {
+                return candidate.entry_index < prior.entry_index ||
+                       (candidate.entry_index == prior.entry_index && candidate.end <= prior.begin &&
+                        candidate.begin != prior.begin);
+            });
+        if (line == viewport_lines_.end()) {
+            scroll_y_ = static_cast<float>(max_scroll);
+        } else {
+            const double top = (line - viewport_lines_.begin()) * line_h;
+            const double into = line->entry_index == anchor->entry_index ? std::fmod(scroll_y_, line_h) : 0.0;
+            scroll_y_ = static_cast<float>(std::min(top + into, max_scroll));
+        }
+    }
+    const double y = following_latest_ ? max_scroll : std::clamp<double>(scroll_y_, 0.0, max_scroll);
+    const auto first = static_cast<std::size_t>(std::min(static_cast<double>(count), std::floor(y / line_h)));
+    const auto end = static_cast<std::size_t>(
+        std::min(static_cast<double>(count), std::ceil((y + height) / line_h)));
+    return {first, end, count, static_cast<float>(y), static_cast<float>(max_scroll)};
+}
+
+std::string_view SessionTranscript::viewport_line(std::size_t line) const noexcept {
+    if (line >= viewport_lines_.size()) return {};
+    const IndexedLine& indexed = viewport_lines_[line];
+    if (indexed.entry_index > entries_.size()) return {};
+    const auto text = viewport_entry_text(indexed.entry_index);
+    if (indexed.end > text.size()) return {};
+    return text.substr(indexed.begin, indexed.end - indexed.begin);
+}
+
+TranscriptBlockKind SessionTranscript::viewport_line_kind(std::size_t line) const noexcept {
+    return line < viewport_lines_.size() ? viewport_lines_[line].kind : TranscriptBlockKind::Paragraph;
+}
+
+std::string_view SessionTranscript::viewport_entry_text(std::size_t index) const noexcept {
+    const auto& projection = viewport_projections_[index];
+    if (projection.active) return std::string_view(viewport_text_).substr(projection.begin, projection.size);
+    return index == entries_.size() ? streaming_text_ : entries_[index].text;
+}
+
+std::pair<std::uint64_t, std::string_view> SessionTranscript::viewport_entry(
+        std::size_t entry_index) const noexcept {
+    const auto first = std::lower_bound(viewport_lines_.begin(), viewport_lines_.end(), entry_index,
+                                        [](const IndexedLine& row, std::size_t i) { return row.entry_index < i; });
+    if (first == viewport_lines_.end() || first->entry_index != entry_index) return {};
+    const auto id = entry_index == entries_.size() ? streaming_entry_id_ : entries_[entry_index].entry_id;
+    return {id, viewport_entry_text(entry_index)};
+}
+
+TranscriptLineRange SessionTranscript::viewport_line_range(std::size_t line) const noexcept {
+    if (line >= viewport_lines_.size()) return {};
+    const auto& row = viewport_lines_[line];
+    const auto id = row.entry_index == entries_.size() ? streaming_entry_id_ : entries_[row.entry_index].entry_id;
+    return {id, row.begin, row.end};
+}
+
+void SessionTranscript::reveal_viewport_match(std::uint64_t entry_id, std::size_t offset,
+                                             const TranscriptViewport& viewport, float height) {
+    const auto entry = std::lower_bound(entries_.begin(), entries_.end(), entry_id,
+                                        [](const TranscriptEntry& e, std::uint64_t id) { return e.entry_id < id; });
+    if (entry == entries_.end() ? entry_id != streaming_entry_id_ : entry->entry_id != entry_id) return;
+    const auto i = static_cast<std::size_t>(entry - entries_.begin());
+    const auto top = std::lower_bound(viewport_lines_.begin(), viewport_lines_.end(), i,
+                                      [](const IndexedLine& row, std::size_t index) { return row.entry_index < index; });
+    const auto line = std::lower_bound(top, viewport_lines_.end(), offset,
+                                      [i](const IndexedLine& row, std::size_t byte) {
+                                          return row.entry_index == i && row.end <= byte;
+                                      });
+    if (line == viewport_lines_.end() || line->entry_index != i) return;
+    const auto line_y = static_cast<float>(line - viewport_lines_.begin()) * kViewportLineHeight;
+    if (line_y < viewport.scroll_y || line_y + kViewportLineHeight > viewport.scroll_y + height) {
+        const auto top_y = static_cast<float>(top - viewport_lines_.begin()) * kViewportLineHeight;
+        set_scroll_y(std::clamp(top_y - height / 3.0f, line_y + kViewportLineHeight - std::max(height, kViewportLineHeight), line_y));
+    }
+}
+
+std::optional<SessionTranscript::SelectionPoint> SessionTranscript::viewport_selection_point(
+    std::size_t line, float x) const noexcept {
+    if (line >= viewport_lines_.size() || std::isnan(x)) return std::nullopt;
+    const auto& indexed = viewport_lines_[line];
+    const std::string_view text = viewport_line(line);
+    float cells = std::floor(std::max(0.0f, x) / kViewportCellWidth + 0.5f);
+    std::size_t byte = 0;
+    while (byte < text.size() && cells >= 1.0f) {
+        ++byte;
+        while (byte < text.size() && (static_cast<unsigned char>(text[byte]) & 0xc0u) == 0x80u) ++byte;
+        cells -= 1.0f;
+    }
+    return SelectionPoint{indexed.entry_index, indexed.begin + byte};
+}
+
+bool SessionTranscript::begin_viewport_selection(std::size_t line, float x) noexcept {
+    const auto point = viewport_selection_point(line, x);
+    if (!point) return false;
+    viewport_selection_.emplace(*point, *point);
+    return true;
+}
+
+void SessionTranscript::extend_viewport_selection(std::size_t line, float x) noexcept {
+    if (!viewport_selection_) return;
+    if (const auto point = viewport_selection_point(line, x)) viewport_selection_->second = *point;
+}
+
+bool SessionTranscript::has_viewport_selection() const noexcept {
+    return viewport_selection_ && viewport_selection_->first != viewport_selection_->second;
+}
+
+std::pair<float, float> SessionTranscript::viewport_selection_cells(std::size_t line) const noexcept {
+    if (!has_viewport_selection() || line >= viewport_lines_.size()) return {};
+    const auto& row = viewport_lines_[line];
+    const auto [first, last] = std::minmax(viewport_selection_->first, viewport_selection_->second);
+    const auto from = std::max(first, SelectionPoint{row.entry_index, row.begin});
+    const auto to = std::min(last, SelectionPoint{row.entry_index, row.end});
+    if (from >= to) return {};
+    const auto prefix_cells = [](std::string_view text) {
+        return static_cast<float>(std::count_if(text.begin(), text.end(), [](unsigned char byte) {
+            return (byte & 0xc0u) != 0x80u;
+        }));
+    };
+    const auto text = viewport_line(line);
+    return {prefix_cells(text.substr(0, from.second - row.begin)),
+            prefix_cells(text.substr(0, to.second - row.begin))};
+}
+
+ClipboardBundle SessionTranscript::copy_viewport_selection() const {
+    if (!has_viewport_selection()) return {};
+    const auto [first, last] = std::minmax(viewport_selection_->first, viewport_selection_->second);
+    const auto find_entry = [&](std::size_t entry_index) {
+        return std::lower_bound(viewport_lines_.begin(), viewport_lines_.end(), entry_index,
+                               [](const IndexedLine& line, std::size_t index) { return line.entry_index < index; });
+    };
+    auto row = find_entry(first.first);
+    const auto end = find_entry(last.first);
+    if (row == viewport_lines_.end() || row->entry_index != first.first ||
+        end == viewport_lines_.end() || end->entry_index != last.first || last.first > entries_.size()) {
+        return {};
+    }
+
+    ClipboardBundle bundle;
+    for (;;) {
+        const auto index = row->entry_index;
+        const auto text = viewport_entry_text(index);
+        const auto start = index == first.first ? first.second : 0;
+        const auto length = index == last.first ? last.second - start : text.size() - start;
+        if (start > text.size() || length > text.size() - start) return {};
+        bundle.plain_text.append(text.substr(start, length));
+        if (index == last.first) break;
+        bundle.plain_text += '\n';
+        row = find_entry(index + 1);
+    }
+    bundle.has_content = !bundle.plain_text.empty();
+    return bundle;
+}
+
+void SessionTranscript::adopt_synced_content(SessionTranscript&& next) {
+    // Replayed snapshots share their closed prefix with the current transcript.
+    // Existing line ranges remain usable as long as each indexed entry still matches.
+    const auto same_entry = [](const TranscriptEntry& a, const TranscriptEntry& b) {
+        return a.entry_id == b.entry_id && a.kind == b.kind && a.closed == b.closed &&
+               a.continues == b.continues && a.answer == b.answer && a.from_person == b.from_person &&
+               a.peer == b.peer && a.compaction == b.compaction && a.text == b.text;
+    };
+    if (viewport_columns_ != 0 &&
+        (indexed_entries_ > next.entries_.size() ||
+         !std::equal(entries_.begin(), entries_.begin() + indexed_entries_, next.entries_.begin(), same_entry))) {
+        clear_viewport_selection();
+        viewport_columns_ = 0;
+        viewport_lines_.clear();
+        viewport_projections_.clear();
+        viewport_text_.clear();
+    }
+    if (next.streaming_text_.compare(0, streaming_text_.size(), streaming_text_) != 0) {
+        // A snapshot may seal the old streaming row. Keep its endpoint if
+        // the new committed entry still contains the selected bytes.
+        const std::string_view replacement = entries_.size() < next.entries_.size()
+                                                ? next.entries_[entries_.size()].text
+                                                : next.streaming_text_;
+        if (viewport_selection_ &&
+            std::max(viewport_selection_->first, viewport_selection_->second).first == entries_.size() &&
+            replacement.substr(0, streaming_text_.size()) != streaming_text_) {
+            clear_viewport_selection();
+        }
+        stream_index_dirty_ = true;
+    }
+    // Sealing the already visible stream does not introduce unread content.
+    // A replacement that grows the stream or adds another row does.
+    const std::size_t added = next.entries_.size() > entries_.size()
+                                  ? next.entries_.size() - entries_.size()
+                                  : 0;
+    if (!following_latest_) {
+        const bool stream_sealed = added > 0 && !streaming_text_.empty() &&
+                                   next.entries_[entries_.size()].entry_id == streaming_entry_id_ &&
+                                   next.entries_[entries_.size()].kind == TranscriptEntryKind::Ai &&
+                                   next.entries_[entries_.size()].text == streaming_text_;
+        if (added > (stream_sealed ? 1u : 0u) ||
+            (!next.streaming_text_.empty() &&
+             (next.streaming_entry_id_ != streaming_entry_id_ || next.streaming_text_ != streaming_text_))) {
+            note_new_content();
+        }
+    }
+    next_id_ = next.next_id_;
+    open_turn_id_ = next.open_turn_id_;
+    streaming_entry_id_ = next.streaming_entry_id_;
+    next_chunk_continues_ = next.next_chunk_continues_;
+    streaming_text_ = std::move(next.streaming_text_);
+    entries_ = std::move(next.entries_);
 }
 
 std::vector<TranscriptEntry> SessionTranscript::rendered_entries() const {
@@ -1307,21 +1798,25 @@ float SessionTranscript::anchor_scroll_for_hide_toggle(const TranscriptModeLayou
     if (pinned_to_bottom || next_layout.items.empty()) {
         return next_max;
     }
-    const TranscriptLayoutItem* anchor = nullptr;
-    for (const auto& item : prev_layout.items) {
-        if (item.bottom > scroll_y) {
-            anchor = &item;
-            break;
-        }
+    // Layout items have nondecreasing bottoms and retain transcript entry order.
+    const auto anchor = std::upper_bound(
+        prev_layout.items.begin(), prev_layout.items.end(), scroll_y,
+        [](float y, const TranscriptLayoutItem& item) { return y < item.bottom; });
+    if (anchor == prev_layout.items.end()) return next_max;
+    const auto target = std::lower_bound(
+        next_layout.items.begin(), next_layout.items.end(), anchor->entry_id,
+        [](const TranscriptLayoutItem& item, std::uint64_t id) { return item.entry_id < id; });
+    if (target == next_layout.items.end()) return next_max;
+
+    float y = target->top;
+    if (target->entry_id == anchor->entry_id) {
+        const float into = scroll_y - anchor->top;
+        const float height = target->bottom - target->top;
+        // Preserve the exact offset, including an unchanged gap. If the row
+        // shrank past it, keep the anchor within the surviving row.
+        y += into < height ? into : std::max(0.0f, height - 1.0f);
     }
-    if (anchor == nullptr) return next_max;
-    const float into = scroll_y - anchor->top;
-    for (const auto& next_item : next_layout.items) {
-        if (next_item.entry_id >= anchor->entry_id) {
-            return std::clamp(next_item.top + into, 0.0f, next_max);
-        }
-    }
-    return next_max;
+    return std::clamp(y, 0.0f, next_max);
 }
 
 TranscriptHandoverState SessionTranscript::export_handover() const {
@@ -1333,16 +1828,25 @@ TranscriptHandoverState SessionTranscript::export_handover() const {
     st.streaming_text = streaming_text_;
     st.scroll_y = scroll_y_;
     st.entries = entries_;
+    st.following_latest = following_latest_;
+    st.unread_tail = unread_tail_;
     return st;
 }
 
 void SessionTranscript::restore_handover(const TranscriptHandoverState& st) {
+    clear_viewport_selection();
+    viewport_columns_ = 0;
+    viewport_lines_.clear();
+    viewport_projections_.clear();
+    viewport_text_.clear();
     next_id_ = std::max<std::uint64_t>(1, st.next_id);
     open_turn_id_ = st.open_turn_id;
     streaming_entry_id_ = st.streaming_entry_id;
     next_chunk_continues_ = st.next_chunk_continues;
     streaming_text_ = st.streaming_text;
-    scroll_y_ = st.scroll_y < 0.0f ? 0.0f : st.scroll_y;
+    scroll_y_ = std::isfinite(st.scroll_y) ? std::max(0.0f, st.scroll_y) : 0.0f;
+    following_latest_ = st.following_latest;
+    unread_tail_ = st.unread_tail && !following_latest_;
     entries_ = st.entries;
 }
 

@@ -332,6 +332,9 @@ void test_multi_session_and_reconnect_reconciliation() {
     CHECK(shell.find_transcript_for_session(1u)->rendered_entries().size() == 2u);
     CHECK(shell.find_transcript_for_session(2u)->rendered_entries().size() == 2u);
 
+    shell.transcript_for_session(1u).set_scroll_y(18.5f);
+    shell.transcript_for_session(2u).set_scroll_y(41.25f);
+
     // Interleaved update 2: sid=1 gets uncertain_dispatch; sid=2 opens a new turn clearing terminal error.
     {
         sync_ns::SessionProjectionInput s1{};
@@ -387,6 +390,9 @@ void test_multi_session_and_reconnect_reconciliation() {
         CHECK(shell.find_transcript_for_session(2u)->has_open_turn());
     }
 
+    CHECK(shell.find_transcript_for_session(1u)->scroll_y() == 18.5f);
+    CHECK(shell.find_transcript_for_session(2u)->scroll_y() == 41.25f);
+
     // Reconnect & full snapshot reset replay via a brand-new ServerSync + WindowSync pair.
     sync_ns::MemoryChannelPair ch2;
     sync_ns::ServerSync srv2(*store, ch2.server_side());
@@ -431,6 +437,8 @@ void test_multi_session_and_reconnect_reconciliation() {
     CHECK(!st1_after->has_terminal_error);
     CHECK(st1_after->uncertain_request_id.empty());
     CHECK(st1_after->open_turn_id == 2u);
+    CHECK(shell.find_transcript_for_session(1u)->scroll_y() == 18.5f);
+    CHECK(shell.find_transcript_for_session(2u)->scroll_y() == 41.25f);
     CHECK(shell.find_transcript_for_session(1u)->rendered_entries().size() == 4u);
     CHECK(shell.find_transcript_for_session(2u)->rendered_entries().size() == 4u);
 }

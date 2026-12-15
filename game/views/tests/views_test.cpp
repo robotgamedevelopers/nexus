@@ -701,6 +701,18 @@ static void test_v1043_credits_blue_cursor_and_cmd_h_zero_shuffle() {
         "[" + lay_on.result_json + ", " + lay_off.result_json + ", 90.0, 200.0, false]");
     check_str(anc.ok, "anchor_scroll_for_hide_toggle failed: " + anc.error);
     check_str(anc.result_json == "90.0" || anc.result_json == "90", "scrolled-up Cmd+H anchor must remain 90.0 px, got " + anc.result_json);
+
+    const std::string previous =
+        R"({"total_height":130,"items":[{"id":1,"top":0,"bottom":10},{"id":2,"top":10,"bottom":30},{"id":3,"top":30,"bottom":50},{"id":"__growing__","top":50,"bottom":130}]})";
+    const std::string next =
+        R"({"total_height":95,"items":[{"id":1,"top":0,"bottom":10},{"id":3,"top":10,"bottom":15},{"id":"__growing__","top":15,"bottom":95}]})";
+    for (const auto& [offset, expected] : {std::pair{18, 10}, std::pair{33, 13}, std::pair{39, 14}, std::pair{52, 17}}) {
+        const auto result = host.call("game/views/ui_dsl.star", "anchor_scroll_for_hide_toggle",
+                                      "[" + previous + ", " + next + ", " + std::to_string(offset) + ", 10, false]");
+        check_str(result.ok && (result.result_json == std::to_string(expected) ||
+                               result.result_json == std::to_string(expected) + ".0"),
+                  "Cmd+H folded or resized anchor produced " + result.result_json + " " + result.error);
+    }
 }
 
 

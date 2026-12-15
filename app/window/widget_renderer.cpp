@@ -2,6 +2,7 @@
 #include "prompt_lines.h"
 #include "grapheme.h"
 #include "transcript.h"
+#include "draft_edit.h"
 
 #include <algorithm>
 #include <cmath>
@@ -102,6 +103,37 @@ void FrameArena::reset() noexcept {
 }
 
 WidgetRenderer::WidgetRenderer(std::size_t arena_bytes) : arena_(arena_bytes) {}
+
+std::optional<Rect> WidgetRenderer::transcript_viewport_at(
+    const WidgetTree& tree, float x, float y, std::uint32_t* widget) const noexcept {
+    if (boxes_ == nullptr || node_count_ != tree.nodes().size()) return std::nullopt;
+    for (std::size_t i = node_count_; i-- > 0;) {
+        const auto& node = tree.nodes()[i];
+        if (!boxes_[i].visible || !node.transcript || node.kind != WidgetKind::Scroll) continue;
+        const auto& rect = boxes_[i].rect;
+        const float pad = node.style.padding;
+        Rect content{rect.x + pad, rect.y + pad, std::max(0.0f, rect.w - 2.0f * pad),
+                     std::max(0.0f, rect.h - 2.0f * pad)};
+        if (node.transcript_find) {
+            const auto bar_height = std::min(SessionTranscript::kViewportLineHeight, content.h);
+            content.y += bar_height;
+            content.h -= bar_height;
+        }
+        if (!content.contains(x, y)) continue;
+        bool clipped = false;
+        for (auto parent = node.parent; parent != kInvalidNode; parent = tree.nodes()[parent].parent) {
+            if (tree.nodes()[parent].kind == WidgetKind::Scroll && !boxes_[parent].rect.contains(x, y)) {
+                clipped = true;
+                break;
+            }
+        }
+        if (!clipped) {
+            if (widget) *widget = static_cast<std::uint32_t>(i);
+            return content;
+        }
+    }
+    return std::nullopt;
+}
 
 void WidgetRenderer::push_cmd(const DrawCmd& cmd) noexcept {
     if (cmds_ == nullptr || cmd_count_ >= cmd_cap_) return;
@@ -286,6 +318,142 @@ void WidgetRenderer::solve_node(const WidgetTree& tree, std::uint32_t idx, Rect 
     }
 }
 
+void WidgetRenderer::paint_transcript(const WidgetNode& node, std::uint32_t idx, Rect r) {
+    const float pad = node.style.padding;
+    Rect content{r.x + pad, r.y + pad, std::max(0.0f, r.w - 2.0f * pad), std::max(0.0f, r.h - 2.0f * pad)};
+    auto& transcript = *node.transcript;
+    auto* bar = node.transcript_find;
+    const float line_h = SessionTranscript::kViewportLineHeight;
+    const float cell = SessionTranscript::kViewportCellWidth;
+    const auto fill = [&](Rect b, std::uint32_t rgba) {
+        push_cmd(DrawCmd{DrawCmdKind::FillRect, b, 0, 0, rgba, 0, idx, 0, 0, 0, 0, {}, TextAlign::Start});
+    };
+    const auto label = [&](Rect b, std::string_view text, float cell_width = 0, bool heading = false) {
+        const auto color = heading ? node.style.accent_rgba : node.style.text_rgba;
+        push_cmd(DrawCmd{cell_width > 0 ? DrawCmdKind::TranscriptLine : DrawCmdKind::TextRun, b, 0, 0, color, 0, idx, 0, cell_width,
+                         0, 0, text, TextAlign::Start});
+    };
+    const auto bytes_to_cells = [](std::string_view text) {
+        return std::count_if(text.begin(), text.end(), [](unsigned char c) { return (c & 0xc0u) != 0x80u; });
+    };
+    Rect field{};
+    if (bar != nullptr) {
+        field = {content.x, content.y, content.w * 0.4f, std::min(line_h, content.h)};
+        const float width = std::min(24.0f, content.w * 0.1f);
+        const Rect next{content.x + content.w - width, content.y, width, field.h};
+        const Rect previous{next.x - width, content.y, width, field.h};
+        for (const auto& entry : {std::pair{field, "transcript_find_field"}, std::pair{previous, "transcript_find_previous"},
+                                  std::pair{next, "transcript_find_next"}}) {
+            fill(entry.first, node.style.fill_rgba);
+            push_hit(HitEntry{entry.first, idx, static_cast<std::uint32_t>(hit_count_), HitRole::Widget, 0, entry.second});
+        }
+        label(previous, "<");
+        label(next, ">");
+        content.y += field.h;
+        content.h -= field.h;
+    }
+    auto viewport = transcript.viewport(*node.transcript_hide_mode, content.w, content.h);
+    std::optional<::nexus::window::TranscriptSearchHit> current;
+    if (bar != nullptr) {
+        bar->search.refresh(transcript.viewport_entry_count(), [&](std::size_t i) {
+            const auto [id, value] = transcript.viewport_entry(i);
+            return ::nexus::window::TranscriptSearchEntry{id, value};
+        }, transcript.viewport_revision());
+        current = bar->search.current();
+        if (current != bar->revealed && current && content.h > 0) {
+            transcript.reveal_viewport_match(current->entry_id, current->offset, viewport, content.h);
+            viewport = transcript.viewport(*node.transcript_hide_mode, content.w, content.h);
+            bar->revealed = current;
+        }
+        const auto& query = bar->search.query();
+        const auto caret_cells = bytes_to_cells(std::string_view(query).substr(0, bar->caret));
+        const auto field_cells = static_cast<std::ptrdiff_t>(std::max(0.0f, (field.w - 4.0f) / cell));
+        const auto first_cell = std::max<std::ptrdiff_t>(0, caret_cells - field_cells);
+        std::size_t first_byte = 0;
+        for (std::ptrdiff_t i = 0; i < first_cell; ++i) {
+            first_byte = draft_edit::next_boundary(query, first_byte);
+        }
+        push_cmd(DrawCmd{DrawCmdKind::ClipPush, field, 0, 0, 0, 0, idx, 0, 0, 0, 0, {}, TextAlign::Start});
+        if (bar->focused && field.h > 2) {
+            const auto anchor_cells = bytes_to_cells(std::string_view(query).substr(0, bar->selection_anchor));
+            const auto [lo, hi] = std::minmax(caret_cells, anchor_cells);
+            const float left = static_cast<float>(std::max(lo, first_cell) - first_cell) * cell;
+            const float right = static_cast<float>(hi - first_cell) * cell;
+            fill(Rect{field.x + left, field.y + 1,
+                      std::max(0.0f, std::min(field.w - left, std::max(1.0f, right - left))), field.h - 2},
+                 caret_cells == anchor_cells ? node.style.text_rgba : node.style.accent_rgba);
+        }
+        label(field, std::string_view(query).substr(first_byte), cell);
+        push_cmd(DrawCmd{DrawCmdKind::ClipPop, field, 0, 0, 0, 0, idx, 0, 0, 0, 0, {}, TextAlign::Start});
+        const auto total = bar->search.hits().size();
+        if (query.empty()) bar->count_text.clear();
+        else if (total == 0) bar->count_text = bar->search.pending() ? "Searching..." : "No matches";
+        else bar->count_text = std::to_string(bar->search.current_number()) + " of " + std::to_string(total) +
+                               (bar->search.capped() ? "+" : "") + (bar->search.pending() ? "..." : "");
+        label(Rect{field.x + field.w + 8, field.y, content.w * 0.4f - 8, field.h}, bar->count_text);
+    }
+    push_cmd(DrawCmd{DrawCmdKind::ClipPush, content, 0, 0, 0, 0, idx, 0, 0, 0, 0, {}, TextAlign::Start});
+    float y = content.y - std::fmod(viewport.scroll_y, line_h);
+    for (std::size_t line = viewport.first_line; line < viewport.end_line; ++line, y += line_h) {
+        const auto text = transcript.viewport_line(line);
+        const auto kind = transcript.viewport_line_kind(line);
+        if (kind == TranscriptBlockKind::CodeBlock) {
+            const auto top = std::max(content.y, y);
+            const auto bottom = std::min(content.y + content.h, y + line_h);
+            if (top < bottom) fill(Rect{content.x, top, content.w, bottom - top}, node.style.fill_rgba);
+        }
+        if (text.empty()) continue;
+        if (bar != nullptr && current) {
+            const auto range = transcript.viewport_line_range(line);
+            const auto& hits = bar->search.hits();
+            const auto query_length = bar->search.query().size();
+            auto hit = std::lower_bound(hits.begin(), hits.end(), range,
+                [](const auto& item, const TranscriptLineRange& row) {
+                    return item.entry_id > row.entry_id || (item.entry_id == row.entry_id && item.offset >= row.end);
+                });
+            for (; hit != hits.end() && hit->entry_id == range.entry_id && hit->offset + query_length > range.begin; ++hit) {
+                const auto first = std::max(range.begin, hit->offset) - range.begin;
+                const auto last = std::min(range.end, hit->offset + query_length) - range.begin;
+                const float x = content.x + static_cast<float>(bytes_to_cells(text.substr(0, first))) * cell;
+                const float width = static_cast<float>(bytes_to_cells(text.substr(first, last - first))) * cell;
+                const float top = std::max(y, content.y);
+                const float bottom = std::min(y + line_h, content.y + content.h);
+                fill(Rect{x, top, width, bottom - top}, *hit == *current ? 0xc77a1affu : 0x5c4a12ffu);
+            }
+        }
+        if (!popup_active_in_frame_) {
+            const auto [from, to] = transcript.viewport_selection_cells(line);
+            const float cell = SessionTranscript::kViewportCellWidth;
+            const float select_left = content.x + from * cell;
+            const float select_right = std::min(content.x + to * cell, content.x + content.w);
+            const float select_top = std::max(content.y, y);
+            const float select_bottom = std::min(content.y + content.h, y + line_h);
+            if (select_left < select_right && select_top < select_bottom) {
+                const Rect selection{select_left, select_top, select_right - select_left,
+                                     select_bottom - select_top};
+                push_cmd(DrawCmd{DrawCmdKind::FillRect, selection, 0.0f, 0.0f,
+                                 (node.style.accent_rgba & 0xffffff00u) | 0x64u,
+                                 0, idx, 0, 0.0f, 0.0f, 0.0f, {}, TextAlign::Start});
+            }
+        }
+        label(Rect{content.x, y, content.w, line_h}, text, cell, kind == TranscriptBlockKind::Heading);
+    }
+        if (!popup_active_in_frame_ && viewport.scroll_y < viewport.max_scroll_y &&
+            content.w >= 140.0f && content.h >= 40.0f) {
+            const Rect button{content.x + content.w - 134.0f, content.y + content.h - 30.0f, 128.0f, 24.0f};
+            const bool unread = node.transcript->has_unread_tail();
+            const std::string_view caption = unread ? "New messages" : "Jump to latest";
+            const std::uint32_t border = unread ? node.style.accent_rgba : node.style.border_rgba;
+            push_cmd(DrawCmd{DrawCmdKind::RoundedRect, button, node.style.radius, 1.0f,
+                             node.style.fill_rgba, border, idx, 0, 0.0f, 0.0f, 0.0f, {}, TextAlign::Center});
+            push_cmd(DrawCmd{DrawCmdKind::TextRun, button, 0.0f, 0.0f,
+                             node.style.text_rgba, 0, idx, 0, 0.0f, 0.0f, 0.0f, caption, TextAlign::Center});
+            push_hit(HitEntry{button, idx, static_cast<std::uint32_t>(hit_count_), HitRole::TranscriptLatest,
+                              0, "transcript_jump_to_latest", node.session_id});
+        }
+    push_cmd(DrawCmd{DrawCmdKind::ClipPop, content, 0, 0, 0, 0, idx, 0, 0, 0, 0, {}, TextAlign::Start});
+}
+
 void WidgetRenderer::paint_node(const WidgetTree& tree,
                                 std::uint32_t idx,
                                 const DiagnosticBannerState* diagnostics,
@@ -307,7 +475,9 @@ void WidgetRenderer::paint_node(const WidgetTree& tree,
         break;
     case WidgetKind::Scroll:
         push_cmd(DrawCmd{DrawCmdKind::ClipPush, r, 0.0f, 0.0f, 0, 0, idx, 0, 0.0f, 0.0f, 0.0f, {}, TextAlign::Start});
-        if (node.row_height > 0.0f && boxes_[idx].last_virtual_row > boxes_[idx].first_virtual_row) {
+        if (node.transcript != nullptr && node.transcript_hide_mode != nullptr) {
+            paint_transcript(node, idx, r);
+        } else if (node.row_height > 0.0f && boxes_[idx].last_virtual_row > boxes_[idx].first_virtual_row) {
             for (std::uint32_t row = boxes_[idx].first_virtual_row; row < boxes_[idx].last_virtual_row; ++row) {
                 const float ry = r.y + node.style.padding + static_cast<float>(row) * node.row_height - node.scroll_y;
                 if (ry + node.row_height < r.y || ry > r.y + r.h) continue;
@@ -787,6 +957,9 @@ UiAction WidgetRenderer::handle_pointer_click(float px, float py, const ClientLo
     }
     if (hit->role == HitRole::LockUnlockPrompt) {
         return UiAction{UiActionKind::PromptUnlock, kInvalidNode, hit->action_id, 0};
+    }
+    if (hit->role == HitRole::TranscriptLatest) {
+        return UiAction{UiActionKind::JumpToTranscriptLatest, hit->widget_id, hit->action_id, 0, hit->session_id};
     }
     focused_widget_id_ = hit->widget_id;
     return UiAction{UiActionKind::ActivateWidget, hit->widget_id, hit->action_id, 0};
