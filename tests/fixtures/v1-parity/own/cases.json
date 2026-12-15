@@ -1,0 +1,2283 @@
+{
+ "clock_ms": 1797336000000,
+ "clock_utc": "2026-12-15T12:00:00Z",
+ "scenarios": [
+  {
+   "name": "tool-schema",
+   "source": "drivers/rpc/nexus_rpc/tools.json:295-332",
+   "steps": [
+    {
+     "clock_ms": 1797336000000
+    },
+    {
+     "tools_list": {
+      "name": "nexus_own",
+      "description": "Your ledger of work in flight (docs/coming-back.md). declare: say you own work nexus cannot see (a benchmark in a code cell, a job on another machine), with what, optional until (+90m, +2h or a UTC time 2026-12-01T18:00:00Z) and how_to_stop; it stays across restarts until you release it. release: by its id (own-<n>), or a notice of ended work by the id list shows (ended-work-<n>), whose lines the answer gives. list: everything in flight for you: your conversations at work, what you declared, messages you sent not yet given, messages waiting for you oldest first, and your presence.",
+      "inputSchema": {
+       "type": "object",
+       "properties": {
+        "action": {
+         "type": "string",
+         "enum": [
+          "declare",
+          "release",
+          "list"
+         ]
+        },
+        "id": {
+         "type": "string",
+         "pattern": "^(?:own|ended-work)-[1-9][0-9]*$"
+        },
+        "what": {
+         "type": "string",
+         "minLength": 1,
+         "maxLength": 200
+        },
+        "until": {
+         "type": "string",
+         "pattern": "^(?:\\+[1-9][0-9]{0,5}[mh]|[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z)$"
+        },
+        "how_to_stop": {
+         "type": "string",
+         "minLength": 1,
+         "maxLength": 400
+        }
+       },
+       "required": [
+        "action"
+       ],
+       "additionalProperties": false
+      }
+     }
+    }
+   ],
+   "note": "The schema every v1 harness serves (drivers/claude reads the same tools.json through served())."
+  },
+  {
+   "name": "list-empty",
+   "source": "src/sync/hub.cpp:6327-6340; src/sync/ledger.cpp:239-317",
+   "steps": [
+    {
+     "clock_ms": 1797336000000
+    },
+    {
+     "as": "wren",
+     "session": "7",
+     "call": {
+      "action": "list"
+     },
+     "expect": {
+      "isError": false,
+      "text": "[nexus: your ledger]\nNothing is in flight.\nYour presence: on duty."
+     }
+    }
+   ]
+  },
+  {
+   "name": "declare-minimal-then-list",
+   "source": "src/sync/hub.cpp:6341-6376; src/sync/ledger.cpp:281-294",
+   "steps": [
+    {
+     "clock_ms": 1797336000000
+    },
+    {
+     "as": "wren",
+     "session": "7",
+     "call": {
+      "action": "declare",
+      "what": "bench run on box-a"
+     },
+     "expect": {
+      "isError": false,
+      "text": "Declared own-1: bench run on box-a. It stays on your ledger, across restarts, until you release it (nexus_own release own-1)."
+     }
+    },
+    {
+     "as": "wren",
+     "session": "7",
+     "call": {
+      "action": "list"
+     },
+     "expect": {
+      "isError": false,
+      "text": "[nexus: your ledger]\nWhat you left running:\n- own-1: bench run on box-a (declared 2026-12-15T12:00:00Z). To stop: not given. Its state now: unknown to nexus, which cannot see it; check it before starting it again\nYour presence: on duty."
+     }
+    }
+   ]
+  },
+  {
+   "name": "declare-full-relative-until",
+   "source": "src/sync/hub.cpp:6350-6375; src/sync/ledger.cpp:157-209,281-294",
+   "steps": [
+    {
+     "clock_ms": 1797336000000
+    },
+    {
+     "as": "wren",
+     "session": "7",
+     "call": {
+      "action": "declare",
+      "what": "fleet build benchmark on box-a",
+      "until": "+90m",
+      "how_to_stop": "ssh box-a pkill -f fleet-bench, then collect ~/bench/out"
+     },
+     "expect": {
+      "isError": false,
+      "text": "Declared own-1: fleet build benchmark on box-a. It stays on your ledger, across restarts, until you release it (nexus_own release own-1); at 2026-12-15T13:30:00Z your next turn asks you about it."
+     }
+    },
+    {
+     "as": "wren",
+     "session": "7",
+     "call": {
+      "action": "list"
+     },
+     "expect": {
+      "isError": false,
+      "text": "[nexus: your ledger]\nWhat you left running:\n- own-1: fleet build benchmark on box-a (declared 2026-12-15T12:00:00Z, until 2026-12-15T13:30:00Z). To stop: ssh box-a pkill -f fleet-bench, then collect ~/bench/out. Its state now: unknown to nexus, which cannot see it; check it before starting it again\nYour presence: on duty."
+     }
+    },
+    {
+     "clock_ms": 1797341399000
+    },
+    {
+     "as": "wren",
+     "session": "7",
+     "call": {
+      "action": "list"
+     },
+     "expect": {
+      "isError": false,
+      "text": "[nexus: your ledger]\nWhat you left running:\n- own-1: fleet build benchmark on box-a (declared 2026-12-15T12:00:00Z, until 2026-12-15T13:30:00Z). To stop: ssh box-a pkill -f fleet-bench, then collect ~/bench/out. Its state now: unknown to nexus, which cannot see it; check it before starting it again\nYour presence: on duty."
+     }
+    },
+    {
+     "clock_ms": 1797341400000
+    },
+    {
+     "as": "wren",
+     "session": "7",
+     "call": {
+      "action": "list"
+     },
+     "expect": {
+      "isError": false,
+      "text": "[nexus: your ledger]\nWhat you left running:\n- own-1: fleet build benchmark on box-a (declared 2026-12-15T12:00:00Z, past its until time 2026-12-15T13:30:00Z). To stop: ssh box-a pkill -f fleet-bench, then collect ~/bench/out. Its state now: unknown to nexus, which cannot see it; check it before starting it again\nYour presence: on duty."
+     }
+    },
+    {
+     "clock_ms": 1797354000000
+    },
+    {
+     "as": "wren",
+     "session": "7",
+     "call": {
+      "action": "list"
+     },
+     "expect": {
+      "isError": false,
+      "text": "[nexus: your ledger]\nWhat you left running:\n- own-1: fleet build benchmark on box-a (declared 2026-12-15T12:00:00Z, past its until time 2026-12-15T13:30:00Z). To stop: ssh box-a pkill -f fleet-bench, then collect ~/bench/out. Its state now: unknown to nexus, which cannot see it; check it before starting it again\nYour presence: on duty."
+     }
+    }
+   ],
+   "note": "until is never acted on: at and past it the declaration stays, marked 'past its until time'."
+  },
+  {
+   "name": "declare-absolute-until",
+   "source": "src/sync/ledger.cpp:157-185",
+   "steps": [
+    {
+     "clock_ms": 1797336000000
+    },
+    {
+     "as": "wren",
+     "session": "7",
+     "call": {
+      "action": "declare",
+      "what": "overnight soak on box-b",
+      "until": "2026-12-16T08:00:00Z"
+     },
+     "expect": {
+      "isError": false,
+      "text": "Declared own-1: overnight soak on box-b. It stays on your ledger, across restarts, until you release it (nexus_own release own-1); at 2026-12-16T08:00:00Z your next turn asks you about it."
+     }
+    },
+    {
+     "as": "wren",
+     "session": "7",
+     "call": {
+      "action": "list"
+     },
+     "expect": {
+      "isError": false,
+      "text": "[nexus: your ledger]\nWhat you left running:\n- own-1: overnight soak on box-b (declared 2026-12-15T12:00:00Z, until 2026-12-16T08:00:00Z). To stop: not given. Its state now: unknown to nexus, which cannot see it; check it before starting it again\nYour presence: on duty."
+     }
+    }
+   ]
+  },
+  {
+   "name": "until-bounds",
+   "source": "src/sync/ledger.cpp:157-185; src/sync/hub.cpp:6351-6358",
+   "steps": [
+    {
+     "clock_ms": 1797336000000
+    },
+    {
+     "as": "wren",
+     "session": "7",
+     "call": {
+      "action": "declare",
+      "what": "week h",
+      "until": "+168h"
+     },
+     "expect": {
+      "isError": false,
+      "text": "Declared own-1: week h. It stays on your ledger, across restarts, until you release it (nexus_own release own-1); at 2026-12-22T12:00:00Z your next turn asks you about it."
+     }
+    },
+    {
+     "as": "wren",
+     "session": "7",
+     "call": {
+      "action": "declare",
+      "what": "week m",
+      "until": "+10080m"
+     },
+     "expect": {
+      "isError": false,
+      "text": "Declared own-2: week m. It stays on your ledger, across restarts, until you release it (nexus_own release own-2); at 2026-12-22T12:00:00Z your next turn asks you about it."
+     }
+    },
+    {
+     "as": "wren",
+     "session": "7",
+     "call": {
+      "action": "declare",
+      "what": "over a week h",
+      "until": "+169h"
+     },
+     "expect": {
+      "isError": true,
+      "text": "Give until as +<n>m or +<n>h from now, or a UTC time after now such as 2026-12-01T18:00:00Z."
+     }
+    },
+    {
+     "as": "wren",
+     "session": "7",
+     "call": {
+      "action": "declare",
+      "what": "over a week m",
+      "until": "+10081m"
+     },
+     "expect": {
+      "isError": true,
+      "text": "Give until as +<n>m or +<n>h from now, or a UTC time after now such as 2026-12-01T18:00:00Z."
+     }
+    },
+    {
+     "as": "wren",
+     "session": "7",
+     "call": {
+      "action": "declare",
+      "what": "most digits",
+      "until": "+999999h"
+     },
+     "expect": {
+      "isError": true,
+      "text": "Give until as +<n>m or +<n>h from now, or a UTC time after now such as 2026-12-01T18:00:00Z."
+     }
+    },
+    {
+     "as": "wren",
+     "session": "7",
+     "call": {
+      "action": "declare",
+      "what": "now exactly",
+      "until": "2026-12-15T12:00:00Z"
+     },
+     "expect": {
+      "isError": true,
+      "text": "Give until as +<n>m or +<n>h from now, or a UTC time after now such as 2026-12-01T18:00:00Z."
+     }
+    },
+    {
+     "as": "wren",
+     "session": "7",
+     "call": {
+      "action": "declare",
+      "what": "one second on",
+      "until": "2026-12-15T12:00:01Z"
+     },
+     "expect": {
+      "isError": false,
+      "text": "Declared own-3: one second on. It stays on your ledger, across restarts, until you release it (nexus_own release own-3); at 2026-12-15T12:00:01Z your next turn asks you about it."
+     }
+    },
+    {
+     "as": "wren",
+     "session": "7",
+     "call": {
+      "action": "declare",
+      "what": "in the past",
+      "until": "2020-01-01T00:00:00Z"
+     },
+     "expect": {
+      "isError": true,
+      "text": "Give until as +<n>m or +<n>h from now, or a UTC time after now such as 2026-12-01T18:00:00Z."
+     }
+    },
+    {
+     "as": "wren",
+     "session": "7",
+     "call": {
+      "action": "declare",
+      "what": "no such day",
+      "until": "2027-02-29T00:00:00Z"
+     },
+     "expect": {
+      "isError": true,
+      "text": "Give until as +<n>m or +<n>h from now, or a UTC time after now such as 2026-12-01T18:00:00Z."
+     }
+    },
+    {
+     "as": "wren",
+     "session": "7",
+     "call": {
+      "action": "declare",
+      "what": "no such month",
+      "until": "2026-13-01T00:00:00Z"
+     },
+     "expect": {
+      "isError": true,
+      "text": "Give until as +<n>m or +<n>h from now, or a UTC time after now such as 2026-12-01T18:00:00Z."
+     }
+    },
+    {
+     "as": "wren",
+     "session": "7",
+     "call": {
+      "action": "declare",
+      "what": "no such hour",
+      "until": "2026-12-16T24:00:00Z"
+     },
+     "expect": {
+      "isError": true,
+      "text": "Give until as +<n>m or +<n>h from now, or a UTC time after now such as 2026-12-01T18:00:00Z."
+     }
+    },
+    {
+     "as": "wren",
+     "session": "7",
+     "call": {
+      "action": "declare",
+      "what": "years ahead",
+      "until": "2030-01-01T00:00:00Z"
+     },
+     "expect": {
+      "isError": false,
+      "text": "Declared own-4: years ahead. It stays on your ledger, across restarts, until you release it (nexus_own release own-4); at 2030-01-01T00:00:00Z your next turn asks you about it."
+     }
+    },
+    {
+     "as": "wren",
+     "session": "7",
+     "call": {
+      "action": "declare",
+      "what": "zero",
+      "until": "+0m"
+     },
+     "expect": {
+      "isError": true
+     }
+    },
+    {
+     "as": "wren",
+     "session": "7",
+     "call": {
+      "action": "declare",
+      "what": "no plus",
+      "until": "90m"
+     },
+     "expect": {
+      "isError": true
+     }
+    },
+    {
+     "as": "wren",
+     "session": "7",
+     "call": {
+      "action": "declare",
+      "what": "days",
+      "until": "+2d"
+     },
+     "expect": {
+      "isError": true
+     }
+    },
+    {
+     "as": "wren",
+     "session": "7",
+     "call": {
+      "action": "declare",
+      "what": "offset zone",
+      "until": "2026-12-16T08:00:00+00:00"
+     },
+     "expect": {
+      "isError": true
+     }
+    }
+   ],
+   "note": "A refused declare takes no id. An absolute until has no week cap; a relative one is at most 7 days. Cases with no text are refused by the schema's pattern before nexus sees them (the harness words those)."
+  },
+  {
+   "name": "what-bounds",
+   "source": "src/sync/hub.cpp:6342-6345; src/sync/ledger.cpp:201-209; src/sync/ledger.h:56",
+   "steps": [
+    {
+     "clock_ms": 1797336000000
+    },
+    {
+     "as": "wren",
+     "session": "7",
+     "call": {
+      "action": "declare",
+      "what": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+     },
+     "expect": {
+      "isError": false,
+      "text": "Declared own-1: xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx. It stays on your ledger, across restarts, until you release it (nexus_own release own-1)."
+     }
+    },
+    {
+     "as": "wren",
+     "session": "7",
+     "call": {
+      "action": "declare",
+      "what": "€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€ab"
+     },
+     "expect": {
+      "isError": false,
+      "text": "Declared own-2: €€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€ab. It stays on your ledger, across restarts, until you release it (nexus_own release own-2)."
+     }
+    },
+    {
+     "as": "wren",
+     "session": "7",
+     "call": {
+      "action": "declare",
+      "what": "€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€"
+     },
+     "expect": {
+      "isError": true,
+      "text": "Say what you own in what: one line of at most 200 bytes."
+     }
+    },
+    {
+     "as": "wren",
+     "session": "7",
+     "call": {
+      "action": "declare",
+      "what": "   "
+     },
+     "expect": {
+      "isError": true,
+      "text": "Say what you own in what: one line of at most 200 bytes."
+     }
+    },
+    {
+     "as": "wren",
+     "session": "7",
+     "call": {
+      "action": "declare",
+      "what": "a\tb"
+     },
+     "expect": {
+      "isError": true,
+      "text": "Say what you own in what: one line of at most 200 bytes."
+     }
+    },
+    {
+     "as": "wren",
+     "session": "7",
+     "call": {
+      "action": "declare",
+      "what": "a\nb"
+     },
+     "expect": {
+      "isError": true,
+      "text": "Say what you own in what: one line of at most 200 bytes."
+     }
+    },
+    {
+     "as": "wren",
+     "session": "7",
+     "call": {
+      "action": "declare",
+      "what": "ab"
+     },
+     "expect": {
+      "isError": true,
+      "text": "Say what you own in what: one line of at most 200 bytes."
+     }
+    },
+    {
+     "as": "wren",
+     "session": "7",
+     "call": {
+      "action": "declare",
+      "what": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+     },
+     "expect": {
+      "isError": true
+     }
+    },
+    {
+     "as": "wren",
+     "session": "7",
+     "call": {
+      "action": "declare",
+      "what": ""
+     },
+     "expect": {
+      "isError": true
+     }
+    }
+   ],
+   "note": "200 is bytes, not characters: 67 euro signs pass the schema's maxLength and are refused by nexus."
+  },
+  {
+   "name": "how-to-stop-bounds",
+   "source": "src/sync/hub.cpp:6346-6349; src/sync/ledger.h:57",
+   "steps": [
+    {
+     "clock_ms": 1797336000000
+    },
+    {
+     "as": "wren",
+     "session": "7",
+     "call": {
+      "action": "declare",
+      "what": "a",
+      "how_to_stop": "ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss"
+     },
+     "expect": {
+      "isError": false,
+      "text": "Declared own-1: a. It stays on your ledger, across restarts, until you release it (nexus_own release own-1)."
+     }
+    },
+    {
+     "as": "wren",
+     "session": "7",
+     "call": {
+      "action": "declare",
+      "what": "b",
+      "how_to_stop": "line one\nline two"
+     },
+     "expect": {
+      "isError": true,
+      "text": "Give how_to_stop as one line of at most 400 bytes."
+     }
+    },
+    {
+     "as": "wren",
+     "session": "7",
+     "call": {
+      "action": "declare",
+      "what": "c",
+      "how_to_stop": "€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€"
+     },
+     "expect": {
+      "isError": true,
+      "text": "Give how_to_stop as one line of at most 400 bytes."
+     }
+    },
+    {
+     "as": "wren",
+     "session": "7",
+     "call": {
+      "action": "declare",
+      "what": "d",
+      "how_to_stop": "  "
+     },
+     "expect": {
+      "isError": true,
+      "text": "Give how_to_stop as one line of at most 400 bytes."
+     }
+    },
+    {
+     "as": "wren",
+     "session": "7",
+     "call": {
+      "action": "declare",
+      "what": "e",
+      "how_to_stop": ""
+     },
+     "expect": {
+      "isError": true
+     }
+    },
+    {
+     "as": "wren",
+     "session": "7",
+     "call": {
+      "action": "list"
+     },
+     "expect": {
+      "isError": false,
+      "text": "[nexus: your ledger]\nWhat you left running:\n- own-1: a (declared 2026-12-15T12:00:00Z). To stop: ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss. Its state now: unknown to nexus, which cannot see it; check it before starting it again\nYour presence: on duty."
+     }
+    }
+   ]
+  },
+  {
+   "name": "field-pairing",
+   "source": "drivers/claude/src/bus-sender.ts:103-111; drivers/rpc/nexus_rpc/bus_tool.py:203-221",
+   "steps": [
+    {
+     "clock_ms": 1797336000000
+    },
+    {
+     "as": "wren",
+     "session": "7",
+     "call": {
+      "action": "declare"
+     },
+     "expect": {
+      "isError": true,
+      "text_any_of": [
+       "Give what with declare, and only with it.",
+       "Invalid ledger call: see the tool's schema."
+      ]
+     }
+    },
+    {
+     "as": "wren",
+     "session": "7",
+     "call": {
+      "action": "list",
+      "what": "stray"
+     },
+     "expect": {
+      "isError": true,
+      "text_any_of": [
+       "Give what with declare, and only with it.",
+       "Invalid ledger call: see the tool's schema."
+      ]
+     }
+    },
+    {
+     "as": "wren",
+     "session": "7",
+     "call": {
+      "action": "release",
+      "what": "stray",
+      "id": "own-1"
+     },
+     "expect": {
+      "isError": true,
+      "text_any_of": [
+       "Give what with declare, and only with it.",
+       "Invalid ledger call: see the tool's schema."
+      ]
+     }
+    },
+    {
+     "as": "wren",
+     "session": "7",
+     "call": {
+      "action": "release"
+     },
+     "expect": {
+      "isError": true,
+      "text_any_of": [
+       "Give id with release, and only with it.",
+       "Invalid ledger call: see the tool's schema."
+      ]
+     }
+    },
+    {
+     "as": "wren",
+     "session": "7",
+     "call": {
+      "action": "declare",
+      "what": "x",
+      "id": "own-1"
+     },
+     "expect": {
+      "isError": true,
+      "text_any_of": [
+       "Give id with release, and only with it.",
+       "Invalid ledger call: see the tool's schema."
+      ]
+     }
+    },
+    {
+     "as": "wren",
+     "session": "7",
+     "call": {
+      "action": "list",
+      "id": "own-1"
+     },
+     "expect": {
+      "isError": true,
+      "text_any_of": [
+       "Give id with release, and only with it.",
+       "Invalid ledger call: see the tool's schema."
+      ]
+     }
+    },
+    {
+     "as": "wren",
+     "session": "7",
+     "call": {},
+     "expect": {
+      "isError": true
+     }
+    },
+    {
+     "as": "wren",
+     "session": "7",
+     "call": {
+      "action": "duty"
+     },
+     "expect": {
+      "isError": true
+     }
+    },
+    {
+     "as": "wren",
+     "session": "7",
+     "call": {
+      "action": "drop",
+      "id": "own-1"
+     },
+     "expect": {
+      "isError": true
+     }
+    },
+    {
+     "as": "wren",
+     "session": "7",
+     "call": {
+      "action": "declare",
+      "what": 5
+     },
+     "expect": {
+      "isError": true
+     }
+    },
+    {
+     "as": "wren",
+     "session": "7",
+     "call": {
+      "action": "list",
+      "owner": "pike"
+     },
+     "expect": {
+      "isError": true
+     }
+    },
+    {
+     "as": "wren",
+     "session": "7",
+     "call": {
+      "action": "list"
+     },
+     "expect": {
+      "isError": false,
+      "text": "[nexus: your ledger]\nNothing is in flight.\nYour presence: on duty."
+     }
+    }
+   ],
+   "note": "Checked before nexus is asked; nothing is declared by any of them."
+  },
+  {
+   "name": "release-own",
+   "source": "src/sync/hub.cpp:6377-6395",
+   "steps": [
+    {
+     "clock_ms": 1797336000000
+    },
+    {
+     "as": "wren",
+     "session": "7",
+     "call": {
+      "action": "declare",
+      "what": "bench run"
+     },
+     "expect": {
+      "isError": false,
+      "text": "Declared own-1: bench run. It stays on your ledger, across restarts, until you release it (nexus_own release own-1)."
+     }
+    },
+    {
+     "as": "wren",
+     "session": "7",
+     "call": {
+      "action": "release",
+      "id": "own-1"
+     },
+     "expect": {
+      "isError": false,
+      "text": "Released own-1: bench run."
+     }
+    },
+    {
+     "as": "wren",
+     "session": "7",
+     "call": {
+      "action": "release",
+      "id": "own-1"
+     },
+     "expect": {
+      "isError": false,
+      "text": "own-1 was released already."
+     }
+    },
+    {
+     "as": "wren",
+     "session": "7",
+     "call": {
+      "action": "release",
+      "id": "own-7"
+     },
+     "expect": {
+      "isError": true,
+      "text": "No declaration own-7 of yours. nexus_own list shows what you hold."
+     }
+    },
+    {
+     "as": "wren",
+     "session": "7",
+     "call": {
+      "action": "list"
+     },
+     "expect": {
+      "isError": false,
+      "text": "[nexus: your ledger]\nNothing is in flight.\nYour presence: on duty."
+     }
+    },
+    {
+     "as": "wren",
+     "session": "7",
+     "call": {
+      "action": "declare",
+      "what": "second bench"
+     },
+     "expect": {
+      "isError": false,
+      "text": "Declared own-2: second bench. It stays on your ledger, across restarts, until you release it (nexus_own release own-2)."
+     }
+    },
+    {
+     "as": "wren",
+     "session": "7",
+     "call": {
+      "action": "list"
+     },
+     "expect": {
+      "isError": false,
+      "text": "[nexus: your ledger]\nWhat you left running:\n- own-2: second bench (declared 2026-12-15T12:00:00Z). To stop: not given. Its state now: unknown to nexus, which cannot see it; check it before starting it again\nYour presence: on duty."
+     }
+    },
+    {
+     "as": "wren",
+     "session": "7",
+     "call": {
+      "action": "release",
+      "id": "own-0"
+     },
+     "expect": {
+      "isError": true
+     }
+    },
+    {
+     "as": "wren",
+     "session": "7",
+     "call": {
+      "action": "release",
+      "id": "own-01"
+     },
+     "expect": {
+      "isError": true
+     }
+    },
+    {
+     "as": "wren",
+     "session": "7",
+     "call": {
+      "action": "release",
+      "id": "job-1"
+     },
+     "expect": {
+      "isError": true
+     }
+    }
+   ],
+   "note": "A second release is an answer, not an error. Ids are never reused: the next after own-1 is own-2."
+  },
+  {
+   "name": "per-ai-ids",
+   "source": "src/sync/hub.cpp:6359-6367,6382; src/sync/ledger.cpp:101-120",
+   "steps": [
+    {
+     "clock_ms": 1797336000000
+    },
+    {
+     "as": "wren",
+     "session": "7",
+     "call": {
+      "action": "declare",
+      "what": "wren one"
+     },
+     "expect": {
+      "isError": false,
+      "text": "Declared own-1: wren one. It stays on your ledger, across restarts, until you release it (nexus_own release own-1)."
+     }
+    },
+    {
+     "as": "wren",
+     "session": "7",
+     "call": {
+      "action": "declare",
+      "what": "wren two"
+     },
+     "expect": {
+      "isError": false,
+      "text": "Declared own-2: wren two. It stays on your ledger, across restarts, until you release it (nexus_own release own-2)."
+     }
+    },
+    {
+     "as": "pike",
+     "session": "9",
+     "call": {
+      "action": "declare",
+      "what": "pike one"
+     },
+     "expect": {
+      "isError": false,
+      "text": "Declared own-1: pike one. It stays on your ledger, across restarts, until you release it (nexus_own release own-1)."
+     }
+    },
+    {
+     "as": "pike",
+     "session": "9",
+     "call": {
+      "action": "release",
+      "id": "own-2"
+     },
+     "expect": {
+      "isError": true,
+      "text": "No declaration own-2 of yours. nexus_own list shows what you hold."
+     }
+    },
+    {
+     "as": "pike",
+     "session": "9",
+     "call": {
+      "action": "list"
+     },
+     "expect": {
+      "isError": false,
+      "text": "[nexus: your ledger]\nWhat you left running:\n- own-1: pike one (declared 2026-12-15T12:00:00Z). To stop: not given. Its state now: unknown to nexus, which cannot see it; check it before starting it again\nYour presence: on duty."
+     }
+    },
+    {
+     "as": "pike",
+     "session": "9",
+     "call": {
+      "action": "release",
+      "id": "own-1"
+     },
+     "expect": {
+      "isError": false,
+      "text": "Released own-1: pike one."
+     }
+    },
+    {
+     "as": "wren",
+     "session": "7",
+     "call": {
+      "action": "list"
+     },
+     "expect": {
+      "isError": false,
+      "text": "[nexus: your ledger]\nWhat you left running:\n- own-1: wren one (declared 2026-12-15T12:00:00Z). To stop: not given. Its state now: unknown to nexus, which cannot see it; check it before starting it again\n- own-2: wren two (declared 2026-12-15T12:00:00Z). To stop: not given. Its state now: unknown to nexus, which cannot see it; check it before starting it again\nYour presence: on duty."
+     }
+    }
+   ],
+   "note": "Each AI numbers its own declarations from own-1; one AI never sees or releases another's."
+  },
+  {
+   "name": "any-conversation-of-the-ai",
+   "source": "docs/coming-back.md:56-58; src/sync/hub.cpp:6079-6087",
+   "steps": [
+    {
+     "clock_ms": 1797336000000
+    },
+    {
+     "as": "wren",
+     "session": "7",
+     "call": {
+      "action": "declare",
+      "what": "started in conversation 7"
+     },
+     "expect": {
+      "isError": false,
+      "text": "Declared own-1: started in conversation 7. It stays on your ledger, across restarts, until you release it (nexus_own release own-1)."
+     }
+    },
+    {
+     "as": "wren",
+     "session": "8",
+     "call": {
+      "action": "list"
+     },
+     "expect": {
+      "isError": false,
+      "contains": [
+       "- own-1: started in conversation 7 (declared 2026-12-15T12:00:00Z). To stop: not given. Its state now: unknown to nexus, which cannot see it; check it before starting it again"
+      ]
+     }
+    },
+    {
+     "as": "wren",
+     "session": "8",
+     "call": {
+      "action": "release",
+      "id": "own-1"
+     },
+     "expect": {
+      "isError": false,
+      "text": "Released own-1: started in conversation 7."
+     }
+    },
+    {
+     "as": "wren",
+     "session": "7",
+     "call": {
+      "action": "list"
+     },
+     "expect": {
+      "isError": false,
+      "text": "[nexus: your ledger]\nNothing is in flight.\nYour presence: on duty."
+     }
+    }
+   ],
+   "note": "A declaration belongs to the AI, not to the conversation. From conversation 8, v1's list also names conversation 7 under 'Your other conversations' when 7 has had a turn, so only the declaration line is checked."
+  },
+  {
+   "name": "cap-32",
+   "source": "src/sync/hub.cpp:6359-6367; src/sync/ledger.h:59",
+   "steps": [
+    {
+     "clock_ms": 1797336000000
+    },
+    {
+     "clock_ms": 1797336001000
+    },
+    {
+     "as": "wren",
+     "session": "7",
+     "call": {
+      "action": "declare",
+      "what": "job 1"
+     },
+     "expect": {
+      "isError": false,
+      "text": "Declared own-1: job 1. It stays on your ledger, across restarts, until you release it (nexus_own release own-1)."
+     }
+    },
+    {
+     "clock_ms": 1797336002000
+    },
+    {
+     "as": "wren",
+     "session": "7",
+     "call": {
+      "action": "declare",
+      "what": "job 2"
+     },
+     "expect": {
+      "isError": false,
+      "text": "Declared own-2: job 2. It stays on your ledger, across restarts, until you release it (nexus_own release own-2)."
+     }
+    },
+    {
+     "clock_ms": 1797336003000
+    },
+    {
+     "as": "wren",
+     "session": "7",
+     "call": {
+      "action": "declare",
+      "what": "job 3"
+     },
+     "expect": {
+      "isError": false,
+      "text": "Declared own-3: job 3. It stays on your ledger, across restarts, until you release it (nexus_own release own-3)."
+     }
+    },
+    {
+     "clock_ms": 1797336004000
+    },
+    {
+     "as": "wren",
+     "session": "7",
+     "call": {
+      "action": "declare",
+      "what": "job 4"
+     },
+     "expect": {
+      "isError": false,
+      "text": "Declared own-4: job 4. It stays on your ledger, across restarts, until you release it (nexus_own release own-4)."
+     }
+    },
+    {
+     "clock_ms": 1797336005000
+    },
+    {
+     "as": "wren",
+     "session": "7",
+     "call": {
+      "action": "declare",
+      "what": "job 5"
+     },
+     "expect": {
+      "isError": false,
+      "text": "Declared own-5: job 5. It stays on your ledger, across restarts, until you release it (nexus_own release own-5)."
+     }
+    },
+    {
+     "clock_ms": 1797336006000
+    },
+    {
+     "as": "wren",
+     "session": "7",
+     "call": {
+      "action": "declare",
+      "what": "job 6"
+     },
+     "expect": {
+      "isError": false,
+      "text": "Declared own-6: job 6. It stays on your ledger, across restarts, until you release it (nexus_own release own-6)."
+     }
+    },
+    {
+     "clock_ms": 1797336007000
+    },
+    {
+     "as": "wren",
+     "session": "7",
+     "call": {
+      "action": "declare",
+      "what": "job 7"
+     },
+     "expect": {
+      "isError": false,
+      "text": "Declared own-7: job 7. It stays on your ledger, across restarts, until you release it (nexus_own release own-7)."
+     }
+    },
+    {
+     "clock_ms": 1797336008000
+    },
+    {
+     "as": "wren",
+     "session": "7",
+     "call": {
+      "action": "declare",
+      "what": "job 8"
+     },
+     "expect": {
+      "isError": false,
+      "text": "Declared own-8: job 8. It stays on your ledger, across restarts, until you release it (nexus_own release own-8)."
+     }
+    },
+    {
+     "clock_ms": 1797336009000
+    },
+    {
+     "as": "wren",
+     "session": "7",
+     "call": {
+      "action": "declare",
+      "what": "job 9"
+     },
+     "expect": {
+      "isError": false,
+      "text": "Declared own-9: job 9. It stays on your ledger, across restarts, until you release it (nexus_own release own-9)."
+     }
+    },
+    {
+     "clock_ms": 1797336010000
+    },
+    {
+     "as": "wren",
+     "session": "7",
+     "call": {
+      "action": "declare",
+      "what": "job 10"
+     },
+     "expect": {
+      "isError": false,
+      "text": "Declared own-10: job 10. It stays on your ledger, across restarts, until you release it (nexus_own release own-10)."
+     }
+    },
+    {
+     "clock_ms": 1797336011000
+    },
+    {
+     "as": "wren",
+     "session": "7",
+     "call": {
+      "action": "declare",
+      "what": "job 11"
+     },
+     "expect": {
+      "isError": false,
+      "text": "Declared own-11: job 11. It stays on your ledger, across restarts, until you release it (nexus_own release own-11)."
+     }
+    },
+    {
+     "clock_ms": 1797336012000
+    },
+    {
+     "as": "wren",
+     "session": "7",
+     "call": {
+      "action": "declare",
+      "what": "job 12"
+     },
+     "expect": {
+      "isError": false,
+      "text": "Declared own-12: job 12. It stays on your ledger, across restarts, until you release it (nexus_own release own-12)."
+     }
+    },
+    {
+     "clock_ms": 1797336013000
+    },
+    {
+     "as": "wren",
+     "session": "7",
+     "call": {
+      "action": "declare",
+      "what": "job 13"
+     },
+     "expect": {
+      "isError": false,
+      "text": "Declared own-13: job 13. It stays on your ledger, across restarts, until you release it (nexus_own release own-13)."
+     }
+    },
+    {
+     "clock_ms": 1797336014000
+    },
+    {
+     "as": "wren",
+     "session": "7",
+     "call": {
+      "action": "declare",
+      "what": "job 14"
+     },
+     "expect": {
+      "isError": false,
+      "text": "Declared own-14: job 14. It stays on your ledger, across restarts, until you release it (nexus_own release own-14)."
+     }
+    },
+    {
+     "clock_ms": 1797336015000
+    },
+    {
+     "as": "wren",
+     "session": "7",
+     "call": {
+      "action": "declare",
+      "what": "job 15"
+     },
+     "expect": {
+      "isError": false,
+      "text": "Declared own-15: job 15. It stays on your ledger, across restarts, until you release it (nexus_own release own-15)."
+     }
+    },
+    {
+     "clock_ms": 1797336016000
+    },
+    {
+     "as": "wren",
+     "session": "7",
+     "call": {
+      "action": "declare",
+      "what": "job 16"
+     },
+     "expect": {
+      "isError": false,
+      "text": "Declared own-16: job 16. It stays on your ledger, across restarts, until you release it (nexus_own release own-16)."
+     }
+    },
+    {
+     "clock_ms": 1797336017000
+    },
+    {
+     "as": "wren",
+     "session": "7",
+     "call": {
+      "action": "declare",
+      "what": "job 17"
+     },
+     "expect": {
+      "isError": false,
+      "text": "Declared own-17: job 17. It stays on your ledger, across restarts, until you release it (nexus_own release own-17)."
+     }
+    },
+    {
+     "clock_ms": 1797336018000
+    },
+    {
+     "as": "wren",
+     "session": "7",
+     "call": {
+      "action": "declare",
+      "what": "job 18"
+     },
+     "expect": {
+      "isError": false,
+      "text": "Declared own-18: job 18. It stays on your ledger, across restarts, until you release it (nexus_own release own-18)."
+     }
+    },
+    {
+     "clock_ms": 1797336019000
+    },
+    {
+     "as": "wren",
+     "session": "7",
+     "call": {
+      "action": "declare",
+      "what": "job 19"
+     },
+     "expect": {
+      "isError": false,
+      "text": "Declared own-19: job 19. It stays on your ledger, across restarts, until you release it (nexus_own release own-19)."
+     }
+    },
+    {
+     "clock_ms": 1797336020000
+    },
+    {
+     "as": "wren",
+     "session": "7",
+     "call": {
+      "action": "declare",
+      "what": "job 20"
+     },
+     "expect": {
+      "isError": false,
+      "text": "Declared own-20: job 20. It stays on your ledger, across restarts, until you release it (nexus_own release own-20)."
+     }
+    },
+    {
+     "clock_ms": 1797336021000
+    },
+    {
+     "as": "wren",
+     "session": "7",
+     "call": {
+      "action": "declare",
+      "what": "job 21"
+     },
+     "expect": {
+      "isError": false,
+      "text": "Declared own-21: job 21. It stays on your ledger, across restarts, until you release it (nexus_own release own-21)."
+     }
+    },
+    {
+     "clock_ms": 1797336022000
+    },
+    {
+     "as": "wren",
+     "session": "7",
+     "call": {
+      "action": "declare",
+      "what": "job 22"
+     },
+     "expect": {
+      "isError": false,
+      "text": "Declared own-22: job 22. It stays on your ledger, across restarts, until you release it (nexus_own release own-22)."
+     }
+    },
+    {
+     "clock_ms": 1797336023000
+    },
+    {
+     "as": "wren",
+     "session": "7",
+     "call": {
+      "action": "declare",
+      "what": "job 23"
+     },
+     "expect": {
+      "isError": false,
+      "text": "Declared own-23: job 23. It stays on your ledger, across restarts, until you release it (nexus_own release own-23)."
+     }
+    },
+    {
+     "clock_ms": 1797336024000
+    },
+    {
+     "as": "wren",
+     "session": "7",
+     "call": {
+      "action": "declare",
+      "what": "job 24"
+     },
+     "expect": {
+      "isError": false,
+      "text": "Declared own-24: job 24. It stays on your ledger, across restarts, until you release it (nexus_own release own-24)."
+     }
+    },
+    {
+     "clock_ms": 1797336025000
+    },
+    {
+     "as": "wren",
+     "session": "7",
+     "call": {
+      "action": "declare",
+      "what": "job 25"
+     },
+     "expect": {
+      "isError": false,
+      "text": "Declared own-25: job 25. It stays on your ledger, across restarts, until you release it (nexus_own release own-25)."
+     }
+    },
+    {
+     "clock_ms": 1797336026000
+    },
+    {
+     "as": "wren",
+     "session": "7",
+     "call": {
+      "action": "declare",
+      "what": "job 26"
+     },
+     "expect": {
+      "isError": false,
+      "text": "Declared own-26: job 26. It stays on your ledger, across restarts, until you release it (nexus_own release own-26)."
+     }
+    },
+    {
+     "clock_ms": 1797336027000
+    },
+    {
+     "as": "wren",
+     "session": "7",
+     "call": {
+      "action": "declare",
+      "what": "job 27"
+     },
+     "expect": {
+      "isError": false,
+      "text": "Declared own-27: job 27. It stays on your ledger, across restarts, until you release it (nexus_own release own-27)."
+     }
+    },
+    {
+     "clock_ms": 1797336028000
+    },
+    {
+     "as": "wren",
+     "session": "7",
+     "call": {
+      "action": "declare",
+      "what": "job 28"
+     },
+     "expect": {
+      "isError": false,
+      "text": "Declared own-28: job 28. It stays on your ledger, across restarts, until you release it (nexus_own release own-28)."
+     }
+    },
+    {
+     "clock_ms": 1797336029000
+    },
+    {
+     "as": "wren",
+     "session": "7",
+     "call": {
+      "action": "declare",
+      "what": "job 29"
+     },
+     "expect": {
+      "isError": false,
+      "text": "Declared own-29: job 29. It stays on your ledger, across restarts, until you release it (nexus_own release own-29)."
+     }
+    },
+    {
+     "clock_ms": 1797336030000
+    },
+    {
+     "as": "wren",
+     "session": "7",
+     "call": {
+      "action": "declare",
+      "what": "job 30"
+     },
+     "expect": {
+      "isError": false,
+      "text": "Declared own-30: job 30. It stays on your ledger, across restarts, until you release it (nexus_own release own-30)."
+     }
+    },
+    {
+     "clock_ms": 1797336031000
+    },
+    {
+     "as": "wren",
+     "session": "7",
+     "call": {
+      "action": "declare",
+      "what": "job 31"
+     },
+     "expect": {
+      "isError": false,
+      "text": "Declared own-31: job 31. It stays on your ledger, across restarts, until you release it (nexus_own release own-31)."
+     }
+    },
+    {
+     "clock_ms": 1797336032000
+    },
+    {
+     "as": "wren",
+     "session": "7",
+     "call": {
+      "action": "declare",
+      "what": "job 32"
+     },
+     "expect": {
+      "isError": false,
+      "text": "Declared own-32: job 32. It stays on your ledger, across restarts, until you release it (nexus_own release own-32)."
+     }
+    },
+    {
+     "clock_ms": 1797336040000
+    },
+    {
+     "as": "wren",
+     "session": "7",
+     "call": {
+      "action": "declare",
+      "what": "one too many"
+     },
+     "expect": {
+      "isError": true,
+      "text": "You hold 32 declarations, the most there may be; release one first (nexus_own list shows them)."
+     }
+    },
+    {
+     "as": "wren",
+     "session": "7",
+     "call": {
+      "action": "list"
+     },
+     "expect": {
+      "isError": false,
+      "contains": [
+       "- own-1: job 1 (declared 2026-12-15T12:00:01Z). To stop: not given. Its state now: unknown to nexus, which cannot see it; check it before starting it again",
+       "- own-32: job 32 (declared 2026-12-15T12:00:32Z). To stop: not given. Its state now: unknown to nexus, which cannot see it; check it before starting it again"
+      ]
+     }
+    },
+    {
+     "as": "wren",
+     "session": "7",
+     "call": {
+      "action": "release",
+      "id": "own-5"
+     },
+     "expect": {
+      "isError": false,
+      "text": "Released own-5: job 5."
+     }
+    },
+    {
+     "as": "wren",
+     "session": "7",
+     "call": {
+      "action": "declare",
+      "what": "room again"
+     },
+     "expect": {
+      "isError": false,
+      "text": "Declared own-33: room again. It stays on your ledger, across restarts, until you release it (nexus_own release own-33)."
+     }
+    },
+    {
+     "as": "wren",
+     "session": "7",
+     "call": {
+      "action": "declare",
+      "what": "full again"
+     },
+     "expect": {
+      "isError": true,
+      "text": "You hold 32 declarations, the most there may be; release one first (nexus_own list shows them)."
+     }
+    }
+   ],
+   "note": "32 held at a time; the next id counts every declaration ever made, released ones included."
+  },
+  {
+   "name": "survives-restart",
+   "source": "docs/coming-back.md:56-58; src/sync/ledger.h:5-11",
+   "steps": [
+    {
+     "clock_ms": 1797336000000
+    },
+    {
+     "as": "wren",
+     "session": "7",
+     "call": {
+      "action": "declare",
+      "what": "soak on box-c",
+      "until": "+2h",
+      "how_to_stop": "ssh box-c pkill soak"
+     },
+     "expect": {
+      "isError": false,
+      "text": "Declared own-1: soak on box-c. It stays on your ledger, across restarts, until you release it (nexus_own release own-1); at 2026-12-15T14:00:00Z your next turn asks you about it."
+     }
+    },
+    {
+     "restart": true
+    },
+    {
+     "as": "wren",
+     "session": "7",
+     "call": {
+      "action": "list"
+     },
+     "expect": {
+      "isError": false,
+      "text": "[nexus: your ledger]\nWhat you left running:\n- own-1: soak on box-c (declared 2026-12-15T12:00:00Z, until 2026-12-15T14:00:00Z). To stop: ssh box-c pkill soak. Its state now: unknown to nexus, which cannot see it; check it before starting it again\nYour presence: on duty."
+     }
+    },
+    {
+     "as": "wren",
+     "session": "7",
+     "call": {
+      "action": "declare",
+      "what": "after restart"
+     },
+     "expect": {
+      "isError": false,
+      "text": "Declared own-2: after restart. It stays on your ledger, across restarts, until you release it (nexus_own release own-2)."
+     }
+    }
+   ],
+   "note": "The ledger is in the server's store: a restart (here, a new MCP server over the same state) keeps it and keeps the numbering."
+  },
+  {
+   "name": "release-ended-work-none",
+   "source": "src/server/drivers.cpp:2563-2586,2691-2702",
+   "steps": [
+    {
+     "clock_ms": 1797336000000
+    },
+    {
+     "as": "wren",
+     "session": "7",
+     "call": {
+      "action": "release",
+      "id": "ended-work-5"
+     },
+     "expect": {
+      "isError": true,
+      "text": "No notice ended-work-5 of yours waits. nexus_own list shows what does."
+     }
+    },
+    {
+     "as": "wren",
+     "session": "7",
+     "call": {
+      "action": "release",
+      "id": "ended-work-0"
+     },
+     "expect": {
+      "isError": true
+     }
+    },
+    {
+     "as": "wren",
+     "session": "7",
+     "call": {
+      "action": "release",
+      "id": "ended-work-007"
+     },
+     "expect": {
+      "isError": true
+     }
+    },
+    {
+     "as": "wren",
+     "session": "7",
+     "call": {
+      "action": "release",
+      "id": "ended-work-"
+     },
+     "expect": {
+      "isError": true
+     }
+    }
+   ]
+  },
+  {
+   "name": "release-ended-work",
+   "source": "src/sync/hub.cpp:6327-6339; src/server/drivers.cpp:2563-2586; src/server/supervisor.cpp:2804-2816; src/sync/ledger.cpp:275-278",
+   "steps": [
+    {
+     "clock_ms": 1797336000000
+    },
+    {
+     "plant_ended_work": {
+      "as": "wren",
+      "session": "7",
+      "notice": 12,
+      "lines": [
+       "zsh (pid 4102): nexus asked it to stop at 2026-12-15T11:58:00Z (SIGTERM); outcome unknown",
+       "sleep (pid 4110): finished on its own before 2026-12-15T11:58:00Z",
+       "sub-agent or task \"lint sweep\" of your harness: nexus ended its driver at 2026-12-15T11:58:00Z; outcome unknown",
+       "rsync (pid 4120): unknown: still running at 2026-12-15T11:58:00Z, left running by nexus (it left its job's group, or is nexus's own); check it before starting it again"
+      ],
+      "later": [],
+      "next_turn": 15
+     }
+    },
+    {
+     "as": "wren",
+     "session": "7",
+     "call": {
+      "action": "list"
+     },
+     "expect": {
+      "isError": false,
+      "text": "[nexus: your ledger]\nWhat became of your previous drivers' background work, not yet confirmed received:\n- notice ended-work-12, conversation 7:\n  - zsh (pid 4102): nexus asked it to stop at 2026-12-15T11:58:00Z (SIGTERM); outcome unknown\n  - sleep (pid 4110): finished on its own before 2026-12-15T11:58:00Z\n  - sub-agent or task \"lint sweep\" of your harness: nexus ended its driver at 2026-12-15T11:58:00Z; outcome unknown\n  - rsync (pid 4120): unknown: still running at 2026-12-15T11:58:00Z, left running by nexus (it left its job's group, or is nexus's own); check it before starting it again\nYour presence: on duty."
+     }
+    },
+    {
+     "as": "wren",
+     "session": "7",
+     "call": {
+      "action": "release",
+      "id": "ended-work-11"
+     },
+     "expect": {
+      "isError": true,
+      "text": "No notice ended-work-11 of yours waits. nexus_own list shows what does."
+     }
+    },
+    {
+     "as": "wren",
+     "session": "7",
+     "call": {
+      "action": "release",
+      "id": "ended-work-12"
+     },
+     "expect": {
+      "isError": false,
+      "text": "Released ended-work-12, conversation 7. What it said, now off your ledger:\n- zsh (pid 4102): nexus asked it to stop at 2026-12-15T11:58:00Z (SIGTERM); outcome unknown\n- sleep (pid 4110): finished on its own before 2026-12-15T11:58:00Z\n- sub-agent or task \"lint sweep\" of your harness: nexus ended its driver at 2026-12-15T11:58:00Z; outcome unknown\n- rsync (pid 4120): unknown: still running at 2026-12-15T11:58:00Z, left running by nexus (it left its job's group, or is nexus's own); check it before starting it again"
+     }
+    },
+    {
+     "as": "wren",
+     "session": "7",
+     "call": {
+      "action": "release",
+      "id": "ended-work-12"
+     },
+     "expect": {
+      "isError": true,
+      "text": "No notice ended-work-12 of yours waits. nexus_own list shows what does."
+     }
+    },
+    {
+     "as": "wren",
+     "session": "7",
+     "call": {
+      "action": "list"
+     },
+     "expect": {
+      "isError": false,
+      "text": "[nexus: your ledger]\nNothing is in flight.\nYour presence: on duty."
+     }
+    }
+   ],
+   "note": "A notice waits from the driver's end until a turn confirms it; release takes it off, giving every line."
+  },
+  {
+   "name": "ended-work-with-newer-evidence",
+   "source": "src/sync/ledger.cpp:219-232; src/server/supervisor.cpp:2752-2816",
+   "steps": [
+    {
+     "clock_ms": 1797336000000
+    },
+    {
+     "plant_ended_work": {
+      "as": "wren",
+      "session": "7",
+      "notice": 12,
+      "lines": [
+       "zsh (pid 4102): nexus asked it to stop at 2026-12-15T11:58:00Z (SIGTERM); outcome unknown",
+       "sleep (pid 4110): finished on its own before 2026-12-15T11:58:00Z"
+      ],
+      "later": [
+       "zsh (pid 4102): ended: nexus asked it to stop at 2026-12-15T11:58:00Z, and it was gone at 2026-12-15T11:58:05Z"
+      ],
+      "next_turn": 15
+     }
+    },
+    {
+     "as": "wren",
+     "session": "7",
+     "call": {
+      "action": "list"
+     },
+     "expect": {
+      "isError": false,
+      "text": "[nexus: your ledger]\nWhat became of your previous drivers' background work, not yet confirmed received:\n- notice ended-work-12, conversation 7:\n  - zsh (pid 4102): ended: nexus asked it to stop at 2026-12-15T11:58:00Z, and it was gone at 2026-12-15T11:58:05Z (an update: newer evidence than an earlier notice gave)\n  - sleep (pid 4110): finished on its own before 2026-12-15T11:58:00Z\nYour presence: on duty."
+     }
+    },
+    {
+     "as": "wren",
+     "session": "7",
+     "call": {
+      "action": "release",
+      "id": "ended-work-12"
+     },
+     "expect": {
+      "isError": false,
+      "text": "Released ended-work-12, conversation 7. What it said, now off your ledger:\n- zsh (pid 4102): nexus asked it to stop at 2026-12-15T11:58:00Z (SIGTERM); outcome unknown\n- sleep (pid 4110): finished on its own before 2026-12-15T11:58:00Z"
+     }
+    },
+    {
+     "as": "wren",
+     "session": "7",
+     "call": {
+      "action": "list"
+     },
+     "expect": {
+      "isError": false,
+      "text": "[nexus: your ledger]\nWhat became of your previous drivers' background work, not yet confirmed received:\n- notice ended-work-15, conversation 7:\n  - zsh (pid 4102): ended: nexus asked it to stop at 2026-12-15T11:58:00Z, and it was gone at 2026-12-15T11:58:05Z (an update: newer evidence than an earlier notice gave)\nYour presence: on duty."
+     }
+    },
+    {
+     "as": "wren",
+     "session": "7",
+     "call": {
+      "action": "release",
+      "id": "ended-work-15"
+     },
+     "expect": {
+      "isError": false,
+      "text": "Released ended-work-15, conversation 7. What it said, now off your ledger:\n- zsh (pid 4102): ended: nexus asked it to stop at 2026-12-15T11:58:00Z, and it was gone at 2026-12-15T11:58:05Z (an update: newer evidence than an earlier notice gave)"
+     }
+    },
+    {
+     "as": "wren",
+     "session": "7",
+     "call": {
+      "action": "list"
+     },
+     "expect": {
+      "isError": false,
+      "text": "[nexus: your ledger]\nNothing is in flight.\nYour presence: on duty."
+     }
+    }
+   ],
+   "note": "Newer evidence shows over the line it supersedes in list; release gives the notice as it was sent, and the evidence becomes the next notice (its id the conversation's next turn), marked as an update."
+  },
+  {
+   "name": "ended-work-shared-number",
+   "source": "src/server/drivers.cpp:2563-2586",
+   "steps": [
+    {
+     "clock_ms": 1797336000000
+    },
+    {
+     "plant_ended_work": {
+      "as": "wren",
+      "session": "7",
+      "notice": 12,
+      "lines": [
+       "zsh (pid 4102): nexus asked it to stop at 2026-12-15T11:58:00Z (SIGTERM); outcome unknown"
+      ],
+      "later": [],
+      "next_turn": 15
+     }
+    },
+    {
+     "plant_ended_work": {
+      "as": "wren",
+      "session": "8",
+      "notice": 12,
+      "lines": [
+       "your previous driver, and the background programs and sub-agents it ran: unknown. nexus did not see that driver end (the server ended without ending it: a crash, a kill, a power loss or a failed swap), so it cannot say whether any of it still runs, or how it ended; check before starting anything again"
+      ],
+      "later": [],
+      "next_turn": 13
+     }
+    },
+    {
+     "plant_ended_work": {
+      "as": "pike",
+      "session": "9",
+      "notice": 12,
+      "lines": [
+       "sleep (pid 4110): finished on its own before 2026-12-15T11:58:00Z"
+      ],
+      "later": [],
+      "next_turn": 13
+     }
+    },
+    {
+     "as": "wren",
+     "session": "7",
+     "call": {
+      "action": "list"
+     },
+     "expect": {
+      "isError": false,
+      "contains": [
+       "What became of your previous drivers' background work, not yet confirmed received:\n- notice ended-work-12, conversation 7:\n  - zsh (pid 4102): nexus asked it to stop at 2026-12-15T11:58:00Z (SIGTERM); outcome unknown\n- notice ended-work-12, conversation 8:\n  - your previous driver, and the background programs and sub-agents it ran: unknown. nexus did not see that driver end (the server ended without ending it: a crash, a kill, a power loss or a failed swap), so it cannot say whether any of it still runs, or how it ended; check before starting anything again"
+      ]
+     }
+    },
+    {
+     "as": "wren",
+     "session": "7",
+     "call": {
+      "action": "release",
+      "id": "ended-work-12"
+     },
+     "expect": {
+      "isError": false,
+      "text": "Released ended-work-12, conversation 7. What it said, now off your ledger:\n- zsh (pid 4102): nexus asked it to stop at 2026-12-15T11:58:00Z (SIGTERM); outcome unknown\nReleased ended-work-12, conversation 8. What it said, now off your ledger:\n- your previous driver, and the background programs and sub-agents it ran: unknown. nexus did not see that driver end (the server ended without ending it: a crash, a kill, a power loss or a failed swap), so it cannot say whether any of it still runs, or how it ended; check before starting anything again"
+     }
+    },
+    {
+     "as": "pike",
+     "session": "9",
+     "call": {
+      "action": "list"
+     },
+     "expect": {
+      "isError": false,
+      "text": "[nexus: your ledger]\nWhat became of your previous drivers' background work, not yet confirmed received:\n- notice ended-work-12, conversation 9:\n  - sleep (pid 4110): finished on its own before 2026-12-15T11:58:00Z\nYour presence: on duty."
+     }
+    }
+   ],
+   "note": "A notice's id is its conversation's turn number, so two conversations of one AI can share it: release takes every one of the AI's with that id, conversation by conversation, and never another AI's."
+  },
+  {
+   "name": "ended-work-and-declared",
+   "source": "src/sync/ledger.cpp:275-296",
+   "steps": [
+    {
+     "clock_ms": 1797336000000
+    },
+    {
+     "plant_ended_work": {
+      "as": "wren",
+      "session": "7",
+      "notice": 12,
+      "lines": [
+       "zsh (pid 4102): nexus asked it to stop at 2026-12-15T11:58:00Z (SIGTERM); outcome unknown",
+       "sleep (pid 4110): finished on its own before 2026-12-15T11:58:00Z",
+       "sub-agent or task \"lint sweep\" of your harness: nexus ended its driver at 2026-12-15T11:58:00Z; outcome unknown",
+       "rsync (pid 4120): unknown: still running at 2026-12-15T11:58:00Z, left running by nexus (it left its job's group, or is nexus's own); check it before starting it again"
+      ],
+      "later": [],
+      "next_turn": 15
+     }
+    },
+    {
+     "as": "wren",
+     "session": "7",
+     "call": {
+      "action": "declare",
+      "what": "bench run"
+     },
+     "expect": {
+      "isError": false,
+      "text": "Declared own-1: bench run. It stays on your ledger, across restarts, until you release it (nexus_own release own-1)."
+     }
+    },
+    {
+     "as": "wren",
+     "session": "7",
+     "call": {
+      "action": "list"
+     },
+     "expect": {
+      "isError": false,
+      "text": "[nexus: your ledger]\nWhat became of your previous drivers' background work, not yet confirmed received:\n- notice ended-work-12, conversation 7:\n  - zsh (pid 4102): nexus asked it to stop at 2026-12-15T11:58:00Z (SIGTERM); outcome unknown\n  - sleep (pid 4110): finished on its own before 2026-12-15T11:58:00Z\n  - sub-agent or task \"lint sweep\" of your harness: nexus ended its driver at 2026-12-15T11:58:00Z; outcome unknown\n  - rsync (pid 4120): unknown: still running at 2026-12-15T11:58:00Z, left running by nexus (it left its job's group, or is nexus's own); check it before starting it again\nWhat you left running:\n- own-1: bench run (declared 2026-12-15T12:00:00Z). To stop: not given. Its state now: unknown to nexus, which cannot see it; check it before starting it again\nYour presence: on duty."
+     }
+    }
+   ],
+   "note": "The ended-work part comes before what the AI left running."
+  }
+ ],
+ "notices": [
+  {
+   "name": "fresh",
+   "source": "src/server/supervisor.cpp:2818-2829; src/server/driver_jobs.cpp:106-123",
+   "notice": 12,
+   "repeat": 0,
+   "structured": [
+    {
+     "label": "zsh",
+     "pid": 4102,
+     "outcome": "asked_unknown",
+     "at_unix": 1797335880
+    },
+    {
+     "label": "sleep",
+     "pid": 4110,
+     "outcome": "finished_on_own",
+     "at_unix": 1797335880
+    },
+    {
+     "label": "rsync",
+     "pid": 4120,
+     "outcome": "left_running",
+     "at_unix": 1797335880
+    }
+   ],
+   "lines": [
+    "zsh (pid 4102): nexus asked it to stop at 2026-12-15T11:58:00Z (SIGTERM); outcome unknown",
+    "sleep (pid 4110): finished on its own before 2026-12-15T11:58:00Z",
+    "rsync (pid 4120): unknown: still running at 2026-12-15T11:58:00Z, left running by nexus (it left its job's group, or is nexus's own); check it before starting it again"
+   ],
+   "block": "[nexus: notice ended-work-12, what became of your previous driver's background work. nexus started none of it again for you, and reading this starts nothing; start again only what you still need, after checking that it is not still running:\n- zsh (pid 4102): nexus asked it to stop at 2026-12-15T11:58:00Z (SIGTERM); outcome unknown\n- sleep (pid 4110): finished on its own before 2026-12-15T11:58:00Z\n- rsync (pid 4120): unknown: still running at 2026-12-15T11:58:00Z, left running by nexus (it left its job's group, or is nexus's own); check it before starting it again]\n\n"
+  },
+  {
+   "name": "ended-seen",
+   "source": "src/server/drivers.cpp:556-566",
+   "notice": 12,
+   "repeat": 0,
+   "structured": [
+    {
+     "label": "zsh",
+     "pid": 4102,
+     "outcome": "ended",
+     "at_unix": 1797335880,
+     "verified_unix": 1797335885
+    }
+   ],
+   "lines": [
+    "zsh (pid 4102): ended: nexus asked it to stop at 2026-12-15T11:58:00Z, and it was gone at 2026-12-15T11:58:05Z"
+   ],
+   "block": "[nexus: notice ended-work-12, what became of your previous driver's background work. nexus started none of it again for you, and reading this starts nothing; start again only what you still need, after checking that it is not still running:\n- zsh (pid 4102): ended: nexus asked it to stop at 2026-12-15T11:58:00Z, and it was gone at 2026-12-15T11:58:05Z]\n\n"
+  },
+  {
+   "name": "repeated-after-restart",
+   "source": "src/server/supervisor.cpp:197-200,2822-2823",
+   "notice": 12,
+   "repeat": 1,
+   "structured": [
+    {
+     "label": "zsh",
+     "pid": 4102,
+     "outcome": "asked_unknown",
+     "at_unix": 1797335880
+    }
+   ],
+   "lines": [
+    "zsh (pid 4102): nexus asked it to stop at 2026-12-15T11:58:00Z (SIGTERM); outcome unknown"
+   ],
+   "block": "[nexus: notice ended-work-12, what became of your previous driver's background work; possibly repeated (nexus restarted before it was confirmed). nexus started none of it again for you, and reading this starts nothing; start again only what you still need, after checking that it is not still running:\n- zsh (pid 4102): nexus asked it to stop at 2026-12-15T11:58:00Z (SIGTERM); outcome unknown]\n\n"
+  },
+  {
+   "name": "repeated-after-driver-end",
+   "source": "src/server/supervisor.cpp:1859-1861,2822-2824",
+   "notice": 12,
+   "repeat": 2,
+   "structured": [
+    {
+     "label": "zsh",
+     "pid": 4102,
+     "outcome": "asked_unknown",
+     "at_unix": 1797335880
+    }
+   ],
+   "lines": [
+    "zsh (pid 4102): nexus asked it to stop at 2026-12-15T11:58:00Z (SIGTERM); outcome unknown"
+   ],
+   "block": "[nexus: notice ended-work-12, what became of your previous driver's background work; possibly repeated (its driver ended before it was confirmed). nexus started none of it again for you, and reading this starts nothing; start again only what you still need, after checking that it is not still running:\n- zsh (pid 4102): nexus asked it to stop at 2026-12-15T11:58:00Z (SIGTERM); outcome unknown]\n\n"
+  },
+  {
+   "name": "driver-no-server-saw-end",
+   "source": "src/server/supervisor.cpp:197-207",
+   "notice": 3,
+   "repeat": 0,
+   "structured": [
+    {
+     "label": "",
+     "pid": 0,
+     "outcome": "driver_unknown",
+     "at_unix": 1797335880
+    }
+   ],
+   "lines": [
+    "your previous driver, and the background programs and sub-agents it ran: unknown. nexus did not see that driver end (the server ended without ending it: a crash, a kill, a power loss or a failed swap), so it cannot say whether any of it still runs, or how it ended; check before starting anything again"
+   ],
+   "block": "[nexus: notice ended-work-3, what became of your previous driver's background work. nexus started none of it again for you, and reading this starts nothing; start again only what you still need, after checking that it is not still running:\n- your previous driver, and the background programs and sub-agents it ran: unknown. nexus did not see that driver end (the server ended without ending it: a crash, a kill, a power loss or a failed swap), so it cannot say whether any of it still runs, or how it ended; check before starting anything again]\n\n"
+  },
+  {
+   "name": "sub-agent",
+   "source": "src/server/supervisor.cpp:1840-1859",
+   "notice": 12,
+   "repeat": 0,
+   "lines": [
+    "sub-agent or task \"lint sweep\" of your harness: nexus ended its driver at 2026-12-15T11:58:00Z; outcome unknown",
+    "2 unnamed sub-agents or tasks of your harness: its driver exited by itself at 2026-12-15T11:58:00Z; outcome unknown"
+   ],
+   "block": "[nexus: notice ended-work-12, what became of your previous driver's background work. nexus started none of it again for you, and reading this starts nothing; start again only what you still need, after checking that it is not still running:\n- sub-agent or task \"lint sweep\" of your harness: nexus ended its driver at 2026-12-15T11:58:00Z; outcome unknown\n- 2 unnamed sub-agents or tasks of your harness: its driver exited by itself at 2026-12-15T11:58:00Z; outcome unknown]\n\n"
+  },
+  {
+   "name": "overflow-16",
+   "source": "src/server/supervisor.cpp:2752-2771; src/server/supervisor.h:137",
+   "notice": 12,
+   "repeat": 0,
+   "structured": [
+    {
+     "label": "job1",
+     "pid": 5001,
+     "outcome": "finished_on_own",
+     "at_unix": 1797335880
+    },
+    {
+     "label": "job2",
+     "pid": 5002,
+     "outcome": "finished_on_own",
+     "at_unix": 1797335880
+    },
+    {
+     "label": "job3",
+     "pid": 5003,
+     "outcome": "finished_on_own",
+     "at_unix": 1797335880
+    },
+    {
+     "label": "job4",
+     "pid": 5004,
+     "outcome": "finished_on_own",
+     "at_unix": 1797335880
+    },
+    {
+     "label": "job5",
+     "pid": 5005,
+     "outcome": "finished_on_own",
+     "at_unix": 1797335880
+    },
+    {
+     "label": "job6",
+     "pid": 5006,
+     "outcome": "finished_on_own",
+     "at_unix": 1797335880
+    },
+    {
+     "label": "job7",
+     "pid": 5007,
+     "outcome": "finished_on_own",
+     "at_unix": 1797335880
+    },
+    {
+     "label": "job8",
+     "pid": 5008,
+     "outcome": "finished_on_own",
+     "at_unix": 1797335880
+    },
+    {
+     "label": "job9",
+     "pid": 5009,
+     "outcome": "finished_on_own",
+     "at_unix": 1797335880
+    },
+    {
+     "label": "job10",
+     "pid": 5010,
+     "outcome": "finished_on_own",
+     "at_unix": 1797335880
+    },
+    {
+     "label": "job11",
+     "pid": 5011,
+     "outcome": "finished_on_own",
+     "at_unix": 1797335880
+    },
+    {
+     "label": "job12",
+     "pid": 5012,
+     "outcome": "finished_on_own",
+     "at_unix": 1797335880
+    },
+    {
+     "label": "job13",
+     "pid": 5013,
+     "outcome": "finished_on_own",
+     "at_unix": 1797335880
+    },
+    {
+     "label": "job14",
+     "pid": 5014,
+     "outcome": "finished_on_own",
+     "at_unix": 1797335880
+    },
+    {
+     "label": "job15",
+     "pid": 5015,
+     "outcome": "finished_on_own",
+     "at_unix": 1797335880
+    },
+    {
+     "label": "job16",
+     "pid": 5016,
+     "outcome": "finished_on_own",
+     "at_unix": 1797335880
+    },
+    {
+     "label": "job17",
+     "pid": 5017,
+     "outcome": "finished_on_own",
+     "at_unix": 1797335880
+    },
+    {
+     "label": "job18",
+     "pid": 5018,
+     "outcome": "finished_on_own",
+     "at_unix": 1797335880
+    },
+    {
+     "label": "job19",
+     "pid": 5019,
+     "outcome": "finished_on_own",
+     "at_unix": 1797335880
+    }
+   ],
+   "lines": [
+    "4 more, earlier: in nexus-server's log",
+    "job5 (pid 5005): finished on its own before 2026-12-15T11:58:00Z",
+    "job6 (pid 5006): finished on its own before 2026-12-15T11:58:00Z",
+    "job7 (pid 5007): finished on its own before 2026-12-15T11:58:00Z",
+    "job8 (pid 5008): finished on its own before 2026-12-15T11:58:00Z",
+    "job9 (pid 5009): finished on its own before 2026-12-15T11:58:00Z",
+    "job10 (pid 5010): finished on its own before 2026-12-15T11:58:00Z",
+    "job11 (pid 5011): finished on its own before 2026-12-15T11:58:00Z",
+    "job12 (pid 5012): finished on its own before 2026-12-15T11:58:00Z",
+    "job13 (pid 5013): finished on its own before 2026-12-15T11:58:00Z",
+    "job14 (pid 5014): finished on its own before 2026-12-15T11:58:00Z",
+    "job15 (pid 5015): finished on its own before 2026-12-15T11:58:00Z",
+    "job16 (pid 5016): finished on its own before 2026-12-15T11:58:00Z",
+    "job17 (pid 5017): finished on its own before 2026-12-15T11:58:00Z",
+    "job18 (pid 5018): finished on its own before 2026-12-15T11:58:00Z",
+    "job19 (pid 5019): finished on its own before 2026-12-15T11:58:00Z"
+   ],
+   "block": "[nexus: notice ended-work-12, what became of your previous driver's background work. nexus started none of it again for you, and reading this starts nothing; start again only what you still need, after checking that it is not still running:\n- 4 more, earlier: in nexus-server's log\n- job5 (pid 5005): finished on its own before 2026-12-15T11:58:00Z\n- job6 (pid 5006): finished on its own before 2026-12-15T11:58:00Z\n- job7 (pid 5007): finished on its own before 2026-12-15T11:58:00Z\n- job8 (pid 5008): finished on its own before 2026-12-15T11:58:00Z\n- job9 (pid 5009): finished on its own before 2026-12-15T11:58:00Z\n- job10 (pid 5010): finished on its own before 2026-12-15T11:58:00Z\n- job11 (pid 5011): finished on its own before 2026-12-15T11:58:00Z\n- job12 (pid 5012): finished on its own before 2026-12-15T11:58:00Z\n- job13 (pid 5013): finished on its own before 2026-12-15T11:58:00Z\n- job14 (pid 5014): finished on its own before 2026-12-15T11:58:00Z\n- job15 (pid 5015): finished on its own before 2026-12-15T11:58:00Z\n- job16 (pid 5016): finished on its own before 2026-12-15T11:58:00Z\n- job17 (pid 5017): finished on its own before 2026-12-15T11:58:00Z\n- job18 (pid 5018): finished on its own before 2026-12-15T11:58:00Z\n- job19 (pid 5019): finished on its own before 2026-12-15T11:58:00Z]\n\n"
+  }
+ ]
+}
