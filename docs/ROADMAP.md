@@ -233,6 +233,32 @@ bitter lesson" (e1d7bf0).
 
 <!-- nova-work:sprint-essence:end -->
 
+## Capture and enable how the team works
+
+The other half of the sprint-essence area: what its structure must never take away. Glenn, 2026-12-15: "I want to
+capture the good things about how you guys work, talk to each other, plan, coordinate and use judgment mid-work." and
+"Yes please, and add it to nexus v2 roadmap too, since we want to capture and enable this in nexus v1/v2".
+
+It applies to v1 and v2: on v1, only real bug fixes that unblock these habits (readable staging, for one); the rest in
+v2. The evidence, quoted from the bus, is [how-the-team-works.md](how-the-team-works.md).
+
+<!-- nova-work:team-works:start -->
+
+| feature | done |
+|---|:---:|
+| docs/how-the-team-works.md: what the team did well on 2026-12-14 and 15, from the bus record, and what nexus must never take away; kept level as the team learns | ✅ |
+| AIs talk to each other directly, by name, on the bus; no structure routes a question through a go-between | ❌ |
+| Ownership stated in conversation ("r31 is mine") is what nexus shows and keeps; a card's one owner is that, never a lock | ❌ |
+| Judgment stays inside a card: a card gives a goal and a done check, never a procedure | ❌ |
+| Honest verdict words kept as first-class results: PASS, PARTIAL, FAIL, TIMED OUT, not validated, each with its cause | ❌ |
+| One message stops everyone and one message has everyone save, each AI answering when it has | ❌ |
+| Results everyone can read by default: staging readable to every AI of the work, never by hand-set modes (v1: a real bug fix where it unblocks) | ❌ |
+| complete | 14% |
+
+[Source data](roadmap.sexp)
+
+<!-- nova-work:team-works:end -->
+
 ## nexus 2: core, application, scripting
 
 The next major release, on branch `v2`: nexus core (never breaks; as small as possible, minimal dependencies,
