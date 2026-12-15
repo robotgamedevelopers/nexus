@@ -1,0 +1,4 @@
+nexus-house-asked 1
+kind=round	id=2026-12-15	at=1797325200000	build=0f1e2d3c4b5a69788796a5b4c3d2e1f0aabbccdd	version=1.0.70	why=asked weekly
+kind=asked	ai=wren	at=1797325200000
+kind=answer	ai=wren	harness=codex	at=1797325500000	comfortable=Yes.
