@@ -217,7 +217,7 @@ void run_two_windows_wake_sync_test(const char* repo_root) {
         win_a.verify_render_clean();
         win_b.verify_render_clean();
 
-        // Phase 2: One-shot wake (in = "60s") -> +30s zero fire, +35s fires once & settles identically on BOTH windows.
+        // Phase 2: One-shot wake (in = "60s") -> fires at the deadline & settles identically on BOTH windows.
         bus::ScheduleRequest os_req;
         os_req.author_ai = "alpha";
         os_req.to = "alpha";
@@ -228,12 +228,12 @@ void run_two_windows_wake_sync_test(const char* repo_root) {
         const auto os_res = server.bus().schedule(os_req);
         test::require(os_res.status.ok && !os_res.id.empty(), "scheduled one-shot 60s wake");
 
-        clock.advance(30'000ULL);
+        clock.advance(59'999ULL);
         pump_all(6);
         test::require(oneshot_sends == 0u && repeat_sends == 0u,
-                      "+30s had zero firing on either window");
+                      "one-shot wake stayed pending one millisecond before its deadline");
 
-        clock.advance(35'000ULL);
+        clock.advance(1ULL);
         test::require(pump_until([&] {
                           const auto* ta = win_a.transcript(alpha_id);
                           const auto* tb = win_b.transcript(alpha_id);
@@ -241,7 +241,7 @@ void run_two_windows_wake_sync_test(const char* repo_root) {
                                  test::is_visible_stream_prefix(ta->streaming_text(), kOneShotPartial) &&
                                  test::is_visible_stream_prefix(tb->streaming_text(), kOneShotPartial);
                       }, 64),
-                      "one-shot wake fired once past 60s and streamed to BOTH windows");
+                      "one-shot wake fired once at 60s and streamed to BOTH windows");
         win_a.verify_render_clean();
         win_b.verify_render_clean();
 
@@ -262,7 +262,7 @@ void run_two_windows_wake_sync_test(const char* repo_root) {
         win_a.verify_render_clean();
         win_b.verify_render_clean();
 
-        // Phase 3: Repeating wake (every = "5m", key = "sync-hb") -> +5m5s fires once on BOTH windows,
+        // Phase 3: Repeating wake (every = "5m", key = "sync-hb") -> at 5m fires once on BOTH windows,
         // then cancel key = "sync-hb" and advance +10m -> zero further fires on either window.
         bus::ScheduleRequest rep_req;
         rep_req.author_ai = "alpha";
@@ -275,7 +275,11 @@ void run_two_windows_wake_sync_test(const char* repo_root) {
         test::require(rep_res.status.ok && !rep_res.id.empty() && rep_res.every_ms == 300'000ULL,
                       "scheduled repeating 5m wake sync-hb");
 
-        clock.advance(305'000ULL);
+        clock.advance(299'999ULL);
+        pump_all(6);
+        test::require(oneshot_sends == 1u && repeat_sends == 0u,
+                      "repeating wake stayed pending one millisecond before its deadline");
+        clock.advance(1ULL);
         test::require(pump_until([&] {
                           const auto* ta = win_a.transcript(alpha_id);
                           const auto* tb = win_b.transcript(alpha_id);
@@ -283,7 +287,7 @@ void run_two_windows_wake_sync_test(const char* repo_root) {
                                  test::is_visible_stream_prefix(ta->streaming_text(), kRepeatPartial) &&
                                  test::is_visible_stream_prefix(tb->streaming_text(), kRepeatPartial);
                       }, 64),
-                      "repeating wake fired once at +5m5s and streamed to BOTH windows");
+                      "repeating wake fired once at 5m and streamed to BOTH windows");
         win_a.verify_render_clean();
         win_b.verify_render_clean();
 

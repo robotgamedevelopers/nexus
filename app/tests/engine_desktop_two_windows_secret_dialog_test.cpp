@@ -272,7 +272,7 @@ void run_two_windows_secret_dialog_test(const char* repo_root) {
         win_a.verify_render_clean();
         win_b.verify_render_clean();
 
-        // Phase 2: Window A submits Turn 1 and triggers pending AI vault secret prompt on BOTH windows.
+        // Phase 2: Submit Turn 1 in Window A and explicitly open a prompt in each window.
         win_a.type_and_submit(alpha_a, kTurn1Prompt, pump_all);
         test::require(pump_until([&] {
                           const auto* ta = win_a.transcript(alpha_id);
@@ -299,8 +299,8 @@ void run_two_windows_secret_dialog_test(const char* repo_root) {
         verify_no_raw_secret_anywhere(server, win_a, win_b, alpha_id,
                                       "open secret dialog never leaks raw secret on either window");
 
-        // Phase 3: Window B submits secret into vault -> clears dialog on BOTH windows, registers in
-        // shared redactor, driver echoes secret in reply -> BOTH windows redact it cleanly!
+        // Submit B through a mock save callback and cancel A separately.
+        // The shared redactor must protect both transcripts when the driver echoes the value.
         unsigned save_calls = 0;
         const auto outcome = win_b.shell().submit_secret_dialog(
             [&](const std::string&, const std::string& key_name, const std::string& secret_value) {
@@ -312,7 +312,9 @@ void run_two_windows_secret_dialog_test(const char* repo_root) {
             });
         test::require(outcome == window::SecretPromptOutcome::Stored && save_calls == 1u,
                       "Window B stored secret cleanly");
-        (void)win_a.shell().cancel_secret_dialog(false);
+        test::require(win_a.shell().cancel_secret_dialog(false).outcome ==
+                          window::SecretPromptOutcome::Cancelled,
+                      "Window A cancelled its local prompt");
         test::require(!win_a.shell().secret_dialog().is_open() &&
                           !win_b.shell().secret_dialog().is_open() &&
                           win_a.shell().secret_dialog().card().pill.secret_bytes.empty() &&

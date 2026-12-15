@@ -1,20 +1,7 @@
-// Standalone behavioral acceptance test: Mock Desktop Two Simultaneous Windows
-// Observing Live Usage Meter Sync Across Turn 1 (Window A) + Turn 2 (Window B)
-// & Both-Window Reopen Fixture.
-// Verifies end-to-end (mock-only via EngineConfig::driver_process_host_override):
-//   1. Boot 1 UnifiedServerEngine + 2 simultaneous desktop windows (window-a, window-b)
-//      viewing alpha. Verify clean initial state and zero usage on server and both
-//      windows (verify_render_clean() on both).
-//   2. Window A submits Turn 1 on alpha whose Claude stream emits usage/token metrics ->
-//      BOTH Window A and Window B observe Turn 1 stream (is_visible_stream_prefix) and
-//      settle identically, and server + both windows' usage meter reflect Turn 1's exact
-//      usage cleanly (verify_render_clean() on both).
-//   3. Window B submits Turn 2 on alpha emitting a second set of token usage metrics ->
-//      BOTH Window A and Window B observe Turn 2 stream and settle identically, and usage
-//      metrics advance cleanly without drift on server + both windows (verify_render_clean()
-//      on both).
-//   4. Full server + both-window reopen preserves both turns verbatim on BOTH window-a
-//      and window-b with zero driver spawns/replay (verify_render_clean() on both).
+// Two windows alternate turns and observe the same streamed and settled text.
+// Check exact usage on the mock driver after each turn. The windows' meters
+// are checked only at startup. Live meter replication remains untested.
+// Reopen both windows and check that neither turn replays.
 #include "desktop_test_harness.h"
 
 #include <cmath>
@@ -300,7 +287,7 @@ void run_two_windows_usage_meter_test(const char* repo_root) {
         win_a.verify_render_clean();
         win_b.verify_render_clean();
 
-        // Phase 2: Window A submits Turn 1 -> both windows stream, settle, and reflect Turn 1 usage.
+        // Phase 2: Window A submits Turn 1 -> both windows settle and the server records usage.
         win_a.type_and_enter(alpha_a, p1);
         check(pump_until([&]() {
             const auto* ta = win_a.transcript(alpha_sid);
@@ -321,7 +308,7 @@ void run_two_windows_usage_meter_test(const char* repo_root) {
             return drv && drv->open_turn == 0 && drv->meter.has_value() &&
                    ta && ta->streaming_text().empty() && ta->committed_entries().size() == 2u &&
                    tb && tb->streaming_text().empty() && tb->committed_entries().size() == 2u;
-        }), "both windows settled Turn 1 and synced Turn 1 usage meter");
+        }), "both windows settled Turn 1 and the driver recorded usage");
 
         verify_turns(win_a.transcript(alpha_sid), {p1}, {r1_full});
         verify_turns(win_b.transcript(alpha_sid), {p1}, {r1_full});
@@ -336,7 +323,7 @@ void run_two_windows_usage_meter_test(const char* repo_root) {
         win_a.verify_render_clean();
         win_b.verify_render_clean();
 
-        // Phase 3: Window B submits Turn 2 -> both windows stream, settle, and advance usage without drift.
+        // Phase 3: Window B submits Turn 2 -> both windows settle and the server updates usage.
         win_b.type_and_enter(alpha_b, p2);
         check(pump_until([&]() {
             const auto* ta = win_a.transcript(alpha_sid);
@@ -358,7 +345,7 @@ void run_two_windows_usage_meter_test(const char* repo_root) {
                    drv->meter->tokens.has_value() && drv->meter->tokens->input == 2400u &&
                    ta && ta->streaming_text().empty() && ta->committed_entries().size() == 4u &&
                    tb && tb->streaming_text().empty() && tb->committed_entries().size() == 4u;
-        }), "both windows settled Turn 2 and advanced usage meter cleanly without drift");
+        }), "both windows settled Turn 2 and the driver updated usage");
 
         verify_turns(win_a.transcript(alpha_sid), {p1, p2}, {r1_full, r2_full});
         verify_turns(win_b.transcript(alpha_sid), {p1, p2}, {r1_full, r2_full});
