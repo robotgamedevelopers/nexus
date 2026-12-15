@@ -49,3 +49,27 @@ app_bus_tlc(app_bus_tlc_trace_faulty AppBusTrace AppBusTrace.cfg invariant PROPE
             WALK app_bus_walk DATA AppBusTraceData SEED 1 STEPS 300 FAULTY silentlylost)
 app_bus_tlc(app_bus_tlc_trace_faulty_migratedrop AppBusTrace AppBusTrace.cfg invariant PROPERTY Matches
             WALK app_bus_walk DATA AppBusTraceData SEED 1 STEPS 300 FAULTY migratedrop)
+
+# Timers (models/RepeatWakes.tla, v1's model, kept where v1's notes_walk binds it too): the bus's own code walked
+# by app_bus_repeat_wakes_walk and checked through models/RepeatWakesTrace.tla; each faulty walk must be rejected.
+get_filename_component(app_bus_repo_models ${CMAKE_CURRENT_SOURCE_DIR}/../../../models ABSOLUTE)
+function(app_bus_repeat_wakes_tlc name expect seed faulty)
+    set(defs -DWORK=${CMAKE_CURRENT_BINARY_DIR}/work/${name} -DMODELS=${app_bus_repo_models}
+             -DMODULE=RepeatWakesTrace -DCFG=RepeatWakesTrace.cfg -DEXPECT=${expect}
+             -DWALK=$<TARGET_FILE:app_bus_repeat_wakes_walk> -DDATA=RepeatWakesTraceData -DSEED=${seed} -DSTEPS=300)
+    if(NOT faulty STREQUAL "")
+        list(APPEND defs -DFAULTY=${faulty})
+    endif()
+    add_test(NAME ${name} COMMAND ${CMAKE_COMMAND} ${defs} -P ${PROJECT_SOURCE_DIR}/cmake/tlc.cmake)
+    if(NEXUS_TLC_UNCAPPED)
+        set(timeout 0)
+    else()
+        set(timeout 120)
+    endif()
+    set_tests_properties(${name} PROPERTIES LABELS model TIMEOUT ${timeout})
+endfunction()
+foreach(seed 1 2 3)
+    app_bus_repeat_wakes_tlc(app_bus_tlc_repeat_wakes_trace_${seed} pass ${seed} "")
+endforeach()
+app_bus_repeat_wakes_tlc(app_bus_tlc_repeat_wakes_trace_faulty_stack deadlock 1 stack)
+app_bus_repeat_wakes_tlc(app_bus_tlc_repeat_wakes_trace_faulty_burst deadlock 1 burst)

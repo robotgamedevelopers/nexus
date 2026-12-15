@@ -400,8 +400,14 @@ std::string format_bus_prompt(std::string_view head, std::string_view sender, st
 }
 
 std::string format_wake_prompt(const ScheduledWake& w, std::string_view from_label) {
-    const std::string head = "Note from " + std::string(from_label) + ", set for " + utc_time(w.due_at_ms) +
-                             " (posted " + utc_time(w.posted_at_ms) + "; id " + w.id + ")";
+    // A timer says so, with its key and period, so the AI knows it comes again and how to stop it (v1 wakePrompt).
+    const std::string head =
+        w.every_ms == 0
+            ? "Note from " + std::string(from_label) + ", set for " + utc_time(w.due_at_ms) + " (posted " +
+                  utc_time(w.posted_at_ms) + "; id " + w.id + ")"
+            : "Timer from " + std::string(from_label) + ", due " + utc_time(w.due_at_ms) + ", repeating every " +
+                  duration_text(w.every_ms) + " (key " + w.key + "; set " + utc_time(w.posted_at_ms) + "; id " + w.id +
+                  ", which cancel takes to stop it)";
     return format_bus_prompt(head, from_label, {}, w.subject, w.body);
 }
 

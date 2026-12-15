@@ -1231,6 +1231,7 @@ DispatchReport BusEngine::dispatch_session(std::uint64_t session_id, DispatchScr
 
             // Hold checks (credits, sign-out, blocked, person queue, wake-from-others).
             std::vector<BusMessage*> batch;
+            bool timer_in_batch = false;
             for (auto& m : st.messages) {
                 if (m.to_session != session_id) continue;
                 if (m.stage != MessageStage::Queued && m.stage != MessageStage::WakeFailed &&
@@ -1246,12 +1247,33 @@ DispatchReport BusEngine::dispatch_session(std::uint64_t session_id, DispatchScr
                         break; // keep order: older blocked holds newer mail
                     }
                 }
+                if (is_timer_occurrence(st, m)) {
+                    if (timer_in_batch) continue; // one timer per turn; the next waits for the turn after
+                    timer_in_batch = true;
+                }
                 batch.push_back(&m);
             }
             if (batch.empty()) return Status::Ok();
             std::sort(batch.begin(), batch.end(), [](const BusMessage* a, const BusMessage* b) {
                 return a->sent_at_ms != b->sent_at_ms ? (a->sent_at_ms < b->sent_at_ms) : (a->seq < b->seq);
             });
+            // Overdue one-time wakes come first, together, earliest due first (at most 32; the rest the turn after).
+            std::vector<std::pair<BusMessage*, const ScheduledWake*>> overdue;
+            {
+                std::vector<BusMessage*> rest;
+                for (BusMessage* m : batch) {
+                    const ScheduledWake* w = overdue_wake(st, *m, now_ms);
+                    if (w != nullptr) overdue.emplace_back(m, w);
+                    else rest.push_back(m);
+                }
+                std::stable_sort(overdue.begin(), overdue.end(), [](const auto& a, const auto& b) {
+                    return a.second->due_at_ms < b.second->due_at_ms;
+                });
+                if (overdue.size() > kMaxOverduePerTurn) overdue.resize(kMaxOverduePerTurn);
+                batch.clear();
+                for (const auto& o : overdue) batch.push_back(o.first);
+                batch.insert(batch.end(), rest.begin(), rest.end());
+            }
 
             attempt_id = st.next_attempt++;
             const std::uint64_t turn_no = ++st.session_turns[session_id];
@@ -1289,11 +1311,19 @@ DispatchReport BusEngine::dispatch_session(std::uint64_t session_id, DispatchScr
             }
 
             scratch.req.message_ids.clear();
+            if (!overdue.empty()) {
+                std::vector<std::pair<const ScheduledWake*, std::string>> items;
+                for (const auto& o : overdue) items.emplace_back(o.second, o.first->prompt);
+                scratch.combined += overdue_prompt(items, now_ms);
+            }
             for (std::size_t i = 0; i < batch.size(); ++i) {
                 BusMessage* m = batch[i];
-                if (i > 0) scratch.combined += "\n\n";
-                if (m->own_moved) scratch.combined += "[nexus: your own message, moved]\n";
-                scratch.combined += m->prompt;
+                const bool is_overdue = i < overdue.size();
+                if (!is_overdue) {
+                    if (i > 0) scratch.combined += "\n\n";
+                    if (m->own_moved) scratch.combined += "[nexus: your own message, moved]\n";
+                    scratch.combined += m->prompt;
+                }
                 m->stage = MessageStage::TakenPending;
                 m->origin_session = session_id;
                 m->attempt = attempt_id;
@@ -1631,20 +1661,27 @@ std::size_t BusEngine::tick() {
             requeue_expired_pending_locked(st, now_ms);
             release_held_if_ready_locked(st, now_ms);
 
+            // One-time wakes stay pending until their occurrence is given to a turn (v1: the notes keep a wake
+            // until its turn takes it), so scheduled lists them and cancel or a key takes them back meanwhile.
+            (void)sweep_spent_wakes(st);
             const auto due = collect_due_wakes(st, now_ms);
             for (const auto& w : due) {
-                const std::string occ = w.id + "@" + std::to_string(w.due_at_ms);
+                const std::string occ = wake_occurrence_id(w);
                 const auto* target_ai = find_ai(st, w.target_ai);
+                const bool target_live = target_ai && !target_ai->removed;
 
                 // Consume timer occurrence atomically in ONE store transaction (#1016 §3.6).
-                if (w.every_ms > 0 && target_ai && !target_ai->removed) {
+                if (w.every_ms > 0 && target_live) {
                     for (auto& sw : st.wakes) {
                         if (sw.id == w.id) {
                             sw.due_at_ms = next_due(sw.start_at_ms, sw.every_ms, now_ms);
                             break;
                         }
                     }
-                } else {
+                    // Its last occurrence still waits for a turn: the times missed meanwhile are that one
+                    // delivery, never a second (RepeatWakes.tla NoBurst; docs/notes.md, Timers, Cadence).
+                    if (fault_ != BusFault::TimerBurst && occurrence_undelivered(st, w.id)) continue;
+                } else if (!target_live) {
                     st.wakes.erase(std::remove_if(st.wakes.begin(), st.wakes.end(),
                                                   [&](const ScheduledWake& sw) { return sw.id == w.id; }),
                                    st.wakes.end());
@@ -1665,7 +1702,18 @@ std::size_t BusEngine::tick() {
                 std::uint64_t dest_sid = 0;
                 std::string dest_addr = target_ai->name;
                 bool forwarded = false;
-                if (w.target_is_bare_ai || w.target_identity.empty()) {
+                // A wake an AI set for itself comes back to the session it was set in, while that session is open
+                // and its own; otherwise, and for a wake from another AI, to the continuing session (v1 #968,
+                // Hub::wakeSession; docs/notes.md).
+                const SessionEndpoint* set_in =
+                    (w.author_session != 0 && ascii_lower(w.author_ai) == ascii_lower(target_ai->name))
+                        ? find_session(st, w.author_session)
+                        : nullptr;
+                if ((w.target_is_bare_ai || w.target_identity.empty()) && set_in != nullptr && !set_in->archived &&
+                    ascii_lower(set_in->ai_name) == ascii_lower(target_ai->name)) {
+                    dest_sid = set_in->id;
+                    dest_addr = session_identity(st, dest_sid);
+                } else if (w.target_is_bare_ai || w.target_identity.empty()) {
                     if (const auto cont = continuing_session_id(st, target_ai->ai_uid)) {
                         dest_sid = *cont;
                         dest_addr = session_identity(st, dest_sid);

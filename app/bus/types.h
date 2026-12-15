@@ -364,7 +364,8 @@ enum class BusFault : std::uint8_t {
     DeliverWhileOff = 4,
     SecretMessage = 5,
     StackScheduled = 6,
-    MigrateDrop = 7
+    MigrateDrop = 7,
+    TimerBurst = 8 // a timer fires again while its last occurrence still waits (RepeatWakes.tla Bug "burst")
 };
 
 // Codec & pure string/time helpers (codec.cpp).

@@ -9,34 +9,45 @@ namespace nexus::app::bus {
 
 namespace {
 
+// v1's words throughout (src/sync/notes.cpp wakeTime, wakeSchedule, postWake; drivers/claude/src/bus-sender.ts).
 std::optional<std::uint64_t> parse_single_wake_time(std::string_view at, std::string_view in,
                                                   std::uint64_t now_ms, Status& err) {
-    if (at.empty() == in.empty()) {
-        err = Status::Refused("bad_schedule", "give exactly one of `at` (UTC) or `in` (duration)",
-                              "pass at=\"YYYY-MM-DDTHH:MM:SSZ\" or in=\"30m\"");
+    if (!at.empty() && !in.empty()) {
+        err = Status::Refused("bad_schedule", "Give at or in, not both.");
+        return std::nullopt;
+    }
+    if (at.empty() && in.empty()) {
+        err = Status::Refused("bad_schedule", "Give at (a UTC time) or in (a duration).");
         return std::nullopt;
     }
     std::uint64_t due = 0;
     if (!at.empty()) {
-        const auto p = parse_utc(at);
+        // v1 parseUtc takes a space for the T as well.
+        std::string text(at);
+        if (text.size() > 10 && text[10] == ' ') text[10] = 'T';
+        const auto p = parse_utc(text);
         if (!p) {
-            err = Status::Refused("bad_utc", "invalid UTC time '" + std::string(at) + "'",
-                                  "use YYYY-MM-DDTHH:MM[:SS]Z");
+            err = Status::Refused("bad_utc",
+                                  "Give `at` as a UTC time, such as 2026-12-02T16:45Z (the Z is required: times are UTC).");
+            return std::nullopt;
+        }
+        if (*p <= now_ms) {
+            err = Status::Refused("schedule_out_of_range",
+                                  "That time, " + utc_time(*p) + ", has passed; it is " + utc_time(now_ms) + " now.");
             return std::nullopt;
         }
         due = *p;
     } else {
         const auto d = parse_duration(in);
-        if (!d) {
-            err = Status::Refused("bad_duration", "invalid duration '" + std::string(in) + "'",
-                                  "use <n><s|m|h|d>, e.g. 40m or 1h30m");
+        if (!d || *d == 0) {
+            err = Status::Refused("bad_duration", "Give `in` as a duration, such as 40m, 2h, 1h30m or 3d.");
             return std::nullopt;
         }
         due = now_ms + *d;
     }
-    if (due <= now_ms || due > now_ms + kMaxWakeAheadMs) {
-        err = Status::Refused("schedule_out_of_range", "wake must be strictly in the future and within 30 days",
-                              "choose a time between now+1s and now+30d");
+    if (due > now_ms + kMaxWakeAheadMs) {
+        err = Status::Refused("schedule_out_of_range", "A wake can be set at most 30 days ahead, so before " +
+                                                           utc_time(now_ms + kMaxWakeAheadMs) + ".");
         return std::nullopt;
     }
     return due;
@@ -69,50 +80,184 @@ bool bare_ai_address(std::string_view raw) {
 
 } // namespace
 
+std::string wake_occurrence_id(const ScheduledWake& w) { return w.id + "@" + std::to_string(w.due_at_ms); }
+
+namespace {
+
+bool is_occurrence_of(const BusMessage& m, std::string_view wake_id) {
+    return m.from_timer && m.id.size() > wake_id.size() && m.id.compare(0, wake_id.size(), wake_id) == 0 &&
+           m.id[wake_id.size()] == '@';
+}
+
+bool waiting_stage(MessageStage st) {
+    switch (st) {
+        case MessageStage::Queued:
+        case MessageStage::Held:
+        case MessageStage::TakenPending:
+        case MessageStage::WakeFailed:
+            return true;
+        case MessageStage::Delivered:
+        case MessageStage::Unknown:
+        case MessageStage::Returned:
+        case MessageStage::Refused:
+            return false;
+    }
+    return false;
+}
+
+// v1 firstLine: the first line, cut at 97 characters with "..." past 100.
+std::string first_line_of(std::string_view text) {
+    const auto nl = text.find('\n');
+    std::string line(nl == std::string_view::npos ? text : text.substr(0, nl));
+    if (utf8_chars(line) > 100) {
+        std::size_t count = 0, i = 0;
+        for (; i < line.size(); ++i) {
+            if ((static_cast<unsigned char>(line[i]) & 0xC0) != 0x80 && ++count > 97) break;
+        }
+        line = line.substr(0, i) + "...";
+    }
+    return line;
+}
+
+} // namespace
+
+bool occurrence_undelivered(const BusState& state, std::string_view wake_id) {
+    for (const auto& m : state.messages) {
+        if (is_occurrence_of(m, wake_id) && waiting_stage(m.stage)) return true;
+    }
+    return false;
+}
+
+std::size_t retract_undelivered_occurrences(BusState& state, std::string_view wake_id) {
+    // An occurrence already given to a driver (TakenPending) is in a turn's hands and is not taken back.
+    const auto before = state.messages.size();
+    state.messages.erase(std::remove_if(state.messages.begin(), state.messages.end(),
+                                        [&](const BusMessage& m) {
+                                            return is_occurrence_of(m, wake_id) &&
+                                                   (m.stage == MessageStage::Queued || m.stage == MessageStage::Held ||
+                                                    m.stage == MessageStage::WakeFailed);
+                                        }),
+                         state.messages.end());
+    return before - state.messages.size();
+}
+
+bool wake_spent(const BusState& state, const ScheduledWake& w) {
+    return w.every_ms == 0 && state.fired_occurrences.count(wake_occurrence_id(w)) != 0 &&
+           !occurrence_undelivered(state, w.id);
+}
+
+bool is_timer_occurrence(const BusState& state, const BusMessage& m) {
+    if (!m.from_timer) return false;
+    const auto at = m.id.find('@');
+    if (at == std::string::npos) return false;
+    const std::string_view wake_id(m.id.data(), at);
+    for (const auto& w : state.wakes) {
+        if (w.id == wake_id) return w.every_ms > 0;
+    }
+    return false;
+}
+
+std::size_t sweep_spent_wakes(BusState& state) {
+    const auto before = state.wakes.size();
+    state.wakes.erase(std::remove_if(state.wakes.begin(), state.wakes.end(),
+                                     [&](const ScheduledWake& w) { return wake_spent(state, w); }),
+                      state.wakes.end());
+    return before - state.wakes.size();
+}
+
+const ScheduledWake* overdue_wake(const BusState& state, const BusMessage& m, std::uint64_t now_ms) {
+    if (!m.from_timer) return nullptr;
+    const auto at = m.id.find('@');
+    if (at == std::string::npos) return nullptr;
+    const std::string_view wake_id(m.id.data(), at);
+    for (const auto& w : state.wakes) {
+        if (w.id != wake_id) continue;
+        if (w.every_ms != 0 || w.due_at_ms > now_ms || now_ms - w.due_at_ms < kOverdueMs) return nullptr;
+        return &w;
+    }
+    return nullptr;
+}
+
+std::string overdue_prompt(const std::vector<std::pair<const ScheduledWake*, std::string>>& items, std::uint64_t now_ms) {
+    const std::size_t n = items.size();
+    std::string out =
+        n == 1 ? std::string("A timed message came due while you were away or busy. It is marked OVERDUE with the time "
+                             "it was due, how late it is and when it was set, then its subject and text as its author "
+                             "wrote them; weigh whether it is still wanted now.")
+               : std::to_string(n) + " timed messages came due while you were away or busy. nexus gives them here "
+                                     "together, in one turn, earliest first, each marked OVERDUE with the time it was "
+                                     "due, how late it is and when it was set, then its subject and text as its author "
+                                     "wrote them; weigh whether each is still wanted now.";
+    for (std::size_t i = 0; i < n; ++i) {
+        const ScheduledWake& w = *items[i].first;
+        std::string late = duration_text(now_ms >= w.due_at_ms ? now_ms - w.due_at_ms : 0);
+        // Minutes are enough to say how late it is.
+        if (const auto cut = late.find_last_of("dhm"); cut != std::string::npos && late.back() == 's') late.resize(cut + 1);
+        out += "\n\n" + (n == 1 ? std::string() : "[" + std::to_string(i + 1) + " of " + std::to_string(n) + "] ") +
+               "OVERDUE: due " + utc_time(w.due_at_ms) + " (" + late + " ago; set " + utc_time(w.posted_at_ms) + ")\n" +
+               items[i].second;
+    }
+    return out;
+}
+
+std::string schedule_receipt_text(const ScheduledWake& w, std::string_view replaced_id) {
+    const bool self = ascii_lower(w.author_ai) == ascii_lower(w.target_ai);
+    const std::string to = self ? ", to yourself" : ", to " + (w.target_identity.empty() ? w.target_ai : w.target_identity);
+    const std::string replaced = replaced_id.empty() ? std::string() : ", replacing " + std::string(replaced_id);
+    if (w.every_ms > 0) {
+        return "Scheduled timer " + w.id + " first at " + utc_time(w.due_at_ms) + ", then every " +
+               duration_text(w.every_ms) + to + replaced + " (key " + w.key +
+               "). Each arrives as a turn (never inside one); times missed while busy or down come as one. "
+               "nexus_bus_status scheduled lists it; cancel with id " + w.id +
+               " stops it for good, and the same key again replaces it.";
+    }
+    return "Scheduled " + w.id + " for " + utc_time(w.due_at_ms) + to +
+           (replaced_id.empty() ? std::string() : replaced + " (key " + w.key + ")") +
+           ". It arrives as a turn then (never inside one). nexus_bus_status scheduled lists it; cancel with id " +
+           w.id + " takes it back.";
+}
+
 Status parse_wake_schedule(std::string_view at, std::string_view in, std::string_view every,
                            std::string_view key, std::uint64_t now_ms, WakeScheduleSpec& out) {
     out = WakeScheduleSpec{};
-    if (!key.empty() && !wake_key_valid(key)) {
-        return Status::Refused("bad_key", "wake key must be 1..64 chars of [a-z0-9-] not starting with '-'",
-                               "use a slug such as ci-watch");
+    if (!key.empty() && every.empty() && at.empty() && in.empty()) {
+        return Status::Refused("key_requires_schedule", "A key names a timed message; give at, in or every with it.");
     }
+    if (!every.empty() && key.empty()) {
+        return Status::Refused("every_requires_key",
+                               "A timer needs a key (a slug, such as daily-review), so that setting it again replaces "
+                               "it rather than stacking a second one.");
+    }
+    if (!at.empty() && !in.empty()) return Status::Refused("bad_schedule", "Give at or in, not both.");
     if (every.empty()) {
-        if (!key.empty() && at.empty() && in.empty()) {
-            return Status::Refused("key_requires_schedule", "wake `key` requires `at`, `in`, or `every`",
-                                   "supply a due time or repeat interval");
-        }
         Status err;
         const auto due = parse_single_wake_time(at, in, now_ms, err);
         if (!due) return err;
         out.due_at_ms = *due;
-        out.every_ms = 0;
-        return Status::Ok();
-    }
-    const auto period = parse_duration(every);
-    if (!period) {
-        return Status::Refused("bad_every", "invalid repeat duration '" + std::string(every) + "'",
-                               "use e.g. 5m, 1h, 1d (between 5m and 30d)");
-    }
-    if (*period < kMinEveryMs || *period > kMaxEveryMs) {
-        return Status::Refused("every_out_of_range",
-                               "repeating timer `every` must be between 5m and 30d",
-                               "choose a period >= 5m and <= 30d");
-    }
-    if (key.empty()) {
-        return Status::Refused("every_requires_key",
-                               "a repeating timer (`every`) requires a `key` slug so updates replace rather than stack",
-                               "pass key=\"<slug>\"");
-    }
-    if (at.empty() && in.empty()) {
-        out.due_at_ms = now_ms + *period;
+    } else {
+        const auto period = parse_duration(every);
+        if (!period || *period == 0) {
+            return Status::Refused("bad_every", "Give `every` as a duration, such as 30m, 6h, 1d or 7d.");
+        }
+        if (*period < kMinEveryMs || *period > kMaxEveryMs) {
+            return Status::Refused("every_out_of_range",
+                                   "A timer repeats every 5m at the least and every 30d at the most; " +
+                                       std::string(every) + " is " + (*period < kMinEveryMs ? "shorter" : "longer") + ".");
+        }
         out.every_ms = *period;
-        return Status::Ok();
+        if (at.empty() && in.empty()) {
+            out.due_at_ms = now_ms + *period;  // kMaxEveryMs is within 30 days
+        } else {
+            Status err;
+            const auto due = parse_single_wake_time(at, in, now_ms, err);
+            if (!due) return err;
+            out.due_at_ms = *due;
+        }
     }
-    Status err;
-    const auto due = parse_single_wake_time(at, in, now_ms, err);
-    if (!due) return err;
-    out.due_at_ms = *due;
-    out.every_ms = *period;
+    if (!key.empty() && !wake_key_valid(key)) {
+        return Status::Refused("bad_key",
+                               "A wake's key is a slug: a-z, 0-9 and -, at most 64 characters, not starting with -.");
+    }
     return Status::Ok();
 }
 
@@ -127,23 +272,6 @@ ScheduleReceipt schedule_wake(BusState& state, const ScheduleRequest& req, std::
     if (!author || author->removed) {
         return fail(Status::Refused("unknown_author", "author AI is unknown or removed", "use active AI"));
     }
-    if (!utf8_valid(req.subject) || !utf8_valid(req.body) || !bus_subject_one_line(req.subject)) {
-        return fail(Status::Refused("bad_text", "scheduled subject must be one line and text must be valid UTF-8",
-                                    "remove control characters from subject and ensure valid UTF-8"));
-    }
-    if (req.subject.empty() && req.body.empty()) {
-        return fail(Status::Refused("empty_message", "scheduled wake requires subject or body", "provide text"));
-    }
-    if (utf8_chars(req.subject) + utf8_chars(req.body) > kMaxNoteChars) {
-        return fail(Status::Refused("too_long", "scheduled wake exceeds 4000 characters combined",
-                                    "shorten subject or body to <= 4000 characters"));
-    }
-
-    WakeScheduleSpec sched;
-    if (const Status st = parse_wake_schedule(req.at, req.in, req.every, req.key, now_ms, sched); !st.ok) {
-        return fail(st);
-    }
-
     // Target resolution (#1016 §3.6):
     // Bare <ai> / nexus/<ai> resolves to continuing session at FIRE time;
     // named session addresses resolve to permanent identity at SET time.
@@ -164,11 +292,15 @@ ScheduleReceipt schedule_wake(BusState& state, const ScheduleRequest& req, std::
         target_ai = direct_ai->name;
     } else {
         const ResolvedTarget resolved = resolve_target(state, raw_to);
-        if (!resolved.error.ok) return fail(resolved.error);
+        if (!resolved.error.ok) {
+            return fail(Status::Refused(resolved.error.code, "A timed message goes to yourself or to one AI of this nexus; " +
+                                                                 std::string(stripped) +
+                                                                 " is not one (nexus_bus_status who lists them)."));
+        }
         if (resolved.kind == ResolvedTarget::Kind::OutsideBridge) {
             return fail(Status::Refused("scheduled_outside_unsupported",
-                                        "timed messages only go to AIs/sessions inside this nexus",
-                                        "address an active nexus AI or session"));
+                                        "A timed message goes to yourself or to one AI of this nexus; " +
+                                            std::string(stripped) + " is not one (nexus_bus_status who lists them)."));
         }
         target_ai = resolved.ai_name;
         if (resolved.kind == ResolvedTarget::Kind::Session) {
@@ -176,30 +308,49 @@ ScheduleReceipt schedule_wake(BusState& state, const ScheduleRequest& req, std::
         }
     }
 
+    if (req.subject.empty() || !bus_subject_one_line(req.subject)) {
+        return fail(Status::Refused("bad_text", "Give a single-line subject."));
+    }
+    WakeScheduleSpec sched;
+    if (const Status st = parse_wake_schedule(req.at, req.in, req.every, req.key, now_ms, sched); !st.ok) {
+        return fail(st);
+    }
+    if (!utf8_valid(req.subject) || !utf8_valid(req.body)) {
+        return fail(Status::Refused("bad_text", "A timed message's text is UTF-8."));
+    }
+    if (utf8_chars(req.subject) + utf8_chars(req.body) > kMaxNoteChars) {
+        return fail(Status::Refused("too_long", "A timed message is at most 4000 characters, subject and text."));
+    }
+
+    // A key names one wake of its author's; of a wake an AI sets for itself, one per session it comes back to, so
+    // that two sessions of one AI keep their timers apart (v1 postWake's comesTo; AGENTS.md "Sessions").
+    const std::string author_low = ascii_lower(author->name);
+    const auto comes_to = [&](const ScheduledWake& w) -> std::uint64_t {
+        return ascii_lower(w.author_ai) == ascii_lower(w.target_ai) ? w.author_session : 0;
+    };
+    const std::uint64_t new_comes_to = ascii_lower(target_ai) == author_low ? req.from_session : 0;
     std::string replaced_id;
     std::size_t existing_by_author = 0;
     for (const auto& w : state.wakes) {
-        if (ascii_lower(w.author_ai) == ascii_lower(author->name)) {
-            if (!req.key.empty() && w.key == req.key && replaced_id.empty()) {
-                replaced_id = w.id;
-            } else {
-                ++existing_by_author;
-            }
+        if (wake_spent(state, w)) continue;
+        if (ascii_lower(w.author_ai) != author_low) continue;
+        if (!req.key.empty() && w.key == req.key && comes_to(w) == new_comes_to && replaced_id.empty()) {
+            replaced_id = w.id;
+        } else {
+            ++existing_by_author;
         }
     }
     if (existing_by_author >= kMaxOpenWakesPerAuthor) {
-        return fail(Status::Refused("wake_limit", "author already has 50 pending scheduled wakes",
-                                    "cancel old wakes or replace an existing key"));
+        return fail(Status::Refused("wake_limit",
+                                    "You have 50 timed messages pending, the most one AI may have; cancel one "
+                                    "(nexus_bus_status scheduled lists them) or wait for one to be delivered."));
     }
 
     if (!replaced_id.empty() && fault != BusFault::StackScheduled) {
-        state.wakes.erase(
-            std::remove_if(state.wakes.begin(), state.wakes.end(),
-                           [&](const ScheduledWake& w) {
-                               return ascii_lower(w.author_ai) == ascii_lower(author->name) &&
-                                      w.key == req.key;
-                           }),
-            state.wakes.end());
+        (void)retract_undelivered_occurrences(state, replaced_id);
+        state.wakes.erase(std::remove_if(state.wakes.begin(), state.wakes.end(),
+                                         [&](const ScheduledWake& w) { return w.id == replaced_id; }),
+                          state.wakes.end());
     }
 
     ScheduledWake wk;
@@ -224,34 +375,35 @@ ScheduleReceipt schedule_wake(BusState& state, const ScheduleRequest& req, std::
     rc.replaced_id = replaced_id;
     rc.due_at_ms = wk.due_at_ms;
     rc.every_ms = wk.every_ms;
-    rc.summary = "scheduled " + wk.id + " for " + wk.target_ai + " at " + utc_time(wk.due_at_ms);
-    if (wk.every_ms > 0) rc.summary += " (every " + duration_text(wk.every_ms) + ", key=" + wk.key + ")";
-    if (!replaced_id.empty() && fault != BusFault::StackScheduled) {
-        rc.summary += " (replaced " + replaced_id + ")";
-    }
+    rc.summary = schedule_receipt_text(wk, fault != BusFault::StackScheduled ? std::string_view(replaced_id)
+                                                                             : std::string_view());
     return rc;
 }
 
 Status cancel_wake(BusState& state, std::string_view actor_ai, std::string_view wake_id, std::string& summary_out) {
     const std::string low_actor = ascii_lower(actor_ai);
+    const std::string not_yours = "No pending timed message " + std::string(wake_id) +
+                                  " of yours: it was delivered, cancelled, or is not yours "
+                                  "(nexus_bus_status scheduled lists yours).";
     for (auto it = state.wakes.begin(); it != state.wakes.end(); ++it) {
         if (it->id != wake_id) continue;
+        if (wake_spent(state, *it)) break;
         if (ascii_lower(it->author_ai) != low_actor && ascii_lower(it->target_ai) != low_actor) {
-            return Status::Refused("forbidden", "only sender or recipient may cancel wake " + std::string(wake_id),
-                                   "cancel from author or target AI");
+            return Status::Refused("forbidden", not_yours, "cancel from author or target AI");
         }
-        summary_out = "cancelled " + it->id + " (was due " + utc_time(it->due_at_ms) + ")";
+        summary_out = "Cancelled " + it->id + ".";
+        const std::string id = it->id;
         state.wakes.erase(it);
+        (void)retract_undelivered_occurrences(state, id);
         return Status::Ok();
     }
-    return Status::Refused("not_found", "no pending wake named '" + std::string(wake_id) + "'",
-                           "check scheduled wakes with scheduled");
+    return Status::Refused("not_found", not_yours, "check scheduled wakes with scheduled");
 }
 
 std::vector<ScheduledWake> collect_due_wakes(const BusState& state, std::uint64_t now_ms) {
     std::vector<ScheduledWake> due;
     for (const auto& w : state.wakes) {
-        if (w.due_at_ms <= now_ms) due.push_back(w);
+        if (w.due_at_ms <= now_ms && state.fired_occurrences.count(wake_occurrence_id(w)) == 0) due.push_back(w);
     }
     std::stable_sort(due.begin(), due.end(), [](const ScheduledWake& a, const ScheduledWake& b) {
         return a.due_at_ms < b.due_at_ms;
@@ -264,6 +416,7 @@ std::uint64_t waiting_until_ms(const BusState& state, std::string_view ai_name) 
     std::uint64_t earliest = 0;
     for (const auto& w : state.wakes) {
         if (w.every_ms != 0) continue; // repeating timers do not turn waiting pip on continuously
+        if (wake_spent(state, w)) continue;
         if (ascii_lower(w.author_ai) == low && ascii_lower(w.target_ai) == low) {
             if (earliest == 0 || w.due_at_ms < earliest) earliest = w.due_at_ms;
         }
@@ -273,21 +426,30 @@ std::uint64_t waiting_until_ms(const BusState& state, std::string_view ai_name) 
 
 std::string format_scheduled_list(const BusState& state, std::string_view ai_name, std::uint64_t caller_session) {
     const std::string low = ascii_lower(ai_name);
-    std::string out;
+    std::vector<const ScheduledWake*> mine;
     for (const auto& w : state.wakes) {
         if (ascii_lower(w.author_ai) != low && ascii_lower(w.target_ai) != low) continue;
-        if (!out.empty()) out += "\n";
-        out += w.id + "\t" + w.author_ai + " -> " + (w.target_identity.empty() ? w.target_ai : w.target_identity) +
-               "\tdue " + utc_time(w.due_at_ms);
-        if (w.every_ms > 0) out += "\tevery " + duration_text(w.every_ms);
-        if (!w.key.empty()) out += "\tkey=" + w.key;
-        if (caller_session != 0 && w.author_session != 0 && w.author_session != caller_session &&
-            ascii_lower(w.author_ai) == low && ascii_lower(w.target_ai) == low) {
-            out += "\t(set in another session)";
-        }
-        if (!w.subject.empty()) out += "\t" + w.subject;
+        if (wake_spent(state, w)) continue;
+        mine.push_back(&w);
     }
-    return out.empty() ? "No scheduled wakes." : out;
+    if (mine.empty()) return "No timed messages pending.";
+    std::stable_sort(mine.begin(), mine.end(),
+                     [](const ScheduledWake* a, const ScheduledWake* b) { return a->due_at_ms < b->due_at_ms; });
+    std::string out = "Pending " + std::to_string(mine.size());
+    for (const auto* w : mine) {
+        const bool by_me = ascii_lower(w->author_ai) == low;
+        const bool to_me = ascii_lower(w->target_ai) == low;
+        const std::string target = w->target_identity.empty() ? w->target_ai : w->target_identity;
+        out += "\n" + w->id + "  " + utc_time(w->due_at_ms) + "  " +
+               (by_me ? (to_me ? std::string("to yourself") : "to " + target) : "from " + w->author_ai);
+        if (w->every_ms > 0) out += "  every " + duration_text(w->every_ms);
+        if (!w->key.empty()) out += "  key " + w->key;
+        if (caller_session != 0 && w->author_session != 0 && w->author_session != caller_session && by_me && to_me) {
+            out += "  set in another session";
+        }
+        out += "  " + first_line_of(w->subject);
+    }
+    return out;
 }
 
 bool board_can_see(const BoardNote& note, std::string_view ai_name) {

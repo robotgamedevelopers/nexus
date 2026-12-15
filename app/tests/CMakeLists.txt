@@ -56,6 +56,20 @@ target_include_directories(app_broker_test PRIVATE ${PROJECT_SOURCE_DIR}/../core
 target_compile_options(app_broker_test PRIVATE ${test_warnings})
 add_test(NAME app_broker_test COMMAND app_broker_test)
 
+# Timed messages over MCP (app/broker/timer_tools.h) into the server's own bus with a mock driver.
+if(NOT TARGET nexus_app_bus)
+    set(NEXUS_APP_BUS_TESTS OFF)
+    set(NEXUS_APP_BUS_MODELS OFF)
+    add_subdirectory(${PROJECT_SOURCE_DIR}/bus app_bus_timer_deps EXCLUDE_FROM_ALL)
+endif()
+add_executable(app_broker_timer_test broker_timer_test.cpp)
+target_compile_definitions(app_broker_timer_test PRIVATE ${test_definitions})
+target_link_libraries(app_broker_timer_test PRIVATE nexus_app_broker nexus_app_bus)
+target_include_directories(app_broker_timer_test PRIVATE ${PROJECT_SOURCE_DIR}/../core)
+target_compile_options(app_broker_timer_test PRIVATE ${test_warnings})
+add_test(NAME app_broker_timer_test COMMAND app_broker_timer_test)
+set_tests_properties(app_broker_timer_test PROPERTIES LABELS unit TIMEOUT 30)
+
 add_test(NAME app_host_check_only
     COMMAND $<TARGET_FILE:nexus_app_host> server --check-only --module $<TARGET_FILE:nexus_application>)
 add_test(NAME app_host_check_bad_major

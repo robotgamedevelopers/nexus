@@ -46,6 +46,32 @@ public:
     }
 };
 
+// Timed messages (docs/notes.md, "Wakes" and "Timers"): v1's words and argument grammar.
+constexpr const char* kTimedSendDesc =
+    "Send to another AI, or to yourself. To have it arrive later, as a turn at that time (never inside a turn), give at "
+    "(a UTC time, such as 2026-12-02T16:45Z) or in (a duration, such as 40m, 2h or 1h30m), at most 30 days ahead: to "
+    "yourself (a wake, a note to your future self) or to one AI of this nexus. With key (a slug, such as ci-watch), it "
+    "replaces a pending one of yours with that key: set a timer again rather than stacking them. With every (a "
+    "duration, 5m to 30d) and a key it repeats, first at at or in if given, else one every from now, then on that "
+    "cadence (times missed while you were busy come as one).";
+constexpr const char* kTimedStatusDesc =
+    "Inspect the message bus; scheduled lists your timed messages (the ones you set and the ones set for you), a timer "
+    "with every and its next time; cancel (with id) takes one back, or stops a timer for good.";
+#define NEXUS_TIMED_SEND_PROPS \
+    R"("at":{"type":"string","pattern":"^[0-9]{4}-[0-9]{2}-[0-9]{2}[T ][0-9]{2}:[0-9]{2}(?::[0-9]{2})?Z$"},)" \
+    R"("in":{"type":"string","pattern":"^(?:[0-9]{1,7}[smhd])+$"},)" \
+    R"("every":{"type":"string","pattern":"^(?:[0-9]{1,7}[smhd])+$"},)" \
+    R"("key":{"type":"string","pattern":"^[a-z0-9][a-z0-9-]{0,63}$"})"
+constexpr const char* kTimedSendSchemaBridge =
+    R"({"type":"object","properties":{"to":{"oneOf":[{"type":"string"},{"type":"array","items":{"type":"string"}}]},"subject":{"type":"string"},"body":{"type":"string"},"re":{"type":"string"},)" NEXUS_TIMED_SEND_PROPS R"(},"required":["to","subject","body"],"additionalProperties":false})";
+constexpr const char* kTimedSendSchema =
+    R"({"type":"object","properties":{"to":{"type":"string"},"subject":{"type":"string"},"body":{"type":"string"},)" NEXUS_TIMED_SEND_PROPS R"(},"required":["to","subject","body"],"additionalProperties":false})";
+#undef NEXUS_TIMED_SEND_PROPS
+constexpr const char* kTimedStatusSchemaBridge =
+    R"({"type":"object","properties":{"action":{"type":"string","enum":["who","pending","show","scheduled","cancel"]},"id":{"type":"string","pattern":"^(?:nx-[1-9][0-9]*-[a-f0-9]{32}|n[wb]-(?:[0-9a-f]{16}-)?[1-9][0-9]{0,18})$"},"args":{"type":"array","items":{"type":"string"}}},"additionalProperties":false})";
+constexpr const char* kTimedStatusSchema =
+    R"({"type":"object","properties":{"action":{"type":"string","enum":["scheduled","cancel"]},"id":{"type":"string","pattern":"^(?:nx-[1-9][0-9]*-[a-f0-9]{32}|n[wb]-(?:[0-9a-f]{16}-)?[1-9][0-9]{0,18})$"}},"required":["action"],"additionalProperties":false})";
+
 bool has_caller_spoof_key(const JsonValue& params) {
     if (!params.is_object()) return false;
     static const std::set<std::string_view> kSpoof = {
@@ -58,7 +84,7 @@ bool has_caller_spoof_key(const JsonValue& params) {
 
 }  // namespace
 
-std::vector<ToolSpec> build_broker_tool_registry(bool include_nova_bridge) {
+std::vector<ToolSpec> build_broker_tool_registry(bool include_nova_bridge, bool include_timers) {
     std::vector<ToolSpec> tools;
     tools.push_back(make_tool("nexus_health", "Check before long work, in one short answer: tools status, bus delivery, sub-agent slots, and session meter.", R"({"type":"object","properties":{},"additionalProperties":false})"));
     tools.push_back(make_tool("nexus_version", "Show the running nexus core, interface, and application build versions.", R"({"type":"object","properties":{},"additionalProperties":false})"));
@@ -73,8 +99,13 @@ std::vector<ToolSpec> build_broker_tool_registry(bool include_nova_bridge) {
     if (include_nova_bridge) {
         static constexpr const char* kBridgeSchema = R"({"type":"object","properties":{"action":{"type":"string"},"args":{"type":"array","items":{"type":"string"}},"timeoutSeconds":{"type":"integer"}},"additionalProperties":false})";
         tools.push_back(make_tool("nexus_tools", "Inspect Day-1 bridged nova-tools and nova-sprint verbs.", R"({"type":"object","properties":{"action":{"type":"string"},"tool":{"type":"string"},"name":{"type":"string"},"full":{"type":"boolean"}},"additionalProperties":false})"));
-        tools.push_back(make_tool("nexus_bus_send", "Send a nova-bus message with server-pinned --as identity.", R"({"type":"object","properties":{"to":{"oneOf":[{"type":"string"},{"type":"array","items":{"type":"string"}}]},"subject":{"type":"string"},"body":{"type":"string"},"re":{"type":"string"}},"required":["to","subject","body"],"additionalProperties":false})"));
-        tools.push_back(make_tool("nexus_bus_status", "Inspect nova-bus presence, pending queue, or agent status.", R"({"type":"object","properties":{"action":{"type":"string","enum":["who","pending","show"]},"id":{"type":"string"},"args":{"type":"array","items":{"type":"string"}}},"additionalProperties":false})"));
+        if (include_timers) {
+            tools.push_back(make_tool("nexus_bus_send", kTimedSendDesc, kTimedSendSchemaBridge));
+            tools.push_back(make_tool("nexus_bus_status", kTimedStatusDesc, kTimedStatusSchemaBridge));
+        } else {
+            tools.push_back(make_tool("nexus_bus_send", "Send a nova-bus message with server-pinned --as identity.", R"({"type":"object","properties":{"to":{"oneOf":[{"type":"string"},{"type":"array","items":{"type":"string"}}]},"subject":{"type":"string"},"body":{"type":"string"},"re":{"type":"string"}},"required":["to","subject","body"],"additionalProperties":false})"));
+            tools.push_back(make_tool("nexus_bus_status", "Inspect nova-bus presence, pending queue, or agent status.", R"({"type":"object","properties":{"action":{"type":"string","enum":["who","pending","show"]},"id":{"type":"string"},"args":{"type":"array","items":{"type":"string"}}},"additionalProperties":false})"));
+        }
         tools.push_back(make_tool("nexus_cairn", "Run nova-cairn session cairn and memory index operations.", kBridgeSchema));
         tools.push_back(make_tool("nexus_config", "Watch nexus friend configuration changes via nova-config.", R"({"type":"object","properties":{"action":{"type":"string"},"args":{"type":"array","items":{"type":"string"}},"waitSeconds":{"type":"integer"}},"additionalProperties":false})"));
         tools.push_back(make_tool("nexus_registry", "Query or update fleet registry via nova-config.", kBridgeSchema));
@@ -84,6 +115,9 @@ std::vector<ToolSpec> build_broker_tool_registry(bool include_nova_bridge) {
         tools.push_back(make_tool("nexus_sandbox", "Check, probe, or run nova-sandbox confinement.", kBridgeSchema));
         tools.push_back(make_tool("nexus_roadmap", "Check or render ROADMAP.md tables via nova-roadmap.", kBridgeSchema));
         tools.push_back(make_tool("nexus_go_cache_clean", "Clean or dry-run Go build caches via nova-go-cache-clean.", kBridgeSchema));
+    } else if (include_timers) {
+        tools.push_back(make_tool("nexus_bus_send", kTimedSendDesc, kTimedSendSchema));
+        tools.push_back(make_tool("nexus_bus_status", kTimedStatusDesc, kTimedStatusSchema));
     }
     return tools;
 }
@@ -91,7 +125,7 @@ std::vector<ToolSpec> build_broker_tool_registry(bool include_nova_bridge) {
 McpServer::McpServer(BrokerConfig config)
     : config_(std::move(config)),
       default_policy_(config_.directory),
-      tools_(build_broker_tool_registry(config_.directory.enable_host_nova_bridge)) {
+      tools_(build_broker_tool_registry(config_.directory.enable_host_nova_bridge, config_.timer_port != nullptr)) {
     if (config_.scrub_callback) default_redactor_.set_scrubber(config_.scrub_callback);
     if (config_.starlark_hook != nullptr) default_policy_.set_hook(config_.starlark_hook);
     auto reg = [&](const std::string& s) {
@@ -371,6 +405,20 @@ std::string McpServer::handle_json(const CallerContext& caller, std::string_view
         result = handle_discord(caller, tool_args, policy, config_.directory, tls, red);
     } else if (tool_name == "nexus_session_open") {
         result = handle_session_open(caller, tool_args, policy, config_.session_host);
+    } else if (tool_name == "nexus_bus_send" && (config_.timer_port != nullptr || config_.directory.enable_host_nova_bridge) &&
+               is_timer_send(tool_args)) {
+        result = handle_timer_send(caller, tool_args, policy, config_.timer_port);
+    } else if (tool_name == "nexus_bus_status" && (config_.timer_port != nullptr || config_.directory.enable_host_nova_bridge) &&
+               is_timer_status(tool_args)) {
+        result = handle_timer_status(caller, tool_args, policy, config_.timer_port);
+    } else if (config_.timer_port != nullptr && !config_.directory.enable_host_nova_bridge &&
+               (tool_name == "nexus_bus_send" || tool_name == "nexus_bus_status")) {
+        result = BrokerInfraResult{false, true,
+                                   tool_name == "nexus_bus_send"
+                                       ? "This nexus server answers only timed messages here: give at, in or every "
+                                         "(with a key) to set one."
+                                       : "This nexus server answers only scheduled and cancel here.",
+                                   "bus.timer", "bus.timers", "", caller.access_domain(), {}};
     } else if (config_.directory.enable_host_nova_bridge && is_nova_bridge_tool_name(tool_name)) {
         result = handle_nova_bridge(caller, tool_name, tool_args, policy, config_.directory, runner, config_.inherited_env);
     } else {

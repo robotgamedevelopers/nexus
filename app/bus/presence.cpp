@@ -417,6 +417,7 @@ std::string build_return_summary(const BusState& state, std::uint64_t session_id
     std::map<std::string, std::uint64_t> prev_from_sender;
     for (const auto& m : state.messages) {
         if (m.to_session != session_id) continue;
+        if (m.from_timer) continue;  // timed messages are nexus_bus_status scheduled's, and come as their own turn
         if (m.stage != MessageStage::Held && m.stage != MessageStage::Queued && m.stage != MessageStage::WakeFailed) {
             continue;
         }
@@ -431,6 +432,7 @@ std::string build_return_summary(const BusState& state, std::uint64_t session_id
     std::vector<std::string> sent_pending;
     for (const auto& m : state.messages) {
         if (ascii_lower(m.from_ai) != ascii_lower(sess->ai_name)) continue;
+        if (m.from_timer) continue;
         if (m.stage == MessageStage::Held || m.stage == MessageStage::Queued ||
             m.stage == MessageStage::TakenPending || m.stage == MessageStage::WakeFailed) {
             sent_pending.push_back(m.to_ai + " (" + m.id + ", " + message_stage_name(m.stage) + "): " + m.subject);

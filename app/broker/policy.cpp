@@ -1640,6 +1640,12 @@ PolicyDecision DefaultPolicyEvaluator::evaluate(const PolicyQuery& query) const 
         }
         dec.key_names.push_back(it->second.secret_name);
         dec.allowed = true;
+    } else if ((query.tool == "nexus_bus_send" && query.action == "schedule") ||
+               (query.tool == "nexus_bus_status" && (query.action == "scheduled" || query.action == "cancel"))) {
+        // Timed messages (docs/notes.md): every AI may set, list and cancel its own, answered by the server's bus
+        // (app/broker/timer_tools.h), never a host CLI; who acts is the bound caller.
+        dec.capability = "bus.timer." + query.action;
+        dec.allowed = true;
     } else if (dir_.enable_host_nova_bridge && is_nova_bridge_tool_name(query.tool)) {
         dec.capability = "bridge." + query.tool + (query.action.empty() ? "" : "." + query.action);
         if (query.tool == "nexus_cairn" && query.caller.is_child &&

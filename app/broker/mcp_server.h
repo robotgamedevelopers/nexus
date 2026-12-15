@@ -14,6 +14,7 @@
 #include "app/broker/social_services.h"
 #include "app/broker/ssh_github.h"
 #include "app/broker/status_tools.h"
+#include "app/broker/timer_tools.h"
 #include "app/broker/traits.h"
 #include "core/platform/platform.h"
 
@@ -37,6 +38,9 @@ struct BrokerConfig {
     VaultPromptHost* vault_prompt_host = nullptr;
     VaultSecretStore* vault_store = nullptr;
     SessionManagerHost* session_host = nullptr;
+    // Timed messages (nexus_bus_send at/in/every/key; nexus_bus_status scheduled/cancel), answered by the server's
+    // bus. Null: those tools are not advertised, and a timed call is refused in words.
+    TimerPort* timer_port = nullptr;
     ClockMsFn clock_ms;
     std::vector<std::string> inherited_env;
     std::string broker_hmac_key;
@@ -88,6 +92,6 @@ private:
     std::map<std::string, SessionIdWindow> seen_ids_by_session_;
 };
 
-std::vector<ToolSpec> build_broker_tool_registry(bool include_nova_bridge = true);
+std::vector<ToolSpec> build_broker_tool_registry(bool include_nova_bridge = true, bool include_timers = false);
 
 }  // namespace nexus::app::broker
