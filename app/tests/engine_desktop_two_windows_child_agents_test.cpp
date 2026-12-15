@@ -295,7 +295,19 @@ void test_two_windows_child_agents(const char* repo_root) {
         win_a.verify_render_clean();
         win_b.verify_render_clean();
 
-        // Phase 3: Child agents finish (2 -> 0) and Turn 1 settles identically on both windows.
+        // Remove the first worker while the second is still active.
+        put_session_agents(server.store(), make_agents_rec(alpha_id, {{"worker-2", "opus", "max"}}));
+        test::require(pump_until([&] {
+                          for (const auto* agents : {win_a.agents(alpha_id), win_b.agents(alpha_id)}) {
+                              if (!agents || agents->child_count != 1u || agents->total_agents != 2u ||
+                                  agents->children.size() != 1u || agents->children.front().label != "worker-2")
+                                  return false;
+                          }
+                          return true;
+                      }),
+                      "both windows retained only the surviving child");
+
+        // The last child finishes and Turn 1 settles on both windows.
         test::enqueue_completion(host, "alpha", kTurn1Tail, kTurn1Answer);
         put_session_agents(server.store(), make_agents_rec(alpha_id, {}));
         test::require(pump_until([&] {
@@ -305,8 +317,8 @@ void test_two_windows_child_agents(const char* repo_root) {
                           const auto* agb = win_b.agents(alpha_id);
                           return va && va->streaming_text().empty() && va->committed_entries().size() == 2 &&
                                  vb && vb->streaming_text().empty() && vb->committed_entries().size() == 2 &&
-                                 aga && aga->child_count == 0u && aga->total_agents == 1u &&
-                                 agb && agb->child_count == 0u && agb->total_agents == 1u;
+                                 aga && aga->child_count == 0u && aga->children.empty() && aga->total_agents == 1u &&
+                                 agb && agb->child_count == 0u && agb->children.empty() && agb->total_agents == 1u;
                       }),
                       "both windows converged to settled Turn 1 and 0 active child agents");
         win_a.verify_render_clean();
@@ -392,8 +404,8 @@ void test_two_windows_child_agents(const char* repo_root) {
                           "reopened Window B preserved both turns verbatim");
         const auto* aga = win_a.agents(alpha_id);
         const auto* agb = win_b.agents(alpha_id);
-        test::require(aga && aga->child_count == 0u && aga->total_agents == 1u &&
-                          agb && agb->child_count == 0u && agb->total_agents == 1u,
+        test::require(aga && aga->child_count == 0u && aga->children.empty() && aga->total_agents == 1u &&
+                          agb && agb->child_count == 0u && agb->children.empty() && agb->total_agents == 1u,
                       "both reopened windows preserved completed child-agent state (0 children)");
         test::require(reopen_host.spawned_specs().empty() && sends == 2u,
                       "reopen caused zero driver spawns or duplicate sends");
