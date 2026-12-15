@@ -2045,6 +2045,58 @@ void test_usage_card_no_paid_usage_and_nothing_known() {
     std::printf("  PASS test_usage_card_no_paid_usage_and_nothing_known\n");
 }
 
+// nexus never buys usage (v1 conversation.star _PURCHASE_COMMANDS): a harness's own purchase command, first word
+// matched lowercased, is answered with v1's one refusal and never handed to the AI. And Claude starting on paid extra
+// usage (rate_limit_event isUsingOverage / overageInUse) raises nothing at all: no "<account> is now using paid extra
+// usage" notice or error (Glenn, 2026-12-12: "I don't even want to see this in nexus").
+void test_purchase_refusal_and_no_paid_extra_usage_notice() {
+    const std::string refusal =
+        "nexus never buys usage, changes a plan or turns extra usage on. Do that in the provider's own settings, "
+        "outside nexus.";
+    const TempDir tmp("purchase");
+    st::MemFs fs;
+    std::unique_ptr<st::Store> store;
+    CHECK(st::Store::open(fs, "purchase", st::OpenOptions{}, store).is_ok());
+    MockProcessHost host;
+    std::unique_ptr<DriverSessionManager> mgr;
+    CHECK(open_test_mgr(*store, host, "g-purchase", tmp.path.string(), mgr).is_ok());
+    SessionConfig cfg;
+    cfg.session_id = "c-buy";
+    cfg.ai_name = "ada";
+    cfg.harness = Harness::Claude;
+    cfg.account = "acct-ada";
+    cfg.binary = "/bin/claude";
+    cfg.account_home = tmp.path.string();
+    cfg.project_dir = tmp.path.string();
+    cfg.include_project_tools = false;
+    CHECK(mgr->create_or_update_session(cfg).is_ok());
+    std::size_t n = mgr->session("c-buy")->transcript.size();
+    for (const char* cmd : {"/upgrade", "/extra-usage", "/buy", "/billing", "/subscribe", "/purchase", "/top-up",
+                            "/topup", "/Extra-Usage", "/buy more credits"}) {
+        std::string out;
+        CHECK(mgr->submit_user_command("c-buy", cmd, &out).is_ok());
+        CHECK(out == refusal);
+        const auto& tr = mgr->session("c-buy")->transcript;
+        CHECK(tr.size() == n + 1);
+        CHECK(tr.back().kind == SessionSnapshot::TranscriptItem::Kind::Notice && tr.back().text == refusal);
+        CHECK(mgr->session("c-buy")->open_turn == 0);
+        n = tr.size();
+    }
+    std::string out;
+    CHECK(mgr->submit_user_command("c-buy", "/buyer", &out).is_ok());
+    CHECK(out != refusal);
+
+    HarnessAdapter claude(Harness::Claude);
+    for (const char* line :
+         {R"({"type":"rate_limit_event","rate_limit_info":{"status":"allowed_warning","isUsingOverage":true}})",
+          R"({"type":"rate_limit_event","rate_limit_info":{"status":"allowed","overageInUse":true}})"}) {
+        std::vector<proto::DriverMessage> evs;
+        CHECK(claude.feed_vendor_line(line, 1, evs).is_ok());
+        CHECK(evs.empty());
+    }
+    std::printf("  PASS test_purchase_refusal_and_no_paid_extra_usage_notice\n");
+}
+
 void test_r243_seal_growing_text_before_mid_turn_commands() {
     const TempDir tmp("r243");
     st::MemFs fs;
@@ -5537,6 +5589,7 @@ int main(int argc, char** argv) {
         test_r243_seal_growing_text_before_mid_turn_commands();
         test_usage_card_locked_corpus();
         test_usage_card_no_paid_usage_and_nothing_known();
+        test_purchase_refusal_and_no_paid_extra_usage_notice();
         test_r249_antigravity_silent_empty_output_and_whitespace_reply_filter();
         test_r250_antigravity_back_to_back_steer_fifo_no_midflight_cancel();
         test_r251_antigravity_agents_manage_subagents_kill_and_kill_all();

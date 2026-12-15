@@ -8,6 +8,8 @@
 #include "json.h"
 
 #include <algorithm>
+#include <cctype>
+#include <string_view>
 #include <utility>
 
 namespace nexus::app::drivers {
@@ -1945,6 +1947,23 @@ Status DriverSessionManager::apply_antigravity_quota_json(const std::string& ses
     return persist_session(it->second.snap);
 }
 
+namespace {
+
+// v1's refusal, word for word (policy/rules/server/conversation.star, main 01058c7a:154-155).
+constexpr const char* kPurchaseRefusal =
+    "nexus never buys usage, changes a plan or turns extra usage on. Do that in the provider's own settings, outside "
+    "nexus.";
+
+bool is_purchase_command(std::string_view lowered_first_word) {
+    for (std::string_view c : {"/upgrade", "/extra-usage", "/buy", "/billing", "/subscribe", "/purchase", "/top-up",
+                               "/topup"}) {
+        if (lowered_first_word == c) return true;
+    }
+    return false;
+}
+
+} // namespace
+
 std::string DriverSessionManager::usage_report(const std::string& session_id) const {
     auto it = sessions_.find(session_id);
     if (it == sessions_.end()) return {};
@@ -1978,7 +1997,15 @@ Status DriverSessionManager::submit_user_command(const std::string& session_id, 
     if (it == sessions_.end()) return Status::not_found("unknown session: " + session_id);
     Runtime& rt = it->second;
     std::string notice;
-    if (command_text == "/usage" || command_text.rfind("/usage ", 0) == 0) {
+    // A harness's own command that buys usage, changes a plan or turns paid extra usage on (v1 conversation.star
+    // _PURCHASE_COMMANDS; Glenn, 2026-12-03: "Just don't allow *buying it* from inside nexus OK"): matched on the first
+    // word lowercased, answered with this one notice and never handed to the AI or its harness.
+    std::string first_word = command_text.substr(0, command_text.find_first_of(" \t\r\n"));
+    std::transform(first_word.begin(), first_word.end(), first_word.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    if (is_purchase_command(first_word)) {
+        notice = kPurchaseRefusal;
+    } else if (command_text == "/usage" || command_text.rfind("/usage ", 0) == 0) {
         // The locked card (meter.cpp format_usage_report). Nothing known: no notice at all, and the log says so (v1:
         // conversation.star "/usage"); the growing block is still sealed, as for every command (R243).
         notice = usage_report(session_id);
