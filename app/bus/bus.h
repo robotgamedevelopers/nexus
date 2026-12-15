@@ -142,6 +142,13 @@ private:
     mutable std::mutex mu_;
     std::map<std::string, RuntimeAvailability> avail_;
     std::map<std::uint64_t, DriverSessionState> drivers_;
+    // #1919: per-session pip (colour, since it last changed, why), observed in who().
+    struct PipState {
+        std::string colour;
+        std::uint64_t since_ms = 0;
+        std::string why;
+    };
+    mutable std::map<std::uint64_t, PipState> pips_;
     std::set<std::uint64_t> woke_from_off_;
     std::set<std::uint64_t> active_deliveries_;
     FriendNotes friend_notes_;

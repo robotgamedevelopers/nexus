@@ -972,6 +972,15 @@ std::string BusEngine::who() const {
         for (const auto& ep : ai.outside_endpoints) {
             out += "\noutside\t" + ep + "\tof=" + ai.name;
         }
+        // Child lines (#1313): each labelled child by its label; an unlabelled background shell is
+        // never "unlabelled" — it says what it is ("background program: <name>" where a caller formed
+        // the label from its command via program_label, plain "background program" where none could).
+        for (const auto& f : friend_notes_.last()) {
+            if (ascii_lower(f.name) != ascii_lower(ai.name)) continue;
+            for (const auto& child : f.children) {
+                out += "\n" + ai.name + "\tchild\t" + (child.empty() ? program_label("") : child);
+            }
+        }
     }
     for (const auto& s : st.sessions) {
         if (s.archived) continue;
@@ -988,6 +997,38 @@ std::string BusEngine::who() const {
         const bool is_cont = (cont && *cont == s.id);
         out += "\nsession\t" + s.ai_name + "\t" + addr_list + "\t" + session_identity(st, s.id) + "\t" +
                (s.slug.empty() ? "-" : normalize_slug(s.slug)) + "\t" + (is_cont ? "continuing" : "-");
+        // Seventh field (#1919): this tab's pip — colour, since it last changed, and why. A timed-out
+        // health check (Unknown) never turns a tab red.
+        std::string colour = "grey";
+        std::string why = "waiting for the person";
+        const auto ait = avail_.find(ascii_lower(s.ai_name));
+        const RuntimeAvailability* av = ait != avail_.end() ? &ait->second : nullptr;
+        const auto dit = drivers_.find(s.id);
+        if (av && av->health_unknown) {
+            colour = "grey";
+            why = "the health check timed out, which says nothing of whether " + s.ai_name + " can start";
+        } else if (av && !av->driver_down_why.empty()) {
+            colour = "red";
+            why = "its driver is down: " + av->driver_down_why;
+        } else if (dit != drivers_.end() && (dit->second.turn_open || dit->second.active_children > 0)) {
+            colour = "blue";
+            why = "a turn or its harness's work runs";
+        }
+        for (char& c : why) if (c == '\t' || c == '\n' || c == '\r') c = ' ';
+        if (why.size() > 300) {
+            std::size_t end = 300;
+            while (end > 0 && (static_cast<unsigned char>(why[end]) & 0xC0) == 0x80) --end;
+            why = why.substr(0, end) + "...";
+        }
+        PipState& pip = pips_[s.id];
+        if (pip.colour != colour) {
+            pip.colour = colour;
+            pip.since_ms = now_ms;
+        }
+        pip.why = why;
+        out += "\tpip " + colour;
+        if (pip.since_ms != 0) out += " since " + utc_time(pip.since_ms);
+        out += ": " + why;
     }
     return out;
 }
