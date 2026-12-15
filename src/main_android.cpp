@@ -63,6 +63,7 @@
 #include "pr/time.h"
 #include "pr/ui.h"
 
+#include "android_intent_jni.h"
 #include "android_launch.h"
 #include "board.h"
 #include "client_home.h"
@@ -150,9 +151,9 @@ void logStandardStreams() {
         }
         std::setvbuf(stdout, nullptr, _IOLBF, 0);
         std::setvbuf(stderr, nullptr, _IONBF, 0);
-        dup2(fds[1], STDOUT_FILENO);
-        dup2(fds[1], STDERR_FILENO);
-        close(fds[1]);
+        while (dup2(fds[1], STDOUT_FILENO) < 0 && errno == EINTR) {}
+        while (dup2(fds[1], STDERR_FILENO) < 0 && errno == EINTR) {}
+        if (fds[1] != STDOUT_FILENO && fds[1] != STDERR_FILENO) close(fds[1]);
         std::thread([fd = fds[0]] {
             std::string line;
             char buffer[512];
@@ -163,92 +164,29 @@ void logStandardStreams() {
                 for (ssize_t i = 0; i < n; ++i) {
                     if (buffer[i] != '\n') {
                         line += buffer[i];
+                        if (line.size() >= 4096) {
+                            __android_log_write(ANDROID_LOG_INFO, kLogTag, line.c_str());
+                            line.clear();
+                        }
                         continue;
                     }
                     __android_log_write(ANDROID_LOG_INFO, kLogTag, line.c_str());
                     line.clear();
                 }
             }
+            if (!line.empty()) __android_log_write(ANDROID_LOG_INFO, kLogTag, line.c_str());
+            close(fd);
         }).detach();
     });
 }
 
-// The launch intent's extras (android_launch.h Extra), through JNI on this thread: Activity.getIntent().getExtras(),
-// each key of its keySet() with String.valueOf of its value. None when the intent has no extras. False, with why, when
-// a call throws.
+// The launch intent's extras (android_intent_jni.h), through JNI on this thread.
 bool intentExtras(ANativeActivity* activity, std::vector<android::Extra>* out, std::string* why) {
-    JavaVM* vm = activity->vm;
-    JNIEnv* env = nullptr;
-    bool attached = false;
-    if (vm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6) == JNI_EDETACHED) {
-        if (vm->AttachCurrentThread(&env, nullptr) != JNI_OK) {
-            *why = "this thread could not attach to Java to read the launch's extras";
-            return false;
-        }
-        attached = true;
+    if (activity == nullptr) {
+        *why = "missing Java activity to read the launch's extras";
+        return false;
     }
-    bool ok = env->PushLocalFrame(32) == JNI_OK;
-    const auto threw = [&](const char* what) {
-        if (!env->ExceptionCheck()) return false;
-        env->ExceptionClear();
-        *why = std::string("reading the launch's extras: ") + what + " threw";
-        return true;
-    };
-    if (ok) {
-        jclass activityClass = env->GetObjectClass(activity->clazz);
-        jmethodID getIntent = env->GetMethodID(activityClass, "getIntent", "()Landroid/content/Intent;");
-        jobject intent = getIntent != nullptr ? env->CallObjectMethod(activity->clazz, getIntent) : nullptr;
-        ok = !threw("Activity.getIntent") && getIntent != nullptr;
-        jobject bundle = nullptr;
-        if (ok && intent != nullptr) {
-            jclass intentClass = env->GetObjectClass(intent);
-            jmethodID getExtras = env->GetMethodID(intentClass, "getExtras", "()Landroid/os/Bundle;");
-            bundle = getExtras != nullptr ? env->CallObjectMethod(intent, getExtras) : nullptr;
-            ok = !threw("Intent.getExtras") && getExtras != nullptr;
-        }
-        if (ok && bundle != nullptr) {
-            jclass bundleClass = env->GetObjectClass(bundle);
-            jclass setClass = env->FindClass("java/util/Set");
-            jclass stringClass = env->FindClass("java/lang/String");
-            jmethodID keySet = env->GetMethodID(bundleClass, "keySet", "()Ljava/util/Set;");
-            jmethodID get = env->GetMethodID(bundleClass, "get", "(Ljava/lang/String;)Ljava/lang/Object;");
-            jmethodID toArray = env->GetMethodID(setClass, "toArray", "()[Ljava/lang/Object;");
-            jmethodID valueOf = env->GetStaticMethodID(stringClass, "valueOf", "(Ljava/lang/Object;)Ljava/lang/String;");
-            ok = !threw("looking up Bundle's methods") && keySet && get && toArray && valueOf;
-            jobjectArray keys = nullptr;
-            if (ok) {
-                jobject set = env->CallObjectMethod(bundle, keySet);
-                keys = set != nullptr ? static_cast<jobjectArray>(env->CallObjectMethod(set, toArray)) : nullptr;
-                ok = !threw("Bundle.keySet");
-            }
-            const jsize count = ok && keys != nullptr ? env->GetArrayLength(keys) : 0;
-            const auto text = [&](jstring s) {
-                std::string t;
-                if (s == nullptr) return t;
-                const char* chars = env->GetStringUTFChars(s, nullptr);
-                if (chars != nullptr) {
-                    t = chars;
-                    env->ReleaseStringUTFChars(s, chars);
-                }
-                return t;
-            };
-            for (jsize i = 0; ok && i < count; ++i) {
-                auto key = static_cast<jstring>(env->GetObjectArrayElement(keys, i));
-                jobject value = env->CallObjectMethod(bundle, get, key);
-                auto shown = static_cast<jstring>(env->CallStaticObjectMethod(stringClass, valueOf, value));
-                ok = !threw("Bundle.get");
-                if (ok) out->push_back({text(key), text(shown)});
-                env->DeleteLocalRef(key);
-                env->DeleteLocalRef(value);
-                env->DeleteLocalRef(shown);
-            }
-        }
-        env->PopLocalFrame(nullptr);
-    } else {
-        *why = "no room for Java's local references to read the launch's extras";
-    }
-    if (attached) vm->DetachCurrentThread();
-    return ok;
+    return android::readIntentExtras(activity->vm, activity->clazz, out, why);
 }
 
 // A directory of the app's own, made 0700 if missing and set to 0700.
@@ -675,6 +613,7 @@ int run(const android::LaunchArgs& args, const android::AppDirs& dirs) {
     PrStudioAppDesc desc{.fonts = a.fonts, .options = &options, .window = &window,
         .lastWindow = PrStudioAppLastWindow_Stop, .event = appEvent, .context = &a};
     const PrStatus status = prStudioAppRun(&desc);
+    systemUiWindow(nullptr);
     if (status != PrStatus_Ok)
         std::fprintf(stderr, "nexus: the window could not open or the run could not start (status %d)\n", int(status));
     if (a.link) a.link->close();
@@ -690,6 +629,7 @@ int run(const android::LaunchArgs& args, const android::AppDirs& dirs) {
 // the log and finishes the activity, rather than leave it standing empty.
 extern "C" void android_main(struct android_app* activity) {
     logStandardStreams();
+    if (activity == nullptr || activity->activity == nullptr) return;
     ANativeActivity* native = activity->activity;
     std::vector<android::Extra> extras;
     std::vector<std::string> argv;
@@ -722,10 +662,11 @@ extern "C" void android_main(struct android_app* activity) {
 // NativeActivity opens it again for the window. A library loaded by anything else finds no such class and registers none.
 extern "C" JNIEXPORT jint JNI_OnLoad(JavaVM* vm, void*) {
     JNIEnv* env = nullptr;
-    if (vm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6) != JNI_OK) return JNI_ERR;
+    if (vm == nullptr || vm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6) != JNI_OK || env == nullptr)
+        return JNI_ERR;
     jclass activity = env->FindClass("com/robotgamedevelopers/nexus/NexusActivity");
     if (activity == nullptr) {
-        env->ExceptionClear();
+        if (env->ExceptionCheck()) env->ExceptionClear();
         __android_log_write(ANDROID_LOG_WARN, kLogTag, "no NexusActivity class: the activity's insets are not reported");
         return JNI_VERSION_1_6;
     }
@@ -733,7 +674,8 @@ extern "C" JNIEXPORT jint JNI_OnLoad(JavaVM* vm, void*) {
         {"nativeInsets", "(IIIII)V", reinterpret_cast<void*>(nativeInsets)},
     };
     if (env->RegisterNatives(activity, methods, sizeof methods / sizeof methods[0]) != JNI_OK) {
-        env->ExceptionClear();
+        if (env->ExceptionCheck()) env->ExceptionClear();
+        env->DeleteLocalRef(activity);
         __android_log_write(ANDROID_LOG_ERROR, kLogTag, "NexusActivity's natives could not be registered");
         return JNI_ERR;
     }
