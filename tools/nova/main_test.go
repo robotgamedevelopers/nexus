@@ -161,6 +161,38 @@ func TestTheAdminAndAGrantedAIRunEveryPlayAsGiven(t *testing.T) {
 // nexus_registry does: its address from the server's nova-registry.json (or the control node's default), its password
 // from the server login's store by the packaged nova-secrets exec, the AI as the actor. The 2026-12-01 dogfood:
 // "nova-config rented list: no store: set NOVA_PG_DSN or --pg", from Muse and from Codex alike.
+// The actor and the registry a record write names are the binding's alone: a NOVA_ACTOR or NOVA_PG_DSN in the
+// helper's environment is never passed on beside them, where a first-wins reader (Go's os.Getenv, glibc) would take it.
+func TestTheActorIsTheBoundAIOnly(t *testing.T) {
+	dir := bin(t, "nova-fleet")
+	env := []string{"PATH=" + dir, "HOME=/nonexistent", "NOVA_ACTOR=rowan", "NOVA_PG_DSN=postgres://evil@10.9.9.9/nova", "NOVA_SECRETS_SEAT=studio"}
+	store := grants(t, "")
+	self := filepath.Join(bin(t, "nexus-secrets"), "nexus-nova")
+	var got ran
+	var out strings.Builder
+	if code := mcpCall(t.Context(), "fleet", []string{store, "aurora"}, []byte(`{"action":"rented"}`), self, env, fake("", 0, &got), &out); code != 0 {
+		t.Fatalf("exit %d %q", code, out.String())
+	}
+	var actors, dsns []string
+	for _, kv := range got.env {
+		if v, ok := strings.CutPrefix(kv, "NOVA_ACTOR="); ok {
+			actors = append(actors, v)
+		}
+		if v, ok := strings.CutPrefix(kv, "NOVA_PG_DSN="); ok {
+			dsns = append(dsns, v)
+		}
+	}
+	if !reflect.DeepEqual(actors, []string{"aurora"}) || len(dsns) != 1 || strings.Contains(dsns[0], "evil") ||
+		!slices.Contains(got.env, "NOVA_SECRETS_SEAT=studio") {
+		t.Fatalf("env %q", got.env)
+	}
+	// Unbound (no fleet-config), a play gets no actor at all: never the environment's.
+	got = ran{}
+	if code, o := call(t, "fleet", admin, `{"action":"health"}`, env, fake("", 0, &got)); code != 0 || slices.ContainsFunc(got.env, func(kv string) bool { return strings.HasPrefix(kv, "NOVA_ACTOR=") }) {
+		t.Fatalf("unbound: exit %d %q env %q", code, o, got.env)
+	}
+}
+
 func TestRecordVerbsReachTheRegistry(t *testing.T) {
 	dir := bin(t, "nova-fleet")
 	env := []string{"PATH=" + dir, "HOME=/nonexistent"}

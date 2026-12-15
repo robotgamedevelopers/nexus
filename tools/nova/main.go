@@ -47,6 +47,10 @@ func commandEnv(from []string, extra []string) []string {
 			}
 			kv = "PATH=" + strings.Join(kept, string(filepath.ListSeparator))
 		}
+		// The actor a write is recorded under is the AI the driver bound (withRegistry), never a name the environment carries.
+		if name == "NOVA_ACTOR" {
+			continue
+		}
 		if keep[name] || strings.HasPrefix(name, "NOVA_") {
 			env = append(env, kv)
 		}
