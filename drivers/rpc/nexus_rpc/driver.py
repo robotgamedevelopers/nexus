@@ -467,13 +467,32 @@ class _PreemptHandle:
         return asyncio.create_task(_wait())
 
 
+# The names a turn copies from args, as they are when it opens; nothing else on args ever lands on a turn. args is also
+# where objects that outlive a turn are kept (args.grok_batch, the GrokBatchRunner Turn.grok_batch makes; the job
+# sweeper, the sweep broker and ledger, host_ended, reset_asked, grok_batch_resume, the meter, the names), read through
+# turn.args, and a copy of the whole of it shadowed Turn's own: one over Turn.grok_batch made every later turn of the
+# process fail with "'GrokBatchRunner' object is not callable". A name read through a turn (turn.<name>, getattr(turn,
+# "<name>", ...)) is listed here; test_driver's TurnTakesOnlyItsArgs fails on one that is neither listed nor kept off.
+TURN_ARGS = frozenset({
+    # The command line (main's parser): the harness, its account, the workspace and its walls, the AI's settings.
+    "harness", "binary", "account", "cwd", "project_root", "limit", "write_dir", "read_dir", "keep_out", "no_memory",
+    "account_capacity", "max_subagents", "no_sandbox", "bus_sender", "git_alias", "git_host", "memory_dir", "resume",
+    "model", "effort",
+    # What main makes of it before serving: the account's provider module and home, the work routes, the instructions.
+    "provider", "account_home", "work_routes", "instructions",
+    # serve's: the server's ask-secret broker (secret_tool.served, Turn.run opens it).
+    "asker",
+    # The server line's tool bindings and features (serve, kind "server").
+    "roadmap", "vault", "cairn", "reserve", "tool_principal", "fleet_config", "sprint", "toolkit", "sandbox", "nova",
+    "native_bus", "bus_status", "ledger_ask", "repeat_wakes", "source", "house", "ui", "version", "discord", "mox_mail",
+    "bsky",
+})
+
+
 class Turn:
     def __init__(self, args, prompt, number):
-        # A turn's own methods are never shadowed by what it copies from args: args also keeps objects that outlive a
-        # turn under a method's name (args.grok_batch, the GrokBatchRunner Turn.grok_batch makes), and one copied over
-        # the method made every later turn of the process fail with "'GrokBatchRunner' object is not callable".
-        self.__dict__.update({key: value for key, value in vars(args).items()
-                              if not callable(getattr(Turn, key, None))})
+        # Only the names TURN_ARGS lists, and only those args has (a turn reads a missing one as its getattr default).
+        self.__dict__.update({key: value for key, value in vars(args).items() if key in TURN_ARGS})
         self.args = args
         self.names = getattr(args, "names", None)   # harness_name.HarnessName: serve's, across the process's turns
         self.prompt = prompt

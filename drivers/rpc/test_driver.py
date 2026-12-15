@@ -1,3 +1,4 @@
+import ast
 import asyncio
 import base64
 import contextlib
@@ -3887,6 +3888,146 @@ class DriverFailureSaid(unittest.IsolatedAsyncioTestCase):
                 _, lines, _ = await self.turns(raised, count=1)
                 self.assertEqual(lines[0]["cause"],
                                  "The harness failed to start or returned an invalid or late RPC response.")
+
+
+class TurnTakesOnlyItsArgs(unittest.TestCase):
+    """A turn copies the names driver.TURN_ARGS lists from args, and nothing else: args also keeps objects that outlive
+    a turn, and a copy of all of it shadowed a turn's own (TurnKeepsItsMethods)."""
+
+    # Every name args carries that a turn does not copy, and why.
+    TURN_OWN = {
+        "grok_batch": "Turn's method; args keeps the runner it makes, read as self.args.grok_batch",
+        "meter": "Turn.__init__ sets its own from args.meter (made there when args has none)",
+        "names": "Turn.__init__ sets its own from args.names",
+    }
+    ARGS_ONLY = {
+        "check": "a --check run serves no turn", "check_provider": "a --check run serves no turn",
+        "startup_context_fd": "read once by main", "primary_context_fd": "read once by main",
+        "host_ended": "the process's, read through turn.args", "reset_asked": "the process's, through self.args",
+        "grok_batch_resume": "the process's, through self.args", "job_sweeper": "the process's, through self.args",
+        "sweep_broker": "the process's, through self.args", "sweep_ledger": "the process's, through self.args",
+    }
+    # Names a turn sets on itself after copying them, on purpose (renew, Turn.run, the backends).
+    REFINED = {"cwd", "effort", "instructions", "max_subagents", "model"}
+
+    @staticmethod
+    def sources():
+        package = Path(driver.__file__).parent
+        return {path.name: ast.parse(path.read_text(encoding="utf-8")) for path in sorted(package.glob("*.py"))}
+
+    @staticmethod
+    def is_args(node):
+        text = ast.unparse(node)
+        return text == "args" or text.endswith(".args")
+
+    def args_names(self):
+        """Every name args can carry: main's parser's dests, and every args.<name> = / setattr(args, ...) in the
+        package, the names a for loop hands setattr included."""
+        names = set()
+        for file, tree in self.sources().items():
+            # The names a setattr(args, <loop variable>, ...) takes: the literal tuple its for loop walks.
+            looped = {}
+            for loop in ast.walk(tree):
+                if isinstance(loop, ast.For) and isinstance(loop.iter, (ast.Tuple, ast.List)):
+                    first = loop.target.elts[0] if isinstance(loop.target, ast.Tuple) else loop.target
+                    items = [e.elts[0] if isinstance(e, ast.Tuple) and e.elts else e for e in loop.iter.elts]
+                    for inner in (n for statement in loop.body for n in ast.walk(statement)):
+                        looped[id(inner)] = (first, items)
+            for node in ast.walk(tree):
+                targets = (node.targets if isinstance(node, ast.Assign) else
+                           [node.target] if isinstance(node, (ast.AugAssign, ast.AnnAssign)) else [])
+                for target in targets:
+                    for part in ast.walk(target):
+                        if isinstance(part, ast.Attribute) and self.is_args(part.value):
+                            names.add(part.attr)
+                if not isinstance(node, ast.Call):
+                    continue
+                func = ast.unparse(node.func)
+                if func == "setattr" and self.is_args(node.args[0]):
+                    name = node.args[1]
+                    if isinstance(name, ast.Constant):
+                        names.add(name.value)
+                    else:
+                        variable, items = looped[id(node)]
+                        self.assertEqual(ast.unparse(variable), ast.unparse(name))
+                        names.update(item.value for item in items)
+                elif func.endswith("add_argument") and file == "driver.py":
+                    flag = [a.value for a in node.args if a.value.startswith("--")] or [node.args[0].value]
+                    names.add(flag[0].lstrip("-").replace("-", "_"))
+        return names
+
+    def test_every_name_args_carries_is_copied_or_kept_off(self):
+        names = self.args_names()
+        self.assertIn("harness", names)
+        self.assertIn("grok_batch", names)
+        self.assertIn("toolkit", names)   # a setattr loop's
+        kept = set(self.TURN_OWN) | set(self.ARGS_ONLY)
+        self.assertFalse(driver.TURN_ARGS & kept)
+        # A new name on args is listed in driver.TURN_ARGS when a turn reads it, or here with why it is not.
+        self.assertEqual(names - driver.TURN_ARGS - kept, set())
+        self.assertEqual(driver.TURN_ARGS - names, set())
+
+    def test_names_kept_on_args_are_never_read_through_a_turn(self):
+        """A turn read as turn.<name>, self.<name> in Turn, x.turn.<name>, getattr(<a turn>, "<name>") or the
+        get("<name>") of backends.served_methods."""
+        def a_turn(node, in_turn):
+            text = ast.unparse(node)
+            return text in ("turn", "_turn") or text.endswith((".turn", "._turn")) or (in_turn and text == "self")
+        reads = []
+        for file, tree in self.sources().items():
+            turn_class = next((c for c in tree.body if isinstance(c, ast.ClassDef) and c.name == "Turn"), None)
+            inside = {id(n) for n in ast.walk(turn_class)} if turn_class else set()
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Attribute) and a_turn(node.value, id(node) in inside):
+                    name = node.attr
+                elif (isinstance(node, ast.Call) and len(node.args) >= 2 and isinstance(node.args[1], ast.Constant)
+                      and ast.unparse(node.func) in ("getattr", "hasattr") and a_turn(node.args[0], id(node) in inside)):
+                    name = node.args[1].value
+                elif (isinstance(node, ast.Call) and ast.unparse(node.func) == "get" and len(node.args) == 1
+                      and isinstance(node.args[0], ast.Constant)):
+                    name = node.args[0].value
+                else:
+                    continue
+                if name in self.ARGS_ONLY:
+                    reads.append(f"{file}:{node.lineno} {name}")
+        self.assertEqual(reads, [])
+
+    def test_no_listed_name_is_one_of_turns_own(self):
+        bare = driver.Turn(SimpleNamespace(), "p", 1)
+        for name in driver.TURN_ARGS:
+            self.assertFalse(hasattr(driver.Turn, name), name)   # a method, property or class attribute
+            self.assertNotIn(name, vars(bare), name)              # one Turn.__init__ sets
+        # Nor one a turn sets on itself later (Turn's methods, turn.<name> = in the package), but the ones it refines.
+        later = set()
+        for tree in self.sources().values():
+            turn_class = next((c for c in tree.body if isinstance(c, ast.ClassDef) and c.name == "Turn"), None)
+            inside = {id(n) for n in ast.walk(turn_class)} if turn_class else set()
+            for node in ast.walk(tree):
+                targets = (node.targets if isinstance(node, ast.Assign) else
+                           [node.target] if isinstance(node, (ast.AugAssign, ast.AnnAssign)) else [])
+                for target in targets:
+                    for part in ast.walk(target):
+                        owner = ast.unparse(part.value) if isinstance(part, ast.Attribute) else None
+                        if owner == "turn" or (owner == "self" and id(part) in inside):
+                            later.add(part.attr)
+        self.assertEqual((driver.TURN_ARGS & later) - self.REFINED, set())
+        self.assertIn("mcp_spec", later)
+
+    def test_only_the_listed_names_land_on_a_turn(self):
+        listed = {name: object() for name in driver.TURN_ARGS}
+        unlisted = {"grok_batch": object(), "job_sweeper": object(), "host_ended": "exited", "reset_asked": True,
+                    "mcp_spec": "x", "project_socket": "x", "room": "x", "dial_fd": 9, "anything_new": 1,
+                    "check": True}
+        args = SimpleNamespace(**listed, **unlisted)
+        turn = driver.Turn(args, "p", 1)
+        for name, value in listed.items():
+            self.assertIs(getattr(turn, name), value, name)
+        for name in unlisted:
+            self.assertFalse(name in vars(turn), name)
+        self.assertTrue(callable(turn.grok_batch))
+        self.assertIs(turn.args, args)
+        # A name args lacks is not made on the turn: it reads as its getattr default, as before.
+        self.assertNotIn("toolkit", vars(driver.Turn(SimpleNamespace(harness="grok"), "p", 1)))
 
 
 if __name__ == "__main__":
