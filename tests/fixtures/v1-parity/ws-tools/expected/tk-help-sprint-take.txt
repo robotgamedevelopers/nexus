@@ -1,0 +1,2 @@
+sprint take: nexus_sprint take
+nova-sprint's own manual: nexus_sprint {"action":"help"}; one verb's table: nexus_sprint {"action":"help","args":["<verb>"]}; a role's playbook: nexus_sprint {"action":"help","args":["playbook","worker"]}. nova-sprint v2 has no card render, lint or verify (those were nova-swarm's): add lints every brief, and nexus_sprint {"action":"add","args":["--stream","<s>","--brief-file","<f>","--dry-run"]} checks one without adding it.

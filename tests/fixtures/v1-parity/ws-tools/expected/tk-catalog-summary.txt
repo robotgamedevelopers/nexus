@@ -1,0 +1,12 @@
+Catalog: 160 verbs in 10 families (the summary; rows are long).
+  bus: 8 verbs (7 adapted, 1 available)
+  cairn: 11 verbs (9 adapted, 2 available)
+  config: 40 verbs (1 adapted, 39 available)
+  fleet: 34 verbs (34 available)
+  go-cache-clean: 2 verbs (2 available)
+  reserve: 4 verbs (3 adapted, 1 available)
+  roadmap: 5 verbs (5 available)
+  sandbox: 4 verbs (4 available)
+  secrets: 9 verbs (3 adapted, 6 available)
+  sprint: 43 verbs (40 adapted, 3 pending)
+A family's rows: {"action":"catalog","tool":"<family>"}; one verb's: add "name". Every row: add "full":true (about 30 KB). The verbs by family with the tool that runs each: {"action":"help"}.

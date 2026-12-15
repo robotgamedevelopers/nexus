@@ -1,0 +1,41 @@
+#!/bin/sh
+# Stub nova-sprint for the ws-tools v1-parity fixture (invented sprint; no bus, no store). Its answers are keyed on
+# the argv it is given, so a caller that builds a different argv gets "unexpected call" and exit 99.
+STUB_WATCH="NOVA_SPRINT_AS NOVA_SPRINT_BUS_OWNER NOVA_AI TZ"
+. "$(dirname "$0")/stub-log.sh"
+stub_log "$@"
+case "$*" in
+"help")
+    printf 'nova-sprint (stub): verbs take, land, hold, hook, next, wake, show, stream add, add, work next\n' ;;
+"help take")
+    printf 'take <card>: take a card to work\nwho: worker\n' ;;
+"help land")
+    printf 'land <card>: land a finished card\nwho: coordinator\n' ;;
+"take c1@2 --as quill")
+    printf 'TOOK c1@2 as quill\nnext: nova-sprint finish c1@2 --as quill\n' ;;
+"take c-hook@1 --as quill")
+    printf 'SPRINT REFUSED take c-hook@1: hook in first: nova-sprint hook --as quill --role worker\n'; exit 1 ;;
+"land c-hook@1 --as quill")
+    printf 'SPRINT REFUSED land c-hook@1: hook in first: nova-sprint hook --as quill --role worker\n'; exit 1 ;;
+"hold c-coord@1 --as quill")
+    printf 'SPRINT REFUSED hold c-coord@1: hook in first: nova-sprint hook --as quill --role coordinator\n'; exit 1 ;;
+"work next --as quill")
+    printf 'SPRINT REFUSED work next: hook in first: nova-sprint hook --as quill --role worker\n'; exit 1 ;;
+"finish c-other@1 --as quill")
+    printf 'SPRINT REFUSED finish c-other@1: hook in first: nova-sprint hook --as wren --role worker\n'; exit 1 ;;
+"hook --role worker --as quill")
+    printf 'HOOK REFUSED quill: hook in first: nova-sprint hook --as quill --role worker\n'; exit 1 ;;
+"show zz --as quill")
+    printf 'no record zz\n'; exit 3 ;;
+"stream add s1 --as quill")
+    printf 'STREAM s1 added\n' ;;
+"wake --as quill")
+    printf 'WOKE '; cat; printf '\n' ;;
+"next --as quill")
+    printf "UNSEEN 2 judgements open, oldest 3h: your pushes are not waking you: run your bus hook under your harness's wake tool (nova-sprint help playbook coordinator)\n"
+    printf 'j1 c7@1 needs a choice\nnext: nova-sprint judge j1 yes --reason ok --as quill\n' ;;
+"add --stream s1 --brief-file "*" --dry-run --as quill"|"add --stream s1 --brief-file "*" --dry-run --as marlow")
+    printf 'BRIEF OK %s\n' "$5" ;;
+*)
+    printf 'stub nova-sprint: unexpected call: %s\n' "$*"; exit 99 ;;
+esac

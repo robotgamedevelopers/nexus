@@ -59,6 +59,7 @@ nexus_v1_parity_dir(stop         nexus_app_engine)
 nexus_v1_parity_dir(tab-address  nexus_app_engine)
 nexus_v1_parity_dir(timers       nexus_app_broker nexus_app_bus)
 nexus_v1_parity_dir(ui           nexus_app_broker)
+nexus_v1_parity_dir(ws-tools     nexus_app_broker)
 # The desktop already registers usage when app tests are enabled.
 if(TARGET v1_parity_usage_test)
     list(APPEND NEXUS_V1_PARITY_ADDED usage)
