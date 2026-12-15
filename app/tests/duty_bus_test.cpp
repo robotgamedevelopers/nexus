@@ -34,8 +34,8 @@ public:
         return bus::WakeDeliveryOutcome{bus::WakeDeliveryOutcome::Kind::AcceptedInTurn,
                                         "vt-" + std::to_string(req.expected_attempt), {}};
     }
-    bus::ReconcileProbe probe_attempt(std::uint64_t, std::uint64_t, const std::string&) override {
-        return bus::ReconcileProbe::ConfirmedAccepted;
+    ReconcileProbe probe_attempt(std::uint64_t, std::uint64_t, const std::string&) override {
+        return ReconcileProbe::ConfirmedAccepted;
     }
 };
 
