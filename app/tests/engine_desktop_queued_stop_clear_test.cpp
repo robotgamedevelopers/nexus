@@ -10,18 +10,14 @@ namespace {
 using namespace nexus::app;
 using namespace nexus::app::test;
 
-constexpr char kTurn1Prompt[] = "Turn 1: stream until stopped while Turn 2 waits in queue.";
+constexpr char kTurn1Prompt[] = "Turn 1: stream until stopped while another prompt waits in queue.";
 constexpr char kTurn1Partial[] = "Turn 1 partial before stop ";
 
-constexpr char kTurn2Prompt[] = "Turn 2: queued behind Turn 1, drains right after /stop.";
-constexpr char kTurn2Partial[] = "Turn 2 drained ";
-constexpr char kTurn2Suffix[] = "settled.";
-constexpr char kTurn2Answer[] = "Turn 2 drained settled.";
-
-constexpr char kTurn3Prompt[] = "Turn 3: clean follow-up after queued stop drain.";
-constexpr char kTurn3Partial[] = "Turn 3 follow-up ";
-constexpr char kTurn3Suffix[] = "done.";
-constexpr char kTurn3Answer[] = "Turn 3 follow-up done.";
+constexpr char kDiscarded[] = "Discard this queued prompt on stop.";
+constexpr char kTurn2Prompt[] = "Turn 2: clean follow-up after stop.";
+constexpr char kTurn2Partial[] = "Turn 2 follow-up ";
+constexpr char kTurn2Suffix[] = "done.";
+constexpr char kTurn2Answer[] = "Turn 2 follow-up done.";
 
 std::size_t outbox_row_count(store::Store& store) {
     auto tx = store.begin();
@@ -32,7 +28,7 @@ std::size_t outbox_row_count(store::Store& store) {
     return count;
 }
 
-void test_queued_stop_drain_and_reopen(const char* repo_root) {
+void test_queued_stop_clear_and_reopen(const char* repo_root) {
     Scratch state("nexus-qstop");
     write_roster_fixtures(
         state.path,
@@ -58,18 +54,15 @@ void test_queued_stop_drain_and_reopen(const char* repo_root) {
                 std::string(R"({"type":"result","subtype":"success","is_error":false,"result":")") + kTurn1Partial + R"("})",
             };
         }
+        if (line.find(kDiscarded) != std::string_view::npos) {
+            ++sends;
+            return {};
+        }
         if (line.find(kTurn2Prompt) != std::string_view::npos) {
             ++sends;
             return {
                 R"({"type":"stream_event","parent_tool_use_id":null,"event":{"type":"message_start","message":{"id":"qs-t2"}}})",
                 make_text_delta(kTurn2Partial),
-            };
-        }
-        if (line.find(kTurn3Prompt) != std::string_view::npos) {
-            ++sends;
-            return {
-                R"({"type":"stream_event","parent_tool_use_id":null,"event":{"type":"message_start","message":{"id":"qs-t3"}}})",
-                make_text_delta(kTurn3Partial),
             };
         }
         return {};
@@ -107,28 +100,36 @@ void test_queued_stop_drain_and_reopen(const char* repo_root) {
                 "turn 1 displayed streaming prefix");
         require(server.drivers().session(alpha_sid)->open_turn == 1, "turn 1 is open");
 
-        // 2. Queue Turn 2 behind open Turn 1, then submit /stop through alpha's composer.
-        desktop.type_and_submit(alpha, kTurn2Prompt);
+        // 2. Queue a prompt behind open Turn 1, then submit /stop through alpha's composer.
+        desktop.type_and_submit(alpha, kDiscarded);
         require(desktop.pump_until([&] {
                     const auto* drv = server.drivers().session(alpha_sid);
                     return drv && drv->open_turn == 1 && drv->queue.size() == 1 &&
-                           drv->queue[0].text == kTurn2Prompt;
+                           drv->queue[0].text == kDiscarded;
                 }),
-                "turn 2 queued behind open turn 1");
-        require(sends == 1u, "queued turn 2 did not dispatch while turn 1 stayed open");
+                "prompt queued behind open turn 1");
+        require(sends == 1u, "queued prompt did not dispatch while turn 1 stayed open");
 
         desktop.type_and_submit(alpha, "/stop");
         require(desktop.pump_until([&] {
                     const auto* drv = server.drivers().session(alpha_sid);
                     const auto* view = desktop.transcript(alpha_id);
-                    return stop_requests == 1u && sends == 2u && drv && drv->open_turn == 2 &&
-                           drv->queue.empty() && view &&
-                           is_visible_stream_prefix(view->streaming_text(), kTurn2Partial);
+                    return stop_requests == 1u && sends == 1u && drv && drv->open_turn == 0 &&
+                           drv->next_turn == 2 && drv->queue.empty() && view &&
+                           view->streaming_text().empty() && view->committed_entries().size() == 2 &&
+                           view->committed_entries()[0].text == kTurn1Prompt &&
+                           view->committed_entries()[1].text == kTurn1Partial;
                 }),
-                "/stop settled turn 1 and immediately drained queued turn 2 in FIFO order");
+                "/stop must discard the queued prompt and seal the interrupted reply");
+        require(outbox_row_count(server.store()) == 0u, "zero stuck outbox rows after stop");
         desktop.verify_render_clean();
 
-        // Complete drained Turn 2 cleanly.
+        // 3. Submit clean follow-up Turn 2 -> streams & settles cleanly.
+        desktop.type_and_submit(alpha, kTurn2Prompt);
+        const auto* t2_stream = wait_for_stream(desktop, alpha_id);
+        require(sends == 2u && t2_stream &&
+                    is_visible_stream_prefix(t2_stream->streaming_text(), kTurn2Partial),
+                "turn 2 streamed cleanly");
         enqueue_completion(host, "alpha", kTurn2Suffix, kTurn2Answer);
         require(desktop.pump_until([&] {
                     const auto* drv = server.drivers().session(alpha_sid);
@@ -136,39 +137,17 @@ void test_queued_stop_drain_and_reopen(const char* repo_root) {
                     return drv && drv->open_turn == 0 && drv->next_turn == 3 &&
                            view && view->streaming_text().empty() &&
                            view->committed_entries().size() == 4 &&
-                           view->committed_entries()[0].text == kTurn1Prompt &&
-                           view->committed_entries()[1].text == kTurn1Partial &&
                            view->committed_entries()[2].text == kTurn2Prompt &&
                            view->committed_entries()[3].text == kTurn2Answer;
                 }),
-                "drained turn 2 settled cleanly (4 committed entries)");
-        require(outbox_row_count(server.store()) == 0u, "zero stuck outbox rows after queued stop drain");
-        desktop.verify_render_clean();
-
-        // 3. Submit clean follow-up Turn 3 -> streams & settles cleanly.
-        desktop.type_and_submit(alpha, kTurn3Prompt);
-        const auto* t3_stream = wait_for_stream(desktop, alpha_id);
-        require(sends == 3u && t3_stream &&
-                    is_visible_stream_prefix(t3_stream->streaming_text(), kTurn3Partial),
-                "turn 3 streamed cleanly");
-        enqueue_completion(host, "alpha", kTurn3Suffix, kTurn3Answer);
-        require(desktop.pump_until([&] {
-                    const auto* drv = server.drivers().session(alpha_sid);
-                    const auto* view = desktop.transcript(alpha_id);
-                    return drv && drv->open_turn == 0 && drv->next_turn == 4 &&
-                           view && view->streaming_text().empty() &&
-                           view->committed_entries().size() == 6 &&
-                           view->committed_entries()[4].text == kTurn3Prompt &&
-                           view->committed_entries()[5].text == kTurn3Answer;
-                }),
-                "turn 3 settled cleanly (6 committed entries)");
-        require(outbox_row_count(server.store()) == 0u && sends == 3u &&
+                "turn 2 settled cleanly (4 committed entries)");
+        require(outbox_row_count(server.store()) == 0u && sends == 2u &&
                     stop_requests == 1u && host.spawned_specs().size() == 1u,
                 "exact dispatch counts with clean outbox and single live driver");
         desktop.verify_render_clean();
     }
 
-    // 4. Full server + desktop reopen: all 6 entries survive verbatim with zero replay.
+    // 4. Full server + desktop reopen: all 4 entries survive verbatim with zero replay.
     {
         engine::UnifiedServerEngine server(config);
         const auto opening = server.open();
@@ -180,16 +159,14 @@ void test_queued_stop_drain_and_reopen(const char* repo_root) {
         desktop.select(alpha);
 
         const auto* view = desktop.transcript(alpha_id);
-        require(view && view->streaming_text().empty() && view->committed_entries().size() == 6 &&
+        require(view && view->streaming_text().empty() && view->committed_entries().size() == 4 &&
                     view->committed_entries()[0].text == kTurn1Prompt &&
                     view->committed_entries()[1].text == kTurn1Partial &&
                     view->committed_entries()[2].text == kTurn2Prompt &&
-                    view->committed_entries()[3].text == kTurn2Answer &&
-                    view->committed_entries()[4].text == kTurn3Prompt &&
-                    view->committed_entries()[5].text == kTurn3Answer,
-                "reopened desktop window preserved all 3 turns verbatim");
+                    view->committed_entries()[3].text == kTurn2Answer,
+                "reopened desktop window preserved both turns verbatim");
         desktop.verify_render_clean();
-        require(sends == 3u && stop_requests == 1u && host.spawned_specs().size() == 1u,
+        require(sends == 2u && stop_requests == 1u && host.spawned_specs().size() == 1u,
                 "reopen did not replay any turn or /stop");
     }
 }
@@ -199,8 +176,8 @@ void test_queued_stop_drain_and_reopen(const char* repo_root) {
 int main(int argc, char** argv) {
     try {
         require(argc == 2, "expected the Nexus source root");
-        test_queued_stop_drain_and_reopen(argv[1]);
-        std::cout << "desktop /stop with queued prompt drain and reopen: 4/4 phases passed\n";
+        test_queued_stop_clear_and_reopen(argv[1]);
+        std::cout << "desktop /stop with queued prompt removal and reopen: 4/4 phases passed\n";
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;

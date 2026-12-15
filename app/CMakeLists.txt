@@ -375,7 +375,7 @@ if(NEXUS_UNIFIED_ENGINE)
                 secret_dialog multiline_composer transcript_scroll client_lock
                 prompt_validation reconnect_churn outbox_crash_recovery tab_focus_return
                 crash_loop_recovery fault_isolation error_codes bus_fanout
-                midturn_stop bus_reply_thread queued_stop_drain headless_attach)
+                midturn_stop bus_reply_thread queued_stop_clear headless_attach)
             set(target app_engine_desktop_${scenario}_test)
             add_executable(${target} tests/engine_desktop_${scenario}_test.cpp)
             target_link_libraries(${target} PRIVATE nexus_app_engine)
