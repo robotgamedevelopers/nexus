@@ -89,6 +89,8 @@ private:
 class BodyReader {
 public:
     explicit BodyReader(std::string_view body) : body_(body) {}
+    explicit BodyReader(const std::string& body) : body_(body) {}
+    BodyReader(std::string&&) = delete;
     bool u32(std::uint32_t& value);
     bool string(std::string& value);   // s and o
     bool strings(std::vector<std::string>& values);  // as

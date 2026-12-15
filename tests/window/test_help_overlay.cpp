@@ -1142,10 +1142,10 @@ std::vector<std::pair<const char*, HelpSheet>> sheetsInBothModes() {
 // The next code point of UTF-8 `s` at `at`, which it moves past (U+FFFD for a bad byte).
 uint32_t nextCodePoint(const std::string& s, std::size_t& at) {
     const auto b = static_cast<unsigned char>(s[at]);
-    const int n = b < 0x80 ? 1 : (b >> 5) == 6 ? 2 : (b >> 4) == 14 ? 3 : (b >> 3) == 30 ? 4 : 0;
+    const std::size_t n = b < 0x80 ? 1 : (b >> 5) == 6 ? 2 : (b >> 4) == 14 ? 3 : (b >> 3) == 30 ? 4 : 0;
     if (n == 0 || at + n > s.size()) { ++at; return 0xFFFD; }
-    uint32_t cp = n == 1 ? b : b & (0xFF >> (n + 1));
-    for (int i = 1; i < n; ++i) cp = (cp << 6) | (static_cast<unsigned char>(s[at + i]) & 0x3F);
+    uint32_t cp = n == 1 ? uint32_t(b) : uint32_t(b) & (0xFFu >> (n + 1));
+    for (std::size_t i = 1; i < n; ++i) cp = (cp << 6) | (static_cast<unsigned char>(s[at + i]) & 0x3Fu);
     at += n;
     return cp;
 }

@@ -321,12 +321,13 @@ void aCountThatComesAndGoesDrawsNothing() {
                     const auto down = stripFrames([=](int f) { return f >= from && f < from + length ? n - 1 : n; },
                                                   frames, hz, 0.25);
                     for (int f = 0; f < frames; ++f) {
-                        CHECK(up[f] == steady[f]);
-                        if (n > 1) CHECK(down[f] == steady[f]);
+                        const auto idx = static_cast<std::size_t>(f);
+                        CHECK(up[idx] == steady[idx]);
+                        if (n > 1) CHECK(down[idx] == steady[idx]);
                     }
                     const auto unheld = stripFrames([=](int f) { return f >= from && f < from + length ? n + 1 : n; },
                                                     frames, hz, 0);
-                    CHECK(unheld[from].size() == n + 1);   // the plant: the phantom lamp at the right end
+                    CHECK(unheld[static_cast<std::size_t>(from)].size() == n + 1);   // the plant: the phantom lamp at the right end
                 }
             }
         }
@@ -345,13 +346,14 @@ void aChangeThatHoldsShowsOnceWhole() {
         const auto changed = stripFrames([=](int f) { return f >= from && f < back ? n + 1 : n; }, frames, hz, 0.25);
         int moves = 0, shown = -1;
         for (int f = 1; f < frames; ++f) {
-            if (changed[f].size() != changed[f - 1].size()) ++moves;
+            const auto idx = static_cast<std::size_t>(f);
+            if (changed[idx].size() != changed[idx - 1].size()) ++moves;
             const double held = (f - from) / hz, gone = (f - back) / hz;
             const unsigned want = f >= from && held >= 0.25 - 1e-9 && (f < back || gone < 0.25 - 1e-9) ? n + 1 : n;
-            CHECK(changed[f].size() == want);
-            if (shown < 0 && changed[f].size() == n + 1) shown = f;
+            CHECK(changed[idx].size() == want);
+            if (shown < 0 && changed[idx].size() == n + 1) shown = f;
             const bool sameCycle = shown >= 0 && std::floor(f / hz / 1.5) == std::floor(shown / hz / 1.5);
-            for (unsigned i = 0; sameCycle && i < n; ++i) CHECK(changed[f][i] == steady[f][i]);
+            for (unsigned i = 0; sameCycle && i < n; ++i) CHECK(changed[idx][i] == steady[idx][i]);
         }
         CHECK(moves == 2 && shown == from + int(std::ceil(0.25 * hz - 1e-9)));
     }

@@ -38,7 +38,7 @@ std::string read(const std::string& path) {
 // The voice's render before notes (src/ui_audio.cpp up to 2026-12-01), sample for sample: one glide, struck, or for a
 // synth cue layered and swelling.
 std::vector<float> renderedBeforeNotes(const Chirp& cue) {
-    const double start = std::lround(cue.startHz), delta = double(std::lround(cue.endHz)) - start;
+    const double start = double(std::lround(cue.startHz)), delta = double(std::lround(cue.endHz)) - start;
     const double gain = double(std::lround(cue.gain * 65535)) / 65535;
     const std::uint32_t length = std::max(1u, std::uint32_t(std::lround(cue.durationMs)) * kRate / 1000);
     std::vector<float> out;

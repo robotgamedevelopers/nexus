@@ -275,7 +275,7 @@ void selectedTabTextRoundTrips() {
     CHECK(!parseSelectedTab("nexus selected tab 1\n", &saved, &error) && has(error, "no tab"));
     CHECK(!parseSelectedTab("nexus selected tab 1\nwindow\n", &saved, &error) && has(error, "window"));
     CHECK(!parseSelectedTab("nexus selected tab 1\nai \n", &saved, &error) && has(error, "no name"));
-    CHECK(!parseSelectedTab(std::string("nexus selected tab 1\nai a\0b\n", 32), &saved, &error) &&
+    CHECK(!parseSelectedTab(std::string("nexus selected tab 1\nai a\0b\n", 28), &saved, &error) &&
         has(error, "NUL"));
 }
 

@@ -45,8 +45,10 @@ struct PaSpec { int format; std::uint32_t rate; std::uint8_t channels; };
 struct PaAttr { std::uint32_t maxlength, tlength, prebuf, minreq, fragsize; };
 int pulseStream = 0, alsaPcm = 0;
 
-void* paNew(const char*, const char*, int direction, const char*, const char*, const PaSpec* spec, const void*,
-            const PaAttr* attr, int* error) {
+void* paNew(const char*, const char*, int direction, const char*, const char*, const void* rawSpec, const void*,
+            const void* rawAttr, int* error) {
+    const auto* spec = static_cast<const PaSpec*>(rawSpec);
+    const auto* attr = static_cast<const PaAttr*>(rawAttr);
     w->paDirection = direction;
     w->paFormat = spec->format;
     w->paRate = spec->rate;

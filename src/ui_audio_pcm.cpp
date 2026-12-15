@@ -20,8 +20,8 @@ constexpr int kPaSampleFloat32Le = 5;  // PA_SAMPLE_FLOAT32LE
 constexpr int kPaStreamPlayback = 1;   // PA_STREAM_PLAYBACK
 constexpr std::uint32_t kPaDefault = 0xffffffffu;  // (uint32_t) -1: the server's choice
 using PaSimpleNew = void* (*)(const char* server, const char* name, int direction, const char* device,
-                              const char* streamName, const PaSampleSpec* spec, const void* map,
-                              const PaBufferAttr* attr, int* error);
+                              const char* streamName, const void* spec, const void* map,
+                              const void* attr, int* error);
 using PaSimpleWrite = int (*)(void* stream, const void* data, std::size_t bytes, int* error);
 using PaSimpleFree = void (*)(void* stream);
 
