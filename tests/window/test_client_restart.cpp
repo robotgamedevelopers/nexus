@@ -62,6 +62,15 @@ void stateFile() {
         why.clear();
         CHECK(!parseRestartState(bad, &back, &why) && !why.empty() && back == before);
     }
+    // Out-of-float-range and non-finite coordinates must be refused cleanly without float-cast-overflow UB.
+    for (const char* bad_coord : {"1e40", "-1e40", "1e400", "nan", "inf", "-inf"}) {
+        const std::string bad_x = std::string("nexus restart 1\noverlay hidden\nwindow 0 ") + bad_coord + " 0 800 600\n";
+        const std::string bad_y = std::string("nexus restart 1\noverlay hidden\nwindow 0 0 ") + bad_coord + " 800 600\n";
+        why.clear();
+        CHECK(!parseRestartState(bad_x, &back, &why) && !why.empty() && back == before);
+        why.clear();
+        CHECK(!parseRestartState(bad_y, &back, &why) && !why.empty() && back == before);
+    }
 }
 
 void drafts() {

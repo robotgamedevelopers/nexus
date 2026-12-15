@@ -1,8 +1,11 @@
 #include "client_restart.h"
 
+#include <cctype>
 #include <charconv>
+#include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
 
 #include "tab_order.h"
 
@@ -106,7 +109,12 @@ bool parseRestartState(std::string_view text, RestartState* state, std::string* 
             char* ye = nullptr;
             x = std::strtod(xs.c_str(), &xe);
             y = std::strtod(ys.c_str(), &ye);
-            if (!number(w[1], &out.display) || *xe || *ye || xs.empty() || ys.empty() ||
+            const double max_coord = double(std::numeric_limits<float>::max());
+            if (!number(w[1], &out.display) || xs.empty() || ys.empty() ||
+                    std::isspace(static_cast<unsigned char>(xs[0])) ||
+                    std::isspace(static_cast<unsigned char>(ys[0])) || *xe || *ye ||
+                    !std::isfinite(x) || !std::isfinite(y) ||
+                    std::fabs(x) > max_coord || std::fabs(y) > max_coord ||
                     !number(w[4], &out.width) || !number(w[5], &out.height)) {
                 *error = "a malformed window line";
                 return false;

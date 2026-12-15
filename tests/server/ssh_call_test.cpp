@@ -448,6 +448,20 @@ void fleet_parse() {
         CHECK(!parseMachines(bad, machines, why));
         CHECK(contains(why, "could not be read") && machines.empty());
     }
+    // Non-finite or out-of-range numeric fields must never trigger float-cast-overflow UB in intOf().
+    for (const char* edge : {
+             R"({"items":[{"fields":{"name":"m1","cores":1e100,"runners":1e400}}]})",
+             R"({"items":[{"fields":{"name":"m1","cores":-1e40,"runners":1.5}}]})",
+             R"({"items":[{"fields":{"name":"m1","cores":2000000,"runners":3000000000}}]})",
+         }) {
+        why.clear();
+        CHECK(parseMachines(edge, machines, why));
+        CHECK_EQ(machines.size(), std::size_t(1));
+        if (machines.size() == 1) {
+            CHECK_EQ(machines[0].cores, 0);
+            CHECK_EQ(machines[0].runners, 0);
+        }
+    }
     std::vector<TailnetNode> nodes;
     CHECK(parseTailnet(kTailnet, nodes, why));
     CHECK_EQ(nodes.size(), std::size_t(4));

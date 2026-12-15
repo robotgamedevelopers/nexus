@@ -20,7 +20,10 @@
 #include <cctype>
 #include <cerrno>
 #include <chrono>
+#include <cmath>
+#include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <dirent.h>
 #include <fcntl.h>
@@ -2179,100 +2182,398 @@ namespace {
 // Minimal RFC-8259 top-level object scanner to extract `"version": <uint>` from accounts.json / ais.json without
 // pulling Prax into nexus_builds. Skips nested objects, arrays and escaped strings so inner `"version"` keys are
 // ignored.
-bool parseTopJsonVersion(const std::string& text, std::uint32_t* version) {
-    std::size_t i = 0;
-    const auto skipWs = [&] {
-        while (i < text.size() && (text[i] == ' ' || text[i] == '\t' || text[i] == '\r' || text[i] == '\n')) {
-            ++i;
+class TopJsonScanner {
+public:
+    explicit TopJsonScanner(const std::string& text) : s_(text) {}
+
+    bool parseVersion(std::uint32_t* version) {
+        if (s_.size() >= 3 && static_cast<unsigned char>(s_[0]) == 0xef &&
+            static_cast<unsigned char>(s_[1]) == 0xbb && static_cast<unsigned char>(s_[2]) == 0xbf) {
+            i_ = 3;
         }
-    };
-    const auto readString = [&](std::string* out) -> bool {
-        if (i >= text.size() || text[i] != '"') {
+        skipWs();
+        if (i_ >= s_.size() || s_[i_] != '{') {
             return false;
         }
-        ++i;
-        out->clear();
-        while (i < text.size()) {
-            const char c = text[i++];
-            if (c == '"') {
-                return true;
-            }
-            if (c == '\\') {
-                if (i >= text.size()) {
-                    return false;
-                }
-                out->push_back(text[i++]);
-            } else {
-                out->push_back(c);
-            }
-        }
-        return false;
-    };
-    skipWs();
-    if (text.size() >= 3 && static_cast<unsigned char>(text[0]) == 0xef &&
-        static_cast<unsigned char>(text[1]) == 0xbb && static_cast<unsigned char>(text[2]) == 0xbf) {
-        i = 3;
+        ++i_;
         skipWs();
-    }
-    if (i >= text.size() || text[i] != '{') {
-        return false;
-    }
-    ++i;
-    int depth = 1;
-    bool found = false;
-    while (i < text.size() && depth > 0) {
-        skipWs();
-        if (i >= text.size()) {
-            break;
+        if (i_ < s_.size() && s_[i_] == '}') {
+            ++i_;
+            skipWs();
+            return false;
         }
-        if (depth == 1 && text[i] == '"') {
+        bool found = false;
+        while (true) {
+            skipWs();
             std::string key;
             if (!readString(&key)) {
                 return false;
             }
             skipWs();
-            if (i >= text.size() || text[i] != ':') {
+            if (i_ >= s_.size() || s_[i_] != ':') {
                 return false;
             }
-            ++i;
+            ++i_;
             skipWs();
             if (key == "version") {
-                if (i >= text.size() || !std::isdigit(static_cast<unsigned char>(text[i]))) {
+                if (!readU32Literal(version)) {
                     return false;
                 }
-                std::uint64_t v = 0;
-                while (i < text.size() && std::isdigit(static_cast<unsigned char>(text[i]))) {
-                    v = v * 10 + std::uint64_t(text[i] - '0');
-                    if (v > 0xffffffffULL) {
-                        return false;
-                    }
-                    ++i;
-                }
-                *version = static_cast<std::uint32_t>(v);
                 found = true;
-                continue;
-            }
-            if (i >= text.size()) {
+            } else if (!skipValue(1)) {
                 return false;
             }
+            skipWs();
+            if (i_ >= s_.size()) {
+                return false;
+            }
+            if (s_[i_] == '}') {
+                ++i_;
+                break;
+            }
+            if (s_[i_] != ',') {
+                return false;
+            }
+            ++i_;
         }
-        const char c = text[i];
-        if (c == '"') {
-            std::string ignored;
-            if (!readString(&ignored)) {
-                return false;
-            }
-        } else if (c == '{' || c == '[') {
-            ++depth;
-            ++i;
-        } else if (c == '}' || c == ']') {
-            --depth;
-            ++i;
-        } else {
-            ++i;
+        skipWs();
+        return found && i_ == s_.size();
+    }
+
+private:
+    static constexpr int kMaxDepth = 64;
+    const std::string& s_;
+    std::size_t i_ = 0;
+
+    static bool isDigit(char c) { return c >= '0' && c <= '9'; }
+
+    void skipWs() {
+        while (i_ < s_.size() && (s_[i_] == ' ' || s_[i_] == '\t' || s_[i_] == '\r' || s_[i_] == '\n')) {
+            ++i_;
         }
     }
-    return found && depth == 0;
+
+    bool readHex4(std::uint32_t& out) {
+        if (i_ + 4 > s_.size()) {
+            return false;
+        }
+        std::uint32_t v = 0;
+        for (std::size_t k = 0; k < 4; ++k) {
+            const char ch = s_[i_++];
+            std::uint32_t d = 0;
+            if (ch >= '0' && ch <= '9') {
+                d = static_cast<std::uint32_t>(ch - '0');
+            } else if (ch >= 'a' && ch <= 'f') {
+                d = 10u + static_cast<std::uint32_t>(ch - 'a');
+            } else if (ch >= 'A' && ch <= 'F') {
+                d = 10u + static_cast<std::uint32_t>(ch - 'A');
+            } else {
+                return false;
+            }
+            v = (v << 4) | d;
+        }
+        out = v;
+        return true;
+    }
+
+    static void appendUtf8(std::string& dst, std::uint32_t cp) {
+        if (cp <= 0x7fu) {
+            dst.push_back(static_cast<char>(cp));
+        } else if (cp <= 0x7ffu) {
+            dst.push_back(static_cast<char>(0xc0u | (cp >> 6)));
+            dst.push_back(static_cast<char>(0x80u | (cp & 0x3fu)));
+        } else if (cp <= 0xffffu) {
+            dst.push_back(static_cast<char>(0xe0u | (cp >> 12)));
+            dst.push_back(static_cast<char>(0x80u | ((cp >> 6) & 0x3fu)));
+            dst.push_back(static_cast<char>(0x80u | (cp & 0x3fu)));
+        } else {
+            dst.push_back(static_cast<char>(0xf0u | (cp >> 18)));
+            dst.push_back(static_cast<char>(0x80u | ((cp >> 12) & 0x3fu)));
+            dst.push_back(static_cast<char>(0x80u | ((cp >> 6) & 0x3fu)));
+            dst.push_back(static_cast<char>(0x80u | (cp & 0x3fu)));
+        }
+    }
+
+    bool consumeUtf8Into(std::string* dst) {
+        const auto c = static_cast<unsigned char>(s_[i_ - 1]);
+        std::size_t extra = 0;
+        std::uint32_t cp = 0;
+        std::uint32_t min_cp = 0;
+        if ((c & 0xe0u) == 0xc0u) {
+            extra = 1;
+            cp = c & 0x1fu;
+            min_cp = 0x80u;
+        } else if ((c & 0xf0u) == 0xe0u) {
+            extra = 2;
+            cp = c & 0x0fu;
+            min_cp = 0x800u;
+        } else if ((c & 0xf8u) == 0xf0u) {
+            extra = 3;
+            cp = c & 0x07u;
+            min_cp = 0x10000u;
+        } else {
+            return false;
+        }
+        if (i_ + extra > s_.size()) {
+            return false;
+        }
+        if (dst != nullptr) {
+            dst->push_back(static_cast<char>(c));
+        }
+        for (std::size_t k = 0; k < extra; ++k) {
+            const auto b = static_cast<unsigned char>(s_[i_++]);
+            if ((b & 0xc0u) != 0x80u) {
+                return false;
+            }
+            cp = (cp << 6) | (b & 0x3fu);
+            if (dst != nullptr) {
+                dst->push_back(static_cast<char>(b));
+            }
+        }
+        return cp >= min_cp && cp <= 0x10ffffu && (cp < 0xd800u || cp > 0xdfffu);
+    }
+
+    bool readString(std::string* out) {
+        if (i_ >= s_.size() || s_[i_] != '"') {
+            return false;
+        }
+        ++i_;
+        if (out != nullptr) {
+            out->clear();
+        }
+        while (i_ < s_.size()) {
+            const char c = s_[i_++];
+            if (c == '"') {
+                return true;
+            }
+            if (c == '\\') {
+                if (i_ >= s_.size()) {
+                    return false;
+                }
+                const char esc = s_[i_++];
+                char decoded = 0;
+                switch (esc) {
+                case '"': decoded = '"'; break;
+                case '\\': decoded = '\\'; break;
+                case '/': decoded = '/'; break;
+                case 'b': decoded = '\b'; break;
+                case 'f': decoded = '\f'; break;
+                case 'n': decoded = '\n'; break;
+                case 'r': decoded = '\r'; break;
+                case 't': decoded = '\t'; break;
+                case 'u': {
+                    std::uint32_t cp = 0;
+                    if (!readHex4(cp)) {
+                        return false;
+                    }
+                    if (cp >= 0xd800u && cp <= 0xdbffu) {
+                        if (i_ + 2 > s_.size() || s_[i_] != '\\' || s_[i_ + 1] != 'u') {
+                            return false;
+                        }
+                        i_ += 2;
+                        std::uint32_t lo = 0;
+                        if (!readHex4(lo) || lo < 0xdc00u || lo > 0xdfffu) {
+                            return false;
+                        }
+                        cp = 0x10000u + (((cp - 0xd800u) << 10) | (lo - 0xdc00u));
+                    } else if (cp >= 0xdc00u && cp <= 0xdfffu) {
+                        return false;
+                    }
+                    if (out != nullptr) {
+                        appendUtf8(*out, cp);
+                    }
+                    continue;
+                }
+                default:
+                    return false;
+                }
+                if (out != nullptr) {
+                    out->push_back(decoded);
+                }
+            } else {
+                const auto uc = static_cast<unsigned char>(c);
+                if (uc < 0x20u) {
+                    return false;
+                }
+                if (uc < 0x80u) {
+                    if (out != nullptr) {
+                        out->push_back(c);
+                    }
+                } else if (!consumeUtf8Into(out)) {
+                    return false;
+                }
+            }
+        }
+        return false;
+    }
+
+    bool readU32Literal(std::uint32_t* out) {
+        if (i_ >= s_.size() || !isDigit(s_[i_])) {
+            return false;
+        }
+        if (s_[i_] == '0') {
+            ++i_;
+            if (i_ < s_.size() && isDigit(s_[i_])) {
+                return false;
+            }
+            *out = 0;
+            return true;
+        }
+        std::uint64_t v = 0;
+        while (i_ < s_.size() && isDigit(s_[i_])) {
+            v = v * 10 + static_cast<std::uint64_t>(s_[i_] - '0');
+            if (v > 0xffffffffULL) {
+                return false;
+            }
+            ++i_;
+        }
+        *out = static_cast<std::uint32_t>(v);
+        return true;
+    }
+
+    bool skipNumber() {
+        const std::size_t start = i_;
+        if (i_ < s_.size() && s_[i_] == '-') {
+            ++i_;
+        }
+        if (i_ >= s_.size() || !isDigit(s_[i_])) {
+            return false;
+        }
+        if (s_[i_] == '0') {
+            ++i_;
+            if (i_ < s_.size() && isDigit(s_[i_])) {
+                return false;
+            }
+        } else {
+            while (i_ < s_.size() && isDigit(s_[i_])) {
+                ++i_;
+            }
+        }
+        if (i_ < s_.size() && s_[i_] == '.') {
+            ++i_;
+            if (i_ >= s_.size() || !isDigit(s_[i_])) {
+                return false;
+            }
+            while (i_ < s_.size() && isDigit(s_[i_])) {
+                ++i_;
+            }
+        }
+        if (i_ < s_.size() && (s_[i_] == 'e' || s_[i_] == 'E')) {
+            ++i_;
+            if (i_ < s_.size() && (s_[i_] == '+' || s_[i_] == '-')) {
+                ++i_;
+            }
+            if (i_ >= s_.size() || !isDigit(s_[i_])) {
+                return false;
+            }
+            while (i_ < s_.size() && isDigit(s_[i_])) {
+                ++i_;
+            }
+        }
+        const std::string tok = s_.substr(start, i_ - start);
+        errno = 0;
+        char* endp = nullptr;
+        const double dv = std::strtod(tok.c_str(), &endp);
+        return endp == tok.c_str() + tok.size() && std::isfinite(dv);
+    }
+
+    bool skipLiteral(const char* lit, std::size_t len) {
+        if (s_.compare(i_, len, lit) != 0) {
+            return false;
+        }
+        i_ += len;
+        return true;
+    }
+
+    bool skipValue(int depth) {
+        if (depth > kMaxDepth) {
+            return false;
+        }
+        skipWs();
+        if (i_ >= s_.size()) {
+            return false;
+        }
+        const char c = s_[i_];
+        if (c == '"') {
+            return readString(nullptr);
+        }
+        if (c == '{') {
+            ++i_;
+            skipWs();
+            if (i_ < s_.size() && s_[i_] == '}') {
+                ++i_;
+                return true;
+            }
+            while (true) {
+                skipWs();
+                if (!readString(nullptr)) {
+                    return false;
+                }
+                skipWs();
+                if (i_ >= s_.size() || s_[i_] != ':') {
+                    return false;
+                }
+                ++i_;
+                if (!skipValue(depth + 1)) {
+                    return false;
+                }
+                skipWs();
+                if (i_ >= s_.size()) {
+                    return false;
+                }
+                if (s_[i_] == '}') {
+                    ++i_;
+                    return true;
+                }
+                if (s_[i_] != ',') {
+                    return false;
+                }
+                ++i_;
+            }
+        }
+        if (c == '[') {
+            ++i_;
+            skipWs();
+            if (i_ < s_.size() && s_[i_] == ']') {
+                ++i_;
+                return true;
+            }
+            while (true) {
+                if (!skipValue(depth + 1)) {
+                    return false;
+                }
+                skipWs();
+                if (i_ >= s_.size()) {
+                    return false;
+                }
+                if (s_[i_] == ']') {
+                    ++i_;
+                    return true;
+                }
+                if (s_[i_] != ',') {
+                    return false;
+                }
+                ++i_;
+            }
+        }
+        if (c == 't') {
+            return skipLiteral("true", 4);
+        }
+        if (c == 'f') {
+            return skipLiteral("false", 5);
+        }
+        if (c == 'n') {
+            return skipLiteral("null", 4);
+        }
+        if (c == '-' || isDigit(c)) {
+            return skipNumber();
+        }
+        return false;
+    }
+};
+
+bool parseTopJsonVersion(const std::string& text, std::uint32_t* version) {
+    return TopJsonScanner(text).parseVersion(version);
 }
 
 } // namespace
