@@ -475,6 +475,7 @@ std::string render_math_unicode(std::string_view latex_source) {
     };
     static constexpr Sub subs[] = {
         {"\\leftrightarrow", "↔"}, {"\\Rightarrow", "⇒"}, {"\\rightarrow", "→"}, {"\\leftarrow", "←"},
+        {"\\leq", "≤"},            {"\\geq", "≥"},         {"\\neq", "≠"},         {"\\gets", "←"},
         {"\\to", "→"},             {"\\le", "≤"},         {"\\ge", "≥"},         {"\\ne", "≠"},
         {"\\approx", "≈"},         {"\\equiv", "≡"},      {"\\times", "×"},      {"\\cdot", "·"},
         {"\\pm", "±"},             {"\\div", "÷"},        {"\\infty", "∞"},      {"\\alpha", "α"},
