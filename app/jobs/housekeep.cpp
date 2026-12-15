@@ -5,6 +5,7 @@
 #include <cerrno>
 #include <charconv>
 #include <climits>
+#include <limits>
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
@@ -380,9 +381,18 @@ bool run_git(const std::string& dir, const std::vector<std::string>& args, std::
     return !es.signaled && es.code == 0;
 }
 
+void add_stat_blocks(const struct stat& st, std::int64_t& bytes) {
+    if (st.st_blocks <= 0) return;
+    const std::uint64_t blk = static_cast<std::uint64_t>(st.st_blocks);
+    const std::uint64_t max_i64 = static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max());
+    const std::uint64_t add = blk > max_i64 / 512u ? max_i64 : blk * 512u;
+    const std::uint64_t cur = bytes > 0 ? static_cast<std::uint64_t>(bytes) : 0u;
+    bytes = static_cast<std::int64_t>(cur > max_i64 - add ? max_i64 : cur + add);
+}
+
 void sum_tree_at(int raw_fd, const struct stat& root_st, dev_t expected_dev, uid_t uid,
                  std::int64_t& newest, std::int64_t& bytes) {
-    bytes += static_cast<std::int64_t>(root_st.st_blocks) * 512;
+    add_stat_blocks(root_st, bytes);
     DIR* d = ::fdopendir(raw_fd);
     if (!d) { ::close(raw_fd); return; }
     const int d_fd = ::dirfd(d);
@@ -395,7 +405,7 @@ void sum_tree_at(int raw_fd, const struct stat& root_st, dev_t expected_dev, uid
             if (st.st_dev == expected_dev) subdirs.emplace_back(e->d_name);
         } else if (!S_ISLNK(st.st_mode)) {
             newest = std::max<std::int64_t>(newest, st.st_mtime);
-            bytes += static_cast<std::int64_t>(st.st_blocks) * 512;
+            add_stat_blocks(st, bytes);
         }
     }
     for (const std::string& sub : subdirs) {
@@ -600,6 +610,7 @@ private:
     uid_t uid_ = 0;
 
     static std::vector<std::string> sort_longest(std::vector<std::string> roots) {
+        for (std::string& r : roots) r = normalize_abs(std::move(r));
         roots.erase(std::remove_if(roots.begin(), roots.end(), [](const std::string& r) { return r.empty(); }), roots.end());
         std::sort(roots.begin(), roots.end(), [](const std::string& a, const std::string& b) { return a.size() > b.size(); });
         return roots;
@@ -703,7 +714,8 @@ bool classify_dir(const std::string& path, const HkFacts& f, const HkSettings& s
     // so a checkout containing CMakeCache.txt or CACHEDIR.TAG is never deleted as a 24 h Build/Cache dir.
     if (f.is_git) { kind_out = HkKind::Clone; return true; }
     if (name == "node_modules" && f.lock_beside) { kind_out = HkKind::NodeModules; return true; }
-    if (f.cmake_cache && !f.cmake_home.empty() && !within(path, f.cmake_home) && path != f.cmake_home) {
+    const std::string& cmp_path = f.resolved.empty() ? path : f.resolved;
+    if (f.cmake_cache && !f.cmake_home.empty() && !within(cmp_path, f.cmake_home) && cmp_path != f.cmake_home) {
         kind_out = HkKind::Build;
         return true;
     }
@@ -749,6 +761,9 @@ Status Housekeeper::run(const HkSettings& settings, const std::string& reason, s
                 if (is_kept_path(child, settings.keep)) continue;
                 const HkFacts f = fs_.facts(child, false, false);
                 if (!f.exists || f.symlink_or_escape || f.keep_mark) continue;
+                if (!f.resolved.empty() && (is_protected_root(f.resolved, settings.home) || is_kept_path(f.resolved, settings.keep))) {
+                    continue;
+                }
                 HkKind kind;
                 if (classify_dir(child, f, settings, under_temp, under_jobs, kind)) {
                     candidates.push_back({child, kind, under_temp, under_jobs});
@@ -768,9 +783,13 @@ Status Housekeeper::run(const HkSettings& settings, const std::string& reason, s
     for (const Candidate& c : candidates) {
         // Claim step re-checks facts cleanly right before any rename/delete.
         const HkFacts f = fs_.facts(c.path, true, c.kind == HkKind::Clone);
-        if (!f.exists || f.symlink_or_escape || f.keep_mark || f.busy) {
+        const bool resolved_protected = !f.resolved.empty() &&
+                                        (is_protected_root(f.resolved, settings.home) || is_kept_path(f.resolved, settings.keep));
+        if (!f.exists || f.symlink_or_escape || f.keep_mark || f.busy || resolved_protected) {
             results.push_back({c.path, c.kind, "kept",
-                               f.symlink_or_escape ? "symlink or outside root" : (f.busy ? "in use" : "changed"), f.bytes});
+                               (f.symlink_or_escape || resolved_protected) ? "symlink or outside root"
+                                                                            : (f.busy ? "in use" : "changed"),
+                               f.bytes});
             continue;
         }
         HkKind rekind;
@@ -785,7 +804,16 @@ Status Housekeeper::run(const HkSettings& settings, const std::string& reason, s
         const std::int64_t ref_time = c.kind == HkKind::Job ? f.collected_at : f.newest_mtime;
         const std::int64_t need_age = c.kind == HkKind::Clone ? settings.clone_quiet_seconds
                                       : (c.kind == HkKind::Job ? settings.job_keep_seconds : settings.quiet_seconds);
-        if (now - ref_time < need_age) {
+        bool within_quiet = false;
+        if (need_age > 0) {
+            if (now <= ref_time) {
+                within_quiet = true;
+            } else {
+                const std::uint64_t elapsed = static_cast<std::uint64_t>(now) - static_cast<std::uint64_t>(ref_time);
+                within_quiet = elapsed < static_cast<std::uint64_t>(need_age);
+            }
+        }
+        if (within_quiet) {
             results.push_back({c.path, c.kind, "kept", "within quiet time", f.bytes});
             continue;
         }
