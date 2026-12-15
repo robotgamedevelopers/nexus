@@ -1,0 +1,8 @@
+{
+  "harness": "grok",
+  "include_project_tools": true,
+  "line": "\nYour nexus tools are MCP tools of nexus_project: find with search_tool, call with use_tool (e.g. nexus_project__project_shell). Call no other tool (open_page): nexus refuses it and Grok ends that agent's turn, so tell each sub-agent. Direct sub-agents require subagent_type nexus-worker (depth 1: workers cannot spawn children); for batches of independent tasks use nexus_project__nexus_child_batch. Background sub-agents keep running after your reply ends.",
+  "must_contain": [
+    "Call no other tool (open_page): nexus refuses it and Grok ends that agent's turn, so tell each sub-agent."
+  ]
+}
