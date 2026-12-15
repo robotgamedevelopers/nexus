@@ -1,0 +1,105 @@
+{
+  "row": 7,
+  "v1": "main 01058c7a (v1.0.73); feature from #1747 (6fce5a641, v1.0.72)",
+  "images": {
+    "pixel": {"relative": "incoming/0123456789abcdef01234567/pixel.png", "mediaType": "image/png", "width": 1, "height": 1,
+              "base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVQI12P4z8AAAAMBAQAY3Y2wAAAAAElFTkSuQmCC"},
+    "pair":  {"relative": "incoming/abcdef0123456789abcdef01/pair.png", "mediaType": "image/png", "width": 2, "height": 1,
+              "base64": "iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAIAAAB7QOjdAAAAD0lEQVR4nGP4z8DA8J8BAAf/Af8Bf4mnAAAAAElFTkSuQmCC"}
+  },
+  "cases": [
+    {
+      "id": "prompt-fresh",
+      "what": "A fresh session's prompt naming a pasted PNG: turn/start input is the instructions part, the prompt text, then one MSP image part.",
+      "method": "turn/start",
+      "sessionId": "session",
+      "text": "incoming/0123456789abcdef01234567/pixel.png",
+      "instructions": "instructions",
+      "pastes": ["pixel"],
+      "expect": {
+        "sessionId": "session",
+        "commandId": "<uuid7>",
+        "displayText": "incoming/0123456789abcdef01234567/pixel.png",
+        "input": [
+          {"type": "text", "text": "instructions\n\n"},
+          {"type": "text", "text": "incoming/0123456789abcdef01234567/pixel.png"},
+          {"type": "image", "mediaType": "image/png", "base64Data": "@pixel", "width": 1, "height": 1}
+        ]
+      }
+    },
+    {
+      "id": "prompt-resumed",
+      "what": "The same prompt on a resumed session: no instructions part; the image part is the same.",
+      "method": "turn/start",
+      "sessionId": "session",
+      "text": "incoming/0123456789abcdef01234567/pixel.png",
+      "instructions": null,
+      "pastes": ["pixel"],
+      "expect": {
+        "sessionId": "session",
+        "commandId": "<uuid7>",
+        "displayText": "incoming/0123456789abcdef01234567/pixel.png",
+        "input": [
+          {"type": "text", "text": "incoming/0123456789abcdef01234567/pixel.png"},
+          {"type": "image", "mediaType": "image/png", "base64Data": "@pixel", "width": 1, "height": 1}
+        ]
+      }
+    },
+    {
+      "id": "steer-different-paste",
+      "what": "A steer naming a different paste (2x1) mid-turn: turn/steer input is built by the same muse_input as turn/start and carries that steer's own image, with the turn it steers.",
+      "method": "turn/steer",
+      "sessionId": "session",
+      "turnId": "turn",
+      "text": "compare incoming/abcdef0123456789abcdef01/pair.png",
+      "pastes": ["pair"],
+      "expect": {
+        "sessionId": "session",
+        "commandId": "<uuid7>",
+        "expectedTurnId": "turn",
+        "input": [
+          {"type": "text", "text": "compare incoming/abcdef0123456789abcdef01/pair.png"},
+          {"type": "image", "mediaType": "image/png", "base64Data": "@pair", "width": 2, "height": 1}
+        ]
+      }
+    },
+    {
+      "id": "session-serves-mcp",
+      "what": "The Muse session is opened with nexus's tools as a line-delimited MCP server (the route an MCP image result takes); initialize asks for sessionMcp.",
+      "method": "session/start",
+      "projectSocket": "/fixture/mcp",
+      "expect": {
+        "initialize.capabilities.requestedCapabilities": ["sessionMcp"],
+        "config": {"mcpServers": {"nexus": {"transport": "stdio", "command": "/usr/bin/nc",
+                                            "args": ["-U", "/fixture/mcp"], "framing": "lineDelimitedJson"}}}
+      }
+    },
+    {
+      "id": "mcp-image-through-spill-and-reconnect",
+      "what": "A session tool answers text over the answer cap plus an image: the reply keeps the image block unchanged after the capped text head (which names the spill file), and the pending reconnect notice follows the blocks as one more text part.",
+      "method": "tools/call (MCP reply, newline framed)",
+      "request": {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "nexus_ui", "arguments": {"action": "show"}}},
+      "toolResult": {"content": [{"type": "text", "text": "<65537 x 'x'>"}, {"type": "image", "mimeType": "image/png", "data": "@pixel"}], "isError": false},
+      "answerCap": 65536,
+      "spillPath": "/work/answer",
+      "unsaid": "tools reconnected",
+      "expect": {
+        "framing": "one JSON line ending in \\n",
+        "id": 4,
+        "contentLength": 3,
+        "content[0]": {"type": "text", "textContains": "/work/answer"},
+        "content[1]": {"type": "image", "mimeType": "image/png", "data": "@pixel"},
+        "content[2]": {"type": "text", "text": "tools reconnected"}
+      }
+    },
+    {
+      "id": "mcp-path-is-not-a-paste",
+      "what": "An incoming/ path in tool output stays text: the driver never turns tool output into an image part.",
+      "method": "tools/call (MCP reply)",
+      "toolResult": {"content": [{"type": "text", "text": "saved incoming/0123456789abcdef01234567/pixel.png"}], "isError": false},
+      "expect": {
+        "content": [{"type": "text", "text": "saved incoming/0123456789abcdef01234567/pixel.png"}]
+      }
+    }
+  ]
+}
