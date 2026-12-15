@@ -17,9 +17,16 @@
 #                  units, in half the CPU time at -O0 (PR #885's: 230 s to 114 s on hetzner1, 2026-12-04; server.cpp
 #                  10.0 s to 4.2 s). The optimised build (-O3, with LTO) is the nightly's linux-release, as macOS's is
 #                  (mac-debug per pull request, mac-release nightly)
-#   linux-window   linux-release with the window (NEXUS_WINDOW=ON: Prax's Wayland and fontconfig backends, never X11),
-#                  for ci.yml's linux-window job; the packages it needs come from nova-fleet runner-packages
+#   linux-window   linux-pr with the window (NEXUS_WINDOW=ON: Prax's Wayland and fontconfig backends, never X11), nexus's
+#                  own code at -O0 as linux-pr's, for ci.yml's linux-window and linux-window-program jobs (cache-warm.yml
+#                  warms it); the packages it needs come from nova-fleet runner-packages. At -O3 a header change cut
+#                  those jobs off at their 2 minutes: tests/window/test_input.cpp (16k lines, one translation unit) is
+#                  the build's last step and took 66 to 103 s alone on vision (7 of 78 linux-window jobs cut off,
+#                  2026-12-12, job 150661982856: 23 compiles, built in 99 s, test_input.cpp done 26 s after the rest)
 #   linux-asan     Debug with the sanitizers on Linux, with clang and lld, without the window, its logic and the link
+#   linux-window-release  linux-window at -O3 with ThinLTO: nexus's own code at -O3 too (NEXUS_OWN_OPTIMIZATION named
+#                  empty), Prax's libraries with ThinLTO (NEXUS_LTO, lto's default ON): nightly.yml's linux-window-release, in a build directory of its own, so the window's code is
+#                  still built and tested optimised on Linux while the per-pull-request linux-window jobs build it at -O0
 # Warnings are errors: CMakeLists.txt sets the flags.
 name: nexus-build
 description: Configure and build nexus
@@ -29,7 +36,7 @@ inputs:
     default: ""
 
   config:
-    description: mac-release, mac-debug, mac-asan, ios-device, ios-simulator, android, linux-release, linux-pr, linux-window or linux-asan
+    description: mac-release, mac-debug, mac-asan, ios-device, ios-simulator, android, linux-release, linux-pr, linux-window, linux-window-release or linux-asan
     required: true
   targets:
     description: the targets to build (empty for all, unless `selection` is given)
@@ -42,7 +49,7 @@ inputs:
     default: ""
   lto:
     description: >-
-      NEXUS_LTO for the Release configurations (mac-release, linux-release, linux-window, android), ON or OFF: whole-program optimisation
+      NEXUS_LTO for the Release configurations (mac-release, linux-release, linux-window, linux-window-release, android), ON or OFF: whole-program optimisation
       (CMakeLists.txt). ci.yml and cache-warm.yml give OFF for the pull requests' build directories; the nightly keeps
       the default.
     default: "ON"
@@ -113,6 +120,18 @@ runs:
         DIR: ${{ inputs.dir || 'build' }}
       run: |
         set -euo pipefail
+        # A build directory configured against an Xcode SDK that Xcode has since replaced cannot be generated again: its
+        # cache holds the old SDK's paths (ZLIB::ZLIB's include directory among them), and cmake stops with "Imported
+        # target ... includes non-existent path" (mini-m5, 2026-12-15: Xcode 27.3 replaced MacOSX27.2.sdk, and every
+        # macOS job that configured failed, main's too). Such a cache goes, and the directory is configured afresh.
+        if [ "$RUNNER_OS" = macOS ] && [ -f "$DIR/CMakeCache.txt" ]; then
+          gone=$({ grep -oE '/[^;:" ]*/SDKs/[A-Za-z]+[0-9.]*\.sdk' "$DIR/CMakeCache.txt" || true; } | sort -u |
+                 while read -r sdk; do [ -e "$sdk" ] || echo "$sdk"; done)
+          if [ -n "$gone" ]; then
+            echo "$DIR's cache names an SDK this Xcode no longer has ($(echo $gone)): configuring it afresh"
+            rm -rf "$DIR/CMakeCache.txt" "$DIR/CMakeFiles"
+          fi
+        fi
         generator=()
         if [ ! -f "$DIR/CMakeCache.txt" ]; then generator=(-G Ninja); fi
         launch=(-DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache)
@@ -124,11 +143,14 @@ runs:
         case "$LTO" in ON|OFF) ;; *) echo "::error::nexus-build: lto is '$LTO', not ON or OFF"; exit 1 ;; esac
         case "$TLC_UNCAPPED" in ON|OFF) ;; *) echo "::error::nexus-build: tlc-uncapped is '$TLC_UNCAPPED', not ON or OFF"; exit 1 ;; esac
         launch+=("-DNEXUS_TLC_UNCAPPED=$TLC_UNCAPPED")
+        # Every Release configuration names NEXUS_OWN_OPTIMIZATION (CMakeLists.txt), -O0 or empty for Release's own
+        # flag: it is a cache variable, so a configure that left it out kept whatever the directory's last configure gave
+        # (a branch's, say), and naming it makes each configure give the same build whatever ran before.
         case "$CONFIG" in
           mac-release)
             cmake -S . -B "$DIR" ${generator[@]+"${generator[@]}"} -DCMAKE_BUILD_TYPE=Release "${launch[@]}" \
               -DCMAKE_OBJCXX_COMPILER_LAUNCHER=ccache "-DCMAKE_EXE_LINKER_FLAGS=-Wl,-cache_path_lto,$NEXUS_CACHES/lto" \
-              -DNEXUS_E2E_TAILNET= "-DNEXUS_LTO=$LTO" ;;
+              -DNEXUS_E2E_TAILNET= "-DNEXUS_LTO=$LTO" -DNEXUS_OWN_OPTIMIZATION= ;;
           mac-debug)
             cmake -S . -B "$DIR" ${generator[@]+"${generator[@]}"} -DCMAKE_BUILD_TYPE=Debug "${launch[@]}" \
               -DCMAKE_OBJCXX_COMPILER_LAUNCHER=ccache -DNEXUS_E2E_TAILNET= \
@@ -150,9 +172,10 @@ runs:
             fi
             cmake -S . -B "$DIR" ${generator[@]+"${generator[@]}"} -DCMAKE_BUILD_TYPE=Release \
               "-DCMAKE_TOOLCHAIN_FILE=$NEXUS_ANDROID_NDK/build/cmake/android.toolchain.cmake" \
-              -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-33 "${launch[@]}" "-DNEXUS_LTO=$LTO" ;;
+              -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-33 "${launch[@]}" "-DNEXUS_LTO=$LTO" -DNEXUS_OWN_OPTIMIZATION= ;;
           linux-release)
             CC=clang CXX=clang++ cmake -S . -B "$DIR" ${generator[@]+"${generator[@]}"} -DCMAKE_BUILD_TYPE=Release "${linux_server[@]}" "${launch[@]}" \
+              -DNEXUS_OWN_OPTIMIZATION= \
               -DCMAKE_LINKER_TYPE=LLD "-DCMAKE_EXE_LINKER_FLAGS=-Wl,--thinlto-cache-dir=$NEXUS_CACHES/lto" "-DNEXUS_LTO=$LTO" ;;
           linux-pr)
             CC=clang CXX=clang++ cmake -S . -B "$DIR" ${generator[@]+"${generator[@]}"} -DCMAKE_BUILD_TYPE=Release "${linux_server[@]}" "${launch[@]}" \
@@ -160,10 +183,15 @@ runs:
               -DCMAKE_LINKER_TYPE=LLD "-DCMAKE_EXE_LINKER_FLAGS=-Wl,--thinlto-cache-dir=$NEXUS_CACHES/lto" "-DNEXUS_LTO=$LTO" ;;
           linux-window)
             CC=clang CXX=clang++ cmake -S . -B "$DIR" ${generator[@]+"${generator[@]}"} -DCMAKE_BUILD_TYPE=Release "${linux_window[@]}" "${launch[@]}" \
+              -DNEXUS_OWN_OPTIMIZATION=-O0 \
               -DCMAKE_LINKER_TYPE=LLD "-DCMAKE_EXE_LINKER_FLAGS=-Wl,--thinlto-cache-dir=$NEXUS_CACHES/lto" "-DNEXUS_LTO=$LTO" ;;
           linux-asan)
             CC=clang CXX=clang++ cmake -S . -B "$DIR" ${generator[@]+"${generator[@]}"} -DCMAKE_BUILD_TYPE=Debug "${off[@]}" "${launch[@]}" \
               -DCMAKE_LINKER_TYPE=LLD "${asan[@]}" ;;
+          linux-window-release)
+            CC=clang CXX=clang++ cmake -S . -B "$DIR" ${generator[@]+"${generator[@]}"} -DCMAKE_BUILD_TYPE=Release "${linux_window[@]}" "${launch[@]}" \
+              -DNEXUS_OWN_OPTIMIZATION= \
+              -DCMAKE_LINKER_TYPE=LLD "-DCMAKE_EXE_LINKER_FLAGS=-Wl,--thinlto-cache-dir=$NEXUS_CACHES/lto" "-DNEXUS_LTO=$LTO" ;;
           *) echo "::error::nexus-build: unknown config '$CONFIG'"; exit 1 ;;
         esac
     - name: Build

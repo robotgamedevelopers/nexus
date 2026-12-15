@@ -262,10 +262,16 @@ add_executable(signin_test signin_test.cpp)
 target_link_libraries(signin_test PRIVATE nexus_durable)
 target_compile_options(signin_test PRIVATE ${warnings})
 target_include_directories(signin_test PRIVATE ${CMAKE_SOURCE_DIR}/tests)
-foreach(group urls desk opener gate scanner codecs hub hub_switch hub_late hub_check_login hub_older hub_notice_once hub_own_email hub_restart_no_card hub_select_no_card leak leak_scan paste)
+foreach(group urls desk opener gate scanner codecs hub hub_switch hub_late hub_check_login hub_older hub_notice_once hub_own_email hub_restart_no_card hub_select_no_card leak leak_scan paste window_later)
     add_test(NAME signin_unit_${group} COMMAND signin_test ${group})
     set_tests_properties(signin_unit_${group} PROPERTIES LABELS unit TIMEOUT 30)
 endforeach()
+foreach(provider claude antigravity)
+    tlc_test(tlc_window_later_${provider} WindowLaterTrace WindowLaterTrace.cfg pass
+             SIMPLEWALK signin_test DATA WindowLaterTraceData SEED ${provider} STEPS 6)
+endforeach()
+tlc_test(tlc_window_later_early WindowLaterTrace WindowLaterTrace.cfg invariant PROPERTY WaitForClaim
+         SIMPLEWALK signin_test DATA WindowLaterTraceData SEED claude STEPS 6 FAULTY early)
 
 # Sign-in's processes for real, functional: the runner starting a FAKE `claude` (fake_claude.cpp: a made-up URL, a
 # listener on loopback, a made-up token) under a pty, the helper, the window's gate on loopback, the replay; the test
@@ -430,10 +436,11 @@ endif()
 # Every guard, successor on the remaining fields, fair action and Settles observation is independent of those logs.
 # The _rest shard checks safety with full histories, including NoSendOnOldAccount and ResumesItsAccount. Other
 # instances retain full output in both halves (for example AI checks AbsentRunsNothing, which reads stops).
-# Since 2026-12-01 every part of these five runs nightly (NIGHTLY: model-large, no time limit): the _rest parts
-# took 5 to 11 s at their quickest on a pull request's runners and up to 33 s on a busy one, and the per-commit model
-# jobs are sized for the busiest runner (.github/model-shards.txt). The walks against Supervisor.tla stay per commit.
+# The split checks run in the nightly's model-large job. Keep the plain safety check's heap independent of
+# host RAM. On two workers, 512 MiB checked the same 97,575 states as 7 GiB at a fifth of the peak RSS.
+# Leave the temporal checks and wider instances their own heap sizes.
 tlc_test(tlc_supervisor MCSupervisor MCSupervisor.cfg pass WORKERS 8 NIGHTLY SPLIT Settles=SettlesOdd+SettlesEven)
+set_property(TEST tlc_supervisor_rest APPEND PROPERTY ENVIRONMENT_MODIFICATION "JAVA_TOOL_OPTIONS=string_append: -Xmx512m")
 tlc_test(tlc_supervisor_switch MCSupervisor MCSupervisorSwitch.cfg pass WORKERS 4 NIGHTLY
     SPLIT Settles=SettlesOdd+SettlesEven TEMPORALCFG SupervisorSettles.cfg)
 tlc_test(tlc_supervisor_place MCSupervisor MCSupervisorPlace.cfg pass WORKERS 8 NIGHTLY
@@ -1293,6 +1300,8 @@ foreach(group format lines whole)
     add_test(NAME log_stamp_unit_${group} COMMAND log_stamp_test ${group})
     set_tests_properties(log_stamp_unit_${group} PROPERTIES LABELS unit TIMEOUT 30)
 endforeach()
+add_test(NAME log_stamp_functional_inherited COMMAND log_stamp_test inherited)
+set_tests_properties(log_stamp_functional_inherited PROPERTIES LABELS functional TIMEOUT 30)
 
 if(NOT WIN32)
     add_executable(supervision_functional supervision_functional.cpp)
@@ -1618,6 +1627,12 @@ foreach(group decisions target check descriptors file)
     add_test(NAME swap_unit_${group} COMMAND swap_test ${group})
     set_tests_properties(swap_unit_${group} PROPERTIES LABELS unit TIMEOUT 30)
 endforeach()
+
+if(Python3_Interpreter_FOUND)
+    add_test(NAME swap_unit_control_wiring COMMAND ${Python3_EXECUTABLE} -I
+             ${CMAKE_CURRENT_SOURCE_DIR}/swap_control_wiring.py ${PROJECT_SOURCE_DIR}/src/server)
+    set_tests_properties(swap_unit_control_wiring PROPERTIES LABELS unit TIMEOUT 30)
+endif()
 
 # The swap point (models/SwapPoint.tla): an exec never drops what the server holds and the record does not carry (a
 # pasted value held for its file, a sign-in being cancelled, a config push), and never overrides a stop taken in its
@@ -2015,6 +2030,11 @@ set(notes_unit_dir "${CMAKE_CURRENT_BINARY_DIR}/unit_notes")
 file(MAKE_DIRECTORY "${notes_unit_dir}")
 add_test(NAME server_unit_notes COMMAND notes_test WORKING_DIRECTORY "${notes_unit_dir}")
 set_tests_properties(server_unit_notes PROPERTIES LABELS unit TIMEOUT 30)
+if(UNIX AND NOT CMAKE_CROSSCOMPILING AND Python3_Interpreter_FOUND AND Python3_VERSION VERSION_GREATER_EQUAL 3.11)
+    add_test(NAME server_functional_throttle_roundtrip COMMAND ${Python3_EXECUTABLE} -I
+        ${CMAKE_CURRENT_SOURCE_DIR}/throttle_roundtrip.py $<TARGET_FILE:notes_test>)
+    set_tests_properties(server_functional_throttle_roundtrip PROPERTIES LABELS functional TIMEOUT 60)
+endif()
 # The same with real processes, on Linux (setsid): a driver's two background jobs in sessions of their own, one
 # ignoring SIGTERM, orphaned when the driver quits, ended by the server's stop.
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")

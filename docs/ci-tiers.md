@@ -107,6 +107,7 @@ By hand only while parked (below): `windows` (Windows), `ios.yml`'s `ios-device`
 
 Nightly (`nightly.yml`), with `-L '^tier_nightly$'`:
 
+- `mock-first-run` runs the [Mock provider first run](mock.md#nightly-first-run) with a fresh home and saves the two offscreen screenshots on Linux and macOS. Windows is parked.
 - `macos-debug`, `linux-nightly` and `windows-nightly`: the same configurations. They leave out the model checks, the Claude driver's conformance and the tests that time the real clock, which have their own jobs:
   - the `model*` jobs: `model`, every shard of `.github/model-shards.txt` (label `model`) with no time limit; `model-large`, the largest instances (label `model_nightly`); `model-window`, the tab-label and account-picker traces, whose walks need the window's logic, on macOS; `core-models-v2`, nexus 2 core's checks (core/models), checked out from the v2 branch, since a schedule fires only from main;
   - `claude-driver-macos` and `claude-driver-linux`;
@@ -114,6 +115,7 @@ Nightly (`nightly.yml`), with `-L '^tier_nightly$'`:
   - `watch-speech`: the watch's speech test, on the fleet Mac.
   - `agents-soak`: the agents soak (label `soak`, tests/link/agents_soak.cpp), 45 minutes of five AIs on the real server
     checked against the state cursor's rules, and its reversed witness, on Linux.
+- `linux-window-release`: the Linux window (Wayland) at -O3 with ThinLTO (nexus's own code at -O3, Prax's libraries with ThinLTO), in a build directory of its own: every tier_pr and tier_nightly test registered under tests/window but the frame budget's two real-clock tests (`frame-budget`'s). ci.yml's `linux-window` and `linux-window-program` build that code at -O0 to fit their 2 minutes, so this keeps it built and tested optimised on Linux.
 - `linux-from-source`: the Linux path of docs/setup.md as a newcomer follows it, in a fresh `ubuntu:24.04` container (rootless podman on the runner), nothing cached: the page's own step 1 and 2 commands, read out of the page, then setup and `SERVING` (`.github/from-source-linux.sh`). nexus is never shipped built, so the page is the install, and this job fails when the page does.
 - `windows-from-source`: the window's build of docs/windows.md as a newcomer runs it, on captain's Windows side: a fresh clone of the commit into a new directory, nothing cached, the page's configure (`-A x64`) and build (`--config Release`, LTO on) and its unit tests (`ctest -C Release -L unit`). Nightly only: Windows per pull request stays parked (below).
 - The nightly also runs configurations a pull request does not build: the Release build with LTO, the sanitizers, WSL2, the token walls, and the Tailscale shim's functional tests and Windows build.

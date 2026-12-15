@@ -85,6 +85,11 @@ if(NEXUS_SERVER_PARTS)
     target_link_libraries(glide_walk PRIVATE nexus_scroll)
     target_compile_options(glide_walk PRIVATE ${warnings})
 
+    add_executable(finger_scroll_walk finger_scroll_walk.cpp)
+    target_link_libraries(finger_scroll_walk PRIVATE nexus_scroll)
+    target_compile_options(finger_scroll_walk PRIVATE ${warnings})
+    add_dependencies(model_checks finger_scroll_walk)
+
     # Android's finger pan (src/touch_pan.h), for TouchPanTrace.tla.
     add_executable(touch_pan_walk touch_pan_walk.cpp)
     target_link_libraries(touch_pan_walk PRIVATE nexus_touch_pan)
@@ -169,6 +174,12 @@ if(NEXUS_SERVER_PARTS)
     target_compile_options(wsl_foreground_walk PRIVATE ${warnings})
     add_dependencies(model_checks wsl_foreground_walk)
 
+    # Where the device's ssh key is kept (src/link/device_key_store.h), for DeviceKeyMigrationTrace.tla.
+    add_executable(device_key_walk device_key_walk.cpp)
+    target_link_libraries(device_key_walk PRIVATE nexus_device_key)
+    target_compile_options(device_key_walk PRIVATE ${warnings})
+    add_dependencies(model_checks device_key_walk)
+
     # The image menu's gesture (src/image_copy.h; issue #1098), for ImageMenuTrace.tla.
     add_executable(image_menu_walk image_menu_walk.cpp)
     target_link_libraries(image_menu_walk PRIVATE nexus_reply_images)
@@ -248,6 +259,8 @@ add_test(NAME client_lock_unit COMMAND client_lock_test)
 set_tests_properties(client_lock_unit PROPERTIES LABELS unit TIMEOUT 30)
 add_test(NAME attachments_unit COMMAND attachments_test)
 set_tests_properties(attachments_unit PROPERTIES LABELS unit TIMEOUT 30)
+add_test(NAME client_signing_unit COMMAND "${CMAKE_COMMAND}" -P "${CMAKE_CURRENT_SOURCE_DIR}/client_signing.cmake")
+set_tests_properties(client_signing_unit PROPERTIES LABELS unit TIMEOUT 30)
 add_test(NAME reload_attempts_unit COMMAND reload_attempts_test)
 set_tests_properties(reload_attempts_unit PROPERTIES LABELS unit TIMEOUT 30)
 add_test(NAME prompt_quotes_unit COMMAND prompt_quotes_test)
@@ -805,6 +818,26 @@ foreach(fault untaken busy)
     tlc_test(tlc_ui_audio_trace_faulty_${fault}_rejected UiAudioTrace UiAudioTrace.cfg deadlock
              SIMPLEWALK ui_audio_walk DATA UiAudioTraceData SEED 1 STEPS 600 FAULTY ${fault})
 endforeach()
+# The phone list's velocity ring. Explore small capacities and replay the production capacity.
+foreach(cap 3 4)
+    tlc_test(tlc_finger_scroll_cap_${cap} FingerScroll FingerScroll${cap}.cfg pass)
+    tlc_test(tlc_finger_scroll_slot_${cap}_rejected FingerScroll witnesses/WFingerScrollSlot${cap}.cfg
+             invariant PROPERTY Layout)
+    tlc_test(tlc_finger_scroll_clamp_${cap}_rejected FingerScroll witnesses/WFingerScrollClamp${cap}.cfg
+             invariant PROPERTY Layout)
+endforeach()
+tlc_test(tlc_finger_scroll_catch_rejected FingerScroll witnesses/WFingerScrollCatch.cfg
+         invariant PROPERTY NoCaughtTap)
+foreach(seed 1 2 3)
+    tlc_test(tlc_finger_scroll_trace_seed_${seed} FingerScrollTrace FingerScrollTrace.cfg pass
+             SIMPLEWALK finger_scroll_walk DATA FingerScrollTraceData SEED ${seed} STEPS 240)
+endforeach()
+foreach(fault slot clamp catch)
+    tlc_test(tlc_finger_scroll_trace_${fault}_rejected FingerScrollTrace FingerScrollTrace.cfg
+             invariant PROPERTY TraceMatches SIMPLEWALK finger_scroll_walk
+             DATA FingerScrollTraceData SEED 1 STEPS 240 FAULTY ${fault})
+endforeach()
+
 # The board's scroller (src/scroll_glide.h): Glide.tla on its small instance, every property.
 tlc_test(tlc_glide_spec MCGlide MCGlide.cfg pass NIGHTLY)
 # Its reversed witnesses.
@@ -995,6 +1028,11 @@ foreach(fault stale draw idle)
              PROPERTY TraceMatches IOSLOCKWALK SEED 1 STEPS 1000 FAULTY ${fault})
 endforeach()
 
+tlc_test(tlc_upload_order_queue_after_stop UploadOrder witnesses/WUploadQueueAfterStop.cfg invariant PROPERTY NoLateSend)
+tlc_test(tlc_upload_order_spec UploadOrder UploadOrder.cfg pass)
+tlc_test(tlc_upload_order_after_stop UploadOrder witnesses/WUploadAfterStop.cfg invariant PROPERTY NoLateSend)
+tlc_test(tlc_upload_order_goal_first UploadOrder witnesses/WGoalBeforeUpload.cfg invariant PROPERTY InOrder)
+
 # The prompt's pending attachments (PromptAttachments.tla, src/attachments.h): the whole state space, a reversed witness
 # per property (a send that takes a loading attachment, one that drops it instead of carrying it over, a load that
 # stages while locked, an upload put back out of paste order, a budget checked only as loads end), code traces, and
@@ -1137,6 +1175,23 @@ foreach(seed 1 2 3)
 endforeach()
 tlc_test(tlc_wsl_foreground_trace_faulty_keep_rejected WslForegroundTrace WslForegroundTrace.cfg deadlock
          SIMPLEWALK wsl_foreground_walk DATA WslForegroundTraceData SEED 1 STEPS 600 FAULTY keep)
+
+# Where the device's ssh key is kept (src/link/device_key_store.h, DeviceKeyMigration.tla): the spec from a fresh
+# install and from an older build's key file, with the app ending, the Keychain locking, an add lost and a file that
+# will not go; a witness per safety property it guards (a locked Keychain taken for an empty one makes a key over the
+# one kept; a file removed without reading the Keychain's copy back loses the key); code traces of the real
+# keepDeviceKey; and a walk whose Keychain answers "no item" when locked rejected (a deadlock).
+tlc_test(tlc_device_key_spec DeviceKeyMigration DeviceKeyMigration.cfg pass)
+tlc_test(tlc_device_key_witness_regenerates DeviceKeyMigration witnesses/WDeviceKeyRegenerates.cfg invariant
+         PROPERTY NeverMakeOverKey)
+tlc_test(tlc_device_key_witness_removes_unverified DeviceKeyMigration witnesses/WDeviceKeyRemovesUnverified.cfg
+         invariant PROPERTY KeyKept)
+foreach(seed 1 2 3 4 5 6)
+    tlc_test(tlc_device_key_trace_seed_${seed} DeviceKeyMigrationTrace DeviceKeyMigrationTrace.cfg pass
+             SIMPLEWALK device_key_walk DATA DeviceKeyMigrationTraceData SEED ${seed} STEPS 150)
+endforeach()
+tlc_test(tlc_device_key_trace_faulty_regenerate_rejected DeviceKeyMigrationTrace DeviceKeyMigrationTrace.cfg deadlock
+         SIMPLEWALK device_key_walk DATA DeviceKeyMigrationTraceData SEED 1 STEPS 150 FAULTY regenerate)
 
 # The secret dialog (docs/secrets.md): Secrets.tla on its small instances (MCSecretsBad: a paste not of a token's
 # shape and a failing disk), every property, and a witness per
@@ -1348,7 +1403,7 @@ tlc_test(tlc_window_account_picker_focus AccountPicker AccountPickerFocus.cfg pa
 # window-login-full shard), and a reversed witness per rule: the window before 2026-12-01 twice (a
 # reopened sign-in that outlived its flow and switched later; a cut switch waited for), a settle that switches over
 # one in flight, a menu pick that does not check sign-in, a lost link that keeps the sign-in, a card whose signed-in
-# row sent nothing (the window before 2026-12-04). Bound to FrameHost by
+# row sent nothing (the window before 2026-12-04), and a deliberate pick left pending after a refusal. Bound to FrameHost by
 # tests/window/window_login_walk.cpp (macOS: the nightly's model-window).
 # What a press shows ahead of the server (models/PressedLook.tla, src/frame_host.cpp cursorShown, settlePressed, submit):
 # grey only from the server's idle, a pressed send never grey and gone once the server holds it, a pressed goal cleared
@@ -1369,7 +1424,8 @@ endforeach()
 tlc_test(tlc_window_login_spec WindowLogin WindowLogin.cfg pass WORKERS 4)
 tlc_test(tlc_window_login_spec_full WindowLogin WindowLoginFull.cfg pass WORKERS 8 SHARD)
 foreach(row "reopen;Reopen;FlowLive" "stuck_cut;StuckCut;SelectionSettles" "double;Double;OneSwitchInFlight"
-            "blind;Blind;SwitchOnTruth" "keep;Keep;LostHoldsNothing" "card_login;CardLogin;ChoiceSwitches")
+            "blind;Blind;SwitchOnTruth" "keep;Keep;LostHoldsNothing" "card_login;CardLogin;ChoiceSwitches"
+            "ignore;Ignore;PickSettles")
     list(GET row 0 name)
     list(GET row 1 cfg)
     list(GET row 2 property)
@@ -1414,12 +1470,12 @@ tlc_test(tlc_login_switch_logout_keeps_driver_rejected LoginSwitch witnesses/WLo
          PROPERTY DriverOnSignedIn)
 # Bound to the code: the hub's walks (login_switch_walk: claims of signed-in and unsigned accounts from both sessions,
 # sign-ins that succeed and fail, drivers started and retired, /logout), each a behaviour of the spec; the move-first
-# picker, and a sign-out that leaves the driver, rejected.
+# picker, a sign-out that leaves the driver, and a refused browser login left on disk are rejected.
 foreach(seed 1 2 3)
     tlc_test(tlc_login_switch_trace_seed_${seed} LoginSwitchTrace LoginSwitchTrace.cfg pass
              SIMPLEWALK login_switch_walk DATA LoginSwitchTraceData SEED ${seed} STEPS 600)
 endforeach()
-foreach(fault move-first keep-driver)
+foreach(fault move-first keep-driver keep-refused)
     string(REPLACE "-" "_" name "${fault}")
     tlc_test(tlc_login_switch_trace_faulty_${name}_rejected LoginSwitchTrace LoginSwitchTrace.cfg deadlock
              SIMPLEWALK login_switch_walk DATA LoginSwitchTraceData SEED 1 STEPS 600 FAULTY ${fault})
@@ -1552,6 +1608,13 @@ tlc_test(tlc_process_wall MCProcessWall MCProcessWall.cfg pass)
 tlc_test(tlc_process_wall_witness_home MCProcessWall witnesses/WProcessWallHome.cfg invariant PROPERTY NoPrivateReached)
 tlc_test(tlc_process_wall_witness_whole_system MCProcessWall witnesses/WProcessWallWholeSystem.cfg invariant PROPERTY NoPrivateReached)
 tlc_test(tlc_process_wall_witness_above MCProcessWall witnesses/WProcessWallAbove.cfg invariant PROPERTY NoWalkAbove)
+# An AI's configured directories (ConfiguredDirs.tla): granted only while each is its own real path, off the floor and
+# inside no AI's writes (the one list: the server's and the registry's); checked by name (the old rule), by its real path
+# alone, or against the registry's writers alone, a link swapped in is what is granted.
+tlc_test(tlc_configured_dirs MCConfiguredDirs MCConfiguredDirs.cfg pass)
+tlc_test(tlc_configured_dirs_witness_by_name MCConfiguredDirs witnesses/WConfiguredDirsByName.cfg invariant PROPERTY GrantedIsItsName)
+tlc_test(tlc_configured_dirs_witness_real_only MCConfiguredDirs witnesses/WConfiguredDirsRealOnly.cfg invariant PROPERTY GrantedIsItsName)
+tlc_test(tlc_configured_dirs_witness_two_lists MCConfiguredDirs witnesses/WConfiguredDirsTwoLists.cfg invariant PROPERTY GrantedIsItsName)
 # A check that reaches the provider (Muse: a real session) runs once per event that could change its answer, never on
 # the clock (ContactsOnEvents), and its reversed witness: every recheck reaches it, as the code before 2026-11-30.
 tlc_test(tlc_ai_readiness_provider MCAIReadiness MCAIReadinessProvider.cfg pass NODEADLOCK NIGHTLY)
@@ -1723,6 +1786,20 @@ if(NEXUS_SERVER_PARTS)
     # A server that ignores NEXUS_HOUSEKEEPING=off starts a timer or pressure run the spec has no step for.
     tlc_test(tlc_housekeeping_trace_faulty_unscheduled HousekeepingTrace HousekeepingTrace.cfg deadlock
              SIMPLEWALK housekeeping_walk DATA HousekeepingTraceData SEED 1 STEPS 1500 FAULTY unscheduled)
+    add_executable(terminal_pointer_walk terminal_pointer_walk.cpp)
+    target_include_directories(terminal_pointer_walk PRIVATE ${PROJECT_SOURCE_DIR}/src)
+    target_compile_options(terminal_pointer_walk PRIVATE ${warnings})
+    add_dependencies(model_checks terminal_pointer_walk)
+    tlc_test(tlc_terminals_pointer_spec TerminalPointer TerminalPointer.cfg pass)
+    tlc_test(tlc_terminals_pointer_orphan TerminalPointerTrace TerminalPointerTrace.cfg invariant
+             PROPERTY TraceMatches SIMPLEWALK terminal_pointer_walk DATA TerminalPointerTraceData SEED 1
+             STEPS 200 FAULTY orphan)
+    tlc_test(tlc_terminals_pointer_trace TerminalPointerTrace TerminalPointerTrace.cfg pass
+             SIMPLEWALK terminal_pointer_walk DATA TerminalPointerTraceData SEED 1 STEPS 200)
+    tlc_test(tlc_terminals_pointer_faulty TerminalPointerTrace TerminalPointerTrace.cfg invariant
+             PROPERTY TraceMatches SIMPLEWALK terminal_pointer_walk DATA TerminalPointerTraceData SEED 1
+             STEPS 200 FAULTY shift)
+
     # The server terminals' walk (src/server/terminal_book.h, sync::Applier, sync::terminalFate), for
     # ServerTerminalsTrace.tla.
     add_executable(terminals_walk terminals_walk.cpp)

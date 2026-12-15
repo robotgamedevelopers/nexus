@@ -649,7 +649,6 @@ void beginFrame(void* context, PrStudioWindow* window, const PrAppFrame* f) {
     // take the column's whole width (View::fullWidthMessages).
     a.view.idiom = idiomForWindow(f->extent.x, f->extent.y);
     a.view.touchScreen = true;  // the double-tap account menu under the tab, not the pointer's session menu
-    a.view.fullWidthMessages = a.view.windowApp.surface.flags.mobile_full_width_replies;
     a.view.dialogsAtTop = a.view.windowApp.surface.flags.mobile_top_dialogs;
     a.view.tapEndsEditing = a.view.windowApp.surface.flags.mobile_tap_ends_editing;
     a.host.beginFrame(prStudioWindowKit(window), a.fonts, f->time, f->display);
@@ -681,7 +680,7 @@ void watchPromptTap(App& a, PrStudioWindow* window, const PrAppEvent& e) {
             }
         }
     }
-    if (a.promptTap.event(e, inPrompt)) promptTapped();
+    if (a.promptTap.event(e, inPrompt, a.view.windowApp.surface.scroll.touch_slop)) promptTapped();
 }
 
 // An event for the window, as Prax's Studio window gives it: to nexus, and what nexus does not take to the window's ui.
@@ -698,6 +697,8 @@ void take(App& a, PrStudioWindow* window, const PrAppEvent& e) {
 bool event(void* context, PrStudioWindow* window, const PrAppEvent* e) {
     auto& a = appOf(context);
     a.panned.clear();
+    if (e->kind == PrAppEventKind_PointerDown && !a.pan.holding())
+        a.pan.tuning = a.view.windowApp.surface.scroll;
     a.pan.event(*e, a.view.touchPans(), a.panned);
     if (a.panned.size() == 1 && a.panned[0].kind == e->kind) {
         if (e->kind == PrAppEventKind_KeyDown || e->kind == PrAppEventKind_Text || e->kind == PrAppEventKind_PointerDown)

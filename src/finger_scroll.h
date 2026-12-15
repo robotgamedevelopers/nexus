@@ -28,13 +28,13 @@
 namespace nexus {
 
 // A press that moves less than this is a tap (UIKit's touch slop is some 10 pt).
-constexpr double kSlopPixels = 10;
+constexpr double kSlopPixels = UiScroll{}.touch_slop;
 // UIScrollView's normal deceleration rate: the speed kept each millisecond.
 constexpr double kFlingDecayPerMs = 0.998;
 // Slower than this at release does not fling; slower than this in a fling is at rest (px/s).
-constexpr double kFlingMinSpeed = 50;
+constexpr double kFlingMinSpeed = UiScroll{}.fling_min_speed;
 // The finger's speed at release is measured over its last moves within this window (s).
-constexpr double kVelocityWindow = 0.1;
+constexpr double kVelocityWindow = UiScroll{}.velocity_window_seconds;
 
 enum class FingerPhase { Rest, Track, Drag, Fling, Spring };
 
@@ -67,6 +67,7 @@ public:
     bool dragging() const { return phase_ == FingerPhase::Drag; }
 
 private:
+    friend struct FingerScrollWalk;  // records the physical velocity ring for models/FingerScrollTrace.tla
     double raw(double y) const;     // the offset the finger asks for, before the rubber band
     double banded(double r) const;  // the offset drawn for a raw offset
     void release(double v, double t);
