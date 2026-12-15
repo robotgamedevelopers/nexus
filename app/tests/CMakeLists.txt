@@ -56,6 +56,19 @@ target_include_directories(app_broker_test PRIVATE ${PROJECT_SOURCE_DIR}/../core
 target_compile_options(app_broker_test PRIVATE ${test_warnings})
 add_test(NAME app_broker_test COMMAND app_broker_test)
 
+# nexus_ui, ported from v1 (app/broker/ui_tool.h); with the Starlark host built, end to end on game/views/theme.star.
+add_executable(app_ui_tool_test ui_tool_test.cpp)
+target_compile_definitions(app_ui_tool_test PRIVATE ${test_definitions})
+target_link_libraries(app_ui_tool_test PRIVATE nexus_app_broker)
+target_compile_options(app_ui_tool_test PRIVATE ${test_warnings})
+if(TARGET nexus_app_starlark)
+    target_link_libraries(app_ui_tool_test PRIVATE nexus_app_starlark)
+    target_compile_definitions(app_ui_tool_test PRIVATE NEXUS_UI_TOOL_STARLARK=1
+        NEXUS_UI_THEME_STAR="${PROJECT_SOURCE_DIR}/../game/views/theme.star")
+endif()
+add_test(NAME app_ui_tool_test COMMAND app_ui_tool_test)
+set_tests_properties(app_ui_tool_test PROPERTIES LABELS "unit" TIMEOUT 60)
+
 add_test(NAME app_host_check_only
     COMMAND $<TARGET_FILE:nexus_app_host> server --check-only --module $<TARGET_FILE:nexus_application>)
 add_test(NAME app_host_check_bad_major

@@ -1501,7 +1501,8 @@ PolicyDecision DefaultPolicyEvaluator::evaluate(const PolicyQuery& query) const 
         return dec;
     }
 
-    if (query.tool == "nexus_health" || query.tool == "nexus_version" || query.tool == "nexus_own") {
+    if (query.tool == "nexus_health" || query.tool == "nexus_version" || query.tool == "nexus_own" ||
+        query.tool == "nexus_ui") {
         dec.capability = query.tool.substr(6) + (query.action.empty() ? "" : "." + query.action);
         dec.allowed = true;
     } else if (query.tool == "nexus_secrets") {

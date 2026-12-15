@@ -2,6 +2,7 @@
 #pragma once
 
 #include <deque>
+#include <functional>
 #include <map>
 #include <mutex>
 #include <set>
@@ -15,6 +16,7 @@
 #include "app/broker/ssh_github.h"
 #include "app/broker/status_tools.h"
 #include "app/broker/traits.h"
+#include "app/broker/ui_tool.h"
 #include "core/platform/platform.h"
 
 namespace nexus::app::broker {
@@ -37,6 +39,10 @@ struct BrokerConfig {
     VaultPromptHost* vault_prompt_host = nullptr;
     VaultSecretStore* vault_store = nullptr;
     SessionManagerHost* session_host = nullptr;
+    // nexus_ui: the person's customization layer of the window on this machine; null when this program has no window.
+    UiLayerHost* ui_layer_host = nullptr;
+    // UTC wall time for nexus_ui's log (2026-12-05T12:00:00Z); utc_now_iso8601 when unset.
+    std::function<std::string()> utc_now;
     ClockMsFn clock_ms;
     std::vector<std::string> inherited_env;
     std::string broker_hmac_key;
