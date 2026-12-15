@@ -10,6 +10,11 @@
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <atomic>
+#include <chrono>
+#if defined(_WIN32)
+#include <process.h>
+#endif
 #include <map>
 #include <optional>
 #include <set>
@@ -316,6 +321,29 @@ struct TraceRecorder : public WallObserver {
 
 }  // namespace
 
+
+namespace {
+std::string unique_test_suffix() {
+#if defined(_WIN32)
+    const auto pid = static_cast<unsigned long>(::_getpid());
+#else
+    const auto pid = static_cast<unsigned long>(::getpid());
+#endif
+    static std::atomic<unsigned long long> seq{0};
+    const auto tick = static_cast<unsigned long long>(
+        std::chrono::steady_clock::now().time_since_epoch().count());
+    return "-" + std::to_string(pid) + "-" + std::to_string(tick) + "-" +
+           std::to_string(seq.fetch_add(1, std::memory_order_relaxed));
+}
+struct ScopedDirCleanup {
+    std::filesystem::path dir;
+    ~ScopedDirCleanup() {
+        std::error_code ec;
+        std::filesystem::remove_all(dir, ec);
+    }
+};
+}  // namespace
+
 int main(int argc, char** argv) {
     walk::Args args;
     if (!walk::parse(argc, argv, args)) return 2;
@@ -323,7 +351,8 @@ int main(int argc, char** argv) {
     const bool forced = !args.faulty.empty();
 
     WalkDirs dirs;
-    dirs.setup("walk_root");
+    dirs.setup("walk_root" + unique_test_suffix());
+    ScopedDirCleanup dirs_guard{dirs.root};
 
     HostCapabilities host;
     host.os = TargetOS::linux_os;

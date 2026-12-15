@@ -6,6 +6,11 @@
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <atomic>
+#include <chrono>
+#if defined(_WIN32)
+#include <process.h>
+#endif
 #if !defined(_WIN32)
 #include <signal.h>
 #endif
@@ -926,11 +931,35 @@ void test_live_kernel_wall_probes(const std::string& base) {
 
 }  // namespace
 
+
+namespace {
+std::string unique_test_suffix() {
+#if defined(_WIN32)
+    const auto pid = static_cast<unsigned long>(::_getpid());
+#else
+    const auto pid = static_cast<unsigned long>(::getpid());
+#endif
+    static std::atomic<unsigned long long> seq{0};
+    const auto tick = static_cast<unsigned long long>(
+        std::chrono::steady_clock::now().time_since_epoch().count());
+    return "-" + std::to_string(pid) + "-" + std::to_string(tick) + "-" +
+           std::to_string(seq.fetch_add(1, std::memory_order_relaxed));
+}
+struct ScopedDirCleanup {
+    std::filesystem::path dir;
+    ~ScopedDirCleanup() {
+        std::error_code ec;
+        std::filesystem::remove_all(dir, ec);
+    }
+};
+}  // namespace
+
 int main(int argc, char** argv) {
     int probe = probe_child_main(argc, argv);
     if (probe >= 0) return probe;
 
-    const std::string base = fs::absolute("wall_test_root").generic_string();
+    const std::string base = fs::absolute("wall_test_root" + unique_test_suffix()).generic_string();
+    ScopedDirCleanup base_guard{base};
     fs::remove_all(base);
     fs::create_directories(base);
 
@@ -1362,7 +1391,8 @@ int main(int argc, char** argv) {
         struct sigaction prev{};
         CHECK(::sigaction(SIGPIPE, &ign, &prev) == 0);
 
-        const fs::path wroot = fs::temp_directory_path() / "nexus_wall_sigpipe_test";
+        const fs::path wroot = fs::temp_directory_path() / ("nexus_wall_sigpipe_test" + unique_test_suffix());
+        ScopedDirCleanup wroot_guard{wroot};
         fs::create_directories(wroot / "home");
         fs::create_directories(wroot / "tmp");
         WallPolicySpec sp;

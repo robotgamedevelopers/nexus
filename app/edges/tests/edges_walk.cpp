@@ -5,6 +5,11 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <atomic>
+#include <chrono>
+#if defined(_WIN32)
+#include <process.h>
+#endif
 #include <fstream>
 #include <string>
 #include <vector>
@@ -160,6 +165,29 @@ public:
 
 }  // namespace
 
+
+namespace {
+std::string unique_test_suffix() {
+#if defined(_WIN32)
+    const auto pid = static_cast<unsigned long>(::_getpid());
+#else
+    const auto pid = static_cast<unsigned long>(::getpid());
+#endif
+    static std::atomic<unsigned long long> seq{0};
+    const auto tick = static_cast<unsigned long long>(
+        std::chrono::steady_clock::now().time_since_epoch().count());
+    return "-" + std::to_string(pid) + "-" + std::to_string(tick) + "-" +
+           std::to_string(seq.fetch_add(1, std::memory_order_relaxed));
+}
+struct ScopedDirCleanup {
+    std::filesystem::path dir;
+    ~ScopedDirCleanup() {
+        std::error_code ec;
+        std::filesystem::remove_all(dir, ec);
+    }
+};
+}  // namespace
+
 int main(int argc, char** argv) {
     const int sub = run_helper(argc, argv);
     if (sub >= 0) return sub;
@@ -178,7 +206,8 @@ int main(int argc, char** argv) {
     if (git_bin.empty() || ssh_bin.empty()) return 1;
 
     const std::string walk_dir =
-        (fs::current_path() / ("edges_walk_" + std::to_string(args.seed))).lexically_normal().string();
+        (fs::current_path() / ("edges_walk_" + std::to_string(args.seed) + unique_test_suffix())).lexically_normal().string();
+    ScopedDirCleanup walk_dir_guard{walk_dir};
     fs::remove_all(walk_dir);
     fs::create_directories(walk_dir + "/mirrors/robot");
     fs::create_directories(walk_dir + "/mirrors/mas");
