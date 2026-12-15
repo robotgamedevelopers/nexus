@@ -209,7 +209,8 @@ void run_case(const JsonValue& world, const JsonValue& c) {
         std::string why;
         if (got.is_error != want_error) {
             ok = false;
-            why = "isError want " + std::string(want_error ? "true" : "false") + ", got " + (got.is_error ? "true" : "false");
+            why = "isError want " + std::string(want_error ? "true" : "false") + ", got " + (got.is_error ? "true" : "false") +
+                  "; text " + quoted(got.text);
         }
         // Captures: the first line of the answer, matched against the given pattern, kept for later steps.
         if (const JsonValue* cap = expect.find("capture"); ok && cap)
