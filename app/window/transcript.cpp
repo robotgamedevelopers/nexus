@@ -1343,7 +1343,7 @@ void SessionTranscript::index_lines(std::size_t entry_index, std::string_view te
         const auto newline = text.find('\n', start);
         const std::size_t end = newline == std::string_view::npos ? text.size() : newline;
         if (tail != nullptr && newline == std::string_view::npos) {
-            flush_pending(false);
+            flush_pending(true); // keep the separator: resumed text must not concatenate
             // Appending may change parsing and wrapping of the last source line.
             *tail = {start, viewport_lines_.size(), viewport_text_.size(), scan.images, scan.fence_marker, scan.fence_length, projection};
         }
@@ -1404,19 +1404,20 @@ void SessionTranscript::index_lines(std::size_t entry_index, std::string_view te
                               (kind == TranscriptBlockKind::Paragraph || kind == TranscriptBlockKind::Quote);
         if (joinable && !(tail != nullptr && newline == std::string_view::npos)) {
             // The display text of this line without any row prefix (quotes carry "│ " once).
-            std::string_view part = line;
+            // Trimmed, as the parser joins trimmed lines; raw indent/ trailing space stays out.
+            std::string part = trim_copy(line);
             constexpr std::string_view kQuotePrefix = "│ ";
-            if (kind == TranscriptBlockKind::Quote && part.rfind(kQuotePrefix, 0) == 0) part.remove_prefix(kQuotePrefix.size());
+            if (kind == TranscriptBlockKind::Quote && part.rfind(kQuotePrefix, 0) == 0) part.erase(0, kQuotePrefix.size());
             if (pending.active && pending.kind == kind) {
                 pending.rendered += " ";
-                pending.rendered.append(part);
+                pending.rendered += part;
             } else {
                 flush_pending(true);
                 pending.active = true;
                 pending.kind = kind;
                 pending.source_start = start;
                 pending.rendered = kind == TranscriptBlockKind::Quote ? "│ " : "";
-                pending.rendered.append(part);
+                pending.rendered += part;
             }
             if (newline == std::string_view::npos) {
                 flush_pending(false);

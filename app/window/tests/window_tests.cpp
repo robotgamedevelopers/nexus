@@ -417,6 +417,14 @@ void test_viewport_soft_break_joins_desktop_port() {
     CHECK(tx.viewport_line(1) == "");
     CHECK(tx.viewport_line(2) == "│ quoted one quoted two");
     // Entries settled after the AI turn stay joined on re-index; person lines stay split.
+    // Streaming mid-paragraph: the projected corpus keeps the separator across appends.
+    SessionTranscript stream;
+    stream.append_streaming_ai(31, "line one\nline two");
+    (void)stream.viewport(filter, 480, 160);
+    CHECK(stream.viewport_entry(0).second == "line one\nline two");
+    stream.append_streaming_ai(31, " more");
+    (void)stream.viewport(filter, 480, 160);
+    CHECK(stream.viewport_entry(0).second == "line one\nline two more");
     CHECK(tx.viewport_line(3) == ""); // the settled entry's trailing newline row, as before
     CHECK(tx.viewport_line(4) == "person one");
     CHECK(tx.viewport_line(5) == "person two");
