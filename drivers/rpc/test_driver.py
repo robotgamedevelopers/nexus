@@ -3809,5 +3809,22 @@ class StopCrossingTheEnd(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(closed, [True])
 
 
+class TurnKeepsItsMethods(unittest.TestCase):
+    """A Grok driver's second turn: args.grok_batch holds the runner the first turn made, and Turn copies args, so the
+    copy must not shadow Turn.grok_batch (2026-12-15: every second turn ended "'GrokBatchRunner' object is not
+    callable", reported as an invalid or late RPC response, and the driver was restarted)."""
+
+    def test_second_turn_still_calls_grok_batch(self):
+        args = SimpleNamespace(harness="grok", model="", effort="", cwd=".", bus_status=False, native_bus=False,
+                               bus_sender=None)
+        first = driver.Turn(args, "one", 1)
+        runner = first.grok_batch()
+        self.assertIs(args.grok_batch, runner)
+        second = driver.Turn(args, "two", 2)
+        self.assertTrue(callable(second.grok_batch))
+        self.assertIs(second.grok_batch(), runner)
+        self.assertEqual(second.harness, "grok")
+
+
 if __name__ == "__main__":
     unittest.main()
