@@ -97,7 +97,7 @@ self_test() {
   plant "obsolete with no model" 'perl -i -pe "s/^Link\t([^\t]*)\tobsolete\t-\t[^\t]*/Link\t\1\tobsolete\t-\t-/" models/V2-BINDINGS.tsv'
   plant "home that is not there" 'rm -f app/sync/server_sync.cpp'
   plant "row for a module gone" 'rm -f models/UploadOrder.tla'
-  plant "two rows for one module" 'grep "^Attention	" models/V2-BINDINGS.tsv >> models/V2-BINDINGS.tsv'
+  plant "two rows for one module" 'grep "^Attention	" models/V2-BINDINGS.tsv > row.tmp && cat row.tmp >> models/V2-BINDINGS.tsv'
   return "$fails"
 }
 
