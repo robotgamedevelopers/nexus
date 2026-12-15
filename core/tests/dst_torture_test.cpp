@@ -901,10 +901,25 @@ bool run_seed(std::uint64_t seed, int worker_id, int steps, bool real_io, bool t
     // while using REAL Supervisor state machine + real FileRecordStore/CoreRecord checks, we give each
     // running seed a tiny per-thread scratch root for static app manifests (placed once per app id), while
     // RecordStore uses FaultDiskStore (which exercises real record::encode/decode/validate on every save)!
-    const std::string thread_root = "/tmp/emma-dst-w" + std::to_string(worker_id);
+    const std::string pid_tag = std::to_string(platform::current_process_id());
+    std::error_code tmp_ec;
+    const fs::path tmp_base = fs::temp_directory_path(tmp_ec);
+    const std::string thread_root =
+        (tmp_base / ("emma-dst-p" + pid_tag + "-w" + std::to_string(worker_id))).string();
     if (real_io) {
         Rng real_rng(seed ^ 0x9e3779b97f4a7c15ULL);
-        run_real_io_check("/tmp/emma-dst-realio-w" + std::to_string(worker_id) + "-" + std::to_string(seed), real_rng);
+        const std::string realio_dir =
+            (tmp_base / ("emma-dst-realio-p" + pid_tag + "-w" + std::to_string(worker_id) + "-" +
+                         std::to_string(seed)))
+                .string();
+        struct RealIoCleanup {
+            std::string dir;
+            ~RealIoCleanup() {
+                std::error_code ec;
+                fs::remove_all(dir, ec);
+            }
+        } realio_cleanup{realio_dir};
+        run_real_io_check(realio_dir, real_rng);
     }
 
     const std::string v0_id = make_build_id(seed, 0);
