@@ -66,6 +66,8 @@ add_library(nexus_app_broker STATIC
     broker/social_services.cpp
     broker/status_tools.h
     broker/status_tools.cpp
+    broker/board_tools.h
+    broker/board_tools.cpp
     broker/mcp_server.h
     broker/mcp_server.cpp)
 target_include_directories(nexus_app_broker PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/..)
@@ -125,6 +127,17 @@ if(NEXUS_UNIFIED_ENGINE)
     add_subdirectory(migration)
     add_subdirectory(application)
 
+    # The board's BoardHost over the A9 bus and the A2 store (app/broker/board_bus_host.h): the engine hands it to the
+    # broker as BrokerConfig::board_host.
+    add_library(nexus_app_board_host STATIC
+        broker/board_bus_host.h
+        broker/board_bus_host.cpp)
+    target_include_directories(nexus_app_board_host PUBLIC
+        ${CMAKE_CURRENT_SOURCE_DIR}/..
+        ${CMAKE_CURRENT_SOURCE_DIR}/../core)
+    target_link_libraries(nexus_app_board_host PUBLIC nexus_app_broker nexus_app_bus nexus_app_store nexus_core_crypto)
+    target_compile_options(nexus_app_board_host PRIVATE ${app_warnings})
+
     add_library(nexus_app_engine STATIC
         engine/engine.h
         engine/engine.cpp
@@ -151,6 +164,7 @@ if(NEXUS_UNIFIED_ENGINE)
     target_link_libraries(nexus_app_engine PUBLIC
         nexus_app_runtime
         nexus_app_broker
+        nexus_app_board_host
         nexus_app_store
         nexus_app_vault
         nexus_app_wall
@@ -343,6 +357,16 @@ if(NEXUS_UNIFIED_ENGINE)
         add_test(NAME app_engine_redaction_test COMMAND app_engine_redaction_test
                  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_redaction_test)
         set_tests_properties(app_engine_redaction_test PROPERTIES LABELS unit TIMEOUT 60)
+
+        # The board's MCP verbs end to end: McpServer -> handle_board -> BusBoardHost -> BusEngine over the engine's
+        # A2StoreBusBackend and a real A2 store on disk, callers bound as the server binds them.
+        add_executable(app_engine_board_mcp_test tests/engine_board_mcp_test.cpp)
+        target_link_libraries(app_engine_board_mcp_test PRIVATE nexus_app_engine)
+        target_compile_options(app_engine_board_mcp_test PRIVATE ${app_warnings})
+        file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_board_mcp_test)
+        add_test(NAME app_engine_board_mcp_test COMMAND app_engine_board_mcp_test
+                 WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_board_mcp_test)
+        set_tests_properties(app_engine_board_mcp_test PROPERTIES LABELS unit TIMEOUT 60)
 
         add_executable(app_engine_copy_roots_test tests/engine_copy_roots_test.cpp)
         target_link_libraries(app_engine_copy_roots_test PRIVATE nexus_app_engine)

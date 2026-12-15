@@ -12,6 +12,15 @@ std::uint64_t steady_ms() {
     return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(now).count());
 }
 
+// v1's words for the board (drivers/rpc/nexus_rpc/tools.json, nexus_bus_status).
+constexpr const char* kBoardToolText =
+    "The board, put on and taken off, never delivered: board lists the newest 20 open notes (Shared, For you, "
+    "Private), board all every note, taken ones too; board post puts a note on it (text; no to: the shared board every "
+    "nexus AI sees; to an AI: that AI's part, seen by it and you; to yourself: private; attach: files from your work "
+    "directory or tmp, 10 MB each); board read, board save (copies its files into your work directory, never over one; "
+    "name, if given, is the file's name) and board take (takes it off; on the shared board anyone may, and exactly one "
+    "taker wins, so a note can be a task to claim) each take its id.";
+
 ToolSpec make_tool(std::string name, std::string desc, const char* schema_json) {
     ToolSpec spec{std::move(name), std::move(desc), {}};
     std::string why;
@@ -58,7 +67,7 @@ bool has_caller_spoof_key(const JsonValue& params) {
 
 }  // namespace
 
-std::vector<ToolSpec> build_broker_tool_registry(bool include_nova_bridge) {
+std::vector<ToolSpec> build_broker_tool_registry(bool include_nova_bridge, bool include_board) {
     std::vector<ToolSpec> tools;
     tools.push_back(make_tool("nexus_health", "Check before long work, in one short answer: tools status, bus delivery, sub-agent slots, and session meter.", R"({"type":"object","properties":{},"additionalProperties":false})"));
     tools.push_back(make_tool("nexus_version", "Show the running nexus core, interface, and application build versions.", R"({"type":"object","properties":{},"additionalProperties":false})"));
@@ -74,7 +83,11 @@ std::vector<ToolSpec> build_broker_tool_registry(bool include_nova_bridge) {
         static constexpr const char* kBridgeSchema = R"({"type":"object","properties":{"action":{"type":"string"},"args":{"type":"array","items":{"type":"string"}},"timeoutSeconds":{"type":"integer"}},"additionalProperties":false})";
         tools.push_back(make_tool("nexus_tools", "Inspect Day-1 bridged nova-tools and nova-sprint verbs.", R"({"type":"object","properties":{"action":{"type":"string"},"tool":{"type":"string"},"name":{"type":"string"},"full":{"type":"boolean"}},"additionalProperties":false})"));
         tools.push_back(make_tool("nexus_bus_send", "Send a nova-bus message with server-pinned --as identity.", R"({"type":"object","properties":{"to":{"oneOf":[{"type":"string"},{"type":"array","items":{"type":"string"}}]},"subject":{"type":"string"},"body":{"type":"string"},"re":{"type":"string"}},"required":["to","subject","body"],"additionalProperties":false})"));
-        tools.push_back(make_tool("nexus_bus_status", "Inspect nova-bus presence, pending queue, or agent status.", R"({"type":"object","properties":{"action":{"type":"string","enum":["who","pending","show"]},"id":{"type":"string"},"args":{"type":"array","items":{"type":"string"}}},"additionalProperties":false})"));
+        if (include_board) {
+            tools.push_back(make_tool("nexus_bus_status", std::string("Inspect nova-bus presence, pending queue, or agent status. ") + kBoardToolText, R"({"type":"object","properties":{"action":{"type":"string","enum":["who","pending","show","board","board all","board post","board read","board save","board take"]},"id":{"type":"string"},"args":{"type":"array","items":{"type":"string"}},"text":{"type":"string"},"to":{"type":"string"},"attach":{"type":"array","items":{"type":"string"}},"name":{"type":"string"}},"additionalProperties":false})"));
+        } else {
+            tools.push_back(make_tool("nexus_bus_status", "Inspect nova-bus presence, pending queue, or agent status.", R"({"type":"object","properties":{"action":{"type":"string","enum":["who","pending","show"]},"id":{"type":"string"},"args":{"type":"array","items":{"type":"string"}}},"additionalProperties":false})"));
+        }
         tools.push_back(make_tool("nexus_cairn", "Run nova-cairn session cairn and memory index operations.", kBridgeSchema));
         tools.push_back(make_tool("nexus_config", "Watch nexus friend configuration changes via nova-config.", R"({"type":"object","properties":{"action":{"type":"string"},"args":{"type":"array","items":{"type":"string"}},"waitSeconds":{"type":"integer"}},"additionalProperties":false})"));
         tools.push_back(make_tool("nexus_registry", "Query or update fleet registry via nova-config.", kBridgeSchema));
@@ -84,6 +97,8 @@ std::vector<ToolSpec> build_broker_tool_registry(bool include_nova_bridge) {
         tools.push_back(make_tool("nexus_sandbox", "Check, probe, or run nova-sandbox confinement.", kBridgeSchema));
         tools.push_back(make_tool("nexus_roadmap", "Check or render ROADMAP.md tables via nova-roadmap.", kBridgeSchema));
         tools.push_back(make_tool("nexus_go_cache_clean", "Clean or dry-run Go build caches via nova-go-cache-clean.", kBridgeSchema));
+    } else if (include_board) {
+        tools.push_back(make_tool("nexus_bus_status", kBoardToolText, R"({"type":"object","properties":{"action":{"type":"string","enum":["board","board all","board post","board read","board save","board take"]},"id":{"type":"string"},"text":{"type":"string"},"to":{"type":"string"},"attach":{"type":"array","items":{"type":"string"}},"name":{"type":"string"}},"required":["action"],"additionalProperties":false})"));
     }
     return tools;
 }
@@ -91,7 +106,7 @@ std::vector<ToolSpec> build_broker_tool_registry(bool include_nova_bridge) {
 McpServer::McpServer(BrokerConfig config)
     : config_(std::move(config)),
       default_policy_(config_.directory),
-      tools_(build_broker_tool_registry(config_.directory.enable_host_nova_bridge)) {
+      tools_(build_broker_tool_registry(config_.directory.enable_host_nova_bridge, config_.board_host != nullptr)) {
     if (config_.scrub_callback) default_redactor_.set_scrubber(config_.scrub_callback);
     if (config_.starlark_hook != nullptr) default_policy_.set_hook(config_.starlark_hook);
     auto reg = [&](const std::string& s) {
@@ -371,6 +386,12 @@ std::string McpServer::handle_json(const CallerContext& caller, std::string_view
         result = handle_discord(caller, tool_args, policy, config_.directory, tls, red);
     } else if (tool_name == "nexus_session_open") {
         result = handle_session_open(caller, tool_args, policy, config_.session_host);
+    } else if (tool_name == "nexus_bus_status" && config_.board_host != nullptr &&
+               tool_args.find("action") != nullptr && tool_args.find("action")->is_string() &&
+               is_board_action(tool_args.find("action")->string_val)) {
+        // The board is the engine's own (A9 bus + A2 store), never the host's nova-bus: identity is the bound caller.
+        result = handle_board(caller, tool_args.find("action")->string_val, tool_args, config_.directory,
+                              config_.board_host);
     } else if (config_.directory.enable_host_nova_bridge && is_nova_bridge_tool_name(tool_name)) {
         result = handle_nova_bridge(caller, tool_name, tool_args, policy, config_.directory, runner, config_.inherited_env);
     } else {

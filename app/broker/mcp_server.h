@@ -9,6 +9,7 @@
 #include <string_view>
 #include <vector>
 
+#include "app/broker/board_tools.h"
 #include "app/broker/json.h"
 #include "app/broker/policy.h"
 #include "app/broker/social_services.h"
@@ -37,6 +38,8 @@ struct BrokerConfig {
     VaultPromptHost* vault_prompt_host = nullptr;
     VaultSecretStore* vault_store = nullptr;
     SessionManagerHost* session_host = nullptr;
+    // The board (nexus_bus_status board verbs); null: the server keeps no board and says so.
+    BoardHost* board_host = nullptr;
     ClockMsFn clock_ms;
     std::vector<std::string> inherited_env;
     std::string broker_hmac_key;
@@ -88,6 +91,6 @@ private:
     std::map<std::string, SessionIdWindow> seen_ids_by_session_;
 };
 
-std::vector<ToolSpec> build_broker_tool_registry(bool include_nova_bridge = true);
+std::vector<ToolSpec> build_broker_tool_registry(bool include_nova_bridge = true, bool include_board = false);
 
 }  // namespace nexus::app::broker

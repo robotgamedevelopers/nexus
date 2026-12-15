@@ -1,0 +1,425 @@
+// nexus application, layer A7: the board's MCP verbs, ported from v1 (main) to v2's bus, store and confined I/O.
+//
+// v1 sources: src/server/drivers.cpp Drivers::notesQuery (the verbs and their answers), src/server/note_store.cpp
+// (where files may come from; never over a file in the work directory), src/sync/notes.cpp (boardText, readText,
+// noteFor, postNote's refusals). The words an AI reads are v1's.
+//
+// Two decided differences from v1, both to do with files on a take:
+//  - v1 copied a note's files into the work directory and then took it, and took the copies back when the take lost.
+//    Here the take comes first (one step in the bus: exactly one taker wins) after every name has been checked free,
+//    and only the winner copies, so a loser never has anything written, and the server never deletes in a work
+//    directory.
+//  - If a copy fails after a won take (a file appeared under the same name in between, a full disk), the files are
+//    kept and the taker may still board save them; they are dropped once all are copied.
+#include "app/broker/board_tools.h"
+
+#include <cctype>
+#include <cstdio>
+#include <set>
+
+#include "app/broker/confined_io.h"
+
+namespace nexus::app::broker {
+namespace {
+
+BrokerInfraResult board_ok(const CallerContext& caller, const std::string& action, std::string text) {
+    return BrokerInfraResult{true, false, std::move(text), "board." + action, "", action, caller.access_domain(), {}};
+}
+
+BrokerInfraResult board_no(const CallerContext& caller, const std::string& action, std::string text) {
+    return BrokerInfraResult{false, true, std::move(text), "board." + action, "", action, caller.access_domain(), {}};
+}
+
+std::string lower(std::string s) {
+    for (char& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return s;
+}
+
+bool same_ai(const std::string& a, const std::string& b) { return lower(a) == lower(b); }
+
+std::size_t utf8_characters(const std::string& s) {
+    std::size_t n = 0;
+    for (const unsigned char c : s)
+        if ((c & 0xC0) != 0x80) ++n;
+    return n;
+}
+
+bool utf8_valid(const std::string& s) {
+    std::size_t i = 0;
+    while (i < s.size()) {
+        const unsigned char c = static_cast<unsigned char>(s[i]);
+        std::size_t len = c < 0x80 ? 1 : (c >> 5) == 0x6 ? 2 : (c >> 4) == 0xE ? 3 : (c >> 3) == 0x1E ? 4 : 0;
+        if (len == 0 || i + len > s.size()) return false;
+        for (std::size_t k = 1; k < len; ++k)
+            if ((static_cast<unsigned char>(s[i + k]) & 0xC0) != 0x80) return false;
+        i += len;
+    }
+    return true;
+}
+
+// v1 firstLine: the text's first line, at most 100 characters (97 and "...").
+std::string first_line(const std::string& text) {
+    std::string line = text.substr(0, text.find('\n'));
+    if (utf8_characters(line) > 100) {
+        std::size_t count = 0, i = 0;
+        for (; i < line.size(); ++i)
+            if ((static_cast<unsigned char>(line[i]) & 0xC0) != 0x80 && ++count > 97) break;
+        line = line.substr(0, i) + "...";
+    }
+    return line;
+}
+
+// Days since 1970-01-01 to a civil date (H. Hinnant's algorithm, as v1's civilFromDays).
+void civil_from_days(std::int64_t z, std::int64_t& y, unsigned& m, unsigned& d) {
+    z += 719468;
+    const std::int64_t era = (z >= 0 ? z : z - 146096) / 146097;
+    const unsigned doe = static_cast<unsigned>(z - era * 146097);
+    const unsigned yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    const unsigned doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    const unsigned mp = (5 * doy + 2) / 153;
+    d = doy - (153 * mp + 2) / 5 + 1;
+    m = mp < 10 ? mp + 3 : mp - 9;
+    y = static_cast<std::int64_t>(yoe) + era * 400 + (m <= 2 ? 1 : 0);
+}
+
+bool plain_name(const std::string& name) {
+    if (name.empty() || name == "." || name == ".." || name.size() > 255) return false;
+    for (const unsigned char c : name)
+        if (c < 32 || c == 127 || c == '/' || c == '\\') return false;
+    return true;
+}
+
+bool plain_id(const std::string& id) {
+    if (id.empty() || id.size() > 128) return false;
+    for (const unsigned char c : id)
+        if (!(std::isalnum(c) || c == '-' || c == '_' || c == '.')) return false;
+    return true;
+}
+
+std::string without_nexus_prefix(const std::string& to) {
+    return to.size() > 6 && lower(to.substr(0, 6)) == "nexus/" ? to.substr(6) : to;
+}
+
+std::string last_part(const std::string& rel) {
+    const std::size_t sep = rel.find_last_of('/');
+    return sep == std::string::npos ? rel : rel.substr(sep + 1);
+}
+
+// The roots the caller's files may come from: its work directory (first, so a relative path lands there), the shared
+// read-only roots, and its own temporary directory.
+std::vector<SshCopyRoot> source_roots(const BrokerDirectory& dir, const CallerContext& caller, BoardHost& host) {
+    std::vector<SshCopyRoot> roots = ssh_copy_roots_for(dir, caller);
+    const std::string temp = host.own_temp(caller);
+    if (!temp.empty()) roots.emplace_back(temp, true, false);
+    return roots;
+}
+
+// v1 noteFor: the note `ai` sees by `id`, open; why as v1 words it. `taker_may`: a note the caller took is found too
+// (its kept files, after a copy failed on the take).
+bool note_for(BoardHost& host, const std::string& ai, const std::string& id, BoardNoteInfo& out, std::string& why,
+              bool taker_may = false) {
+    std::vector<BoardNoteInfo> notes;
+    if (!host.visible(ai, notes, why)) return false;
+    for (const BoardNoteInfo& n : notes) {
+        if (n.id != id) continue;
+        if (!n.taken_by.empty() && !(taker_may && same_ai(n.taken_by, ai))) {
+            why = id + " was already taken by " + n.taken_by + " at " + board_utc_time(n.taken_ms) + ".";
+            return false;
+        }
+        out = n;
+        return true;
+    }
+    why = "No note " + id + " on your board (nexus_bus_status board lists it).";
+    return false;
+}
+
+// Where a note's file named `name` lands in the caller's work directory: the root and the path below it.
+struct Landing {
+    std::string root, rel, work;
+};
+
+bool work_landing(const BrokerDirectory& dir, const CallerContext& caller, const std::string& name, Landing& out,
+                  std::string& why) {
+    const std::vector<SshCopyRoot> roots = ssh_copy_roots_for(dir, caller);
+    if (roots.empty() || !roots.front().write) {
+        why = "Your work directory is not known, so no file can be copied into it.";
+        return false;
+    }
+    SshCopyLocalTarget t;
+    std::string vwhy;
+    if (!validate_ssh_copy_local_path(roots.front().path + "/" + name, false, roots, t, vwhy,
+                                      ssh_copy_fence_for(dir, caller))) {
+        why = "Your work directory could not be opened as itself; nothing was copied.";
+        return false;
+    }
+    out = Landing{t.root, t.rel, roots.front().path};
+    return true;
+}
+
+// Copies `names` of note `id` into the work directory, every name checked free first. copied: the names written.
+bool copy_out(const BrokerDirectory& dir, const CallerContext& caller, BoardHost& host, const BoardNoteInfo& n,
+              const std::vector<std::string>& names, bool check_only, std::vector<std::string>& copied,
+              std::string& work, std::string& why) {
+    std::vector<Landing> lands;
+    for (const std::string& f : names) {
+        Landing l;
+        if (!work_landing(dir, caller, f, l, why)) return false;
+        if (confined_exists(l.root, l.rel)) {
+            why = f + " is already in your work directory; nothing was copied. Move it aside, or save the others one "
+                  "by one with board save " + n.id + " <name>.";
+            return false;
+        }
+        work = l.work;
+        lands.push_back(l);
+    }
+    if (check_only) return true;
+    for (std::size_t i = 0; i < names.size(); ++i) {
+        std::string bytes, fwhy;
+        bool exists = false;
+        if (!host.file(n.id, names[i], bytes, fwhy) ||
+            !confined_create_new(lands[i].root, lands[i].rel, bytes, exists, fwhy)) {
+            why = names[i] + " could not be copied: " + fwhy + ".";
+            if (!copied.empty()) {
+                why += " Copied before it:";
+                for (const std::string& c : copied) why += " " + c;
+                why += ".";
+            }
+            return false;
+        }
+        copied.push_back(names[i]);
+    }
+    return true;
+}
+
+std::string copied_text(const std::vector<std::string>& copied, const std::string& work) {
+    return copied.empty() ? std::string() :
+        " (" + std::to_string(copied.size()) + " file(s) copied into " + work + ")";
+}
+
+// Which arguments each verb takes (v1 drivers/rpc/nexus_rpc/bus_tool.py): an id for read, save and take; text, and to
+// and attach if given, for post; a name if given for save.
+bool args_fit(const std::string& action, const JsonValue& args, std::string& why) {
+    std::set<std::string> allowed = {"action"};
+    if (action == "board read" || action == "board take" || action == "board save") allowed.insert("id");
+    if (action == "board save") allowed.insert("name");
+    if (action == "board post") allowed.insert({"text", "to", "attach"});
+    if (args.is_object()) {
+        for (const auto& kv : args.object_val) {
+            if (!allowed.count(kv.first)) {
+                why = action + " does not take " + kv.first + ".";
+                return false;
+            }
+            if (kv.first == "attach") {
+                if (!kv.second.is_array()) {
+                    why = "attach is a list of file paths.";
+                    return false;
+                }
+                for (const JsonValue& v : kv.second.array_val) {
+                    if (!v.is_string()) {
+                        why = "attach is a list of file paths.";
+                        return false;
+                    }
+                }
+            } else if (!kv.second.is_string()) {
+                why = kv.first + " is text.";
+                return false;
+            }
+        }
+    }
+    const bool needs_id = allowed.count("id") != 0;
+    std::string id;
+    if (needs_id && (!args.get_string("id", id) || !plain_id(id))) {
+        why = action + " takes the id board lists (nb-...).";
+        return false;
+    }
+    return true;
+}
+
+}  // namespace
+
+std::string board_utc_time(std::uint64_t unix_ms) {
+    if (unix_ms == 0) return {};
+    const std::int64_t secs = static_cast<std::int64_t>(unix_ms / 1000);
+    std::int64_t y = 0;
+    unsigned m = 0, d = 0;
+    civil_from_days(secs / 86400, y, m, d);
+    const std::int64_t rem = secs % 86400;
+    char text[40];
+    std::snprintf(text, sizeof text, "%04lld-%02u-%02uT%02lld:%02lld:%02lldZ", static_cast<long long>(y), m, d,
+                  static_cast<long long>(rem / 3600), static_cast<long long>(rem / 60 % 60),
+                  static_cast<long long>(rem % 60));
+    return text;
+}
+
+bool is_board_action(const std::string& action) {
+    return action == "board" || action == "board all" || action == "board post" || action == "board read" ||
+           action == "board save" || action == "board take";
+}
+
+// v1 boardText: the newest 20 open notes (all of them, taken too, with `all`), newest first, in Shared, For you and
+// Private, and the ones the caller posted for others; then how many more are open.
+std::string board_list_text(const std::vector<BoardNoteInfo>& notes, const std::string& ai, bool all) {
+    std::string shared, for_you, priv, posted;
+    std::size_t shown = 0, more = 0;
+    for (auto it = notes.rbegin(); it != notes.rend(); ++it) {
+        const BoardNoteInfo& n = *it;
+        if (!all && !n.taken_by.empty()) continue;
+        if (!all && shown == kBoardShownNotes) {
+            ++more;
+            continue;
+        }
+        ++shown;
+        const std::string line = "\n" + n.id + "  " + board_utc_time(n.posted_ms) + "  from " + n.author +
+            (n.to.empty() || same_ai(n.to, ai) ? std::string() : " to " + n.to) +
+            (n.files.empty() ? std::string() : "  [" + std::to_string(n.files.size()) + " file" +
+             (n.files.size() == 1 ? "" : "s") + "]") +
+            (n.taken_by.empty() ? std::string() : "  taken by " + n.taken_by + " at " + board_utc_time(n.taken_ms)) +
+            "  " + first_line(n.text);
+        if (n.to.empty()) shared += line;
+        else if (same_ai(n.author, ai) && same_ai(n.to, ai)) priv += line;
+        else if (same_ai(n.to, ai)) for_you += line;
+        else posted += line;
+    }
+    const auto section = [](const char* title, const std::string& lines) {
+        return std::string(title) + (lines.empty() ? "\n(none)" : lines);
+    };
+    std::string out = section("Shared", shared) + "\n\n" + section("For you", for_you) + "\n\n" + section("Private", priv);
+    if (!posted.empty()) out += "\n\n" + section("Posted by you for others", posted);
+    if (more != 0)
+        out += "\n\n" + std::to_string(more) + " more open note" + (more == 1 ? "" : "s") + " not shown; board all " +
+               "lists every note, the taken ones too.";
+    return out;
+}
+
+// v1 readText.
+std::string board_read_text(const BoardNoteInfo& n) {
+    std::string out = n.id + " from " + n.author + " " +
+        (n.to.empty() ? std::string("on the shared board") : same_ai(n.to, n.author) ? "(private)" : "to " + n.to) +
+        ", posted " + board_utc_time(n.posted_ms) + "\n\n" + n.text;
+    if (!n.files.empty()) {
+        out += "\n\nFiles (board save " + n.id + " [<name>] copies them into your work directory):";
+        for (const BoardFileInfo& f : n.files) out += "\n  " + f.name + "  " + std::to_string(f.size) + " bytes";
+    }
+    return out;
+}
+
+BrokerInfraResult handle_board(const CallerContext& caller, const std::string& action, const JsonValue& args,
+                               const BrokerDirectory& dir, BoardHost* host) {
+    if (host == nullptr) return board_no(caller, action, "This nexus server keeps no board.");
+    std::string why;
+    if (!args_fit(action, args, why)) return board_no(caller, action, why);
+    const std::string& ai = caller.ai_name;
+    std::string id;
+    args.get_string("id", id);
+
+    if (action == "board" || action == "board all") {
+        std::vector<BoardNoteInfo> notes;
+        if (!host->visible(ai, notes, why)) return board_no(caller, action, why);
+        return board_ok(caller, action, board_list_text(notes, ai, action == "board all"));
+    }
+
+    if (action == "board read") {
+        BoardNoteInfo n;
+        if (!note_for(*host, ai, id, n, why)) return board_no(caller, action, why);
+        return board_ok(caller, action, board_read_text(n));
+    }
+
+    if (action == "board post") {
+        std::string text, to;
+        args.get_string("text", text);
+        args.get_string("to", to);
+        to = without_nexus_prefix(to);
+        if (!to.empty()) {
+            std::string canonical;
+            if (same_ai(to, ai)) to = ai;
+            else if (host->is_ai(to, canonical)) to = canonical;
+            else
+                return board_no(caller, action, "Post to an AI of this nexus, to yourself, or (no `to`) to the shared "
+                                                "board; " + to + " is not one.");
+        }
+        if (text.find_first_not_of(" \t\r\n") == std::string::npos)
+            return board_no(caller, action, "A note needs text.");
+        if (!utf8_valid(text)) return board_no(caller, action, "A note's text is UTF-8.");
+        std::vector<BoardUpload> files;
+        if (const JsonValue* av = args.find("attach")) {
+            if (av->array_val.size() > kBoardMaxFilesPerNote)
+                return board_no(caller, action, "A note carries at most " + std::to_string(kBoardMaxFilesPerNote) +
+                                                " files.");
+            const std::vector<SshCopyRoot> roots = source_roots(dir, caller, *host);
+            const SshCopyFence fence = ssh_copy_fence_for(dir, caller);
+            std::set<std::string> names;
+            for (const JsonValue& v : av->array_val) {
+                const std::string& given = v.string_val;
+                SshCopyLocalTarget t;
+                std::string vwhy;
+                if (roots.empty())
+                    return board_no(caller, action, "Your work directory is not known, so no file is attached.");
+                if (!validate_ssh_copy_local_path(given, true, roots, t, vwhy, fence))
+                    return board_no(caller, action, given + " is outside your work directory and your own temporary "
+                                                    "directory; attach only files from those (nexus's file rule).");
+                BoardUpload up;
+                up.name = last_part(t.rel);
+                if (!plain_name(up.name)) return board_no(caller, action, given + " cannot be read.");
+                if (!names.insert(up.name).second)
+                    return board_no(caller, action, "Two files are named " + up.name +
+                                                    "; a note's files have one name each.");
+                bool too_large = false;
+                std::string rwhy;
+                if (!confined_read_bytes(t.root, t.rel, kBoardMaxFileBytes, up.bytes, too_large, rwhy)) {
+                    if (too_large)
+                        return board_no(caller, action, given + " is over 10 MB, the most one attached file may be.");
+                    return board_no(caller, action, given + ": " + rwhy + "; attach a plain file by its own path.");
+                }
+                files.push_back(std::move(up));
+            }
+        }
+        std::string note;
+        if (!host->post(ai, to, text, files, note, why)) return board_no(caller, action, why);
+        return board_ok(caller, action,
+                        "Posted " + note + (to.empty() ? " on the shared board" : to == ai ? " on your private board" :
+                                            " on " + to + "'s part of the board") +
+                            (files.empty() ? std::string() : ", with " + std::to_string(files.size()) + " file(s)") +
+                            ".");
+    }
+
+    if (action == "board save") {
+        std::string name;
+        const bool named = args.get_string("name", name);
+        if (named && !plain_name(name))
+            return board_no(caller, action, "name is one of the note's file names, with no directory.");
+        BoardNoteInfo n;
+        if (!note_for(*host, ai, id, n, why, /*taker_may=*/true)) return board_no(caller, action, why);
+        std::vector<std::string> names;
+        for (const BoardFileInfo& f : n.files)
+            if (!named || f.name == name) names.push_back(f.name);
+        if (names.empty())
+            return board_no(caller, action, !named ? n.id + " carries no files." :
+                                                     n.id + " carries no file named " + name + ".");
+        std::vector<std::string> copied;
+        std::string work;
+        if (!copy_out(dir, caller, *host, n, names, false, copied, work, why)) return board_no(caller, action, why);
+        // The files a take could not copy, now in the taker's work directory: dropped once every one is.
+        if (!n.taken_by.empty() && names.size() == n.files.size()) host->drop_files(n.id);
+        return board_ok(caller, action, "Saved" + copied_text(copied, work) + ".");
+    }
+
+    // board take: every name checked free, then the take (one winner), then the winner's copies.
+    BoardNoteInfo n;
+    if (!note_for(*host, ai, id, n, why)) return board_no(caller, action, why);
+    std::vector<std::string> names;
+    for (const BoardFileInfo& f : n.files) names.push_back(f.name);
+    std::vector<std::string> copied;
+    std::string work;
+    if (!names.empty() && !copy_out(dir, caller, *host, n, names, true, copied, work, why))
+        return board_no(caller, action, why);
+    if (!host->take(ai, id, why)) return board_no(caller, action, why);
+    if (!names.empty()) {
+        if (!copy_out(dir, caller, *host, n, names, false, copied, work, why))
+            return board_ok(caller, action, "Took " + id + " off the board, but " + why + " Its files are kept: board "
+                                            "save " + id + " copies them into your work directory.");
+        host->drop_files(id);
+    }
+    return board_ok(caller, action, "Took " + id + " off the board" + copied_text(copied, work) + ".");
+}
+
+}  // namespace nexus::app::broker
