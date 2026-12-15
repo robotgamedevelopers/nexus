@@ -80,6 +80,33 @@ public:
     }
 };
 
+// Audit r1 (identity): between plan_ensure_user and the directory step, another AI makes the target directory.
+class RaceBackend final : public OsAccountBackend {
+public:
+    MockFsOps* fs = nullptr;
+    std::string plant_path;
+    std::uint32_t plant_uid = 0;
+    UserRecord lookup_user(const std::string&) const override { return {}; }
+    GroupRecord lookup_group(const std::string&) const override { return {}; }
+    bool uid_in_use(std::uint32_t) const override { return false; }
+    std::uint32_t chown_uid = 0;  // what the planned "chown -h slug:slug dir" makes the owner, as the real one does
+    Status run_privileged(const std::vector<std::vector<std::string>>& commands, bool) override {
+        if (fs != nullptr && !plant_path.empty()) {
+            fs->stats[plant_path] = FsStat{true, true, false, false, plant_uid, plant_uid, 0777};
+            plant_path.clear();
+            return {true, {}, {}};
+        }
+        for (const auto& c : commands) {
+            if (fs != nullptr && c.size() == 4 && c[0] == "/usr/sbin/chown" && c[1] == "-h") {
+                FsStat& st = fs->stats[c[3]];
+                st.uid = chown_uid;
+                st.gid = chown_uid;
+            }
+        }
+        return {true, {}, {}};
+    }
+};
+
 class RecordingPrivOps final : public PrivilegeOps {
 public:
     std::uint32_t uid = 0;
@@ -523,6 +550,7 @@ int main() {
     fs::remove_all(base, ec);
     fs::create_directories(base + "/sdk", ec);
 #if !defined(_WIN32)
+    ::chmod(base.c_str(), 0755);  // under any umask: an AI home's ancestors are writable by their owner alone
     if (std::FILE* tf = std::fopen((base + "/sdk/tool").c_str(), "wb")) {
         std::fputs("#!/bin/sh\necho ok\n", tf);
         std::fclose(tf);
@@ -624,5 +652,54 @@ int main() {
         std::filesystem::remove_all(troot);
 #endif
     }
+    // Audit r1 (identity): a directory another AI made after the plan is refused, not handed over.
+    {
+        MockFsOps race_fs;
+        RaceBackend race_os;
+        race_os.fs = &race_fs;
+        race_os.plant_path = "/tmp/nexus-race-emma";
+        race_os.plant_uid = 452;  // johnny's UID, a different AI
+        race_os.chown_uid = 453;
+        EnsureUserSpec sp;
+        sp.slug = "emma";
+        sp.uid = 453;
+        sp.gid = 453;
+        sp.owner_user = "glenn";
+        sp.owner_uid = 501;
+        sp.home_dir = "/Users/Shared/nexus-ais/emma";
+        sp.tmp_dir = "/tmp/nexus-race-emma";
+        sp.os = wall::TargetOS::macos;
+        const EnsureUserResult rr = ensure_user(sp, race_os, race_fs);
+        CHECK(!rr.ok);
+        CHECK(has_code(rr.plan.refusals, "foreign_owner"));
+    }
+#if !defined(_WIN32)
+    // Audit r1 (identity): an ancestor an AI could change (a symlink that is not root's, or a directory writable by
+    // others without the sticky bit) is refused before anything is made or chowned under it.
+    {
+        auto real_fs = make_posix_fs_ops();
+        const std::string troot = (fs::temp_directory_path() / ("nexus-users-anc-" + std::to_string(static_cast<long>(::getpid())))).string();
+        std::filesystem::remove_all(troot);
+        std::filesystem::create_directories(troot + "/victim");
+        std::filesystem::create_directories(troot + "/open");
+        ::chmod(troot.c_str(), 0755);
+        ::chmod((troot + "/victim").c_str(), 0755);
+        ::chmod((troot + "/open").c_str(), 0777);  // writable by every AI, not sticky
+        const auto cur_u = static_cast<std::uint32_t>(::getuid());
+        const auto cur_g = static_cast<std::uint32_t>(::getgid());
+        CHECK(::symlink((troot + "/victim").c_str(), (troot + "/swapped").c_str()) == 0);
+        const Status via_link = real_fs->ensure_dir_0700(troot + "/swapped/home", cur_u, cur_g, true, cur_u);
+        CHECK_DETAIL(!via_link.ok && via_link.code == "untrusted_ancestor", via_link.code + ": " + via_link.message);
+        CHECK(!fs::exists(troot + "/victim/home"));
+        const Status via_tree = real_fs->secure_tree_0700(troot + "/swapped/home", cur_u, cur_g, true, cur_u);
+        CHECK(!via_tree.ok && via_tree.code == "untrusted_ancestor");
+        const Status via_open = real_fs->ensure_dir_0700(troot + "/open/home", cur_u, cur_g, true, cur_u);
+        CHECK(!via_open.ok && via_open.code == "untrusted_ancestor");
+        ::chmod((troot + "/open").c_str(), 01777);  // sticky: others cannot replace what is there
+        CHECK(real_fs->ensure_dir_0700(troot + "/open/home", cur_u, cur_g, true, cur_u).ok);
+        CHECK(real_fs->ensure_dir_0700(troot + "/victim/home", cur_u, cur_g, true, cur_u).ok);
+        std::filesystem::remove_all(troot);
+    }
+#endif
     return wall_check::finish("app_users_test");
 }
