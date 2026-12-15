@@ -40,4 +40,15 @@ if(APP_DRIVERS_TESTS)
     )
     add_test(NAME app_drivers_mock_refused COMMAND app_drivers_mock_refused_test --mock-refused)
     set_tests_properties(app_drivers_mock_refused PROPERTIES LABELS unit TIMEOUT 60)
+
+    # v1's shared driver cases (tests/driver/*_cases.json), ported from drivers/rpc/test_{health,subagent_limit}_cases.py:
+    # the same corpora, answered by the C++ drivers for every harness (card c-drivers-py).
+    add_executable(app_drivers_cases_test driver_cases_test.cpp)
+    target_link_libraries(app_drivers_cases_test PRIVATE nexus_app_drivers)
+    target_compile_options(app_drivers_cases_test PRIVATE ${app_drivers_test_warnings})
+    target_compile_definitions(app_drivers_cases_test PRIVATE
+        NEXUS_DRIVER_CASES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../../../tests/driver"
+    )
+    add_test(NAME app_drivers_cases COMMAND app_drivers_cases_test)
+    set_tests_properties(app_drivers_cases PROPERTIES LABELS unit TIMEOUT 60)
 endif()
