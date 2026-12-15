@@ -322,7 +322,7 @@ void run_two_windows_rapid_tab_cycle_test(const char* repo_root) {
         win_a.select(gamma_a, pump_all);
         win_a.type_and_enter(gamma_a, p_gamma);
 
-        check(pump_until([&]() {
+        const auto all_streams_match = [&]() {
             const auto* a_a = win_a.transcript(alpha_sid);
             const auto* a_b = win_b.transcript(alpha_sid);
             const auto* b_a = win_a.transcript(beta_sid);
@@ -340,7 +340,8 @@ void run_two_windows_rapid_tab_cycle_test(const char* repo_root) {
                    g_a && g_b &&
                    test::is_visible_stream_prefix(g_a->streaming_text(), r_gamma_part) &&
                    test::is_visible_stream_prefix(g_b->streaming_text(), r_gamma_part);
-        }), "all 3 drivers spawned and streamed concurrently to both windows");
+        };
+        check(pump_until(all_streams_match), "all 3 drivers spawned and streamed concurrently to both windows");
 
         // Place distinct unsent drafts on each tab of each window to verify zero cross-tab/cross-window bleed.
         const std::string da_alpha = "win-a-unsent-alpha";
@@ -377,12 +378,13 @@ void run_two_windows_rapid_tab_cycle_test(const char* repo_root) {
                 check(win_a.focused_session() == seq_a[step].session_id &&
                           win_b.focused_session() == seq_b[step].session_id,
                       "independent tab focus preserved on both windows during rapid cycle");
+                check(all_streams_match(), "each window retained the correct stream for all three sessions");
                 win_a.verify_render_clean();
                 win_b.verify_render_clean();
             }
         }
 
-        // Verify zero cross-tab transcript or draft bleed after rapid cycling.
+        // Verify independent drafts after rapid cycling.
         check(win_a.draft(alpha_sid).text == da_alpha &&
                   win_a.draft(beta_sid).text == da_beta &&
                   win_a.draft(gamma_sid).text == da_gamma &&
@@ -390,11 +392,6 @@ void run_two_windows_rapid_tab_cycle_test(const char* repo_root) {
                   win_b.draft(beta_sid).text == db_beta &&
                   win_b.draft(gamma_sid).text == db_gamma,
               "zero cross-tab or cross-window draft bleed after rapid tab cycling");
-        check(win_a.transcript(alpha_sid)->streaming_text().find("BETA_") == std::string::npos &&
-                  win_a.transcript(alpha_sid)->streaming_text().find("GAMMA_") == std::string::npos &&
-                  win_b.transcript(beta_sid)->streaming_text().find("ALPHA_") == std::string::npos &&
-                  win_b.transcript(gamma_sid)->streaming_text().find("ALPHA_") == std::string::npos,
-              "zero cross-tab transcript bleed during concurrent streaming");
 
         // Phase 4: Settle all 3 turns -> both windows see identical transcripts verbatim for alpha, beta, gamma.
         test::enqueue_completion(host, "alpha", r_alpha_tail, r_alpha_full);
