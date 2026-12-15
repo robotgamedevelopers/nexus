@@ -663,6 +663,12 @@ class Turn:
             self.args.host_ended = why
         if self.tool_link is not None:
             self.tool_link.end()    # its connections end with the host: no drop (tool_link)
+        batch = getattr(self.args, "grok_batch", None) if self.harness == "grok" else None
+        if batch is not None:
+            # The batch's children use the host's project socket, which closes below: they end now, told why
+            # (grok_batch.host_end), never left running on a dead socket.
+            from .grok_batch import host_end
+            await batch.end(host_end(why, person=why == ENDED_STOPPED, abandoned=self.abandoned))
         await reap(proc, None, stopped=True)
         if getattr(rpc, "tail", None) is not None:
             rpc.tail.close()
@@ -1182,6 +1188,10 @@ class Turn:
         self.args.resume = sid
         if self.names is not None:
             self.names.session(sid)
+        batch = getattr(self.args, "grok_batch", None) if self.harness == "grok" else None
+        if batch is not None and getattr(self.args, "account_home", None) is not None:
+            # A new conversation's id, known now: its batch ledger is written under it from here on.
+            batch.attach_ledger(self.args.account_home, sid)
         if getattr(self, "room", None):
             from .project_tools import keep_room
             keep_room(self.room, sid)
@@ -1555,6 +1565,8 @@ class Turn:
                     if prev_resume is not None and self.args.resume != prev_resume:
                         await batch.reconcile_clear()
                     self.args.grok_batch_resume = self.args.resume
+                    # The conversation's batch ledger: a driver restarted restores it (grok_batch.attach_ledger).
+                    batch.attach_ledger(home, self.args.resume)
                     # A child worker reaches the tools as this host's harness does: its command for them, and in a
                     # Linux wall the dial descriptor this host's resources hold (grok_batch._run_grok_worker_acp).
                     batch.bind_context(
@@ -1726,10 +1738,9 @@ class Turn:
                         self.agents = type(self.agents)(self.sid)
             elif not keep:
                 if self.harness == "grok" and getattr(self.args, "grok_batch", None) is not None:
-                    if outcome == "stopped" or self.abandoned:
-                        await self.args.grok_batch.stop("stopped by user" if outcome == "stopped" else "driver stopped")
-                    else:
-                        await self.args.grok_batch.reconcile_clear()
+                    # Its children end with the host, each told the real cause (grok_batch.turn_end).
+                    from .grok_batch import turn_end
+                    await self.args.grok_batch.end(turn_end(outcome, self.abandoned))
                 self.host = None
                 self.resources = None
                 if self.tool_link is not None:
