@@ -370,6 +370,13 @@ void FriendNotes::observe(std::uint64_t now_ms, const std::vector<FriendStatus>&
                 h.events.push_back(std::move(copy));
                 continue;
             }
+            // A removal whose returned mail is already told (returned() came first, as remove_ai does) is that line.
+            if (event.kind == NoteKind::AiRemoved &&
+                std::any_of(h.events.begin(), h.events.end(), [&](const FriendEvent& e) {
+                    return e.kind == NoteKind::AiRemoved && e.about == event.about;
+                })) {
+                continue;
+            }
             if (h.events.size() >= kMaxHeldNotes) {
                 h.events.erase(h.events.begin());
                 ++h.dropped;
