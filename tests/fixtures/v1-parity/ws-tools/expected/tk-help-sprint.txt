@@ -1,0 +1,47 @@
+
+In nexus:
+sprint (nova-sprint)
+  next: nexus_sprint next
+  check: nexus_sprint check
+  up: nexus_sprint up
+  hook: nexus_sprint hook
+  wake: nexus_sprint wake
+  unhook: nexus_sprint unhook
+  help: nexus_sprint help
+  version: nexus_sprint version
+  take: nexus_sprint take
+  finish: nexus_sprint finish
+  read: nexus_sprint read
+  report: nexus_sprint report
+  release: nexus_sprint release
+  beat: nexus_sprint beat
+  show: nexus_sprint show
+  queue: nexus_sprint queue
+  stream add: nexus_sprint stream add
+  stream set: nexus_sprint stream set
+  stream remove: nexus_sprint stream remove
+  add: nexus_sprint add
+  judge: nexus_sprint judge
+  land: nexus_sprint land
+  hold: nexus_sprint hold
+  unhold: nexus_sprint unhold
+  retire: nexus_sprint retire
+  priority: nexus_sprint priority
+  drop: nexus_sprint drop
+  relink: nexus_sprint relink
+  replace: nexus_sprint replace
+  policy set: nexus_sprint policy set
+  policy activate: nexus_sprint policy activate
+  policy show: nexus_sprint policy show
+  policy check: nexus_sprint policy check
+  stop: nexus_sprint stop
+  start: nexus_sprint start
+  stats reset: nexus_sprint stats reset
+  identity: nexus_sprint identity
+  backup: nexus_sprint backup
+  restore: nexus_sprint restore
+  clear: nexus_sprint clear
+  run: not a tool (A server service (services.json), never an AI's call)
+  worker: not a tool (A server service (services.json), never an AI's call)
+  dash: not a tool (A server service (services.json), never an AI's call)
+  nova-sprint's own manual: nexus_sprint {"action":"help"}; one verb's table: nexus_sprint {"action":"help","args":["<verb>"]}; a role's playbook: nexus_sprint {"action":"help","args":["playbook","worker"]}. nova-sprint v2 has no card render, lint or verify (those were nova-swarm's): add lints every brief, and nexus_sprint {"action":"add","args":["--stream","<s>","--brief-file","<f>","--dry-run"]} checks one without adding it.

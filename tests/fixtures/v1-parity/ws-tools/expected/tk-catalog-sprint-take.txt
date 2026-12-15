@@ -1,0 +1,1 @@
+sprint take — adapted — nexus_sprint take — As the calling AI, run host-side with the sprint service's bus and store access; hooks in again after a new bus hook — tools/sprint/functional_test.go

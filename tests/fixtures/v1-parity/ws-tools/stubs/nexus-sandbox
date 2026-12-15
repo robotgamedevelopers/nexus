@@ -1,0 +1,10 @@
+#!/bin/sh
+# Stub nexus-sandbox (the packaged sandbox beside nexus-tools) for the ws-tools fixture: check passes, probe fails.
+STUB_WATCH="PATH HOME NOVA_AI"
+. "$(dirname "$0")/stub-log.sh"
+stub_log "$@"
+case "$*" in
+check) printf 'sandbox backend: stub-wall ok\n' ;;
+probe) printf 'probe: wall missing\n'; exit 3 ;;
+*) printf 'stub nexus-sandbox: unexpected call: %s\n' "$*"; exit 99 ;;
+esac

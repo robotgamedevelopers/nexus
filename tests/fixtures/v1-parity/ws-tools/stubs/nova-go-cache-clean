@@ -1,0 +1,16 @@
+#!/bin/sh
+# Stub nova-go-cache-clean for the ws-tools v1-parity fixture. It prints the real script's line shapes (a CLEAN or WOULD
+# line and a CLEAN-DONE or WOULD-DONE line, each after `date +%Y-%m-%dT%H:%M:%S%z`) with a fixed clock time and host,
+# so the only zone-dependent part is %z: +0000 when the caller ran it with TZ=UTC, as v1 does. It removes nothing.
+# Stub-only triggers: DISK_WARN_PCT=1 fails (exit 1); DISK_CLEAN_AGE_MIN=99999 sleeps 30 s (the timeout case).
+STUB_WATCH="DISK_CLEAN_CACHE DISK_CLEAN_DRY DISK_CLEAN_AGE_MIN DISK_CLEAN_PRESSED_MIN DISK_WARN_PCT TZ NOVA_AI"
+. "$(dirname "$0")/stub-log.sh"
+stub_log "$@"
+if [ "${DISK_WARN_PCT:-}" = 1 ]; then echo "nova-go-cache-clean: df failed on ${DISK_CLEAN_CACHE:-}" >&2; exit 1; fi
+if [ "${DISK_CLEAN_AGE_MIN:-}" = 99999 ]; then sleep 30; fi
+verb=CLEAN
+[ -n "${DISK_CLEAN_DRY:-}" ] && verb=WOULD
+age=${DISK_CLEAN_AGE_MIN:-2880}
+ts="2026-12-15T09:30:00$(date +%z)"
+echo "$ts $verb ${DISK_CLEAN_CACHE:-} 3 files 12KiB unchanged ${age}m"
+echo "$ts $verb-DONE bench-1 12KiB age=${age}m"

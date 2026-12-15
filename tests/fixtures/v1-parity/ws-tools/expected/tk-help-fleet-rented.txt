@@ -1,0 +1,15 @@
+nova-fleet rented [--json]
+
+The boxes rented by the hour, from the record (nova-config rented rows), so none bills unseen: one
+line per box,
+  RENTED <name> provider=<latitude|aws> id=<provider id|-> market=<on-demand|spot|-> age=<h>h<m>m
+         rate=<usd an hour|-> price_from=<provider|recalled|-> cost=<usd so far|unknown> return_by=<time|->
+         [PAST] purpose="<text>"
+then RENTED TOTAL machines=<n> rate=<usd an hour> cost=<usd> unknown=<n> past=<n>. cost is the hourly
+price times the hours since rented_at (a stopped box bills less: its disk only); unknown, when either is
+missing, and then not in the total, which counts it in unknown; price_from=recalled is a price not read
+from the provider; PAST marks a box kept beyond its return_by. A nova-config on PATH older than the
+rented rows has no rented verb, and its refusal is passed on. --json prints the same as one object.
+Reads the store through nova-config, so run it as the plays run:
+  nova-secrets exec --only NOVA_PG_PASSWORD -- nova-fleet rented
+Exit: 0 listed (also when none is rented); 2 could not read the record.

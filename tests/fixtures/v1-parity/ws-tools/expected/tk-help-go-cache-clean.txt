@@ -1,0 +1,5 @@
+
+In nexus:
+go-cache-clean (nova-go-cache-clean)
+  clean: nexus_go_cache_clean clean
+  dry-run: nexus_go_cache_clean dry-run
