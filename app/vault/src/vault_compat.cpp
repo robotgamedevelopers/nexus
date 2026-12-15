@@ -376,7 +376,9 @@ Status parse_legacy_kv_bundle(std::string_view text, std::map<std::string, Secre
     entries_out.clear();
     std::string_view s = trim_sv(text);
     if (s.empty()) return Status::fail(ErrorCode::compat_unsupported, "empty legacy bundle");
-    if (s.front() == '{' && s.back() == '}') {
+    if (s.front() == '{') {
+        if (s.back() != '}') return Status::fail(ErrorCode::compat_unsupported, "unterminated JSON legacy bundle");
+        std::map<std::string, SecretBytes> parsed;
         std::size_t pos = 1;
         while (pos + 1 < s.size()) {
             while (pos + 1 < s.size() && (s[pos] == ' ' || s[pos] == '\n' || s[pos] == '\r' || s[pos] == '\t' || s[pos] == ',')) ++pos;
@@ -401,12 +403,13 @@ Status parse_legacy_kv_bundle(std::string_view text, std::map<std::string, Secre
             if (pos >= s.size() || s[pos] != '"') return Status::fail(ErrorCode::compat_unsupported, "unterminated JSON value");
             ++pos;
             if (!is_valid_secret_name(key)) {
-                entries_out.clear();
+                wipe_memory(val.data(), val.size());
                 return Status::fail(ErrorCode::invalid_argument, "invalid legacy secret name: " + std::string(key));
             }
-            entries_out.emplace(std::string(key), SecretBytes(val));
+            parsed.emplace(std::string(key), SecretBytes(val));
             wipe_memory(val.data(), val.size());
         }
+        entries_out = std::move(parsed);
         return Status::success();
     }
 

@@ -66,7 +66,7 @@ std::shared_ptr<const Redactor::NeedleTable> Redactor::snapshot() const { std::l
 void Redactor::add_secret(std::string_view name, const SecretBytes& value) { add_secret_view(name, value.view_utf8()); }
 
 void Redactor::add_secret_view(std::string_view name, std::string_view value) {
-    if (name.empty() || value.size() < cfg_.min_secret_len) return;
+    if (name.empty() || value.empty() || value.size() < cfg_.min_secret_len) return;
     const std::string tag = "<" + std::string(name) + ">";
     std::vector<Candidate> added;
     auto add_cand = [&](std::string n) {
@@ -159,6 +159,7 @@ std::string Redactor::scrub(std::string_view input) const {
 std::size_t Redactor::max_holdback_len_with(const NeedleTable& tbl, std::string_view tail) const {
     std::size_t hold = 0;
     auto check_prefix = [&](std::string_view needle) {
+        if (needle.size() <= 1) return;
         for (std::size_t k = std::min(needle.size() - 1, tail.size()); k > hold; --k) {
             if (tail.substr(tail.size() - k) == needle.substr(0, k)) {
                 hold = k;

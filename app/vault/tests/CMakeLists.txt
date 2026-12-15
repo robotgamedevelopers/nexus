@@ -89,3 +89,6 @@ vault_check_test(vault_nodiscard_planted "nodiscard"
 vault_check_test(vault_switch_enum_planted "${vault_expect_switch_msg}"
     ${CMAKE_COMMAND} --build ${CMAKE_BINARY_DIR} --target vault_switch_enum_planted_obj ${vault_planted_config_arg})
 set_tests_properties(vault_nodiscard_planted vault_switch_enum_planted PROPERTIES RESOURCE_LOCK vault_planted_build)
+
+vault_test(app_vault_adversarial_test vault_adversarial_test.cpp unit)
+target_link_libraries(app_vault_adversarial_test PRIVATE Threads::Threads)
