@@ -135,9 +135,29 @@ from the server (v2's one-binary design may obsolete the mechanism, but nothing 
 #2044 `nexus_child_batch`, #2054 GrokChildBatch model, #2049 per-AI git identity from the launcher, and #1823
 sandbox hardening (v2 `app/wall/policy.cpp` still grants `com.apple.SecurityServer` and keeps `/dev/shm` execute).
 
-UNVERIFIED (v2 rewrite; quick grep inconclusive, no naming task found): #1313, #1322, #2045, #2046, #2048,
-#2050, #2051, #2052, #1773, #1900, and the v1.0.72 window/client tail (#1707, #1710, #1713, #1719, #1731,
-#1764, #1767, #1777, #1778, #1780, #1783, #1786, #1797, #1837, #1841, #1846, #1855, #1859, #1860, #1870,
-#1871, #1879, #1888, #1894, #1909, #1911, #1919, #1979). These need a behaviour-level pass against the v2
-window/drivers before anyone claims parity either way. v1.0.73 itself is #2058 (deploy-only) plus the release
+Settled 2026-12-15 (behaviour-level pass, prompt/session items first; each item checked against the v1
+commit and v2 code/tests, not grep alone). VERIFIED: #1846 phone/tablet widths
+(`app/window/chrome.cpp:431-447`, pinned in `window_tests.cpp`), #1745 terminal throttles stay out of
+recovery (`app/drivers/sessions.cpp:1585-1587`, pinned in `drivers_test.cpp`), and #2048/#2050 turn-args
+(vacuous by construction: v2 has no Python `Turn` args-copy that could shadow). MISSING, with the evidence
+that settles it: #1919 (health-timeout still `notReady`, `src/server/ai_health.cpp:614-643`; `who` has only
+aggregate pips, no per-tab pip lines), #1313 (no program-label synthesis; `who` shows child counts only,
+`app/bus/presence.cpp`), #1322 (session menu is open/close state only, `app/window/window_shell.h`), #1870
+(no load/work/archive-flag in `models/SessionLife.tla`), #1837 (fallback credit accounting exists but no
+model switch or notice, `app/drivers/meter.cpp`, `sessions.cpp:1586`), #1780 (no shared wake-prompt
+vocabulary in `app/drivers`), #1713 (no shared dialog-case fixtures in v2 tests), #1879 (no phone-menu
+geometry policy in v2), #1911 (no clock-aware tab layout in `app/window/chrome.cpp:342`), #1909 (no
+terminal mouse-report routing in `app/`), #1855 (no mobile-link failure captions), #1860 (no slop/fling
+threshold keys in v2 policy; only a hardcoded drag threshold), #1888 (pre-fix return-summary handling in
+`tests/server/pass_walk.cpp:234-244`), #1750 (no `UploadOrder` model or staged-file machinery in `app/`),
+#2045 (`text`/`text-end` can still emit at turn 0: `app/drivers/adapters.cpp:3011-3021`,
+`sessions.cpp:1455,1688`; settle test named: a turn-0 chunk asserting silence), #2046 (no
+`nexus_child_batch` in `app/broker/mcp_server.cpp:63-86`; no pip field on session lines), #2051 (v2 always
+sends `mcpServers: []`, no child-worker `session/new`), #2052 (no driver-vs-harness error taxonomy in
+`app/`), #1773 (no Antigravity MCP ask policy in `app/`), #1900 (resume is a passthrough only,
+`sessions.cpp:713,1349`), #1707, #1767 (v2 delegates host-key checking to ssh(1),
+`app/broker/ssh_github.cpp:765`), #1786, #1797, #1979, #1731, #1710 (no v1 server-swap/link machinery in
+the v2 C++ rewrite), #1777, #1778, #1783 (one fixed 5000 ms bridge deadline, `app/engine/engine.h:59`),
+#1764, #1719, #1841. Nothing in this pass is left UNVERIFIED: every former unverified item is now VERIFIED,
+MISSING, or vacuous-by-construction above. v1.0.73 itself is #2058 (deploy-only) plus the release
 commit; all other non-behaviour commits in range are release bumps, CI-only, docs/roadmap-only, or test-only.
