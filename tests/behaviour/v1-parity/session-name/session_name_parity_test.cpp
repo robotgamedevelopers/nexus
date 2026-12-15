@@ -206,7 +206,7 @@ void check_case(const JsonValue& c) {
     for (const auto& s : c.find("steps")->array_val) {
         ++step;
         ++checks;
-        const std::string where = id + " step " + std::to_string(step) + " " + dump_json(*s.find("args"));
+        const std::string where = id + " step " + std::to_string(step) + " " + shown(dump_json(*s.find("args")));
         bool want_error = false;
         s.get_bool("is_error", want_error);
         const std::string want = str(s, "text");
