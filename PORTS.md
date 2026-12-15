@@ -1,6 +1,6 @@
 # PORTS: every v1 change since the split, and where it lands in v2 (v2 wide push, card x-ports)
 
-Generated 2026-12-15 16:08Z (Tue Dec 15 11:08:14 EST 2026). Owner: Rowan (x-ports, mapper and aggregator). Refreshed every 20 minutes from the card reports in `/Volumes/nova/ai/rowan/working/v2w/` until every card has reported or 3 hours have passed.
+Generated 2026-12-15 16:27Z (Tue Dec 15 11:27:53 EST 2026). Owner: Rowan (x-ports, mapper and aggregator). Refreshed every 20 minutes from the card reports in `/Volumes/nova/ai/rowan/working/v2w/` until every card has reported or 3 hours have passed.
 
 ## SUMMARY
 
