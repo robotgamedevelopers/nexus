@@ -153,7 +153,8 @@ style, never bigger; a long email is cut with "…", never wrapped.
 | `join_radius` | 10 | points: the concave fillet where the tab's edge meets the menu's edge; it shrinks, with the corner beside it, when the step between the edges is narrower than both |
 | `max_width_em` | 22 | the widest the menu grows, in the tab label's em |
 | `dialog_text_em` | 16 | the widest a row's text is in the signed-in accounts dialog and the `/account` card, in their text's em; longer is cut with "…" |
-| `tab_move_threshold` | 12 | points sideways from the press past which the press becomes the tab's move |
+| `tab_move_threshold` | 12 | distance in points on either axis before choosing between menu selection and tab movement (4–128) |
+| `tab_move_bias` | 1 | multiplier on vertical distance when deciding whether horizontal movement wins (0.25–4) |
 | `fill`, `ink` | `#2a2a2a`, `#ffffff` | the menu and its text |
 | `hover_fill`, `hover_opacity` | `#86c5ff`, 0.5 | the row under the finger |
 | `mark`, `mark_ink` | `✓`, `#86c5ff` | the current account's mark |
@@ -506,6 +507,25 @@ slot in the host's one ledger, counted with every other build on the machine, an
   run as the person. A write directory that holds one (the work root, when the admin works under it) becomes read
   only for the other AIs, whose own directories in it stay writable as their own entries; the temporary directories
   stay writable. A launcher reads an AI's standing instructions from the commit it checked, never the working tree.
+
+- An AI's configured directories (`ais.json` `writable_dirs` and `readable_dirs`, the driver's `--write-dir` and
+  `--read-dir`) are named by the server and opened by every layer under it as the file system resolves them, so a
+  link put in one's place would make the wall grant the link's target (`~/.ssh`, `~/Documents`, another AI's
+  directory). Each is granted only as an existing directory that is its own real path (no link in any component),
+  never the home directory or above it, never `~/.ssh`, `~/.nexus`, `~/.config/nova-bus` or a credential store (nor
+  one holding them), and never strictly inside a directory an AI writes, whose writer could rename it. The floor is
+  one list, `policy/wall_floor.txt`, which `policy/wall_floor_gen.py` writes into every layer (a test fails while a
+  copy differs). Who writes what is one list too, `NEXUS_AI_WRITERS`: the server names each AI's `ais.json` directory,
+  its instances' and the temporary directories, and the launcher adds the registry's homes and `writable_dirs` and
+  hands the whole on to the driver. `policy/ai_identity.py` refuses the driver's start on a bad registry directory;
+  the server starts a driver without a refused `ais.json` read directory (`policy::withoutRefusedDirs`) and says so in
+  the session; the Claude and RPC drivers check each one again before they grant it. On macOS a real path is taken in
+  its case on disk and the floor and the writers are compared in one case, so `~/.SSH` is `~/.ssh`. nexus-nova and
+  nova-sandbox hold a wall root that is a link, or has one in its path, to nothing, judge each grant as it resolves,
+  and never grant the floor; on Linux nova-sandbox opens a granted directory with `openat2(RESOLVE_NO_SYMLINKS)` where
+  the kernel has it. `models/ConfiguredDirs.tla` holds that a granted path is its own name, off the floor and inside
+  the wall's roots; its reversed witnesses (the name alone checked, the real path alone, which a swap between the
+  check and the open defeats, or the registry's writers alone) are caught.
 
 To widen it for your machine, add a directory to `process_wall.work_roots` (read and write) or `process_wall.reads`
 (read only) in your fork's `config.json` and apply the server side again. The floor above still holds.
@@ -995,6 +1015,8 @@ A server profile can keep `identities.json` next to `policy.star`. The launcher 
 harness, model, pronouns, note, enabled state and `startup` object. Its `home` is the absolute checkout
 of the named `repository`, its `prefix` holds the opening instructions, and `files` lists home documents
 in reading order. Set them together with `nova-config friend set NAME --startup '<json>' --actor NAME`.
+Its optional `git_name` and `git_email` are the AI's own git identity, given to its driver as `GIT_AUTHOR_*` and
+`GIT_COMMITTER_*` (`docs/accounts.md`, "An AI's git identity").
 The profile only selects the registry command, for example:
 
 ```json
@@ -1138,7 +1160,9 @@ window's `prompt_command` (which keeps the account reminder's Enter and the wind
 names, and the server's `server/conversation.star` `_command` answers its server rows, changed together. `/help` stays the reference for what each command does.
 
 nexus uses the paid extra usage or credits an account already has, and never buys them (Glenn, 2026-12-03: "Just don't
-allow *buying it* from inside nexus OK"). A harness's own command that would buy usage, change a plan or turn extra
+allow *buying it* from inside nexus OK"). A turn that draws on them goes on silently: no notice, no bubble, nothing in
+the transcript (Glenn, 2026-12-12: "I don't even want to see this in nexus OK?"); `driver_messages` words no
+`extra_usage`, which the server keeps Quiet for a driver from before that still says it. A harness's own command that would buy usage, change a plan or turn extra
 usage on (`/upgrade`, `/extra-usage`, `/buy`, `/billing`, `/subscribe`, `/purchase`, `/top-up`, `/topup`; any case,
 any words after; `_PURCHASE_COMMANDS` in `server/conversation.star`) is answered by the server in every state with one
 notice, "nexus never buys usage, changes a plan or turns extra usage on. Do that in the provider's own settings,

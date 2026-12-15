@@ -195,8 +195,8 @@ per-platform Claude (`npm ci --omit=dev --omit=optional`): 61 MiB on macOS arm64
 It runs only on a subscription: it removes every API-key variable from Claude's environment, loads no Claude settings
 files unless told to, and refuses any session that would bill an API key or another provider, with a `no-credential`
 error saying why and what to do. Paid extra usage an account has turned on is the account owner's choice: the turn
-goes on, and the person is told once per driver process ("<account> is now using paid extra usage"). nexus never
-buys usage, changes a plan or turns extra usage on. Its login is the account its `--account <name>` names, and
+goes on silently, with no notice to the person (Glenn, 2026-12-12: "I don't even want to see this in nexus OK?"),
+only one line in the driver's own log per process. nexus never buys usage, changes a plan or turns extra usage on. Its login is the account its `--account <name>` names, and
 nothing else: the token in `~/.nexus/server/accounts/<name>/oauth-token` reaches Claude on a descriptor, never in an
 environment, and Claude keeps its own state in `~/.nexus/server/harness/claude/<name>` as `CLAUDE_CONFIG_DIR`. Any
 `CLAUDE_CONFIG_DIR` or `CLAUDE_CODE_OAUTH_TOKEN` the server's environment carries is removed; the Keychain's login and

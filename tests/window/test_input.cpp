@@ -1752,6 +1752,7 @@ void hideModeTranscript(Model& model, std::size_t tab);
 // profile's "Switched to " fragment back, or hiddenEntry without its switch exception.
 void switchNoticeBubble() {
     Harness h;
+    h.extent.y = 1200;  // Keep all three switch examples in view together.
     hideModeTranscript(h.model, 0);
     h.model.append(0, Entry{EntryKind::Notice, "Usage limit reached."});   // where a notice's text starts
     const std::string prefix(kAccountSwitchPrefix);
@@ -1761,6 +1762,9 @@ void switchNoticeBubble() {
     // The person's prompt between them: each switch is then its own event (switchRunIsOneBubble has the run).
     h.model.append(0, Entry{EntryKind::Person, "carry on"});
     h.model.append(0, Entry{EntryKind::Notice, prefix + "spare", static_cast<std::uint32_t>(prefix.size())});
+    h.model.append(0, Entry{EntryKind::Person, "next"});
+    const std::string fallback = "Switched to Opus. Out of Fable credits";
+    h.model.append(0, Entry{EntryKind::Notice, fallback, static_cast<std::uint32_t>(prefix.size())});
     const std::string line = prefix + email;
     const PrRect notice = [&] {
         h.view.hideMode = false;
@@ -1774,7 +1778,8 @@ void switchNoticeBubble() {
         CHECK(h.findText(h.window(), line) != kPrLayoutNodeNone);
         CHECK(!h.findTextStarting(h.window(), line + " ("));
         CHECK(h.findText(h.window(), prefix + "spare") != kPrLayoutNodeNone);
-        for (const std::string& text : {line, prefix + "spare"}) {
+        CHECK(h.findText(h.window(), fallback) != kPrLayoutNodeNone);
+        for (const std::string& text : {line, prefix + "spare", fallback}) {
             const auto label = prLayoutNodeParent(h.tree, h.findText(h.window(), text));
             const auto record = prLayoutStyleRecord(h.tree, prLayoutNodeStyle(h.tree, label));
             const PrColor ink = prColorFromColor16(prLayoutColorStyleRecord(h.tree, record.groups[PrLayoutGroup_Color]).color);
@@ -3327,6 +3332,19 @@ void markdownListsAndLinks() {
     CHECK(pointer(PrAppEventKind_PointerMove, {at.x - 12, at.y}));
     CHECK(pointer(PrAppEventKind_PointerUp, at));
     CHECK(opened.size() == 1);
+    // A touch that strays five pixels opens the link only with the wider tolerance.
+    for (double slop : {3.0, 5.0}) {
+        h.view.windowApp.surface.scroll.link_slop = slop;
+        auto touch = [&](PrAppEventKind kind, PrVec2 where) {
+            auto e = pointerEvent(kind, where);
+            e.pointer.type = PrAppPointerType_Touch;
+            return host.event(e);
+        };
+        CHECK(touch(PrAppEventKind_PointerDown, at));
+        CHECK(touch(PrAppEventKind_PointerMove, {at.x - 5, at.y}));
+        CHECK(touch(PrAppEventKind_PointerUp, at));
+        CHECK(opened.size() == (slop == 5 ? 2u : 1u));
+    }
     checkTextPaint(h, "web link", h.look.tabs.selectedFill, *h.look.transcriptStyle.panelFill);
 }
 
