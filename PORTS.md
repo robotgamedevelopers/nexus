@@ -1,14 +1,14 @@
 # PORTS: every v1 change since the split, and where it lands in v2 (v2 wide push, card x-ports)
 
-Generated 2026-12-15 14:43Z (Tue Dec 15 09:43:28 EST 2026). Owner: Rowan (x-ports, mapper and aggregator). Refreshed every 20 minutes from the card reports in `/Volumes/nova/ai/rowan/working/v2w/` until every card has reported or 3 hours have passed.
+Generated 2026-12-15 14:44Z (Tue Dec 15 09:44:50 EST 2026). Owner: Rowan (x-ports, mapper and aggregator). Refreshed every 20 minutes from the card reports in `/Volumes/nova/ai/rowan/working/v2w/` until every card has reported or 3 hours have passed.
 
 ## SUMMARY
 
 - **Range:** main `bb73e4f9..01058c7a` (v1.0.17 to v1.0.73): 324 first-parent commits (907 commits in all, merges included). Every one is in the ledger at the end, with its v2 state and the row that carries it.
-- **Ledger states:** missing 201, obsolete 80, partial 26, present 17.
+- **Ledger states:** missing 198, obsolete 80, partial 29, present 17.
 - **Feature rows:** 152 (missing 116, partial 35, present 1), plus 2 flip guard and 5 v2 findings that cards carry.
 - **Coverage:** 64 open rows have a running or parked card; 94 open rows have only a proposed new card (19 proposed cards below).
-- **Cards:** 79 of 95 have reported or are parked; still running: p-merge, p-stop, p-bus-lease, p-bus-blob, p-board, p-timers, p-own, p-cairn, p-roadmap, p-reserve, p-sandbox, p-ws-tools, c-drivers-py, c-models, c-ci, c-window.
+- **Cards:** 84 of 97 have reported or are parked; still running: p-merge, p-stop, p-bus-lease, p-bus-blob, p-board, p-timers, p-own, p-cairn, p-roadmap, p-reserve, p-ws-tools, c-models, c-ci.
 - Ports done on branches (unmerged; each needs a "for Stella" engine wiring patch before an AI reaches it): P22 duty (p-duty), P27 addressing and listing (p-tab-address, p-session-name; compat review PASS), P28 asked and rough-edge (p-asked, p-rough-edge), P49 /restart (p-restart), S1 health/version (p-health), S8 + t-v2-usage-card-locked (p-usage), t-v2-no-self-delivery.
 - Parked by Stella (secrets, credentials, remote): p-ask-secret, p-secrets, p-net-creds, p-ssh, p-fleet; row-08 stopped (credentials). Their rows stay open with survey notes.
 - Fixture cards (row-NN, fix-*): acceptance tests that fail on v2 today, which is their point; none is wired into the build: every one needs one add_subdirectory line outside its paths, for one integrator (column "wired into build?").
@@ -55,18 +55,18 @@ Generated 2026-12-15 14:43Z (Tue Dec 15 09:43:28 EST 2026). Owner: Rowan (x-port
 | p-reserve | running |  |  |
 | p-registry | reported |  | report present; not yet read into this table |
 | p-fleet | parked | none (= base) | Parked by Stella (remote). Seven gaps vs v1: no fleet.run/admin gate, read-only rules, --as, a 3600 s cap, no streaming. |
-| p-sandbox | running |  |  |
+| p-sandbox | reported |  | report present; not yet read into this table |
 | p-secrets | parked | none (= base) | Parked by Stella. host_has_grant (F3) already has a fix in open PR #1274 (rowan/v2-engine-host-has-grant 1e6961d45), conflicts with e7a726da4, needs a rebase: reuse it. Eight exec/names/grant parity gaps listed. |
 | p-ssh | parked | none | Parked by Stella. Found H8 already fixed by #1290 (3912d5504, in base); v2-review-status.md still says OPEN. Gaps: inventory user, ConnectTimeout, fleet-name normalisation, self-refusal. |
 | p-net-creds | parked | none | Parked by Stella. Survey: likely an out-of-process transport via nova-secrets exec, as v1; a design choice for the owner. |
 | p-health | reported | `a064a751f` on 2542e007f | nexus_health/nexus_version say v1's words (S1; formatVersionReply replaces a stale hard-coded 1.0.17); held to tests/driver/health_cases.json. ctest 25/25; negative control 4 fail. Left: engine fills CallerContext.health/.versions (Stella). |
 | p-who | rerouted | - | Rerouted by Stella: Aurora ports who (#1919, #1313); this card became fix-who. |
 | p-ws-tools | running |  |  |
-| c-drivers-py | running |  |  |
+| c-drivers-py | reported |  | report present; not yet read into this table |
 | c-policy | reported | none (no change needed) | Legacy policy/ is byte-identical to main; nothing to port. hetzner2: policy tier 50/50 passed; amd-2 legacy configure passed (566 tier_pr, 2254 nightly registered). |
 | c-models | running |  |  |
 | c-ci | running |  |  |
-| c-window | running |  |  |
+| c-window | reported |  | report present; not yet read into this table |
 | compat-p-tab-address | reported | - | Independent review of p-tab-address: PASS (two justified departures; engine bus.send wiring outside the card; one regression check owed for a closed sending tab). |
 | cov-linux | reported | none (read only) | Linux coverage: configure passes on gcc 15.2 and clang 21.1 (unified 177 tests; 20 layers x 2 = 40/40); game C++ tests compile-only 6/6; gaps listed (bwrap/socat sandbox for Claude on Linux, per-commit legs). |
 | cov-macos | reported | none (read only) | macOS coverage; proposes C1-C8 (engine tests on a Mac, #2057 stale-SDK port = G2, bundle identity for Stella, LaunchAgent keys, TCC preflight, Touch ID, notifications, wall keychain proof). |
@@ -80,6 +80,7 @@ Generated 2026-12-15 14:43Z (Tue Dec 15 09:43:28 EST 2026). Owner: Rowan (x-port
 | fix-reserve | reported |  | report present; not yet read into this table |
 | fix-restart | reported |  | report present; not yet read into this table |
 | fix-roadmap | reported | `8475adde6` | nexus_roadmap fixture: 57 cases from v1's own helper; built and run: 6 pass, 53 fail, 1 skipped on v2 today. |
+| fix-rough-edge | reported |  | report present; not yet read into this table |
 | fix-session-name | reported | `9f7bc6236` | name/show sessions fixture: 34 cases; built and run: 52 of 54 checks fail on v2 today (expected). |
 | fix-tab-address | reported |  | report present; not yet read into this table |
 | fix-usage | reported |  | report present; not yet read into this table |
@@ -105,6 +106,7 @@ Generated 2026-12-15 14:43Z (Tue Dec 15 09:43:28 EST 2026). Owner: Rowan (x-port
 | row-29 | reported | `23ef44504` | Per-session wake routing fixture (13 cases); click cases MISSING in v2. |
 | row-30 | reported | `ad45ab5cd` | UI bundle from the server: A13 already keeps last good (pass); no bundle carried by A10 (fail/missing). |
 | row-32 | reported |  | report present; not yet read into this table |
+| row-33 | reported |  | report present; not yet read into this table |
 | row-34 | reported |  | report present; not yet read into this table |
 | row-36 | reported |  | report present; not yet read into this table |
 | row-37 | reported | `54ac0cc58` | Fallback switch bubble fixture (22 rows), expected FAIL. |
@@ -165,7 +167,7 @@ States: **present** (v2 code does it), **partial** (pieces exist, behaviour not 
 | P30 | window/client | The UI comes from the server: every linked window runs the server's client bundle (stamped in Hello, carried per link once the stamp differs); a hidden window takes it on the link's thread; loaded policy is validated while hidden | #1701, #1703, #1707 | 1.0.70, 1.0.71, 1.0.72 | missing | A10 `app/sync/server_sync.cpp`, `app/sync/window_sync.cpp`; A13 Starlark live reload of `game/views` | n-ui-bundle (proposed) + row-30 (reported) | decided: the mechanism may change (A13 live reload over A10), the behaviour does not: every linked window runs the server UI | row-30: FAIL/MISSING (A13 last-good passes) | no: add_subdirectory needed |
 | P31 | window/client | `nexus_ui`: the person's UI layer changed by talking with an AI, live, validated, undoable (show, set, unset, undo, history) | #1034 | 1.0.22 | missing | A7 broker (not served), A10 `ui-layer.json` sync, `game/views/theme.star` | p-ui (reported) |  | - | - |
 | P32 | window/client | A refused live client-policy edit is said back to whoever applied it, draws nothing on screen, and names the setting | #998, #1041 | 1.0.21, 1.0.24 | missing | A13 `app/starlark/`, S3 | p-ui (reported) + row-32 (reported) | refusal said back to the editor is the nexus_ui validator path | - | - |
-| P33 | window/client | Sessions in a tab: several live sessions per AI (Command-N); session menu under the tab (Command-Up/Down, wraps, Command-Enter/Escape); every session named on the server (`/name`, bare `/name` answers, `/name clear`); the tab shows the AI's name only; Command-W archives (asks only when dirty); the opening prompt is hidden and leaves the session clean; per-session scroll and find state; switches are complete in their first frame | #934, #940, #941, #942, #944, #985, #996, #1003, #1011, #1021, #1022, #1024, #1027, #1029, #1047, #1049 | 1.0.18–1.0.23 | missing | A2 reads `kSessionNames`/`kSessionClean`/`kSessionArchived` (layers A2); A10 session records; `game/views/workspace.star` (session menu); `app/window/window_shell.cpp`; spec `docs/ui-spec/10-keys-behaviour-a.md` | p-session-name (reported), n-window-sessions (proposed) + fix-session-name (reported) | naming (/name, bare /name, /name clear) is p-session-name; Command-N/W, menu, per-session state are n-window-sessions | - | - |
+| P33 | window/client | Sessions in a tab: several live sessions per AI (Command-N); session menu under the tab (Command-Up/Down, wraps, Command-Enter/Escape); every session named on the server (`/name`, bare `/name` answers, `/name clear`); the tab shows the AI's name only; Command-W archives (asks only when dirty); the opening prompt is hidden and leaves the session clean; per-session scroll and find state; switches are complete in their first frame | #934, #940, #941, #942, #944, #985, #996, #1003, #1011, #1021, #1022, #1024, #1027, #1029, #1047, #1049 | 1.0.18–1.0.23 | missing | A2 reads `kSessionNames`/`kSessionClean`/`kSessionArchived` (layers A2); A10 session records; `game/views/workspace.star` (session menu); `app/window/window_shell.cpp`; spec `docs/ui-spec/10-keys-behaviour-a.md` | p-session-name (reported), n-window-sessions (proposed) + row-33 (reported), fix-session-name (reported) | naming (/name, bare /name, /name clear) is p-session-name; Command-N/W, menu, per-session state are n-window-sessions | - | - |
 | P34 | window/client | Load: Command-L and `/load` open the standard selector headed "Load Session"; archive asks "Archive <name>?" (Enter/Escape, no buttons) with the selection sound | #986, #1030, #1031, #1040, #1045, #1052 | 1.0.22–1.0.25 | missing | S3 command table, A11 selector, spec `docs/ui-spec/07-cards-menus-bars-b.md` | n-window-sessions (proposed) + row-34 (reported) |  | - | - |
 | P35 | window/client | Commands: `/account <email>` is the only account switch (`/select`, `/switch`, `/login` answer "Use /account"); `/model`, `/effort`, `/account` change only their session; `/help` (no hotkey); submitted commands recalled in history; the first Command-Enter with queued input wakes a busy AI | #973, #1060, #1035, #1046, #1056, #1063 | 1.0.20, 1.0.22, 1.0.24–1.0.26 | missing | S3 one command table (roadmap `v2-one-commands`), A8 | n-window-commands (proposed) |  | - | - |
 | P36 | window/client | Prompt and transcript: paste or drop goes in as a quote, a lone pasted link goes in plain; person bubbles draw headings as the prompt did; nothing draws under the knight rider bar; locked table for `/` lines; still Disconnected outline; overlay fully opaque | #1039, #1048, #1032, #1055, #1023, #990 | 1.0.22–1.0.25, 1.0.21 | missing | `app/window/transcript.cpp`, `app/window/window_shell.cpp`, spec `05-prompt-entry.md`, `04-transcript.md` | n-window-prompt (proposed) + row-36 (reported) |  | - | - |
@@ -194,7 +196,7 @@ States: **present** (v2 code does it), **partial** (pieces exist, behaviour not 
 | P59 | tools | The staged fleet controller's Python tree and private uv copy are verified against independent SHA-256 pins | #1841 (part) | 1.0.72 | missing | A12 `app/edges/plays_runner.cpp`, `game/prelude/pins.star` | p-fleet (parked) |  | - | - |
 | P60 | tools | `nexus_discord`, with `nexus_bsky` #1068 and `nexus_mail` #1069 (rows `v2-*-tool`; code in `app/broker/social_services.cpp`) | #1070 | 1.0.33 (by name) | partial | A7 | p-net-creds (parked) | C++ tools exist; no production TLS or credential path | - | - |
 | P61 | tools | Native `nexus_cairn`, `nexus_roadmap`, `nexus_reserve`, `nexus_config` and `nexus_registry` (today bridged to nova-* binaries) | pre-split | 1.0.17 (at split) | partial | S4 `game/tools/*.star`, S5 | p-cairn (running), p-roadmap (running), p-reserve (running), p-registry (reported) + fix-roadmap (reported) | served today as bridges to nova-* binaries | fix-roadmap: roadmap part: 6 pass, 53 fail, 1 skipped on base (built and run) | no: app/tests/CMakeLists.txt line needed |
-| P62 | tools | `nexus_sandbox run` with no read or write runs a probe cold in the AI's work directory (read only) | #930 | 1.0.18 | partial | A7 broker bridge, A5 | p-sandbox (running) | bridged to nova-sandbox; the work-directory default is unproven on v2 | - | - |
+| P62 | tools | `nexus_sandbox run` with no read or write runs a probe cold in the AI's work directory (read only) | #930 | 1.0.18 | partial | A7 broker bridge, A5 | p-sandbox (reported) | bridged to nova-sandbox; the work-directory default is unproven on v2 | - | - |
 | P63 | platforms | iOS: the device's ssh key lives in the Keychain, this device only, moved from its file as the same key | #1914 | 1.0.72 | missing | `core/link/bootstrap.cpp`, `core/platform/` (Apple) | n-platforms (proposed) |  | - | - |
 | P64 | platforms | Mobile link: files synced before and after atomic replacement; an exact saved host pin across SSH key types; a short caption naming only the failing step | #1777, #1767, #1855 | 1.0.72 | missing | `core/link/bootstrap.cpp`, `core/link/session.cpp` | n-platforms (proposed) |  | - | - |
 | P65 | platforms | Linux: setup and the window agree on the global hotkey's owner | #1859 | 1.0.72 | missing | `core/window/linux.cpp`, setup | n-platforms (proposed) + row-65 (reported) |  | row-65: v1 control PASS; v2 FAIL (no core/window/hotkey_owner.h) | no: add_subdirectory(tests/behaviour/v1-parity/row-65) needed |
@@ -212,26 +214,26 @@ States: **present** (v2 code does it), **partial** (pieces exist, behaviour not 
 | t-v2-codex-account-budget | roadmap task | Codex max_concurrent_turns: one arrival-ordered budget per account | #1135 |  | missing | A2, app/drivers/adapters.cpp | n-drivers-turn (proposed) |  | - | - |
 | t-v2-macos-tcc-reset | roadmap task | Upgrade from ad-hoc signing resets per-folder TCC grants | #1106, #1125 |  | missing | core/cmake/macos_signing.cmake, LaunchAgent | n-install (proposed) |  | - | - |
 | t-v2-fleet-vault-job | roadmap task | nexus_ssh private run: one vault secret to an approved process on any registered fleet member | #1129 |  | missing | A3, app/broker/ (ssh) | p-ssh (parked) | fleet-name resolution is p-ssh; the vault private run may need its own card after p-ssh reports | - | - |
-| t-v2-merge-close-all-stop | roadmap task | /merge and /close all stop busy sessions at once and persist dropped/stopped lists | #1293 |  | missing | A2, A8, A9 | p-merge (running) |  | - | - |
+| t-v2-merge-close-all-stop | roadmap task | /merge and /close all stop busy sessions at once and persist dropped/stopped lists | #1209, #1293, #1302 |  | missing | A2, A8, A9 | p-merge (running) |  | - | - |
 | t-v2-merge-keeps-archived | roadmap task | A merge never revives its source sessions | #1240, #1242 |  | missing | A9 | p-merge (running) |  | - | - |
-| t-v2-session-model-effort | roadmap task | Each tab session's model and effort in show sessions and who | (by name) |  | partial | A9 | p-session-name (reported) | p-session-name lists model/effort as host words; catalog resolution left | - | - |
+| t-v2-session-model-effort | roadmap task | Each tab session's model and effort in show sessions and who | #1213 |  | partial | A9 | p-session-name (reported) | p-session-name lists model/effort as host words; catalog resolution left | - | - |
 | t-v2-no-self-delivery | roadmap task | Tab-addressed sends never deliver back to the sender | #1170 |  | partial | app/bus/addressing.cpp | p-tab-address (reported) | p-tab-address at 0dc92590d (compat PASS); engine wiring for Stella | - | - |
-| t-v2-stop-blank-slate | roadmap task | Every stop is the blank slate: queue, steers, timers, declarations, sub-agents dropped; context kept | #1295 |  | missing | A2, A8, A9 | p-stop (running) |  | - | - |
-| t-v2-stop-all-last-tab | roadmap task | /stop all and last-tab close are the blank slate; one tab of several stops only its turn | (by name) |  | missing | A9, A11 | p-stop (running) |  | - | - |
-| t-v2-stay-stopped | roadmap task | A stopped AI stays stopped: durable stopped state, held mail and wakes, the person first | (by name) |  | missing | A2, A8, A9 | p-stop (running) |  | - | - |
-| t-v2-grey-pip | roadmap task | Stop means grey: one pip rule | (by name) |  | missing | A10 session_cursor, A11 | p-stop (running) |  | - | - |
+| t-v2-stop-blank-slate | roadmap task | Every stop is the blank slate: queue, steers, timers, declarations, sub-agents dropped; context kept | #1219, #1223, #1295 |  | missing | A2, A8, A9 | p-stop (running) |  | - | - |
+| t-v2-stop-all-last-tab | roadmap task | /stop all and last-tab close are the blank slate; one tab of several stops only its turn | #1219, #1223, #1295 |  | missing | A9, A11 | p-stop (running) |  | - | - |
+| t-v2-stay-stopped | roadmap task | A stopped AI stays stopped: durable stopped state, held mail and wakes, the person first | #1272, #1295 |  | missing | A2, A8, A9 | p-stop (running) |  | - | - |
+| t-v2-grey-pip | roadmap task | Stop means grey: one pip rule | #1219, #1272 |  | missing | A10 session_cursor, A11 | p-stop (running) |  | - | - |
 | t-v2-fresh-drops-declarations | roadmap task | A fresh conversation drops old declarations; finished nexus_ssh jobs released | #1219 |  | missing | A6, A9 | p-own (running) |  | - | - |
-| t-v2-new-terminal-close | roadmap task | /new, /terminal and /close in any AI prompt; last close is /clear | (by name) |  | missing | A11, S3 | n-window-commands (proposed) |  | - | - |
-| t-v2-slash-any-send-key | roadmap task | Every slash command runs on Enter, Command-Enter, Command-Shift-Enter | (by name) |  | missing | S3 | n-window-commands (proposed) |  | - | - |
-| t-v2-tab-wrap | roadmap task | Tab row Left/Right wrap | (by name) |  | missing | S3 | n-window-chrome (proposed) |  | - | - |
-| t-v2-one-selection-dialog | roadmap task | One selection dialog, no toolkit dialogs, with a guard | (by name) |  | missing | A11 | n-window-chrome (proposed) |  | - | - |
+| t-v2-new-terminal-close | roadmap task | /new, /terminal and /close in any AI prompt; last close is /clear | #1207 |  | missing | A11, S3 | n-window-commands (proposed) |  | - | - |
+| t-v2-slash-any-send-key | roadmap task | Every slash command runs on Enter, Command-Enter, Command-Shift-Enter | #1214 |  | missing | S3 | n-window-commands (proposed) |  | - | - |
+| t-v2-tab-wrap | roadmap task | Tab row Left/Right wrap | #1222 |  | missing | S3 | n-window-chrome (proposed) |  | - | - |
+| t-v2-one-selection-dialog | roadmap task | One selection dialog, no toolkit dialogs, with a guard | #1225 |  | missing | A11 | n-window-chrome (proposed) |  | - | - |
 | t-v2-reload-after-closed-load | roadmap task | A reload after a closed load shows the session | #1204 |  | missing | A9, A11 | n-window-sessions (proposed) |  | - | - |
 | t-v2-terminal-undo-close | roadmap task | Terminals: undo close with Command-Shift-T | #1051 |  | missing | A11 | n-terminal (proposed) |  | - | - |
-| t-v2-held-blank-line | roadmap task | Held messages joined by a blank line | (by name) |  | missing | A11 | n-window-prompt (proposed) |  | - | - |
-| t-v2-large-pasted-images | roadmap task | Pasted images scaled to fit, never refused | (by name) |  | missing | A8, A11 | n-window-prompt (proposed) |  | - | - |
+| t-v2-held-blank-line | roadmap task | Held messages joined by a blank line | #1146 |  | missing | A11 | n-window-prompt (proposed) |  | - | - |
+| t-v2-large-pasted-images | roadmap task | Pasted images scaled to fit, never refused | #1216 |  | missing | A8, A11 | n-window-prompt (proposed) |  | - | - |
 | t-v2-window-audit-fixes | roadmap task | Window robustness fixes from the v1 12-08 audit | #1193, #1195, #1196, #1197, #1198 |  | missing | A10, A11 | n-window-chrome (proposed) |  | - | - |
-| t-v2-usage-card-locked | roadmap task | The usage card is locked: Usage x% used; Claude Weekly and Fable only | (by name) |  | partial | S3, A11 | p-usage (reported) | p-usage at 1144e4edb (unmerged) | - | - |
-| t-v2-usage-never-waits | roadmap task | /usage answers when the lookup ends, never with a wait notice | #1019 |  | missing | A8, A10 | p-usage (reported) |  | - | - |
+| t-v2-usage-card-locked | roadmap task | The usage card is locked: Usage x% used; Claude Weekly and Fable only | #1139, #1153, #1177 |  | partial | S3, A11 | p-usage (reported) | p-usage at 1144e4edb (unmerged) | - | - |
+| t-v2-usage-never-waits | roadmap task | /usage answers when the lookup ends, never with a wait notice | #1019, #1156 |  | missing | A8, A10 | p-usage (reported) |  | - | - |
 | t-v2-overdue-timers-one-turn | roadmap task | Overdue one-shot timed messages delivered together in one turn | #1138 |  | missing | app/bus/scheduler.cpp | p-timers (running) |  | - | - |
 | t-v2-who-children | roadmap task | who: children folded by label and named by session | #1141, #1176 |  | missing | app/bus/presence.cpp | p-who (rerouted) |  | - | - |
 | t-v2-friend-notes-collapse | roadmap task | Friend notes: one line for a friend's repeated outages | #1142 |  | missing | A9 | p-notices (reported) |  | - | - |
@@ -252,8 +254,8 @@ States: **present** (v2 code does it), **partial** (pieces exist, behaviour not 
 | t-v2-project-tools | roadmap task | Project tools: failure cause, room cleanup, python3 in the wall, copy folders and modes | #1167, #1181, #1182 |  | missing | A5, A8 | n-wall (proposed) |  | - | - |
 | t-v2-git-grant-close | roadmap task | Git grant: bounded close, stuck ssh killed | #1189 |  | missing | A7 app/broker/ssh_github.cpp | n-git-identity (proposed) |  | - | - |
 | t-v2-offduty-goal-order | roadmap task | Off duty: the goal mark moves with the prompt that goes first | #1190 |  | missing | A8 | p-duty (reported) | held-message ordering | - | - |
-| t-v2-server-audit-fixes | roadmap task | Server robustness fixes from the v1 12-08 audit | (by name) |  | missing | A6, A8, A9, S4 | n-server (proposed) |  | - | - |
-| t-v2-install-audit-fixes | roadmap task | Install, setup, supervise and handover robustness fixes from the v1 audit | (by name) |  | missing | core L7, L9 | n-install (proposed) |  | - | - |
+| t-v2-server-audit-fixes | roadmap task | Server robustness fixes from the v1 12-08 audit | #1159, #1185, #1186, #1187, #1188, #1191, #1192 |  | missing | A6, A8, A9, S4 | n-server (proposed) |  | - | - |
+| t-v2-install-audit-fixes | roadmap task | Install, setup, supervise and handover robustness fixes from the v1 audit | #1161, #1199, #1200, #1201, #1202 |  | missing | core L7, L9 | n-install (proposed) |  | - | - |
 | t-v2-tcc-preflight | roadmap task | macOS privacy preflight before opening an AI's directory in a guarded place | #931 |  | missing | A5, A11 packaging | n-install (proposed) |  | - | - |
 | t-v2-device-flow-at-once | roadmap task | Device-flow sign-in starts the CLI at once | #943 |  | missing | A3, A8 | n-signin (proposed) |  | - | - |
 | t-v2-swap-after-archive | roadmap task | Swap after an archived session ends no other driver | #999 |  | missing | core L7, A8 | n-server (proposed) |  | - | - |
@@ -281,7 +283,7 @@ States: **present** (v2 code does it), **partial** (pieces exist, behaviour not 
 | S2 | pre-split surface | nexus_sprint, nexus_tools, nexus_go_cache_clean, nexus_registry help as passthroughs | pre-split (v1.0.17) | 1.0.17 | partial | app/broker/mcp_server.cpp (bridged) | p-ws-tools (running) |  | - | - |
 | S3 | pre-split surface | nexus_secrets: names, init, seat add/list/remove, set dialog, grant, exec with only and masked output | pre-split (v1.0.17) | 1.0.17 | partial | app/broker/mcp_server.cpp, A3 vault | p-secrets (parked) |  | - | - |
 | S4 | pre-split surface | nexus_ssh: fleet-name resolution, argument building, refusal of non-fleet names | pre-split (v1.0.17) | 1.0.17 | partial | app/broker/ (ssh) | p-ssh (parked) |  | - | - |
-| S5 | pre-split surface | nexus_sandbox run/check/probe/help, read/write, netDeny/netAllow, gpu | pre-split (v1.0.17) | 1.0.17 | partial | app/broker/mcp_server.cpp (bridged), A5 | p-sandbox (running) |  | - | - |
+| S5 | pre-split surface | nexus_sandbox run/check/probe/help, read/write, netDeny/netAllow, gpu | pre-split (v1.0.17) | 1.0.17 | partial | app/broker/mcp_server.cpp (bridged), A5 | p-sandbox (reported) |  | - | - |
 | S6 | pre-split surface | nexus_fleet plays/show/check/rented/up and play names, admin or fleet.run gating | pre-split (v1.0.17) | 1.0.17 | partial | app/broker/mcp_server.cpp (bridged), A12 | p-fleet (parked) |  | - | - |
 | S7 | pre-split surface | nexus_own declare/release/list | pre-split (v1.0.17) | 1.0.17 | partial | app/broker/mcp_server.cpp (served), A6 ledger | p-own (running) |  | - | - |
 | S8 | pre-split surface | /usage: percent only, no paid-usage notices | pre-split (v1.0.17) | 1.0.17 | partial | S3 command, A8 meter | p-usage (reported) | p-usage locked card at 1144e4edb | - | - |
@@ -476,24 +478,24 @@ Feature rows: P4 (#1745). PRs: #1298 (app/window/transcript.cpp quote_image_into
 | `311cef9a0` | #1135 | 1.0.51 | missing | parity rows 52; t-v2-codex-account-budget | Merge pull request #1135 from robotgamedevelopers/stella/v1-account-capacity |
 | `5d4ac1224` | #1136 | 1.0.52 | missing | parity rows 53; t-v2-retire-session-open | Merge pull request #1136 from robotgamedevelopers/manual-context-tabs-20261207 |
 | `e70c10757` | #1140 | 1.0.53 | missing | t-v2-fable-catalog | Merge pull request #1140 from robotgamedevelopers/rowan/v1-fable-catalog |
-| `fe0ab8557` | #1139 | 1.0.53 | missing | roadmap (by number) | Merge pull request #1139 from robotgamedevelopers/rowan/v1-usage-format |
+| `fe0ab8557` | #1139 | 1.0.53 | partial | t-v2-usage-card-locked | Merge pull request #1139 from robotgamedevelopers/rowan/v1-usage-format |
 | `ffe513fb0` | #1138 | 1.0.53 | missing | t-v2-overdue-timers-one-turn | Merge pull request #1138 from robotgamedevelopers/rowan/v1-overdue-timers-one-turn |
 | `970c2712b` | #1141 | 1.0.53 | missing | t-v2-who-children | Merge pull request #1141 from robotgamedevelopers/rowan/v1-who-collapse-programs |
 | `e7e1158fe` | #1142 | 1.0.53 | missing | t-v2-friend-notes-collapse | Merge pull request #1142 from robotgamedevelopers/rowan/v1-friend-notes-collapse-restarts |
 | `1c0cab99b` | #1143 | 1.0.53 | obsolete | no port: Release version bumps | Merge pull request #1143 from robotgamedevelopers/rowan/release-1.0.53 |
-| `238713ea0` | #1146 | 1.0.54 | missing | roadmap (by number) | Merge pull request #1146 from robotgamedevelopers/rowan/v1-held-paragraphs |
+| `238713ea0` | #1146 | 1.0.54 | missing | t-v2-held-blank-line | Merge pull request #1146 from robotgamedevelopers/rowan/v1-held-paragraphs |
 | `dc2f7eac6` | #1147 | 1.0.54 | obsolete | no port: Release version bumps | Merge pull request #1147 from robotgamedevelopers/rowan/release-1.0.54 |
 | `06f37a7f5` | #1144 | 1.0.55 | obsolete | no port: Docs, roadmap or README only | Merge pull request #1144 from robotgamedevelopers/rowan/docs-admin-or-sandbox |
 | `3fbcaae99` | #1149 | 1.0.55 | missing | roadmap (by number) | Merge pull request #1149 from robotgamedevelopers/rowan/v1-installing-ai-admin |
 | `1ec169704` | #1150 | 1.0.55 | missing | roadmap (by number) | Merge pull request #1150 from robotgamedevelopers/rowan/v1-primary-admin-everywhere |
 | `37e3af52a` | #1155 | 1.0.55 | obsolete | no port: CI tuning | Merge pull request #1155 from robotgamedevelopers/rowan/v1-ci-warm |
 | `7daecd7d3` | #1154 | 1.0.55 | missing | t-v2-turn-boundary-order | Merge pull request #1154 from robotgamedevelopers/rowan/v1-no-delivery-notice |
-| `df0805e3d` | #1156 | 1.0.55 | missing | roadmap (by number) | Merge pull request #1156 from robotgamedevelopers/rowan/v1-usage-no-wait |
-| `151a19a55` | #1153 | 1.0.55 | missing | roadmap (by number) | Merge pull request #1153 from robotgamedevelopers/rowan/v1-usage-claude-windows-only |
+| `df0805e3d` | #1156 | 1.0.55 | missing | t-v2-usage-never-waits | Merge pull request #1156 from robotgamedevelopers/rowan/v1-usage-no-wait |
+| `151a19a55` | #1153 | 1.0.55 | partial | t-v2-usage-card-locked | Merge pull request #1153 from robotgamedevelopers/rowan/v1-usage-claude-windows-only |
 | `757070755` | #1158 | 1.0.55 | missing | t-v2-claude-oauth-check | Merge pull request #1158 from robotgamedevelopers/rowan/claude-oauth-read |
-| `9337eb8e9` | #1159 | 1.0.55 | missing | roadmap (by number) | Merge pull request #1159 from robotgamedevelopers/rowan/cairn-lock-race |
+| `9337eb8e9` | #1159 | 1.0.55 | missing | t-v2-server-audit-fixes | Merge pull request #1159 from robotgamedevelopers/rowan/cairn-lock-race |
 | `438068439` | #1160 | 1.0.55 | partial | t-v2-house-receipt | Merge pull request #1160 from robotgamedevelopers/rowan/house-message-delivery |
-| `da3afc1c2` | #1161 | 1.0.55 | missing | roadmap (by number) | Merge pull request #1161 from robotgamedevelopers/rowan/install-canary-target-helper |
+| `da3afc1c2` | #1161 | 1.0.55 | missing | t-v2-install-audit-fixes | Merge pull request #1161 from robotgamedevelopers/rowan/install-canary-target-helper |
 | `b92b02f1e` | #1162 | 1.0.55 | obsolete | no port: Docs, roadmap or README only | Merge pull request #1162 from robotgamedevelopers/rowan/roadmap-before-login |
 | `b5a18040d` | #1163 | 1.0.55 | obsolete | no port: Docs, roadmap or README only | Merge pull request #1163 from robotgamedevelopers/rowan/roadmap-before-login-platforms |
 | `9b6cf933c` | #1164 | 1.0.55 | missing | t-v2-fable-catalog | Merge pull request #1164 from robotgamedevelopers/rowan/re-claude-picker |
@@ -507,7 +509,7 @@ Feature rows: P4 (#1745). PRs: #1298 (app/window/transcript.cpp quote_image_into
 | `ef42df2a8` | #1172 | 1.0.55 | missing | t-v2-return-brief | Merge pull request #1172 from robotgamedevelopers/rowan/re-return-brief |
 | `2173ce95d` | #1174 | 1.0.55 | missing | t-v2-child-counts | Merge pull request #1174 from robotgamedevelopers/rowan/re-children-wake-once |
 | `f6917f49a` | #1175 | 1.0.55 | missing | t-v2-child-counts | Merge pull request #1175 from robotgamedevelopers/rowan/re-children-disowned |
-| `2463a1ec3` | #1177 | 1.0.55 | missing | roadmap (by number) | Merge pull request #1177 from robotgamedevelopers/rowan/usage-only-percent |
+| `2463a1ec3` | #1177 | 1.0.55 | partial | t-v2-usage-card-locked | Merge pull request #1177 from robotgamedevelopers/rowan/usage-only-percent |
 | `17f39389c` | #1168 | 1.0.55 | missing | t-v2-own-release-ended-work | Merge pull request #1168 from robotgamedevelopers/rowan/re-ended-work-release |
 | `f41fa67cf` | #1179 | 1.0.55 | obsolete | no port: Release version bumps | Merge pull request #1179 from robotgamedevelopers/rowan/v1.0.55 |
 | `1495fa602` | #1173 | 1.0.56 | missing | t-v2-child-counts | Merge pull request #1173 from robotgamedevelopers/rowan/re-agy-stalled-child |
@@ -517,37 +519,37 @@ Feature rows: P4 (#1745). PRs: #1298 (app/window/transcript.cpp quote_image_into
 | `bfe946023` | #1184 | 1.0.56 | missing | t-v2-child-counts | Merge pull request #1184 from robotgamedevelopers/rowan/claude-child-agents-compare-cap |
 | `538948dc1` | #1180 | 1.0.56 | missing | t-v2-kept-host-tool-calls | Merge pull request #1180 from robotgamedevelopers/rowan/rpc-stop-crossing-turn-end |
 | `9fa803fd2` | #1182 | 1.0.56 | missing | t-v2-project-tools | Merge pull request #1182 from robotgamedevelopers/rowan/project-room-unlinked-cleanup |
-| `57b6fff2d` | #1185 | 1.0.56 | missing | roadmap (by number) | Merge pull request #1185 from robotgamedevelopers/rowan/house-trim-to-empty-writes-header |
-| `176107c68` | #1187 | 1.0.56 | missing | roadmap (by number) | Merge pull request #1187 from robotgamedevelopers/rowan/mail-call-read-whole-request |
-| `4d3f99d4e` | #1188 | 1.0.56 | missing | roadmap (by number) | Merge pull request #1188 from robotgamedevelopers/rowan/terminal-drain-before-exit-line |
+| `57b6fff2d` | #1185 | 1.0.56 | missing | t-v2-server-audit-fixes | Merge pull request #1185 from robotgamedevelopers/rowan/house-trim-to-empty-writes-header |
+| `176107c68` | #1187 | 1.0.56 | missing | t-v2-server-audit-fixes | Merge pull request #1187 from robotgamedevelopers/rowan/mail-call-read-whole-request |
+| `4d3f99d4e` | #1188 | 1.0.56 | missing | t-v2-server-audit-fixes | Merge pull request #1188 from robotgamedevelopers/rowan/terminal-drain-before-exit-line |
 | `e81419e28` | #1189 | 1.0.56 | missing | t-v2-git-grant-close | Merge pull request #1189 from robotgamedevelopers/rowan/git-grant-bounded-close |
-| `7f9cba4e4` | #1186 | 1.0.56 | missing | roadmap (by number) | Merge pull request #1186 from robotgamedevelopers/rowan/house-readwhole-error |
+| `7f9cba4e4` | #1186 | 1.0.56 | missing | t-v2-server-audit-fixes | Merge pull request #1186 from robotgamedevelopers/rowan/house-readwhole-error |
 | `7ae498033` | #1190 | 1.0.56 | missing | t-v2-offduty-goal-order | Merge pull request #1190 from robotgamedevelopers/rowan/offduty-goal-index |
-| `f9f93c56c` | #1191 | 1.0.56 | missing | roadmap (by number) | Merge pull request #1191 from robotgamedevelopers/rowan/credits-book-save-failure-logged |
-| `e991a31f8` | #1192 | 1.0.56 | missing | roadmap (by number) | Merge pull request #1192 from robotgamedevelopers/rowan/held-signal-after-reap |
+| `f9f93c56c` | #1191 | 1.0.56 | missing | t-v2-server-audit-fixes | Merge pull request #1191 from robotgamedevelopers/rowan/credits-book-save-failure-logged |
+| `e991a31f8` | #1192 | 1.0.56 | missing | t-v2-server-audit-fixes | Merge pull request #1192 from robotgamedevelopers/rowan/held-signal-after-reap |
 | `60c51db63` | #1193 | 1.0.56 | missing | t-v2-window-audit-fixes | Merge pull request #1193 from robotgamedevelopers/rowan/attention-after-server-restart |
-| `55fad03a8` | #1199 | 1.0.56 | missing | roadmap (by number) | Merge pull request #1199 from robotgamedevelopers/rowan/supervise-start-clears-state |
+| `55fad03a8` | #1199 | 1.0.56 | missing | t-v2-install-audit-fixes | Merge pull request #1199 from robotgamedevelopers/rowan/supervise-start-clears-state |
 | `620dabd7b` | #1195 | 1.0.56 | missing | t-v2-window-audit-fixes | Merge pull request #1195 from robotgamedevelopers/rowan/markdown-table-image-crash |
 | `c9b59ec11` | #1196 | 1.0.56 | missing | t-v2-window-audit-fixes | Merge pull request #1196 from robotgamedevelopers/rowan/blip-count-on-failed-send |
-| `01e16724e` | #1200 | 1.0.56 | missing | roadmap (by number) | Merge pull request #1200 from robotgamedevelopers/rowan/handover-resumed-rollback-exit |
-| `800a39d3e` | #1201 | 1.0.56 | missing | roadmap (by number) | Merge pull request #1201 from robotgamedevelopers/rowan/setup-confirm-draining |
+| `01e16724e` | #1200 | 1.0.56 | missing | t-v2-install-audit-fixes | Merge pull request #1200 from robotgamedevelopers/rowan/handover-resumed-rollback-exit |
+| `800a39d3e` | #1201 | 1.0.56 | missing | t-v2-install-audit-fixes | Merge pull request #1201 from robotgamedevelopers/rowan/setup-confirm-draining |
 | `becff6db1` | #1197 | 1.0.56 | missing | t-v2-window-audit-fixes | Merge pull request #1197 from robotgamedevelopers/rowan/attachment-wake-after-close |
 | `392341f8d` | #1198 | 1.0.56 | missing | t-v2-window-audit-fixes | Merge pull request #1198 from robotgamedevelopers/rowan/restart-save-fail-reclaims-drafts |
 | `40650c216` | #1194 | 1.0.56 | obsolete | no port: Tests only | Merge pull request #1194 from robotgamedevelopers/rowan/drivers-swap-version-test |
-| `eff4d6351` | #1202 | 1.0.56 | missing | roadmap (by number) | Merge pull request #1202 from robotgamedevelopers/rowan/setup-writefile-fd-leak |
+| `eff4d6351` | #1202 | 1.0.56 | missing | t-v2-install-audit-fixes | Merge pull request #1202 from robotgamedevelopers/rowan/setup-writefile-fd-leak |
 | `babc33844` | #1203 | 1.0.56 | obsolete | no port: Release version bumps | Merge pull request #1203 from robotgamedevelopers/rowan/v1.0.56 |
 | `70968af3a` | #1204 | 1.0.57 | missing | t-v2-reload-after-closed-load | Merge pull request #1204 from robotgamedevelopers/rowan/tab-sessions-never-shows-closed |
 | `263f86376` | #1205 | 1.0.57 | obsolete | no port: Release version bumps | Merge pull request #1205 from robotgamedevelopers/rowan/v1.0.57 |
 | `b1abb783a` | #1206 | 1.0.58 | partial | P47 | Merge pull request #1206 from robotgamedevelopers/rowan/v1-latex-arrows |
-| `327a5cc02` | #1207 | 1.0.58 | missing | roadmap (by number) | Merge pull request #1207 from robotgamedevelopers/rowan/v1-new-terminal-commands |
+| `327a5cc02` | #1207 | 1.0.58 | missing | t-v2-new-terminal-close | Merge pull request #1207 from robotgamedevelopers/rowan/v1-new-terminal-commands |
 | `878fcf069` | #1208 | 1.0.58 | obsolete | no port: Release version bumps | Merge pull request #1208 from robotgamedevelopers/rowan/v1.0.58 |
-| `55c9a53f4` | #1209 | 1.0.59 | missing | P48, P55 | Merge pull request #1209 from robotgamedevelopers/rowan/merge-tabs |
+| `55c9a53f4` | #1209 | 1.0.59 | missing | P48, P55, t-v2-merge-close-all-stop | Merge pull request #1209 from robotgamedevelopers/rowan/merge-tabs |
 | `9c0fbfb20` | #1210 | 1.0.59 | obsolete | no port: Release version bumps | Merge pull request #1210 from robotgamedevelopers/rowan/v1.0.59 |
 | `9001cd38e` | #1211 | 1.0.60 | missing | t-v2-muse-fixes | Merge pull request #1211 from robotgamedevelopers/rowan/muse-model-target |
-| `76858bec3` | #1213 | 1.0.60 | partial | P27 | Merge pull request #1213 from robotgamedevelopers/rowan/session-model-effort |
-| `2d26d98f2` | #1214 | 1.0.60 | missing | roadmap (by number) | Merge pull request #1214 from robotgamedevelopers/rowan/slash-send-keys |
+| `76858bec3` | #1213 | 1.0.60 | partial | P27, t-v2-session-model-effort | Merge pull request #1213 from robotgamedevelopers/rowan/session-model-effort |
+| `2d26d98f2` | #1214 | 1.0.60 | missing | t-v2-slash-any-send-key | Merge pull request #1214 from robotgamedevelopers/rowan/slash-send-keys |
 | `9fdf13af2` | #1212 | 1.0.60 | obsolete | no port: Release version bumps | Merge pull request #1212 from robotgamedevelopers/rowan/v1.0.60 |
-| `42ce7ae19` | #1219 | 1.0.61 | missing | t-v2-fresh-drops-declarations | Merge pull request #1219 from robotgamedevelopers/rowan/v1-stop-means-grey |
+| `42ce7ae19` | #1219 | 1.0.61 | missing | t-v2-stop-blank-slate, t-v2-stop-all-last-tab, t-v2-grey-pip, t-v2-fresh-drops-declarations | Merge pull request #1219 from robotgamedevelopers/rowan/v1-stop-means-grey |
 | `1b86428fd` |  | 1.0.61 | obsolete | no port: Docs, roadmap or README only | Update README.md |
 | `eb8341f6e` |  | 1.0.61 | obsolete | no port: Docs, roadmap or README only | Update README.md |
 | `904954a23` |  | 1.0.61 | obsolete | no port: Docs, roadmap or README only | Update README.md |
@@ -555,19 +557,19 @@ Feature rows: P4 (#1745). PRs: #1298 (app/window/transcript.cpp quote_image_into
 | `a00cd26f7` | #1221 | 1.0.61 | obsolete | no port: Release version bumps | Merge pull request #1221 from robotgamedevelopers/rowan/v1.0.61 |
 | `93fb94b9e` | #1215 | 1.0.62 | missing | t-v2-antigravity-verify | Merge pull request #1215 from robotgamedevelopers/rowan/antigravity-verify-link |
 | `9ae004705` | #1217 | 1.0.62 | missing | P18, t-v2-muse-fixes | Merge pull request #1217 from robotgamedevelopers/wonder-medium |
-| `a2167fc3e` | #1216 | 1.0.62 | missing | roadmap (by number) | Merge pull request #1216 from robotgamedevelopers/rowan/big-pasted-images |
-| `ba02c38e9` | #1222 | 1.0.62 | missing | roadmap (by number) | Merge pull request #1222 from robotgamedevelopers/rowan/v1-tab-menu-wrap |
-| `2030348e6` | #1223 | 1.0.62 | missing | roadmap (by number) | Merge pull request #1223 from robotgamedevelopers/rowan/v1-blank-slate |
+| `a2167fc3e` | #1216 | 1.0.62 | missing | t-v2-large-pasted-images | Merge pull request #1216 from robotgamedevelopers/rowan/big-pasted-images |
+| `ba02c38e9` | #1222 | 1.0.62 | missing | t-v2-tab-wrap | Merge pull request #1222 from robotgamedevelopers/rowan/v1-tab-menu-wrap |
+| `2030348e6` | #1223 | 1.0.62 | missing | t-v2-stop-blank-slate, t-v2-stop-all-last-tab | Merge pull request #1223 from robotgamedevelopers/rowan/v1-blank-slate |
 | `0e5d52b94` | #1224 | 1.0.62 | obsolete | no port: Release version bumps | Merge pull request #1224 from robotgamedevelopers/rowan/v1.0.62 |
 | `5a87ba368` | #1051 | 1.0.63 | missing | t-v2-terminal-undo-close | terminals: undo close (Command-W keeps the shell, Command-Shift-T reopens it) (#1051) |
-| `a959ed95e` | #1225 | 1.0.63 | missing | roadmap (by number) | v1: one selection dialog, no toolkit dialogs (#1225) |
+| `a959ed95e` | #1225 | 1.0.63 | missing | t-v2-one-selection-dialog | v1: one selection dialog, no toolkit dialogs (#1225) |
 | `7aa0061e6` | #1242 | 1.0.63 | missing | t-v2-merge-keeps-archived | merge: archiving the summary pass's session revives nothing (#1242) |
 | `e3f3bd4ff` | #1257 | 1.0.63 | obsolete | no port: Release version bumps | Merge pull request #1257 from robotgamedevelopers/rowan/v1.0.63 |
-| `7cf7bbe7e` | #1272 | 1.0.64 | missing | roadmap (by number) | Merge pull request #1272 from robotgamedevelopers/rowan/v1-stay-stopped |
+| `7cf7bbe7e` | #1272 | 1.0.64 | missing | t-v2-stay-stopped, t-v2-grey-pip | Merge pull request #1272 from robotgamedevelopers/rowan/v1-stay-stopped |
 | `74e09c8b2` | #1293 | 1.0.64 | missing | t-v2-merge-close-all-stop | /merge and /close all stop busy sources first, never wait on them (#1293) |
 | `2d733ad96` | #1299 | 1.0.64 | obsolete | no port: Release version bumps | Merge pull request #1299 from robotgamedevelopers/rowan/v1.0.64 |
-| `7afcc7e18` | #1302 | 1.0.65 | missing | roadmap (by number) | merge: what /merge's stop stopped and dropped survives a restart (#1302) |
-| `61d8c6a0c` | #1295 | 1.0.65 | missing | t-v2-stop-blank-slate | Merge pull request #1295 from robotgamedevelopers/rowan/v1-stop-clears-queue |
+| `7afcc7e18` | #1302 | 1.0.65 | missing | t-v2-merge-close-all-stop | merge: what /merge's stop stopped and dropped survives a restart (#1302) |
+| `61d8c6a0c` | #1295 | 1.0.65 | missing | t-v2-stop-blank-slate, t-v2-stop-all-last-tab, t-v2-stay-stopped | Merge pull request #1295 from robotgamedevelopers/rowan/v1-stop-clears-queue |
 | `5054d4d05` | #1298 | 1.0.65 | present | app/window/transcript.cpp quote_image_into_draft, copy_image_at_original_resolution | Merge pull request #1298 from robotgamedevelopers/rowan/v1-image-quote-copy |
 | `14ed941d6` | #1301 | 1.0.65 | missing | P50 | Merge pull request #1301 from robotgamedevelopers/rowan/v1-stop-clears-harness |
 | `d869ad6ea` | #1310 | 1.0.65 | obsolete | no port: Release version bumps | Merge pull request #1310 from robotgamedevelopers/rowan/v1.0.65 |
