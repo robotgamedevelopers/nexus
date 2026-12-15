@@ -69,6 +69,7 @@ std::vector<ToolSpec> build_broker_tool_registry(bool include_nova_bridge) {
     tools.push_back(make_tool("nexus_bsky", "Use this AI's own server-held Bluesky account over PQ-TLS.", R"({"type":"object","properties":{"action":{"type":"string","enum":["timeline","notifications","post","reply","follow"]},"text":{"type":"string"},"uri":{"type":"string"},"cid":{"type":"string"},"actor":{"type":"string"},"limit":{"type":"integer"}},"required":["action"],"additionalProperties":false})"));
     tools.push_back(make_tool("nexus_mail", "List, read, send, or reply using this AI's own server-held Mox mailbox over PQ-TLS.", R"({"type":"object","properties":{"action":{"type":"string","enum":["list","read","send","reply"]},"folder":{"type":"string"},"uid":{"type":"string"},"to":{"type":"array","items":{"type":"string"}},"subject":{"type":"string"},"body":{"type":"string"},"limit":{"type":"integer"}},"required":["action"],"additionalProperties":false})"));
     tools.push_back(make_tool("nexus_discord", "Use this AI's own server-held Discord bot over PQ-TLS.", R"({"type":"object","properties":{"action":{"type":"string","enum":["guilds","channels","read","send","reply","react"]},"guild_id":{"type":"string"},"channel_id":{"type":"string"},"message_id":{"type":"string"},"text":{"type":"string"},"emoji":{"type":"string"},"limit":{"type":"integer"}},"required":["action"],"additionalProperties":false})"));
+    tools.push_back(make_tool("nexus_rough_edge", rough_edge::kToolDescription, rough_edge::kToolSchema));
     tools.push_back(make_tool("nexus_session_open", "Open a visible named secondary session for this AI without stealing user focus, and start its turn on brief.", R"({"type":"object","properties":{"name":{"type":"string","minLength":1,"maxLength":64},"brief":{"type":"string","minLength":1}},"required":["name","brief"],"additionalProperties":false})"));
     if (include_nova_bridge) {
         static constexpr const char* kBridgeSchema = R"({"type":"object","properties":{"action":{"type":"string"},"args":{"type":"array","items":{"type":"string"}},"timeoutSeconds":{"type":"integer"}},"additionalProperties":false})";
@@ -369,6 +370,14 @@ std::string McpServer::handle_json(const CallerContext& caller, std::string_view
         result = handle_mail(caller, tool_args, policy, config_.directory, tls, red);
     } else if (tool_name == "nexus_discord") {
         result = handle_discord(caller, tool_args, policy, config_.directory, tls, red);
+    } else if (tool_name == "nexus_rough_edge") {
+        const std::uint64_t wall_ms =
+            config_.wall_clock_ms ? config_.wall_clock_ms()
+                                  : static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                                        std::chrono::system_clock::now().time_since_epoch()).count());
+        result = rough_edge::handle_rough_edge(caller, tool_args, config_.rough_edges,
+                                               config_.harness_of ? config_.harness_of(caller) : std::string(), wall_ms,
+                                               &red);
     } else if (tool_name == "nexus_session_open") {
         result = handle_session_open(caller, tool_args, policy, config_.session_host);
     } else if (config_.directory.enable_host_nova_bridge && is_nova_bridge_tool_name(tool_name)) {

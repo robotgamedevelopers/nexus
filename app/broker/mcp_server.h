@@ -2,6 +2,7 @@
 #pragma once
 
 #include <deque>
+#include <functional>
 #include <map>
 #include <mutex>
 #include <set>
@@ -11,6 +12,7 @@
 
 #include "app/broker/json.h"
 #include "app/broker/policy.h"
+#include "app/broker/rough_edge.h"
 #include "app/broker/social_services.h"
 #include "app/broker/ssh_github.h"
 #include "app/broker/status_tools.h"
@@ -38,6 +40,11 @@ struct BrokerConfig {
     VaultSecretStore* vault_store = nullptr;
     SessionManagerHost* session_host = nullptr;
     ClockMsFn clock_ms;
+    // nexus_rough_edge: the server's house store (null: the tool answers that this server keeps none), the caller's
+    // harness as the server knows it, and the wall clock (Unix ms) a report is stamped with (null: the system clock).
+    rough_edge::Store* rough_edges = nullptr;
+    std::function<std::string(const CallerContext&)> harness_of;
+    ClockMsFn wall_clock_ms;
     std::vector<std::string> inherited_env;
     std::string broker_hmac_key;
     std::string presented_auth_token;
