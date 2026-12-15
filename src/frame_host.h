@@ -457,6 +457,7 @@ struct FrameHost {
     // The address the server gave for the dashboard tab named `name` (takeDashboards), or empty if it gave none the
     // window can show.
     std::string dashboardUrl(const std::string& name) const;
+    std::string dashboardId(const std::string& name) const;
     std::string soundScope() const;
     // The account `session`'s tab is signing in to now (startLogin until settleLogin ends it), else empty: the row the
     // sign-in card highlights (AccountPicker::open signingIn).
@@ -467,9 +468,9 @@ struct FrameHost {
     // The window's own account state for `session`, for the trace walk (tests/window/window_login_walk.cpp,
     // models/WindowLogin.tla): its pending sign-in (account, the account it switches from, "-" for none, its claim's
     // action and the flow it reopened), each account's claim (its flow and action), the accounts the tab claimed, and
-    // the action number of the switch it waits for.
+    // the switch it waits for and the deliberate choice it watches for an enrollment refusal.
     struct LoginTrace {
-        std::string account, from = "-";
+        std::string account, from = "-", picked;
         std::uint64_t action = 0, flow = 0, selection = 0;
         std::map<std::string, std::pair<std::uint64_t, std::uint64_t>> claims;
         std::vector<std::string> owned;
@@ -482,7 +483,7 @@ private:
     // Actions the link lost before the server acknowledged them (LinkState::cut): a message among them goes back to its
     // tab as a pending message, and the problem line says what happened. Never silent.
     void showCut(const std::vector<std::uint64_t>& cut);
-    // A press, followed until it is a tap (released within kTapSlop of where it went down) or not (View::tapEndsEditing).
+    // A press, followed until it is a tap (released within ui_scroll.touch_slop of where it went down) or not (View::tapEndsEditing).
     void watchTap(const PrAppEvent& e);
     bool tapping_ = false;
     PrVec2 tapDown_{};
@@ -518,6 +519,27 @@ private:
         bool blipped = false;                   // its press blipped (blipped_): taken back if it fails
     };
     std::future<UploadResult> upload_;
+    void completeUpload(UploadResult result);
+    struct ActiveUpload {
+        std::string ai, original;
+        sync::SessionId session;
+        size_t tab;
+        bool blipped;
+        std::shared_ptr<std::atomic_bool> cancelled;
+    };
+    std::optional<ActiveUpload> activeUpload_;
+    void cancelUploads(const std::string& ai);
+    // Freeze the target and the goal's ready files on Enter. Later edits and tab changes
+    // must not change what is sent after this upload (UploadOrder.tla).
+    struct Submission {
+        sync::Action action;
+        size_t tab;
+        std::string ai, instance;
+        std::vector<Attachment> files;
+        bool command, afterChoice, blipped;
+    };
+    std::deque<Submission> afterUpload_;
+    void deliver(Submission submission);
     sync::Sessions accountState_;
     std::optional<std::string> serverCapabilities_;   // what the server says it does (LinkState); none: not known
     sync::AttentionReporter viewReporter_;
@@ -643,10 +665,10 @@ private:
     // an AI's logged, the kept drafts saved when they changed, and the notice for a strip without AIs.
     void takeAIs(const sync::Sessions& state);
     // The server's dashboards (sync/dashboards.h): a tab for each in the model (Model::sync_dashboards), and each one's
-    // address by name, which the board opens while that tab shows. A dashboard the window cannot show, a name given
+    // address and profile ID by name. A dashboard the window cannot show, a name or ID given
     // twice, or one past kDashboardsMax gets no tab, and says so on stderr.
     void takeDashboards(const sync::Sessions& state);
-    std::map<std::string, std::string> dashboardUrls_;   // the server's dashboards that have a tab: name to address
+    std::map<std::string, sync::Dashboard> dashboards_;   // by tab name, with its address and stable profile id
     std::optional<std::vector<sync::Dashboard>> dashboardsTaken_;   // the list the server last sent; none before
 };
 

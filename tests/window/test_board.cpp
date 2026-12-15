@@ -275,6 +275,7 @@ struct Harness {
         PraxBoard::Desc b;
         if (prewarm) b.initialExtent = extent;
         b.storageDirectory = std::move(storageDirectory);
+        b.look = {"@sprint", "@sprint", ".panel.spend"};
         b.kit = kit;
         b.fonts = fonts;
         if (!offered)
@@ -539,10 +540,53 @@ void theServersAddressLoads() {
     h.board->offer({});
     h.frames(20);
     CHECK(h.board->problem().find("waiting for nexus-server") != std::string::npos && h.server.pages == 0);
-    h.board->offer(kUrl);
+    h.board->offer(kUrl, "sprint", {"@sprint", "@sprint", ".panel.spend"});
     for (int i = 0; i < 200 && !h.board->settled(); ++i) h.frame();
     CHECK(h.board->settled() && h.server.pages == 1);
     CHECK(h.board->problem().empty() && has(h.text(), "first"));
+}
+
+// Each tab takes only its own profile, even at the same URL. Editing a profile reloads the
+// document so that old page globals go away along with its stylesheet.
+void namedProfiles() {
+    policy::Host host("client");
+    WindowApplication window;
+    window.update(host, "dashboard", "", false, false, 0, 1);
+    const DashboardStyle sprint{"@sprint", "@sprint", ".panel.spend"};
+    CHECK(window.surface.dashboardStyle("sprint") == sprint);
+    CHECK(window.surface.dashboardStyle("Dashboard") == DashboardStyle{});
+    CHECK(window.surface.dashboardStyle("Sprint") == DashboardStyle{});
+    CHECK(window.surface.dashboardStyle("Other") == DashboardStyle{});
+    AccountSurface surface;
+    CHECK(!readSurfaceFrom(R"({"dashboards":{"Orders":{"script":42}}})", surface));
+    CHECK(!readSurfaceFrom(R"({"dashboards":{"Orders":{"unknown":""}}})", surface));
+    CHECK(!readSurfaceFrom(R"({"dashboards":{"Orders":{},"Orders":{}}})", surface));
+    CHECK(!readSurfaceFrom(R"({"dashboards":{"Orders":{"origin":"https://board.test/path"}}})", surface));
+    CHECK(readSurfaceFrom(R"({"dashboards":{"Orders":{"style":"#wordmark{height:56px}",
+        "script":"globalThis.label='Orders';","fit_selector":"#totals","origin":"http://board.test:8080"}}})", surface));
+    CHECK(surface.dashboardStyle("Orders").fitSelector == "#totals");
+    Harness h(true, {}, true);
+    h.model.select_tab(0);
+    h.server.page = R"HTML(<!doctype html><title>board</title><p id="wordmark">plain</p>
+        <script>if (globalThis.label) document.getElementById("wordmark").textContent = label;</script>)HTML";
+    const auto select = [&](const std::string& name, int count) {
+        h.board->offer(kUrl, name, surface.dashboardStyle(name));
+        for (int i = 0; i < 200 && (h.server.pages < count || !h.board->settled()); ++i) h.frame();
+        CHECK(h.board->settled() && h.server.pages == count);
+    };
+    select("Orders", 1);
+    CHECK(has(h.text(), "Orders") && h.hasStyle() && h.rect("wordmark").height == 56);
+    surface.dashboards["Orders"].script = "globalThis.label='Today';";
+    select("Orders", 2);
+    CHECK(has(h.text(), "Today"));
+    surface.dashboards["Orders"].origin = "https://other.test";
+    select("Orders", 3);
+    CHECK(has(h.text(), "plain") && !h.hasStyle());
+    surface.dashboards["Orders"].origin.clear();
+    select("Orders", 4);
+    CHECK(has(h.text(), "Today") && h.hasStyle());
+    select("Other", 5);
+    CHECK(has(h.text(), "plain") && !h.hasStyle());
 }
 
 // Another dashboard's address, offered once the page has one (its tab shows), is a navigation: the page shows the
@@ -550,16 +594,17 @@ void theServersAddressLoads() {
 void aNewAddressNavigates() {
     Harness h(true, {}, true);
     h.model.select_tab(0);
-    h.board->offer(kUrl);
+    h.board->offer(kUrl, "sprint", {"@sprint", "@sprint", ".panel.spend"});
     for (int i = 0; i < 200 && !h.board->settled(); ++i) h.frame();
     CHECK(h.board->settled() && h.server.pages == 1 && has(h.text(), "first"));
-    h.board->offer(kUrl);
+    h.board->offer(kUrl, "sprint", {"@sprint", "@sprint", ".panel.spend"});
     h.frames(5);
     CHECK(h.server.pages == 1);
     h.board->offer(kOtherUrl);
     for (int i = 0; i < 200 && !has(h.text(), "the second dashboard"); ++i) h.frame();
     CHECK(h.server.others == 1 && has(h.text(), "the second dashboard") && h.board->problem().empty());
-    h.board->offer(kUrl);
+    CHECK(!h.hasStyle());
+    h.board->offer(kUrl, "sprint", {"@sprint", "@sprint", ".panel.spend"});
     for (int i = 0; i < 200 && !has(h.text(), "first"); ++i) h.frame();
     CHECK(h.server.pages == 2 && has(h.text(), "first"));
 }
@@ -774,6 +819,7 @@ void linksThatLeaveTheBoardOpenInTheBrowser() {
     CHECK(navigated == PrStatus_Ok);
     h.frames(10);
     CHECK(h.server.cards == 1 && h.board->documentUrl() == "http://board.test:8080/cards/7");
+    CHECK(!h.hasStyle());
     h.board->home();
     h.frames(10);
     CHECK(h.server.pages == 2 && h.board->documentUrl() == kUrl && h.board->settled());
@@ -1043,6 +1089,7 @@ int main(int argc, char** argv) {
     reloadFetchesTheNewBuildAndHoldsTheOldPage();
     anUnreachableBoardSaysWhyAndRecovers();
     theServersAddressLoads();
+    namedProfiles();
     aNewAddressNavigates();
     theCostBreakdownFillsTheFirstScreen();
     keysAndTheWheelScrollSmoothly();
