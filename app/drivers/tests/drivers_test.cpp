@@ -156,6 +156,369 @@ void write_text_file(const fs::path& p, std::string_view text) {
     out.write(text.data(), static_cast<std::streamsize>(text.size()));
 }
 
+bool claude_final_case(const char* name, bool stream, bool second_message) {
+    HarnessAdapter adapter(Harness::Claude);
+    std::vector<proto::DriverMessage> events;
+    std::string trace;
+    auto feed = [&](std::string_view line) {
+        if (!adapter.feed_vendor_line(line, 42, events, 1000).is_ok()) return false;
+        for (const auto& event : events) {
+            if (auto* text = std::get_if<proto::Text>(&event)) {
+                if (text->turn != 42) return false;
+                trace += text->delta;
+            } else if (auto* end = std::get_if<proto::TextEnd>(&event)) {
+                if (end->turn != 42) return false;
+                trace += '|';
+            } else if (auto* done = std::get_if<proto::Done>(&event)) {
+                if (done->turn != 42 || done->outcome != proto::Outcome::Ok) return false;
+                trace += '#';
+            }
+        }
+        return true;
+    };
+    if (stream) {
+        if (!feed(R"({"type":"stream_event","parent_tool_use_id":null,"event":{"type":"message_start","message":{"id":"m1"}}})") ||
+            !feed(R"({"type":"stream_event","parent_tool_use_id":null,"event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"hello"}}})") ||
+            !feed(R"({"type":"stream_event","parent_tool_use_id":null,"event":{"type":"content_block_stop","index":0}})") ||
+            !feed(R"({"type":"stream_event","parent_tool_use_id":null,"event":{"type":"message_stop"}})")) return false;
+    }
+    if (!feed(R"({"type":"assistant","parent_tool_use_id":null,"message":{"id":"m1","content":[{"type":"text","text":"hello"}]}})")) return false;
+    if (second_message && !feed(R"({"type":"assistant","parent_tool_use_id":null,"message":{"id":"m2","content":[{"type":"text","text":"hello"}]}})")) return false;
+    if (!feed(R"({"type":"result","subtype":"success","is_error":false,"result":"hello"})")) return false;
+    const std::string expected = second_message ? "hello|hello|#" : "hello|#";
+    std::printf("%s expected=%s actual=%s\n", name, expected.c_str(), trace.c_str());
+    return trace == expected;
+}
+
+void test_claude_streamed() { CHECK(claude_final_case("streamed", true, false)); }
+void test_claude_unstreamed() { CHECK(claude_final_case("unstreamed", false, false)); }
+void test_claude_distinct_ids() { CHECK(claude_final_case("distinct", true, true)); }
+
+void test_claude_boundaries() {
+// v1 drivers/claude/test/unit/driver.test.ts:1031: Claude can split a word across blocks.
+    {
+        HarnessAdapter stream(Harness::Claude);
+        std::vector<proto::DriverMessage> events;
+        const auto feed = [&](std::string_view line) {
+            CHECK(stream.feed_vendor_line(line, 7, events).is_ok());
+        };
+        const auto check_delta = [&](std::string_view expected) {
+            CHECK(events.size() == 1);
+            const auto* text = std::get_if<proto::Text>(&events.front());
+            CHECK(text && text->turn == 7 && text->delta == expected);
+        };
+        feed(R"({"type":"stream_event","event":{"type":"message_start","message":{"id":"m1"}}})");
+        CHECK(events.empty());
+        feed(R"({"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"sc"}}})");
+        check_delta("sc");
+        feed(R"({"type":"stream_event","event":{"type":"content_block_stop","index":0}})");
+        CHECK(events.empty());
+        feed(R"({"type":"stream_event","event":{"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"oring"}}})");
+        check_delta("oring");
+        feed(R"({"type":"stream_event","event":{"type":"message_stop"}})");
+        CHECK(events.size() == 1 && std::holds_alternative<proto::TextEnd>(events.front()));
+        CHECK(std::get<proto::TextEnd>(events.front()).turn == 7);
+        feed(R"({"type":"result","is_error":false,"result":"scoring"})");
+        CHECK(events.size() == 1 && std::holds_alternative<proto::Done>(events.front()));
+        CHECK(std::get<proto::Done>(events.front()).turn == 7);
+    }
+
+}
+
+void test_codex_will_retry() {
+    HarnessAdapter adapter(Harness::Codex);
+    std::vector<proto::DriverMessage> events;
+    auto feed = [&](std::string_view line) {
+        CHECK(adapter.feed_vendor_line(line, 17, events, 1234).is_ok());
+    };
+    feed(R"({"method":"turn/started","params":{"threadId":"thread-A","turn":{"id":"turn-A"}}})");
+    feed(R"({"method":"error","params":{"threadId":"thread-A","turnId":"turn-A","willRetry":true,"error":{"codexErrorInfo":"usageLimitExceeded"}}})");
+    for (const auto& ev : events) {
+        CHECK(!std::holds_alternative<proto::Error>(ev));
+        CHECK(!std::holds_alternative<proto::Done>(ev));
+    }
+    feed(R"({"method":"item/agentMessage/delta","params":{"threadId":"thread-A","turnId":"turn-A","delta":"recovered"}})");
+    CHECK(events.size() == 1);
+    const auto* text = events.empty() ? nullptr : std::get_if<proto::Text>(&events.front());
+    CHECK(text && text->turn == 17 && text->delta == "recovered");
+    feed(R"({"method":"turn/completed","params":{"threadId":"thread-A","turn":{"id":"turn-A","status":"completed"}}})");
+    CHECK(events.size() == 2);
+    const auto* end = events.empty() ? nullptr : std::get_if<proto::TextEnd>(&events.front());
+    const auto* done = events.empty() ? nullptr : std::get_if<proto::Done>(&events.back());
+    CHECK(end && end->turn == 17);
+    CHECK(done && done->turn == 17 && done->outcome == proto::Outcome::Ok);
+}
+
+void test_codex_no_retry_quota_fallback() {
+    HarnessAdapter adapter(Harness::Codex);
+    std::vector<proto::DriverMessage> events;
+    auto feed = [&](std::string_view line) {
+        CHECK(adapter.feed_vendor_line(line, 18, events, 1234).is_ok());
+    };
+    feed(R"({"method":"turn/started","params":{"threadId":"thread-A","turn":{"id":"turn-B"}}})");
+    feed(R"({"method":"error","params":{"threadId":"thread-A","turnId":"turn-B","willRetry":false,"error":{"codexErrorInfo":"usageLimitExceeded"}}})");
+    for (const auto& ev : events) CHECK(!std::holds_alternative<proto::Done>(ev));
+    feed(R"({"method":"turn/completed","params":{"threadId":"thread-A","turn":{"id":"turn-B","status":"failed"}}})");
+    // The manager treats an Error as terminal and may drain queued prompts immediately.
+    CHECK(events.size() == 1);
+    const auto* err = std::get_if<proto::Error>(&events.front());
+    CHECK(err && err->turn == 18 && err->code == proto::ErrorCode::UsageLimit);
+}
+
+void test_codex_interrupted_text_boundary() {
+    using namespace nexus::app::drivers;
+    HarnessAdapter adapter(Harness::Codex);
+    std::vector<proto::DriverMessage> events;
+    CHECK(adapter.feed_vendor_line(
+        R"({"method":"turn/started","params":{"threadId":"thr-a","turn":{"id":"vendor-17"}}})", 7, events).is_ok());
+    CHECK(adapter.turn_active());
+    CHECK(adapter.feed_vendor_line(
+        R"({"method":"item/agentMessage/delta","params":{"threadId":"thr-a","turnId":"vendor-17","delta":"partial"}})",
+        7, events).is_ok());
+    CHECK(events.size() == 1);
+    CHECK(std::get<proto::Text>(events.at(0)).turn == 7);
+    CHECK(std::get<proto::Text>(events.at(0)).delta == "partial");
+    CHECK(adapter.feed_vendor_line(
+        R"({"method":"turn/completed","params":{"threadId":"thr-a","turn":{"id":"vendor-17","status":"interrupted"}}})",
+        7, events).is_ok());
+    CHECK(events.size() == 2);
+    CHECK(std::get<proto::TextEnd>(events.at(0)).turn == 7);
+    CHECK(std::get<proto::Done>(events.at(1)).turn == 7);
+    CHECK(std::get<proto::Done>(events.at(1)).outcome == proto::Outcome::Stopped);
+    CHECK(!adapter.turn_active());
+    CHECK(adapter.feed_vendor_line(
+        R"({"method":"turn/started","params":{"threadId":"thr-a","turn":{"id":"vendor-18"}}})", 8, events).is_ok());
+    CHECK(adapter.feed_vendor_line(
+        R"({"method":"turn/completed","params":{"threadId":"thr-a","turn":{"id":"vendor-18","status":"completed"}}})",
+        8, events).is_ok());
+    CHECK(events.size() == 1);
+    CHECK(std::get<proto::Done>(events.at(0)).turn == 8);
+    CHECK(std::get<proto::Done>(events.at(0)).outcome == proto::Outcome::Ok);
+}
+
+void test_codex_stop_targets_vendor_turn() {
+    using namespace nexus::app::drivers;
+    HarnessAdapter adapter(Harness::Codex);
+    std::vector<proto::DriverMessage> events;
+    CHECK(adapter.feed_vendor_line(
+        R"({"method":"turn/started","params":{"threadId":"thr-a","turn":{"id":"vendor-17"}}})", 7, events).is_ok());
+    JsonValue stop;
+    CHECK(parse_json(adapter.encode_stop(93, 7, "thr-a"), stop).is_ok());
+    CHECK(stop.get_str("method").value_or("") == "turn/interrupt");
+    const auto* params = stop.get("params");
+    CHECK(params != nullptr);
+    CHECK(params->get_str("threadId").value_or("") == "thr-a");
+    CHECK(params->get_str("turnId").value_or("") == "vendor-17");
+}
+
+void test_codex_late_completion_preserves_new_turn() {
+    HarnessAdapter adapter(Harness::Codex);
+    std::vector<proto::DriverMessage> events;
+    auto feed = [&](std::uint64_t turn, std::string_view wire) {
+        CHECK(adapter.feed_vendor_line(wire, turn, events).is_ok());
+    };
+    constexpr auto old_done = R"({"method":"turn/completed","params":{"threadId":"th","turn":{"id":"a","status":"completed"}}})";
+    feed(41, R"({"method":"turn/started","params":{"threadId":"th","turn":{"id":"a"}}})");
+    feed(41, old_done);
+    CHECK(events.size() == 1 && std::holds_alternative<proto::Done>(events[0]) &&
+          std::get<proto::Done>(events[0]).turn == 41);
+    feed(42, R"({"method":"turn/started","params":{"threadId":"th","turn":{"id":"b"}}})");
+    feed(42, R"({"method":"item/agentMessage/delta","params":{"threadId":"th","turnId":"b","itemId":"msg","delta":"hello"}})");
+    CHECK(events.size() == 1 && std::holds_alternative<proto::Text>(events[0]) &&
+          std::get<proto::Text>(events[0]).turn == 42);
+    // Duplicate completion from A arrives while B is streaming. Only B can seal its text.
+    feed(42, old_done);
+    CHECK(events.empty());
+    feed(42, R"({"method":"turn/completed","params":{"threadId":"th","turn":{"id":"b","status":"completed"}}})");
+    CHECK(events.size() == 2 && std::holds_alternative<proto::TextEnd>(events[0]) &&
+          std::get<proto::TextEnd>(events[0]).turn == 42 && std::holds_alternative<proto::Done>(events[1]) &&
+          std::get<proto::Done>(events[1]).turn == 42 && std::get<proto::Done>(events[1]).outcome == proto::Outcome::Ok);
+}
+
+void test_codex_text_completion_once() {
+    // Full message can occur in item/completed, turn/completed, or both.
+    // Two equal deltas are legitimate fragments, not a retransmission.
+    for (const unsigned mask : {7u, 3u, 5u, 1u, 2u, 4u, 6u, 8u}) {
+        HarnessAdapter adapter(Harness::Codex);
+        std::string text;
+        unsigned ends = 0, done = 0;
+        const auto feed = [&](std::string_view line) {
+            std::vector<proto::DriverMessage> events;
+            CHECK(adapter.feed_vendor_line(line, 17, events).is_ok());
+            for (const auto& event : events) {
+                if (const auto* part = std::get_if<proto::Text>(&event)) {
+                    CHECK(part->turn == 17 && ends == 0 && done == 0);
+                    text += part->delta;
+                } else if (const auto* end = std::get_if<proto::TextEnd>(&event)) {
+                    CHECK(end->turn == 17 && done == 0);
+                    ++ends;
+                } else if (const auto* finish = std::get_if<proto::Done>(&event)) {
+                    CHECK(finish->turn == 17 && finish->outcome == proto::Outcome::Ok && ends == 1);
+                    ++done;
+                }
+            }
+        };
+        feed(R"({"method":"turn/started","params":{"turn":{"id":"t"}}})");
+        if (mask & 1u) {
+            for (int i = 0; i != 2; ++i)
+                feed(R"({"method":"item/agentMessage/delta","params":{"turnId":"t","itemId":"m","delta":"ha"}})");
+        }
+        if (mask & 2u)
+            feed(R"({"method":"item/completed","params":{"turnId":"t","item":{"id":"m","type":"agentMessage","text":"haha"}}})");
+        if (mask & 8u)
+            feed(R"({"method":"item/completed","params":{"threadId":"session","turnId":"t","item":{"type":"agentMessage","text":"Reply ✅"}}})");
+        if (mask & 4u)
+            feed(R"({"method":"turn/completed","params":{"turn":{"id":"t","status":"completed","items":[{"id":"m","type":"agentMessage","text":"haha"}]}}})");
+        else
+            feed(R"({"method":"turn/completed","params":{"turn":{"id":"t","status":"completed"}}})");
+        CHECK(text == (mask == 8u ? "Reply ✅" : "haha") && ends == 1 && done == 1);
+    }
+}
+
+void test_codex_token_usage_meter() {
+    HarnessAdapter adapter(Harness::Codex);
+    std::vector<proto::DriverMessage> events;
+    CHECK(adapter.feed_vendor_line(
+        R"({"method":"turn/started","params":{"threadId":"root","turn":{"id":"t"}}})",
+        7, events).is_ok());
+    events.clear();
+    // Last call determines context occupancy. Thread totals determine cumulative billing.
+    CHECK(adapter.feed_vendor_line(
+        R"({"method":"thread/tokenUsage/updated","params":{"threadId":"root","turnId":"t","tokenUsage":{)"
+        R"("last":{"inputTokens":20,"cachedInputTokens":4,"outputTokens":7,"totalTokens":27},)"
+        R"("total":{"inputTokens":100,"cachedInputTokens":30,"cacheWriteInputTokens":5,"outputTokens":19,"totalTokens":119},)"
+        R"("modelContextWindow":200000}}})", 7, events).is_ok());
+    unsigned updates = 0;
+    for (const auto& event : events) {
+        const auto* m = std::get_if<proto::MeterUpdate>(&event);
+        if (!m) continue;
+        ++updates;
+        CHECK(m->context_used == 27);
+        CHECK(m->context_window == 200000);
+        CHECK(!m->cost_usd.has_value());
+        CHECK(m->usage.has_value());
+        if (m->usage) {
+            CHECK(m->usage->input == 65);
+            CHECK(m->usage->output == 19);
+            CHECK(m->usage->cache_read == 30);
+            CHECK(m->usage->cache_write == 5);
+        }
+    }
+    CHECK(updates == 1);
+    events.clear();
+    // A compacted context may shrink even as the thread total increases.
+    CHECK(adapter.feed_vendor_line(
+        R"({"method":"thread/tokenUsage/updated","params":{"threadId":"root","turnId":"t","tokenUsage":{)"
+        R"("last":{"inputTokens":8,"outputTokens":3,"totalTokens":11},)"
+        R"("total":{"inputTokens":108,"outputTokens":22,"totalTokens":130},"modelContextWindow":200000}}})",
+        7, events).is_ok());
+    updates = 0;
+    for (const auto& event : events) {
+        if (const auto* m = std::get_if<proto::MeterUpdate>(&event)) {
+            ++updates;
+            CHECK(m->context_used == 11);
+            CHECK(m->context_window == 200000);
+        }
+    }
+    CHECK(updates == 1);
+}
+
+void test_claude_turn_zero() {
+    for (const auto harness : {Harness::Claude}) {
+        HarnessAdapter adapter(harness);
+        const bool claude = harness == Harness::Claude;
+        const auto delta = claude
+            ? R"({"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"sample"}}})"
+            : R"({"method":"item/agentMessage/delta","params":{"threadId":"fixture","turnId":"t1","delta":"sample"}})";
+        const auto done = claude
+            ? R"({"type":"result","subtype":"success","is_error":false})"
+            : R"({"method":"turn/completed","params":{"threadId":"fixture","turn":{"id":"t1","status":"completed"}}})";
+        std::vector<proto::DriverMessage> events;
+        auto trace = [&](std::uint64_t turn) {
+            std::string seen;
+            for (const char* line : {delta, done}) {
+                CHECK(adapter.feed_vendor_line(line, turn, events, 1000).is_ok());
+                for (const auto& event : events) {
+                    if (const auto* text = std::get_if<proto::Text>(&event)) {
+                        CHECK(text->turn == turn);
+                        seen += text->delta;
+                    } else if (const auto* end = std::get_if<proto::TextEnd>(&event)) {
+                        CHECK(end->turn == turn);
+                        seen += '|';
+                    }
+                }
+            }
+            return seen;
+        };
+        // Exercise a late delta after a real completion, then prove the next turn still works.
+        CHECK(trace(1) == "sample|");
+        const auto idle = trace(0);
+        std::printf("  %s turn 0 text and boundaries: [%s]\n", claude ? "Claude" : "Codex", idle.c_str());
+        CHECK(idle.empty());
+        CHECK(trace(2) == "sample|");
+    }
+}
+
+void test_codex_turn_zero() {
+    for (const auto harness : {Harness::Codex}) {
+        HarnessAdapter adapter(harness);
+        const bool claude = harness == Harness::Claude;
+        const auto delta = claude
+            ? R"({"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"sample"}}})"
+            : R"({"method":"item/agentMessage/delta","params":{"threadId":"fixture","turnId":"t1","delta":"sample"}})";
+        const auto done = claude
+            ? R"({"type":"result","subtype":"success","is_error":false})"
+            : R"({"method":"turn/completed","params":{"threadId":"fixture","turn":{"id":"t1","status":"completed"}}})";
+        std::vector<proto::DriverMessage> events;
+        auto trace = [&](std::uint64_t turn) {
+            std::string seen;
+            for (const char* line : {delta, done}) {
+                CHECK(adapter.feed_vendor_line(line, turn, events, 1000).is_ok());
+                for (const auto& event : events) {
+                    if (const auto* text = std::get_if<proto::Text>(&event)) {
+                        CHECK(text->turn == turn);
+                        seen += text->delta;
+                    } else if (const auto* end = std::get_if<proto::TextEnd>(&event)) {
+                        CHECK(end->turn == turn);
+                        seen += '|';
+                    }
+                }
+            }
+            return seen;
+        };
+        // Exercise a late delta after a real completion, then prove the next turn still works.
+        CHECK(trace(1) == "sample|");
+        const auto idle = trace(0);
+        std::printf("  %s turn 0 text and boundaries: [%s]\n", claude ? "Claude" : "Codex", idle.c_str());
+        CHECK(idle.empty());
+        CHECK(trace(2) == "sample|");
+    }
+}
+
+
+void test_codex_idless_and_partial() {
+    HarnessAdapter adapter(Harness::Codex);
+    std::vector<proto::DriverMessage> events;
+    std::string text;
+    unsigned ends = 0;
+    const auto feed = [&](std::string_view line) {
+        CHECK(adapter.feed_vendor_line(line, 42, events).is_ok());
+        for (const auto& ev : events) {
+            if (auto* t = std::get_if<proto::Text>(&ev)) text += t->delta;
+            if (std::holds_alternative<proto::TextEnd>(ev)) ++ends;
+        }
+    };
+    feed(R"({"method":"turn/started","params":{"turn":{"id":"t"}}})");
+    feed(R"({"method":"item/completed","params":{"turnId":"t","item":{"type":"agentMessage","text":"Reply ✅"}}})");
+    CHECK(text == "Reply ✅" && ends == 1);
+    feed(R"({"method":"item/agentMessage/delta","params":{"turnId":"t","itemId":"m","delta":"part"}})");
+    feed(R"({"method":"item/completed","params":{"turnId":"t","item":{"id":"m","type":"agentMessage","text":"partial"}}})");
+    CHECK(text == "Reply ✅partial" && ends == 2);
+    feed(R"({"method":"turn/completed","params":{"turn":{"id":"t","status":"completed","items":[{"id":"m","type":"agentMessage","text":"partial"}]}}})");
+    CHECK(text == "Reply ✅partial" && ends == 2);
+    CHECK(events.size() == 1 && std::holds_alternative<proto::Done>(events.front()));
+}
+
 void test_json_parser_and_protocol() {
     JsonValue doc;
     CHECK(parse_json("{\"a\":1,\"b\":[true,null,\"hi\\n\\u0041\"]}", doc).is_ok());
@@ -5370,6 +5733,20 @@ int main(int argc, char** argv) {
     if (run_unit) {
         std::printf("Running app_drivers unit tests:\n");
         test_json_parser_and_protocol();
+        test_claude_streamed();
+        test_claude_unstreamed();
+        test_claude_distinct_ids();
+        test_claude_boundaries();
+        test_codex_will_retry();
+        test_codex_no_retry_quota_fallback();
+        test_codex_interrupted_text_boundary();
+        test_codex_stop_targets_vendor_turn();
+        test_codex_late_completion_preserves_new_turn();
+        test_codex_text_completion_once();
+        test_codex_token_usage_meter();
+        test_claude_turn_zero();
+        test_codex_turn_zero();
+        test_codex_idless_and_partial();
         test_pq_hybrid_ed25519_and_mldsa65();
         test_antigravity_settings_and_worker_eager_fix();
         test_all_five_harness_wall_and_launch_specs();

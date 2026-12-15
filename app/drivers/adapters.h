@@ -191,6 +191,8 @@ private:
                             std::string_view model = {}, std::string_view effort = {});
     bool record_child_end(const std::string& id);
     void clear_antigravity_turn_children(std::vector<proto::DriverMessage>* events_out);
+    void emit_codex_item(const JsonValue& item, std::uint64_t active_turn,
+                         std::vector<proto::DriverMessage>& events_out);
     void emit_codex_image(const JsonValue& item, std::uint64_t active_turn,
                           std::vector<proto::DriverMessage>& events_out);
 
@@ -235,6 +237,13 @@ private:
     std::map<std::string, std::string> default_efforts_;
     std::string brain_dir_;
     std::map<std::string, std::string> active_mcp_calls_;
+    std::uint64_t reply_turn_ = 0;
+    std::string claude_message_id_;
+    std::set<std::string> claude_reported_messages_;
+    std::string codex_turn_id_;
+    std::string codex_last_closed_id_;
+    bool codex_quota_notice_ = false;
+    std::map<std::string, std::string> codex_text_;
     bool in_text_block_ = false;
     bool turn_active_ = false;
 
