@@ -1,0 +1,2 @@
+setup: case 03, then the source archive fails (or /clear in the merging session)
+expected: failure names each stopped session (work does not start again by itself) and re-queues each dropped prompt exactly once across restarts; the record is marked done/failed and never read again; on /clear the merge ends as close-all with no summary and nothing left to re-queue
