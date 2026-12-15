@@ -1,0 +1,13 @@
+# PORTS row 29 (v1.0.21, PR #968 and the rule it extends): where a scheduled wake comes back to.
+# Sessions are labels: A1 is ada's continuing session (her first open one), A2 her second, B1 bo's only session.
+# set_in: the session the wake was set from. close_before_due: a session closed after the set, before the due time
+# ("-" none). expect: the session the delivered wake (its turn) goes to.
+# Source: main 01058c7a src/sync/hub.cpp:1869-1877 (Hub::wakeSession), src/server/drivers.cpp:3566-3567 (delivery);
+# AGENTS.md:278; tests/server/notes_test.cpp wakeBackToItsSession (1925-1975).
+case	author	to	set_in	in	every	key	close_before_due	expect
+self-from-second	ada	ada	A2	1m	-	-	-	A2
+self-from-continuing	ada	ada	A1	1m	-	-	-	A1
+self-from-second-later	ada	ada	A2	3m	-	-	-	A2
+self-timer-from-second	ada	ada	A2	5m	5m	ci-watch	-	A2
+self-from-second-closed	ada	ada	A2	1m	-	-	A2	A1
+from-other-ai	bo	ada	B1	1m	-	-	-	A1

@@ -1,0 +1,355 @@
+{
+  "row": 33,
+  "what": "The session menu under the AI's tab, from the keyboard. Rows are the AI's live sessions newest first; `shown` is the row of the session the tab shows; `lit` the row with the light. Command-Up/Down open it lit one step from the shown row (Down the next, Up the previous), each press after moves the light, wrapping at both ends (session_menu_wrap_sessions, shipped true). Enter or Command-Enter shows the lit session and closes it; Escape or Command-Escape closes it with nothing changed; any other key is taken and does nothing; Command-N and Command-W pass (the menu closes and the binding runs, Command-W on the lit row).",
+  "drive": {
+    "module": "game/views/workspace.star",
+    "fn": "session_menu_key",
+    "args": "[menu {open, lit}, key, row_count, shown_row (null: none), wrap]",
+    "result": "{open, lit, chosen (row picked, else null), passed (window intent that runs after the menu closed, else null), archive_lit (row Command-W archives, else null)}"
+  },
+  "keys": [
+    "command_up",
+    "command_down",
+    "up",
+    "down",
+    "enter",
+    "command_enter",
+    "escape",
+    "command_escape",
+    "other",
+    "command_n",
+    "command_w"
+  ],
+  "cases": [
+    {
+      "id": "open-down-one-step",
+      "args": [
+        {
+          "open": false,
+          "lit": null
+        },
+        "command_down",
+        3,
+        0,
+        true
+      ],
+      "expect": {
+        "open": true,
+        "lit": 1,
+        "chosen": null
+      },
+      "cite": "src/session_menu.h:201-219 command(): hovered = shown, then wrap(down)"
+    },
+    {
+      "id": "open-up-wraps-to-bottom",
+      "args": [
+        {
+          "open": false,
+          "lit": null
+        },
+        "command_up",
+        3,
+        0,
+        true
+      ],
+      "expect": {
+        "open": true,
+        "lit": 2
+      },
+      "cite": "src/session_menu.h:295-300 wrap(): (h + count - 1) % count; PR #1027"
+    },
+    {
+      "id": "open-down-two-rows-wraps",
+      "args": [
+        {
+          "open": false,
+          "lit": null
+        },
+        "command_down",
+        2,
+        1,
+        true
+      ],
+      "expect": {
+        "open": true,
+        "lit": 0
+      },
+      "cite": "src/session_menu.h:212-216 (\"with two sessions Command-Down (or Up) and Enter switches\"); tests/window/test_session_menu.cpp:1552 commandWrapsBothWays"
+    },
+    {
+      "id": "open-one-row-lights-it",
+      "args": [
+        {
+          "open": false,
+          "lit": null
+        },
+        "command_down",
+        1,
+        0,
+        true
+      ],
+      "expect": {
+        "open": true,
+        "lit": 0
+      },
+      "cite": "src/session_menu.h:214 (\"One row: that row\"); tests/window/test_session_menu.cpp:1727 commandOpensOneRow"
+    },
+    {
+      "id": "no-rows-no-menu",
+      "args": [
+        {
+          "open": false,
+          "lit": null
+        },
+        "command_down",
+        0,
+        null,
+        true
+      ],
+      "expect": {
+        "open": false
+      },
+      "cite": "src/session_menu.h:208 (count == 0: nothing)"
+    },
+    {
+      "id": "none-shown-down-top",
+      "args": [
+        {
+          "open": false,
+          "lit": null
+        },
+        "command_down",
+        3,
+        null,
+        true
+      ],
+      "expect": {
+        "open": true,
+        "lit": 0
+      },
+      "cite": "src/session_menu.h:214-215 (\"None shown: the top going down\")"
+    },
+    {
+      "id": "none-shown-up-bottom",
+      "args": [
+        {
+          "open": false,
+          "lit": null
+        },
+        "command_up",
+        3,
+        null,
+        true
+      ],
+      "expect": {
+        "open": true,
+        "lit": 2
+      },
+      "cite": "src/session_menu.h:215 (\"the bottom going up\")"
+    },
+    {
+      "id": "open-cmd-down-wraps",
+      "args": [
+        {
+          "open": true,
+          "lit": 2
+        },
+        "command_down",
+        3,
+        0,
+        true
+      ],
+      "expect": {
+        "open": true,
+        "lit": 0
+      },
+      "cite": "src/session_menu.h:203-206; src/view.cpp:10845-10847 (the step chord moves the light as Down does)"
+    },
+    {
+      "id": "open-down-wraps",
+      "args": [
+        {
+          "open": true,
+          "lit": 2
+        },
+        "down",
+        3,
+        0,
+        true
+      ],
+      "expect": {
+        "open": true,
+        "lit": 0
+      },
+      "cite": "src/session_menu.h:181-184 key(Down)"
+    },
+    {
+      "id": "open-up-wraps",
+      "args": [
+        {
+          "open": true,
+          "lit": 0
+        },
+        "up",
+        3,
+        0,
+        true
+      ],
+      "expect": {
+        "open": true,
+        "lit": 2
+      },
+      "cite": "src/session_menu.h:181-184 key(Up)"
+    },
+    {
+      "id": "no-wrap-stops-at-end",
+      "args": [
+        {
+          "open": true,
+          "lit": 2
+        },
+        "down",
+        3,
+        0,
+        false
+      ],
+      "expect": {
+        "open": true,
+        "lit": 2
+      },
+      "cite": "src/session_menu.h:298 (wrap off: min(h + 1, count - 1)); tests/window/test_session_menu.cpp:2611 wrapIsASetting"
+    },
+    {
+      "id": "enter-picks",
+      "args": [
+        {
+          "open": true,
+          "lit": 1
+        },
+        "enter",
+        3,
+        0,
+        true
+      ],
+      "expect": {
+        "open": false,
+        "chosen": 1
+      },
+      "cite": "src/session_menu.h:186-188"
+    },
+    {
+      "id": "command-enter-picks",
+      "args": [
+        {
+          "open": true,
+          "lit": 1
+        },
+        "command_enter",
+        3,
+        0,
+        true
+      ],
+      "expect": {
+        "open": false,
+        "chosen": 1
+      },
+      "cite": "src/view.cpp:10836-10852 orCommand(keys.confirm); PR #1049"
+    },
+    {
+      "id": "escape-closes-nothing-picked",
+      "args": [
+        {
+          "open": true,
+          "lit": 1
+        },
+        "escape",
+        3,
+        0,
+        true
+      ],
+      "expect": {
+        "open": false,
+        "chosen": null
+      },
+      "cite": "src/session_menu.h:189-190"
+    },
+    {
+      "id": "command-escape-closes",
+      "args": [
+        {
+          "open": true,
+          "lit": 1
+        },
+        "command_escape",
+        3,
+        0,
+        true
+      ],
+      "expect": {
+        "open": false,
+        "chosen": null
+      },
+      "cite": "src/view.cpp orCommand(keys.dismiss); PR #1049"
+    },
+    {
+      "id": "other-key-is-modal",
+      "args": [
+        {
+          "open": true,
+          "lit": 1
+        },
+        "other",
+        3,
+        0,
+        true
+      ],
+      "expect": {
+        "open": true,
+        "lit": 1,
+        "chosen": null,
+        "passed": null
+      },
+      "cite": "src/session_menu.h:191-192 (Key::Other: taken, nothing); tests/window/test_session_menu.cpp:1693 commandMenuIsModal"
+    },
+    {
+      "id": "cmd-n-passes",
+      "args": [
+        {
+          "open": true,
+          "lit": 1
+        },
+        "command_n",
+        3,
+        0,
+        true
+      ],
+      "expect": {
+        "open": false,
+        "chosen": null,
+        "passed": "new_session",
+        "archive_lit": null
+      },
+      "cite": "policy/rules/client/window.star:877 _SESSION_MENU_PASSES; src/view.cpp:10812-10829"
+    },
+    {
+      "id": "cmd-w-passes-on-lit-row",
+      "args": [
+        {
+          "open": true,
+          "lit": 1
+        },
+        "command_w",
+        3,
+        0,
+        true
+      ],
+      "expect": {
+        "open": false,
+        "chosen": null,
+        "passed": "archive_session",
+        "archive_lit": 1
+      },
+      "cite": "src/view.cpp:10825-10826 (archiveRow = the lit row's id); src/view.cpp:9225-9231"
+    }
+  ]
+}

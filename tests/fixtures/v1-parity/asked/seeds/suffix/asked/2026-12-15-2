@@ -1,0 +1,3 @@
+nexus-house-asked 1
+kind=round	id=2026-12-15-2	at=1797344400000	build=1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d	version=1.0.71	why=after build 1a2b3c4d (nexus 1.0.71), on which wren stopped working
+kind=asked	ai=wren	at=1797344400000

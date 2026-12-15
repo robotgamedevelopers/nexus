@@ -1,0 +1,3518 @@
+{
+ "feature": "session-name",
+ "v1": "main 01058c7a",
+ "tool": "nexus_bus_status",
+ "surface": {
+  "action_enum_includes": [
+   "name",
+   "show sessions"
+  ],
+  "properties_include": [
+   "action",
+   "name",
+   "text",
+   "after"
+  ],
+  "after_pattern": "^[0-9]{1,20}$",
+  "description_includes": [
+   "Action name, with text, names the session you are in (the name its AI's session menu shows; nexus keeps it lowercase): a session /merge made is named \"merged\" until you name it.",
+   "show sessions lists open tabs for all AIs: ID, name, address, model and effort (optional name, then after for more)."
+  ],
+  "after_description": "Last session ID seen with show sessions.",
+  "source": "drivers/rpc/nexus_rpc/tools.json:210,235,286"
+ },
+ "cases": [
+  {
+   "id": "show-all",
+   "source": "hub.cpp:980-1010; bus-sender.ts:39-44 (name '*', after '0')",
+   "seed": {
+    "ais": [
+     "ada",
+     "bea",
+     "dee"
+    ],
+    "catalog": {
+     "default": "opus",
+     "order": [
+      "sonnet",
+      "opus"
+     ],
+     "resolved": {
+      "sonnet": "claude-sonnet-5-5",
+      "opus": "claude-opus-5-5"
+     },
+     "values": {
+      "fable": "claude-fable-5-2[1m]"
+     },
+     "default_efforts": {
+      "opus": "high"
+     }
+    },
+    "sessions": [
+     {
+      "id": 2,
+      "ai": "ada",
+      "name": "inky notes"
+     },
+     {
+      "id": 3,
+      "ai": "ada",
+      "harness_name": "fix the parser",
+      "model": "sonnet",
+      "effort": "low"
+     },
+     {
+      "id": 4,
+      "ai": "bea",
+      "prompt_name": "Review PR 12",
+      "model": "opus"
+     },
+     {
+      "id": 5,
+      "ai": "ghost",
+      "name": "not a nexus ai"
+     },
+     {
+      "id": 7,
+      "ai": "bea",
+      "prompts": [
+       "/model haiku",
+       "  Write the tests\nthen run them"
+      ],
+      "model": "haiku",
+      "effort": "max"
+     },
+     {
+      "id": 9,
+      "ai": "ada"
+     },
+     {
+      "id": 11,
+      "ai": "ada",
+      "harness_name": "plan\ta",
+      "model": "fable",
+      "effort": "default"
+     }
+    ]
+   },
+   "caller": {
+    "ai": "bea",
+    "session": 4
+   },
+   "steps": [
+    {
+     "args": {
+      "action": "show sessions"
+     },
+     "is_error": false,
+     "text": "ID\tAI\tTab name\tAddress\tModel\tEffort\n2\tada\tinky notes\tnexus-ada-2\tdefault (opus, claude-opus-5-5)\tdefault (high)\n3\tada\tfix the parser\tnexus-ada-3\tsonnet (claude-sonnet-5-5)\tlow\n4\tbea\tReview PR 12\tnexus-bea-4\topus (claude-opus-5-5)\tdefault (high)\n7\tbea\tWrite the tests\tnexus-bea-7\thaiku\tmax\n9\tada\tnew session\tnexus-ada-9\tdefault (opus, claude-opus-5-5)\tdefault (high)\n11\tada\tplan a\tnexus-ada-11\tfable (claude-fable-5-2[1m])\tdefault"
+    }
+   ]
+  },
+  {
+   "id": "show-one-ai",
+   "source": "hub.cpp:987,992",
+   "seed": {
+    "ais": [
+     "ada",
+     "bea",
+     "dee"
+    ],
+    "catalog": {
+     "default": "opus",
+     "order": [
+      "sonnet",
+      "opus"
+     ],
+     "resolved": {
+      "sonnet": "claude-sonnet-5-5",
+      "opus": "claude-opus-5-5"
+     },
+     "values": {
+      "fable": "claude-fable-5-2[1m]"
+     },
+     "default_efforts": {
+      "opus": "high"
+     }
+    },
+    "sessions": [
+     {
+      "id": 2,
+      "ai": "ada",
+      "name": "inky notes"
+     },
+     {
+      "id": 3,
+      "ai": "ada",
+      "harness_name": "fix the parser",
+      "model": "sonnet",
+      "effort": "low"
+     },
+     {
+      "id": 4,
+      "ai": "bea",
+      "prompt_name": "Review PR 12",
+      "model": "opus"
+     },
+     {
+      "id": 5,
+      "ai": "ghost",
+      "name": "not a nexus ai"
+     },
+     {
+      "id": 7,
+      "ai": "bea",
+      "prompts": [
+       "/model haiku",
+       "  Write the tests\nthen run them"
+      ],
+      "model": "haiku",
+      "effort": "max"
+     },
+     {
+      "id": 9,
+      "ai": "ada"
+     },
+     {
+      "id": 11,
+      "ai": "ada",
+      "harness_name": "plan\ta",
+      "model": "fable",
+      "effort": "default"
+     }
+    ]
+   },
+   "caller": {
+    "ai": "bea",
+    "session": 4
+   },
+   "steps": [
+    {
+     "args": {
+      "action": "show sessions",
+      "name": "ada"
+     },
+     "is_error": false,
+     "text": "ID\tAI\tTab name\tAddress\tModel\tEffort\n2\tada\tinky notes\tnexus-ada-2\tdefault (opus, claude-opus-5-5)\tdefault (high)\n3\tada\tfix the parser\tnexus-ada-3\tsonnet (claude-sonnet-5-5)\tlow\n9\tada\tnew session\tnexus-ada-9\tdefault (opus, claude-opus-5-5)\tdefault (high)\n11\tada\tplan a\tnexus-ada-11\tfable (claude-fable-5-2[1m])\tdefault"
+    }
+   ]
+  },
+  {
+   "id": "show-own-ai",
+   "source": "hub.cpp:992",
+   "seed": {
+    "ais": [
+     "ada",
+     "bea",
+     "dee"
+    ],
+    "catalog": {
+     "default": "opus",
+     "order": [
+      "sonnet",
+      "opus"
+     ],
+     "resolved": {
+      "sonnet": "claude-sonnet-5-5",
+      "opus": "claude-opus-5-5"
+     },
+     "values": {
+      "fable": "claude-fable-5-2[1m]"
+     },
+     "default_efforts": {
+      "opus": "high"
+     }
+    },
+    "sessions": [
+     {
+      "id": 2,
+      "ai": "ada",
+      "name": "inky notes"
+     },
+     {
+      "id": 3,
+      "ai": "ada",
+      "harness_name": "fix the parser",
+      "model": "sonnet",
+      "effort": "low"
+     },
+     {
+      "id": 4,
+      "ai": "bea",
+      "prompt_name": "Review PR 12",
+      "model": "opus"
+     },
+     {
+      "id": 5,
+      "ai": "ghost",
+      "name": "not a nexus ai"
+     },
+     {
+      "id": 7,
+      "ai": "bea",
+      "prompts": [
+       "/model haiku",
+       "  Write the tests\nthen run them"
+      ],
+      "model": "haiku",
+      "effort": "max"
+     },
+     {
+      "id": 9,
+      "ai": "ada"
+     },
+     {
+      "id": 11,
+      "ai": "ada",
+      "harness_name": "plan\ta",
+      "model": "fable",
+      "effort": "default"
+     }
+    ]
+   },
+   "caller": {
+    "ai": "bea",
+    "session": 4
+   },
+   "steps": [
+    {
+     "args": {
+      "action": "show sessions",
+      "name": "bea"
+     },
+     "is_error": false,
+     "text": "ID\tAI\tTab name\tAddress\tModel\tEffort\n4\tbea\tReview PR 12\tnexus-bea-4\topus (claude-opus-5-5)\tdefault (high)\n7\tbea\tWrite the tests\tnexus-bea-7\thaiku\tmax"
+    }
+   ]
+  },
+  {
+   "id": "show-after",
+   "source": "hub.cpp:992 (id > after)",
+   "seed": {
+    "ais": [
+     "ada",
+     "bea",
+     "dee"
+    ],
+    "catalog": {
+     "default": "opus",
+     "order": [
+      "sonnet",
+      "opus"
+     ],
+     "resolved": {
+      "sonnet": "claude-sonnet-5-5",
+      "opus": "claude-opus-5-5"
+     },
+     "values": {
+      "fable": "claude-fable-5-2[1m]"
+     },
+     "default_efforts": {
+      "opus": "high"
+     }
+    },
+    "sessions": [
+     {
+      "id": 2,
+      "ai": "ada",
+      "name": "inky notes"
+     },
+     {
+      "id": 3,
+      "ai": "ada",
+      "harness_name": "fix the parser",
+      "model": "sonnet",
+      "effort": "low"
+     },
+     {
+      "id": 4,
+      "ai": "bea",
+      "prompt_name": "Review PR 12",
+      "model": "opus"
+     },
+     {
+      "id": 5,
+      "ai": "ghost",
+      "name": "not a nexus ai"
+     },
+     {
+      "id": 7,
+      "ai": "bea",
+      "prompts": [
+       "/model haiku",
+       "  Write the tests\nthen run them"
+      ],
+      "model": "haiku",
+      "effort": "max"
+     },
+     {
+      "id": 9,
+      "ai": "ada"
+     },
+     {
+      "id": 11,
+      "ai": "ada",
+      "harness_name": "plan\ta",
+      "model": "fable",
+      "effort": "default"
+     }
+    ]
+   },
+   "caller": {
+    "ai": "bea",
+    "session": 4
+   },
+   "steps": [
+    {
+     "args": {
+      "action": "show sessions",
+      "after": "4"
+     },
+     "is_error": false,
+     "text": "ID\tAI\tTab name\tAddress\tModel\tEffort\n7\tbea\tWrite the tests\tnexus-bea-7\thaiku\tmax\n9\tada\tnew session\tnexus-ada-9\tdefault (opus, claude-opus-5-5)\tdefault (high)\n11\tada\tplan a\tnexus-ada-11\tfable (claude-fable-5-2[1m])\tdefault"
+    }
+   ]
+  },
+  {
+   "id": "show-after-with-name",
+   "source": "hub.cpp:992",
+   "seed": {
+    "ais": [
+     "ada",
+     "bea",
+     "dee"
+    ],
+    "catalog": {
+     "default": "opus",
+     "order": [
+      "sonnet",
+      "opus"
+     ],
+     "resolved": {
+      "sonnet": "claude-sonnet-5-5",
+      "opus": "claude-opus-5-5"
+     },
+     "values": {
+      "fable": "claude-fable-5-2[1m]"
+     },
+     "default_efforts": {
+      "opus": "high"
+     }
+    },
+    "sessions": [
+     {
+      "id": 2,
+      "ai": "ada",
+      "name": "inky notes"
+     },
+     {
+      "id": 3,
+      "ai": "ada",
+      "harness_name": "fix the parser",
+      "model": "sonnet",
+      "effort": "low"
+     },
+     {
+      "id": 4,
+      "ai": "bea",
+      "prompt_name": "Review PR 12",
+      "model": "opus"
+     },
+     {
+      "id": 5,
+      "ai": "ghost",
+      "name": "not a nexus ai"
+     },
+     {
+      "id": 7,
+      "ai": "bea",
+      "prompts": [
+       "/model haiku",
+       "  Write the tests\nthen run them"
+      ],
+      "model": "haiku",
+      "effort": "max"
+     },
+     {
+      "id": 9,
+      "ai": "ada"
+     },
+     {
+      "id": 11,
+      "ai": "ada",
+      "harness_name": "plan\ta",
+      "model": "fable",
+      "effort": "default"
+     }
+    ]
+   },
+   "caller": {
+    "ai": "bea",
+    "session": 4
+   },
+   "steps": [
+    {
+     "args": {
+      "action": "show sessions",
+      "name": "ada",
+      "after": "3"
+     },
+     "is_error": false,
+     "text": "ID\tAI\tTab name\tAddress\tModel\tEffort\n9\tada\tnew session\tnexus-ada-9\tdefault (opus, claude-opus-5-5)\tdefault (high)\n11\tada\tplan a\tnexus-ada-11\tfable (claude-fable-5-2[1m])\tdefault"
+    }
+   ]
+  },
+  {
+   "id": "show-after-past-end",
+   "source": "hub.cpp:997,1010 (header alone)",
+   "seed": {
+    "ais": [
+     "ada",
+     "bea",
+     "dee"
+    ],
+    "catalog": {
+     "default": "opus",
+     "order": [
+      "sonnet",
+      "opus"
+     ],
+     "resolved": {
+      "sonnet": "claude-sonnet-5-5",
+      "opus": "claude-opus-5-5"
+     },
+     "values": {
+      "fable": "claude-fable-5-2[1m]"
+     },
+     "default_efforts": {
+      "opus": "high"
+     }
+    },
+    "sessions": [
+     {
+      "id": 2,
+      "ai": "ada",
+      "name": "inky notes"
+     },
+     {
+      "id": 3,
+      "ai": "ada",
+      "harness_name": "fix the parser",
+      "model": "sonnet",
+      "effort": "low"
+     },
+     {
+      "id": 4,
+      "ai": "bea",
+      "prompt_name": "Review PR 12",
+      "model": "opus"
+     },
+     {
+      "id": 5,
+      "ai": "ghost",
+      "name": "not a nexus ai"
+     },
+     {
+      "id": 7,
+      "ai": "bea",
+      "prompts": [
+       "/model haiku",
+       "  Write the tests\nthen run them"
+      ],
+      "model": "haiku",
+      "effort": "max"
+     },
+     {
+      "id": 9,
+      "ai": "ada"
+     },
+     {
+      "id": 11,
+      "ai": "ada",
+      "harness_name": "plan\ta",
+      "model": "fable",
+      "effort": "default"
+     }
+    ]
+   },
+   "caller": {
+    "ai": "bea",
+    "session": 4
+   },
+   "steps": [
+    {
+     "args": {
+      "action": "show sessions",
+      "after": "11"
+     },
+     "is_error": false,
+     "text": "ID\tAI\tTab name\tAddress\tModel\tEffort"
+    }
+   ]
+  },
+  {
+   "id": "show-ai-without-tabs",
+   "source": "hub.cpp:987,997",
+   "seed": {
+    "ais": [
+     "ada",
+     "bea",
+     "dee"
+    ],
+    "catalog": {
+     "default": "opus",
+     "order": [
+      "sonnet",
+      "opus"
+     ],
+     "resolved": {
+      "sonnet": "claude-sonnet-5-5",
+      "opus": "claude-opus-5-5"
+     },
+     "values": {
+      "fable": "claude-fable-5-2[1m]"
+     },
+     "default_efforts": {
+      "opus": "high"
+     }
+    },
+    "sessions": [
+     {
+      "id": 2,
+      "ai": "ada",
+      "name": "inky notes"
+     },
+     {
+      "id": 3,
+      "ai": "ada",
+      "harness_name": "fix the parser",
+      "model": "sonnet",
+      "effort": "low"
+     },
+     {
+      "id": 4,
+      "ai": "bea",
+      "prompt_name": "Review PR 12",
+      "model": "opus"
+     },
+     {
+      "id": 5,
+      "ai": "ghost",
+      "name": "not a nexus ai"
+     },
+     {
+      "id": 7,
+      "ai": "bea",
+      "prompts": [
+       "/model haiku",
+       "  Write the tests\nthen run them"
+      ],
+      "model": "haiku",
+      "effort": "max"
+     },
+     {
+      "id": 9,
+      "ai": "ada"
+     },
+     {
+      "id": 11,
+      "ai": "ada",
+      "harness_name": "plan\ta",
+      "model": "fable",
+      "effort": "default"
+     }
+    ]
+   },
+   "caller": {
+    "ai": "bea",
+    "session": 4
+   },
+   "steps": [
+    {
+     "args": {
+      "action": "show sessions",
+      "name": "dee"
+     },
+     "is_error": false,
+     "text": "ID\tAI\tTab name\tAddress\tModel\tEffort"
+    }
+   ]
+  },
+  {
+   "id": "show-unknown-ai",
+   "source": "hub.cpp:987",
+   "seed": {
+    "ais": [
+     "ada",
+     "bea",
+     "dee"
+    ],
+    "catalog": {
+     "default": "opus",
+     "order": [
+      "sonnet",
+      "opus"
+     ],
+     "resolved": {
+      "sonnet": "claude-sonnet-5-5",
+      "opus": "claude-opus-5-5"
+     },
+     "values": {
+      "fable": "claude-fable-5-2[1m]"
+     },
+     "default_efforts": {
+      "opus": "high"
+     }
+    },
+    "sessions": [
+     {
+      "id": 2,
+      "ai": "ada",
+      "name": "inky notes"
+     },
+     {
+      "id": 3,
+      "ai": "ada",
+      "harness_name": "fix the parser",
+      "model": "sonnet",
+      "effort": "low"
+     },
+     {
+      "id": 4,
+      "ai": "bea",
+      "prompt_name": "Review PR 12",
+      "model": "opus"
+     },
+     {
+      "id": 5,
+      "ai": "ghost",
+      "name": "not a nexus ai"
+     },
+     {
+      "id": 7,
+      "ai": "bea",
+      "prompts": [
+       "/model haiku",
+       "  Write the tests\nthen run them"
+      ],
+      "model": "haiku",
+      "effort": "max"
+     },
+     {
+      "id": 9,
+      "ai": "ada"
+     },
+     {
+      "id": 11,
+      "ai": "ada",
+      "harness_name": "plan\ta",
+      "model": "fable",
+      "effort": "default"
+     }
+    ]
+   },
+   "caller": {
+    "ai": "bea",
+    "session": 4
+   },
+   "steps": [
+    {
+     "args": {
+      "action": "show sessions",
+      "name": "zed"
+     },
+     "is_error": false,
+     "text": "No such Nexus AI."
+    }
+   ]
+  },
+  {
+   "id": "show-not-nexus-ai",
+   "source": "hub.cpp:987 (not in accounts)",
+   "seed": {
+    "ais": [
+     "ada",
+     "bea",
+     "dee"
+    ],
+    "catalog": {
+     "default": "opus",
+     "order": [
+      "sonnet",
+      "opus"
+     ],
+     "resolved": {
+      "sonnet": "claude-sonnet-5-5",
+      "opus": "claude-opus-5-5"
+     },
+     "values": {
+      "fable": "claude-fable-5-2[1m]"
+     },
+     "default_efforts": {
+      "opus": "high"
+     }
+    },
+    "sessions": [
+     {
+      "id": 2,
+      "ai": "ada",
+      "name": "inky notes"
+     },
+     {
+      "id": 3,
+      "ai": "ada",
+      "harness_name": "fix the parser",
+      "model": "sonnet",
+      "effort": "low"
+     },
+     {
+      "id": 4,
+      "ai": "bea",
+      "prompt_name": "Review PR 12",
+      "model": "opus"
+     },
+     {
+      "id": 5,
+      "ai": "ghost",
+      "name": "not a nexus ai"
+     },
+     {
+      "id": 7,
+      "ai": "bea",
+      "prompts": [
+       "/model haiku",
+       "  Write the tests\nthen run them"
+      ],
+      "model": "haiku",
+      "effort": "max"
+     },
+     {
+      "id": 9,
+      "ai": "ada"
+     },
+     {
+      "id": 11,
+      "ai": "ada",
+      "harness_name": "plan\ta",
+      "model": "fable",
+      "effort": "default"
+     }
+    ]
+   },
+   "caller": {
+    "ai": "bea",
+    "session": 4
+   },
+   "steps": [
+    {
+     "args": {
+      "action": "show sessions",
+      "name": "ghost"
+     },
+     "is_error": false,
+     "text": "No such Nexus AI."
+    }
+   ]
+  },
+  {
+   "id": "show-bad-name",
+   "source": "bus-sender.ts:18,40-42",
+   "seed": {
+    "ais": [
+     "ada",
+     "bea",
+     "dee"
+    ],
+    "catalog": {
+     "default": "opus",
+     "order": [
+      "sonnet",
+      "opus"
+     ],
+     "resolved": {
+      "sonnet": "claude-sonnet-5-5",
+      "opus": "claude-opus-5-5"
+     },
+     "values": {
+      "fable": "claude-fable-5-2[1m]"
+     },
+     "default_efforts": {
+      "opus": "high"
+     }
+    },
+    "sessions": [
+     {
+      "id": 2,
+      "ai": "ada",
+      "name": "inky notes"
+     },
+     {
+      "id": 3,
+      "ai": "ada",
+      "harness_name": "fix the parser",
+      "model": "sonnet",
+      "effort": "low"
+     },
+     {
+      "id": 4,
+      "ai": "bea",
+      "prompt_name": "Review PR 12",
+      "model": "opus"
+     },
+     {
+      "id": 5,
+      "ai": "ghost",
+      "name": "not a nexus ai"
+     },
+     {
+      "id": 7,
+      "ai": "bea",
+      "prompts": [
+       "/model haiku",
+       "  Write the tests\nthen run them"
+      ],
+      "model": "haiku",
+      "effort": "max"
+     },
+     {
+      "id": 9,
+      "ai": "ada"
+     },
+     {
+      "id": 11,
+      "ai": "ada",
+      "harness_name": "plan\ta",
+      "model": "fable",
+      "effort": "default"
+     }
+    ]
+   },
+   "caller": {
+    "ai": "bea",
+    "session": 4
+   },
+   "steps": [
+    {
+     "args": {
+      "action": "show sessions",
+      "name": "-ada"
+     },
+     "is_error": true,
+     "text": "List tabs with an optional AI name and last session ID."
+    }
+   ]
+  },
+  {
+   "id": "show-bad-after",
+   "source": "bus-sender.ts:41-42",
+   "seed": {
+    "ais": [
+     "ada",
+     "bea",
+     "dee"
+    ],
+    "catalog": {
+     "default": "opus",
+     "order": [
+      "sonnet",
+      "opus"
+     ],
+     "resolved": {
+      "sonnet": "claude-sonnet-5-5",
+      "opus": "claude-opus-5-5"
+     },
+     "values": {
+      "fable": "claude-fable-5-2[1m]"
+     },
+     "default_efforts": {
+      "opus": "high"
+     }
+    },
+    "sessions": [
+     {
+      "id": 2,
+      "ai": "ada",
+      "name": "inky notes"
+     },
+     {
+      "id": 3,
+      "ai": "ada",
+      "harness_name": "fix the parser",
+      "model": "sonnet",
+      "effort": "low"
+     },
+     {
+      "id": 4,
+      "ai": "bea",
+      "prompt_name": "Review PR 12",
+      "model": "opus"
+     },
+     {
+      "id": 5,
+      "ai": "ghost",
+      "name": "not a nexus ai"
+     },
+     {
+      "id": 7,
+      "ai": "bea",
+      "prompts": [
+       "/model haiku",
+       "  Write the tests\nthen run them"
+      ],
+      "model": "haiku",
+      "effort": "max"
+     },
+     {
+      "id": 9,
+      "ai": "ada"
+     },
+     {
+      "id": 11,
+      "ai": "ada",
+      "harness_name": "plan\ta",
+      "model": "fable",
+      "effort": "default"
+     }
+    ]
+   },
+   "caller": {
+    "ai": "bea",
+    "session": 4
+   },
+   "steps": [
+    {
+     "args": {
+      "action": "show sessions",
+      "after": "4a"
+     },
+     "is_error": true,
+     "text": "List tabs with an optional AI name and last session ID."
+    }
+   ]
+  },
+  {
+   "id": "show-empty-after",
+   "source": "bus-sender.ts:41-42",
+   "seed": {
+    "ais": [
+     "ada",
+     "bea",
+     "dee"
+    ],
+    "catalog": {
+     "default": "opus",
+     "order": [
+      "sonnet",
+      "opus"
+     ],
+     "resolved": {
+      "sonnet": "claude-sonnet-5-5",
+      "opus": "claude-opus-5-5"
+     },
+     "values": {
+      "fable": "claude-fable-5-2[1m]"
+     },
+     "default_efforts": {
+      "opus": "high"
+     }
+    },
+    "sessions": [
+     {
+      "id": 2,
+      "ai": "ada",
+      "name": "inky notes"
+     },
+     {
+      "id": 3,
+      "ai": "ada",
+      "harness_name": "fix the parser",
+      "model": "sonnet",
+      "effort": "low"
+     },
+     {
+      "id": 4,
+      "ai": "bea",
+      "prompt_name": "Review PR 12",
+      "model": "opus"
+     },
+     {
+      "id": 5,
+      "ai": "ghost",
+      "name": "not a nexus ai"
+     },
+     {
+      "id": 7,
+      "ai": "bea",
+      "prompts": [
+       "/model haiku",
+       "  Write the tests\nthen run them"
+      ],
+      "model": "haiku",
+      "effort": "max"
+     },
+     {
+      "id": 9,
+      "ai": "ada"
+     },
+     {
+      "id": 11,
+      "ai": "ada",
+      "harness_name": "plan\ta",
+      "model": "fable",
+      "effort": "default"
+     }
+    ]
+   },
+   "caller": {
+    "ai": "bea",
+    "session": 4
+   },
+   "steps": [
+    {
+     "args": {
+      "action": "show sessions",
+      "after": ""
+     },
+     "is_error": true,
+     "text": "List tabs with an optional AI name and last session ID."
+    }
+   ]
+  },
+  {
+   "id": "show-long-after",
+   "source": "bus-sender.ts:41 ({1,20})",
+   "seed": {
+    "ais": [
+     "ada",
+     "bea",
+     "dee"
+    ],
+    "catalog": {
+     "default": "opus",
+     "order": [
+      "sonnet",
+      "opus"
+     ],
+     "resolved": {
+      "sonnet": "claude-sonnet-5-5",
+      "opus": "claude-opus-5-5"
+     },
+     "values": {
+      "fable": "claude-fable-5-2[1m]"
+     },
+     "default_efforts": {
+      "opus": "high"
+     }
+    },
+    "sessions": [
+     {
+      "id": 2,
+      "ai": "ada",
+      "name": "inky notes"
+     },
+     {
+      "id": 3,
+      "ai": "ada",
+      "harness_name": "fix the parser",
+      "model": "sonnet",
+      "effort": "low"
+     },
+     {
+      "id": 4,
+      "ai": "bea",
+      "prompt_name": "Review PR 12",
+      "model": "opus"
+     },
+     {
+      "id": 5,
+      "ai": "ghost",
+      "name": "not a nexus ai"
+     },
+     {
+      "id": 7,
+      "ai": "bea",
+      "prompts": [
+       "/model haiku",
+       "  Write the tests\nthen run them"
+      ],
+      "model": "haiku",
+      "effort": "max"
+     },
+     {
+      "id": 9,
+      "ai": "ada"
+     },
+     {
+      "id": 11,
+      "ai": "ada",
+      "harness_name": "plan\ta",
+      "model": "fable",
+      "effort": "default"
+     }
+    ]
+   },
+   "caller": {
+    "ai": "bea",
+    "session": 4
+   },
+   "steps": [
+    {
+     "args": {
+      "action": "show sessions",
+      "after": "123456789012345678901"
+     },
+     "is_error": true,
+     "text": "List tabs with an optional AI name and last session ID."
+    }
+   ]
+  },
+  {
+   "id": "show-extra-key",
+   "source": "bus-sender.ts:40",
+   "seed": {
+    "ais": [
+     "ada",
+     "bea",
+     "dee"
+    ],
+    "catalog": {
+     "default": "opus",
+     "order": [
+      "sonnet",
+      "opus"
+     ],
+     "resolved": {
+      "sonnet": "claude-sonnet-5-5",
+      "opus": "claude-opus-5-5"
+     },
+     "values": {
+      "fable": "claude-fable-5-2[1m]"
+     },
+     "default_efforts": {
+      "opus": "high"
+     }
+    },
+    "sessions": [
+     {
+      "id": 2,
+      "ai": "ada",
+      "name": "inky notes"
+     },
+     {
+      "id": 3,
+      "ai": "ada",
+      "harness_name": "fix the parser",
+      "model": "sonnet",
+      "effort": "low"
+     },
+     {
+      "id": 4,
+      "ai": "bea",
+      "prompt_name": "Review PR 12",
+      "model": "opus"
+     },
+     {
+      "id": 5,
+      "ai": "ghost",
+      "name": "not a nexus ai"
+     },
+     {
+      "id": 7,
+      "ai": "bea",
+      "prompts": [
+       "/model haiku",
+       "  Write the tests\nthen run them"
+      ],
+      "model": "haiku",
+      "effort": "max"
+     },
+     {
+      "id": 9,
+      "ai": "ada"
+     },
+     {
+      "id": 11,
+      "ai": "ada",
+      "harness_name": "plan\ta",
+      "model": "fable",
+      "effort": "default"
+     }
+    ]
+   },
+   "caller": {
+    "ai": "bea",
+    "session": 4
+   },
+   "steps": [
+    {
+     "args": {
+      "action": "show sessions",
+      "text": "x"
+     },
+     "is_error": true,
+     "text": "List tabs with an optional AI name and last session ID."
+    }
+   ]
+  },
+  {
+   "id": "after-on-other-action",
+   "source": "bus-sender.ts:45",
+   "seed": {
+    "ais": [
+     "ada",
+     "bea",
+     "dee"
+    ],
+    "catalog": {
+     "default": "opus",
+     "order": [
+      "sonnet",
+      "opus"
+     ],
+     "resolved": {
+      "sonnet": "claude-sonnet-5-5",
+      "opus": "claude-opus-5-5"
+     },
+     "values": {
+      "fable": "claude-fable-5-2[1m]"
+     },
+     "default_efforts": {
+      "opus": "high"
+     }
+    },
+    "sessions": [
+     {
+      "id": 2,
+      "ai": "ada",
+      "name": "inky notes"
+     },
+     {
+      "id": 3,
+      "ai": "ada",
+      "harness_name": "fix the parser",
+      "model": "sonnet",
+      "effort": "low"
+     },
+     {
+      "id": 4,
+      "ai": "bea",
+      "prompt_name": "Review PR 12",
+      "model": "opus"
+     },
+     {
+      "id": 5,
+      "ai": "ghost",
+      "name": "not a nexus ai"
+     },
+     {
+      "id": 7,
+      "ai": "bea",
+      "prompts": [
+       "/model haiku",
+       "  Write the tests\nthen run them"
+      ],
+      "model": "haiku",
+      "effort": "max"
+     },
+     {
+      "id": 9,
+      "ai": "ada"
+     },
+     {
+      "id": 11,
+      "ai": "ada",
+      "harness_name": "plan\ta",
+      "model": "fable",
+      "effort": "default"
+     }
+    ]
+   },
+   "caller": {
+    "ai": "bea",
+    "session": 4
+   },
+   "steps": [
+    {
+     "args": {
+      "action": "who",
+      "after": "3"
+     },
+     "is_error": true,
+     "text": "Only show sessions takes after."
+    }
+   ]
+  },
+  {
+   "id": "after-on-name",
+   "source": "bus-sender.ts:45",
+   "seed": {
+    "ais": [
+     "ada",
+     "bea",
+     "dee"
+    ],
+    "catalog": {
+     "default": "opus",
+     "order": [
+      "sonnet",
+      "opus"
+     ],
+     "resolved": {
+      "sonnet": "claude-sonnet-5-5",
+      "opus": "claude-opus-5-5"
+     },
+     "values": {
+      "fable": "claude-fable-5-2[1m]"
+     },
+     "default_efforts": {
+      "opus": "high"
+     }
+    },
+    "sessions": [
+     {
+      "id": 2,
+      "ai": "ada",
+      "name": "inky notes"
+     },
+     {
+      "id": 3,
+      "ai": "ada",
+      "harness_name": "fix the parser",
+      "model": "sonnet",
+      "effort": "low"
+     },
+     {
+      "id": 4,
+      "ai": "bea",
+      "prompt_name": "Review PR 12",
+      "model": "opus"
+     },
+     {
+      "id": 5,
+      "ai": "ghost",
+      "name": "not a nexus ai"
+     },
+     {
+      "id": 7,
+      "ai": "bea",
+      "prompts": [
+       "/model haiku",
+       "  Write the tests\nthen run them"
+      ],
+      "model": "haiku",
+      "effort": "max"
+     },
+     {
+      "id": 9,
+      "ai": "ada"
+     },
+     {
+      "id": 11,
+      "ai": "ada",
+      "harness_name": "plan\ta",
+      "model": "fable",
+      "effort": "default"
+     }
+    ]
+   },
+   "caller": {
+    "ai": "bea",
+    "session": 4
+   },
+   "steps": [
+    {
+     "args": {
+      "action": "name",
+      "text": "x",
+      "after": "3"
+     },
+     "is_error": true,
+     "text": "Only show sessions takes after."
+    }
+   ]
+  },
+  {
+   "id": "page-first",
+   "source": "hub.cpp:1000 (32 a page, after = last listed)",
+   "seed": {
+    "ais": [
+     "cy"
+    ],
+    "sessions": [
+     {
+      "id": 100,
+      "ai": "cy",
+      "name": "task 100"
+     },
+     {
+      "id": 101,
+      "ai": "cy",
+      "name": "task 101"
+     },
+     {
+      "id": 102,
+      "ai": "cy",
+      "name": "task 102"
+     },
+     {
+      "id": 103,
+      "ai": "cy",
+      "name": "task 103"
+     },
+     {
+      "id": 104,
+      "ai": "cy",
+      "name": "task 104"
+     },
+     {
+      "id": 105,
+      "ai": "cy",
+      "name": "task 105"
+     },
+     {
+      "id": 106,
+      "ai": "cy",
+      "name": "task 106"
+     },
+     {
+      "id": 107,
+      "ai": "cy",
+      "name": "task 107"
+     },
+     {
+      "id": 108,
+      "ai": "cy",
+      "name": "task 108"
+     },
+     {
+      "id": 109,
+      "ai": "cy",
+      "name": "task 109"
+     },
+     {
+      "id": 110,
+      "ai": "cy",
+      "name": "task 110"
+     },
+     {
+      "id": 111,
+      "ai": "cy",
+      "name": "task 111"
+     },
+     {
+      "id": 112,
+      "ai": "cy",
+      "name": "task 112"
+     },
+     {
+      "id": 113,
+      "ai": "cy",
+      "name": "task 113"
+     },
+     {
+      "id": 114,
+      "ai": "cy",
+      "name": "task 114"
+     },
+     {
+      "id": 115,
+      "ai": "cy",
+      "name": "task 115"
+     },
+     {
+      "id": 116,
+      "ai": "cy",
+      "name": "task 116"
+     },
+     {
+      "id": 117,
+      "ai": "cy",
+      "name": "task 117"
+     },
+     {
+      "id": 118,
+      "ai": "cy",
+      "name": "task 118"
+     },
+     {
+      "id": 119,
+      "ai": "cy",
+      "name": "task 119"
+     },
+     {
+      "id": 120,
+      "ai": "cy",
+      "name": "task 120"
+     },
+     {
+      "id": 121,
+      "ai": "cy",
+      "name": "task 121"
+     },
+     {
+      "id": 122,
+      "ai": "cy",
+      "name": "task 122"
+     },
+     {
+      "id": 123,
+      "ai": "cy",
+      "name": "task 123"
+     },
+     {
+      "id": 124,
+      "ai": "cy",
+      "name": "task 124"
+     },
+     {
+      "id": 125,
+      "ai": "cy",
+      "name": "task 125"
+     },
+     {
+      "id": 126,
+      "ai": "cy",
+      "name": "task 126"
+     },
+     {
+      "id": 127,
+      "ai": "cy",
+      "name": "task 127"
+     },
+     {
+      "id": 128,
+      "ai": "cy",
+      "name": "task 128"
+     },
+     {
+      "id": 129,
+      "ai": "cy",
+      "name": "task 129"
+     },
+     {
+      "id": 130,
+      "ai": "cy",
+      "name": "task 130"
+     },
+     {
+      "id": 131,
+      "ai": "cy",
+      "name": "task 131"
+     },
+     {
+      "id": 132,
+      "ai": "cy",
+      "name": "task 132"
+     },
+     {
+      "id": 133,
+      "ai": "cy",
+      "name": "task 133"
+     }
+    ]
+   },
+   "caller": {
+    "ai": "cy",
+    "session": 100
+   },
+   "steps": [
+    {
+     "args": {
+      "action": "show sessions"
+     },
+     "is_error": false,
+     "text": "ID\tAI\tTab name\tAddress\tModel\tEffort\n100\tcy\ttask 100\tnexus-cy-100\tdefault\tdefault\n101\tcy\ttask 101\tnexus-cy-101\tdefault\tdefault\n102\tcy\ttask 102\tnexus-cy-102\tdefault\tdefault\n103\tcy\ttask 103\tnexus-cy-103\tdefault\tdefault\n104\tcy\ttask 104\tnexus-cy-104\tdefault\tdefault\n105\tcy\ttask 105\tnexus-cy-105\tdefault\tdefault\n106\tcy\ttask 106\tnexus-cy-106\tdefault\tdefault\n107\tcy\ttask 107\tnexus-cy-107\tdefault\tdefault\n108\tcy\ttask 108\tnexus-cy-108\tdefault\tdefault\n109\tcy\ttask 109\tnexus-cy-109\tdefault\tdefault\n110\tcy\ttask 110\tnexus-cy-110\tdefault\tdefault\n111\tcy\ttask 111\tnexus-cy-111\tdefault\tdefault\n112\tcy\ttask 112\tnexus-cy-112\tdefault\tdefault\n113\tcy\ttask 113\tnexus-cy-113\tdefault\tdefault\n114\tcy\ttask 114\tnexus-cy-114\tdefault\tdefault\n115\tcy\ttask 115\tnexus-cy-115\tdefault\tdefault\n116\tcy\ttask 116\tnexus-cy-116\tdefault\tdefault\n117\tcy\ttask 117\tnexus-cy-117\tdefault\tdefault\n118\tcy\ttask 118\tnexus-cy-118\tdefault\tdefault\n119\tcy\ttask 119\tnexus-cy-119\tdefault\tdefault\n120\tcy\ttask 120\tnexus-cy-120\tdefault\tdefault\n121\tcy\ttask 121\tnexus-cy-121\tdefault\tdefault\n122\tcy\ttask 122\tnexus-cy-122\tdefault\tdefault\n123\tcy\ttask 123\tnexus-cy-123\tdefault\tdefault\n124\tcy\ttask 124\tnexus-cy-124\tdefault\tdefault\n125\tcy\ttask 125\tnexus-cy-125\tdefault\tdefault\n126\tcy\ttask 126\tnexus-cy-126\tdefault\tdefault\n127\tcy\ttask 127\tnexus-cy-127\tdefault\tdefault\n128\tcy\ttask 128\tnexus-cy-128\tdefault\tdefault\n129\tcy\ttask 129\tnexus-cy-129\tdefault\tdefault\n130\tcy\ttask 130\tnexus-cy-130\tdefault\tdefault\n131\tcy\ttask 131\tnexus-cy-131\tdefault\tdefault\nMore sessions: repeat with after=131"
+    }
+   ]
+  },
+  {
+   "id": "page-second",
+   "source": "hub.cpp:992-1010",
+   "seed": {
+    "ais": [
+     "cy"
+    ],
+    "sessions": [
+     {
+      "id": 100,
+      "ai": "cy",
+      "name": "task 100"
+     },
+     {
+      "id": 101,
+      "ai": "cy",
+      "name": "task 101"
+     },
+     {
+      "id": 102,
+      "ai": "cy",
+      "name": "task 102"
+     },
+     {
+      "id": 103,
+      "ai": "cy",
+      "name": "task 103"
+     },
+     {
+      "id": 104,
+      "ai": "cy",
+      "name": "task 104"
+     },
+     {
+      "id": 105,
+      "ai": "cy",
+      "name": "task 105"
+     },
+     {
+      "id": 106,
+      "ai": "cy",
+      "name": "task 106"
+     },
+     {
+      "id": 107,
+      "ai": "cy",
+      "name": "task 107"
+     },
+     {
+      "id": 108,
+      "ai": "cy",
+      "name": "task 108"
+     },
+     {
+      "id": 109,
+      "ai": "cy",
+      "name": "task 109"
+     },
+     {
+      "id": 110,
+      "ai": "cy",
+      "name": "task 110"
+     },
+     {
+      "id": 111,
+      "ai": "cy",
+      "name": "task 111"
+     },
+     {
+      "id": 112,
+      "ai": "cy",
+      "name": "task 112"
+     },
+     {
+      "id": 113,
+      "ai": "cy",
+      "name": "task 113"
+     },
+     {
+      "id": 114,
+      "ai": "cy",
+      "name": "task 114"
+     },
+     {
+      "id": 115,
+      "ai": "cy",
+      "name": "task 115"
+     },
+     {
+      "id": 116,
+      "ai": "cy",
+      "name": "task 116"
+     },
+     {
+      "id": 117,
+      "ai": "cy",
+      "name": "task 117"
+     },
+     {
+      "id": 118,
+      "ai": "cy",
+      "name": "task 118"
+     },
+     {
+      "id": 119,
+      "ai": "cy",
+      "name": "task 119"
+     },
+     {
+      "id": 120,
+      "ai": "cy",
+      "name": "task 120"
+     },
+     {
+      "id": 121,
+      "ai": "cy",
+      "name": "task 121"
+     },
+     {
+      "id": 122,
+      "ai": "cy",
+      "name": "task 122"
+     },
+     {
+      "id": 123,
+      "ai": "cy",
+      "name": "task 123"
+     },
+     {
+      "id": 124,
+      "ai": "cy",
+      "name": "task 124"
+     },
+     {
+      "id": 125,
+      "ai": "cy",
+      "name": "task 125"
+     },
+     {
+      "id": 126,
+      "ai": "cy",
+      "name": "task 126"
+     },
+     {
+      "id": 127,
+      "ai": "cy",
+      "name": "task 127"
+     },
+     {
+      "id": 128,
+      "ai": "cy",
+      "name": "task 128"
+     },
+     {
+      "id": 129,
+      "ai": "cy",
+      "name": "task 129"
+     },
+     {
+      "id": 130,
+      "ai": "cy",
+      "name": "task 130"
+     },
+     {
+      "id": 131,
+      "ai": "cy",
+      "name": "task 131"
+     },
+     {
+      "id": 132,
+      "ai": "cy",
+      "name": "task 132"
+     },
+     {
+      "id": 133,
+      "ai": "cy",
+      "name": "task 133"
+     }
+    ]
+   },
+   "caller": {
+    "ai": "cy",
+    "session": 100
+   },
+   "steps": [
+    {
+     "args": {
+      "action": "show sessions",
+      "after": "131"
+     },
+     "is_error": false,
+     "text": "ID\tAI\tTab name\tAddress\tModel\tEffort\n132\tcy\ttask 132\tnexus-cy-132\tdefault\tdefault\n133\tcy\ttask 133\tnexus-cy-133\tdefault\tdefault"
+    }
+   ]
+  },
+  {
+   "id": "page-exactly-32",
+   "source": "hub.cpp:1000 (no More line at 32)",
+   "seed": {
+    "ais": [
+     "cy"
+    ],
+    "sessions": [
+     {
+      "id": 100,
+      "ai": "cy",
+      "name": "task 100"
+     },
+     {
+      "id": 101,
+      "ai": "cy",
+      "name": "task 101"
+     },
+     {
+      "id": 102,
+      "ai": "cy",
+      "name": "task 102"
+     },
+     {
+      "id": 103,
+      "ai": "cy",
+      "name": "task 103"
+     },
+     {
+      "id": 104,
+      "ai": "cy",
+      "name": "task 104"
+     },
+     {
+      "id": 105,
+      "ai": "cy",
+      "name": "task 105"
+     },
+     {
+      "id": 106,
+      "ai": "cy",
+      "name": "task 106"
+     },
+     {
+      "id": 107,
+      "ai": "cy",
+      "name": "task 107"
+     },
+     {
+      "id": 108,
+      "ai": "cy",
+      "name": "task 108"
+     },
+     {
+      "id": 109,
+      "ai": "cy",
+      "name": "task 109"
+     },
+     {
+      "id": 110,
+      "ai": "cy",
+      "name": "task 110"
+     },
+     {
+      "id": 111,
+      "ai": "cy",
+      "name": "task 111"
+     },
+     {
+      "id": 112,
+      "ai": "cy",
+      "name": "task 112"
+     },
+     {
+      "id": 113,
+      "ai": "cy",
+      "name": "task 113"
+     },
+     {
+      "id": 114,
+      "ai": "cy",
+      "name": "task 114"
+     },
+     {
+      "id": 115,
+      "ai": "cy",
+      "name": "task 115"
+     },
+     {
+      "id": 116,
+      "ai": "cy",
+      "name": "task 116"
+     },
+     {
+      "id": 117,
+      "ai": "cy",
+      "name": "task 117"
+     },
+     {
+      "id": 118,
+      "ai": "cy",
+      "name": "task 118"
+     },
+     {
+      "id": 119,
+      "ai": "cy",
+      "name": "task 119"
+     },
+     {
+      "id": 120,
+      "ai": "cy",
+      "name": "task 120"
+     },
+     {
+      "id": 121,
+      "ai": "cy",
+      "name": "task 121"
+     },
+     {
+      "id": 122,
+      "ai": "cy",
+      "name": "task 122"
+     },
+     {
+      "id": 123,
+      "ai": "cy",
+      "name": "task 123"
+     },
+     {
+      "id": 124,
+      "ai": "cy",
+      "name": "task 124"
+     },
+     {
+      "id": 125,
+      "ai": "cy",
+      "name": "task 125"
+     },
+     {
+      "id": 126,
+      "ai": "cy",
+      "name": "task 126"
+     },
+     {
+      "id": 127,
+      "ai": "cy",
+      "name": "task 127"
+     },
+     {
+      "id": 128,
+      "ai": "cy",
+      "name": "task 128"
+     },
+     {
+      "id": 129,
+      "ai": "cy",
+      "name": "task 129"
+     },
+     {
+      "id": 130,
+      "ai": "cy",
+      "name": "task 130"
+     },
+     {
+      "id": 131,
+      "ai": "cy",
+      "name": "task 131"
+     },
+     {
+      "id": 132,
+      "ai": "cy",
+      "name": "task 132"
+     },
+     {
+      "id": 133,
+      "ai": "cy",
+      "name": "task 133"
+     }
+    ]
+   },
+   "caller": {
+    "ai": "cy",
+    "session": 100
+   },
+   "steps": [
+    {
+     "args": {
+      "action": "show sessions",
+      "after": "101"
+     },
+     "is_error": false,
+     "text": "ID\tAI\tTab name\tAddress\tModel\tEffort\n102\tcy\ttask 102\tnexus-cy-102\tdefault\tdefault\n103\tcy\ttask 103\tnexus-cy-103\tdefault\tdefault\n104\tcy\ttask 104\tnexus-cy-104\tdefault\tdefault\n105\tcy\ttask 105\tnexus-cy-105\tdefault\tdefault\n106\tcy\ttask 106\tnexus-cy-106\tdefault\tdefault\n107\tcy\ttask 107\tnexus-cy-107\tdefault\tdefault\n108\tcy\ttask 108\tnexus-cy-108\tdefault\tdefault\n109\tcy\ttask 109\tnexus-cy-109\tdefault\tdefault\n110\tcy\ttask 110\tnexus-cy-110\tdefault\tdefault\n111\tcy\ttask 111\tnexus-cy-111\tdefault\tdefault\n112\tcy\ttask 112\tnexus-cy-112\tdefault\tdefault\n113\tcy\ttask 113\tnexus-cy-113\tdefault\tdefault\n114\tcy\ttask 114\tnexus-cy-114\tdefault\tdefault\n115\tcy\ttask 115\tnexus-cy-115\tdefault\tdefault\n116\tcy\ttask 116\tnexus-cy-116\tdefault\tdefault\n117\tcy\ttask 117\tnexus-cy-117\tdefault\tdefault\n118\tcy\ttask 118\tnexus-cy-118\tdefault\tdefault\n119\tcy\ttask 119\tnexus-cy-119\tdefault\tdefault\n120\tcy\ttask 120\tnexus-cy-120\tdefault\tdefault\n121\tcy\ttask 121\tnexus-cy-121\tdefault\tdefault\n122\tcy\ttask 122\tnexus-cy-122\tdefault\tdefault\n123\tcy\ttask 123\tnexus-cy-123\tdefault\tdefault\n124\tcy\ttask 124\tnexus-cy-124\tdefault\tdefault\n125\tcy\ttask 125\tnexus-cy-125\tdefault\tdefault\n126\tcy\ttask 126\tnexus-cy-126\tdefault\tdefault\n127\tcy\ttask 127\tnexus-cy-127\tdefault\tdefault\n128\tcy\ttask 128\tnexus-cy-128\tdefault\tdefault\n129\tcy\ttask 129\tnexus-cy-129\tdefault\tdefault\n130\tcy\ttask 130\tnexus-cy-130\tdefault\tdefault\n131\tcy\ttask 131\tnexus-cy-131\tdefault\tdefault\n132\tcy\ttask 132\tnexus-cy-132\tdefault\tdefault\n133\tcy\ttask 133\tnexus-cy-133\tdefault\tdefault"
+    }
+   ]
+  },
+  {
+   "id": "page-walk",
+   "source": "hub.cpp:1000; docs: 'optional name, then after for more'",
+   "seed": {
+    "ais": [
+     "cy"
+    ],
+    "sessions": [
+     {
+      "id": 100,
+      "ai": "cy",
+      "name": "task 100"
+     },
+     {
+      "id": 101,
+      "ai": "cy",
+      "name": "task 101"
+     },
+     {
+      "id": 102,
+      "ai": "cy",
+      "name": "task 102"
+     },
+     {
+      "id": 103,
+      "ai": "cy",
+      "name": "task 103"
+     },
+     {
+      "id": 104,
+      "ai": "cy",
+      "name": "task 104"
+     },
+     {
+      "id": 105,
+      "ai": "cy",
+      "name": "task 105"
+     },
+     {
+      "id": 106,
+      "ai": "cy",
+      "name": "task 106"
+     },
+     {
+      "id": 107,
+      "ai": "cy",
+      "name": "task 107"
+     },
+     {
+      "id": 108,
+      "ai": "cy",
+      "name": "task 108"
+     },
+     {
+      "id": 109,
+      "ai": "cy",
+      "name": "task 109"
+     },
+     {
+      "id": 110,
+      "ai": "cy",
+      "name": "task 110"
+     },
+     {
+      "id": 111,
+      "ai": "cy",
+      "name": "task 111"
+     },
+     {
+      "id": 112,
+      "ai": "cy",
+      "name": "task 112"
+     },
+     {
+      "id": 113,
+      "ai": "cy",
+      "name": "task 113"
+     },
+     {
+      "id": 114,
+      "ai": "cy",
+      "name": "task 114"
+     },
+     {
+      "id": 115,
+      "ai": "cy",
+      "name": "task 115"
+     },
+     {
+      "id": 116,
+      "ai": "cy",
+      "name": "task 116"
+     },
+     {
+      "id": 117,
+      "ai": "cy",
+      "name": "task 117"
+     },
+     {
+      "id": 118,
+      "ai": "cy",
+      "name": "task 118"
+     },
+     {
+      "id": 119,
+      "ai": "cy",
+      "name": "task 119"
+     },
+     {
+      "id": 120,
+      "ai": "cy",
+      "name": "task 120"
+     },
+     {
+      "id": 121,
+      "ai": "cy",
+      "name": "task 121"
+     },
+     {
+      "id": 122,
+      "ai": "cy",
+      "name": "task 122"
+     },
+     {
+      "id": 123,
+      "ai": "cy",
+      "name": "task 123"
+     },
+     {
+      "id": 124,
+      "ai": "cy",
+      "name": "task 124"
+     },
+     {
+      "id": 125,
+      "ai": "cy",
+      "name": "task 125"
+     },
+     {
+      "id": 126,
+      "ai": "cy",
+      "name": "task 126"
+     },
+     {
+      "id": 127,
+      "ai": "cy",
+      "name": "task 127"
+     },
+     {
+      "id": 128,
+      "ai": "cy",
+      "name": "task 128"
+     },
+     {
+      "id": 129,
+      "ai": "cy",
+      "name": "task 129"
+     },
+     {
+      "id": 130,
+      "ai": "cy",
+      "name": "task 130"
+     },
+     {
+      "id": 131,
+      "ai": "cy",
+      "name": "task 131"
+     },
+     {
+      "id": 132,
+      "ai": "cy",
+      "name": "task 132"
+     },
+     {
+      "id": 133,
+      "ai": "cy",
+      "name": "task 133"
+     }
+    ]
+   },
+   "caller": {
+    "ai": "cy",
+    "session": 100
+   },
+   "steps": [
+    {
+     "args": {
+      "action": "show sessions",
+      "name": "cy"
+     },
+     "is_error": false,
+     "text": "ID\tAI\tTab name\tAddress\tModel\tEffort\n100\tcy\ttask 100\tnexus-cy-100\tdefault\tdefault\n101\tcy\ttask 101\tnexus-cy-101\tdefault\tdefault\n102\tcy\ttask 102\tnexus-cy-102\tdefault\tdefault\n103\tcy\ttask 103\tnexus-cy-103\tdefault\tdefault\n104\tcy\ttask 104\tnexus-cy-104\tdefault\tdefault\n105\tcy\ttask 105\tnexus-cy-105\tdefault\tdefault\n106\tcy\ttask 106\tnexus-cy-106\tdefault\tdefault\n107\tcy\ttask 107\tnexus-cy-107\tdefault\tdefault\n108\tcy\ttask 108\tnexus-cy-108\tdefault\tdefault\n109\tcy\ttask 109\tnexus-cy-109\tdefault\tdefault\n110\tcy\ttask 110\tnexus-cy-110\tdefault\tdefault\n111\tcy\ttask 111\tnexus-cy-111\tdefault\tdefault\n112\tcy\ttask 112\tnexus-cy-112\tdefault\tdefault\n113\tcy\ttask 113\tnexus-cy-113\tdefault\tdefault\n114\tcy\ttask 114\tnexus-cy-114\tdefault\tdefault\n115\tcy\ttask 115\tnexus-cy-115\tdefault\tdefault\n116\tcy\ttask 116\tnexus-cy-116\tdefault\tdefault\n117\tcy\ttask 117\tnexus-cy-117\tdefault\tdefault\n118\tcy\ttask 118\tnexus-cy-118\tdefault\tdefault\n119\tcy\ttask 119\tnexus-cy-119\tdefault\tdefault\n120\tcy\ttask 120\tnexus-cy-120\tdefault\tdefault\n121\tcy\ttask 121\tnexus-cy-121\tdefault\tdefault\n122\tcy\ttask 122\tnexus-cy-122\tdefault\tdefault\n123\tcy\ttask 123\tnexus-cy-123\tdefault\tdefault\n124\tcy\ttask 124\tnexus-cy-124\tdefault\tdefault\n125\tcy\ttask 125\tnexus-cy-125\tdefault\tdefault\n126\tcy\ttask 126\tnexus-cy-126\tdefault\tdefault\n127\tcy\ttask 127\tnexus-cy-127\tdefault\tdefault\n128\tcy\ttask 128\tnexus-cy-128\tdefault\tdefault\n129\tcy\ttask 129\tnexus-cy-129\tdefault\tdefault\n130\tcy\ttask 130\tnexus-cy-130\tdefault\tdefault\n131\tcy\ttask 131\tnexus-cy-131\tdefault\tdefault\nMore sessions: repeat with after=131"
+    },
+    {
+     "args": {
+      "action": "show sessions",
+      "name": "cy",
+      "after": "131"
+     },
+     "is_error": false,
+     "text": "ID\tAI\tTab name\tAddress\tModel\tEffort\n132\tcy\ttask 132\tnexus-cy-132\tdefault\tdefault\n133\tcy\ttask 133\tnexus-cy-133\tdefault\tdefault"
+    }
+   ]
+  },
+  {
+   "id": "name-lowercase",
+   "source": "hub.cpp:967-979; merge.cpp:463-468; tests/sync/merge_test.cpp:457-458",
+   "seed": {
+    "ais": [
+     "ada",
+     "bea",
+     "dee"
+    ],
+    "catalog": {
+     "default": "opus",
+     "order": [
+      "sonnet",
+      "opus"
+     ],
+     "resolved": {
+      "sonnet": "claude-sonnet-5-5",
+      "opus": "claude-opus-5-5"
+     },
+     "values": {
+      "fable": "claude-fable-5-2[1m]"
+     },
+     "default_efforts": {
+      "opus": "high"
+     }
+    },
+    "sessions": [
+     {
+      "id": 2,
+      "ai": "ada",
+      "name": "inky notes"
+     },
+     {
+      "id": 3,
+      "ai": "ada",
+      "harness_name": "fix the parser",
+      "model": "sonnet",
+      "effort": "low"
+     },
+     {
+      "id": 4,
+      "ai": "bea",
+      "prompt_name": "Review PR 12",
+      "model": "opus"
+     },
+     {
+      "id": 5,
+      "ai": "ghost",
+      "name": "not a nexus ai"
+     },
+     {
+      "id": 7,
+      "ai": "bea",
+      "prompts": [
+       "/model haiku",
+       "  Write the tests\nthen run them"
+      ],
+      "model": "haiku",
+      "effort": "max"
+     },
+     {
+      "id": 9,
+      "ai": "ada"
+     },
+     {
+      "id": 11,
+      "ai": "ada",
+      "harness_name": "plan\ta",
+      "model": "fable",
+      "effort": "default"
+     }
+    ]
+   },
+   "caller": {
+    "ai": "bea",
+    "session": 4
+   },
+   "steps": [
+    {
+     "args": {
+      "action": "name",
+      "text": "Inky Release"
+     },
+     "is_error": false,
+     "text": "This session is named \"inky release\": its AI's session menu shows it."
+    },
+    {
+     "args": {
+      "action": "show sessions",
+      "name": "bea"
+     },
+     "is_error": false,
+     "text": "ID\tAI\tTab name\tAddress\tModel\tEffort\n4\tbea\tinky release\tnexus-bea-4\topus (claude-opus-5-5)\tdefault (high)\n7\tbea\tWrite the tests\tnexus-bea-7\thaiku\tmax"
+    }
+   ]
+  },
+  {
+   "id": "name-first-line-trimmed",
+   "source": "tab_sessions.cpp:65-84",
+   "seed": {
+    "ais": [
+     "ada",
+     "bea",
+     "dee"
+    ],
+    "catalog": {
+     "default": "opus",
+     "order": [
+      "sonnet",
+      "opus"
+     ],
+     "resolved": {
+      "sonnet": "claude-sonnet-5-5",
+      "opus": "claude-opus-5-5"
+     },
+     "values": {
+      "fable": "claude-fable-5-2[1m]"
+     },
+     "default_efforts": {
+      "opus": "high"
+     }
+    },
+    "sessions": [
+     {
+      "id": 2,
+      "ai": "ada",
+      "name": "inky notes"
+     },
+     {
+      "id": 3,
+      "ai": "ada",
+      "harness_name": "fix the parser",
+      "model": "sonnet",
+      "effort": "low"
+     },
+     {
+      "id": 4,
+      "ai": "bea",
+      "prompt_name": "Review PR 12",
+      "model": "opus"
+     },
+     {
+      "id": 5,
+      "ai": "ghost",
+      "name": "not a nexus ai"
+     },
+     {
+      "id": 7,
+      "ai": "bea",
+      "prompts": [
+       "/model haiku",
+       "  Write the tests\nthen run them"
+      ],
+      "model": "haiku",
+      "effort": "max"
+     },
+     {
+      "id": 9,
+      "ai": "ada"
+     },
+     {
+      "id": 11,
+      "ai": "ada",
+      "harness_name": "plan\ta",
+      "model": "fable",
+      "effort": "default"
+     }
+    ]
+   },
+   "caller": {
+    "ai": "bea",
+    "session": 4
+   },
+   "steps": [
+    {
+     "args": {
+      "action": "name",
+      "text": "\n  \t\n  Parser Work  \nsecond line"
+     },
+     "is_error": false,
+     "text": "This session is named \"parser work\": its AI's session menu shows it."
+    },
+    {
+     "args": {
+      "action": "show sessions",
+      "name": "bea"
+     },
+     "is_error": false,
+     "text": "ID\tAI\tTab name\tAddress\tModel\tEffort\n4\tbea\tparser work\tnexus-bea-4\topus (claude-opus-5-5)\tdefault (high)\n7\tbea\tWrite the tests\tnexus-bea-7\thaiku\tmax"
+    }
+   ]
+  },
+  {
+   "id": "name-cut-48",
+   "source": "tab_sessions.cpp:72-78 (kSessionLabelChars 48, '…')",
+   "seed": {
+    "ais": [
+     "ada",
+     "bea",
+     "dee"
+    ],
+    "catalog": {
+     "default": "opus",
+     "order": [
+      "sonnet",
+      "opus"
+     ],
+     "resolved": {
+      "sonnet": "claude-sonnet-5-5",
+      "opus": "claude-opus-5-5"
+     },
+     "values": {
+      "fable": "claude-fable-5-2[1m]"
+     },
+     "default_efforts": {
+      "opus": "high"
+     }
+    },
+    "sessions": [
+     {
+      "id": 2,
+      "ai": "ada",
+      "name": "inky notes"
+     },
+     {
+      "id": 3,
+      "ai": "ada",
+      "harness_name": "fix the parser",
+      "model": "sonnet",
+      "effort": "low"
+     },
+     {
+      "id": 4,
+      "ai": "bea",
+      "prompt_name": "Review PR 12",
+      "model": "opus"
+     },
+     {
+      "id": 5,
+      "ai": "ghost",
+      "name": "not a nexus ai"
+     },
+     {
+      "id": 7,
+      "ai": "bea",
+      "prompts": [
+       "/model haiku",
+       "  Write the tests\nthen run them"
+      ],
+      "model": "haiku",
+      "effort": "max"
+     },
+     {
+      "id": 9,
+      "ai": "ada"
+     },
+     {
+      "id": 11,
+      "ai": "ada",
+      "harness_name": "plan\ta",
+      "model": "fable",
+      "effort": "default"
+     }
+    ]
+   },
+   "caller": {
+    "ai": "bea",
+    "session": 4
+   },
+   "steps": [
+    {
+     "args": {
+      "action": "name",
+      "text": "ABCDEFGHIJABCDEFGHIJABCDEFGHIJABCDEFGHIJABCDEFGHIJABCDEFGHIJ"
+     },
+     "is_error": false,
+     "text": "This session is named \"abcdefghijabcdefghijabcdefghijabcdefghijabcdefgh…\": its AI's session menu shows it."
+    }
+   ]
+  },
+  {
+   "id": "name-exactly-48",
+   "source": "tab_sessions.cpp:78",
+   "seed": {
+    "ais": [
+     "ada",
+     "bea",
+     "dee"
+    ],
+    "catalog": {
+     "default": "opus",
+     "order": [
+      "sonnet",
+      "opus"
+     ],
+     "resolved": {
+      "sonnet": "claude-sonnet-5-5",
+      "opus": "claude-opus-5-5"
+     },
+     "values": {
+      "fable": "claude-fable-5-2[1m]"
+     },
+     "default_efforts": {
+      "opus": "high"
+     }
+    },
+    "sessions": [
+     {
+      "id": 2,
+      "ai": "ada",
+      "name": "inky notes"
+     },
+     {
+      "id": 3,
+      "ai": "ada",
+      "harness_name": "fix the parser",
+      "model": "sonnet",
+      "effort": "low"
+     },
+     {
+      "id": 4,
+      "ai": "bea",
+      "prompt_name": "Review PR 12",
+      "model": "opus"
+     },
+     {
+      "id": 5,
+      "ai": "ghost",
+      "name": "not a nexus ai"
+     },
+     {
+      "id": 7,
+      "ai": "bea",
+      "prompts": [
+       "/model haiku",
+       "  Write the tests\nthen run them"
+      ],
+      "model": "haiku",
+      "effort": "max"
+     },
+     {
+      "id": 9,
+      "ai": "ada"
+     },
+     {
+      "id": 11,
+      "ai": "ada",
+      "harness_name": "plan\ta",
+      "model": "fable",
+      "effort": "default"
+     }
+    ]
+   },
+   "caller": {
+    "ai": "bea",
+    "session": 4
+   },
+   "steps": [
+    {
+     "args": {
+      "action": "name",
+      "text": "abcdefghijabcdefghijabcdefghijabcdefghijABCDEFGH"
+     },
+     "is_error": false,
+     "text": "This session is named \"abcdefghijabcdefghijabcdefghijabcdefghijabcdefgh\": its AI's session menu shows it."
+    }
+   ]
+  },
+  {
+   "id": "name-cut-utf8",
+   "source": "tab_sessions.cpp:75 (cut between UTF-8 sequences)",
+   "seed": {
+    "ais": [
+     "ada",
+     "bea",
+     "dee"
+    ],
+    "catalog": {
+     "default": "opus",
+     "order": [
+      "sonnet",
+      "opus"
+     ],
+     "resolved": {
+      "sonnet": "claude-sonnet-5-5",
+      "opus": "claude-opus-5-5"
+     },
+     "values": {
+      "fable": "claude-fable-5-2[1m]"
+     },
+     "default_efforts": {
+      "opus": "high"
+     }
+    },
+    "sessions": [
+     {
+      "id": 2,
+      "ai": "ada",
+      "name": "inky notes"
+     },
+     {
+      "id": 3,
+      "ai": "ada",
+      "harness_name": "fix the parser",
+      "model": "sonnet",
+      "effort": "low"
+     },
+     {
+      "id": 4,
+      "ai": "bea",
+      "prompt_name": "Review PR 12",
+      "model": "opus"
+     },
+     {
+      "id": 5,
+      "ai": "ghost",
+      "name": "not a nexus ai"
+     },
+     {
+      "id": 7,
+      "ai": "bea",
+      "prompts": [
+       "/model haiku",
+       "  Write the tests\nthen run them"
+      ],
+      "model": "haiku",
+      "effort": "max"
+     },
+     {
+      "id": 9,
+      "ai": "ada"
+     },
+     {
+      "id": 11,
+      "ai": "ada",
+      "harness_name": "plan\ta",
+      "model": "fable",
+      "effort": "default"
+     }
+    ]
+   },
+   "caller": {
+    "ai": "bea",
+    "session": 4
+   },
+   "steps": [
+    {
+     "args": {
+      "action": "name",
+      "text": "éééééééééééééééééééééééééééééééééééééééééééééééééé"
+     },
+     "is_error": false,
+     "text": "This session is named \"éééééééééééééééééééééééééééééééééééééééééééééééé…\": its AI's session menu shows it."
+    },
+    {
+     "args": {
+      "action": "show sessions",
+      "name": "bea"
+     },
+     "is_error": false,
+     "text": "ID\tAI\tTab name\tAddress\tModel\tEffort\n4\tbea\téééééééééééééééééééééééééééééééééééééééééééééééé…\tnexus-bea-4\topus (claude-opus-5-5)\tdefault (high)\n7\tbea\tWrite the tests\tnexus-bea-7\thaiku\tmax"
+    }
+   ]
+  },
+  {
+   "id": "name-ascii-only-lowered",
+   "source": "merge.cpp:463-468 (ASCII letters only)",
+   "seed": {
+    "ais": [
+     "ada",
+     "bea",
+     "dee"
+    ],
+    "catalog": {
+     "default": "opus",
+     "order": [
+      "sonnet",
+      "opus"
+     ],
+     "resolved": {
+      "sonnet": "claude-sonnet-5-5",
+      "opus": "claude-opus-5-5"
+     },
+     "values": {
+      "fable": "claude-fable-5-2[1m]"
+     },
+     "default_efforts": {
+      "opus": "high"
+     }
+    },
+    "sessions": [
+     {
+      "id": 2,
+      "ai": "ada",
+      "name": "inky notes"
+     },
+     {
+      "id": 3,
+      "ai": "ada",
+      "harness_name": "fix the parser",
+      "model": "sonnet",
+      "effort": "low"
+     },
+     {
+      "id": 4,
+      "ai": "bea",
+      "prompt_name": "Review PR 12",
+      "model": "opus"
+     },
+     {
+      "id": 5,
+      "ai": "ghost",
+      "name": "not a nexus ai"
+     },
+     {
+      "id": 7,
+      "ai": "bea",
+      "prompts": [
+       "/model haiku",
+       "  Write the tests\nthen run them"
+      ],
+      "model": "haiku",
+      "effort": "max"
+     },
+     {
+      "id": 9,
+      "ai": "ada"
+     },
+     {
+      "id": 11,
+      "ai": "ada",
+      "harness_name": "plan\ta",
+      "model": "fable",
+      "effort": "default"
+     }
+    ]
+   },
+   "caller": {
+    "ai": "bea",
+    "session": 4
+   },
+   "steps": [
+    {
+     "args": {
+      "action": "name",
+      "text": "ÉCOLE Notes"
+     },
+     "is_error": false,
+     "text": "This session is named \"École notes\": its AI's session menu shows it."
+    }
+   ]
+  },
+  {
+   "id": "name-inner-tab",
+   "source": "tab_sessions.cpp:71 (inner tab kept); hub.cpp:1003 (tab shown as space)",
+   "seed": {
+    "ais": [
+     "ada",
+     "bea",
+     "dee"
+    ],
+    "catalog": {
+     "default": "opus",
+     "order": [
+      "sonnet",
+      "opus"
+     ],
+     "resolved": {
+      "sonnet": "claude-sonnet-5-5",
+      "opus": "claude-opus-5-5"
+     },
+     "values": {
+      "fable": "claude-fable-5-2[1m]"
+     },
+     "default_efforts": {
+      "opus": "high"
+     }
+    },
+    "sessions": [
+     {
+      "id": 2,
+      "ai": "ada",
+      "name": "inky notes"
+     },
+     {
+      "id": 3,
+      "ai": "ada",
+      "harness_name": "fix the parser",
+      "model": "sonnet",
+      "effort": "low"
+     },
+     {
+      "id": 4,
+      "ai": "bea",
+      "prompt_name": "Review PR 12",
+      "model": "opus"
+     },
+     {
+      "id": 5,
+      "ai": "ghost",
+      "name": "not a nexus ai"
+     },
+     {
+      "id": 7,
+      "ai": "bea",
+      "prompts": [
+       "/model haiku",
+       "  Write the tests\nthen run them"
+      ],
+      "model": "haiku",
+      "effort": "max"
+     },
+     {
+      "id": 9,
+      "ai": "ada"
+     },
+     {
+      "id": 11,
+      "ai": "ada",
+      "harness_name": "plan\ta",
+      "model": "fable",
+      "effort": "default"
+     }
+    ]
+   },
+   "caller": {
+    "ai": "bea",
+    "session": 4
+   },
+   "steps": [
+    {
+     "args": {
+      "action": "name",
+      "text": "Plan\tB"
+     },
+     "is_error": false,
+     "text": "This session is named \"plan\tb\": its AI's session menu shows it."
+    },
+    {
+     "args": {
+      "action": "show sessions",
+      "name": "bea"
+     },
+     "is_error": false,
+     "text": "ID\tAI\tTab name\tAddress\tModel\tEffort\n4\tbea\tplan b\tnexus-bea-4\topus (claude-opus-5-5)\tdefault (high)\n7\tbea\tWrite the tests\tnexus-bea-7\thaiku\tmax"
+    }
+   ]
+  },
+  {
+   "id": "name-clear-refused",
+   "source": "hub.cpp:971",
+   "seed": {
+    "ais": [
+     "ada",
+     "bea",
+     "dee"
+    ],
+    "catalog": {
+     "default": "opus",
+     "order": [
+      "sonnet",
+      "opus"
+     ],
+     "resolved": {
+      "sonnet": "claude-sonnet-5-5",
+      "opus": "claude-opus-5-5"
+     },
+     "values": {
+      "fable": "claude-fable-5-2[1m]"
+     },
+     "default_efforts": {
+      "opus": "high"
+     }
+    },
+    "sessions": [
+     {
+      "id": 2,
+      "ai": "ada",
+      "name": "inky notes"
+     },
+     {
+      "id": 3,
+      "ai": "ada",
+      "harness_name": "fix the parser",
+      "model": "sonnet",
+      "effort": "low"
+     },
+     {
+      "id": 4,
+      "ai": "bea",
+      "prompt_name": "Review PR 12",
+      "model": "opus"
+     },
+     {
+      "id": 5,
+      "ai": "ghost",
+      "name": "not a nexus ai"
+     },
+     {
+      "id": 7,
+      "ai": "bea",
+      "prompts": [
+       "/model haiku",
+       "  Write the tests\nthen run them"
+      ],
+      "model": "haiku",
+      "effort": "max"
+     },
+     {
+      "id": 9,
+      "ai": "ada"
+     },
+     {
+      "id": 11,
+      "ai": "ada",
+      "harness_name": "plan\ta",
+      "model": "fable",
+      "effort": "default"
+     }
+    ]
+   },
+   "caller": {
+    "ai": "bea",
+    "session": 4
+   },
+   "steps": [
+    {
+     "args": {
+      "action": "name",
+      "text": "Clear"
+     },
+     "is_error": false,
+     "text": "Give the name as some words."
+    },
+    {
+     "args": {
+      "action": "show sessions",
+      "name": "bea"
+     },
+     "is_error": false,
+     "text": "ID\tAI\tTab name\tAddress\tModel\tEffort\n4\tbea\tReview PR 12\tnexus-bea-4\topus (claude-opus-5-5)\tdefault (high)\n7\tbea\tWrite the tests\tnexus-bea-7\thaiku\tmax"
+    }
+   ]
+  },
+  {
+   "id": "name-renamed",
+   "source": "hub.cpp:972-978 (unchanged name: no commit, same answer); only the caller's session changes",
+   "seed": {
+    "ais": [
+     "ada",
+     "bea",
+     "dee"
+    ],
+    "catalog": {
+     "default": "opus",
+     "order": [
+      "sonnet",
+      "opus"
+     ],
+     "resolved": {
+      "sonnet": "claude-sonnet-5-5",
+      "opus": "claude-opus-5-5"
+     },
+     "values": {
+      "fable": "claude-fable-5-2[1m]"
+     },
+     "default_efforts": {
+      "opus": "high"
+     }
+    },
+    "sessions": [
+     {
+      "id": 2,
+      "ai": "ada",
+      "name": "inky notes"
+     },
+     {
+      "id": 3,
+      "ai": "ada",
+      "harness_name": "fix the parser",
+      "model": "sonnet",
+      "effort": "low"
+     },
+     {
+      "id": 4,
+      "ai": "bea",
+      "prompt_name": "Review PR 12",
+      "model": "opus"
+     },
+     {
+      "id": 5,
+      "ai": "ghost",
+      "name": "not a nexus ai"
+     },
+     {
+      "id": 7,
+      "ai": "bea",
+      "prompts": [
+       "/model haiku",
+       "  Write the tests\nthen run them"
+      ],
+      "model": "haiku",
+      "effort": "max"
+     },
+     {
+      "id": 9,
+      "ai": "ada"
+     },
+     {
+      "id": 11,
+      "ai": "ada",
+      "harness_name": "plan\ta",
+      "model": "fable",
+      "effort": "default"
+     }
+    ]
+   },
+   "caller": {
+    "ai": "bea",
+    "session": 4
+   },
+   "steps": [
+    {
+     "args": {
+      "action": "name",
+      "text": "first"
+     },
+     "is_error": false,
+     "text": "This session is named \"first\": its AI's session menu shows it."
+    },
+    {
+     "args": {
+      "action": "name",
+      "text": "Second"
+     },
+     "is_error": false,
+     "text": "This session is named \"second\": its AI's session menu shows it."
+    },
+    {
+     "args": {
+      "action": "name",
+      "text": "second"
+     },
+     "is_error": false,
+     "text": "This session is named \"second\": its AI's session menu shows it."
+    },
+    {
+     "args": {
+      "action": "show sessions"
+     },
+     "is_error": false,
+     "text": "ID\tAI\tTab name\tAddress\tModel\tEffort\n2\tada\tinky notes\tnexus-ada-2\tdefault (opus, claude-opus-5-5)\tdefault (high)\n3\tada\tfix the parser\tnexus-ada-3\tsonnet (claude-sonnet-5-5)\tlow\n4\tbea\tsecond\tnexus-bea-4\topus (claude-opus-5-5)\tdefault (high)\n7\tbea\tWrite the tests\tnexus-bea-7\thaiku\tmax\n9\tada\tnew session\tnexus-ada-9\tdefault (opus, claude-opus-5-5)\tdefault (high)\n11\tada\tplan a\tnexus-ada-11\tfable (claude-fable-5-2[1m])\tdefault"
+    }
+   ]
+  },
+  {
+   "id": "name-blank",
+   "source": "bus-sender.ts:47-50",
+   "seed": {
+    "ais": [
+     "ada",
+     "bea",
+     "dee"
+    ],
+    "catalog": {
+     "default": "opus",
+     "order": [
+      "sonnet",
+      "opus"
+     ],
+     "resolved": {
+      "sonnet": "claude-sonnet-5-5",
+      "opus": "claude-opus-5-5"
+     },
+     "values": {
+      "fable": "claude-fable-5-2[1m]"
+     },
+     "default_efforts": {
+      "opus": "high"
+     }
+    },
+    "sessions": [
+     {
+      "id": 2,
+      "ai": "ada",
+      "name": "inky notes"
+     },
+     {
+      "id": 3,
+      "ai": "ada",
+      "harness_name": "fix the parser",
+      "model": "sonnet",
+      "effort": "low"
+     },
+     {
+      "id": 4,
+      "ai": "bea",
+      "prompt_name": "Review PR 12",
+      "model": "opus"
+     },
+     {
+      "id": 5,
+      "ai": "ghost",
+      "name": "not a nexus ai"
+     },
+     {
+      "id": 7,
+      "ai": "bea",
+      "prompts": [
+       "/model haiku",
+       "  Write the tests\nthen run them"
+      ],
+      "model": "haiku",
+      "effort": "max"
+     },
+     {
+      "id": 9,
+      "ai": "ada"
+     },
+     {
+      "id": 11,
+      "ai": "ada",
+      "harness_name": "plan\ta",
+      "model": "fable",
+      "effort": "default"
+     }
+    ]
+   },
+   "caller": {
+    "ai": "bea",
+    "session": 4
+   },
+   "steps": [
+    {
+     "args": {
+      "action": "name",
+      "text": " \t\n "
+     },
+     "is_error": true,
+     "text": "Give the name action the session's name as text (some words), and nothing else."
+    }
+   ]
+  },
+  {
+   "id": "name-missing-text",
+   "source": "bus-sender.ts:48-49",
+   "seed": {
+    "ais": [
+     "ada",
+     "bea",
+     "dee"
+    ],
+    "catalog": {
+     "default": "opus",
+     "order": [
+      "sonnet",
+      "opus"
+     ],
+     "resolved": {
+      "sonnet": "claude-sonnet-5-5",
+      "opus": "claude-opus-5-5"
+     },
+     "values": {
+      "fable": "claude-fable-5-2[1m]"
+     },
+     "default_efforts": {
+      "opus": "high"
+     }
+    },
+    "sessions": [
+     {
+      "id": 2,
+      "ai": "ada",
+      "name": "inky notes"
+     },
+     {
+      "id": 3,
+      "ai": "ada",
+      "harness_name": "fix the parser",
+      "model": "sonnet",
+      "effort": "low"
+     },
+     {
+      "id": 4,
+      "ai": "bea",
+      "prompt_name": "Review PR 12",
+      "model": "opus"
+     },
+     {
+      "id": 5,
+      "ai": "ghost",
+      "name": "not a nexus ai"
+     },
+     {
+      "id": 7,
+      "ai": "bea",
+      "prompts": [
+       "/model haiku",
+       "  Write the tests\nthen run them"
+      ],
+      "model": "haiku",
+      "effort": "max"
+     },
+     {
+      "id": 9,
+      "ai": "ada"
+     },
+     {
+      "id": 11,
+      "ai": "ada",
+      "harness_name": "plan\ta",
+      "model": "fable",
+      "effort": "default"
+     }
+    ]
+   },
+   "caller": {
+    "ai": "bea",
+    "session": 4
+   },
+   "steps": [
+    {
+     "args": {
+      "action": "name"
+     },
+     "is_error": true,
+     "text": "Give the name action the session's name as text (some words), and nothing else."
+    }
+   ]
+  },
+  {
+   "id": "name-extra-key",
+   "source": "bus-sender.ts:48",
+   "seed": {
+    "ais": [
+     "ada",
+     "bea",
+     "dee"
+    ],
+    "catalog": {
+     "default": "opus",
+     "order": [
+      "sonnet",
+      "opus"
+     ],
+     "resolved": {
+      "sonnet": "claude-sonnet-5-5",
+      "opus": "claude-opus-5-5"
+     },
+     "values": {
+      "fable": "claude-fable-5-2[1m]"
+     },
+     "default_efforts": {
+      "opus": "high"
+     }
+    },
+    "sessions": [
+     {
+      "id": 2,
+      "ai": "ada",
+      "name": "inky notes"
+     },
+     {
+      "id": 3,
+      "ai": "ada",
+      "harness_name": "fix the parser",
+      "model": "sonnet",
+      "effort": "low"
+     },
+     {
+      "id": 4,
+      "ai": "bea",
+      "prompt_name": "Review PR 12",
+      "model": "opus"
+     },
+     {
+      "id": 5,
+      "ai": "ghost",
+      "name": "not a nexus ai"
+     },
+     {
+      "id": 7,
+      "ai": "bea",
+      "prompts": [
+       "/model haiku",
+       "  Write the tests\nthen run them"
+      ],
+      "model": "haiku",
+      "effort": "max"
+     },
+     {
+      "id": 9,
+      "ai": "ada"
+     },
+     {
+      "id": 11,
+      "ai": "ada",
+      "harness_name": "plan\ta",
+      "model": "fable",
+      "effort": "default"
+     }
+    ]
+   },
+   "caller": {
+    "ai": "bea",
+    "session": 4
+   },
+   "steps": [
+    {
+     "args": {
+      "action": "name",
+      "text": "x",
+      "name": "ada"
+     },
+     "is_error": true,
+     "text": "Give the name action the session's name as text (some words), and nothing else."
+    }
+   ]
+  },
+  {
+   "id": "name-1024",
+   "source": "bus-sender.ts:49 (at most 1024)",
+   "seed": {
+    "ais": [
+     "ada",
+     "bea",
+     "dee"
+    ],
+    "catalog": {
+     "default": "opus",
+     "order": [
+      "sonnet",
+      "opus"
+     ],
+     "resolved": {
+      "sonnet": "claude-sonnet-5-5",
+      "opus": "claude-opus-5-5"
+     },
+     "values": {
+      "fable": "claude-fable-5-2[1m]"
+     },
+     "default_efforts": {
+      "opus": "high"
+     }
+    },
+    "sessions": [
+     {
+      "id": 2,
+      "ai": "ada",
+      "name": "inky notes"
+     },
+     {
+      "id": 3,
+      "ai": "ada",
+      "harness_name": "fix the parser",
+      "model": "sonnet",
+      "effort": "low"
+     },
+     {
+      "id": 4,
+      "ai": "bea",
+      "prompt_name": "Review PR 12",
+      "model": "opus"
+     },
+     {
+      "id": 5,
+      "ai": "ghost",
+      "name": "not a nexus ai"
+     },
+     {
+      "id": 7,
+      "ai": "bea",
+      "prompts": [
+       "/model haiku",
+       "  Write the tests\nthen run them"
+      ],
+      "model": "haiku",
+      "effort": "max"
+     },
+     {
+      "id": 9,
+      "ai": "ada"
+     },
+     {
+      "id": 11,
+      "ai": "ada",
+      "harness_name": "plan\ta",
+      "model": "fable",
+      "effort": "default"
+     }
+    ]
+   },
+   "caller": {
+    "ai": "bea",
+    "session": 4
+   },
+   "steps": [
+    {
+     "args": {
+      "action": "name",
+      "text": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+     },
+     "is_error": false,
+     "text": "This session is named \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa…\": its AI's session menu shows it."
+    }
+   ]
+  },
+  {
+   "id": "name-1025",
+   "source": "bus-sender.ts:49",
+   "seed": {
+    "ais": [
+     "ada",
+     "bea",
+     "dee"
+    ],
+    "catalog": {
+     "default": "opus",
+     "order": [
+      "sonnet",
+      "opus"
+     ],
+     "resolved": {
+      "sonnet": "claude-sonnet-5-5",
+      "opus": "claude-opus-5-5"
+     },
+     "values": {
+      "fable": "claude-fable-5-2[1m]"
+     },
+     "default_efforts": {
+      "opus": "high"
+     }
+    },
+    "sessions": [
+     {
+      "id": 2,
+      "ai": "ada",
+      "name": "inky notes"
+     },
+     {
+      "id": 3,
+      "ai": "ada",
+      "harness_name": "fix the parser",
+      "model": "sonnet",
+      "effort": "low"
+     },
+     {
+      "id": 4,
+      "ai": "bea",
+      "prompt_name": "Review PR 12",
+      "model": "opus"
+     },
+     {
+      "id": 5,
+      "ai": "ghost",
+      "name": "not a nexus ai"
+     },
+     {
+      "id": 7,
+      "ai": "bea",
+      "prompts": [
+       "/model haiku",
+       "  Write the tests\nthen run them"
+      ],
+      "model": "haiku",
+      "effort": "max"
+     },
+     {
+      "id": 9,
+      "ai": "ada"
+     },
+     {
+      "id": 11,
+      "ai": "ada",
+      "harness_name": "plan\ta",
+      "model": "fable",
+      "effort": "default"
+     }
+    ]
+   },
+   "caller": {
+    "ai": "bea",
+    "session": 4
+   },
+   "steps": [
+    {
+     "args": {
+      "action": "name",
+      "text": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+     },
+     "is_error": true,
+     "text": "Give the name action the session's name as text (some words), and nothing else."
+    }
+   ]
+  }
+ ]
+}

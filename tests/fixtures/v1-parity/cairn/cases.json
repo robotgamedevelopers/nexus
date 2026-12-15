@@ -1,0 +1,1002 @@
+{
+ "tool": "nexus_cairn",
+ "source": "main 01058c7a5 (release 1.0.73)",
+ "normalise": [
+  [
+   "build=[^ \\n]+",
+   "build=<t>"
+  ],
+  [
+   "stamp=[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z",
+   "stamp=<t>"
+  ]
+ ],
+ "scenarios": [
+  {
+   "name": "session-notes",
+   "mode": "session",
+   "session_id": 4101,
+   "calls": [
+    {
+     "name": "index-empty",
+     "args": {
+      "action": "index"
+     },
+     "layer": "helper",
+     "cite": "tools/cairn/call.go:290-293"
+    },
+    {
+     "name": "search-empty-store",
+     "args": {
+      "action": "search",
+      "query": "lantern"
+     },
+     "layer": "helper",
+     "cite": "tools/cairn/call.go:301-346"
+    },
+    {
+     "name": "open",
+     "args": {
+      "action": "open"
+     },
+     "layer": "helper",
+     "cite": "tools/cairn/call.go:225-230"
+    },
+    {
+     "name": "index-after-open",
+     "args": {
+      "action": "index"
+     },
+     "layer": "helper",
+     "cite": "tools/cairn/call.go:290-293"
+    },
+    {
+     "name": "append-new",
+     "args": {
+      "action": "append",
+      "entry": "harbour-1",
+      "text": "Amber lantern by the north quay.\n"
+     },
+     "layer": "helper",
+     "cite": "tools/cairn/call.go:233-250"
+    },
+    {
+     "name": "append-same-again",
+     "args": {
+      "action": "append",
+      "entry": "harbour-1",
+      "text": "Amber lantern by the north quay.\n"
+     },
+     "layer": "helper",
+     "cite": "tools/cairn/call.go:245-249"
+    },
+    {
+     "name": "append-other-text",
+     "args": {
+      "action": "append",
+      "entry": "harbour-1",
+      "text": "different words"
+     },
+     "layer": "helper",
+     "cite": "tools/cairn/call.go:239-242"
+    },
+    {
+     "name": "receipt-exact",
+     "args": {
+      "action": "receipt",
+      "entry": "harbour-1"
+     },
+     "layer": "helper",
+     "cite": "tools/cairn/call.go:251-260"
+    },
+    {
+     "name": "receipt-unknown",
+     "args": {
+      "action": "receipt",
+      "entry": "nope-9"
+     },
+     "layer": "helper",
+     "cite": "tools/cairn/call.go:256-258"
+    },
+    {
+     "name": "append-second",
+     "args": {
+      "action": "append",
+      "entry": "tide-2",
+      "text": "Spring tide at dawn; moorings checked twice."
+     },
+     "layer": "helper",
+     "cite": "tools/cairn/call.go:233-250"
+    },
+    {
+     "name": "append-whitespace-unicode",
+     "args": {
+      "action": "append",
+      "entry": "fog.3",
+      "text": "  fog signal\nη\t\n"
+     },
+     "layer": "helper",
+     "cite": "tools/cairn/call.go:233-250"
+    },
+    {
+     "name": "receipt-whitespace-unicode",
+     "args": {
+      "action": "receipt",
+      "entry": "fog.3"
+     },
+     "layer": "helper",
+     "cite": "tools/cairn/call.go:251-260"
+    },
+    {
+     "name": "index-all",
+     "args": {
+      "action": "index"
+     },
+     "layer": "helper",
+     "cite": "tools/cairn/call.go:290-301"
+    },
+    {
+     "name": "index-limit-2",
+     "args": {
+      "action": "index",
+      "limit": 2
+     },
+     "layer": "helper",
+     "cite": "tools/cairn/call.go:295-299"
+    },
+    {
+     "name": "search-hit",
+     "args": {
+      "action": "search",
+      "query": "amber lantern quay"
+     },
+     "layer": "helper",
+     "cite": "tools/cairn/call.go:319-343"
+    },
+    {
+     "name": "search-limit-1",
+     "args": {
+      "action": "search",
+      "query": "tide lantern fog",
+      "limit": 1
+     },
+     "layer": "helper",
+     "cite": "tools/cairn/call.go:327-343"
+    },
+    {
+     "name": "search-miss",
+     "args": {
+      "action": "search",
+      "query": "zebra"
+     },
+     "layer": "helper",
+     "cite": "tools/cairn/call.go:345"
+    },
+    {
+     "name": "import-session-store",
+     "args": {
+      "action": "import"
+     },
+     "layer": "helper",
+     "cite": "tools/cairn/call.go:199-201"
+    },
+    {
+     "name": "append-max-text",
+     "args": {
+      "action": "append",
+      "entry": "big-4",
+      "text": {
+       "$repeat": [
+        "a",
+        65536
+       ]
+      }
+     },
+     "layer": "helper",
+     "cite": "tools/cairn/call.go:170-172"
+    },
+    {
+     "name": "append-text-too-long",
+     "args": {
+      "action": "append",
+      "entry": "big-5",
+      "text": {
+       "$repeat": [
+        "a",
+        65537
+       ]
+      }
+     },
+     "layer": "helper",
+     "cite": "tools/cairn/call.go:170-172"
+    },
+    {
+     "name": "append-empty-text",
+     "args": {
+      "action": "append",
+      "entry": "e-6",
+      "text": ""
+     },
+     "layer": "helper",
+     "cite": "tools/cairn/call.go:170-172"
+    },
+    {
+     "name": "append-no-entry",
+     "args": {
+      "action": "append",
+      "text": "x"
+     },
+     "layer": "helper",
+     "cite": "tools/cairn/call.go:166-169"
+    },
+    {
+     "name": "append-dotdot-entry",
+     "args": {
+      "action": "append",
+      "entry": "../x",
+      "text": "x"
+     },
+     "layer": "helper",
+     "cite": "tools/cairn/call.go:166-169; tools/cairn/store.go:46-58"
+    },
+    {
+     "name": "append-space-entry",
+     "args": {
+      "action": "append",
+      "entry": "a b",
+      "text": "x"
+     },
+     "layer": "helper",
+     "cite": "tools/cairn/call.go:166-169; tools/cairn/store.go:51-55"
+    },
+    {
+     "name": "append-slash-entry",
+     "args": {
+      "action": "append",
+      "entry": "a/b",
+      "text": "x"
+     },
+     "layer": "helper",
+     "cite": "tools/cairn/call.go:166-169; tools/cairn/store.go:47-48"
+    },
+    {
+     "name": "append-trailing-dot-entry",
+     "args": {
+      "action": "append",
+      "entry": "a.",
+      "text": "x"
+     },
+     "layer": "helper",
+     "cite": "tools/cairn/call.go:166-169; tools/cairn/store.go:47-48"
+    },
+    {
+     "name": "append-device-entry",
+     "args": {
+      "action": "append",
+      "entry": "con.txt",
+      "text": "x"
+     },
+     "layer": "helper",
+     "cite": "tools/cairn/call.go:166-169; tools/cairn/store.go:56-57"
+    },
+    {
+     "name": "append-long-entry",
+     "args": {
+      "action": "append",
+      "entry": {
+       "$repeat": [
+        "e",
+        129
+       ]
+      },
+      "text": "x"
+     },
+     "layer": "helper",
+     "cite": "tools/cairn/call.go:166-169; tools/cairn/store.go:47"
+    },
+    {
+     "name": "append-128-entry",
+     "args": {
+      "action": "append",
+      "entry": {
+       "$repeat": [
+        "e",
+        128
+       ]
+      },
+      "text": "x"
+     },
+     "layer": "helper",
+     "cite": "tools/cairn/call.go:166-169; tools/cairn/store.go:47"
+    },
+    {
+     "name": "receipt-no-entry",
+     "args": {
+      "action": "receipt"
+     },
+     "layer": "helper",
+     "cite": "tools/cairn/call.go:166-169"
+    },
+    {
+     "name": "search-no-query",
+     "args": {
+      "action": "search"
+     },
+     "layer": "helper",
+     "cite": "tools/cairn/call.go:173-176"
+    },
+    {
+     "name": "search-blank-query",
+     "args": {
+      "action": "search",
+      "query": "   "
+     },
+     "layer": "helper",
+     "cite": "tools/cairn/call.go:173-176"
+    },
+    {
+     "name": "index-final",
+     "args": {
+      "action": "index"
+     },
+     "layer": "helper",
+     "cite": "tools/cairn/call.go:290-301"
+    },
+    {
+     "name": "unknown-action",
+     "args": {
+      "action": "list"
+     },
+     "layer": "schema",
+     "cite": "tools/cairn/call.go:179-182"
+    },
+    {
+     "name": "unknown-field",
+     "args": {
+      "action": "receipt",
+      "entry": "x",
+      "args": [
+       "--text"
+      ]
+     },
+     "layer": "schema",
+     "cite": "tools/cairn/call.go:152-157"
+    },
+    {
+     "name": "limit-zero",
+     "args": {
+      "action": "index",
+      "limit": 0
+     },
+     "layer": "schema",
+     "cite": "tools/cairn/call.go:158-164"
+    },
+    {
+     "name": "limit-101",
+     "args": {
+      "action": "search",
+      "query": "x",
+      "limit": 101
+     },
+     "layer": "schema",
+     "cite": "tools/cairn/call.go:158-164"
+    },
+    {
+     "name": "missing-action",
+     "args": {
+      "entry": "x"
+     },
+     "layer": "schema",
+     "cite": "tools/cairn/call.go:179-182"
+    }
+   ]
+  },
+  {
+   "name": "inspection",
+   "mode": "session",
+   "session_id": 4102,
+   "calls": [
+    {
+     "name": "version",
+     "args": {
+      "action": "version"
+     },
+     "layer": "helper",
+     "cite": "tools/cairn/main.go:147-156; tools/cairn/call.go:177-178; tools/cairn/main.go:110 (version \"dev\": CMakeLists.txt:885-891 sets no -ldflags)"
+    },
+    {
+     "name": "stats-files",
+     "args": {
+      "action": "stats",
+      "files": {
+       "notes/lantern.md": "# Lantern\n\nThe amber lantern hangs over the workshop bench.\n\nSee [[tides]].\n",
+       "notes/tides.md": "# Tides\n\nSpring tides come twice a month; the quay floods at dawn.\n"
+      }
+     },
+     "layer": "helper",
+     "cite": "tools/cairn/inspect.go:37-126"
+    },
+    {
+     "name": "document-search-files",
+     "args": {
+      "action": "document-search",
+      "files": {
+       "notes/lantern.md": "# Lantern\n\nThe amber lantern hangs over the workshop bench.\n\nSee [[tides]].\n",
+       "notes/tides.md": "# Tides\n\nSpring tides come twice a month; the quay floods at dawn.\n"
+      },
+      "query": "amber lantern"
+     },
+     "layer": "helper",
+     "cite": "tools/cairn/inspect.go:78-93"
+    },
+    {
+     "name": "document-search-no-query",
+     "args": {
+      "action": "document-search",
+      "files": {
+       "notes/lantern.md": "# Lantern\n\nThe amber lantern hangs over the workshop bench.\n\nSee [[tides]].\n",
+       "notes/tides.md": "# Tides\n\nSpring tides come twice a month; the quay floods at dawn.\n"
+      }
+     },
+     "layer": "helper",
+     "cite": "tools/cairn/inspect.go:87-91"
+    },
+    {
+     "name": "check-files",
+     "args": {
+      "action": "check",
+      "files": {
+       "notes/lantern.md": "# Lantern\n\nThe amber lantern hangs over the workshop bench.\n\nSee [[tides]].\n",
+       "notes/tides.md": "# Tides\n\nSpring tides come twice a month; the quay floods at dawn.\n"
+      },
+      "text": "The amber lantern hangs over the bench."
+     },
+     "layer": "helper",
+     "cite": "tools/cairn/inspect.go:82-86"
+    },
+    {
+     "name": "verify-files",
+     "args": {
+      "action": "verify",
+      "files": {
+       "notes/lantern.md": "# Lantern\n\nThe amber lantern hangs over the workshop bench.\n\nSee [[tides]].\n",
+       "notes/tides.md": "# Tides\n\nSpring tides come twice a month; the quay floods at dawn.\n"
+      }
+     },
+     "layer": "helper",
+     "cite": "tools/cairn/inspect.go:94-108"
+    },
+    {
+     "name": "verify-broken-link",
+     "args": {
+      "action": "verify",
+      "files": {
+       "a.md": "# Note\n\n[[missing]]\n"
+      }
+     },
+     "layer": "helper",
+     "cite": "tools/cairn/inspect.go:94-123"
+    },
+    {
+     "name": "verify-broken-link-info",
+     "args": {
+      "action": "verify",
+      "files": {
+       "a.md": "# Note\n\n[[missing]]\n"
+      },
+      "links": "info"
+     },
+     "layer": "helper",
+     "cite": "tools/cairn/inspect.go:94-108"
+    },
+    {
+     "name": "self-talk",
+     "args": {
+      "action": "self-talk",
+      "text": "I think the lantern is lit. Maybe the tide will turn. I will check the quay."
+     },
+     "layer": "helper",
+     "cite": "tools/cairn/inspect.go:71-72; tools/cairn/selftalk.go"
+    },
+    {
+     "name": "stats-dotdot-name",
+     "args": {
+      "action": "stats",
+      "files": {
+       "../outside.md": "Hello world"
+      }
+     },
+     "layer": "helper",
+     "cite": "tools/cairn/inspect.go:137-140"
+    },
+    {
+     "name": "stats-absolute-name",
+     "args": {
+      "action": "stats",
+      "files": {
+       "/absolute.md": "Hello world"
+      }
+     },
+     "layer": "helper",
+     "cite": "tools/cairn/inspect.go:137-140"
+    },
+    {
+     "name": "stats-not-markdown",
+     "args": {
+      "action": "stats",
+      "files": {
+       "notes.txt": "Hello world"
+      }
+     },
+     "layer": "helper",
+     "cite": "tools/cairn/inspect.go:137-140"
+    },
+    {
+     "name": "stats-257-files",
+     "args": {
+      "action": "stats",
+      "files": {
+       "n0.md": "# N\n",
+       "n1.md": "# N\n",
+       "n2.md": "# N\n",
+       "n3.md": "# N\n",
+       "n4.md": "# N\n",
+       "n5.md": "# N\n",
+       "n6.md": "# N\n",
+       "n7.md": "# N\n",
+       "n8.md": "# N\n",
+       "n9.md": "# N\n",
+       "n10.md": "# N\n",
+       "n11.md": "# N\n",
+       "n12.md": "# N\n",
+       "n13.md": "# N\n",
+       "n14.md": "# N\n",
+       "n15.md": "# N\n",
+       "n16.md": "# N\n",
+       "n17.md": "# N\n",
+       "n18.md": "# N\n",
+       "n19.md": "# N\n",
+       "n20.md": "# N\n",
+       "n21.md": "# N\n",
+       "n22.md": "# N\n",
+       "n23.md": "# N\n",
+       "n24.md": "# N\n",
+       "n25.md": "# N\n",
+       "n26.md": "# N\n",
+       "n27.md": "# N\n",
+       "n28.md": "# N\n",
+       "n29.md": "# N\n",
+       "n30.md": "# N\n",
+       "n31.md": "# N\n",
+       "n32.md": "# N\n",
+       "n33.md": "# N\n",
+       "n34.md": "# N\n",
+       "n35.md": "# N\n",
+       "n36.md": "# N\n",
+       "n37.md": "# N\n",
+       "n38.md": "# N\n",
+       "n39.md": "# N\n",
+       "n40.md": "# N\n",
+       "n41.md": "# N\n",
+       "n42.md": "# N\n",
+       "n43.md": "# N\n",
+       "n44.md": "# N\n",
+       "n45.md": "# N\n",
+       "n46.md": "# N\n",
+       "n47.md": "# N\n",
+       "n48.md": "# N\n",
+       "n49.md": "# N\n",
+       "n50.md": "# N\n",
+       "n51.md": "# N\n",
+       "n52.md": "# N\n",
+       "n53.md": "# N\n",
+       "n54.md": "# N\n",
+       "n55.md": "# N\n",
+       "n56.md": "# N\n",
+       "n57.md": "# N\n",
+       "n58.md": "# N\n",
+       "n59.md": "# N\n",
+       "n60.md": "# N\n",
+       "n61.md": "# N\n",
+       "n62.md": "# N\n",
+       "n63.md": "# N\n",
+       "n64.md": "# N\n",
+       "n65.md": "# N\n",
+       "n66.md": "# N\n",
+       "n67.md": "# N\n",
+       "n68.md": "# N\n",
+       "n69.md": "# N\n",
+       "n70.md": "# N\n",
+       "n71.md": "# N\n",
+       "n72.md": "# N\n",
+       "n73.md": "# N\n",
+       "n74.md": "# N\n",
+       "n75.md": "# N\n",
+       "n76.md": "# N\n",
+       "n77.md": "# N\n",
+       "n78.md": "# N\n",
+       "n79.md": "# N\n",
+       "n80.md": "# N\n",
+       "n81.md": "# N\n",
+       "n82.md": "# N\n",
+       "n83.md": "# N\n",
+       "n84.md": "# N\n",
+       "n85.md": "# N\n",
+       "n86.md": "# N\n",
+       "n87.md": "# N\n",
+       "n88.md": "# N\n",
+       "n89.md": "# N\n",
+       "n90.md": "# N\n",
+       "n91.md": "# N\n",
+       "n92.md": "# N\n",
+       "n93.md": "# N\n",
+       "n94.md": "# N\n",
+       "n95.md": "# N\n",
+       "n96.md": "# N\n",
+       "n97.md": "# N\n",
+       "n98.md": "# N\n",
+       "n99.md": "# N\n",
+       "n100.md": "# N\n",
+       "n101.md": "# N\n",
+       "n102.md": "# N\n",
+       "n103.md": "# N\n",
+       "n104.md": "# N\n",
+       "n105.md": "# N\n",
+       "n106.md": "# N\n",
+       "n107.md": "# N\n",
+       "n108.md": "# N\n",
+       "n109.md": "# N\n",
+       "n110.md": "# N\n",
+       "n111.md": "# N\n",
+       "n112.md": "# N\n",
+       "n113.md": "# N\n",
+       "n114.md": "# N\n",
+       "n115.md": "# N\n",
+       "n116.md": "# N\n",
+       "n117.md": "# N\n",
+       "n118.md": "# N\n",
+       "n119.md": "# N\n",
+       "n120.md": "# N\n",
+       "n121.md": "# N\n",
+       "n122.md": "# N\n",
+       "n123.md": "# N\n",
+       "n124.md": "# N\n",
+       "n125.md": "# N\n",
+       "n126.md": "# N\n",
+       "n127.md": "# N\n",
+       "n128.md": "# N\n",
+       "n129.md": "# N\n",
+       "n130.md": "# N\n",
+       "n131.md": "# N\n",
+       "n132.md": "# N\n",
+       "n133.md": "# N\n",
+       "n134.md": "# N\n",
+       "n135.md": "# N\n",
+       "n136.md": "# N\n",
+       "n137.md": "# N\n",
+       "n138.md": "# N\n",
+       "n139.md": "# N\n",
+       "n140.md": "# N\n",
+       "n141.md": "# N\n",
+       "n142.md": "# N\n",
+       "n143.md": "# N\n",
+       "n144.md": "# N\n",
+       "n145.md": "# N\n",
+       "n146.md": "# N\n",
+       "n147.md": "# N\n",
+       "n148.md": "# N\n",
+       "n149.md": "# N\n",
+       "n150.md": "# N\n",
+       "n151.md": "# N\n",
+       "n152.md": "# N\n",
+       "n153.md": "# N\n",
+       "n154.md": "# N\n",
+       "n155.md": "# N\n",
+       "n156.md": "# N\n",
+       "n157.md": "# N\n",
+       "n158.md": "# N\n",
+       "n159.md": "# N\n",
+       "n160.md": "# N\n",
+       "n161.md": "# N\n",
+       "n162.md": "# N\n",
+       "n163.md": "# N\n",
+       "n164.md": "# N\n",
+       "n165.md": "# N\n",
+       "n166.md": "# N\n",
+       "n167.md": "# N\n",
+       "n168.md": "# N\n",
+       "n169.md": "# N\n",
+       "n170.md": "# N\n",
+       "n171.md": "# N\n",
+       "n172.md": "# N\n",
+       "n173.md": "# N\n",
+       "n174.md": "# N\n",
+       "n175.md": "# N\n",
+       "n176.md": "# N\n",
+       "n177.md": "# N\n",
+       "n178.md": "# N\n",
+       "n179.md": "# N\n",
+       "n180.md": "# N\n",
+       "n181.md": "# N\n",
+       "n182.md": "# N\n",
+       "n183.md": "# N\n",
+       "n184.md": "# N\n",
+       "n185.md": "# N\n",
+       "n186.md": "# N\n",
+       "n187.md": "# N\n",
+       "n188.md": "# N\n",
+       "n189.md": "# N\n",
+       "n190.md": "# N\n",
+       "n191.md": "# N\n",
+       "n192.md": "# N\n",
+       "n193.md": "# N\n",
+       "n194.md": "# N\n",
+       "n195.md": "# N\n",
+       "n196.md": "# N\n",
+       "n197.md": "# N\n",
+       "n198.md": "# N\n",
+       "n199.md": "# N\n",
+       "n200.md": "# N\n",
+       "n201.md": "# N\n",
+       "n202.md": "# N\n",
+       "n203.md": "# N\n",
+       "n204.md": "# N\n",
+       "n205.md": "# N\n",
+       "n206.md": "# N\n",
+       "n207.md": "# N\n",
+       "n208.md": "# N\n",
+       "n209.md": "# N\n",
+       "n210.md": "# N\n",
+       "n211.md": "# N\n",
+       "n212.md": "# N\n",
+       "n213.md": "# N\n",
+       "n214.md": "# N\n",
+       "n215.md": "# N\n",
+       "n216.md": "# N\n",
+       "n217.md": "# N\n",
+       "n218.md": "# N\n",
+       "n219.md": "# N\n",
+       "n220.md": "# N\n",
+       "n221.md": "# N\n",
+       "n222.md": "# N\n",
+       "n223.md": "# N\n",
+       "n224.md": "# N\n",
+       "n225.md": "# N\n",
+       "n226.md": "# N\n",
+       "n227.md": "# N\n",
+       "n228.md": "# N\n",
+       "n229.md": "# N\n",
+       "n230.md": "# N\n",
+       "n231.md": "# N\n",
+       "n232.md": "# N\n",
+       "n233.md": "# N\n",
+       "n234.md": "# N\n",
+       "n235.md": "# N\n",
+       "n236.md": "# N\n",
+       "n237.md": "# N\n",
+       "n238.md": "# N\n",
+       "n239.md": "# N\n",
+       "n240.md": "# N\n",
+       "n241.md": "# N\n",
+       "n242.md": "# N\n",
+       "n243.md": "# N\n",
+       "n244.md": "# N\n",
+       "n245.md": "# N\n",
+       "n246.md": "# N\n",
+       "n247.md": "# N\n",
+       "n248.md": "# N\n",
+       "n249.md": "# N\n",
+       "n250.md": "# N\n",
+       "n251.md": "# N\n",
+       "n252.md": "# N\n",
+       "n253.md": "# N\n",
+       "n254.md": "# N\n",
+       "n255.md": "# N\n",
+       "n256.md": "# N\n"
+      }
+     },
+     "layer": "helper",
+     "cite": "tools/cairn/inspect.go:40-42"
+    },
+    {
+     "name": "bad-links-value",
+     "args": {
+      "action": "verify",
+      "files": {
+       "notes/lantern.md": "# Lantern\n\nThe amber lantern hangs over the workshop bench.\n\nSee [[tides]].\n",
+       "notes/tides.md": "# Tides\n\nSpring tides come twice a month; the quay floods at dawn.\n"
+      },
+      "links": "other"
+     },
+     "layer": "schema",
+     "cite": "tools/cairn/inspect.go:94-98; tools.json links enum"
+    },
+    {
+     "name": "append-then-stats-store",
+     "args": {
+      "action": "append",
+      "entry": "harbour-1",
+      "text": "Amber lantern by the north quay.\n"
+     },
+     "layer": "helper",
+     "cite": "tools/cairn/call.go:233-250"
+    },
+    {
+     "name": "stats-own-notes",
+     "args": {
+      "action": "stats"
+     },
+     "layer": "helper",
+     "cite": "tools/cairn/call.go:231-232; tools/cairn/inspect.go:37-126",
+     "normalise": [
+      [
+       "bytes=[0-9]+",
+       "bytes=<n>"
+      ]
+     ]
+    },
+    {
+     "name": "document-search-own-notes",
+     "args": {
+      "action": "document-search",
+      "query": "amber lantern"
+     },
+     "layer": "helper",
+     "cite": "tools/cairn/call.go:231-232; tools/cairn/inspect.go:78-93"
+    }
+   ]
+  },
+  {
+   "name": "own-store-with-previous",
+   "mode": "own",
+   "session_id": 4103,
+   "previous": true,
+   "calls": [
+    {
+     "name": "import-nothing-previous-empty",
+     "args": {
+      "action": "import"
+     },
+     "layer": "helper",
+     "cite": "tools/cairn/call.go:68-80"
+    },
+    {
+     "name": "seed-previous-1",
+     "args": {
+      "action": "append",
+      "entry": "old-1",
+      "text": "Kept by nexus before: the old lantern."
+     },
+     "layer": "helper",
+     "cite": "tools/cairn/call.go:233-250",
+     "store": "previous"
+    },
+    {
+     "name": "seed-previous-2",
+     "args": {
+      "action": "append",
+      "entry": "old-2",
+      "text": "Kept by nexus before: the old tide."
+     },
+     "layer": "helper",
+     "cite": "tools/cairn/call.go:233-250",
+     "store": "previous"
+    },
+    {
+     "name": "seed-previous-clash",
+     "args": {
+      "action": "append",
+      "entry": "clash-3",
+      "text": "Kept by nexus before: version A."
+     },
+     "layer": "helper",
+     "cite": "tools/cairn/call.go:233-250",
+     "store": "previous"
+    },
+    {
+     "name": "own-index-shows-previous",
+     "args": {
+      "action": "index"
+     },
+     "layer": "helper",
+     "cite": "tools/cairn/call.go:262-301"
+    },
+    {
+     "name": "own-receipt-falls-back-to-previous",
+     "args": {
+      "action": "receipt",
+      "entry": "old-1"
+     },
+     "layer": "helper",
+     "cite": "tools/cairn/call.go:251-260"
+    },
+    {
+     "name": "own-append-clash",
+     "args": {
+      "action": "append",
+      "entry": "clash-3",
+      "text": "Written in the own store: version B."
+     },
+     "layer": "helper",
+     "cite": "tools/cairn/call.go:233-250"
+    },
+    {
+     "name": "own-append-same-as-previous",
+     "args": {
+      "action": "append",
+      "entry": "old-2",
+      "text": "Kept by nexus before: the old tide."
+     },
+     "layer": "helper",
+     "cite": "tools/cairn/call.go:233-250"
+    },
+    {
+     "name": "own-import",
+     "args": {
+      "action": "import"
+     },
+     "layer": "helper",
+     "cite": "tools/cairn/call.go:66-113"
+    },
+    {
+     "name": "own-import-again",
+     "args": {
+      "action": "import"
+     },
+     "layer": "helper",
+     "cite": "tools/cairn/call.go:66-113"
+    },
+    {
+     "name": "own-receipt-clash-keeps-own",
+     "args": {
+      "action": "receipt",
+      "entry": "clash-3"
+     },
+     "layer": "helper",
+     "cite": "tools/cairn/call.go:251-260"
+    },
+    {
+     "name": "own-index-after-import",
+     "args": {
+      "action": "index"
+     },
+     "layer": "helper",
+     "cite": "tools/cairn/call.go:262-301"
+    },
+    {
+     "name": "own-search",
+     "args": {
+      "action": "search",
+      "query": "old lantern"
+     },
+     "layer": "helper",
+     "cite": "tools/cairn/call.go:301-343"
+    }
+   ]
+  },
+  {
+   "name": "own-store-no-previous",
+   "mode": "own",
+   "session_id": 4104,
+   "previous": false,
+   "calls": [
+    {
+     "name": "import-never-kept-elsewhere",
+     "args": {
+      "action": "import"
+     },
+     "layer": "helper",
+     "cite": "tools/cairn/call.go:195-198"
+    },
+    {
+     "name": "index-empty-own",
+     "args": {
+      "action": "index"
+     },
+     "layer": "helper",
+     "cite": "tools/cairn/call.go:268-270, 290-293"
+    }
+   ]
+  }
+ ]
+}

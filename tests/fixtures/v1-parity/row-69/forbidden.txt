@@ -1,0 +1,6 @@
+# One rule per line: a generated Darwin profile must not contain this text, compared case-insensitively.
+# v1 01058c7a tools/sandbox/darwin.sb.tmpl:45 ("securityd (user Keychain IPC) is intentionally omitted")
+# and tools/sandbox/profile_test.go:225 (assert.NotContains "com.apple.SecurityServer").
+com.apple.SecurityServer
+# v1 darwin.sb.tmpl:46-47: an unqualified (allow mach-lookup) let pbpaste read the clipboard.
+(allow mach-lookup)

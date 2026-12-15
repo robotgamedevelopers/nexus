@@ -1,0 +1,30 @@
+# v1 test_input.cpp commandsDuringUpload("escape", false, true) (stopDuringUpload, 15333): Command-Escape before the worker runs.
+ai f1 17
+ai f2 18
+tab f1
+receiver ok
+stage first.txt a
+load first.txt
+enter-full first
+expect upload-pending yes
+stage goal.txt b
+load goal.txt
+enter /goal second
+expect no-more-sent
+expect sending-bubbles some
+escape-full
+expect sent-all-stop
+expect sending-bubbles none
+worker
+frame
+# The worker saw the cancel before its first file (frame_host.cpp 656): the receiver was never called.
+expect receiver-calls 0
+# A stop is a blank slate for this AI: no late send, no restored held text or files, no bubble.
+expect no-more-sent
+expect upload-pending no
+expect sending-bubbles none
+expect staged 0
+expect draft-empty
+expect held
+enter-full new prompt
+expect sent * 17 new prompt

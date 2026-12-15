@@ -1,0 +1,162 @@
+# PORTS row 46 (v1.0.23, main PR #1029): a session's output window state goes with the session.
+# v1's expected behaviour as data. Synthetic: one AI tab "Wren", invented session ids 101 and 102.
+# Grammar, one step per line ('#' starts a comment, fields split on single spaces):
+#   case <name>             a fresh window: one AI tab showing no session yet, sessions 101 and 102 live
+#   show <sid>              the tab now shows session <sid> (the session menu's pick, View::showSession in v1)
+#   scroll_to <px>          the person scrolls the output to <px> from its top (scrolled up, not following)
+#   scroll_to_end           the person scrolls back to the newest entry (following again)
+#   open_find <query>       Command-F, then types <query> into the find bar
+#   close_find              Escape in the find bar
+#   open_details <i>        opens the details of transcript entry <i> (a notice's or tool's details)
+#   set_anchor <i>          the hide-mode anchor (the entry Command-H keeps in place) is entry <i>
+#   type_draft <text>       types <text> into the prompt (the draft), replacing what is there
+#   select <a> <b>          selects output text from entry <a> to entry <b>
+#   expect scroll at_end|<px>
+#   expect find closed|<query>
+#   expect details none|<i>[,<i>...]   (ascending)
+#   expect anchor none|<i>
+#   expect draft empty|<text>
+#   expect selection none|<a>-<b>
+# Each "expect" is checked against what the window shows for the tab now.
+
+# A session never shown in the tab: at its newest entry, nothing open, no find bar.
+# view.cpp followSession comment (main 01058c7a src/view.cpp:2503-2507); test line "a session never scrolled: at its end"
+# (tests/window/test_session_menu.cpp:1331).
+case never_shown_defaults
+show 101
+expect scroll at_end
+expect find closed
+expect details none
+expect anchor none
+show 102
+expect scroll at_end
+expect find closed
+expect details none
+expect anchor none
+
+# v1's own acceptance case, eachSessionKeepsItsOutputWindow (tests/window/test_session_menu.cpp:1307-1349):
+# A scrolled to its top, its find bar open on "apple", details of entry 3 open; B at its end with none of them.
+# Shown A, B, A, B: each session's own scroll, find bar and query, and open details come back; none of A's shows in B.
+case round_trip_v1_test
+show 101
+open_find apple
+open_details 3
+scroll_to 0
+expect scroll 0
+expect find apple
+expect details 3
+show 102
+expect scroll at_end
+expect find closed
+expect details none
+show 101
+expect scroll 0
+expect find apple
+expect details 3
+show 102
+expect scroll at_end
+expect find closed
+expect details none
+
+# Both sessions with their own state, none shared (view.h SessionOutput, main src/view.h:963-976).
+case each_keeps_its_own
+show 101
+scroll_to 640
+open_find apple
+open_details 3
+open_details 7
+show 102
+scroll_to 1200
+open_find pear
+open_details 5
+show 101
+expect scroll 640
+expect find apple
+expect details 3,7
+show 102
+expect scroll 1200
+expect find pear
+expect details 5
+show 101
+expect scroll 640
+expect find apple
+expect details 3,7
+
+# The find bar is closed in a session that had none, and comes back open, with its query, in the one that had it
+# (AGENTS.md:425 "the find bar and its query (closed in a session that had none)"; followSession's
+# else-branch closing view.find, src/view.cpp:2540-2549).
+case find_closed_where_none
+show 101
+show 102
+open_find pear
+show 101
+expect find closed
+show 102
+expect find pear
+show 101
+expect find closed
+
+# Closing the find bar in one session leaves the other's open (each session's own SessionOutput::find).
+case close_find_is_per_session
+show 101
+open_find apple
+show 102
+open_find pear
+show 101
+expect find apple
+close_find
+expect find closed
+show 102
+expect find pear
+show 101
+expect find closed
+
+# "at its end, following, or scrolled up where it was" (AGENTS.md:425): scrolled up then back to the end is
+# following again, and comes back following (SessionOutput::scroll = kAtEnd, -1; src/view.h:970, :1163).
+case following_comes_back_following
+show 101
+scroll_to 300
+scroll_to_end
+show 102
+scroll_to 90
+show 101
+expect scroll at_end
+show 102
+expect scroll 90
+
+# The hide-mode anchor is the session's (SessionOutput::anchor; followSession, src/view.cpp:2520-2538).
+case hide_anchor_per_session
+show 101
+set_anchor 40
+show 102
+expect anchor none
+set_anchor 12
+show 101
+expect anchor 40
+show 102
+expect anchor 12
+
+# The prompt is not part of the output window (Glenn, 2026-12-05: "Notice that the prompt window however, is
+# separate :)"): its draft keeps the draft-swap rule of "Sessions" (each session keeps its own draft) and is not
+# touched by the output switch (AGENTS.md:425; followSession "The prompt and its draft are not part of it").
+case prompt_is_separate
+show 101
+type_draft hello
+show 102
+expect draft empty
+type_draft world
+show 101
+expect draft hello
+show 102
+expect draft world
+
+# The text selection in the output is not kept: it is cleared whenever the transcript changes, as it always was
+# (AGENTS.md:425 "The text selection in the output is not kept").
+case selection_not_kept
+show 101
+select 2 5
+expect selection 2-5
+show 102
+expect selection none
+show 101
+expect selection none

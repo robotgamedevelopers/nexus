@@ -1,0 +1,3 @@
+# when	stderr line (exact, v1)
+package or pinned copy fails verification	nexus: native update failed package verification
+reload refused by the library-validation gate	nexus: cannot verify loaded client module or host library validation

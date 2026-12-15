@@ -1,0 +1,11 @@
+# PORTS row 29 (PR #968): nexus_bus_status scheduled, asked by ada from session `asked_from`, marks a wake ada set for
+# herself in ANOTHER of her sessions with the words "set in another session"; nothing else is marked.
+# asked_from 0: the asking session is not known (v1 says nothing of sessions then).
+# Source: main 01058c7a src/sync/notes.cpp:465-483 (scheduledText, the clause at 478-479); src/server/drivers.cpp
+# notesQuery passes the asking session; docs/notes.md:58-69; tests/server/notes_test.cpp:284-296.
+case	author	to	set_in	asked_from	marked
+own-wake-other-session	ada	ada	A1	A2	yes
+own-wake-this-session	ada	ada	A2	A2	no
+from-other-ai	bo	ada	B1	A2	no
+ada-to-bo-other-session	ada	bo	A1	A2	no
+asking-session-unknown	ada	ada	A1	0	no

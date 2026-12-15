@@ -1,0 +1,14 @@
+As of 2026-11-30T00:54:32Z
+dee	stopped	pips 0	for 7s	off duty until 2026-11-30T06:00:00Z ("at the dentist")
+dee	stopped	nexus holds messages and wakes for it until the person prompts it
+dee	goal	none
+dee	model	opus	effort high
+dee	session	nexus-dee-3	new session	model opus	effort high	pip grey since 2026-11-30T00:53:20Z: stopped by the person; waiting for their prompt
+dee	account	none	credits not known
+dee	tool	none
+dee	waiting	0 messages from other AIs
+dee	restarts today	0
+dee	last driver end	none since this server started
+dee	says	nothing	not said if taking new work
+dee	seat	limited
+dee	sub-agents	at most 1024 at once	0 children running now

@@ -1,0 +1,6 @@
+# PORTS row 32 (v1 #998, #1041 at main 01058c7a): a refused live UI edit, its reason back to the caller.
+# id	key	value_json	names	never	v1_reason	v1_source
+tab-style-opacity	tab_style.opacity	7	tab_style	key chord, tab_style, prompt_style	tab_style has a value the window cannot take	tests/window/live_policy_test.cpp:177-185; tests/window/ui_layer_test.cpp:173-176; src/window_app.cpp:750-756
+ui-flags-mac-mode	ui_flags.mac_mode	"yes"	ui_flags.mac_mode	key chord, tab_style, prompt_style	ui_flags.mac_mode has a value the window cannot take	tests/window/live_policy_test.cpp:177-185; src/window_app.cpp:750-756
+ui-style-unknown	ui_style.no_such_size	3	ui_style.no_such_size	key chord, tab_style, prompt_style	ui_style.no_such_size is no setting the window knows	tests/window/live_policy_test.cpp:177-185; src/window_app.cpp:958
+scanner-motion	transcript_style.scanner_motion	"wobbly"	transcript_style.scanner_motion	key chord, tab_style, prompt_style	transcript_style.scanner_motion must be "ease" or "linear"	tests/window/live_policy_test.cpp:155-165; tests/window/ui_layer_test.cpp:166-170; src/window_app.cpp:505

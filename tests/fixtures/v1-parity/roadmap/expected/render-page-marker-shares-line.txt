@@ -1,0 +1,5 @@
+the page carries marker pairs for ["ports"]; the data's :page :roadmaps are ["beacon" "ports"]. Each area needs its own pair of marker lines, each on a line of its own, in this order, wherever its table belongs on the page:
+  <!-- nova-work:beacon:start -->
+  <!-- nova-work:beacon:end -->
+  <!-- nova-work:ports:start -->
+  <!-- nova-work:ports:end -->

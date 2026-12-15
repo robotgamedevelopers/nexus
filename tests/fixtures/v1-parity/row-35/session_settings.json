@@ -1,0 +1,40 @@
+{
+  "source": "main 01058c7a tests/sync/sync_test.cpp settings_are_the_sessions_own (896-960, PR #1035) and model_command_forms (1310-1399); AGENTS.md:166-167",
+  "catalog": {"order": ["claude-opus-5-5", "claude-sonnet-5", "claude-haiku-5"],
+              "models": {"claude-opus-5-5": ["low", "medium", "high"], "claude-sonnet-5": ["low", "high"], "claude-haiku-5": []}},
+  "sessions": [
+    {"id": "s1", "ai": "ada", "model": "claude-sonnet-5", "effort": "low"},
+    {"id": "s2", "ai": "ada", "model": "claude-sonnet-5", "effort": "low"},
+    {"id": "s3", "ai": "bea", "model": "claude-sonnet-5", "effort": "low"}
+  ],
+  "steps": [
+    {"id": "model-with-effort-in-session-2",
+     "cite": "sync_test.cpp settings_are_the_sessions_own ('/model m1 high': this session alone); model_command_forms ('/model claude-opus-5-5 high')",
+     "session": "s2", "text": "/model claude-opus-5-5 high",
+     "expect": {"s1": {"model": "claude-sonnet-5", "effort": "low"},
+                "s2": {"model": "claude-opus-5-5", "effort": "high"},
+                "s3": {"model": "claude-sonnet-5", "effort": "low"}},
+     "new_transcript_lines": 0},
+    {"id": "effort-in-session-2",
+     "cite": "sync_test.cpp settings_are_the_sessions_own ('/effort low': this session alone)",
+     "session": "s2", "text": "/effort medium",
+     "expect": {"s1": {"model": "claude-sonnet-5", "effort": "low"},
+                "s2": {"model": "claude-opus-5-5", "effort": "medium"},
+                "s3": {"model": "claude-sonnet-5", "effort": "low"}},
+     "new_transcript_lines": 0},
+    {"id": "model-only-in-session-3-other-ai",
+     "cite": "sync_test.cpp settings_are_the_sessions_own (a session of another AI keeps its own)",
+     "session": "s3", "text": "/model claude-opus-5-5",
+     "expect": {"s1": {"model": "claude-sonnet-5", "effort": "low"},
+                "s2": {"model": "claude-opus-5-5", "effort": "medium"},
+                "s3": {"model": "claude-opus-5-5"}},
+     "new_transcript_lines": 0},
+    {"id": "model-without-efforts-in-session-1",
+     "cite": "model_command_forms ('/model haiku' -> claude-haiku-5, effort \"\")",
+     "session": "s1", "text": "/model claude-haiku-5",
+     "expect": {"s1": {"model": "claude-haiku-5", "effort": ""},
+                "s2": {"model": "claude-opus-5-5", "effort": "medium"},
+                "s3": {"model": "claude-opus-5-5"}},
+     "new_transcript_lines": 0}
+  ]
+}

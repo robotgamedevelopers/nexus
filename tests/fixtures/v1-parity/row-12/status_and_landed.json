@@ -1,0 +1,145 @@
+{
+  "driver_status_query": [
+    {
+      "args": {
+        "action": "status",
+        "text": "Fixing the CI, then docs; (soon!) - 50% done: \"r5\""
+      },
+      "query_line": "status text Fixing the CI, then docs; (soon!) - 50% done: \"r5\"",
+      "refusal": null
+    },
+    {
+      "args": {
+        "action": "status",
+        "text": "two\nlines"
+      },
+      "query_line": "status text two\nlines",
+      "refusal": null
+    },
+    {
+      "args": {
+        "action": "status",
+        "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+      },
+      "query_line": "status text xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "refusal": null
+    },
+    {
+      "args": {
+        "action": "status",
+        "text": {
+          "repeat": "x",
+          "count": 65536
+        }
+      },
+      "query_line": "status text <text>",
+      "refusal": null
+    },
+    {
+      "args": {
+        "action": "status",
+        "text": " "
+      },
+      "query_line": null,
+      "refusal": "Give the status action text (what you work on: any words, punctuation included; friends read its first 200 bytes as one line), taking (open, busy or clear), or both, and nothing else."
+    },
+    {
+      "args": {
+        "action": "status",
+        "text": ""
+      },
+      "query_line": null,
+      "refusal": "Give the status action text (what you work on: any words, punctuation included; friends read its first 200 bytes as one line), taking (open, busy or clear), or both, and nothing else."
+    },
+    {
+      "args": {
+        "action": "status",
+        "text": {
+          "repeat": "x",
+          "count": 65537
+        }
+      },
+      "query_line": null,
+      "refusal": "Give the status action text (what you work on: any words, punctuation included; friends read its first 200 bytes as one line), taking (open, busy or clear), or both, and nothing else."
+    }
+  ],
+  "hub_status_answer": [
+    {
+      "text": "Fixing the CI, then the docs; (soon!)",
+      "answer": "Your status, as friends read it with who: Fixing the CI, then the docs; (soon!)."
+    },
+    {
+      "text": "Fixing\tthe CI",
+      "answer": "Your status, as friends read it with who: Fixing the CI."
+    },
+    {
+      "text": {
+        "repeat": "x",
+        "count": 300
+      },
+      "answer": "Your status, as friends read it with who: xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx. It was 300 bytes, cut to its first 200: friends read one line of at most 200 bytes."
+    },
+    {
+      "text": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaébbbbbbbbbb",
+      "answer": "Your status, as friends read it with who: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa. It was 211 bytes, cut to its first 199: friends read one line of at most 200 bytes."
+    }
+  ],
+  "other_action_refusal_is_full_list": true,
+  "landed_notes": {
+    "stuck_line": "Your message {id} to {recipient} has not reached its turn after 10 minutes.",
+    "landed_line": "Your message {id} to {recipient} has now reached its turn.",
+    "sequence": [
+      {
+        "observe": {
+          "stuck": [
+            {
+              "id": "nx-1-aaaa",
+              "sender": "ada",
+              "recipient": "bo"
+            }
+          ],
+          "landed": []
+        },
+        "ada_gets": [
+          "Your message nx-1-aaaa to bo has not reached its turn after 10 minutes."
+        ]
+      },
+      {
+        "observe": {
+          "stuck": [],
+          "landed": [
+            {
+              "id": "nx-1-aaaa",
+              "sender": "ada",
+              "recipient": "bo"
+            },
+            {
+              "id": "nx-2-bbbb",
+              "sender": "ada",
+              "recipient": "bo"
+            }
+          ]
+        },
+        "ada_gets": [
+          "Your message nx-1-aaaa to bo has now reached its turn."
+        ],
+        "why": "nx-2-bbbb was never told stuck, so its landing says nothing"
+      },
+      {
+        "observe": {
+          "stuck": [],
+          "landed": [
+            {
+              "id": "nx-1-aaaa",
+              "sender": "ada",
+              "recipient": "bo"
+            }
+          ]
+        },
+        "ada_gets": [],
+        "why": "told once"
+      }
+    ],
+    "bo_gets_delivery_notes": false
+  }
+}

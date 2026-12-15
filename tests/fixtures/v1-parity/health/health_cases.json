@@ -1,0 +1,1494 @@
+{
+ "about": "nexus_health's answer in v1 (main 01058c7a): inputs -> exact text. Written by gen_v1_health_fixture.py from main's own driver code; see README.md.",
+ "cases": [
+  {
+   "name": "claude, the bus delivering, nothing waiting",
+   "source": "01058c7a:tests/driver/health_cases.json",
+   "drops": [],
+   "bus": {
+    "kind": "query",
+    "error": false,
+    "text": "Waiting 0"
+   },
+   "subagents": {
+    "kind": "running",
+    "harness": "claude",
+    "labels": [],
+    "programs": 0,
+    "limit": 1024
+   },
+   "capacity_text": "Sub-agents: none running; at most 1024 at once.",
+   "answer": "Tools: up (this call came over them).\nBus: delivering; 0 messages waiting for this turn.\nSub-agents: none running; at most 1024 at once.\nMeter: no usage reported yet."
+  },
+  {
+   "name": "claude, one message waiting",
+   "source": "01058c7a:tests/driver/health_cases.json",
+   "drops": [],
+   "bus": {
+    "kind": "query",
+    "error": false,
+    "text": "Waiting 1\nNexus message from emma  card 12"
+   },
+   "subagents": {
+    "kind": "running",
+    "harness": "claude",
+    "labels": [
+     "Audit the sprint store"
+    ],
+    "programs": 0,
+    "limit": 1024
+   },
+   "capacity_text": "Sub-agents: 1 running; at most 1024 at once.\nHeld by:\n- Audit the sprint store",
+   "answer": "Tools: up (this call came over them).\nBus: delivering; 1 message waiting for this turn.\nSub-agents: 1 running; at most 1024 at once.\nHeld by:\n- Audit the sprint store\nMeter: no usage reported yet."
+  },
+  {
+   "name": "claude, the bus not answering",
+   "source": "01058c7a:tests/driver/health_cases.json",
+   "drops": [],
+   "bus": {
+    "kind": "query",
+    "error": true,
+    "text": "nexus did not confirm delivery in time."
+   },
+   "subagents": {
+    "kind": "running",
+    "harness": "claude",
+    "labels": [],
+    "programs": 0,
+    "limit": 1024
+   },
+   "capacity_text": "Sub-agents: none running; at most 1024 at once.",
+   "answer": "Tools: up (this call came over them).\nBus: not answering: nexus did not confirm delivery in time.\nSub-agents: none running; at most 1024 at once.\nMeter: no usage reported yet."
+  },
+  {
+   "name": "claude, a server that answers no bus query",
+   "source": "01058c7a:tests/driver/health_cases.json",
+   "drops": [],
+   "bus": {
+    "kind": "native"
+   },
+   "subagents": {
+    "kind": "running",
+    "harness": "claude",
+    "labels": [],
+    "programs": 0,
+    "limit": 1024
+   },
+   "capacity_text": "Sub-agents: none running; at most 1024 at once.",
+   "answer": "Tools: up (this call came over them).\nBus: nexus_bus_send is yours; delivery is not checked here (this nexus server answers no bus query: update it).\nSub-agents: none running; at most 1024 at once.\nMeter: no usage reported yet."
+  },
+  {
+   "name": "claude, sending over the message bus",
+   "source": "01058c7a:tests/driver/health_cases.json",
+   "drops": [],
+   "bus": {
+    "kind": "sender"
+   },
+   "subagents": {
+    "kind": "running",
+    "harness": "claude",
+    "labels": [],
+    "programs": 0,
+    "limit": 1024
+   },
+   "capacity_text": "Sub-agents: none running; at most 1024 at once.",
+   "answer": "Tools: up (this call came over them).\nBus: you send over the message bus (nexus_bus_send); delivery is not checked here.\nSub-agents: none running; at most 1024 at once.\nMeter: no usage reported yet."
+  },
+  {
+   "name": "claude, no bus",
+   "source": "01058c7a:tests/driver/health_cases.json",
+   "drops": [],
+   "bus": {
+    "kind": "none"
+   },
+   "subagents": {
+    "kind": "running",
+    "harness": "claude",
+    "labels": [],
+    "programs": 0,
+    "limit": 1024
+   },
+   "capacity_text": "Sub-agents: none running; at most 1024 at once.",
+   "answer": "Tools: up (this call came over them).\nBus: none for this AI.\nSub-agents: none running; at most 1024 at once.\nMeter: no usage reported yet."
+  },
+  {
+   "name": "claude, status meter with context, cached tokens, cost, and quotas",
+   "source": "01058c7a:tests/driver/health_cases.json",
+   "drops": [],
+   "bus": {
+    "kind": "query",
+    "error": false,
+    "text": "Waiting 0"
+   },
+   "subagents": {
+    "kind": "running",
+    "harness": "claude",
+    "labels": [],
+    "programs": 0,
+    "limit": 1024
+   },
+   "meter": {
+    "context_used": 182400,
+    "context_window": 1000000,
+    "tokens": {
+     "input": 15400,
+     "output": 2300,
+     "cached_read": 120000,
+     "cached_write": 4200
+    },
+    "cost_usd": 0.42,
+    "quota": [
+     {
+      "minutes": 300,
+      "used_percent": 22
+     },
+     {
+      "minutes": 10080,
+      "used_percent": 39
+     },
+     {
+      "minutes": 10080,
+      "model": "Fable",
+      "used_percent": 18
+     }
+    ]
+   },
+   "capacity_text": "Sub-agents: none running; at most 1024 at once.",
+   "answer": "Tools: up (this call came over them).\nBus: delivering; 0 messages waiting for this turn.\nSub-agents: none running; at most 1024 at once.\nMeter: context 182.4k/1M (18%); tokens 15.4k in (124.2k cached), 2.3k out; cost $0.42; quota 5h 78% left, 7d 61% left, 7d Fable 82% left."
+  },
+  {
+   "name": "codex, messages held in the driver",
+   "source": "01058c7a:tests/driver/health_cases.json",
+   "drops": [],
+   "bus": {
+    "kind": "query",
+    "error": false,
+    "text": "Waiting 3 (2 in driver, oldest 18m)"
+   },
+   "subagents": {
+    "kind": "running",
+    "harness": "codex",
+    "labels": [
+     "/root/a",
+     "/root/b"
+    ],
+    "programs": 0,
+    "limit": 1024
+   },
+   "capacity_text": "Sub-agents: 2 running; at most 1024 at once.\nHeld by:\n- /root/a\n- /root/b",
+   "answer": "Tools: up (this call came over them).\nBus: delivering; 3 messages waiting for this turn (2 in driver, oldest 18m).\nSub-agents: 2 running; at most 1024 at once.\nHeld by:\n- /root/a\n- /root/b\nMeter: no usage reported yet."
+  },
+  {
+   "name": "codex, status meter with context, uncached tokens, and quotas",
+   "source": "01058c7a:tests/driver/health_cases.json",
+   "drops": [],
+   "bus": {
+    "kind": "query",
+    "error": false,
+    "text": "Waiting 0"
+   },
+   "subagents": {
+    "kind": "running",
+    "harness": "codex",
+    "labels": [],
+    "programs": 0,
+    "limit": 1024
+   },
+   "meter": {
+    "context_used": 999,
+    "context_window": 258400,
+    "tokens": {
+     "input": 1000,
+     "output": 5,
+     "cached_read": 0,
+     "cached_write": 0
+    },
+    "quota": [
+     {
+      "minutes": 300,
+      "used_percent": 12.6
+     },
+     {
+      "minutes": 10080,
+      "used_percent": 5
+     }
+    ]
+   },
+   "capacity_text": "Sub-agents: none running; at most 1024 at once.",
+   "answer": "Tools: up (this call came over them).\nBus: delivering; 0 messages waiting for this turn.\nSub-agents: none running; at most 1024 at once.\nMeter: context 999/258.4k (0%); tokens 1k in, 5 out; quota 5h 87% left, 7d 95% left."
+  },
+  {
+   "name": "muse, its tools dropped twice",
+   "source": "01058c7a:tests/driver/health_cases.json",
+   "drops": [
+    [
+     "the host restarted",
+     "reconnected"
+    ],
+    [
+     "the socket closed",
+     "reconnected"
+    ]
+   ],
+   "bus": {
+    "kind": "query",
+    "error": false,
+    "text": "Waiting 2"
+   },
+   "subagents": {
+    "kind": "muse",
+    "limit": 8,
+    "holders": [
+     [
+      "main/a/1",
+      "running",
+      "build a"
+     ]
+    ],
+    "occupied": null
+   },
+   "capacity_text": "Sub-agent slots: 2 of 8 in use (your own turn holds one).\nHeld by:\n- main/a/1 (running): build a",
+   "answer": "Tools: up (this call came over them). They dropped and came back 2 times on this host; the last cause: the socket closed.\nBus: delivering; 2 messages waiting for this turn.\nSub-agent slots: 2 of 8 in use (your own turn holds one).\nHeld by:\n- main/a/1 (running): build a\nMeter: no usage reported yet."
+  },
+  {
+   "name": "muse, status meter without context window and zero cost",
+   "source": "01058c7a:tests/driver/health_cases.json",
+   "drops": [],
+   "bus": {
+    "kind": "query",
+    "error": false,
+    "text": "Waiting 0"
+   },
+   "subagents": {
+    "kind": "muse",
+    "limit": 8,
+    "holders": [],
+    "occupied": null
+   },
+   "meter": {
+    "context_used": 999950,
+    "tokens": {
+     "input": 4200,
+     "output": 800,
+     "cached_read": 0,
+     "cached_write": 0
+    },
+    "cost_usd": 0.0,
+    "quota": [
+     {
+      "minutes": 300,
+      "used_percent": 10
+     },
+     {
+      "minutes": 10080,
+      "used_percent": 0
+     }
+    ]
+   },
+   "capacity_text": "Sub-agent slots: 1 of 8 in use (your own turn holds one).",
+   "answer": "Tools: up (this call came over them).\nBus: delivering; 0 messages waiting for this turn.\nSub-agent slots: 1 of 8 in use (your own turn holds one).\nMeter: context 1M; tokens 4.2k in, 800 out; cost $0.00; quota 5h 90% left, 7d 100% left."
+  },
+  {
+   "name": "grok, its tools dropped once, the bus not answering",
+   "source": "01058c7a:tests/driver/health_cases.json",
+   "drops": [
+    [
+     "the socket closed",
+     "reconnected"
+    ]
+   ],
+   "bus": {
+    "kind": "query",
+    "error": true,
+    "text": "nexus did not confirm delivery before the timeout."
+   },
+   "subagents": {
+    "kind": "running",
+    "harness": "grok",
+    "labels": [],
+    "programs": 0,
+    "limit": 1024
+   },
+   "capacity_text": "Sub-agents: none running; at most 1024 at once.",
+   "answer": "Tools: up (this call came over them). They dropped and came back 1 time on this host; the last cause: the socket closed.\nBus: not answering: nexus did not confirm delivery before the timeout.\nSub-agents: none running; at most 1024 at once.\nMeter: no usage reported yet."
+  },
+  {
+   "name": "grok, status meter with sub-cent cost and monthly zero quota",
+   "source": "01058c7a:tests/driver/health_cases.json",
+   "drops": [],
+   "bus": {
+    "kind": "query",
+    "error": false,
+    "text": "Waiting 0"
+   },
+   "subagents": {
+    "kind": "running",
+    "harness": "grok",
+    "labels": [],
+    "programs": 0,
+    "limit": 1024
+   },
+   "meter": {
+    "context_used": 250000,
+    "context_window": 256000,
+    "tokens": {
+     "input": 50000,
+     "output": 1200,
+     "cached_read": 0,
+     "cached_write": 0
+    },
+    "cost_usd": 0.0002,
+    "quota": [
+     {
+      "minutes": 43200,
+      "used_percent": 100
+     }
+    ]
+   },
+   "capacity_text": "Sub-agents: none running; at most 1024 at once.",
+   "answer": "Tools: up (this call came over them).\nBus: delivering; 0 messages waiting for this turn.\nSub-agents: none running; at most 1024 at once.\nMeter: context 250k/256k (98%); tokens 50k in, 1.2k out; cost $0.0002; quota 30d 0% left."
+  },
+  {
+   "name": "antigravity, no bus",
+   "source": "01058c7a:tests/driver/health_cases.json",
+   "drops": [],
+   "bus": {
+    "kind": "none"
+   },
+   "subagents": {
+    "kind": "running",
+    "harness": "antigravity",
+    "labels": [
+     "nexus-worker"
+    ],
+    "programs": 0,
+    "limit": null
+   },
+   "capacity_text": "Sub-agents: 1 running; antigravity has no setting for how many run at once, so nexus sets none.\nHeld by:\n- nexus-worker",
+   "answer": "Tools: up (this call came over them).\nBus: none for this AI.\nSub-agents: 1 running; antigravity has no setting for how many run at once, so nexus sets none.\nHeld by:\n- nexus-worker\nMeter: no usage reported yet."
+  },
+  {
+   "name": "antigravity, status meter with context, cached tokens, and tiny cost",
+   "source": "01058c7a:tests/driver/health_cases.json",
+   "drops": [],
+   "bus": {
+    "kind": "none"
+   },
+   "subagents": {
+    "kind": "running",
+    "harness": "antigravity",
+    "labels": [],
+    "programs": 0,
+    "limit": null
+   },
+   "meter": {
+    "context_used": 15,
+    "context_window": 1000000,
+    "tokens": {
+     "input": 17,
+     "output": 10,
+     "cached_read": 2,
+     "cached_write": 1
+    },
+    "cost_usd": 4e-05
+   },
+   "capacity_text": "Sub-agents: none running; antigravity has no setting for how many run at once, so nexus sets none.",
+   "answer": "Tools: up (this call came over them).\nBus: none for this AI.\nSub-agents: none running; antigravity has no setting for how many run at once, so nexus sets none.\nMeter: context 15/1M (0%); tokens 17 in (3 cached), 10 out; cost <$0.0001."
+  },
+  {
+   "name": "capacity: claude with none running",
+   "source": "01058c7a:tests/driver/slots_cases.json",
+   "drops": [],
+   "bus": {
+    "kind": "none"
+   },
+   "subagents": {
+    "kind": "running",
+    "harness": "claude",
+    "labels": [],
+    "programs": 0,
+    "limit": 1024
+   },
+   "capacity_text": "Sub-agents: none running; at most 1024 at once.",
+   "answer": "Tools: up (this call came over them).\nBus: none for this AI.\nSub-agents: none running; at most 1024 at once.\nMeter: no usage reported yet."
+  },
+  {
+   "name": "capacity: claude with two agents and a background shell",
+   "source": "01058c7a:tests/driver/slots_cases.json",
+   "drops": [],
+   "bus": {
+    "kind": "none"
+   },
+   "subagents": {
+    "kind": "running",
+    "harness": "claude",
+    "labels": [
+     "Audit the sprint store",
+     "Port the walk"
+    ],
+    "programs": 1,
+    "limit": 1024
+   },
+   "capacity_text": "Sub-agents: 2 running, and 1 background program; at most 1024 at once.\nHeld by:\n- Audit the sprint store\n- Port the walk",
+   "answer": "Tools: up (this call came over them).\nBus: none for this AI.\nSub-agents: 2 running, and 1 background program; at most 1024 at once.\nHeld by:\n- Audit the sprint store\n- Port the walk\nMeter: no usage reported yet."
+  },
+  {
+   "name": "capacity: claude with an agent whose harness gave no label",
+   "source": "01058c7a:tests/driver/slots_cases.json",
+   "drops": [],
+   "bus": {
+    "kind": "none"
+   },
+   "subagents": {
+    "kind": "running",
+    "harness": "claude",
+    "labels": [
+     ""
+    ],
+    "programs": 0,
+    "limit": 1024
+   },
+   "capacity_text": "Sub-agents: 1 running; at most 1024 at once.\nHeld by:\n- unlabelled",
+   "answer": "Tools: up (this call came over them).\nBus: none for this AI.\nSub-agents: 1 running; at most 1024 at once.\nHeld by:\n- unlabelled\nMeter: no usage reported yet."
+  },
+  {
+   "name": "capacity: claude at an AI's own limit",
+   "source": "01058c7a:tests/driver/slots_cases.json",
+   "drops": [],
+   "bus": {
+    "kind": "none"
+   },
+   "subagents": {
+    "kind": "running",
+    "harness": "claude",
+    "labels": [
+     "Port the walk"
+    ],
+    "programs": 0,
+    "limit": 5
+   },
+   "capacity_text": "Sub-agents: 1 running; at most 5 at once.\nHeld by:\n- Port the walk",
+   "answer": "Tools: up (this call came over them).\nBus: none for this AI.\nSub-agents: 1 running; at most 5 at once.\nHeld by:\n- Port the walk\nMeter: no usage reported yet."
+  },
+  {
+   "name": "capacity: codex with two sub-agents",
+   "source": "01058c7a:tests/driver/slots_cases.json",
+   "drops": [],
+   "bus": {
+    "kind": "none"
+   },
+   "subagents": {
+    "kind": "running",
+    "harness": "codex",
+    "labels": [
+     "/root/a",
+     "/root/b"
+    ],
+    "programs": 0,
+    "limit": 1024
+   },
+   "capacity_text": "Sub-agents: 2 running; at most 1024 at once.\nHeld by:\n- /root/a\n- /root/b",
+   "answer": "Tools: up (this call came over them).\nBus: none for this AI.\nSub-agents: 2 running; at most 1024 at once.\nHeld by:\n- /root/a\n- /root/b\nMeter: no usage reported yet."
+  },
+  {
+   "name": "capacity: codex with a background program only",
+   "source": "01058c7a:tests/driver/slots_cases.json",
+   "drops": [],
+   "bus": {
+    "kind": "none"
+   },
+   "subagents": {
+    "kind": "running",
+    "harness": "codex",
+    "labels": [],
+    "programs": 2,
+    "limit": 1024
+   },
+   "capacity_text": "Sub-agents: none running, and 2 background programs; at most 1024 at once.",
+   "answer": "Tools: up (this call came over them).\nBus: none for this AI.\nSub-agents: none running, and 2 background programs; at most 1024 at once.\nMeter: no usage reported yet."
+  },
+  {
+   "name": "capacity: grok with one sub-agent",
+   "source": "01058c7a:tests/driver/slots_cases.json",
+   "drops": [],
+   "bus": {
+    "kind": "none"
+   },
+   "subagents": {
+    "kind": "running",
+    "harness": "grok",
+    "labels": [
+     "Check the bench"
+    ],
+    "programs": 0,
+    "limit": 1024
+   },
+   "capacity_text": "Sub-agents: 1 running; at most 1024 at once.\nHeld by:\n- Check the bench",
+   "answer": "Tools: up (this call came over them).\nBus: none for this AI.\nSub-agents: 1 running; at most 1024 at once.\nHeld by:\n- Check the bench\nMeter: no usage reported yet."
+  },
+  {
+   "name": "capacity: antigravity with one sub-agent",
+   "source": "01058c7a:tests/driver/slots_cases.json",
+   "drops": [],
+   "bus": {
+    "kind": "none"
+   },
+   "subagents": {
+    "kind": "running",
+    "harness": "antigravity",
+    "labels": [
+     "nexus-worker"
+    ],
+    "programs": 0,
+    "limit": null
+   },
+   "capacity_text": "Sub-agents: 1 running; antigravity has no setting for how many run at once, so nexus sets none.\nHeld by:\n- nexus-worker",
+   "answer": "Tools: up (this call came over them).\nBus: none for this AI.\nSub-agents: 1 running; antigravity has no setting for how many run at once, so nexus sets none.\nHeld by:\n- nexus-worker\nMeter: no usage reported yet."
+  },
+  {
+   "name": "capacity: codex with more than the readout names",
+   "source": "01058c7a:tests/driver/slots_cases.json",
+   "drops": [],
+   "bus": {
+    "kind": "none"
+   },
+   "subagents": {
+    "kind": "running",
+    "harness": "codex",
+    "labels": [
+     "/root/0",
+     "/root/1",
+     "/root/2",
+     "/root/3",
+     "/root/4",
+     "/root/5",
+     "/root/6",
+     "/root/7",
+     "/root/8",
+     "/root/9",
+     "/root/10",
+     "/root/11",
+     "/root/12",
+     "/root/13",
+     "/root/14",
+     "/root/15",
+     "/root/16",
+     "/root/17"
+    ],
+    "programs": 0,
+    "limit": 1024
+   },
+   "capacity_text": "Sub-agents: 18 running; at most 1024 at once.\nHeld by:\n- /root/0\n- /root/1\n- /root/2\n- /root/3\n- /root/4\n- /root/5\n- /root/6\n- /root/7\n- /root/8\n- /root/9\n- /root/10\n- /root/11\n- /root/12\n- /root/13\n- /root/14\n- /root/15\n- and 2 more",
+   "answer": "Tools: up (this call came over them).\nBus: none for this AI.\nSub-agents: 18 running; at most 1024 at once.\nHeld by:\n- /root/0\n- /root/1\n- /root/2\n- /root/3\n- /root/4\n- /root/5\n- /root/6\n- /root/7\n- /root/8\n- /root/9\n- /root/10\n- /root/11\n- /root/12\n- /root/13\n- /root/14\n- /root/15\n- and 2 more\nMeter: no usage reported yet."
+  },
+  {
+   "name": "capacity: muse with only its own turn",
+   "source": "01058c7a:tests/driver/slots_cases.json",
+   "drops": [],
+   "bus": {
+    "kind": "none"
+   },
+   "subagents": {
+    "kind": "muse",
+    "limit": 8,
+    "holders": [],
+    "occupied": null
+   },
+   "capacity_text": "Sub-agent slots: 1 of 8 in use (your own turn holds one).",
+   "answer": "Tools: up (this call came over them).\nBus: none for this AI.\nSub-agent slots: 1 of 8 in use (your own turn holds one).\nMeter: no usage reported yet."
+  },
+  {
+   "name": "capacity: muse with two holders",
+   "source": "01058c7a:tests/driver/slots_cases.json",
+   "drops": [],
+   "bus": {
+    "kind": "none"
+   },
+   "subagents": {
+    "kind": "muse",
+    "limit": 8,
+    "holders": [
+     [
+      "main/a/1",
+      "running",
+      "build a"
+     ],
+     [
+      "main/b/1",
+      "starting",
+      ""
+     ]
+    ],
+    "occupied": null
+   },
+   "capacity_text": "Sub-agent slots: 3 of 8 in use (your own turn holds one).\nHeld by:\n- main/a/1 (running): build a\n- main/b/1 (starting)",
+   "answer": "Tools: up (this call came over them).\nBus: none for this AI.\nSub-agent slots: 3 of 8 in use (your own turn holds one).\nHeld by:\n- main/a/1 (running): build a\n- main/b/1 (starting)\nMeter: no usage reported yet."
+  },
+  {
+   "name": "capacity: muse at its refusal, holders it did not see start",
+   "source": "01058c7a:tests/driver/slots_cases.json",
+   "drops": [],
+   "bus": {
+    "kind": "none"
+   },
+   "subagents": {
+    "kind": "muse",
+    "limit": 8,
+    "holders": [
+     [
+      "main/a/1",
+      "running",
+      "build a"
+     ]
+    ],
+    "occupied": 8
+   },
+   "capacity_text": "Sub-agent slots: 2 of 8 in use (your own turn holds one). Muse counted 8 at its last refusal: 6 held by sub-agents this driver did not see start (subagent_status lists them).\nHeld by:\n- main/a/1 (running): build a",
+   "answer": "Tools: up (this call came over them).\nBus: none for this AI.\nSub-agent slots: 2 of 8 in use (your own turn holds one). Muse counted 8 at its last refusal: 6 held by sub-agents this driver did not see start (subagent_status lists them).\nHeld by:\n- main/a/1 (running): build a\nMeter: no usage reported yet."
+  },
+  {
+   "name": "capacity: muse at 32, its own slot counted",
+   "source": "01058c7a:tests/driver/slots_cases.json",
+   "drops": [],
+   "bus": {
+    "kind": "none"
+   },
+   "subagents": {
+    "kind": "muse",
+    "limit": 33,
+    "holders": [],
+    "occupied": null
+   },
+   "capacity_text": "Sub-agent slots: 1 of 33 in use (your own turn holds one).",
+   "answer": "Tools: up (this call came over them).\nBus: none for this AI.\nSub-agent slots: 1 of 33 in use (your own turn holds one).\nMeter: no usage reported yet."
+  },
+  {
+   "name": "capacity: muse at the default limit, clamped to its 64-slot ceiling",
+   "source": "01058c7a:tests/driver/slots_cases.json",
+   "drops": [],
+   "bus": {
+    "kind": "none"
+   },
+   "subagents": {
+    "kind": "muse",
+    "limit": 64,
+    "holders": [],
+    "occupied": null
+   },
+   "capacity_text": "Sub-agent slots: 1 of 64 in use (your own turn holds one).",
+   "answer": "Tools: up (this call came over them).\nBus: none for this AI.\nSub-agent slots: 1 of 64 in use (your own turn holds one).\nMeter: no usage reported yet."
+  },
+  {
+   "name": "bus: a count of one is singular, the server's where-clause kept",
+   "source": "01058c7a:drivers/rpc/nexus_rpc/health.py bus_line 215-234",
+   "drops": [],
+   "bus": {
+    "kind": "query",
+    "error": false,
+    "text": "Waiting 1 (1 in driver, oldest 3m)\nNexus message from ivo"
+   },
+   "subagents": {
+    "kind": "running",
+    "harness": "claude",
+    "labels": [],
+    "programs": 0,
+    "limit": 1024
+   },
+   "capacity_text": "Sub-agents: none running; at most 1024 at once.",
+   "answer": "Tools: up (this call came over them).\nBus: delivering; 1 message waiting for this turn (1 in driver, oldest 3m).\nSub-agents: none running; at most 1024 at once.\nMeter: no usage reported yet."
+  },
+  {
+   "name": "bus: a reply without the Waiting prefix is taken as the count",
+   "source": "01058c7a:drivers/rpc/nexus_rpc/health.py bus_line 225-227",
+   "drops": [],
+   "bus": {
+    "kind": "query",
+    "error": false,
+    "text": "7"
+   },
+   "subagents": {
+    "kind": "running",
+    "harness": "claude",
+    "labels": [],
+    "programs": 0,
+    "limit": 1024
+   },
+   "capacity_text": "Sub-agents: none running; at most 1024 at once.",
+   "answer": "Tools: up (this call came over them).\nBus: delivering; 7 messages waiting for this turn.\nSub-agents: none running; at most 1024 at once.\nMeter: no usage reported yet."
+  },
+  {
+   "name": "bus: an error's first line only, its trailing dots trimmed to one",
+   "source": "01058c7a:drivers/rpc/nexus_rpc/health.py bus_line 221-223",
+   "drops": [],
+   "bus": {
+    "kind": "query",
+    "error": true,
+    "text": "the bus host is restarting...\nsecond line never shown"
+   },
+   "subagents": {
+    "kind": "running",
+    "harness": "claude",
+    "labels": [],
+    "programs": 0,
+    "limit": 1024
+   },
+   "capacity_text": "Sub-agents: none running; at most 1024 at once.",
+   "answer": "Tools: up (this call came over them).\nBus: not answering: the bus host is restarting.\nSub-agents: none running; at most 1024 at once.\nMeter: no usage reported yet."
+  },
+  {
+   "name": "drops: one drop, the last cause named",
+   "source": "01058c7a:drivers/rpc/nexus_rpc/health.py health_text 236-243",
+   "drops": [
+    [
+     "the driver was replaced",
+     "reconnected"
+    ]
+   ],
+   "bus": {
+    "kind": "query",
+    "error": false,
+    "text": "Waiting 0"
+   },
+   "subagents": {
+    "kind": "running",
+    "harness": "claude",
+    "labels": [],
+    "programs": 0,
+    "limit": 1024
+   },
+   "capacity_text": "Sub-agents: none running; at most 1024 at once.",
+   "answer": "Tools: up (this call came over them). They dropped and came back 1 time on this host; the last cause: the driver was replaced.\nBus: delivering; 0 messages waiting for this turn.\nSub-agents: none running; at most 1024 at once.\nMeter: no usage reported yet."
+  },
+  {
+   "name": "drops: three drops, only the last cause named",
+   "source": "01058c7a:drivers/rpc/nexus_rpc/health.py health_text 236-243",
+   "drops": [
+    [
+     "a",
+     "reconnected"
+    ],
+    [
+     "b",
+     "reconnected"
+    ],
+    [
+     "the socket closed",
+     "reconnected"
+    ]
+   ],
+   "bus": {
+    "kind": "query",
+    "error": false,
+    "text": "Waiting 0"
+   },
+   "subagents": {
+    "kind": "running",
+    "harness": "claude",
+    "labels": [],
+    "programs": 0,
+    "limit": 1024
+   },
+   "capacity_text": "Sub-agents: none running; at most 1024 at once.",
+   "answer": "Tools: up (this call came over them). They dropped and came back 3 times on this host; the last cause: the socket closed.\nBus: delivering; 0 messages waiting for this turn.\nSub-agents: none running; at most 1024 at once.\nMeter: no usage reported yet."
+  },
+  {
+   "name": "capacity: a stalled sub-agent named so, unlabelled where its harness gave none",
+   "source": "01058c7a:drivers/rpc/nexus_rpc/driver.py Turn.capacity 1081-1085",
+   "drops": [],
+   "bus": {
+    "kind": "query",
+    "error": false,
+    "text": "Waiting 0"
+   },
+   "subagents": {
+    "kind": "running",
+    "harness": "codex",
+    "labels": [
+     "/root/a",
+     ""
+    ],
+    "programs": 0,
+    "limit": 1024,
+    "stalled": {
+     "count": 1,
+     "seconds": 600
+    }
+   },
+   "capacity_text": "Sub-agents: 2 running; at most 1024 at once.\nHeld by:\n- /root/a\n- stalled, no step for 10m: unlabelled",
+   "answer": "Tools: up (this call came over them).\nBus: delivering; 0 messages waiting for this turn.\nSub-agents: 2 running; at most 1024 at once.\nHeld by:\n- /root/a\n- stalled, no step for 10m: unlabelled\nMeter: no usage reported yet."
+  },
+  {
+   "name": "capacity: two stalled of three, the newest two",
+   "source": "01058c7a:drivers/rpc/nexus_rpc/driver.py Turn.capacity 1081-1085",
+   "drops": [],
+   "bus": {
+    "kind": "query",
+    "error": false,
+    "text": "Waiting 0"
+   },
+   "subagents": {
+    "kind": "running",
+    "harness": "grok",
+    "labels": [
+     "Check the bench",
+     "Port the walk",
+     "Read the log"
+    ],
+    "programs": 0,
+    "limit": 1024,
+    "stalled": {
+     "count": 2,
+     "seconds": 1290
+    }
+   },
+   "capacity_text": "Sub-agents: 3 running; at most 1024 at once.\nHeld by:\n- Check the bench\n- stalled, no step for 22m: Port the walk\n- stalled, no step for 22m: Read the log",
+   "answer": "Tools: up (this call came over them).\nBus: delivering; 0 messages waiting for this turn.\nSub-agents: 3 running; at most 1024 at once.\nHeld by:\n- Check the bench\n- stalled, no step for 22m: Port the walk\n- stalled, no step for 22m: Read the log\nMeter: no usage reported yet."
+  },
+  {
+   "name": "capacity: one background program, singular",
+   "source": "01058c7a:drivers/rpc/nexus_rpc/spawn_slots.py running_readout 99-113",
+   "drops": [],
+   "bus": {
+    "kind": "query",
+    "error": false,
+    "text": "Waiting 0"
+   },
+   "subagents": {
+    "kind": "running",
+    "harness": "claude",
+    "labels": [
+     "Port the walk"
+    ],
+    "programs": 1,
+    "limit": 5
+   },
+   "capacity_text": "Sub-agents: 1 running, and 1 background program; at most 5 at once.\nHeld by:\n- Port the walk",
+   "answer": "Tools: up (this call came over them).\nBus: delivering; 0 messages waiting for this turn.\nSub-agents: 1 running, and 1 background program; at most 5 at once.\nHeld by:\n- Port the walk\nMeter: no usage reported yet."
+  },
+  {
+   "name": "capacity: muse holder objective cut at 120 characters, holder without objective",
+   "source": "01058c7a:drivers/rpc/nexus_rpc/spawn_slots.py SpawnSlots.readout 182-195",
+   "drops": [],
+   "bus": {
+    "kind": "query",
+    "error": false,
+    "text": "Waiting 0"
+   },
+   "subagents": {
+    "kind": "muse",
+    "limit": 8,
+    "holders": [
+     [
+      "main/a/1",
+      "running",
+      "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+     ],
+     [
+      "main/b/1",
+      "starting",
+      ""
+     ]
+    ],
+    "occupied": null
+   },
+   "capacity_text": "Sub-agent slots: 3 of 8 in use (your own turn holds one).\nHeld by:\n- main/a/1 (running): xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n- main/b/1 (starting)",
+   "answer": "Tools: up (this call came over them).\nBus: delivering; 0 messages waiting for this turn.\nSub-agent slots: 3 of 8 in use (your own turn holds one).\nHeld by:\n- main/a/1 (running): xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n- main/b/1 (starting)\nMeter: no usage reported yet."
+  },
+  {
+   "name": "capacity: muse occupied no more than used says nothing more",
+   "source": "01058c7a:drivers/rpc/nexus_rpc/spawn_slots.py SpawnSlots.readout 186-188",
+   "drops": [],
+   "bus": {
+    "kind": "query",
+    "error": false,
+    "text": "Waiting 0"
+   },
+   "subagents": {
+    "kind": "muse",
+    "limit": 8,
+    "holders": [
+     [
+      "main/a/1",
+      "running",
+      "build a"
+     ]
+    ],
+    "occupied": 2
+   },
+   "capacity_text": "Sub-agent slots: 2 of 8 in use (your own turn holds one).\nHeld by:\n- main/a/1 (running): build a",
+   "answer": "Tools: up (this call came over them).\nBus: delivering; 0 messages waiting for this turn.\nSub-agent slots: 2 of 8 in use (your own turn holds one).\nHeld by:\n- main/a/1 (running): build a\nMeter: no usage reported yet."
+  },
+  {
+   "name": "capacity: muse with seventeen holders, sixteen named",
+   "source": "01058c7a:drivers/rpc/nexus_rpc/spawn_slots.py SpawnSlots.readout 189-192",
+   "drops": [],
+   "bus": {
+    "kind": "query",
+    "error": false,
+    "text": "Waiting 0"
+   },
+   "subagents": {
+    "kind": "muse",
+    "limit": 64,
+    "holders": [
+     [
+      "main/h/0",
+      "running",
+      ""
+     ],
+     [
+      "main/h/1",
+      "running",
+      ""
+     ],
+     [
+      "main/h/2",
+      "running",
+      ""
+     ],
+     [
+      "main/h/3",
+      "running",
+      ""
+     ],
+     [
+      "main/h/4",
+      "running",
+      ""
+     ],
+     [
+      "main/h/5",
+      "running",
+      ""
+     ],
+     [
+      "main/h/6",
+      "running",
+      ""
+     ],
+     [
+      "main/h/7",
+      "running",
+      ""
+     ],
+     [
+      "main/h/8",
+      "running",
+      ""
+     ],
+     [
+      "main/h/9",
+      "running",
+      ""
+     ],
+     [
+      "main/h/10",
+      "running",
+      ""
+     ],
+     [
+      "main/h/11",
+      "running",
+      ""
+     ],
+     [
+      "main/h/12",
+      "running",
+      ""
+     ],
+     [
+      "main/h/13",
+      "running",
+      ""
+     ],
+     [
+      "main/h/14",
+      "running",
+      ""
+     ],
+     [
+      "main/h/15",
+      "running",
+      ""
+     ],
+     [
+      "main/h/16",
+      "running",
+      ""
+     ]
+    ],
+    "occupied": null
+   },
+   "capacity_text": "Sub-agent slots: 18 of 64 in use (your own turn holds one).\nHeld by:\n- main/h/0 (running)\n- main/h/1 (running)\n- main/h/2 (running)\n- main/h/3 (running)\n- main/h/4 (running)\n- main/h/5 (running)\n- main/h/6 (running)\n- main/h/7 (running)\n- main/h/8 (running)\n- main/h/9 (running)\n- main/h/10 (running)\n- main/h/11 (running)\n- main/h/12 (running)\n- main/h/13 (running)\n- main/h/14 (running)\n- main/h/15 (running)\n- and 1 more",
+   "answer": "Tools: up (this call came over them).\nBus: delivering; 0 messages waiting for this turn.\nSub-agent slots: 18 of 64 in use (your own turn holds one).\nHeld by:\n- main/h/0 (running)\n- main/h/1 (running)\n- main/h/2 (running)\n- main/h/3 (running)\n- main/h/4 (running)\n- main/h/5 (running)\n- main/h/6 (running)\n- main/h/7 (running)\n- main/h/8 (running)\n- main/h/9 (running)\n- main/h/10 (running)\n- main/h/11 (running)\n- main/h/12 (running)\n- main/h/13 (running)\n- main/h/14 (running)\n- main/h/15 (running)\n- and 1 more\nMeter: no usage reported yet."
+  },
+  {
+   "name": "meter: context window only",
+   "source": "01058c7a:drivers/rpc/nexus_rpc/health.py meter_line 175-176",
+   "drops": [],
+   "bus": {
+    "kind": "query",
+    "error": false,
+    "text": "Waiting 0"
+   },
+   "subagents": {
+    "kind": "running",
+    "harness": "claude",
+    "labels": [],
+    "programs": 0,
+    "limit": 1024
+   },
+   "meter": {
+    "context_window": 200000
+   },
+   "capacity_text": "Sub-agents: none running; at most 1024 at once.",
+   "answer": "Tools: up (this call came over them).\nBus: delivering; 0 messages waiting for this turn.\nSub-agents: none running; at most 1024 at once.\nMeter: context window 200k."
+  },
+  {
+   "name": "meter: context used only, under a thousand",
+   "source": "01058c7a:drivers/rpc/nexus_rpc/health.py meter_line 173-174",
+   "drops": [],
+   "bus": {
+    "kind": "query",
+    "error": false,
+    "text": "Waiting 0"
+   },
+   "subagents": {
+    "kind": "running",
+    "harness": "claude",
+    "labels": [],
+    "programs": 0,
+    "limit": 1024
+   },
+   "meter": {
+    "context_used": 999
+   },
+   "capacity_text": "Sub-agents: none running; at most 1024 at once.",
+   "answer": "Tools: up (this call came over them).\nBus: delivering; 0 messages waiting for this turn.\nSub-agents: none running; at most 1024 at once.\nMeter: context 999."
+  },
+  {
+   "name": "meter: a zero or absent window is no window",
+   "source": "01058c7a:drivers/rpc/nexus_rpc/health.py meter_line 166-176",
+   "drops": [],
+   "bus": {
+    "kind": "query",
+    "error": false,
+    "text": "Waiting 0"
+   },
+   "subagents": {
+    "kind": "running",
+    "harness": "claude",
+    "labels": [],
+    "programs": 0,
+    "limit": 1024
+   },
+   "meter": {
+    "context_used": 12000,
+    "context_window": 0
+   },
+   "capacity_text": "Sub-agents: none running; at most 1024 at once.",
+   "answer": "Tools: up (this call came over them).\nBus: delivering; 0 messages waiting for this turn.\nSub-agents: none running; at most 1024 at once.\nMeter: context 12k."
+  },
+  {
+   "name": "meter: token rounding at the k/M boundary",
+   "source": "01058c7a:drivers/rpc/nexus_rpc/health.py fmt_tokens 14-24",
+   "drops": [],
+   "bus": {
+    "kind": "query",
+    "error": false,
+    "text": "Waiting 0"
+   },
+   "subagents": {
+    "kind": "running",
+    "harness": "claude",
+    "labels": [],
+    "programs": 0,
+    "limit": 1024
+   },
+   "meter": {
+    "tokens": {
+     "input": 999949,
+     "output": 999950
+    }
+   },
+   "capacity_text": "Sub-agents: none running; at most 1024 at once.",
+   "answer": "Tools: up (this call came over them).\nBus: delivering; 0 messages waiting for this turn.\nSub-agents: none running; at most 1024 at once.\nMeter: tokens 999.9k in, 1M out."
+  },
+  {
+   "name": "meter: tokens rounding to a whole M and to 1.1M",
+   "source": "01058c7a:drivers/rpc/nexus_rpc/health.py fmt_tokens 14-24",
+   "drops": [],
+   "bus": {
+    "kind": "query",
+    "error": false,
+    "text": "Waiting 0"
+   },
+   "subagents": {
+    "kind": "running",
+    "harness": "claude",
+    "labels": [],
+    "programs": 0,
+    "limit": 1024
+   },
+   "meter": {
+    "tokens": {
+     "input": 1049999,
+     "output": 1050000,
+     "cached_read": 0,
+     "cached_write": 0
+    }
+   },
+   "capacity_text": "Sub-agents: none running; at most 1024 at once.",
+   "answer": "Tools: up (this call came over them).\nBus: delivering; 0 messages waiting for this turn.\nSub-agents: none running; at most 1024 at once.\nMeter: tokens 1M in, 1.1M out."
+  },
+  {
+   "name": "meter: cached tokens are read plus write",
+   "source": "01058c7a:drivers/rpc/nexus_rpc/health.py meter_line 178-189",
+   "drops": [],
+   "bus": {
+    "kind": "query",
+    "error": false,
+    "text": "Waiting 0"
+   },
+   "subagents": {
+    "kind": "running",
+    "harness": "claude",
+    "labels": [],
+    "programs": 0,
+    "limit": 1024
+   },
+   "meter": {
+    "tokens": {
+     "input": 10,
+     "output": 1,
+     "cached_read": 999,
+     "cached_write": 1
+    }
+   },
+   "capacity_text": "Sub-agents: none running; at most 1024 at once.",
+   "answer": "Tools: up (this call came over them).\nBus: delivering; 0 messages waiting for this turn.\nSub-agents: none running; at most 1024 at once.\nMeter: tokens 10 in (1k cached), 1 out."
+  },
+  {
+   "name": "meter: a negative cached count is taken as none",
+   "source": "01058c7a:drivers/rpc/nexus_rpc/health.py meter_line 185",
+   "drops": [],
+   "bus": {
+    "kind": "query",
+    "error": false,
+    "text": "Waiting 0"
+   },
+   "subagents": {
+    "kind": "running",
+    "harness": "claude",
+    "labels": [],
+    "programs": 0,
+    "limit": 1024
+   },
+   "meter": {
+    "tokens": {
+     "input": 10,
+     "output": 1,
+     "cached_read": -5,
+     "cached_write": 3
+    }
+   },
+   "capacity_text": "Sub-agents: none running; at most 1024 at once.",
+   "answer": "Tools: up (this call came over them).\nBus: delivering; 0 messages waiting for this turn.\nSub-agents: none running; at most 1024 at once.\nMeter: tokens 10 in (3 cached), 1 out."
+  },
+  {
+   "name": "meter: tokens with a negative input are left out",
+   "source": "01058c7a:drivers/rpc/nexus_rpc/health.py meter_line 184",
+   "drops": [],
+   "bus": {
+    "kind": "query",
+    "error": false,
+    "text": "Waiting 0"
+   },
+   "subagents": {
+    "kind": "running",
+    "harness": "claude",
+    "labels": [],
+    "programs": 0,
+    "limit": 1024
+   },
+   "meter": {
+    "tokens": {
+     "input": -1,
+     "output": 5
+    },
+    "cost_usd": 1.0
+   },
+   "capacity_text": "Sub-agents: none running; at most 1024 at once.",
+   "answer": "Tools: up (this call came over them).\nBus: delivering; 0 messages waiting for this turn.\nSub-agents: none running; at most 1024 at once.\nMeter: cost $1.00."
+  },
+  {
+   "name": "meter: cost rounds to the cent at a cent or more",
+   "source": "01058c7a:drivers/rpc/nexus_rpc/health.py fmt_cost 27-40",
+   "drops": [],
+   "bus": {
+    "kind": "query",
+    "error": false,
+    "text": "Waiting 0"
+   },
+   "subagents": {
+    "kind": "running",
+    "harness": "claude",
+    "labels": [],
+    "programs": 0,
+    "limit": 1024
+   },
+   "meter": {
+    "cost_usd": 1234.567
+   },
+   "capacity_text": "Sub-agents: none running; at most 1024 at once.",
+   "answer": "Tools: up (this call came over them).\nBus: delivering; 0 messages waiting for this turn.\nSub-agents: none running; at most 1024 at once.\nMeter: cost $1234.57."
+  },
+  {
+   "name": "meter: cost under a cent keeps at least two places, trailing zeros trimmed",
+   "source": "01058c7a:drivers/rpc/nexus_rpc/health.py fmt_cost 34-40",
+   "drops": [],
+   "bus": {
+    "kind": "query",
+    "error": false,
+    "text": "Waiting 0"
+   },
+   "subagents": {
+    "kind": "running",
+    "harness": "claude",
+    "labels": [],
+    "programs": 0,
+    "limit": 1024
+   },
+   "meter": {
+    "cost_usd": 0.005
+   },
+   "capacity_text": "Sub-agents: none running; at most 1024 at once.",
+   "answer": "Tools: up (this call came over them).\nBus: delivering; 0 messages waiting for this turn.\nSub-agents: none running; at most 1024 at once.\nMeter: cost $0.005."
+  },
+  {
+   "name": "meter: cost under a cent with four places",
+   "source": "01058c7a:drivers/rpc/nexus_rpc/health.py fmt_cost 34-40",
+   "drops": [],
+   "bus": {
+    "kind": "query",
+    "error": false,
+    "text": "Waiting 0"
+   },
+   "subagents": {
+    "kind": "running",
+    "harness": "claude",
+    "labels": [],
+    "programs": 0,
+    "limit": 1024
+   },
+   "meter": {
+    "cost_usd": 0.0015
+   },
+   "capacity_text": "Sub-agents: none running; at most 1024 at once.",
+   "answer": "Tools: up (this call came over them).\nBus: delivering; 0 messages waiting for this turn.\nSub-agents: none running; at most 1024 at once.\nMeter: cost $0.0015."
+  },
+  {
+   "name": "meter: cost that rounds to a ten-thousandth",
+   "source": "01058c7a:drivers/rpc/nexus_rpc/health.py fmt_cost 34-40",
+   "drops": [],
+   "bus": {
+    "kind": "query",
+    "error": false,
+    "text": "Waiting 0"
+   },
+   "subagents": {
+    "kind": "running",
+    "harness": "claude",
+    "labels": [],
+    "programs": 0,
+    "limit": 1024
+   },
+   "meter": {
+    "cost_usd": 5e-05
+   },
+   "capacity_text": "Sub-agents: none running; at most 1024 at once.",
+   "answer": "Tools: up (this call came over them).\nBus: delivering; 0 messages waiting for this turn.\nSub-agents: none running; at most 1024 at once.\nMeter: cost $0.0001."
+  },
+  {
+   "name": "meter: a negative cost is left out",
+   "source": "01058c7a:drivers/rpc/nexus_rpc/health.py meter_line 191-193",
+   "drops": [],
+   "bus": {
+    "kind": "query",
+    "error": false,
+    "text": "Waiting 0"
+   },
+   "subagents": {
+    "kind": "running",
+    "harness": "claude",
+    "labels": [],
+    "programs": 0,
+    "limit": 1024
+   },
+   "meter": {
+    "context_used": 5,
+    "cost_usd": -0.5
+   },
+   "capacity_text": "Sub-agents: none running; at most 1024 at once.",
+   "answer": "Tools: up (this call came over them).\nBus: delivering; 0 messages waiting for this turn.\nSub-agents: none running; at most 1024 at once.\nMeter: context 5."
+  },
+  {
+   "name": "meter: quota spans in minutes, hours and days, sorted by span then model",
+   "source": "01058c7a:drivers/rpc/nexus_rpc/health.py meter_line 195-208, _quota_text 43-47",
+   "drops": [],
+   "bus": {
+    "kind": "query",
+    "error": false,
+    "text": "Waiting 0"
+   },
+   "subagents": {
+    "kind": "running",
+    "harness": "claude",
+    "labels": [],
+    "programs": 0,
+    "limit": 1024
+   },
+   "meter": {
+    "quota": [
+     {
+      "minutes": 10080,
+      "model": "Zeta",
+      "used_percent": 1
+     },
+     {
+      "minutes": 90,
+      "used_percent": 50
+     },
+     {
+      "minutes": 10080,
+      "model": "Alpha",
+      "used_percent": 2
+     },
+     {
+      "minutes": 120,
+      "used_percent": 0
+     }
+    ]
+   },
+   "capacity_text": "Sub-agents: none running; at most 1024 at once.",
+   "answer": "Tools: up (this call came over them).\nBus: delivering; 0 messages waiting for this turn.\nSub-agents: none running; at most 1024 at once.\nMeter: quota 90m 50% left, 2h 100% left, 7d Alpha 98% left, 7d Zeta 99% left."
+  },
+  {
+   "name": "meter: quota percent rounds half up and clamps at 100",
+   "source": "01058c7a:drivers/rpc/nexus_rpc/health.py _quota_text 43-47",
+   "drops": [],
+   "bus": {
+    "kind": "query",
+    "error": false,
+    "text": "Waiting 0"
+   },
+   "subagents": {
+    "kind": "running",
+    "harness": "claude",
+    "labels": [],
+    "programs": 0,
+    "limit": 1024
+   },
+   "meter": {
+    "quota": [
+     {
+      "minutes": 300,
+      "used_percent": 99.5
+     },
+     {
+      "minutes": 1440,
+      "used_percent": 150
+     },
+     {
+      "minutes": 60,
+      "used_percent": 0.4
+     }
+    ]
+   },
+   "capacity_text": "Sub-agents: none running; at most 1024 at once.",
+   "answer": "Tools: up (this call came over them).\nBus: delivering; 0 messages waiting for this turn.\nSub-agents: none running; at most 1024 at once.\nMeter: quota 1h 100% left, 5h 0% left, 1d 0% left."
+  },
+  {
+   "name": "meter: invalid quota rows are dropped",
+   "source": "01058c7a:drivers/rpc/nexus_rpc/health.py meter_line 198-205",
+   "drops": [],
+   "bus": {
+    "kind": "query",
+    "error": false,
+    "text": "Waiting 0"
+   },
+   "subagents": {
+    "kind": "running",
+    "harness": "claude",
+    "labels": [],
+    "programs": 0,
+    "limit": 1024
+   },
+   "meter": {
+    "quota": [
+     {
+      "minutes": 0,
+      "used_percent": 10
+     },
+     {
+      "minutes": 300,
+      "used_percent": -1
+     },
+     {
+      "minutes": 10080,
+      "used_percent": 20
+     }
+    ]
+   },
+   "capacity_text": "Sub-agents: none running; at most 1024 at once.",
+   "answer": "Tools: up (this call came over them).\nBus: delivering; 0 messages waiting for this turn.\nSub-agents: none running; at most 1024 at once.\nMeter: quota 7d 80% left."
+  },
+  {
+   "name": "meter: only invalid quota rows is no usage",
+   "source": "01058c7a:drivers/rpc/nexus_rpc/health.py meter_line 206-211",
+   "drops": [],
+   "bus": {
+    "kind": "query",
+    "error": false,
+    "text": "Waiting 0"
+   },
+   "subagents": {
+    "kind": "running",
+    "harness": "claude",
+    "labels": [],
+    "programs": 0,
+    "limit": 1024
+   },
+   "meter": {
+    "quota": [
+     {
+      "minutes": 0,
+      "used_percent": 10
+     }
+    ]
+   },
+   "capacity_text": "Sub-agents: none running; at most 1024 at once.",
+   "answer": "Tools: up (this call came over them).\nBus: delivering; 0 messages waiting for this turn.\nSub-agents: none running; at most 1024 at once.\nMeter: no usage reported yet."
+  },
+  {
+   "name": "meter: an empty snapshot is no usage",
+   "source": "01058c7a:drivers/rpc/nexus_rpc/health.py meter_line 163-164",
+   "drops": [],
+   "bus": {
+    "kind": "query",
+    "error": false,
+    "text": "Waiting 0"
+   },
+   "subagents": {
+    "kind": "running",
+    "harness": "claude",
+    "labels": [],
+    "programs": 0,
+    "limit": 1024
+   },
+   "meter": {},
+   "capacity_text": "Sub-agents: none running; at most 1024 at once.",
+   "answer": "Tools: up (this call came over them).\nBus: delivering; 0 messages waiting for this turn.\nSub-agents: none running; at most 1024 at once.\nMeter: no usage reported yet."
+  }
+ ]
+}

@@ -1,0 +1,11 @@
+# case	event	bundle	expect_verdict_bundle	expect_applied	expect_live	expect_new_verdict
+# A hidden overlay: no frame until "frame". event: load (adopt the bundle) | tick (the desktop policy timer) | frame (first reveal).
+# expect_live: the bundle whose answers the window runs. expect_new_verdict: this event wrote a verdict (1) or none (0).
+P1-hidden-timer	load	good-view	-	-	-	0
+P1-hidden-timer	tick	-	good-view	true	good-view	1
+P1-hidden-timer	load	bad-view	good-view	true	good-view	0
+P1-hidden-timer	tick	-	bad-view	false	good-view	1
+P1-hidden-timer	tick	-	bad-view	false	good-view	0
+P1-hidden-timer	frame	-	bad-view	false	good-view	0
+P1-hidden-timer	load	good-view-2	bad-view	false	good-view	0
+P1-hidden-timer	tick	-	good-view-2	true	good-view-2	1

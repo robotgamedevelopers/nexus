@@ -1,0 +1,6 @@
+# v1 idle nudge (PR #1023, test_input.cpp idleNudgeFlashesTheStoppedCell at 645387427): an empty Enter (or Command-Enter)
+# on an idle AI with nothing typed, held or queued lights the stopped (grey) cell brighter than grey on the next frame,
+# the flash only falls, the cell is exactly the grey it was once the flash has passed, and nothing is sent.
+# id	key	queued	want_forwarded	from
+N01	Enter	0	0	test_input.cpp idleNudgeFlashesTheStoppedCell (645387427)
+N02	Command+Enter	0	0	test_input.cpp idleNudgeFlashesTheStoppedCell (645387427)

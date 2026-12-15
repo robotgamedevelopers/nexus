@@ -1,0 +1,37 @@
+# bus-lease: v1's at-most-once delivery of a message between AIs, on a scripted timeline with a fake clock.
+# Columns (tab-separated): case, t_ms, action, arg, expect. t_ms is milliseconds after T0 = 1796000000000
+# (2026-11-30T00:53:20Z). Sender alpha, recipient beta (invented names). README.md says what each action means
+# and the v1 source lines each expectation comes from.
+01-engine-turn-past-lease	0	send	m1;long-turn;payload-01-engine	ok
+01-engine-turn-past-lease	0	pump	-	written=1
+01-engine-turn-past-lease	0	status	m1	DELIVERED at 2026-11-30T00:53:20Z: beta was given it in a turn.
+01-engine-turn-past-lease	599999	pump	-	written=1
+01-engine-turn-past-lease	600000	pump	-	written=1
+01-engine-turn-past-lease	600001	pump	-	written=1
+01-engine-turn-past-lease	600001	status	m1	DELIVERED at 2026-11-30T00:53:20Z: beta was given it in a turn.
+01-engine-turn-past-lease	3600000	pump	-	written=1
+01-engine-turn-past-lease	7200000	pump	-	written=1
+01-engine-turn-past-lease	7200000	status	m1	DELIVERED at 2026-11-30T00:53:20Z: beta was given it in a turn.
+02-given-unconfirmed-past-lease	0	sink	pending	ok
+02-given-unconfirmed-past-lease	0	send	m1;lease-check;payload-02-lease	ok
+02-given-unconfirmed-past-lease	0	dispatch	-	given=1
+02-given-unconfirmed-past-lease	0	status	m1	QUEUED at 2026-11-30T00:53:20Z: given to beta's driver, for its next turn.
+02-given-unconfirmed-past-lease	599999	dispatch	-	given=0
+02-given-unconfirmed-past-lease	600000	dispatch	-	given=0
+02-given-unconfirmed-past-lease	600001	dispatch	-	given=0
+02-given-unconfirmed-past-lease	600001	status	m1	QUEUED at 2026-11-30T00:53:20Z: given to beta's driver, for its next turn.
+02-given-unconfirmed-past-lease	3600000	dispatch	-	given=0
+02-given-unconfirmed-past-lease	3600000	confirm	m1	ok
+02-given-unconfirmed-past-lease	3600000	status	m1	DELIVERED at 2026-11-30T01:53:20Z: beta was given it in a turn.
+02-given-unconfirmed-past-lease	7200000	dispatch	-	given=0
+02-given-unconfirmed-past-lease	7200000	status	m1	DELIVERED at 2026-11-30T01:53:20Z: beta was given it in a turn.
+02-given-unconfirmed-past-lease	7200000	total	m1	1
+03-wake-failed-retried-past-lease	0	sink	fail	ok
+03-wake-failed-retried-past-lease	0	send	m1;wake-check;payload-03-wake	ok
+03-wake-failed-retried-past-lease	0	dispatch	-	given=0
+03-wake-failed-retried-past-lease	0	status	m1	QUEUED at 2026-11-30T00:53:20Z: given to beta's driver, for its next turn. WAKE FAILED at 2026-11-30T00:53:20Z: beta's driver could not be started for it; nexus starts it again for what waits.
+03-wake-failed-retried-past-lease	660000	sink	accept	ok
+03-wake-failed-retried-past-lease	660000	dispatch	-	given=1
+03-wake-failed-retried-past-lease	660000	status	m1	DELIVERED at 2026-11-30T01:04:20Z: beta was given it in a turn.
+03-wake-failed-retried-past-lease	7200000	dispatch	-	given=0
+03-wake-failed-retried-past-lease	7200000	total	m1	1

@@ -1,0 +1,996 @@
+{
+ "tool": "nexus_roadmap",
+ "cases": [
+  {
+   "name": "example",
+   "cite": [
+    "tools/roadmap/call.go:46-48",
+    "tools/roadmap/main.go:383-406"
+   ],
+   "args": {
+    "action": "example"
+   }
+  },
+  {
+   "name": "help",
+   "cite": [
+    "tools/roadmap/call.go:32-44",
+    "tools/roadmap/main.go:96-99",
+    "tools/roadmap/main.go:242-272"
+   ],
+   "args": {
+    "action": "help"
+   }
+  },
+  {
+   "name": "help-example",
+   "cite": [
+    "tools/roadmap/call.go:32-44",
+    "tools/roadmap/main.go:108-112",
+    "tools/roadmap/main.go:274-307"
+   ],
+   "args": {
+    "action": "help",
+    "topic": "example"
+   }
+  },
+  {
+   "name": "help-render",
+   "cite": [
+    "tools/roadmap/call.go:32-44",
+    "tools/roadmap/main.go:108-112",
+    "tools/roadmap/main.go:274-307"
+   ],
+   "args": {
+    "action": "help",
+    "topic": "render"
+   }
+  },
+  {
+   "name": "help-check",
+   "cite": [
+    "tools/roadmap/call.go:32-44",
+    "tools/roadmap/main.go:108-112",
+    "tools/roadmap/main.go:274-307"
+   ],
+   "args": {
+    "action": "help",
+    "topic": "check"
+   }
+  },
+  {
+   "name": "help-form",
+   "cite": [
+    "tools/roadmap/call.go:32-44",
+    "tools/roadmap/main.go:104-107",
+    "tools/roadmap/main.go:309-381"
+   ],
+   "args": {
+    "action": "help",
+    "topic": "form"
+   }
+  },
+  {
+   "name": "version",
+   "cite": [
+    "tools/roadmap/call.go:32-44",
+    "tools/roadmap/main.go:76-77",
+    "tools/roadmap/main.go:85-93",
+    "CMakeLists.txt:877-883 (go build with no -ldflags: version is dev)"
+   ],
+   "args": {
+    "action": "version"
+   },
+   "note": "The version string is the build's; the fixture holds a pattern, not a value."
+  },
+  {
+   "name": "version-with-topic",
+   "cite": [
+    "tools/roadmap/call.go:34-37",
+    "drivers/claude/src/tool-helper.ts:91"
+   ],
+   "args": {
+    "action": "version",
+    "topic": "render"
+   }
+  },
+  {
+   "name": "schema-unknown-action",
+   "cite": [
+    "drivers/rpc/nexus_rpc/tools.json:788-847 (action enum)"
+   ],
+   "args": {
+    "action": "publish"
+   },
+   "note": "Refused by the tool's input schema before the helper runs; the wording is the MCP SDK's, so only the refusal is fixed.",
+   "expect": {
+    "refused_by_schema": true
+   }
+  },
+  {
+   "name": "schema-missing-action",
+   "cite": [
+    "drivers/rpc/nexus_rpc/tools.json (required: action)"
+   ],
+   "args": {},
+   "expect": {
+    "refused_by_schema": true
+   }
+  },
+  {
+   "name": "schema-unknown-topic",
+   "cite": [
+    "drivers/rpc/nexus_rpc/tools.json (topic enum)",
+    "tools/roadmap/main.go:101-102"
+   ],
+   "args": {
+    "action": "help",
+    "topic": "../private"
+   },
+   "expect": {
+    "refused_by_schema": true
+   }
+  },
+  {
+   "name": "schema-unknown-field",
+   "cite": [
+    "drivers/rpc/nexus_rpc/tools.json (additionalProperties false)",
+    "tools/roadmap/call.go:95-101"
+   ],
+   "args": {
+    "action": "render",
+    "data": "x",
+    "out": "ROADMAP.md"
+   },
+   "expect": {
+    "refused_by_schema": true
+   }
+  },
+  {
+   "name": "schema-evidence-not-strings",
+   "cite": [
+    "drivers/rpc/nexus_rpc/tools.json (evidence additionalProperties string)"
+   ],
+   "args": {
+    "action": "render",
+    "data": "x",
+    "evidence": {
+     "a.sexp": 1
+    }
+   },
+   "expect": {
+    "refused_by_schema": true
+   }
+  },
+  {
+   "name": "render-starter",
+   "cite": [
+    "tools/roadmap/call.go:52-54",
+    "tools/roadmap/call.go:72-77"
+   ],
+   "args": {
+    "action": "render",
+    "data": {
+     "$file": "inputs/data.sexp"
+    }
+   }
+  },
+  {
+   "name": "render-starter-source",
+   "cite": [
+    "tools/roadmap/call.go:52-54",
+    "tools/roadmap/call.go:76"
+   ],
+   "args": {
+    "action": "render",
+    "data": {
+     "$file": "inputs/data.sexp"
+    },
+    "source": "../plans/lighthouse.sexp"
+   }
+  },
+  {
+   "name": "render-splice",
+   "cite": [
+    "tools/roadmap/call.go:78-81"
+   ],
+   "args": {
+    "action": "render",
+    "data": {
+     "$file": "inputs/data.sexp"
+    },
+    "page": {
+     "$file": "inputs/page-prose.md"
+    }
+   }
+  },
+  {
+   "name": "render-splice-evidence-order",
+   "cite": [
+    "tools/roadmap/call.go:62-71"
+   ],
+   "args": {
+    "action": "render",
+    "data": {
+     "$file": "inputs/data.sexp"
+    },
+    "page": {
+     "$file": "inputs/page-prose.md"
+    },
+    "evidence": {
+     "20-fog.sexp": {
+      "$file": "inputs/evidence-20-fog.sexp"
+     },
+     "10-fog.sexp": {
+      "$file": "inputs/evidence-10-fog.sexp"
+     }
+    }
+   },
+   "note": "Evidence applies in file-name order, not argument order: 10 sets t-fog done, 20 takes it back to todo; s-dock stays done."
+  },
+  {
+   "name": "render-splice-evidence-one",
+   "cite": [
+    "tools/roadmap/call.go:62-71"
+   ],
+   "args": {
+    "action": "render",
+    "data": {
+     "$file": "inputs/data.sexp"
+    },
+    "page": {
+     "$file": "inputs/page-prose.md"
+    },
+    "evidence": {
+     "10-fog.sexp": {
+      "$file": "inputs/evidence-10-fog.sexp"
+     }
+    }
+   }
+  },
+  {
+   "name": "render-page-no-markers",
+   "cite": [
+    "tools/roadmap/call.go:78-80",
+    "tools/roadmap/roadmap.go:774"
+   ],
+   "args": {
+    "action": "render",
+    "data": {
+     "$file": "inputs/data.sexp"
+    },
+    "page": {
+     "$file": "inputs/page-no-markers.md"
+    }
+   }
+  },
+  {
+   "name": "render-page-wrong-order",
+   "cite": [
+    "tools/roadmap/call.go:78-80",
+    "tools/roadmap/roadmap.go:774"
+   ],
+   "args": {
+    "action": "render",
+    "data": {
+     "$file": "inputs/data.sexp"
+    },
+    "page": {
+     "$file": "inputs/page-wrong-order.md"
+    }
+   }
+  },
+  {
+   "name": "render-page-marker-shares-line",
+   "cite": [
+    "tools/roadmap/call.go:78-80",
+    "tools/roadmap/roadmap.go:694"
+   ],
+   "args": {
+    "action": "render",
+    "data": {
+     "$file": "inputs/data.sexp"
+    },
+    "page": {
+     "$file": "inputs/page-marker-shares-line.md"
+    }
+   }
+  },
+  {
+   "name": "render-data-hash",
+   "cite": [
+    "tools/roadmap/call.go:58-61",
+    "tools/roadmap/sexp.go"
+   ],
+   "args": {
+    "action": "render",
+    "data": {
+     "$file": "inputs/data-hash.sexp"
+    }
+   }
+  },
+  {
+   "name": "render-data-done-no-evidence",
+   "cite": [
+    "tools/roadmap/call.go:58-61",
+    "tools/roadmap/roadmap.go"
+   ],
+   "args": {
+    "action": "render",
+    "data": {
+     "$file": "inputs/data-done-no-evidence.sexp"
+    }
+   }
+  },
+  {
+   "name": "render-data-text-on-area",
+   "cite": [
+    "tools/roadmap/call.go:58-61",
+    "tools/roadmap/roadmap.go"
+   ],
+   "args": {
+    "action": "render",
+    "data": {
+     "$file": "inputs/data-text-on-area.sexp"
+    }
+   }
+  },
+  {
+   "name": "render-data-empty",
+   "cite": [
+    "tools/roadmap/call.go:58-61"
+   ],
+   "args": {
+    "action": "render"
+   },
+   "note": "render with no data at all decodes the empty document."
+  },
+  {
+   "name": "render-evidence-unknown-task",
+   "cite": [
+    "tools/roadmap/call.go:67-71"
+   ],
+   "args": {
+    "action": "render",
+    "data": {
+     "$file": "inputs/data.sexp"
+    },
+    "evidence": {
+     "x.sexp": {
+      "$file": "inputs/evidence-unknown-task.sexp"
+     }
+    }
+   }
+  },
+  {
+   "name": "render-evidence-done-no-evidence",
+   "cite": [
+    "tools/roadmap/call.go:67-71"
+   ],
+   "args": {
+    "action": "render",
+    "data": {
+     "$file": "inputs/data.sexp"
+    },
+    "evidence": {
+     "x.sexp": {
+      "$file": "inputs/evidence-done-no-evidence.sexp"
+     }
+    }
+   }
+  },
+  {
+   "name": "check-up-to-date",
+   "cite": [
+    "tools/roadmap/call.go:82-85"
+   ],
+   "args": {
+    "action": "check",
+    "data": {
+     "$file": "inputs/data.sexp"
+    },
+    "page": {
+     "$file": "inputs/derived/page-current.md"
+    }
+   }
+  },
+  {
+   "name": "check-drift",
+   "cite": [
+    "tools/roadmap/call.go:82-84"
+   ],
+   "args": {
+    "action": "check",
+    "data": {
+     "$file": "inputs/data.sexp"
+    },
+    "page": {
+     "$file": "inputs/derived/page-drift.md"
+    }
+   }
+  },
+  {
+   "name": "check-drift-by-evidence",
+   "cite": [
+    "tools/roadmap/call.go:62-71",
+    "tools/roadmap/call.go:82-84"
+   ],
+   "args": {
+    "action": "check",
+    "data": {
+     "$file": "inputs/data.sexp"
+    },
+    "page": {
+     "$file": "inputs/derived/page-current.md"
+    },
+    "evidence": {
+     "10-fog.sexp": {
+      "$file": "inputs/evidence-10-fog.sexp"
+     }
+    }
+   }
+  },
+  {
+   "name": "check-missing-page",
+   "cite": [
+    "tools/roadmap/call.go:72-75"
+   ],
+   "args": {
+    "action": "check",
+    "data": {
+     "$file": "inputs/data.sexp"
+    }
+   }
+  },
+  {
+   "name": "check-page-no-markers",
+   "cite": [
+    "tools/roadmap/call.go:78-80"
+   ],
+   "args": {
+    "action": "check",
+    "data": {
+     "$file": "inputs/data.sexp"
+    },
+    "page": {
+     "$file": "inputs/page-no-markers.md"
+    }
+   }
+  },
+  {
+   "name": "path-render-starter-writes",
+   "cite": [
+    "tools/roadmap/call.go:55-57",
+    "tools/roadmap/paths.go:64-90"
+   ],
+   "args": {
+    "action": "render",
+    "dataPath": "docs/roadmap.sexp",
+    "pagePath": "ROADMAP.md"
+   },
+   "project": {
+    "files": {
+     "docs/roadmap.sexp": {
+      "$file": "inputs/data.sexp"
+     }
+    }
+   },
+   "expect_files": {
+    "ROADMAP.md": {
+     "$expected_text_of": "render-starter"
+    },
+    "docs/roadmap.sexp": {
+     "$file": "inputs/data.sexp"
+    }
+   }
+  },
+  {
+   "name": "path-render-splice-writes",
+   "cite": [
+    "tools/roadmap/paths.go:64-90"
+   ],
+   "args": {
+    "action": "render",
+    "dataPath": "docs/roadmap.sexp",
+    "pagePath": "ROADMAP.md"
+   },
+   "project": {
+    "files": {
+     "docs/roadmap.sexp": {
+      "$file": "inputs/data.sexp"
+     },
+     "ROADMAP.md": {
+      "$file": "inputs/page-prose.md"
+     }
+    }
+   },
+   "expect_files": {
+    "ROADMAP.md": {
+     "$expected_text_of": "render-splice"
+    }
+   }
+  },
+  {
+   "name": "path-render-unchanged-still-writes",
+   "cite": [
+    "tools/roadmap/paths.go:84-90"
+   ],
+   "args": {
+    "action": "render",
+    "dataPath": "docs/roadmap.sexp",
+    "pagePath": "ROADMAP.md"
+   },
+   "project": {
+    "files": {
+     "docs/roadmap.sexp": {
+      "$file": "inputs/data.sexp"
+     },
+     "ROADMAP.md": {
+      "$file": "inputs/derived/page-current.md"
+     }
+    }
+   },
+   "note": "Unlike the CLI's render, the MCP path render always answers OK: wrote, even when the page was already current.",
+   "expect_files": {
+    "ROADMAP.md": {
+     "$file": "inputs/derived/page-current.md"
+    }
+   }
+  },
+  {
+   "name": "path-render-data-only",
+   "cite": [
+    "tools/roadmap/paths.go:84-87"
+   ],
+   "args": {
+    "action": "render",
+    "dataPath": "docs/roadmap.sexp"
+   },
+   "project": {
+    "files": {
+     "docs/roadmap.sexp": {
+      "$file": "inputs/data.sexp"
+     }
+    }
+   },
+   "note": "dataPath without pagePath: the starter page comes back as text and nothing is written.",
+   "expect_absent": [
+    "ROADMAP.md"
+   ]
+  },
+  {
+   "name": "path-render-page-only",
+   "cite": [
+    "tools/roadmap/paths.go:64-90"
+   ],
+   "args": {
+    "action": "render",
+    "data": {
+     "$file": "inputs/data.sexp"
+    },
+    "pagePath": "docs/ROADMAP.md"
+   },
+   "project": {
+    "files": {
+     "docs/.keep": ""
+    }
+   },
+   "note": "Contents for the data, a path for the page in an existing docs/ directory.",
+   "expect_files": {
+    "docs/ROADMAP.md": {
+     "$expected_text_of": "render-starter"
+    }
+   }
+  },
+  {
+   "name": "path-render-evidence",
+   "cite": [
+    "tools/roadmap/call.go:62-71",
+    "tools/roadmap/paths.go:84"
+   ],
+   "args": {
+    "action": "render",
+    "dataPath": "docs/roadmap.sexp",
+    "pagePath": "ROADMAP.md",
+    "evidence": {
+     "10-fog.sexp": {
+      "$file": "inputs/evidence-10-fog.sexp"
+     }
+    }
+   },
+   "project": {
+    "files": {
+     "docs/roadmap.sexp": {
+      "$file": "inputs/data.sexp"
+     },
+     "ROADMAP.md": {
+      "$file": "inputs/page-prose.md"
+     }
+    }
+   },
+   "expect_files": {
+    "ROADMAP.md": {
+     "$expected_text_of": "render-splice-evidence-one"
+    }
+   }
+  },
+  {
+   "name": "path-render-source",
+   "cite": [
+    "tools/roadmap/call.go:52-54",
+    "tools/roadmap/paths.go:84"
+   ],
+   "args": {
+    "action": "render",
+    "dataPath": "plans/lighthouse.sexp",
+    "pagePath": "ROADMAP.md",
+    "source": "plans/lighthouse.sexp"
+   },
+   "project": {
+    "files": {
+     "plans/lighthouse.sexp": {
+      "$file": "inputs/data.sexp"
+     }
+    }
+   },
+   "note": "source is never derived from dataPath: without it the link stays docs/roadmap.sexp."
+  },
+  {
+   "name": "path-render-source-default",
+   "cite": [
+    "tools/roadmap/call.go:52-54"
+   ],
+   "args": {
+    "action": "render",
+    "dataPath": "plans/lighthouse.sexp",
+    "pagePath": "ROADMAP.md"
+   },
+   "project": {
+    "files": {
+     "plans/lighthouse.sexp": {
+      "$file": "inputs/data.sexp"
+     }
+    }
+   }
+  },
+  {
+   "name": "path-check-up-to-date",
+   "cite": [
+    "tools/roadmap/call.go:82-85",
+    "tools/roadmap/paths.go:84-87"
+   ],
+   "args": {
+    "action": "check",
+    "dataPath": "docs/roadmap.sexp",
+    "pagePath": "ROADMAP.md"
+   },
+   "project": {
+    "files": {
+     "docs/roadmap.sexp": {
+      "$file": "inputs/data.sexp"
+     },
+     "ROADMAP.md": {
+      "$file": "inputs/derived/page-current.md"
+     }
+    }
+   },
+   "expect_files": {
+    "ROADMAP.md": {
+     "$file": "inputs/derived/page-current.md"
+    }
+   }
+  },
+  {
+   "name": "path-check-drift",
+   "cite": [
+    "tools/roadmap/call.go:82-84"
+   ],
+   "args": {
+    "action": "check",
+    "dataPath": "docs/roadmap.sexp",
+    "pagePath": "ROADMAP.md"
+   },
+   "project": {
+    "files": {
+     "docs/roadmap.sexp": {
+      "$file": "inputs/data.sexp"
+     },
+     "ROADMAP.md": {
+      "$file": "inputs/derived/page-drift.md"
+     }
+    }
+   },
+   "note": "check never writes.",
+   "expect_files": {
+    "ROADMAP.md": {
+     "$file": "inputs/derived/page-drift.md"
+    }
+   }
+  },
+  {
+   "name": "path-check-missing-page",
+   "cite": [
+    "tools/roadmap/paths.go:75-76",
+    "tools/roadmap/call.go:72-75"
+   ],
+   "args": {
+    "action": "check",
+    "dataPath": "docs/roadmap.sexp",
+    "pagePath": "ROADMAP.md"
+   },
+   "project": {
+    "files": {
+     "docs/roadmap.sexp": {
+      "$file": "inputs/data.sexp"
+     }
+    }
+   },
+   "expect_absent": [
+    "ROADMAP.md"
+   ]
+  },
+  {
+   "name": "path-both-data",
+   "cite": [
+    "tools/roadmap/paths.go:35-37"
+   ],
+   "args": {
+    "action": "render",
+    "data": {
+     "$file": "inputs/data.sexp"
+    },
+    "dataPath": "docs/roadmap.sexp"
+   },
+   "project": {
+    "files": {
+     "docs/roadmap.sexp": {
+      "$file": "inputs/data.sexp"
+     }
+    }
+   }
+  },
+  {
+   "name": "path-both-page",
+   "cite": [
+    "tools/roadmap/paths.go:35-37"
+   ],
+   "args": {
+    "action": "render",
+    "dataPath": "docs/roadmap.sexp",
+    "page": "x",
+    "pagePath": "ROADMAP.md"
+   },
+   "project": {
+    "files": {
+     "docs/roadmap.sexp": {
+      "$file": "inputs/data.sexp"
+     }
+    }
+   },
+   "expect_absent": [
+    "ROADMAP.md"
+   ]
+  },
+  {
+   "name": "path-missing-data",
+   "cite": [
+    "tools/roadmap/paths.go:239-243"
+   ],
+   "args": {
+    "action": "render",
+    "dataPath": "docs/nope.sexp"
+   },
+   "project": {
+    "files": {
+     "docs/roadmap.sexp": {
+      "$file": "inputs/data.sexp"
+     }
+    }
+   }
+  },
+  {
+   "name": "path-data-is-dir",
+   "cite": [
+    "tools/roadmap/paths.go:246-249"
+   ],
+   "args": {
+    "action": "render",
+    "dataPath": "docs"
+   },
+   "project": {
+    "files": {
+     "docs/roadmap.sexp": {
+      "$file": "inputs/data.sexp"
+     }
+    }
+   }
+  },
+  {
+   "name": "path-parent",
+   "cite": [
+    "tools/roadmap/paths.go:98-103"
+   ],
+   "args": {
+    "action": "render",
+    "dataPath": "../outside.sexp"
+   },
+   "project": {
+    "files": {
+     "docs/roadmap.sexp": {
+      "$file": "inputs/data.sexp"
+     }
+    }
+   }
+  },
+  {
+   "name": "path-absolute",
+   "cite": [
+    "tools/roadmap/paths.go:98-103"
+   ],
+   "args": {
+    "action": "render",
+    "dataPath": "/etc/hosts"
+   },
+   "project": {
+    "files": {
+     "docs/roadmap.sexp": {
+      "$file": "inputs/data.sexp"
+     }
+    }
+   }
+  },
+  {
+   "name": "path-dot-git",
+   "cite": [
+    "tools/roadmap/paths.go:94-103"
+   ],
+   "args": {
+    "action": "render",
+    "dataPath": ".git/roadmap.sexp"
+   },
+   "project": {
+    "files": {
+     ".git/roadmap.sexp": {
+      "$file": "inputs/data.sexp"
+     }
+    }
+   }
+  },
+  {
+   "name": "path-dot-claude-page",
+   "cite": [
+    "tools/roadmap/paths.go:94-103"
+   ],
+   "args": {
+    "action": "render",
+    "dataPath": "docs/roadmap.sexp",
+    "pagePath": ".claude/ROADMAP.md"
+   },
+   "project": {
+    "files": {
+     "docs/roadmap.sexp": {
+      "$file": "inputs/data.sexp"
+     }
+    }
+   },
+   "expect_absent": [
+    ".claude/ROADMAP.md"
+   ]
+  },
+  {
+   "name": "path-mcp-json-page",
+   "cite": [
+    "tools/roadmap/paths.go:94-103"
+   ],
+   "args": {
+    "action": "render",
+    "dataPath": "docs/roadmap.sexp",
+    "pagePath": ".MCP.json"
+   },
+   "project": {
+    "files": {
+     "docs/roadmap.sexp": {
+      "$file": "inputs/data.sexp"
+     }
+    }
+   },
+   "note": "Protected names match case-insensitively.",
+   "expect_absent": [
+    ".MCP.json"
+   ]
+  },
+  {
+   "name": "path-symlink",
+   "cite": [
+    "tools/roadmap/paths.go:110-118"
+   ],
+   "args": {
+    "action": "render",
+    "dataPath": "docs/link.sexp"
+   },
+   "project": {
+    "files": {
+     "docs/roadmap.sexp": {
+      "$file": "inputs/data.sexp"
+     }
+    },
+    "symlinks": {
+     "docs/link.sexp": "roadmap.sexp"
+    }
+   }
+  },
+  {
+   "name": "path-page-dir-missing",
+   "cite": [
+    "tools/roadmap/paths.go:260-264"
+   ],
+   "args": {
+    "action": "render",
+    "dataPath": "docs/roadmap.sexp",
+    "pagePath": "out/ROADMAP.md"
+   },
+   "project": {
+    "files": {
+     "docs/roadmap.sexp": {
+      "$file": "inputs/data.sexp"
+     }
+    }
+   },
+   "note": "render does not make the page's directory; the os error wording is Go's os.Root on Linux.",
+   "expect_absent": [
+    "out"
+   ]
+  },
+  {
+   "name": "path-data-over-1mib",
+   "cite": [
+    "tools/roadmap/paths.go:15-16",
+    "tools/roadmap/paths.go:250-256"
+   ],
+   "args": {
+    "action": "render",
+    "dataPath": "docs/big.sexp"
+   },
+   "project": {
+    "files": {
+     "docs/big.sexp": {
+      "$repeat": {
+       "text": ";",
+       "count": 1048577
+      }
+     }
+    }
+   }
+  },
+  {
+   "name": "request-over-1mib",
+   "cite": [
+    "drivers/claude/src/tool-helper.ts:58-61"
+   ],
+   "args": {
+    "action": "render",
+    "data": {
+     "$repeat": {
+      "text": ";",
+      "count": 1048577
+     }
+    }
+   },
+   "note": "The driver refuses before the helper runs (the JSON body passes 1 MiB)."
+  },
+  {
+   "name": "path-no-project",
+   "cite": [
+    "tools/roadmap/paths.go:32-34",
+    "drivers/claude/src/roadmap.ts:10-12"
+   ],
+   "args": {
+    "action": "render",
+    "dataPath": "docs/roadmap.sexp"
+   },
+   "no_project": true,
+   "v1_only": true,
+   "note": "v1 sessions without a project directory. A v2 AI always has its own work directory, so the behaviour test skips this case."
+  }
+ ]
+}

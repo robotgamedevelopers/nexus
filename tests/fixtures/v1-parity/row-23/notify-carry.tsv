@@ -1,0 +1,6 @@
+# id	store before (nexus:notify:<ai>:<kind> keys with odd count = off; marker nexus:notify-carried)	step	expected after
+C01	bo:stopped, bo:model; marker absent	server start (Hub constructor, carryNotifyKinds(false))	bo off = turn-ended, session-broke, off-duty, model (stopped on); marker set
+C02	(after C01)	bo: notify off stopped	Off: turn-ended, session-broke, off-duty, stopped, model.
+C03	(after C02)	server start again	bo off = turn-ended, session-broke, off-duty, stopped, model (no second carry: stopped stays off)
+C04	nothing kept; marker absent	server start	marker still absent (nothing to carry)
+C05	(after C04)	ada: notify off stopped	Off: stopped. and marker set before the setting is kept; ada off = stopped

@@ -1,0 +1,32 @@
+# v1 test_input.cpp commandsDuringUpload("/stop all", true) (stopDuringUpload, 15333): stop all cancels a queued setting too, and a failed late upload restores nothing.
+ai f1 17
+ai f2 18
+tab f1
+receiver fail nexus-receive: the disk is full.
+stage first.txt a
+load first.txt
+enter-full first
+expect upload-pending yes
+stage goal.txt b
+load goal.txt
+enter /goal second
+enter /model opus medium
+expect no-more-sent
+expect sending-bubbles some
+worker
+enter /stop all
+expect sent-all-stop
+expect sending-bubbles none
+# frame_host.cpp 711: a cancelled setting (not a prompt) is said.
+expect problem Queued commands for f1 were cancelled.
+frame
+expect receiver-calls 1
+# A stop is a blank slate for this AI: no late send, no restored held text or files, no bubble.
+expect no-more-sent
+expect upload-pending no
+expect sending-bubbles none
+expect staged 0
+expect draft-empty
+expect held
+enter-full new prompt
+expect sent * 17 new prompt

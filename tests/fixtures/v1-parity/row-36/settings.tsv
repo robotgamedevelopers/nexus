@@ -1,0 +1,10 @@
+# v1 window settings in row 36. Tab-separated.
+# id	what	want	from
+O01	overlay_opacity shipped	1	window.star:1149 and config.json:132 (01058c7a); overlay_opacity.cpp (c19bb2924): "100% opacity the end. go."
+O02	overlay_opacity fallback when the profile omits it	1	window.star:1149 config.get("overlay_opacity", 1) (01058c7a)
+O03	native overlay alpha when no policy answers	1	style.h:85 kOverlayOpacity (01058c7a)
+O04	disconnected_outline_still stock	true	config.json:354 (01058c7a); window_app.h TranscriptStyle::disconnectedOutlineStill (645387427)
+O05	person_headings stock	as_prompt	config.json:356 (01058c7a); window_app.h personHeadingsAsPrompt = true (8b56758dc)
+O06	person_headings refusal for "big"	transcript_style.person_headings must be "as_prompt" or "headings"	window_app.cpp:543 (01058c7a)
+O07	paste_as_quote stock	true	config.json:737 (01058c7a)
+O08	paste_link_plain stock	true	config.json:738 (01058c7a)

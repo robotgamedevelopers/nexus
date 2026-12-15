@@ -1,0 +1,9 @@
+case	parent_model	parent_effort	item_json	model	effort
+wonder-by-agent-path	muse-wonder-1.0	high	{"kind":"subagent","itemId":"w1","agentPath":"main/wonder/1","status":"inProgress"}	muse-wonder-1.0	medium
+wonder-by-role	muse-wonder-1.0	high	{"kind":"subagent","itemId":"w2","agentPath":"main/w/2","role":"wonder","status":"inProgress"}	muse-wonder-1.0	medium
+wonder-reports-own-model-only	muse-wonder-1.0	high	{"kind":"subagent","itemId":"w3","agentPath":"main/wonder/3","modelId":"muse-wonder-1.0","status":"inProgress"}	muse-wonder-1.0	medium
+wonder-reports-effort	muse-wonder-1.0	high	{"kind":"subagent","itemId":"w4","agentPath":"main/wonder/4","reasoningEffort":"high","status":"inProgress"}	muse-wonder-1.0	high
+wonder-reports-other-model	muse-wonder-1.0	high	{"kind":"subagent","itemId":"w5","agentPath":"main/wonder/5","modelId":"muse-spark-1.3","status":"inProgress"}	muse-spark-1.3	
+general-purpose-control	muse-wonder-1.0	high	{"kind":"subagent","itemId":"g1","agentPath":"main/general-purpose/1","status":"inProgress"}	muse-spark-1.3	medium
+spark-control	muse-wonder-1.0	high	{"kind":"subagent","itemId":"s1","agentPath":"main/spark/1","status":"inProgress"}	muse-spark-1.3	medium
+unknown-role-takes-parent	muse-wonder-1.0	high	{"kind":"subagent","itemId":"u1","agentPath":"main/custom/1","status":"inProgress"}	muse-wonder-1.0	high

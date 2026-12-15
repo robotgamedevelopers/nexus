@@ -1,0 +1,11 @@
+# id	kind	text	marker	hide_mode	notice_fragments	expect	expect_line
+W1	notice	Switched to Opus. Out of Fable credits	12	0	-	switch	Switched to Opus. Out of Fable credits
+W2	notice	Switched to Opus. Out of Fable credits	12	1	Switched to |Usage limit	switch	Switched to Opus. Out of Fable credits
+W3	notice	Switched to subscriber@example.test (work)	35	1	-	switch	Switched to subscriber@example.test
+W4	notice	Switched to spare	12	1	-	switch	Switched to spare
+W5	notice	Switched to Opus (medium): out of Fable credits	0	0	-	notice	Switched to Opus (medium): out of Fable credits
+W6	notice	Switched to Opus. Out of Fable credits	5	0	-	notice	Switched to Opus. Out of Fable credits
+W7	notice	Switched to Opus. Out of Fable credits	99	0	-	notice	Switched to Opus. Out of Fable credits
+W8	notice	Moved to Opus. Out of Fable credits	12	0	-	notice	Moved to Opus. Out of Fable credits
+W9	notice	Usage limit reached.	0	1	Switched to |Usage limit	hidden	-
+W10	ai	Switched to Opus. Out of Fable credits	12	0	-	ai	Switched to Opus. Out of Fable credits

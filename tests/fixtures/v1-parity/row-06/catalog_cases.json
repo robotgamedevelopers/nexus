@@ -1,0 +1,18 @@
+{
+  "row": 6,
+  "v1": "1.0.72, PR #1733 (main 91ebbe0de), as on main 01058c7a",
+  "about": "One independent session start per case, on each of the five harnesses. Seed account 'one' with a successful discovery at seed_ms; then start a session on 'one' (or 'two' if otherAccount) at seed_ms + age_s*1000. The clock can move backwards. update 'before': /update marks the harnesses due before the session captures the refresh generation; 'during': after the capture, while the session is starting. oldFormat: the seeded row was written by an older driver (no current format stamp). refresh: true means the session runs discovery and the check time advances to the new instant; false means it reuses the seeded row and the check time stays seed_ms.",
+  "harnesses": ["claude", "codex", "muse", "grok", "antigravity"],
+  "seed_ms": 100000000,
+  "seed_model": "original",
+  "cases": [
+    {"name": "reuse before expiry",  "age_s": 86399,                       "refresh": false},
+    {"name": "expire at one day",    "age_s": 86400,                       "refresh": true},
+    {"name": "clock moved back",     "age_s": -1,                          "refresh": true},
+    {"name": "different account",    "age_s": 1, "otherAccount": true,     "refresh": true},
+    {"name": "update before start",  "age_s": 1, "update": "before",       "refresh": true},
+    {"name": "update during start",  "age_s": 86400, "update": "during",   "refresh": false},
+    {"name": "older driver format",  "age_s": 1, "oldFormat": true,        "refresh": true}
+  ],
+  "model_returned": "original"
+}

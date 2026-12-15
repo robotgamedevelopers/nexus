@@ -1,0 +1,16 @@
+# WholeLines (v1 src/server/log_stamp.h:59-67, log_stamp.cpp:231-247). Columns: case, op (take|rest), input, expected output.
+# Escapes: \n newline, \t tab, \\ backslash; {c*N} is N copies of c. An empty field is the empty string.
+fragment-held-until-end	take	2026 nexus-server: process 4462	
+fragment-held-until-end	take	8; done\n	2026 nexus-server: process 44628; done\n
+fragment-held-until-end	rest		
+batch-keeps-last-fragment	take	one\ntwo\nthr	one\ntwo\n
+batch-keeps-last-fragment	take	ee\n	three\n
+batch-keeps-last-fragment	take		
+rest-gives-tail-once	take	done\nno end	done\n
+rest-gives-tail-once	rest		no end
+rest-gives-tail-once	rest		
+rest-gives-tail-once	take	 again\n	 again\n
+under-max-held-is-held	take	{x*65535}	
+under-max-held-is-held	rest		{x*65535}
+max-held-spills-as-is	take	{x*65536}	{x*65536}
+max-held-spills-as-is	rest		

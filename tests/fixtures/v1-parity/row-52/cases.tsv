@@ -1,0 +1,78 @@
+# PORTS row 52 (v1.0.72, #1764): automatic config pushes are deferred during macOS background startup.
+# Columns (tab separated): case, step, op, arg, expect.  {remote} is the case's local bare repository (no network).
+# Registries: "seed" = accounts work(claude), cx(codex); ai ada uses work,cx preferring work.
+#             "other" = seed plus account home(claude).
+# Ops:
+#   bare_init          make {remote} as an empty bare repository                       expect: ok
+#   open               open a fresh config repository for the case                     expect: ok
+#   set_remote         set the config repository's push remote to arg                  expect: ok
+#   keep_seed          commit registry "seed" as the startup upgrade, message arg      expect: ok
+#   keep               commit registry "other" as a config edit, message arg           expect: ok
+#   push_wanted        does a commit want a push?                                      expect: 1 | 0
+#   push_running       is a push child running?                                        expect: 1 | 0
+#   notes              the repository's notes for the reply, joined by "|"             expect: text | (empty)
+#   defer              deferStartupPush(session arg)                                   expect: 1 (deferred) | 0
+#   startup            the server's end-of-startup check on macOS for session arg:
+#                      if a push is wanted and deferral succeeds, one log line         expect: the log line | (none)
+#   committed          the registry the config repository holds now                    expect: seed | other
+#   push               run the wanted push to its end, as the server loop does         expect: its result text
+#   remote_log         subjects of the remote's main, newest first, arg = count        expect: subjects joined by "|" | (none)
+#   remote_has_main    does the remote have a main branch?                             expect: 1 | 0
+#
+# A: login session: no deferral; the upgrade is pushed at once.
+A	1	bare_init		ok
+A	2	open		ok
+A	3	set_remote	{remote}	ok
+A	4	keep_seed	upgrade	ok
+A	5	push_wanted		1
+A	6	defer	login	0
+A	7	push_wanted		1
+A	8	startup	login	(none)
+A	9	push		pushed to {remote}
+A	10	remote_log	1	upgrade
+# B: background session (the row's done check): no push until the deferral ends, then one push carrying both commits.
+B	1	bare_init		ok
+B	2	open		ok
+B	3	set_remote	{remote}	ok
+B	4	keep_seed	upgrade	ok
+B	5	push_wanted		1
+B	6	notes		committed; pushing to {remote} in the background (the server's log says how it went)
+B	7	startup	background	nexus-server: config push: startup outside the login session; the upgrade is committed locally and the next config commit will push it too
+B	8	push_wanted		0
+B	9	push_running		0
+B	10	notes		(empty)
+B	11	defer	background	0
+B	12	startup	background	(none)
+B	13	committed		seed
+B	14	remote_has_main		0
+B	15	keep	later edit	ok
+B	16	push_wanted		1
+B	17	notes		committed; pushing to {remote} in the background (the server's log says how it went)
+B	18	push		pushed to {remote}
+B	19	remote_log	2	later edit|upgrade
+# C: logging in alone does not retry: after a deferral, a login-session check with no new commit pushes nothing.
+C	1	bare_init		ok
+C	2	open		ok
+C	3	set_remote	{remote}	ok
+C	4	keep_seed	upgrade	ok
+C	5	defer	background	1
+C	6	defer	login	0
+C	7	push_wanted		0
+C	8	remote_has_main		0
+# D: no remote configured: nothing is wanted, so nothing is deferred and nothing is logged.
+D	1	open		ok
+D	2	keep_seed	upgrade	ok
+D	3	push_wanted		0
+D	4	defer	background	0
+D	5	startup	background	(none)
+D	6	committed		seed
+# E: direct calls: the deferral is idempotent and answers only for a wanted push outside "login".
+E	1	bare_init		ok
+E	2	open		ok
+E	3	set_remote	{remote}	ok
+E	4	keep_seed	upgrade	ok
+E	5	defer	login	0
+E	6	push_wanted		1
+E	7	defer	background	1
+E	8	defer	background	0
+E	9	push_wanted		0

@@ -1,0 +1,118 @@
+{
+  "row": 5,
+  "v1": "1.0.72, PR #1708 (612bdefac), as on main 01058c7a",
+  "notice_template": "{AI}'s tools are unavailable. {cause}",
+  "codex_fix": "Check the nexus tool server and restart the session.",
+
+  "codex_startup_status": [
+    {"name": "failed before thread/start answers, cause redacted",
+     "root_thread": null,
+     "event": {"method": "mcpServer/startupStatus/updated", "params": {"threadId": "thr-root", "name": "nexus", "status": "failed", "failureReason": null, "error": "handshake failed\nuser@example.com"}},
+     "fails": true, "cause": "Codex could not load the nexus toolbox: handshake failed [email]"},
+    {"name": "failed on the root thread once it is known",
+     "root_thread": "thr-root",
+     "event": {"method": "mcpServer/startupStatus/updated", "params": {"threadId": "thr-root", "name": "nexus", "status": "failed", "failureReason": null, "error": "handshake failed\nuser@example.com"}},
+     "fails": true, "cause": "Codex could not load the nexus toolbox: handshake failed [email]"},
+    {"name": "failureReason used when error is absent",
+     "root_thread": null,
+     "event": {"method": "mcpServer/startupStatus/updated", "params": {"threadId": "thr-root", "name": "nexus", "status": "failed", "failureReason": "tools/list failed"}},
+     "fails": true, "cause": "Codex could not load the nexus toolbox: tools/list failed"},
+    {"name": "token-like run redacted",
+     "root_thread": null,
+     "event": {"method": "mcpServer/startupStatus/updated", "params": {"threadId": "thr-root", "name": "nexus", "status": "failed", "error": "token rejected: sk-abcdefghijklmnopqrstuvwxyz0123"}},
+     "fails": true, "cause": "Codex could not load the nexus toolbox: token rejected: [redacted]"},
+    {"name": "no cause given",
+     "root_thread": null,
+     "event": {"method": "mcpServer/startupStatus/updated", "params": {"threadId": "thr-root", "name": "nexus", "status": "failed", "error": "", "failureReason": null}},
+     "fails": true, "cause": "Codex could not load the nexus toolbox."},
+    {"name": "whitespace-only cause",
+     "root_thread": null,
+     "event": {"method": "mcpServer/startupStatus/updated", "params": {"threadId": "thr-root", "name": "nexus", "status": "failed", "error": " \t\n "}},
+     "fails": true, "cause": "Codex could not load the nexus toolbox."},
+    {"name": "a child thread's failure before the root is known still fails (no root to compare)",
+     "root_thread": null,
+     "event": {"method": "mcpServer/startupStatus/updated", "params": {"threadId": "thr-child", "name": "nexus", "status": "failed", "error": "tools/list failed"}},
+     "fails": true, "cause": "Codex could not load the nexus toolbox: tools/list failed"},
+    {"name": "a child thread's failure after the root is known is ignored",
+     "root_thread": "thr-root",
+     "event": {"method": "mcpServer/startupStatus/updated", "params": {"threadId": "thr-child", "name": "nexus", "status": "failed", "error": "tools/list failed"}},
+     "fails": false},
+    {"name": "another MCP server's failure is ignored",
+     "root_thread": "thr-root",
+     "event": {"method": "mcpServer/startupStatus/updated", "params": {"threadId": "thr-root", "name": "other", "status": "failed", "error": "boom"}},
+     "fails": false},
+    {"name": "status starting is not a failure",
+     "root_thread": "thr-root",
+     "event": {"method": "mcpServer/startupStatus/updated", "params": {"threadId": "thr-root", "name": "nexus", "status": "starting"}},
+     "fails": false},
+    {"name": "status ready is not a failure",
+     "root_thread": "thr-root",
+     "event": {"method": "mcpServer/startupStatus/updated", "params": {"threadId": "thr-root", "name": "nexus", "status": "ready"}},
+     "fails": false},
+    {"name": "a request (has id) with that method is not the notification",
+     "root_thread": null,
+     "event": {"id": 99, "method": "mcpServer/startupStatus/updated", "params": {"threadId": "thr-root", "name": "nexus", "status": "failed", "error": "boom"}},
+     "fails": false}
+  ],
+
+  "other_harnesses_ignore_codex_status": {
+    "harnesses": ["grok", "muse", "antigravity"],
+    "event": {"method": "mcpServer/startupStatus/updated", "params": {"threadId": "thr-root", "name": "nexus", "status": "failed", "error": "boom"}}
+  },
+
+  "antigravity_executor_error": [
+    {"name": "refused tool schema fails at once, at every two-chunk split, tool prefix removed",
+     "message": "agent executor error: building toolbox: tool \"mcp_nexus_project_nexus_sprint\" advertises an invalid parameter schema",
+     "step_end": false,
+     "cause": "Antigravity failed the turn: it refused the nexus tool nexus_sprint, whose parameter schema is invalid to agy. No turn can run until that tool's schema is fixed."},
+    {"name": "other toolbox cause fails once its line ends",
+     "message": "agent executor error: building toolbox: tools/list failed\n",
+     "step_end": false,
+     "cause": "Antigravity failed the turn: its agent could not start: agent executor error: building toolbox: tools/list failed"},
+    {"name": "other toolbox cause without a line end fails at step end",
+     "message": "agent executor error: building toolbox: tools/list failed",
+     "step_end": true,
+     "cause": "Antigravity failed the turn: its agent could not start: agent executor error: building toolbox: tools/list failed"}
+  ],
+  "antigravity_not_an_error": [
+    {"name": "a reply that only starts like the error is the AI's words",
+     "message": "agent executors are a Go pattern.",
+     "shown_text": "agent executors are a Go pattern."}
+  ],
+
+  "codex_launch": {
+    "with_project_tools": true,
+    "mcp_socket": "/tmp/row05-fixture.sock",
+    "admin_variants": [true, false],
+    "must_contain": ["mcp_servers.nexus.startup_timeout_sec=15"],
+    "tool_deadline_not_below_seconds": 2147483647
+  },
+
+  "held_turn": [
+    {"name": "codex: toolbox failure while thread/start and turn/start are unanswered",
+     "harness": "codex", "ai": "ada",
+     "reply_to": {},
+     "inject": [{"method": "mcpServer/startupStatus/updated", "params": {"threadId": "thr-root", "name": "nexus", "status": "failed", "error": "handshake failed"}}],
+     "notice": "Ada's tools are unavailable. Codex could not load the nexus toolbox: handshake failed"},
+    {"name": "antigravity: executor toolbox error while session/prompt is unanswered",
+     "harness": "antigravity", "ai": "emma",
+     "reply_to": {"session/new": {"result": {"sessionId": "agy-sid"}}},
+     "inject_chunks": ["agent executor error: building toolbox: tools/list failed\n"],
+     "notice": "Emma's tools are unavailable. Antigravity failed the turn: its agent could not start: agent executor error: building toolbox: tools/list failed"},
+    {"name": "antigravity: session/new refused with a toolbox cause",
+     "harness": "antigravity", "ai": "emma",
+     "reply_to": {"session/new": {"error": {"code": -32603, "message": "building toolbox: tools/list failed"}}},
+     "inject_chunks": [],
+     "notice": "Emma's tools are unavailable. The harness refused session/new: building toolbox: tools/list failed"}
+  ],
+
+  "toolbox_cause_classes": {
+    "is_toolbox_failure": [
+      "Codex could not load the nexus toolbox: RPC handshake failed",
+      "Antigravity failed the turn: it refused the nexus tool nexus_sprint",
+      "Antigravity failed the turn: its agent could not start: agent executor error: building toolbox: tools/list failed",
+      "The harness refused session/new: building toolbox: tools/list failed"
+    ],
+    "markers": ["could not load the nexus toolbox", "refused the nexus tool ", "building toolbox:", "advertises an invalid parameter schema"]
+  }
+}

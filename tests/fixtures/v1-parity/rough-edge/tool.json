@@ -1,0 +1,43 @@
+{
+ "name": "nexus_rough_edge",
+ "description": "Report something in nexus that grates, the moment it happens: you get a receipt and are told when a build with the fix is running. mine lists the edges you reported and their state.",
+ "inputSchema": {
+  "type": "object",
+  "properties": {
+   "action": {
+    "type": "string",
+    "enum": [
+     "report",
+     "mine"
+    ],
+    "description": "report (the default) or mine"
+   },
+   "did": {
+    "type": "string",
+    "maxLength": 4096,
+    "description": "What you did"
+   },
+   "happened": {
+    "type": "string",
+    "maxLength": 4096,
+    "description": "What happened"
+   },
+   "expected": {
+    "type": "string",
+    "maxLength": 4096,
+    "description": "What you expected"
+   },
+   "how_often": {
+    "type": "string",
+    "enum": [
+     "once",
+     "sometimes",
+     "often",
+     "always"
+    ],
+    "description": "How often it happens (once when left out)"
+   }
+  },
+  "additionalProperties": false
+ }
+}

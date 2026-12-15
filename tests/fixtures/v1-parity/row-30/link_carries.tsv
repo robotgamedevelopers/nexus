@@ -1,0 +1,6 @@
+# case	takes	hello	server_stamps	expect_carries   ("-" = empty stamp; sequences comma separated, one carries() call each)
+L1-older-window-never	0	1111	2222	0
+L2-in-step-then-deploy-then-back	1	1111	1111,2222,1111	0,1,1
+L3-server-has-none	1	-	-	0
+L4-window-has-no-file	1	-	2222	1
+L5-server-removes-then-redeploys	1	1111	2222,-,2222	1,0,1
