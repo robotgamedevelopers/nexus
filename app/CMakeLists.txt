@@ -386,7 +386,8 @@ if(NEXUS_UNIFIED_ENGINE)
                 sign_in_queued_prompt two_windows_model_sync credits_queued_prompt account_isolation
                 shared_account_credits two_windows_slash_sync credits_auto_reset shared_account_sign_in
                 credits_reset_queued two_windows_queued_burst credits_reset_reopen sign_in_reopen
-                peer_while_sign_in_held two_windows_tool_call wake_while_credits_out peer_while_credits_out)
+                peer_while_sign_in_held two_windows_tool_call wake_while_credits_out peer_while_credits_out
+                two_windows_sign_in_sync)
             set(target app_engine_desktop_${scenario}_test)
             add_executable(${target} tests/engine_desktop_${scenario}_test.cpp)
             target_link_libraries(${target} PRIVATE nexus_app_engine)
