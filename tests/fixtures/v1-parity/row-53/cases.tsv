@@ -1,0 +1,7 @@
+case	setup	damage	write	expect	files_after	retry	v1_message	v1_source
+fresh-store-creates-journal	-	none	put friend/ada={"harness":"claude"}	seq=1	log-present	-	-	local.go:274-280
+intact-store-appends	put harness/claude={"display_name":"Claude"}	none	put friend/ada={"harness":"claude"}	seq=2	log-present	-	-	local.go:274-283,331
+missing-journal-refused	put harness/claude={"display_name":"Claude"}	remove-log	put friend/ada={"harness":"claude"}	refused	unchanged	restore-log seq=2	open DIR/history.jsonl: no such file or directory	local.go:274-283; local_test.go:175-218 (missing)
+short-journal-refused	put harness/claude={"display_name":"Claude"}	drop-last-log-byte	put friend/ada={"harness":"claude"}	refused	unchanged	restore-log seq=2	invalid config store: the history journal is shorter than its committed length	local.go:96-101,276; local_test.go:175-218 (short)
+missing-journal-after-snapshot-refused	put harness/claude={"display_name":"Claude"};compact;put provider/anthropic={"api":"anthropic"}	remove-log	put friend/ada={"harness":"claude"}	refused	unchanged	restore-log seq=3	open DIR/history.jsonl: no such file or directory	local.go:22-28,274-283
+short-journal-after-snapshot-refused	put harness/claude={"display_name":"Claude"};compact;put provider/anthropic={"api":"anthropic"}	drop-last-log-byte	put friend/ada={"harness":"claude"}	refused	unchanged	restore-log seq=3	invalid config store: the history journal is shorter than its committed length	local.go:22-28,96-101
