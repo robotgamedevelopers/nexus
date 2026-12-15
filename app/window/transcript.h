@@ -459,6 +459,8 @@ private:
         char fence_marker = 0;
         std::size_t fence_length = 0;
         ViewportProjection projection;
+        std::size_t join_cells = 0;
+        bool join_crlf = false;
     };
 
     void commit_shown_streaming_chunk(bool cut = false);

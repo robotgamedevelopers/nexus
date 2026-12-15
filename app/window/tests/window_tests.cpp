@@ -405,10 +405,39 @@ void test_ordered_list_viewport() {
     CHECK(transcript.viewport_line(2) == "15. →");
 }
 
-
 void test_viewport_soft_break_joins_desktop_port() {
     SessionTranscript tx;
     HideModeConfig filter;
+    SessionTranscript live;
+    live.append_streaming_ai(1, "one\ntw");
+    (void)live.viewport(filter, 480, 160);
+    CHECK(live.viewport_line(0) == "one tw");
+    live.append_streaming_ai(1, "o\n> a\n> b");
+    (void)live.viewport(filter, 480, 160);
+    CHECK(live.viewport_entry(0).second == "one two\n│ a b");
+    live.append_streaming_ai(1, "c\n> def");
+    (void)live.viewport(filter, 480, 160);
+    CHECK(live.viewport_entry(0).second == "one two\n│ a bc def");
+    live.finish_ai_turn(1);
+    (void)live.viewport(filter, 480, 160);
+    CHECK(live.viewport_entry(0).second == "one two\n│ a bc def");
+    // Reclassifying a partial list marker must undo the previous soft join.
+    for (float width : {8.0f, 24.0f, 480.0f}) {
+        SessionTranscript growing;
+        std::string source;
+        for (auto delta : {"abc\r\n1", ". item\nplain\n", "line\n> q", "\n> r", "\n\nend"}) {
+            source += delta;
+            growing.append_streaming_ai(2, delta);
+            SessionTranscript fresh;
+            fresh.append_streaming_ai(2, source);
+            fresh.finish_ai_turn(2);
+            const auto view = growing.viewport(filter, width, 160);
+            CHECK(view.line_count == fresh.viewport(filter, width, 160).line_count);
+            CHECK(growing.viewport_entry(0).second == fresh.viewport_entry(0).second);
+            for (std::size_t row = 0; row < view.line_count; ++row)
+                CHECK(growing.viewport_line(row) == fresh.viewport_line(row));
+        }
+    }
     tx.append_streaming_ai(31, "line one\nline two\n\n> quoted one\n> quoted two\n");
     tx.finish_ai_turn(31);
     tx.append_person_message("person one\nperson two");
@@ -1389,14 +1418,14 @@ void test_transcript_follows_and_jumps_per_session() {
 
     auto& restored_tx = restored.transcript_for_session(first.session_id);
     CHECK(!restored_tx.has_unread_tail());
-    for (int i = 0; i < 40; ++i) restored_tx.append_streaming_ai(1, "\nnew tail");
+    for (int i = 0; i < 40; ++i) restored_tx.append_streaming_ai(1, "\n\nnew tail");
     frame = restored.render_active_frame();
     CHECK(has_text(frame, "new tail"));
     CHECK(!has_text(frame, "first tail expanded"));
 
     const auto viewport = restored_tx.viewport(HideModeConfig{}, 500.0f, 200.0f);
     restored_tx.scroll_to(viewport.max_scroll_y - 1.0f, viewport.max_scroll_y);
-    restored_tx.append_streaming_ai(1, "\nyet another line");
+    restored_tx.append_streaming_ai(1, "\n\nyet another line");
     CHECK(restored_tx.has_unread_tail());
     restored_tx.scroll_to(viewport.max_scroll_y + 30.0f, viewport.max_scroll_y);
     CHECK(!restored_tx.has_unread_tail());
@@ -1484,7 +1513,18 @@ void test_transcript_slot_virtualizes_a_long_reply() {
     // Soft-break join: the 4096 source rows are one flowing AI paragraph in the viewport;
     // virtualization still bounds the drawn rows, starting from the first row.
     CHECK(line_count > 0 && line_count < 32);
-    CHECK(drawn_tail.rfind("long reply row 0", 0) == 0);
+    auto expected = tail;
+    std::replace(expected.begin(), expected.end() - 1, '\n', ' ');
+    CHECK(tx.viewport_entry(10000).second == expected);
+    CHECK(!drawn_tail.empty() && expected.compare(0, drawn_tail.size(), drawn_tail) == 0);
+    std::size_t bytes = 0;
+    for (std::size_t row = 10000; bytes < expected.size() - 1; ++row) {
+        const auto range = tx.viewport_line_range(row);
+        if (range.end <= bytes) break;
+        CHECK(range.begin == bytes && tx.viewport_line(row) == expected.substr(bytes, range.end - bytes));
+        bytes = range.end;
+    }
+    CHECK(bytes == expected.size() - 1);
 
     CHECK(shell.select_tab(second.tab_id, 1.0).is_ok());
     frame = shell.render_active_frame();
@@ -1658,14 +1698,14 @@ static void test_logical_selection() {
     direct.append_tool_line("hidden");
     direct.begin_ai_turn(90);
     direct.append_streaming_ai(90, "é🙂x\nsecond");
-    CHECK(direct.viewport(hide, 24, 120).line_count == 6u);
+    CHECK(direct.viewport(hide, 24, 120).line_count == 7u);
     CHECK(direct.begin_viewport_selection(3u, 16));
     direct.extend_viewport_selection(0u, 8);
     CHECK(direct.viewport_selection_cells(0) == std::make_pair(1.0f, 3.0f));
     CHECK(direct.viewport_selection_cells(3) == std::make_pair(0.0f, 2.0f));
     CHECK(direct.copy_viewport_selection().plain_text == "bcdef\n42\né🙂");
     direct.append_streaming_ai(90, " continued");
-    CHECK(direct.viewport(hide, 160, 120).line_count == 4u);
+    CHECK(direct.viewport(hide, 160, 120).line_count == 3u);
     CHECK(direct.copy_viewport_selection().plain_text == "bcdef\n42\né🙂");
     direct.finish_ai_turn(90);
     (void)direct.viewport(hide, 160, 120);
