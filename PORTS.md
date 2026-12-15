@@ -1,6 +1,6 @@
 # PORTS: every v1 change since the split, and where it lands in v2 (v2 wide push, card x-ports)
 
-Generated 2026-12-15 16:27Z (Tue Dec 15 11:27:53 EST 2026). Owner: Rowan (x-ports, mapper and aggregator). Refreshed every 20 minutes from the card reports in `/Volumes/nova/ai/rowan/working/v2w/` until every card has reported or 3 hours have passed.
+Generated 2026-12-15 16:49Z (Tue Dec 15 11:49:49 EST 2026). Owner: Rowan (x-ports, mapper and aggregator). Refreshed every 20 minutes from the card reports in `/Volumes/nova/ai/rowan/working/v2w/` until every card has reported or 3 hours have passed.
 
 ## SUMMARY
 
@@ -8,7 +8,7 @@ Generated 2026-12-15 16:27Z (Tue Dec 15 11:27:53 EST 2026). Owner: Rowan (x-port
 - **Ledger states:** missing 172, obsolete 80, partial 56, present 16.
 - **Feature rows:** 152 (missing 102, partial 50), plus 2 flip guard and 5 v2 findings that cards carry.
 - **Coverage:** 64 open rows have a running or parked card; 95 open rows have only a proposed new card (19 proposed cards below).
-- **Cards:** 123 of 124 have reported or are parked; still running: c-models.
+- **Cards:** 124 of 124 have reported or are parked; still running: none.
 - Ports done on branches (unmerged; most need a "for Stella" engine wiring patch before an AI reaches them): P1, P19, P20, P22, P23, P27, P28 (all three), P29, P31, P48, P49 (compat FAIL), P50 + stop set, P61 (registry, cairn, roadmap, reserve), P62/S5, S1, S2, S7 own, S8, F1 (H3), F2 (H6), t-v2-no-self-delivery, t-v2-overdue-timers-one-turn, t-v2-own-release-ended-work, merge rows.
 - Compat reviews: p-tab-address PASS; p-asked, p-child-batch, p-duty, p-health, p-notices, p-registry, p-rough-edge, p-sandbox, p-session-name, p-source, p-ui, p-usage, p-ws-tools PARTIAL (mostly engine wiring and small wording divergences); p-restart FAIL (a queued prompt survives /restart, against Glenn's 12-11 rule): redo it on p-stop's blank slate.
 - Three v2 tools were broken outright (found by p-registry, p-sandbox, p-roadmap): the bridge passed --as to nova-config, nova-sandbox and nova-roadmap, which take none, so every call failed. Fixed on those branches; check nexus_reserve the same way.
@@ -19,6 +19,8 @@ Generated 2026-12-15 16:27Z (Tue Dec 15 11:27:53 EST 2026). Owner: Rowan (x-port
 - Corrections folded in: P12 done check (a 30 KB Grok result arrives whole); P55 commit aa0bcece4; P45 core already holds; F4 (H8) fixed by #1290 in the base; P4 back to partial.
 - Legacy compatibility: c-policy (50/50), c-drivers-py (806/806), c-window (300/300), c-ci (567 tier_pr, root-only failures) green on the sync head.
 - Biggest uncovered blocks: drivers (n-drivers-*), window (n-window-*), wall (n-wall), server/store (n-server), platforms, install.
+- Legacy TLA+ (c-models): HarnessUpdate.tla did not parse at v1.0.73 and was fixed (31 checks red to green); main's nightly has been skipping its model jobs, which hid it. 39 v1 specs are owed a v2 port and trace walk (models/V2-BINDINGS.tsv).
+- Stop: every card has reported (or is parked, stopped or rerouted) at 11:50 EST, 2 h 30 min in, before the 3-hour limit. This is the final refresh.
 
 ## Decisions
 
@@ -29,7 +31,7 @@ Generated 2026-12-15 16:27Z (Tue Dec 15 11:27:53 EST 2026). Owner: Rowan (x-port
 - Card coverage counts a card only where the row is inside its named paths; adjacent work is a note (e.g. P13 restart notice is in sessions.cpp, outside p-restart).
 - c-drivers-py, c-policy, c-models, c-ci and c-window are legacy build/test compatibility cards; they port no v1 behaviour, so they carry no feature rows except A1870 (a v1 TLA+ model, given to c-models).
 - P30 (UI bundle from the server) stays missing, not obsolete: v2 may deliver it by A13 live reload over A10, but the behaviour (every linked window runs the server's UI) must hold.
-- Stop rule: every card in /tmp/v2w-cards.txt plus the five c-* cards, and every row-/fix-/cov-/compat- card that appears, must be reported, parked, stopped or rerouted; otherwise stop at 3 hours (12:20 EST).
+- Stop rule: every card in /tmp/v2w-cards.txt plus the five c-* cards, and every row-/fix-/cov-/compat- card that appears, must be reported, parked, stopped or rerouted; otherwise stop at 3 hours (12:20 EST). Met at 11:50 EST.
 
 ## Card reports
 
@@ -68,7 +70,7 @@ Generated 2026-12-15 16:27Z (Tue Dec 15 11:27:53 EST 2026). Owner: Rowan (x-port
 | p-ws-tools | reported | `4bd4cad1d` on 2542e007f | nexus_sprint, nexus_tools, nexus_go_cache_clean at v1 parity (S2): v1's own helpers on stdin; no 3600 s cap; sprint hook rules. app_broker_test 760/0, ctest 25/25; negative control 64 of 755 fail on base. No Stella patch needed. |
 | c-drivers-py | reported | `84ffa7ca6` on 2542e007f | v1 Python driver tests on v2: 806/806 PASS at 2542e007f; shared corpora ported to a C++ test (app_drivers_cases 113 PASS; negative control 5 fail). app_drivers_unit timed out at its 60 s CTest limit under load; passed directly (600 s limit). Proposes a longer CTest timeout (for Stella). |
 | c-policy | reported | none (no change needed) | Legacy policy/ is byte-identical to main; nothing to port. hetzner2: policy tier 50/50 passed; amd-2 legacy configure passed (566 tier_pr, 2254 nightly registered). |
-| c-models | running |  |  |
+| c-models | reported | `0930723fc` on 2542e007f (head at read; the report says "see the end", and its TABLE/RESULTS placeholders are unfilled) | Legacy TLA+ models: models/ byte-identical to main; 44 synced modules triaged in models/V2-BINDINGS.tsv: 39 owed (v2 port of spec + trace walk, carriers named), 5 obsolete, 74 untriaged; 46 trace dumps deleted; guard models/v2-bindings-check.sh in nightly v2-models. Fixed HarnessUpdate.tla, which did not parse at v1.0.73 (31/31 checks failed before, pass after, hetzner2). v1 red found: BusMailTrace seeds 1-3 (a walk fault), LinkTrace (obsolete for v2). 780 small model checks run; 59 nightly instances not run. Main's nightly has been skipping its model jobs. |
 | c-ci | reported | `11a3091fe` on 2542e007f | Main's workflows stay on v2 as the legacy guard (ci.yml only). Legacy tier_pr built on amd-2 in 156 s; 567 tests in 46 s, 3 fail only because the bench runs as root. For Stella/Emma: reuse #2057's SDK grep in #2065. |
 | c-window | reported | none (no change needed) | No change: the one #2062 heap-limit failure was pre-sync and did not recur; stock_window_unit 300/300 at e7a726da4; window tests 98/98; policy/native 13/13. |
 | compat-p-asked | reported | - | PARTIAL: fixture 43 passed, 2 failed; round pattern check diverges. |
@@ -305,7 +307,7 @@ States: **present** (v2 code does it), **partial** (pieces exist, behaviour not 
 | t-android-links-browser | roadmap task | Android: links open in the device's browser | #870 |  | missing | core/window (Android) | n-platforms (proposed) | v1-area row | - | - |
 | A1780 | Aurora MISSING | One wake vocabulary for the driver codebases (v2: no shared wake-prompt vocabulary in app/drivers) | #1780 |  | missing | app/drivers/ | n-drivers-turn (proposed) | Aurora c6b692964 verdict; the sync list had it as no port | - | - |
 | A1783 | Aurora MISSING | One tool-deadline definition (v2: a fixed 5000 ms bridge deadline, app/engine/engine.h:59) | #1783 |  | missing | app/engine/engine.h (for Stella) | n-server (proposed) | Aurora c6b692964 verdict; the sync list had it as no port | - | - |
-| A1870 | Aurora MISSING | Session life model: load/work/archive flag (v2 models/SessionLife.tla lacks it) | #1870 |  | missing | models/SessionLife.tla | c-models (running) | Aurora c6b692964 verdict; the sync list had it as no port | - | - |
+| A1870 | Aurora MISSING | Session life model: load/work/archive flag (v2 models/SessionLife.tla lacks it) | #1870 |  | missing | models/SessionLife.tla | c-models (reported) | Aurora c6b692964 verdict; the sync list had it as no port; c-models: SessionLife is "owed" in models/V2-BINDINGS.tsv (home app/store, app/bus; carriers PORTS 33, 34); the #1870 load/work/archive flag goes with that port | - | - |
 | A1888 | Aurora MISSING | Return-summary handling in the pass walk | #1888 |  | missing | tests/server/pass_walk.cpp, A9 | n-server (proposed) | Aurora c6b692964 verdict; the sync list had it as no port | - | - |
 | A1713 | Aurora MISSING | Shared secret-dialog case fixtures (ask_secret_cases.json) | #1713 |  | missing | app/broker tests | p-ask-secret (parked) | Aurora c6b692964 verdict; the sync list had it as no port | - | - |
 | A1731 | Aurora MISSING | Server-swap test machinery | #1731 |  | missing | core/supervisor/ tests | n-server (proposed) | Aurora c6b692964 verdict; the sync list had it as no port | - | - |
