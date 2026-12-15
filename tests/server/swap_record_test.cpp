@@ -124,6 +124,7 @@ Supervisor::Snapshot fullSnapshot() {
     s.limitInterrupted = true;
     s.lastWokeResetAt = 1700000100;
     s.lastNow = 50000;
+    s.mailCheckedResetAt = 1700000000;
     s.turnErrorRecovers = true;
     s.recoveries = 2;
     s.forgetAt = 90000;
@@ -219,6 +220,7 @@ void testCodec() {
         s.sup.limitInterrupted = false;
         s.sup.lastWokeResetAt = 0;
         s.sup.lastNow = 0;
+        s.sup.mailCheckedResetAt = 0;
     }
     unset.clients.clear();
     const std::string plain = encodeSwapRecord(unset);
@@ -228,6 +230,7 @@ void testCodec() {
     CHECK(plain.find("limit-interrupted") == std::string::npos);
     CHECK(plain.find("last-woke-reset-at") == std::string::npos);
     CHECK(plain.find("last-now") == std::string::npos);
+    CHECK(plain.find("mail-checked-reset-at") == std::string::npos);
     CHECK(plain.find("driver-reads ") == std::string::npos);
     CHECK(plain.find("\nclients ") == std::string::npos);
     CHECK(decodeSwapRecord(plain, &back, &why) && back == unset);

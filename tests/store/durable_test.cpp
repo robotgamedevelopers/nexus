@@ -1991,7 +1991,7 @@ void test_native_bus_held() {
         hub.reportSignedIn("w", true);
         driver.credits = true;
         CHECK(!hub.deliverHeld() && driver.given.empty());
-        CHECK(has(hub.busDelivery(1, first), "out of credits until its reset time"));
+        CHECK(has(hub.busDelivery(1, first), "account is out of credits"));
         driver.credits = false;
         clock += 1000;
         // It can take them now: both go, oldest first, each once.

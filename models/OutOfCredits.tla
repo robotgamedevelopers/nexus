@@ -154,14 +154,16 @@ Verdicts == {"unknown", "have", "out"}
 Models == {"fable", "opus"}
 
 VARIABLES credits, held, open, errored, bubbles, said, sent, reset, given, account, outOn, blockedOn,
-          known, kreset, fresh, watch, shownOn, flying, asking, model, pending, modelOut, waits, due
+          known, kreset, fresh, watch, shownOn, flying, asking, model, pending, modelOut, waits, due,
+          mailed, checked
 
 waitVars == <<waits, due>>
 supVars == <<credits, held, open, errored, bubbles, said, sent, reset, given, account, outOn, blockedOn, waits, due>>
 hubVars == <<known, kreset, fresh, watch, shownOn, flying, asking>>
 modelVars == <<model, pending, modelOut>>
 vars == <<credits, held, open, errored, bubbles, said, sent, reset, given, account, outOn, blockedOn,
-          known, kreset, fresh, watch, shownOn, flying, asking, model, pending, modelOut, waits, due>>
+          known, kreset, fresh, watch, shownOn, flying, asking, model, pending, modelOut, waits, due, mailed, checked>>
+mailVars == <<mailed, checked>>
 
 TypeOK ==
     /\ credits \in {"have", "out"} /\ held \in BOOLEAN /\ open \in BOOLEAN /\ errored \in BOOLEAN
@@ -173,6 +175,7 @@ TypeOK ==
     /\ asking \subseteq Accounts
     /\ model \in Models /\ pending \in BOOLEAN /\ modelOut \in Nat
     /\ waits \in BOOLEAN /\ due \in BOOLEAN
+    /\ mailed \in Nat /\ checked \in BOOLEAN
 
 \* The session shows the bubble while no turn runs: its own turn's limit (the supervisor's), or the answer about the
 \* account it watches. While a turn runs (`open`), the bubble hides and the cursor pulses blue as it tries (the owner,
@@ -184,10 +187,10 @@ ShowsOutWith(mode) ==
 ShowsOut == ShowsOutWith("fixed")
 
 \* The look of the state cursor (sync::withCredits over cursorFrom, then cursorLook): while a turn runs (`o`), the
-\* blue strip pulses ("pulse"); at rest while out, the grey pip under the bubble (Glenn, 2026-12-10, re-5627d95c: "I
-\* always want to see the grey pip, even if out of credits.", which supersedes 2026-11-30's "No cursor is fine." and
-\* its "none"; still never red for the credits alone: "red prompt is just a convenient way to signal ai is broken
-\* somehow"); otherwise as GreyCursor.tla draws it (an error is red, idle is grey). The "trying" mode keeps the rule
+\* blue strip pulses ("pulse"); at rest while out, the red pip under the red bubble (Glenn, 2026-12-10: "When an AI is
+\* out of credits, they should have a red prompt"; 2026-12-12: "back to the same red cursor, red out of credits
+\* notice", which supersede 2026-12-10's grey pip, re-5627d95c); otherwise as GreyCursor.tla draws it (an error is
+\* red, idle is grey). The "trying" mode keeps the rule
 \* before 2026-12-06 for its witness, as it was. This model has no crash: a driver that is broken while out stays red (Supervisor::shownActivity), which
 \* supervisor_unit_credits_cursor checks.
 LookOfWith(mode, c, o, e) ==
@@ -198,6 +201,7 @@ LookOfWith(mode, c, o, e) ==
          ELSE "grey"
     ELSE IF o THEN "pulse"
          ELSE IF e THEN "red"
+         ELSE IF c = "out" THEN "red"
          ELSE "grey"
 LookOf(c, o, e) == LookOfWith("fixed", c, o, e)
 LookWith(mode) == LookOfWith(mode, IF ShowsOutWith(mode) THEN "out" ELSE "have", open, errored)
@@ -238,6 +242,7 @@ Init ==
     /\ watch = "none" /\ shownOn = "none" /\ flying = {} /\ asking = {}
     /\ model = "fable" /\ pending = FALSE /\ modelOut = 0
     /\ waits = FALSE /\ due = FALSE
+    /\ mailed = 0 /\ checked = FALSE
 
 \* A turn opens: with no bubble shown from an answer it is the check, and the watch is over, so that no later answer
 \* paints over work that runs; a bubble shown stays through the check.
@@ -258,7 +263,8 @@ Prompt ==
     /\ UNCHANGED <<known, kreset, fresh, shownOn, flying, asking>>
     /\ UNCHANGED modelVars
 
-\* A turn the person did not ask for opens (a wake, a bus message, a goal reminder, a recovery): only while not held
+\* A turn the person did not ask for opens (a wake, a goal reminder, a recovery; another AI's message is MailTurnWith,
+\* and never opens one while out but as the check at a reset time): only while not held
 \* and no stated wait is ahead (Supervisor::creditsHeld). It may be what was kept (due), or another. "sent": the server
 \* before the hold, which opened it anyway while held; "waitsent": the server before the stated wait was held, which
 \* opened it while that wait was ahead. "stuck": the server that kept what came and never sent it.
@@ -271,6 +277,43 @@ ServerTurnWith(mode) ==
     /\ UNCHANGED <<credits, held, bubbles, said, reset, given, account, outOn, waits>>
     /\ UNCHANGED <<known, kreset, fresh, shownOn, flying, asking>>
     /\ UNCHANGED modelVars
+
+\* Another AI's message (Supervisor::bus; Drivers::preparePrompt, busHeld). While out of credits only the person's
+\* prompt checks the account (Glenn, 2026-12-12: "She should STAY in the red out of credit state"): another AI's
+\* message never goes into the turn that checks, and opens no turn, but one: once the reset time the harness gave has
+\* come, the first message is the check (`checked` from then until the credits are back or a new reset time is
+\* ahead), and if the account is still out, the same red comes back with nothing said, as after the person's check.
+\* `mailed` counts the messages that reached the account against this rule. "mailout": the server before it (Emma,
+\* 2026-12-12), which wrote 28 messages into her check turn, each answered "Your AI credits balance is too low to
+\* continue.".
+MayMail == credits = "out" /\ reset = "past" /\ ~checked
+
+\* Into the turn that runs.
+MailWith(mode) ==
+    /\ open /\ ~pending /\ ~held /\ ~waits /\ (credits = "have" \/ mode = "mailout")
+    /\ mailed' = IF credits = "out" THEN mailed + 1 ELSE mailed
+    /\ UNCHANGED <<credits, held, open, errored, bubbles, said, sent, reset, given, account, outOn, blockedOn, waits, due>>
+    /\ UNCHANGED <<checked>>
+    /\ UNCHANGED hubVars
+    /\ UNCHANGED modelVars
+
+\* A turn of its own.
+MailTurnWith(mode) ==
+    /\ ~open /\ ~pending /\ ~held /\ ~waits /\ (credits = "have" \/ MayMail \/ mode = "mailout")
+    /\ open' = TRUE /\ errored' = FALSE /\ blockedOn' = "none"
+    /\ mailed' = IF credits = "out" /\ ~MayMail THEN mailed + 1 ELSE mailed
+    /\ checked' = (checked \/ credits = "out")
+    /\ due' \in {due, FALSE}
+    /\ Opens
+    /\ UNCHANGED <<credits, held, bubbles, said, sent, reset, given, account, outOn, waits>>
+    /\ UNCHANGED <<known, kreset, fresh, shownOn, flying, asking>>
+    /\ UNCHANGED modelVars
+
+\* Every other step: no message of another AI's; the check a reset time allows is new again once the credits are back
+\* or a new reset time is ahead (Supervisor::finish).
+MailKept ==
+    /\ mailed' = mailed
+    /\ checked' = IF credits' = "have" \/ held' THEN FALSE ELSE checked
 
 \* What was kept goes: the turn the person did not ask for, once nothing holds.
 DeliverWith(mode) == ServerTurnWith(mode) /\ due /\ ~due'
@@ -544,15 +587,17 @@ LiftCreditHold ==
     /\ UNCHANGED hubVars
     /\ UNCHANGED modelVars
 
-NextWith(mode) ==
+OldNextWith(mode) ==
     Prompt \/ ServerTurnWith(mode) \/ Arrive \/ (mode # "stuck" /\ Queue) \/ TimeWith(mode) \/ ProgressWith(mode) \/ AnsweredWith(mode) \/
     Error \/ Throttle \/ Stop \/ LimitWith(mode) \/ LiftCreditHold \/ SwitchWith(mode) \/ Usage \/ (\E a \in Accounts : ResultWith(a, mode)) \/ RestartWith(mode) \/
     ModelLimitWith(mode) \/ AutoSwitch \/ SwitchModelWith(mode) \/ StopHeld
 
+NextWith(mode) == (OldNextWith(mode) /\ MailKept) \/ MailWith(mode) \/ MailTurnWith(mode)
+
 Spec == Init /\ [][NextWith("fixed")]_vars
 
 \* Every lookup in flight ends (the server answers every account it took: Server::refreshSubscriptionUsage).
-LiveSpec == Spec /\ \A a \in Accounts : WF_vars(ResultWith(a, "fixed"))
+LiveSpec == Spec /\ \A a \in Accounts : WF_vars(ResultWith(a, "fixed") /\ MailKept)
 
 \* What was kept goes once nothing holds. Time goes on (a stated wait and a reset time each pass), a turn that runs
 \* ends, and the server sends what it kept whenever nothing holds it (Supervisor::tick for a kept wake, the bus's retry
@@ -573,10 +618,10 @@ ResetPasses ==
 
 WaitLiveSpec ==
     /\ Spec
-    /\ WF_vars(WaitPasses)
-    /\ WF_vars(ResetPasses)
-    /\ WF_vars(Error)
-    /\ SF_vars(DeliverWith("fixed") \/ Queue)
+    /\ WF_vars(WaitPasses /\ MailKept)
+    /\ WF_vars(ResetPasses /\ MailKept)
+    /\ WF_vars(Error /\ MailKept)
+    /\ SF_vars((DeliverWith("fixed") \/ Queue) /\ MailKept)
 
 \* ---- Properties ----
 
@@ -596,6 +641,13 @@ HeldOnlyWhileOut == held => credits = "out"
 \* account that the person did not type.
 NothingSentWhileHeld == sent = 0
 
+\* While out, another AI's message neither goes into the turn that checks the account nor opens one, but the one check
+\* a reset time that came allows (MailWith, MailTurnWith; Supervisor::mailWaitsOut).
+MailWaitsOut == mailed = 0
+
+\* That check is used only while out and not held.
+CheckedOnlyWhileOut == checked => credits = "out" /\ ~held
+
 \* The reset time, once the harness gave it, stays with the bubble until the credits are back or the account changes;
 \* a newer one replaces it.
 ResetKept == credits = "out" => reset = given
@@ -609,10 +661,10 @@ AccountNamed == (credits = "out" => outOn = account) /\ (credits = "have" => out
 \* Starting is held only by a limit of the session's own account, while out: never on an account switched to.
 BlockedOnlyByItsAccount == blockedOn \in {"none", account} /\ (blockedOn # "none" => credits = "out")
 
-\* At rest while out, the grey pip under the bubble, which says why (Glenn, 2026-12-10: "I always want to see the grey
-\* pip, even if out of credits."). While a turn runs (`open`), the bubble hides and the blue working strip pulses
-\* (TryingIsBlue).
-GreyWhileOut == ShowsOut /\ ~errored => Look = "grey"
+\* At rest while out, the red pip under the red bubble (Glenn, 2026-12-12: "I expect to see nothing but a blue pip for
+\* a short moment, and the return to red pip."). While a turn runs (`open`), the bubble hides and the blue working
+\* strip pulses (TryingIsBlue): the check, and back to red when it finds the account still out.
+RedWhileOut == ShowsOut => Look = "red"
 TryingIsBlueWith(mode) == open => LookWith(mode) = "pulse" /\ ~ShowsOutWith(mode)
 TryingIsBlue == TryingIsBlueWith("fixed")
 
@@ -685,14 +737,15 @@ HeldDeliversAfterWait == due ~> (~due \/ held \/ pending)
 \* and no model limit, parts the wait never touches and whose own properties the full spec checks.
 WaitInstance == flying = {} /\ ~pending
 
-\* CheckEnds on the instance it had before the stated wait (OutOfCreditsLive.cfg): lookups never touch the wait.
-NoWait == ~waits /\ ~due
+\* CheckEnds on the instance it had before the stated wait and other AIs' messages (OutOfCreditsLive.cfg): lookups
+\* never touch either.
+NoWait == ~waits /\ ~due /\ mailed = 0 /\ ~checked
 
 \* Bounds for TLC: the counters stop where a broken mode has already shown itself.
 \* The hold ends only when its reset time comes, a turn runs, a lookup proves the account has credits, or the account
 \* changes: never by a restart (the credits book).
 HoldOutlivesRestart == [][held /\ ~held' => reset' = "past" \/ open \/ account' # account \/ known'[account] = "have"]_vars
 
-Bounded == bubbles <= 3 /\ said <= 3 /\ sent <= 3 /\ modelOut <= 3
+Bounded == bubbles <= 3 /\ said <= 3 /\ sent <= 3 /\ modelOut <= 3 /\ mailed <= 3
 
 =============================================================================

@@ -363,6 +363,26 @@ void aNexusToolCallFromTheOpenTurnBringsTheCreditsBack() {
     CHECK(w.hub->creditChecks().known("one").verdict != sync::CreditVerdict::Out);
 }
 
+// Another AI's message while the account is out of credits with no reset time (Emma, 2026-12-12): Drivers refuses it
+// with its reason, so it stays in its inbox, and the hub is told the session holds mail (busHeld): at rest, and during
+// the person's check turn. Plant: revert the busHeld/preparePrompt gate in drivers.cpp, and the checks fail.
+void anAIsMessageWaitsWhileOutOfCredits() {
+    OutWorld w;
+    const std::string mail = "Nexus message from bo (id nx-9-00000000000000000000000000000001)\nbo's note";
+    std::string why;
+    CHECK(w.drivers->busHeld(w.id));
+    std::vector<sync::SessionChange> admitted = w.drivers->prepareBus(w.id, mail, why);
+    CHECK(admitted.empty() && why.find("out of credits") != std::string::npos);
+    CHECK(w.open() == 0);
+    w.prompt("are you back?");      // the person's check
+    const std::uint64_t turn = w.open();
+    CHECK(turn != 0);
+    CHECK(w.drivers->busHeld(w.id));
+    why.clear();
+    admitted = w.drivers->prepareBus(w.id, mail, why);
+    CHECK(admitted.empty() && why.find("out of credits") != std::string::npos);
+}
+
 // The credits book (Drivers::accountCreditsAvailable): an account's credits back is written to the book, and a write
 // that fails is said once on stderr, as keepBook says its own; a failure is never silent. The book is read at the
 // start, then its file is made a directory, so the rename over it fails. Plant: drop the else branch that says it, and
@@ -435,6 +455,7 @@ int main() {
     aDriverThatStopsReadingIsTakenAsBroken();
     aDriversNameIsTheSessions();
     aNexusToolCallFromTheOpenTurnBringsTheCreditsBack();
+    anAIsMessageWaitsWhileOutOfCredits();
     aCreditsBookThatCannotBeWrittenIsSaid();
     if (failures != 0) {
         std::fprintf(stderr, "drivers_input_test: %d check(s) failed\n", failures);
@@ -442,6 +463,7 @@ int main() {
     }
     std::printf("drivers_input_test: a driver that stops reading its input is taken as broken past the bound; a "
                 "driver's name line is the session's harness name; a nexus tool call from the open turn brings the "
-                "credits back; a credits book that cannot be written is said\n");
+                "credits back; another AI's message waits while out of credits; a credits book that cannot be written is "
+                "said\n");
     return 0;
 }

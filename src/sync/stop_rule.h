@@ -5,9 +5,9 @@
 //
 // Glenn, 2026-12-09 evening ET: "When I go /stop I want everything to end. No timers. Don't wake up unless I talk to
 // you. Also, I don't want other AIs to wake up that AI on messaging. I want to be able to say -- stop this AI now." /
-// "stay stopped." / "this way AIs aren't wasting tokens and time when there is nothing to do." And 2026-12-10: "I
-// always want to see the grey pip, even if out of credits."; "if an AI is waiting on a process or some job actively,
-// they should stay blue for the duration of that wait."
+// "stay stopped." / "this way AIs aren't wasting tokens and time when there is nothing to do." And 2026-12-10: "if an
+// AI is waiting on a process or some job actively, they should stay blue for the duration of that wait." (Out of
+// credits at rest is red, not grey, since 2026-12-12: sync::withCredits.)
 //
 // An AI is stopped (Hub::stopped) from the person's stop (Command-Escape, /stop, /stop all, its last session tab
 // closed) until the person's own prompt to it. While it is stopped nothing but the person opens a turn of it: its own
