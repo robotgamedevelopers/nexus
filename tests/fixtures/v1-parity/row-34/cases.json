@@ -1,0 +1,145 @@
+{
+  "row": 34,
+  "v1": "main 01058c7a (v1.0.73); behaviour landed in v1.0.22-1.0.25 by #986, #1030, #1031, #1040, #1045, #1052",
+  "note": "Synthetic data only: invented AI name 'rowan', session ids and labels. See README.md for the v1 source line of every case.",
+
+  "keys": [
+    {"id": "K1", "chord": "Command+L", "tab_kind": "ai", "repeat": false,
+     "expect": {"handled": true, "intent": "archived_sessions"}},
+    {"id": "K2", "chord": "Command+L", "tab_kind": "terminal", "repeat": false,
+     "expect": {"handled": false}},
+    {"id": "K3", "chord": "Command+L", "tab_kind": "sprint", "repeat": false,
+     "expect": {"handled": false}},
+    {"id": "K4", "chord": "Command+L", "tab_kind": "ai", "repeat": true,
+     "expect": {"handled": true, "intent": "noop"}},
+    {"id": "K5", "chord": "Alt+L", "tab_kind": "ai", "repeat": false, "mac_mode": true,
+     "expect": {"handled": true, "intent": "archived_sessions"}}
+  ],
+
+  "help_row": {"id": "H1", "shortcut": "Command+L", "intent": "archived_sessions", "title": "Load session",
+               "slash": "/load", "slash_title": "Load session", "group": "Conversation", "first_in_group": true},
+
+  "prompt": [
+    {"id": "P1", "text": "/load", "key": "Enter", "tab_kind": "ai", "primary": false,
+     "expect": {"op": "load", "intent": "archived_sessions", "sent_to_ai": false, "keep_draft": false}},
+    {"id": "P2", "text": "/load", "key": "Command+Enter", "tab_kind": "ai", "primary": false,
+     "expect": {"op": "load", "intent": "archived_sessions", "sent_to_ai": false, "keep_draft": false}},
+    {"id": "P3", "text": "  /load  ", "key": "Enter", "tab_kind": "ai", "primary": false,
+     "expect": {"op": "load", "intent": "archived_sessions", "sent_to_ai": false, "keep_draft": false}},
+    {"id": "P4", "text": "/load please", "key": "Enter", "tab_kind": "ai", "primary": false,
+     "expect": {"op": "notice", "sent_to_ai": false, "keep_draft": true,
+                "text": "/load takes nothing after it: it opens this AI's archived sessions, as Command-L does."}},
+    {"id": "P5", "text": "/load", "key": "Enter", "tab_kind": "ai", "primary": true,
+     "expect": {"op": "notice", "sent_to_ai": false,
+                "text": "The primary conversation is one session: it has no archived sessions."}},
+    {"id": "P6", "text": "/loading", "key": "Enter", "tab_kind": "ai", "primary": false,
+     "expect": {"op": "prompt", "sent_to_ai": true}}
+  ],
+
+  "selector": [
+    {"id": "L1", "note": "two rows, whole list held: first lit, Up and Down wrap",
+     "ui": {"archived": [{"id": "3", "label": "third"}, {"id": "2", "label": "second"}], "archived_end": true},
+     "config": {},
+     "expect": {
+       "items": [{"text": "Load Session"},
+                 {"text": "third", "action": "choose:3", "selected": true},
+                 {"text": "second", "action": "choose:2", "selected": false}],
+       "keys": {"Escape": "picker:close", "ArrowUp": "point:2", "ArrowDown": "point:2", "Enter": "choose:3"}}},
+    {"id": "L2", "note": "list still arriving: no wrap yet, Up stops at the first",
+     "ui": {"archived": [{"id": "3", "label": "third"}, {"id": "2", "label": "second"}], "archived_end": false},
+     "config": {},
+     "expect": {
+       "items": [{"text": "Load Session"},
+                 {"text": "third", "action": "choose:3", "selected": true},
+                 {"text": "second", "action": "choose:2", "selected": false}],
+       "keys": {"Escape": "picker:close", "ArrowUp": "point:3", "ArrowDown": "point:2", "Enter": "choose:3"}}},
+    {"id": "L3", "note": "second lit, whole list: Down wraps to the first",
+     "ui": {"archived": [{"id": "3", "label": "third"}, {"id": "2", "label": "second"}], "archived_end": true, "choice_value": "2"},
+     "config": {},
+     "expect": {
+       "items": [{"text": "Load Session"},
+                 {"text": "third", "action": "choose:3", "selected": false},
+                 {"text": "second", "action": "choose:2", "selected": true}],
+       "keys": {"Escape": "picker:close", "ArrowUp": "point:3", "ArrowDown": "point:3", "Enter": "choose:2"}}},
+    {"id": "L4", "note": "second lit, list still arriving: Down stops at the last row held",
+     "ui": {"archived": [{"id": "3", "label": "third"}, {"id": "2", "label": "second"}], "archived_end": false, "choice_value": "2"},
+     "config": {},
+     "expect": {
+       "items": [{"text": "Load Session"},
+                 {"text": "third", "action": "choose:3", "selected": false},
+                 {"text": "second", "action": "choose:2", "selected": true}],
+       "keys": {"Escape": "picker:close", "ArrowUp": "point:3", "ArrowDown": "point:2", "Enter": "choose:2"}}},
+    {"id": "L5", "note": "known empty: the one empty line",
+     "ui": {"archived": [], "archived_end": true},
+     "config": {},
+     "expect": {"items": [{"text": "Load Session"}, {"text": "No archived sessions"}],
+                "keys": {"Escape": "picker:close"}}},
+    {"id": "L6", "note": "server could not answer: the heading alone, no why, no empty line",
+     "ui": {"archived": [], "archived_end": true, "archived_failed": true},
+     "config": {},
+     "expect": {"items": [{"text": "Load Session"}], "keys": {"Escape": "picker:close"}}},
+    {"id": "L7", "note": "first page not here yet: the heading alone",
+     "ui": {"archived": [], "archived_end": false},
+     "config": {},
+     "expect": {"items": [{"text": "Load Session"}], "keys": {"Escape": "picker:close"}}},
+    {"id": "L8", "note": "a lit id no longer listed: the first is lit",
+     "ui": {"archived": [{"id": "7", "label": "Fix the CI"}, {"id": "5", "label": "Release notes"}], "archived_end": true, "choice_value": "9"},
+     "config": {},
+     "expect": {
+       "items": [{"text": "Load Session"},
+                 {"text": "Fix the CI", "action": "choose:7", "selected": true},
+                 {"text": "Release notes", "action": "choose:5", "selected": false}],
+       "keys": {"Escape": "picker:close", "ArrowUp": "point:5", "ArrowDown": "point:5", "Enter": "choose:7"}}},
+    {"id": "L9", "note": "ui_flags.selector_wrap false: no wrap even with the whole list",
+     "ui": {"archived": [{"id": "3", "label": "third"}, {"id": "2", "label": "second"}], "archived_end": true},
+     "config": {"ui_flags": {"selector_wrap": false}},
+     "expect": {
+       "items": [{"text": "Load Session"},
+                 {"text": "third", "action": "choose:3", "selected": true},
+                 {"text": "second", "action": "choose:2", "selected": false}],
+       "keys": {"Escape": "picker:close", "ArrowUp": "point:3", "ArrowDown": "point:2", "Enter": "choose:3"}}},
+    {"id": "L10", "note": "a fork rewords the heading and the empty line (ui_text)",
+     "ui": {"archived": [], "archived_end": true},
+     "config": {"ui_text": {"load_title": "Bring back", "load_empty": "Nothing archived"}},
+     "expect": {"items": [{"text": "Bring back"}, {"text": "Nothing archived"}], "keys": {"Escape": "picker:close"}}}
+  ],
+  "selector_never_binds": ["Command+M", "Command+E", "Command+L"],
+
+  "modal": [
+    {"id": "A1", "modal": "archive_session", "fields": {"session": "Fix the CI"}, "config": {},
+     "expect": {"ok": true, "title": "Archive Fix the CI?", "lines": [], "buttons": [],
+                "action": "archive_session", "accept_cue": "select", "open_cue": true, "cancel_cue": true,
+                "own_cue": false, "title_align": "center"}},
+    {"id": "A2", "modal": "archive_session", "fields": {"session": ""}, "config": {},
+     "expect": {"ok": true, "title": "Archive new session?"}},
+    {"id": "A3", "modal": "archive_session", "fields": {"session": "Fix the CI"},
+     "config": {"modals": {"archive_session": {"buttons": [{"label": "Yes", "role": "yes"}]}}},
+     "expect": {"ok": false,
+                "error": "a modal has no buttons: Enter answers it and Escape backs out; take \"buttons\" out"}}
+  ],
+  "modal_keys": [
+    {"id": "M1", "modal": "archive_session", "input": "Enter", "expect": {"answer": "yes", "cue": "select"}},
+    {"id": "M2", "modal": "archive_session", "input": "Escape", "expect": {"answer": "no", "cue": "cancel"}},
+    {"id": "M3", "modal": "archive_session", "input": "press_outside", "expect": {"answer": "no", "cue": "cancel"}},
+    {"id": "M4", "modal": "archive_session", "input": "press_on_card", "expect": {"answer": "none", "cue": ""}},
+    {"id": "M5", "modal": "archive_session", "input": "Y", "expect": {"answer": "none", "cue": ""}},
+    {"id": "M6", "modal": "archive_session", "input": "N", "expect": {"answer": "none", "cue": ""}},
+    {"id": "M7", "modal": "archive_session", "input": "Shift+Enter", "expect": {"answer": "none", "cue": ""}}
+  ],
+  "sounds": {
+    "select": {"duration_ms": 42, "from_hz": 710, "gain": 0.07, "to_hz": 510},
+    "tab": "select"
+  },
+
+  "load_session": [
+    {"id": "B1", "note": "archive then load: the same id is live again, not a new session",
+     "sessions": ["first", "second", "fourth"], "archive": "second", "load": "second",
+     "expect": {"ok": true, "archived": false, "live_ids_by_creation": ["first", "second", "fourth"], "new_session": false}},
+    {"id": "B2", "note": "load of a session already open is refused by the server and changes nothing (the window never sends one)",
+     "sessions": ["first", "fourth"], "archive": null, "load": "fourth",
+     "expect": {"ok": false, "why": "session {id} is open already", "archived": false, "live_ids_by_creation": ["first", "fourth"]}},
+    {"id": "B3", "note": "load of an id the server never had is refused",
+     "sessions": ["first"], "archive": null, "load": "unknown",
+     "expect": {"ok": false, "why": "no archived session {id}"}}
+  ]
+}
