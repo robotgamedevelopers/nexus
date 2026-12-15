@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <string>
 #include <vector>
 #if defined(_WIN32)
@@ -333,10 +334,162 @@ void test_l3a_window_prompt_failure_and_no_replay() {
     CHECK(wst_disp != nullptr && wst_disp->has_terminal_error && wst_disp->error_code == "dispatch_failed");
 }
 
+void test_lost_acks_with_queued_prompts_driver_error_and_roster_change() {
+    const ScopedUniqueTempDir dir("nexus_desktop_ack_replay");
+    std::filesystem::create_directories(dir.path / "nexus-config");
+    std::ofstream(dir.path / "nexus-config/accounts.json")
+        << R"({"version":3,"owner":"fixture","accounts":[{"name":"test-account","provider":"claude","billing":"subscription"}]})";
+    std::ofstream(dir.path / "nexus-config/ais.json")
+        << R"({"version":2,"ais":[{"name":"alpha","accounts":["test-account"],"admin":true}]})";
+    drivers::MockProcessHost host;
+    bus::ManualClock clock(1000u);
+    engine::EngineConfig cfg;
+    cfg.state_dir = dir.path.string();
+    cfg.clock_override = &clock;
+    cfg.driver_process_host_override = &host;
+    cfg.local_roster_window = true;
+    sync::MemoryChannelPair link;
+    engine::UnifiedServerEngine server(cfg);
+    const auto opened = server.open();
+    CHECK(opened.ok());
+    if (!opened.ok()) return;
+
+    const auto primary = server.store().get("roster", "primary:alpha");
+    CHECK(primary.has_value());
+    if (!primary) return;
+    const std::string sid(primary->value.begin(), primary->value.end());
+    const auto session = std::stoull(sid);
+    drivers::SessionConfig driver;
+    driver.session_id = sid;
+    driver.ai_name = "alpha";
+    driver.account = "test-account";
+    driver.harness = drivers::Harness::Mock;
+    driver.binary = "/bin/mock";
+    driver.project_dir = dir.path.string();
+    CHECK(server.drivers().create_or_update_session(driver).is_ok());
+
+    CHECK(server.start_sync_channel(link.server_side()).ok());
+    engine::UnifiedWindowEngine window(cfg);
+    CHECK(window.open(&link.window_side()).ok());
+    auto* replica = window.window_sync();
+    CHECK(replica != nullptr);
+    if (!replica) return;
+    const auto pump = [&] {
+        for (int i = 0; i < 8; ++i) {
+            CHECK(replica->tick().is_ok());
+            CHECK(server.server_sync()->tick().is_ok());
+        }
+    };
+    const auto render = [&] {
+        std::vector<std::uint8_t> rgba;
+        CHECK(window.render_surface_rgba("", "", "{}", 1u, 640u, 480u, rgba).ok());
+    };
+    const auto& shell = window.shell();
+    const auto history = [&] {
+        std::vector<std::string> texts;
+        if (const auto* tx = shell.find_transcript_for_session(session)) {
+            for (const auto& row : tx->committed_entries()) texts.push_back(row.text);
+        }
+        return texts;
+    };
+    const auto committed_turn = [&] {
+        const auto* status = shell.session_status_for(session);
+        return status == nullptr ? 0u : status->open_turn_id;
+    };
+    pump();
+    render();
+    CHECK(replica->ready());
+    const auto tab = shell.tab_strip().roster_tab_id("alpha");
+    CHECK(tab != 0u && window.shell().select_tab(tab, 0.0).is_ok());
+
+    std::uint64_t first = 0, second = 0, third = 0, created = 0;
+    CHECK(window.submit_session_prompt(sid, "first turn", &first).is_ok());
+    pump();
+    (void)server.tick_bus();
+    pump();
+    render();
+    const auto initial = replica->take_command_result(first);
+    CHECK(initial && initial->accepted);
+    const auto first_turn = committed_turn();
+    CHECK(first_turn != 0u);
+    CHECK(history() == std::vector<std::string>{"first turn"});
+
+    // Accept all three commands while the first turn is still open, then drop
+    // their acknowledgments. The roster addition and driver queue proceed offline.
+    CHECK(window.submit_session_prompt(sid, "queued", &second).is_ok());
+    CHECK(window.submit_session_prompt(sid, "queued", &third).is_ok());
+    CHECK(window.create_session_for_ai("alpha", &created).is_ok());
+    CHECK(server.server_sync()->tick().is_ok());
+    link.drop_channel_queues(sync::kChannelCmd);
+    (void)server.tick_bus();
+    CHECK(replica->pending_command_count() == 3u);
+    CHECK(server.store().list(sync::kKindPromptOutbox).empty());
+
+    std::vector<std::string> queued;
+    const auto queue = server.store().get(sync::kKindSessionPromptQueue, sid);
+    CHECK(queue && sync::decode_session_prompt_queue(queue->value, queued));
+    CHECK((queued == std::vector<std::string>{"queued", "queued"}));
+
+    drivers::proto::Error failure;
+    failure.turn = first_turn;
+    failure.code = drivers::proto::ErrorCode::Harness;
+    failure.cause = "Synthetic turn failure";
+    host.enqueue_stdout_all(drivers::proto::encode_driver_message(failure));
+    (void)server.tick_bus();
+
+    // Force a fresh snapshot alongside command replay. The identical accepted
+    // texts are separate requests, and neither may be delivered a third time.
+    const auto snapshots = replica->snapshots_applied();
+    replica->on_link_reconnected();
+    CHECK(replica->send_hello(true).is_ok());
+    pump();
+    render();
+    CHECK(replica->snapshots_applied() > snapshots);
+    CHECK(replica->pending_command_count() == 0u);
+    for (const auto seq : {second, third, created}) {
+        const auto result = replica->take_command_result(seq);
+        CHECK(result && result->accepted);
+    }
+    CHECK(server.server_sync()->deduped_cmds() == 3u);
+
+    const auto* members = shell.tab_sessions(tab);
+    CHECK(members && members->size() == 2u);
+    CHECK(shell.tab_strip().active_tab_id() == tab);
+    CHECK(shell.tab_strip().active_tab() && shell.tab_strip().active_tab()->session_id == session);
+    CHECK(replica->list("roster", "created:").size() == 1u);
+    CHECK((history() == std::vector<std::string>{"first turn", "Synthetic turn failure", "queued"}));
+    CHECK(shell.prompt_history_position(session) == 3u);
+    const auto second_turn = committed_turn();
+    CHECK(second_turn > first_turn);
+
+    // A late completion for the failed turn must not complete its successor.
+    drivers::proto::Done done;
+    done.turn = first_turn;
+    host.enqueue_stdout_all(drivers::proto::encode_driver_message(done));
+    (void)server.tick_bus();
+    pump();
+    render();
+    CHECK(committed_turn() == second_turn);
+    for (int i = 0; i < 2; ++i) {
+        done.turn = committed_turn();
+        CHECK(done.turn == second_turn + static_cast<std::uint64_t>(i));
+        host.enqueue_stdout_all(drivers::proto::encode_driver_message(done));
+        (void)server.tick_bus();
+        pump();
+        render();
+    }
+    CHECK(committed_turn() == 0u);
+    CHECK((history() == std::vector<std::string>{"first turn", "Synthetic turn failure", "queued", "queued"}));
+    CHECK(shell.prompt_history_position(session) == 3u);
+    CHECK(!replica->get(sync::kKindSessionPromptQueue, sid));
+    CHECK(replica->take_command_results().empty());
+}
+
 }  // namespace
 
 int main() {
     test_l3a_window_prompt_failure_and_no_replay();
+    test_lost_acks_with_queued_prompts_driver_error_and_roster_change();
     if (g_failed != 0) {
         std::fprintf(stderr, "app_engine_window_sync_l3a_test: %d/%d FAILED\n", g_failed, g_checks);
         return 1;
