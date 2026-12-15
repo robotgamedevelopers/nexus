@@ -8,7 +8,7 @@ import unittest
 from types import SimpleNamespace
 from unittest import mock
 
-from nexus_rpc import nova_tool
+from nexus_rpc import nova_tool, served
 from nexus_rpc.backends import served_methods
 from nexus_rpc.project_tools import progress_to
 
@@ -131,7 +131,7 @@ class NovaTools(unittest.IsolatedAsyncioTestCase):
         async def progress(line):
             seen.append(line)
         with mock.patch.object(nova_tool.asyncio, "create_subprocess_exec", mock.AsyncMock(return_value=Proc())) as spawn:
-            code, text = await nova_tool._run([HELPER, "mcp-call", "fleet"], b"{}", progress)
+            code, text = await nova_tool._run([HELPER, "mcp-call", "fleet"], b"{}", progress, served.lever("nexus_fleet")[0])
         self.assertEqual(spawn.call_args.args, (HELPER, "mcp-call", "fleet"))
         self.assertEqual(code, 1)
         self.assertEqual(len(seen), 5000)
@@ -156,7 +156,8 @@ class NovaTools(unittest.IsolatedAsyncioTestCase):
         for name in ("project_shell", "nexus_github", "nexus_ssh", "nexus_sprint", "nexus_registry", "nexus_reserve"):
             self.assertIn(name, served)
         listed = listed_tools(shell=True, broker={"ai": "johnny"}, sprint=turn.sprint, vault=turn.vault,
-                              reserve=turn.reserve, nova=HELPER, sandbox=WALL, query_bus=True, native_send=True)
+                              reserve=turn.reserve, nova=HELPER, sandbox=WALL, query_bus=True, native_send=True,
+                              child_batch=True)  # #2044: a Grok turn is listed nexus_child_batch (driver.py)
         self.assertEqual(served, {tool["name"] for tool in listed})
 
 

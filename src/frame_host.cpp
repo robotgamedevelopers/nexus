@@ -1431,11 +1431,11 @@ bool FrameHost::activateSignIn() {
     }
     if (offer && !offer->opener.empty()) {
         if (offer->opener != signIn.opener.token()) {
-            signInFeedback_.outcome(selectedSession(), "This sign-in is open in another nexus window.");
+            signInFeedback_.outcome(selectedSession(), view->windowApp.surface.words.sign_in_other_window);
             return true;
         }
         if (!signIn.ownsActiveSession(choice->name)) {
-            signInFeedback_.outcome(session, "Continue this sign-in in the tab that started it.");
+            signInFeedback_.outcome(session, view->windowApp.surface.words.sign_in_other_tab);
             return true;
         }
         signIn.choose(choice->name);
@@ -1637,7 +1637,7 @@ void FrameHost::startSessionLogin(sync::SessionId session, const std::string& ac
     }
     const auto* offer = offerFor(account);
     if (offer && !offer->opener.empty() && offer->opener != signIn.opener.token()) {
-        signInFeedback_.outcome(session, "This sign-in is open in another nexus window.");
+        signInFeedback_.outcome(session, view->windowApp.surface.words.sign_in_other_window);
         return;
     }
     if (pendingClaims_.contains(account)) {
@@ -2456,6 +2456,7 @@ void FrameHost::pollBackground() {
 
 FrameHost::LoginTrace FrameHost::loginTrace(sync::SessionId session) const {
     LoginTrace t;
+    if (pickedLogin_ && pickedLogin_->session == session) t.picked = pickedLogin_->target;
     if (const auto it = pendingLogins_.find(session); it != pendingLogins_.end()) {
         t.account = it->second.account;
         t.from = it->second.switchFrom.value_or("-");
@@ -2809,9 +2810,6 @@ bool resetsIdle(const PrAppEvent& e) {
 
 namespace {
 
-// How far a press may move and still be a tap, logical px: further, it is a drag or a scroll.
-constexpr float kTapSlop = 10;
-
 bool inside(PrLayoutTree* tree, PrLayoutNode node, PrVec2 p) {
     if (node == kPrLayoutNodeNone || !prLayoutNodeIsValid(tree, node)) return false;
     const PrRect r = prLayoutRectToPx(prLayoutNodeBounds(tree, node, PrLayoutCoordinates_Viewport));
@@ -2834,7 +2832,8 @@ void FrameHost::watchTap(const PrAppEvent& e) {
     case PrAppEventKind_PointerMove:
         if (tapping_) {
             const float dx = e.pointer.position.x - tapDown_.x, dy = e.pointer.position.y - tapDown_.y;
-            if (dx * dx + dy * dy > kTapSlop * kTapSlop) tapping_ = false;
+            const double slop = view->windowApp.surface.scroll.touch_slop;
+            if (dx * dx + dy * dy > slop * slop) tapping_ = false;
         }
         break;
     case PrAppEventKind_PointerCancel:
@@ -3125,13 +3124,13 @@ bool FrameHost::route(const PrAppEvent& e) {
             // A finger's tap outside the card does what Escape does (dismissModal), so that a picker is never a trap
             // on a screen with no keyboard (t-ios-modal-touch-exit). A press that moved past the slop, a pan the
             // system took, and a mouse's click close nothing.
-            constexpr float kTapSlop = 10;
+            const double slop = view->windowApp.surface.scroll.touch_slop;
             if (e.pointer.type == PrAppPointerType_Touch) {
                 if (e.kind == PrAppEventKind_PointerDown) {
                     outsideTap_ = away ? std::optional<PrVec2>(e.pointer.position) : std::nullopt;
                 } else if (e.kind == PrAppEventKind_PointerMove) {
                     if (outsideTap_ && std::hypot(e.pointer.position.x - outsideTap_->x,
-                                                  e.pointer.position.y - outsideTap_->y) > kTapSlop)
+                                                  e.pointer.position.y - outsideTap_->y) > slop)
                         outsideTap_.reset();
                 } else if (e.kind == PrAppEventKind_PointerUp) {
                     if (std::exchange(outsideTap_, std::nullopt) && away) dismissModal(*view, ui);
@@ -3201,7 +3200,7 @@ bool FrameHost::route(const PrAppEvent& e) {
                 return true;
             };
         const bool output = view->selection.event(e, view->transcript, copy, view->openLink,
-            view->windowApp.surface.flags.mac_mode);
+            view->windowApp.surface.flags.mac_mode, view->windowApp.surface.scroll.link_slop);
         // A double-clicked paragraph goes to the end of the draft as a quote, the caret on the line under it and the
         // prompt focused, ready for the reply; nothing is sent, and the transcript stays where it is (Glenn,
         // 2026-11-29; AGENTS.md, AI tabs).

@@ -56,9 +56,17 @@ code. The macOS window uses the system's `/usr/bin/ssh` and the person's own ssh
   app's container), or `--server user@host` at launch. The user is part of it: the device has no ssh config to take one
   from. On a tailnet, the host is the server's tailnet name, reached through the Tailscale app. The sshd is on port 22
   unless `--ssh-port N` at launch names another (a test's own sshd, say).
-- **The device's key.** The app makes an ECDSA P-256 key on first use and keeps it in its client home (`ssh-key`, 0600);
-  it never leaves the device. Its public line is in the app's Documents (`nexus-ssh-key.pub`, shown by the Files app and
-  a Mac's Finder), and in the window's message when the server does not take it.
+- **The device's key.** The app makes an ECDSA P-256 key on first use and keeps it in the Keychain, this device only
+  (`kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`, never synchronizable: `src/link/keychain_store.h`), so it is in
+  no iCloud Keychain and no backup another device can restore; it never leaves the device. AfterFirstUnlock, not
+  WhenUnlocked, because the link dials again by itself and may do so while the device is locked; the key file it
+  replaces had the same protection class. A key an older build kept in the client home (`ssh-key`, 0600) is moved
+  into the Keychain at the next connection, the same key, so no server has to take a new line: read, added, read back
+  and matched by its public line, and only then the file removed; a move cut short leaves the file until the
+  Keychain's copy matched (`src/link/device_key_store.h`, `models/DeviceKeyMigration.tla`). A Keychain that cannot be
+  read is an error in the link's line, never a reason to make a new key. Its public line is in the app's Documents
+  (`nexus-ssh-key.pub`, shown by the Files app and a Mac's Finder), and in the window's message when the server does not
+  take it.
 - **On the server's machine** the line goes into `~/.ssh/authorized_keys` behind `tools/nexus-ios-gate`, installed in
   `~/.local/bin`, so that the key runs `nexus-server new` and `nexus-server history-page` and nothing else:
 
