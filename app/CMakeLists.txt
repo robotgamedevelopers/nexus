@@ -364,10 +364,6 @@ if(NEXUS_UNIFIED_ENGINE)
                  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_jobs_persist_test)
         set_tests_properties(app_engine_jobs_persist_test PROPERTIES LABELS unit TIMEOUT 60)
 
-        # v1 parity, card own: nexus_own and the ended-work notice against v1's behaviour as data.
-        add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../tests/behaviour/v1-parity/own
-                         ${CMAKE_CURRENT_BINARY_DIR}/v1-parity-own)
-
         add_executable(app_engine_jobs_walk tests/engine_jobs_walk.cpp)
         target_link_libraries(app_engine_jobs_walk PRIVATE nexus_app_engine)
         target_include_directories(app_engine_jobs_walk PRIVATE
@@ -424,6 +420,11 @@ endif()
 if(NEXUS_APP_TESTS)
     enable_testing()
     add_subdirectory(tests)
+    if(TARGET nexus_app_engine)
+        # v1 parity, card own: nexus_own and the ended-work notice against v1's behaviour as data.
+        add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../tests/behaviour/v1-parity/own
+                         ${CMAKE_CURRENT_BINARY_DIR}/v1-parity-own)
+    endif()
 endif()
 if(NEXUS_APP_MODELS)
     enable_testing()
