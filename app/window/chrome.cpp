@@ -52,19 +52,19 @@ float estimate_tab_width(const TabState& t, const ChromeConfig& cfg, FormFactor 
 }  // namespace
 
 Status TabStrip::validate_config(const ChromeConfig& cfg) const {
-    if (cfg.tab_style.height < 12.0f || cfg.tab_style.height > 256.0f) {
+    if (!std::isfinite(cfg.tab_style.height) || cfg.tab_style.height < 12.0f || cfg.tab_style.height > 256.0f) {
         return Status::refused("tab_style.height out of range [12, 256]");
     }
-    if (cfg.tab_style.tab_height < 10.0f || cfg.tab_style.tab_height > 256.0f) {
+    if (!std::isfinite(cfg.tab_style.tab_height) || cfg.tab_style.tab_height < 10.0f || cfg.tab_style.tab_height > 256.0f) {
         return Status::refused("tab_style.tab_height out of range [10, 256]");
     }
-    if (cfg.tab_style.selected_radius < 0.0f || cfg.tab_style.selected_radius > 64.0f) {
+    if (!std::isfinite(cfg.tab_style.selected_radius) || cfg.tab_style.selected_radius < 0.0f || cfg.tab_style.selected_radius > 64.0f) {
         return Status::refused("tab_style.selected_radius out of range [0, 64]");
     }
-    if (cfg.tablet_edge < 0.0f || cfg.tablet_edge > 200.0f) {
+    if (!std::isfinite(cfg.tablet_edge) || cfg.tablet_edge < 0.0f || cfg.tablet_edge > 200.0f) {
         return Status::refused("ui_style.tablet_edge out of range [0, 200]");
     }
-    if (cfg.scanner_share_percent < 1.0f || cfg.scanner_share_percent > 100.0f) {
+    if (!std::isfinite(cfg.scanner_share_percent) || cfg.scanner_share_percent < 1.0f || cfg.scanner_share_percent > 100.0f) {
         return Status::refused("ui_style.scanner_share_percent out of range [1, 100]");
     }
     return Status::ok();

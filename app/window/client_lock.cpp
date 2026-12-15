@@ -1,6 +1,7 @@
 #include "client_lock.h"
 
 #include <algorithm>
+#include <cmath>
 #include <utility>
 
 namespace nexus::app::window {
@@ -157,7 +158,9 @@ std::unique_ptr<LockAuthenticator> make_platform_authenticator(PlatformAuthKind 
 
 ClientLock::ClientLock(double idle_seconds, bool lock_enabled)
     : lock_enabled_(lock_enabled),
-      idle_seconds_(idle_seconds < 1.0 ? 1.0 : idle_seconds),
+      idle_seconds_((!std::isfinite(idle_seconds) || idle_seconds < 1.0)
+                        ? 1.0
+                        : (idle_seconds > 86400.0 ? 86400.0 : idle_seconds)),
       state_(lock_enabled ? LockState::Locked : LockState::Unlocked),
       reason_(lock_enabled ? LockReason::Launch : LockReason::None) {}
 
@@ -180,7 +183,7 @@ bool ClientLock::answer(std::uint64_t attempt, LockAnswer ans, double now_sec, s
     if (ans == LockAnswer::Granted) {
         state_ = LockState::Unlocked;
         reason_ = LockReason::None;
-        last_input_sec_ = now_sec;
+        last_input_sec_ = std::isfinite(now_sec) ? now_sec : 0.0;
         record_audit("authenticator", "lock_unlock", true, "attempt=" + std::to_string(attempt));
         return true;
     }
@@ -198,7 +201,7 @@ void ClientLock::relock(LockReason why) {
 }
 
 void ClientLock::tick(double now_sec) {
-    if (!lock_enabled_ || state_ != LockState::Unlocked) return;
+    if (!lock_enabled_ || state_ != LockState::Unlocked || !std::isfinite(now_sec)) return;
     if (now_sec - last_input_sec_ >= idle_seconds_) {
         lock_internal(LockReason::Idle);
         record_audit("timer", "lock_idle_relock", true, "idle");
@@ -206,6 +209,7 @@ void ClientLock::tick(double now_sec) {
 }
 
 bool ClientLock::input(double now_sec) {
+    if (!std::isfinite(now_sec)) return false;
     tick(now_sec);
     if (state_ != LockState::Unlocked) return false;
     last_input_sec_ = now_sec;
@@ -213,12 +217,12 @@ bool ClientLock::input(double now_sec) {
 }
 
 double ClientLock::idle_for(double now_sec) const noexcept {
-    if (state_ != LockState::Unlocked) return 0.0;
+    if (state_ != LockState::Unlocked || !std::isfinite(now_sec)) return 0.0;
     return std::max(0.0, now_sec - last_input_sec_);
 }
 
 Status ClientLock::set_idle_seconds_from_engine(double seconds) {
-    if (seconds < 1.0 || seconds > 86400.0) {
+    if (!std::isfinite(seconds) || seconds < 1.0 || seconds > 86400.0) {
         return Status::refused("idle_seconds must be within [1, 86400]");
     }
     idle_seconds_ = seconds;

@@ -1,6 +1,7 @@
 #include "terminal_audio.h"
 
 #include <algorithm>
+#include <iterator>
 #include <cctype>
 #include <cmath>
 #include <utility>
@@ -10,21 +11,24 @@ namespace nexus::app::window {
 // ---- ScrollPhysics ----
 
 void ScrollPhysics::set_bounds(float viewport_h, float content_h) noexcept {
-    viewport_h_ = std::max(1.0f, viewport_h);
-    content_h_ = std::max(0.0f, content_h);
+    if (std::isfinite(viewport_h)) viewport_h_ = std::max(1.0f, viewport_h);
+    if (std::isfinite(content_h)) content_h_ = std::max(0.0f, content_h);
     offset_ = std::clamp(offset_, 0.0f, max_offset());
 }
 
 void ScrollPhysics::set_offset(float y) noexcept {
+    if (!std::isfinite(y)) return;
     offset_ = std::clamp(y, 0.0f, max_offset());
     velocity_ = 0.0f;
 }
 
 void ScrollPhysics::scroll_by(float delta_pt) noexcept {
+    if (!std::isfinite(delta_pt)) return;
     offset_ = std::clamp(offset_ + delta_pt, 0.0f, max_offset());
 }
 
 void ScrollPhysics::fling(float velocity_pt_per_sec) noexcept {
+    if (!std::isfinite(velocity_pt_per_sec)) return;
     velocity_ = std::clamp(velocity_pt_per_sec, -16000.0f, 16000.0f);
     allow_overshoot_ = true;
 }
@@ -38,7 +42,7 @@ bool ScrollPhysics::moving() const noexcept {
 }
 
 void ScrollPhysics::tick(double dt_sec, bool reduce_motion) noexcept {
-    if (dt_sec <= 0.0) return;
+    if (!std::isfinite(dt_sec) || dt_sec <= 0.0) return;
     const float max_y = max_offset();
     if (reduce_motion) {
         offset_ = std::clamp(offset_, 0.0f, max_y);
@@ -70,15 +74,24 @@ void ScrollPhysics::tick(double dt_sec, bool reduce_motion) noexcept {
 
 // ---- TerminalTabView ----
 
+namespace {
+constexpr std::size_t kMaxTerminalCols = 1024u;
+constexpr std::size_t kMaxTerminalRows = 1024u;
+constexpr std::uint32_t kMinAudioSampleRate = 8000u;
+constexpr std::uint32_t kMaxAudioSampleRate = 384000u;
+}  // namespace
+
 TerminalTabView::TerminalTabView(std::uint64_t held_id, std::size_t cols, std::size_t rows)
-    : held_id_(held_id), cols_(std::max<std::size_t>(1, cols)), rows_(std::max<std::size_t>(1, rows)) {
+    : held_id_(held_id),
+      cols_(std::clamp<std::size_t>(cols, 1u, kMaxTerminalCols)),
+      rows_(std::clamp<std::size_t>(rows, 1u, kMaxTerminalRows)) {
     grid_.assign(rows_, std::vector<TerminalCell>(cols_, blank_cell_));
     sync_scroll_bounds();
 }
 
 void TerminalTabView::resize(std::size_t cols, std::size_t rows) {
-    cols_ = std::max<std::size_t>(1, cols);
-    rows_ = std::max<std::size_t>(1, rows);
+    cols_ = std::clamp<std::size_t>(cols, 1u, kMaxTerminalCols);
+    rows_ = std::clamp<std::size_t>(rows, 1u, kMaxTerminalRows);
     std::vector<std::vector<TerminalCell>> next(rows_, std::vector<TerminalCell>(cols_, blank_cell_));
     for (std::size_t r = 0; r < std::min(rows_, grid_.size()); ++r) {
         for (std::size_t c = 0; c < std::min(cols_, grid_[r].size()); ++c) {
@@ -125,8 +138,8 @@ TerminalHandoverState TerminalTabView::export_handover(std::uint64_t tab_id) con
 
 void TerminalTabView::restore_handover(const TerminalHandoverState& st) {
     held_id_ = st.held_id;
-    cols_ = std::max<std::size_t>(1, st.cols);
-    rows_ = std::max<std::size_t>(1, st.rows);
+    cols_ = std::clamp<std::size_t>(st.cols, 1u, kMaxTerminalCols);
+    rows_ = std::clamp<std::size_t>(st.rows, 1u, kMaxTerminalRows);
     scrollback_.clear();
     scrollback_.reserve(std::min<std::size_t>(st.scrollback.size(), kMaxScrollback));
     for (const auto& src_row : st.scrollback) {
@@ -202,8 +215,16 @@ void TerminalTabView::handle_csi(char final_ch, const std::string& params) {
     auto parse_int = [](const std::string& s, int def_val) {
         if (s.empty()) return def_val;
         int val = 0;
+        constexpr int kMaxParam = 1000000;
         for (char c : s) {
-            if (c >= '0' && c <= '9') val = val * 10 + (c - '0');
+            if (c >= '0' && c <= '9') {
+                const int d = c - '0';
+                if (val > (kMaxParam - d) / 10) {
+                    val = kMaxParam;
+                } else {
+                    val = val * 10 + d;
+                }
+            }
         }
         return val;
     };
@@ -292,6 +313,7 @@ void TerminalTabView::feed_output(std::string_view bytes) {
 std::size_t TerminalTabView::total_lines() const noexcept { return scrollback_.size() + grid_.size(); }
 
 std::string TerminalTabView::line_text(std::size_t line_idx) const {
+    if (line_idx >= total_lines()) return {};
     const auto& row = (line_idx < scrollback_.size()) ? scrollback_[line_idx] : grid_[line_idx - scrollback_.size()];
     std::string out;
     out.reserve(row.size());
@@ -358,9 +380,13 @@ void TerminalTabView::sync_scroll_bounds() noexcept {
 
 PackedCue pack_cue(const CueSpec& spec) noexcept {
     PackedCue out{};
-    if (spec.gain <= 0.0f || spec.duration_ms <= 0.0f) return out;
+    if (!std::isfinite(spec.gain) || !std::isfinite(spec.duration_ms) ||
+        spec.gain <= 0.0f || spec.duration_ms <= 0.0f) {
+        return out;
+    }
     auto clamp_u64 = [](double val, std::uint64_t hi) {
-        if (val <= 0.0) return std::uint64_t{0};
+        if (!std::isfinite(val) || val <= 0.0) return std::uint64_t{0};
+        if (val >= static_cast<double>(hi)) return hi;
         const auto r = static_cast<std::uint64_t>(std::llround(val));
         return std::min(hi, r);
     };
@@ -388,7 +414,7 @@ CueSpec unpack_cue(PackedCue packed) noexcept {
 
 SynthesizedCue synthesize_cue(const CueSpec& spec, std::uint32_t sample_rate) {
     SynthesizedCue out;
-    out.sample_rate = std::max<std::uint32_t>(8000, sample_rate);
+    out.sample_rate = std::clamp<std::uint32_t>(sample_rate, kMinAudioSampleRate, kMaxAudioSampleRate);
     const PackedCue p = pack_cue(spec);
     if (p.word == 0) return out;
     const CueSpec u = unpack_cue(p);
@@ -445,7 +471,9 @@ CueSpec default_cue_for(CueSlot slot) noexcept {
 }
 
 void UiAudioEngine::set_slot(CueSlot slot, CueSpec spec) {
-    slot_specs_[static_cast<std::size_t>(slot)] = spec;
+    const std::size_t idx = static_cast<std::size_t>(slot);
+    if (idx >= std::size(slot_specs_)) return;
+    slot_specs_[idx] = spec;
 }
 
 bool UiAudioEngine::play(CueSlot slot, bool draws_content, double now_sec, std::uint32_t sample_rate) {
@@ -454,14 +482,21 @@ bool UiAudioEngine::play(CueSlot slot, bool draws_content, double now_sec, std::
         ++suppressed_count_;
         return false;
     }
-    CueSpec spec = slot_specs_[static_cast<std::size_t>(slot)];
-    if (spec.gain <= 0.0f || spec.duration_ms <= 0.0f) return false;
+    const std::size_t idx = static_cast<std::size_t>(slot);
+    if (idx >= std::size(slot_specs_)) return false;
+    CueSpec spec = slot_specs_[idx];
+    if (!std::isfinite(spec.gain) || !std::isfinite(spec.duration_ms) ||
+        spec.gain <= 0.0f || spec.duration_ms <= 0.0f) {
+        return false;
+    }
     // Gentle ducking on rapid bursts (< 60 ms since previous cue) + 5 ms tail crossfade.
-    if (now_sec - last_play_sec_ < 0.060) {
+    if (std::isfinite(now_sec) && now_sec - last_play_sec_ < 0.060) {
         spec.gain *= 0.65f;
     }
     SynthesizedCue pcm = synthesize_cue(spec, sample_rate);
-    const std::size_t fade_samples = std::min<std::size_t>(pcm.samples.size(), (sample_rate * 5u) / 1000u);
+    const std::size_t fade_samples = std::min<std::size_t>(
+        pcm.samples.size(),
+        static_cast<std::size_t>((static_cast<std::uint64_t>(pcm.sample_rate) * 5ULL) / 1000ULL));
     for (std::size_t i = 0; i < fade_samples; ++i) {
         const float ramp = static_cast<float>(i) / static_cast<float>(std::max<std::size_t>(1, fade_samples));
         pcm.samples[i] *= ramp;

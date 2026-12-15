@@ -33,9 +33,34 @@ struct AskPillState {
 
     AskPillState() = default;
     AskPillState(const AskPillState&) = default;
-    AskPillState& operator=(const AskPillState&) = default;
-    AskPillState(AskPillState&&) noexcept = default;
-    AskPillState& operator=(AskPillState&&) noexcept = default;
+    AskPillState& operator=(const AskPillState& other) {
+        if (this != &other) {
+            secure_wipe_string(secret_bytes);
+            key_name = other.key_name;
+            secret_bytes = other.secret_bytes;
+            masked = other.masked;
+            text_align = other.text_align;
+        }
+        return *this;
+    }
+    AskPillState(AskPillState&& other) noexcept
+        : key_name(std::move(other.key_name)),
+          secret_bytes(std::move(other.secret_bytes)),
+          masked(other.masked),
+          text_align(other.text_align) {
+        secure_wipe_string(other.secret_bytes);
+    }
+    AskPillState& operator=(AskPillState&& other) noexcept {
+        if (this != &other) {
+            secure_wipe_string(secret_bytes);
+            key_name = std::move(other.key_name);
+            secret_bytes = std::move(other.secret_bytes);
+            masked = other.masked;
+            text_align = other.text_align;
+            secure_wipe_string(other.secret_bytes);
+        }
+        return *this;
+    }
     ~AskPillState() { secure_wipe_string(secret_bytes); }
 
     std::string masked_display() const;
