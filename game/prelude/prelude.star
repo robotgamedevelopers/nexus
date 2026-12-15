@@ -28,6 +28,8 @@ SCHEMAS = {
 }
 
 def clamp(x, lo, hi):
+    if lo > hi:
+        fail("clamp bounds must satisfy lo <= hi")
     if x < lo:
         return lo
     if x > hi:
@@ -50,6 +52,8 @@ def is_ok(res):
     return type(res) == "dict" and bool(res.get("ok", False))
 
 def merge_dicts(base, overlay):
+    if type(base) != "dict" or type(overlay) != "dict":
+        fail("merge_dicts requires dict arguments")
     out = dict(base)
     out.update(overlay)
     return out
@@ -59,10 +63,12 @@ def test_prelude_surface():
     assert_eq(s1_pins["s1.prelude_version"]["value"], 1)
     assert_eq(clamp(-5, 0, 10), 0)
     assert_eq(clamp(25, 0, 10), 10)
+    assert_fails(lambda: clamp(5, 10, 1), "lo <= hi")
     assert_eq(coalesce(None, None, "ready", "later"), "ready")
     assert_true(is_ok(ok_result(123)))
     assert_false(is_ok(err_result("nope")))
     assert_eq(merge_dicts({"a": 1, "b": 2}, {"b": 9, "c": 3}), {"a": 1, "b": 9, "c": 3})
+    assert_fails(lambda: merge_dicts(None, {}), "requires dict")
 
     res = validate_record(SCHEMAS["s1.audit_event"], {"capability": "store_get", "allowed": True})
     assert_true(res["ok"])

@@ -76,8 +76,9 @@ def _build_snap(op, bus_gen, base_extra = {}):
         "cardGateOk": card_gate_ok,
         "retriedAfterDone": False,
     }
-    for k, v in base_extra.items():
-        rec[k] = v
+    if type(base_extra) == "dict":
+        for k, v in base_extra.items():
+            rec[k] = v
     return rec
 
 def _snap(op, bus_gen, base_extra = {}):
@@ -93,6 +94,8 @@ def _find_open_consumer(card_id, kind):
     return None
 
 def run_walk(seed, steps, faulty = ""):
+    if type(seed) != "int" or type(steps) != "int" or steps < 0 or type(faulty) != "string":
+        fail("run_walk requires int seed, non-negative int steps, and string faulty")
     store_reset()
     b0 = "1111111111111111111111111111111111111111"
     edges_setup_stream("s1", b0)
