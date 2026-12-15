@@ -20,7 +20,9 @@ struct PraxTerminalsProbe {
         t.labels_[id] = TabLabel();
         t.pids_[id] = kPid;
         t.seen_[id] = ForegroundSeen{7, 42, "far"};
-        t.titles_[id] = "vim";
+        t.titles_[id].taken = "vim";
+        t.titles_[id].waiting = "nova@remote: ~";
+        t.titles_[id].round = 3;
         t.dirs_[id] = "/tmp";
         t.scales_[id] = 1.5f;
         t.held_[id].push_back(PraxTerminals::Held{PrAppEvent{}, "ls"});
@@ -40,11 +42,13 @@ struct PraxTerminalsProbe {
 
     static bool movedWhole(PraxTerminals& t, std::size_t id) {
         const bool frame = t.pids_.at(id) == kPid && t.seen_.at(id).seq == 7 && t.seen_.at(id).remote == "far" &&
-            t.titles_.at(id) == "vim" && t.dirs_.at(id) == "/tmp" && t.scales_.at(id) == 1.5f &&
+            t.titles_.at(id).taken == "vim" && t.dirs_.at(id) == "/tmp" && t.scales_.at(id) == 1.5f &&
             t.held_.at(id).size() == 1 && t.held_.at(id)[0].text == "ls";
         std::lock_guard<std::mutex> lock(t.mutex_);
         return frame && t.shells_.at(id) == kPid && t.watch_.at(id).group == 43 && t.watch_.at(id).remote == "near";
     }
+
+    static const TitleWait& title(PraxTerminals& t, std::size_t id) { return t.titles_.at(id); }
 
     // Takes every entry out, so that ending the terminals ends no terminal that is not there.
     static void clear(PraxTerminals& t) {
@@ -91,6 +95,18 @@ void rekeyMovesEveryMap() {
     PraxTerminalsProbe::clear(t);
 }
 
+// A title waiting for a poll round under `from` waits again under `to`: a round in flight skips the moved shell yet
+// finishes its asks, and would hand the title the foreground from before it (the TabLabel race,
+// models/TabLabelForeground.tla). The title taken moves whole.
+void rekeyAsksAgainForAWaitingTitle() {
+    PraxTerminals t(nullptr, nullptr, nullptr, nullptr);
+    PraxTerminalsProbe::fill(t, 2);
+    CHECK(t.rekey(2, 5));
+    const TitleWait& w = PraxTerminalsProbe::title(t, 5);
+    CHECK(w.round == 0 && w.waiting.empty() && w.taken == "vim");
+    PraxTerminalsProbe::clear(t);
+}
+
 // No change when `from` names no terminal, when `to` already names one, or when they are the same.
 void rekeyRefusesWhatItCannotMove() {
     PraxTerminals t(nullptr, nullptr, nullptr, nullptr);
@@ -108,6 +124,7 @@ void rekeyRefusesWhatItCannotMove() {
 int main() {
     rekeyMovesEveryMap();
     rekeyRefusesWhatItCannotMove();
+    rekeyAsksAgainForAWaitingTitle();
     if (failures != 0) {
         std::fprintf(stderr, "%d failed\n", failures);
         return 1;
