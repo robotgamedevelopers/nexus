@@ -63,6 +63,14 @@ def refused_line(params, outcome):
             "that agent's turn over it")
 
 
+def child_request(params):
+    params = params if isinstance(params, dict) else {}
+    call = params.get("toolCall") if isinstance(params.get("toolCall"), dict) else {}
+    meta = call.get("_meta") if isinstance(call.get("_meta"), dict) else {}
+    asker = meta.get("x.ai/requestingSessionId")
+    return isinstance(asker, str) and asker != params.get("sessionId")
+
+
 def refusal(params, outcome):
     """(the tool's name, whether a sub-agent asked) for a call the driver refused (refused_line), or None when it was
     allowed."""
@@ -73,15 +81,12 @@ def refusal(params, outcome):
         return None
     call = params.get("toolCall") if isinstance(params.get("toolCall"), dict) else {}
     raw = call.get("rawInput") if isinstance(call.get("rawInput"), dict) else {}
-    meta = call.get("_meta") if isinstance(call.get("_meta"), dict) else {}
     name = next((n for n in (raw.get("tool_name"), call.get("name"), call.get("title")) if isinstance(n, str) and n),
                 "an unnamed tool")
     if isinstance(raw.get("subagent_type"), str):
         name += f" (sub-agent type {raw['subagent_type']})"
-    asker = meta.get("x.ai/requestingSessionId")
-    child = isinstance(asker, str) and asker != params.get("sessionId")
     name = re.sub(r"[\x00-\x1f\x7f]", " ", name)[:160]
-    return name, child
+    return name, child_request(params)
 
 
 def project_line(project):
@@ -295,8 +300,8 @@ class Rpc:
                     from .project_tools import permission
                     outcome = permission(msg.get("params", {}), self.project_session, self.project_methods)
                     reply = {"result": {"outcome": outcome}}
-                    if self.refusals is not None:
-                        self.refusals.clear()  # Only the latest tool decision can explain a cancellation.
+                    if self.refusals is not None and not child_request(msg.get("params")):
+                        self.refusals.clear()  # Child requests can interleave with the parent response.
                     if said := refused_line(msg.get("params", {}), outcome):
                         print(said, file=sys.stderr, flush=True)
                         name, child = refusal(msg.get("params", {}), outcome)
