@@ -6,6 +6,11 @@
 #include <utility>
 #include <vector>
 
+#if !defined(_WIN32)
+#include <sys/socket.h>
+#include <unistd.h>
+#endif
+
 namespace nexus::core::supervisor {
 
 namespace {
@@ -16,6 +21,28 @@ constexpr std::int64_t kShellRestartMs = 1000;
 // How long a control client has to send its request line, and the most clients answered in one frame.
 constexpr int kRequestMs = 200;
 constexpr int kRequestsPerFrame = 4;
+constexpr std::size_t kMaxControlRequestBytes = 4096;
+
+bool control_peer_authorized(const platform::Handle& conn) {
+#if defined(__linux__)
+    ucred cred{};
+    socklen_t len = sizeof(cred);
+    if (::getsockopt(static_cast<int>(conn.get()), SOL_SOCKET, SO_PEERCRED, &cred, &len) != 0) {
+        return false;
+    }
+    return cred.uid == ::geteuid();
+#elif defined(__APPLE__) || defined(__FreeBSD__) || defined(__OpenBSD__) || defined(__NetBSD__)
+    uid_t euid = 0;
+    gid_t egid = 0;
+    if (::getpeereid(static_cast<int>(conn.get()), &euid, &egid) != 0) {
+        return false;
+    }
+    return euid == ::geteuid();
+#else
+    (void)conn;
+    return true;
+#endif
+}
 
 void feed_text(rescue::DisplayRuntime& runtime, const std::string& text) {
     runtime.feed_pty(reinterpret_cast<const std::uint8_t*>(text.data()), text.size());
@@ -82,6 +109,9 @@ void Daemon::start() {
     std::string queued;
     if (platform::read_file(options_.root + "/swap.next", 256, queued).ok()) {
         queued_swap_ = queued.substr(0, queued.find('\n'));
+        if (!queued_swap_.empty() && queued_swap_.back() == '\r') {
+            queued_swap_.pop_back();
+        }
         note("queued swap", platform::remove_file(options_.root + "/swap.next"));
     }
     if (observer_ != nullptr) {
@@ -258,20 +288,63 @@ void ControlChannel::serve(Daemon& daemon) {
                 return;
             }
         }
+        if (!control_peer_authorized(conn)) {
+            const std::string reply = "error unauthorized peer\n";
+            (void)platform::write_all_timeout(conn, reply.data(), reply.size(), kRequestMs);
+            continue;
+        }
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(kRequestMs);
         std::string line;
         char buf[256];
-        while (line.find('\n') == std::string::npos && line.size() < 4096) {
+        bool saw_newline = false;
+        bool too_long = false;
+        while (!saw_newline) {
+            const auto now = std::chrono::steady_clock::now();
+            if (now >= deadline) {
+                break;
+            }
+            const auto rem = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now).count();
+            const int wait_ms = rem > 0 ? static_cast<int>(rem) : 1;
             std::size_t n = 0;
-            if (!platform::read_some_timeout(conn, buf, sizeof buf, kRequestMs, n).ok() || n == 0) {
+            if (!platform::read_some_timeout(conn, buf, sizeof buf, wait_ms, n).ok() || n == 0) {
+                break;
+            }
+            const std::size_t room = kMaxControlRequestBytes - line.size();
+            std::size_t nl_in_chunk = n;
+            for (std::size_t k = 0; k < n; ++k) {
+                if (buf[k] == '\n') {
+                    nl_in_chunk = k;
+                    break;
+                }
+            }
+            if (nl_in_chunk < n) {
+                if (nl_in_chunk >= room) {
+                    too_long = true;
+                    break;
+                }
+                line.append(buf, nl_in_chunk);
+                saw_newline = true;
+                break;
+            }
+            if (n >= room) {
+                too_long = true;
                 break;
             }
             line.append(buf, n);
         }
-        line = line.substr(0, line.find('\n'));
-        if (!line.empty() && line.back() == '\r') {
-            line.pop_back();
+        std::string reply;
+        if (too_long) {
+            reply = "error request too long\n";
+        } else if (!saw_newline) {
+            reply = "error incomplete request\n";
+        } else if (line.find('\0') != std::string::npos) {
+            reply = "error invalid request\n";
+        } else {
+            if (!line.empty() && line.back() == '\r') {
+                line.pop_back();
+            }
+            reply = daemon.control(line) + "\n";
         }
-        const std::string reply = daemon.control(line) + "\n";
         (void)platform::write_all_timeout(conn, reply.data(), reply.size(), kRequestMs);
     }
 }

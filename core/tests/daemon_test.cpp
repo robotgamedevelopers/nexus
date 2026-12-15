@@ -2,7 +2,9 @@
 // record does, it shows rescue instead, and it marks its own core build good on its own health, whatever the
 // application's phase. A fake clock, a fake application peer and a headless window; the record on files in the test's
 // own directory. No real time, no sockets, no processes.
+#include <chrono>
 #include <cstdio>
+#include <thread>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -598,11 +600,127 @@ void test_control_channel_keeps_first_client() {
 #endif
 }
 
+void test_control_channel_framing_slowloris_and_reply_bounds() {
+    std::printf("-- ControlChannel framing: incomplete, oversized, NUL, slowloris deadline, and control_request cap\n");
+#if !defined(_WIN32)
+    const std::string sock_dir = "cc-harden-sock";
+    fs::remove_all(sock_dir);
+    fs::create_directories(sock_dir);
+    const std::string ep = supervisor::control_endpoint(sock_dir);
+
+    Rig rig("cc-harden-rig");
+    supervisor::DaemonOptions dopts;
+    dopts.root = rig.root;
+    supervisor::Daemon daemon(dopts, rig.sup, rig.peer, rig.runtime, rig.clock, nullptr);
+    daemon.start();
+    CHECK(rig.sup.snapshot().phase != supervisor::Phase::rescue);
+
+    supervisor::ControlChannel cc;
+    CHECK_OK(cc.open(sock_dir));
+
+    auto send_and_serve = [&](const std::string& payload) -> std::string {
+        platform::Handle client;
+        CHECK_OK(platform::connect_local(ep, client));
+        if (!payload.empty()) {
+            CHECK_OK(platform::write_all_timeout(client, payload.data(), payload.size(), 1000));
+        }
+        cc.serve(daemon);
+        char buf[512];
+        std::size_t got = 0;
+        if (!platform::read_some_timeout(client, buf, sizeof buf, 1000, got).ok() || got == 0) return {};
+        return std::string(buf, got);
+    };
+
+    // 1. Incomplete request without '\n' MUST be refused and MUST NOT execute `rescue`!
+    {
+        const std::string rep = send_and_serve("rescue");
+        CHECK(rep.find("error incomplete request") != std::string::npos);
+        CHECK(rig.sup.snapshot().phase != supervisor::Phase::rescue);
+    }
+
+    // 2. Oversized request (> 4096 bytes without '\n') MUST be refused as too long and NOT execute truncated command!
+    {
+        std::string huge = "shun " + rig.app_id + " " + std::string(5000, 'x');
+        const std::string rep = send_and_serve(huge);
+        CHECK(rep.find("error request too long") != std::string::npos);
+        CHECK(rig.sup.snapshot().shun_count == 0);
+    }
+
+    // 3. Embedded NUL byte MUST be refused!
+    {
+        std::string nul_req = std::string("status", 6);
+        nul_req.push_back('\0');
+        nul_req += "extra\n";
+        const std::string rep = send_and_serve(nul_req);
+        CHECK(rep.find("error invalid request") != std::string::npos);
+    }
+
+    // 4. Slowloris: dripping 1 byte every 70ms MUST hit the single ~200ms overall deadline instead of stalling!
+    {
+        platform::Handle client;
+        CHECK_OK(platform::connect_local(ep, client));
+        std::thread dripper([c = std::move(client)]() mutable {
+            const char msg[] = "status";
+            for (std::size_t i = 0; i < 6; ++i) {
+                (void)platform::write_all_timeout(c, &msg[i], 1, 200);
+                std::this_thread::sleep_for(std::chrono::milliseconds(70));
+            }
+        });
+        const auto t0 = std::chrono::steady_clock::now();
+        cc.serve(daemon);
+        const auto elapsed_ms =
+            std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+        dripper.join();
+        CHECK(elapsed_ms < 400);
+    }
+
+    // 4b. Normal newline-terminated request from the same UID still succeeds!
+    {
+        const std::string rep = send_and_serve("status\n");
+        CHECK(rep.find("phase=") != std::string::npos);
+    }
+
+    // 5. control_request reply bound: a daemon sending > 64 KiB MUST fail closed with Code::too_long!
+    {
+        const std::string big_dir = "cc-big-reply";
+        fs::remove_all(big_dir);
+        fs::create_directories(big_dir);
+        platform::Listener l;
+        CHECK_OK(platform::Listener::listen(supervisor::control_endpoint(big_dir), l));
+        std::thread flooder([&]() {
+            platform::Handle conn;
+            bool got = false;
+            for (int i = 0; i < 200 && !got; ++i) {
+                (void)l.accept_ready(conn, got);
+                if (!got) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            }
+            if (!got) return;
+            char reqbuf[64];
+            std::size_t rn = 0;
+            (void)platform::read_some_timeout(conn, reqbuf, sizeof reqbuf, 1000, rn);
+            const std::string chunk(4096, 'A');
+            for (int i = 0; i < 24; ++i) {
+                if (!platform::write_all_timeout(conn, chunk.data(), chunk.size(), 500).ok()) break;
+            }
+        });
+        std::string reply;
+        const platform::Status st = supervisor::control_request(big_dir, "status", reply);
+        flooder.join();
+        CHECK(!st.ok());
+        CHECK(st.code == platform::Code::too_long);
+        fs::remove_all(big_dir);
+    }
+
+    fs::remove_all(sock_dir);
+#endif
+}
+
 }  // namespace
 
 int main() {
     test_mark_good_retries_after_error();
     test_control_channel_keeps_first_client();
+    test_control_channel_framing_slowloris_and_reply_bounds();
     test_promotion_save_retried();
     test_control_verbs();
     test_rescue_shell();
