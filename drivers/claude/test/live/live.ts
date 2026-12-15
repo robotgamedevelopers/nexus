@@ -4,7 +4,8 @@
 // It checks: hello, then credential subscription and the session id before any turn, with an API key planted in the
 // environment removed; a turn answered (text, done ok); a turn stopped mid-reply (done stopped); a model and effort
 // change taking effect from the next turn; the driver killed and started again with --resume (the same session id,
-// and the conversation remembered); and a --resume id Claude does not know (a notice, then a new session).
+// the conversation remembered, and no notice of a restart from Claude Code); and a --resume id Claude does not know
+// (a notice, then a new session).
 //
 // When the subscription's usage limit is reached, Claude answers every turn with that error; the test then checks what
 // needs no reply (start, credential, key removal, resume) and exits 2 saying so.
@@ -165,6 +166,13 @@ check(second.out.every((m) => !(m.kind === 'error' && m.code === 'session-not-fo
 if (!state.limited) {
     await turn(second, 4, 'What word did I ask you to remember? Reply with just that word.');
     check(second.done(4)?.outcome === 'ok' && /heron/i.test(second.text(4)), 'the resumed session remembers');
+    // Claude Code tells the AI nothing of a restart on --resume, so the driver adds nothing either (the rpc harnesses'
+    // live check is drivers/rpc/live_restart_notice.py, with the same question).
+    await turn(second, 5, 'Before this question, did any notice come with this message saying that your subagents or '
+        + 'background tasks were stopped, or that a server restarted? Reply with exactly one word: RESTART if one did, '
+        + 'NONE if none did.');
+    const said = second.text(5).trim().toUpperCase().split(/\s+/).at(-1)?.replace(/[.!`*"']/g, '') ?? '';
+    check(second.done(5)?.outcome === 'ok' && said === 'NONE', `no restart notice after --resume (said ${JSON.stringify(said)})`);
 }
 check(await second.close() === 0, 'the end of input exits 0');
 

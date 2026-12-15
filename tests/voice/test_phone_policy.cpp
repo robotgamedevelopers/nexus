@@ -70,21 +70,26 @@ void theListWithNoTabs() {
     CHECK((app.panels == std::vector<Panel>{Panel::Menu}));
 }
 
-// While the window can open a terminal on its server (ui.terminals, docs/terminals.md), the list ends with a New
-// terminal row that runs Command-T's command; without it, the list has no row of its own.
-void theListOffersANewTerminal() {
+// While the window can open a terminal on its server (ui.terminals, docs/terminals.md), the list has a New terminal
+// row that runs Command-T's command; then, always, a Hide mode row that runs Command-H's (docs/policy.md "Touch forms of
+// the keys"). Plant: drop the Hide mode row from _phone.
+void theListOffersANewTerminalAndHideMode() {
     std::string with = ui("phone", true);
     with.insert(with.size() - 1, R"(,"terminals":true)");
     const auto app = window(with);
-    CHECK(app.surface.menuRows.size() == 1);
-    if (app.surface.menuRows.size() == 1) {
+    CHECK(app.surface.menuRows.size() == 2);
+    if (app.surface.menuRows.size() == 2) {
         CHECK(app.surface.menuRows[0].title == "New terminal");
         CHECK(app.surface.menuRows[0].command.command == nexus::WindowCommand::OpenTerminal);
+        CHECK(app.surface.menuRows[1].title == "Hide mode");
+        CHECK(app.surface.menuRows[1].command.command == nexus::WindowCommand::HideMode);
     }
-    CHECK(window(ui("phone", true)).surface.menuRows.empty());
     std::string off = ui("phone", true);
     off.insert(off.size() - 1, R"(,"terminals":false)");
-    CHECK(window(off).surface.menuRows.empty());
+    for (const auto& context : {ui("phone", true), off}) {
+        const auto rows = window(context).surface.menuRows;
+        CHECK(rows.size() == 1 && rows[0].title == "Hide mode" && rows[0].command.command == nexus::WindowCommand::HideMode);
+    }
 }
 
 void theIPadAndTheDesktopKeepTheStrip() {
@@ -106,7 +111,7 @@ int main() {
     thePhoneOpensOnTheList();
     anAIsTabIsTheTranscriptAndThePrompt();
     theListWithNoTabs();
-    theListOffersANewTerminal();
+    theListOffersANewTerminalAndHideMode();
     theIPadAndTheDesktopKeepTheStrip();
     if (failures) {
         std::fprintf(stderr, "%d phone-policy check(s) failed\n", failures);

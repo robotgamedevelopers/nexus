@@ -100,6 +100,9 @@ public:
     void release();
     // A test seam: the release wait (5 s unless set).
     void setReleaseWait(std::chrono::steady_clock::duration wait) { releaseWait_ = wait; }
+    // How long the restart waits after the `refusals`th refusal in a row: 1 s, doubling to 32 s, never past `cap`.
+    // serve's one decision of it, public so a test reads the schedule itself and not the jitter of a hook's start.
+    static std::chrono::steady_clock::duration refusedRetryAfter(int refusals, std::chrono::steady_clock::duration cap);
     // The policy's timers (policy/limits.h bus_*): the restart wait after a hook exits, its cap while an inbox keeps
     // refusing, nova-bus's deadline for one delivery, and the release wait. From the next decision on.
     void setTiming(std::chrono::milliseconds retry, std::chrono::milliseconds refusedRetryCap,

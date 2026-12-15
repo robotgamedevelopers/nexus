@@ -140,9 +140,20 @@ public:
     // mark now is withdrawn.
     NotifyStep step(const std::vector<NotifySession>& sessions, SessionId attended, std::uint64_t now,
                     const NotifyRules& rules);
+    // The server run the next states come from (Sessions::terminalEpoch: drawn anew each time a server starts; 0, a
+    // server that names none). A new run's desk numbers its marks from 0 again (AttentionDesk is in memory only), so
+    // the seqs seen are forgotten, and its first state, as a launch's, posts nothing (models/Attention.tla OwedIsNew).
+    void serverRun(std::uint64_t run);
+    // For the walk (tests/model/attention_trace.cpp): the run it last took, and the newest seq seen of `session`.
+    std::uint64_t run() const { return run_; }
+    std::uint64_t seen(SessionId session) const {
+        const auto it = seen_.find(session);
+        return it == seen_.end() ? 0 : it->second;
+    }
 
 private:
     bool primed_ = false;
+    std::uint64_t run_ = 0;                         // the server run the states come from (serverRun)
     std::map<SessionId, std::uint64_t> seen_;       // each session's newest seq seen
     std::map<std::string, std::uint64_t> lastAt_;   // each AI's last notification's time
     std::set<SessionId> posted_;                    // sessions with a notification standing

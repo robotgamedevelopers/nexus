@@ -2,8 +2,10 @@
 #include "pr/hash.h"
 #include "prax_compat.h"
 #include "view.h"
+#include "sync/merge.h"
 
 #include <algorithm>
+#include <charconv>
 #include <condition_variable>
 #include <thread>
 #include <mutex>
@@ -45,11 +47,15 @@
 #include "pr/unicode_grapheme.h"
 
 #include "bus_line.h"
+#include "joined_shape.h"
+#include "pending_dash.h"
 #include "peer_talk.h"
+#include "phone_layout.h"
 #include "credits_bubble.h"
 #include "scanner_glow.h"
 #include "style.h"
 #include "reply_orphan.h"
+#include "touch_keys.h"
 
 namespace nexus {
 
@@ -173,8 +179,8 @@ std::string compactToolLabel(std::string_view format, std::string_view detail) {
 constexpr PrKitTextRole kSelectedTabRole = PrKitTextRole_MonoStrong;
 constexpr PrKitTextRole kTabRole = PrKitTextRole_MonoNum;
 constexpr PrKitTextRole kAccountRole = PrKitTextRole_Caption;
-// The text of a menu item in the kit's dialogs (the /account and /select rows), and the room kept either side of a dialog
-// whose rows are cut to fit (accountDialog).
+// The text of a menu item in the kit's dialogs (the signed-in accounts dialog's and the /account card's rows), and the
+// room kept either side of a dialog whose rows are cut to fit (accountDialog).
 constexpr PrKitTextRole kDialogRowRole = PrKitTextRole_Body;
 
 // The AI's text an item of the transcript draws as one (TranscriptItems): the text of its first entry `entry`, then of
@@ -236,7 +242,7 @@ enum class Part : unsigned char {
     ScannerSegment,
     Spacer,
     Paragraphs,
-    ContinuedReply,     // a ReplyRow that continues the AI's reply above it, a paragraph's gap below it (hide mode)
+    ContinuedReply,     // a ReplyRow that continues the AI's reply above it, a paragraph's gap below it
     CreditsBubble,      // "Out of credits": a CaptionBubble's place and shape, dark red with a thin red outline
     SwitchBubble,       // "Switched to <email>": the same place and shape, light blue with a thin lighter blue outline
     CompactionBubble,   // "Compacting…" / "Compacted": the same place and shape, light blue with a lighter blue outline (the switch bubble's colours)
@@ -383,7 +389,7 @@ struct BoxRecipe {
                 break;
             case Part::ContinuedReply:
                 // The column's gap less a paragraph's is taken back above it: the AI's text reads on as one reply where
-                // hide mode left out what stood between (docs/policy.md, "Hide mode").
+                // nothing shown stands between (docs/policy.md, "Hide mode").
                 box.display = PrLayoutDisplay_Flex;
                 box.margin[PrRectSide_Top] = px(-(look.ui.entry_gap - look.ui.line_pitch) * k);
                 break;
@@ -730,6 +736,10 @@ struct StackLevel {
     void make(const Look&, PrLayoutEffectStyle& effect) const { effect.zIndex = level; }
 };
 
+// The stack level of the selected tab's label while a menu joined to its tab shows (joinedPanel): above the menu's layer
+// (StackLevel{2}), so the label stands over the one shape.
+constexpr int32_t kJoinedLabelLevel = 3;
+
 // The stack level of a modal card's outline (Builder::modalOutline) inside its card: above all the card holds.
 constexpr int32_t kModalOutlineLevel = 1000;
 
@@ -763,13 +773,6 @@ PrColor cursorFill(const Look& look, CursorState state, int level) {
         case CursorState::Idle: c = {s.cursor_idle_lightness, s.cursor_idle_chroma, s.cursor_idle_hue}; break;
         case CursorState::Down: c = {s.cursor_down_lightness, s.cursor_down_chroma, s.cursor_down_hue}; break;
         case CursorState::Lost: c = {s.cursor_lost_lightness, s.cursor_lost_chroma, s.cursor_lost_hue}; break;
-        case CursorState::CreditsCheck: {
-            // Out of credits, checking: the down red breathes, from a dimmer red up to itself (cursor.cpp kDownDim).
-            const float f = float(std::clamp(level, 0, kBreathLevels - 1)) / (kBreathLevels - 1);
-            c = {std::lerp(s.cursor_down_lightness - 0.20f, s.cursor_down_lightness, f),
-                 std::lerp(std::max(0.f, s.cursor_down_chroma - 0.06f), s.cursor_down_chroma, f), s.cursor_down_hue};
-            break;
-        }
         case CursorState::None: break;
     }
     const double in[3] = {c.l, c.c, c.h};
@@ -898,24 +901,49 @@ constexpr PrKitTone kNoticeTone = PrKitTone_AxisY;
 constexpr PrKitTone kStatusTone = PrKitTone_AxisZ;
 
 // The dashed outline of the held bubble, not yet sent (pending_outline_width, its dashes marching).
+// Command-L on an AI's tab, or /load typed in it (Glenn, 2026-12-05: "cmd-L and /load are the same!"): its archived
+// sessions, newest first, the first page asked at once. The one path for both. True when the modal opened.
+bool openArchivedSessions(View& view, Model& model) {
+    if (!model.tab_count() || model.tab(model.active()).kind != TabKind::AI) return false;
+    const Tab& tab = model.tab(model.active());
+    if (tab.primaryChat()) {
+        view.problem = "The primary conversation is one session: it has no archived sessions.";
+        return false;
+    }
+    if (!view.askArchived) return false;
+    view.archived.close();
+    view.archived.tab = tab.id;
+    view.archived.ai = tab.name;
+    view.archived.asking = true;
+    // Drawn and keyed as the model picker is: the selector the window policy declares for choice_kind "load".
+    view.choiceKind = "load";
+    view.choiceTab = tab.id;
+    view.choiceValue.clear();
+    view.askArchived(tab.name, 0);
+    return true;
+}
+
 void paintBubbleOutline(const View& view, PrVec2 size, PrDrawList* list) {
     const auto& look = *view.look;
     const auto& settings = look.transcriptStyle;
     const float scale = look.ui.scale(look.textSteps);
     const float width = settings.pendingOutlineWidth * scale;
-    const float inset = width * 0.5f;
-    if (size.x <= width || size.y <= width || width <= 0) return;
-    const float pattern[] = {look.ui.pending_dash_length * width, look.ui.pending_dash_gap * width};
+    const auto dash = pendingDashPattern(size.x, size.y, width, settings.radius * scale,
+        look.ui.pending_dash_length, look.ui.pending_dash_gap, view.pendingDashStep);
+    if (!dash.draw) return;
+    const float pattern[] = {dash.dash, dash.gap};
     auto stroke = prDrawStrokeDefault();
-    stroke.shape.width = width;
-    stroke.shape.dashes = pattern;
-    stroke.shape.dashCount = 2;
-    stroke.shape.dashOffset = -5 * width * view.pendingDashStep / 64;
+    stroke.shape.width = dash.width;
+    if (dash.dashed) {
+        stroke.shape.dashes = pattern;
+        stroke.shape.dashCount = 2;
+        stroke.shape.dashOffset = dash.dashOffset;
+    }
     PrDrawPaint paint{};
     paint.color = prColor16FromColor(rgb(look.prompt.caretInk));
     paint.stroke = &stroke;
-    prDrawListCornerRect(list, prCornerRectRound({inset, inset, size.x - inset, size.y - inset},
-        std::max(0.f, look.transcriptStyle.radius * scale - inset)), paint);
+    prDrawListCornerRect(list, prCornerRectRound({dash.inset, dash.inset, size.x - dash.inset, size.y - dash.inset},
+        dash.radius), paint);
 }
 
 void paintPendingOutline(void* context, PrVec2 size, PrDrawList* list) {
@@ -1012,8 +1040,9 @@ struct Builder {
         PrKitBoxStyle column{};
         column.justify = PrKitJustify_Center;
         column.align = PrKitAlign_Start;  // one left edge, as everything in nexus aligns left
-        column.gap = 0.25f * kLinePitch * k();
-        column.padding = {0.5f * kLinePitch * k(), kLinePitch * k(), 0.5f * kLinePitch * k(), kLinePitch * k()};
+        const auto phone = phoneLayout(look.ui, k());
+        column.gap = phone.gap;
+        column.padding = {phone.vertical, phone.side, phone.vertical, phone.side};
         column.place.minHeight = prKitPercent(100);
         column.place.flex = PrKitFlex_Fixed;
         column.place.margin.top = -float(view.menuScroll.offset());
@@ -1037,7 +1066,7 @@ struct Builder {
             const auto row = prKitButton(kit, list, {.key = prHashString(sv("menu/" + std::to_string(tab.id)), 0)},
                                          {.variant = PrKitButtonVariant_Ghost, .size = PrKitControlSize_Lg});
             PrKitPlace place{};
-            place.height = prKitPx(1.9f * kLinePitch * k());
+            place.height = prKitPx(phone.row);
             place.flex = PrKitFlex_Fixed;
             prKitPlace(kit, row, place);
             label(row, title, textStyle(PrKitTextRole_Title, kChatTone));
@@ -1046,17 +1075,25 @@ struct Builder {
                 view.phoneMenu = false;
             }
         }
-        // The policy's own rows after the tabs (menu_rows): each runs its window command as its shortcut would.
+        // The policy's own rows after the tabs (menu_rows): each runs its window command as its shortcut would. Hide
+        // mode's row is a setting, checked while it is on (the account menu's mark), and the list stays; any other
+        // row leaves the list for what it opened.
         for (const auto& extra : view.windowApp.surface.menuRows) {
+            const bool setting = extra.command.command == WindowCommand::HideMode;
             const auto row = prKitButton(kit, list, {.key = prHashString(sv("menu-row/" + extra.title), 0)},
                                          {.variant = PrKitButtonVariant_Ghost, .size = PrKitControlSize_Lg});
             PrKitPlace place{};
-            place.height = prKitPx(1.9f * kLinePitch * k());
+            place.height = prKitPx(phone.row);
             place.flex = PrKitFlex_Fixed;
             prKitPlace(kit, row, place);
             label(row, extra.title, textStyle(PrKitTextRole_Title, kChatTone));
+            if (setting && view.hideMode) {
+                const auto mark = label(row, " " + view.windowApp.surface.accountMenu.mark,
+                                        textStyle(PrKitTextRole_Title, kChatTone));
+                ink(mark, view.windowApp.surface.accountMenu.markInk);
+            }
             if (!asking && prKitActivated(kit, row) && !view.menuScroll.dragging()) {
-                view.phoneMenu = false;
+                if (!setting) view.phoneMenu = false;
                 shortcut(extra.command);
             }
         }
@@ -1069,8 +1106,9 @@ struct Builder {
         const auto& voice = *view.voice;
         PrKitBoxStyle area{};
         area.align = PrKitAlign_Center;
-        area.gap = 0.25f * kLinePitch * k();
-        area.padding = {0.25f * kLinePitch * k(), kLinePitch * k(), 1.25f * kLinePitch * k(), kLinePitch * k()};
+        const auto phone = phoneLayout(look.ui, k());
+        area.gap = phone.gap;
+        area.padding = {phone.gap, phone.side, phone.talkBottom, phone.side};
         area.place.flex = PrKitFlex_Fixed;
         const auto bottom = prKitBox(kit, root, {.key = prHashString(sv("phone-menu-talk"), 0)}, area);
         auto body = textStyle(PrKitTextRole_Body, kChatTone, PrKitTextAlign_Center);
@@ -1111,8 +1149,7 @@ struct Builder {
     // title centred on the window's width whatever the chevron's, kept clear of it by the same room on both sides, and
     // shortened at its end with an ellipsis when it does not fit that room.
     void phoneBack(PrLayoutNode window) {
-        const float edge = 0.5f * kLinePitch * k();
-        const float clear = edge + 2.2f * kLinePitch * k();  // the chevron's room, kept on both sides of the title
+        const auto phone = phoneLayout(look.ui, k());
         PrKitBoxStyle bar{};
         bar.align = PrKitAlign_Stretch;
         const auto stack = prKitStack(kit, window, {.key = prHashString(sv("phone-back"), 0)}, bar);
@@ -1120,8 +1157,8 @@ struct Builder {
         room.direction = PrKitDirection_Row;
         room.justify = PrKitJustify_Center;
         room.align = PrKitAlign_Center;
-        room.padding = {0.25f * kLinePitch * k(), clear, 0, clear};
-        room.place.minHeight = prKitPx(2.2f * kLinePitch * k());
+        room.padding = {phone.barTop, phone.titleInset, 0, phone.titleInset};
+        room.place.minHeight = prKitPx(phone.backSize);
         room.overflow = PrKitOverflow_Clip;
         const auto titleRoom = prKitBox(kit, stack, {.key = prHashString(sv("phone-title-room"), 0)}, room);
         view.phoneTitleRoom = titleRoom;
@@ -1131,18 +1168,22 @@ struct Builder {
             const auto& tab = model.tab(model.active());
             const auto& titles = view.windowApp.surface.tabTitles;
             const std::string title = model.active() < titles.size() ? titles[model.active()] : std::string(label(tab));
-            fitPhoneTitle(title, lastTitle);
+            fitPhoneTitle(title, lastTitle, phone);
             auto style = textStyle(PrKitTextRole_Heading, kChatTone, PrKitTextAlign_Center);
             style.wrap = PrKitWrap_Nowrap;
             view.phoneTitle = label(titleRoom, view.phoneTitleShown, style);
             PrKitPlace whole{};
             whole.flex = PrKitFlex_Fixed;  // never squeezed: a title wider than its room is shortened, above
             prKitPlace(kit, view.phoneTitle, whole);
+            // The phone has no tab strip: an AI's name at the top of its page is where the account menu drops from, as
+            // from the active tab elsewhere (routeAccountMenu), with the touch forms of Command-H, Command-M and
+            // Command-E after its accounts (touch_keys.h).
+            if (tab.kind == TabKind::AI) view.menuAnchor = view.menuAnchorText = view.phoneTitle;
         }
         PrKitBoxStyle over{};
         over.direction = PrKitDirection_Row;
         over.align = PrKitAlign_Center;
-        over.padding = {0.25f * kLinePitch * k(), 0, 0, edge};
+        over.padding = {phone.barTop, 0, 0, phone.backEdge};
         const auto layer = prKitLayer(kit, stack, {.key = prHashString(sv("phone-back-layer"), 0)}, over);
         // Icon only: Prax has no accessibility label to give it ("Back"; docs/ios.md, For Prax).
         const auto back = prKitButton(kit, layer, {.key = prHashString(sv("phone-back-button"), 0),
@@ -1154,7 +1195,7 @@ struct Builder {
 
     // The title as shown: the whole title while it fits the room the last layout gave it; else as many of its
     // characters as fit, then an ellipsis, measured from the last layout (the next one checks it again).
-    void fitPhoneTitle(const std::string& title, PrLayoutNode shownNode) {
+    void fitPhoneTitle(const std::string& title, PrLayoutNode shownNode, const PhoneLayout& phone) {
         // Narrow strings are UTF-8 (MSVC needs /utf-8, CMakeLists.txt): the ellipsis is three bytes, not 0x85.
         static_assert(std::string_view("\u2026") == std::string_view("\xe2\x80\xa6"), "narrow strings are UTF-8");
         view.phoneTitleFitting = false;
@@ -1171,7 +1212,7 @@ struct Builder {
         const float shown = width(shownNode);
         float room = width(view.phoneTitleRoom);
         if (room <= 0 || shown <= 0) return;
-        room -= 2 * (0.5f * kLinePitch * k() + 2.2f * kLinePitch * k());
+        room = phone.titleWidth(room);
         if (shown <= room + 0.5f || view.phoneTitleShown.size() <= 1) return;
         // Characters (UTF-8 lead bytes) in what is shown, less the ellipsis: keep the share that fits, then one fewer.
         const std::string& now = view.phoneTitleShown;
@@ -1192,26 +1233,53 @@ struct Builder {
         view.phoneTitleFitting = view.phoneTitleShown != now;
     }
 
+    // The limit offer (window.star limit_choice: "Out of Fable. ..."): its choices are the selection dialog (selectionCard;
+    // 2026-12-05, its buttons went with every modal's), the caption its heading and each choice a row (its own chord in
+    // its words, as the policy names it: Glenn, 2026-12-02, "i have no idea about the at a limit ones"). Up and Down step
+    // the lit row, wrapping; Enter or a press picks it, and the chords still pick theirs; Escape closes the dialog with
+    // nothing chosen, leaving the caption alone above the transcript, where the chords still work. With no choice to
+    // make (reconnecting, or none available) the caption shows alone.
     void limitPanel(PrLayoutNode parent) {
         const auto& app = view.windowApp;
         if (!app.limitOffer.request) return;
-        const auto card = element(element(parent, Part::Footer), Part::CaptionBubble);
-        auto body = textStyle(PrKitTextRole_Body, kChatTone);
-        body.wrap = PrKitWrap_Wrap;
-        label(card, app.label, body);
-        auto option = [&](const char* choice, const std::string& target, const std::string& title) {
+        std::vector<std::pair<std::string, std::string>> choices;   // (choice, row text)
+        const auto option = [&](const char* choice, const std::string& target, const std::string& title) {
             if (target.empty() || title.empty() || app.limitOffer.waiting || !app.limitOffer.connected) return;
-            const auto id = std::to_string(app.limitOffer.session) + "/" + std::to_string(app.limitOffer.request) +
-                "/" + choice + "/" + target;
-            const auto button = prKitButton(kit, card, {.key = prHashString(sv(id), 0), .text = sv(title)}, {});
-            if (!asking && !view.accountPicker && view.displayedLimit == app.limitOffer &&
-                    prKitActivated(kit, button) && view.resolveLimit) {
-                view.resolveLimit(app.limitOffer, choice);
-                promptAnotherRound(card);   // and the card goes in another round now, not on the server's reply
-            }
+            choices.push_back({choice, title});
         };
         option("account", app.limitOffer.account, app.limitAccountLabel);
         option("model", app.limitOffer.model, app.limitModelLabel);
+        const bool dialog = !choices.empty() && !asking && !view.accountPicker && view.limitDismissed != app.limitOffer;
+        if (!dialog) {
+            const auto card = element(element(parent, Part::Footer), Part::CaptionBubble);
+            auto body = textStyle(PrKitTextRole_Body, kChatTone);
+            body.wrap = PrKitWrap_Wrap;
+            label(card, app.label, body);
+            return;
+        }
+        if (view.limitLit != app.limitOffer) {
+            view.limitLit = app.limitOffer;
+            view.limitHighlight = 0;
+        }
+        view.limitHighlight = std::min(view.limitHighlight, choices.size() - 1);
+        if (!view.limitShown) prKitSetOpen(kit, parent, true);
+        std::vector<AccountItem> items{{app.label, "", false}};
+        for (std::size_t i = 0; i < choices.size(); ++i)
+            items.push_back({choices[i].second, "limit:" + choices[i].first, i == view.limitHighlight});
+        const auto id = std::to_string(app.limitOffer.session) + "/" + std::to_string(app.limitOffer.request);
+        const PrLayoutNode card = selectionCard(parent, "limit", prHashString(sv("limit/" + id), 0), items);
+        if (card == kPrLayoutNodeNone) {
+            // Prax's own dismissal (a press outside): closed, as Escape closes it.
+            if (view.limitShown) view.limitDismissed = app.limitOffer;
+            view.limitShown = false;
+            return;
+        }
+        view.limitShown = true;
+        limitDrawn_ = true;
+        const auto& keys = view.windowApp.surface.keys;
+        const auto count = choices.size();
+        if (uiKey(card, keys.previous)) view.limitHighlight = (view.limitHighlight + count - 1) % count;
+        if (uiKey(card, keys.next)) view.limitHighlight = (view.limitHighlight + 1) % count;
     }
 
     // A key binding fires on the physical press only (Glenn, 2026-12-04: "it really should be keyed only on PRESS"): a
@@ -1234,7 +1302,7 @@ struct Builder {
     // (the next frame takes them). Paste is nexus's own (view.paste). With mac mode off the keys are Control's
     // (window.star _ui_keys), which the area reads as they come.
     void commandCopyAsSuper(PrLayoutNode box, bool quoteSelected) {
-        if (quoteSelected || pickerInput || view.prompt == kPrLayoutNodeNone || prUiFocus(ui) != view.prompt ||
+        if (quoteSelected || promptInactive() || view.prompt == kPrLayoutNodeNone || prUiFocus(ui) != view.prompt ||
                 prUiTextEditIsComposing(ui, view.prompt)) return;
         const auto& keys = view.windowApp.surface.keys;
         for (const std::string_view chord : {std::string_view(keys.copy), std::string_view(keys.cut)}) {
@@ -1347,10 +1415,25 @@ struct Builder {
             if (typed == "/model" || typed == "/effort")
                 model.set_draft(active, {});
         } else if (action == "picker:close") {
+            if (view.choiceKind == "load") view.archived.close();
             view.choiceKind.clear();
             view.choiceValue.clear();
         } else if (action.starts_with("point:") && !view.choiceKind.empty()) {
             view.choiceValue = action.substr(6);
+            // Command-L's list: its highlight follows, so the next page is asked when it reaches the last row held.
+            if (view.choiceKind == "load")
+                for (std::size_t i = 0; i < view.archived.rows.size(); ++i)
+                    if (std::to_string(view.archived.rows[i].id) == view.choiceValue) view.archived.highlight = i;
+        } else if (action.starts_with("choose:") && view.choiceKind == "load") {
+            // Command-L's pick: the load of that session (View::loadSession), the list gone.
+            view.chirp(view.windowApp.surface.confirmChirp);
+            const std::string id = action.substr(std::string_view("choose:").size());
+            view.archived.close();
+            view.choiceKind.clear();
+            view.choiceValue.clear();
+            std::uint64_t session = 0;
+            const auto parsed = std::from_chars(id.data(), id.data() + id.size(), session);
+            if (parsed.ec == std::errc{} && session != 0 && view.loadSession) view.loadSession(session);
         } else if (action.starts_with("choose:") && !view.choiceKind.empty()) {
             view.chirp(view.windowApp.surface.confirmChirp);
             const std::string kept = model.tab(active).draft;
@@ -1362,6 +1445,33 @@ struct Builder {
             // The choice went as its command; the draft the person had typed before the key comes back.
             if (!kept.empty() && model.tab(active).draft.empty())
                 model.set_draft(active, kept);
+        } else if (action.starts_with("vault:") && asking != nullptr && asking->page == VaultPage::Names) {
+            // A name picked in the vault's list (secretDialog): its entry opens.
+            const std::string picked = action.substr(6);
+            modalCue(view, true);
+            view.secrets->openVault("show", picked);
+        } else if (action.starts_with("limit:")) {
+            // A choice picked in the limit offer (limitPanel): it goes, and the card with it, in this round.
+            const auto& offer = view.windowApp.limitOffer;
+            if (!view.accountPicker && view.displayedLimit == offer && view.resolveLimit) {
+                modalCue(view, true);
+                view.resolveLimit(offer, action.substr(6));
+                updateApplication();    // the card goes in this round: the choice is made (window.star)
+            }
+        } else if (action.starts_with("signed:") && view.accounts.dialog == AccountMenuView::Dialog::Account) {
+            // A row picked in the signed-in accounts dialog (accountDialog): the sign-in row opens /account's card,
+            // another account is switched to, and the current one closes it with nothing changed.
+            const std::size_t row = std::stoul(action.substr(7));
+            auto& menu = view.accounts;
+            if (row >= menu.dialogRows.size()) return;
+            const AccountMenuRow chosen = menu.dialogRows[row];
+            menu.dialog = AccountMenuView::Dialog::None;
+            if (chosen.signIn) {
+                openAccountDialog(view, AccountMenuView::Dialog::Select);
+            } else if (!chosen.current && view.switchAccount) {
+                modalCue(view, true);           // the modals' one accept cue
+                view.switchAccount(chosen.account);
+            }
         } else if (action.starts_with("login:") && view.accounts.slotPicker()) {
             view.accounts.dialog = AccountMenuView::Dialog::None;
             if (view.selectAccount) view.selectAccount(action.substr(6));
@@ -1385,12 +1495,13 @@ struct Builder {
     // orange thick outline, like the cursor OK?" / "This indicates full modal."; "or that should have the same
     // treatment?" / "(modal including tabs)"): a solid outline, transcript_style.modal_outline_width points, inside the
     // card's edge so its size does not change, in the prompt caret's lamp (promptLamp: its colour and its pulse, so the two
-    // breathe together). Reduced motion holds it lit. 0 wide draws none.
-    void modalOutline(PrLayoutNode card) {
+    // breathe together). Reduced motion holds it lit, and so does `still` (the Disconnected card's: it never blinks). 0
+    // wide draws none.
+    void modalOutline(PrLayoutNode card, bool still = false) {
         if (card == kPrLayoutNodeNone || look.transcriptStyle.modalOutlineWidth <= 0) return;
         // Its own, slower breath (Glenn, 2026-12-02: "make the nexus help thick outline pulse MUCH slower" / "maybe
         // 5X"): the caret's pulse, transcript_style.modal_pulse_slowdown times longer.
-        const bool animate = idleAnimation(view.lastInput) && !view.stillModalOutline;
+        const bool animate = idleAnimation(view.lastInput) && !view.stillModalOutline && !still;
         view.energyAnimating |= animate;
         PipPulse pulse = pipPulse();
         pulse.seconds *= std::max(1.0f, look.transcriptStyle.modalPulseSlowdown);
@@ -1408,7 +1519,14 @@ struct Builder {
             cardRecord.groups[PrLayoutGroup_Box] = prLayoutBoxStyleIntern(tree, &cardBox);
             prLayoutTreeFrameSetStyle(tree, card, prLayoutStyleIntern(tree, &cardRecord));
         }
-        const auto cardDecoration = prLayoutDecorationStyleRecord(tree, cardRecord.groups[PrLayoutGroup_Decoration]);
+        auto cardDecoration = prLayoutDecorationStyleRecord(tree, cardRecord.groups[PrLayoutGroup_Decoration]);
+        // A modal is never square (Glenn, 2026-12-04: "Always rounded rectangle dialog. not square."): a card that
+        // came square is rounded here, before the outline takes its corners.
+        if (square(card)) {
+            roundCard(card);
+            cardRecord = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, card));
+            cardDecoration = prLayoutDecorationStyleRecord(tree, cardRecord.groups[PrLayoutGroup_Decoration]);
+        }
         auto box = prLayoutBoxStyleDefault();
         box.display = PrLayoutDisplay_Block;
         box.position = PrLayoutPosition_Absolute;
@@ -1450,10 +1568,10 @@ struct Builder {
         }
     }
 
-    // A selector card as a modal's content (Prax's modal puts it in the window's middle): the /select card's look
+    // A selector card as a modal's content (Prax's modal puts it in the window's middle): the /account card's look
     // (Part::SelectorCard: its fill, corners and type), `widthEm` body-font units wide and never wider than the window
     // leaves, with the pulsing orange modal outline (modalOutline). With `face`, the card's face is its background
-    // (SelectorBackground: past the card's own box by message_card's extensions), as /select draws it, and the outline
+    // (SelectorBackground: past the card's own box by message_card's extensions), as /account draws it, and the outline
     // goes on the face, or the face would cover it (Glenn, 2026-12-03: "Please give the select and login pages the
     // golden outline treatment"); without, the card is its own face, the same padding all round (the ask card).
     void selectorModalCard(PrLayoutNode card, float widthEm, bool face) {
@@ -1495,12 +1613,33 @@ struct Builder {
         // The card's face is its background (SelectorBackground: the fill and the corner, past the card's own box by
         // message_card's extensions), painted over the card's own box; so the modal outline goes on the face, or the
         // face would cover it (Glenn, 2026-12-03: "Please give the select and login pages the golden outline
-        // treatment"). Every selector: /select's modal, the signed-out selector, and the model, effort and AI choices.
+        // treatment"). Every selector: /account's modal, the signed-out selector, and the model, effort and AI choices.
         if (modal) selectorModalCard(card, look.messageCard.selectorWidthEm, true);
         else modalOutline(element(card, Part::SelectorBackground));
         const float lineHeight = kit->theme.types[PrKitTextRole_Body].lineHeight;
         bool afterHeading = false;
+        // More choices than fit (message_card.visible_rows): the rows scroll, the first shown moved only as far as keeps
+        // the highlighted one in sight.
+        std::size_t choices = 0, selectedChoice = 0;
         for (const auto& item : items) {
+            if (item.action.empty()) continue;
+            if (item.selected) selectedChoice = choices;
+            ++choices;
+        }
+        const std::size_t shownRows = std::max<std::size_t>(1, std::size_t(look.messageCard.visibleRows));
+        auto& top = view.selectorTop;
+        if (choices <= shownRows) top = 0;
+        else {
+            if (selectedChoice < top) top = selectedChoice;
+            if (selectedChoice >= top + shownRows) top = selectedChoice + 1 - shownRows;
+            top = std::min(top, choices - shownRows);
+        }
+        std::size_t choice = 0;
+        for (const auto& item : items) {
+            if (!item.action.empty()) {
+                const std::size_t at = choice++;
+                if (at < top || at >= top + shownRows) continue;
+            }
             if (item.action.empty()) {
                 label(card, item.text, textStyle(PrKitTextRole_Display, PrKitTone_Inverse, PrKitTextAlign_Center));
                 afterHeading = true;
@@ -1939,11 +2078,10 @@ struct Builder {
     // A dialog that is typed into: at the window's top where the view asks for it (View::dialogsAtTop, iOS), where the
     // on-screen keyboard never covers it; centred otherwise. A modal is placed over the whole window, which knows
     // nothing of the keyboard's room.
-    PrKitDialogStyle typedDialogStyle() const {
-        PrKitDialogStyle style{};
-        style.width = look.ui.dialog_width * k();
-        style.modal.inset = look.ui.dialog_inset * k();
-        if (view.dialogsAtTop) style.modal.placement = PrKitModalPlacement_Top;
+    PrKitModalStyle modalStyle() const {
+        PrKitModalStyle style{};
+        style.inset = look.ui.dialog_inset * k();
+        if (view.dialogsAtTop) style.placement = PrKitModalPlacement_Top;
         return style;
     }
 
@@ -1993,16 +2131,31 @@ struct Builder {
         }
     }
 
+    struct HeaderSpan {
+        float left = 0;
+        float right = 0;
+        bool measured = true;
+    };
+
     void strip(PrLayoutNode parent, PrKitTabs* tabs, std::size_t first, std::size_t end, const std::string& group,
-            bool exchanges, PrKitFlex flex) {
+            bool exchanges, bool fill, HeaderSpan& span) {
         syncTabs(tabs, first, end);
         PrLayoutNode row = prKitTabStrip(kit, parent, PrKitTabStrip{.key = prHashString(sv(group), 0), .tabs = tabs,
             .group = exchanges ? 0x4e78546162477270ull : 0, .reorderable = view.windowApp.surface.reorderTabs, .collapsesSingle = false, .disabled = false},
             PrKitChoiceStyle{.size = PrKitControlSize_Lg, .direction = PrKitDirection_Row});
         PrKitPlace rowPlace{};
         rowPlace.height = prKitPx(look.tabs.height * k() + look.ui.strip_border_height);
-        rowPlace.flex = flex;
+        rowPlace.flex = PrKitFlex_Fixed;
         prKitPlace(kit, row, rowPlace);
+        if (fill) {
+            // The empty tail is a drop target. Grow from the group's own width, never shrink it:
+            // the lane scrolls when the groups do not fit. A trailing + stays beside the last tab.
+            auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, row));
+            auto flex = prLayoutFlexStyleRecord(tree, record.groups[PrLayoutGroup_Flex]);
+            flex.grow = 1;
+            record.groups[PrLayoutGroup_Flex] = prLayoutFlexStyleIntern(tree, &flex);
+            prLayoutTreeFrameSetStyle(tree, row, prLayoutStyleIntern(tree, &record));
+        }
         PrKitTabMove moved{};
         if (prKitTabMoved(kit, row, &moved) && moved.kind == PrKitTabMoveKind_Received && moved.id == view.draggingTab)
             drop = Drop{moved.id, group, moved.index};
@@ -2040,18 +2193,9 @@ struct Builder {
             // A tablet's first tab starts on the content's edge (tabletEdge), as the transcript and the composer do.
             tabPlace.margin.left = i == 0 && tabletEdge(view) > 0 ? tabletEdge(view) :
                 (i == 0 ? look.tabs.leading : look.tabs.gap) * k();
+            // The tab's text is the AI's name alone (Glenn, 2026-12-04: "Always, only the AI name"), whatever its sessions.
             const auto titleText = i < view.windowApp.surface.tabTitles.size() ?
                 view.windowApp.surface.tabTitles[i] : label(model.tab(i));
-            if (current.empty() && look.tabs.reserveWidth) {
-                const auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, tab));
-                const auto box = prLayoutBoxStyleRecord(tree, record.groups[PrLayoutGroup_Box]);
-                const auto inset = [&](PrRectSide side) {
-                    return prLayoutUnitToPx(prLayoutWordPxValue(box.padding[side].bits) + box.border[side]);
-                };
-                tabPlace.width = prKitPx(tabAdvance(i, titleText) + inset(PrRectSide_Left) +
-                    inset(PrRectSide_Right));
-            }
-            prKitPlace(kit, tab, tabPlace);
             const auto title = current.empty() ? tab :
                 prKitBox(kit, tab, {}, {.direction = PrKitDirection_Column, .align = PrKitAlign_Start});
             const auto text = label(title, titleText, textStyle(static_cast<PrKitTextRole>(active ? kSelectedTabRole : kTabRole), PrKitTone_Primary));
@@ -2062,8 +2206,39 @@ struct Builder {
             colors = prLayoutColorStyleIntern(tree, &ink);
             prLayoutTreeFrameSetStyle(tree, text, prLayoutStyleIntern(tree, &titleStyle));
             if (!current.empty()) accountDropdown(title, current);
+            if (look.tabs.reserveWidth) {
+                const auto sides = [&](const PrLayoutStyle& record) {
+                    const auto box = prLayoutBoxStyleRecord(tree, record.groups[PrLayoutGroup_Box]);
+                    const auto inset = [&](PrRectSide side) {
+                        return prLayoutUnitToPx(prLayoutWordPxValue(box.padding[side].bits) + box.border[side]);
+                    };
+                    return inset(PrRectSide_Left) + inset(PrRectSide_Right);
+                };
+                float advance = tabAdvance(i, titleText);
+                if (!current.empty()) {
+                    // The wider of the title and its account button determines the selected tab's
+                    // span. Read the actual button padding, border and gap from this round's kit.
+                    const auto button = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, view.accountAnchor));
+                    const auto flex = prLayoutFlexStyleRecord(tree, button.groups[PrLayoutGroup_Flex]);
+                    auto& caption = view.accountMeasure;
+                    if (caption.title != current) {
+                        caption.title = current;
+                        caption.advance = std::ceil(shapedAdvance(current, kit->fonts[PrKitTextRole_Meta]));
+                    }
+                    const float chevron = look.ui.meta_size * k() * look.ui.account_chevron_scale;
+                    advance = std::max(advance, caption.advance + sides(button) + chevron +
+                        prLayoutUnitToPx(prLayoutWordPxValue(flex.columnGap.bits)));
+                }
+                tabPlace.width = prKitPx(advance + sides(prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, tab))));
+            }
+            if (i <= model.active()) {
+                span.measured = span.measured && tabPlace.width.kind == PrKitSizeKind_Px;
+                span.left = span.right + tabPlace.margin.left;
+                span.right = span.left + tabPlace.width.value;
+            }
+            prKitPlace(kit, tab, tabPlace);
             if (active && model.tab(i).kind == TabKind::AI) {
-                view.menuAnchor = tab;          // a press here opens the account menu (routeAccountMenu)
+                view.menuAnchor = tab;          // the session menu (routeSessionMenu), or on a touch screen the account menu
                 view.menuAnchorText = text;
             }
             view.tabNodes[i] = tab;
@@ -2071,8 +2246,27 @@ struct Builder {
         // A click on a tab, or Left or Right on a focused one, selects in the kit: made through the model's select_tab.
         // Right on the last tab selects kNoTab, which selects nothing: the next round puts the selection back.
         const uint64_t now = prKitTabsSelected(tabs);
-        if (now != selected && now != kNoTab)
+        if (now != selected && now != kNoTab) {
             select(first + prKitTabsIndex(tabs, now));
+            return;
+        }
+        // Left on the focused tab first in its strip, or Right on the last, where the kit stops: the key steps as its
+        // Command chord does, the window's select_tab binding on that arrow (window.star tab_navigation, round the
+        // row's ends with tab_navigation_wrap), across strips, with that binding's cue and repeat (Glenn, 2026-12-09:
+        // "can you please make it so that the tab menu left/right wraps around selection", "in all cases").
+        const std::size_t active = model.active();
+        if (active < first || active >= end || active >= view.tabNodes.size() ||
+                view.tabNodes[active] == kPrLayoutNodeNone || prUiFocus(ui) != view.tabNodes[active])
+            return;
+        for (const auto& [arrow, edge] : {std::pair{PrAppKey_Left, first}, std::pair{PrAppKey_Right, end - 1}}) {
+            if (active != edge || !prUiKeyPressed(ui, view.tabNodes[active], arrow, 0)) continue;
+            const auto& bindings = view.windowApp.shortcuts;
+            const auto step = std::find_if(bindings.begin(), bindings.end(), [&](const Shortcut& s) {
+                return s.command == WindowCommand::SelectTab && s.key == arrow;
+            });
+            if (step != bindings.end() && (step->repeats || !prUiKeyRepeated(ui))) shortcut(*step);
+            return;
+        }
     }
 
     // Prax keeps click selection independent of drag admission. Every contiguous group has its own strip. A fork
@@ -2111,11 +2305,14 @@ struct Builder {
         // The + after the last tab, where a window has no Command-T to hand (the iPad's, newTerminalButton): a new
         // terminal, while one can be opened. It shares a row with the strips.
         const bool plus = view.newTerminalButton && view.terminals != nullptr && view.terminals->available();
-        const PrLayoutNode row = many || clock || obstructed || plus ? element(window, Part::StripRow) : window;
+        // The tabs share one horizontal scrollport, even without a notch. A fixed first group or the
+        // terminal button must never push another group past the clock or widen the window.
+        const bool hasStrip = model.tab_count() || plus;
+        const PrLayoutNode row = hasStrip || clock || obstructed ? element(window, Part::StripRow) : window;
         if (lanes)
             prKitPlace(kit, row, {.height = prKitPx(std::max(height, notch.bottom)), .flex = PrKitFlex_Fixed});
         PrLayoutNode tabsParent = row;
-        if (obstructed) {
+        if (hasStrip || obstructed) {
             PrKitBoxStyle lane{};
             lane.direction = PrKitDirection_Row;
             lane.overflow = PrKitOverflow_Scroll;
@@ -2130,6 +2327,7 @@ struct Builder {
             record.groups[PrLayoutGroup_Box] = prLayoutBoxStyleIntern(tree, &box);
             prLayoutTreeFrameSetStyle(tree, tabsParent, prLayoutStyleIntern(tree, &record));
         }
+        HeaderSpan span;
         for (std::size_t first = 0; first < model.tab_count();) {
             const auto& group = model.tab(first).group;
             auto end = first + 1;
@@ -2140,9 +2338,11 @@ struct Builder {
             }
             auto& tabs = view.groupStrips[group];
             if (!tabs) tabs.reset(prKitTabsCreate());
-            if (many && extensions) caption(tabsParent, group, textStyle(PrKitTextRole_BodySmall, kStatusTone));
-            strip(tabsParent, tabs.get(), first, end, group, exchanges,
-                  static_cast<PrKitFlex>(!obstructed && !plus && (many || clock) && end == model.tab_count() ? PrKitFlex_Fill : PrKitFlex_Fixed));
+            if (many && extensions) {
+                caption(tabsParent, group, textStyle(PrKitTextRole_BodySmall, kStatusTone));
+                if (first <= model.active()) span.measured = false;
+            }
+            strip(tabsParent, tabs.get(), first, end, group, exchanges, !plus && end == model.tab_count(), span);
             first = end;
         }
         if (plus) {
@@ -2159,17 +2359,7 @@ struct Builder {
                 }
             }
         }
-        if (obstructed && model.tab_count()) {
-            const auto selected = kitId(model.tab(model.active()));
-            const float width = (lanes ? leftWidth : view.extent.x) / k();
-            if (selected != view.revealedHeaderTab || width != view.revealedHeaderWidth)
-                prUiReveal(ui, view.tabNodes[model.active()], PrUiScrollBehavior_Instant);
-            view.revealedHeaderTab = selected;
-            view.revealedHeaderWidth = width;
-        } else {
-            view.revealedHeaderTab = 0;
-            view.revealedHeaderWidth = 0;
-        }
+        float laneWidth = lanes ? leftWidth : view.extent.x;
         PrLayoutNode clockParent = row;
         if (lanes) {
             prKitBox(kit, row, {}, {.place = {.width = prKitPx(rightStart - leftWidth), .flex = PrKitFlex_Fixed}});
@@ -2177,9 +2367,9 @@ struct Builder {
                 .overflow = PrKitOverflow_Clip, .place = {.minWidth = prKitPx(0), .flex = PrKitFlex_Fill}});
         }
         if (clock) {
-            if (!obstructed && model.tab_count() == 0)
+            if (!obstructed && !hasStrip)
                 prKitPlace(kit, prKitBox(kit, row, {}, {}), {.flex = PrKitFlex_Fill});
-            auto clockStyle = textStyle(PrKitTextRole_Meta, kStatusTone);
+            auto clockStyle = textStyle(PrKitTextRole_Meta, kStatusTone, PrKitTextAlign_End);
             clockStyle.wrap = PrKitWrap_Clip;
             const auto node = label(clockParent, view.windowApp.surface.clockText, clockStyle);
             ink(node, look.colors.clock_ink);
@@ -2189,7 +2379,6 @@ struct Builder {
             place.margin.left = look.ui.clock_margin_left * k();
             place.margin.right = look.ui.clock_margin_right * k();
             place.margin.top = look.ui.clock_offset_y * k();
-            prKitPlace(kit, node, place);
             auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, node));
             auto font = prLayoutFontStyleRecord(tree, record.groups[PrLayoutGroup_Font]);
             auto face = prTextFontStyle(font.font);
@@ -2198,10 +2387,58 @@ struct Builder {
                 const PrTextFontDesc desc{.set = kit->theme.fonts, .families = &kit->theme.ui,
                     .familyCount = 1, .style = face, .locale = prTextFontLocale(font.font)};
                 view.clockFont.reset(prTextFontCreate(&desc));
+                view.clockMeasure.title.clear();
             }
             font.font = view.clockFont.get();
             record.groups[PrLayoutGroup_Font] = prLayoutFontStyleIntern(tree, &font);
             prLayoutTreeFrameSetStyle(tree, node, prLayoutStyleIntern(tree, &record));
+            if (!lanes && hasStrip) {
+                // The clock and selection may change in the same frame as a resize. Use this frame's
+                // text and extent. Give a wide selected pill priority over the date on a narrow window.
+                auto& cached = view.clockMeasure;
+                if (cached.title != view.windowApp.surface.clockText) {
+                    cached.title = view.windowApp.surface.clockText;
+                    cached.advance = std::ceil(shapedAdvance(cached.title, font.font));
+                }
+                const float reserve = span.measured ? span.right - span.left : 0;
+                const float room = std::max(0.f, laneWidth - reserve);
+                place.margin.right = std::min(place.margin.right, room);
+                place.margin.left = std::min(place.margin.left, room - place.margin.right);
+                const float margins = place.margin.left + place.margin.right;
+                const float width = std::min(cached.advance, std::max(0.f, room - margins));
+                place.width = prKitPx(width);
+                laneWidth -= margins + width;
+            }
+            prKitPlace(kit, node, place);
+        }
+        if (model.tab_count()) {
+            const auto selected = kitId(model.tab(model.active()));
+            const float width = laneWidth / k();
+            const bool changed = selected != view.revealedHeaderTab || width != view.revealedHeaderWidth ||
+                (span.measured && span.right != view.revealedHeaderEnd);
+            if (changed || (view.headerRevealAfter && view.frameSerial > view.headerRevealAfter)) {
+                // Prax reveal uses the preceding layout. For reserved tab widths we already know the
+                // selected interval and the current port, even before the very first layout.
+                if (span.measured) {
+                    const float previous = prLayoutUnitToPx(prLayoutNodeScroll(tree, tabsParent).x);
+                    const float offset = std::min(span.left, std::max(previous, span.right - laneWidth));
+                    prLayoutNodeSetScroll(tree, tabsParent, {prLayoutUnitFromPx(offset), {}});
+                    view.headerRevealAfter = 0;
+                } else {
+                    // With automatic widths or extension captions, reveal once more after the new
+                    // layout. Do not pin the strip on every frame and fight the person's scrolling.
+                    prUiReveal(ui, view.tabNodes[model.active()], PrUiScrollBehavior_Instant);
+                    view.headerRevealAfter = changed ? view.frameSerial : 0;
+                    if (changed) prUiRequestFrame(ui);
+                }
+            }
+            view.revealedHeaderTab = selected;
+            view.revealedHeaderEnd = span.measured ? span.right : 0;
+            view.revealedHeaderWidth = width;
+        } else {
+            view.revealedHeaderTab = 0;
+            view.revealedHeaderWidth = 0;
+            view.headerRevealAfter = 0;
         }
         if (model.tab_count() > 0 || clock || obstructed) {
             const auto divider = element(window, Part::TabDivider);
@@ -2240,7 +2477,9 @@ struct Builder {
 
     // An AI's tab shows the AI's name; a dashboard's its name (the server's, sync/dashboards.h); a terminal's its label
     // (Terminals::title: the machine its ssh reaches, or the title its shell set). An untitled terminal starts blank.
-    std::string label(const Tab& tab) {
+    std::string label(const Tab& tab) { return tabLabel(view, tab); }
+
+    static std::string tabLabel(View& view, const Tab& tab) {
         if (tab.kind == TabKind::AI || tab.kind == TabKind::Extension || tab.kind == TabKind::Dashboard)
             return std::string(tab.displayName());
         return view.terminals != nullptr ? view.terminals->title(tab.id) : std::string();
@@ -2263,6 +2502,57 @@ struct Builder {
         }
         prLayoutNodeSetScroll(tree, scroller, PrLayoutVec{prLayoutUnitFromPx(0), prLayoutUnitFromPx(view.scrolls[id])});
         return false;
+    }
+
+    // The tab's output state goes with the session it shows (View::sessionOutputs; Glenn, 2026-12-05: "Everything inside
+    // the output window of a session, belongs to that session."): when the tab now shows another session than the one
+    // whose state it holds, the leaving session keeps its scroll, hide-mode anchor, open details and find bar, and the
+    // coming one's come back (a session never shown here: at its newest entry, nothing open, no find bar). The prompt
+    // and its draft are not part of it.
+    void followSession(const Tab& tab) {
+        if (tab.kind != TabKind::AI || !view.tabSession) return;
+        const std::uint64_t now = view.tabSession(tab.id);
+        auto [at, fresh] = view.outputSession.try_emplace(tab.id, now);
+        if (fresh || at->second == now) return;
+        const std::uint64_t was = at->second;
+        at->second = now;
+        if (view.shown == tab.id) leaveTranscript();     // the scroller's offset is `was`'s
+        const std::size_t size = std::max(model.tab_count(), tab.id + 1);
+        if (view.scrolls.size() < size) view.scrolls.resize(size, View::kAtEnd);
+        if (view.hideAnchors.size() < size) view.hideAnchors.resize(size);
+        View::SessionOutput leaving;
+        leaving.scroll = view.scrolls[tab.id];
+        leaving.anchor = view.hideAnchors[tab.id];
+        for (auto it = view.openDetails.begin(); it != view.openDetails.end();) {
+            if (it->first != tab.id) {
+                ++it;
+                continue;
+            }
+            leaving.details.insert(it->second);
+            it = view.openDetails.erase(it);
+        }
+        if (view.find.open && view.find.tab == tab.id) leaving.find = view.find.matches.query();
+        if (was != 0) view.sessionOutputs[was] = std::move(leaving);
+        View::SessionOutput coming;
+        if (const auto kept = view.sessionOutputs.find(now); now != 0 && kept != view.sessionOutputs.end()) {
+            coming = std::move(kept->second);
+            view.sessionOutputs.erase(kept);
+        }
+        view.scrolls[tab.id] = coming.scroll;
+        view.hideAnchors[tab.id] = coming.anchor;
+        for (const std::size_t index : coming.details) view.openDetails.insert({tab.id, index});
+        if (coming.find) {
+            view.find.open = true;
+            view.find.tab = tab.id;
+            view.find.matches.setQuery(*coming.find);
+            view.find.matches.forget();     // the entries it searches are the coming session's
+            view.findStale = true;
+        } else if (view.find.tab == tab.id && view.find.open) {
+            view.find.open = false;
+            view.find.field = kPrLayoutNodeNone;
+        }
+        // The layout puts the coming session's scroll back as a switch of tab does (keepScroll).
+        if (view.shown == tab.id) view.shown = ~std::size_t(0);
     }
 
     // Keeps the scroll of the AI the transcript showed last round (by Tab::id; the AIs' ids are 0 to the number
@@ -2413,6 +2703,27 @@ struct Builder {
                 view.terminals->update(id);
             }
         }
+        serviceClosedTerminals();
+    }
+
+    // Each round: the terminals Command-W closed and whose shells are kept (terminal_undo.h) run on unseen, serviced as
+    // a hidden tab is; one whose shell ended, or whose terminal_undo_close_seconds are past, ends as a close ended it
+    // before. Time is the frame's (View::time).
+    void serviceClosedTerminals() {
+        if (view.terminals == nullptr || view.closedTerminals.empty())
+            return;
+        for (const std::size_t id : view.closedTerminals.ids()) {
+            if (view.terminals->ended(id)) {
+                view.closedTerminals.remove(id);
+                view.terminals->close(id);
+            }
+        }
+        for (const std::size_t id : view.closedTerminals.expire(view.time, view.windowApp.surface.terminalUndoCloseSeconds))
+            view.terminals->close(id);
+        for (const std::size_t id : view.closedTerminals.ids()) {
+            HitchScope scope(view.hitch, Phase::TerminalTab, std::uint32_t(id));
+            view.terminals->update(id);
+        }
     }
 
     // The AI's transcript as laid out (TranscriptItems), with the entries that arrived since grouped into items:
@@ -2471,9 +2782,9 @@ struct Builder {
                 items.height.back() = 0;    // it grew: laid out again before its height is known
                 continue;
             }
-            // AI text after AI text with only hidden entries between reads as one reply (hide mode only: with every
-            // entry shown, the transcript stands as it always has).
-            const bool continues = hide && e.kind == EntryKind::AI && !items.first.empty() &&
+            // AI text after AI text with nothing shown between reads as one reply in both modes, so toggling hide mode
+            // never shuffles adjacent AI blocks when nothing visible stands between them.
+            const bool continues = e.kind == EntryKind::AI && !items.first.empty() &&
                 entries[items.first.back()].kind == EntryKind::AI;
             if (continues && items.height.back() > 0)
                 items.height.back() = std::max(items.height.back() - shorter, 0.0f);
@@ -2534,6 +2845,23 @@ struct Builder {
             items.pieces.push_back(piece);
         }
         items.entries = laidOut;
+        // Backfill heights measured in the other mode since these items were grouped (for example, after toggling hide
+        // mode at the foot, scrolling up in one mode, and toggling again).
+        if (known != nullptr && (items.width < 1 || known->width < 1 || std::abs(items.width - known->width) < 1)) {
+            for (std::size_t m = 0; m < items.first.size(); ++m) {
+                if (items.height[m] > 0 || items.count[m] != 1 || items.pieces[m].count != 1) continue;
+                const std::uint32_t entry = items.first[m];
+                if (entries[entry].kind == EntryKind::Tool) continue;
+                const auto at = std::lower_bound(known->first.begin(), known->first.end(), entry);
+                const auto j = std::size_t(at - known->first.begin());
+                if (at != known->first.end() && *at == entry && known->count[j] == 1 &&
+                        known->pieces[j].count == 1 && known->height[j] > 0) {
+                    const bool knownShort = j + 1 < known->continues.size() && known->continues[j + 1] == kItemContinuesReply;
+                    const bool itemShort = m + 1 < items.continues.size() && items.continues[m + 1] == kItemContinuesReply;
+                    items.height[m] = std::max(known->height[j] + (knownShort ? shorter : 0) - (itemShort ? shorter : 0), 0.0f);
+                }
+            }
+        }
         return items;
     }
 
@@ -2736,10 +3064,10 @@ struct Builder {
             items.width = view.extent.x * look.prompt.width / 100;
     }
 
-    // The gap below an item: the column's, an entry's, or a paragraph's where the next item continues its reply (hide
-    // mode, TranscriptItems::continues), which stands that much higher (Part::ContinuedReply).
+    // The gap below an item: the column's, an entry's, or a paragraph's where the next item continues its reply
+    // (TranscriptItems::continues), which stands that much higher (Part::ContinuedReply).
     float gapAfter(const TranscriptItems& items, std::size_t i) const { return gapAbove(items, i + 1); }
-    // The gap above an item: an entry's, a paragraph's where it continues its reply (hide mode) or its entry after a
+    // The gap above an item: an entry's, a paragraph's where it continues its reply or its entry after a
     // paragraph, a list's between two items of a list, none inside a paragraph (TranscriptItems::continues).
     float gapAbove(const TranscriptItems& items, std::size_t i) const {
         switch (i < items.continues.size() ? items.continues[i] : kItemAfterEntry) {
@@ -2970,9 +3298,48 @@ struct Builder {
             return;
         }
         auto& held = view.pictures[ref];
+        PrLayoutNode box = kPrLayoutNodeNone;
         if (!picture(parent, held, slot.bytes, slot.facts,
-                prHashMixKeys(std::hash<std::string>{}(paragraph.image), session), PrKitAlign_Start, replyRoom(tab)))
+                prHashMixKeys(std::hash<std::string>{}(paragraph.image), session), PrKitAlign_Start, replyRoom(tab), &box))
             line(uiFormat(words.image_not_shown, {{"image", named}, {"reason", pictureError(held)}}), kNoticeTone);
+        else if (box != kPrLayoutNodeNone)
+            imageMarks(box, ClipImage{paragraph.image, paragraph.alt, slot.bytes, slot.facts});
+    }
+
+    // A reply's image drawn: declared to the selection in its place among the paragraphs (a double-click quotes it, a
+    // drag across it takes it, a right press or a long press copies it: issue #1098), and drawn over, inside its own
+    // frame alone, with the selection's tint while a selection holds it and the copy's flash while it flashes
+    // (ui_style image_copy_flash_ms and image_copy_flash_opacity, ui_colors image_copy_flash): nothing outside the
+    // image's frame changes and nothing moves.
+    void imageMarks(PrLayoutNode box, ClipImage image) {
+        const bool selected = view.selection.image(box, std::move(image));
+        const auto& ui = look.ui;
+        const bool copied = box == view.flashBox;
+        const float flash = copied
+            ? imageFlashOpacity(view.time - view.flashStart, ui.image_copy_flash_ms / 1000.0, ui.image_copy_flash_opacity)
+            : 0.f;
+        if (copied && view.time - view.flashStart < ui.image_copy_flash_ms / 1000.0)
+            view.energyAnimating = true;    // the next frames, until the flash has gone
+        if (!selected && flash <= 0) return;
+        {
+            // The marks stand on the image's frame: it holds them (position relative moves nothing).
+            auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, box));
+            auto boxStyle = prLayoutBoxStyleRecord(tree, record.groups[PrLayoutGroup_Box]);
+            boxStyle.position = PrLayoutPosition_Relative;
+            record.groups[PrLayoutGroup_Box] = prLayoutBoxStyleIntern(tree, &boxStyle);
+            prLayoutTreeFrameSetStyle(tree, box, prLayoutStyleIntern(tree, &record));
+        }
+        const auto mark = [&](std::string_view name, PrColor color) {
+            const auto node = prUiElement(this->ui, box, prHashString(sv(name), 0), style(this->ui, look, Part::SelectorLayer), 0);
+            auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, node));
+            auto& group = record.groups[PrLayoutGroup_Decoration];
+            auto decoration = prLayoutDecorationStyleRecord(tree, group);
+            decoration.background = prColor16FromColor(color);
+            group = prLayoutDecorationStyleIntern(tree, &decoration);
+            prLayoutTreeFrameSetStyle(tree, node, prLayoutStyleIntern(tree, &record));
+        };
+        if (selected) mark("image-selected", faded(rgb(look.prompt.selection), look.ui.transcript_selection_opacity));
+        if (flash > 0) mark("image-copy-flash", faded(rgb(look.colors.image_copy_flash), flash));
     }
 
     enum class PictureState { Loading, Ready, Failed };
@@ -3271,7 +3638,8 @@ struct Builder {
     // Just make the image the bubble (no grey). rounded edges are good."). While it loads, an empty box of that size,
     // so that nothing moves when it comes; false if it did not load.
     bool picture(PrLayoutNode parent, View::Picture& picture, const std::shared_ptr<const std::string>& bytes,
-                 const ImageFacts& facts, std::uint64_t key, PrKitAlign align, float room) {
+                 const ImageFacts& facts, std::uint64_t key, PrKitAlign align, float room,
+                 PrLayoutNode* placed = nullptr) {
         const PictureState state = openPicture(picture, bytes);
         if (state == PictureState::Failed) return false;
         const auto [w, h] = pictureSize(facts, room);
@@ -3284,6 +3652,7 @@ struct Builder {
         const auto box = prKitBox(kit, parent, {.key = key}, frame);
         roundedClip(box, attachmentCorner(w, h));
         if (state == PictureState::Loading) return true;
+        if (placed) *placed = box;
         PrKitImageStyle style{.fit = PrKitImageFit_Contain, .alignX = align};
         style.place.width = prKitPercent(100);
         style.place.height = prKitPercent(100);
@@ -3818,6 +4187,13 @@ struct Builder {
                     decoration.borderColor[side] = edge;
                     decoration.borderStyle[side] = PrDrawBorderStyle_Solid;
                 }
+                // The table's outer corners are round (ui_style table_corner_radius), as the bubble round it is: each
+                // corner cell rounds its own outer corner, its rules and its fill with it.
+                const float corner = look.ui.table_corner_radius * k();
+                const bool top = r == 0, bottom = r + 1 == rows.size(), first = c == 0, last = c + 1 == count;
+                for (const auto [at, round] : {std::pair{0, top && first}, std::pair{1, top && last},
+                        std::pair{2, bottom && last}, std::pair{3, bottom && first}})
+                    if (round) decoration.radii[2 * at] = decoration.radii[2 * at + 1] = px(corner);
                 cellStyle.groups[PrLayoutGroup_Box] = prLayoutBoxStyleIntern(tree, &cellBox);
                 cellStyle.groups[PrLayoutGroup_Decoration] = prLayoutDecorationStyleIntern(tree, &decoration);
                 const auto cell = prLayoutTreeFrameElement(tree, row, 0, prLayoutStyleIntern(tree, &cellStyle));
@@ -3833,7 +4209,8 @@ struct Builder {
                 std::string cellText;
                 for (const auto& run : source.runs) cellText += run.text;
                 view.selection.quoteAs(text, std::move(cellText));
-                for (const auto& run : source.runs) {
+                for (std::size_t n = 0; n < source.runs.size(); ++n) {
+                    const auto& run = source.runs[n];
                     // The header row is drawn heavier, each run keeping its own look: body text strong, code strong mono.
                     const auto role = r != 0 ? run.role : run.role == PrKitTextRole_Body ? PrKitTextRole_Strong :
                         run.role == PrKitTextRole_Mono ? PrKitTextRole_MonoStrong : run.role;
@@ -3841,8 +4218,23 @@ struct Builder {
                     style.wrap = PrKitWrap_Wrap;
                     const auto span = prKitText(kit, text, {}, style);
                     if (wholeWords[c]) breakOnlyLongWords(span);
-                    ink(span, run.href.empty() ? look.transcriptStyle.ink :
-                        look.transcriptStyle.linkInk.value_or(look.tabs.selectedFill), true);
+                    ink(span, source.highlight ? look.colors.table_highlight_ink : run.href.empty() ?
+                        look.transcriptStyle.ink : look.transcriptStyle.linkInk.value_or(look.tabs.selectedFill), true);
+                    // A highlighted cell (`==...==`, ChatCell::highlight): its words on a rounded chip in the working
+                    // blue (the busy cursor's bright end, ui_style cursor_busy_bright_*), padded at its two ends.
+                    if (source.highlight) {
+                        auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, span));
+                        auto chip = prLayoutDecorationStyleRecord(tree, record.groups[PrLayoutGroup_Decoration]);
+                        chip.background = prColor16FromColor(cursorFill(look, CursorState::Busy, kBreathLevels - 1));
+                        radius(chip, look.ui.table_highlight_radius * k());
+                        record.groups[PrLayoutGroup_Decoration] = prLayoutDecorationStyleIntern(tree, &chip);
+                        auto chipBox = prLayoutBoxStyleRecord(tree, record.groups[PrLayoutGroup_Box]);
+                        const float pad = look.ui.table_highlight_padding * k();
+                        if (n == 0) chipBox.padding[PrRectSide_Left] = px(pad);
+                        if (n + 1 == source.runs.size()) chipBox.padding[PrRectSide_Right] = px(pad);
+                        record.groups[PrLayoutGroup_Box] = prLayoutBoxStyleIntern(tree, &chipBox);
+                        prLayoutTreeFrameSetStyle(tree, span, prLayoutStyleIntern(tree, &record));
+                    }
                     const auto leaf = prLayoutTreeFrameText(tree, span, 0, sv(run.text));
                     if (!run.href.empty()) view.selection.link(leaf, run.href);
                 }
@@ -4507,30 +4899,48 @@ struct Builder {
         }
         constexpr std::string_view usageTitle = "**Usage**\n";
         if (speaker == EntryKind::Notice && source.starts_with(usageTitle)) {
-            // Size both columns to their contents so every balance ends at the same edge.
+            // Size both columns to their contents so every balance ends at the same edge, keeping session/rate footers below.
             std::vector<std::pair<std::string_view, std::string_view>> rows;
+            std::vector<std::string_view> footers;
             auto remaining = source.substr(usageTitle.size());
-            constexpr std::string_view rateFooter = "\nUsing API Rate";
-            constexpr std::string_view oldFooter = "\nCredits available";
-            const bool legacyCredits = remaining.ends_with(oldFooter);
-            const bool usingApiRate = remaining.ends_with(rateFooter);
-            if (legacyCredits) remaining.remove_suffix(oldFooter.size());
-            else if (usingApiRate) remaining.remove_suffix(rateFooter.size());
+            constexpr std::string_view rateFooter = "Using API Rate";
+            constexpr std::string_view oldFooter = "Credits available";
+            bool hasZeroLeft = false;
+            // The locked card (AGENTS.md "The usage card"; owner, 2026-12-08: "never change this again."): a server's
+            // rows read "Usage x% used", or Claude's "Weekly x% used" and "Fable y% used", and the card is those rows
+            // alone, with no title above them. A server from before the lock sends "% left" rows under the title.
+            bool locked = false;
             while (!remaining.empty()) {
                 const auto newline = remaining.find('\n');
                 const auto line = remaining.substr(0, newline);
-                const auto suffix = line.ends_with("% left") ? line.size() - 6 : line.size();
-                const auto gap = line.substr(0, suffix).rfind(' ');
-                if (gap == line.npos || (!line.ends_with("% left") && !line.ends_with(" unavailable"))) {
+                const bool used = line.ends_with("% used");
+                const bool isQuota = used || line.ends_with("% left") || line.ends_with(" unavailable");
+                locked = locked || used;
+                if (footers.empty() && isQuota) {
+                    const auto suffix = line.ends_with("% left") || used ? line.size() - 6 : line.size();
+                    const auto gap = line.substr(0, suffix).rfind(' ');
+                    if (gap != line.npos) {
+                        rows.emplace_back(line.substr(0, gap), line.substr(gap + 1));
+                        if (line.ends_with(" 0% left")) hasZeroLeft = true;
+                    } else {
+                        rows.clear();
+                        break;
+                    }
+                } else if (!rows.empty() && !line.empty()) {
+                    if (line == oldFooter) {
+                        if (hasZeroLeft) footers.push_back(rateFooter);
+                    } else {
+                        footers.push_back(line);
+                    }
+                } else {
                     rows.clear();
                     break;
                 }
-                rows.emplace_back(line.substr(0, gap), line.substr(gap + 1));
                 if (newline == remaining.npos) break;
                 remaining.remove_prefix(newline + 1);
             }
             if (!rows.empty()) {
-                select(plainLabel(label(parent, "Usage", textStyle(PrKitTextRole_Strong, tone))));
+                if (!locked) select(plainLabel(label(parent, "Usage", textStyle(PrKitTextRole_Strong, tone))));
                 const auto grid = prKitBox(kit, parent, {}, {.direction = PrKitDirection_Row,
                     .gap = look.transcriptStyle.captionPaddingX * k()});
                 const auto names = prKitBox(kit, grid, {}, {.align = PrKitAlign_Start});
@@ -4539,9 +4949,8 @@ struct Builder {
                     plainLabel(label(names, name, body));
                     plainLabel(label(balances, balance, body));
                 }
-                if (usingApiRate || (legacyCredits && std::any_of(rows.begin(), rows.end(),
-                        [](const auto& row) { return row.second == "0% left"; })))
-                    select(plainLabel(label(parent, rateFooter.substr(1), body)));
+                for (const auto footer : footers)
+                    select(plainLabel(label(parent, footer, body)));
                 return;
             }
         }
@@ -4553,7 +4962,11 @@ struct Builder {
             }
         }
         const auto report = cost ? costReportBlocks(source) : ChatMarkdown{};
-        const auto& paragraphs = cost ? report : view.markdown.get(source, usage || speaker != EntryKind::AI);
+        const auto& parsed = cost ? report : view.markdown.get(source, usage || speaker != EntryKind::AI);
+        // A person's text as the prompt showed it (transcript_style.person_headings): a heading's text at the body's
+        // size and weight (Glenn, 2026-12-05: a stray `=` under a line drew his message as a title).
+        const auto asPrompt = bubbleParagraphs(look.transcriptStyle, speaker, parsed);
+        const auto& paragraphs = asPrompt ? *asPrompt : parsed;
         if (paragraphs.size() == 1 && paragraphs.front().runs.size() == 1 && paragraphs.front().runs.front().href.empty() && !paragraphs.front().depth &&
                 paragraphs.front().runs.front().role == PrKitTextRole_Body && paragraphs.front().runs.front().text == source) {
             plainReply();
@@ -4962,8 +5375,13 @@ struct Builder {
                     // with nothing after it, reads "Compacting…" in its place: two in a row are one bubble whose words
                     // change, never two stacked (compactionAtFoot; docs/compaction.md).
                     const auto& words = look.transcriptStyle.compaction;
-                    const bool again = i + 1 == items.first.size() && compactionAtFoot(tab);
-                    ink(label(bubble, again ? words.running : words.done, textStyle(PrKitTextRole_Strong, kChatTone)),
+                    // The merged session's marker (/merge, docs/merge.md) reads "Merging" for good, never "Compacting…";
+                    // /close all's fresh session's reads "Closed all".
+                    bool closedAll = false;
+                    const bool merging = !sync::merge::bubbleLabels(e.text, &closedAll).empty();
+                    const bool again = !merging && i + 1 == items.first.size() && compactionAtFoot(tab);
+                    ink(label(bubble, merging ? (closedAll ? words.closedAll : words.merging) : again ? words.running : words.done,
+                              textStyle(PrKitTextRole_Strong, kChatTone)),
                         look.transcriptStyle.compaction.ink);
                 } else if (!switched.empty()) {
                     // The account switch: one line, "Switched to <email>", bold white in the blue bubble (Glenn,
@@ -5167,8 +5585,10 @@ struct Builder {
             return;
         }
         const Tab& tab = model.tab(model.active());
+        followSession(tab);
         const std::string* growing = view.growing ? view.growing(tab.id) : nullptr;
-        const bool sending = std::any_of(view.outgoing.begin(), view.outgoing.end(), [&](const auto& bubble) { return bubble.tab == tab.id; });
+        const bool sending = std::any_of(view.outgoing.begin(), view.outgoing.end(),
+            [&](const auto& bubble) { return view.showsOutgoing(bubble, tab.id) && !bubble.hidden; });
         if (look.transcriptStyle.conversationPanel)
             view.conversation = column = element(column, Part::Conversation);
         const bool switched = view.shown != tab.id;
@@ -5326,6 +5746,9 @@ struct Builder {
             items.pieces.back().count == 1;     // a whole item, not a long one
         declareItems(column, tab, items, atEnd, offset, viewport, columnInset, fromTop);
         lightMatches(tab, items);
+        // Track what this frame declares after the transcript. The tree's child queries describe the previous
+        // committed frame, so they cannot tell us what the current frame has just drawn.
+        bool afterTranscript = false;
         const bool drawnInItem = growingJoins && !items.declared.empty() &&
             items.declared.back().first + 1 == items.first.size();
         growingJoins = false;
@@ -5333,17 +5756,19 @@ struct Builder {
         // joins the transcript, closed, when its block ends.
         const std::size_t shownGrowing = grows ? chatShownWhileGrowing(*growing) : 0;
         if (shownGrowing != 0 && !drawnInItem) {
-            // In hide mode, growing under the AI's last text with only hidden entries between, it reads on as one reply.
-            const bool continued = view.hideMode && !items.first.empty() &&
+            // Growing under the AI's last text with nothing shown between, it reads on as one reply in both modes.
+            const bool continued = !items.first.empty() &&
                 tab.transcript[items.first.back()].kind == EntryKind::AI;
             // Peer talk growing shows nothing in hide mode from its first word (docs/peer-talk.md): never drawn and
             // then taken away. A question that ends its turn shows once it closes and the turn is over (itemsOf).
             const bool folded = view.hideMode && look.transcriptStyle.hideModeFoldsPeerTalk && view.growingPeer &&
                 view.growingPeer(tab.id);
-            if (!folded)
+            if (!folded) {
                 message(element(element(column, continued ? Part::ContinuedReply : Part::ReplyRow), Part::AssistantMessage),
                     std::string_view(*growing).substr(0, shownGrowing), EntryKind::AI, 1, &reply, &tab,
                     tab.transcript.size());
+                afterTranscript = true;
+            }
         }
         if (auto target = view.selection.reveal) {
             if (auto node = view.selection.visible(*target)) {
@@ -5359,6 +5784,7 @@ struct Builder {
             const bool lastIsCompaction = !items.first.empty() && tab.transcript[items.first.back()].compaction &&
                 compactionAtFoot(tab);
             if (!lastIsCompaction) {
+                afterTranscript = true;
                 const auto bubble = element(element(column, Part::ReplyRow), Part::CompactionBubble);
                 ink(label(bubble, look.transcriptStyle.compaction.running, textStyle(PrKitTextRole_Strong, kChatTone)),
                     look.transcriptStyle.compaction.ink);
@@ -5366,15 +5792,20 @@ struct Builder {
         }
         // Keep the reason alongside the conversation if a prompt could not be sent.
         if (!view.problem.empty()) {
+            afterTranscript = true;
             message(element(element(column, Part::ReplyRow), Part::CaptionBubble), view.problem, EntryKind::Notice);
         }
         if (view.signInFeedback && view.windowApp.signInAccount.name.empty()) {
             const auto feedback = view.signInFeedback(tab.id);
-            if (!feedback.empty()) message(element(element(column, Part::ReplyRow), Part::CaptionBubble), feedback, EntryKind::Notice);
+            if (!feedback.empty()) {
+                afterTranscript = true;
+                message(element(element(column, Part::ReplyRow), Part::CaptionBubble), feedback, EntryKind::Notice);
+            }
         }
         // How much text was cut to fit the prompt, on the tab it was cut on, there too: the transcript went to its end
         // to show it, so it stands just above the prompt.
         if (!view.cut.empty() && view.cutTab == tab.id) {
+            afterTranscript = true;
             caption(element(column, Part::ReplyRow), view.cut, textStyle(PrKitTextRole_Body, kNoticeTone));
         }
         // Out of credits: one bubble under everything the transcript shows, in hide mode too, on the AI's left edge as a
@@ -5382,6 +5813,7 @@ struct Builder {
         // (credits_bubble.h, models/OutOfCredits.tla). "Out of credits" bold white, the account that ran out regular
         // white under it, and the reset, when the harness gave one, regular white under that.
         if (const auto credits = view.outOfCredits ? view.outOfCredits(tab.id) : std::nullopt) {
+            afterTranscript = true;
             const auto bubble = element(element(column, Part::ReplyRow), Part::CreditsBubble);
             auto line = [&](std::string_view text, PrKitTextRole role) {
                 ink(label(bubble, text, textStyle(role, kChatTone)), look.colors.credits_ink);
@@ -5392,6 +5824,76 @@ struct Builder {
                                                     view.windowApp.surface.clockNames);
             if (!resets.empty()) line(resets, PrKitTextRole_Body);
         }
+        // The person's bubbles not yet in the transcript: queued, sending and held. They stand after the transcript, on
+        // the scanner's line, or above it when the strip is too wide to share it (ScannerFit::above).
+        bool bubblesDrawn = false;
+        const auto personBubbles = [&] {
+            // A dashed outline over a bubble, drawn by `paint` (paintPendingOutline); `revision` is what
+            // its drawing depends on beyond the bubble's size.
+            const auto outlineBubble = [&](PrLayoutNode bubble, PrLayoutPaintFn paint, std::uint64_t revision) {
+                auto box = prLayoutBoxStyleDefault();
+                box.position = PrLayoutPosition_Absolute;
+                box.inset[PrRectSide_Left] = box.inset[PrRectSide_Top] = px(0);
+                box.width = box.height = prLayoutLengthPercent(100);
+                auto hit = prLayoutColorStyleDefault();
+                hit.pointerEvents = PrLayoutPointerEvents_None;
+                auto record = prLayoutStyleDefault();
+                record.groups[PrLayoutGroup_Box] = prLayoutBoxStyleIntern(tree, &box);
+                record.groups[PrLayoutGroup_Color] = prLayoutColorStyleIntern(tree, &hit);
+                const auto border = prLayoutTreeFrameReplaced(tree, bubble, 0, prLayoutStyleIntern(tree, &record));
+                PrLayoutContent content{};
+                content.kind = PrLayoutContentKind_Painter;
+                content.painter.context = &view;
+                content.painter.paint = paint;
+                content.revision = revision;
+                prLayoutTreeFrameSetContent(tree, border, &content);
+            };
+            const auto pendingBubble = [&](const std::string& text) {
+                const auto row = element(column, Part::Entry);
+                const auto bubble = element(row, Part::PendingBubble);
+                const auto& settings = look.transcriptStyle;
+                const bool animate = idleAnimation(view.lastInput);
+                const double wave = 0.5 - 0.5 * std::cos(view.time * 6.283185307179586 / settings.pendingTextSeconds);
+                const double gain = animate ? 1 - settings.pendingTextPulse * wave : 1;
+                view.energyAnimating |= animate && settings.pendingTextPulse > 0;
+                balanceSentBubble(bubble, tab, text);
+                message(bubble, text, EntryKind::Person, gain);
+
+                if (settings.pendingOutlineWidth <= 0) return;
+                const bool moving = settings.pendingDashSeconds > 0 && idleAnimation(view.lastInput);
+                view.energyAnimating |= moving;
+                view.pendingDashStep = moving ? unsigned(64 * std::fmod(view.time, settings.pendingDashSeconds) / settings.pendingDashSeconds) : 0;
+                const auto dashHash = prHashMixKeys(
+                    std::hash<float>{}(look.ui.pending_dash_length), std::hash<float>{}(look.ui.pending_dash_gap));
+                const auto styleHash = prHashMixKeys(
+                    prHashMixKeys(std::hash<float>{}(settings.pendingOutlineWidth * k()), std::hash<float>{}(settings.radius * k())),
+                    dashHash);
+                outlineBubble(bubble, paintPendingOutline,
+                    prHashMixKeys(prHashMixKeys(look.prompt.caretInk, view.pendingDashStep), styleHash));
+            };
+            // A prompt the server holds in its queue shows as a sent bubble, nothing more: there is no third look (Glenn,
+            // 2026-12-02: "an extra state was invented for the bubble").
+            for (const auto& text : tab.queue) {
+                const auto compact = view.attachmentLabels.find({tab.id, text});
+                const std::string& shown = compact == view.attachmentLabels.end() ? text : compact->second;
+                const auto entry = element(column, Part::Entry);
+                const auto left = sentPictures(entry, tab, text, shown);
+                if (left.empty() && left != shown) continue;
+                const auto bubble = element(entry, Part::PersonBubble);
+                if (left == shown) balanceSentBubble(bubble, tab, left);
+                if (!left.empty()) message(bubble, left, EntryKind::Person);
+            }
+            for (const auto& sendingBubble : view.outgoing) {
+                if (!view.showsOutgoing(sendingBubble, tab.id) || sendingBubble.hidden) continue;
+                const auto entry = element(column, Part::Entry);
+                const auto left = sentPictures(entry, tab, sendingBubble.text, sendingBubble.text);
+                if (left.empty() && left != sendingBubble.text) continue;
+                const auto bubble = element(entry, Part::PersonBubble);
+                if (left == sendingBubble.text) balanceSentBubble(bubble, tab, left);
+                if (!left.empty()) message(bubble, left, EntryKind::Person);
+            }
+            if (!tab.held.empty()) pendingBubble(tab.held);
+        };
         // The state cursor, on its own line under the last text: the busy one breathes, so frames go on while it shows.
         // Each state has its own look (cursor.h cursorLook): the solid grey cell is Idle's alone, and Lost is the same
         // cell hollow, in the same place, so "stopped" and "unknown" never read alike and a change between them moves
@@ -5401,20 +5903,25 @@ struct Builder {
         const bool busy = drawn == CursorLook::Pulse;
         const bool outline = drawn == CursorLook::Outline;
         view.breathing = busy && idleAnimation(view.lastInput);
-        // The tabs not showing: when each AI starts and stops working, so its sweep keeps its time whichever tab shows
-        // (View::scanners). Its strip is drawn settled when it shows again: spread out while working, one cell when not.
-        for (std::size_t i = 0; view.cursor && i < model.tab_count(); ++i) {
-            const auto id = model.tab(i).id;
-            if (id == tab.id) continue;
-            const CursorLook away = cursorLook(view.cursor(id));
-            // As the showing tab's strip, which only these looks move: working, stopped, unknown.
-            if (away != CursorLook::Pulse && away != CursorLook::Grey && away != CursorLook::Outline) continue;
+        // The sessions not showing, in a tab behind or in none: when each one's AI starts and stops working, so its
+        // sweep keeps its own time whichever session or tab shows (View::scanners, by session). Its strip is drawn
+        // settled when it shows again: spread out while working, one cell when not.
+        const auto follow = [&](std::uint64_t key, CursorLook away, unsigned agents) {
+            // As the showing tab's strip, which these looks move: working, stopped, unknown. A look that draws no strip
+            // (none) is not working either: a strip that pulsed settles, never left glowing (re-5627d95c: the pip
+            // "never goes away" under the out-of-credits card); red keeps the strip as it was, as the showing tab does.
+            if (away == CursorLook::None) {
+                const auto kept = view.scanners.find(key);
+                if (kept == view.scanners.end() || !kept->second.busy) return;
+                away = CursorLook::Grey;
+            }
+            if (away != CursorLook::Pulse && away != CursorLook::Grey && away != CursorLook::Outline) return;
             const bool working = away == CursorLook::Pulse;
-            auto [entry, fresh] = view.scanners.try_emplace(id);
+            auto [entry, fresh] = view.scanners.try_emplace(key);
             auto& other = entry->second;
             // Its count waits out the same hold as the showing tab's (ScannerCount), so a strip shown again draws the
             // count that held, never one that came and went while it was away.
-            const unsigned heard = working ? std::max(1u, view.activeAgents ? view.activeAgents(id) : 1u) : 1u;
+            const unsigned heard = working ? std::max(1u, agents) : 1u;
             if (working && (fresh || !other.busy)) other.held.reset(heard, view.time);
             if (working) {
                 other.count = other.held.hear(heard, view.time, look.transcriptStyle.scannerCountHold);
@@ -5431,8 +5938,50 @@ struct Builder {
                 if (!working) other.count = 1;
             }
             other.time = view.time;
+        };
+        const std::uint64_t shownKey = view.scannerKey(tab.id);
+        // Command-N's page, its strip the tab's own until the server makes the session: the new session takes it on,
+        // so its sweep goes on from the press with nothing restarted (AGENTS.md "Sessions", Command-N).
+        if (const auto before = view.scannerTabKeys.find(tab.id); before != view.scannerTabKeys.end() &&
+                before->second == std::uint64_t(tab.id) && shownKey != before->second && !view.scanners.contains(shownKey))
+            if (const auto page = view.scanners.find(before->second); page != view.scanners.end()) {
+                view.scanners.emplace(shownKey, std::move(page->second));
+                view.scanners.erase(page);
+            }
+        std::unordered_set<std::uint64_t> live{shownKey};
+        for (std::size_t i = 0; view.cursor && i < model.tab_count(); ++i) {
+            const auto id = model.tab(i).id;
+            const std::uint64_t key = view.scannerKey(id);
+            view.scannerTabKeys[id] = key;
+            live.insert(key);
+            if (key == shownKey) continue;
+            follow(key, cursorLook(view.cursor(id)), view.activeAgents ? view.activeAgents(id) : 1u);
         }
-        auto [scannerEntry, scannerFresh] = view.scanners.try_emplace(tab.id);
+        if (view.sessionScanners) {
+            for (const auto& session : view.sessionScanners()) {
+                const std::uint64_t key = session.id | View::kSessionScanner;
+                if (!live.insert(key).second) continue;     // shown in a tab: followed there
+                follow(key, cursorLook(session.state), session.agents);
+            }
+            // A session no longer live (archived, or gone from the server) keeps no strip: the memory stays bounded.
+            std::erase_if(view.scanners, [&](const auto& kept) {
+                return (kept.first & View::kSessionScanner) != 0 && !live.contains(kept.first);
+            });
+            std::erase_if(view.sessionOutputs, [&](const auto& kept) {
+                return !live.contains(kept.first | View::kSessionScanner);
+            });
+        }
+        if (view.cursor) {
+            std::erase_if(view.scannerTabKeys, [&](const auto& kept) {
+                for (std::size_t i = 0; i < model.tab_count(); ++i) if (model.tab(i).id == kept.first) return false;
+                return true;
+            });
+            // A tab key's strip whose tab now shows a session, or is gone, is no one's.
+            std::erase_if(view.scanners, [&](const auto& kept) {
+                return (kept.first & View::kSessionScanner) == 0 && !live.contains(kept.first);
+            });
+        }
+        auto [scannerEntry, scannerFresh] = view.scanners.try_emplace(shownKey);
         auto& scanner = scannerEntry->second;
         if (outline) {
             // Nothing of a pulse carries over: the strip is one steady cell, and whatever shows after it starts afresh.
@@ -5483,26 +6032,72 @@ struct Builder {
             if (reduced || std::abs(scanner.spread - goal) < 0.008f) scanner.spread = goal;
             if (!busy && scanner.spread == 0) scanner.count = 1;
             view.breathing |= !reduced && (scanner.spread != goal || (!busy && elapsed < look.transcriptStyle.scannerPause + look.transcriptStyle.scannerFade));
-            PrKitBoxStyle strip{.direction = PrKitDirection_Row};
+            PrKitBoxStyle strip{.direction = PrKitDirection_Row, .align = PrKitAlign_Center};
             strip.place.align = PrKitAlign_Start;
             // The strip's first cell starts on the AI's left edge, as its reply text and command blocks do.
             const float panelInset = view.conversation == column ? leftEdgeInset(look, k()) : 0;   // in px, at this zoom
             const float above = caretInset(look.prompt, look.prompt.caretOffsetY, k());
             const float below = caretInset(look.prompt, -look.prompt.caretOffsetY, k());
             const float panelPadding = view.conversation == column ? look.ui.bubble_padding_y * k() : 0;
+            // Restrict the Knight Rider strip to at most scanner_share_percent (2/3, matching AI reply text) of the row
+            // width; whenever lamps must be clipped, reserve room for the little grey +N popup to the right inside that
+            // same width cap.
+            const float cellWidth = look.prompt.segmentSize(1).x;
+            const float room = view.extent.x * look.prompt.width / 100 - panelInset -
+                (view.conversation == column ? look.ui.bubble_padding_x * k() : 0);
+            const auto measureBadge = [&](unsigned overflow) -> float {
+                if (overflow == 0) return 0.f;
+                const std::string text = "+" + std::to_string(overflow);
+                if (!view.windowShaper && !fallbackTabShaper)
+                    fallbackTabShaper.reset(prTextShaperCreate(PrTextShaperBackend_Default));
+                auto* shaper = view.windowShaper ? view.windowShaper : fallbackTabShaper.get();
+                if (!tabLayout) tabLayout.reset(prTextLayoutCreate());
+                float textWidth = float(text.size()) * cellWidth * k();
+                if (shaper && kit->fonts[PrKitTextRole_Meta]) {
+                    const PrTextLayoutDesc desc{.text = sv(text), .font = kit->fonts[PrKitTextRole_Meta], .shaper = shaper};
+                    prTextLayoutSet(tabLayout.get(), &desc);
+                    textWidth = std::ceil(prTextLayoutExtent(tabLayout.get()).x);
+                }
+                return textWidth + 2.0f * look.transcriptStyle.captionPaddingX * k();
+            };
+            const float cellPx = cellWidth * k();
+            const float gapPx = look.transcriptStyle.scannerGap * k();
+            ScannerFit fit = scannerFit(scanner.count, room, cellPx, gapPx, look.ui.scanner_share_percent, 0.0f,
+                look.ui.person_bubble_max_percent);
+            if (busy && fit.clipped && scanner.count > fit.lamps) {
+                for (int pass = 0; pass < 2; ++pass) {
+                    const unsigned over = scanner.count > fit.lamps ? scanner.count - fit.lamps : 0;
+                    const ScannerFit next = scannerFit(scanner.count, room, cellPx, gapPx,
+                        look.ui.scanner_share_percent, measureBadge(over), look.ui.person_bubble_max_percent);
+                    const bool same = next.lamps == fit.lamps && next.above == fit.above;
+                    fit = next;
+                    if (same) break;
+                }
+            }
+            const unsigned lamps = fit.lamps;
+            // Pending and sent bubbles share the scanner's row while the strip fits beside person_bubble_max_percent;
+            // past that (fit.above), the person's bubbles go first on the lines above so nothing overlaps the strip.
+            const bool pending = sending || !tab.queue.empty() || !tab.held.empty();
+            // The strip's row is reserved (Glenn, 2026-12-05: "Nothing should go under or over it, for AI text, bubbles
+            // or notifications"): it leaves the flow to share its line only with the person's bubbles on the right, so
+            // only when the last thing above it is the person's own message. Whatever was drawn after the transcript
+            // (a growing reply, "Compacting…", a problem, credits, sign-in feedback, a cut) ends the column on the AI's
+            // side, and the strip takes its own line under it, as it does under an AI reply.
+            const bool lastIsPerson = !tab.transcript.empty() && tab.transcript.back().kind == EntryKind::Person &&
+                !afterTranscript;
+            const bool ownLine = (pending && afterTranscript) || (fit.above && (pending || lastIsPerson));
+            if (ownLine) {
+                personBubbles();
+                bubblesDrawn = true;
+            }
             const bool followsText = prLayoutNodeFirstChild(tree, column) != kPrLayoutNodeNone;
             strip.place.margin.top = above - (followsText ? look.ui.entry_gap * k() : panelPadding);
             strip.place.margin.bottom = view.conversation == column ? 0 : below;
             const auto row = prKitBox(kit, column, {}, strip);
-            // Pending and sent bubbles share the scanner's row. Its absolute box leaves the
-            // transcript height alone, and the bubble's stacking order keeps text in front.
-            const bool pending = sending || !tab.queue.empty() || !tab.held.empty();
-            const bool lastIsPerson = !tab.transcript.empty() && tab.transcript.back().kind == EntryKind::Person &&
-                (!growing || growing->empty()) && view.problem.empty() && (view.cut.empty() || view.cutTab != tab.id);
             // The lamps' glow reaches past their boxes (Builder::glowAround) and takes no room: the row is a stacking context
             // of its own, so a lamp's stacking level orders it among its neighbours alone and the bubbles' stays above.
             const float glowRoom = std::ceil(std::max(look.ui.scanner_glow_radius, look.ui.cursor_glow_radius) * k() * 1.5f);
-            if (pending || lastIsPerson) {
+            if ((pending || lastIsPerson) && !ownLine) {
                 auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, row));
                 auto& group = record.groups[PrLayoutGroup_Box];
                 auto box = prLayoutBoxStyleRecord(tree, group);
@@ -5535,11 +6130,6 @@ struct Builder {
             view.breathing |= nudging;
             const double cycle = reduced ? 0.25 : running / settings.scannerSeconds;
             const double phase = cycle - std::floor(cycle);
-            // Bound layout work for large fleets. The overflow label preserves the exact count.
-            const float cellWidth = look.prompt.segmentSize(1).x;
-            const unsigned lamps = std::min(scanner.count, std::max(1u, unsigned(std::max(0.f, view.extent.x * look.prompt.width / 100 - panelInset -
-                (view.conversation == column ? look.ui.bubble_padding_x * k() : 0)) /
-                ((cellWidth + settings.scannerGap) * k() + 1))) / 2 + 1);
             // A lamp added or removed mid-cycle changes what the head crosses from the next cycle on (scanner_glow.h).
             // The afterglow reaches back at most decay * ln 510 seconds: keep the spans of those cycles.
             const double reach = look.ui.scanner_decay_seconds * std::log(2.0 * 255) / settings.scannerSeconds;
@@ -5592,7 +6182,10 @@ struct Builder {
                     : lights.empty() ? std::exp(-0.5 * distance * distance) : lights[i];
                 const auto steps = static_cast<int16_t>(look.textSteps);
                 const auto level = uint8_t(std::lround((nudging ? nudge.light(sinceNudge) : light) * 255));
-                const auto lit = uint8_t(std::lround(activity * 255));
+                // The nudge is the knight rider on every cell it lands on, the stopped (grey) one too: an idle AI's cosmetic
+                // nudge (AGENTS.md "Prompts and sending", LOCKED: "nudge sound + knight rider") lights the lamp for
+                // its flash and dark, and the grey comes back when they end.
+                const auto lit = uint8_t(std::lround((nudging ? 1.0 : activity) * 255));
                 const auto peak = uint16_t(std::lround(gain * 64));
                 const auto record = pr::uiStyle(ui, look, BoxRecipe{Part::ScannerSegment, steps},
                     ScannerLight{level, steps, peak, lit});
@@ -5608,73 +6201,24 @@ struct Builder {
                 const auto glowed = lampGlow(look, lamp, level, lit, cellWidth * k(), k());
                 glowAround(cell, lamp.body, glowed.strength, glowed.reach, glowed.hot ? &glowed.rim : nullptr, level >> 5);
             }
-            if (busy && count > lamps) caption(row, "+" + std::to_string(count - lamps), textStyle(PrKitTextRole_Meta, kStatusTone));
+            if (busy && count > lamps) {
+                const auto badge = element(row, Part::CaptionBubble);
+                {
+                    auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, badge));
+                    auto box = prLayoutBoxStyleRecord(tree, record.groups[PrLayoutGroup_Box]);
+                    box.margin[PrRectSide_Left] = px(settings.scannerGap * k());
+                    record.groups[PrLayoutGroup_Box] = prLayoutBoxStyleIntern(tree, &box);
+                    prLayoutTreeFrameSetStyle(tree, badge, prLayoutStyleIntern(tree, &record));
+                }
+                label(badge, "+" + std::to_string(count - lamps), textStyle(PrKitTextRole_Meta, kStatusTone));
+            }
         } else if (drawn == CursorLook::Red) {
             // Broken: a steady red cell, with its glow (ui_style cursor_glow_radius, cursor_glow_strength). Out of
             // credits draws no cursor at all: the bubble is the one status (Glenn, 2026-11-30: "No cursor is fine.").
             const auto cell = prUiElement(ui, column, 0, cursorStyle(ui, look, state, 0), 0);
             glowAround(cell, cursorFill(look, state, 0), look.ui.cursor_glow_strength, look.ui.cursor_glow_radius * k());
         }
-        // A dashed outline over a bubble, drawn by `paint` (paintPendingOutline); `revision` is what
-        // its drawing depends on beyond the bubble's size.
-        const auto outlineBubble = [&](PrLayoutNode bubble, PrLayoutPaintFn paint, std::uint64_t revision) {
-            auto box = prLayoutBoxStyleDefault();
-            box.position = PrLayoutPosition_Absolute;
-            box.inset[PrRectSide_Left] = box.inset[PrRectSide_Top] = px(0);
-            box.width = box.height = prLayoutLengthPercent(100);
-            auto hit = prLayoutColorStyleDefault();
-            hit.pointerEvents = PrLayoutPointerEvents_None;
-            auto record = prLayoutStyleDefault();
-            record.groups[PrLayoutGroup_Box] = prLayoutBoxStyleIntern(tree, &box);
-            record.groups[PrLayoutGroup_Color] = prLayoutColorStyleIntern(tree, &hit);
-            const auto border = prLayoutTreeFrameReplaced(tree, bubble, 0, prLayoutStyleIntern(tree, &record));
-            PrLayoutContent content{};
-            content.kind = PrLayoutContentKind_Painter;
-            content.painter.context = &view;
-            content.painter.paint = paint;
-            content.revision = revision;
-            prLayoutTreeFrameSetContent(tree, border, &content);
-        };
-        const auto pendingBubble = [&](const std::string& text) {
-            const auto row = element(column, Part::Entry);
-            const auto bubble = element(row, Part::PendingBubble);
-            const auto& settings = look.transcriptStyle;
-            const bool animate = idleAnimation(view.lastInput);
-            const double wave = 0.5 - 0.5 * std::cos(view.time * 6.283185307179586 / settings.pendingTextSeconds);
-            const double gain = animate ? 1 - settings.pendingTextPulse * wave : 1;
-            view.energyAnimating |= animate && settings.pendingTextPulse > 0;
-            balanceSentBubble(bubble, tab, text);
-            message(bubble, text, EntryKind::Person, gain);
-
-            if (settings.pendingOutlineWidth <= 0) return;
-            const bool moving = settings.pendingDashSeconds > 0 && idleAnimation(view.lastInput);
-            view.energyAnimating |= moving;
-            view.pendingDashStep = moving ? unsigned(64 * std::fmod(view.time, settings.pendingDashSeconds) / settings.pendingDashSeconds) : 0;
-            outlineBubble(bubble, paintPendingOutline, prHashMixKeys(prHashMixKeys(look.prompt.caretInk, view.pendingDashStep),
-                prHashMixKeys(std::hash<float>{}(settings.pendingOutlineWidth * k()), std::hash<float>{}(settings.radius * k()))));
-        };
-        // A prompt the server holds in its queue shows as a sent bubble, nothing more: there is no third look (Glenn,
-        // 2026-12-02: "an extra state was invented for the bubble").
-        for (const auto& text : tab.queue) {
-            const auto compact = view.attachmentLabels.find({tab.id, text});
-            const std::string& shown = compact == view.attachmentLabels.end() ? text : compact->second;
-            const auto entry = element(column, Part::Entry);
-            const auto left = sentPictures(entry, tab, text, shown);
-            if (left.empty() && left != shown) continue;
-            const auto bubble = element(entry, Part::PersonBubble);
-            if (left == shown) balanceSentBubble(bubble, tab, left);
-            if (!left.empty()) message(bubble, left, EntryKind::Person);
-        }
-        for (const auto& sendingBubble : view.outgoing) {
-            if (sendingBubble.tab != tab.id) continue;
-            const auto entry = element(column, Part::Entry);
-            const auto left = sentPictures(entry, tab, sendingBubble.text, sendingBubble.text);
-            if (left.empty() && left != sendingBubble.text) continue;
-            const auto bubble = element(entry, Part::PersonBubble);
-            if (left == sendingBubble.text) balanceSentBubble(bubble, tab, left);
-            if (!left.empty()) message(bubble, left, EntryKind::Person);
-        }
-        if (!tab.held.empty()) pendingBubble(tab.held);
+        if (!bubblesDrawn) personBubbles();
     }
 
     // While the prompt shows a quote, its area is as tall as its text at the last layout, up to kPromptMaxLines of the
@@ -5713,6 +6257,29 @@ struct Builder {
         return uint32_t(std::clamp(lines, 1.0f, look.prompt.maxLines));
     }
 
+    PromptCommands::Position commandPosition(const Tab& tab, std::uint64_t session) const {
+        const auto inFlight = std::count_if(view.outgoing.begin(), view.outgoing.end(), [&](const auto& bubble) {
+            return !bubble.hidden && bubble.tab == tab.id && bubble.session == session;
+        });
+        return PromptCommands::position(tab, std::size_t(inFlight));
+    }
+
+    // Only the prompt's own submit keys go here. A picker may dispatch a generated command through promptKey too.
+    void submitPromptKey(std::size_t active, const char* key) {
+        const auto& tab = model.tab(active);
+        const auto session = view.promptSession(tab);
+        if (!session || !view.windowApp.surface.promptCommand) {
+            promptKey(active, key);
+            return;
+        }
+        const auto id = tab.id;
+        const auto text = tab.draft;
+        const auto at = commandPosition(tab, session);
+        promptKey(active, key);
+        if (model.tab(active).draft != text)
+            view.promptCommands.add(id, session, at, text, View::goalSetText(text));
+    }
+
     void promptKey(std::size_t active, const char* key) {
         const Tab& tab = model.tab(active);
         if (!tab.draft.empty() || !tab.held.empty()) view.followEndTab = tab.id;
@@ -5744,8 +6311,12 @@ struct Builder {
         const auto& served = view.serverCursor ? view.serverCursor : view.cursor;
         const CursorState now = served ? served(tab.id) : CursorState::None;
         policy::MessageState state{tab.draft, aiName, tab.model, tab.queue.size(),
-            now == CursorState::Busy || now == CursorState::Working || now == CursorState::CreditsCheck,
+            now == CursorState::Busy || now == CursorState::Working,
             {}, {}, {}, !view.windowApp.signInAccount.name.empty()};
+        if (std::string_view(key) == "Command+Enter" &&
+                std::any_of(view.outgoing.begin(), view.outgoing.end(), [&](const auto& bubble) {
+                    return !bubble.hidden && view.showsOutgoing(bubble, tab.id);
+                })) ++state.queued;
         state.held = !tab.held.empty() || (view.attachments && view.attachments->readyIn(tab.id));
         if (!policy::messagePlan(*view.application, {}, true, key, state, plan, why) ||
                 (plan.text && plan.text->size() > kPromptBytes)) {
@@ -5767,6 +6338,14 @@ struct Builder {
             if (openHelp(view)) {
                 model.set_draft(active, {});
                 if (state.signedOut && view.accountAction) view.accountAction("dismiss");
+                view.problem.clear();
+            }
+            return;
+        }
+        if (plan.delivery == policy::Delivery::Load) {
+            // /load: the Load modal, as Command-L opens it; the typed command ran, so it leaves the draft.
+            if (openArchivedSessions(view, model)) {
+                model.set_draft(active, {});
                 view.problem.clear();
             }
             return;
@@ -5809,10 +6388,11 @@ struct Builder {
             else view.problem = look.words.restart_unsupported;
             return;
         }
-        if (plan.delivery == policy::Delivery::Stop) {
-            if (model.tab(active).kind == TabKind::AI && view.stop) {
+        if (plan.delivery == policy::Delivery::Stop || plan.delivery == policy::Delivery::StopAll) {
+            const auto& stop = plan.delivery == policy::Delivery::StopAll && view.stopAll ? view.stopAll : view.stop;
+            if (model.tab(active).kind == TabKind::AI && stop) {
                 model.set_draft(active, {});
-                view.stop();
+                stop();
             } else {
                 view.problem = look.words.stop_needs_ai;
             }
@@ -5840,6 +6420,56 @@ struct Builder {
             }
             return;
         }
+        if (plan.delivery == policy::Delivery::NewSession) {
+            // /new [name]: Command-N's new session, through the one path (FrameHost newSession), then the name typed
+            // after it entered on the new page as /name <name> is, which goes once the server makes the session
+            // (sendAfterCreate). Refused (the reason is the line under the prompt), the command stays typed.
+            if (model.tab(active).kind != TabKind::AI || !view.newSession || !view.shownSession) return;
+            const std::string typed = model.tab(active).draft;
+            const auto before = view.shownSession();
+            model.set_draft(active, {});
+            view.newSession();
+            if (view.shownSession() == before) {
+                model.set_draft(active, typed);
+                return;
+            }
+            if (plan.text) runTyped(active, "/name " + *plan.text);
+            return;
+        }
+        if (plan.delivery == policy::Delivery::Merge) {
+            // /merge: sent to the server, which merges every session of the tab's AI (docs/merge.md); the tab shows the
+            // merged session once it is made (FrameHost mergeSessions). Never a question.
+            if (model.tab(active).kind != TabKind::AI || !view.mergeSessions) return;
+            model.set_draft(active, {});
+            view.problem.clear();
+            view.mergeSessions("/merge");
+            return;
+        }
+        if (plan.delivery == policy::Delivery::CloseAll) {
+            // /close all: the same path as /merge (docs/merge.md): sent to the server, the tab showing the fresh session.
+            if (model.tab(active).kind != TabKind::AI || !view.mergeSessions) return;
+            model.set_draft(active, {});
+            view.problem.clear();
+            view.mergeSessions("/close all");
+            return;
+        }
+        if (plan.delivery == policy::Delivery::OpenTerminal) {
+            // /terminal: Command-T's terminal tab (openTerminal), the one path.
+            model.set_draft(active, {});
+            openTerminal();
+            return;
+        }
+        if (plan.delivery == policy::Delivery::Close) {
+            // /close: the session the tab shows closed at once, never asking; on the AI's last, /clear.
+            if (model.tab(active).kind != TabKind::AI) {
+                view.problem = look.words.close_needs_ai;
+                return;
+            }
+            model.set_draft(active, {});
+            view.problem.clear();
+            closeShownSession(0, nullptr);
+            return;
+        }
         if (plan.delivery == policy::Delivery::Quit) {
             model.set_draft(active, {});
             if (view.quit) view.quit();
@@ -5856,7 +6486,7 @@ struct Builder {
         if (plan.text)
             model.set_draft(active, std::move(*plan.text));
         if ((plan.delivery == policy::Delivery::Hold || plan.delivery == policy::Delivery::Release) &&
-            !tab.draft.empty() && !tab.held.empty() && tab.held.size() + 1 + tab.draft.size() > kPromptBytes) {
+            !tab.draft.empty() && !tab.held.empty() && tab.held.size() + kHeldJoin.size() + tab.draft.size() > kPromptBytes) {
             view.problem = look.words.combined_message_limit;
             return;
         }
@@ -5879,15 +6509,13 @@ struct Builder {
                 if (view.submit) view.submit(active, true);
                 else model.send(active);
                 if (tab.draft.empty()) {
+                    if (plan.interrupt && view.takeQueue) view.takeQueue();
                     if (look.transcriptStyle.personFlashPeak > 1)
                         view.sentFlashes.push_back({tab.id, tab.transcript.size(), tab.transcriptGeneration, tab.held, view.time});
                     model.pop_held(active);
                 }
             }
             model.set_draft(active, draft);
-            // The full send (Glenn, 2026-12-02: "if i have a bubble, and I go cmd-enter, that's a "full send" which is
-            // send the queue + interrupt (one step)"): the take follows the queue action on the link, in order.
-            if (plan.interrupt && view.takeQueue) view.takeQueue();
             return;
         }
         if (plan.delivery != policy::Delivery::None) {
@@ -5896,11 +6524,12 @@ struct Builder {
             const bool queue = plan.delivery == policy::Delivery::Queue;
             // The send blip first, on the press, never when the server shows the prompt (Glenn, 2026-12-02: "every
             // effect and sound should be triggered *immediately* not after any action that is done..."). `/goal <text>`
-            // is a send like any other (its text goes to the AI), so it blips too; no other command does. A send this
+            // is a send like any other (its text goes to the AI), so it blips too; no other Nexus command
+            // (prompt_command) does, and a "/" line that is no command is a prompt, which does. A send this
             // window refuses (sendRefused: local, instant) makes no sound: the refusal is decided first.
             if ((plan.delivery == policy::Delivery::Send || queue) && model.tab(active).kind == TabKind::AI &&
-                    ((!sent.empty() && (sent.front() != '/' || !View::goalSetText(sent).empty())) ||
-                     (view.attachments && view.attachments->readyIn(tab.id))) &&
+                    ((!sent.empty() && (!view.windowApp.surface.promptCommand || !View::goalSetText(sent).empty())) ||
+                     (!view.windowApp.surface.promptCommand && view.attachments && view.attachments->readyIn(tab.id))) &&
                     !(view.sendRefused && view.sendRefused(active, sent)))
                 view.chirp(view.windowApp.surface.sendChirp);
             if (view.submit)
@@ -5950,7 +6579,7 @@ struct Builder {
     // its strip is drawn at while it works, and running on when it stops. A tab with no scanner yet: the frame's time.
     double scannerClock() const {
         if (model.tab_count() == 0) return view.time;
-        const auto found = view.scanners.find(model.tab(model.active()).id);
+        const auto found = view.scanners.find(view.scannerKey(model.tab(model.active()).id));
         return found == view.scanners.end() ? view.time
             : view.time - scannerNudge(!idleAnimation(view.lastInput)).origin(found->second.started, found->second.nudged, view.time);
     }
@@ -6004,7 +6633,19 @@ struct Builder {
     }
 
     void promptCaret(PrLayoutNode parent, PrLayoutNode edit) {
-        if (pickerInput || asking || prUiFocus(ui) != edit) return;
+        auto clearEditCaret = [&] {
+            PrLayoutCaret existing{};
+            if (prLayoutTreeCarets(tree, &existing, 1) == 1) {
+                auto ancestor = existing.position.node;
+                while (ancestor != edit && ancestor != kPrLayoutNodeNone)
+                    ancestor = prLayoutNodeParent(tree, ancestor);
+                if (ancestor == edit) prLayoutTreeFrameSetCarets(tree, nullptr, 0);
+            }
+        };
+        if (promptInactive() || prUiFocus(ui) != edit) {
+            clearEditCaret();
+            return;
+        }
         const auto selection = prUiTextEditSelection(ui, edit);
         PrLayoutCaret caret{};
         if (selection.anchor != selection.caret || prLayoutTreeCarets(tree, &caret, 1) != 1) return;
@@ -6170,7 +6811,7 @@ struct Builder {
             // is in the span or on either edge of it, or a selection overlaps it, they show, dimmed (promptMarkdown).
             // The edge the caret stands on because the person just typed the closing marker is the exception: the
             // span renders as the marker completes it, until the caret moves.
-            const bool focused = view.prompt != kPrLayoutNodeNone && prUiFocus(ui) == view.prompt;
+            const bool focused = !promptInactive() && view.prompt != kPrLayoutNodeNone && prUiFocus(ui) == view.prompt;
             const auto selection = focused ? prUiTextEditSelection(ui, view.prompt) : PrUiTextSelection{};
             const size_t from = std::min(selection.anchor, selection.caret), to = std::max(selection.anchor, selection.caret);
             for (size_t s = 0; s < spans; ++s) {
@@ -6411,7 +7052,7 @@ struct Builder {
         // it is set again over them, as the edit sets it: while the area has focus and the selection is not empty.
         // It is not read back from the leaf, which until the frame's commit still holds a selection the edit has
         // since dropped.
-        if (prUiFocus(ui) == edit) {
+        if (!promptInactive() && prUiFocus(ui) == edit) {
             const auto selection = prUiTextEditSelection(ui, edit);
             if (selection.anchor != selection.caret)
                 add(std::min(selection.anchor, selection.caret), std::max(selection.anchor, selection.caret), PrColor16{},
@@ -6607,7 +7248,8 @@ struct Builder {
         view.promptBox = box;
         // The remove key with the caret at the prompt's start and nothing selected removes the last attachment; it is
         // captured only then, so everywhere else the key edits the text as it always does.
-        if (!pickerInput && view.attachments && view.removeAttachment && view.prompt != kPrLayoutNodeNone &&
+        const bool inactive = promptInactive();
+        if (!inactive && view.attachments && view.removeAttachment && view.prompt != kPrLayoutNodeNone &&
                 prUiFocus(ui) == view.prompt) {
             const auto list = view.attachments->of(model.tab(active).id);
             const auto at = prUiTextEditSelection(ui, view.prompt);
@@ -6616,19 +7258,19 @@ struct Builder {
         }
         // Each is one press: a held key's repeats are captured and dropped, so holding Enter sends, takes the queue or
         // nudges once (Glenn, 2026-12-02: "it should correspond to a press, not a hold of enter").
-        bool send = !pickerInput && uiKey(box, view.windowApp.surface.keys.submit);
-        bool queue = !pickerInput && uiKey(box, view.windowApp.surface.keys.queue);
-        const bool forceSend = !pickerInput && uiKey(box, view.windowApp.surface.keys.force_send);
+        bool send = !inactive && uiKey(box, view.windowApp.surface.keys.submit);
+        bool queue = !inactive && uiKey(box, view.windowApp.surface.keys.queue);
+        const bool forceSend = !inactive && uiKey(box, view.windowApp.surface.keys.force_send);
         // Command-V reads the clipboard through the host, which cuts the text to the room left before the area sees it,
         // and hands it on in one event.
-        if (!pickerInput && view.paste && uiKey(box, view.windowApp.surface.keys.paste)) {
+        if (!inactive && view.paste && uiKey(box, view.windowApp.surface.keys.paste)) {
             view.paste();
         }
         // A copy or a cut of a selection that holds a quote is the draft's Markdown, the quote's `> ` lines whole; the
         // cut takes the quote whole. Any other selection the area copies and cuts itself.
         const auto& shown = promptShownOf(view, model.tab(active).draft);
         bool quoteSelected = false;
-        if (!pickerInput && view.copy && view.prompt != kPrLayoutNodeNone && prUiFocus(ui) == view.prompt &&
+        if (!inactive && view.copy && view.prompt != kPrLayoutNodeNone && prUiFocus(ui) == view.prompt &&
                 !prUiTextEditIsComposing(ui, view.prompt)) {
             const auto at = prUiTextEditSelection(ui, view.prompt);
             const std::size_t from = std::min(at.anchor, at.caret), to = std::max(at.anchor, at.caret);
@@ -6664,6 +7306,10 @@ struct Builder {
             {PrKitTextRole_Body, PrKitTone_Secondary}};      // kPromptHidden: a span's markers out of sight
         area.styles = promptText;
         area.styleCount = kPromptStyles;
+        if (!inactive && view.windowApp.surface.focusPrompt && !view.promptDismissed && !view.find.open &&
+                view.prompt != kPrLayoutNodeNone && prLayoutNodeIsValid(tree, view.prompt) &&
+                prUiFocus(ui) != view.prompt)
+            prUiSetFocus(ui, view.prompt);
         const bool hadBuffer = view.promptBuffer != nullptr;
         promptStyledBuffer(area);
         // The edit takes the caller's buffer or the value afresh, so a change of form (a closing marker typed, or the
@@ -6674,16 +7320,23 @@ struct Builder {
         area.disabled = pickerInput;
         auto& highlight = kit->theme.palette.textSelection;
         const auto savedHighlight = highlight;
-        const bool focused = !pickerInput && !asking && view.prompt != kPrLayoutNodeNone && prUiFocus(ui) == view.prompt;
-        const auto selected = focused ? prUiTextEditSelection(ui, view.prompt) : PrUiTextSelection{};
-        highlight = faded(promptPulse(selected.anchor != selected.caret, look.ui.selection_pulse_amplitude), look.ui.selection_opacity);
+        const bool focused = !inactive && view.prompt != kPrLayoutNodeNone && prUiFocus(ui) == view.prompt;
+        const auto priorSelection = view.prompt != kPrLayoutNodeNone ? prUiTextEditSelection(ui, view.prompt) : PrUiTextSelection{};
+        const auto selected = focused ? priorSelection : PrUiTextSelection{};
+        highlight = focused ? faded(promptPulse(selected.anchor != selected.caret, look.ui.selection_pulse_amplitude), look.ui.selection_opacity) : PrColor{};
         const auto selectionFill = highlight;
         PrLayoutNode edit = prKitTextArea(kit, box, area, PrKitFieldStyle{});
         view.textFields.push_back(edit);
         highlight = savedHighlight;
-        if (formChanged && focused && !prUiTextEditIsComposing(ui, edit)) {
+        if (formChanged && view.prompt != kPrLayoutNodeNone && !prUiTextEditIsComposing(ui, edit)) {
             const auto end = uint32_t(area.text.size);
-            prUiTextEditSetSelection(ui, edit, PrUiTextSelection{std::min(selected.anchor, end), std::min(selected.caret, end)});
+            prUiTextEditSetSelection(ui, edit, PrUiTextSelection{std::min(priorSelection.anchor, end), std::min(priorSelection.caret, end)});
+        }
+        if (inactive || prUiFocus(ui) != edit) {
+            textNodes(tree, edit, [&](PrLayoutNode leaf) {
+                if (prLayoutTreeFrameOrder(tree, leaf) != kPrLayoutFrameNotCreated)
+                    prLayoutTreeFrameSetHighlights(tree, leaf, nullptr, 0);
+            });
         }
         PrKitPlace fill{};
         fill.flex = PrKitFlex_Fill;
@@ -6800,8 +7453,7 @@ struct Builder {
         view.prompt = edit;
         // The focus is the secret dialog's while it shows (secretDialog), and the account dialog's while it shows
         // (accountDialog): Prax's modal takes focus into its content, and its Escape closes it.
-        if (!pickerInput && asking == nullptr && view.accounts.dialog == AccountMenuView::Dialog::None &&
-                view.windowApp.surface.focusPrompt && prUiFocus(ui) != edit && !view.promptDismissed &&
+        if (!inactive && view.windowApp.surface.focusPrompt && prUiFocus(ui) != edit && !view.promptDismissed &&
                 !view.find.open)
             prUiSetFocus(ui, edit);
         PrStringView changed{};
@@ -6809,14 +7461,14 @@ struct Builder {
         view.cutComing = false;     // the cut text, pushed for this frame, is in the area's events of its first round
         // A caret an edit left for this round (a quote removed whole, so the area's text was replaced), once the area
         // shows the new text.
-        if (view.promptShownCaret && !pickerInput) {
+        if (view.promptShownCaret && !inactive) {
             const auto at = std::min<uint32_t>(*view.promptShownCaret, uint32_t(view.promptShown.text.size()));
             prUiTextEditSetSelection(ui, edit, PrUiTextSelection{at, at});
             view.promptShownCaret.reset();
             view.promptAnchorBefore = view.promptCaretBefore = at;
         }
         bool edited = false;
-        if (!pickerInput && prKitTextChanged(kit, edit, &changed)) {
+        if (!inactive && prKitTextChanged(kit, edit, &changed)) {
             // What the area changed in what shows, as a change of the draft: a quote it touched goes whole
             // (prompt_quotes.h). A draft with no quote in it shows as it is, and takes the area's text as it is.
             const PromptShown before = view.promptShown;
@@ -6842,7 +7494,7 @@ struct Builder {
         }
         // The caret and the ends of a selection step over a quote as over one character, and a selection holds a
         // quote whole or not at all: an end a move left inside one goes to its far side (snapPromptOffset).
-        if (!pickerInput && !edited && !view.promptShownCaret && !prUiTextEditIsComposing(ui, edit)) {
+        if (!inactive && !edited && !view.promptShownCaret && !prUiTextEditIsComposing(ui, edit)) {
             const auto& now = promptShownOf(view, model.tab(active).draft);
             const auto selection = prUiTextEditSelection(ui, edit);
             const auto anchor = uint32_t(snapPromptOffset(now, view.promptAnchorBefore, selection.anchor));
@@ -6854,7 +7506,7 @@ struct Builder {
             if (view.promptSettled && (anchor != caret || caret != *view.promptSettled)) view.promptSettled.reset();
         }
         // The faces and the markers in sight follow this round's edit and caret in the same frame (promptRestyleRound).
-        if (!pickerInput && !prUiTextEditIsComposing(ui, edit)) promptRestyleRound(box, promptShownOf(view, model.tab(active).draft).text);
+        if (!prUiTextEditIsComposing(ui, edit)) promptRestyleRound(box, promptShownOf(view, model.tab(active).draft).text);
         if (value != kPrLayoutNodeNone)
             ink(value, look.prompt.ink, false, std::clamp(praxDisplayHeadroom(prUiDisplay(ui)), 1.f, look.prompt.textPeak));
         promptMarkdown(edit, selectionFill);
@@ -6870,17 +7522,18 @@ struct Builder {
                 view.cutTab = ~std::size_t(0);
             }
         }
-        if (!pickerInput && !composing && asking == nullptr) {
+        if (!inactive && !composing) {
             if (send)
-                promptKey(active, "Enter");
+                submitPromptKey(active, "Enter");
             if (queue)
-                promptKey(active, "Command+Enter");
+                submitPromptKey(active, "Command+Enter");
             if (forceSend)
-                promptKey(active, "Command+Shift+Enter");
+                submitPromptKey(active, "Command+Shift+Enter");
         }
-        // An AI's draft comes back with the caret at its end.
-        if (pickerInput) {
-            view.prompted = ~std::size_t(0);
+        // An AI's draft comes back with the caret at its end when switching tabs; a menu or modal opened and dismissed
+        // on the same tab keeps the prompt's selection and caret where they were.
+        if (inactive) {
+            if (view.prompted != model.tab(active).id) view.prompted = ~std::size_t(0);
         } else if (view.prompted != model.tab(active).id) {
             view.prompted = model.tab(active).id;
             const auto& now = promptShownOf(view, model.tab(active).draft);
@@ -6891,22 +7544,37 @@ struct Builder {
             prUiTextEditSetSelection(ui, edit, PrUiTextSelection{end, end});
             view.promptAnchorBefore = view.promptCaretBefore = end;
         }
+        // The prompt's history sees this round's draft and caret, so a browse an edit, a send or a caret move ended is
+        // over by the next key (routePromptHistory; prompt_history.h observe).
+        if (!pickerInput && !prUiTextEditIsComposing(ui, edit)) {
+            const auto selection = prUiTextEditSelection(ui, edit);
+            const auto& draft = model.tab(active).draft;
+            view.promptHistory.observe({model.tab(active).id, view.promptSession(model.tab(active)), draft,
+                selection.anchor == selection.caret && selection.caret == promptShownOf(view, draft).text.size()});
+        }
     }
 
-    // The secret dialog (docs/secrets.md), over whatever tab shows. A value asked for (a secret an AI asks for, the
-    // sign-in code, a vault entry to write) is the ask card (askCard); the vault's other pages (a list of names, a
-    // stored entry, a wait or a message) are Prax's dialog. Escape, or a press outside the card, cancels the request
-    // (dismissModal). The value is never in the view: the field shows what Secrets::typed() gives each round, masked by
-    // Prax, and each edit goes back through Secrets::type(). Nothing here waits on the network or the disk: an answer is
-    // one action handed to the link thread (frame_host.h LinkSecrets), and the card goes the round it is given.
+    // The secret dialog (docs/secrets.md), over whatever tab shows, drawn by the one modal (modalCard; no title bar, no
+    // close box, no buttons: Glenn, 2026-12-05, "They do not match the style of nexus."). A value asked for (a secret an
+    // AI asks for, the sign-in code, a vault entry to write) is the policy's "secret" modal: one line saying what to
+    // paste and the masked field (Glenn, 2026-12-03: "It could be just a simple wide rounded box with one text and a big
+    // entry dialog."). The vault's list of names is the selection dialog (selectionCard); a stored entry is "vault_entry",
+    // its value masked and shown only while a press holds it; a wait or a message is "vault". Escape, or a press outside
+    // the card, cancels the request (dismissModal). The value is never in the view: the field shows what
+    // Secrets::typed() gives each round, masked by Prax, and each edit goes back through Secrets::type(). Nothing here
+    // waits on the network or the disk: an answer is one action handed to the link thread (frame_host.h LinkSecrets),
+    // and the card goes the round it is given.
     void secretDialog(PrLayoutNode window) {
         if (asking == nullptr) {
             if (view.secretShown != 0) {
                 prKitSetOpen(kit, window, false);
                 view.secretShown = 0;
+                if (view.prompt != kPrLayoutNodeNone && view.windowApp.surface.focusPrompt &&
+                        !view.promptDismissed && !view.find.open)
+                    prUiSetFocus(ui, view.prompt);
+                promptAnotherRound(window);
             }
             view.secretField = kPrLayoutNodeNone;
-            view.secretPasted = false;
             return;
         }
         const bool fresh = view.secretShown != asking->id;
@@ -6915,109 +7583,87 @@ struct Builder {
             view.secretShown = asking->id;
             view.vaultSelection = 0;
         }
-        if (asking->page == VaultPage::None || asking->page == VaultPage::Write) {
+        if (asking->page == VaultPage::None || asking->page == VaultPage::Write ||
+                asking->page == VaultPage::Saving) {
             askCard(window, fresh);
             return;
         }
-        view.secretPasted = false;
-        PrKitDialog dialog{};
-        dialog.key = prHashString(sv("secret"), 0);
-        const std::string title = asking->account + ": " + asking->what;
-        dialog.title = sv(title);
-        const PrLayoutNode body = prKitDialog(kit, window, dialog, typedDialogStyle());
-        dimDialogBackdrop(body);
-        if (body != kPrLayoutNodeNone) {
-            popupShown("secret", prLayoutNodeParent(tree, body));
-            modalOutline(prLayoutNodeParent(tree, body));
-        }
-        if (body == kPrLayoutNodeNone) {
-            // The person closed it (Escape, the close button, a press outside): the request is cancelled.
-            view.secretField = kPrLayoutNodeNone;
-            if (!fresh) {
-                view.secrets->cancel();
-            }
-            return;
-        }
         view.secretField = kPrLayoutNodeNone;
-        if (!asking->why.empty()) label(body, asking->why, textStyle(PrKitTextRole_Body, PrKitTone_Muted));
+        const PrUiKey key = prHashString(sv("secret"), 0);
+        const std::map<std::string, std::string> fields{{"account", asking->account}, {"what", asking->what},
+                                                         {"why", asking->why}};
+        PrLayoutNode card = kPrLayoutNodeNone;
         if (asking->page == VaultPage::Names && !asking->names.empty()) {
+            // The selection dialog: the names, the highlighted one lit; Up and Down step it, wrapping; Enter or a press
+            // opens it (selectorAction "vault:").
             auto& selected = view.vaultSelection;
             const auto count = asking->names.size();
-            const auto& keys = view.windowApp.surface.keys;
-            if (uiKey(body, keys.previous)) selected = (selected + count - 1) % count;
-            if (uiKey(body, keys.next)) selected = (selected + 1) % count;
-            for (std::size_t i = 0; i < count; ++i) {
-                const auto& name = asking->names[i];
-                const auto button = prKitButton(kit, body, {.key=prHashString(sv(name), asking->id), .text=sv(name)}, {});
-                if (i == selected) prUiSetFocus(ui, button);
-                if (prKitActivated(kit, button) || (selected == i && uiKey(body, keys.confirm))) {
-                    const auto picked = name;
-                    view.secrets->openVault("show", picked);
-                    break;
-                }
+            selected = std::min(selected, count - 1);
+            std::vector<AccountItem> items{{uiFormat(windowModal("vault").title, fields), "", false}};
+            for (std::size_t i = 0; i < count; ++i) items.push_back({asking->names[i], "vault:" + asking->names[i], i == selected});
+            card = selectionCard(window, "secret", key, items);
+            if (card != kPrLayoutNodeNone) {
+                const auto& keys = view.windowApp.surface.keys;
+                if (uiKey(card, keys.previous)) selected = (selected + count - 1) % count;
+                if (uiKey(card, keys.next)) selected = (selected + 1) % count;
             }
         } else if (asking->page == VaultPage::Read) {
-            const auto reveal = prKitButton(kit, body, {.key=prHashString(sv("stored-reveal"), asking->id),
-                .text=sv(look.words.secret_reveal)}, {});
-            const bool held = !fresh && prUiIsPressed(ui, reveal, 0);
-            label(body, held ? view.secrets->typed() : std::string_view("••••••••"),
-                  textStyle(PrKitTextRole_Body, PrKitTone_Primary));
+            card = modalCard(window, "secret", key, windowModal("vault_entry"), fields, view.secrets->typed(), {},
+                             fresh).card;
+        } else {
+            card = modalCard(window, "secret", key, windowModal("vault"), fields).card;
+        }
+        // The person closed it (a press outside): the request is cancelled.
+        if (card == kPrLayoutNodeNone && !fresh) {
+            view.secrets->cancel();
+            returnFocusToPrompt(window);
         }
     }
 
     // The ask card (Glenn, 2026-12-03: "It could be just a simple wide rounded box with one text and a big entry
     // dialog.", "so just give me a place to paste that, and then go ENTER", "it's a simple full modal", "as soon as you
-    // paste the code in, the modal disappears"): a full modal, the /select card's modal and face (selectorModalCard), in
-    // the window's middle with the pulsing orange outline; one centred line saying what to paste (askLine) and one long
-    // pill of a field, masked, focused. Nothing else: no title bar, no close button, no "asked by", no reveal. Enter
-    // gives what is typed; a paste gives itself at once; either closes the card in that round, never waiting on the
-    // server (the code goes on in the background; a code the server turns down asks again, LinkSignIn::received).
-    // Escape or a press outside cancels.
+    // paste the code in, the modal disappears"): the policy's "secret" modal, in the window's middle with the pulsing
+    // orange outline; one centred line saying what to paste (askLine) and one long pill of a field, masked, focused.
+    // Nothing else: no title bar, no close button, no "asked by", no reveal. A paste shows as masked dots; Enter gives
+    // what is typed and closes the card in that round (a vault write stays open), never waiting on the server (the code
+    // goes on in the background; a code the server turns down asks again, LinkSignIn::received). Escape or a press
+    // outside cancels.
     void askCard(PrLayoutNode window, bool fresh) {
-        const PrLayoutNode body = prKitModal(kit, window, {.key = prHashString(sv("secret"), 0)}, typedDialogStyle().modal);
-        dimDialogBackdrop(body);
-        if (body == kPrLayoutNodeNone) {
+        const ModalAnswer answer = modalCard(window, "secret", prHashString(sv("secret"), 0), windowModal("secret"),
+                                             {{"ask", askLine(*asking)}}, view.secrets->typed(), {}, false,
+                                             asking->id);   // each ask its own field: a new ask starts empty
+        if (answer.card == kPrLayoutNodeNone) {
             view.secretField = kPrLayoutNodeNone;
-            view.secretPasted = false;
-            if (!fresh) view.secrets->cancel();
+            if (!fresh) {
+                view.secrets->cancel();
+                if (view.prompt != kPrLayoutNodeNone && view.windowApp.surface.focusPrompt &&
+                        !view.promptDismissed && !view.find.open)
+                    prUiSetFocus(ui, view.prompt);
+                promptAnotherRound(window);
+            }
             return;
         }
-        popupShown("secret", body);
-        selectorModalCard(body, look.messageCard.askWidthEm, false);
-        auto line = textStyle(PrKitTextRole_Display, PrKitTone_Inverse, PrKitTextAlign_Center);
-        line.wrap = PrKitWrap_Wrap;
-        label(body, askLine(*asking), line);
-        const bool enter = uiKey(body, view.windowApp.surface.keys.confirm);
-        PrKitTextField field{};
-        field.key = prHashString(sv("secret-field"), 0);
-        const std::string_view typed = view.secrets->typed();
-        field.text = sv(typed);
-        field.inputKind = PrAppTextInputKind_Password;
-        const PrLayoutNode edit = prKitTextField(kit, body, field, PrKitFieldStyle{.size = PrKitControlSize_Lg});
-        askPill(edit);
-        view.secretField = edit;
-        view.textFields.push_back(edit);
-        if (prUiFocus(ui) != edit) prUiSetFocus(ui, edit);
-        PrStringView changed{};
-        bool pasted = false;
-        if (prKitTextChanged(kit, edit, &changed)) {
-            view.secrets->type(std::string_view(changed.data, changed.size));
-            pasted = view.secretPasted;
-        }
-        view.secretPasted = false;
-        // A paste that leaves nothing to give (empty, or spaces and quotes alone) gives nothing.
-        if ((enter || pasted) && !askValue(view.secrets->typed()).empty()) {
+        view.secretField = answer.field;
+        if (answer.typed && asking->page != VaultPage::Saving) view.secrets->type(*answer.typed);
+        // Paste shows masked dots centered in the pill; Enter submits.
+        if (answer.enter && asking->page != VaultPage::Saving && !askValue(view.secrets->typed()).empty()) {
+            modalCue(view, true);
             view.secrets->submit();
-            prKitSetOpen(kit, window, false);   // gone this round: the answer is on its way, nothing waits for it
-            view.secretShown = 0;
-            view.secretField = kPrLayoutNodeNone;
-            promptAnotherRound(body);           // and another round now, without it: this frame draws no card
+            if (asking->page != VaultPage::Write) {
+                prKitSetOpen(kit, window, false);   // gone this round: the answer is on its way, nothing waits for it
+                view.secretShown = 0;
+                view.secretField = kPrLayoutNodeNone;
+                if (view.prompt != kPrLayoutNodeNone && view.windowApp.surface.focusPrompt &&
+                        !view.promptDismissed && !view.find.open)
+                    prUiSetFocus(ui, view.prompt);
+                promptAnotherRound(answer.card);    // and another round now, without it: this frame draws no card
+            }
         }
     }
 
     // The ask card's field: one long pill across the card (its ends round, its height's half), in the prompt's fill and
     // border (prompt_style), with a line of room for the value.
-    void askPill(PrLayoutNode edit) {
+    void askPill(PrLayoutNode edit, bool centred = false) {
         const float height = kit->theme.types[PrKitTextRole_Body].lineHeight + 2 * look.ui.bubble_padding_y * k() / 2;
         PrKitPlace place{};
         place.width = prKitPercent(100);
@@ -7042,6 +7688,14 @@ struct Builder {
         box.padding[PrRectSide_Left] = box.padding[PrRectSide_Right] = px(height / 2);
         boxGroup = prLayoutBoxStyleIntern(tree, &box);
         prLayoutTreeFrameSetStyle(tree, edit, prLayoutStyleIntern(tree, &record));
+        if (const PrLayoutNode value = prLayoutNodeFirstChild(tree, edit); centred && value != kPrLayoutNodeNone) {
+            auto valRecord = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, value));
+            auto& fontGroup = valRecord.groups[PrLayoutGroup_Font];
+            auto font = prLayoutFontStyleRecord(tree, fontGroup);
+            font.textAlign = font.textAlignLast = PrLayoutTextAlign_Center;
+            fontGroup = prLayoutFontStyleIntern(tree, &font);
+            prLayoutTreeFrameSetStyle(tree, value, prLayoutStyleIntern(tree, &valRecord));
+        }
     }
 
     // Both the window root and the detached account menu surface use these same policy bindings.
@@ -7055,8 +7709,9 @@ struct Builder {
         std::vector<Shortcut> pressed;
         for (const auto& binding : view.windowApp.shortcuts) {
             // The account commands typed in the prompt are bound over the card's keys (client/window.star: a Nexus
-            // command runs signed out too), so they fire with the card up; dropping them here left /select <email>
-            // with no key at all while the card showed (Glenn, 2026-12-02: "/select glenn@spacegame.dev" did nothing).
+            // command runs signed out too), so they fire with the card up; dropping them here left /account <email>
+            // with no key at all while the card showed (Glenn, 2026-12-02, of it as /select:
+            // "/select glenn@spacegame.dev" did nothing).
             // Help opens over the card too: the card is a new person's first screen (the cold runs, 2026-12-02); once
             // open, the sheet takes every key (FrameHost::route), so the card's Escape and Enter wait under it.
             if (view.selectorVisible() && binding.command != WindowCommand::SelectTab &&
@@ -7090,6 +7745,44 @@ struct Builder {
     }
 
     bool pickerInput = false;
+
+    bool tabMenuOpen() const {
+        const bool sessionOpen = view.sessionMenu.gesture.open() && model.tab_count() &&
+            model.tab(model.active()).id == view.sessionMenu.tab && !view.sessionMenu.rows.empty() &&
+            asking == nullptr && !view.help.open;
+        const bool accountOpen = view.accounts.gesture.open() && model.tab_count() &&
+            model.tab(model.active()).id == view.accounts.tab && !view.accounts.rows.empty();
+        const auto& panels = view.windowApp.panels;
+        const bool phoneOpen = view.menuShown ||
+            std::find(panels.begin(), panels.end(), Panel::Menu) != panels.end();
+        return sessionOpen || accountOpen || phoneOpen;
+    }
+
+    bool modalCardOpen() const {
+        if (!view.modal || asking != nullptr || !model.tab_count() ||
+                model.tab(model.active()).id != view.modal->tab)
+            return false;
+        return view.windowApp.surface.modals.find(view.modal->id) != view.windowApp.surface.modals.end();
+    }
+
+    bool accountDialogOpen() const {
+        return view.accounts.dialog != AccountMenuView::Dialog::None && model.tab_count() &&
+            model.tab(model.active()).id == view.accounts.dialogTab && asking == nullptr;
+    }
+
+    bool promptInactive() const {
+        return pickerInput || asking != nullptr || tabMenuOpen() || modalCardOpen() ||
+            accountDialogOpen() || (view.serverChoice && view.serverChoice->asking());
+    }
+
+    void returnFocusToPrompt(PrLayoutNode roundNode) {
+        if (!promptInactive() && view.prompt != kPrLayoutNodeNone && view.windowApp.surface.focusPrompt &&
+                !view.promptDismissed && !view.find.open) {
+            prUiSetFocus(ui, view.prompt);
+            promptAnotherRound(roundNode);
+        }
+    }
+    bool limitDrawn_ = false;   // limitPanel drew the limit offer's dialog this round
     PrLayoutNode popupParent_ = kPrLayoutNodeNone;   // the page's window this round: popups are declared under it
     std::vector<PrLayoutNode> modalLayers_{};         // the layers centreOverWholeWindow placed this round
     bool transcriptFlush_ = false;   // this round's panel meets the line under the tabs (transcript, flushTop)
@@ -7121,6 +7814,7 @@ struct Builder {
                     view.terminals->update(tab.id);
                 }
             }
+            serviceClosedTerminals();
         }
         PrLayoutNode window = element(parent, Part::Window);
         popupParent_ = window;
@@ -7175,8 +7869,88 @@ struct Builder {
         prLayoutTreeFrameSetStyle(tree, node, prLayoutStyleIntern(tree, &record));
     }
 
+    // Two shapes that meet are one shape (joined_shape.h; Glenn, 2026-12-05: "all inner and outer edges rounded as the two
+    // join." and "I think this is our design language. No square edges."): the selected tab's highlight
+    // (view.menuAnchor, `anchor`) and `panel`, the box of a menu `layer` placed under it, drawn as one filled outline in
+    // the menu's fill, under the layer's rows; the tab's own fill goes, and its label stands over the shape. The one
+    // builder for every surface anchored under the tab (the session menu, the touch account menu): none draws its own.
+    // Returns the shape's node.
+    PrLayoutNode joinedPanel(PrLayoutNode layer, const MenuBox& anchor, const MenuBox& panel, const AccountMenuStyle& s) {
+        const JoinStyle join{.anchorRadius = look.tabs.selectedRadius * k(), .panelRadius = s.radius,
+                             .joinRadius = s.joinRadius, .minStep = 1};
+        const MenuBox all{std::min(anchor.left, panel.left), std::min(anchor.top, panel.top),
+                          std::max(anchor.right, panel.right), panel.bottom};
+        if (all.width() <= 0 || all.height() <= 0) return kPrLayoutNodeNone;
+        const auto outline = joinedOutline(anchor, panel, join);
+        PrPath* path = prPathCreate();
+        const auto at = [&](JoinPoint p) { return PrVec2{p.x - all.left, p.y - all.top}; };
+        // A quarter circle as one cubic: each control point this far from its end toward the corner its tangents meet at.
+        constexpr float kQuarter = 0.5522847f;
+        JoinPoint from = outline.start;
+        prPathMoveTo(path, at(from));
+        for (const auto& seg : outline.segments) {
+            if (seg.curve) {
+                const auto toward = [&](JoinPoint p) {
+                    return JoinPoint{p.x + kQuarter * (seg.corner.x - p.x), p.y + kQuarter * (seg.corner.y - p.y)};
+                };
+                prPathCubicTo(path, at(toward(from)), at(toward(seg.to)), at(seg.to));
+            } else {
+                prPathLineTo(path, at(seg.to));
+            }
+            from = seg.to;
+        }
+        prPathClose(path);
+        const auto node = prLayoutTreeFrameReplaced(tree, layer, prHashString(sv("joined-shape"), 0),
+                                                    style(ui, look, Part::SelectorLayer));
+        placeFixed(node, all, s.fill, 0, 0);
+        {
+            // Under the rows: a stack level below theirs in the layer.
+            auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, node));
+            auto& effectGroup = record.groups[PrLayoutGroup_Effect];
+            auto effect = prLayoutEffectStyleRecord(tree, effectGroup);
+            effect.zIndex = -1;
+            effectGroup = prLayoutEffectStyleIntern(tree, &effect);
+            prLayoutTreeFrameSetStyle(tree, node, prLayoutStyleIntern(tree, &record));
+        }
+        prLayoutTreeFrameSetNaturalSize(tree, node, PrLayoutNaturalSize{prLayoutUnitFromPx(all.width()),
+                                                                        prLayoutUnitFromPx(all.height()), 0});
+        const PrLayoutPathPart part{path, 0};
+        PrLayoutContent content{.kind = PrLayoutContentKind_Path};
+        content.path = PrLayoutPath{&part, 1, PrVec2{all.width(), all.height()}, prColor16FromColor(rgb(s.fill)),
+                                    PrPathFillRule_NonZero, PrPathJoin_Round, PrPathCap_Round};
+        prLayoutTreeFrameSetContent(tree, node, &content);
+        prPathDestroy(path);       // the tree keeps a clone
+        // The tab: the shape is its fill now, and its label stands over the shape (above the layer's stack level).
+        if (view.menuAnchor != kPrLayoutNodeNone) {
+            auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, view.menuAnchor));
+            auto& decorationGroup = record.groups[PrLayoutGroup_Decoration];
+            auto decoration = prLayoutDecorationStyleRecord(tree, decorationGroup);
+            decoration.background = prColor16FromColor(PrColor{0, 0, 0, 0});
+            decorationGroup = prLayoutDecorationStyleIntern(tree, &decoration);
+            prLayoutTreeFrameSetStyle(tree, view.menuAnchor, prLayoutStyleIntern(tree, &record));
+        }
+        if (view.menuAnchorText != kPrLayoutNodeNone) {
+            auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, view.menuAnchorText));
+            auto& boxGroup = record.groups[PrLayoutGroup_Box];
+            auto box = prLayoutBoxStyleRecord(tree, boxGroup);
+            if (box.position == PrLayoutPosition_Static) box.position = PrLayoutPosition_Relative;
+            box.zIndexed = 1;
+            boxGroup = prLayoutBoxStyleIntern(tree, &box);
+            auto& effectGroup = record.groups[PrLayoutGroup_Effect];
+            auto effect = prLayoutEffectStyleRecord(tree, effectGroup);
+            effect.zIndex = kJoinedLabelLevel;
+            effectGroup = prLayoutEffectStyleIntern(tree, &effect);
+            prLayoutTreeFrameSetStyle(tree, view.menuAnchorText, prLayoutStyleIntern(tree, &record));
+        }
+        return node;
+    }
+
     // A row's box inside the menu: its height, and its fill (the row under the finger is lit).
-    void placeRow(PrLayoutNode node, float height, float left, float right, std::optional<unsigned> fill, float opacity) {
+    // The first row's top corners and the last row's bottom corners take the menu's own corner (`top`, `bottom`), so a
+    // lit row never squares off the rounded menu (Glenn, 2026-12-04: "Can you please make the AI tab session menu
+    // rounded").
+    void placeRow(PrLayoutNode node, float height, float left, float right, std::optional<unsigned> fill, float opacity,
+                  float top = 0, float bottom = 0) {
         auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, node));
         auto& boxGroup = record.groups[PrLayoutGroup_Box];
         auto box = prLayoutBoxStyleRecord(tree, boxGroup);
@@ -7197,8 +7971,150 @@ struct Builder {
         auto& decorationGroup = record.groups[PrLayoutGroup_Decoration];
         auto decoration = prLayoutDecorationStyleRecord(tree, decorationGroup);
         decoration.background = fill ? prColor16FromColor(faded(rgb(*fill), opacity)) : prColor16FromColor(PrColor{0, 0, 0, 0});
+        // radii: horizontal then vertical for each corner, from the top left clockwise.
+        for (int i = 0; i < 8; ++i) decoration.radii[i] = px(i < 4 ? top : bottom);
         decorationGroup = prLayoutDecorationStyleIntern(tree, &decoration);
         prLayoutTreeFrameSetStyle(tree, node, prLayoutStyleIntern(tree, &record));
+    }
+
+    // The menu of the selected AI's live sessions under its tab (session_menu.h), while it shows: newest first, each row
+    // a light for what that session's AI is doing (grey stopped, the state cursor's blue at work and red down) and its
+    // label, the session the tab shows marked. Its top is just below the tab's highlight and its left edge on the
+    // highlight's; each row's text starts where the tab label's text starts, in the tab label's size and the unselected
+    // weight, cut with "…" and never wrapped. The row under the pointer, or the arrows' row, is lit.
+    void sessionDropMenu(PrLayoutNode window) {
+        auto& menu = view.sessionMenu;
+        menu.node = menu.joined = kPrLayoutNodeNone;
+        menu.rowNodes.clear();
+        menu.rowTexts.clear();
+        if (menu.gesture.open() && (!model.tab_count() || model.tab(model.active()).id != menu.tab || menu.rows.empty() ||
+                asking != nullptr || view.help.open)) {
+            menu.gesture.dismiss();     // the tab it drops from went, or a card came over it: it goes, nothing picked
+            menu.tab = ~std::size_t(0);
+            menu.rows.clear();
+        }
+        if (!menu.gesture.open()) return;
+        const auto& s = view.windowApp.surface.accountMenu;
+        const float em = kit->theme.types[kTabRole].size;
+        const float light = std::round(0.5f * em);
+        const float lightColumn = light + std::round(0.5f * em);
+        const float markWidth = menuTextWidth(s.mark) + menuTextWidth(" ");
+        float widest = 0;
+        for (const auto& row : menu.rows)
+            widest = std::max(widest, lightColumn + menuTextWidth(row.label) + (row.shown ? markWidth : 0));
+        const float inset = menu.textInset >= 0 ? menu.textInset : s.paddingX;
+        AccountMenuStyle placed = s;
+        placed.paddingX = std::max(inset, 0.0f);
+        menu.layout = layoutSessionMenu(menu.anchor, menu.rows.size(), widest, em, view.extent.x, placed);
+        const auto layer = element(window, Part::SelectorLayer);
+        // Joined, the shape under the rows carries the fill (joinedPanel); else the layer's own box does.
+        placeFixed(layer, menu.layout.menu, s.fill, s.join ? 0 : 1, s.radius);
+        menu.node = layer;
+        if (s.join) menu.joined = joinedPanel(layer, menu.anchor, menu.layout.menu, s);
+        const auto hovered = menu.gesture.hovered();
+        for (std::size_t i = 0; i < menu.rows.size(); ++i) {
+            const auto& row = menu.rows[i];
+            const auto node = prUiElement(ui, layer, prHashString(sv("session-menu-row"), row.id),
+                                          style(ui, look, Part::SelectorLayer), 0);
+            const bool lit = hovered && *hovered == i;
+            placeRow(node, menu.layout.rows[i].height(), placed.paddingX, s.paddingX,
+                     lit ? std::optional<unsigned>(s.hoverFill) : std::nullopt, s.hoverOpacity,
+                     i == 0 ? s.radius : 0, i + 1 == menu.rows.size() ? s.radius : 0);
+            {
+                // The light, then the label from the left; the mark at the right end.
+                auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, node));
+                auto& flexGroup = record.groups[PrLayoutGroup_Flex];
+                auto flex = prLayoutFlexStyleRecord(tree, flexGroup);
+                flex.justifyContent = PrLayoutAlignment_FlexStart;
+                flexGroup = prLayoutFlexStyleIntern(tree, &flex);
+                prLayoutTreeFrameSetStyle(tree, node, prLayoutStyleIntern(tree, &record));
+            }
+            const auto dot = prUiElement(ui, node, prHashString(sv("session-menu-light"), row.id),
+                                         style(ui, look, Part::SelectorLayer), 0);
+            {
+                auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, dot));
+                auto& boxGroup = record.groups[PrLayoutGroup_Box];
+                auto box = prLayoutBoxStyleRecord(tree, boxGroup);
+                box.position = PrLayoutPosition_Static;
+                for (auto& edge : box.inset) edge = prLayoutLengthAuto();
+                box.width = box.minWidth = box.height = box.minHeight = px(light);
+                box.margin[PrRectSide_Right] = px(lightColumn - light);
+                boxGroup = prLayoutBoxStyleIntern(tree, &box);
+                auto& decorationGroup = record.groups[PrLayoutGroup_Decoration];
+                auto decoration = prLayoutDecorationStyleRecord(tree, decorationGroup);
+                // The cursor's own colours, by its look (cursorLook): the scanner's blue at work, busy or in tools
+                // alike, never cursor_working's orange, which no cursor draws; its red when down; grey otherwise
+                // (Glenn, 2026-12-10: "the circle should correspond to the cursor color for the AI").
+                const CursorLook drawn = cursorLook(row.state);
+                decoration.background = prColor16FromColor(drawn == CursorLook::Pulse
+                    ? rgb(look.transcriptStyle.scannerInk.value_or(look.tabs.selectedFill))
+                    : drawn == CursorLook::Red ? cursorFill(look, row.state, 0) : rgb(look.tabs.ink));
+                radius(decoration, light / 2);
+                decorationGroup = prLayoutDecorationStyleIntern(tree, &decoration);
+                auto& flexGroup = record.groups[PrLayoutGroup_Flex];
+                auto flex = prLayoutFlexStyleRecord(tree, flexGroup);
+                flex.grow = flex.shrink = 0;
+                flex.basis = prLayoutLengthAuto();
+                flexGroup = prLayoutFlexStyleIntern(tree, &flex);
+                prLayoutTreeFrameSetStyle(tree, dot, prLayoutStyleIntern(tree, &record));
+            }
+            const float room = menu.layout.textMax - lightColumn - (row.shown ? markWidth : 0);
+            const auto shown = ellipsize(row.label, room, [&](std::string_view t) { return menuTextWidth(t); });
+            auto appearance = textStyle(kTabRole, PrKitTone_Primary);
+            appearance.wrap = PrKitWrap_Clip;
+            const auto text = label(node, shown, appearance);
+            ink(text, s.ink);
+            {
+                auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, text));
+                auto& flexGroup = record.groups[PrLayoutGroup_Flex];
+                auto flex = prLayoutFlexStyleRecord(tree, flexGroup);
+                flex.grow = 1;
+                flexGroup = prLayoutFlexStyleIntern(tree, &flex);
+                prLayoutTreeFrameSetStyle(tree, text, prLayoutStyleIntern(tree, &record));
+            }
+            if (row.shown) {
+                const auto mark = label(node, s.mark, appearance);
+                ink(mark, s.markInk);
+            }
+            menu.rowNodes.push_back(node);
+            menu.rowTexts.push_back(text);
+        }
+    }
+
+    // The image menu (image_copy.h; issue #1098), while it shows: one row, ui_text image_copy, at the press that opened
+    // it, in the account menu's look (account_menu's fill, ink, row height, padding and corners), its row lit under the
+    // pointer or by the arrows. It goes with nothing done when its tab is no longer shown or a card came over it. A
+    // finger held on an image asks a frame each round until it copies or lets go (tickImageLongPress).
+    void imageDropMenu(PrLayoutNode window) {
+        if (view.longPress.armed()) view.energyAnimating = true;
+        auto& menu = view.imageMenu;
+        menu.node = kPrLayoutNodeNone;
+        if (menu.gesture.open() && (!model.tab_count() || model.tab(model.active()).id != menu.tab ||
+                asking != nullptr || view.help.open))
+            menu.gesture.cancel();
+        if (!menu.gesture.open()) return;
+        const auto& s = view.windowApp.surface.accountMenu;
+        const std::string& text = look.words.image_copy;
+        menu.layout = layoutImageMenu(menu.x, menu.y, 1, menuTextWidth(text), view.extent.x, view.extent.y, s);
+        const auto layer = prUiElement(ui, window, prHashString(sv("image-menu"), 0), style(ui, look, Part::SelectorLayer), 0);
+        placeFixed(layer, menu.layout.menu, s.fill, 1, s.radius);
+        menu.node = layer;
+        const auto row = prUiElement(ui, layer, prHashString(sv("image-menu-row"), 0), style(ui, look, Part::SelectorLayer), 0);
+        const bool lit = menu.gesture.lit() == std::optional<std::size_t>(0);
+        placeRow(row, menu.layout.rows[0].height(), s.paddingX, s.paddingX,
+                 lit ? std::optional<unsigned>(s.hoverFill) : std::nullopt, s.hoverOpacity, s.radius, s.radius);
+        {
+            auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, row));
+            auto& flexGroup = record.groups[PrLayoutGroup_Flex];
+            auto flex = prLayoutFlexStyleRecord(tree, flexGroup);
+            flex.justifyContent = PrLayoutAlignment_FlexStart;    // aligned left, as every row
+            flexGroup = prLayoutFlexStyleIntern(tree, &flex);
+            prLayoutTreeFrameSetStyle(tree, row, prLayoutStyleIntern(tree, &record));
+        }
+        auto appearance = textStyle(kTabRole, PrKitTone_Primary);
+        appearance.wrap = PrKitWrap_Clip;
+        const auto shown = ellipsize(text, menu.layout.textMax, [&](std::string_view t) { return menuTextWidth(t); });
+        ink(label(row, shown, appearance), s.ink);
     }
 
     // The account menu under the active AI's tab (account_menu.h), while the finger that opened it is down: one row per
@@ -7207,7 +8123,7 @@ struct Builder {
     // tab label's size and the unselected weight, cut with "…" and never wrapped. Nothing about the tab changes.
     void accountDropMenu(PrLayoutNode window) {
         auto& menu = view.accounts;
-        menu.node = kPrLayoutNodeNone;
+        menu.node = menu.joined = kPrLayoutNodeNone;
         menu.rowNodes.clear();
         menu.rowTexts.clear();
         if (!menu.gesture.open() || !model.tab_count() || model.tab(model.active()).id != menu.tab || menu.rows.empty())
@@ -7222,16 +8138,20 @@ struct Builder {
         menu.layout = layoutAccountMenu(menu.anchor, menu.rows.size(), widest, kit->theme.types[kTabRole].size,
                                         view.extent.x, placed);
         const auto layer = element(window, Part::SelectorLayer);
-        placeFixed(layer, menu.layout.menu, s.fill, 1, s.radius);
+        // Joined, the shape under the rows carries the fill (joinedPanel); else the layer's own box does.
+        placeFixed(layer, menu.layout.menu, s.fill, s.join ? 0 : 1, s.radius);
         menu.node = layer;
+        if (s.join) menu.joined = joinedPanel(layer, menu.anchor, menu.layout.menu, s);
         const auto hovered = menu.gesture.hovered();
         for (std::size_t i = 0; i < menu.rows.size(); ++i) {
             const auto& row = menu.rows[i];
-            const auto node = prUiElement(ui, layer, prHashString(sv(row.signIn ? std::string("+sign-in") : row.account), 0),
+            const auto node = prUiElement(ui, layer, prHashString(sv(row.signIn ? std::string("+sign-in") :
+                                              !row.action.empty() ? "+" + row.action : row.account), 0),
                                           style(ui, look, Part::SelectorLayer), 0);
             const bool lit = hovered && *hovered == i;
             placeRow(node, menu.layout.rows[i].height(), placed.paddingX, s.paddingX,
-                     lit ? std::optional<unsigned>(s.hoverFill) : std::nullopt, s.hoverOpacity);
+                     lit ? std::optional<unsigned>(s.hoverFill) : std::nullopt, s.hoverOpacity,
+                     i == 0 ? s.radius : 0, i + 1 == menu.rows.size() ? s.radius : 0);
             const float room = menu.layout.textMax - (row.current ? markWidth : 0);
             const auto shown = ellipsize(row.signIn ? look.words.sign_in_another : row.text, room, [&](std::string_view t) { return menuTextWidth(t); });
             auto appearance = textStyle(kTabRole, PrKitTone_Primary);
@@ -7247,9 +8167,12 @@ struct Builder {
         }
     }
 
-    // The /account, /select and /logout dialogs (openAccountDialog): Prax's dialog, over the AI's page. /account lists the
-    // signed-in accounts, the current one checked, and look.words.sign_in_another; /select all linked accounts, signed in
-    // or not; /logout asks to confirm, naming the email. Closing one changes nothing.
+    // The signed-in accounts dialog and the /account card (openAccountDialog): the selection dialog (selectionCard), over
+    // the AI's page, as the model picker is (Glenn, 2026-12-05, of the toolkit dialogs they were: "They do not match the
+    // style of nexus."). The first lists the signed-in accounts, the current one marked, and look.words.sign_in_another;
+    // /account all linked accounts, signed in or not. Up and Down step the highlight, wrapping (FrameHost::event); Enter
+    // or a press picks (selectorAction "signed:", "login:"); Escape or a press outside closes it, changing nothing.
+    // (/logout asks with the policy's logout modal.)
     void accountDialog(PrLayoutNode window) {
         auto& menu = view.accounts;
         using Dialog = AccountMenuView::Dialog;
@@ -7268,85 +8191,45 @@ struct Builder {
             prKitSetOpen(kit, window, true);
             menu.dialogShown = true;
         }
-        const std::string& title = (menu.dialog == Dialog::Account || menu.dialog == Dialog::Select) ? look.words.account_title : menu.slotPicker() ? look.words.sign_in_title : look.words.sign_out_title;
-        PrKitDialog dialog{};
-        dialog.key = prHashString(sv(std::string("account-dialog/") + title), 0);
-        dialog.title = sv(std::string_view(title));
-        const PrLayoutNode body = menu.slotPicker() ?
-            prKitModal(kit, window, {.key = dialog.key}, typedDialogStyle().modal) :
-            prKitDialog(kit, window, dialog, typedDialogStyle());
-        dimDialogBackdrop(body);
-        if (body != kPrLayoutNodeNone) {
-            popupShown(menu.slotPicker() ? "account_modal" : "account_dialog", menu.slotPicker() ? body : prLayoutNodeParent(tree, body));
-            if (!menu.slotPicker()) modalOutline(prLayoutNodeParent(tree, body));   // the slot picker's card is outlined in accountSelector
-        }
-        if (body == kPrLayoutNodeNone) {
-            if (!fresh) {
-                menu.dialog = Dialog::None;
-            }
-            menu.dialogShown = false;
-            return;
-        }
-        auto about = textStyle(PrKitTextRole_Body, PrKitTone_Primary);
-        about.wrap = PrKitWrap_Wrap;
-        const std::string name(model.tab(model.active()).displayName());
-        if (menu.dialog == Dialog::Logout) {
-            label(body, uiFormat(look.words.logout_confirmation, {{"ai", name}, {"account", menu.logoutShown}}), about);
-            label(body, uiFormat(look.words.logout_needs_sign_in,
-                {{"ai", name}, {"account", menu.logoutNext}}), textStyle(PrKitTextRole_BodySmall, PrKitTone_Muted));
-            const auto row = prKitBox(kit, body, {}, {.direction = PrKitDirection_Row, .align = PrKitAlign_Center});
-            const auto cancel = prKitButton(kit, row, {.key = prHashString(sv("logout-cancel"), 0), .text = sv(look.words.cancel)}, {});
-            const auto confirm = prKitButton(kit, row, {.key = prHashString(sv("logout-confirm"), 0), .text = sv(look.words.sign_out_title)},
-                                             {.variant = PrKitButtonVariant_Primary});
-            if (prKitActivated(kit, cancel)) menu.dialog = Dialog::None;
-            if (prKitActivated(kit, confirm)) {
-                menu.dialog = Dialog::None;
-                if (view.logout && !view.logout() && view.problem.empty())
-                    view.problem = look.words.logout_failed;
-            }
-            return;
-        }
+        const std::string& title = menu.slotPicker() ? look.words.sign_in_title : look.words.account_title;
+        const PrUiKey key = prHashString(sv(std::string("account-dialog/") + title), 0);
+        const auto count = menu.dialogRows.size();
+        if (count) menu.loginHighlighted = std::min(menu.loginHighlighted, count - 1);
+        std::vector<AccountItem> items{{look.words.account_title, "", false}};
         if (menu.slotPicker()) {
-            const auto count = menu.dialogRows.size();
-            if (count) menu.loginHighlighted = std::min(menu.loginHighlighted, count - 1);
-            std::vector<AccountItem> items{{look.words.account_title, "", false}};
             if (!count) items.push_back({look.words.no_linked_accounts, "", false});
             for (std::size_t i = 0; i < count; ++i) {
                 const auto& row = menu.dialogRows[i];
                 items.push_back({row.text, "login:" + row.account, i == menu.loginHighlighted});
             }
-            accountSelector(body, items, true);
-            return;
+        } else if (!count) {
+            items.push_back({uiFormat(look.words.no_signed_in_account, {{"ai", std::string(model.tab(model.active()).displayName())}}), "", false});
+        } else {
+            // A row's text is cut with "…" to the card's inside, and never past account_menu.dialog_text_em of the row's
+            // text: a long email never runs out of the card, on an iPad or an iPhone (`accountDialogRowsStayInTheCard`).
+            // The current account carries the menu's mark before it.
+            const auto& s = view.windowApp.surface.accountMenu;
+            const float card = std::min(look.messageCard.selectorWidthEm * look.ui.body_size * k(),
+                                        view.extent.x / (1 + 2 * look.messageCard.sideExtension / 100));
+            const float room = std::max(0.0f, std::min(s.dialogTextEm * kit->theme.types[kDialogRowRole].size,
+                                                       card - 2 * look.ui.bubble_padding_x * k()));
+            for (std::size_t i = 0; i < count; ++i) {
+                const auto& row = menu.dialogRows[i];
+                const std::string mark = row.current ? s.mark + " " : std::string();
+                const std::string shown = mark + ellipsize(row.signIn ? look.words.sign_in_another : row.text,
+                    room - (mark.empty() ? 0 : menuTextWidth(mark, kDialogRowRole)),
+                    [&](std::string_view t) { return menuTextWidth(t, kDialogRowRole); });
+                items.push_back({shown, "signed:" + std::to_string(i), i == menu.loginHighlighted});
+            }
         }
-        if (menu.dialogRows.empty()) {
-            label(body, uiFormat(look.words.no_signed_in_account, {{"ai", name}}), about);
-            return;
-        }
-        const auto list = prKitMenu(kit, body, {}, {});
-        std::optional<AccountMenuRow> chosen;
-        // A row's text is cut with "…" to the dialog's room (account_menu.dialog_text_em of the menu item's text), and
-        // never past the window less a margin: a long email never runs out of the dialog.
-        const auto& s = view.windowApp.surface.accountMenu;
-        const float room = std::max(0.0f, std::min(s.dialogTextEm * kit->theme.types[kDialogRowRole].size,
-                                                   view.extent.x - 2 * look.ui.dialog_margin));
-        for (const auto& row : menu.dialogRows) {
-            const std::string shown = ellipsize(row.signIn ? look.words.sign_in_another : row.text, room,
-                                                [&](std::string_view t) { return menuTextWidth(t, kDialogRowRole); });
-            const auto item = prKitMenuItem(kit, list,
-                {.key = prHashString(sv(row.signIn ? std::string("+sign-in") : row.account), 0), .text = sv(shown),
-                 .icon = PrStudioIconKind_None, .checked = row.current}, {});
-            PrKitPlace size{};
-            size.height = prKitPx(std::max(view.windowApp.surface.accountMenu.rowHeight, kMinRowHeight));
-            prKitPlace(kit, item, size);
-            if (prKitActivated(kit, item)) chosen = row;
-        }
-        if (!chosen) return;
-        menu.dialog = Dialog::None;
-        if (chosen->signIn) {
-            openAccountDialog(view, Dialog::Select);
-        } else if (!chosen->current && view.switchAccount) {
-            if (view.playChirp) view.playChirp(view.windowApp.surface.confirmChirp);
-            view.switchAccount(chosen->account);
+        const PrLayoutNode card = selectionCard(window, menu.slotPicker() ? "account_modal" : "account_dialog", key, items);
+        if (card == kPrLayoutNodeNone) {
+            // Prax's own dismissal (a press outside): closed, nothing changed.
+            menu.dialogShown = false;
+            if (!fresh) {
+                menu.dialog = Dialog::None;
+                returnFocusToPrompt(window);
+            }
         }
     }
 
@@ -7367,6 +8250,7 @@ struct Builder {
         view.tableFrames.clear();
         view.selection.begin(tree, model.tab_count() ? model.tab(model.active()).id : SIZE_MAX,
             model.tab_count() ? model.tab(model.active()).transcriptGeneration : 0);
+        view.selection.imagePattern = look.words.image_clip_text;
         view.workNodes.clear();
         view.energyAnimating = false;
         view.breathing = false;     // until an AI's transcript draws a busy cursor this round
@@ -7381,8 +8265,20 @@ struct Builder {
         // Meta for every other key. Inside the overlay nexus takes its keys (AGENTS.md).
         asking = view.secrets ? view.secrets->showing() : nullptr;
         updateApplication();
+        // The clear_session modal's yes (answerModal): /clear, as typed, on the tab it was asked on while it is in front.
+        if (const auto asked = std::exchange(view.clearAsked, std::nullopt);
+                asked && model.tab_count() && model.tab(model.active()).id == *asked)
+            runTyped(model.active(), "/clear");
         pickerInput = view.selectorVisible() || view.accountPicker.has_value() || !view.choiceKind.empty();
         captureShortcuts(keys);
+        view.sessionMenu.followStep = false;    // a tab key's, for its binding in this round alone
+        // A key's row of the account menu, chosen since the last round (routeAccountMenu): its key's binding, run as
+        // the key's own press runs it.
+        // One tap is one press (#912): the binding runs once, whatever its repeats.
+        for (const auto& touched : std::exchange(view.touchShortcuts, {})) {
+            ++view.bindingsRun;
+            shortcut(touched);
+        }
         pickerInput = pickerInput || view.selectorVisible() || view.accountPicker.has_value() || !view.choiceKind.empty();
         serviceTerminals();
         // On a terminal tab Escape is not claimed: the terminal claims it for its shell. Command-Escape does nothing
@@ -7418,8 +8314,12 @@ struct Builder {
             view.board->home();
         // the strip may have selected or moved a tab: read the active tab again
         if (model.tab_count() != 0 && model.tab(model.active()).id != view.selectedId) {
+            // A tab that shows because the selected one is gone (closed: its close cue spoke on the press) is no
+            // selection of the person's, and plays no tab blip, which would cut the close cue 5 ms in.
+            bool gone = view.selectedId != ~std::size_t(0);
+            for (std::size_t i = 0; gone && i < model.tab_count(); ++i) gone = model.tab(i).id != view.selectedId;
             view.selectedId = model.tab(model.active()).id;
-            view.chirp(view.windowApp.surface.tabChirp);
+            if (!gone) view.chirp(view.windowApp.surface.tabChirp);
             if (view.selected)
                 view.selected();
         }
@@ -7428,8 +8328,16 @@ struct Builder {
         if (model.tab_count() == 0 || model.tab(model.active()).kind != TabKind::AI || !view.promptOpen) {
             view.cutComing = false;
         }
+        limitDrawn_ = false;
         page(window, composing);
+        if (!limitDrawn_ && view.limitShown) {
+            // The limit offer's dialog went with its panel (the choice was made, or the offer is gone).
+            prKitSetOpen(kit, window, false);
+            view.limitShown = false;
+        }
         accountDropMenu(window);
+        sessionDropMenu(window);
+        imageDropMenu(window);
         accountDialog(window);
         const bool dialog = view.accountMenu != kPrLayoutNodeNone || asking != nullptr;
         if (dialog && !view.dialogVisible) view.chirp(view.windowApp.surface.dialogChirp);
@@ -7440,19 +8348,270 @@ struct Builder {
             view.lastHighlightedAccount.clear();
         secretDialog(window);
         serverDialog(window);
+        policyModal(window);
+        archivedDialog(window);
         view.help.bannerNode = kPrLayoutNodeNone;
         if (view.help.open) helpSheet(window);
         else {
-            view.help.layer = view.help.card = view.help.scroller = view.help.content = kPrLayoutNodeNone;
+            view.help.layer = view.help.card = view.help.scroller = view.help.content = view.help.closeKey =
+                kPrLayoutNodeNone;
             view.help.dimDrawn = 0;
             helpBannerWarm(window);
         }
     }
 
-    // The server dialog (server_choice.h), on iOS where nothing names the server: Prax's dialog, titled Server, saying
-    // what to type, one field with the kept server or what is typed, and the reason the last Enter was not taken.
-    // Enter checks it: a good address is kept and used; a bad one stays, with its reason under the field. Closing it
-    // keeps the server there was; with none kept it opens again, as the window has nothing to connect to.
+    // THE modal builder: every modal card nexus draws is made here and nowhere else (tests/window/dialog_guard_scan.cmake
+    // fails a toolkit dialog, or Prax's modal called anywhere but here: Glenn, 2026-12-05, "I want these to stop being
+    // created. They are gross.", "They do not match the style of nexus."). Prax's modal, centred on the whole window (or at
+    // its top where the view asks, modalStyle: iOS, above the on-screen keyboard), over the dimmed window; no title
+    // bar, no close box. Its content is the rounded modal's (modalCard) or the selection dialog's (selectionCard). Returns
+    // the card, or none once Prax's own dismissal (a press outside) closed it.
+    PrLayoutNode modalLayer(PrLayoutNode window, PrUiKey key) {
+        const PrLayoutNode card = prKitModal(kit, window, {.key = key}, modalStyle());
+        dimDialogBackdrop(card);
+        return card;
+    }
+
+    // A modal's declaration (window.star _modals, by id), or for a policy from before it was declared, the same modal
+    // from the config's words: the server and secret dialogs are never unaskable.
+    ModalSpec windowModal(const std::string& id) const {
+        const auto& modals = view.windowApp.surface.modals;
+        if (const auto it = modals.find(id); it != modals.end()) return it->second;
+        ModalSpec spec;
+        spec.action = id == "server" || id == "secret" ? id : "vault";
+        if (id == "server") {
+            spec.title = look.words.server_description;
+            spec.titleLarge = false;
+            spec.field = ModalField{"address", look.words.server_placeholder};
+        } else if (id == "secret") {
+            spec.title = "{ask}";
+            spec.field = ModalField{"secret", {}};
+        } else {
+            spec.title = "{account}: {what}";
+            if (id == "vault_entry") spec.field = ModalField{"held", {}};
+            else spec.lines = {"{why}"};
+        }
+        return spec;
+    }
+
+    // What a modal's field did in this round (modalCard).
+    struct ModalAnswer {
+        PrLayoutNode card = kPrLayoutNodeNone;      // none: Prax's own dismissal (a press outside) closed it
+        PrLayoutNode field = kPrLayoutNodeNone;     // the field typed into, or the held one
+        bool enter = false;                         // Enter, on its press
+        std::optional<std::string> typed;           // the field's text, changed in this round
+        bool held = false;                          // a press holds the held field: its value shows
+    };
+
+    // The rounded modal (Glenn, 2026-12-04: "All modals should be one thing, with configuration passed in from
+    // starlark"; "no rounded yes/no buttons", "just the question.", "enter/esc are implicit.", "we are MINIMAL here"): over
+    // modalLayer, the message card's look (selectorModalCard: message_card's fill, ink and radius, the pulsing orange
+    // outline), its declared title (`fields` filled in) and lines under it (a line that comes out empty is not drawn), and
+    // its one field when it declares one: an address or a secret typed in (one long pill, focused; `value` is what it
+    // holds, a secret masked by Prax), or a stored value shown masked and, only while a press holds it (never in the
+    // `fresh` round), as `value` (Glenn: a secret is revealed by holding). `problem`, when there is one, goes under the
+    // field. A card with a field is the wide one (message_card.ask_width_em). No title bar, no close box, no buttons:
+    // Enter and Escape are implicit. Every modal nexus draws with words is this one.
+    ModalAnswer modalCard(PrLayoutNode window, const char* kind, PrUiKey key, const ModalSpec& spec,
+                          const std::map<std::string, std::string>& fields, std::string_view value = {},
+                          std::string_view problem = {}, bool fresh = false, std::uint64_t fieldSalt = 0) {
+        ModalAnswer answer;
+        answer.card = modalLayer(window, key);
+        if (answer.card == kPrLayoutNodeNone) return answer;
+        const PrLayoutNode card = answer.card;
+        popupShown(kind, card);
+        selectorModalCard(card, spec.field ? look.messageCard.askWidthEm : look.messageCard.selectorWidthEm, false);
+        // The title is centred across the card unless the declaration says title_align "left" (Glenn, 2026-12-04:
+        // "CENTER THE TITLE HORIZONTALLY").
+        auto title = textStyle(spec.titleLarge ? PrKitTextRole_Display : PrKitTextRole_Body, PrKitTone_Inverse,
+                               spec.titleCentred ? PrKitTextAlign_Center : PrKitTextAlign_Start);
+        title.wrap = PrKitWrap_Wrap;
+        label(card, uiFormat(spec.title, fields), title);
+        for (const auto& line : spec.lines) {
+            const std::string text = uiFormat(line, fields);
+            if (text.empty()) continue;
+            auto style = textStyle(PrKitTextRole_Body, PrKitTone_Inverse,
+                                   spec.titleCentred ? PrKitTextAlign_Center : PrKitTextAlign_Start);
+            style.wrap = PrKitWrap_Wrap;
+            label(card, text, style);
+        }
+        answer.enter = uiKey(card, view.windowApp.surface.keys.confirm);
+        if (spec.field && spec.field->kind == "held") {
+            // The stored value, masked; shown while a press holds it, masked again when it lifts.
+            auto box = prLayoutBoxStyleDefault();
+            box.display = PrLayoutDisplay_Block;
+            box.boxSizing = PrLayoutBoxSizing_BorderBox;    // the pill's padding and border inside the card's width
+            const float inset = std::max(0.0f, look.ui.bubble_padding_y * k() / 2 - look.ui.prompt_border_width);
+            box.padding[PrRectSide_Top] = box.padding[PrRectSide_Bottom] = px(inset);
+            auto record = prLayoutStyleDefault();
+            record.groups[PrLayoutGroup_Box] = prLayoutBoxStyleIntern(tree, &box);
+            const PrLayoutNode pill = prUiElement(ui, card, prHashString(sv("modal-held"), 0),
+                                                  prLayoutStyleIntern(tree, &record), PrUiFlag_Pressable);
+            askPill(pill);
+            answer.field = pill;
+            answer.held = !fresh && prUiIsPressed(ui, pill, 0);
+            auto text = textStyle(PrKitTextRole_Body, PrKitTone_Primary, PrKitTextAlign_Center);
+            text.wrap = PrKitWrap_Clip;
+            label(pill, answer.held ? value : std::string_view("\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022"), text);
+        } else if (spec.field) {
+            const bool secret = spec.field->kind == "secret";
+            PrKitTextField field{};
+            field.key = prHashString(sv("modal-field"), fieldSalt);
+            field.text = sv(value);
+            // What to type, in the empty field, whole where the system's font lets it fit the field, else cut with "…" at
+            // its edge, measured in the field's own role against the pill's inside (the owner, 2026-12-02: "I have no
+            // idea what to put in."; SF on an iPhone shows it whole, a wider fallback font on Linux does not).
+            const auto role = secret ? PrKitTextRole_Body : PrKitTextRole_BodySmall;
+            const float pillHeight = kit->theme.types[PrKitTextRole_Body].lineHeight + look.ui.bubble_padding_y * k();
+            const float cardWidth = std::min(look.messageCard.askWidthEm * look.ui.body_size * k(),
+                                             view.extent.x - 2 * look.ui.dialog_margin * k());
+            const float room = std::max(0.0f, cardWidth - 2 * look.ui.bubble_padding_x * k() - pillHeight -
+                                                  2 * look.ui.prompt_border_width);
+            const std::string hint = ellipsize(spec.field->placeholder, room,
+                                               [&](std::string_view t) { return menuTextWidth(t, role); });
+            if (!hint.empty()) field.placeholder = sv(hint);
+            // A secret masked, and kept out of the clipboard by Prax; an address with a keyboard with @, and no
+            // capitals put in.
+            field.inputKind = secret ? PrAppTextInputKind_Password : PrAppTextInputKind_Email;
+            const PrLayoutNode edit = prKitTextField(kit, card, field,
+                PrKitFieldStyle{.size = PrKitControlSize(secret ? PrKitControlSize_Lg : PrKitControlSize_Sm)});
+            askPill(edit, secret);   // a secret's masked dots centred in the pill
+            answer.field = edit;
+            view.textFields.push_back(edit);
+            if (prUiFocus(ui) != edit) prUiSetFocus(ui, edit);
+            PrStringView changed{};
+            if (prKitTextChanged(kit, edit, &changed)) answer.typed = std::string(changed.data, changed.size);
+        }
+        if (!problem.empty()) {
+            auto line = textStyle(PrKitTextRole_BodySmall, kNoticeTone, PrKitTextAlign_Center);
+            line.wrap = PrKitWrap_Wrap;
+            label(card, problem, line);
+        }
+        return answer;
+    }
+
+    // The selection dialog, as the /model picker is (Glenn, 2026-12-05: lists are the selection dialog): over modalLayer,
+    // the selector's card (accountSelector: the /account card's face and the pulsing outline), `items` its heading lines
+    // (no action) and rows, the selected one lit and focused. Up and Down step the highlight, wrapping, and Enter or a
+    // press picks the row, whose action goes to selectorAction; Escape or a press outside closes it. Returns the card, or
+    // none once Prax's own dismissal closed it.
+    PrLayoutNode selectionCard(PrLayoutNode window, const char* kind, PrUiKey key, const std::vector<AccountItem>& items) {
+        const PrLayoutNode card = modalLayer(window, key);
+        if (card == kPrLayoutNodeNone) return card;
+        popupShown(kind, card);
+        accountSelector(card, items, true);
+        return card;
+    }
+
+    // `node`'s corners, all four, `r` px.
+    void setCorners(PrLayoutNode node, float r) {
+        auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, node));
+        auto decoration = prLayoutDecorationStyleRecord(tree, record.groups[PrLayoutGroup_Decoration]);
+        radius(decoration, std::max(0.0f, r));
+        record.groups[PrLayoutGroup_Decoration] = prLayoutDecorationStyleIntern(tree, &decoration);
+        prLayoutTreeFrameSetStyle(tree, node, prLayoutStyleIntern(tree, &record));
+    }
+
+    // A modal card's corners: message_card.radius, the popups' corner.
+    void roundCard(PrLayoutNode card) {
+        if (card != kPrLayoutNodeNone) setCorners(card, look.messageCard.radius * k());
+    }
+
+    // A control in a modal (a button and its fill, a field, a row): message_card.selected_radius, the corner the
+    // selector's selected row has. Returns the node.
+    PrLayoutNode control(PrLayoutNode node) {
+        if (node != kPrLayoutNodeNone) setCorners(node, look.messageCard.selectedRadius * k());
+        return node;
+    }
+
+    bool square(PrLayoutNode node) {
+        const auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, node));
+        const auto d = prLayoutDecorationStyleRecord(tree, record.groups[PrLayoutGroup_Decoration]);
+        return std::all_of(std::begin(d.radii), std::end(d.radii), [](PrLayoutLength l) { return l.bits == px(0).bits; });
+    }
+
+    // Every box this frame made under `node` that paints (a fill, a border or an outline) with square corners, made a
+    // control (`control`): what Prax puts in a card of its own accord, such as a field's box. It walks the
+    // children the frame made again, as they stood when the last frame was committed.
+    void roundControls(PrLayoutNode node) {
+        for (PrLayoutNode c = prLayoutNodeFirstChild(tree, node); c != kPrLayoutNodeNone; c = prLayoutNodeNextSibling(tree, c)) {
+            if (!(prLayoutNodeKind(tree, c) & PrLayoutNodeKindFlag_Box) ||
+                    prLayoutTreeFrameOrder(tree, c) == kPrLayoutFrameNotCreated || prLayoutTreeFrameParent(tree, c) != node)
+                continue;
+            const auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, c));
+            const auto d = prLayoutDecorationStyleRecord(tree, record.groups[PrLayoutGroup_Decoration]);
+            bool paints = d.background.a > 0 || d.outlineStyle != PrDrawBorderStyle_None;
+            for (int side = 0; side < PrRectSide_Count; ++side) paints = paints || d.borderStyle[side] != PrDrawBorderStyle_None;
+            if (paints && square(c)) control(c);
+            roundControls(c);
+        }
+    }
+
+    // Once the frame's popups are built (buildWindow): each card round, and what paints in it never square.
+    void roundPopups() {
+        for (const auto& p : view.popups) {
+            if (p.card == kPrLayoutNodeNone || !prLayoutNodeIsValid(tree, p.card) ||
+                    prLayoutTreeFrameOrder(tree, p.card) == kPrLayoutFrameNotCreated)
+                continue;
+            if (square(p.card)) roundCard(p.card);
+            roundControls(p.card);
+        }
+    }
+
+    // The policy's modal that shows (View::modal), drawn from its declaration (window_app.h ModalSpec; window.star
+    // _modals) by modalCard, the one way every modal is drawn: the question alone. Enter answers it in FrameHost::route
+    // and Escape backs out in dismissModal, on their press; a press outside the card backs out, and a press on it does
+    // nothing. Nothing under it takes input while it shows.
+    void policyModal(PrLayoutNode window) {
+        const ModalSpec* spec = nullptr;
+        if (view.modal) {
+            const auto& modals = view.windowApp.surface.modals;
+            const auto it = modals.find(view.modal->id);
+            const bool here = model.tab_count() && model.tab(model.active()).id == view.modal->tab;
+            if (it == modals.end() || !here || asking != nullptr) view.modal.reset();
+            else spec = &it->second;
+        }
+        if (!view.modal) {
+            if (view.modalShown) prKitSetOpen(kit, window, false);
+            view.modalShown = false;
+            return;
+        }
+        if (!view.modalShown) {
+            prKitSetOpen(kit, window, true);
+            view.modalShown = true;
+        }
+        const ModalAnswer answer = modalCard(window, "modal", prHashString(sv("modal/" + view.modal->id), 0), *spec,
+                                             view.modal->fields);
+        if (answer.card == kPrLayoutNodeNone) {
+            // Prax's own dismissal (a press outside): no.
+            view.modalShown = false;
+            answerModal(view, false);
+            returnFocusToPrompt(window);
+        }
+        // The question alone: Enter answers it and Escape backs out; nothing on the card confirms (Glenn, 2026-12-05:
+        // "There is not any YES or NO buttons.").
+    }
+
+    // Command-L's list (AGENTS.md "Sessions"; view.h ArchivedListView) is the selector the window policy declares for
+    // choice_kind "load" (window.star), drawn and keyed as the model picker is (accountSelector; Glenn, 2026-12-05: "It
+    // should just be a standard selection dialog, like with models, and for the current AI only"). Here, only its life:
+    // it goes when its tab goes or a card comes over it, and the selector goes with it.
+    void archivedDialog(PrLayoutNode) {
+        auto& list = view.archived;
+        if (list.open() && (!model.tab_count() || model.tab(model.active()).id != list.tab || asking != nullptr ||
+                            view.choiceKind != "load"))
+            list.close();
+        if (!list.open() && view.choiceKind == "load") {
+            view.choiceKind.clear();
+            view.choiceValue.clear();
+        }
+    }
+
+    // The server dialog (server_choice.h), on iOS where nothing names the server: the policy's "server" modal (modalCard),
+    // saying what to type, one field with the kept server or what is typed, an example in it while it is empty, and the
+    // reason the last Enter was not taken under it. Enter checks it: a good address is kept and used; a bad one stays,
+    // with its reason. Escape or a press outside keeps the server there was; with none kept it opens again, as the window
+    // has nothing to connect to.
     void serverDialog(PrLayoutNode window) {
         ServerChoice* choice = view.serverChoice;
         if (choice == nullptr || !choice->asking() || asking != nullptr) {
@@ -7467,45 +8626,25 @@ struct Builder {
             prKitSetOpen(kit, window, true);
             view.serverShown = true;
         }
-        PrKitDialog dialog{};
-        dialog.key = prHashString(sv("server"), 0);
-        dialog.title = sv(look.words.server_title);
-        const PrLayoutNode body = prKitDialog(kit, window, dialog, typedDialogStyle());
-        dimDialogBackdrop(body);
-        if (body != kPrLayoutNodeNone) {
-            popupShown("server", prLayoutNodeParent(tree, body));
-            modalOutline(prLayoutNodeParent(tree, body));
-        }
-        if (body == kPrLayoutNodeNone) {
-            if (!fresh) choice->cancel();
+        const std::string problem(choice->problem());
+        const ModalAnswer answer = modalCard(window, "server", prHashString(sv("server"), 0), windowModal("server"), {},
+                                             choice->typed(), problem);
+        if (answer.card == kPrLayoutNodeNone) {
             view.serverShown = false;
+            if (!fresh) {
+                choice->cancel();
+                returnFocusToPrompt(window);
+            }
             return;
         }
-        auto about = textStyle(PrKitTextRole_Body, PrKitTone_Primary);
-        about.wrap = PrKitWrap_Wrap;
-        label(body, look.words.server_description, about);
-        const bool enter = uiKey(body, view.windowApp.surface.keys.confirm);
-        PrKitTextField field{};
-        field.key = prHashString(sv("server-field"), 0);
-        const std::string_view typed = choice->typed();
-        field.text = sv(typed);
-        // What an address looks like, in the empty field (the owner 2026-12-02: "I have no idea what to put in.").
-        field.placeholder = sv(look.words.server_placeholder);
-        field.inputKind = PrAppTextInputKind_Email;   // a keyboard with @, and no capitals put in
-        const PrLayoutNode edit = prKitTextField(kit, body, field, PrKitFieldStyle{});
-        view.textFields.push_back(edit);
-        if (prUiFocus(ui) != edit) prUiSetFocus(ui, edit);
-        PrStringView changed{};
-        if (prKitTextChanged(kit, edit, &changed)) choice->type(std::string_view(changed.data, changed.size));
-        if (!choice->problem().empty()) {
-            auto problem = textStyle(PrKitTextRole_BodySmall, kNoticeTone);
-            problem.wrap = PrKitWrap_Wrap;
-            label(body, std::string(choice->problem()), problem);
+        if (answer.typed) choice->type(*answer.typed);
+        if (answer.enter) {
+            modalCue(view, true);
+            choice->submit();
         }
-        if (enter) choice->submit();
     }
 
-    std::string policyUiState(const Tab* active) {
+    static std::string policyUiState(View& view, Model& model, const Tab* active) {
         std::unique_ptr<PrJsonWriter, decltype(&prJsonWriterDestroy)> json(prJsonWriterCreate(), prJsonWriterDestroy);
         auto* w = json.get();
         const auto field = [&](std::string_view name, std::string_view value) {
@@ -7539,7 +8678,7 @@ struct Builder {
             prJsonWriterBeginObject(w);
             field("kind", tab.kind == TabKind::AI ? "ai" : tab.kind == TabKind::Dashboard ? "dashboard" :
                           tab.kind == TabKind::Extension ? "extension" : "terminal");
-            field("label", label(tab));
+            field("label", tabLabel(view, tab));
             field("group", tab.group);
             field("type", tab.type);
             prJsonWriterEndObject(w);
@@ -7576,7 +8715,7 @@ struct Builder {
                 prJsonWriterEndArray(w);
             }
         }
-        // What /select takes after it, as the /select card shows it: Tab completes it (window.star).
+        // What /account takes after it, as the /account card shows it: Tab completes it (window.star).
         if (active && active->kind == TabKind::AI && view.accountLoginRows) {
             const auto rows = view.accountLoginRows();
             if (!rows.empty()) {
@@ -7593,12 +8732,33 @@ struct Builder {
         // The draft goes to WindowApplication::update on its own (ui.draft there), so a plain keystroke re-runs no rules.
         prJsonWriterKey(w, sv("logout"));
         prJsonWriterBool(w, active && active->draft == "/logout");
+        if (active && active->kind == TabKind::AI) {
+            field("choice_kind", view.choiceKind);
+            field("choice_value", view.choiceValue);
+        }
+        // Command-L's list (the load selector, window.star): the AI's archived sessions held so far, newest first, and
+        // whether more are coming, the list is complete, or the server could not say.
+        if (active && active->kind == TabKind::AI && view.choiceKind == "load" && view.archived.open()) {
+            prJsonWriterKey(w, sv("archived"));
+            prJsonWriterBeginArray(w);
+            for (const auto& row : view.archived.rows) {
+                prJsonWriterBeginObject(w);
+                field("id", std::to_string(row.id));
+                field("label", row.label);
+                prJsonWriterEndObject(w);
+            }
+            prJsonWriterEndArray(w);
+            prJsonWriterKey(w, sv("archived_asking"));
+            prJsonWriterBool(w, view.archived.asking);
+            prJsonWriterKey(w, sv("archived_end"));
+            prJsonWriterBool(w, view.archived.end);
+            prJsonWriterKey(w, sv("archived_failed"));
+            prJsonWriterBool(w, !view.archived.problem.empty());
+        }
         if (active && active->kind == TabKind::AI && view.sessionCapabilities) {
             std::string modelName, effort, catalog;
             view.sessionCapabilities(modelName, effort, catalog);
             field("effort", effort);
-            field("choice_kind", view.choiceKind);
-            field("choice_value", view.choiceValue);
             field("model", modelName);
             std::unique_ptr<PrJson, decltype(&prJsonDestroy)> parsed(prJsonCreate(), prJsonDestroy);
             if (!catalog.empty() && prJsonParse(parsed.get(), sv(catalog), nullptr) && prJsonKind(parsed.get(), 0) == PrJsonKind_Object) {
@@ -7628,42 +8788,47 @@ struct Builder {
         return std::string(bytes.data, bytes.size);
     }
 
+    static void describeWindow(View& view, Model& model, std::optional<uint64_t> ready) {
+        const Tab* active = model.tab_count() ? &model.tab(model.active()) : nullptr;
+        const char* kind = !active ? "empty" : active->kind == TabKind::AI ? "ai" :
+            active->kind == TabKind::Terminal ? "terminal" : active->kind == TabKind::Dashboard ? "dashboard" : "extension";
+        if (!active || view.choiceTab != active->id || (view.secrets && view.secrets->showing())) {
+            view.choiceKind.clear();
+            view.choiceValue.clear();
+        }
+        if (view.find.open && (!active || active->id != view.find.tab)) {
+            view.find.open = false;
+            view.find.field = kPrLayoutNodeNone;
+        }
+        // A tab's problem line shows on that tab alone; a closed tab's goes with it.
+        if (active) view.followProblem(active->id);
+        if (!view.problemLines.away.empty()) {
+            sync::dropProblems(view.problemLines, [&](std::size_t id) {
+                for (std::size_t i = 0; i < model.tab_count(); ++i)
+                    if (model.tab(i).id == id) return true;
+                return false;
+            });
+        }
+        if (view.accountPicker && (!active || active->id != view.accountPicker->tab ||
+                (view.secrets && view.secrets->showing())))
+            view.accountPicker.reset();
+        auto account = active && active->kind == TabKind::AI && view.signInAccount ? view.signInAccount() : SignInAccount{};
+        if (view.dismissedSignIn && (!active || view.dismissedSignIn->first != active->id ||
+                view.dismissedSignIn->second != account.name)) view.dismissedSignIn.reset();
+        view.windowApp.update(*view.application, kind, active ? active->type : std::string(), view.promptOpen,
+            !view.status.empty(), model.active(), model.tab_count(), active ? active->group : std::string(),
+            std::move(account),
+            view.accountPicker.has_value(),
+            active && active->kind == TabKind::AI && view.limitOffer ? view.limitOffer() : LimitOffer{}, policyUiState(view, model, active),
+            nullptr, active ? &active->draft : nullptr, ready);
+    }
+
     void updateApplication() {
-        const auto describe = [&] {
-            const Tab* active = model.tab_count() ? &model.tab(model.active()) : nullptr;
-            const char* kind = !active ? "empty" : active->kind == TabKind::AI ? "ai" :
-                active->kind == TabKind::Terminal ? "terminal" : active->kind == TabKind::Dashboard ? "dashboard" : "extension";
-            if (!active || view.choiceTab != active->id || (view.secrets && view.secrets->showing())) {
-                view.choiceKind.clear();
-                view.choiceValue.clear();
-            }
-            if (view.find.open && (!active || active->id != view.find.tab)) {
-                view.find.open = false;
-                view.find.field = kPrLayoutNodeNone;
-            }
-            // A tab's problem line shows on that tab alone; a closed tab's goes with it.
-            if (active) view.followProblem(active->id);
-            if (!view.problemLines.away.empty()) {
-                sync::dropProblems(view.problemLines, [&](std::size_t id) {
-                    for (std::size_t i = 0; i < model.tab_count(); ++i)
-                        if (model.tab(i).id == id) return true;
-                    return false;
-                });
-            }
-            if (view.accountPicker && (!active || active->id != view.accountPicker->tab ||
-                    (view.secrets && view.secrets->showing())))
-                view.accountPicker.reset();
-            auto account = active && active->kind == TabKind::AI && view.signInAccount ? view.signInAccount() : SignInAccount{};
-            if (view.dismissedSignIn && (!active || view.dismissedSignIn->first != active->id ||
-                    view.dismissedSignIn->second != account.name)) view.dismissedSignIn.reset();
-            view.windowApp.update(*view.application, kind, active ? active->type : std::string(), view.promptOpen,
-                !view.status.empty(), model.active(), model.tab_count(), active ? active->group : std::string(),
-                std::move(account),
-                view.accountPicker.has_value(),
-                active && active->kind == TabKind::AI && view.limitOffer ? view.limitOffer() : LimitOffer{}, policyUiState(active),
-                nullptr, active ? &active->draft : nullptr);
-        };
+        const auto describe = [&] { describeWindow(view, model, {}); };
         describe();
+        // A client policy edit the window refused draws nothing in the person's window (Glenn, 2026-12-05: "please don't
+        // show me stuff like this"; "this goes to the AI who did the request only."): the last good settings stay, the
+        // reason is in the client log and goes back to whoever applied it (WindowApplication::update).
         if (view.tabGroupGeneration != view.windowApp.layoutGeneration) {
             model.set_tab_groups(view.windowApp.groups);
             view.tabGroupGeneration = view.windowApp.layoutGeneration;
@@ -7691,6 +8856,108 @@ struct Builder {
         HitchScope scope(view.hitch, Phase::TerminalTab, std::uint32_t(id));
         if (!view.terminals->open(id))
             model.close_tab(model.active());
+    }
+
+    // Command-W on an AI's tab (`key`, the press) and /close typed (no key: never asking). Glenn, 2026-12-08: "please add
+    // /close which means close the current AI tab session. When done this way there is no confirm dialog. When you are on
+    // the last session for that AI tab, /close becomes /clear OK?", then of Command-W, "Same for if I do cmd-w" and "(but
+    // cmd-w always has the confirm, if the session is dirty)". The primary conversation is never archived.
+    //   - The new session's page, before the server made it (Command-N just pressed): closed in this frame, with no
+    //     question, however many sessions the AI has (FrameHost closeNewSession; Glenn, 2026-12-04: "user input cmd-w
+    //     must have instant feedback.").
+    //   - Two live sessions or more: Command-W archives the session (FrameHost archiveSession, with its close cue),
+    //     asking first ("Archive <session name>?") when it is dirty; /close closes it, the close /close always made (a
+    //     final close, FrameHost closeSession, for the server to decide), with the close cue and no question. So a dirty
+    //     session is still never archived unasked (models/SessionLife.tla DirtyNeverArchivedUnasked).
+    //   - The AI's last live session: what /clear typed does (runTyped), the draft kept; Command-W asks first ("Clear
+    //     <session name>?") when it is dirty. A window description that makes AI tabs closable keeps the close key's rule.
+    //   - No live session (the primary conversation's tab, or one not shown yet): Command-W does the close key's rule
+    //     (CloseTab), as before sessions; /close clears.
+    // Dirty is Command-W's one test, unchanged since 2026-12-04 ("When is the cmd-w on dirty not going to prompt?" / "on
+    // not dirty."): something typed, held or queued in the tab's prompt, or a session that holds more than notices
+    // (sessionLooksClean), or ui_flags archive_clean_session_without_asking off.
+    void closeShownSession(std::uint64_t lit, const Shortcut* key) {
+        if (!lit && view.closeNewSession && view.closeNewSession()) return;
+        const std::size_t live = view.sessionList ? view.sessionList().size() : 0;
+        const std::uint64_t id = lit ? lit : view.shownSession ? view.shownSession() : 0;
+        const Tab& tab = model.tab(model.active());
+        const bool dirty = !(view.windowApp.surface.flags.archive_clean_session_without_asking && tab.draft.empty() &&
+            tab.held.empty() && tab.queue.empty() && id && view.sessionLooksClean && view.sessionLooksClean(id));
+        if (live < 2 && key && (live == 0 || view.windowApp.closable.value_or(false))) {
+            Shortcut close = *key;
+            close.command = WindowCommand::CloseTab;
+            shortcut(close);
+            return;
+        }
+        if (live >= 2 && id == 0) {
+            view.problem = "This tab shows no session that can be archived.";
+            return;
+        }
+        if (live < 2 && (!key || !dirty)) {
+            runTyped(model.active(), "/clear");
+            return;
+        }
+        if (!key) {
+            if (!view.closeSession) return;
+            view.chirpClosed();     // the close cue, once, on the press and before the close (view.h)
+            view.closeSession();
+            return;
+        }
+        if (!dirty) {
+            if (view.archiveSession) view.archiveSession(id, true);    // its close cue: View::chirpClosed
+            return;
+        }
+        // "Archive <session name>?" or "Clear <session name>?": the name its row in the session menu shows, else the
+        // fresh-session word (Glenn, 2026-12-05: "nothing in it except \"Archive <session name>?\"").
+        std::string name;
+        if (view.sessionList)
+            for (const auto& row : view.sessionList()) if (row.id == id) name = row.label;
+        if (name.empty()) name = view.look->words.session_unnamed;
+        openModalCard(view, live < 2 ? "clear_session" : "archive_session", id, {{"session", name}});
+    }
+
+    // `text` entered on the tab's prompt as if typed, through promptKey, the one path: the draft the tab had is kept
+    // (nothing typed is lost). For /clear (closeShownSession) and the /name after /new.
+    void runTyped(std::size_t active, const std::string& text) {
+        const std::string draft = model.tab(active).draft;
+        // The window's flag for a draft that is a Nexus command was read from the draft this frame: the text is one.
+        const bool command = std::exchange(view.windowApp.surface.promptCommand, true);
+        const bool query = std::exchange(view.windowApp.surface.promptQuery, false);
+        model.set_draft(active, text);
+        promptKey(active, "Enter");
+        view.windowApp.surface.promptQuery = query;
+        view.windowApp.surface.promptCommand = command;
+        if (active < model.tab_count()) model.set_draft(active, draft);
+    }
+
+    // Command-Shift-T: the newest terminal Command-W closed whose shell is still kept comes back in the place it stood
+    // among its group's tabs, shown and selected in this frame, its shell, screen and scrollback as they were (a tab of
+    // a new id, the shell rekeyed to it: Model's add_terminal and move_tab, which Window.tla models). One whose shell
+    // can no longer come back (it ended, or the server restarted) is ended and the next is tried; none kept, nothing.
+    void reopenTerminal() {
+        if (!view.terminals) return;
+        while (auto c = view.closedTerminals.takeNewest()) {
+            HitchScope scope(view.hitch, Phase::TerminalTab, std::uint32_t(c->id));
+            if (view.terminals->ended(c->id) || !view.terminals->reopenable(c->id)) {
+                view.terminals->close(c->id);
+                continue;
+            }
+            const auto id = model.add_terminal();
+            if (!view.terminals->rekey(c->id, id)) {
+                model.close_tab(model.active());
+                view.terminals->close(c->id);
+                continue;
+            }
+            const std::size_t at = model.active();
+            const std::string& group = model.tab(at).group;
+            if (group == c->group) {
+                std::size_t start = at;
+                while (start > 0 && model.tab(start - 1).group == group) --start;
+                const std::size_t to = start + std::min(c->slot, at - start);
+                if (to != at) model.move_tab(at, to);
+            }
+            return;
+        }
     }
 
     void shortcut(const Shortcut& key) {
@@ -7784,8 +9051,12 @@ struct Builder {
             }
             case WindowCommand::SelectTab: {
                 const auto index = static_cast<std::size_t>(key.argument);
+                const auto was = model.active();
                 if (index < model.tab_count() && index != model.active()) view.keyboardTabSelection = true;
                 select(index);
+                // A tab key that found the session menu open, or following: the menu follows the selection
+                // (routeSessionMenu, followSessionMenu).
+                if (std::exchange(view.sessionMenu.followStep, false)) followSessionMenu(view, tree, model.active() != was);
                 break;
             }
             case WindowCommand::MoveTab: {
@@ -7818,10 +9089,15 @@ struct Builder {
                     std::istringstream input(model.tab(model.active()).draft);
                     std::string command, address, extra;
                     input >> command >> address;
-                    if (command != "/select") break;
+                    if (command != "/account") break;
+                    const auto& tab = model.tab(model.active());
+                    const auto session = view.promptSession(tab);
+                    const auto remember = [&] {
+                        view.promptCommands.add(tab.id, session, commandPosition(tab, session), tab.draft);
+                    };
                     if (!address.empty()) {
-                        // /select <account> switches to it, signing in to it first when it is signed out, the same as
-                        // the /select card's row (FrameHost::startLogin), and the card shows it as the one signing in.
+                        // /account <account> switches to it, signing in to it first when it is signed out, the same as
+                        // the /account card's row (FrameHost::startLogin), and the card shows it as the one signing in.
                         auto& act = view.selectAccount;
                         if (input >> extra) { view.problem = uiFormat(look.words.select_usage, {{"command", command}}); break; }
                         const auto rows = view.accountLoginRows ? view.accountLoginRows() : std::vector<AccountMenuRow>{};
@@ -7832,10 +9108,16 @@ struct Builder {
                             break;
                         }
                         view.problem.clear();
+                        remember();
                         model.set_draft(model.active(), {});
                         act(*match);
                         break;
                     }
+                    if (openAccountDialog(view, Dialog::Select)) {
+                        remember();
+                        model.set_draft(model.active(), {});
+                    }
+                    break;
                 }
                 const auto dialog = key.type == "select" ? Dialog::Select : key.type == "logout" ? Dialog::Logout : Dialog::Account;
                 if (openAccountDialog(view, dialog) && model.tab_count()) model.set_draft(model.active(), {});
@@ -7845,7 +9127,8 @@ struct Builder {
                 toggleHideMode();
                 break;
             case WindowCommand::Help:
-                // Command-? opens the sheet from any tab; while it is open its input is helpInput's, which closes it.
+                // No key binds it (client/window.star: /help opens the sheet); a menu row's help command still does.
+                // While it is open its input is helpInput's, which closes it.
                 (void)openHelp(view);
                 break;
             case WindowCommand::ReloadDashboard:
@@ -7861,6 +9144,9 @@ struct Builder {
                 break;
             case WindowCommand::OpenTerminal:
                 openTerminal();
+                break;
+            case WindowCommand::ReopenTerminal:
+                reopenTerminal();
                 break;
             case WindowCommand::OpenTab: {
                 auto found = view.windowApp.types.find(key.type);
@@ -7881,6 +9167,7 @@ struct Builder {
                 if ((legacy && !terminal) || !view.windowApp.closable.value_or(legacy || tab.kind == TabKind::Extension))
                     break;
                 const auto id = tab.id;
+                view.chirpClosed();     // the close cue, once, on the press and before the close (view.h)
                 if (tab.kind == TabKind::AI && view.dismissAI)
                     view.dismissAI(tab);
                 const auto closing = model.active();
@@ -7890,10 +9177,23 @@ struct Builder {
                     else if (closing + 1 < model.tab_count() && model.tab(closing + 1).group == tab.group)
                         model.select_tab(closing + 1);
                 }
+                // Undo close (terminal_undo.h): a running shell is kept, out of every tab, for Command-Shift-T to
+                // bring back in this place; its place is counted among its group's tabs before the tab goes.
+                std::size_t slot = 0;
+                for (std::size_t i = closing; i > 0 && model.tab(i - 1).group == tab.group; --i) ++slot;
+                const std::string group = tab.group;
                 model.dismiss_tab(closing);
                 if (terminal && view.terminals) {
                     HitchScope scope(view.hitch, Phase::TerminalTab, std::uint32_t(id));
-                    view.terminals->close(id);
+                    const AccountSurface& surface = view.windowApp.surface;
+                    if (surface.terminalUndoCloseSeconds > 0 && surface.terminalUndoCloseKept > 0 &&
+                        view.terminals->reopenable(id)) {
+                        for (const std::size_t end : view.closedTerminals.keep(ClosedTerminal{id, group, slot, view.time},
+                                 surface.terminalUndoCloseKept))
+                            view.terminals->close(end);
+                    } else {
+                        view.terminals->close(id);
+                    }
                 }
                 view.extensionProblem.clear();
                 break;
@@ -7912,6 +9212,28 @@ struct Builder {
                 if (model.tab_count() && model.tab(model.active()).kind == TabKind::AI && view.stop)
                     view.stop();
                 break;
+            case WindowCommand::NewSession:
+                // Command-N: a new session of the AI whose tab is in front, in that tab; the prompt keeps the caret.
+                if (model.tab_count() && model.tab(model.active()).kind == TabKind::AI && view.newSession)
+                    view.newSession();
+                break;
+            case WindowCommand::ArchivedSessions:
+                openArchivedSessions(view, model);
+                break;
+            case WindowCommand::StepSession:
+                // Command-Up/Down: the session menu opens under the AI's tab, the shown session lit, in this round
+                // (routeSessionMenu moves the light while it is open). Nothing is shown until Enter.
+                if (model.tab_count() && model.tab(model.active()).kind == TabKind::AI)
+                    (void)commandSessionMenu(view, tree, key.argument);
+                break;
+            case WindowCommand::ArchiveSession: {
+                // Command-W on an AI's tab: from the open session menu (session_menu_passes), the session lit there;
+                // otherwise the one shown. It asks only when the session is dirty (closeShownSession).
+                const std::uint64_t lit = std::exchange(view.sessionMenu.archiveRow, 0);
+                if (!model.tab_count() || model.tab(model.active()).kind != TabKind::AI) break;
+                closeShownSession(lit, &key);
+                break;
+            }
         }
     }
 
@@ -7943,8 +9265,9 @@ struct Builder {
     // which takes every input, is not. No modal places itself any other way: each card is put in a layer from here
     // (popupLayer, the help sheet) and names itself with popupShown, which records the layer it stands in; the popup
     // test (tests/window/test_popups.cpp) fails a popup whose layer is not one of these, or not the whole window.
-    // Prax's typed dialogs (secretDialog, accountDialog, serverDialog) are placed by Prax's modal, centred over the
-    // whole window by typedDialogStyle; popupShown records Prax's overlay for them and the same test holds them to it.
+    // The modals made by modalLayer (the policy's modals, the secret, server and account dialogs) are placed by Prax's
+    // modal, centred over the whole window by modalStyle; popupShown records Prax's overlay for them and the same
+    // test holds them to it.
     void centreOverWholeWindow(PrLayoutNode layer, bool passThrough) {
         auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, layer));
         auto& group = record.groups[PrLayoutGroup_Box];
@@ -7993,7 +9316,7 @@ struct Builder {
     }
 
     // A popup's card, drawn this round, by its kind (View::popups), and the layer it stands in: the nearest of its
-    // ancestors that centreOverWholeWindow placed, else Prax's overlay (its typed dialogs), else none (a card placed
+    // ancestors that centreOverWholeWindow placed, else Prax's overlay (modalLayer's modals), else none (a card placed
     // some other way, which the popup test fails).
     void popupShown(const char* kind, PrLayoutNode card) {
         if (card == kPrLayoutNodeNone) return;
@@ -8039,7 +9362,9 @@ struct Builder {
     // for the wire format (View::refusal, sync/formats.h) is the same card with its line in place of the label.
     void disconnectedCard() {
         const auto card = element(popupLayer(true), Part::MessageCard);
-        modalOutline(card);     // modal within its tab
+        // Modal within its tab, its outline held lit: the card "never blinks while the loss lasts" (AGENTS.md;
+        // transcript_style disconnected_outline_still).
+        modalOutline(card, look.transcriptStyle.disconnectedOutlineStill);
         auto large = textStyle(PrKitTextRole_Display, PrKitTone_Inverse, PrKitTextAlign_Center);
         large.wrap = PrKitWrap_Wrap;
         const bool refused = !view.refusal.empty();
@@ -8490,6 +9815,7 @@ struct Builder {
         });
         if (banner) helpBanner(header, plan.banner, c.background);
         else helpLabel(header, sheet.title, plan.type.title, s.titleWeight, c.title, true);
+        help.closeKey = kPrLayoutNodeNone;
         if (!sheet.closeKeys.empty() || !sheet.closeText.empty()) {
             // Over the banner's top right, where it has faded into the sheet; beside the title when there is none.
             const auto close = helpBox(header, [&](PrLayoutBoxStyle& b, PrLayoutFlexStyle& flex, PrLayoutDecorationStyle&) {
@@ -8504,6 +9830,7 @@ struct Builder {
                 flex.columnGap = px(s.pillGap * em * 1.5f);
                 flex.shrink = 0;
             }, banner ? 1 : 0);
+            help.closeKey = close;
             for (const auto& key : sheet.closeKeys) helpKey(close, key);
             helpLabel(close, sheet.closeText, plan.type.text, s.textWeight, c.text, false);
         }
@@ -8606,8 +9933,11 @@ struct Builder {
                     // Files dropped on the window become attachments above the prompt (View::dropFiles).
                     if (view.dropFiles && !pickerInput) (void)prUiIsDropTarget(ui, window, kPrUiPayloadKindSystem);
                     if (const auto* dropped = view.dropFiles && !pickerInput ? prUiDropped(ui, window) : nullptr;
-                            dropped && dropped->kind == kPrUiPayloadKindSystem && (dropped->forms & PrAppDataFormFlag_Files))
-                        view.dropFiles(dropped->drop);
+                            dropped && dropped->kind == kPrUiPayloadKindSystem) {
+                        if (dropped->forms & PrAppDataFormFlag_Files) view.dropFiles(dropped->drop);
+                        // Text dropped from anywhere goes in as a paste does (pasteAsQuote).
+                        else if ((dropped->forms & PrAppDataFormFlag_Text) && view.dropText) view.dropText(dropped->drop);
+                    }
                     prompt(element(window, Part::Footer), composing);
                     break;
                 }
@@ -8784,7 +10114,7 @@ PrKitTheme windowTheme(PrFontSet* fonts, bool overlay, int steps, float opacity,
 namespace {
 
 // The styles as the policy gives them, at what this screen asks for. The prompt and the column take the share of the
-// prompt width this form factor takes (promptWidthFor). On iOS and iPadOS the AI's replies and the person's messages take
+// prompt width this form factor takes (promptWidthFor). On phones and tablets the AI's replies and the person's messages take
 // the column's whole width (View::fullWidthMessages); a desktop keeps the policy's shares (reply_width, two thirds;
 // person_bubble_max_percent, a half).
 PromptStyle askedPromptOf(const View& view) {
@@ -8794,12 +10124,12 @@ PromptStyle askedPromptOf(const View& view) {
 }
 TranscriptStyle askedTranscriptOf(const View& view) {
     TranscriptStyle transcript = view.windowApp.transcriptStyle;
-    if (view.fullWidthMessages) transcript.replyWidth = 100;
+    if (view.fullWidthMessages()) transcript.replyWidth = 100;
     return transcript;
 }
 UiMetrics askedUiOf(const View& view) {
     UiMetrics ui = view.windowApp.surface.ui;
-    if (view.fullWidthMessages) ui.person_bubble_max_percent = 100;
+    if (view.fullWidthMessages()) ui.person_bubble_max_percent = 100;
     return ui;
 }
 
@@ -8814,6 +10144,8 @@ bool beginWindowFrame(View& view, PrKit* kit, PrFontSet* fonts) {
         view.board->setBackgroundUpdates(surface.flags.dashboard_background_updates);
         view.board->setRetrySeconds(surface.ui.dashboard_retry_seconds);
     }
+    // The phone's list under the finger moves by the same ui_scroll as the board (finger_scroll.h).
+    view.menuScroll.tuning = surface.scroll;
     const UiMetrics askedMetrics = askedUiOf(view);
     const bool uiChanged = look.ui != askedMetrics || look.colors != surface.colors || look.words != surface.words || look.fonts != surface.fonts || look.flags != surface.flags;
     const bool scaleChanged = look.textSteps != view.askedTextSteps || look.ui != askedMetrics;
@@ -8823,7 +10155,10 @@ bool beginWindowFrame(View& view, PrKit* kit, PrFontSet* fonts) {
     const bool cardChanged = look.messageCard != view.windowApp.messageCard || look.tabs != view.windowApp.surface.tabs || look.prompt != askedPrompt;
     const bool transcriptChanged = look.transcriptStyle != askedTranscript;
     if (!scaleChanged && !opacityChanged && !cardChanged && !transcriptChanged && !uiChanged) return false;
-    if (scaleChanged || cardChanged) view.tabWidths.clear();
+    if (scaleChanged || cardChanged || look.fonts != surface.fonts) {
+        view.tabWidths.clear();
+        view.accountMeasure.title.clear();
+    }
     if (opacityChanged || cardChanged || transcriptChanged || uiChanged) {
         if (uiChanged || transcriptChanged) {
             view.items.clear();
@@ -8840,6 +10175,7 @@ bool beginWindowFrame(View& view, PrKit* kit, PrFontSet* fonts) {
             look.transcriptStyle.hiddenNoticeFragments != askedTranscript.hiddenNoticeFragments ||
             look.transcriptStyle.hiddenToolPrefixes != askedTranscript.hiddenToolPrefixes ||
             look.transcriptStyle.hideModeKinds != askedTranscript.hideModeKinds ||
+            look.transcriptStyle.hideModeFoldsPeerTalk != askedTranscript.hideModeFoldsPeerTalk ||
             look.transcriptStyle.hideModeNoticeFragments != askedTranscript.hideModeNoticeFragments ||
             look.transcriptStyle.showTools != askedTranscript.showTools ||
             look.transcriptStyle.codeSizeOffset != askedTranscript.codeSizeOffset ||
@@ -8848,8 +10184,10 @@ bool beginWindowFrame(View& view, PrKit* kit, PrFontSet* fonts) {
             look.transcriptStyle.leadGapLines != askedTranscript.leadGapLines ||
             look.transcriptStyle.listGap != askedTranscript.listGap ||
             look.transcriptStyle.replyWidth != askedTranscript.replyWidth ||
-            look.prompt.width != askedPrompt.width)
+            look.prompt.width != askedPrompt.width) {
             view.items.clear();
+            view.hiddenItems.clear();
+        }
         look.transcriptStyle = askedTranscript;
         look.messageCard = view.windowApp.messageCard;
         look.tabs = view.windowApp.surface.tabs;
@@ -9031,6 +10369,87 @@ void quoteIntoPrompt(View& view, PrUi* ui, std::string_view text, bool atCaret) 
         prUiSetFocus(ui, view.prompt);
 }
 
+std::optional<std::string_view> plainPastedLink(const View& view, std::string_view text) {
+    if (!view.windowApp.surface.flags.paste_link_plain) return std::nullopt;
+    constexpr std::string_view space = " \t\r\n";
+    const auto first = text.find_first_not_of(space);
+    if (first == std::string_view::npos) return std::nullopt;
+    const std::string_view link = text.substr(first, text.find_last_not_of(space) - first + 1);
+    if (link.find_first_of("\r\n") != std::string_view::npos) return std::nullopt;
+    const auto links = chatLinks(link, false);
+    if (links.size() != 1 || links.front().start != 0 || links.front().end != link.size()) return std::nullopt;
+    return link;
+}
+
+bool pasteAsQuote(View& view, PrUi* ui, std::string_view text) {
+    if (!view.windowApp.surface.flags.paste_as_quote || !view.model || !view.model->tab_count() ||
+            view.model->tab(view.model->active()).kind != TabKind::AI || plainPastedLink(view, text))
+        return false;
+    std::string_view first = text;
+    while (!first.empty() && (first.front() == '\n' || first.front() == '\r')) first.remove_prefix(1);
+    if (first.starts_with('>') || quoteForPrompt(text, {}).empty()) return false;
+    quoteIntoPrompt(view, ui, text, true);
+    return true;
+}
+
+bool routePromptHistory(View& view, PrUi* ui, const PrAppEvent& event) {
+    if (event.kind != PrAppEventKind_KeyDown || !ui || !view.model || !view.model->tab_count()) return false;
+    Model& model = *view.model;
+    const auto active = model.active();
+    const Tab& tab = model.tab(active);
+    auto& history = view.promptHistory;
+    const auto& surface = view.windowApp.surface;
+    if (tab.kind != TabKind::AI || !surface.flags.prompt_history) {
+        history.end();
+        return false;
+    }
+    PrLayoutTree* tree = prUiTree(ui);
+    const bool focused = view.prompt != kPrLayoutNodeNone && prLayoutNodeIsValid(tree, view.prompt) &&
+        prUiFocus(ui) == view.prompt;
+    if (!focused || view.find.open || view.selectorVisible() || view.accountPicker || !view.choiceKind.empty() ||
+            view.sessionMenu.gesture.open() || view.accounts.gesture.open() || view.menuShown || view.modal ||
+            prUiTextEditIsComposing(ui, view.prompt))
+        return false;
+    const auto& draft = tab.draft;
+    const auto selection = prUiTextEditSelection(ui, view.prompt);
+    const auto end = promptShownOf(view, draft).text.size();
+    // A draft this round has not shown yet (a recall a moment ago) comes back with the caret at its end.
+    const bool caretAtEnd = view.prompted != tab.id || (selection.anchor == selection.caret && selection.caret == end);
+    const PromptHistory::Place at{tab.id, view.promptSession(tab), draft, caretAtEnd};
+    const auto modifiers = PrAppModifierFlags(event.modifiers & ~PrAppModifierFlag_CapsLock);
+    const auto is = [&](const std::string& name) {
+        PrAppKey k{};
+        PrAppModifierFlags m{};
+        return !name.empty() && uiChord(name, k, m) && k == event.keyboard.key && m == modifiers;
+    };
+    // Escape ends a browse, the text staying the person's draft, and goes on to what it does (hides the overlay).
+    if (is(surface.keys.dismiss)) {
+        history.end();
+        return false;
+    }
+    const bool older = is(surface.keys.history_previous);
+    if (!older && !is(surface.keys.history_next)) {
+        history.observe(at);
+        return false;
+    }
+    // A held key steps on the OS's repeat ("with repeat"), unless ui_flags prompt_history_repeat is off: then a repeat
+    // is taken while browsing and steps nothing, and passes to the text area otherwise.
+    if (event.keyboard.repeat && !surface.flags.prompt_history_repeat) {
+        history.observe(at);
+        return history.browsing();
+    }
+    auto step = history.key(older ? PromptHistory::Key::Older : PromptHistory::Key::Newer, at, view.promptCommands.entries(tab, at.session));
+    if (step.changed) {
+        // The text shows in this frame, the caret at its end (the build takes the draft back as quoteIntoPrompt's does).
+        // No cue: a step plays nothing, and a press that changes nothing changes nothing.
+        model.set_draft(active, std::move(step.draft));
+        view.promptCaret = static_cast<uint32_t>(model.tab(active).draft.size());
+        view.prompted = ~std::size_t(0);
+        prUiRequestFrame(ui);
+    }
+    return step.taken;
+}
+
 bool routePromptPointer(View& view, PrUi* ui, const PrAppEvent& event) {
     const bool down = event.kind == PrAppEventKind_PointerDown && event.pointer.button == 0;
     if (down || event.kind == PrAppEventKind_PointerCancel) {
@@ -9099,6 +10518,50 @@ bool routePromptPointer(View& view, PrUi* ui, const PrAppEvent& event) {
     return true;
 }
 
+bool openModalCard(View& view, std::string id, std::uint64_t subject, std::map<std::string, std::string> fields) {
+    if (!view.model || !view.model->tab_count() || !view.windowApp.surface.modals.count(id)) return false;
+    // The window's own dialogs (the server, secret and vault modals) are opened by the window alone, never as a question.
+    const std::string& action = view.windowApp.surface.modals.at(id).action;
+    if (std::any_of(std::begin(kWindowModalActions), std::end(kWindowModalActions),
+            [&](const char* own) { return action == own; }))
+        return false;
+    const bool cue = view.windowApp.surface.modals.at(id).openCue && view.windowApp.surface.modalOpenChirp.gain > 0;
+    view.modal = View::ModalAsk{std::move(id), view.model->tab(view.model->active()).id, subject, std::move(fields)};
+    if (cue) view.chirp(view.windowApp.surface.modalOpenChirp);     // open_cue: the question shows with sounds.modal_open
+    return true;
+}
+
+void modalCue(View& view, bool accept, std::string_view acceptCue) {
+    const auto& s = view.windowApp.surface;
+    view.chirp(!accept ? s.cancelChirp : acceptCue == "select" ? s.selectChirp : s.confirmChirp);
+}
+
+void answerModal(View& view, bool yes, bool cue) {
+    if (!view.modal) return;
+    const View::ModalAsk ask = std::move(*view.modal);
+    view.modal.reset();
+    const auto& modals = view.windowApp.surface.modals;
+    const auto it = modals.find(ask.id);
+    // The modals' one pair of cues, but an action that plays its own (own_cue) plays it instead of the accept cue.
+    // ... and a modal whose declaration says cancel_cue false leaves quietly on no (Glenn, 2026-12-04: "Archive session
+    // popup, don't play anything on exit (esc)").
+    const bool known = it != modals.end();
+    if (cue && !(yes && known && it->second.ownCue) && !(!yes && known && !it->second.cancelCue))
+        modalCue(view, yes, known ? std::string_view(it->second.acceptCue) : std::string_view("confirm"));
+    if (!yes || it == modals.end()) return;
+    const std::string& action = it->second.action;
+    if (action == "archive_session") {
+        // A session closes: with own_cue its close cue comes from the one close point, FrameHost's archiveSession
+        // (View::chirpClosed), in place of the accept cue; without (the shipped archive_session, accept_cue "select":
+        // Glenn, 2026-12-05) the accept cue above is its one sound.
+        if (view.archiveSession) view.archiveSession(ask.subject, known && it->second.ownCue);
+    } else if (action == "clear_session") {
+        view.clearAsked = ask.tab;  // /clear, as typed, on that tab's prompt in the next round (Builder::build)
+    } else if (action == "logout") {
+        if (view.logout && !view.logout() && view.problem.empty()) view.problem = view.look->words.logout_failed;
+    }
+}
+
 bool openAccountDialog(View& view, AccountMenuView::Dialog dialog) {
     using Dialog = AccountMenuView::Dialog;
     auto& menu = view.accounts;
@@ -9109,6 +10572,8 @@ bool openAccountDialog(View& view, AccountMenuView::Dialog dialog) {
     const Tab& tab = view.model->tab(view.model->active());
     const std::string name(tab.displayName());
     menu.gesture.cancel();
+    view.sessionMenu.gesture.dismiss();
+    view.sessionMenu.rows.clear();
     menu.dialogRows.clear();
     if (dialog == Dialog::Account || dialog == Dialog::Select) {
         const auto rows = view.accountMenuRows ? view.accountMenuRows() : std::nullopt;
@@ -9117,14 +10582,21 @@ bool openAccountDialog(View& view, AccountMenuView::Dialog dialog) {
                 view.look->words.connect_choose_account;
             return false;
         }
-        // /select lists every linked account, signed in or not (the /login card folded in: Glenn, 2026-12-02, "They
-        // both need to the same thing exactly"); /account the signed-in ones and the row that opens /select.
+        // /account lists every linked account, signed in or not (the /login card folded in: Glenn, 2026-12-02, "They
+        // both need to the same thing exactly"; named /account since 2026-12-04); the signed-in accounts dialog the
+        // signed-in ones and the row that opens the /account card.
         menu.dialogRows = dialog == Dialog::Select && view.accountLoginRows ? view.accountLoginRows() : *rows;
     } else if (dialog == Dialog::Logout) {
         if (!view.logoutTarget || !view.logoutTarget(menu.logoutAccount, menu.logoutShown, menu.logoutNext)) {
             if (view.problem.empty()) view.problem = view.look->words.connect_sign_out;
             return false;
         }
+        // /logout asks with the policy's logout modal (window.star _modals); its yes signs the AI out (answerModal).
+        menu.dialog = Dialog::None;
+        menu.dialogTab = tab.id;    // the tab the sign-out is for (FrameHost's logout checks it)
+        if (!openModalCard(view, "logout", 0, {{"ai", name}, {"account", menu.logoutShown}})) return false;
+        view.problem.clear();
+        return true;
     } else {
         return false;
     }
@@ -9137,10 +10609,535 @@ bool openAccountDialog(View& view, AccountMenuView::Dialog dialog) {
     return true;
 }
 
+// The account menu's rows after the accounts and the sign-in row: the touch forms of Command-H, Command-M and Command-E
+// (touch_keys.h), each while the policy binds its key. Hide mode is checked while it is on; the model's and the effort's
+// rows name the session's model and effort, and lifting on one opens its picker as its key does.
+static void addKeyRows(View& view, std::vector<AccountMenuRow>& rows) {
+    std::string modelName, effort, catalog;
+    if (view.sessionCapabilities) view.sessionCapabilities(modelName, effort, catalog);
+    const auto& words = view.look->words;
+    for (const auto& key : kTouchMenuKeys) {
+        if (!touchShortcut(view.windowApp.shortcuts, key.action)) continue;
+        AccountMenuRow row{{}, {}, false, false, std::string(key.action)};
+        if (key.command == WindowCommand::HideMode) {
+            row.text = words.hide_mode_item;
+            row.current = view.hideMode;
+        } else if (key.type == "picker:model") {
+            row.text = modelName.empty() ? words.model_item_unknown : uiFormat(words.model_item, {{"model", modelName}});
+        } else {
+            row.text = effort.empty() ? words.effort_item_unknown : uiFormat(words.effort_item, {{"effort", effort}});
+        }
+        rows.push_back(std::move(row));
+    }
+}
+
+// The highlight of the selected AI's tab and its label's inset, as the last round laid them out: where the session menu
+// drops from. False when the round drew no AI tab.
+static bool sessionMenuAnchor(View& view, PrLayoutTree* tree, MenuBox& box, float& textInset) {
+    if (view.menuAnchor == kPrLayoutNodeNone || !prLayoutNodeIsValid(tree, view.menuAnchor)) return false;
+    const auto r = prLayoutRectToPx(prLayoutNodeBounds(tree, view.menuAnchor, PrLayoutCoordinates_Viewport));
+    box = MenuBox{r.left, r.top, r.right, r.bottom};
+    textInset = -1;
+    if (view.menuAnchorText != kPrLayoutNodeNone && prLayoutNodeIsValid(tree, view.menuAnchorText)) {
+        const auto t = prLayoutRectToPx(prLayoutNodeBounds(tree, view.menuAnchorText, PrLayoutCoordinates_Viewport));
+        textInset = std::max(0.0f, t.left - box.left);
+    }
+    return true;
+}
+
+// Whether nothing modal is up that the session menu would open over: no dialog, secret, picker, choice or help sheet.
+static bool sessionMenuFree(const View& view) {
+    return view.accounts.dialog == AccountMenuView::Dialog::None &&
+        (view.secrets == nullptr || view.secrets->showing() == nullptr) && !view.accountPicker &&
+        view.choiceKind.empty() && !view.help.open && !view.modal && !view.archived.open();
+}
+
+// The step cue of a menu's Up/Down: only when the light moved. A step that leaves it where it was (stopped at an end)
+// plays nothing (Glenn, 2026-12-04: "if i go up/down in the menu, but no selection is change, do not play the tink
+// sound. this applies to all up/down menus. and all left/right tab selection :)"). The account menu's and the
+// pickers' steps, and the tab cue (Builder: only when the selected tab changed), already play on a change alone.
+static void stepCue(View& view, std::optional<std::size_t> before, std::optional<std::size_t> after) {
+    if (before != after && view.playChirp) view.playChirp(view.windowApp.surface.stepChirp);
+}
+
+bool commandSessionMenu(View& view, PrLayoutTree* tree, int step) {
+    auto& menu = view.sessionMenu;
+    auto& gesture = menu.gesture;
+    if (step != -1 && step != 1) return false;
+    gesture.setWrap(view.windowApp.surface.flags.session_menu_wrap_sessions);
+    if (gesture.phase() == SessionMenuGesture::Phase::Open) {
+        // Open (by the keys or a click): the light moves one row, stopping at the ends unless ui_flags
+        // session_menu_wrap_sessions; nothing is shown until Enter.
+        const auto before = gesture.hovered();
+        if (!gesture.command(step > 0, menu.rows.size(), std::nullopt).consumed) return false;
+        stepCue(view, before, gesture.hovered());
+        return true;
+    }
+    if (gesture.phase() != SessionMenuGesture::Phase::Closed || !sessionMenuFree(view) || !view.model ||
+            !view.model->tab_count() || view.model->tab(view.model->active()).kind != TabKind::AI || !view.sessionList)
+        return false;
+    MenuBox box;
+    float inset = -1;
+    if (!sessionMenuAnchor(view, tree, box, inset)) return false;
+    auto rows = view.sessionList();
+    if (rows.empty()) return false;
+    const auto shown = std::find_if(rows.begin(), rows.end(), [](const SessionMenuRow& r) { return r.shown; });
+    const std::optional<std::size_t> at = shown == rows.end() ? std::nullopt :
+        std::optional<std::size_t>(std::size_t(shown - rows.begin()));
+    if (!gesture.command(step > 0, rows.size(), at).opened) return false;
+    menu.anchor = box;
+    menu.textInset = inset;
+    menu.tab = menu.homeTab = view.model->tab(view.model->active()).id;
+    menu.rows = std::move(rows);
+    menu.layout = {};
+    // The session menu opens with the step tink (sounds.session_menu_open; Glenn, 2026-12-04: "play the up/down
+    // tink when you first open the session menu"); never the overlay's open cue.
+    if (view.playChirp && view.windowApp.surface.sessionMenuOpenChirp.gain > 0) view.playChirp(view.windowApp.surface.sessionMenuOpenChirp);
+    return true;
+}
+
+// A Command tab key selected a tab with the menu open, or following (routeSessionMenu): the menu follows the selection
+// in this round (SessionMenuGesture::tabStep). On an AI's tab with sessions it opens under that tab, keyed, the shown
+// session lit, with no cue of its own (the tab key's is the one); on any other tab none shows. Nothing of the menu left
+// behind is applied. `moved`: the selection changed (false at an end, or the tab already selected: nothing changes).
+void followSessionMenu(View& view, PrLayoutTree* tree, bool moved) {
+    auto& menu = view.sessionMenu;
+    if (!view.model) return;
+    auto& model = *view.model;
+    const std::size_t at = model.active();
+    const bool ai = at < model.tab_count() && model.tab(at).kind == TabKind::AI && !model.tab(at).primaryChat() &&
+        view.sessionList;
+    std::vector<SessionMenuRow> rows;
+    PrLayoutNode node = kPrLayoutNodeNone;
+    if (ai && at < view.tabNodes.size()) node = view.tabNodes[at];
+    const bool placed = node != kPrLayoutNodeNone && prLayoutNodeIsValid(tree, node);
+    if (moved && ai && placed) rows = view.sessionList();
+    const auto shown = std::find_if(rows.begin(), rows.end(), [](const SessionMenuRow& row) { return row.shown; });
+    const std::optional<std::size_t> lit = shown == rows.end() ? std::nullopt :
+        std::optional<std::size_t>(std::size_t(shown - rows.begin()));
+    menu.gesture.setWrap(view.windowApp.surface.flags.session_menu_wrap_sessions);
+    (void)menu.gesture.tabStep(view.windowApp.surface.flags.session_menu_follows_tab_step, moved,
+                               ai && placed && !rows.empty(), rows.size(), lit);
+    if (!moved) return;
+    if (menu.gesture.open()) {
+        const auto r = prLayoutRectToPx(prLayoutNodeBounds(tree, node, PrLayoutCoordinates_Viewport));
+        menu.anchor = MenuBox{r.left, r.top, r.right, r.bottom};
+        menu.tab = menu.homeTab = model.tab(at).id;
+        menu.rows = std::move(rows);
+        menu.layout = {};
+    } else {
+        menu.tab = ~std::size_t(0);
+        menu.rows.clear();
+    }
+}
+
+bool routeSessionMenu(View& view, PrUi* ui, const PrAppEvent& event) {
+    auto& menu = view.sessionMenu;
+    auto& gesture = menu.gesture;
+    // The pointer's menu: on a touch screen the double-tap account menu stays under the tab (routeAccountMenu). There
+    // the session menu opens by Command-Up/Down alone; its keys are below, and a press anywhere closes it.
+    if (view.touchScreen && event.kind != PrAppEventKind_KeyDown && event.kind != PrAppEventKind_KeyUp &&
+            !(gesture.open() && (event.kind == PrAppEventKind_Text || event.kind == PrAppEventKind_Paste ||
+                                 event.kind == PrAppEventKind_CompositionUpdate ||
+                                 event.kind == PrAppEventKind_CompositionEnd))) {
+        if (event.kind == PrAppEventKind_PointerDown && gesture.open()) {
+            gesture.dismiss();
+            menu.tab = ~std::size_t(0);
+            menu.rows.clear();
+            if (ui) prUiRequestFrame(ui);
+            return true;
+        }
+        return false;
+    }
+    gesture.setWrap(view.windowApp.surface.flags.session_menu_wrap_sessions);
+    gesture.setThreshold(view.windowApp.surface.accountMenu.tabMoveThreshold,
+                         view.windowApp.surface.accountMenu.tabMoveBias);
+    const PrVec2 p = event.pointer.position;
+    SessionMenuGesture::Step step;
+    const auto pick = [&](const std::vector<SessionMenuRow>& rows, std::optional<std::size_t> chosen) {
+        if (!chosen || *chosen >= rows.size() || !view.model || !view.model->tab_count() ||
+                view.model->tab(view.model->active()).id != menu.tab)
+            return;
+        // A pick plays the select cue, once, even on the session already shown and in a menu of one row (Glenn,
+        // 2026-12-04: "If there is only one session, and even if it is the saem one as current in an AI, play the
+        // select sound."; "when you press enter. just for feedbakc").
+        const auto& row = rows[*chosen];
+        if (view.playChirp) view.playChirp(view.windowApp.surface.confirmChirp);
+        if (!row.shown && view.showSession) {
+            view.prompted = ~std::size_t(0);
+            view.showSession(row.id);
+        }
+    };
+    switch (event.kind) {
+        case PrAppEventKind_Text:
+        case PrAppEventKind_Paste:
+        case PrAppEventKind_CompositionUpdate:
+        case PrAppEventKind_CompositionEnd:
+            // Modal for keys: nothing typed, pasted or composed reaches the prompt while the menu shows.
+            return gesture.open();
+        case PrAppEventKind_KeyDown:
+        case PrAppEventKind_KeyUp: {
+            const auto key = event.keyboard.key;
+            // Command pressed or let go: a tab key carries the menu no more (SessionMenuGesture::tabStep). The key that is
+            // Command here (style.h, by key position): Meta on a Mac, Alt on a PC keyboard, where Meta is Option.
+            if (style::isCommandKey(key)) gesture.unfollow();
+            const auto modifiers = PrAppModifierFlags(event.modifiers & ~PrAppModifierFlag_CapsLock);
+            // A Command tab key (window.star select_tab: Command-Left/Right, Command-1/2/3...) with the menu open, or
+            // while it follows since such a key found it open: the key selects its tab as it always does, and the menu
+            // follows the selection in the same round (view.cpp SelectTab, followSessionMenu; ui_flags
+            // session_menu_follows_tab_step). Glenn, 2026-12-04: "holding cmd, if you go left/right, and you already have
+            // an ai session menu open, for each AI tab you select, open its session menu too when selected. close when
+            // not selected. stick with standard cmd-left/right behavior (all tab groups)"; "when i go cmd-1/2/3, if i
+            // have had a session menu up, and have not let go of cmd, and the tab selected is an AI, open its session
+            // menu. thx". Its repeats run as the binding's repeating_keys say.
+            if (event.kind == PrAppEventKind_KeyDown && view.windowApp.surface.flags.session_menu_follows_tab_step &&
+                    (gesture.phase() == SessionMenuGesture::Phase::Open || gesture.following()) &&
+                    std::any_of(view.windowApp.shortcuts.begin(), view.windowApp.shortcuts.end(), [&](const Shortcut& s) {
+                        return s.command == WindowCommand::SelectTab && s.key == key && s.modifiers == modifiers;
+                    })) {
+                menu.followStep = true;
+                return false;
+            }
+            if (gesture.phase() != SessionMenuGesture::Phase::Open) return false;
+            // A modifier alone is no key: it passes, so the chords after it read right.
+            if (key == PrAppKey_Shift || key == PrAppKey_Control || key == PrAppKey_Alt || key == PrAppKey_Meta ||
+                    key == PrAppKey_CapsLock || key == PrAppKey_Fn)
+                return false;
+            // The menu's keys are config's (ui_keys previous, next, confirm, dismiss), and the window's previous or next
+            // session chord (window.star _WINDOW_KEYS previous_session, next_session: Command-Up/Down) moves the light as
+            // Up and Down do. Plain Left and Right are no keys of the menu (Glenn, 2026-12-04: "skip the left/right
+            // without cmd"): taken, as any other key, and nothing plays.
+            const auto is = [&](const std::string& name) {
+                PrAppKey k{};
+                PrAppModifierFlags m{};
+                return !name.empty() && uiChord(name, k, m) && k == key && m == modifiers;
+            };
+            const auto& keys = view.windowApp.surface.keys;
+            // A window binding listed in session_menu_passes (window.star _SESSION_MENU_PASSES: Command-N, Command-W,
+            // help, and the tab keys Command-Left/Right and Command-1/2/3) still runs: the menu closes on its press,
+            // nothing of it applied, and the key goes on to the binding, from the tab the menu was under. Command-W asks
+            // about the session lit in the menu, not the one shown (Glenn, 2026-12-04: "even while I have the menu open
+            // for the AI session menu, cmd-N should work"; "When the menu is open for an AI tab session, cmd-left/right
+            // goes left right (ignoring the menu), and cmd-1/2/3 just selects (again ignoring the menu).")
+            const auto passing = std::find_if(view.windowApp.shortcuts.begin(), view.windowApp.shortcuts.end(),
+                [&](const Shortcut& s) { return s.passesSessionMenu && s.key == key && s.modifiers == modifiers; });
+            if (passing != view.windowApp.shortcuts.end()) {
+                if (event.kind == PrAppEventKind_KeyUp || event.keyboard.repeat) return true;
+                const auto lit = gesture.hovered();
+                const auto rows = menu.rows;
+                if (gesture.pass(true).consumed) return true;
+                menu.archiveRow = passing->command == WindowCommand::ArchiveSession && lit && *lit < rows.size()
+                    ? rows[*lit].id : 0;
+                menu.tab = ~std::size_t(0);
+                menu.rows.clear();
+                if (ui) prUiRequestFrame(ui);
+                return false;
+            }
+            const auto bound = std::find_if(view.windowApp.shortcuts.begin(), view.windowApp.shortcuts.end(),
+                [&](const Shortcut& s) {
+                    return s.command == WindowCommand::StepSession && s.key == key && s.modifiers == modifiers;
+                });
+            // Enter and Escape answer the menu with Command still held too, as the menu's own keys (Glenn, 2026-12-05:
+            // "Can you please fix it so that even if i am still holding cmd, enter will select the session from the
+            // menu. same for esc"): the menu opened by Command-Up/Down is above the prompt, so while it shows
+            // Command-Enter is never the prompt's send nor Command-Escape a stop. Command is style.h's, by key position
+            // (Meta on a Mac, Alt on a PC keyboard).
+            const auto orCommand = [&](const std::string& name) {
+                PrAppKey ck{};
+                PrAppModifierFlags cm{};
+                return is(name) || (!name.empty() && uiChord(name, ck, cm) && ck == key &&
+                                    PrAppModifierFlags(cm | style::kCommand) == modifiers);
+            };
+            std::optional<SessionMenuGesture::Key> k;
+            if (bound != view.windowApp.shortcuts.end()) k = bound->argument > 0 ? SessionMenuGesture::Key::Down
+                                                                                  : SessionMenuGesture::Key::Up;
+            else if (is(keys.previous)) k = SessionMenuGesture::Key::Up;
+            else if (is(keys.next)) k = SessionMenuGesture::Key::Down;
+            else if (orCommand(keys.confirm)) k = SessionMenuGesture::Key::Enter;
+            else if (orCommand(keys.dismiss)) k = SessionMenuGesture::Key::Escape;
+            // Any other key is the menu's and does nothing: it is modal for keys until Enter or Escape (Glenn,
+            // 2026-12-04, "i then press enter to select", "or esc to abort"; agreed "sure" to the modal menu).
+            else k = SessionMenuGesture::Key::Other;
+            // The menu's keys are its own, the lift too; they act on the press only, as every binding, except that a
+            // held Up or Down keeps stepping on the key's repeat (ui_flags session_menu_repeats; Glenn, 2026-12-04:
+            // "repeats don't work in session menu up/down").
+            const bool steps = k && (*k == SessionMenuGesture::Key::Up || *k == SessionMenuGesture::Key::Down);
+            if (event.kind == PrAppEventKind_KeyUp) return true;
+            if (event.keyboard.repeat && !(steps && view.windowApp.surface.flags.session_menu_repeats)) return true;
+            const auto rows = menu.rows;
+            const auto home = menu.homeTab;
+            const auto before = gesture.hovered();
+            step = gesture.key(*k, rows.size());
+            pick(rows, step.chosen);
+            if (*k == SessionMenuGesture::Key::Up || *k == SessionMenuGesture::Key::Down) {
+                stepCue(view, before, gesture.hovered());
+            } else if (*k == SessionMenuGesture::Key::Escape) {
+                // Escape out of the session menu is silent unless sounds.menu_close is configured (Glenn, 2026-12-04:
+                // "Please no sound when I esc out of the session menu").
+                if (view.windowApp.surface.menuCloseChirp.gain > 0) view.chirp(view.windowApp.surface.menuCloseChirp);
+                // Escape goes back to the tab the menu first opened on, its session as it was (a menu that followed a
+                // tab key opened on that tab: followSessionMenu).
+                if (step.closed && view.model && home != menu.tab)
+                    for (std::size_t i = 0; i < view.model->tab_count(); ++i)
+                        if (view.model->tab(i).id == home) view.model->select_tab(i);
+            }
+            break;
+        }
+        case PrAppEventKind_PointerDown: {
+            // Only one click on the selected AI's tab opens the menu (Glenn, 2026-12-04: "it should be the click when the
+            // tab is already selected"): a press on a tab not selected only selects it, and the second press of a
+            // double-click is not one click, so a double-click on a tab selects it and opens nothing.
+            bool onAnchor = false;
+            std::vector<SessionMenuRow> rows;
+            if (ui && sessionMenuFree(view) && !gesture.open() && event.pointer.button == 0 && event.pointer.clicks == 1 &&
+                    view.model && view.model->tab_count() && view.model->tab(view.model->active()).kind == TabKind::AI &&
+                    view.sessionList) {
+                MenuBox box;
+                float inset = -1;
+                // A menu to pick from: two live sessions or more (one has nothing else to show).
+                if (sessionMenuAnchor(view, prUiTree(ui), box, inset) && box.contains(p.x, p.y) &&
+                        (rows = view.sessionList()).size() >= 2) {
+                    onAnchor = true;
+                    menu.anchor = box;
+                    menu.textInset = inset;
+                }
+            }
+            if (!gesture.open() && event.pointer.button != 0) return false;
+            step = gesture.down(p.x, p.y, onAnchor, menu.layout);
+            if (step.opened) {
+                menu.tab = menu.homeTab = view.model->tab(view.model->active()).id;
+                menu.rows = std::move(rows);
+                menu.layout = {};
+                // The session menu opens with the step tink (sounds.session_menu_open; Glenn, 2026-12-04: "play the up/down
+                // tink when you first open the session menu"); never the overlay's open cue.
+                if (view.playChirp && view.windowApp.surface.sessionMenuOpenChirp.gain > 0) view.playChirp(view.windowApp.surface.sessionMenuOpenChirp);
+            }
+            break;
+        }
+        case PrAppEventKind_PointerMove: {
+            const auto before = gesture.hovered();
+            step = gesture.move(p.x, p.y, menu.layout);
+            if (step.startTabMove && ui) {
+                // The press was the menu's; it becomes the tab's drag: the strip gets the press where it began, then
+                // this movement, past the kit's own threshold, as if it had seen them all along.
+                PrAppEvent press = event;
+                press.kind = PrAppEventKind_PointerDown;
+                press.pointer.position = PrVec2{gesture.originX(), gesture.originY()};
+                press.pointer.clicks = 1;
+                prUiPushEvent(ui, kPrUiViewportMain, &press);
+                prUiPushEvent(ui, kPrUiViewportMain, &event);
+                prUiRequestFrame(ui);
+                menu.tab = ~std::size_t(0);
+                menu.rows.clear();
+                return true;
+            }
+            if (gesture.hovered() != before) {
+                if (gesture.hovered() && view.playChirp) view.playChirp(view.windowApp.surface.stepChirp);
+                if (ui) prUiRequestFrame(ui);
+            }
+            break;
+        }
+        case PrAppEventKind_PointerUp: {
+            const auto rows = menu.rows;
+            step = gesture.up(p.x, p.y, menu.layout);
+            pick(rows, step.chosen);
+            break;
+        }
+        case PrAppEventKind_PointerCancel:
+            step = gesture.cancel();
+            break;
+        default:
+            return false;
+    }
+    if (step.closed) {
+        menu.tab = ~std::size_t(0);
+        menu.rows.clear();
+    }
+    if ((step.consumed || step.closed) && ui) prUiRequestFrame(ui);
+    return step.consumed;
+}
+
+bool copyImage(View& view, const ClipImage& image, PrLayoutNode box) {
+    const auto& surface = view.windowApp.surface;
+    // The original bytes, as the server read them from the file, never the texture drawn (image_clip.h clipOfImage).
+    const bool copied = view.copyClip ? view.copyClip(clipOfImage(image, surface.words.image_clip_text))
+                                      : view.copy && view.copy(imageClipText(image, surface.words.image_clip_text));
+    if (!copied) {
+        view.problem = uiFormat(surface.words.image_copy_failed, {{"image", image.path}});
+        return false;
+    }
+    // Once per copy, on the press: the generic selection sound, the tab's bloop (sounds.select; Glenn, 2026-12-10:
+    // "you should make a sound and flash the image white very briefly", then "i like bloop"), never Command-C's
+    // sounds.copy; and the image's flash.
+    view.chirp(surface.selectChirp);
+    view.flashBox = box;
+    view.flashStart = view.time;
+    return true;
+}
+
+void quoteImageIntoPrompt(View& view, PrUi* ui, const ClipImage& image,
+                          const std::function<bool(std::string, std::string)>& stage) {
+    if (!view.model || !view.model->tab_count() || !image.bytes || !stage) return;
+    Model& model = *view.model;
+    const auto active = model.active();
+    if (model.tab(active).kind != TabKind::AI) return;
+    // The image itself, its original bytes, staged as a pasted image is (FrameHost::stageFile): sent with the next
+    // message. The draft's text and the clipboard stay as they are.
+    if (!stage(imageFileName(image), *image.bytes)) return;
+    view.promptDismissed = false;
+    view.promptCaret = static_cast<uint32_t>(model.tab(active).draft.size());
+    view.prompted = ~std::size_t(0);
+    PrLayoutTree* tree = ui ? prUiTree(ui) : nullptr;
+    if (tree && view.prompt != kPrLayoutNodeNone && prLayoutNodeIsValid(tree, view.prompt)) prUiSetFocus(ui, view.prompt);
+}
+
+bool routeImageMenu(View& view, PrUi* ui, const PrAppEvent& event) {
+    auto& menu = view.imageMenu;
+    auto& gesture = menu.gesture;
+    const auto& surface = view.windowApp.surface;
+    const PrVec2 p = event.pointer.position;
+    ImageMenuGesture::Step step;
+    const auto pick = [&](std::optional<std::size_t> chosen) {
+        if (chosen && *chosen == 0) copyImage(view, menu.image, menu.box);
+    };
+    switch (event.kind) {
+        case PrAppEventKind_PointerDown: {
+            // A right press (a two-finger click) on a reply's image in the AI tab shown; never a finger's.
+            const bool secondary = event.pointer.button == 1 && event.pointer.type != PrAppPointerType_Touch;
+            std::optional<ClipImage> image;
+            PrLayoutNode box = kPrLayoutNodeNone;
+            if (secondary && surface.flags.image_copy && view.model && view.model->tab_count() &&
+                    view.model->tab(view.model->active()).kind == TabKind::AI)
+                image = view.selection.imageAt(p, view.transcript, &box);
+            if (image && !image->bytes) image.reset();
+            if (!gesture.open() && !image) return false;
+            step = gesture.down(p.x, p.y, secondary, image.has_value(), menu.layout);
+            if (step.opened) {
+                menu.image = std::move(*image);
+                menu.box = box;
+                menu.tab = view.model->tab(view.model->active()).id;
+                menu.x = p.x;
+                menu.y = p.y;
+                // Laid out at once (the round lays it out again with its text measured), so the lift has a menu.
+                menu.layout = layoutImageMenu(p.x, p.y, 1, menu.layout.textMax, view.extent.x, view.extent.y,
+                                              surface.accountMenu);
+            }
+            pick(step.chosen);
+            break;
+        }
+        case PrAppEventKind_PointerMove: {
+            const auto before = gesture.lit();
+            step = gesture.move(p.x, p.y, menu.layout);
+            if (gesture.lit() != before) {
+                if (gesture.lit() && view.playChirp) view.playChirp(surface.stepChirp);
+                if (ui) prUiRequestFrame(ui);
+            }
+            break;
+        }
+        case PrAppEventKind_PointerUp:
+            step = gesture.up(p.x, p.y, menu.layout);
+            pick(step.chosen);
+            break;
+        case PrAppEventKind_PointerCancel:
+            step = gesture.cancel();
+            break;
+        case PrAppEventKind_Scroll:
+            // A scroll closes it, nothing done, and scrolls as ever.
+            step = gesture.cancel();
+            step.consumed = false;
+            break;
+        case PrAppEventKind_Text:
+        case PrAppEventKind_Paste:
+        case PrAppEventKind_CompositionUpdate:
+        case PrAppEventKind_CompositionEnd:
+            return gesture.phase() == ImageMenuGesture::Phase::Open;
+        case PrAppEventKind_KeyDown:
+        case PrAppEventKind_KeyUp: {
+            if (gesture.phase() != ImageMenuGesture::Phase::Open) return false;
+            const auto key = event.keyboard.key;
+            if (key == PrAppKey_Shift || key == PrAppKey_Control || key == PrAppKey_Alt || key == PrAppKey_Meta ||
+                    key == PrAppKey_CapsLock || key == PrAppKey_Fn)
+                return false;
+            // On the press only, as every binding: the lift and a held key's repeats are taken and do nothing.
+            if (event.kind == PrAppEventKind_KeyUp || event.keyboard.repeat) return true;
+            const auto modifiers = PrAppModifierFlags(event.modifiers & ~PrAppModifierFlag_CapsLock);
+            const auto is = [&](const std::string& name) {
+                PrAppKey k{};
+                PrAppModifierFlags m{};
+                return !name.empty() && uiChord(name, k, m) && k == key && m == modifiers;
+            };
+            const auto& keys = surface.keys;
+            auto k = ImageMenuGesture::Key::Other;
+            if (is(keys.previous)) k = ImageMenuGesture::Key::Up;
+            else if (is(keys.next)) k = ImageMenuGesture::Key::Down;
+            else if (is(keys.confirm)) k = ImageMenuGesture::Key::Enter;
+            else if (is(keys.dismiss)) k = ImageMenuGesture::Key::Escape;
+            const auto before = gesture.lit();
+            step = gesture.key(k, 1);
+            if (gesture.lit() != before && gesture.lit()) stepCue(view, before, gesture.lit());
+            pick(step.chosen);
+            break;
+        }
+        default:
+            return false;
+    }
+    if ((step.consumed || step.closed) && ui) prUiRequestFrame(ui);
+    return step.consumed;
+}
+
+void routeImageLongPress(View& view, PrUi* ui, const PrAppEvent& event) {
+    (void)ui;
+    const PrVec2 p = event.pointer.position;
+    switch (event.kind) {
+        case PrAppEventKind_PointerDown: {
+            // A finger alone (the mouse's press is the right press's menu), on a reply's image in the AI tab shown.
+            std::optional<ClipImage> image;
+            PrLayoutNode box = kPrLayoutNodeNone;
+            if (event.pointer.type == PrAppPointerType_Touch && event.pointer.button == 0 &&
+                    view.windowApp.surface.flags.image_copy && view.model && view.model->tab_count() &&
+                    view.model->tab(view.model->active()).kind == TabKind::AI)
+                image = view.selection.imageAt(p, view.transcript, &box);
+            if (image && !image->bytes) image.reset();
+            view.longPress.press(p.x, p.y, view.time, image.has_value());
+            if (image) {
+                view.longPressImage = std::move(*image);
+                view.longPressBox = box;
+            }
+            break;
+        }
+        case PrAppEventKind_PointerMove:
+            view.longPress.move(p.x, p.y, float(view.windowApp.surface.scroll.touch_slop));
+            break;
+        case PrAppEventKind_PointerUp:
+        case PrAppEventKind_PointerCancel:
+        case PrAppEventKind_Scroll:
+            view.longPress.end();
+            break;
+        default:
+            break;
+    }
+}
+
+void tickImageLongPress(View& view, PrUi* ui, double now) {
+    if (!view.longPress.armed()) return;
+    if (!view.windowApp.surface.flags.image_copy) {
+        view.longPress.end();
+        return;
+    }
+    if (view.longPress.tick(now, view.windowApp.surface.ui.image_long_press_ms / 1000.0)) {
+        copyImage(view, view.longPressImage, view.longPressBox);
+        if (ui) prUiRequestFrame(ui);
+    }
+}
+
 bool routeAccountMenu(View& view, PrUi* ui, const PrAppEvent& event) {
+    // A touch screen's menu: on a desktop a double-click on the AI's tab opens none (Glenn, 2026-12-04: "remove the
+    // account selection double click on tab for AIs"); the pointer's menu there is the session menu.
+    if (!view.touchScreen) return false;
     auto& menu = view.accounts;
     auto& gesture = menu.gesture;
-    gesture.setThreshold(view.windowApp.surface.accountMenu.tabMoveThreshold);
+    gesture.setThreshold(view.windowApp.surface.accountMenu.tabMoveThreshold,
+                         view.windowApp.surface.accountMenu.tabMoveBias);
     const PrVec2 p = event.pointer.position;
     AccountMenuGesture::Step step;
     switch (event.kind) {
@@ -9157,6 +11154,7 @@ bool routeAccountMenu(View& view, PrUi* ui, const PrAppEvent& event) {
                     const auto r = prLayoutRectToPx(prLayoutNodeBounds(tree, view.menuAnchor, PrLayoutCoordinates_Viewport));
                     const MenuBox box{r.left, r.top, r.right, r.bottom};
                     if (box.contains(p.x, p.y) && (rows = view.accountMenuRows()) && !rows->empty()) {
+                        addKeyRows(view, *rows);
                         onAnchor = true;
                         menu.anchor = box;
                         menu.textInset = -1;
@@ -9173,7 +11171,7 @@ bool routeAccountMenu(View& view, PrUi* ui, const PrAppEvent& event) {
                 menu.tab = view.model->tab(view.model->active()).id;
                 menu.rows = std::move(*rows);
                 menu.layout = {};
-                if (view.playChirp) view.playChirp(view.windowApp.surface.openChirp);
+                if (view.playChirp && view.windowApp.surface.menuOpenChirp.gain > 0) view.playChirp(view.windowApp.surface.menuOpenChirp);  // sounds.menu_open: never the overlay's open cue; silent unless configured
             }
             break;
         }
@@ -9201,7 +11199,11 @@ bool routeAccountMenu(View& view, PrUi* ui, const PrAppEvent& event) {
             if (step.chosen && *step.chosen < rows.size() && view.model && view.model->tab_count() &&
                     view.model->tab(view.model->active()).id == menu.tab) {
                 const auto& row = rows[*step.chosen];
-                if (row.signIn) {
+                if (!row.action.empty()) {
+                    // A key's row: its key's binding, run by the next round as the key's press is (View::touchShortcuts).
+                    if (const auto key = touchShortcut(view.windowApp.shortcuts, row.action))
+                        view.touchShortcuts.push_back(*key);
+                } else if (row.signIn) {
                     openAccountDialog(view, AccountMenuView::Dialog::Select);
                 } else if (!row.current && view.switchAccount) {
                     if (view.playChirp) view.playChirp(view.windowApp.surface.confirmChirp);
@@ -9288,9 +11290,12 @@ std::string_view askValue(std::string_view text) {
 const char* openModal(const View& view) {
     using Dialog = AccountMenuView::Dialog;
     if (view.help.open) return "help";
+    if (view.modal) return "modal";
+    if (view.archived.open()) return "archived";
     if (view.secrets && view.secrets->showing()) return "secret";
     if (view.serverChoice && view.serverChoice->asking()) return "server";
     if (view.accounts.dialog != Dialog::None) return view.accounts.slotPicker() ? "account_modal" : "account_dialog";
+    if (view.limitShown && view.limitDismissed != view.windowApp.limitOffer) return "limit";
     if (view.selectorVisible() || view.accountPicker) return "account_selector";   // the model and effort pickers too
     return nullptr;
 }
@@ -9299,14 +11304,22 @@ bool dismissModal(View& view, PrUi* ui) {
     const char* kind = openModal(view);
     if (kind == nullptr) return false;
     // The sound first, on the key itself: input feedback never waits on the work it starts.
-    view.chirp(view.windowApp.surface.cancelChirp);
+    modalCue(view, false);
     const std::string_view k = kind;
     if (k == "help") {
         closeHelp(view);
+    } else if (k == "modal") {
+        answerModal(view, false, false);            // no: nothing is done (its cue played above)
+    } else if (k == "archived") {
+        view.archived.close();                      // closed, nothing loaded
+        view.choiceKind.clear();
+        view.choiceValue.clear();
     } else if (k == "secret") {
         view.secrets->cancel();                     // the request is cancelled, as Prax's close did
     } else if (k == "server") {
         view.serverChoice->cancel();                // the server there was stays
+    } else if (k == "limit") {
+        view.limitDismissed = view.windowApp.limitOffer;    // closed, nothing chosen: the caption stays, alone
     } else if (k == "account_dialog" || k == "account_modal") {
         view.accounts.dialog = AccountMenuView::Dialog::None;   // closing one changes nothing
     } else if (!view.choiceKind.empty() && view.selectorVisible()) {
@@ -9361,7 +11374,8 @@ bool helpInput(View& view, PrUi* ui, const PrAppEvent& e) {
                                          : std::string_view(view.windowApp.surface.keys.dismiss), dismissKey, dismissModifiers) &&
                              key == dismissKey && modifiers == dismissModifiers;
         // Only Escape closes it (Glenn, 2026-12-02: "fully model. nothing until you esc."): the help key, any other key
-        // and any click do nothing but scroll it.
+        // and any click do nothing but scroll it. On a touch screen with no keyboard the esc key in the corner is
+        // Escape (below).
         if (dismiss) {
             dismissModal(view, ui);
             return true;
@@ -9381,9 +11395,40 @@ bool helpInput(View& view, PrUi* ui, const PrAppEvent& e) {
         scrollHelp(view, ui, pixels.y);
         return true;
     }
+    // A touch screen with no keyboard attached has no Escape: there the esc key in the card's corner is one, a finger's
+    // tap on it sending Escape. A tap anywhere else, a mouse's click (on it too), a press the system took for a pan
+    // (PointerCancel) and any press while a keyboard is attached do nothing, as the sheet is fully modal.
+    case PrAppEventKind_PointerDown:
+    case PrAppEventKind_PointerUp:
+    case PrAppEventKind_PointerCancel: {
+        const bool finger = e.pointer.type == PrAppPointerType_Touch && !view.device.hardwareKeyboard;
+        bool onKey = false;
+        if (finger && ui != nullptr && view.help.closeKey != kPrLayoutNodeNone &&
+            prLayoutNodeIsValid(prUiTree(ui), view.help.closeKey)) {
+            const PrRect key =
+                prLayoutRectToPx(prLayoutNodeBounds(prUiTree(ui), view.help.closeKey, PrLayoutCoordinates_Viewport));
+            const PrVec2 at = e.pointer.position;
+            onKey = at.x >= key.left && at.x <= key.right && at.y >= key.top && at.y <= key.bottom;
+        }
+        if (e.kind == PrAppEventKind_PointerDown) {
+            view.help.fingerOnClose = onKey;
+        } else if (e.kind == PrAppEventKind_PointerUp && view.help.fingerOnClose && onKey) {
+            view.help.fingerOnClose = false;
+            dismissModal(view, ui);
+        } else {
+            view.help.fingerOnClose = false;
+        }
+        return true;
+    }
     default:
         return true;    // a key up, text, a paste, a press, a drop: nothing under the sheet takes it
     }
+}
+
+uint64_t refreshWindowPolicy(View& view) {
+    return view.windowApp.refreshPolicy(*view.application, [&](uint64_t ready) {
+        Builder::describeWindow(view, *view.model, ready);
+    });
 }
 
 void buildWindow(View& view, PrKit* kit, PrLayoutNode parent) {
@@ -9391,6 +11436,7 @@ void buildWindow(View& view, PrKit* kit, PrLayoutNode parent) {
     view.pictureLoads.poll();   // the pictures loaded off the frame thread since the last round, taken in
     Builder b{view, kit, kit->ui, kit->tree, *view.look, *view.model, {}};
     b.build(parent);
+    b.roundPopups();
 }
 
 } // namespace nexus

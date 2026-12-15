@@ -77,6 +77,18 @@ machine; one whose exit was never returned stays.
 An AI's own ssh alias (`github_ssh_alias` in its registry row) replaces the person's login for that AI; moving
 every AI to a fleet login with fewer permissions is on the roadmap (`ai-github-own-login` in `docs/roadmap.sexp`).
 
+github.com is not the only git host an AI's home may be on. The hosts git reaches through the driver are a closed
+list: github.com, and the hosts the person names under `git_hosts` with each one's ssh user, port and the name its key
+is pinned under (`docs/policy.md`, "Git hosts"). The launcher reads the host from the AI's own registry row, never from
+the walled side, and a host that is not on the list gets no grant. Toward a second host there is no person's login to
+fall back on: the driver runs ssh on the AI's own alias for that host (`git_hosts.<host>.aliases.<ai>`), whose key is
+that AI's alone, and an AI with no alias of its own has no git there. The driver pins the host's key by name
+(`-oHostKeyAlias`, `StrictHostKeyChecking=yes`), and the AI still reads neither key nor token. Repositories beyond
+the home are granted per AI by name (`git_hosts.<host>.repos.<ai>`: `"owner/name"` or `"owner/*"`), on the same alias:
+the driver decides each connection's repository against the list before any ssh, matching exactly (an owner's `*`
+never reaches another owner, a look-alike or another case), and a list that does not read refuses the whole of
+`git_hosts`; nothing falls back to a broader route (`models/GitRoutes.tla`, bound by its trace walk).
+
 ### The push guard
 
 The push guard is a set of git hooks (`push-guard.yml` installs them, `tools/toolkit/assets/fleet`): its `pre-push`
@@ -96,3 +108,8 @@ the AI starts as before and the server log says, once at the server's start, tha
 it goes; a guard another user owns or could change refuses the start. Placing it is an operator step: neither
 `nexus-server install` nor `tools/nexus-deploy-main` creates `~/.nexus/server/push-guard`, and the fleet's `push-guard`
 play writes the hooks for each seat login's own git (`~/.config/nova-fleet`, `core.hooksPath`), not this directory.
+
+The guard refuses a commit after it is made; an AI's own identity keeps one from being made under a person's address
+at all. The launcher gives every AI's driver the AI's own `GIT_AUTHOR_*` and `GIT_COMMITTER_*`, which beat the login's
+`~/.gitconfig`, and refuses an AI's start when that address is a `person` line of the guard's rules, another AI's, or
+malformed (`docs/accounts.md`, "An AI's git identity").

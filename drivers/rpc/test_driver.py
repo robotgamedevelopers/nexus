@@ -1,7 +1,9 @@
+import ast
 import asyncio
 import base64
 import contextlib
 import errno
+import io
 import json
 import os
 import signal
@@ -13,9 +15,10 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
-from nexus_rpc import account_runtime, backends, driver, reach
+from nexus_rpc import account_runtime, backends, driver, image_fit, reach
 
 
 def alive(pid):
@@ -76,14 +79,31 @@ def run_fixture():
         return os.environ.get("NEXUS_TEST_UNREACHABLE") or None
     reach.probe = probe
 
+    # Antigravity's Cloud Code, as the test says it answers: NEXUS_TEST_CLOUD_CODE_403 names a recorded 403 body
+    # (fixtures/antigravity-validation-required.json's cloud_code_403), which every quota read answers. Unset, the
+    # account has no token, so nothing is asked.
+    answered = os.environ.get("NEXUS_TEST_CLOUD_CODE_403")
+    if answered and sys.argv[1] == "antigravity":
+        body = json.loads(Path(answered).read_text())["cloud_code_403"]
+
+        def refused_quota(*args, **kwargs):
+            raise provider.ValidationRequired(provider.validation_details(body))
+        provider.read_oauth_token = lambda home, now=None: ("synthetic-access-token", False)
+        provider.fetch_cloud_code_quota = refused_quota
+
     sandbox = getattr(provider, "NEEDS_SANDBOX", False) and "NEXUS_TEST_REAL_SANDBOX" in os.environ
     # The time now a reset said as a wait is read against (backends.now): a test's own, never the wall clock.
     from nexus_rpc import backends as clock
     fixed = os.environ.get("NEXUS_TEST_NOW")
     stamp = patch.object(clock, "now", lambda: float(fixed), create=True) if fixed else contextlib.nullcontext()
+    # A prompt-only round trip uses no Git or SSH tools. Its synthetic Codex launch needs neither broker socket.
+    prompt_only = os.environ.get("NEXUS_TEST_PROMPT_ONLY")
+    grant = (patch("nexus_rpc.git_grant.GitGrant", return_value=contextlib.nullcontext())
+             if prompt_only else contextlib.nullcontext())
+    broker = patch.object(driver, "broker_binding", return_value=None) if prompt_only else contextlib.nullcontext()
     with patch.object(provider, "chat_command", fake_command), patch.object(driver, "CHECK_DEADLINE", deadline), \
             patch.object(provider, "NEEDS_SANDBOX", sandbox, create=True), patch.object(os, "listdir", privacy), \
-            stamp:
+            grant, broker, stamp:
         sys.exit(main())
 
 
@@ -191,8 +211,8 @@ class ParkedHost(unittest.IsolatedAsyncioTestCase):
         rpc = self.Rpc(script)
         turn.parked, turn.host, turn.released, turn.rpc = True, (None, rpc), False, rpc
 
-        async def release(stopped=False):
-            turn.released = True
+        async def release(stopped=False, why=None):
+            turn.released = why     # what ended it, for the next host's note (backends.reload_note)
             turn.host = None
         turn.release = release
         return turn, await turn.idle()
@@ -207,14 +227,14 @@ class ParkedHost(unittest.IsolatedAsyncioTestCase):
                 quiet = [self.update("usage_update"), self.update("available_commands_update")]
                 turn, prompt = await self.idle(quiet + [self.update(kind), self.update("usage_update")])
                 self.assertIsNone(prompt)
-                self.assertTrue(turn.released)
+                self.assertEqual(turn.released, driver.ENDED_OWN_WORK)
                 # Read to the work and no further.
                 self.assertEqual(len(turn.rpc.script), 1)
 
     async def test_it_ends_when_it_closes(self):
         turn, prompt = await self.idle([self.update("usage_update"), self.update("session_info_update")])
         self.assertIsNone(prompt)
-        self.assertTrue(turn.released)
+        self.assertEqual(turn.released, driver.ENDED_EXITED)
 
     def test_what_is_not_work(self):
         for method, params in (self.update("usage_update"), self.update("current_mode_update"),
@@ -242,7 +262,7 @@ class Protocol(unittest.TestCase):
             self.assertEqual((reply.returncode, reply.stdout.strip()), (0, "-1 -1 37 1 0"))
 
     @contextlib.contextmanager
-    def driver(self, harness, *args, rejected=False, receipt=True, root=None, name="sample", primary=False):
+    def driver(self, harness, *args, rejected=False, receipt=True, root=None, name="sample", primary=False, context=None):
         directory = contextlib.nullcontext(root) if root else tempfile.TemporaryDirectory()
         with directory as root:
             account = Path(root) / ".nexus/server/harness" / harness / name
@@ -257,7 +277,7 @@ class Protocol(unittest.TestCase):
             fake.write_text("#!" + sys.executable + "\n" + (HERE / "fake_harness.py").read_text())
             fake.chmod(0o700)
             with tempfile.TemporaryFile() as instructions:
-                content = b"Primary session context." if primary else b"Standing instructions from a synthetic home."
+                content = context or (b"Primary session context." if primary else b"Standing instructions from a synthetic home.")
                 instructions.write(content)
                 if primary:
                     (account / "primary-instructions").write_bytes(content)
@@ -359,6 +379,36 @@ class Protocol(unittest.TestCase):
                             [e["code"] for e in events if e["kind"] == "error"],
                             ["session-not-found"] if n == 10 and "missing" in args else [],
                         )
+
+    def test_new_driver_sessions_share_daily_discovery_and_observe_update(self):
+        for harness in HARNESSES:
+            with self.subTest(harness=harness), tempfile.TemporaryDirectory() as root:
+                catalogs = Path(root) / "running-server" / "catalogs"
+                deltas = []
+                with patch.dict(os.environ, {"NEXUS_CATALOG_DIR": str(catalogs)}):
+                    for epoch in ("", "", "updated"):
+                        if epoch:
+                            (catalogs / "refresh-generation").write_text(epoch)
+                        with self.driver(harness, root=root) as (p, account):
+                            if harness == "grok":
+                                (account / "acp-config-options").touch()
+                            methods = account / "methods.log"
+                            before = len(methods.read_text().splitlines()) if methods.exists() else 0
+                            self.assertEqual(self.reply(p, 1)[-1]["outcome"], "ok")
+                            calls = methods.read_text().splitlines()[before:]
+                            cache = catalogs / "accounts" / "sample" / (harness + ".json")
+                            self.assertEqual(json.loads(cache.read_text())["generation"], epoch)
+                            deltas.append((calls.count("model/list"), calls.count("session/set_config_option")))
+                if harness in ("codex", "muse"):
+                    self.assertEqual([count for count, _ in deltas], [1, 0, 1])
+                else:
+                    self.assertEqual([count for count, _ in deltas], [0, 0, 0])
+                    first, fresh, update = (count for _, count in deltas)
+                    self.assertEqual(first, update)
+                    if harness == "antigravity":
+                        self.assertLess(fresh, update)
+                    else:
+                        self.assertEqual(fresh, update)
 
     def test_startup_instructions_once_per_conversation(self):
         # Grok and Muse have no system prompt: the AI's standing instructions go with the first prompt of a
@@ -476,6 +526,39 @@ class Protocol(unittest.TestCase):
                     self.assertFalse((account / "sent").exists())
             self.assertFalse(memory.exists())
 
+    def test_codex_account_budget_reaches_the_native_harness(self):
+        with self.driver("codex", "--account-capacity", "32") as (p, home):
+            self.assertEqual(self.reply(p, 1)[-1]["outcome"], "ok")
+            recorded = json.loads((home / "subagent-limit.json").read_text())
+            self.assertEqual(recorded["args"], ["-c", "agents.max_concurrent_threads_per_session=31"])
+            self.assertTrue((home.parents[2] / "account-capacity" / home.name).is_dir())
+
+    def test_the_sub_agent_limit_reaches_each_harness(self):
+        # ais.json's max_subagents: the server's --max-subagents reaches every harness by its own setting, as
+        # tests/driver/subagent_limit_cases.json says, read from what the harness was started with (fake_harness: its
+        # command line and its environment); 1024 with no flag (clamped to 64 total slots on Muse); nothing for
+        # Antigravity, which has no setting. Out of range is refused before any harness runs.
+        corpus = json.loads((HERE.parents[1] / "tests/driver/subagent_limit_cases.json").read_text())
+        default, cases = corpus["default"], corpus["cases"]
+        for case in cases:
+            if case["harness"] not in HARNESSES:
+                continue
+            for args in ((["--max-subagents", str(case["max_subagents"])],) +
+                         (((),) if case["max_subagents"] == default else ())):
+                with self.subTest(case=case["name"], args=args), self.driver(case["harness"], *args) as (p, account):
+                    self.assertEqual(self.reply(p, 1)[-1]["outcome"], "ok")
+                    said = json.loads((account / "subagent-limit.json").read_text())
+                    self.assertEqual(said, {"args": case["args"], "env": case["env"]})
+        for h in HARNESSES:
+            for bad in ("0", "1025", "x", "2.5"):
+                with self.subTest(h=h, bad=bad), self.driver(h, "--max-subagents", bad) as (p, account):
+                    error = self.read(p)
+                    self.assertEqual(error["code"], "other")
+                    # Refused as every malformed argument is: in one line, before any harness starts.
+                    self.assertIn("Invalid startup arguments", error["cause"])
+                    self.assertEqual(p.wait(timeout=3), 1)
+                    self.assertFalse((account / "subagent-limit.json").exists())
+
     def test_memory_directory_refusals(self):
         with tempfile.TemporaryDirectory() as root:
             for h in ("codex", "grok"):
@@ -556,7 +639,7 @@ class Protocol(unittest.TestCase):
         # Antigravity AI with writable_dirs failed at start, and none took --read-dir.
         for provider in HARNESSES:
             with self.subTest(provider=provider), \
-                    self.driver(provider, "--write-dir", "/tmp", "--read-dir", "/usr") as (p, account):
+                    self.driver(provider, "--write-dir", os.path.realpath("/tmp"), "--read-dir", "/usr") as (p, account):
                 self.assertEqual(self.reply(p, 1)[-1]["outcome"], "ok")
         for extra in (["--read-dir", "relative"], ["--write-dir", "/"]):
             with self.subTest(extra=extra), self.driver("grok", *extra) as (p, account):
@@ -1132,6 +1215,168 @@ class Protocol(unittest.TestCase):
                 self.assertEqual(p.wait(timeout=3), 1)
                 self.assertFalse((account / account_runtime.RECEIPT).exists())
 
+    def prompts_given(self, home):
+        """The last prompt's text as the harness took it (the fake keeps it in images.json)."""
+        return json.loads((home / "images.json").read_text())["text"]
+
+    def _send_and_collect(self, p, turn, prompt, **extra):
+        self.send(p, "send", turn=turn, prompt=prompt, **extra)
+        events = []
+        while not events or events[-1]["kind"] != "done":
+            events.append(self.read(p))
+        return events
+
+    def test_antigravity_silent_turn_completion_on_wake_peer_or_post_tool(self):
+        err_msg = "Model output must contain either output text or tool calls."
+        err_usage = {"inputTokens": 500, "outputTokens": 0, "cachedReadTokens": 100}
+        with self.driver("antigravity") as (p, home):
+            (home / "any-prompt").touch()
+            (home / "prompt-errors.json").write_text(json.dumps({
+                "response": {"error": {"code": -32603, "message": err_msg, "data": {"usage": err_usage}}},
+            }))
+            # 1. Peer bus turn with silent completion -> done ok, usage preserved, no error, host stays parked.
+            ev1 = self._send_and_collect(
+                p, 1, "Nexus message from rowan (id nx-42)\nSent: 2026-12-06T21:00:00Z\n\nack")
+            self.assertFalse(any(e["kind"] == "error" for e in ev1), ev1)
+            self.assertEqual(ev1[-1]["outcome"], "ok", ev1)
+            self.assertEqual(ev1[-1].get("usage"),
+                             {"input_tokens": 400, "output_tokens": 0, "cache_read_tokens": 100}, ev1)
+
+            # 2. Scheduled Note/Timer wake envelope and explicit wake=True -> done ok, no error.
+            ev2 = self._send_and_collect(
+                p, 2, "Note from emma, set for 2026-12-06T21:00:00Z (posted 2026-12-06T20:55:00Z; id nw-1-1)\n\ncheck")
+            self.assertFalse(any(e["kind"] == "error" for e in ev2), ev2)
+            self.assertEqual(ev2[-1]["outcome"], "ok", ev2)
+
+            ev3 = self._send_and_collect(p, 3, "Sub-agents finished.", wake=True)
+            self.assertFalse(any(e["kind"] == "error" for e in ev3), ev3)
+            self.assertEqual(ev3[-1]["outcome"], "ok", ev3)
+
+            # 3. Direct human prompt that executed a tool call -> done ok, no error, host still parked (1 session/new).
+            (home / "prompt-errors.json").write_text(json.dumps({
+                "events": [{
+                    "method": "session/update",
+                    "params": {
+                        "sessionId": "provider-session",
+                        "update": {"sessionUpdate": "tool_call", "toolCallId": "tc-1", "name": "nexus_bus_send",
+                                   "status": "completed"},
+                    },
+                }],
+                "response": {"error": {"code": -32603, "message": err_msg, "data": {"usage": err_usage}}},
+            }))
+            ev4 = self._send_and_collect(p, 4, "Send the status update on the bus.")
+            self.assertFalse(any(e["kind"] == "error" for e in ev4), ev4)
+            self.assertEqual(ev4[-1]["outcome"], "ok", ev4)
+            methods_so_far = [m for m in (home / "methods.log").read_text().splitlines()
+                              if m in {"session/new", "session/load"}]
+            self.assertEqual(methods_so_far, ["session/new"], methods_so_far)
+
+            # 4. Direct human prompt with ZERO tool calls and ZERO text output -> still raises harness error!
+            (home / "prompt-errors.json").write_text(json.dumps({
+                "response": {"error": {"code": -32603, "message": err_msg}},
+            }))
+            ev5 = self._send_and_collect(p, 5, "What is 2 + 2?")
+            errors = [e for e in ev5 if e["kind"] == "error"]
+            self.assertEqual(len(errors), 1, ev5)
+            self.assertEqual(errors[0]["code"], "harness", errors)
+            self.assertEqual(ev5[-1]["outcome"], "error", ev5)
+
+        # Grok is unaffected: same error on a peer prompt still fails.
+        with self.driver("grok") as (p_grok, home_grok):
+            (home_grok / "any-prompt").touch()
+            (home_grok / "prompt-errors.json").write_text(json.dumps({
+                "response": {"error": {"code": -32603, "message": err_msg}},
+            }))
+            ev_g = self._send_and_collect(
+                p_grok, 1, "Nexus message from rowan (id nx-42)\nSent: 2026-12-06T21:00:00Z\n\nack")
+            self.assertEqual(ev_g[-1]["outcome"], "error", ev_g)
+
+    def test_antigravity_silent_peer_turn_behind_a_return_summary(self):
+        # Rough edge 27 (Emma, 2026-12-08): a peer turn that opens after an interruption carries the return summary
+        # ahead of the bus message, so its first line is no "Nexus message from"; the server says it is peer talk
+        # (send's peer), and its silent end is a clean done, never an error that forces a retry turn.
+        err_msg = "Model output must contain either output text or tool calls, these cannot both be empty."
+        prompt = ("[nexus: since you were last here]\nWaiting for you, oldest first:\n- from rowan, sent 2026-12-08 "
+                  "14:00Z, \"status\"\n\nNexus message from rowan (id nx-42)\nSent: 2026-12-08T14:00:00Z\n\nack")
+        with self.driver("antigravity") as (p, home):
+            (home / "any-prompt").touch()
+            (home / "prompt-errors.json").write_text(json.dumps({
+                "response": {"error": {"code": -32603, "message": err_msg}},
+            }))
+            events = self._send_and_collect(p, 1, prompt, peer=True)
+            self.assertFalse(any(e["kind"] == "error" for e in events), events)
+            self.assertEqual(events[-1]["outcome"], "ok", events)
+            # The same words with no peer mark read as a person's prompt that said nothing: still the harness error.
+            events = self._send_and_collect(p, 2, prompt)
+            self.assertEqual([e["code"] for e in events if e["kind"] == "error"], ["harness"], events)
+            self.assertEqual(events[-1]["outcome"], "error", events)
+
+    def test_a_new_antigravity_host_says_the_restart_notice_is_not_one(self):
+        # agy tells the AI its subagents and background tasks were stopped by a server restart whenever it loads the
+        # conversation into a new process. Parked between turns that end well, its host still ends at a failed or
+        # stopped turn, and the next turn loads the conversation again: the driver's prompt then says there was no
+        # restart and what ended the old process (backends.reload_note; models/RpcChildAgents.tla NoFalseNotice).
+        with self.driver("antigravity") as (p, home):
+            self.assertEqual(self.reply(p, 1)[-1]["outcome"], "ok")
+            self.assertEqual(self.prompts_given(home), "Example?")
+            (home / "prompt-errors.json").write_text(json.dumps({"response": {"error": {"code": -32603,
+                                                                                       "message": "boom"}}}))
+            self.assertEqual(self.reply(p, 2)[-1]["outcome"], "error")
+            (home / "prompt-errors.json").unlink()
+            self.assertEqual(self.reply(p, 3)[-1]["outcome"], "ok")
+            text = self.prompts_given(home)
+            self.assertTrue(text.startswith("(nexus: if Antigravity told you just now that your subagents and "
+                                            "background tasks were stopped due to a server restart, there was no "
+                                            "restart. nexus started Antigravity again for this conversation because "
+                                            + driver.ENDED_FAILED + ";"), text)
+            self.assertTrue(text.endswith("\n\nExample?"), text)
+            methods = (home / "methods.log").read_text().splitlines()
+            self.assertEqual([m for m in methods if m in {"session/new", "session/load"}],
+                             ["session/new", "session/load"], methods)
+            # The next turn runs on the parked host: no load, no notice, no note.
+            self.assertEqual(self.reply(p, 4)[-1]["outcome"], "ok")
+            self.assertEqual(self.prompts_given(home), "Example?")
+
+    def test_the_first_antigravity_host_of_a_driver_follows_a_real_restart_and_has_no_note(self):
+        # A driver started again (the server's restart, or this AI's driver's) loads the conversation into a new
+        # process, and agy's notice is true then: the driver adds nothing.
+        with self.driver("antigravity", "--resume", "provider-session") as (p, home):
+            self.assertEqual(self.reply(p, 1)[-1]["outcome"], "ok")
+            self.assertEqual(self.prompts_given(home), "Example?")
+            self.assertIn("session/load", (home / "methods.log").read_text().splitlines())
+
+    def test_no_other_harness_is_given_a_restart_note(self):
+        # Codex, Grok and Muse say nothing of a restart on a new host (their own notices, checked against signed-in
+        # harnesses by drivers/rpc/live_restart_notice.py), so a new host after a failed turn gets the prompt as the
+        # server wrote it.
+        for harness in ("codex", "grok", "muse"):
+            with self.subTest(harness=harness), self.driver(harness) as (p, home):
+                self.assertEqual(self.reply(p, 1)[-1]["outcome"], "ok")
+                (home / "prompt-errors.json").write_text(json.dumps({"response": {"error": {"code": -32603,
+                                                                                           "message": "boom"}}}))
+                self.assertEqual(self.reply(p, 2)[-1]["outcome"], "error")
+                (home / "prompt-errors.json").unlink()
+                self.assertEqual(self.reply(p, 3)[-1]["outcome"], "ok")
+                self.assertEqual(self.prompts_given(home), "Example?")
+
+    def test_a_muse_child_closed_at_a_host_start_is_told_why_its_host_stopped(self):
+        # Muse keeps a child whose host stopped under it, and the driver closes it at the next host's start
+        # (backends.muse_sweep) with a reason the AI reads: a restart only when there was one (the driver's first host),
+        # else what ended the host in this driver's life.
+        with self.driver("muse") as (p, home):
+            (home / "muse-roster.json").write_text(json.dumps([{"subagentId": "subagent-1",
+                                                                 "controlStatus": "running"}]))
+            self.assertEqual(self.reply(p, 1)[-1]["outcome"], "ok")
+            (home / "prompt-errors.json").write_text(json.dumps({"response": {"error": {"code": -32603,
+                                                                                       "message": "boom"}}}))
+            self.assertEqual(self.reply(p, 2)[-1]["outcome"], "error")
+            (home / "prompt-errors.json").unlink()
+            self.assertEqual(self.reply(p, 3)[-1]["outcome"], "ok")
+            reasons = [json.loads(line) for line in (home / "close-reasons.jsonl").read_text().splitlines()]
+            self.assertIn("(nexus or this AI's driver was started again)", reasons[0])
+            self.assertIn(f"(nexus ended it because {driver.ENDED_FAILED})", reasons[-1])
+            self.assertTrue(all("a restart" not in r for r in reasons), reasons)
+
     def test_temporary_provider_failure_keeps_enrollment(self):
         with self.driver("codex") as (p, home):
             (home / "temporary-auth-error").touch()
@@ -1152,7 +1397,7 @@ class Protocol(unittest.TestCase):
             "grok": (
                 ({"kind": "usage_pool_exhausted"}, "usage-limit"),
                 ({"kind": "global_rate_limit"}, "rate-limit"),
-                ({"kind": "concurrency_limit"}, "harness"),
+                ({"kind": "concurrency_limit"}, "rate-limit"),
             ),
             "antigravity": (
                 ({"reason": "QUOTA_EXHAUSTED", "message": "Out of credits."}, "usage-limit"),
@@ -1174,6 +1419,18 @@ class Protocol(unittest.TestCase):
                         self.assertEqual(events[-2]["code"], wanted, events)
                         self.assertEqual(events[-1]["outcome"], "error")
                         self.assertTrue((home / account_runtime.RECEIPT).exists())
+
+    def test_codex_toolbox_failure_reaches_the_tab_even_when_turn_start_never_answers(self):
+        event = {"method": "mcpServer/startupStatus/updated", "params": {
+            "threadId": "provider-session", "name": "nexus", "status": "failed", "error": "tools/list failed"}}
+        with self.driver("codex") as (p, home):
+            (home / "prompt-errors.json").write_text(json.dumps({"events": [event]}))
+            reply = self.reply(p, 1)
+            self.assertEqual(reply[-1]["outcome"], "error", reply)
+            self.assertEqual(reply[-2]["code"], "harness", reply)
+            self.assertIn("tools/list failed", reply[-2]["cause"])
+            self.assertIn("nexus tool server", reply[-2]["fix"])
+            self.assertFalse([e for e in reply if e["kind"] == "text"], reply)
 
     def test_antigravity_toolbox_refusal_fails_the_turn_loudly(self):
         # agy 1.5.16 refused Emma's whole toolbox on 2026-11-30 (a lookahead in nexus_sprint's schema): it answered
@@ -1321,6 +1578,52 @@ class Protocol(unittest.TestCase):
                 self.reply(p, 4)
                 self.assertEqual(asked() - third, start + query, "a limit after credits came back asked nothing")
 
+    def test_grok_internal_error_with_used_up_billing_is_out_of_credits(self):
+        # johnny, 2026-12-05 from 17:18Z: grok 1.0.100 refused every prompt with only "Internal error", and nexus showed
+        # a red cursor where Glenn wanted "Out of credits" with the account's email and when it comes back. Grok's own
+        # billing decides: used up (and no on-demand billing) is out of credits, its period's end the reset time; a
+        # billing that says otherwise leaves the refusal as it was. The read this turn's start made counts; else one
+        # query, once until a turn is answered with no error. The refusal's data reaches the log, redacted.
+        fault = json.dumps({"response": {"error": {"code": -32603, "message": "Internal error", "data": {
+            "detail": "credits for person@example.com via token sk-abcdefghijklmnopqrstuvwxyz0123456789"}}}})
+        used_up = {"config": {"creditUsagePercent": 100, "currentPeriod": {"start": "2026-11-30T00:00:00Z",
+                                                                             "end": "2026-12-07T00:00:00Z"}}}
+        end = 1796601600   # 2026-12-07T00:00:00Z
+        cases = (
+            ("used up", used_up, "usage-limit", end),
+            ("on-demand billing", {**used_up, "on_demand_enabled": True}, "harness", None),
+            ("credits left", None, "harness", None),
+            ("no reading", {"config": {}}, "harness", None),
+        )
+        for name, billing, code, resets in cases:
+            with self.subTest(case=name), self.driver("grok") as (p, home):
+                if billing is not None:
+                    (home / "usage-answers.json").write_text(json.dumps({"_x.ai/billing": billing}))
+                (home / "prompt-errors.json").write_text(fault)
+
+                def billed():
+                    log = home / "methods.log"
+                    return log.read_text().split().count("_x.ai/billing") if log.exists() else 0
+
+                reply = self.reply(p, 1)
+                self.assertEqual(reply[-2]["code"], code, reply)
+                self.assertEqual(reply[-2].get("resets_at"), resets, reply)
+                first = billed()
+                # The turn's start read it; used up said so at once, and anything else asked once more.
+                self.assertEqual(first, 1 if code == "usage-limit" else 2, (home / "methods.log").read_text())
+                reply = self.reply(p, 2)
+                self.assertEqual(reply[-2]["code"], code, reply)
+                self.assertEqual(billed() - first, 1, "a second refusal queried the billing again")
+                p.stdin.close()
+                p.wait(timeout=10)
+                log = p.stderr.read()
+                self.assertIn("session/prompt refused: code -32603, The harness refused session/prompt: Internal "
+                              "error; data", log)
+                self.assertIn("[email]", log)
+                self.assertIn("[redacted]", log)
+                self.assertNotIn("person@example.com", log)
+                self.assertNotIn("sk-abcdefghijklmnopqrstuvwxyz0123456789", log)
+
     def test_acp_transcript_and_success_message_cannot_request_rotation(self):
         for provider in ("antigravity", "grok"):
             with self.subTest(provider=provider), self.driver(provider) as (p, home):
@@ -1334,6 +1637,28 @@ class Protocol(unittest.TestCase):
                 reply = self.reply(p, 1)
                 self.assertEqual(reply[-1]["outcome"], "ok")
                 self.assertEqual([e["delta"] for e in reply if e["kind"] == "text"], [message])
+
+    def test_codex_network_permission_failure_keeps_the_account(self):
+        with self.driver("codex") as (p, home):
+            message = "Fatal error: application network permission was revoked"
+            failure = {"codexErrorInfo": "other", "message": message}
+            for number, thread in enumerate(("provider-session", "provider-session", "another-thread"), 1):
+                completed = {"id": "t", "status": "failed"}
+                events = []
+                if number == 1:
+                    completed["error"] = failure
+                else:
+                    events.append({"method": "error", "params": {"threadId": thread, "turnId": "t",
+                                                                 "willRetry": False, "error": failure}})
+                events.append({"method": "turn/completed", "params": {"threadId": "provider-session",
+                                                                      "turn": completed}})
+                (home / "prompt-errors.json").write_text(json.dumps(
+                    {"events": events, "response": {"result": {"turn": {"id": "t"}}}}))
+                reply = self.reply(p, number)
+                self.assertEqual(reply[-1]["outcome"], "error")
+                self.assertEqual(reply[-2]["code"], "harness")
+                self.assertEqual("network permission" in reply[-2]["cause"], number <= 2)
+                self.assertEqual("provider's access" in reply[-2]["fix"], number <= 2)
 
     def test_provider_terminal_quota_and_unrelated_errors(self):
         for provider in ("codex", "muse", "grok"):
@@ -1450,6 +1775,38 @@ class Protocol(unittest.TestCase):
                     pass
                 self.assertEqual(event["outcome"], "stopped")
                 self.assertEqual(self.reply(p, 2)[-1]["outcome"], "ok")
+
+    def test_context_survives_a_stop(self):
+        # Glenn, 2026-12-10: "It means stop everything. The only thing not done is clearing the context." The server ends
+        # the stopped driver (Supervisor::retire after the blank slate) and starts a fresh one with --resume of the
+        # session the stopped one reported. Each harness's fresh process reopens that session by its own resume
+        # (Codex thread/resume, Grok and Antigravity session/load, Muse session/resume), the history it gives back holds
+        # the earlier turn, and the first prompt after the stop is answered there.
+        reopen = {"codex": "thread/resume", "grok": "session/load", "antigravity": "session/load", "muse": "session/resume"}
+        for h in HARNESSES:
+            with self.subTest(h=h), tempfile.TemporaryDirectory() as root:
+                with self.driver(h, root=root) as (p, home):
+                    self.send(p, "send", turn=1, prompt="hold")
+                    while (event := self.read(p))["kind"] != "session":
+                        self.assertNotIn(event["kind"], {"done", "error"}, event)
+                    session = event["id"]
+                    deadline = time.monotonic() + 10      # the harness has taken the prompt in: the turn is under way
+                    while not (home / "sent").exists() and time.monotonic() < deadline:
+                        time.sleep(0.01)
+                    self.assertTrue((home / "sent").exists())
+                    self.send(p, "stop", turn=1)
+                    while (event := self.read(p))["kind"] != "done":
+                        pass
+                    self.assertEqual(event["outcome"], "stopped")
+                with self.driver(h, "--resume", session, root=root) as (p, home):
+                    self.assertEqual(self.reply(p, 2)[-1]["outcome"], "ok")
+                    resumes = [json.loads(line) for line in (home / "resumes.jsonl").read_text().splitlines()]
+                    reopened = [r for r in resumes if r["id"] == session]
+                    self.assertTrue(reopened, resumes)
+                    self.assertEqual(reopened[-1]["method"], reopen[h])
+                    self.assertIn("hold", reopened[-1]["history"])
+                    prompts = [json.loads(line)["prompt"] for line in (home / "transcript.jsonl").read_text().splitlines()]
+                    self.assertEqual(prompts[-1], "Example?")
 
     def test_stop_ends_a_tool_command_in_its_own_group(self):
         # The failure this guards: a stop ended the turn, but a shell command the harness ran in a process group of
@@ -1583,8 +1940,9 @@ class Protocol(unittest.TestCase):
             while [e["steer"] for e in seen if e["kind"] == "queue"] != [[1], []]:
                 seen.append(self.read_or_fail(
                     p, f"the first message was not taken in while the sub-agent ran: {seen}"))
-            # The count, with the sub-agent's Role as its label (who).
-            self.assertIn({"kind": "child-agents", "count": 1, "labels": ["Hostname Runner"]}, seen)
+            # The count, with the sub-agent's Role, model and effort.
+            self.assertIn({"kind": "child-agents", "count": 1, "labels": ["Hostname Runner"],
+                           "models": ["gemini-4-neon"], "efforts": ["low"]}, seen)
             # The sub-agent runs, and agy runs the first message: the second goes to agy too, at once.
             self.send(p, "steer", turn=1, id=2, text="Nexus message from stella: and this")
             events = []
@@ -1599,6 +1957,40 @@ class Protocol(unittest.TestCase):
                                            {"kind": "done", "turn": 1, "outcome": "ok"}])
             methods = (account / "methods.log").read_text().split()
             self.assertNotIn("session/cancel", methods)
+
+    def test_antigravity_back_to_back_steers_serialize_fifo_without_preempting_inflight_prompt(self):
+        recorded = json.loads((HERE / "fixtures" / "antigravity-1.5.16-subagent-prompt-during.json").read_text())
+        spawn = [{"method": method, "params": params} for method, params in recorded["messages"]
+                 if (params.get("update") or {}).get("name") == "invoke_subagent"]
+        spawn = json.loads(json.dumps(spawn).replace(recorded["session"], "provider-session"))
+        s1 = "Please give Stella your hydrogen WIP"
+        s2 = "So she can update the RESULTS.md"
+        s3 = "And let me know once sent"
+        with self.driver("antigravity") as (p, account):
+            (account / "acp-events.json").write_text(json.dumps(spawn))
+            (account / "steers").write_text("3")
+            (account / "agy-inflight-ms").write_text("90")
+            self.send(p, "send", turn=1, prompt="steer-wait")
+            self.send(p, "steer", turn=1, id=1, text=s1, person=True)
+            seen = []
+            while [e["steer"] for e in seen if e["kind"] == "queue"] != [[1], []]:
+                seen.append(self.read_or_fail(p, f"S1 was not taken in once P0 parked: {seen}"))
+            self.send(p, "steer", turn=1, id=2, text=s2, person=True)
+            self.send(p, "steer", turn=1, id=3, text=s3, person=True)
+            events = []
+            while not events or events[-1]["kind"] != "done":
+                events.append(self.read_or_fail(p, f"turn did not finish cleanly: {seen + events}"))
+            all_events = seen + events
+            self.assertFalse((account / "preempted.jsonl").exists(),
+                             f"an in-flight prompt was preempted mid-generation: {(account / 'preempted.jsonl').read_text() if (account / 'preempted.jsonl').exists() else ''}")
+            steered = [json.loads(line) for line in (account / "steered.jsonl").read_text().splitlines()]
+            self.assertEqual(steered, [[s1], [s2], [s3]])
+            text_out = "".join(e["delta"] for e in all_events if e["kind"] == "text")
+            self.assertEqual(text_out, f"ack:P0\nack:{s1}\nack:{s2}\nack:{s3}\n")
+            queues = [e["steer"] for e in events if e["kind"] == "queue"]
+            self.assertEqual(queues, [[2], [2, 3], [3], []], queues)
+            self.assertEqual(events[-2:], [{"kind": "settled", "turn": 1, "aborted": False},
+                                           {"kind": "done", "turn": 1, "outcome": "ok"}])
 
     def test_native_steer_refused_stays_queued(self):
         # The harness refuses a steer for a turn that ended first (fixtures/codex-0.167.2-steer-late.json: "no active
@@ -1634,7 +2026,7 @@ class Protocol(unittest.TestCase):
             with self.subTest(h=h), self.driver(h) as (p, account):
                 root = account.parents[4]
                 for folder, name, data in ((shown, "pasted-image.png", png),
-                                           (big, "huge.png", png + bytes(backends.IMAGE_BYTES)),
+                                           (big, "huge.png", SCREENSHOT),
                                            ("ef" * 12, "notes.txt", b"a pasted text, left as its path")):
                     (root / "workspace" / "incoming" / folder).mkdir(parents=True)
                     (root / "workspace" / "incoming" / folder / name).write_bytes(data)
@@ -1647,20 +2039,88 @@ class Protocol(unittest.TestCase):
                     events.append(self.read(p))
                 self.assertEqual(events[-1]["outcome"], "ok", events)
                 seen = json.loads(next(root.rglob("images.json")).read_text())
-                b64 = base64.b64encode(png).decode("ascii")
                 notices = [e["cause"] for e in events if e["kind"] == "error"]
                 self.assertTrue(all("turn" not in e for e in events if e["kind"] == "error"))
-                self.assertTrue(any(f"incoming/{big}/huge.png is " in n for n in notices), notices)
-                self.assertIn(f"(nexus: incoming/{big}/huge.png is ", seen["text"])
                 self.assertTrue(seen["text"].startswith(prompt))
                 # Every harness takes a pasted image as an image: none is left as its path alone.
                 self.assertFalse(any("takes no images" in n for n in notices), notices)
-                if h == "muse":
-                    self.assertEqual(seen["images"], [f"image/png;1x1;{b64}"])
-                elif h == "codex":
-                    self.assertEqual(seen["images"], [f"data:image/png;base64,{b64}"])
+                # The 3292 x 1176 screenshot goes as an image too, scaled to 2000 x 714, where the machine has a tool
+                # to scale it; where it has none, the AI and the person are told so.
+                if image_fit.system_scaler() is None:
+                    self.assertTrue(any(f"incoming/{big}/huge.png could not be given" in n for n in notices), notices)
+                    given = [png]
                 else:
-                    self.assertEqual(seen["images"], [f"image/png;{b64}"])
+                    self.assertEqual(notices, [])
+                    self.assertIn(f"(nexus: incoming/{big}/huge.png is 3292 x 1176 pixels and 546862 bytes; "
+                                  "it was attached scaled to 2000 x 714 (PNG, ", seen["text"])
+                    self.assertEqual(len(seen["images"]), 2)
+                    scaled = base64.b64decode(seen["images"][1].rsplit(";", 1)[-1].rsplit(",", 1)[-1])
+                    self.assertEqual(backends.image_extent(scaled, "image/png"), (2000, 714))
+                    self.assertLessEqual(len(scaled), backends.IMAGE_BYTES)
+                    given = [png, scaled]
+                b64s = [base64.b64encode(g).decode("ascii") for g in given]
+                if h == "muse":
+                    self.assertEqual(seen["images"], [f"image/png;{w}x{hh};{b}" for b, (w, hh)
+                                                      in zip(b64s, [(1, 1), (2000, 714)])])
+                elif h == "codex":
+                    self.assertEqual(seen["images"], [f"data:image/png;base64,{b}" for b in b64s])
+                else:
+                    self.assertEqual(seen["images"], [f"image/png;{b}" for b in b64s])
+
+    def test_pasted_images_reach_antigravity_on_steered_prompt(self):
+        png = bytes.fromhex("89504e470d0a1a0a0000000d4948445200000001000000010802000000907753de0000000c4944415408d763"
+                            "f8cfc000000301010018dd8db00000000049454e44ae426082")
+        shown = "930452db8840e48a2441a45b"
+        with self.driver("antigravity") as (p, account):
+            root = account.parents[4]
+            (root / "workspace" / "incoming" / shown).mkdir(parents=True)
+            (root / "workspace" / "incoming" / shown / "pasted-image.png").write_bytes(png)
+            (account / "steers").write_text("1")
+            self.send(p, "send", turn=1, prompt="steer-wait")
+            self.send(p, "steer", turn=1, id=1, text=f"incoming/{shown}/pasted-image.png\n\nis this a bug then?")
+            events = self.until(p, "done")
+            self.assertEqual(events[-1]["outcome"], "ok", events)
+            b64 = base64.b64encode(png).decode("ascii")
+            steered_imgs = [json.loads(line) for line in (account / "steered-images.jsonl").read_text().splitlines()]
+            self.assertEqual(steered_imgs, [[f"image/png;{b64}"]])
+
+
+SCREENSHOT = (Path(__file__).resolve().parent.parent / "claude" / "test" / "fixtures"
+              / "pasted-screenshot-3292x1176.png").read_bytes()
+
+
+def png_of(w, h):
+    """A 1 x 1 PNG's bytes with the header saying `w` x `h`."""
+    b = bytearray(PastedImages.PNG)
+    b[16:20], b[20:24] = w.to_bytes(4, "big"), h.to_bytes(4, "big")
+    return bytes(b)
+
+
+def fake_scaler(size=100, calls=None):
+    """A scaler that writes a header-only image of the size asked for, `size` bytes long (or size(side, to))."""
+    def scale(data, kind, side, to):
+        if calls is not None:
+            calls.append(f"{kind}>{to}@{side}")
+        w, h = image_fit.fitted(backends.image_extent(data, kind) or (1, 1), side)
+        n = size(side, to) if callable(size) else size
+        if to == "image/png":
+            head = png_of(w, h)
+        else:
+            head = bytes([0xFF, 0xD8, 0xFF, 0xC0, 0, 17, 8]) + h.to_bytes(2, "big") + w.to_bytes(2, "big") + b"\x03"
+        return head + bytes(max(0, n - len(head)))
+    return scale
+
+
+def assert_within_limits(case, images):
+    total = 0
+    for _, kind, data in images:
+        case.assertEqual(backends.image_type(data), kind)
+        size = backends.image_extent(data, kind)
+        case.assertTrue(size and min(size) > 0 and max(size) <= image_fit.FIT_SIDE, size)
+        case.assertLessEqual(len(data), backends.IMAGE_BYTES)
+        total += len(data)
+    case.assertLessEqual(total, image_fit.PROMPT_IMAGE_BYTES)
+    case.assertLessEqual(len(images), backends.IMAGE_COUNT)
 
 
 class PastedImages(unittest.TestCase):
@@ -1681,9 +2141,9 @@ class PastedImages(unittest.TestCase):
             (folder / "pasted-image.png").symlink_to(outside)
             looked = os.lstat(outside)
             with patch.object(Path, "lstat", lambda self: looked):
-                images, refused = backends.pasted_images(f"see incoming/{'ab' * 12}/pasted-image.png",
-                                                         root / "workspace")
-            self.assertEqual((images, refused), ([], []))
+                images, refused, scaled = backends.pasted_images(f"see incoming/{'ab' * 12}/pasted-image.png",
+                                                                 root / "workspace")
+            self.assertEqual((images, refused, scaled), ([], [], []))
 
     def test_a_folder_that_is_a_link_is_not_read(self):
         with tempfile.TemporaryDirectory() as root:
@@ -1694,25 +2154,99 @@ class PastedImages(unittest.TestCase):
             (root / "workspace" / "incoming").mkdir(parents=True)
             (root / "workspace" / "incoming" / ("ab" * 12)).symlink_to(real)
             self.assertEqual(backends.pasted_images(f"see incoming/{'ab' * 12}/pasted-image.png", root / "workspace"),
-                             ([], []))
+                             ([], [], []))
             (root / "workspace" / "incoming" / ("ab" * 12)).unlink()
             (root / "workspace" / "incoming").rmdir()
             (root / "other" / ("ab" * 12)).mkdir(parents=True)
             (root / "other" / ("ab" * 12) / "pasted-image.png").write_bytes(self.PNG)
             (root / "workspace" / "incoming").symlink_to(root / "other")
             self.assertEqual(backends.pasted_images(f"see incoming/{'ab' * 12}/pasted-image.png", root / "workspace"),
-                             ([], []))
+                             ([], [], []))
 
-    def test_an_image_past_the_cap_is_read_only_to_the_cap(self):
+    def test_a_file_past_what_a_paste_may_be_is_read_only_to_the_cap(self):
         with tempfile.TemporaryDirectory() as root:
             root = Path(root).resolve()
             folder = root / "incoming" / ("ab" * 12)
             folder.mkdir(parents=True)
-            (folder / "huge.png").write_bytes(self.PNG + bytes(2 * backends.IMAGE_BYTES))
-            images, refused = backends.pasted_images(f"see incoming/{'ab' * 12}/huge.png", root)
+            (folder / "huge.png").write_bytes(self.PNG + bytes(image_fit.PASTE_BYTES))
+            images, refused, _ = backends.pasted_images(f"see incoming/{'ab' * 12}/huge.png", root, fake_scaler())
             self.assertEqual(images, [])
+            self.assertEqual(refused, [f"incoming/{'ab' * 12}/huge.png is {len(self.PNG) + image_fit.PASTE_BYTES} "
+                                       "bytes, past the 33554432 a pasted file may be"])
+
+    def workspace(self, root, files):
+        for i, (name, data) in enumerate(files):
+            folder = root / "incoming" / f"{i + 1:024x}"
+            folder.mkdir(parents=True)
+            (folder / name).write_bytes(data)
+        return " ".join(f"incoming/{i + 1:024x}/{name}" for i, (name, _) in enumerate(files))
+
+    def test_a_large_image_is_scaled_to_fit_and_given_only_an_unreadable_one_is_not(self):
+        with tempfile.TemporaryDirectory() as root:
+            root = Path(root).resolve()
+            prompt = self.workspace(root, [("big.png", self.PNG + bytes(backends.IMAGE_BYTES)),
+                                           ("wide.png", png_of(9000, 10)), ("broken.png", self.PNG[:12]),
+                                           ("small.png", self.PNG)])
+            images, refused, scaled = backends.pasted_images(prompt, root, fake_scaler())
+            self.assertEqual([r.split("/")[-1] for r, _, _ in images], ["big.png", "wide.png", "small.png"])
+            self.assertEqual([backends.image_extent(d, k) for _, k, d in images], [(1, 1), (2000, 2), (1, 1)])
             self.assertEqual(len(refused), 1)
-            self.assertIn("past the", refused[0])
+            self.assertIn("broken.png is a damaged PNG", refused[0])
+            self.assertEqual(len(scaled), 2)
+            self.assertRegex(scaled[1], r"wide\.png is 9000 x 10 pixels and \d+ bytes; it was attached scaled to "
+                                        r"2000 x 2 \(PNG, 100 bytes\), and the file is the original")
+            assert_within_limits(self, images)
+
+    def test_fitting_goes_png_then_jpeg_then_smaller(self):
+        calls = []
+        scale = fake_scaler(lambda side, to: side * side + 1 if to == "image/png" else side * side // 2, calls)
+        out, kind, size, was = image_fit.fit_image(png_of(4096, 4096) + bytes(13_000_000), "image/png", (4096, 4096),
+                                                   backends.IMAGE_BYTES, scale, backends.image_type,
+                                                   backends.image_extent)
+        self.assertTrue(was)
+        self.assertEqual(kind, "image/jpeg")
+        self.assertLessEqual(len(out), backends.IMAGE_BYTES)
+        self.assertEqual(calls[:2], ["image/png>image/png@2000", "image/png>image/jpeg@2000"])
+        # With no tool on the machine, a large image cannot be scaled, and says so; one that fits goes as it is.
+        self.assertEqual(image_fit.fit_image(png_of(4096, 10), "image/png", (4096, 10), backends.IMAGE_BYTES, None,
+                                             backends.image_type, backends.image_extent),
+                         "this machine has no image tool to scale it (sips, Pillow or ImageMagick)")
+        self.assertEqual(image_fit.fit_image(self.PNG, "image/png", (1, 1), backends.IMAGE_BYTES, None,
+                                             backends.image_type, backends.image_extent), (self.PNG, "image/png", (1, 1), False))
+
+    def test_many_large_images_in_a_prompt_all_fit_and_twenty_go(self):
+        with tempfile.TemporaryDirectory() as root:
+            root = Path(root).resolve()
+            prompt = self.workspace(root, [("p.png", png_of(3292, 1176) + bytes(4_000_000))] * 25)
+            images, refused, scaled = backends.pasted_images(prompt, root, fake_scaler(lambda side, to: side * side // 4))
+            self.assertEqual(len(images), 20)
+            self.assertEqual(len(scaled), 20)
+            self.assertEqual(len(refused), 5)
+            self.assertIn("past the 20 images", refused[0])
+            assert_within_limits(self, images)
+
+    def test_the_machine_tool_runs_on_a_copy(self):
+        runs = []
+
+        def run(argv):
+            runs.append((argv, Path(next(a for a in argv if "/in." in a).removesuffix("[0]")).read_bytes()))
+            return False
+        self.assertIsNone(image_fit.system_scaler("/usr/bin/sips", run)(self.PNG, "image/png", 2000, "image/jpeg"))
+        self.assertIsNone(image_fit.system_scaler("/usr/bin/magick", run)(self.PNG, "image/webp", 1500, "image/png"))
+        self.assertEqual(runs[0][0][:8], ["/usr/bin/sips", "-s", "format", "jpeg", "-s", "formatOptions", "85", "-Z"])
+        self.assertEqual(runs[0][1], self.PNG)
+        self.assertRegex(" ".join(runs[1][0]), r"in\.webp\[0\] -auto-orient -resize 1500x1500> .*out\.png$")
+        self.assertIsNone(image_fit.system_scaler(""))
+
+    def test_the_real_screenshot_is_scaled_by_the_machine_tool(self):
+        # sips, on the Mac runner (.github/python-mac-tests.txt): a Linux runner need not have an image tool.
+        with tempfile.TemporaryDirectory() as root:
+            root = Path(root).resolve()
+            prompt = self.workspace(root, [("pasted-image.png", SCREENSHOT)])
+            images, refused, scaled = backends.pasted_images(prompt, root)
+            self.assertEqual(refused, [])
+            self.assertEqual([backends.image_extent(d, k) for _, k, d in images], [(2000, 714)])
+            assert_within_limits(self, images)
 
 
 class ChildLabels(unittest.TestCase):
@@ -1755,14 +2289,327 @@ class ChildLabels(unittest.TestCase):
         out = self.emitted([self.spawn("a", "a\x00b\x07c\x7fd\x85e\x9ff\u2028g")])
         self.assertEqual(out[0]["labels"], ["a b c d e f g"])
 
-    def test_at_most_64_labels_go_and_the_count_stays(self):
-        out = self.emitted([self.spawn("c%02d" % i, "w%d" % i) for i in range(70)])
-        self.assertEqual(out[-1]["count"], 70)
-        self.assertEqual(len(out[-1]["labels"]), 64)
+    def test_at_most_1024_labels_go_and_the_count_stays(self):
+        out = self.emitted([self.spawn("c%04d" % i, "w%d" % i) for i in range(1050)])
+        self.assertEqual(out[-1]["count"], 1050)
+        self.assertEqual(len(out[-1]["labels"]), 1024)
+        self.assertEqual(out[-1]["labels"][0], "w0")
+        self.assertEqual(out[-1]["labels"][1023], "w1023")
+
+
+class WakeSummaries(unittest.TestCase):
+    """A finished sub-agent's result as a wake gives it (rough edge 5): within the same 400 characters, cut at the last
+    sentence's end, else the last word, never mid-sentence. Plant: cut at the limit, and the line ends mid-word."""
+
+    def test_shared_summary_and_recognition(self):
+        corpus = HERE.parents[1] / "tests" / "driver" / "wake_cases.json"
+        cases = [c for c in json.loads(corpus.read_text(encoding="utf-8"))["cases"] if not c.get("commands")]
+        self.assertTrue(cases)
+        for case in cases:
+            prompt = backends.woke(case["results"])
+            self.assertEqual(prompt, case["prompt"])
+            self.assertTrue(backends.is_wake_or_peer_turn(SimpleNamespace(prompt=prompt)))
+            self.assertFalse(backends.is_wake_or_peer_turn(SimpleNamespace(prompt=prompt, had_person_steer=True)))
+
+    def test_count_includes_hidden_results(self):
+        lines = backends.woke(["Done. " + "x" * 400] + list(map(str, range(16)))).splitlines()
+        self.assertEqual(len(lines), 17)
+        self.assertEqual(lines[:2], ["17 sub-agents finished:", "- Done. …"])
+        self.assertEqual(lines[-1], "- 14")
+
+    def test_a_long_result_ends_at_a_sentence(self):
+        result = "worker: " + "The build passed on every bench. " * 11 + "Then the docs were checked and updated too"
+        line = backends.woke([result]).split("\n- ", 1)[1]
+        self.assertTrue(line.endswith("bench. …"), line)
+        self.assertLessEqual(len(line), 400)
+        self.assertTrue(result.startswith(line[:-len(" …")]))
+
+    def test_with_no_sentence_end_it_ends_at_a_word(self):
+        result = "worker: " + "word " * 100
+        line = backends.woke([result]).split("\n- ", 1)[1]
+        self.assertTrue(line.endswith("word …"), line)
+        self.assertLessEqual(len(line), 400)
+
+    def test_a_short_result_is_whole_and_one_with_no_space_is_cut_at_the_limit(self):
+        self.assertEqual(backends.woke(["worker: done. More"]), "1 sub-agent finished:\n- worker: done. More")
+        self.assertEqual(backends.sentence_cut("x" * 500, 400), "x" * 400)
+        self.assertEqual(backends.sentence_cut("Done. " + "y" * 500, 400), "Done.")
+        self.assertEqual(backends.sentence_cut("Is it? Yes! " + "z" * 500, 400), "Is it? Yes!")
+        self.assertEqual(backends.sentence_cut("v1.2 is out " + "q" * 500, 400), "v1.2 is out")
+
+
+class ChildModels(unittest.TestCase):
+    """/agents: Turn.child_agents carries each child's model and effort beside its label, as each harness reports or
+    resolves them at the child's start (docs/driver-protocol.md, child-agents models and efforts)."""
+
+    def emitted(self, agents, steps):
+        turn = driver.Turn.__new__(driver.Turn)
+        turn.children, turn.agent_count, turn.programs = 0, 0, set()
+        turn.agents = agents
+        out = []
+        with patch.object(driver, "emit", lambda kind, **f: out.append({"kind": kind, **f})):
+            for step in steps:
+                step(turn)
+        return out
+
+    def test_codex_gives_model_and_effort(self):
+        def started(agent, model, effort):
+            return lambda turn: turn.child_agents(turn.agents.update("item/completed", {"threadId": "root", "item": {
+                "type": "subAgentActivity", "kind": "started", "agentThreadId": agent, "agentPath": "/root/" + agent,
+                "model": model, "reasoningEffort": effort}}))
+        out = self.emitted(backends.CodexAgents("root"), [started("a", "gpt-5.5", "high"), started("b", None, None),
+                                                         lambda turn: turn.program("p", True)])
+        self.assertEqual(out[-1], {"kind": "child-agents", "count": 3, "labels": ["/root/a", "/root/b", ""],
+                                   "models": ["gpt-5.5", "", ""], "efforts": ["high", "", ""]})
+
+    def test_codex_recorded_spawn_names_its_model(self):
+        recorded = json.loads((HERE / "fixtures" / "codex-0.167.2-subagent-early-turn.json").read_text())
+        agents = backends.CodexAgents(recorded["session"])
+        seen = []
+        for method, params, *_ in recorded["messages"]:
+            agents.update(method, params)
+            if agents.runs() and agents.runs() not in seen:
+                seen.append(agents.runs())
+        self.assertEqual(seen, [[("fake", "")]])
+
+    def test_grok_gives_the_model_and_no_effort(self):
+        def spawn(child, model):
+            update = {"sessionUpdate": "subagent_spawned", "subagent_id": child, "description": "w " + child}
+            if model is not None:
+                update["model"] = model
+            return lambda turn: turn.child_agents(turn.agents.update(
+                "_x.ai/session_notification", {"sessionId": "root", "update": update}))
+        out = self.emitted(backends.GrokAgents("root"), [spawn("a", "grok-4"), spawn("b", None)])
+        self.assertEqual(out[-1], {"kind": "child-agents", "count": 2, "labels": ["w a", "w b"],
+                                   "models": ["grok-4", ""]})
+        recorded = json.loads((HERE / "fixtures" / "grok-1.0.88-task-wait.json").read_text())
+        agents = backends.GrokAgents(recorded["session"])
+        seen = []
+        for message in recorded["notifications"]:
+            for method, params in ([message] if isinstance(message[0], str) else message):
+                agents.update(method, params)
+                if agents.runs() and agents.runs() not in seen:
+                    seen.append(agents.runs())
+        self.assertEqual(seen, [[("grok-fake", "")]])
+
+    def test_muse_and_antigravity_send_none_when_no_model_or_role_is_known(self):
+        muse = backends.MuseAgents()
+        out = self.emitted(muse, [lambda turn: turn.child_agents(turn.agents.update("item/started", {"item": {
+            "kind": "subagent", "itemId": "i1", "agentPath": "main/x/1", "status": "inProgress"}}))])
+        self.assertEqual(out, [{"kind": "child-agents", "count": 1, "labels": ["main/x/1"]}])
+        agy = backends.AntigravityAgents("root")
+        def call(status):
+            return lambda turn: turn.child_agents(turn.agents.update("session/update", {"sessionId": "root", "update": {
+                "sessionUpdate": "tool_call" if status == "pending" else "tool_call_update", "toolCallId": "c1",
+                "name": "invoke_subagent", "rawInput": {"Role": "Runner"}, "status": status}}))
+        out = self.emitted(agy, [call("pending"), call("completed")])
+        self.assertEqual(out, [{"kind": "child-agents", "count": 1, "labels": ["Runner"]}])
+
+    def test_muse_counts_no_child_it_answers_target_missing_for(self):
+        # An AI's 27 children read accepted for 11 hours (2026-12-08) while subagent_status, _wait and _cancel said
+        # target_missing: a child Muse no longer knows runs nothing, so the count and the labels drop it.
+        muse = backends.MuseAgents()
+
+        def child(n):
+            return lambda turn: turn.child_agents(turn.agents.update("item/started", {"item": {
+                "kind": "subagent", "itemId": f"i{n}", "subagentId": f"subagent-{n}", "agentPath": f"main/x/{n}",
+                "status": "inProgress", "controlStatus": "accepted"}}))
+
+        def cancel(n, said):
+            return lambda turn: turn.child_agents(turn.agents.update("item/completed", {"item": {
+                "kind": "toolCall", "itemId": f"c{n}", "tool": "subagent_cancel", "status": "failed",
+                "args": json.dumps({"command_id": "c", "subagent_id": f"subagent-{n}"}), "visibleOutput": said}}))
+
+        out = self.emitted(muse, [child(1), child(2), cancel(1, json.dumps({"status": "rejected",
+                                                                              "reason": "target_missing"})),
+                                  cancel(2, json.dumps({"status": "cancelled"}))])
+        self.assertEqual(out[-1], {"kind": "child-agents", "count": 1, "labels": ["main/x/2"]})
+
+    def test_muse_reports_item_role_and_parent_models_and_efforts(self):
+        muse = backends.MuseAgents(model="muse-wonder-1.0", effort="high")
+
+        def ev(method, **item):
+            return lambda turn: turn.child_agents(turn.agents.update(method, {"item": item}))
+
+        out = self.emitted(muse, [
+            # Known role ("general-purpose") from item.role -> muse-spark-1.3 / medium.
+            ev("item/started", kind="subagent", itemId="s1", agentPath="main/general-purpose/1",
+               role="general-purpose", status="inProgress", controlStatus="running"),
+            # Known role ("spark") inferred from agentPath when role is omitted.
+            ev("item/started", kind="subagent", itemId="s2", agentPath="main/spark/2",
+               status="inProgress", controlStatus="accepted"),
+            # Explicit modelId + reasoningEffort reported on the item overrides role defaults.
+            ev("item/started", kind="subagent", itemId="s3", agentPath="main/general-purpose/3",
+               role="general-purpose", modelId="muse-ember-1.0", reasoningEffort="low",
+               status="inProgress", controlStatus="running"),
+            # Custom/unknown role inherits parent session's model and effort.
+            ev("item/started", kind="reminderChild", itemId="r1", agentPath="main/custom/4",
+               status="inProgress"),
+            # Ending s2 removes its model and effort in lockstep with labels.
+            ev("item/updated", kind="subagent", itemId="s2", agentPath="main/spark/2",
+               status="inProgress", controlStatus="resultReady"),
+        ])
+        self.assertEqual(out[-1], {
+            "kind": "child-agents",
+            "count": 3,
+            "labels": ["main/general-purpose/1", "main/general-purpose/3", "main/custom/4"],
+            "models": ["muse-spark-1.3", "muse-ember-1.0", "muse-wonder-1.0"],
+            "efforts": ["medium", "low", "high"],
+        })
+
+    def test_antigravity_resolves_tiers_transcripts_and_preserves_across_resume_and_list(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            brain = Path(tmp) / "brain"
+            offered = ["gemini-4-neon", "gemini-4-carbon", "gemini-4-hydrogen", "gemini-pro-orchestrator"]
+            efforts = {
+                "gemini-4-neon": ["low", "medium", "high", "xhigh"],
+                "gemini-4-carbon": ["low", "medium", "high"],
+                "gemini-4-hydrogen": ["low", "medium", "high", "xhigh"],
+                "gemini-pro-orchestrator": [],
+            }
+            defaults = {"gemini-4-neon": "high", "gemini-4-carbon": "high", "gemini-4-hydrogen": "high"}
+            agy = backends.AntigravityAgents(
+                "root", model="gemini-4-carbon", effort="high",
+                offered=offered, efforts=efforts, default_efforts=defaults, brain_dir=brain,
+            )
+
+            def invoke(call_id, cid, role, *, model=None, type_name="nexus-worker"):
+                raw = {"Role": role, "TypeName": type_name}
+                if model is not None:
+                    raw["Model"] = model
+                out_txt = json.dumps({"conversationId": cid})
+                return [
+                    lambda turn: turn.child_agents(turn.agents.update("session/update", {"sessionId": "root", "update": {
+                        "sessionUpdate": "tool_call", "toolCallId": call_id, "name": "invoke_subagent",
+                        "rawInput": raw, "status": "in_progress"}})),
+                    lambda turn: turn.child_agents(turn.agents.update("session/update", {"sessionId": "root", "update": {
+                        "sessionUpdate": "tool_call_update", "toolCallId": call_id, "status": "completed",
+                        "rawOutput": out_txt}})),
+                ]
+
+            steps = (
+                invoke("c1", "cid-inherit", "Coordinator")
+                + invoke("c2", "cid-flash", "Solver", model="flash")
+                + invoke("c3", "cid-lite", "Fast", model="flash_lite")
+                + invoke("c4", "cid-pro", "Reviewer", model="pro")
+                + invoke("c5", "cid-browser", "Web", type_name="browser")
+                + invoke("c6", "cid-orch", "Planner", model="gemini-pro-orchestrator")
+            )
+            out = self.emitted(agy, steps)
+            self.assertEqual(out[-1], {
+                "kind": "child-agents",
+                "count": 6,
+                "labels": ["Coordinator", "Solver", "Fast", "Reviewer", "Web", "Planner"],
+                "models": [
+                    "gemini-4-carbon", "gemini-4-hydrogen", "gemini-4-hydrogen",
+                    "gemini-4-hydrogen", "gemini-4-hydrogen", "gemini-pro-orchestrator",
+                ],
+                "efforts": ["high", "high", "low", "xhigh", "high", ""],
+            })
+
+            # Write a live transcript for cid-lite showing tiered medium effort; next update refines it.
+            log_dir = brain / "cid-lite" / ".system_generated" / "logs"
+            log_dir.mkdir(parents=True)
+            (log_dir / "transcript.jsonl").write_text(
+                json.dumps({"stepIndex": 1, "type": "model", "model": "gemini-4-hydrogen-tiered-medium"}) + "\n"
+            )
+            out = self.emitted(agy, [
+                lambda turn: turn.child_agents(turn.agents.update("session/update", {"sessionId": "root", "update": {
+                    "sessionUpdate": "usage_update", "used": 100, "size": 1000}})),
+            ])
+            self.assertEqual(agy.runs()[2], ("gemini-4-hydrogen", "medium"))
+
+            # manage_subagents(list) marks cid-flash idle and adopts pre-existing cid-adopted while keeping cid-flash's
+            # bound (gemini-4-hydrogen, high) when resumed later via send_message, even if parent switches model/effort.
+            agy.set_parent("gemini-4-neon", "low")
+            list_rows = [
+                {"conversationId": "cid-inherit", "role": "Coordinator", "state": "running"},
+                {"conversationId": "cid-flash", "role": "Solver", "state": "idle"},
+                {"conversationId": "cid-adopted", "role": "Adopted", "state": "running"},
+            ]
+            out = self.emitted(agy, [
+                lambda turn: turn.child_agents(turn.agents.update("session/update", {"sessionId": "root", "update": {
+                    "sessionUpdate": "tool_call", "toolCallId": "m1", "name": "manage_subagents",
+                    "rawInput": {"Action": "list"}, "status": "in_progress"}})),
+                lambda turn: turn.child_agents(turn.agents.update("session/update", {"sessionId": "root", "update": {
+                    "sessionUpdate": "tool_call_update", "toolCallId": "m1", "status": "completed",
+                    "rawOutput": json.dumps(list_rows)}})),
+                lambda turn: turn.child_agents(turn.agents.update("session/update", {"sessionId": "root", "update": {
+                    "sessionUpdate": "tool_call", "toolCallId": "s1", "name": "send_message",
+                    "rawInput": {"Recipient": "cid-flash", "Message": "resume"}, "status": "in_progress"}})),
+                lambda turn: turn.child_agents(turn.agents.update("session/update", {"sessionId": "root", "update": {
+                    "sessionUpdate": "tool_call_update", "toolCallId": "s1", "status": "completed"}})),
+            ])
+            self.assertEqual(out[-1], {
+                "kind": "child-agents",
+                "count": 3,
+                "labels": ["Coordinator", "Adopted", "Solver"],
+                "models": ["gemini-4-carbon", "gemini-4-neon", "gemini-4-hydrogen"],
+                "efforts": ["high", "low", "high"],
+            })
+
+            # Parking the host between turns clears running count while keeping parent catalog, brain_dir and idle
+            # workers' Role, model and effort for send_message on the next turn.
+            agy.park()
+            self.assertEqual(len(agy.running), 0)
+            out = self.emitted(agy, [
+                lambda turn: turn.child_agents(turn.agents.update("session/update", {"sessionId": "root", "update": {
+                    "sessionUpdate": "tool_call", "toolCallId": "s2", "name": "send_message",
+                    "rawInput": {"Recipient": "cid-flash", "Message": "next turn"}, "status": "in_progress"}})),
+                lambda turn: turn.child_agents(turn.agents.update("session/update", {"sessionId": "root", "update": {
+                    "sessionUpdate": "tool_call_update", "toolCallId": "s2", "status": "completed"}})),
+            ] + invoke("c7", "cid-inherit-2", "SecondTurn"))
+            self.assertEqual(out[-1], {
+                "kind": "child-agents",
+                "count": 2,
+                "labels": ["Solver", "SecondTurn"],
+                "models": ["gemini-4-hydrogen", "gemini-4-neon"],
+                "efforts": ["high", "low"],
+            })
+
+    def test_muse_prompt_keeps_default_session_model_when_turn_model_unset(self):
+        import argparse
+
+        class FakeRpc:
+            def __init__(self):
+                self.interrupt = None
+                self.calls = []
+
+            async def call(self, method, params=None, *args, **kwargs):
+                self.calls.append((method, params))
+                if method == "turn/start":
+                    return {"turnId": "t1"}
+                return {}
+
+            async def event(self):
+                return ("turn/completed", {"sessionId": "m-sid", "turnId": "t1", "terminal": "completed"})
+
+        args = argparse.Namespace(harness="muse", account="", cwd="/tmp", model=None, effort=None,
+                                  resume=None, instructions="", host_ended=None)
+        turn = driver.Turn(args, "hello", 1)
+        turn.sid = "m-sid"
+        turn.slots = backends.SpawnSlots(64)
+        turn.agents = backends.MuseAgents(model="muse-wonder-1.0", effort="high")
+        asyncio.run(backends.muse_prompt(FakeRpc(), turn))
+        self.assertEqual((turn.agents.parent_model, turn.agents.parent_effort), ("muse-wonder-1.0", "high"))
+
+    def test_child_models_and_efforts_up_to_1024(self):
+        muse = backends.MuseAgents(model="muse-wonder-1.0", effort="high")
+        steps = [
+            (lambda i: lambda turn: turn.child_agents(turn.agents.update("item/started", {"item": {
+                "kind": "subagent", "itemId": f"s{i}", "agentPath": f"main/general-purpose/{i}",
+                "role": "general-purpose", "status": "inProgress", "controlStatus": "running"}})))(i)
+            for i in range(1050)
+        ]
+        out = self.emitted(muse, steps)
+        self.assertEqual(out[-1]["count"], 1050)
+        self.assertEqual(len(out[-1]["labels"]), 1024)
+        self.assertEqual(out[-1]["models"], ["muse-spark-1.3"] * 1024)
+        self.assertEqual(out[-1]["efforts"], ["medium"] * 1024)
 
 
 class NotesTools(unittest.TestCase):
-    """The notes on the rpc driver's tools (docs/notes.md): nexus_bus_send's at and in, and nexus_bus_status's
+    """The notes on the rpc driver's tools (docs/notes.md): nexus_bus_send's at, in, key and every, and nexus_bus_status's
     scheduled, cancel and board verbs, checked here and handed to the server with their arguments."""
 
     def test_a_send_takes_at_or_in_not_both(self):
@@ -1775,6 +2622,51 @@ class NotesTools(unittest.TestCase):
                     {"in": "40m", "key": "-x"}, {"in": "40m", "key": 3}):
             self.assertFalse(native_message({**base, **bad}), bad)
         self.assertTrue(native_message({**base, "in": "40m", "key": "ci-watch"}))
+
+    def test_a_timer_takes_every_with_a_key(self):
+        # docs/notes.md, "Timers": every, a duration in the grammar of in, with a key; the server checks 5m to 30d.
+        from nexus_rpc.bus_tool import native_message
+        base = {"to": "ada", "subject": "Standup", "body": "Read the night's CI."}
+        for good in ({"every": "1d", "key": "standup"}, {"every": "30m", "key": "q", "in": "10m"},
+                     {"every": "1d", "key": "standup", "at": "2026-12-05T08:00Z"}, {"every": "1h30m", "key": "k"}):
+            self.assertTrue(native_message({**base, **good}), good)
+        for bad in ({"every": "1d"}, {"every": "daily", "key": "k"}, {"every": "2w", "key": "k"}, {"every": 86400, "key": "k"},
+                    {"every": "1d", "key": "K"}, {"every": "1d", "key": "k", "at": "2026-12-05T08:00Z", "in": "1h"}):
+            self.assertFalse(native_message({**base, **bad}), bad)
+
+    def test_a_timer_goes_only_to_a_server_that_repeats(self):
+        base = {"to": "ada", "subject": "Standup", "body": "b", "at": "2026-12-05T08:00Z", "every": "1d", "key": "standup"}
+        asked = []
+
+        async def mail_request(kind, args, result):
+            asked.append((kind, args))
+            return result("Scheduled timer nw-1")
+
+        def turn(repeats):
+            t = driver.Turn.__new__(driver.Turn)
+            t.mail_request = mail_request
+            if repeats is not None:
+                t.repeat_wakes = repeats
+            return t
+        # A server that does not name repeat-wakes (or a driver told nothing): refused here, with what to do.
+        for old in (None, False):
+            answer = asyncio.run(turn(old).send_mail(base))
+            self.assertTrue(answer["isError"])
+            self.assertIn("does not repeat timed messages (every): update nexus", answer["content"][0]["text"])
+        # No key: refused in words, before anything else.
+        keyless = {k: v for k, v in base.items() if k != "key"}
+        answer = asyncio.run(turn(True).send_mail(keyless))
+        self.assertTrue(answer["isError"])
+        self.assertIn("needs a key", answer["content"][0]["text"])
+        self.assertEqual(asked, [])
+        answer = asyncio.run(turn(True).send_mail(base))
+        self.assertFalse(answer["isError"])
+        self.assertEqual(asked, [("bus-send", base)])
+        # A wake that does not repeat still goes to a server from before timers.
+        asked.clear()
+        once = {k: v for k, v in base.items() if k != "every"}
+        self.assertFalse(asyncio.run(turn(False).send_mail(once))["isError"])
+        self.assertEqual(asked, [("bus-send", once)])
 
     def test_the_notes_verbs_carry_their_arguments(self):
         from nexus_rpc.bus_tool import status_query
@@ -1823,23 +2715,43 @@ class DeliveryQuery(unittest.TestCase):
         self.assertEqual(status_action({"action": "who", "name": "live"}), "who live")
         self.assertEqual(status_action({"action": "who", "name": "offline"}), "who offline")
         self.assertEqual(status_action({"action": "status", "text": "Fixing the CI"}), "status text Fixing the CI")
+        # Any words, punctuation included; the server keeps 200 bytes of one line and says when it cut (Johnny,
+        # 2026-12-05: "a status line was rejected for a comma").
+        for text in ("Fixing the CI, then docs; (soon!) - 50% done: \"r5\"", "two\nlines", "x" * 201, "x" * 65536):
+            self.assertEqual(status_action({"action": "status", "text": text}), "status text " + text)
         for taking in ("open", "busy", "clear"):
             self.assertEqual(status_action({"action": "status", "taking": taking}), "status " + taking)
+            # Both in one call (rough edge 14), each checked as it is alone.
+            self.assertEqual(status_action({"action": "status", "text": "Reviewing PRs", "taking": taking}),
+                             "status " + taking + " text Reviewing PRs")
         for bad in ({"action": "who", "name": "a b"}, {"action": "who", "name": 7}, {"action": "pending", "name": "ada"},
-                    {"action": "status"}, {"action": "status", "text": "two\nlines"}, {"action": "status", "text": ""},
-                    {"action": "status", "text": "x" * 201}, {"action": "status", "taking": "maybe"},
-                    {"action": "status", "text": "x", "taking": "open"}, {"action": "who", "text": "x"}):
+                    {"action": "status"}, {"action": "status", "text": " "}, {"action": "status", "text": ""},
+                    {"action": "status", "text": "x" * 65537}, {"action": "status", "taking": "maybe"},
+                    {"action": "status", "text": " ", "taking": "open"}, {"action": "status", "text": "x", "taking": "maybe"},
+                    {"action": "status", "text": "x", "taking": "open", "name": "ada"}, {"action": "who", "text": "x"}):
             self.assertIsNone(status_action(bad), bad)
+        from nexus_rpc.bus_tool import refusal, STATUS_REFUSAL
+        self.assertIn("punctuation included", refusal({"action": "status", "text": "x", "taking": "maybe"}))
+        self.assertEqual(refusal({"action": "who", "name": "a b"}), STATUS_REFUSAL)
+
+    def test_name_names_the_session(self):
+        # docs/merge.md: the AI names the session it is in; the server keeps it lowercase.
+        from nexus_rpc.bus_tool import status_action, STATUS_TOOL
+        self.assertEqual(status_action({"action": "name", "text": "Inky Release"}), "name Inky Release")
+        for bad in ({"action": "name"}, {"action": "name", "text": " "}, {"action": "name", "text": "x" * 1025},
+                    {"action": "name", "text": "x", "name": "ada"}):
+            self.assertIsNone(status_action(bad), bad)
+        self.assertIn("Action name", STATUS_TOOL["description"])
 
     def test_notify_shows_and_sets_the_kinds_friends_push(self):
         from nexus_rpc.bus_tool import status_action, STATUS_TOOL
         self.assertEqual(status_action({"action": "notify"}), "notify")
-        self.assertEqual(status_action({"action": "notify", "off": "human,model"}), "notify off human,model")
+        self.assertEqual(status_action({"action": "notify", "off": "turn-ended,model"}), "notify off turn-ended,model")
         self.assertEqual(status_action({"action": "notify", "on": "ai-added"}), "notify on ai-added")
         for bad in ({"action": "notify", "on": "a", "off": "b"}, {"action": "notify", "off": "Human"},
-                    {"action": "notify", "off": "human,"}, {"action": "notify", "off": "x" * 257},
+                    {"action": "notify", "off": "turn-ended,"}, {"action": "notify", "off": "x" * 257},
                     {"action": "notify", "off": 3}, {"action": "notify", "name": "ada"},
-                    {"action": "who", "off": "human"}):
+                    {"action": "who", "off": "turn-ended"}):
             self.assertIsNone(status_action(bad), bad)
         self.assertIn("notify", STATUS_TOOL["description"])
 
@@ -1876,12 +2788,17 @@ class LedgerCalls(unittest.TestCase):
         self.assertEqual(ledger_args(OWN, {"action": "declare", "what": "bench", "until": "+2h", "how_to_stop": "pkill b"}),
                          {"action": "declare", "what": "bench", "until": "+2h", "how_to_stop": "pkill b"})
         self.assertEqual(ledger_args(OWN, {"action": "release", "id": "own-3"}), {"action": "release", "id": "own-3"})
+        # A notice of ended work, by the id nexus_own list prints (rough edge 25, 2026-12-08).
+        self.assertEqual(ledger_args(OWN, {"action": "release", "id": "ended-work-17"}),
+                         {"action": "release", "id": "ended-work-17"})
         self.assertEqual(ledger_args(OWN, {"action": "list"}), {"action": "list"})
         self.assertEqual(ledger_args(DUTY, {"state": "off", "until": "2026-12-01T18:00:00Z", "note": "reading"}),
                          {"action": "duty", "state": "off", "until": "2026-12-01T18:00:00Z", "note": "reading"})
         self.assertEqual(ledger_args(DUTY, {}), {"action": "duty"})
         for name, bad in ((OWN, {"action": "declare"}), (OWN, {"action": "release"}), (OWN, {"action": "list", "id": "own-1"}),
-                          (OWN, {"action": "release", "id": "own-0"}), (OWN, {"action": "declare", "what": "x", "until": "2h"}),
+                          (OWN, {"action": "release", "id": "own-0"}), (OWN, {"action": "release", "id": "ended-work-0"}),
+                          (OWN, {"action": "release", "id": "ended-work-"}), (OWN, {"action": "release", "id": "ended-work-1x"}),
+                          (OWN, {"action": "release", "id": "work-1"}), (OWN, {"action": "declare", "what": "x", "until": "2h"}),
                           (OWN, {"action": "list", "until": "+1h"}), (OWN, {"action": "wave"}), (OWN, []),
                           (DUTY, {"state": "away"}), (DUTY, {"until": "+1h"}), (DUTY, {"state": "on", "extra": "x"}),
                           ("nexus_other", {"action": "list"})):
@@ -1934,6 +2851,13 @@ class RpcLines(unittest.TestCase):
             self.read(b"x" * (driver.RPC_LINE_LIMIT + 1) + b"\n")
         self.assertIn("RPC line longer than", str(caught.exception))
 
+
+    def test_a_line_that_is_not_json_is_the_harnesss(self):
+        # The harness's own line: said as the harness's, never as the driver failing (driver_failure).
+        with self.assertRaises(backends.Failure) as caught:
+            self.read(b"{not json\n")
+        self.assertEqual(caught.exception.code, "harness")
+        self.assertIn("RPC line that is not JSON", str(caught.exception))
 
 class CodexAgentCount(unittest.TestCase):
     """backends.CodexAgents over notifications as Codex's app server writes them (models/RpcChildAgents.tla)."""
@@ -2367,6 +3291,72 @@ class AntigravityAgentCount(unittest.TestCase):
             self.call("manage_subagents", "k2", "completed", Action="kill_all"),
         ]), [1, 2, 2, 2, 0])
 
+    def test_one_card_workers_killed_individually_never_accumulate_and_list_reconciles_live_state(self):
+        # Glenn, 2026-12-06: 300+ pips accumulated because AntigravityAgents keyed running by toolCallId and ignored
+        # manage_subagents(Action="kill", ConversationIds=[...]) and Action="list".
+        agents = backends.AntigravityAgents(self.ROOT)
+
+        def spawn_and_kill_wave(wave):
+            cid = f"5b82c89a-0000-4000-8000-{wave:012d}"
+            inv = f"inv-{wave}"
+            kill = f"kill-{wave}"
+            c1 = agents.update("session/update", {"sessionId": self.ROOT, "update": {
+                "sessionUpdate": "tool_call", "toolCallId": inv, "name": "invoke_subagent",
+                "status": "in_progress", "rawInput": {"Role": f"Card {wave}", "TypeName": "nexus-worker"}}})
+            c2 = agents.update("session/update", {"sessionId": self.ROOT, "update": {
+                "sessionUpdate": "tool_call_update", "toolCallId": inv, "status": "completed",
+                "rawOutput": f'Created the following subagent:\n{{\n  "conversationId":  "{cid}"\n}}'}})
+            c3 = agents.update("session/update", {"sessionId": self.ROOT, "update": {
+                "sessionUpdate": "tool_call", "toolCallId": kill, "name": "manage_subagents",
+                "status": "in_progress", "rawInput": {"Action": "kill", "ConversationIds": [cid]}}})
+            c4 = agents.update("session/update", {"sessionId": self.ROOT, "update": {
+                "sessionUpdate": "tool_call_update", "toolCallId": kill, "status": "completed"}})
+            return c1, c2, c3, c4
+
+        # Spawn and kill 20 sequential 1-card workers while one persistent coordinator helper stays alive:
+        agents.update("session/update", {"sessionId": self.ROOT, "update": {
+            "sessionUpdate": "tool_call", "toolCallId": "inv-keep", "name": "invoke_subagent",
+            "status": "in_progress", "rawInput": {"Role": "Persistent Helper", "TypeName": "nexus-worker"}}})
+        self.assertEqual(agents.update("session/update", {"sessionId": self.ROOT, "update": {
+            "sessionUpdate": "tool_call_update", "toolCallId": "inv-keep", "status": "completed",
+            "content": [{"type": "content", "content": {
+                "type": "text",
+                "text": 'Created the following subagent:\n{\n  "conversationId": "cid-keep"\n}',
+            }}]}}), 1)
+
+        for w in range(1, 21):
+            self.assertEqual(spawn_and_kill_wave(w), (1, 2, 2, 1))
+        self.assertEqual(agents.labels(), ["Persistent Helper"])
+
+        # Spawn Worker 2, then manage_subagents(Action="list") reports Persistent Helper idle and Worker 2 running:
+        agents.update("session/update", {"sessionId": self.ROOT, "update": {
+            "sessionUpdate": "tool_call_update", "toolCallId": "inv-w2", "name": "invoke_subagent",
+            "status": "completed", "rawInput": {"Role": "Worker 2"},
+            "rawOutput": 'Created the following subagent:\n{\n  "conversationId": "cid-w2"\n}'}})
+        self.assertEqual((len(agents.running), agents.labels()), (2, ["Persistent Helper", "Worker 2"]))
+
+        list_out = ("You have 2 active subagent(s):\n" + json.dumps([
+            {"conversationId": "cid-keep", "role": "Persistent Helper", "type": "nexus-worker", "state": "idle"},
+            {"conversationId": "cid-w2", "role": "Worker 2", "type": "nexus-worker", "state": "running"},
+        ]))
+        self.assertEqual(agents.update("session/update", {"sessionId": self.ROOT, "update": {
+            "sessionUpdate": "tool_call_update", "toolCallId": "list-1", "name": "manage_subagents",
+            "status": "completed", "rawInput": {"Action": "list"}, "rawOutput": list_out}}), 1)
+        self.assertEqual(agents.labels(), ["Worker 2"])
+
+        # Waking the idle Persistent Helper via send_message marks it running again with its Role preserved:
+        self.assertEqual(agents.update("session/update", {"sessionId": self.ROOT, "update": {
+            "sessionUpdate": "tool_call_update", "toolCallId": "msg-1", "name": "send_message",
+            "status": "completed", "rawInput": {"Recipient": "cid-keep", "Message": "Next step"}}}), 2)
+        self.assertEqual(agents.labels(), ["Worker 2", "Persistent Helper"])
+
+        # Listing "You have 0 active subagent(s)." clears everything:
+        self.assertEqual(agents.update("session/update", {"sessionId": self.ROOT, "update": {
+            "sessionUpdate": "tool_call_update", "toolCallId": "list-2", "name": "manage_subagents",
+            "status": "completed", "rawInput": {"Action": "list"},
+            "rawOutput": "You have 0 active subagent(s)."}}), 0)
+        self.assertEqual(agents.labels(), [])
+
     def test_other_sessions_tools_and_malformed_updates_change_nothing(self):
         self.assertEqual(self.counts([
             self.call("invoke_subagent", "a", "completed"),
@@ -2380,6 +3370,98 @@ class AntigravityAgentCount(unittest.TestCase):
                 "sessionUpdate": "tool_call_update", "toolCallId": "y", "name": "invoke_subagent",
                 "status": "completed"}}),
         ]), [1, 1, 1, 1, 1, 1])
+
+
+class AntigravityStalledChild(unittest.TestCase):
+    """A sub-agent agy reports running while it shows no step (Emma, 2026-12-08: revived after a 401, "running,
+    thinking" with lastStepTime frozen 17 minutes, a live pip until killed by hand) is shown stalled after
+    server_limits child_stall_ms: out of the count, named stalled in nexus_health, never ended; a step brings it back
+    (models/RpcChildAgents.tla Stall, Step). Time is the test's: the tracker's clock."""
+
+    ROOT = "root"
+
+    def setUp(self):
+        self.now = 1000.0
+        self.agents = backends.AntigravityAgents(self.ROOT, stall_seconds=900, clock=lambda: self.now)
+        self.turn = driver.Turn.__new__(driver.Turn)
+        self.turn.children, self.turn.agent_count, self.turn.programs = 0, 0, set()
+        self.turn.agents = self.agents
+        self.turn.harness = "antigravity"
+        self.out = []
+        patcher = patch.object(driver, "emit", lambda kind, **f: self.out.append({"kind": kind, **f}))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def update(self, key, name, status, **args):
+        update = {"sessionUpdate": "tool_call_update", "toolCallId": key, "status": status}
+        if name:
+            update.update(name=name, rawInput=args)
+        self.turn.child_agents(self.agents.update("session/update", {"sessionId": self.ROOT, "update": update}))
+
+    def spawn(self, cid, role):
+        self.update(cid, "invoke_subagent", "completed", Role=role)
+
+    def tick(self, seconds):
+        self.now += seconds
+        self.turn._stall_check()
+
+    def test_a_child_with_no_step_past_the_threshold_is_no_pip(self):
+        self.spawn("a", "Worker A")
+        self.spawn("b", "Worker B")
+        self.tick(600)
+        self.update("b:1", None, "completed")       # b's own tool call: a step
+        self.tick(301)                              # a: 901 s with no step; b: 301 s
+        self.assertEqual(self.out[-1], {"kind": "child-agents", "count": 1, "labels": ["Worker B"]})
+        self.assertEqual(sorted(self.agents.running), ["a", "b"])      # never ended: only shown
+        self.assertEqual(self.agents.stalled, {"a"})
+        self.assertEqual(self.turn.children, 2)
+
+    def test_nexus_health_names_the_stalled_child(self):
+        self.spawn("a", "Worker A")
+        self.turn.agent_count = 1
+        self.tick(900)
+        self.assertIn("stalled, no step for 15m: Worker A", self.turn.capacity())
+
+    def test_a_step_brings_it_back(self):
+        self.spawn("a", "Worker A")
+        self.tick(900)
+        self.assertEqual(self.out[-1]["count"], 0)
+        self.update("msg", "send_message", "completed", Recipient="a")    # revived by the parent
+        self.assertEqual(self.out[-1], {"kind": "child-agents", "count": 1, "labels": ["Worker A"]})
+        self.tick(899)
+        self.assertEqual(self.out[-1]["count"], 1)
+        self.update("a:2", None, "completed")
+        self.tick(899)
+        self.assertEqual(self.agents.stalled, set())
+
+    def test_a_tool_call_in_flight_is_never_a_stall(self):
+        self.spawn("a", "Worker A")
+        self.update("a:long", None, "in_progress")   # a project_shell that runs an hour
+        self.tick(3600)
+        self.assertEqual(self.out[-1]["count"], 1)
+        self.update("a:long", None, "completed")
+        self.tick(901)
+        self.assertEqual(self.out[-1]["count"], 0)
+
+    def test_a_growing_transcript_is_a_step(self):
+        with tempfile.TemporaryDirectory() as brain:
+            logs = Path(brain) / "c1" / ".system_generated" / "logs"
+            logs.mkdir(parents=True)
+            (logs / "transcript.jsonl").write_text("{}\n")
+            self.agents.brain_dir = Path(brain)
+            self.spawn("c1", "Worker")
+            self.tick(901)                          # first look: its size is new, so it stepped
+            self.assertEqual(self.out[-1]["count"], 1)
+            self.tick(901)                          # nothing written since
+            self.assertEqual(self.out[-1]["count"], 0)
+            (logs / "transcript.jsonl").write_text("{}\n{}\n")
+            self.tick(900)                          # the stalled one is looked at again: it wrote a step
+            self.assertEqual(self.agents.stalled, set())
+
+    def test_the_threshold_is_the_servers(self):
+        self.assertEqual(backends.child_stall_seconds({"NEXUS_CHILD_STALL_MS": "120000"}), 120)
+        self.assertEqual(backends.child_stall_seconds({}), 900)
+        self.assertEqual(backends.child_stall_seconds({"NEXUS_CHILD_STALL_MS": "5"}), 900)
 
 
 class RecordedAntigravityAgents(unittest.TestCase):
@@ -2491,6 +3573,461 @@ class AccountFiles(unittest.TestCase):
             self.assertTrue(account_runtime.remove_receipt_if_current(home, "grok", second))
             self.assertFalse(pending.exists())
             self.assertIsNone(account_runtime.enrolled(home, "grok"))
+
+
+class SessionMeterDriverTests(unittest.TestCase):
+    """Real-fixture playback and unit coverage for nexus_health's live SessionMeter across Codex, Grok, Antigravity,
+    and Muse (roadmap t-fh-status-meter)."""
+
+    def _turn(self, harness, sid="sess-1", args=None):
+        if args is None:
+            args = SimpleNamespace(model="", effort="", cwd=".", bus_status=False, native_bus=False, bus_sender=None)
+        turn = driver.Turn(args, "hi", 1)
+        turn.harness = harness
+        turn.sid = sid
+        turn.agents = None
+        turn.slots = None
+        return turn, args
+
+    def test_codex_fixture_updates_context_window_total_tokens_and_ignores_subagents(self):
+        recorded = json.loads((HERE / "fixtures" / "codex-0.167.2-steer-late.json").read_text())
+        root_sid = recorded["session"]
+        turn, args = self._turn("codex", sid=root_sid)
+        for method, params in recorded["messages"]:
+            if method == "thread/tokenUsage/updated" and params.get("threadId") == root_sid:
+                backends.codex_usage(turn, params.get("tokenUsage"))
+            elif method == "account/rateLimits/updated":
+                backends.codex_quota(turn, params.get("rateLimits"))
+        # Ignored child thread must not overwrite root context or totals.
+        backends.codex_usage(turn, None)
+        snap = turn.current_meter().snapshot()
+        self.assertEqual(snap["context_window"], 258400)
+        self.assertGreater(snap["context_used"], 0)
+        self.assertNotIn("cost_usd", snap)
+        # Continuing on the next Turn with the same `args` preserves cumulative meter while resetting turn `done.usage`.
+        turn2, _ = self._turn("codex", sid=root_sid, args=args)
+        self.assertEqual(turn2.usage, {})
+        self.assertEqual(turn2.current_meter().snapshot()["context_window"], 258400)
+        line = asyncio.run(turn2.health())["content"][0]["text"].splitlines()[-1]
+        self.assertIn("context ", line)
+        self.assertIn("/258.4k ", line)
+        self.assertNotIn("cost ", line)
+
+    def test_grok_fixture_tracks_live_uncached_tokens_ignores_subagents_and_zero_total_and_replaces_cleanly(self):
+        recorded = json.loads((HERE / "fixtures" / "grok-1.0.92-goal-pause.json").read_text())
+        root_sid = recorded["session"]
+        turn, _ = self._turn("grok", sid=root_sid)
+        update = backends.acp_update(turn)
+        for method, params in recorded["messages"]:
+            if method == "session/update" and params.get("sessionId") == root_sid and params.get("update", {}).get("sessionUpdate") == "agent_message_chunk":
+                continue
+            update(method, params)
+        # Child subagent messages ran during the fixture; verify only root events populated model window and non-zero context.
+        snap_mid = turn.current_meter().snapshot()
+        self.assertEqual(snap_mid["context_window"], 256000)
+        self.assertEqual(snap_mid["context_used"], 36408)
+        # Now isolate a synthetic 2-call turn where response_completed.usage.input_tokens is already uncached, followed by
+        # _meta.usage inclusive of cachedReadTokens -> commit_live_tokens replaces turn_live cleanly without doubling!
+        turn_iso, _ = self._turn("grok", sid="s-grok")
+        up = backends.acp_update(turn_iso)
+        up("_x.ai/models/update", {"availableModels": [{"modelId": "grok-4.7", "_meta": {"totalContextTokens": 256000}}],
+                                   "currentModelId": "grok-4.7"})
+        up("session/update", {"sessionId": "s-grok", "_meta": {"totalTokens": 17943}, "update": {"sessionUpdate": "thought"}})
+        up("session/update", {"sessionId": "child-9", "_meta": {"totalTokens": 999999}, "update": {"sessionUpdate": "thought"}})
+        up("_x.ai/session_notification", {"sessionId": "s-grok", "update": {
+            "sessionUpdate": "response_completed",
+            "usage": {"input_tokens": 631, "cache_read_input_tokens": 34944, "cache_creation_input_tokens": 0, "output_tokens": 15}}})
+        up("_x.ai/session_notification", {"sessionId": "child-9", "update": {
+            "sessionUpdate": "response_completed",
+            "usage": {"input_tokens": 88888, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0, "output_tokens": 99}}})
+        mid = turn_iso.current_meter().snapshot()
+        self.assertEqual(mid["context_used"], 17943)
+        self.assertEqual(mid["context_window"], 256000)
+        self.assertEqual(mid["tokens"], {"input": 631, "output": 15, "cached_read": 34944, "cached_write": 0})
+        # Session/prompt finishes with _meta.usage inclusive of cachedReadTokens (631 + 34944 = 35575) and _meta.totalTokens: 0.
+        backends.acp_usage(turn_iso, {"inputTokens": 35575, "outputTokens": 15, "cachedReadTokens": 34944, "cacheCreationTokens": 0},
+                           replace_live=True)
+        fin = turn_iso.current_meter().snapshot()
+        self.assertEqual(fin["context_used"], 17943)
+        self.assertEqual(fin["tokens"], {"input": 631, "output": 15, "cached_read": 34944, "cached_write": 0})
+        self.assertEqual(turn_iso.usage, {"input_tokens": 631, "output_tokens": 15, "cache_read_tokens": 34944, "cache_write_tokens": 0})
+
+    def test_antigravity_and_muse_fixtures_and_missing_session_reset(self):
+        ag = json.loads((HERE / "fixtures" / "antigravity-1.5.16-subagent-cancel.json").read_text())
+        turn_ag, _ = self._turn("antigravity", sid=ag["session"])
+        up_ag = backends.acp_update(turn_ag)
+        for method, params in ag["messages"]:
+            if method == "session/update" and params.get("update", {}).get("sessionUpdate") == "usage_update":
+                up_ag(method, params)
+        self.assertEqual(turn_ag.current_meter().snapshot(), {"context_used": 15, "context_window": 1000000})
+
+        ms = json.loads((HERE / "fixtures" / "muse-1.4.25-steer-late.json").read_text())
+        turn_ms, _ = self._turn("muse", sid=ms["session"])
+        for method, params in ms["messages"]:
+            if method == "session/tokenUsage" and params.get("sessionId") == ms["session"]:
+                backends.muse_usage(turn_ms, params)
+        turn_ms.quota(300, 12)
+        snap_ms = turn_ms.current_meter().snapshot()
+        self.assertNotIn("context_window", snap_ms)
+        self.assertGreater(snap_ms["context_used"], 0)
+        # Missing session resets conversation metrics while keeping quota!
+        with patch.object(driver, "error"):
+            turn_ms.missing()
+        after_missing = turn_ms.current_meter().snapshot()
+        self.assertEqual(list(after_missing.keys()), ["quota"])
+        self.assertEqual(after_missing["quota"], [{"minutes": 300, "used_percent": 12}])
+
+    def test_acp_step_boundaries_emit_text_end_for_grok_and_antigravity_without_splitting_subagent_tools(self):
+        emitted = []
+        with patch.object(driver, "emit", side_effect=lambda kind, **fields: emitted.append({"kind": kind, **fields})):
+            # Grok: step 1 ends with response_completed + nexus_bus_send tool_call; step 2 starts without leading space.
+            turn_g, _ = self._turn("grok", sid="s-grok-steps")
+            up_g = backends.acp_update(turn_g)
+            up_g("session/update", {"sessionId": "s-grok-steps", "update": {
+                "sessionUpdate": "agent_message_chunk",
+                "content": {"type": "text", "text": "Hold until that guidance is in."}}})
+            up_g("_x.ai/session_notification", {"sessionId": "s-grok-steps", "update": {"sessionUpdate": "response_completed"}})
+            up_g("session/update", {"sessionId": "s-grok-steps", "update": {
+                "sessionUpdate": "tool_call", "toolCallId": "tc-bus", "name": "nexus_bus_send", "status": "completed"}})
+            up_g("session/update", {"sessionId": "s-grok-steps", "update": {
+                "sessionUpdate": "agent_message_chunk",
+                "content": {"type": "text", "text": "Ada has the guidance question in her current turn."}}})
+            up_g("_x.ai/session_notification", {"sessionId": "s-grok-steps", "update": {"sessionUpdate": "response_completed"}})
+            grok_text = [(e["kind"], e.get("delta")) for e in emitted if e["kind"] in ("text", "text-end")]
+            self.assertEqual(grok_text, [
+                ("text", "Hold until that guidance is in."),
+                ("text-end", None),
+                ("text", "Ada has the guidance question in her current turn."),
+                ("text-end", None),
+            ])
+
+            # Antigravity: subagent tool_call ("sub-1:call-1") must NOT split mid-sentence parent streaming, whereas
+            # parent tool_call / agent_thought_chunk DOES emit text-end and re-arms quota_notice buffering on step 2.
+            emitted.clear()
+            turn_a, _ = self._turn("antigravity", sid="s-agy-steps")
+            up_a = backends.acp_update(turn_a)
+            up_a("session/update", {"sessionId": "s-agy-steps", "update": {
+                "sessionUpdate": "agent_message_chunk",
+                "content": {"type": "text", "text": "Keep going on the "}}})
+            up_a("session/update", {"sessionId": "s-agy-steps", "update": {
+                "sessionUpdate": "tool_call", "toolCallId": "sub-1:call-1", "name": "call_mcp_tool", "status": "in_progress"}})
+            up_a("session/update", {"sessionId": "s-agy-steps", "update": {
+                "sessionUpdate": "agent_message_chunk",
+                "content": {"type": "text", "text": "read."}}})
+            up_a("session/update", {"sessionId": "s-agy-steps", "update": {
+                "sessionUpdate": "tool_call", "toolCallId": "parent-call-1", "name": "nexus_bus_send", "status": "completed"}})
+            up_a("session/update", {"sessionId": "s-agy-steps", "update": {
+                "sessionUpdate": "agent_message_chunk",
+                "content": {"type": "text", "text": "Waiting on a child stays blue."}}})
+            up_a("session/update", {"sessionId": "s-agy-steps", "update": {"sessionUpdate": "agent_thought_chunk"}})
+            agy_text = [(e["kind"], e.get("delta")) for e in emitted if e["kind"] in ("text", "text-end")]
+            self.assertEqual(agy_text, [
+                ("text", "Keep going on the "),
+                ("text", "read."),
+                ("text-end", None),
+                ("text", "Waiting on a child stays blue."),
+                ("text-end", None),
+            ])
+
+            # Step 2 split-chunk quota notice after step 1 text-end raises usage-limit without leaking partial text.
+            emitted.clear()
+            with self.assertRaises(backends.Failure) as ctx:
+                up_a("session/update", {"sessionId": "s-agy-steps", "update": {
+                    "sessionUpdate": "agent_message_chunk",
+                    "content": {"type": "text", "text": "⚠ Individual quota "}}})
+                up_a("session/update", {"sessionId": "s-agy-steps", "update": {
+                    "sessionUpdate": "agent_message_chunk",
+                    "content": {"type": "text", "text": "reached. Please upgrade your subscription to increase your limits. Resets in 15m."}}})
+                up_a.release()
+            self.assertEqual(ctx.exception.code, "usage-limit")
+            self.assertEqual([e for e in emitted if e["kind"] == "text"], [])
+
+
+class StopCrossingTheEnd(unittest.IsolatedAsyncioTestCase):
+    """A stop that crosses a turn's end is ignored (docs/driver-protocol.md rule 7): once the turn's outcome is decided
+    its wrap-up (the failure handler, then the finally's reap and resources) runs whole, and the driver keeps going.
+    No harness is started: the turn fails at once (no sign-in), and each window is held open by an event."""
+
+    async def run_window(self, window, interrupt):
+        entered, gate, closed = asyncio.Event(), asyncio.Event(), []
+
+        async def held():
+            entered.set()
+            await gate.wait()
+
+        async def refusal_cut(harness, exc, rpc, home):
+            if window == "failure":
+                await held()
+            return None
+
+        class Stack(contextlib.AsyncExitStack):
+            async def aclose(self):
+                if window == "finally":
+                    await held()
+                await super().aclose()
+                closed.append(True)
+
+        reader = asyncio.StreamReader()
+        with tempfile.TemporaryDirectory() as home:
+            args = SimpleNamespace(harness="grok", account="test", account_home=Path(home), cwd=home, resume=None,
+                                   limit=None, project_root=None, keep_out=[], instructions="")
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out), patch.object(driver, "enrolled", lambda *a: None), \
+                    patch.object(driver, "home_for", lambda *a: Path(home)), \
+                    patch.object(driver.reach, "refusal_cut", refusal_cut), \
+                    patch.object(driver, "AsyncExitStack", Stack):
+                serving = asyncio.ensure_future(driver.serve(args, reader))
+                reader.feed_data(b'{"kind":"send","turn":1,"prompt":"hi"}\n')
+                for _ in range(200):
+                    if entered.is_set():
+                        break
+                    await asyncio.sleep(0)
+                self.assertTrue(entered.is_set(), f"the turn never reached its {window} window")
+                if interrupt == "stop":
+                    reader.feed_data(b'{"kind":"stop","turn":1}\n')
+                else:
+                    reader.feed_eof()
+                for _ in range(20):
+                    await asyncio.sleep(0)
+                gate.set()
+                for _ in range(20):
+                    await asyncio.sleep(0)
+                if interrupt == "stop":
+                    reader.feed_eof()
+                code = await serving
+        return code, closed, [json.loads(line) for line in out.getvalue().splitlines()]
+
+    async def test_a_stop_in_the_failure_handler_is_ignored(self):
+        code, closed, lines = await self.run_window("failure", "stop")
+        self.assertEqual(code, 1)   # the turn's no-credential ends the driver, as it does with no stop: no traceback
+        self.assertEqual(closed, [True])
+        kinds = [(line["kind"], line.get("code") or line.get("outcome")) for line in lines
+                 if line["kind"] in ("error", "done")]
+        self.assertEqual(kinds, [("error", "no-credential"), ("done", "error")])
+
+    async def test_a_stop_in_the_wrap_up_is_ignored(self):
+        code, closed, lines = await self.run_window("finally", "stop")
+        self.assertEqual(code, 1)
+        self.assertEqual(closed, [True])
+        self.assertEqual([line.get("outcome") for line in lines if line["kind"] == "done"], ["error"])
+
+    async def test_the_driver_ending_in_the_wrap_up_lets_it_finish(self):
+        code, closed, _ = await self.run_window("finally", "eof")
+        self.assertEqual(code, 0)
+        self.assertEqual(closed, [True])
+
+
+class TurnKeepsItsMethods(unittest.TestCase):
+    """A Grok driver's second turn: args.grok_batch holds the runner the first turn made, and Turn copies args, so the
+    copy must not shadow Turn.grok_batch (2026-12-15: every second turn ended "'GrokBatchRunner' object is not
+    callable", reported as an invalid or late RPC response, and the driver was restarted)."""
+
+    def test_second_turn_still_calls_grok_batch(self):
+        args = SimpleNamespace(harness="grok", model="", effort="", cwd=".", bus_status=False, native_bus=False,
+                               bus_sender=None)
+        first = driver.Turn(args, "one", 1)
+        runner = first.grok_batch()
+        self.assertIs(args.grok_batch, runner)
+        second = driver.Turn(args, "two", 2)
+        self.assertTrue(callable(second.grok_batch))
+        self.assertIs(second.grok_batch(), runner)
+        self.assertEqual(second.harness, "grok")
+
+
+
+class DriverFailureSaid(unittest.IsolatedAsyncioTestCase):
+    """A turn the driver's own code fails is said as what it is: the exception's type and message and where it was
+    raised, never "The harness failed to start or returned an invalid or late RPC response" (2026-12-14: "'GrokBatchRunner'
+    object is not callable", from the driver, was told as the harness's). The driver goes on to its next turn. No harness
+    is started: the turn's start raises in-process."""
+
+    async def turns(self, raised, count=2):
+        reader = asyncio.StreamReader()
+        with tempfile.TemporaryDirectory() as home:
+            args = SimpleNamespace(harness="grok", account="test", account_home=Path(home), cwd=home, resume=None,
+                                   limit=None, project_root=None, keep_out=[], instructions="")
+
+            def enrolled(*a):
+                raise raised
+
+            out, err = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), \
+                    patch.object(driver, "enrolled", enrolled), patch.object(driver, "home_for", lambda *a: Path(home)):
+                serving = asyncio.ensure_future(driver.serve(args, reader))
+                for n in range(1, count + 1):
+                    reader.feed_data(json.dumps({"kind": "send", "turn": n, "prompt": "hi"}).encode() + b"\n")
+                    for _ in range(200):
+                        if out.getvalue().count('"kind": "done"') + out.getvalue().count('"kind":"done"') >= n:
+                            break
+                        await asyncio.sleep(0)
+                reader.feed_eof()
+                code = await serving
+        lines = [json.loads(line) for line in out.getvalue().splitlines()]
+        return code, [line for line in lines if line["kind"] in ("error", "done")], err.getvalue()
+
+    async def test_a_driver_bug_is_said_as_its_exception_and_the_driver_goes_on(self):
+        for raised in (TypeError("'GrokBatchRunner' object is not callable"), KeyError("agentCapabilities"),
+                       RuntimeError("an error of the driver's own")):
+            with self.subTest(type(raised).__name__):
+                code, lines, err = await self.turns(raised)
+                self.assertEqual(code, 0)
+                self.assertEqual([(line["kind"], line.get("turn")) for line in lines],
+                                 [("error", 1), ("done", 1), ("error", 2), ("done", 2)])
+                cause = lines[0]["cause"]
+                self.assertTrue(cause.startswith(f"The driver failed the turn: {type(raised).__name__}: "), cause)
+                self.assertIn(str(raised).strip("'"), cause)
+                self.assertRegex(cause, r"\(at driver\.py:\d+ in run\)$")
+                self.assertNotIn("invalid or late", cause)
+                self.assertNotIn("nexus_rpc/", cause)
+                self.assertEqual(lines[0]["code"], "harness")
+                self.assertIn(cause, err)
+
+    async def test_a_harness_late_or_not_started_is_said_as_before(self):
+        for raised in (TimeoutError("late"), PermissionError(13, "Permission denied", "/opt/grok")):
+            with self.subTest(type(raised).__name__):
+                _, lines, _ = await self.turns(raised, count=1)
+                self.assertEqual(lines[0]["cause"],
+                                 "The harness failed to start or returned an invalid or late RPC response.")
+
+
+class TurnTakesOnlyItsArgs(unittest.TestCase):
+    """A turn copies the names driver.TURN_ARGS lists from args, and nothing else: args also keeps objects that outlive
+    a turn, and a copy of all of it shadowed a turn's own (TurnKeepsItsMethods)."""
+
+    # Every name args carries that a turn does not copy, and why.
+    TURN_OWN = {
+        "grok_batch": "Turn's method; args keeps the runner it makes, read as self.args.grok_batch",
+        "meter": "Turn.__init__ sets its own from args.meter (made there when args has none)",
+        "names": "Turn.__init__ sets its own from args.names",
+    }
+    ARGS_ONLY = {
+        "check": "a --check run serves no turn", "check_provider": "a --check run serves no turn",
+        "startup_context_fd": "read once by main", "primary_context_fd": "read once by main",
+        "host_ended": "the process's, read through turn.args", "reset_asked": "the process's, through self.args",
+        "grok_batch_resume": "the process's, through self.args", "job_sweeper": "the process's, through self.args",
+        "sweep_broker": "the process's, through self.args", "sweep_ledger": "the process's, through self.args",
+    }
+    # Names a turn sets on itself after copying them, on purpose (renew, Turn.run, the backends).
+    REFINED = {"cwd", "effort", "instructions", "max_subagents", "model"}
+
+    @staticmethod
+    def sources():
+        package = Path(driver.__file__).parent
+        return {path.name: ast.parse(path.read_text(encoding="utf-8")) for path in sorted(package.glob("*.py"))}
+
+    @staticmethod
+    def is_args(node):
+        text = ast.unparse(node)
+        return text == "args" or text.endswith(".args")
+
+    def args_names(self):
+        """Every name args can carry: main's parser's dests, and every args.<name> = / setattr(args, ...) in the
+        package, the names a for loop hands setattr included."""
+        names = set()
+        for file, tree in self.sources().items():
+            # The names a setattr(args, <loop variable>, ...) takes: the literal tuple its for loop walks.
+            looped = {}
+            for loop in ast.walk(tree):
+                if isinstance(loop, ast.For) and isinstance(loop.iter, (ast.Tuple, ast.List)):
+                    first = loop.target.elts[0] if isinstance(loop.target, ast.Tuple) else loop.target
+                    items = [e.elts[0] if isinstance(e, ast.Tuple) and e.elts else e for e in loop.iter.elts]
+                    for inner in (n for statement in loop.body for n in ast.walk(statement)):
+                        looped[id(inner)] = (first, items)
+            for node in ast.walk(tree):
+                targets = (node.targets if isinstance(node, ast.Assign) else
+                           [node.target] if isinstance(node, (ast.AugAssign, ast.AnnAssign)) else [])
+                for target in targets:
+                    for part in ast.walk(target):
+                        if isinstance(part, ast.Attribute) and self.is_args(part.value):
+                            names.add(part.attr)
+                if not isinstance(node, ast.Call):
+                    continue
+                func = ast.unparse(node.func)
+                if func == "setattr" and self.is_args(node.args[0]):
+                    name = node.args[1]
+                    if isinstance(name, ast.Constant):
+                        names.add(name.value)
+                    else:
+                        variable, items = looped[id(node)]
+                        self.assertEqual(ast.unparse(variable), ast.unparse(name))
+                        names.update(item.value for item in items)
+                elif func.endswith("add_argument") and file == "driver.py":
+                    flag = [a.value for a in node.args if a.value.startswith("--")] or [node.args[0].value]
+                    names.add(flag[0].lstrip("-").replace("-", "_"))
+        return names
+
+    def test_every_name_args_carries_is_copied_or_kept_off(self):
+        names = self.args_names()
+        self.assertIn("harness", names)
+        self.assertIn("grok_batch", names)
+        self.assertIn("toolkit", names)   # a setattr loop's
+        kept = set(self.TURN_OWN) | set(self.ARGS_ONLY)
+        self.assertFalse(driver.TURN_ARGS & kept)
+        # A new name on args is listed in driver.TURN_ARGS when a turn reads it, or here with why it is not.
+        self.assertEqual(names - driver.TURN_ARGS - kept, set())
+        self.assertEqual(driver.TURN_ARGS - names, set())
+
+    def test_names_kept_on_args_are_never_read_through_a_turn(self):
+        """A turn read as turn.<name>, self.<name> in Turn, x.turn.<name>, getattr(<a turn>, "<name>") or the
+        get("<name>") of backends.served_methods."""
+        def a_turn(node, in_turn):
+            text = ast.unparse(node)
+            return text in ("turn", "_turn") or text.endswith((".turn", "._turn")) or (in_turn and text == "self")
+        reads = []
+        for file, tree in self.sources().items():
+            turn_class = next((c for c in tree.body if isinstance(c, ast.ClassDef) and c.name == "Turn"), None)
+            inside = {id(n) for n in ast.walk(turn_class)} if turn_class else set()
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Attribute) and a_turn(node.value, id(node) in inside):
+                    name = node.attr
+                elif (isinstance(node, ast.Call) and len(node.args) >= 2 and isinstance(node.args[1], ast.Constant)
+                      and ast.unparse(node.func) in ("getattr", "hasattr") and a_turn(node.args[0], id(node) in inside)):
+                    name = node.args[1].value
+                elif (isinstance(node, ast.Call) and ast.unparse(node.func) == "get" and len(node.args) == 1
+                      and isinstance(node.args[0], ast.Constant)):
+                    name = node.args[0].value
+                else:
+                    continue
+                if name in self.ARGS_ONLY:
+                    reads.append(f"{file}:{node.lineno} {name}")
+        self.assertEqual(reads, [])
+
+    def test_no_listed_name_is_one_of_turns_own(self):
+        bare = driver.Turn(SimpleNamespace(), "p", 1)
+        for name in driver.TURN_ARGS:
+            self.assertFalse(hasattr(driver.Turn, name), name)   # a method, property or class attribute
+            self.assertNotIn(name, vars(bare), name)              # one Turn.__init__ sets
+        # Nor one a turn sets on itself later (Turn's methods, turn.<name> = in the package), but the ones it refines.
+        later = set()
+        for tree in self.sources().values():
+            turn_class = next((c for c in tree.body if isinstance(c, ast.ClassDef) and c.name == "Turn"), None)
+            inside = {id(n) for n in ast.walk(turn_class)} if turn_class else set()
+            for node in ast.walk(tree):
+                targets = (node.targets if isinstance(node, ast.Assign) else
+                           [node.target] if isinstance(node, (ast.AugAssign, ast.AnnAssign)) else [])
+                for target in targets:
+                    for part in ast.walk(target):
+                        owner = ast.unparse(part.value) if isinstance(part, ast.Attribute) else None
+                        if owner == "turn" or (owner == "self" and id(part) in inside):
+                            later.add(part.attr)
+        self.assertEqual((driver.TURN_ARGS & later) - self.REFINED, set())
+        self.assertIn("mcp_spec", later)
+
+    def test_only_the_listed_names_land_on_a_turn(self):
+        listed = {name: object() for name in driver.TURN_ARGS}
+        unlisted = {"grok_batch": object(), "job_sweeper": object(), "host_ended": "exited", "reset_asked": True,
+                    "mcp_spec": "x", "project_socket": "x", "room": "x", "dial_fd": 9, "anything_new": 1,
+                    "check": True}
+        args = SimpleNamespace(**listed, **unlisted)
+        turn = driver.Turn(args, "p", 1)
+        for name, value in listed.items():
+            self.assertIs(getattr(turn, name), value, name)
+        for name in unlisted:
+            self.assertFalse(name in vars(turn), name)
+        self.assertTrue(callable(turn.grok_batch))
+        self.assertIs(turn.args, args)
+        # A name args lacks is not made on the turn: it reads as its getattr default, as before.
+        self.assertNotIn("toolkit", vars(driver.Turn(SimpleNamespace(harness="grok"), "p", 1)))
 
 
 if __name__ == "__main__":

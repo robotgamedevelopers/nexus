@@ -65,38 +65,58 @@ def _transcript_style(config):
 _COMMAND_HELP = [
     (["/clear"], "/clear", "Clear conversation"),
     (["/compact"], "/compact", "Compact conversation"),
+    # Every session of this AI made one (Glenn, 2026-12-08: "just want to merge them all"; docs/merge.md).
+    (["/merge"], "/merge", "Merge sessions"),
     (["/goal <text>"], "/goal", "Set goal"),   # Glenn, 2026-12-02: "Remove (repeated every 5m)"
     (["/goal"], "/goal", "Show goal"),
     (["/goal clear"], "/goal", "Clear goal"),
+    # One row: /name alone, which shows the name, and /name clear work when typed and are in docs/policy.md's command
+    # table (two rows left the Conversation column more than two rows taller than the others: help_overlay_unit
+    # popupOverADimmedWindow).
+    (["/name <words>"], "/name", "Name session"),
     (["/stop"], "/stop", "Stop AI"),
+    # Command-L typed (Glenn, 2026-12-05: "/load is a nexus feature", "cmd-L and /load are the same!").
+    (["/load"], "/load", "Load session"),
+    # Command-N and Command-T typed (Glenn, 2026-12-08: "can you please add /new and /terminal as commands in any AI
+    # prompt, they simply create a new session in the current AI tab and a terminal tab respectively. /new can take the
+    # name as an argument (optionally)."). The name is optional; /new alone makes a session as Command-N does.
+    (["/new <name>"], "/new", "New session"),
+    (["/terminal"], "/terminal", "New terminal"),
     # The effort is optional (/model fable works); shown because it is the common path (Glenn, 2026-12-02: "make sure
     # to document /model <model> <effort>", "since that will be common path", "for example: /model fable high").
     (["/model <model> <effort>"], "/model", "Switch model"),
     (["/effort <level>"], "/effort", "Set effort"),
-    (["/select <email>"], "/select", "Select account"),
+    # Glenn, 2026-12-04: "change \"/switch\" to \"/account\" which is a much better name" (the account command, then
+    # /select), and "Make sure the help is updated.". The row is verb and object (AGENTS.md "Fixed text is short"); the
+    # docs say the AI is told to go on after the switch (docs/accounts.md "After a switch the AI goes on by itself").
+    (["/account <email>"], "/account", "Switch account"),
     (["/logout"], "/logout", "Log out"),
+    (["/update"], "/update", "Update all harnesses"),
     (["/usage"], "/usage", "Show usage"),
+    (["/agents"], "/agents", "Show agents"),
     (["/info"], "/info", "Show info"),
     (["/help"], "/help", "Show help"),
     (["/quiet"], "/quiet", "Mute sounds"),
     (["/loud"], "/loud", "Unmute sounds"),
     (["/restart"], "/restart", "Restart window"),
     (["/close"], "/close", "Close session"),
+    (["/close all"], "/close", "Close all sessions"),
     (["/quit"], "/quit", "Quit window"),
 ]
 
 # The commands the sheet leaves out: they work when typed, but the sheet lists what a person uses, and configuring nexus
 # is done by talking with your AI (Glenn, 2026-12-02: "I want to make the way we configure nexus to be TALKING WITH
 # YOUR AI", "using nexus via slash and hotkeys is great", "but we don't configure it that way, TALKING WITH YOUR AI is
-# the UI"; "Secrets are handled by talking with you. That's configuration." "Same with fleet."). /account manages an
-# AI's accounts, and /secrets opens the vault (a secret is still entered only in the vault's own field, never in
-# the chat): both configuration.
-_UNLISTED_COMMANDS = ["/account", "/secrets"]
+# the UI"; "Secrets are handled by talking with you. That's configuration." "Same with fleet."). /secrets opens the
+# vault (a secret is still entered only in the vault's own field, never in the chat): configuration.
+_UNLISTED_COMMANDS = ["/secrets"]
 
 # Commands taken out, and the one line a person who types one is told instead (never sent to the AI). Glenn,
-# 2026-12-02: "Standardize on /select <account>", "remove switch", "Use /select <email>"; of /login and /select, "Maybe
-# there is no need to have two separate commands. They both need to the same thing exactly".
-_REMOVED_COMMANDS = {"/switch": "Use /select <email>.", "/login": "Use /select <email>."}
+# 2026-12-02: "Standardize on /select <account>", "remove switch"; of /login and /select, "Maybe there is no need to
+# have two separate commands. They both need to the same thing exactly"; 2026-12-04, the one account command renamed:
+# "change \"/switch\" to \"/account\" which is a much better name".
+_REMOVED_COMMANDS = {"/select": "Use /account <email>.", "/switch": "Use /account <email>.",
+                     "/login": "Use /account <email>."}
 
 # Forms the sheet leaves out because what they show is already on the screen (Glenn, 2026-12-02: "show goal is not
 # needed.... it's on the screen dummy."). Typed, they still work.
@@ -134,6 +154,10 @@ _COMMAND_PROBLEMS = {
     "/quiet": "/quiet takes nothing after it: /quiet mutes sounds and /loud turns them back on.",
     "/loud": "/loud takes nothing after it: it turns sounds back on.",
     "/quit": "/quit takes nothing after it: type /quit alone to quit this window.",
+    "/load": "/load takes nothing after it: it opens this AI's archived sessions, as Command-L does.",
+    "/terminal": "/terminal takes nothing after it: it opens a terminal tab, as Command-T does.",
+    "/merge": "/merge takes nothing after it: it merges every session of this AI into one.",
+    "/close": "/close takes nothing after it but all: /close all closes every session of this AI.",
     "/logout": "/logout takes nothing after it: it signs out of this conversation's account.",
     "/secrets": "Use /secrets, /secrets NAME or /secrets set NAME.",
 }
@@ -142,7 +166,7 @@ def _command_problem(words):
     name = words[0]
     if name in _COMMAND_PROBLEMS:
         return _COMMAND_PROBLEMS[name]
-    if name in ["/account", "/select"]:
+    if name == "/account":
         # Their keys bind whenever the prompt is open and no picker is (handle, "window"): a picker is up.
         return "Close the open picker first, then press Enter on " + name + "."
     usage = _command_usage(name)
@@ -168,10 +192,11 @@ _COMMANDS = {
     # Where the person stands.
     "/help": ("window", False),
     "/info": ("server", False),
+    "/update": ("server", False),
     "/usage": ("server", False),
-    # The way out: another account (signed in, or signed in to first: /select), a sign-out.
+    "/agents": ("server", False),
+    # The way out: another account (signed in, or signed in to first: /account), a sign-out.
     "/account": ("window", False),
-    "/select": ("window", False),
     "/logout": ("window", False),
     # The conversation's own settings. /model and /effort alone open the window's picker, whose choice the server sets.
     # /goal <text> stores the goal (a setting), and its text then goes as the person's own prompt, as any prompt does.
@@ -180,13 +205,24 @@ _COMMANDS = {
     "/model": ("server", False),
     "/effort": ("server", False),
     "/goal": ("server", False),
+    # /name <words> names the session in its AI's list; /name clear clears the name; /name alone answers with the name
+    # (the server keeps it: SessionInfo name).
+    "/name": ("server", False),
     "/compact": ("server", False),
+    # /merge: the window shows the merged session once the server makes it, and the server does the rest (docs/merge.md).
+    "/merge": ("window", False),
     "/clear": ("server", False),
     "/quiet": ("window", False),
     "/loud": ("window", False),
     "/secrets": ("window", False),
     # Control of the session and the window.
     "/stop": ("window", False),
+    # /load opens the Load modal of the AI's archived sessions, as Command-L does (the same window command).
+    "/load": ("window", False),
+    # /new [name] makes a new session of the tab's AI, as Command-N does, and names it as /name does; /terminal opens a
+    # terminal tab, as Command-T does (the same window commands).
+    "/new": ("window", False),
+    "/terminal": ("window", False),
     "/close": ("window", False),
     "/restart": ("window", False),
     "/quit": ("window", False),
@@ -194,6 +230,40 @@ _COMMANDS = {
 
 # The commands that run in every state and never go to the AI as a prompt: every one that needs no model.
 _NEXUS_COMMANDS = [name for name, (answered, needs_model) in _COMMANDS.items() if not needs_model]
+
+# Whether a prompt's text is a Nexus command (/help, or a name of prompt_commands, stock _NEXUS_COMMANDS): such a command
+# runs directly, in every state, and is never held, queued behind a bubble or sent to the AI as a prompt (AGENTS.md "Slash
+# commands run directly"). Any other text, a line starting with "/" that is no command among it, is a prompt, and keeps
+# every row of the LOCKED table (AGENTS.md "Prompts and sending"; "a `/` line nexus does not know goes to the AI as any
+# prompt").
+def _nexus_command(text, config):
+    words = text.split()
+    return bool(words) and (words[0] == "/help" or words[0] in config.get("prompt_commands", _NEXUS_COMMANDS))
+
+# The three keys that send from the prompt, as prompt_key gets them (view.cpp submitPromptKey): Enter, Command-Enter
+# (the full send) and Command-Shift-Enter (the force full send).
+_PROMPT_SEND_KEYS = ["Enter", "Command+Enter", "Command+Shift+Enter"]
+
+# The same three as the window's chords, for the bindings a typed command makes (/account, /model and /effort alone).
+def _send_chords(config):
+    keys = config.get("ui_keys", {})
+    return [keys.get("submit", "Enter"), keys.get("queue", "Command+Enter"), keys.get("force_send", "Command+Shift+Enter")]
+
+# Whether a prompt's text is a slash command the window or the server runs itself, never a prompt for the AI: a Nexus
+# command (_nexus_command), a window command (_COMMANDS "window") or one taken out (_REMOVED_COMMANDS). A slash command
+# is local, so each of the three send keys runs it as Enter does (Glenn, 2026-12-08: "if I go just "/info" and then try
+# to full send cmd-shift-enter, it wont send. please make sure any slash command can do enter, cmd-enter,
+# cmd-shift-enter."): there is no queue to send or AI to interrupt for a command. prompt_key decides this once, at its
+# top, so a command added later gets all three keys with nothing more. A "/" line that is no command is a prompt, and
+# keeps every row of the LOCKED table (AGENTS.md "Prompts and sending").
+def _slash_command(text, config):
+    words = text.split()
+    if not words:
+        return False
+    if _nexus_command(text, config) or words[0] in _REMOVED_COMMANDS:
+        return True
+    answered, needs_model = _COMMANDS.get(words[0], ("", True))
+    return answered == "window" or not needs_model
 
 # The keys that open the model and effort pickers on an AI's prompt; a repeat of a picker's own key steps to its next
 # choice. A fork changes or empties them with model_effort_keys in its config.
@@ -211,11 +281,10 @@ _HIDE_MODE_KEYS = ["Command+H"]
 # config; bound, it is on dashboard tabs only, and /help lists it.
 _RELOAD_DASHBOARD_KEYS = []
 
-# What /close says before it closes anything, and the draft it leaves to confirm with. A fork rewords them with
-# close_session in its config.
+# The draft that closes the session the tab shows with a final close (close_session), as /close did before it closed at
+# once (2026-12-08). A fork rewords it with close_session in its config.
 _CLOSE_SESSION = {
     "confirm": "/close confirm",
-    "ask": "Press Enter to close this session. Its place under the session limit is freed, the server keeps its transcript and never reuses its id, and a new session with this AI starts. Clear the prompt to keep it open.",
 }
 
 def _close_words(config):
@@ -223,20 +292,116 @@ def _close_words(config):
     words.update(config.get("close_session", {}))
     return words
 
+# Two shapes that meet are one shape (Glenn, 2026-12-05: "Maybe you could make the menus for sessions a unified bubble?
+# eg. "Rowan" and then one nice bubble, all inner and outer edges rounded as the two join." and "I think this is our
+# design language. No square edges."). A menu that drops from a tab (the session menu, and on a touch screen the
+# account menu) is drawn with the tab's highlight as one filled shape in the menu's fill: the gap between them bridged,
+# every outer corner rounded (the tab's at tab_style selected_radius, the menu's at account_menu radius), and every inner
+# corner where the tab's edge meets the menu's a concave fillet of join_radius points, which shrinks with the step
+# between the edges when the step is narrower (src/joined_shape.h, the one builder: view.cpp joinedPanel). join False
+# draws the menu as its own box under the tab again. A fork changes either in account_menu in its config.
+_JOIN_DEFAULTS = {
+    "join": True,
+    "join_radius": 10,
+}
+
+def _account_menu(config):
+    menu = dict(_JOIN_DEFAULTS)
+    menu.update(config.get("account_menu", {}))
+    return menu
+
+# The window's modals, as data (Glenn, 2026-12-04: "There should be standardized code that can just be called by
+# starlark to create these type of model dialogs", "All modals should be one thing, with configuration passed in from
+# starlark", "There should be no duplication across different models."). The window draws every one with the same code
+# (src/view.cpp modalCard): a rounded card centred on the whole window over the dimmed window, the pulsing orange
+# outline, and the question (Glenn, 2026-12-04: "no rounded yes/no buttons", "just the question.", "enter/esc are
+# implicit.", "we are MINIMAL here"): Enter answers it, on its press, and Escape (or a press outside the card) backs out.
+# A modal has no buttons and nothing on its card confirms (Glenn, 2026-12-05: "There is not any YES or NO buttons.").
+# A declaration says only what differs from _MODAL_DEFAULTS: its title, its lines ({name} fields the window fills: {ai},
+# {account}, {session}), the action Enter runs (one the window knows: window_app.h kModalActions), and own_cue
+# when that action plays its own cue (a session closed plays the close cue, never the accept cue as well). Every modal
+# plays the same cancel cue (sounds.cancel); Enter plays accept_cue, "confirm" (sounds.confirm) unless the declaration says
+# "select", the generic selection sound (sounds.select, the tab's "bloop"). A fork rewords or adds one with `modals` in
+# its config, by id, over these.
+_MODAL_DEFAULTS = {
+    "lines": [],
+    "fields": [],
+    "own_cue": False,
+    "cancel_cue": True,
+    "open_cue": False,
+    "accept_cue": "confirm",
+    # The title is centred across the card (Glenn, 2026-12-04: "CENTER THE TITLE HORIZONTALLY"); "left" is the other.
+    "title_align": "center",
+    # The title in the message card's large type; "body" is the other.
+    "title_size": "large",
+}
+
+def _modals(config):
+    text = config.get("ui_text", {})
+    sign_out = text.get("sign_out_title", "Log out")
+    declared = {
+        # Command-W on an AI's tab: "Archive <session name>?" and nothing else, the name the session menu shows ({session};
+        # its fresh-session word, ui_text session_unnamed, when it has none). Enter archives, Escape cancels; there are
+        # no buttons (Glenn, 2026-12-05: "there is no \"yes\". The archive is just a simple modal with nothing in it
+        # except \"Archive <session name>?\" and enter archives, esc cancels. Got it? There is not any YES or NO
+        # buttons.").
+        # It shows with a cue of its own, the close cue's higher note (open_cue; Glenn, 2026-12-04: "or possibly, play the
+        # sound when it shows?", "the higher pitched on", "then the exit sound makes sense"), so backing out has
+        # something to answer.
+        # Enter plays the generic selection sound alone, the tab's "bloop", never the close
+        # cue on top (Glenn, 2026-12-05: "can you please make sure when I go \"enter\" in archive session, it just plays
+        # the same \"bloop\" as tab selection? This is our generic \"selection\" sound see.").
+        "archive_session": {"title": "Archive {session}?", "action": "archive_session", "accept_cue": "select", "open_cue": True},
+        # Command-W on the AI's last session, when it is dirty: "Clear <session name>?", and Enter does what /clear does
+        # (Glenn, 2026-12-08: of /close on the last session, "/close becomes /clear", then "Same for if I do cmd-w" and
+        # "(but cmd-w always has the confirm, if the session is dirty)"). Clean, it clears with no question.
+        "clear_session": {"title": "Clear {session}?", "action": "clear_session", "accept_cue": "select", "open_cue": True},
+        # /logout: which account, in the question alone.
+        "logout": {"title": sign_out + " of {account}?", "action": "logout"},
+        # The window's own dialogs, drawn by the same modal (no title bar, no close box, no buttons: Glenn, 2026-12-05,
+        # of the toolkit dialogs they were: "They do not match the style of nexus."); only the window opens them.
+        # The server dialog (iOS, where nothing names the server): what to type, and the field for it, an example in
+        # it while it is empty; the reason the last Enter was not taken goes under it. Enter keeps a good address.
+        "server": {
+            "title": text.get("server_description", "Your login and the server's name, as user@host."),
+            "fields": [{"kind": "address", "placeholder": text.get("server_placeholder", "you@your-mac.your-tailnet.ts.net")}],
+            "action": "server",
+            # A sentence saying what to type, in the body type, so it stays two lines on an iPhone.
+            "title_size": "body",
+        },
+        # The secret dialog (docs/secrets.md): one line saying what to paste ({ask}) and the masked field; Enter or a paste
+        # gives it (Glenn, 2026-12-03: "It could be just a simple wide rounded box with one text and a big entry dialog.").
+        "secret": {"title": "{ask}", "fields": [{"kind": "secret"}], "action": "secret"},
+        # The vault's pages: which entry ({account}: {what}) and a word about it ({why}: "No secrets yet.", why it could
+        # not be read; a line that comes out empty is not drawn). Its list of names is the selection dialog under this
+        # title; a stored entry is vault_entry, its value masked and shown only while a press holds it.
+        "vault": {"title": "{account}: {what}", "lines": ["{why}"], "action": "vault"},
+        "vault_entry": {"title": "{account}: {what}", "fields": [{"kind": "held"}], "action": "vault"},
+    }
+    for name, change in config.get("modals", {}).items():
+        merged = dict(declared.get(name, {}))
+        merged.update(change)
+        declared[name] = merged
+    modals = {}
+    for name, declaration in declared.items():
+        modal = dict(_MODAL_DEFAULTS)
+        modal.update(declaration)
+        modals[name] = modal
+    return modals
+
 # /help: a full-window sheet over the whole page (Glenn, 2026-12-01: "I suggest a full screen popup over the whole page,
 # with cancel on ESC to leave it. And separate out a nice display of the slash commands and the keyboard commands,
 # grouped nicely by function if possible."). The policy answers the help event with the sheet, as data: its words, its
 # two sections, each section's groups in order, each group's rows, and the look and layout numbers the window draws
 # it with. Every row comes from the live tables and bindings below (_COMMAND_HELP and _COMMANDS, the config's key
 # maps), so a key rebound in config shows rebound. Which group a row goes in is help.groups, by the row's id: a
-# person changes a group, its title or its order with one setting (`Nexus ui set help.groups ...`), live, with no
+# person changes a group, its title or its order with one setting (`nexus_ui` set `help.groups`), live, with no
 # rebuild. A row no group names still shows, in a last group of its section (help.more_title), and the sheet lists it
 # under "ungrouped", which the shipped sheet keeps empty (tests/policy/help_sheet.cpp).
 
-# The keys that open and close the sheet from any tab: Command-?. macOS reports Command-Shift-/ as "?" with Shift held
-# (Prax's AppKit input keeps Shift in the key), so both spellings bind; the sheet shows the first. A fork changes or
-# empties them with help_keys in its config.
-_HELP_KEYS = ["Command+Shift+?", "Command+Shift+/"]
+# No key opens the sheet: /help does (Glenn, 2026-12-05: "I don't believe the help hotkey works. or at least, I can't
+# get it to work. I don't think we need a hotkey for help anyway so please remove it."). Command-? and the help_keys
+# setting are gone; the window event binds no "help" command (tests/policy/window_commands.cpp: no shortcut binds help).
 
 # How a chord reads in the sheet, part by part, as a Mac keyboard prints it (Glenn, 2026-12-02: "When you are on a mac,
 # you should show keys as on a mac.", "or on mac, shift-return :)", "again cmd-delete", "i have to whatever that key is
@@ -267,8 +432,8 @@ _HELP_KEY_NAMES_PC = {
     "Backquote": "`", "-": "−",
 }
 
-# On a PC keyboard a chord with Shift names the key pressed, not the symbol Shift makes of it: Command-? is
-# "Alt+Shift+/" (Linux reports the key's first level, "/"; Windows the shifted "?"; help_keys binds both).
+# On a PC keyboard a chord with Shift names the key pressed, not the symbol Shift makes of it: Command-Shift-? reads
+# "Alt+Shift+/" (Linux reports the key's first level, "/"; Windows the shifted "?").
 _HELP_PC_SHIFTED = {"?": "/", "+": "="}
 
 def _pc_keys(platform):
@@ -307,23 +472,29 @@ _HELP_SECTIONS = [
 # "So maybe \"Prompt\" and \"AI\" is better.", "the essentials of keys are... how to work with prompts and quote and
 # send your shit"). In this order they fall into three columns of nearly one height: Essentials, AI and Sound; Prompt
 # and Tabs; Conversation and Model and account. The rows a fork may list back (help.unlisted) keep a place in the group
-# they belong to.
+# they belong to. With the help key gone (2026-12-05), Essentials' "show help" is /help's row, which keeps the owner's
+# "hotkey and ESC and show help" and the three columns' balance (help_overlay_unit popupOverADimmedWindow).
+# quote_click sits with hide_mode (Glenn, 2026-12-02: double-click and Command-H are the output window).
+# The Reopen terminal row left the Tabs column more than two rows taller than the first otherwise.
 _HELP_GROUPS = [
-    {"title": "Essentials", "items": ["overlay", "escape", "help", "hide_app", "zoom_in", "zoom_out"]},
+    {"title": "Essentials", "items": ["overlay", "escape", "/help", "hide_app", "zoom_in", "zoom_out"]},
     {"title": "AI",
-     "items": ["model", "effort", "stop", "hide_mode", "account_switch", "account_shortcut", "account_picker_shortcut",
-               "picker", "complete", "limit_account", "limit_model", "scroll_page", "scroll_top", "scroll_bottom",
-               "find_open", "find_next", "find_previous", "find_bar_step", "find_bar_close"]},
+     "items": ["model", "effort", "/update", "stop", "prompt_history", "hide_mode", "quote_click",
+               "account_switch", "account_shortcut",
+               "account_picker_shortcut", "picker", "complete", "limit_account", "limit_model", "scroll_page",
+               "scroll_top", "scroll_bottom", "find_open", "find_next", "find_previous", "find_bar_step",
+               "find_bar_close"]},
     {"title": "Sound", "items": ["/quiet", "/loud"]},
     {"title": "Prompt",
-     "items": ["hold", "send_now", "force_send", "newline", "clear_draft", "quote_click", "select_edge", "word_move",
+     "items": ["hold", "send_now", "force_send", "newline", "clear_draft", "select_edge", "word_move",
                "word_delete", "line_move", "clipboard", "remove_attachment", "select_message", "quote_selected",
                "copy_message"]},
     {"title": "Tabs",
-     "items": ["tab_select", "tab_step", "terminal_open", "tab_close", "tab_move", "dashboard_reload", "tab_type"]},
-    {"title": "Conversation", "items": ["/clear", "/compact", "/goal", "/stop"]},
-    # /select first: "It's the first thing you should know about." (Glenn, 2026-12-02)
-    {"title": "Model and account", "items": ["/select", "/model", "/effort", "/logout", "/usage", "/info"]},
+     "items": ["tab_select", "tab_step", "session_new", "/new", "session_archive", "session_step", "terminal_open",
+               "/terminal", "tab_close", "terminal_reopen", "tab_move", "dashboard_reload", "tab_type"]},
+    {"title": "Conversation", "items": ["session_load", "/load", "/clear", "/compact", "/merge", "/goal", "/name", "/stop"]},
+    # The account command first: "It's the first thing you should know about." (Glenn, 2026-12-02, of it as /select)
+    {"title": "Model and account", "items": ["/account", "/model", "/effort", "/logout", "/usage", "/agents", "/info"]},
 ]
 
 # The sheet's look and layout (docs/ui-configuration.md, "The help sheet"). Sizes are points at the reference window,
@@ -465,8 +636,6 @@ def _help_key_rows(config, names, pc = False, platform = "macos"):
     row("stop", window_keys.get("stop", []), "Stop AI")
     row("escape", [dismiss], "Close menu or hide nexus")
     row("overlay", [hotkey.get("modifiers", "Command") + "+" + _code_key(hotkey.get("code", "Backquote"))], "Show or hide nexus")
-    help_keys = config.get("help_keys", _HELP_KEYS)
-    row("help", help_keys, "Show help", [_chord_label(help_keys[0], names, pc)] if help_keys else None)
     # Model and account.
     for chord, kind in config.get("model_effort_keys", _MODEL_EFFORT_KEYS).items():
         if kind in ["model", "effort"]:
@@ -492,11 +661,17 @@ def _help_key_rows(config, names, pc = False, platform = "macos"):
         row("tab_select", tabs, "Go to tab by number")
     step = _by_value(config.get("tab_navigation", {"Command+ArrowLeft": -1, "Command+ArrowRight": 1}))
     row("tab_step", step.get("-1", []) + step.get("1", []), "Previous or next tab")
+    row("session_new", window_keys.get("new_session", []), "New session with this AI")
+    row("session_step", window_keys.get("previous_session", []) + window_keys.get("next_session", []),
+        "Session menu: previous or next")
     row("terminal_open", window_keys.get("open_terminal", []), "Open terminal")
     # The one row that closes anything: the window's close key closes a terminal's tab, and does nothing on an AI's or
     # the sprint's (their groups are not closable, _BUILTINS). Glenn, 2026-12-02: "there is no close tab!", "only the
     # fucking terminal", "cmd-w".
     row("tab_close", window_keys.get("close_tab", []), "Close terminal")
+    row("terminal_reopen", window_keys.get("reopen_terminal", []), "Reopen terminal")
+    row("session_archive", window_keys.get("close_tab", []), "Archive session")
+    row("session_load", window_keys.get("archived_sessions", []), "Load session")
     move = _by_value(config.get("tab_reorder", {"Command+Shift+PageUp": -1, "Command+Shift+PageDown": 1}))
     row("tab_move", move.get("-1", []) + move.get("1", []), "Move tab left or right")
     row("dashboard_reload", config.get("reload_dashboard_keys", _RELOAD_DASHBOARD_KEYS), "Reload dashboard")
@@ -506,8 +681,8 @@ def _help_key_rows(config, names, pc = False, platform = "macos"):
                 row("tab_type", [plugin[key]], verb + " " + plugin.get("title", plugin["id"]))
     # Reading the conversation.
     scroll = _by_value(config.get("transcript_scroll_keys", {
-        "Command+ArrowUp": "top", "Command+ArrowDown": "bottom", "Control+ArrowUp": "top", "Control+ArrowDown": "bottom",
-        "PageUp": "page_up", "PageDown": "page_down"}))
+        "Command+Option+ArrowUp": "top", "Command+Option+ArrowDown": "bottom", "Control+ArrowUp": "top",
+        "Control+ArrowDown": "bottom", "PageUp": "page_up", "PageDown": "page_down"}))
     row("scroll_page", scroll.get("page_up", []) + scroll.get("page_down", []), "Scroll page")
     row("scroll_top", scroll.get("top", []), "Go to oldest")
     row("scroll_bottom", scroll.get("bottom", []), "Go to newest")
@@ -527,6 +702,11 @@ def _help_key_rows(config, names, pc = False, platform = "macos"):
     row("find_bar_close", bar.get("close", []), "Close find")
     # Editing the prompt: the text area's own keys, and the bindings that act on the draft.
     row("newline", ["Shift+Enter"], "New line")
+    # The prompt's history: in an empty prompt, Up recalls what was sent in this session, Down goes back (ui_flags
+    # prompt_history; Glenn, 2026-12-04: "make up/down select through a list (with repeat) of things I have typed").
+    if config.get("ui_flags", {}).get("prompt_history", True):
+        row("prompt_history", [ui_keys.get("history_previous", "ArrowUp"), ui_keys.get("history_next", "ArrowDown")],
+            "Prompt history (empty prompt)")
     row("clear_draft", config.get("clear_draft_keys", ["Command+Backspace", "Command+Delete"]), "Clear prompt, queue and attachments")
     edge = _by_value(config.get("prompt_selection_shortcuts", {"Command+Shift+ArrowLeft": "start", "Command+Shift+ArrowRight": "end"}))
     row("select_edge", edge.get("start", []) + edge.get("end", []), "Select to start or end")
@@ -554,15 +734,18 @@ def _help_key_rows(config, names, pc = False, platform = "macos"):
 # (Glenn, 2026-12-02: "move pick or close a menu? nooo", "silly.", "tab completion. no... obvious."), or because they
 # mean something only while a card is up that names its own keys ("i have no idea about the at a limit ones"). They
 # stay bound; the sheet lists what is particular to nexus ("remove all silly things please.", "standard macos feature
-# sir."). In the output only ⌘H, double-click and click-drag are listed (Glenn, 2026-12-02: "Remove the shift up/down,
-# return/esc, copy message. all dumb.", "cmd-H and double click are the only real things to do in output window mate",
-# "and click drag."); the window commands are left out ("like closing session, quit window -- these are just ESC").
-# help.unlisted replaces the list.
+# sir."). In the output only ⌘H and double-click are listed (Glenn, 2026-12-02: "Remove the shift up/down,
+# return/esc, copy message. all dumb.", "cmd-H and double click are the only real things to do in output window mate";
+# his "and click drag." was taken back the same evening: "Remove click drag from help. that's obvious."); the window
+# commands are left out ("like closing session, quit window -- these are just ESC"), but for /help, listed in Essentials
+# as the one way to open the sheet since its key went (2026-12-05).
+# help.unlisted replaces the list. The transcript's top and bottom are listed again since they moved from Command-Up/Down
+# (which open the session menu now) to Command-Option-Up/Down, a chord nobody would guess.
 _HELP_UNLISTED = [
-    "picker", "complete", "limit_account", "limit_model", "scroll_page", "scroll_top", "scroll_bottom", "find_open",
+    "picker", "complete", "limit_account", "limit_model", "scroll_page", "find_open",
     "find_next", "find_previous", "find_bar_step", "find_bar_close", "select_edge", "word_move", "word_delete",
     "line_move", "clipboard", "remove_attachment", "zoom_in", "zoom_out", "hide_app", "select_message",
-    "quote_selected", "copy_message", "/help", "/restart", "/close", "/quit",
+    "quote_selected", "copy_message", "/restart", "/close", "/quit",
 ]
 
 def _help_sheet(config, platform = "macos", version = ""):
@@ -656,15 +839,51 @@ _WINDOW_KEYS = dict([("Command+" + digit, "tab_" + str(pos + 1)) for pos, digit 
     ("Command+Shift++", "zoom_in"),
     ("Command+-", "zoom_out"),
     ("Command+T", "open_terminal"),
+    # Undo close (Glenn, 2026-12-05: "Let's learn what we can from rex and incorporate its good ideas"; Rex binds Undo
+    # Close to the same chord): the newest terminal Command-W closed comes back in its place, its shell and scrollback as
+    # they were, while terminal_undo_close_seconds have not passed (src/terminal_undo.h). Nothing was bound to it before.
+    ("Command+Shift+T", "reopen_terminal"),
+    # A new session of the AI whose tab is in front, shown in that tab (Glenn, 2026-12-04; AGENTS.md "Sessions";
+    # src/sync/tab_sessions.h newSession). Nothing was bound to it before.
+    ("Command+N", "new_session"),
+    # The session menu under the AI's tab, from the keyboard: the first press opens it with the light one step from the
+    # shown session (Down the next, Up the previous; the shown one keeps its mark), each press after moves the light up
+    # or down a row, wrapping at the ends (ui_flags session_menu_wrap_sessions, shipped true: Glenn, 2026-12-05, "let's
+    # add wrapping around, and always go +1 or -1 from the current session");
+    # Enter shows the lit session, Escape closes it with no change (src/view.cpp commandSessionMenu, routeSessionMenu;
+    # Glenn, 2026-12-04: "OK cmd-up/down should show the menu under the AI, and select it there, so i know which session
+    # i'm using", "i then press enter to select", "or esc to abort"). One step a press (not in repeating_keys). They
+    # scrolled the transcript to its top and bottom before, which moved to Command-Option-Up and Down
+    # (transcript_scroll_keys).
+    ("Command+ArrowUp", "previous_session"),
+    ("Command+ArrowDown", "next_session"),
     ("Command+W", "close_tab"),
+    # The AI's archived sessions, newest first, to load one (Glenn, 2026-12-04; AGENTS.md "Sessions"; src/view.cpp
+    # archivedDialog). Bound on an AI's tab only (_window_command has no command for it; the AI tab binds it below).
+    # Nothing was bound to it before.
+    ("Command+L", "archived_sessions"),
     ("Command+Escape", "stop"),
 ])
+
+# The window actions that still run while the session menu is open: each closes the menu, and acts as it does with the
+# menu shut, on the tab the menu was under (Left and Right move it to another AI's). Glenn, 2026-12-04: "even while I
+# have the menu open for the AI session menu, cmd-N should work". new_session makes a new session of that AI and shows
+# it; archive_session asks to archive the session lit in the menu (the archive_session modal);
+# select_tab is the tab keys, tab_navigation (Command-Left/Right) and the tab_1 to tab_10 keys (Command-1/2/3...), which
+# select their tab as always; the menu follows them to an AI's tab while Command is held (ui_flags
+# session_menu_follows_tab_step, src/view.cpp followSessionMenu), and they close it when that is off. Every other key
+# (typing, the other bindings) is the open menu's and does nothing (src/view.cpp routeSessionMenu;
+# models/SessionMenu.tla PassKey, OnlyListedLeave). A fork replaces the list with session_menu_passes in its config.
+_SESSION_MENU_PASSES = ["new_session", "archive_session", "select_tab"]
 
 def _window_command(action):
     # A window_keys action as the window's command, or None for one it does not know.
     if action.startswith("tab_") and action[4:].isdigit() and int(action[4:]) >= 1:
         return ["select_tab", int(action[4:]) - 1]
     return {"zoom_in": ["zoom", 1], "zoom_out": ["zoom", -1], "open_terminal": ["open_terminal"],
+            "reopen_terminal": ["reopen_terminal"],
+            "new_session": ["new_session"],
+            "previous_session": ["step_session", -1], "next_session": ["step_session", 1],
             "close_tab": ["close_tab"], "stop": ["stop"]}.get(action)
 
 def _shortcuts(config):
@@ -760,9 +979,14 @@ def _phone(window, state, config):
     window["tab_titles"] = window.get("tab_titles") or _titles(ui.get("tabs", []), config)
     window["voice_names"] = phone.get("voice_names", {})
     window["menu_tabs"] = _menu_tabs(ui.get("tabs", []), phone)
-    # The list's last row opens a terminal on the server (docs/terminals.md) while the window can (ui.terminals).
+    # The list's rows after the tabs: a New terminal row opens a terminal on the server (docs/terminals.md) while the
+    # window can (ui.terminals); then Hide mode, Command-H's touch form, checked while it is on (the phone has no
+    # account menu under a tab to hold it; docs/policy.md "Touch forms of the keys").
+    rows = []
     if ui.get("terminals", False):
-        window["menu_rows"] = [{"title": "New terminal", "command": "open_terminal"}]
+        rows.append({"title": "New terminal", "command": "open_terminal"})
+    rows.append({"title": "Hide mode", "command": "hide_mode"})
+    window["menu_rows"] = rows
     if menu:
         window["panels"] = ["menu"]
         return window
@@ -787,13 +1011,16 @@ def handle(event, state, config):
         shortcuts = _shortcuts(config)
         for chord in config.get("hide_mode_keys", _HIDE_MODE_KEYS):
             shortcuts = _bind(shortcuts, chord, ["hide_mode"])
-        for chord in config.get("help_keys", _HELP_KEYS):
-            shortcuts = _bind(shortcuts, chord, ["help"])
         count = state.get("tab_count", 0)
         if count:
+            # Command-Left/Right wrap round the row: the last from the first, the first from the last, menu open or not
+            # (Glenn, 2026-12-09: "can you please make it so that the tab menu left/right wraps around selection", "in
+            # all cases, including with menu open"). The open session menu passes this binding (_SESSION_MENU_PASSES
+            # select_tab), and plain Left/Right on a focused tab at its strip's end run it (src/view.cpp strip), so this
+            # is every left/right tab step's target. tab_navigation_wrap false in config.json stops them at the ends.
             for chord, direction in config.get("tab_navigation", {"Command+ArrowLeft": -1, "Command+ArrowRight": 1}).items():
                 target = state["active_tab"] + direction
-                target = target % count if config.get("tab_navigation_wrap", False) else max(0, min(target, count - 1))
+                target = target % count if config.get("tab_navigation_wrap", True) else max(0, min(target, count - 1))
                 shortcuts = _bind(shortcuts, chord, ["select_tab", target])
             for chord, direction in config.get("tab_reorder", {"Command+Shift+PageUp": -1, "Command+Shift+PageDown": 1}).items():
                 shortcuts = _bind(shortcuts, chord, ["move_tab", direction])
@@ -895,6 +1122,7 @@ def handle(event, state, config):
             "sounds": config.get("sounds", {}),
             "ui_style": config.get("ui_style", {}),
             "ui_colors": config.get("ui_colors", {}),
+            "dashboards": config.get("dashboards", {}),
             "ui_palette": config.get("ui_palette", {}),
             "ui_text": config.get("ui_text", {}),
             "ui_keys": _ui_keys(config, state.get("platform", "macos")),
@@ -916,8 +1144,9 @@ def handle(event, state, config):
             "tab_style": config.get("tab_style", {}),
             "notification_quiet_ais": config.get("notification_quiet_ais", []),
             "hide_when_apps_open": config.get("hide_when_apps_open", ["com.blacktree.Quicksilver"]),
-            "account_menu": config.get("account_menu", {}),
-            "overlay_opacity": config.get("overlay_opacity", 0.60),
+            "account_menu": _account_menu(config),
+            "modals": _modals(config),
+            "overlay_opacity": config.get("overlay_opacity", 1),  # fully opaque (Glenn, 2026-12-04: "100% opacity the end. go.")
             "tab_groups": groups,
             "closable": closable,
             "shortcuts": shortcuts,
@@ -930,7 +1159,9 @@ def handle(event, state, config):
         words = state.get("ui", {}).get("draft", "").split()
         # A Nexus command (_COMMANDS) runs in every state, out of credits and signed out too: the account reminder's
         # Enter (client/accounts.star) and the window's sign-in leave it to the prompt, and it never goes to the AI.
-        window["prompt_command"] = bool(words) and (words[0] == "/help" or words[0] in config.get("prompt_commands", _NEXUS_COMMANDS))
+        # Only observations may overtake a prompt whose files are still uploading.
+        window["prompt_query"] = len(words) == 1 and words[0] in ["/info", "/usage", "/name", "/model", "/effort", "/agents"]
+        window["prompt_command"] = _nexus_command(state.get("ui", {}).get("draft", ""), config)
         # This answer reads a draft whose first character is neither "/" nor whitespace only as "not empty" (every use
         # of ui.draft below looks for a command at its start), so the window asks again for a keystroke into such a
         # draft only when it starts or stops being one: typing never waits on these rules (Glenn, 2026-12-02: "every
@@ -954,40 +1185,70 @@ def handle(event, state, config):
             kind = ui.get("choice_kind", "")
             lists = {"model": order, "effort": efforts}
             if not kind and len(words) == 1 and words[0] in ["/model", "/effort"] and not window.get("account_items") and not state.get("account_picker_open"):
-                window["shortcuts"] = _bind(window["shortcuts"], "Enter", ["account_action", "picker:" + words[0][1:]])
-            if kind in lists:
-                values = lists[kind]
-                current_effort = ui.get("effort") or catalog.get("default_efforts", {}).get(model)
-                selected = ui.get("choice_value") or (model if kind == "model" else current_effort)
-                index = values.index(selected) if selected in values else 0
-                targets = catalog.get("resolved", {}) if kind == "model" else {}
-                items = [{"text": "Model" if kind == "model" else "Effort"}]
-                if not values:
-                    items.append({"text": "No choices reported yet"})
+                for chord in _send_chords(config):     # a slash command runs on each send key (_slash_command)
+                    window["shortcuts"] = _bind(window["shortcuts"], chord, ["account_action", "picker:" + words[0][1:]])
+            # One selector for every choice list: the model and effort pickers and Command-L's Load (Glenn, 2026-12-05:
+            # "It should just be a standard selection dialog, like with models, and for the current AI only"; "it should
+            # scroll and wrap around"; "up/down"). Plain Up and Down move the highlight, wrapping at the ends
+            # (ui_flags.selector_wrap); the window scrolls past message_card.visible_rows.
+            if kind in lists or kind == "load":
+                text = config.get("ui_text", {})
+                wrap = config.get("ui_flags", {}).get("selector_wrap", True)
+                if kind == "load":
+                    # The tab's AI's archived sessions, newest first, by name alone. The empty line only when the list is
+                    # known to be empty; a server that could not answer shows nothing more (the window logs it).
+                    sessions = ui.get("archived", [])
+                    values = [row["id"] for row in sessions]
+                    texts = [row["label"] for row in sessions]
+                    selected = ui.get("choice_value")
+                    index = values.index(selected) if selected in values else 0
+                    items = [{"text": text.get("load_title", "Load Session")}]
+                    if not values and ui.get("archived_end", False) and not ui.get("archived_failed", False):
+                        items.append({"text": text.get("load_empty", "No archived sessions")})
+                    # Wrapping past the end waits for the whole list: until then Down stops at the last row held.
+                    wrap = wrap and ui.get("archived_end", False)
+                else:
+                    values = lists[kind]
+                    current_effort = ui.get("effort") or catalog.get("default_efforts", {}).get(model)
+                    selected = ui.get("choice_value") or (model if kind == "model" else current_effort)
+                    index = values.index(selected) if selected in values else 0
+                    targets = catalog.get("resolved", {}) if kind == "model" else {}
+                    # A model's label, where the harness gives one ("fable (1M)" beside "fable (standard)"), stands for
+                    # its name: "fable (1M) → claude-fable-5-2".
+                    names = catalog.get("labels", {}) if kind == "model" else {}
+                    texts = []
+                    for value in values:
+                        target = targets.get(value)
+                        name = names.get(value) or value
+                        texts.append(name + (" → " + target if target and target != name else ""))
+                    items = [{"text": "Model" if kind == "model" else "Effort"}]
+                    if not values:
+                        items.append({"text": "No choices reported yet"})
                 for i, value in enumerate(values):
-                    target = targets.get(value)
-                    items.append({"text": value + (" → " + target if target and target != value else ""),
-                                  "action": "choose:" + value, "selected": i == index})
+                    items.append({"text": texts[i], "action": "choose:" + value, "selected": i == index})
                 window["account_items"] = items
                 window["panels"] = ["transcript", "account", "prompt"]
                 window["shortcuts"] = [b for b in window["shortcuts"] if b[1] == "select_tab"]
                 keys = {"Escape": "picker:close"}
                 # The picker's own key steps to its next choice, wrapping; the other picker's key changes to it.
-                for chord, other in config.get("model_effort_keys", _MODEL_EFFORT_KEYS).items():
-                    if other == kind and values:
-                        keys[chord] = "point:" + values[(index+1) % len(values)]
-                    elif other in ["model", "effort"]:
-                        keys[chord] = "picker:" + other
+                if kind != "load":
+                    for chord, other in config.get("model_effort_keys", _MODEL_EFFORT_KEYS).items():
+                        if other == kind and values:
+                            keys[chord] = "point:" + values[(index+1) % len(values)]
+                        elif other in ["model", "effort"]:
+                            keys[chord] = "picker:" + other
                 if values:
-                    keys.update({"ArrowUp": "point:" + values[(index-1) % len(values)],
-                                 "ArrowDown": "point:" + values[(index+1) % len(values)], "Enter": "choose:" + values[index]})
+                    n = len(values)
+                    up = values[(index-1) % n] if wrap or index > 0 else values[index]
+                    down = values[(index+1) % n] if wrap or index + 1 < n else values[index]
+                    keys.update({"ArrowUp": "point:" + up, "ArrowDown": "point:" + down, "Enter": "choose:" + values[index]})
                 for chord, operation in keys.items():
                     window["shortcuts"] = _bind(window["shortcuts"], chord, ["account_action", operation])
-            # Tab completes an account's email after /select from this AI's linked accounts, the /select card's rows
+            # Tab completes an account's email after /account from this AI's linked accounts, the /account card's rows
             # in server order (ui.login_accounts, src/view.cpp).
             accounts = ui.get("login_accounts", [])
             completions = [("/model ", order), ("/effort ", efforts),
-                           ("/select ", accounts)]
+                           ("/account ", accounts)]
             if len(words) >= 2 and words[0] == "/model" and words[1] in models:
                 completions.append(("/model " + words[1] + " ", models[words[1]]))
             for command, choices in completions:
@@ -1001,9 +1262,18 @@ def handle(event, state, config):
                     else:
                         continue
                     window["shortcuts"] = _bind(window["shortcuts"], "Tab", ["replace_draft", command + next_value])
+        # On an AI's tab the close key (Command-W) archives the session it shows, after the window asks with the
+        # archive_session modal (_modals; AGENTS.md "Sessions"). With the AI's last live session the window does what
+        # close_tab did there before, unchanged (view.cpp ArchiveSession).
+        if state["tab"] == "ai":
+            for chord, action in config.get("window_keys", _WINDOW_KEYS).items():
+                if action == "close_tab":
+                    window["shortcuts"] = _bind(window["shortcuts"], chord, ["archive_session"])
+                elif action == "archived_sessions":
+                    window["shortcuts"] = _bind(window["shortcuts"], chord, ["archived_sessions"])
         if state["tab"] == "ai" and state["prompt_open"]:
             for chord, direction in config.get("transcript_scroll_keys", {
-                    "Command+ArrowUp": "top", "Command+ArrowDown": "bottom",
+                    "Command+Option+ArrowUp": "top", "Command+Option+ArrowDown": "bottom",
                     "Control+ArrowUp": "top", "Control+ArrowDown": "bottom",
                     "PageUp": "page_up", "PageDown": "page_down"}).items():
                 if not any([b[0] == chord and b[1] in ["account_picker", "account_action", "account_command"] for b in window["shortcuts"]]):
@@ -1013,16 +1283,13 @@ def handle(event, state, config):
         # reminder's card does not (_COMMANDS: a Nexus command runs signed out too), so they bind with the card up.
         if state["tab"] == "ai" and state["prompt_open"] and not state.get("account_picker_open") and not state.get("ui", {}).get("choice_kind"):
             command = state.get("ui", {}).get("draft", "").strip()
-            # Words after one are the window's too: /select <email or name> switches to that account, signing in to it
-            # first when it is signed out (src/view.cpp AccountMenu, FrameHost::startLogin), and /account <anything>
-            # opens the account dialog, as alone.
+            # Words after it are the window's too: /account <email or name> switches to that account, signing in to it
+            # first when it is signed out (src/view.cpp AccountMenu, FrameHost::startLogin); /account alone opens the
+            # card of every linked account.
             verb = command.split()[:1]
-            if verb == ["/select"]:
-                for chord in ["Enter", "Command+Enter"]:
+            if verb == ["/account"]:
+                for chord in _send_chords(config):     # a slash command runs on each send key (_slash_command)
                     window["shortcuts"] = _bind(window["shortcuts"], chord, ["account_menu", "select"])
-            elif verb == ["/account"]:
-                for chord in ["Enter", "Command+Enter"]:
-                    window["shortcuts"] = _bind(window["shortcuts"], chord, ["account_menu", verb[0][1:]])
         if state["tab"] == "ai" and state["prompt_open"] and not state.get("account_picker_open") and not window.get("account_items") and not state.get("ui", {}).get("choice_kind"):
             ui = state.get("ui", {})
             saved = ui.get("signed_in_accounts", [])
@@ -1039,7 +1306,7 @@ def handle(event, state, config):
                         if saved[index] != current:
                             window["shortcuts"] = _bind(window["shortcuts"], chord, ["account_action", "switch:" + saved[index]])
             # A focused AI selection owns its keys over the draft's: Enter quotes it into the prompt even while the
-            # draft holds /select, and its Shift+Up/Down are not the plain Up/Down of account switching.
+            # draft holds /account, and its Shift+Up/Down are not the plain Up/Down of account switching.
             if ui.get("ai_selection"):
                 for chord, op in config.get("output_selection_keys", _OUTPUT_SELECTION_KEYS).items():
                     window["shortcuts"] = _bind(window["shortcuts"], chord, ["output_selection", op])
@@ -1070,12 +1337,24 @@ def handle(event, state, config):
         if state.get("ui", {}).get("idiom") == "phone":
             window = _phone(window, state, config)
         # A binding runs once for each press of its key: a held key's repeats run nothing (Glenn, 2026-12-04: "it really
-        # should be keyed only on PRESS"; a held Command-H flickered hide mode). Tab switching is the one exception ("for
+        # should be keyed only on PRESS"; a held Command-H flickered hide mode). Tab switching is an exception ("for
         # tab switching, it's OK to let them race"): the chords listed here run again at each repeat of a held key. A
         # fork replaces the list with repeating_keys in its config; by default it is every chord that selects a tab.
+        # Command-Up and Down, which open the session menu and move its light, are press-only: one step a press.
         window["repeating_keys"] = config.get("repeating_keys", [b[0] for b in window["shortcuts"] if b[1] == "select_tab"])
+        window["session_menu_passes"] = config.get("session_menu_passes", _SESSION_MENU_PASSES)
+        # How long a terminal Command-W closed keeps its shell, for Command-Shift-T to bring it back; 0 ends it at once,
+        # as before (src/terminal_undo.h; Rex holds a closed block for at most 600 s, its undoable_for_secs).
+        window["terminal_undo_close_seconds"] = config.get("terminal_undo_close_seconds", 600)
+        # How many of those are kept at once; a close past it ends the oldest kept shell. 0 keeps none.
+        window["terminal_undo_close_kept"] = config.get("terminal_undo_close_kept", 16)
         return window
     if event == "prompt_key":
+        # A slash command runs the same on every send key: Command-Enter and Command-Shift-Enter on one are Enter
+        # (_slash_command). Every row below then sees Enter, the one place this is decided.
+        if state["key"] in _PROMPT_SEND_KEYS and _slash_command(state["text"], config):
+            state = dict(state)
+            state["key"] = "Enter"
         # Words after a window command do the obvious thing where there is one (/help anything opens help, /stop
         # anything stops), and otherwise one short line says what is wrong with them; a window command is never sent
         # (Glenn, 2026-12-01: "Please do not show me noise like this", of a generic line saying it was not sent).
@@ -1087,23 +1366,51 @@ def handle(event, state, config):
             return [{"op": "notice", "text": "/restart takes nothing after it. It restarts this window only, never the server or any AI's session."}]
         if state["key"] in ["Enter", "Command+Enter"] and " ".join(state["text"].split()) in ["/quiet", "/quiet on", "/quiet off", "/loud"]:
             return [{"op": "loud" if " ".join(state["text"].split()) in ["/quiet off", "/loud"] else "quiet"}]
+        # /stop all is the blank slate of the AI, every session of it, not only the one the tab shows: every turn
+        # ended, its queue, self-wakes and declarations dropped (Glenn, 2026-12-09: "I expect the same blank slate
+        # after all tabs are closed"; the server's Hub::blankSlate). Plain /stop stops the shown session, its queue kept.
+        if state["key"] in ["Enter", "Command+Enter"] and state["text"].split() == ["/stop", "all"]:
+            return [{"op": "stop_all"}]
         if state["key"] in ["Enter", "Command+Enter"] and state["text"].split()[:1] == ["/stop"]:
             return [{"op": "stop"}]
+        # /load is Command-L typed (Glenn, 2026-12-05: "/load is a nexus feature", "cmd-L and /load are the same!"):
+        # the same Load modal, never sent to the AI.
+        if state["key"] in ["Enter", "Command+Enter"] and state["text"].strip() == "/load":
+            return [{"op": "load"}]
         if state["key"] in ["Enter", "Command+Enter"] and state["text"].strip() == "/quit":
             return [{"op": "quit"}]
+        # /new is Command-N typed, and the words after it, if any, name the new session as /name does (Glenn,
+        # 2026-12-08); /terminal is Command-T typed. Neither is ever sent to the AI.
+        if state["key"] in ["Enter", "Command+Enter"] and state["text"].split()[:1] == ["/new"]:
+            name = " ".join(state["text"].split()[1:])
+            return [{"op": "new_session", "text": name}] if name else [{"op": "new_session"}]
+        # /merge merges every session of the tab's AI into one (docs/merge.md): the window sends it to the server and
+        # shows the merged session as soon as the server makes it, as Command-N shows its new one. It never asks.
+        if state["key"] in ["Enter", "Command+Enter"] and state["text"].split()[:1] == ["/merge"]:
+            if len(state["text"].split()) != 1:
+                return [{"op": "notice", "text": "Use /merge on its own: it merges every session of this AI into one."}]
+            return [{"op": "merge"}]
+        if state["key"] in ["Enter", "Command+Enter"] and state["text"].strip() == "/terminal":
+            return [{"op": "open_terminal"}]
+        # /close closes the session the tab shows at once, never asking (Glenn, 2026-12-08: "please add /close which
+        # means close the current AI tab session. When done this way there is no confirm dialog. When you are on the
+        # last session for that AI tab, /close becomes /clear OK?"): Command-W's close without its question, and on the
+        # AI's last session what /clear does (src/view.cpp closeShownSession).
+        if state["key"] in ["Enter", "Command+Enter"] and state["text"].strip() == "/close":
+            return [{"op": "close"}]
+        # /close all closes every session of the tab's AI, archived, and leaves one fresh session in the tab (docs/merge.md;
+        # Glenn, 2026-12-08): sent to the server, the tab showing the fresh one once made. It never asks.
+        if state["key"] in ["Enter", "Command+Enter"] and state["text"].split() == ["/close", "all"]:
+            return [{"op": "close_all"}]
         close = _close_words(config)
         if state["key"] == "Enter" and state["text"].strip() == close["confirm"]:
             return [{"op": "close_session"}]
-        if state["key"] in ["Enter", "Command+Enter"] and state["text"].strip() == "/close":
-            return [{"op": "draft", "text": close["confirm"]}, {"op": "notice", "text": close["ask"]}]
-        if state["key"] in ["Enter", "Command+Enter"] and state["text"].split()[:1] == ["/close"]:
-            return [{"op": "notice", "text": "Type /close and press Enter: it asks before it closes this session."}]
         if state["key"] == "Enter" and state.get("signed_out") and state["text"].strip() == "/clear":
             return [{"op": "clear_local"}]
         if state["text"] == "/logout":
             if state["key"] == "Enter":
                 return [{"op": "sign_out"}]
-            return [{"op": "notice", "text": "Press Enter to sign out of the selected account."}]
+            return [{"op": "notice", "text": "Press Enter to log out of the selected account."}]
         # A command the window answers (_COMMANDS) that nothing above or its key took is the window's, never a prompt
         # (Glenn, 2026-12-01: "/switch glenn.fiedler@gmail.com" went to the AI): it is not sent, the draft stays, and
         # one short line says what is wrong with it.
@@ -1123,15 +1430,18 @@ def handle(event, state, config):
         # LOCKED (AGENTS.md, Stopping). Glenn, 2026-12-02: "the interrupt sound and fx (knight rider) on the actual
         # nudge." "(and cosmetic, if notihng to interrupt... ai is not working)" "(or nothing that the interrupt would
         # advance the AI too...)": idle, or working with nothing sent and unread, the nudge is cosmetic.
-        # Command-Enter on nothing is the cosmetic nudge, never a take (Glenn, 2026-12-03: "cmd-enter on nothing."
-        # "--> cosmetic nudge."; the one interrupt stays the empty Enter).
+        # A full send also takes bubbles already on the link or waiting on the server.
+        # The server checks its open turn and queue together when the take arrives.
         if state["key"] == "Command+Enter" and not state["text"].strip() and not state.get("held", False):
+            if state.get("queued", 0) > 0:
+                return [{"op": "nudge"}, {"op": "take_queue"}]
             return [{"op": "nudge"}]
         if state["key"] == "Enter" and not state["text"].strip() and not state.get("held", False):
             if state.get("busy", False) and state.get("queued", 0) > 0:
                 return [{"op": "nudge"}, {"op": "take_queue"}]
             return [{"op": "nudge"}]
-        if config.get("hold_on_enter", False) and not state["text"].lstrip().startswith("/"):
+        # A Nexus command runs directly (_nexus_command); every other text, "/" first or not, takes the table's rows.
+        if config.get("hold_on_enter", False) and not _nexus_command(state["text"], config):
             # The full send (Glenn, 2026-12-02: "if i have a bubble, and I go cmd-enter, that's a "full send" which is
             # send the queue + interrupt (one step)"): while the AI works, Command-Enter sends the bubble and
             # interrupts for it, with the nudge; idle, there is nothing to interrupt, and it is a send.
@@ -1144,8 +1454,9 @@ def handle(event, state, config):
             # with nothing to interrupt they are cosmetic (Glenn, 2026-12-02: "If there is NOTHING to interrupt the AI
             # for. play the fucking sound and thing and make it cosmetic."; "i did a full send on a queue of 3 bubbles.
             # no nudge. no interrupt sound."). There is no silent full send.
-            if state["key"] == "Command+Shift+Enter" or (state["key"] == "Command+Enter" and state.get("held", False)):
-                if state.get("busy", False):
+            full_send = state["key"] == "Command+Enter" and (state.get("held", False) or state.get("queued", 0) > 0)
+            if full_send or state["key"] == "Command+Shift+Enter":
+                if full_send or state.get("busy", False):
                     return [{"op": "nudge"}, {"op": "interrupt"}, {"op": "release"}]
                 return [{"op": "nudge"}, {"op": "release"}]
             if state["key"] == "Command+Enter" or (state["key"] == "Enter" and not state["text"].strip()):

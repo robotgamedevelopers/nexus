@@ -205,8 +205,10 @@ void policyKeys() {
             // Nexus's chords, in every mode: they win over the field's keys, as on macOS.
             CHECK(is(bound(window, "Command+ArrowLeft"), WindowCommand::SelectTab));
             CHECK(is(bound(window, "Command+ArrowRight"), WindowCommand::SelectTab));
-            CHECK(is(bound(window, "Command+ArrowUp"), WindowCommand::ScrollTranscript));
-            CHECK(is(bound(window, "Command+ArrowDown"), WindowCommand::ScrollTranscript));
+            CHECK(is(bound(window, "Command+ArrowUp"), WindowCommand::StepSession));
+            CHECK(is(bound(window, "Command+ArrowDown"), WindowCommand::StepSession));
+            CHECK(is(bound(window, "Command+Option+ArrowUp"), WindowCommand::ScrollTranscript));
+            CHECK(is(bound(window, "Command+Option+ArrowDown"), WindowCommand::ScrollTranscript));
             CHECK(is(bound(window, "Control+ArrowUp"), WindowCommand::ScrollTranscript));
             CHECK(is(bound(window, "Control+ArrowDown"), WindowCommand::ScrollTranscript));
             CHECK(is(bound(window, "Command+Backspace"), WindowCommand::ClearComposer));

@@ -3,6 +3,7 @@
 // drives the playback-only interface with a fake output that records everything the voice asks of it.
 #include <cstdio>
 #include <fstream>
+#include <memory>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -94,6 +95,34 @@ int main() {
     CHECK(output.format().channels == 2);
     CHECK(output.start(render, &frames) && frames == 4 && output.starts == 1);
 
+    // Silent runs (NEXUS_SILENT=1, ui_audio_output.h): tests, screenshots, the mock and benches. Only "1" silences, and
+    // a silenced voice never reaches the platform's open at all; any other value, or none, opens as before.
+    CHECK(!nexus::uiAudioSilenced(nullptr));
+    CHECK(nexus::uiAudioSilenced("1"));
+    for (const char* other : {"", "0", "11", "yes", "true"})
+        check(!nexus::uiAudioSilenced(other), std::string("NEXUS_SILENT='") + other + "' silences", __LINE__);
+    int opens = 0;
+    const auto open = [&opens](nexus::UiAudioFormat format) -> std::unique_ptr<nexus::UiAudioOutput> {
+        ++opens;
+        (void)format;
+        return std::make_unique<FakeOutput>();
+    };
+    check(nexus::openGatedUiAudioOutput({48000, 2}, "1", open) == nullptr && opens == 0,
+          "a silent window (NEXUS_SILENT=1) opened an audio output", __LINE__);
+    CHECK(nexus::openGatedUiAudioOutput({48000, 2}, nullptr, open) != nullptr && opens == 1);
+    CHECK(nexus::openGatedUiAudioOutput({48000, 2}, "0", open) != nullptr && opens == 2);
+    // The voice reaches the output through the gate alone, and its play() starts nothing when silenced; the desktop's
+    // system notifications (a banner and their sound) are not started in a silent run; and ctest sets the switch on
+    // every test (cmake/test_env.cmake).
+    const auto voice = read("src/ui_audio.cpp");
+    CHECK(voice.find("openGatedUiAudioOutput({48000, 2}, silentValue(), openUiAudioOutput)") != std::string::npos);
+    check(voice.find("openUiAudioOutput(") == std::string::npos, "src/ui_audio.cpp opens its output past the gate",
+          __LINE__);
+    CHECK(voice.find("if (cue.gain <= 0 || uiAudioSilenced(silentValue())) return;") != std::string::npos);
+    CHECK(read("src/main.cpp").find("if (!uiAudioSilenced(std::getenv(kUiAudioSilentVariable))) {\n"
+          "            notificationsStart(") != std::string::npos);
+    CHECK(read("cmake/test_env.cmake").find("\"NEXUS_SILENT=1\"") != std::string::npos);
+
     if (failures) return 1;
-    std::puts("ui audio output: playback only");
+    std::puts("ui audio output: playback only, and silent under NEXUS_SILENT=1");
 }

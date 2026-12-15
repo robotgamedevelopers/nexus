@@ -92,7 +92,8 @@ constexpr Ms kGreyGraceMs = 2500;
 constexpr Ms kRedGraceMs = 3000;
 constexpr Ms kStuckMs = 20000;
 constexpr Ms kWakeAnswerMs = 15000;
-// A recovery owed after a crash shows busy through its backoff (server/supervisor.h recoveryBackoff: 5 s, 30 s, 120 s).
+// A recovery owed after a crash shows red through its backoff (server/supervisor.h recoveryBackoff: 5 s, 30 s, 120 s),
+// and what it starts shows blue: either is allowed this long after a crash.
 constexpr Ms kRecoveryQuietMs = 130000;
 
 Clock::time_point gStart;
@@ -149,7 +150,6 @@ const char* cursorName(CursorState s) {
     case CursorState::Idle: return "grey";
     case CursorState::Down: return "red";
     case CursorState::Lost: return "lost";
-    case CursorState::CreditsCheck: return "red-pulse";
     }
     return "?";
 }
@@ -705,8 +705,9 @@ private:
             if (held(a, "grey-with-queue", cursor == CursorState::Idle && queued, kGreyGraceMs))
                 violation("grey-queue-" + a.name + "-" + std::to_string(a.since["grey-with-queue"]),
                     "grey-means-stopped", a.name, "grey with prompts queued: " + state);
-            const bool redAllowed = a.creditsOut || recentCrashes(a) >= 3;
-            if (held(a, "red-without-cause", (cursor == CursorState::Down || cursor == CursorState::CreditsCheck) &&
+            const bool recovering = !a.crashes.empty() && elapsed() - a.crashes.back() < kRecoveryQuietMs;
+            const bool redAllowed = a.creditsOut || recovering || recentCrashes(a) >= 3;
+            if (held(a, "red-without-cause", cursor == CursorState::Down &&
                     !redAllowed, kRedGraceMs))
                 violation("red-" + a.name + "-" + std::to_string(a.since["red-without-cause"]), "red-only-broken",
                     a.name, "red with no broken session and credits in: " + state + ", " +
@@ -714,7 +715,6 @@ private:
             if (held(a, "red-while-working", cursor == CursorState::Down && working && !a.creditsOut, kRedGraceMs))
                 violation("red-working-" + a.name + "-" + std::to_string(a.since["red-while-working"]),
                     "blue-while-working", a.name, "red while the AI works: " + state);
-            const bool recovering = !a.crashes.empty() && elapsed() - a.crashes.back() < kRecoveryQuietMs;
             if (held(a, "stuck-blue", (cursor == CursorState::Busy || cursor == CursorState::Working) && !working &&
                     !queued && !recovering, kStuckMs))
                 violation("stuck-" + a.name + "-" + std::to_string(a.since["stuck-blue"]), "stuck-ai", a.name,
@@ -757,10 +757,8 @@ private:
         for (const Entry& e : tab.transcript) {
             if (e.origin == 0 || !checkedOrigins_.insert((std::uint64_t(a.tab) << 48) | e.origin).second)
                 continue;
-            // "Stopped." answers the person's own stop (Command-Escape, or an empty Enter that stops the open turn).
-            const bool answersStop = e.text == "Stopped." &&
-                elapsed() - std::max(a.lastStop, a.lastTakeQueue) < 10000;
-            if (e.kind == EntryKind::Notice && e.text != kWakePrompt && !answersStop)
+            // A stop writes no line either (AGENTS.md "The server writes nothing of its own into a conversation").
+            if (e.kind == EntryKind::Notice && e.text != kWakePrompt)
                 violation("notice-" + a.name + "-" + std::to_string(e.origin), "no-system-chatter", a.name,
                     "a notice: \"" + e.text + "\"");
             if (e.kind == EntryKind::AI) {
@@ -805,9 +803,9 @@ private:
             if (!tab.queue.empty())
                 violation("final-queue-" + a.name, "stuck-ai", a.name, std::to_string(tab.queue.size()) +
                     " prompts still queued after 4 min of quiet");
-            // At rest: grey with credits in, no cursor while out (sync::withCredits, NoCursorWhileOut in
+            // At rest: grey, with credits in or out (sync::withCredits, GreyWhileOut in
             // models/OutOfCredits.tla), red only for a broken session, out of credits or not (RedWhenBroken).
-            const CursorState rest = a.creditsOut ? CursorState::None : CursorState::Idle;
+            const CursorState rest = CursorState::Idle;
             if (a.shown != rest && !(a.shown == CursorState::Down && recentCrashes(a) >= 3))
                 violation("final-cursor-" + a.name, "grey-means-stopped", a.name,
                     std::string("at rest the cursor is ") + cursorName(a.shown) + ", not " + cursorName(rest));

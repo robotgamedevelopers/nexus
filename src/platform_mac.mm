@@ -6,6 +6,7 @@
 #include <utility>
 #include <vector>
 #include <cstdio>
+#include <dlfcn.h>
 #include <mach/mach.h>
 #include <mach/task_policy.h>
 #include <pthread/qos.h>
@@ -447,6 +448,51 @@ void prepareOverlayPanel(const PrSurface& surface) {
     if (window == nil) return;
     window.animationBehavior = NSWindowAnimationBehaviorNone;
     window.restorable = NO;
+}
+
+namespace {
+
+// The window server's transform of a window (SkyLight, which AppKit's own order-in and order-out zoom sets): from the
+// screen's points to the window's. Looked up once, by name: CGSSetWindowTransform has been in CoreGraphics since
+// Mac OS X 10.4 and is not in its headers.
+using CgsConnection = int;
+using CgsMainConnection = CgsConnection (*)();
+using CgsSetTransform = int (*)(CgsConnection, int, CGAffineTransform);
+struct WindowTransform {
+    CgsMainConnection main = nullptr;
+    CgsSetTransform set = nullptr;
+};
+
+const WindowTransform& windowTransform() {
+    static const WindowTransform t = [] {
+        WindowTransform found;
+        found.main = reinterpret_cast<CgsMainConnection>(dlsym(RTLD_DEFAULT, "CGSMainConnectionID"));
+        found.set = reinterpret_cast<CgsSetTransform>(dlsym(RTLD_DEFAULT, "CGSSetWindowTransform"));
+        if (found.main == nullptr || found.set == nullptr)
+            std::fprintf(stderr, "nexus: the window server's window transform (CGSSetWindowTransform) is not in this "
+                "macOS, so the overlay's toggle fades without its zoom\n");
+        return found;
+    }();
+    return t;
+}
+
+} // namespace
+
+bool scaleOverlay(const PrSurface& surface, double scale) {
+    if (surface.kind != PrSurfaceKind_NsView || surface.handle == nullptr) return false;
+    NSWindow* window = ((__bridge NSView*)surface.handle).window;
+    if (window == nil || window.windowNumber <= 0) return false;
+    const WindowTransform& t = windowTransform();
+    if (t.set == nullptr || !(scale > 0)) return false;
+    // A screen point p shows the window's point (p - origin - centre) / scale + centre, in the window server's top-left
+    // coordinates: at scale 1 that is p - origin, the window as it is.
+    const NSRect frame = window.frame;
+    const CGFloat top = NSMaxY(NSScreen.screens.firstObject.frame);
+    const double x = frame.origin.x, y = top - NSMaxY(frame);
+    const double w = frame.size.width, h = frame.size.height;
+    const double k = 1 / scale;
+    const CGAffineTransform m = CGAffineTransformMake(k, 0, 0, k, w / 2 - (x + w / 2) * k, h / 2 - (y + h / 2) * k);
+    return t.set(t.main(), int(window.windowNumber), m) == 0;
 }
 
 bool coverScreen(const PrSurface& surface) {

@@ -11,6 +11,10 @@
 # (nova-secrets grant). The tables of `nova-config schema` are loaded on the machine (again when the SQL changes). Then
 # the control node proves the port.
 #
+# On macOS the role manages a Homebrew cluster's pg_hba.conf and pg_ident.conf and nothing else: peer over the socket,
+# a password on loopback (but for nova_pg_loopback_trust's roles) and from nova_pg_allow_cidr, everything else rejected,
+# parsed by the server before the reload and proven after it, or put back.
+#
 # The machines are the `services` group, or the hosts -e nova_store_hosts names: the first store, before nova-config
 # has a row, is run from a one-machine inventory (cmd/nova-fleet/README.md, "The first machine").
 #
@@ -30,7 +34,7 @@
       vars:
         preflight_control: >-
           {{ ([{'cmd': nova_control_config, 'for': 'the schema: nova-config schema'}] if (nova_pg_schema | default(true) | bool) else [])
-           + ([{'cmd': 'gpg', 'for': 'the PostgreSQL repository key check'}] if (nova_pg_source | default('auto')) != 'distro' else [])
+           + ([{'cmd': 'gpg', 'for': 'the PostgreSQL repository key check'}] if (nova_pg_source | default('auto')) != 'distro' and ansible_facts['system'] != 'Darwin' else [])
            + ([{'cmd': nova_control_secrets, 'for': 'the seal'}, {'cmd': nova_control_sops, 'for': 'the seal'}] if nova_seal_store is defined else []) }}
   roles:
     - postgres

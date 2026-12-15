@@ -2,9 +2,9 @@
 
 This page defines the intended sign-in lifecycle for every harness and client platform. For the steps you can take on an installed server, see [accounts and AIs](accounts.md). For differences across providers and clients, see [current implementation gaps](#current-implementation-gaps).
 
-The account-switching contract applies across harnesses. Choosing another
-account signs out the current nexus account before starting its replacement. nexus owns preparation, presentation,
-cancellation, verification and completion. No manual browser logout or extra confirmation is part of a switch.
+Account selection applies to the conversation where the person made the choice. A saved login can be used
+immediately. When the selected slot needs enrollment, Nexus opens its sign-in and keeps the conversation on
+its current account until verification succeeds. Explicit `/logout` is the operation that clears a saved login.
 
 Use an isolated in-app authentication session where the provider supports it. When the provider requires system
 authentication, open that automatically and keep its lifecycle attached to the nexus attempt. Do not disguise an
@@ -21,8 +21,8 @@ server is reached through the authenticated nexus connection, not through the pu
 
 The server owns the selected account and saved grants. The client sends explicit requests and displays server state.
 A provider adapter advertises supported presentation and transport capabilities; the UI must not branch on a harness
-name. The common lifecycle is prepare, sign out, select, authenticate, verify, complete, with explicit refused,
-cancelled and disconnected outcomes. A failed login never silently restores the account that was signed out.
+name. For a slot that needs enrollment, select the slot, authenticate, verify the grant and then switch the conversation.
+If enrollment is refused or cancelled, the conversation keeps its previous account.
 
 Every attempt has an identity. Replies and UI callbacks from a replaced attempt are ignored. Cancellation ends its
 presentation and asks the server to stop the exact owned enrollment, including before a browser URL exists. A grant
@@ -41,8 +41,8 @@ This document specifies the target, not delivered support:
 - Login preparation currently has a Claude-specific manual browser logout phase. Replace it with the shared
   presenter once an automatically managed authentication session is available.
 - Claude supports remote callback forwarding. On macOS and Linux, remote Codex and Antigravity enrollment
-  forwards the private helper page over SSH. Grok, Muse and other client platforms still require loopback
-  access to their enrollment pages.
+  can forward the private helper page over SSH. Codex can use device authorization when forwarding is unavailable.
+  Grok and Muse also support remote device authorization.
 - Attempt-scoped cancellation now covers all harnesses, including before their URL is available. Both client and
   server need the new protocol capability; older servers retain their callback-based cancellation path.
 - Prax's pinned webview API exposes isolated WebKit and WebView2 views, but no navigation or new-window policy hooks.
@@ -67,5 +67,5 @@ verification, disconnect/reconnect, server refusal, and completion while the ove
 stale callbacks with fake transports. Bind lifecycle implementations to TLA+ traces with negative witnesses.
 
 Real-provider qualification must verify that the selected account can make a request after enrollment and that a
-failed attempt leaves it selected. Unit and model checks alone are not evidence of working provider authentication.
+failed enrollment leaves the conversation on its previous account. Unit and model checks alone are not evidence of working provider authentication.
 Mac, Windows and Linux qualification are separate; an unimplemented platform is not a passing platform.

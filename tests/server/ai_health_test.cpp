@@ -206,8 +206,16 @@ public:
     std::map<std::string, int> dirs;           // path: errno (absent: 0)
     std::map<std::string, int> programs;       // path: errno (absent: 0)
     std::map<std::string, health::Place> places;
+    std::map<std::string, health::Grant> grants;   // path: what macOS privacy has recorded (absent: granted)
+    std::vector<std::string> listed;               // every directory opened, in order
     bool isMac = true;
-    int listable(const std::string& dir) override { return dirs.contains(dir) ? dirs[dir] : 0; }
+    int listable(const std::string& dir) override {
+        listed.push_back(dir);
+        return dirs.contains(dir) ? dirs[dir] : 0;
+    }
+    health::Grant privacy(const std::string& path, health::Place) override {
+        return grants.contains(path) ? grants[path] : health::Grant::Granted;
+    }
     int executable(const std::string& path) override { return programs.contains(path) ? programs[path] : 0; }
     health::Place place(const std::string& path) override {
         return places.contains(path) ? places[path] : health::Place::Ordinary;
@@ -463,6 +471,110 @@ health::ProbeResult output(std::vector<std::string> lines, bool timedOut = false
     return r;
 }
 
+// t-fa-subagent-cwd (Johnny): an AI whose directory is on another volume, before nexus has macOS privacy's grant, is
+// not ready with the grant to make, and nothing there is opened, so no prompt comes up: not for the server's check, nor
+// for the driver, its shell or a sub-agent, which macOS holds the server responsible for. With the grant, as before.
+// A verified Claude account (an email configured) whose build's helper was refused (World::verifiedHelperRefused, the
+// studio 2026-12-08): never checked without its verified login; not ready, check `helper`, the reason the refusal
+// itself, which names the helper, its digest and whose digest it was held to. A signed-out AI with a refused helper
+// says `helper` too, not `account`: signing in runs the same helper (the enrollment), so the sign-in the `account` fix
+// asks for could not work until the build is placed again. Another account's AI is untouched, and a helper given
+// passes the verified arguments as before.
+void verifiedHelper() {
+    accounts::Registry r = registry();
+    r.accounts[1].email = "rowan@example.test";
+    health::World w = world(r, kDrivers);
+    w.signedIn = {"grok-main", "claude-main"};
+    w.authClaude = "/usr/local/bin/claude";
+    const std::string refusal = "/srv/builds/aaa/bin/nexus-claude-auth (sha256 d1a817c4) is not the helper build aaa's "
+                                "manifest lists (sha256 3b9f66a8): refused, never run; place that build again (nexus "
+                                "builds place)";
+    w.verifiedHelperRefused = refusal;
+    FakeFiles files;
+    const auto s = health::subjects(w);
+    CHECK(s[1].helperRefused == refusal && s[0].helperRefused.empty());
+    std::string args;
+    for (const auto& a : health::probeArgv(s[1])) args += a + " ";
+    CHECK(!has(args, "--verified-helper") && !has(args, "--account-email"));
+    auto v = health::before(s[1], files, "/Users/me", w.tablePath, "");
+    CHECK(v && v->state == Readiness::NotReady && v->check == "helper");
+    CHECK(v && has(v->reason, "rowan's account claude-main signs in with a verified Claude login"));
+    CHECK(v && has(v->reason, "sha256 d1a817c4") && has(v->reason, "build aaa's manifest lists (sha256 3b9f66a8)"));
+    CHECK(v && has(v->fix, "nexus builds place"));
+    CHECK(!health::before(s[0], files, "/Users/me", w.tablePath, ""));
+    // Signed out: still `helper`, the cause a sign-in cannot fix.
+    health::World out = w;
+    out.signedIn = {"grok-main"};
+    v = health::before(health::subjects(out)[1], files, "/Users/me", w.tablePath, "");
+    CHECK(v && v->check == "helper");
+    // The refusal is a change the readiness book is told of.
+    health::World fixed = w;
+    fixed.verifiedHelperRefused.clear();
+    fixed.verifiedHelper = "/srv/builds/aaa/bin/nexus-claude-auth";
+    const auto f = health::subjects(fixed);
+    CHECK(health::fingerprint(f[1]) != health::fingerprint(s[1]));
+    CHECK(f[1].helperRefused.empty() && !health::before(f[1], files, "/Users/me", w.tablePath, ""));
+    std::string fixedArgs;
+    for (const auto& a : health::probeArgv(f[1])) fixedArgs += a + " ";
+    CHECK(has(fixedArgs, "--account-email rowan@example.test --verified-helper /srv/builds/aaa/bin/nexus-claude-auth "
+                         "--auth-claude /usr/local/bin/claude"));
+}
+
+void privacyAskedFirst() {
+    const accounts::Registry r = registry();
+    health::World w = world(r, kDrivers);
+    w.signedIn = {"grok-main", "claude-main"};
+    auto s = health::subjects(w);
+    const std::string dir = "/Volumes/data/ai/juno";
+    for (const health::Grant g : {health::Grant::Unasked, health::Grant::Refused}) {
+        FakeFiles files;
+        files.places[dir] = health::Place::OtherVolume;
+        files.grants[dir] = g;
+        auto v = health::before(s[0], files, "/Users/me", w.tablePath,
+                                "/Users/me/.nexus/server/builds/abc/Nexus.app/Contents/MacOS/Nexus");
+        CHECK(v && v->state == Readiness::NotReady && v->check == "cwd");
+        CHECK(v && has(v->reason, "juno's directory /Volumes/data/ai/juno on another volume (no grant yet: nexus did "
+                                  "not open it, so macOS put up no prompt), so juno cannot start."));
+        CHECK(v && has(v->fix, "Removable Volumes") && has(v->fix, "nexus (/Users/me/.nexus/server/builds/abc/Nexus.app)"));
+        CHECK(files.listed.empty());
+    }
+    // A network volume and a protected folder: the same, with their own grant named.
+    {
+        FakeFiles files;
+        files.places[dir] = health::Place::NetworkVolume;
+        files.grants[dir] = health::Grant::Unasked;
+        auto v = health::before(s[0], files, "/Users/me", w.tablePath, "");
+        CHECK(v && has(v->fix, "Network Volumes") && files.listed.empty());
+    }
+    // Granted (Full Disk Access or Removable Volumes): the directory is listed as before, and the AI goes on.
+    {
+        FakeFiles files;
+        files.places[dir] = health::Place::OtherVolume;
+        CHECK(!health::before(s[0], files, "/Users/me", w.tablePath, ""));
+        CHECK(files.listed == std::vector<std::string>{dir});
+    }
+    // An old home on another volume, read by the driver (--read-dir): asked of first as well, and named.
+    {
+        health::Subject home = s[1];
+        home.reads = {"/Volumes/old/ai/rowan"};
+        FakeFiles files;
+        files.places["/Volumes/old/ai/rowan"] = health::Place::OtherVolume;
+        files.grants["/Volumes/old/ai/rowan"] = health::Grant::Unasked;
+        auto v = health::before(home, files, "/Users/me", w.tablePath, "");
+        CHECK(v && v->state == Readiness::NotReady && has(v->reason, "/Volumes/old/ai/rowan on another volume (no grant yet"));
+        CHECK(files.listed.empty());
+    }
+    // Linux has no macOS privacy: nothing is asked, the directory is listed.
+    {
+        FakeFiles files;
+        files.isMac = false;
+        files.places[dir] = health::Place::OtherVolume;
+        files.grants[dir] = health::Grant::Unasked;
+        CHECK(!health::before(s[0], files, "/Users/me", w.tablePath, ""));
+        CHECK(files.listed == std::vector<std::string>{dir});
+    }
+}
+
 void judge() {
     const accounts::Registry r = registry();
     health::World w = world(r, kDrivers);
@@ -510,10 +622,22 @@ void judge() {
     CHECK(v.check == "commit" && has(v.reason, "juno cannot commit in its own home") && v.fix == "Install the drivers.");
     v = j(juno, output({hello, R"({"kind":"error","code":"other","cause":"Muse refused to start a session: The harness refused session/start: workspace root is not allowed","fix":"Read the reason.","check":"session"})"}));
     CHECK(v.check == "session" && has(v.reason, "cannot start a conversation") && has(v.reason, "workspace root is not allowed"));
+    // A check that ran out of time found nothing wrong: unknown, never not ready, so no tab of the AI goes red on it
+    // (a timeout is not a failure). The Studio, 2026-12-12: the credential broker took 26 s under a load average over
+    // 100, exited 0 by hand, and rowan's idle tabs went red on its 10 s deadline.
     v = j(juno, output({hello}, true));
-    CHECK(v.check == "harness" && has(v.reason, "slow to start"));
+    CHECK(v.state == Readiness::Unknown && v.check == "harness" && has(v.reason, "slow to start") &&
+          has(v.reason, "timed out"));
     v = j(juno, output({}, true));
-    CHECK(v.check == "driver" && has(v.reason, "said nothing"));
+    CHECK(v.state == Readiness::Unknown && v.check == "driver" && has(v.reason, "said nothing"));
+    v = j(s[1], output({R"({"kind":"hello","protocol":1,"harness":"claude","features":["limit","check"]})",
+        R"({"kind":"error","code":"other","cause":"the credential broker /b/nexus-claude-auth did not finish within 10 seconds reading the OAuth settings of /c/claude, so nexus could not renew mas's login on it","fix":"install a Claude Code whose login nexus can renew","check":"harness","path":"/b/nexus-claude-auth","errno":"ETIMEDOUT"})"}));
+    CHECK(v.state == Readiness::Unknown && v.check == "harness" && has(v.reason, "timed out") &&
+          has(v.reason, "did not finish within 10 seconds") && !has(v.fix, "install"));
+    // Any other end of the same step is still not ready: only the timeout is spared.
+    v = j(s[1], output({R"({"kind":"hello","protocol":1,"harness":"claude","features":["limit","check"]})",
+        R"({"kind":"error","code":"other","cause":"the credential broker /b/nexus-claude-auth exited with status 3 reading the OAuth settings of /c/claude","fix":"install a Claude Code whose login nexus can renew","check":"harness","path":"/b/nexus-claude-auth","status":3})"}));
+    CHECK(v.state == Readiness::NotReady && v.check == "harness");
     v = j(juno, output({}, false, 1 << 8));
     CHECK(v.check == "driver" && has(v.reason, "before its hello"));
     health::ProbeResult spawn;
@@ -670,6 +794,8 @@ int main() {
     providerChecks();
     subjects();
     before();
+    verifiedHelper();
+    privacyAskedFirst();
     judge();
     probes();
     wire();

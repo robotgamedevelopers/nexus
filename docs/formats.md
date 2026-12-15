@@ -54,7 +54,8 @@ history.
 An account switch is a durable Notice whose text includes the destination address and label as they were when
 the switch succeeded. `EntryChange.account_email_end` and `StoreEntry.account_email_end` mark the byte just
 after the email in `Switched to <email> (<label>)`. When no email is configured, the notice reads `Switched to <label>`
-and the offset equals the prefix length. A zero or absent offset means an ordinary notice. Earlier readers show
+and the offset equals the prefix length. An automatic model switch uses that same offset to show the whole
+line, including the reason. A zero or absent offset means an ordinary notice. Earlier readers show
 the complete notice in their usual text color.
 
 Fields appended to a format's frames do not change its number: a reader from before them skips them (rule 1), and
@@ -151,12 +152,15 @@ later field goes after them.
   The server's health check sets them (`src/server/ai_health.h`, docs/accounts.md "Is each AI ready?"); a window
   shows a not-ready AI's tab with its state cursor red (the hub shows its idle sessions down), and an older window skips the fields (`ais_unit_health` `wire`).
 - Absent dashboards (a server from before them, or a link of format 3 or older): **none**.
-  `SessionsDiff.dashboards` (`[]Dashboard`, each a `name` and a `url`, both `*string`) is the list of dashboards
-  the server offers, from its config's `dashboard <url> <name>` lines in their order (`~/.nexus/server/config`,
+  `SessionsDiff.dashboards` (`[]Dashboard`, each a `name`, a `url` and an optional `id`, all `*string`) is the list of dashboards
+  the server offers, from its config's `dashboard [id=<id>] <url> <name>` lines in their order (`~/.nexus/server/config`,
   `server/home.h`; none by default), whole in every diff. A window shows one tab per dashboard at the head of its
   strip, labelled with its name, and the page at its address (`sync/dashboards.h` holds the bounds: at most 16, a
   name of 1 to 64 bytes, an `http://` or `https://` address of at most 2048 bytes, no name twice); with none, no
-  dashboard tab. An older window skips the field. Formats 1 to 3 carry none (`sync_unit`
+  dashboard tab. The appended `id` selects the [dashboard profile](ui-configuration.md#dashboard-pages).
+  An explicit ID has 1–64 ASCII letters, digits, dots, hyphens or underscores. An absent ID defaults to the name.
+  Effective IDs must be unique. Older readers skip the added field, so the format number stays the same.
+  Formats 1 to 3 carry none (`sync_unit`
   `sessions_dashboards_appended`).
 - Absent terminals (a server from before them): **the server runs none**. They read through (rule 5): no number moved.
   `SessionsDiff.terminals_served` (`bool`, default false) says the server runs terminals (`docs/terminals.md`);
@@ -189,11 +193,13 @@ bytes crafted as many tiny elements load into ten times or more, and those are w
 
 ### Agreeing on a format when the window connects: the Hello
 
-A Hello (`schema/Nexus.schema`) is three numbers: `proto`, the protocol an end speaks (its state format, 6 today);
+A Hello (`schema/Nexus.schema`) carries three numbers and an optional version string: `proto`, the protocol an end
+speaks (its state format, 6 today);
 `min_peer`, the oldest protocol of the other end it still works with (a window of this build: 6, the first whose server
-carries out all it sends; a server: 6, `kMinPeer`, since 2026-12-01; 1 before); and `schema`, schema's build version of `schema/Nexus.schema` as
+carries out all it sends; a server: 6, `kMinPeer`, since 2026-12-01; 1 before); `schema`, schema's build version of `schema/Nexus.schema` as
 that end was built from it (`sync::kSchemaBuild`, the generated `nexuswire::BuildVersion`; absent, 0, from an end
-before it). It travels as lowercase hex of its table bytes, so a later version can add to it like any table.
+before it); and `version`, the nexus build version string (`NEXUS_VERSION`, absent from ends before 1.0.27; older readers
+skip and count it, and newer readers treat absence as empty). It travels as lowercase hex of its table bytes, so a later version can add to it like any table.
 
 The build version is schema's own version of the tables (its VERSIONING.md: one digest that any table edit moves),
 and it is what each end names; but schema's table wire is versioned by name, not by number. Its build versions carry
@@ -258,6 +264,8 @@ server's state is.
 
 ## The store (`src/store/store.h`)
 
+[Store growth](store-growth.md) measures what is retained and how much each compaction rewrites.
+
 | Kind | Format | Reader byte | What it is |
 | --- | --- | --- | --- |
 | record | 1 | | an AI tab's, by name: migrated at open |
@@ -282,6 +290,31 @@ server's state is.
   positions (`u32`) of marked waiting prompts. While the held queue contains goal commands, tag `0xA8` follows with
   their count and sorted zero-based positions (all `u32`). Identical neighboring prompts can have different origins.
   Absent `0xA7`, every prompt is ordinary input. Absent `0xA8`, every held prompt is ordinary input.
+- What became of the background work of a session's last driver, owed to its AI until its driver confirms it, and
+  whether a driver was started that nexus has not seen end: tag `0xAE`, then the driver-alive flag (`u8`, 0 or 1),
+  the count (`u32`) and each line (`str`), the notice's id (`u64`: the session's next turn number when it was made;
+  0, no notice pending), the turn that carried it (`u64`, 0: not yet written to a driver) and why it is being sent
+  again (`u8`: 0 it is not, 1 nexus restarted, 2 its driver ended, before that turn was confirmed), then the newer
+  evidence seen while it was in flight (`u32` count, each line `str`), kept apart from the notice; last in a
+  SetDriver change and last in a session's snapshot frame (after `0xAA`, the open turn's mail). Written only when a
+  notice is pending or a driver is alive. Absent: **nothing owed and no driver alive**, as in every older record; that
+  claims least, since a server that reads no mark says nothing rather than guessing. A server that restores a session
+  whose mark says a driver is alive never saw that driver end, so it tells the AI that driver's work is unknown; one
+  whose notice was carried and not confirmed sends it again, labelled possibly repeated (docs/coming-back.md, "What
+  became of your previous driver's background work"). Only the driver's confirmation of the carrying turn clears the
+  lines. An older reader skips the tag as any trailing extension; an older server that rewrites the store drops it,
+  so its AI is not told. The swap record carries a pending notice as the optional trailing `ended-work` list and
+  `ended-work-later` list and `ended-work-id`, `ended-work-turn`, `ended-work-repeat` lines of a session (written only when a notice is pending,
+  so a record without one reads in a build before them; one with one is refused there and the swap goes back), and
+  no alive mark: the adopting image takes a driver alive from its phase. Not in `schema/Nexus.schema` (the store is
+  not on schema's tables yet, as `0xA6` to `0xA9` are not): `sync::kSchemaBuild` does not move.
+  The tag is `0xAE`, not the next free byte: `0xAA` is the open turn's mail, and `0xAC` and `0xAD` were left for
+  other changes in flight at the same time (a session archived), so no byte ever has two meanings.
+- The swap record's optional `written-persons` id list, after a session's written messages: those positively the
+  person's (`Supervisor::Written::person`; stay stopped, Glenn 2026-12-09: only the person's own words given back by a
+  stopped turn open the next turn while the AI is stopped). Written only when one is: a record without it reads in a
+  build before it, and one with it is refused there and the swap goes back, as `ended-work`'s. Absent: **none is the
+  person's**, which claims least (held while stopped, never opened).
 - Absent summary flag: **none owed**. An absent session account means the owner of the harness ID is unknown.
   The server starts a new harness session and provides recent transcript entries on its first send. An explicitly
   empty account identifies the accountless harness. A known account may resume in the same working directory,
@@ -521,6 +554,26 @@ For Antigravity vendor-page enrollment, a client advertises `pastes_code` on its
 
 For Claude from a window on another machine than its server (an iPhone, an iPad, an Android tablet, a Linux, Windows or Mac window over the tailnet), the offer adds `SignInOffer.paste_url` (bytes, the holder's state alone): the page `claude auth login` prints for a browser that cannot reach its listener (`sync::claudePastePage`). With it, `code_wanted` is set for the holder, and such a window opens `paste_url` in place of `url` and returns the code by the same `SignInCode`; a window on the server's machine opens `url` as before. Older peers read through it (format 5, the number unchanged): an older window ignores the field and binds its gate as before, and a newer window on an older server, which sends no `paste_url`, does the same. One answer reaches the program: the server refuses a code once the redirect was replayed and a redirect once a code went (`models/SignInPaste.tla`, `Listens`).
 
+### Session names
+
+`SessionInfo.name`, `harness_name` and `prompt_name` are appended table fields (read through: no format number moves,
+rule 5). `name` is the person's (`/name <words>`; `/name clear` empties it), `harness_name` the harness's own for the
+session (the last its driver said with a `name` line, docs/driver-protocol.md, cut as `shortName` cuts; empty when
+it said none or said it holds none; `Hub::harnessNamed`), `prompt_name` the short name the server takes once from the person's first prompt that is not a slash command
+(`sync/tab_sessions.h` `shortName`). A window shows the first that is not empty (`sessionLabel`). A reader from before
+skips them; a writer from before leaves them empty, and the window then names the session from the first prompt it
+holds. The store appends an optional tag `0xA9` and three length-prefixed strings (name, harness name, prompt name):
+after `0xA5` in a framed SetInfo change, and at the end of the session's snapshot frame (after the native goal
+positions). A session with no names writes no tag, so its bytes are as before; an older reader skips the tag as any
+trailing extension, and rewriting the session there drops the names (`store_unit_names`).
+
+`Action.opening` (a `bool`, appended: read through, no number moves) marks the prompt a window sends by itself to a
+session Command-N made (`ui_text` `session_new_prompt`): the server sends it to the AI as any prompt, keeps no person's
+entry of it in the transcript (it goes to the AI only, never on the screen), and takes no `prompt_name` from it, so
+the person's first typed prompt names the session. A server from before skips the field, writes its entry as the
+person's message and names the session from that prompt; the window then labels the session past it (`sessionLabel`
+skips a `prompt_name` and a first prompt that are the configured opening text). A window from before leaves it false.
+
 ### Closed sessions
 
 No format number changes for closing a session: the record stays 3/3 and the snapshot 4/4, so every build that reads
@@ -541,6 +594,48 @@ Rolling back to a build from before this one: an older reader skips the tag as i
 closed session reads there as open again, with its transcript, and counts toward that build's limit of 16 as every
 session did then; nothing is lost. A SetInfo that build writes to such a session (a settle of its account, say)
 carries no tag, so after rolling forward again that session stays open.
+
+### Clean sessions
+
+`SessionInfo.clean` (bool) is an appended table field (read through: no format number moves). The server sets it on a
+session it makes and clears it for good once anything but a notice, an AI's entry or a tool's goes into it
+(`sync::applyStoredStep`, `sync::keepsClean`: Command-N's opening keeps no entry and the AI's answer to it is no work
+of the person's); Command-W
+archives a clean session with no question, the same archive as a confirmed one (`sync::archivesWithoutAsking`). A
+reader from before skips the field; a writer from before leaves it false, and the window then judges from the entries
+it holds. The store appends an optional tag `0xAB` (no payload) after the names (`0xA9`), in a framed SetInfo change
+and at the end of the session's snapshot frame. Only the SetInfo that makes a session can set it; a later one keeps it
+as held; a step with an append of any kind but an AI's (1), a notice (2) or a tool's (3), or an enqueue, clears it, as does a close, on commit and
+on replay alike (`Store::apply`). A session without the tag reads as not clean, so every older store reads as before;
+an older reader skips the tag as any trailing extension (`store_unit_clean`, `durable_unit_clean`).
+
+### Archived sessions
+
+An archive (Command-W) is a close the person may undo (Command-L); a `/close` stays final. No format number moves:
+the record stays 3/3 and the snapshot 4/4. The store writes an optional tag `0xAC` (the byte left for it beside the
+open turn's mail, `0xAA`) and a u64, the time it was archived in milliseconds of the server's wall clock (0: not
+known): last of a framed SetInfo change (after `0xA9`'s names and `0xAB`'s clean mark when there are any) and last of
+the session's snapshot frame (after the turn mail `0xAA` and ended work `0xAE`, which a build from before it reads
+first), and only beside the closed
+tag `0xA5`: without it the tag means nothing and is read as no archive (`store_unit_archived` pins the bytes). A
+load is one step: a SetInfo of the session's info with neither tag, its driver cleaned (no turn open, nothing
+waiting, no continuation or model choice owed), each queued prompt taken, and, when any prompts were not sent, a notice
+listing them, then the window's counter, all or none; the id is the session's own, and none
+is minted (`models/SessionLife.tla` `Load`).
+
+The wire: `SessionInfo.archived_ms` is an appended field and `Load` an appended `ActionKind` (read through, rule 5;
+the action's `session` is the archived session, its `request` the session the window's tab shows, for a refusal to
+be said in). A window asks for archived sessions with the server command `nexus-server archived-page <ai> <before>`
+(a bootstrap verb, as `history-page`; through the relay on Windows, relay version 3: frames `ArchivedAsk` and
+`Archived`), which writes a state's whole diff of up to 20 of the AI's archived sessions with ids below `before` (0:
+the newest), each with its info and, when it has no name, its first prompt. A window sends `Load` only for a session
+such a page named: an older server has no `archived-page` (the command exits nonzero and the window says the server
+lists no archived sessions), so it never reads a `Load`; were one to reach it, it reads the kind as None, counts it
+and changes nothing. An older window skips `archived_ms` and never sends a load.
+
+Rolling back to a build from before this one: an older reader skips `0xAC` as any trailing extension and reads the
+session by `0xA5` alone: closed, kept whole, never written again, as any closed session there. Rolling forward again
+it reads as archived, with its time. A loaded session carries neither tag and reads as open everywhere.
 ### Attention marks, the window's view and plain-language notices
 
 Appended within format 5 (`schema/Nexus.schema`, `src/sync/attention.h`, `models/Attention.tla`):
@@ -574,6 +669,21 @@ Appended within format 7 (`schema/Nexus.schema`, `src/server/supervisor.h` `Effe
   window draws each piece by itself, as before. The store writes it as one byte, 1, in an AI entry's tail; a store
   reader from before it counts the byte as skipped.
 
+
+### The removed delivery notice
+
+Builds 1.0.54 and before put a Notice before reply text that reached the server while the person's latest message was
+not yet confirmed: "This reply arrived while your latest message was still awaiting confirmation.", "Reply from
+background work that began before your message." (and, briefly, "Reply started before delivery of your latest message
+was confirmed."). The server writes none of them now (Glenn, 2026-12-07: "I don't want to see this"). Nothing of a
+format changes, and everything an older build wrote still reads:
+
+- Such a Notice already in a store is an ordinary Notice entry and loads as one. The shipped client profile hides it on
+  read by `transcript_style.hidden_notice_fragments` (`policy/rules/config.json`), the durable history unchanged.
+- A swap record from an older server may carry a session's `delivery-status-shown` and `person-waits` flags, last in
+  its supervisor lines: they are read and set aside (`src/server/swap_record.cpp` `getSup`), never written again.
+- A driver from before it may send `beforePrompt` on a `text`: a field this version does not define, ignored
+  (docs/driver-protocol.md).
 
 ### A queue in frames
 
@@ -639,10 +749,55 @@ Appended within format 7 (`schema/Nexus.schema`, docs/compaction.md, `models/Com
   window skips it and shows nothing while it runs. The server holds it in memory only (`Hub::setCompacting`), like the
   activity, and the store never writes it; a state file carries it as a link's state does.
 - `EntryChange.compaction` (`bool`, appended after `peer`) and `StoreEntry.compaction` (`bool`, appended after
-  `peer`): a Notice that records a compaction that ended, the harness's or Nexus's own `/compact` answer (which is
-  marked `answer` too); the window draws it as the light blue "Compacted" bubble. Absent: an ordinary notice. An older
+  `peer`): a Notice that records a compaction that ended (the harness's; Nexus's own `/compact` writes no entry since
+  2026-12-04, and one stored before then is marked `answer` too); the window draws it as the light blue "Compacted" bubble. Absent: an ordinary notice. An older
   window skips it and draws the notice as the text it carries ("Context compacted."). It reads through: no format
   number moves (`sync::kSchemaBuild`). The store writes it in a Notice's tail as one byte 1 after the answer byte (the
   detail written as 0 and the answer byte as 0 when they are not set); a notice never carries the `peer` byte, so the
   compaction byte is the last of its tail. A store reader from before it reads what it knows and counts the byte as
   skipped.
+
+### An entry's time
+
+Appended to the store's entry (docs/merge.md, `/merge`): `Entry.at_ms` (`store/store.h`), when the entry was stored,
+in milliseconds of the server's wall clock; 0 when not known. The hub stamps every entry it commits
+(`Hub::storeCommit`); `/merge` orders every merged session's entries by it (`sync/merge.h` `interleave`). It is the last
+field of each kind's tail, written only when set, with the fields before it written at their defaults so that it
+stands after them: a person's entry's tail is the time alone (u64); an AI text's is its `continues` byte, its `peer`
+byte, then the time; a tool line's its `peer` byte, then the time; a bus message's its envelope (written empty when
+unset), its `peer` byte, then the time; a notice's its email end, detail start, answer byte and compaction byte, then
+the time. An entry of any other kind carries none. A store reader from before it reads what it knows and counts the
+time as skipped; an entry from before it reads 0, which `/merge` orders after the entry above it in its own session.
+It is the store's alone: the sessions state does not carry it, and the window never sees it. No format number moves.
+
+### Capabilities in the Hello
+
+Appended to the Hello (`schema/Nexus.schema` table `Hello`, `sync::Hello::capabilities`): words separated by single
+spaces naming what an end does that an older end of the same proto may not. A server of this build says `merge`
+(`sync::kCapMerge`: it carries out `/merge` and `/close all`, docs/merge.md) and `blank-slate` (`sync::kCapBlankSlate`:
+it takes a stop whose text is `all`, the blank slate of `/stop all`, docs/policy.md; a window sends that stop only to a
+server whose Hello names it, a plain stop of every session of the AI to one known to lack it, and both, the plain
+stops first, when it knows no capabilities), and `stop-blank` (`sync::kCapStopBlank`: every plain stop of the person's
+is the blank slate too, Glenn, 2026-12-10: "its a blank slate. tabula rasa."; so an archive's own stop says `archive`,
+its session's turn alone, and a window sends it so to any server but one known to lack `stop-blank`, which gets the
+plain stop as before; an older server refuses the marked stop and counts it, and the archive's close ends the driver
+all the same). A window sends either command only to a
+server whose Hello names `merge`; a server whose Hello lacks it (an older one, which would hand "/merge" to the AI as
+a prompt) is told in one line, under the prompt, to update nexus-server, and nothing is sent. A link that does not
+read the server's Hello (the native window's relay) knows no capabilities, and the window then sends the command and
+lets the server answer. It reads through (rule 5): an older reader skips and counts it; absent reads empty, which
+claims least. `sync::kSchemaBuild` moved with it; no format number moved.
+
+
+### The client UI bundle
+
+Appended to the Hello and to the sessions diff (sync/ui_bundle.h; docs/ui-configuration.md "The UI comes from the
+server"): a window that takes the server's client policy bundle names `ui-bundle` (`sync::kCapUiBundle`) among its
+Hello's capabilities and says its own bundle's stamp in `Hello.ui_bundle` (empty: it has no bundle file); a server's
+Hello names neither. The server's state for that window's link then carries `SessionsDiff.ui_bundle_stamp` and
+`ui_bundle` (its bytes, as `*bytes`, never rewritten as text), in a diff only where the stamp changed from the state
+diffed from, once the server's stamp differs from the Hello's and from then on for the link's life. A reader
+recomputes the stamp from the bytes and refuses a diff whose stamp they do not make, as a malformed one. All read
+through, and no number moves: an older server skips the Hello's field and sends nothing, and an older window states no
+capability, so its link carries nothing (were it sent, it would skip both fields). Each keeps the window on its own
+file. `sync_unit_ui_bundle` tests the diff and the Hello.

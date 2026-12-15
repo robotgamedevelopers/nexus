@@ -127,7 +127,7 @@ function(nexus_ios_targets)
             -P ${PROJECT_SOURCE_DIR}/cmake/embed_file.cmake
         DEPENDS ${PROJECT_SOURCE_DIR}/docs/nexus-banner.png ${PROJECT_SOURCE_DIR}/cmake/embed_file.cmake
         COMMENT "Embedding the help sheet's banner" VERBATIM)
-    add_library(nexus_ios_view STATIC src/view.cpp src/chat_markdown.cpp src/chat_selection.cpp src/window_app.cpp
+    add_library(nexus_ios_view STATIC src/view.cpp src/clip_write.cpp src/chat_markdown.cpp src/chat_selection.cpp src/window_app.cpp
         src/native_tabs.cpp src/font_prefetch.cpp src/help_sheet.cpp src/ui_layer.cpp
         ${CMAKE_CURRENT_BINARY_DIR}/generated/help_banner.cpp)
     target_include_directories(nexus_ios_view PUBLIC src "${CMAKE_CURRENT_BINARY_DIR}/generated")
@@ -149,9 +149,9 @@ function(nexus_ios_targets)
 
     # What the window does around the view each frame (frame_host.h), with the board, without uploads or terminals of
     # its own (NEXUS_PROCESSES is 0 here, platform.h), with the server's terminals (remote_terminals.h, Prax's terminal
-    # view with no program), and its offscreen frame (offscreen.h).
-    add_library(nexus_ios_frame STATIC src/frame_host.cpp src/url_opener.cpp src/offscreen.cpp src/state_window.cpp
-        src/remote_terminals.cpp)
+    # view with no program), its offscreen frame (offscreen.h), and what it keeps in its home (client_home_keep.h).
+    add_library(nexus_ios_frame STATIC src/frame_host.cpp src/client_home_keep.cpp src/url_opener.cpp src/offscreen.cpp
+        src/state_window.cpp src/remote_terminals.cpp)
     target_include_directories(nexus_ios_frame PUBLIC src)
     target_compile_options(nexus_ios_frame PRIVATE ${NEXUS_WARNINGS})
     target_link_libraries(nexus_ios_frame PUBLIC nexus_ios_view nexus_ios_board nexus_sync nexus_hitch nexus_signin_gate
@@ -159,12 +159,13 @@ function(nexus_ios_targets)
 
     # The link to nexus-server (src/link/client.h), the desktop's sources, with the in-app ssh in place of
     # /usr/bin/ssh. Apart from the window, so that another front (a watch's, say) links it alone.
+    # The device's key in the Keychain (src/link/keychain_store.h), this device only.
     add_library(nexus_ios_link STATIC src/link/mosh_link.cpp src/link/bootstrap.cpp src/link/client.cpp
-        src/link/inapp_ssh.cpp)
+        src/link/inapp_ssh.cpp src/link/keychain_store.cpp)
     target_include_directories(nexus_ios_link PUBLIC src)
     target_compile_options(nexus_ios_link PRIVATE ${NEXUS_WARNINGS})
-    target_link_libraries(nexus_ios_link PUBLIC nexus_sync mosh_transport Threads::Threads PRIVATE nexus_libssh2
-        nexus_libcrypto)
+    target_link_libraries(nexus_ios_link PUBLIC nexus_sync nexus_device_key mosh_transport Threads::Threads
+        "-framework Security" "-framework CoreFoundation" PRIVATE nexus_libssh2 nexus_libcrypto)
 
     # The app: one window filling its scene, on iPhone and iPad (cmake/ios_info.plist.in), signed ad hoc as the
     # simulator requires. A device needs the developer's signature (NEXUS_IOS_TEAM below, docs/ios.md).
@@ -192,8 +193,9 @@ function(nexus_ios_targets)
         prax::studio_app
         prax::app_select prax::font_select prax::gpu_select prax::draw_select prax::image_select prax::compress_select "-framework UIKit"
         "-framework LocalAuthentication" "-framework AudioToolbox" "-framework AVFoundation" "-framework UserNotifications")
-    # The app icon (docs/icon/ios, Stella's, made from docs/icon/nexus-1024.png without alpha), at the bundle's top level
-    # where cmake/ios_info.plist.in's CFBundleIcons names it.
+    # The app icon (docs/icon/nexus.svg, Stella's): the loose PNGs (docs/icon/ios, made by tools/app-icon.py, no alpha)
+    # at the bundle's top level where cmake/ios_info.plist.in's CFBundleIconFiles names them, and Assets.car, which its
+    # CFBundleIconName names (nexus_app_icon below).
     file(GLOB nexus_ios_icons "${PROJECT_SOURCE_DIR}/docs/icon/ios/AppIcon*@*.png")
     target_sources(nexus_ios PRIVATE ${nexus_ios_icons})
     set_source_files_properties(${nexus_ios_icons} PROPERTIES MACOSX_PACKAGE_LOCATION "")
@@ -211,6 +213,12 @@ function(nexus_ios_targets)
     add_test(NAME build_unit_ui_audio_packaged_ios
         COMMAND ${CMAKE_COMMAND} -DBINARY=$<TARGET_FILE:nexus_ios> -P ${PROJECT_SOURCE_DIR}/cmake/ui_audio_packaged.cmake)
     set_tests_properties(build_unit_ui_audio_packaged_ios PROPERTIES LABELS unit TIMEOUT 30)
+    include(${PROJECT_SOURCE_DIR}/cmake/apple_app_icon.cmake)
+    if(NEXUS_IOS_SIMULATOR)
+        nexus_app_icon(nexus_ios iphonesimulator iphone ipad)
+    else()
+        nexus_app_icon(nexus_ios iphoneos iphone ipad)
+    endif()
     add_custom_command(TARGET nexus_ios POST_BUILD
         COMMAND codesign --force --sign - $<TARGET_BUNDLE_DIR:nexus_ios> VERBATIM)
 

@@ -4,7 +4,7 @@
 // by function if possible."). The window's real frame code over a kit with no window, the server's state through a
 // fake link:
 //
-//   - /help and Command-? open it; Escape, Command-? or /help's key again close it; the draft is untouched.
+//   - /help opens it, Escape alone closes it, and no key opens it (Command-? was the help key until 2026-12-05).
 //   - It is modal: no key, text, paste, click or scroll reaches the prompt, the transcript, the strip or the dashboard.
 //   - It opens, holds and closes with no blank or partial frame: the first frame after the key has the whole sheet (or
 //     the whole page again), and every frame it holds is the same.
@@ -250,10 +250,32 @@ struct Window {
         }
         return taken;
     }
+    // A finger's tap: down and up by a touch pointer at one place; `cancel` ends it as a pan would (the system took it).
+    bool tap(PrVec2 at, bool cancel = false) {
+        PrAppEvent e{};
+        e.kind = PrAppEventKind_PointerDown;
+        e.pointer.position = at;
+        e.pointer.type = PrAppPointerType_Touch;
+        e.pointer.primary = true;
+        e.pointer.clicks = 1;
+        bool taken = input(e);
+        frame();
+        e.kind = cancel ? PrAppEventKind_PointerCancel : PrAppEventKind_PointerUp;
+        taken = input(e) && taken;
+        frame();
+        return taken;
+    }
     bool enter(PrAppModifierFlags modifiers = 0) { return key(PrAppKey_Enter, PrAppKeyCode_Enter, modifiers); }
     bool escape() { return key(PrAppKey_Escape, PrAppKeyCode_Escape); }
-    // Command-? as macOS reports it: "?" with Command and Shift held.
+    // Command-? as macOS reports it: "?" with Command and Shift held. It was the help key; no key opens the sheet now.
     bool commandQuestion() { return key(PrAppKey('?'), PrAppKeyCode_Slash, kCommandShift); }
+    // The sheet opened as /help's plan opens it (openHelp), over whatever draft there is, and one frame drawn: what the
+    // tests below need open without typing /help over their draft.
+    bool openSheet() {
+        const bool opened = openHelp(view);
+        frame();
+        return opened;
+    }
     bool click(PrVec2 at) {
         PrAppEvent e{};
         e.kind = PrAppEventKind_PointerDown;
@@ -341,9 +363,11 @@ bool within(const PrRect& inner, const PrRect& outer) {
     return inner.left >= outer.left - 0.5f && inner.right <= outer.right + 0.5f;
 }
 
-// /help opens the sheet; Escape closes it, the overlay staying up; Command-? opens and closes it over a draft, which is
-// untouched. Plants: open nothing on Delivery::Help; let Escape through to hide the overlay; clear the draft on
-// Command-?; bind only "Command+Shift+/" (macOS reports "?").
+// /help opens the sheet; Escape closes it, the overlay staying up. No key opens it (Glenn, 2026-12-05: "I don't believe
+// the help hotkey works. or at least, I can't get it to work. I don't think we need a hotkey for help anyway so please
+// remove it."): Command-?, in either spelling, over a draft opens nothing and leaves the draft as it was. Opened over a
+// draft, the help key again and Escape leave the draft too. Plants: open nothing on Delivery::Help; let Escape through
+// to hide the overlay; bind help_keys again in window.star.
 void opensAndCloses() {
     Window w;
     const auto sent = w.link.sent.size();
@@ -355,16 +379,17 @@ void opensAndCloses() {
     w.frame();
     CHECK(w.promptFocused());
     w.type("half a thought");
+    // Neither spelling of the old help key opens it ("?" as macOS reports Command-Shift-/, "/" as Linux does).
     w.commandQuestion();
-    CHECK(w.view.help.open && w.ai().draft == "half a thought");
-    // Only Escape closes it (Glenn, 2026-12-02: "fully model. nothing until you esc."): the help key again does nothing.
-    w.commandQuestion();
-    CHECK(w.view.help.open && w.ai().draft == "half a thought");
-    w.escape();
-    CHECK(!w.view.help.open && w.ai().draft == "half a thought");
-    // The other spelling, as a layout or platform that reports the unshifted key gives it.
+    CHECK(!w.view.help.open);
     w.key(PrAppKey('/'), PrAppKeyCode_Slash, kCommandShift);
-    CHECK(w.view.help.open);
+    CHECK(!w.view.help.open && w.ai().draft == "half a thought");
+    if (w.view.help.open) w.escape();
+    // Open over the draft, only Escape closes it (Glenn, 2026-12-02: "fully model. nothing until you esc."): the old
+    // help key does nothing, and the draft stays.
+    CHECK(w.openSheet());
+    w.commandQuestion();
+    CHECK(w.view.help.open && w.ai().draft == "half a thought");
     w.escape();
     w.frame();
     CHECK(!w.view.help.open && w.ai().draft == "half a thought" && w.promptFocused());
@@ -376,7 +401,7 @@ void opensAndCloses() {
 void modal() {
     Window w;
     w.type("keep");
-    w.commandQuestion();
+    w.openSheet();
     CHECK(w.view.help.open);
     const auto sent = w.link.sent.size();
     const auto active = w.model.active();
@@ -407,6 +432,37 @@ void modal() {
     CHECK(w.promptFocused() && w.ai().draft == "keep");
 }
 
+// A touch screen with no keyboard has no Escape: there the esc key in the card's corner is Escape, a finger's tap on it
+// closing the sheet. Fully modal otherwise (Glenn, 2026-12-02: "fully model. nothing until you esc."): a tap outside the
+// card or on it elsewhere, a press taken for a pan, a mouse's click on the key, and a tap on the key while a keyboard
+// is attached close nothing. Plants: the key closes on a mouse's click; it closes with a keyboard attached; a tap
+// outside closes; the key never closes.
+void theEscKeyIsATouchScreensEscape() {
+    Window w;
+    w.openSheet();
+    w.frame();
+    CHECK(w.view.help.open && w.valid(w.view.help.card) && w.valid(w.view.help.closeKey));
+    const PrRect card = w.bounds(w.view.help.card), key = w.bounds(w.view.help.closeKey);
+    const PrVec2 onKey{(key.left + key.right) / 2, (key.top + key.bottom) / 2};
+    CHECK(key.left >= card.left && key.right <= card.right && key.top >= card.top && key.bottom <= card.bottom);
+    CHECK(w.tap(PrVec2{4, w.extent.y - 4}));
+    CHECK(w.view.help.open);                                                   // outside: nothing
+    CHECK(w.tap(PrVec2{(card.left + card.right) / 2, (card.top + card.bottom) / 2}));
+    CHECK(w.view.help.open);                                                   // on the card elsewhere: nothing
+    CHECK(w.click(onKey));
+    CHECK(w.view.help.open);                                                   // a mouse: nothing
+    CHECK(w.tap(onKey, true));
+    CHECK(w.view.help.open);                                                   // a pan: nothing
+    w.view.device.hardwareKeyboard = true;
+    CHECK(w.tap(onKey));
+    CHECK(w.view.help.open);                                                   // a keyboard attached: Escape is its own
+    w.view.device.hardwareKeyboard = false;
+    CHECK(w.tap(onKey));
+    CHECK(!w.view.help.open);                                                  // no keyboard: the key is Escape
+    w.frame();
+    CHECK(w.promptFocused());
+}
+
 // The popup (Glenn, 2026-12-02: "Maybe just fit it in as a popup over the overlay?", "it does 50% darken the rest of
 // the app", "so greys out everything, even tabs"): a card in the window's middle, smaller than the window, a margin
 // clear of each edge; behind it one layer over the whole window, the tab strip included, black at help.dim (0.5
@@ -418,7 +474,7 @@ float helpDim(const Window& w) { return w.view.help.dimDrawn; }
 void popupOverADimmedWindow() {
     for (const PrVec2 size : {PrVec2{1728, 1117}, PrVec2{860, 600}}) {
         Window w(size);
-        w.commandQuestion();
+        w.openSheet();
         w.frame();
         CHECK(w.view.help.open && w.valid(w.view.help.layer) && w.valid(w.view.help.card));
         const PrRect layer = w.bounds(w.view.help.layer), card = w.bounds(w.view.help.card);
@@ -458,6 +514,8 @@ void popupOverADimmedWindow() {
             const float row = plan.type.line(std::max(plan.type.text, plan.type.key), style) + style.rowGap * plan.type.em;
             const auto [low, high] = std::minmax_element(heights.begin(), heights.end());
             CHECK(*high - *low <= 2 * row + 0.5f);
+            if (*high - *low > 2 * row + 0.5f)
+                std::fprintf(stderr, "help columns %g %g %g, a row %g\n", heights[0], heights[1], heights[2], row);
         }
         if (size.x > 1000) std::printf("help popup at %gx%g: %gx%g\n", size.x, size.y, card.right - card.left, card.bottom - card.top);
     }
@@ -465,7 +523,7 @@ void popupOverADimmedWindow() {
     std::string why;
     CHECK(host->adoptLayer("./help-overlay-test.bundle.json", R"({"version":1,"settings":{"help":{"dim":0.8}}})", why) != 0);
     Window w(PrVec2{1728, 1117}, host);
-    w.commandQuestion();
+    w.openSheet();
     CHECK(w.view.help.open && std::fabs(helpDim(w) - 0.8f) < 0.01f);
 }
 
@@ -478,7 +536,7 @@ void modalOutlineIsTheCaret() {
     Window w(PrVec2{1728, 1117});
     const auto& style = w.look.transcriptStyle;
     CHECK(style.modalOutlineWidth == 3);
-    w.commandQuestion();
+    w.openSheet();
     w.frame();
     CHECK(w.view.help.open);
     // Its own breath, modal_pulse_slowdown (default 5) times the caret's cycle (Glenn, 2026-12-02: "make the nexus help
@@ -513,7 +571,7 @@ void stillFrames() {
     for (const PrVec2 size : {PrVec2{1728, 1117}, PrVec2{1280, 800}, PrVec2{860, 1117}}) {
         Window w(size);
         CHECK(!w.shot().shows);
-        w.commandQuestion();
+        w.openSheet();
         const Shot first = w.shot();
         CHECK(first.shows);
         CHECK(first.layer.left <= 0.5f && first.layer.top <= 0.5f && first.layer.right >= size.x - 0.5f &&
@@ -540,7 +598,7 @@ void stillFrames() {
 // still. Plants: scroll by a fixed 40 px; let End scroll past the range; drop the scroll event.
 void scrolling() {
     Window w(PrVec2{640, 420});   // one column: the popup overflows
-    w.commandQuestion();
+    w.openSheet();
     w.frame();
     const auto start = w.scrollInfo();
     CHECK(start.offset == start.top && start.bottom > start.top + start.port / 2);   // it overflows: there is somewhere to go
@@ -594,7 +652,7 @@ void scrolling() {
 // size for a frame; plan from the old extent.
 void resize() {
     Window w(PrVec2{1728, 1117});
-    w.commandQuestion();
+    w.openSheet();
     w.frame();
     // Three columns from the start, so that the narrow sizes below take columns away. How wide three are depends on the
     // system's font: SF's fit 1728, DejaVu Sans's (Linux's default, a 595-pixel column against Liberation's 514) need
@@ -639,7 +697,7 @@ void resize() {
 void wholeSheetFits() {
     for (const PrVec2 size : {PrVec2{1728, 1117}, PrVec2{2560, 1440}}) {
         Window w(size);
-        w.commandQuestion();
+        w.openSheet();
         w.frame();
         const auto& plan = w.view.help.plan;
         CHECK(w.view.help.open);
@@ -760,30 +818,26 @@ void everyBindingOnTheSheet() {
             }
 }
 
-// The person's layer (ui-layer.json, as `Nexus ui set` writes it) reaches the sheet the next time it opens, with no
-// rebuild: a rebound help key shows its new chord and opens the sheet, and a regrouped sheet shows the new groups, what
-// they leave out in a last group. Plants: read help_keys from the shipped default only; read groups from _HELP_GROUPS
-// only.
+// The person's layer (ui-layer.json, as `nexus_ui` set writes it) reaches the sheet the next time it opens, with no
+// rebuild: a rebound key (hide mode, on Command-Shift-J) shows its new chord, and a regrouped sheet shows the new groups,
+// what they leave out in a last group. Plants: read hide_mode_keys from the shipped default only; read groups from
+// _HELP_GROUPS only.
 void reboundAndRegrouped() {
     auto host = std::make_shared<policy::Host>("client");
     std::string why;
-    const std::string layer = R"({"version":1,"settings":{"help_keys":["Command+Shift+J"],)"
+    const std::string layer = R"({"version":1,"settings":{"hide_mode_keys":["Command+Shift+J"],)"
         R"("help":{"groups":[{"title":"Most used","items":["stop","send_now"]},)"
         R"({"title":"Everything","items":["/clear","/help"]}]}}})";
     CHECK(host->adoptLayer("./help-overlay-test.bundle.json", layer, why) != 0 && why.empty());
     if (!why.empty()) std::fprintf(stderr, "adoptLayer: %s\n", why.c_str());
     Window w(PrVec2{1728, 1117}, host);
-    w.commandQuestion();
-    CHECK(!w.view.help.open);   // the old key no longer opens it
-    if (w.view.help.open) w.escape();
-    w.key(PrAppKey('J'), PrAppKeyCode_KeyJ, kCommandShift);
-    CHECK(w.view.help.open);
+    CHECK(w.openSheet());
     const auto& sheet = w.view.help.sheet;
     bool rebound = false;
     for (const auto& section : sheet.sections)
         for (const auto& group : section.groups)
             for (const auto& row : group.rows)
-                if (row.id == "help" && !row.chords.empty())
+                if (row.id == "hide_mode" && !row.chords.empty())
                     rebound = row.chords == std::vector<std::string>{"Command+Shift+J"} && row.keys.size() == 1 &&
                               row.keys[0].find('J') != std::string::npos;
     CHECK(rebound);
@@ -875,7 +929,7 @@ void bannerDrawn() {
         CHECK(w.valid(w.view.help.bannerNode));                      // warming before the sheet opens
         const PrRect warm = w.bounds(w.view.help.bannerNode);
         CHECK(warm.right - warm.left <= 1.5f && warm.bottom - warm.top <= 1.5f);
-        w.commandQuestion();
+        w.openSheet();
         const auto& plan = w.view.help.plan;
         CHECK(plan.banner.shown && w.valid(w.view.help.bannerNode));
         const PrRect b = w.bounds(w.view.help.bannerNode);
@@ -909,14 +963,14 @@ void bannerDrawn() {
 // banner. Plant: default help.banner to true.
 void bannerOff() {
     Window w(PrVec2{1728, 1117});
-    w.commandQuestion();
+    w.openSheet();
     CHECK(w.view.help.open && !w.view.help.sheet.banner && !w.view.help.plan.banner.shown);
     std::vector<Drawn> drawn;
     w.texts(w.view.help.layer, drawn);
     CHECK(std::any_of(drawn.begin(), drawn.end(), [&](const Drawn& d) { return d.text == w.view.help.sheet.title; }));
 }
 
-// A layer of settings (as `Nexus ui set` writes them) over the shipped client policy, and the sheet it gives.
+// A layer of settings (as `nexus_ui` set writes them) over the shipped client policy, and the sheet it gives.
 HelpSheet sheetWith(const std::string& settings) {
     policy::Host host("client");
     std::string why;
@@ -939,7 +993,7 @@ void versionShown() {
     CHECK(sheetWith(R"({"help":{"version_format":"build {version}"}})").title == std::string("build ") + NEXUS_TEST_VERSION);
     CHECK(sheetWith(R"({"help":{"version_format":""}})").title == "nexus help");
     Window w(PrVec2{1728, 1117});
-    w.commandQuestion();
+    w.openSheet();
     CHECK(w.view.help.open && w.view.help.sheet.title == expected);
     std::vector<Drawn> drawn;
     w.texts(w.view.help.layer, drawn);
@@ -1038,18 +1092,21 @@ void shippedEssentialsAndNoReload() {
     // /loud is the one way listed to turn sounds back on (Glenn: "Please remove duplicate /quiet off. /loud is fine").
     CHECK(helpText(sheet).find("/quiet off") == std::string::npos && rowOf(sheet, "/loud") != nullptr);
     // One row a command, its argument shown, the optional effort too (Glenn: "don't duplicate model", "make sure to
-    // document /model <model> <effort>"); /account is configuration, done by talking with your AI, and is not listed (it still works typed).
+    // document /model <model> <effort>"); /account is the account command (2026-12-04: change "/switch" to "/account",
+    // "which is a much better name"), listed.
     const std::string text = helpText(sheet);
     CHECK(text.find("/model <model> <effort>  Switch model") != std::string::npos);
     // /goal alone shows what is already on the screen (Glenn, 2026-12-02: "show goal is not needed.... it's on the
     // screen dummy."), and the set row says no more than it sets ("Remove (repeated every 5m)").
     CHECK(text.find("/goal <text>  Set goal\n") != std::string::npos && text.find("/goal clear  Clear goal") != std::string::npos);
     CHECK(text.find("Show goal") == std::string::npos && text.find("repeated") == std::string::npos);
-    CHECK(text.find("/select <email>  Select account") != std::string::npos);
-    // /switch and /login are gone (Glenn: "Standardize on /select <account>", "remove switch"; "Maybe there is no need to
-    // have two separate commands"); /secrets is configuration ("Secrets are handled by talking with you. That's
-    // configuration.").
-    for (const char* gone : {"/account", "/switch", "/login", "/secrets"}) {
+    // The account row is /account (Glenn, 2026-12-04: "Make sure the help is updated."), and the groups below put it
+    // first in "Model and account". Plant: put "/select <email>" back in _COMMAND_HELP, or move "/account" down its group.
+    CHECK(text.find("/account <email>  Switch account") != std::string::npos);
+    // /select, /switch and /login are gone (Glenn: "Standardize on /select <account>", "remove switch"; "Maybe there is
+    // no need to have two separate commands"; /select renamed /account on 2026-12-04); /secrets is configuration
+    // ("Secrets are handled by talking with you. That's configuration.").
+    for (const char* gone : {"/select", "/switch", "/login", "/secrets"}) {
         if (text.find(gone) != std::string::npos) std::fprintf(stderr, "the sheet lists %s\n", gone);
         CHECK(text.find(gone) == std::string::npos);
     }
@@ -1066,13 +1123,16 @@ void shippedEssentialsAndNoReload() {
     // No account-switch row: no key is bound to it by default (Glenn, 2026-12-02: no fast up/down switching).
     // Plants: the old Essentials; "Reading the conversation" back; a section heading back.
     const std::vector<std::pair<std::string, std::vector<std::string>>> groups{
-        {"Essentials", {"overlay", "escape", "help"}},
-        {"AI", {"model", "effort", "stop", "hide_mode"}},
+        {"Essentials", {"overlay", "escape", "/help"}},
+        {"AI", {"model", "effort", "/update", "stop", "prompt_history", "hide_mode", "quote_click", "scroll_top", "scroll_bottom"}},
         {"Sound", {"/quiet", "/loud"}},
-        {"Prompt", {"hold", "send_now", "force_send", "newline", "clear_draft", "quote_click"}},
-        {"Tabs", {"tab_select", "tab_step", "terminal_open", "tab_close", "tab_move"}},
-        {"Conversation", {"/clear", "/compact", "/goal", "/goal", "/stop"}},
-        {"Model and account", {"/select", "/model", "/effort", "/logout", "/usage", "/info"}},
+        {"Prompt", {"hold", "send_now", "force_send", "newline", "clear_draft"}},
+        // /new and /terminal after the keys they type (Glenn, 2026-12-08).
+        {"Tabs", {"tab_select", "tab_step", "session_new", "/new", "session_archive", "session_step", "terminal_open",
+                  "/terminal", "tab_close", "terminal_reopen", "tab_move"}},
+        // /merge after /compact (docs/merge.md; Glenn, 2026-12-08).
+        {"Conversation", {"session_load", "/load", "/clear", "/compact", "/merge", "/goal", "/goal", "/name", "/stop"}},
+        {"Model and account", {"/account", "/model", "/effort", "/logout", "/usage", "/agents", "/info"}},
     };
     std::vector<std::pair<std::string, std::vector<std::string>>> drawn;
     for (const auto& group : all.groups) {
@@ -1093,13 +1153,34 @@ void shippedEssentialsAndNoReload() {
     // Nothing closes or quits but the terminal's row (Glenn: "like closing session, quit window -- these are just ESC",
     // "there is no close tab!", "only the fucking terminal", "cmd-w"): no Window commands; ⌘W "Close terminal" sits
     // with the terminal's rows. Plants: the Window group back; "Close tab".
-    for (const char* gone : {"/help", "/restart", "/close", "/quit"}) CHECK(rowOf(sheet, gone) == nullptr);
+    for (const char* gone : {"/restart", "/close", "/quit"}) CHECK(rowOf(sheet, gone) == nullptr);
+    // /help is Essentials' "show help" since the help key went (2026-12-05): the one way to open the sheet, listed.
+    CHECK(rowOf(sheet, "/help") != nullptr && rowOf(sheet, "help") == nullptr);
     for (const auto& group : sheet.sections.at(0).groups) CHECK(group.title != "Window");
     CHECK(text.find("Close tab") == std::string::npos && text.find("Close session") == std::string::npos &&
           text.find("Quit") == std::string::npos);
     const HelpRow* closeTerminal = rowOf(sheet, "tab_close");
     CHECK(closeTerminal && closeTerminal->text == "Close terminal" &&
           closeTerminal->chords == std::vector<std::string>{"Command+W"});
+    // Command-Shift-T brings back the terminal Command-W closed (src/terminal_undo.h; Glenn, 2026-12-05: "Let's learn
+    // what we can from rex and incorporate its good ideas"). Plant: the row unbound.
+    const HelpRow* reopenTerminal = rowOf(sheet, "terminal_reopen");
+    CHECK(reopenTerminal && reopenTerminal->text == "Reopen terminal" &&
+          reopenTerminal->chords == std::vector<std::string>{"Command+Shift+T"});
+    // Command-N makes a new session of the AI in front (AGENTS.md "Sessions"). Plant: the row unbound.
+    const HelpRow* newSession = rowOf(sheet, "session_new");
+    CHECK(newSession && newSession->text == "New session with this AI" &&
+          newSession->chords == std::vector<std::string>{"Command+N"});
+    // Command-Up/Down open the session menu and move its light; the scroll to the ends is Command-Option-Up/Down.
+    const HelpRow* stepSession = rowOf(sheet, "session_step");
+    CHECK(stepSession && stepSession->text == "Session menu: previous or next" &&
+          stepSession->chords == (std::vector<std::string>{"Command+ArrowUp", "Command+ArrowDown"}));
+    // Both are listed: the scroll moved to a chord nobody would guess. Plant: scroll_top back in _HELP_UNLISTED.
+    const HelpRow* top = rowOf(sheet, "scroll_top");
+    const HelpRow* bottom = rowOf(sheet, "scroll_bottom");
+    CHECK(top && std::find(top->chords.begin(), top->chords.end(), "Command+Option+ArrowUp") != top->chords.end());
+    CHECK(bottom && std::find(bottom->chords.begin(), bottom->chords.end(), "Command+Option+ArrowDown") !=
+          bottom->chords.end());
     const HelpSheet bound = sheetWith(R"({"reload_dashboard_keys":["Command+R"]})");
     CHECK(rowOf(bound, "dashboard_reload") != nullptr);
 }
@@ -1314,7 +1395,7 @@ void keysNamedForPlatform() {
             return row ? row->keys : std::vector<std::string>{};
         };
         CHECK(keys("overlay") == Keys{"Alt+`"});
-        CHECK(keys("help") == Keys{"Alt+Shift+/"});
+        CHECK(rowOf(sheet, "help") == nullptr);   // no key opens help (2026-12-05)
         CHECK(keys("stop") == Keys{"Alt+Esc"});
         CHECK(keys("hold") == Keys{"Enter"} && keys("send_now") == Keys{"Alt+Enter"});
         CHECK(keys("newline") == Keys{"Shift+Enter"});
@@ -1337,7 +1418,7 @@ void keysNamedForPlatform() {
     for (const char* platform : {"macos", "ios"})
         CHECK(host.decide({}, "app.help", std::string(R"({"platform":")") + platform + R"("})", why) == none);
     const HelpSheet mac = sheetOn("macos");
-    CHECK(rowOf(mac, "help") && rowOf(mac, "help")->keys == std::vector<std::string>{"⌘⇧?"});
+    CHECK(rowOf(mac, "help") == nullptr);   // no key opens help (2026-12-05)
     CHECK(rowOf(mac, "word_move") && rowOf(mac, "word_move")->keys == (std::vector<std::string>{"⌥←", "⌥→"}));
     CHECK(rowOf(mac, "hide_app") != nullptr && mac.closeKeys == std::vector<std::string>{"esc"});
     // Mac mode changes nothing on a Mac.
@@ -1360,6 +1441,7 @@ int main(int argc, char** argv) {
     }
     opensAndCloses();
     modal();
+    theEscKeyIsATouchScreensEscape();
     popupOverADimmedWindow();
     stillFrames();
     scrolling();

@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <map>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -47,12 +48,17 @@ CursorState cursorOf(LinkPhase phase, std::uint64_t heardMsAgo, const Mirror& mi
 // kQuietMs on, or with no state held, it is Lost, drawn hollow (cursor.h CursorLook::Outline), never the idle grey.
 CursorState cursorFrom(LinkPhase phase, std::uint64_t heardMsAgo, const Activity* activity);
 
-// The cursor out of credits (models/OutOfCredits.tla LookOf; credits_bubble.h): none, the bubble being the one status
-// (Glenn, 2026-11-30: "I don't need to see a red cursor when out of credits. No cursor is fine."). A turn running while
-// out is the check (CreditsCheck, drawn as nothing); idle while out is None. Down stays Down: the server says it while
-// out only for a break (Supervisor::shownActivity), and red is for a broken AI. Lost stays Lost, and with credits
-// nothing changes.
+// The cursor out of credits (models/OutOfCredits.tla LookOf; credits_bubble.h): while stopped (Idle) out of credits,
+// Idle, the grey pip under the bubble (Glenn, 2026-12-10: "I always want to see the grey pip, even if out of
+// credits."; re-5627d95c, which supersedes 2026-11-30's "No cursor is fine." and its None here; red is still never
+// drawn for the credits alone: Supervisor::shownActivity). While a turn tries to run (Busy or Working, on the press or
+// on the server), it stays Busy or Working so the blue strip pulses at once (the owner, 2026-12-06); Down stays Down
+// for a break besides the credits, Lost stays Lost, and with credits nothing changes. So it is the cursor itself.
 CursorState withCredits(CursorState state, const Credits& credits);
+
+// Whether the "Out of credits" bubble is drawn for `state` and `credits` (models/OutOfCredits.tla ShowsOut): hidden as
+// soon as the AI tries to run (Busy or Working), shown at rest or broken while `credits.out`.
+bool showsOutOfCredits(CursorState state, const Credits& credits);
 
 // Every byte an ASCII space, tab, newline, vertical tab, form feed or carriage return (the empty text too): the rule
 // Model::send uses (model.cpp blank).
@@ -118,12 +124,28 @@ AIChanges applyAIs(Model& model, const std::vector<AIInfo>& ais, bool exact,
 // in the window, and is sent whatever the session shows and whether or not the link is up (it waits in the outbox, in
 // order): the server decides, against its state when it processes the stop.
 bool stopTarget(const Model& model, std::size_t i, const Mirror& mirror, SessionId* session);
+// /stop all (Glenn, 2026-12-09: the blank slate). To a server whose Hello names kCapBlankSlate (`capabilities`), one
+// stop that says kStopAll, naming `shown` (the session the tab shows; 0 for none: the AI's first in `state`): the
+// server ends every turn of AI `ai`, drops its queued prompts, self-wakes and declarations, and stops its sub-agents
+// (Hub::blankSlate). To one known to lack it, a plain stop of every live session of the AI, `shown` first, each once.
+// Capabilities not known (nullopt): both, the plain stops first. As stopTarget's, each is sent whatever the session
+// shows; the server decides. Empty when there is no session to name.
+inline constexpr std::string_view kStopAll = "all";
+std::vector<Action> stopAllActions(const Sessions& state, const std::string& ai, SessionId shown,
+                                   const std::optional<std::string>& capabilities);
 
 // What a confirmed /close sends from tab i: a close naming the session the tab shows, then an ensure naming its AI, so
 // that the AI has a session to show again once the server has closed this one (an ensure makes one only for an AI
 // with no open session). Empty when i is not an AI's tab, shows no session yet, or is the primary conversation. The
-// server decides whether the session closes (sync/hub.h Hub::apply); the window shows the AI's first session the state
-// holds once the one it showed is gone (sync/mirror.h).
-std::vector<Action> closeActions(const Model& model, std::size_t i, const Mirror& mirror);
+// server decides whether the session closes (sync/hub.h Hub::apply); once the one it showed is gone, the window shows
+// its neighbour, the next older session of its AI the state holds, else the AI's first (sync/mirror.cpp). `archive` (Command-W, confirmed): a stop of the session first,
+// then the close, which says "archive" and which the server carries out while the AI works in the session too.
+// `session`, when not 0: that session of the tab's AI in place of the one shown (Command-W from the open session menu
+// archives the session lit there). The archive's stop says kArchiveClose, the session's turn alone (closing one tab of
+// several stops no AI), unless `capabilities` (the server's Hello) is known and lacks kCapStopBlank: then it is a plain
+// stop, as such a server takes it.
+inline constexpr std::string_view kArchiveClose = "archive";
+std::vector<Action> closeActions(const Model& model, std::size_t i, const Mirror& mirror, bool archive = false,
+                                 SessionId session = 0, const std::optional<std::string>& capabilities = std::nullopt);
 
 } // namespace nexus::sync

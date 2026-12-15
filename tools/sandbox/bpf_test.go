@@ -180,3 +180,40 @@ func TestAssembleRefusesABadJump(t *testing.T) {
 	assert.Panics(t, func() { assemble([]insn{{code: bpfJmpJA, jt: "nowhere"}}) })
 	assert.Panics(t, func() { assemble([]insn{{label: "back", code: bpfRetK}, {code: bpfJmpJA, jt: "back"}}) })
 }
+
+// TestSeccompFilterNetTCP: --net-tcp keeps every socket kind but unix (UDP for the resolver), refuses TCP Fast Open,
+// and refuses listen and accept unless --net-tcp ephemeral asked for a listener of the program's own.
+func TestSeccompFilterNetTCP(t *testing.T) {
+	t.Parallel()
+	for goarch, arch := range archTable {
+		ports, _ := buildFilter(arch, filterOpts{net: netTCPPorts})
+		eph, _ := buildFilter(arch, filterOpts{net: netTCPPorts, listen: true})
+		sock := func(fam, typ, proto uint32) data {
+			return data{arch: arch.audit, nr: arch.socket, arg0: fam, arg1: typ, arg2: proto}
+		}
+		for _, c := range []struct {
+			name      string
+			d         data
+			ports, ep uint32
+		}{
+			{"socket unix", sock(afUnix, sockStream, 0), E, E},
+			{"socket inet tcp", sock(afInet, sockStream, 0), A, A},
+			{"socket inet udp", sock(afInet, sockDgram, 0), A, A},
+			{"socket inet6 udp", sock(afInet6, sockDgram, ipprotoUDP), A, A},
+			{"socket netlink route", sock(afNetlink, sockRaw, 0), A, A},
+			{"sendto fastopen", data{arch: arch.audit, nr: arch.sendto, arg3: msgFastopen}, E, E},
+			{"sendmsg fastopen", data{arch: arch.audit, nr: arch.sendmsg, arg2: msgFastopen}, E, E},
+			{"sendmsg", data{arch: arch.audit, nr: arch.sendmsg, arg2: 0x4000}, A, A},
+			{"listen", data{arch: arch.audit, nr: arch.listen}, E, A},
+			{"accept", data{arch: arch.audit, nr: arch.accept}, E, A},
+			{"accept4", data{arch: arch.audit, nr: arch.accept4}, E, A},
+			{"pair unix stream", data{arch: arch.audit, nr: arch.socketpair, arg0: afUnix, arg1: sockStream}, A, A},
+			{"ptrace", data{arch: arch.audit, nr: arch.ptrace}, E, E},
+		} {
+			assert.Equal(t, c.ports, verdict(t, ports, c.d), "%s %s under --net-tcp", goarch, c.name)
+			assert.Equal(t, c.ep, verdict(t, eph, c.d), "%s %s under --net-tcp ephemeral", goarch, c.name)
+		}
+	}
+	assert.Equal(t, filterOpts{net: netTCPPorts}, filterOptsOf(&wall{netTCP: []uint16{443}}))
+	assert.Equal(t, filterOpts{net: netTCPPorts, listen: true}, filterOptsOf(&wall{netTCP: []uint16{443}, netEphemeral: true}))
+}

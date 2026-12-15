@@ -20,6 +20,29 @@ void RelayLife::history(sync::SessionId id, std::uint64_t epoch, std::uint64_t b
     out_.push_back(std::move(o));
 }
 
+void RelayLife::archived(const std::string& ai, sync::SessionId before) {
+    if (stopped_) {
+        answered_.push_back(ArchivedPage{ai, before, {}, true, "the window is closing"});
+        return;
+    }
+    Out o;
+    o.ask = true;
+    o.bytes = client_.archived(ai, before);
+    out_.push_back(std::move(o));
+    asks_.emplace_back(ai, before);
+}
+
+std::vector<ArchivedPage> RelayLife::takeArchived() {
+    for (auto& page : client_.takeArchived()) {
+        if (!asks_.empty()) {
+            asks_.pop_front();
+            if (asksWritten_ > 0) --asksWritten_;
+        }
+        answered_.push_back(std::move(page));
+    }
+    return std::exchange(answered_, {});
+}
+
 bool RelayLife::poll(LinkState* out) {
     const bool shown = client_.poll(out);
     if (!shown && !changed_) return false;
@@ -40,6 +63,10 @@ bool RelayLife::poll(LinkState* out) {
 
 void RelayLife::stop() {
     stopped_ = true;
+    for (auto& [ai, before] : asks_)
+        answered_.push_back(ArchivedPage{ai, before, {}, true, "the window is closing"});
+    asks_.clear();
+    asksWritten_ = 0;
     for (Out& o : out_) wipe(&o.bytes);
     out_.clear();
     helloOwed_ = false;
@@ -96,6 +123,7 @@ bool RelayLife::take(std::string* bytes) {
     Out o = std::move(out_.front());
     out_.pop_front();
     if (o.action) written_ = o.number;
+    if (o.ask) ++asksWritten_;
     *bytes = std::move(o.bytes);
     return true;
 }
@@ -133,6 +161,18 @@ void RelayLife::ended(const std::string& why, LifeMs now) {
     }
     client_.ended(problem);
     changed_ = true;
+    // The asks written to it went with it: each is answered failed (asked again, it would go to the next relay). Those
+    // not yet written wait for the next relay, in order.
+    for (auto pages = client_.takeArchived(); auto& page : pages) {
+        if (!asks_.empty()) asks_.pop_front();
+        if (asksWritten_ > 0) --asksWritten_;
+        answered_.push_back(std::move(page));
+    }
+    for (; asksWritten_ > 0; --asksWritten_) {
+        answered_.push_back(ArchivedPage{asks_.front().first, asks_.front().second, {}, true,
+                                         "the link to the server ended before it answered: " + why});
+        asks_.pop_front();
+    }
     const LifeMs wait = now - startedAt_ >= kRanWellMs ? kFirstBackoffMs : backoff_;
     dueAt_ = now + wait;
     backoff_ = std::min(wait * 2, kLastBackoffMs);

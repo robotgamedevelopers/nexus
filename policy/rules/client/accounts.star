@@ -30,8 +30,9 @@ def describe(window, state, config):
     enter = "sign_in:" if highlighted == current and signed_out else submit
     items = []
     if visible:
-        # Signed out, the card is the /select picker itself: the same "Account" title and the same rows, each account
-        # by its email (Glenn, 2026-12-03: "it's the same as \"/select\" innit"). There is no other sign-in card.
+        # Signed out, the card is the /account picker itself: the same "Account" title and the same rows, each account
+        # by its email (Glenn, 2026-12-03, of it as /select: "it's the same as \"/select\" innit"). There is no other
+        # sign-in card.
         if signed_out:
             items.append({"text": window["ui_text"].get("account_title", "Account")})
         for account in options:

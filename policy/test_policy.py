@@ -28,6 +28,12 @@ class PersonalPolicy(unittest.TestCase):
         was = os.environ.get("HOME")
         os.environ["HOME"] = str(self.own_home)
         self.addCleanup(lambda: os.environ.pop("HOME") if was is None else os.environ.update(HOME=was))
+        # The server's list of directories an AI writes (src/server/drivers.cpp wallEnv): this test's temporary one, so
+        # where the system's temporary directory is (/tmp on Linux) decides no configured directory's case.
+        writers = os.environ.get("NEXUS_AI_WRITERS")
+        os.environ["NEXUS_AI_WRITERS"] = str(self.tmp)
+        self.addCleanup(lambda: os.environ.pop("NEXUS_AI_WRITERS", None) if writers is None
+                        else os.environ.update(NEXUS_AI_WRITERS=writers))
 
     def check(self, *extra):
         return subprocess.run([*self.command, "check", str(self.profile), "review", *extra],
@@ -35,6 +41,25 @@ class PersonalPolicy(unittest.TestCase):
 
     def write(self, source):
         (self.profile / "policy.star").write_text(source)
+
+    def test_primary_harness_inherits_open_file_budget(self):
+        import resource
+        # Set the launcher to the small limit seen on Studio, leaving this test runner alone.
+        launcher = ("import os,resource,sys;"
+                    "s,h=resource.getrlimit(resource.RLIMIT_NOFILE);"
+                    "resource.setrlimit(resource.RLIMIT_NOFILE,(min(256,s) if s>=0 else 256,h));"
+                    "os.execv(sys.executable,sys.argv[1:])")
+        probe = "import json,resource;print(json.dumps(resource.getrlimit(resource.RLIMIT_NOFILE)))"
+        command = [sys.executable, "-c", launcher, *self.command, "primary-driver", "codex",
+                   sys.executable, "-c", probe]
+        soft, hard = json.loads(subprocess.check_output(command, text=True))
+        inherited_hard = resource.getrlimit(resource.RLIMIT_NOFILE)[1]
+        expected = 256 * 1024
+        if inherited_hard != resource.RLIM_INFINITY:
+            expected = min(expected, inherited_hard)
+        if sys.platform == "darwin":
+            expected = min(expected, int(subprocess.check_output(["/usr/sbin/sysctl", "-n", "kern.maxfilesperproc"])))
+        self.assertEqual((soft, hard), (expected, inherited_hard))
 
     def test_primary_driver_starts_without_identity(self):
         home = self.profile.parent / "empty-home"
@@ -288,6 +313,25 @@ class PersonalPolicy(unittest.TestCase):
             run = launch("muse")
             self.assertNotEqual(run.returncode, 0)
             self.assertIn("no one else can change", run.stdout)
+        # primary-driver also gets the push guard and strips SSH_AUTH_SOCK / SSH_AGENT_PID across walled and admin sessions.
+        (installed / "git-hooks").chmod(0o755)
+        ssh_capture = root / "ssh_capture.py"
+        ssh_capture.write_text("import json, os\nprint(json.dumps(dict(os.environ)))\n")
+        for extra_args in ([], ["--no-sandbox"]):
+            with self.subTest(primary=extra_args):
+                run = subprocess.run(
+                    [*self.command, "primary-driver", "claude", sys.executable, str(ssh_capture), "--cwd", str(root),
+                     *extra_args],
+                    env={**os.environ, "HOME": str(home), **inherited,
+                         "SSH_AUTH_SOCK": "/tmp/agent.sock", "SSH_AGENT_PID": "9999"},
+                    text=True, capture_output=True)
+                self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+                got_env = json.loads(run.stdout.splitlines()[-1])
+                self.assertNotIn("SSH_AUTH_SOCK", got_env)
+                self.assertNotIn("SSH_AGENT_PID", got_env)
+                self.assertEqual(got_env["GIT_CONFIG_COUNT"], "2")
+                self.assertEqual(got_env["GIT_CONFIG_KEY_1"], "core.hooksPath")
+                self.assertEqual(got_env["GIT_CONFIG_VALUE_1"], str((installed / "git-hooks").resolve()))
 
     def test_ai_identity_reaches_the_selected_driver(self):
         root = self.profile.parent
@@ -326,7 +370,11 @@ class PersonalPolicy(unittest.TestCase):
             self.assertIn('"harness": "codex"', prompt)
             self.assertEqual(flags[flags.index("--model") + 1], "selected")
         self.assertNotIn("--write-dir", flags)
-        startup["writable_dirs"] = ["/shared/cache", "/shared/build"]
+        # Configured directories are real ones, each its own real path (directory_refusal).
+        shared = Path(os.path.realpath(root)) / "shared"
+        for d in ("cache", "build", "docs", "own"):
+            (shared / d).mkdir(parents=True)
+        startup["writable_dirs"] = [str(shared / "cache"), str(shared / "build")]
         publish()
         flags, _ = json.loads(subprocess.check_output(command, text=True))
         self.assertEqual([flags[i+1] for i, flag in enumerate(flags) if flag == "--write-dir"], startup["writable_dirs"])
@@ -341,9 +389,117 @@ class PersonalPolicy(unittest.TestCase):
         publish()
         flags, _ = json.loads(subprocess.check_output(command, text=True))
         self.assertEqual(flags[flags.index("--git-alias") + 1], "github-review")
+        # A second git host (docs/policy.md "Git hosts"). With none configured, a home there gets no grant and the
+        # log says why; github.com's grant is what it was, flag for flag, whatever is configured.
+        def launch(harness="codex", *more):
+            each = list(command)
+            each[each.index("codex")] = harness
+            fixture["items"][0]["fields"]["harness"] = harness
+            publish()
+            run = subprocess.run([*each, *more], capture_output=True, text=True)
+            self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+            return json.loads(run.stdout)[0], run.stderr
+        github = {"codex": launch("codex")[0], "claude": launch("claude")[0]}
+        self.assertEqual(github["claude"][github["claude"].index("--git-remote") + 1],
+                         "git@github-review:example/review.git")
+        mas = "git-mas.tailbd3740.ts.net"
+        listed = {mas: {"user": "git", "port": 22, "host_key": mas, "aliases": {"review": "git-mas-review",
+                                                                                 "other": "git-mas-other"}}}
+        profile_config = json.loads((self.profile / "config.json").read_text())
+        def configure(hosts):
+            (self.profile / "config.json").write_text(json.dumps(
+                {**profile_config, **({"git_hosts": hosts} if hosts is not None else {})}))
+        configure(listed)
+        for harness in ("codex", "claude"):
+            self.assertEqual(launch(harness)[0], github[harness], "github.com's grant is unchanged by the list")
+        route = {"alias": "git-mas-review", "host": mas, "host_key": mas, "port": 22,
+                 "repository": "mas-bandwidth/review", "user": "git"}
+        for remote in (f"git@{mas}:mas-bandwidth/review.git", f"ssh://git@{mas}/mas-bandwidth/review",
+                       f"{mas}:mas-bandwidth/review.git"):
+            startup["repository"] = remote
+            for harness in ("codex", "grok", "muse", "antigravity", "claude"):
+                with self.subTest(remote=remote, harness=harness):
+                    flags, said = launch(harness)
+                    self.assertEqual(json.loads(flags[flags.index("--git-host") + 1]), route)
+                    # The AI's own alias for that host, never the github one, and no github grant beside it.
+                    self.assertNotIn("--git-alias", flags)
+                    self.assertNotIn("--git-remote", flags)
+                    self.assertNotIn("no git grant", said)
+        # The admin has no wall and takes no grant.
+        self.assertNotIn("--git-host", launch("claude", "--no-sandbox")[0])
+        # No alias of its own for the host: no grant, never another AI's and never github's, and the log says so.
+        listed[mas]["aliases"] = {"other": "git-mas-other"}
+        configure(listed)
+        for harness in ("codex", "claude"):
+            flags, said = launch(harness)
+            for flag in ("--git-host", "--git-alias", "--git-remote"):
+                self.assertNotIn(flag, flags)
+            self.assertNotIn("git-mas-other", " ".join(flags))
+            self.assertIn("no git grant for review's home: review has no ssh alias of its own for " + mas, said)
+        # A host that is not on the list, the list not configured at all, and a list that does not read: no grant.
+        listed[mas]["aliases"] = {"review": "git-mas-review"}
+        for hosts, remote, why in ((listed, "git@git.example.net:mas-bandwidth/review.git", "is not a git host this server reaches"),
+                                   (None, f"git@{mas}:mas-bandwidth/review.git", "is not a git host this server reaches"),
+                                   ({mas: {**listed[mas], "port": 0}}, f"git@{mas}:mas-bandwidth/review.git", ".port must be"),
+                                   (listed, f"root@{mas}:mas-bandwidth/review.git", "is reached as git, not root")):
+            configure(hosts)
+            startup["repository"] = remote
+            for harness in ("codex", "claude"):
+                with self.subTest(remote=remote, harness=harness, why=why):
+                    flags, said = launch(harness)
+                    for flag in ("--git-host", "--git-alias", "--git-remote"):
+                        self.assertNotIn(flag, flags)
+                    self.assertIn("no git grant for review's home: ", said)
+                    self.assertIn(why, said)
+        # Extra routes (git_extra_routes): one more --git-host per host where the AI has its own alias and a list,
+        # beside the home's route, which is unchanged; wherever the home is, github.com too.
+        def hosts_of(flags):
+            return [json.loads(flags[i + 1]) for i, flag in enumerate(flags) if flag == "--git-host"]
+        extra_route = {"alias": "git-mas-review", "host": mas, "host_key": mas, "port": 22, "user": "git",
+                       "repositories": ["mas-bandwidth/ideas", "robotgamedevelopers/*"]}
+        listed[mas]["repos"] = {"review": ["mas-bandwidth/ideas", "robotgamedevelopers/*"], "other": ["x/*"]}
+        configure(listed)
+        startup["repository"] = f"git@{mas}:mas-bandwidth/review.git"
+        for harness in ("codex", "grok", "muse", "antigravity", "claude"):
+            with self.subTest(harness=harness, home="second host"):
+                flags, said = launch(harness)
+                self.assertEqual(hosts_of(flags), [route, extra_route])
+                self.assertNotIn("no extra git route", said)
+                self.assertNotIn("git-mas-other", " ".join(flags))
+        startup["repository"] = "https://github.com/example/review"
+        for harness in ("codex", "claude"):
+            with self.subTest(harness=harness, home="github.com"):
+                flags, _ = launch(harness)
+                self.assertEqual(hosts_of(flags), [extra_route])
+                # github.com's grant is what it was, flag for flag, with the extra route after it.
+                self.assertEqual([f for f in flags if f != "--git-host" and f != json.dumps(
+                    extra_route, sort_keys=True, separators=(",", ":"))], github[harness])
+        self.assertNotIn("--git-host", launch("claude", "--no-sandbox")[0])
+        # A list for the AI and no alias of its own there: no extra route, never another AI's alias, and the log says.
+        listed[mas]["aliases"] = {"other": "git-mas-other"}
+        configure(listed)
+        flags, said = launch("codex")
+        self.assertEqual(hosts_of(flags), [])
+        self.assertNotIn("git-mas-other", " ".join(flags))
+        self.assertIn("no extra git route for review: review has no ssh alias of its own for " + mas, said)
+        # A repos that does not read refuses the whole list: no route at all, the home's on that host included.
+        listed[mas]["aliases"] = {"review": "git-mas-review"}
+        for bad in ({"review": ["*/*"]}, {"review": "robotgamedevelopers/*"}, {"review": ["o/../r"]}, []):
+            listed[mas]["repos"] = bad
+            configure(listed)
+            for remote in (f"git@{mas}:mas-bandwidth/review.git", "https://github.com/example/review"):
+                startup["repository"] = remote
+                with self.subTest(repos=bad, remote=remote):
+                    flags, said = launch("codex")
+                    self.assertEqual(hosts_of(flags), [])
+                    self.assertIn("no extra git route for review: config.json: git_hosts." + mas, said)
+        del listed[mas]["repos"]
+        configure(None)
+        startup["repository"] = "https://github.com/example/review"
+        self.assertEqual(launch("codex")[0], github["codex"])
         # Every harness takes readable_dirs and writable_dirs (the Nexus parity audit, 2026-11-30): read-only
         # directories were Claude's alone, and the launcher refused them for every other harness.
-        startup["readable_dirs"] = ["/shared/docs"]
+        startup["readable_dirs"] = [str(shared / "docs")]
         for harness in ("codex", "grok", "muse", "antigravity"):
             with self.subTest(harness=harness):
                 fixture["items"][0]["fields"]["harness"] = harness
@@ -353,7 +509,7 @@ class PersonalPolicy(unittest.TestCase):
                 run = subprocess.run(each, capture_output=True, text=True)
                 self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
                 flags, _ = json.loads(run.stdout)
-                self.assertEqual([flags[i+1] for i, flag in enumerate(flags) if flag == "--read-dir"], ["/shared/docs"])
+                self.assertEqual([flags[i+1] for i, flag in enumerate(flags) if flag == "--read-dir"], [str(shared / "docs")])
                 self.assertEqual([flags[i+1] for i, flag in enumerate(flags) if flag == "--write-dir"],
                                  startup["writable_dirs"])
         fixture["items"][0]["fields"]["harness"] = "codex"
@@ -381,7 +537,7 @@ class PersonalPolicy(unittest.TestCase):
         self.assertEqual(flags[flags.index("--bus-sender") + 1], "review@127.0.0.1:6379")
         # The registry's old startup.no_sandbox grants nothing: the driver is limited as any other.
         startup["no_sandbox"] = True
-        startup["writable_dirs"] = [str(root)]
+        startup["writable_dirs"] = [str(shared / "own")]
         publish()
         flags, _ = json.loads(subprocess.check_output(claude, text=True))
         self.assertNotIn("--no-sandbox", flags)
@@ -457,9 +613,16 @@ class PersonalPolicy(unittest.TestCase):
         project = self.profile.parent / "project"
         project.mkdir()
         (project / "AGENTS.md").write_text("# Rules\nNever say friend.\n")
-        for harness in ("claude", "codex", "antigravity", "grok", "muse"):
-            with self.subTest(harness=harness):
-                context = self.launched_context(harness, project)
+        # Every harness of the shared corpus (tests/driver/agents_md_cases.json), and admin or not: a harness added to
+        # the corpus is launched here, and one the launcher cannot take fails.
+        corpus = json.loads((Path(__file__).resolve().parents[1] / "tests" / "driver" / "agents_md_cases.json").read_text())
+        harnesses = [case["harness"] for case in corpus["cases"]]
+        self.assertEqual(harnesses[0], "claude")
+        self.assertEqual(corpus["block"]["begin"], nexus_policy.PROJECT_AGENTS_BEGIN)
+        self.assertEqual(corpus["block"]["end"], nexus_policy.PROJECT_AGENTS_END)
+        for harness, admin in [(h, a) for h in harnesses for a in (False, True)]:
+            with self.subTest(harness=harness, admin=admin):
+                context = self.launched_context(harness, project, *(["--no-sandbox"] if admin else []))
                 self.assertIn("standing instructions", context)
                 self.assertEqual(context.count(nexus_policy.PROJECT_AGENTS_BEGIN), 1)
                 body = context.split(nexus_policy.PROJECT_AGENTS_BEGIN + "\n", 1)[1]
@@ -761,6 +924,114 @@ class PrivateFolders(unittest.TestCase):
                     self.assertEqual((Path(root) / folder).stat().st_mode & 0o777, 0o700, folder)
         finally:
             os.umask(old)
+
+
+class GitHosts(unittest.TestCase):
+    """The launcher's reading of the closed list of git hosts and of a home's remote (nexus_policy git_hosts,
+    git_remote, git_route), on the cases the server rules answer too (tests/policy/git_host_cases.json,
+    tests/server/git_hosts_test.cpp). Pure: no files but the cases, no processes, no network."""
+
+    def setUp(self):
+        import nexus_policy
+        self.policy = nexus_policy
+        self.cases = json.loads((Path(__file__).parent.parent / "tests/policy/git_host_cases.json").read_text())
+        self.config = {"git_hosts": json.loads(self.cases["git_hosts"])}
+
+    def test_every_remote_is_read_or_refused_as_the_cases_say(self):
+        answered = refused = 0
+        for case in self.cases["remotes"]:
+            with self.subTest(remote=case["remote"]):
+                where, why = self.policy.git_remote(self.config, case["remote"])
+                if "refused" in case:
+                    refused += 1
+                    self.assertIsNone(where)
+                    self.assertIn(case["refused"], why)
+                else:
+                    answered += 1
+                    self.assertIsNone(why)
+                    self.assertEqual((where["host"], where["repository"]), (case["host"], case["repository"]))
+                    # With no list configured only github.com answers.
+                    bare, _ = self.policy.git_remote({}, case["remote"])
+                    self.assertEqual(bare is not None, case["host"] == "github.com")
+        self.assertGreaterEqual(answered, 8)
+        self.assertGreaterEqual(refused, 8)
+
+    def test_a_list_that_does_not_read_answers_no_configured_host(self):
+        mas = "git@git-mas.tailbd3740.ts.net:mas-bandwidth/rowan.git"
+        for text in self.cases["bad_git_hosts"]:
+            with self.subTest(git_hosts=text):
+                config = {"git_hosts": json.loads(text)}
+                hosts, why = self.policy.git_hosts(config)
+                self.assertIsNone(hosts)
+                self.assertIn("config.json: git_hosts", why)
+                self.assertEqual(self.policy.git_route(config, "rowan", mas), (None, why))
+                # And no extra route either: a list that does not read gives none, never a broader one.
+                self.assertEqual(self.policy.git_extra_routes(config, "rowan"), ([], [why]))
+                # github.com still answers as built in, and is never this route's to give.
+                where, _ = self.policy.git_remote(config, "https://github.com/o/r")
+                self.assertEqual(where["target"], {"host": "github.com", "address": "github.com", "user": "git",
+                                                   "port": 22, "host_key": "github.com"})
+
+    def test_a_route_is_the_ais_own_alias_for_its_homes_host(self):
+        mas = "git-mas.tailbd3740.ts.net"
+        route, why = self.policy.git_route(self.config, "rowan", f"git@{mas}:mas-bandwidth/rowan.git")
+        self.assertIsNone(why)
+        self.assertEqual(route, {"host": mas, "user": "git", "port": 22, "host_key": mas, "alias": "git-mas-rowan",
+                                 "repository": "mas-bandwidth/rowan"})
+        self.assertEqual(self.policy.git_route(self.config, "emma", f"ssh://git@{mas}/mas-bandwidth/emma")[0]["alias"],
+                         "git-mas-emma")
+        # No alias of its own: refused, naming what to add; never rowan's or emma's, never a default.
+        route, why = self.policy.git_route(self.config, "aurora", f"git@{mas}:mas-bandwidth/aurora.git")
+        self.assertIsNone(route)
+        self.assertIn("aurora has no ssh alias of its own for " + mas, why)
+        # A host with no aliases at all gives no one a route.
+        self.assertIsNone(self.policy.git_route(self.config, "rowan", "forge@git.alt.example:team/tool.kit.git")[0])
+        # github.com, no remote and a remote this does not read are not this route's: (None, None), as before.
+        for remote in ("https://github.com/o/r", "git@github.com:o/r.git", "", "not a remote", "file:///o/r.git"):
+            self.assertEqual(self.policy.git_route(self.config, "rowan", remote), (None, None))
+        # An unknown host is refused, never routed.
+        route, why = self.policy.git_route(self.config, "rowan", "git@git.example.net:mas-bandwidth/rowan.git")
+        self.assertIsNone(route)
+        self.assertIn("is not a git host this server reaches", why)
+
+    def test_extra_routes_are_the_cases_and_each_the_ais_own_alias(self):
+        for case in self.cases["extra_routes"]:
+            with self.subTest(ai=case["ai"]):
+                routes, refusals = self.policy.git_extra_routes(self.config, case["ai"])
+                self.assertEqual(routes, case["routes"])
+                self.assertEqual(len(refusals), len(case["refused"]))
+                for said, expected in zip(refusals, case["refused"]):
+                    self.assertIn(expected, said)
+                # An AI's routes carry its own alias and no other AI's, whatever the list holds.
+                for route in routes:
+                    self.assertEqual(route["alias"], self.config["git_hosts"][route["host"]]["aliases"][case["ai"]])
+        # The home route is git_route's alone, unchanged by repos: the same object as before there were extra routes.
+        mas = "git-mas.tailbd3740.ts.net"
+        self.assertEqual(self.policy.git_route(self.config, "rowan", f"git@{mas}:mas-bandwidth/rowan.git")[0],
+                         {"host": mas, "user": "git", "port": 22, "host_key": mas, "alias": "git-mas-rowan",
+                          "repository": "mas-bandwidth/rowan"})
+        # No list at all: no routes, nothing said.
+        self.assertEqual(self.policy.git_extra_routes({}, "rowan"), ([], []))
+
+    def test_repo_patterns_match_exactly_and_owner_star_only_within_the_owner(self):
+        matches = self.policy.git_repo_matches
+        self.assertTrue(matches("robotgamedevelopers/*", "robotgamedevelopers/nexus"))
+        self.assertTrue(matches("mas-bandwidth/ideas", "mas-bandwidth/ideas"))
+        for pattern, repository in (("robotgamedevelopers/*", "robotgamedevelopers-evil/nexus"),
+                                    ("robotgamedevelopers/*", "Robotgamedevelopers/nexus"),
+                                    ("robotgamedevelopers/*", "robotgamedeveloper/nexus"),
+                                    ("robotgamedevelopers/*", "other/robotgamedevelopers"),
+                                    ("robotgamedevelopers/*", "robotgamedevelopers/a/b"),
+                                    ("mas-bandwidth/ideas", "mas-bandwidth/Ideas"),
+                                    ("mas-bandwidth/ideas", "mas-bandwidth/ideas-x"),
+                                    ("mas-bandwidth/ideas", "mas-bandwidth/idea")):
+            self.assertFalse(matches(pattern, repository), (pattern, repository))
+        for good in ("o/r", "o/*", "Owner_1/r.e-p_o", "o/r.gitx"):
+            self.assertTrue(self.policy.is_git_repo_pattern(good), good)
+        for bad in ("*/*", "*", "o/*x", "o/x*", "o", "o/", "/r", "o/r.git", "o/..", "o/.", "o/a..b", "../r", "o/%2e",
+                    "o%2fr", "o/a/b", "o/r ", "-o/r", "o/\u0131", "", None, 7, ["o/r"], "o/" + "r" * 600):
+            self.assertFalse(self.policy.is_git_repo_pattern(bad), bad)
+
 
 
 if __name__ == "__main__":

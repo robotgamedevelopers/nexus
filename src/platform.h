@@ -65,15 +65,22 @@ void protectOverlayFocus(const PrSurface& surface, bool enabled, bool restore);
 #endif
 
 // Desktop overlay on macOS only, once as start creates it, while it is hidden:
-//   - no animation (animationBehavior None): AppKit animated the panel's order in and order out by default, a zoom and
-//     fade of about 120 ms, measured on the window server 2026-11-30 (a hide shrank the panel at falling alpha after
-//     nexus had hidden it; a show grew it in before nexus's own frame; a panel set up like the overlay stayed on screen
-//     337 ms after orderOut by default and 2 ms with None). That was the flash (Glenn, 2026-11-30: "i saw the nexus
-//     window flash again just then"). Now a show puts the frame nexus drew on screen at once, and a hide takes it off
-//     at once.
+//   - AppKit's own order-in and order-out animation off (animationBehavior None). AppKit's default zoom and fade ran on
+//     its own clock, apart from nexus's frames: measured on the window server 2026-11-30, a show grew the panel in
+//     before nexus's own frame was on it, and a hide kept it on screen shrinking at falling alpha for 337 ms after
+//     nexus had hidden it (2 ms with None). That was the flash (Glenn, 2026-11-30: "i saw the nexus window flash again
+//     just then"). The zoom and fade itself is kept, owned by nexus (toggle_motion.h, scaleOverlay below): the system
+//     hotkey's show zooms and fades in from nexus's own frame, and its hide zooms and fades out and is off the screen
+//     when it ends (Glenn, 2026-12-04: "get it back, and lock that in. we don't lose that."). A fix for something else
+//     never removes it (AGENTS.md, "Launch and the overlay").
 //   - never restored (restorable NO): AppKit never puts it back at launch; only a show (main.cpp carryOut) does.
 #if NEXUS_MACOS
 void prepareOverlayPanel(const PrSurface& surface);
+
+// Desktop overlay on macOS only: the window drawn at `scale` of its size about its centre, by the window server (the
+// transform AppKit's own zoom used), so nexus's frame is not drawn again or resized; 1 is as it is. False when the
+// window server's transform cannot be set (then the toggle fades without the zoom, and says so once on stderr).
+bool scaleOverlay(const PrSurface& surface, double scale);
 #endif
 
 // Desktop overlay on macOS only: the keyboard goes back to the app the person was in. The overlay is a non-activating

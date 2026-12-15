@@ -12,7 +12,7 @@ import type { SDKMessage } from '@anthropic-ai/claude-agent-sdk';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 
-import { busSendTool, ledgerTools, type LedgerArgs, nativeBusStatus, nativeBusTool, type NativeSend } from '../../src/bus-sender.js';
+import { busSendFailureText, busSendTool, ledgerTools, type LedgerArgs, nativeBusStatus, nativeBusTool, type NativeSend } from '../../src/bus-sender.js';
 import {
     Driver, type HarnessStart, kSecretMcpToolName, kSecretToolName, parseArguments, secretMcpServer, toolSummary,
 } from '../../src/driver.js';
@@ -108,22 +108,69 @@ void test('each child agent carries its task\'s own description, for nexus_bus_s
     assert.ok(!said.flat().some((label) => label.includes('\n')));
 });
 
-void test('a shell is labelled only by a description its call named, and at most 64 labels go', async () => {
-    // Claude Code labels a shell whose Bash call named no description with its command: friends never read that.
+void test('each agent carries the model it runs, for /agents: its Agent call\'s, then its own messages\'', async () => {
+    // The Agent call names a model (an alias): the child-agents line at its start says it; the agent's own first message
+    // (parent_tool_use_id) names the model it runs, which replaces it, once; a shell and an agent with neither say "".
+    // Claude Code reports no sub-agent's effort.
+    const { host } = await started();
+    const base = {type: 'system', uuid: '00000000-0000-0000-0000-000000000000', session_id: S} as const;
+    host.harness.emit(toolUse(S, 'm1', 'Agent', { description: 'probe', prompt: 'x', model: 'sonnet' }),
+        { ...base, subtype: 'task_started', task_type: 'local_agent', task_id: 'a1', tool_use_id: 'tool-m1', description: 'probe' } as const);
+    await settle();
+    assert.deepEqual(host.take().filter((m) => m.kind === 'child-agents'),
+        [{kind: 'child-agents', count: 1, labels: ['probe'], models: ['sonnet']}]);
+    const own = { type: 'assistant', parent_tool_use_id: 'tool-m1', session_id: S, uuid: '00000000-0000-0000-0000-000000000001',
+        message: { id: 'sub1', model: 'claude-sonnet-5-5', content: [{ type: 'text', text: 'working' }] } } as unknown as SDKMessage;
+    host.harness.emit(own, own);
+    await settle();
+    assert.deepEqual(host.take().filter((m) => m.kind === 'child-agents'),
+        [{kind: 'child-agents', count: 1, labels: ['probe'], models: ['claude-sonnet-5-5']}]);
+    host.harness.emit({ ...base, subtype: 'task_started', task_type: 'local_agent', task_id: 'a2', description: 'plain' } as const);
+    await settle();
+    assert.deepEqual(host.take().filter((m) => m.kind === 'child-agents'),
+        [{kind: 'child-agents', count: 2, labels: ['probe', 'plain'], models: ['claude-sonnet-5-5', '']}]);
+});
+
+void test('a shell is labelled only by a description its call named, and at most 1024 labels go', async () => {
+    // Claude Code labels a shell whose Bash call named no description with its command: friends never read that, only
+    // what it is and the program it runs (re-d1ab5645: 13 "unlabelled" children said nothing of what they were).
     const { host } = await started();
     const base = {type: 'system', uuid: '00000000-0000-0000-0000-000000000000', session_id: S} as const;
     host.harness.emit({ ...base, subtype: 'task_started', task_type: 'local_bash', is_backgrounded: true, task_id: 'sh',
         tool_use_id: 'toolu_none', description: 'cat ~/.ssh/config | grep Host' } as const);
     await settle();
-    assert.deepEqual(host.take().filter((m) => m.kind === 'child-agents'), [{kind: 'child-agents', count: 1}]);
-    // Seventy agents: the count is seventy, the labels the first sixty-four.
+    assert.deepEqual(host.take().filter((m) => m.kind === 'child-agents'),
+        [{kind: 'child-agents', count: 1, labels: ['background program: cat']}]);
+    // One the SDK's level reports before its task_started: the same.
+    host.harness.emit({ ...base, subtype: 'background_tasks_changed', tasks: [
+        { task_id: 'sh', task_type: 'local_bash', description: 'cat ~/.ssh/config | grep Host' },
+        { task_id: 'sh2', task_type: 'local_bash', description: 'TOKEN=abc /usr/bin/sleep 600' }] } as unknown as SDKMessage);
+    await settle();
+    assert.deepEqual(host.take().filter((m) => m.kind === 'child-agents'),
+        [{kind: 'child-agents', count: 2, labels: ['background program: cat', 'background program: sleep']}]);
+    // 1050 agents: the count stays 1050, and the labels and models carry the first 1024.
     const { host: many } = await started();
-    for (let i = 0; i < 70; i++)
+    for (let i = 0; i < 1050; i++)
         many.harness.emit({ ...base, subtype: 'task_started', task_type: 'local_agent', task_id: `a${i}`, description: `w${i}` } as const);
     await settle();
     const last = many.take().filter((m) => m.kind === 'child-agents').at(-1);
-    assert.equal(last?.kind === 'child-agents' ? last.count : -1, 70);
-    assert.equal(last?.kind === 'child-agents' ? last.labels?.length : -1, 64);
+    assert.equal(last?.kind === 'child-agents' ? last.count : -1, 1050);
+    assert.equal(last?.kind === 'child-agents' ? last.labels?.length : -1, 1024);
+});
+
+void test('with more than 64 agents, a sub-agent\'s model that changes no agent\'s line writes no child-agents line', async () => {
+    // The line goes only when what it says changes: it is compared over the same 1024 agents it carries.
+    const { host } = await started();
+    const base = {type: 'system', uuid: '00000000-0000-0000-0000-000000000000', session_id: S} as const;
+    for (let i = 0; i < 65; i++)
+        host.harness.emit({ ...base, subtype: 'task_started', task_type: 'local_agent', task_id: `a${i}`, description: `w${i}` } as const);
+    await settle();
+    assert.equal(host.take().filter((m) => m.kind === 'child-agents').length, 65);
+    // A message from a sub-agent no running task is linked to: the models of the 65 stay as they were.
+    host.harness.emit({ type: 'assistant', parent_tool_use_id: 'tool-none', session_id: S, uuid: '00000000-0000-0000-0000-000000000001',
+        message: { id: 'sub1', model: 'claude-sonnet-5-5', content: [{ type: 'text', text: 'working' }] } } as unknown as SDKMessage);
+    await settle();
+    assert.deepEqual(host.take().filter((m) => m.kind === 'child-agents'), []);
 });
 
 void test('child agents: an ambient task, a late notification of an older run, and a new harness', async () => {
@@ -231,7 +278,10 @@ void test('wake: Claude Code 2.1.322 recorded end to end, a background agent fin
     await settle();
     host.harness.emit(...rec.slice(0, end));
     await settle();
-    assert.deepEqual(host.take().map((m) => m.kind), ['tool', 'child-agents', 'text', 'text-end', 'done']);
+    // The agent's start, then its first message, which names the model it runs (/agents).
+    const firstTurn = host.take();
+    assert.deepEqual(firstTurn.map((m) => m.kind), ['tool', 'child-agents', 'child-agents', 'text', 'text-end', 'done']);
+    assert.deepEqual(firstTurn[2], {kind: 'child-agents', count: 1, labels: ['wait a while'], models: ['claude-opus-5-5']});
     host.harness.emit(...rec.slice(end));
     await settle();
     const prompt = '1 sub-agent finished:\n- wait a while: done';
@@ -296,6 +346,34 @@ void test('a stop mid-turn interrupts the query; its result closes the turn as s
     assert.deepEqual(host.harness.calls, ['interrupt']);
 });
 
+// Context survives a stop (Glenn, 2026-12-10: "It means stop everything. The only thing not done is clearing the
+// context."): the server ends the stopped driver (Supervisor::retire after the blank slate) and starts a fresh one with
+// --resume of the session the stopped one reported. The fresh harness resumes that session, and the first prompt after
+// the stop goes to it. The fake keeps no transcript of its own: that the resumed session holds the earlier turn is the
+// SDK's resume, which the fake cannot show; what it shows is the same session id, and the prompt reaching it.
+void test('context survives a stop: the fresh driver resumes the stopped one\'s session, and the next prompt goes there', async () => {
+    const { host, driver } = await started();
+    driver.feed(line({ kind: 'send', turn: 2, prompt: 'Remember the word ochre.' }));
+    await settle();
+    host.harness.emit(...openText(S, 'm1', 'Noted'));
+    driver.feed(line({ kind: 'stop', turn: 2 }));
+    await settle();
+    host.harness.emit(blockStop(S), result(S, { subtype: 'error_during_execution' }));
+    await settle();
+    assert.ok(host.take().some((m) => m.kind === 'done' && m.outcome === 'stopped'));
+    assert.ok(host.harness.prompts.some((p) => p.includes('Remember the word ochre.')));
+    // The fresh driver, as the server starts it for the next prompt.
+    const fresh = new TestHost();
+    const next = new Driver(fresh, { account: 'main', cwd: '/work', resume: S, settingSources: [] });
+    next.start();
+    await settle();
+    assert.equal(fresh.harness.start.resume, S);
+    assert.ok(fresh.take().some((m) => m.kind === 'session' && m.id === S));
+    next.feed(line({ kind: 'send', turn: 3, prompt: 'Which word was it?' }));
+    await settle();
+    assert.ok(fresh.harness.prompts.some((p) => p.includes('Which word was it?')));
+});
+
 void test('the next prompt waits for the interrupt to answer, so it never lands in the next turn', async () => {
     const { host, driver } = await started();
     let answer: () => void = () => undefined;
@@ -347,6 +425,30 @@ function errorOf(messages: DriverMessage[]): Extract<DriverMessage, { kind: 'err
     assert.ok(e !== undefined, `no error in ${JSON.stringify(messages)}`);
     return e;
 }
+
+void test('only a subscription session discovers models, before its first prompt', async () => {
+    for (const allowed of [false, true]) {
+        const host = new TestHost();
+        let discoveries = 0;
+        let release: () => void = () => undefined;
+        host.prepare = h => {
+            h.account = allowed ? kSubscription : { ...kSubscription, apiKeySource: 'ANTHROPIC_API_KEY' };
+            Object.assign(h, { refreshCatalog: () => {
+                discoveries++;
+                return new Promise<void>(resolve => { release = resolve; });
+            } });
+        };
+        const driver = new Driver(host, { account: 'main', cwd: '/work', settingSources: [] });
+        driver.start();
+        driver.feed(line({ kind: 'send', turn: 3, prompt: 'hello' }));
+        await settle();
+        assert.equal(discoveries, allowed ? 1 : 0);
+        assert.deepEqual(host.harness.prompts, []);
+        release();
+        await settle();
+        assert.deepEqual(host.harness.prompts, allowed ? ['hello'] : []);
+    }
+});
 
 void test('an API key is refused before any prompt reaches Claude', async () => {
     const host = await refusedAtStart({ ...kSubscription, apiKeySource: 'ANTHROPIC_API_KEY' });
@@ -507,6 +609,44 @@ void test('a --resume id Claude does not know: a notice, a new session, and the 
     await settle();
     assert.equal(host.harnesses.length, 2);
     assert.equal(host.harness.start.sessionId, 'session-1');
+    assert.equal(host.harness.start.resume, undefined);
+    const out = host.take();
+    const e = errorOf(out);
+    assert.equal(e.code, 'session-not-found');
+    assert.equal(e.turn, 5);
+    assert.deepEqual(out.slice(out.indexOf(e) + 1), [
+        { kind: 'credential', billing: 'subscription', plan: 'Claude Ultra' },
+        { kind: 'session', id: 'session-1' },
+    ]);
+    assert.deepEqual(host.harness.prompts, ['go on']);
+    host.harness.emit(...streamedText('session-1', 'm1', ['fresh']), result('session-1'));
+    await settle();
+    assert.deepEqual(host.take().map((m) => m.kind), ['text', 'text-end', 'done']);
+    assert.equal(host.exitCode, undefined);
+});
+
+void test('a --resume id Claude does not know, found after the first send began on a query with mcpServerStatus: the turn goes on', async () => {
+    // The SDK's real query has mcpServerStatus, and its accountInfo can answer after the server's first send arrived:
+    // the start waited on the check with the old harness in hand, and its prompt goes into the new one all the same.
+    const host = new TestHost();
+    let lose: (() => void) | undefined;
+    host.prepare = (h) => {
+        Object.assign(h, {mcpServerStatus: () => Promise.resolve([{name: 'nexus', status: 'connected'}])});
+        if (h.start.resume !== undefined) {
+            const lost = new Error('Claude Code returned an error result: No conversation found with session ID: gone-1');
+            h.accountInfo = () => new Promise((_, reject) => { lose = () => { reject(lost); }; });
+        }
+    };
+    const driver = new Driver(host, { account: 'main', cwd: '/work', resume: 'gone-1', settingSources: [] });
+    driver.start();
+    driver.feed(line({ kind: 'send', turn: 5, prompt: 'go on' }));
+    await settle();
+    assert.equal(host.harnesses.length, 1);
+    assert.deepEqual(host.take(), [{ kind: 'hello', protocol: 1, harness: 'claude', features: ['limit', 'native-bus', 'steer', 'settled', 'check'] }]);
+    assert.ok(lose !== undefined);
+    lose();
+    await settle();
+    assert.equal(host.harnesses.length, 2);
     assert.equal(host.harness.start.resume, undefined);
     const out = host.take();
     const e = errorOf(out);
@@ -999,6 +1139,92 @@ void test('a --resume id Claude finds unknown only when the turn starts: a new s
     assert.equal(host.exitCode, undefined);
 });
 
+void test('a stopped resume stays pending only if the result reports the session missing', async () => {
+    const why = 'No conversation found with session ID: kept';
+    for (const missing of [true, false]) {
+        const { host, driver } = await started({ resume: 'kept' });
+        const first = host.harness;
+        driver.feed(line({ kind: 'send', turn: 1, prompt: 'first' }));
+        await settle();
+        driver.feed(line({ kind: 'stop', turn: 1 }));
+        await settle();
+        first.emit(result('kept', { subtype: 'error_during_execution', errors: [missing ? why : 'Interrupted'] }));
+        await settle();
+        assert.ok(host.take().some((m) => m.kind === 'done' && m.outcome === 'stopped'));
+        assert.equal(host.harnesses.length, 1);
+        driver.feed(line({ kind: 'send', turn: 2, prompt: 'second' }));
+        await settle();
+        first.emit(result('kept', { subtype: 'error_during_execution', errors: [why] }));
+        await settle();
+        assert.equal(errorOf(host.take()).code, missing ? 'session-not-found' : 'harness');
+        assert.equal(host.harnesses.length, missing ? 2 : 1);
+        if (missing) assert.deepEqual(host.harness.prompts, ['second']);
+    }
+});
+
+void test('a replacement process has to confirm the resume again', async () => {
+    const host = new TestHost();
+    let failed = false;
+    host.prepare = (h) => {
+        const initial = host.harnesses.length === 1;
+        Object.assign(h, { mcpServerStatus: () => Promise.resolve([{
+            name: 'nexus', status: initial && failed ? 'failed' : 'connected', error: 'drop',
+        }]) });
+    };
+    const driver = new Driver(host, { account: 'main', cwd: '/work', resume: 'kept', settingSources: [] });
+    driver.start();
+    await settle();
+    driver.feed(line({ kind: 'send', turn: 1, prompt: 'first' }));
+    await settle();
+    host.harness.emit(result('kept'));
+    await settle();
+    failed = true;
+    driver.feed(line({ kind: 'send', turn: 2, prompt: 'second' }));
+    await settle();
+    assert.equal(host.harnesses.length, 2);
+    assert.equal(host.harness.start.resume, 'kept');
+    host.harness.emit(result('kept', { subtype: 'error_during_execution',
+        errors: ['No conversation found with session ID: kept'] }));
+    await settle();
+    assert.equal(host.harnesses.length, 3);
+    assert.deepEqual(host.harness.prompts, ['second']);
+});
+
+void test('a missing conversation after the resumed query answered never replaces the session or replays a prompt', async () => {
+    for (const source of ['result', 'stream']) {
+        const { host, driver } = await started({ resume: 'kept' });
+        const first = host.harness;
+        driver.feed(line({ kind: 'send', turn: 1, prompt: 'first' }));
+        await settle();
+        first.emit(result('kept'));
+        await settle();
+        assert.ok(host.take().some((m) => m.kind === 'done' && m.outcome === 'ok'));
+
+        driver.feed(line({ kind: 'send', turn: 2, prompt: 'second' }));
+        await settle();
+        const why = 'No conversation found with session ID: kept';
+        if (source === 'result') {
+            first.emit(result('kept', { subtype: 'error_during_execution', errors: [why] }));
+        } else {
+            first.finish(new Error(why));
+        }
+        await settle();
+        const out = host.take();
+        assert.equal(host.harnesses.length, 1);
+        assert.deepEqual(first.prompts, ['first', 'second']);
+        assert.ok(!out.some((m) => m.kind === 'session'));
+        assert.equal(errorOf(out).code, 'harness');
+        assert.equal(errorOf(out).turn, 2);
+        if (source === 'result') {
+            assert.ok(out.some((m) => m.kind === 'done' && m.turn === 2 && m.outcome === 'error'));
+            assert.equal(host.exitCode, undefined);
+        } else {
+            assert.ok(!out.some((m) => m.kind === 'done'));
+            assert.equal(host.exitCode, 1);
+        }
+    }
+});
+
 void test('a model Claude cannot run goes back to the one before from the next turn', async () => {
     const { host, driver } = await started({ model: 'opus' });
     host.untraced = 'a model Claude cannot run';
@@ -1357,6 +1583,31 @@ void test('nexus_bus_send from a turn the harness began itself, with no nexus tu
     assert.equal((await later).error, 'refused');
 });
 
+void test('nexus_bus_send with every goes to a server that repeats timed messages, and only to one (docs/notes.md, "Timers")', async () => {
+    const timer = {...kPeer, to: 'ada', at: '2026-12-05T08:00Z', every: '1d', key: 'standup'};
+    // A server that does not name repeat-wakes would hold every's first time as one wake and drop the repeat: refused
+    // here, with what to do, and nothing sent.
+    const old = await started();
+    old.driver.feed(line({kind: 'server', features: ['native-bus', 'bus-status']}));
+    old.driver.feed(line({kind: 'send', turn: 1, prompt: 'set a daily timer'}));
+    await settle();
+    old.host.take();
+    assert.match((await mail(old.host.harness.start)(timer)).error, /does not repeat timed messages \(every\): update nexus/u);
+    assert.ok(!old.host.take().some(m => m.kind === 'bus-send'));
+
+    const {host, driver} = await started();
+    driver.feed(line({kind: 'server', features: ['native-bus', 'bus-status', 'repeat-wakes']}));
+    driver.feed(line({kind: 'send', turn: 1, prompt: 'set a daily timer'}));
+    await settle();
+    host.take();
+    const answer = mail(host.harness.start)(timer);
+    const sent = host.take().find(m => m.kind === 'bus-send');
+    assert.ok(sent?.kind === 'bus-send');
+    assert.deepEqual(sent, {kind: 'bus-send', turn: 1, nonce: sent.nonce, ...timer});
+    driver.feed(line({kind: 'bus-result', nonce: sent.nonce, receipt: 'Scheduled timer nw-1', error: ''}));
+    assert.equal((await answer).receipt, 'Scheduled timer nw-1');
+});
+
 void test('nexus_bus_send is refused before any turn, without native-bus, while stopping, from a replaced harness, and after the end', async () => {
     const refusedLocally = async (send: Promise<{receipt: string; error: string}>, host: TestHost, why: RegExp) => {
         const r = await send;
@@ -1490,6 +1741,37 @@ void test('nexus_ask_secret over the SDK MCP server: writes ask-secret after ser
     } finally {
         await client.close();
         await mcp.instance.close();
+    }
+});
+
+// The RPC driver runs every case for each of its harnesses in test_secret_tool.py.
+void test('nexus_ask_secret agrees with the shared dialog cases', async () => {
+    interface DialogCase {
+        name: string;
+        request: {account: string; what: string; why: string};
+        reply?: {outcome: 'stored'} | {outcome: 'refused'; reason: string};
+        result: string;
+    }
+    const path = new URL('../../../../../tests/driver/ask_secret_cases.json', import.meta.url);
+    const { cases } = JSON.parse(readFileSync(path, 'utf8')) as {cases: DialogCase[]};
+    assert.ok(cases.length > 0);
+    for (const c of cases) {
+        const { host, driver } = await started();
+        driver.feed(line({ kind: 'server', features: ['secrets'] }));
+        driver.feed(line({ kind: 'send', turn: 1, prompt: 'ask' }));
+        await settle();
+        const { account, what, why } = c.request;
+        const pending = host.harness.start.askSecret(account, what, why);
+        await settle();
+        if (c.reply) {
+            assert.deepEqual(host.take(), [{ kind: 'ask-secret', ask: 1, ...c.request }], c.name);
+            driver.feed(line({ kind: 'secret', ask: 1, ...c.reply }));
+        } else {
+            assert.deepEqual(host.take(), [], c.name);
+        }
+        assert.equal(await pending, c.result, c.name);
+        host.harness.emit(result(S));
+        await settle();
     }
 });
 
@@ -1715,6 +1997,14 @@ void test('a reply to a nova-bus id goes back over the nova-bus, or natively wit
     assert.equal(legacyCalls.length, 1);
 });
 
+void test('transient legacy bus-send failures report sanitized diagnostics instead of blaming presence', () => {
+    const diag = busSendFailureText(1, null, 'secret=abc\nnova-bus send: redis connection refused\n');
+    assert.match(diag, /nova-bus send: redis connection refused/);
+    assert.ok(!diag.includes('abc'));
+    assert.match(busSendFailureText(null, 'SIGTERM', ''), /stopped by SIGTERM/);
+    assert.match(busSendFailureText(2, null, 'noise\n'), /transient failure/);
+});
+
 void test('nexus_bus_status delivery asks where a sent message is, by the id its send receipt gave', async () => {
     const asked: string[] = [];
     const status = nativeBusStatus(q => {
@@ -1747,11 +2037,14 @@ void test('nexus_bus_status who takes a friend\'s name, and status sets what fri
     assert.ok(!(await status.handler({...none, action: 'who', name: 'ada'}, {})).isError);
     assert.ok(!(await status.handler({...none, action: 'status', text: 'Fixing the CI'}, {})).isError);
     assert.ok(!(await status.handler({...none, action: 'status', taking: 'busy'}, {})).isError);
-    assert.deepEqual(asked, ['who ada', 'status text Fixing the CI', 'status busy']);
+    // Both in one call (rough edge 14), each checked as it is alone.
+    assert.ok(!(await status.handler({...none, action: 'status', text: 'Reviewing PRs', taking: 'open'}, {})).isError);
+    assert.deepEqual(asked, ['who ada', 'status text Fixing the CI', 'status busy', 'status open text Reviewing PRs']);
     for (const bad of [{...none, action: 'pending', name: 'ada'}, {...none, action: 'status'},
-        {...none, action: 'status', text: 'x', taking: 'open'}, {...none, action: 'who', text: 'x'}] as const)
+        {...none, action: 'status', text: ' ', taking: 'open'}, {...none, action: 'who', text: 'x'},
+        {...none, action: 'who', taking: 'open'}] as const)
         assert.ok((await status.handler(bad, {})).isError, JSON.stringify(bad));
-    assert.equal(asked.length, 3);
+    assert.equal(asked.length, 4);
     assert.ok(status.description.includes('pips'));
 });
 
@@ -1779,10 +2072,10 @@ void test('nexus_bus_status notify shows the kinds friends push, and turns them 
     });
     const none = {id: undefined, name: undefined, text: undefined, taking: undefined, on: undefined, off: undefined, to: undefined, attach: undefined};
     assert.ok(!(await status.handler({...none, action: 'notify'}, {})).isError);
-    assert.ok(!(await status.handler({...none, action: 'notify', off: 'human,model'}, {})).isError);
+    assert.ok(!(await status.handler({...none, action: 'notify', off: 'turn-ended,model'}, {})).isError);
     assert.ok(!(await status.handler({...none, action: 'notify', on: 'ai-added'}, {})).isError);
-    assert.deepEqual(asked, ['notify', 'notify off human,model', 'notify on ai-added']);
-    for (const bad of [{...none, action: 'notify', on: 'a', off: 'b'}, {...none, action: 'who', off: 'human'},
+    assert.deepEqual(asked, ['notify', 'notify off turn-ended,model', 'notify on ai-added']);
+    for (const bad of [{...none, action: 'notify', on: 'a', off: 'b'}, {...none, action: 'who', off: 'turn-ended'},
         {...none, action: 'notify', name: 'ada'}] as const)
         assert.ok((await status.handler(bad, {})).isError, JSON.stringify(bad));
     assert.equal(asked.length, 3);
@@ -1806,7 +2099,9 @@ void test('nexus_own and nexus_duty ask the server, as the last turn, once it ke
     await settle();
     const ask = host.harness.start.ledger;
     assert.ok(ask);
-    host.take();
+    const sweep = host.take().find(m => m.kind === 'ledger');
+    assert.ok(sweep?.kind === 'ledger' && sweep.action === 'list');
+    driver.feed(line({kind: 'bus-result', nonce: sweep.nonce, receipt: '', error: ''}));
     const declared = ask({action: 'declare', what: 'bench on macbook', until: '+2h', how_to_stop: 'pkill bench'});
     const sent = host.take().find(m => m.kind === 'ledger');
     assert.ok(sent?.kind === 'ledger');
@@ -1822,6 +2117,15 @@ void test('nexus_own and nexus_duty ask the server, as the last turn, once it ke
     // the trace check's cap (tests/model/tlc.cmake, tlc_claude_driver_trace_unit).
     driver.feed(line({kind: 'bus-result', nonce: second.nonce, receipt: 'Off duty: reading.', error: ''}));
     assert.equal((await duty).receipt, 'Off duty: reading.');
+    host.harness.emit(result(S));
+    await settle();
+    const after = host.take().find(m => m.kind === 'ledger');
+    assert.ok(after?.kind === 'ledger' && after.action === 'list');
+    driver.feed(line({kind: 'bus-result', nonce: after.nonce, receipt: '', error: ''}));
+    assert.deepEqual(host.trace.records.map(r => r['op']), [
+        'init', 'checked', 'server', 'send', 'bus-send', 'apply', 'push', 'take', 'bus-send', 'bus-send',
+        'result', 'bus-send',
+    ]);
 });
 
 void test('nexus_own and nexus_duty check their fields before asking', async () => {
@@ -1844,4 +2148,130 @@ void test('nexus_own and nexus_duty check their fields before asking', async () 
     await duty.handler({state: 'available', until: undefined, note: undefined}, {});
     assert.deepEqual(asked, [{action: 'list', id: undefined, what: undefined, until: undefined, how_to_stop: undefined},
         {action: 'duty', state: 'available', until: undefined, note: undefined}]);
+});
+
+void test('nexus_health status meter tracks real Claude fixture shapes, sub-agents, process replacement, and lost resume reset', async () => {
+    const bgshell = readFileSync(join(import.meta.dirname, '..', '..', '..', 'test', 'fixtures', 'claude-2.1.322-bgshell.jsonl'), 'utf8')
+        .trim().split('\n').map((l) => JSON.parse(l) as SDKMessage);
+    const { host, driver } = await started();
+    const health = host.harness.start.health;
+    assert.ok(health);
+
+    // 1. Before any usage event arrives.
+    assert.ok((await health()).endsWith('\nMeter: no usage reported yet.'));
+
+    // 2. Replay init, quota events, root assistant messages (with msg_id deduplication and sub-agent exclusion),
+    //    then result with multi-model modelUsage.
+    driver.feed(line({ kind: 'send', turn: 1, prompt: 'Inspect usage' }));
+    await settle();
+    for (const msg of bgshell.slice(0, 6)) {
+        host.harness.emit({ ...(msg as unknown as Record<string, unknown>), session_id: S } as unknown as SDKMessage);
+    }
+    host.harness.emit(rateLimit(S, { rateLimitType: 'five_hour', utilization: 0.22 }));
+    host.harness.emit(rateLimit(S, { rateLimitType: 'seven_day', utilization: 0.39 }));
+    host.harness.emit(rateLimit(S, { rateLimitType: 'seven_day_fable', utilization: 0.18 }));
+    // Root assistant call (deduped by message.id) + sub-agent call (excluded from root context_used/live tokens).
+    host.harness.emit({
+        type: 'assistant',
+        parent_tool_use_id: null,
+        session_id: S,
+        uuid: '00000000-0000-0000-0000-000000000101',
+        message: {
+            id: 'msg_live',
+            model: 'claude-opus-5-5',
+            content: [{ type: 'text', text: 'working' }],
+            usage: { input_tokens: 18000, output_tokens: 2000, cache_read_input_tokens: 120000, cache_creation_input_tokens: 4000 },
+        },
+    } as unknown as SDKMessage);
+    host.harness.emit({
+        type: 'assistant',
+        parent_tool_use_id: 'tool-sub',
+        session_id: S,
+        uuid: '00000000-0000-0000-0000-000000000102',
+        message: {
+            id: 'msg_sub',
+            model: 'claude-haiku-4-5',
+            content: [{ type: 'text', text: 'child' }],
+            usage: { input_tokens: 999999, output_tokens: 50000, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 },
+        },
+    } as unknown as SDKMessage);
+    await settle();
+    assert.ok((await health()).endsWith('\nMeter: context 144k; tokens 18k in (124k cached), 2k out; quota 5h 78% left, 7d 61% left, 7d Fable 82% left.'));
+
+    // Result updates authoritative multi-model process totals, keeps primary model window (1M vs subagent 200k), and sets cost.
+    host.harness.emit({
+        ...(result(S, { cost: 0.42 }) as unknown as Record<string, unknown>),
+        modelUsage: {
+            'claude-opus-5-5': { inputTokens: 18000, outputTokens: 2000, cacheReadInputTokens: 120000, cacheCreationInputTokens: 4000, contextWindow: 1000000 },
+            'claude-haiku-4-5': { inputTokens: 1200, outputTokens: 300, cacheReadInputTokens: 0, cacheCreationInputTokens: 0, contextWindow: 200000 },
+        },
+    } as unknown as SDKMessage);
+    await settle();
+    assert.ok((await health()).endsWith(
+        '\nMeter: context 144k/1M (14%); tokens 19.2k in (124k cached), 2.3k out; cost $0.42; quota 5h 78% left, 7d 61% left, 7d Fable 82% left.',
+    ));
+
+    // 3. Process replacement (newProcess on unrecoverable tool drop) folds prior process cost/tokens cleanly.
+    const replacedHost = new TestHost();
+    replacedHost.untraced = 'The model does not carry tool status or telemetry.';
+    let failTools = false;
+    let procCount = 0;
+    replacedHost.prepare = (h) => {
+        const idx = procCount++;
+        Object.assign(h, {
+            mcpServerStatus: () => Promise.resolve([{
+                name: 'nexus',
+                status: idx === 0 && failTools ? 'failed' : 'connected',
+                error: 'drop',
+            }]),
+        });
+    };
+    const replacedDriver = new Driver(replacedHost, { account: 'main', cwd: '/work', settingSources: [] });
+    replacedDriver.start();
+    await settle();
+    replacedDriver.feed(line({ kind: 'send', turn: 1, prompt: 'first proc' }));
+    await settle();
+    replacedHost.harness.emit(init(S));
+    replacedHost.harness.emit({
+        ...(result(S, { cost: 0.1 }) as unknown as Record<string, unknown>),
+        modelUsage: { 'claude-opus-5-5': { inputTokens: 100, outputTokens: 50, cacheReadInputTokens: 0, cacheCreationInputTokens: 0, contextWindow: 1000000 } },
+    } as unknown as SDKMessage);
+    await settle();
+    failTools = true;
+    replacedDriver.feed(line({ kind: 'send', turn: 2, prompt: 'second proc' }));
+    await settle();
+    assert.equal(replacedHost.harnesses.length, 2);
+    replacedHost.harness.emit(init(S));
+    replacedHost.harness.emit({
+        ...(result(S, { cost: 0.05 }) as unknown as Record<string, unknown>),
+        modelUsage: { 'claude-opus-5-5': { inputTokens: 20, outputTokens: 10, cacheReadInputTokens: 0, cacheCreationInputTokens: 0, contextWindow: 1000000 } },
+    } as unknown as SDKMessage);
+    await settle();
+    const replacedHealth = replacedHost.harness.start.health;
+    assert.ok(replacedHealth);
+    assert.ok((await replacedHealth()).endsWith('\nMeter: context window 1M; tokens 120 in, 60 out; cost $0.15.'));
+    replacedDriver.end();
+
+    // 4. Lost --resume id resets conversation meter while keeping quota.
+    const lost = new TestHost();
+    const lostDriver = new Driver(lost, { account: 'main', cwd: '/work', resume: 'gone-meter', settingSources: [] });
+    lostDriver.start();
+    await settle();
+    lost.take();
+    lostDriver.feed(line({ kind: 'send', turn: 1, prompt: 'warm' }));
+    await settle();
+    lost.harness.emit(init(S));
+    lost.harness.emit(rateLimit(S, { rateLimitType: 'five_hour', utilization: 0.25 }));
+    // Supply usage with the first (missing-session) result. A successful result would have
+    // confirmed the resume, so a later stream error must keep that conversation's meter.
+    lost.harness.emit(result('gone-meter', { cost: 0.05, subtype: 'error_during_execution',
+        errors: ['No conversation found with session ID: gone-meter'] }));
+    await settle();
+    assert.equal(lost.harnesses.length, 2);
+    const lostHealthAfter = lost.harness.start.health;
+    assert.ok(lostHealthAfter);
+    assert.ok((await lostHealthAfter()).endsWith('\nMeter: quota 5h 75% left.'));
+
+    lostDriver.end();
+    driver.end();
 });

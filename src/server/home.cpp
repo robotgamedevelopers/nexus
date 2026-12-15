@@ -114,6 +114,26 @@ void addMemory(std::vector<std::string>* command, const std::string& harness, co
     }
 }
 
+bool takesMaxSubagents(const std::string& harness) {
+    return takesMemoryDir(harness);
+}
+
+void addMaxSubagents(std::vector<std::string>* command, const std::string& harness, const accounts::Registry* registry,
+                     const std::string& name) {
+    if (command->empty() || !takesMaxSubagents(harness)) {
+        return;
+    }
+    const std::string n =
+        std::to_string(registry != nullptr ? registry->maxSubagents(name) : accounts::kDefaultMaxSubagents);
+    for (std::size_t i = 1; i + 1 < command->size(); ++i) {
+        if ((*command)[i] == "--max-subagents") {
+            (*command)[i + 1] = n;
+            return;
+        }
+    }
+    command->insert(command->end(), {"--max-subagents", n});
+}
+
 std::string aiHomeRoot(const std::string& home, const accounts::Registry* registry) {
     if (registry != nullptr && !registry->homeRoot.empty()) {
         return registry->homeRoot;
@@ -286,6 +306,11 @@ bool readServerConfig(const std::string& text, const std::string& path, ServerSe
                 [&](const sync::Dashboard& x) { return x.name == d.name; });
             if (twice) {
                 errors.push_back(where + "the dashboard name \"" + d.name + "\" is given twice; give each tab its own");
+                continue;
+            }
+            if (std::any_of(out->dashboards.begin(), out->dashboards.end(),
+                            [&](const sync::Dashboard& x) { return x.profileId() == d.profileId(); })) {
+                errors.push_back(where + "the dashboard id " + d.profileId() + " is given twice; give each tab its own");
                 continue;
             }
             if (out->dashboards.size() == sync::kDashboardsMax) {

@@ -215,6 +215,12 @@ void test_walled_job_and_driver_enforcement() {
         spec.argv = {
             "/bin/sh",
             "-c",
+#if defined(__linux__)
+            // submit() may reap an already exited child and clear its handles.
+            // Keep this one alive until the parent has inspected the live job.
+            "n=0; while [ ! -f handles-checked ]; do "
+            "n=$((n+1)); [ $n -lt 500 ] || exit 91; sleep 0.01 || exit 92; done; "
+#endif
             "cat \"$1\"; cat \"$2\" 2>/dev/null || echo BLOCKED_OUTSIDE",
             "sh",
             inside_file.string(),
@@ -230,6 +236,7 @@ void test_walled_job_and_driver_enforcement() {
             const auto lent = eng.jobs().lent_handles(rec.id);
             CHECK(lent.size() == 4 && !lent[3]->valid());
             CHECK(eng.jobs().output_handles(rec.id).size() == 2);
+            write_file(allowed_dir / "handles-checked", "ok\n");
         }
 #endif
         if (st.ok()) {

@@ -13,8 +13,8 @@ import sys
 
 from .tool_helper import log_line
 
-# A play or a sandboxed build can run for hours: tools.json's bound for these tools (timeoutSeconds).
-TIMEOUT = max(served.timeout(name) for name in ("nexus_fleet", "nexus_sandbox", "nexus_go_cache_clean"))
+# A play or a sandboxed build can run for hours: the call's own timeoutSeconds, of any length (no ceiling), or
+# tools.json's timeoutArg default for each of these tools (roadmap t-fh-own-timeout). The helper never sees the argument.
 # What the result keeps: the end of a long play (its recap and its failure) matters most.
 KEEP = 131072
 
@@ -38,14 +38,17 @@ def fleet_context(admin, fleet_config):
     return [*(["--admin"] if admin else []), *(list(fleet_config[1:3]) if fleet_config else [])]
 
 
-def argv(helper, name, sandbox, fleet=()):
+def argv(helper, name, sandbox, fleet=(), work_dir=None):
     """fleet: nexus_fleet's context from the server, never the AI: "--admin" for ais.json's admin, then the server's
-    fleet-config directory and the AI's name, whose tool-grants may hold fleet.run (tools/nova fleetAllowed)."""
+    fleet-config directory and the AI's name, whose tool-grants may hold fleet.run (tools/nova fleetAllowed).
+    work_dir: the AI's work directory, after the sandbox, where a run that names no directory runs read only (tools/nova
+    main.go; t-fa-sandbox-probe)."""
     tool = TOOLS[name][0]
-    return [helper, "mcp-call", tool, *([sandbox] if tool == "sandbox" else []), *(fleet if tool == "fleet" else [])]
+    sandboxed = [sandbox, *([str(work_dir)] if work_dir else [])] if tool == "sandbox" else []
+    return [helper, "mcp-call", tool, *sandboxed, *(fleet if tool == "fleet" else [])]
 
 
-async def _run(command, body, progress):
+async def _run(command, body, progress, timeout):
     """Run nexus-nova; each output line to progress as it comes. Returns (exit, output kept)."""
     proc = await asyncio.create_subprocess_exec(
         *command, env=dict(os.environ), start_new_session=True, stdin=asyncio.subprocess.PIPE,
@@ -54,7 +57,7 @@ async def _run(command, body, progress):
     proc.stdin.close()
     kept, cut = bytearray(), False
     try:
-        async with asyncio.timeout(TIMEOUT):
+        async with asyncio.timeout(served.deadline(timeout)):
             while line := await proc.stdout.readline():
                 kept.extend(line)
                 if len(kept) > KEEP:
@@ -74,15 +77,23 @@ async def _run(command, body, progress):
     return code, ("[earlier output cut]\n" + text if cut else text)
 
 
-async def call(helper, sandbox, name, arguments, progress=None, run=_run, fleet=()):
+async def call(helper, sandbox, name, arguments, progress=None, run=_run, fleet=(), work_dir=None):
     """One call of a nova tool. run is the process runner (tests give a fake)."""
+    arguments = dict(arguments) if isinstance(arguments, dict) else arguments
+    try:
+        seconds = served.seconds(arguments.pop("timeoutSeconds", None) if isinstance(arguments, dict) else None,
+                                 served.lever(name)[0])
+    except ValueError as error:
+        return {"isError": True, "content": [{"type": "text", "text": str(error)}]}
     body = json.dumps(arguments, ensure_ascii=False, separators=(",", ":")).encode()
     if len(body) > 1024 * 1024:
         return {"isError": True, "content": [{"type": "text", "text": "Tool request exceeds 1 MiB"}]}
     try:
-        code, text = await run(argv(helper, name, sandbox, fleet), body, progress)
+        code, text = await run(argv(helper, name, sandbox, fleet, work_dir), body, progress, seconds)
     except TimeoutError:
-        code, text = "timeout", f"nexus-nova: {TOOLS[name][0]}: ended after {TIMEOUT} seconds\n"
+        code, text = "timeout", (f"Timed out after {seconds} s (the limit), killed: nexus-nova {TOOLS[name][0]} was "
+                                 f"ended when its timeoutSeconds ran out. Run it again with a higher timeoutSeconds "
+                                 f"(any length; there is no upper limit).\n")
     # The driver's standard error is the server's log: the helper, its tool and action, and the exit, never a value.
     print(log_line(f"{helper} {TOOLS[name][0]}", arguments, code), file=sys.stderr, flush=True)
     return {"isError": code != 0, "content": [{"type": "text", "text": f"Exit {code}\n{text}"}]}

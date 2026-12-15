@@ -44,6 +44,14 @@ public:
         // (link/client_port.h). Empty: runCommand, a child process. iOS starts no process, and passes its in-app ssh
         // (link/inapp_ssh.h), which answers the same commands.
         CommandRunner run;
+        // The window takes the server's client UI bundle (sync/ui_bundle.h): called on the link's thread before each
+        // bootstrap, it answers the stamp of the window's own bundle file then, which the Hello says. Empty: the
+        // window takes none and its Hello says nothing of it.
+        std::function<std::string()> uiBundleStamp;
+        // Each client UI bundle the server's state carries, once per arrival (once per link read: a new link reads it
+        // afresh), handed over on the link's thread as the state arrives, never waiting on a frame or a poll: a hidden
+        // window draws no frames and polls nothing, and still takes the server's UI (models/UiBundle.tla Settles).
+        std::function<void(const sync::UiBundleRef&)> uiBundleArrived;
     };
 
     struct Snapshot {
@@ -56,6 +64,7 @@ public:
         bool acknowledged = true;           // the server has acknowledged every one
         bool loopback = false;              // the numeric address this session dials is on loopback
         std::uint64_t reconnects = 0;       // sessions made after the first (the bootstrap run again)
+        std::string serverCapabilities;     // what it says it does (Hello::capabilities; empty: nothing more)
         bool refused = false;               // with Failed: the latest attempt was refused for its wire format, and
                                             // problem is the one line that says which side to update
     };

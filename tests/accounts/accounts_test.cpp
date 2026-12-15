@@ -76,6 +76,16 @@ void layout() {
     // Writing what was read gives the same text: a save never reshuffles the lists.
     CHECK(accounts::accountsText(back) == a);
     CHECK(accounts::aisText(back) == f);
+    Registry limited = r;
+    limited.accounts.front().provider = "codex";
+    limited.accounts.front().maxConcurrentTurns = 32;
+    CHECK(accounts::readAccounts(accounts::accountsText(limited), "accounts.json", &back).ok);
+    CHECK(back.accounts == limited.accounts);
+    limited.accounts.front().provider = "claude";
+    CHECK(!accounts::readAccounts(accounts::accountsText(limited), "accounts.json", &back).ok);
+    limited.accounts.front().provider = "codex";
+    limited.accounts.front().maxConcurrentTurns = 1;
+    CHECK(!accounts::readAccounts(accounts::accountsText(limited), "accounts.json", &back).ok);
     Registry labeled = r;
     auto& account = labeled.accounts.front();
     account.label = "Work";
@@ -214,6 +224,38 @@ void retireAtIdle() {
     CHECK(!rd.ok && has(rd.errors, "retire_at_idle"));
 }
 
+// ais.json's "max_subagents" (docs/accounts.md, "How many sub-agents an AI runs"): 1024 when absent, and then not
+// written; the file's top-level value for every AI that does not say, the AI's own over it; each written back, read
+// back and named in a reload's report; anything but a whole number from 1 to 1024 refused with its line.
+void maxSubagents() {
+    Registry r = sample();
+    CHECK(r.maxSubagents(r.ais[0].name) == 1024);
+    CHECK(accounts::aisText(r).find("max_subagents") == std::string::npos);
+    Registry set = r;
+    set.maxSubagentsDefault = 16;
+    set.ais[0].maxSubagents = 48;
+    CHECK(set.maxSubagents(set.ais[0].name) == 48);
+    if (set.ais.size() > 1) CHECK(set.maxSubagents(set.ais[1].name) == 16);
+    const std::string f = accounts::aisText(set);
+    CHECK(f.find("  \"max_subagents\": 16,\n") != std::string::npos);
+    CHECK(f.find(",\n      \"max_subagents\": 48,\n      \"accounts\": [") != std::string::npos);
+    Registry back;
+    CHECK(accounts::readAIs(f, "ais.json", &back).ok && back.ais == set.ais && back.maxSubagentsDefault == 16);
+    CHECK(accounts::aisText(back) == f);
+    CHECK(has(accounts::changes(r, set), "AI " + r.ais[0].name + "'s max_subagents the file's -> 48"));
+    CHECK(has(accounts::changes(r, set), "max_subagents 1024 -> 16 for every AI that does not say"));
+    for (const char* bad : {"0", "1025", "2.5", "\"32\"", "true"}) {
+        const accounts::Read rd = accounts::readAIs(
+            std::string("{\"version\": 2, \"ais\": [{\"name\": \"ada\", \"max_subagents\": ") + bad + "}]}", "f", &back);
+        CHECK(!rd.ok && has(rd.errors, "the AI \"ada\"'s \"max_subagents\" is"));
+        const accounts::Read top = accounts::readAIs(
+            std::string("{\"version\": 2, \"max_subagents\": ") + bad + ", \"ais\": []}", "f", &back);
+        CHECK(!top.ok && has(top.errors, "the file's \"max_subagents\" is"));
+    }
+    CHECK(accounts::readAIs("{\"version\": 2, \"max_subagents\": 1024, \"ais\": [{\"name\": \"ada\", \"max_subagents\": 1}]}",
+                            "f", &back).ok && back.maxSubagents("ada") == 1 && back.maxSubagents("other") == 1024);
+}
+
 // ais.json's "memory" (docs/accounts.md, "Where an AI's memory lives"): absent is nexus's own place for it, and the
 // file is saved as it was; given, an absolute directory other than "/", written back after the AI's flags, refused with
 // its line otherwise; a change is one report line.
@@ -323,7 +365,37 @@ void noMemory() {
     CHECK(!rd.ok && has(rd.errors, "the top-level \"memory\" is a string, not true or false"));
 }
 
+// A non-default link can still be chosen for a session. Claude maps both paths to the same project folder.
+void claudeProjectFolders() {
+    Registry r = sample();
+    r.ais[0].instances = {{"home", "studio", "/work/other"}, {"code", "Studio", "/work/a.b"}};
+    r.ais[1].instances = {{"main", "studio", "/work/a-b"}};
+    const auto errors = accounts::problems(r);
+    CHECK(errors.size() == 1 && has(errors, "Claude") && has(errors, "home") &&
+          has(errors, "ada") && has(errors, "bo") && has(errors, "/work/a.b") && has(errors, "/work/a-b"));
+
+    auto& other = r.ais[1].instances[0];
+    other.dir = "/work/a/b";
+    CHECK(has(accounts::problems(r), "Claude"));
+    other.dir = "/work/aé b";
+    CHECK(accounts::problems(r).empty());
+    other.dir = "/work/aéb";
+    CHECK(has(accounts::problems(r), "Claude"));
+    other.dir = "/work/a🌟b";  // Two JavaScript code units, so two dashes.
+    CHECK(accounts::problems(r).empty());
+    r.ais[0].instances[1].dir = "/work/a--b";
+    CHECK(has(accounts::problems(r), "Claude"));
+    other.machine = "laptop";
+    CHECK(accounts::problems(r).empty());
+    other.machine = "studio";
+    r.ais[0].accounts = {"work", "cx"};
+    CHECK(accounts::problems(r).empty());
+    r.ais[1].accounts.push_back("cx");
+    CHECK(accounts::problems(r).empty());
+}
+
 void instances() {
+    claudeProjectFolders();
     Registry r = sample();
     r.ais[0].instances = {{"studio", "studio", "/Volumes/nova/ai/rowan"}, {"rocketnet", "studio", "/work/rocketnet"},
                               {"laptop", "macbook.local", "/Users/me"}};
@@ -739,20 +811,22 @@ void hubReloadAndRotate() {
     CHECK(hub.applyAccounts(edit, "reload", &report));
     CHECK(has(report, "account cx's provider codex -> claude"));
     CHECK(store.find(1)->info.harness == "claude" && has({lastNotice(store, 1)}, "provider is now claude"));
-    // A reload that drops the AI: its session is kept as it is (its account too), told once.
+    // A reload that drops the AI: its session is kept as it is (its account too), and told in the server log only
+    // (AGENTS.md "The server writes nothing of its own into a conversation"): red with the old notice planted back.
     const Registry withAda = edit;
     const std::size_t entries = store.find(1)->transcript.size();
+    std::vector<std::string> quiet;
+    hub.quietLogWith([&](const std::string& l) { quiet.push_back(l); });
     edit.ais.erase(edit.ais.begin());
     CHECK(hub.applyAccounts(edit, "reload", &report));
     CHECK(has(report, "AI ada removed") && has(report, "session 1 (ada): its AI was removed"));
-    CHECK(store.find(1)->info.account == "cx" && store.find(1)->transcript.size() == entries + 1);
-    CHECK(has({lastNotice(store, 1)}, "ada was taken out of ais.json"));
-    CHECK(has({lastNotice(store, 1)}, "its queued prompts are kept"));
+    CHECK(store.find(1)->info.account == "cx" && store.find(1)->transcript.size() == entries);
+    CHECK(has(quiet, "session 1 (ada): taken out of ais.json") && has(quiet, "its queued prompts are kept"));
     // A reload while it is out changes nothing of it; one that puts it back settles it: cx is still linked, so it stays.
     CHECK(hub.applyAccounts(edit, "reload again", &report));
-    CHECK(store.find(1)->transcript.size() == entries + 1);
+    CHECK(store.find(1)->transcript.size() == entries);
     CHECK(hub.applyAccounts(withAda, "reload", &report));
-    CHECK(store.find(1)->info.account == "cx" && store.find(1)->transcript.size() == entries + 1);
+    CHECK(store.find(1)->info.account == "cx" && store.find(1)->transcript.size() == entries);
     // The keeper was given each registry applied.
     CHECK(keeper.kept.size() == 4 && keeper.kept.back() == withAda);
 }
@@ -1383,6 +1457,7 @@ const Group kGroups[] = {
     {"memory", memory},
     {"one_home", oneHome},
     {"no_memory", noMemory},
+    {"max_subagents", maxSubagents},
     {"hub_instances", hubInstances},
     {"limits", limits},
     {"keeps_out", keepsOut},

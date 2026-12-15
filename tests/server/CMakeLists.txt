@@ -74,6 +74,22 @@ target_compile_options(credits_book_test PRIVATE ${warnings})
 add_test(NAME credits_book_unit COMMAND credits_book_test)
 set_tests_properties(credits_book_unit PROPERTIES LABELS unit TIMEOUT 30)
 
+# How a usage lookup ended and its server log line (src/server/usage_lookup.h): fake command results only.
+add_executable(usage_lookup_test usage_lookup_test.cpp)
+target_link_libraries(usage_lookup_test PRIVATE nexus_supervisor)
+target_compile_options(usage_lookup_test PRIVATE ${warnings})
+add_test(NAME server_unit_usage_lookup COMMAND usage_lookup_test)
+set_tests_properties(server_unit_usage_lookup PROPERTIES LABELS unit TIMEOUT 30)
+# The usage card, LOCKED (AGENTS.md "The usage card"): every case of tests/driver/usage_card_cases.json, for every
+# harness, from what its code gives the server through the server's own parse, the hub and the shipped policy to the
+# card's text. Its failure names the owner's rule. No process, no time, no socket.
+add_executable(usage_card_test usage_card_test.cpp)
+target_link_libraries(usage_card_test PRIVATE nexus_supervisor)
+target_compile_options(usage_card_test PRIVATE ${warnings})
+target_compile_definitions(usage_card_test PRIVATE NEXUS_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
+add_test(NAME server_unit_usage_card_locked COMMAND usage_card_test)
+set_tests_properties(server_unit_usage_card_locked PROPERTIES LABELS unit TIMEOUT 30)
+
 add_executable(supervisor_test supervisor_test.cpp)
 target_link_libraries(supervisor_test PRIVATE nexus_supervisor)
 target_compile_options(supervisor_test PRIVATE ${warnings})
@@ -151,6 +167,12 @@ if(NOT WIN32)
         add_test(NAME claude_auth_renewal COMMAND ${Python3_EXECUTABLE} -I
                  ${CMAKE_CURRENT_SOURCE_DIR}/claude_auth_renewal_test.py ${CMAKE_BINARY_DIR}/nexus-claude-auth)
         set_tests_properties(claude_auth_renewal PROPERTIES LABELS functional TIMEOUT 60)
+        # The renewal's OAuth settings read, on made-up CLI files of both forms (source text, 2.1.339's string pool),
+        # and its `settings` operation, which the driver's --check runs; its scratch directory is made in the build tree.
+        add_test(NAME claude_auth_settings COMMAND ${Python3_EXECUTABLE} -I
+                 ${CMAKE_CURRENT_SOURCE_DIR}/claude_auth_settings_test.py ${CMAKE_BINARY_DIR}/nexus-claude-auth
+                 WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+        set_tests_properties(claude_auth_settings PROPERTIES LABELS functional TIMEOUT 60)
         if(NEXUS_LINK)
             add_test(NAME managed_services_functional COMMAND ${Python3_EXECUTABLE} -I
                 ${CMAKE_CURRENT_SOURCE_DIR}/managed_services_functional.py ${NEXUS_SERVER_PROGRAM})
@@ -172,8 +194,9 @@ add_dependencies(model_checks resume_walk)
 
 foreach(group start turns waiting waiting_unbounded bus_backlog coming_back protocol deadlines text failed_starts credential stop stop_hammered ai_removed
               hub_ai_removed queue take_queue take_queue_keeps_agents steer_place peer_talk shutdown restart continuation settings account place limit activity
-              holds_work wake busy interrupted recover recover_limits recover_restart recover_ending_restart throttle_not_recovered throttle_held system_prompts server_stops signin steering out_of_credits credits_held credits_at_start unreachable fable_only_limit
-              credits_kept credits_switch credits_cursor stale_build stale_kept compaction admin_start)
+              holds_work wake busy interrupted recover recover_says_why recover_limits recover_restart recover_ending_restart throttle_not_recovered account_verification_not_recovered throttle_held system_prompts server_stops signin steering out_of_credits credits_held credits_progressed_by_call credits_at_start unreachable fable_only_limit
+              credits_kept credits_switch account_switched credits_cursor stop_drops_wakes person_prompt_while_stopped stop_gives_back_the_persons_only
+              blank_slate_drops_given_back_steers blank_slate_keeps_peer_messages_whole person_leads_after_stop blank_slate_ends_the_harness blank_slate_clears_the_goal person_prompt_while_stopped_with_goal_clear stale_build stale_kept compaction admin_start)
     add_test(NAME supervisor_unit_${group} COMMAND supervisor_test ${group})
     set_tests_properties(supervisor_unit_${group} PROPERTIES LABELS unit TIMEOUT 30)
 endforeach()
@@ -239,10 +262,16 @@ add_executable(signin_test signin_test.cpp)
 target_link_libraries(signin_test PRIVATE nexus_durable)
 target_compile_options(signin_test PRIVATE ${warnings})
 target_include_directories(signin_test PRIVATE ${CMAKE_SOURCE_DIR}/tests)
-foreach(group urls desk opener gate scanner codecs hub hub_switch hub_late hub_check_login hub_older hub_notice_once hub_own_email hub_restart_no_card hub_select_no_card leak leak_scan paste)
+foreach(group urls desk opener gate scanner codecs hub hub_switch hub_late hub_check_login hub_older hub_notice_once hub_own_email hub_restart_no_card hub_select_no_card leak leak_scan paste window_later)
     add_test(NAME signin_unit_${group} COMMAND signin_test ${group})
     set_tests_properties(signin_unit_${group} PROPERTIES LABELS unit TIMEOUT 30)
 endforeach()
+foreach(provider claude antigravity)
+    tlc_test(tlc_window_later_${provider} WindowLaterTrace WindowLaterTrace.cfg pass
+             SIMPLEWALK signin_test DATA WindowLaterTraceData SEED ${provider} STEPS 6)
+endforeach()
+tlc_test(tlc_window_later_early WindowLaterTrace WindowLaterTrace.cfg invariant PROPERTY WaitForClaim
+         SIMPLEWALK signin_test DATA WindowLaterTraceData SEED claude STEPS 6 FAULTY early)
 
 # Sign-in's processes for real, functional: the runner starting a FAKE `claude` (fake_claude.cpp: a made-up URL, a
 # listener on loopback, a made-up token) under a pty, the helper, the window's gate on loopback, the replay; the test
@@ -290,6 +319,12 @@ if(NEXUS_LINK)
         add_test(NAME ${test} COMMAND ${test})
         set_tests_properties(${test} PROPERTIES LABELS functional TIMEOUT 30)
     endforeach()
+    # The restart wait after a refused delivery (BusListeners::refusedRetryAfter): 1 s, doubling, capped; no real time.
+    add_executable(bus_listener_backoff_test bus_listener_backoff_test.cpp)
+    target_compile_options(bus_listener_backoff_test PRIVATE ${NEXUS_WARNINGS})
+    target_link_libraries(bus_listener_backoff_test PRIVATE nexus_bus)
+    add_test(NAME bus_listener_unit_backoff COMMAND bus_listener_backoff_test)
+    set_tests_properties(bus_listener_unit_backoff PROPERTIES LABELS unit TIMEOUT 30)
     # A delivery's body staged as it arrives, never refused for its size (src/server/bus_frame.h,
     # models/BusBodyStaging.tla, docs/accounts.md "Message bus ownership"): the decoder's unit tests (bus_frame_test,
     # staging inside their working directory). Its spec, witnesses and walks are in tests/model. End to end:
@@ -344,14 +379,34 @@ if(NEXUS_LINK)
             ${CMAKE_CURRENT_SOURCE_DIR}/bus_chat_functional.py $<TARGET_FILE:nexus-server-seams>
             $<TARGET_FILE:nexus_fake_driver> $<TARGET_FILE:bus_chat_probe> ${NEXUS_SOCKET_TEMP})
         set_tests_properties(bus_chat_functional PROPERTIES LABELS functional TIMEOUT 60 NEXUS_NEEDS nexus-server)
+        # /merge and /close all end to end (docs/merge.md): a real nexus-server, its store on disk, the fake harness and a
+        # window linked as a window links (tests/server/merge_functional.py), each case in a directory of its own.
+        add_executable(merge_probe merge_probe.cpp)
+        target_compile_options(merge_probe PRIVATE ${NEXUS_WARNINGS})
+        target_link_libraries(merge_probe PRIVATE nexus_link)
+        foreach(case merge closeall restart failure clear archived)
+            add_test(NAME merge_functional_${case} COMMAND ${Python3_EXECUTABLE}
+                ${CMAKE_CURRENT_SOURCE_DIR}/merge_functional.py $<TARGET_FILE:nexus-server-seams>
+                $<TARGET_FILE:nexus_fake_driver> $<TARGET_FILE:merge_probe> ${NEXUS_SOCKET_TEMP} ${case})
+            set_tests_properties(merge_functional_${case} PROPERTIES LABELS functional TIMEOUT 90
+                NEXUS_NEEDS nexus-server)
+        endforeach()
+        # Each tab's model and effort as another AI reads them (show sessions, who <name>), on the same server and window.
+        add_test(NAME session_settings_functional COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/session_settings_functional.py $<TARGET_FILE:nexus-server-seams>
+            $<TARGET_FILE:nexus_fake_driver> $<TARGET_FILE:merge_probe> ${NEXUS_SOCKET_TEMP})
+        set_tests_properties(session_settings_functional PROPERTIES LABELS functional TIMEOUT 90
+            NEXUS_NEEDS nexus-server)
     endif()
 endif()
 
 # Each case in a directory of its own under the build tree.
 if(NOT WIN32)
-    foreach(case normal stop silent turn_error turn_error_recovers exit_mid_turn malformed ignores_stop kill flood fails_first_start resume primary_route restart
+    foreach(case normal stop silent turn_error turn_error_recovers exit_mid_turn malformed ignores_stop kill flood fails_first_start resume primary_route primary_admin restart
                  orphan escaped_output queue queue_unconfigured restart_unconfigured
                  stop_hammered stop_logged steer_into_turn steer_place account window unconfigured bus_admission bus_default_instance sign_in no_credential usage_limit out_of_credits continuation bus_continuation fable_switch_account fable_switch_model fable_auto_opus fable_reading_opus limit_unsupported no_account
+                 usage_card_claude usage_card_claude_no_fable usage_card_codex usage_card_antigravity usage_card_grok
+                 usage_card_muse usage_card_unknown
                  ai_removed ai_back_limited ai_removed_starting ai_back_before_stop
                  ai_back_limited_queue ai_back_moved ai_back_account no_registry no_registry_listed
                  instance_dir image_scope instance_elsewhere instance_moved
@@ -503,6 +558,10 @@ tlc_test(tlc_supervisor_recover MCSupervisor MCSupervisorRecoverOne.cfg pass WOR
 tlc_test(tlc_supervisor_recover_two MCSupervisor MCSupervisorRecoverTwo.cfg pass WORKERS 8 NIGHTLY CAP 0)
 tlc_test(tlc_supervisor_witness_broken_stays WSupBrokenStays WSupBrokenStays.cfg invariant
          PROPERTY RedOnlyAfterRepeats)
+# A broken session shows red at once, never busy while its recovery is owed (Supervisor.tla BrokenNeverBusy; Glenn,
+# 2026-11-29: "if the session is broken, just make the cursor red. the end."), and its reversed witness: a recovery
+# owed shown busy, as the code from #231 to 2026-12-04.
+tlc_test(tlc_supervisor_witness_owed_busy WSupOwedBusy WSupOwedBusy.cfg invariant PROPERTY BrokenNeverBusy)
 # A recovery owed for work kept across a stop or a crash of the server (Supervisor.tla OwedWork, OwedWorkSurvives), and
 # its reversed witness: a mark of the open turn alone, which drops the recovery.
 tlc_test(tlc_supervisor_witness_owed_work_lost WSupOwedWorkLost WSupOwedWorkLost.cfg action
@@ -515,6 +574,13 @@ tlc_test(tlc_supervisor_witness_throttle_recovers WSupThrottleRecovers WSupThrot
 # NoSystemPromptAsPerson; Glenn, 2026-11-30), and its reversed witness: the code before, which showed it.
 tlc_test(tlc_supervisor_witness_resume_as_person WSupResumeAsPerson WSupResumeAsPerson.cfg invariant
          PROPERTY NoSystemPromptAsPerson)
+# The person's switch of account tells the AI to go on, once, only with nothing running or waiting (Supervisor.tla
+# Switched, SwitchContinues; Glenn, 2026-12-04: "I would like you to push an implicit [Please continue] after I switch
+# to a new account"), and its reversed witnesses: the code before, which told nothing, and a switch that tells it into
+# an open turn or past what waits.
+tlc_test(tlc_supervisor_witness_switch_untold WSupSwitchUntold WSupSwitchUntold.cfg action PROPERTY SwitchContinues)
+tlc_test(tlc_supervisor_witness_switch_into_turn WSupSwitchIntoTurn WSupSwitchIntoTurn.cfg action
+         PROPERTY SwitchContinues)
 
 # A driver adopted from an older build by a swap is retired at its next idle point, never cutting work, and always in
 # the end unless child agents or its harness's own work run on, its harness does not report all its work, or its AI is
@@ -554,6 +620,19 @@ tlc_test(tlc_supervisor_witness_continue_twice WSupContinueTwice WSupContinueTwi
 # (models/ResumeInterrupted.tla, with the background agents and two sessions), and its reversed witnesses: a mark of
 # the turn alone, a restore that keeps the mark, a driver's own exit that tells, a stop that clears the mark.
 tlc_test(tlc_resume_interrupted ResumeInterrupted ResumeInterrupted.cfg pass)
+# What became of a driver's background work, told once across restarts and never guessed (models/EndedWork.tla), and
+# its reversed witnesses: the facts in memory only, a confirmation that does not clear them, a restore that says
+# "ended", and the send's commit taken as its delivery.
+tlc_test(tlc_ended_work EndedWork EndedWork.cfg pass)
+tlc_test(tlc_ended_work_witness_in_memory WEndedWorkInMemory WEndedWorkInMemory.cfg invariant PROPERTY SeenOnce)
+tlc_test(tlc_ended_work_witness_twice WEndedWorkTwice WEndedWorkTwice.cfg invariant PROPERTY SeenOnce)
+tlc_test(tlc_ended_work_witness_guessed WEndedWorkGuessed WEndedWorkGuessed.cfg invariant PROPERTY UnseenOnce)
+tlc_test(tlc_ended_work_witness_one_step WEndedWorkOneStep WEndedWorkOneStep.cfg invariant
+         PROPERTY ClearedWasReceived)
+tlc_test(tlc_ended_work_witness_later_in_memory WEndedWorkLaterInMemory WEndedWorkLaterInMemory.cfg invariant
+         PROPERTY UpdatesKept)
+tlc_test(tlc_ended_work_witness_release_unsaid WEndedWorkReleaseUnsaid WEndedWorkReleaseUnsaid.cfg invariant
+         PROPERTY ClearedWasReceived)
 tlc_test(tlc_resume_interrupted_witness_turn_only WResumeTurnOnly WResumeTurnOnly.cfg invariant PROPERTY Debt)
 tlc_test(tlc_resume_interrupted_witness_keeps_mark WResumeKeepsMark WResumeKeepsMark.cfg invariant PROPERTY Debt)
 tlc_test(tlc_resume_interrupted_witness_driver_exit WResumeOnDriverExit WResumeOnDriverExit.cfg invariant
@@ -604,15 +683,16 @@ foreach(seed 3 12 13)
              SEED ${seed} STEPS 1000)
 endforeach()
 # With swaps among the steps: the driver adopted alive, its harness reporting all its work or not and its AI held or
-# not, the hold flipped while stale, then retired at its idle point (AdoptWith, SetHoldWith, RetireStale). Seeds 1, 5
+# not, the hold flipped while stale, then retired at its idle point (AdoptWith, SetHoldWith, RetireStale). Seeds 1, 8
 # and 12 retire one, one and two stale drivers, keep drivers of a harness that does not report across later swaps, and
-# flip the hold; reports seed 6 retires one with agents and the harness's work about.
-foreach(seed 1 5 12)
+# flip the hold; reports seed 26 retires one with agents and the harness's work about. (Seeds 5 and reports 6 retired
+# none once a switch of account told the AI to go on, which changed their walks.)
+foreach(seed 1 8 12)
     tlc_test(tlc_supervisor_trace_swaps_seed_${seed} SupervisorTrace SupervisorTrace.cfg pass SUPWALK SWAPS
              SEED ${seed} STEPS 600)
 endforeach()
-tlc_test(tlc_supervisor_trace_swaps_reports_seed_6 SupervisorTrace SupervisorTrace.cfg pass SUPWALK SWAPS REPORTS
-         SEED 6 STEPS 1000)
+tlc_test(tlc_supervisor_trace_swaps_reports_seed_26 SupervisorTrace SupervisorTrace.cfg pass SUPWALK SWAPS REPORTS
+         SEED 26 STEPS 1000)
 # With the harness's compactions among the steps (Supervisor.tla CompactionReports): a start, an end ok or failed, in a
 # turn or between turns; an ok end appends its one entry ("C") after the text gathered so far. Their own rules are
 # models/Compaction.tla's (tlc_compaction_*); here the supervisor's whole trace still matches with them in it, reports too.
@@ -664,6 +744,11 @@ tlc_test(tlc_supervisor_trace_faulty_unknown_rejected SupervisorTrace Supervisor
 # A supervisor that runs no recovery (a broken session stays broken) must be rejected: the model owes one.
 tlc_test(tlc_supervisor_trace_faulty_recover_rejected SupervisorTrace SupervisorTrace.cfg invariant
          PROPERTY TraceMatches SUPWALK SEED 1 STEPS 600 FAULTY recover)
+# A switch of account that tells the AI nothing (the code before 2026-12-04) must be rejected: the model writes the
+# server's prompt to go on. Churn seed 15's walk switches the account once with nothing running or waiting (seeds 19
+# and reports 3, 12 and 13 tell it in the walks above).
+tlc_test(tlc_supervisor_trace_faulty_switch_rejected SupervisorTrace SupervisorTrace.cfg invariant
+         PROPERTY TraceMatches SUPWALK CHURN SEED 15 STEPS 600 FAULTY switch)
 
 # An empty Enter with prompts queued (models/TakeQueue.tla): the spec on six prompts, two driver exits and a child agent
 # at a time, with drivers that steer and drivers that do not, every property; a reversed witness each for an Enter that
@@ -711,11 +796,12 @@ tlc_test(tlc_steer_place_trace_faulty_late_rejected SteerPlaceTrace SteerPlaceTr
 # Messages between AIs (models/BusMail.tla; AIs living in Nexus, 2026-12-01): none lost, none twice, in order, the
 # backlog in one turn, each with its send time, the startup text once, the restart notice only after a restart, and
 # what the sender is told true. The spec on three messages; each reversed witness of the code before it rejected (one
-# bug each: drop, busyError, overtake, oneByOne, arrival, everyTurn, kill, untracked); the hub's and the supervisor's
-# walks (bus_mail_walk) checked against the spec, and a walk whose hub is never told what was written rejected.
+# bug each: drop, busyError, overtake, oneByOne, arrival, everyTurn, kill, untracked, keepCut); the hub's and the
+# supervisor's walks (bus_mail_walk, server restarts with a turn open among their steps) checked against the spec, and a
+# walk whose hub is never told what was written, or whose restart puts nothing of the cut turn back, rejected.
 tlc_test(tlc_bus_mail BusMail BusMail.cfg pass)
 foreach(pair Drop:NoLoss BusyError:ReceiptTrue Overtake:InOrder OneByOne:OneTurnForTheBacklog Arrival:SentStamped
-             EveryTurn:ContextOnce Kill:NoticeOnlyAfterRestart Untracked:StatusTrue)
+             EveryTurn:ContextOnce Kill:NoticeOnlyAfterRestart Untracked:StatusTrue KeepCut:NoneOnlyInACutTurn)
     string(REPLACE ":" ";" parts ${pair})
     list(GET parts 0 fault)
     list(GET parts 1 property)
@@ -728,6 +814,8 @@ foreach(seed 1 2 3)
 endforeach()
 tlc_test(tlc_bus_mail_trace_faulty_untracked_rejected BusMailTrace BusMailTrace.cfg deadlock
          SIMPLEWALK bus_mail_walk DATA BusMailTraceData SEED 1 STEPS 120 FAULTY untracked)
+tlc_test(tlc_bus_mail_trace_faulty_keepcut_rejected BusMailTrace BusMailTrace.cfg deadlock
+         SIMPLEWALK bus_mail_walk DATA BusMailTraceData SEED 1 STEPS 120 FAULTY keepcut)
 # The compaction bubble (models/Compaction.tla; Glenn, 2026-12-01: "Can we have compacting as a green bubble?"): the
 # spec on three starts and ends, two turns, two driver exits and a server restart, every invariant; a reversed witness
 # per bug class (a compaction left open by its turn's done or its driver's exit: NeverStuck; a second start opening a
@@ -767,14 +855,16 @@ tlc_test(tlc_peer_talk_trace_faulty_keeps_rejected PeerTalkTrace PeerTalkTrace.c
 # Coming back (models/Ledger.tla, docs/coming-back.md; AIs living in Nexus, 2026-12-01): no message lost or given
 # while the AI is off duty, the person's prompt always given, nothing steered into a turn while available, a
 # declaration ended only by its release, the ledger true, the return summary exact and given after each interruption,
-# the presence the AI's alone, and a fresh conversation (new, or cleared by the person) owed nothing. The spec on
+# the presence the AI's alone, a fresh conversation (new, or cleared by the person) owed nothing, and a summary that
+# counts in one line only what an earlier one named, unchanged since, and never names that again. The spec on
 # two messages and two declarations; each reversed witness rejected (one bug each); the hub's and the supervisor's
 # walks (ledger_walk, with restarts and clears over the same store) checked against the spec, and a walk whose
 # supervisor is blind to the presence rejected.
 tlc_test(tlc_ledger Ledger Ledger.cfg pass)
 foreach(pair DropOff:NoLoss DeliverOff:NoneWhileOff HoldPerson:PersonAlwaysGoes SteerAvailable:AvailableNoSteer
              Forget:NeverDroppedSilently Expire:NeverDroppedSilently Stale:LedgerTrue MailOnly:SummaryExact
-             NoSummary:SummaryAfterInterruption NexusSets:OnlyTheAISetsPresence FreshToo:NoneWhenFresh)
+             NoSummary:SummaryAfterInterruption NexusSets:OnlyTheAISetsPresence FreshToo:NoneWhenFresh
+             FoldNew:FoldOnlyTold Reprint:NoReprint PerAI:FoldOnlyTold)
     string(REPLACE ":" ";" parts ${pair})
     list(GET parts 0 fault)
     list(GET parts 1 property)
@@ -787,6 +877,12 @@ foreach(seed 1 2 3)
 endforeach()
 tlc_test(tlc_ledger_trace_faulty_blind_rejected LedgerTrace LedgerTrace.cfg deadlock
          SIMPLEWALK ledger_walk DATA LedgerTraceData SEED 1 STEPS 160 FAULTY blind)
+# The code's summaries with their marks broken by the walk (ledger_walk --faulty-never-fold, --faulty-fold-all): one that
+# names again what it named, and one that counts what it never named, each rejected by the trace check.
+tlc_test(tlc_ledger_trace_faulty_never_fold_rejected LedgerTrace LedgerTrace.cfg deadlock
+         SIMPLEWALK ledger_walk DATA LedgerTraceData SEED 1 STEPS 160 FAULTY never-fold)
+tlc_test(tlc_ledger_trace_faulty_fold_all_rejected LedgerTrace LedgerTrace.cfg deadlock
+         SIMPLEWALK ledger_walk DATA LedgerTraceData SEED 1 STEPS 160 FAULTY fold-all)
 
 # Placement (src/server/builds.h, docs/builds.md, models/placement):
 #   unit        builds_test (builds_unit_*): the manifest, the hash, the evidence, the formats rule, the names in the
@@ -1203,6 +1299,8 @@ foreach(group format lines whole)
     add_test(NAME log_stamp_unit_${group} COMMAND log_stamp_test ${group})
     set_tests_properties(log_stamp_unit_${group} PROPERTIES LABELS unit TIMEOUT 30)
 endforeach()
+add_test(NAME log_stamp_functional_inherited COMMAND log_stamp_test inherited)
+set_tests_properties(log_stamp_functional_inherited PROPERTIES LABELS functional TIMEOUT 30)
 
 if(NOT WIN32)
     add_executable(supervision_functional supervision_functional.cpp)
@@ -1499,11 +1597,11 @@ tlc_test(tlc_grey_cursor_trace_faulty_lost_solid_rejected GreyCursorTrace GreyCu
 # and a turn the person did not type opened before a wait a provider stated with a rate limit (waitsent); the walks
 # keep what comes during that wait and send it after (a wake, a bus message).
 # Seeds whose walks reach every part, the model limit's and a restart while held too (the walk fails one that does not).
-foreach(seed 2 107 198 215)
+foreach(seed 2 107 198 240)
     tlc_test(tlc_out_of_credits_trace_seed_${seed} OutOfCreditsTrace OutOfCreditsTrace.cfg pass
              SIMPLEWALK credits_walk DATA OutOfCreditsTraceData SEED ${seed} STEPS 1000)
 endforeach()
-foreach(fault stack said stays sent lost switch red stale blind reset modelout modelkept waitsent forget)
+foreach(fault stack said stays sent lost switch red stale blind reset modelout modelkept waitsent forget trying)
     tlc_test(tlc_out_of_credits_trace_faulty_${fault}_rejected OutOfCreditsTrace OutOfCreditsTrace.cfg deadlock
              SIMPLEWALK credits_walk DATA OutOfCreditsTraceData SEED 2 STEPS 1000 FAULTY ${fault})
 endforeach()
@@ -1528,6 +1626,12 @@ foreach(group decisions target check descriptors file)
     add_test(NAME swap_unit_${group} COMMAND swap_test ${group})
     set_tests_properties(swap_unit_${group} PROPERTIES LABELS unit TIMEOUT 30)
 endforeach()
+
+if(Python3_Interpreter_FOUND)
+    add_test(NAME swap_unit_control_wiring COMMAND ${Python3_EXECUTABLE} -I
+             ${CMAKE_CURRENT_SOURCE_DIR}/swap_control_wiring.py ${PROJECT_SOURCE_DIR}/src/server)
+    set_tests_properties(swap_unit_control_wiring PROPERTIES LABELS unit TIMEOUT 30)
+endif()
 
 # The swap point (models/SwapPoint.tla): an exec never drops what the server holds and the record does not carry (a
 # pasted value held for its file, a sign-in being cancelled, a config push), and never overrides a stop taken in its
@@ -1567,9 +1671,41 @@ add_executable(drivers_swap_test drivers_swap_test.cpp)
 target_link_libraries(drivers_swap_test PRIVATE nexus_drivers nexus_durable)
 target_compile_options(drivers_swap_test PRIVATE ${warnings})
 foreach(group midturn refusals presentfirst relay newconfig stale_idle stale_working queued_goal stale_kept_claude stale_held
-        pinned_claude)
+        pinned_claude archived loaded_held version discord availability)
     add_test(NAME swap_unit_drivers_${group} COMMAND drivers_swap_test ${group})
     set_tests_properties(swap_unit_drivers_${group} PROPERTIES LABELS unit TIMEOUT 30)
+endforeach()
+
+# The swap record's sessions (models/SwapAdopt.tla; the studio, 2026-12-05: a session archived with Command-W was named
+# in the record and both images refused it, ending every driver): the record names only open sessions, no swap point
+# while a closed session's driver is still ending, and an entry that cannot be adopted is dropped alone. Four reversed
+# witnesses, and swap_adopt_walk's traces of the real drivers checked against SwapAdoptTrace.tla, with each planted
+# fault's walk rejected (a deadlock).
+add_executable(swap_adopt_walk swap_adopt_walk.cpp)
+target_link_libraries(swap_adopt_walk PRIVATE nexus_drivers nexus_durable)
+target_compile_options(swap_adopt_walk PRIVATE ${warnings})
+add_dependencies(model_checks swap_adopt_walk)
+tlc_test(tlc_swap_adopt SwapAdopt SwapAdopt.cfg pass)
+foreach(witness RecordClosed:RecordHeld AllOrNone:SwapKeepsAdoptable Before:SwapKeepsAdoptable ClosedLive:NoOrphan
+        DropEarly:SwapKeepsAdoptable DroppedIdle:NoStranded)
+    string(REPLACE ":" ";" parts "${witness}")
+    list(GET parts 0 fault)
+    list(GET parts 1 property)
+    string(TOLOWER "${fault}" lower)
+    tlc_test(tlc_swap_adopt_witness_${lower} SwapAdopt witnesses/WSwapAdopt${fault}.cfg invariant PROPERTY ${property})
+endforeach()
+foreach(seed 1 2 3 4 5 6 7 8)
+    tlc_test(tlc_swap_adopt_trace_seed_${seed} SwapAdoptTrace SwapAdoptTrace.cfg pass
+             SIMPLEWALK swap_adopt_walk DATA SwapAdoptTraceData SEED ${seed} STEPS 300)
+endforeach()
+# Seed 1 swaps around an archived session (record-closed), spoils an entry's reader (all-or-none), swaps while an
+# archived session's driver is still ending (closed-live), and restarts a spoiled entry's open session (dropped-idle).
+foreach(faulty record-closed:1 all-or-none:1 closed-live:1 dropped-idle:1)
+    string(REPLACE ":" ";" parts "${faulty}")
+    list(GET parts 0 fault)
+    list(GET parts 1 seed)
+    tlc_test(tlc_swap_adopt_trace_faulty_${fault}_rejected SwapAdoptTrace SwapAdoptTrace.cfg deadlock
+             SIMPLEWALK swap_adopt_walk DATA SwapAdoptTraceData SEED ${seed} STEPS 300 FAULTY ${fault})
 endforeach()
 
 # A driver that stops reading its input (src/server/drivers.cpp flushInput): taken as broken past Options::maxInput
@@ -1579,6 +1715,17 @@ target_link_libraries(drivers_input_test PRIVATE nexus_drivers nexus_durable)
 target_compile_options(drivers_input_test PRIVATE ${warnings})
 add_test(NAME drivers_unit_input_bound COMMAND drivers_input_test)
 set_tests_properties(drivers_unit_input_bound PROPERTIES LABELS unit TIMEOUT 30)
+
+# Every admin check gives one answer (server/driver_table.h isAdmin): the driver's --no-sandbox and limit, who's seat,
+# the mail and Bluesky calls' admin, nexus_bus_status start and check-ais agree for an admin primary conversation
+# (primary-admin), a sandboxed one, ais.json's admin and a plain AI; in memory.
+add_executable(admin_checks_test admin_checks_test.cpp)
+target_link_libraries(admin_checks_test PRIVATE nexus_drivers nexus_durable nexus_ai_health)
+target_compile_options(admin_checks_test PRIVATE ${warnings})
+foreach(case admin_primary sandboxed_primary ais_admin plain_ai excluded_primary)
+    add_test(NAME admin_unit_${case} COMMAND admin_checks_test ${case})
+    set_tests_properties(admin_unit_${case} PROPERTIES LABELS unit TIMEOUT 30)
+endforeach()
 
 # Install (src/server/install.h, docs/builds.md "Install", models/Install.tla):
 #   unit   install_test (install_unit_*): the `processes` answer, the service managers' text (systemctl show, launchctl
@@ -1595,8 +1742,9 @@ set_tests_properties(drivers_unit_input_bound PROPERTIES LABELS unit TIMEOUT 30)
 #          another build kept to start the target (it halts), the canary left out and the canary asking the
 #          drivers the server adopted through a swap (a target that stops an AI stays installed), and the confirm
 #          reading a driver the target retired at idle as lost (a good build rolled back); and install_walk's
-#          traces of the real engine checked against InstallTrace.tla on every start of the world (seeds 1 to 56), and
-#          on every start again with the job's supervisor of another build, with --interrupt, and both (every third
+#          traces of the real engine checked against InstallTrace.tla (InstallTraceSet.tla, one TLC run a group of
+#          seeds) on every start of the world (seeds 1 to 56), and on every start again with the job's supervisor
+#          of another build, with --interrupt, and both (every third
 #          seed of 57 to 224), with a target whose drivers stop an AI (225 to 280) and that with --force (every fourth
 #          of 449 to 504), with ten faulty engines' walks rejected.
 add_executable(install_test install_test.cpp)
@@ -1607,6 +1755,23 @@ foreach(group processes tools engine canary command)
     set_tests_properties(install_unit_${group} PROPERTIES LABELS unit TIMEOUT 30)
 endforeach()
 
+# install's canary with real drivers and helpers (src/server/ai_check.h canaryOfBuild through install::Engine): each
+# build's Claude driver given that build's own verified helper, held to its own manifest, whichever program installs
+# (differs); a target whose helper cannot read Claude's settings rolled back naming the AI (broken); a target whose
+# helper is not the one its manifest lists refused, never run, and rolled back saying which (refused); a build before
+# whose helper is refused named in the install's output, its AIs "not checked before" (before_refused). Through canaryAt,
+# as `nexus-server install` runs it, on a server directory's real files. Two builds placed
+# in the test's working directory, scripts for the drivers and helpers; no network or outside service.
+if(NOT WIN32)
+    add_executable(install_canary_functional install_canary_functional.cpp)
+    target_link_libraries(install_canary_functional PRIVATE nexus_ai_check)
+    target_compile_options(install_canary_functional PRIVATE ${warnings})
+    foreach(group differs broken refused before_refused)
+        add_test(NAME install_canary_functional_${group} COMMAND install_canary_functional ${group})
+        set_tests_properties(install_canary_functional_${group} PROPERTIES LABELS functional TIMEOUT 60)
+    endforeach()
+endif()
+
 add_executable(install_walk install_walk.cpp)
 target_link_libraries(install_walk PRIVATE nexus_install)
 target_compile_options(install_walk PRIVATE ${warnings})
@@ -1614,7 +1779,8 @@ add_dependencies(model_checks install_walk install_test)
 tlc_test(tlc_install Install Install.cfg pass)
 foreach(witness Fork:NeverForks EarlyStop:NeverCutsWork SwapOutside:HealthyInstalls NoConfirm:OkIsConfirmed
         SwapStale:HealthyInstalls RollbackStop:NeverCutsWork KeepUnreader:NeverHalts NoCanary:BrokenNeverKept
-        CanaryAdopted:BrokenNeverKept RetiredLost:HealthyInstalls RollbackRestart:NeverCutsWork)
+        CanaryAdopted:BrokenNeverKept RetiredLost:HealthyInstalls RollbackRestart:NeverCutsWork
+        ArchivedLost:HealthyInstalls)
     string(REPLACE ":" ";" parts "${witness}")
     list(GET parts 0 fault)
     list(GET parts 1 property)
@@ -1623,31 +1789,43 @@ foreach(witness Fork:NeverForks EarlyStop:NeverCutsWork SwapOutside:HealthyInsta
 endforeach()
 tlc_test(tlc_install_witness_interruptswaps Install witnesses/WInstallInterruptSwaps.cfg action
          PROPERTY InterruptNeverSwaps)
+# The 182 walks run as four checks, each one TLC run over its group's traces (InstallTraceSet.tla; tlc.cmake SEEDS):
+# one JVM a group, not one a seed. Each trace is checked as InstallTrace.tla checks one, and a wrong one is named by
+# its seed. tlc_install_traces_planted runs twenty good walks and no-confirm's walk of seed 2 among them: it must fail,
+# and name that trace.
+set(install_seeds_start "")
 foreach(seed RANGE 1 56)
-    tlc_test(tlc_install_trace_seed_${seed} InstallTrace InstallTrace.cfg pass
-             SIMPLEWALK install_walk DATA InstallTraceData SEED ${seed} STEPS 200)
+    list(APPEND install_seeds_start ${seed})
 endforeach()
+set(install_seeds_other "")
 foreach(seed RANGE 57 224 3)
-    tlc_test(tlc_install_trace_seed_${seed} InstallTrace InstallTrace.cfg pass
-             SIMPLEWALK install_walk DATA InstallTraceData SEED ${seed} STEPS 200)
+    list(APPEND install_seeds_other ${seed})
 endforeach()
+set(install_seeds_stop "")
 foreach(seed RANGE 225 280)
-    tlc_test(tlc_install_trace_seed_${seed} InstallTrace InstallTrace.cfg pass
-             SIMPLEWALK install_walk DATA InstallTraceData SEED ${seed} STEPS 200)
+    list(APPEND install_seeds_stop ${seed})
 endforeach()
+set(install_seeds_force "")
 foreach(seed RANGE 449 504 4)
-    tlc_test(tlc_install_trace_seed_${seed} InstallTrace InstallTrace.cfg pass
-             SIMPLEWALK install_walk DATA InstallTraceData SEED ${seed} STEPS 200)
+    list(APPEND install_seeds_force ${seed})
 endforeach()
+foreach(group start other stop force)
+    tlc_test(tlc_install_traces_${group} InstallTraceSet InstallTraceSet.cfg pass
+             SIMPLEWALK install_walk DATA InstallTraceSetData SEEDS ${install_seeds_${group}} STEPS 200)
+endforeach()
+tlc_test(tlc_install_traces_planted InstallTraceSet InstallTraceSet.cfg deadlock
+         SIMPLEWALK install_walk DATA InstallTraceSetData SEEDS 1 2 3 4 5 6 7 8 9 10 2:no-confirm 11 12 13 14 15 16 17
+         18 19 20 STEPS 200 PLANTED 2:no-confirm)
 # Seed 5 starts outside the job under a supervisor of its own with no work; seed 2 under the job with a target that
 # fails the confirm; seed 15 under the job's supervisor from before the swap (seeds 15 to 28); seed 30 under the job
 # with a build before that takes no swap and a target that fails the confirm, work running (seeds 29 to 42); seed 61
 # outside the job, the job's supervisor of another build; seed 114 under the job with --interrupt, a swap taken; seed
 # 225 under the job, a swap taken, the target's drivers stopping an AI; seed 1 under the job, a swap taken, a second
 # driver idle at it and retired by the target; seed 954 under the job's supervisor of another build, a swap taken, the
-# confirm failing, the swap back's answer lost with work running.
+# confirm failing, the swap back's answer lost with work running; seed 1 also has a session archived while the swap
+# runs (archived-lost).
 foreach(faulty swap-outside:5 early-stop:5 no-confirm:2 swap-stale:15 rollback-stop:30 keep-unreader:61
-        interrupt-swaps:114 no-canary:225 canary-adopted:225 retired-lost:1 rollback-restart:954)
+        interrupt-swaps:114 no-canary:225 canary-adopted:225 retired-lost:1 rollback-restart:954 archived-lost:1)
     string(REPLACE ":" ";" parts "${faulty}")
     list(GET parts 0 fault)
     list(GET parts 1 seed)
@@ -1723,6 +1901,14 @@ if(NOT WIN32)
         add_test(NAME house_unit_${group} COMMAND house_test ${group})
         set_tests_properties(house_unit_${group} PROPERTIES LABELS unit)
     endforeach()
+    # What reaches an AI (sync::Hub::receiveHouse): a tell under its own ID, once, and a refusal naming its true cause.
+    add_executable(house_delivery_test house_delivery_test.cpp)
+    target_compile_options(house_delivery_test PRIVATE ${NEXUS_WARNINGS})
+    target_link_libraries(house_delivery_test PRIVATE nexus_durable nexus_house)
+    foreach(group delivered once refused)
+        add_test(NAME house_delivery_unit_${group} COMMAND house_delivery_test ${group})
+        set_tests_properties(house_delivery_unit_${group} PROPERTIES LABELS unit TIMEOUT 30)
+    endforeach()
     add_executable(house_walk house_walk.cpp)
     target_compile_options(house_walk PRIVATE ${NEXUS_WARNINGS})
     target_link_libraries(house_walk PRIVATE nexus_house)
@@ -1745,11 +1931,16 @@ endif()
 # Setup, the first install from a build tree (src/server/setup.h, docs/setup.md):
 #   unit        setup_test: the record, the drivers file the server reads (the Claude driver with --claude, the
 #               person's own), the Claude setup accepts (it runs, Claude Code 2.1.322 or newer), ctest's summary (a
-#               failure or no test run is never a pass), the build tree's refusals, the command line, WSL1 refused
-#               before any step, macOS outside the desktop session refused before any step (launchctl faked); KDE's
+#               failure or no test run is never a pass) and its -j (the cores allowed), the build tree's refusals,
+#               the command line, WSL1 refused before any step, macOS outside the desktop session refused before any
+#               step (launchctl faked); KDE's
 #               hotkey (setup_unit_kde) against a fake kglobalaccel and a fake HOME in its working directory: KWin's
 #               walk loses Alt-` and Alt-~ only, Nexus gets Alt-`, the printed undo puts it all back, a second run
-#               changes nothing. No time, processes or sockets, and no file outside the working directory.
+#               changes nothing; the installing AI admin by default (primary-admin), sandboxed with --sandboxed, an AI
+#               added later sandboxed, and ais.json never written by the choice (setup_unit_admin); the confirm
+#               (setup_unit_confirm) never takes a server still draining at its deadline as serving; a file setup
+#               cannot finish (fchmod or fsync failing, faked) closed and its .setup-tmp removed (setup_unit_write). No
+#               time, processes or sockets, and no file outside the working directory.
 #   functional  setup_functional_first: in a directory of its own with HOME inside it, a build tree made around a copy of
 #               the real program, with ctest, npm, uv and `claude --version` faked and the login item's registration
 #               faked (the fake starts the supervisor, as the service manager would): tested, placed, configured
@@ -1774,7 +1965,7 @@ endif()
 add_executable(setup_test setup_test.cpp)
 target_link_libraries(setup_test PRIVATE nexus_setup nexus_supervisor)
 target_compile_options(setup_test PRIVATE ${warnings})
-foreach(group record drivers claude ctest tree usage name wsl1 desktop kde)
+foreach(group record drivers claude ctest tree usage name wsl1 desktop kde fetch admin confirm write)
     add_test(NAME setup_unit_${group} COMMAND setup_test ${group})
     set_tests_properties(setup_unit_${group} PROPERTIES LABELS unit TIMEOUT 30)
 endforeach()
@@ -1838,6 +2029,11 @@ set(notes_unit_dir "${CMAKE_CURRENT_BINARY_DIR}/unit_notes")
 file(MAKE_DIRECTORY "${notes_unit_dir}")
 add_test(NAME server_unit_notes COMMAND notes_test WORKING_DIRECTORY "${notes_unit_dir}")
 set_tests_properties(server_unit_notes PROPERTIES LABELS unit TIMEOUT 30)
+if(UNIX AND NOT CMAKE_CROSSCOMPILING AND Python3_Interpreter_FOUND AND Python3_VERSION VERSION_GREATER_EQUAL 3.11)
+    add_test(NAME server_functional_throttle_roundtrip COMMAND ${Python3_EXECUTABLE} -I
+        ${CMAKE_CURRENT_SOURCE_DIR}/throttle_roundtrip.py $<TARGET_FILE:notes_test>)
+    set_tests_properties(server_functional_throttle_roundtrip PROPERTIES LABELS functional TIMEOUT 60)
+endif()
 # The same with real processes, on Linux (setsid): a driver's two background jobs in sessions of their own, one
 # ignoring SIGTERM, orphaned when the driver quits, ended by the server's stop.
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
@@ -1894,15 +2090,36 @@ set_tests_properties(server_functional_credentials_file PROPERTIES LABELS functi
 add_executable(credentials_walk credentials_walk.cpp)
 target_link_libraries(credentials_walk PRIVATE nexus_credentials)
 target_compile_options(credentials_walk PRIVATE ${warnings})
+# The walk's policy bundle: the packaged rules with a config.json naming the model's second git host.
+target_compile_definitions(credentials_walk PRIVATE NEXUS_POLICY_RULES="${CMAKE_SOURCE_DIR}/policy/rules")
 add_dependencies(model_checks credentials_test credentials_walk)
+
+# Server-brokered minimal Mox email tool (src/server/mail_call.h, roadmap t-v1-mail-min).
+add_executable(mail_call_test mail_call_test.cpp)
+target_link_libraries(mail_call_test PRIVATE nexus_mail_call)
+target_compile_options(mail_call_test PRIVATE ${warnings})
+add_test(NAME server_unit_mail_call COMMAND mail_call_test)
+set_tests_properties(server_unit_mail_call PROPERTIES LABELS unit TIMEOUT 30)
+if(NOT WIN32)
+    add_test(NAME server_functional_mail_call COMMAND mail_call_test functional)
+    set_tests_properties(server_functional_mail_call PROPERTIES LABELS functional TIMEOUT 60)
+endif()
 
 # Its model (models/Credentials.tla): the decision per commit, for an AI and for the admin; a reversed witness each
 # for a server that falls back to the person's own login (the server before this model), takes the default before
 # the AI's own, takes another AI's login, runs a call with no grant, and takes an ssh identity whatever its hosts;
 # and the binding, credentials_walk over the packaged rules, each seed's trace a behaviour of the spec and each fault
-# planted in the walk rejected.
+# planted in the walk rejected. git-connect's hosts (CredentialsGit.cfg: two AIs, the closed list and a host that is
+# on none): a reversed witness each for a server that reaches a host that is not on the list, falls back to the
+# default's identity toward a second git host, takes another AI's there, and uses an identity toward a host it is
+# not for.
 tlc_test(tlc_credentials Credentials Credentials.cfg pass)
 tlc_test(tlc_credentials_admin Credentials CredentialsAdmin.cfg pass)
+tlc_test(tlc_credentials_git Credentials CredentialsGit.cfg pass)
+tlc_test(tlc_credentials_witness_git_any_host WCredGitAnyHost WCredGitAnyHost.cfg invariant PROPERTY GitHostClosed)
+tlc_test(tlc_credentials_witness_git_default WCredGitDefault WCredGitDefault.cfg invariant PROPERTY GitOwnOnly)
+tlc_test(tlc_credentials_witness_git_other_ai WCredGitOtherAI WCredGitOtherAI.cfg invariant PROPERTY GitOwnOnly)
+tlc_test(tlc_credentials_witness_git_any_ident WCredGitAnyIdent WCredGitAnyIdent.cfg invariant PROPERTY GitIdentForHost)
 tlc_test(tlc_credentials_witness_personal WCredPersonal WCredPersonal.cfg invariant PROPERTY NeverPersonal)
 tlc_test(tlc_credentials_witness_default_first WCredDefaultFirst WCredDefaultFirst.cfg invariant PROPERTY OwnThenDefault)
 tlc_test(tlc_credentials_witness_other_ai WCredOtherAI WCredOtherAI.cfg invariant PROPERTY OwnThenDefault)
@@ -1912,10 +2129,35 @@ foreach(seed 1 2 3)
     tlc_test(tlc_credentials_trace_seed_${seed} CredentialsTrace CredentialsTrace.cfg pass
              SIMPLEWALK credentials_walk DATA CredentialsTraceData SEED ${seed} STEPS 600)
 endforeach()
-foreach(fault personal default-first no-grant)
+foreach(fault personal default-first no-grant git-default git-any-host)
     string(REPLACE "-" "_" name "${fault}")
     tlc_test(tlc_credentials_trace_faulty_${name}_rejected CredentialsTrace CredentialsTrace.cfg invariant
              PROPERTY TraceMatches SIMPLEWALK credentials_walk DATA CredentialsTraceData SEED 1 STEPS 600 FAULTY ${fault})
+endforeach()
+# The live git route (models/GitRoutes.tla): what the launcher gives a walled AI's driver from git_hosts (the home's
+# route and the extra routes, policy/nexus_policy.py git_host_flags) and what each driver's grant reaches; a reversed
+# witness each for a grant that takes any repository on a routed host, an owner/* that takes any owner, another AI's
+# alias, a list that does not read still routed, a host the walled side names taken on trust, and the home's route
+# widened by the list. The binding: tests/policy/git_routes_walk.py over the launcher and both drivers' grants (the
+# Claude driver's from its build), each seed's trace a behaviour of the spec and each fault planted in the walk
+# rejected.
+tlc_test(tlc_git_routes GitRoutes GitRoutes.cfg pass)
+foreach(witness AnyRepo:RouteListed AnyOwner:RouteListed OtherAlias:RouteOwnAlias
+        MalformedFallback:RouteNeedsReadableList AnyHost:RouteHostClosed HomeTakesList:HomeUnchanged)
+    string(REPLACE ":" ";" parts "${witness}")
+    list(GET parts 0 which)
+    list(GET parts 1 property)
+    string(TOLOWER "${which}" lower)
+    tlc_test(tlc_git_routes_witness_${lower} GitRoutes witnesses/WGitRoutes${which}.cfg invariant PROPERTY ${property})
+endforeach()
+foreach(seed 1 2 3)
+    tlc_test(tlc_git_routes_trace_seed_${seed} GitRoutesTrace GitRoutesTrace.cfg pass PYWALK
+             PYSCRIPT tests/policy/git_routes_walk.py DATA GitRoutesTraceData SEED ${seed} STEPS 400)
+endforeach()
+foreach(fault any-repo any-owner other-alias fallback any-host)
+    string(REPLACE "-" "_" name "${fault}")
+    tlc_test(tlc_git_routes_trace_faulty_${name}_rejected GitRoutesTrace GitRoutesTrace.cfg invariant PROPERTY TraceMatches
+             PYWALK PYSCRIPT tests/policy/git_routes_walk.py DATA GitRoutesTraceData SEED 1 STEPS 400 FAULTY ${fault})
 endforeach()
 # nexus_ssh and git-connect's primitives (server/ssh_call.h) and the fleet as the server reads it (server/fleet_read.h),
 # with the shipped server policy's ssh_target and fleet (policy/rules/server/fleet.star) on a made-up inventory and
@@ -1934,6 +2176,26 @@ if(NOT WIN32)
              WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/ssh_here_shell)
     set_tests_properties(ssh_call_functional_ssh_here_shell PROPERTIES LABELS functional TIMEOUT 30)
 endif()
+# git-connect toward a second git host (docs/policy.md "Git hosts"): the closed list of git hosts
+# (policy/rules/server/git_hosts.star) through the server's own calls, the AI's own identity for a host
+# (credentials.star's "git"), and the plan for a target of the list. Logic only: no process, socket, clock or network;
+# each group writes its policy bundle (the packaged rules with a config.json naming the second host) in its own working
+# directory. The remotes and the refused lists are tests/policy/git_host_cases.json, which policy/test_policy.py
+# answers for the launcher too.
+if(NOT WIN32)
+    add_executable(git_hosts_test git_hosts_test.cpp)
+    target_compile_options(git_hosts_test PRIVATE ${NEXUS_WARNINGS})
+    target_link_libraries(git_hosts_test PRIVATE nexus_ssh_call nexus_github_call nexus_credentials prax::json)
+    target_compile_definitions(git_hosts_test PRIVATE
+        NEXUS_GIT_HOST_CASES="${CMAKE_SOURCE_DIR}/tests/policy/git_host_cases.json"
+        NEXUS_POLICY_RULES="${CMAKE_SOURCE_DIR}/policy/rules")
+    foreach(group plan remotes by_host bad_lists identity whole)
+        file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/git_hosts_work/${group})
+        add_test(NAME server_unit_git_hosts_${group} COMMAND git_hosts_test ${group}
+                 WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/git_hosts_work/${group})
+        set_tests_properties(server_unit_git_hosts_${group} PROPERTIES LABELS unit TIMEOUT 30)
+    endforeach()
+endif()
 # nexus_github in the server (src/server/github_call.h over policy/rules/server/github.star): every allow and refuse
 # case of the rpc broker's tests, the repository and write flag each call reaches, the release tool, git operations,
 # the floor, and the command (the token from nova-secrets by name, an empty GH_CONFIG_DIR, no inherited GH_* or
@@ -1943,6 +2205,30 @@ target_link_libraries(github_call_test PRIVATE nexus_github_call)
 target_compile_options(github_call_test PRIVATE ${warnings})
 add_test(NAME server_unit_github_call COMMAND github_call_test)
 set_tests_properties(server_unit_github_call PROPERTIES LABELS unit TIMEOUT 30)
+
+# nexus_discord in the server (src/server/discord_call.h): validation, cross-AI credential refusal, command construction,
+# and offline loopback HTTP REST v10 execution.
+add_executable(discord_call_test discord_call_test.cpp)
+target_link_libraries(discord_call_test PRIVATE nexus_discord_call prax::json)
+target_compile_options(discord_call_test PRIVATE ${warnings})
+add_test(NAME server_unit_discord_call COMMAND discord_call_test unit)
+set_tests_properties(server_unit_discord_call PROPERTIES LABELS unit TIMEOUT 30)
+if(NOT WIN32)
+    add_test(NAME server_functional_discord_loopback COMMAND discord_call_test loopback)
+    set_tests_properties(server_functional_discord_loopback PROPERTIES LABELS functional TIMEOUT 45)
+endif()
+
+# nexus_bsky in the server (src/server/bsky_call.h over policy/rules/server/credentials.star, roadmap t-v1-bsky-min):
+# pure unit validation, cross-AI refusal, credential resolution, and loopback HTTP functional test of all 5 verbs.
+add_executable(bsky_call_test bsky_call_test.cpp)
+target_link_libraries(bsky_call_test PRIVATE nexus_bsky_call)
+target_compile_options(bsky_call_test PRIVATE ${warnings})
+add_test(NAME server_unit_bsky_call COMMAND bsky_call_test unit)
+set_tests_properties(server_unit_bsky_call PROPERTIES LABELS unit TIMEOUT 30)
+if(NOT WIN32)
+    add_test(NAME server_functional_bsky_call COMMAND bsky_call_test functional)
+    set_tests_properties(server_functional_bsky_call PROPERTIES LABELS functional TIMEOUT 30)
+endif()
 
 # One home (src/server/one_home.h, docs/one-home.md): the plan `nexus-server home` follows through a fake disk (unit),
 # and `home make`, `moved` and `plan` on a real disk in the test's own directory, with git on a local repository
@@ -1978,6 +2264,27 @@ foreach(fault_seed mid_turn:1 fires_twice:2 lost:1 double_take:1)
     list(GET fs 1 seed)
     tlc_test(tlc_notes_trace_faulty_${fault}_rejected NotesTrace NotesTrace.cfg deadlock
              SIMPLEWALK notes_walk DATA NotesTraceData SEED ${seed} STEPS 300 FAULTY ${fault})
+endforeach()
+# Timers, wakes that repeat (models/RepeatWakes.tla): the model, eight reversed witnesses, and notes_walk's traces of
+# the server's own timer code (sync/notes.h: the schedule, the cadence, each delivery's receipt, the move on, the store)
+# checked against RepeatWakesTrace.tla, with each faulty walk rejected.
+tlc_test(tlc_repeat_wakes RepeatWakes RepeatWakes.cfg pass)
+tlc_test(tlc_repeat_wakes_large RepeatWakes RepeatWakesLarge.cfg pass NIGHTLY WORKERS 4)
+foreach(witness MidTurn:NoMidTurn FiresTwice:FiresOnce Burst:NoBurst Drift:OnCadence Once:Survives
+        IdReceipt:DoneOnlyIfDelivered Stack:OnePerKey CancelMemory:CancelFinal)
+    string(REPLACE ":" ";" wp ${witness})
+    list(GET wp 0 w)
+    list(GET wp 1 property)
+    string(TOLOWER ${w} lower)
+    tlc_test(tlc_repeat_wakes_witness_${lower} RepeatWakes witnesses/WRepeatWakes${w}.cfg invariant PROPERTY ${property})
+endforeach()
+foreach(seed 1 2 3 4 5 6)
+    tlc_test(tlc_repeat_wakes_trace_seed_${seed} RepeatWakesTrace RepeatWakesTrace.cfg pass
+             SIMPLEWALK notes_walk DATA RepeatWakesTraceData SEED ${seed} STEPS 300)
+endforeach()
+foreach(fault mid_turn fires_twice burst drift once id_receipt stack cancel_memory)
+    tlc_test(tlc_repeat_wakes_trace_faulty_${fault}_rejected RepeatWakesTrace RepeatWakesTrace.cfg deadlock
+             SIMPLEWALK notes_walk DATA RepeatWakesTraceData SEED 1 STEPS 300 FAULTY ${fault})
 endforeach()
 
 # nexus keeps house (src/server/housekeeping.h, docs/housekeeping.md): each rule, every "never" planted and shown to
@@ -2024,7 +2331,7 @@ endif()
 #          faulty engines' walks rejected.
 if(TARGET nexus_harness_update)
     add_executable(harness_update_test harness_update_test.cpp)
-    target_link_libraries(harness_update_test PRIVATE nexus_harness_update)
+    target_link_libraries(harness_update_test PRIVATE nexus_harness_update nexus_store)
     target_compile_options(harness_update_test PRIVATE ${warnings})
     foreach(group versions engine steps text program)
         add_test(NAME harness_update_unit_${group} COMMAND harness_update_test ${group})
@@ -2086,4 +2393,13 @@ if(NOT WIN32)
         set_tests_properties(terminals_functional_${group} PROPERTIES LABELS functional TIMEOUT 30)
     endforeach()
     file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/terminals_work)
+    # A shell that ends between the host's read and its waitpid, made by the preloaded shim (tests/fs_fault_shim.c):
+    # Linux only.
+    if(TARGET nexus_fs_fault_shim)
+        add_dependencies(terminals_functional nexus_fs_fault_shim)
+        add_test(NAME terminals_functional_drain COMMAND terminals_functional drain
+                 ${CMAKE_CURRENT_BINARY_DIR}/terminals_work/drain)
+        set_tests_properties(terminals_functional_drain PROPERTIES LABELS functional TIMEOUT 30
+            ENVIRONMENT "LD_PRELOAD=$<TARGET_FILE:nexus_fs_fault_shim>")
+    endif()
 endif()

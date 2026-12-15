@@ -1,8 +1,9 @@
-// The account menu that drops from an AI's tab, and the rows of the /account, /select and /logout dialogs (docs/accounts.md,
-// "Switching accounts"). Pure logic: the rows from the server's roster, the menu's place under the tab's highlight, and
-// the one gesture that opens it and chooses from it. No Prax, no clock, no window: the view draws what this lays out,
-// and the frame host feeds it the pointer (frame_host.cpp routeAccountMenu). models/AccountMenu.tla is the gesture's
-// model; tests/window/account_menu_walk.cpp binds this code to it by its traces.
+// The account menu that drops from an AI's tab, and the rows of the signed-in accounts dialog, the /account card and
+// the /logout dialog (docs/accounts.md, "Switching accounts"). Pure logic: the rows from the server's roster, the
+// menu's place under the tab's highlight, and the one gesture that opens it and chooses from it. No Prax, no clock, no
+// window: the view draws what this lays out, and the frame host feeds it the pointer (frame_host.cpp
+// routeAccountMenu). models/AccountMenu.tla is the gesture's model; tests/window/account_menu_walk.cpp binds this
+// code to it by its traces.
 //
 // The second press of a double tap on the active AI's tab opens the menu at once, directly under the tab's
 // highlight; the finger slides down onto an account and lifts to choose it. Lifting anywhere that is not a row closes
@@ -29,15 +30,17 @@
 
 namespace nexus {
 
-// The text of the menu's and the /account dialog's last row, which opens the /select card.
+// The text of the menu's and the signed-in accounts dialog's last row, which opens the /account card.
 inline constexpr std::string_view kSignInAnotherRow = "Log in to a new account\xE2\x80\xA6";
 
-// One row: an account the AI can switch to at once (signed in), or the row that signs in another.
+// One row: an account the AI can switch to at once (signed in), the row that signs in another, or one of the touch
+// forms of a key after them (touch_keys.h: hide mode, the model and effort pickers), which runs what its key runs.
 struct AccountMenuRow {
-    std::string account;    // the account's name on the server; empty for the sign-in row
-    std::string text;       // its email, else its label, else its name; the sign-in row's text
-    bool current = false;   // the account the AI's session is on now
+    std::string account;    // the account's name on the server; empty for the sign-in row and a key's row
+    std::string text;       // its email, else its label, else its name; the sign-in row's text; a key's row's words
+    bool current = false;   // the account the AI's session is on now; a key's row: its setting is on (hide mode)
     bool signIn = false;    // the "Log in to a new account…" row
+    std::string action{};   // a key's row: its action (touch_keys.h kTouchMenuKeys); empty for every other row
     bool operator==(const AccountMenuRow&) const = default;
 };
 
@@ -52,29 +55,31 @@ inline bool pickable(const sync::AccountChoice& a) {
     return !a.name.empty() && a.name != sync::kAutoAccountTarget && a.name.front() != '+';
 }
 
-// The menu's and the /account dialog's rows: the AI's signed-in accounts in the server's order, the current one marked,
-// then the row that signs in another account (/select). An account that needs signing in is not here: /select lists it.
+// The menu's and the signed-in accounts dialog's rows: the AI's signed-in accounts in the server's order, the current
+// one marked, then the row that signs in another account (/account). An account that needs signing in is not here:
+// /account lists it.
 inline std::vector<AccountMenuRow> accountMenuRows(const sync::ServerAI& roster, const std::string& current) {
     std::vector<AccountMenuRow> rows;
     for (const auto& a : roster.accounts) {
         if (!pickable(a) || a.needsSignIn) continue;
-        rows.push_back({a.name, accountShownAs(a), a.name == current, false});
+        rows.push_back({a.name, accountShownAs(a), a.name == current, false, {}});
     }
-    rows.push_back({{}, std::string(kSignInAnotherRow), false, true});
+    rows.push_back({{}, std::string(kSignInAnotherRow), false, true, {}});
     return rows;
 }
 
-// The /select card shows every linked account in server order, signed in or not, the current one marked: picking one
-// switches to it, signing in to it first when it is signed out (Glenn, 2026-12-02: one command, not /login and /select).
+// The /account card shows every linked account in server order, signed in or not, the current one marked: picking one
+// switches to it, signing in to it first when it is signed out (Glenn, 2026-12-02: one command, not /login and /select;
+// named /account since 2026-12-04).
 inline std::vector<AccountMenuRow> accountLoginRows(const sync::ServerAI& roster, const std::string& current = {}) {
     std::vector<AccountMenuRow> rows;
     for (const auto& a : roster.accounts) {
-        if (pickable(a)) rows.push_back({a.name, accountShownAs(a), !current.empty() && a.name == current, false});
+        if (pickable(a)) rows.push_back({a.name, accountShownAs(a), !current.empty() && a.name == current, false, {}});
     }
     return rows;
 }
 
-// The account a person typed after /select: a row whose shown text (its email, else its label, else
+// The account a person typed after /account: a row whose shown text (its email, else its label, else
 // its name) is `typed` in any case, or whose name on the server is `typed`. None unless exactly one account matches.
 inline std::optional<std::string> accountNamed(const std::vector<AccountMenuRow>& rows, std::string_view typed) {
     const auto lower = [](std::string_view s) {
@@ -117,10 +122,16 @@ struct AccountMenuStyle {
     float paddingX = 14;            // points either side of a row's text
     float radius = 10;              // the menu's corners
     float maxWidthEm = 22;          // the widest the menu grows, in the tab label's em
+    float tabMoveBias = 1;         // sideways distance must beat this multiple of vertical movement
     float tabMoveThreshold = 12;    // points sideways from the press past which the press is the tab's move
-    float dialogTextEm = 16;        // the widest a row's text is in the /account and /select dialogs, in their text's em
+    float dialogTextEm = 16;        // the widest a row's text is in the signed-in accounts dialog and the /account
+                                    // card, in their text's em
     unsigned fill = 0x2a2a2a, ink = 0xffffff, hoverFill = 0x86c5ff, markInk = 0x86c5ff;
     float hoverOpacity = 0.5f;
+    // The menu and the tab it drops from are one shape (joined_shape.h; window.star _JOIN_DEFAULTS): on, and the concave
+    // fillet where the tab's edge meets the menu's, in points.
+    bool join = true;
+    float joinRadius = 10;
     std::string mark = "\xE2\x9C\x93";   // shown before the current account
     bool operator==(const AccountMenuStyle&) const = default;
 };
@@ -190,6 +201,13 @@ inline std::string ellipsize(const std::string& text, float room, const std::fun
     return out;
 }
 
+// Both tab menus choose once, on the first movement outside the dead zone. Ties belong to the menu.
+enum class TabDragIntent { Pending, Menu, Move };
+inline TabDragIntent tabDragIntent(float dx, float dy, float threshold, float bias) {
+    if (dx <= threshold && dy <= threshold) return TabDragIntent::Pending;
+    return dx > threshold && dx > dy * bias ? TabDragIntent::Move : TabDragIntent::Menu;
+}
+
 // The one gesture of the menu: closed; open while the finger that opened it is down (the menu shows, the row under the
 // finger lit); or the finger's movement became the tab's move. Each input says what the host does with the event.
 class AccountMenuGesture {
@@ -212,7 +230,7 @@ public:
     std::optional<std::size_t> hovered() const { return hovered_; }
     float originX() const { return ox_; }
     float originY() const { return oy_; }
-    void setThreshold(float t) { threshold_ = t; }
+    void setThreshold(float t, float bias = 1) { threshold_ = t; bias_ = bias; }
 
     // A press. `onActiveAnchor`: it lands on the active AI's tab (or the iPhone's name at the top of an AI's page), and
     // that AI has accounts to show. Only that press opens the menu, and it is the menu's alone.
@@ -243,14 +261,15 @@ public:
         Step s;
         if (phase_ != Phase::Open) return s;
         const float dx = std::fabs(x - ox_), dy = std::fabs(y - oy_);
-        if (!decided_ && dx > threshold_ && dx > dy) {
+        const auto intent = tabDragIntent(dx, dy, threshold_, bias_);
+        if (!decided_ && intent == TabDragIntent::Move) {
             phase_ = Phase::TabMove;
             hovered_.reset();
             s.closed = true;
             s.startTabMove = true;
             return s;
         }
-        if (dy > threshold_ && dy >= dx) decided_ = true;
+        if (intent == TabDragIntent::Menu) decided_ = true;
         hovered_ = layout.rowAt(x, y);
         s.consumed = true;
         return s;
@@ -287,6 +306,7 @@ private:
     Phase phase_ = Phase::Closed;
     float ox_ = 0, oy_ = 0;
     float threshold_;
+    float bias_ = 1;
     bool decided_ = false;
     std::optional<std::size_t> hovered_;
 };

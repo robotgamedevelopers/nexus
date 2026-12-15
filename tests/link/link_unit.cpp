@@ -3,6 +3,8 @@
 // and host lookup over a fake command runner. No processes, no sockets, no network (the one address resolved is
 // numeric, which getaddrinfo answers without asking anyone).
 
+#include <unistd.h>
+
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -211,11 +213,16 @@ void bootstrap_command_local() {
     const Command c = bootstrapCommand(b);
     CHECK(c.program == "/bin/sh");
     const std::vector<std::string> want = {"-c",
-        remoteLine({"env", "NEXUS_STATE_FORMAT=" + std::to_string(sync::kStateFormat),
+        localLine({"env", "NEXUS_STATE_FORMAT=" + std::to_string(sync::kStateFormat),
                     "NEXUS_HELLO=" + sync::helloText(sync::kWindowHello), "nexus-server", "new", "--client",
                     "window-0123456789abcdef", "--next", "1"})};
     CHECK(c.arguments == want);
     CHECK(c.shown.find("ssh") == std::string::npos);
+    // With SHELL unset or empty, /bin/sh is the login shell (never `exec ""`); over ssh the line stays "$SHELL"'s.
+    CHECK(localLine({"nexus-server", "new"}).starts_with("exec \"${SHELL:-/bin/sh}\" -l -c "));
+    CHECK(c.arguments.back().starts_with("exec \"${SHELL:-/bin/sh}\" -l -c "));
+    b.local = false;
+    CHECK(bootstrapCommand(b).arguments.back().starts_with("exec \"$SHELL\" -l -c "));
 }
 
 // A link making its session again names its client and its first action, and asks only a running server: the variable
@@ -281,6 +288,43 @@ void bootstrap_reads_connect_line() {
     std::string why;
     CHECK(bootstrap(b, run, &c, &why));
     CHECK(c.port == "60007" && c.key == kKey && calls == 1);
+}
+
+void mobile_bootstrap_reports_the_step() {
+    Bootstrap b;
+    b.host = std::string(180, 'x') + ".example";
+    const std::string noise = "post-quantum\r\nmlkem768x25519-sha256\t" + std::string(300, 'x');
+    const auto failure = [&](const CommandResult& r) {
+        Connect connect;
+        std::string why;
+        CHECK(!bootstrap(b, [&](const Command&, int) { return r; }, &connect, &why, true));
+        CHECK(why.size() <= 48 && why.find_first_of("\t\r\n") == std::string::npos);
+        return why;
+    };
+    using End = CommandResult::End;
+    auto r = result(End::Exited, 255, "", noise);
+    CHECK(failure(r) == "The server did not start.");
+    r.failureLine = "The server handshake failed.";
+    CHECK(failure(r) == r.failureLine);
+    r.failureCode = -42;
+    r.err = "private command " + std::string(kKey);
+    r.out = "NEXUS CONNECT 123 " + std::string(kKey) + "X";
+    CHECK(bootstrapDiagnostic(r) ==
+          "bootstrap exited with status 255: The server handshake failed. (handshake error -42)");
+    r.failureLine.clear();
+    r.failureCode.reset();
+    CHECK(bootstrapDiagnostic(r) == "bootstrap exited with status 255: invalid CONNECT line");
+    CHECK(failure(result(End::Exited, 127, "", noise)) == "The server command was not found.");
+    CHECK(failure(result(End::TimedOut, 0, "", noise)) == "The server took too long to answer.");
+    CHECK(failure(result(End::Exited, 0, "NEXUS CONNECT 123 " + std::string(kKey) + "X", noise)) ==
+          "The server sent an invalid reply.");
+
+    // Preserve the exact update instruction for ClientLink's wire-version decision.
+    const std::string upgrade = sync::windowRefusal(2, 4);
+    Connect c;
+    std::string why;
+    CHECK(!bootstrap(b, [&](const Command&, int) { return result(End::Exited, 1, "", upgrade); }, &c, &why, true));
+    CHECK(sync::refusalIn(why) == upgrade);
 }
 
 void bootstrap_failures_say_why_without_key() {
@@ -409,6 +453,56 @@ void server_logins_stay_under_home() {
     CHECK(p.dir == "/t/other" && p.drivers == "/t/other/drivers" && p.accounts == "/h/.nexus/server/accounts");
 }
 
+void version_helpers_and_client_hello_version() {
+    // plistShortVersion extracts CFBundleShortVersionString, trims whitespace, and rejects malformed XML/control bytes.
+    const std::string plist =
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+        "<plist version=\"1.0\"><dict>\n"
+        "  <key>CFBundleName</key><string>Nexus</string>\n"
+        "  <key>CFBundleShortVersionString</key>\n  <string> 1.0.27 </string>\n"
+        "</dict></plist>\n";
+    CHECK(server::plistShortVersion(plist) == "1.0.27");
+    CHECK(server::plistShortVersion("<plist><dict><key>CFBundleName</key><string>Nexus</string></dict></plist>").empty());
+    CHECK(server::plistShortVersion(
+              "<plist><dict><key>CFBundleShortVersionString</key><integer>1</integer><string>2.0</string></dict></plist>")
+              .empty());
+    CHECK(server::plistShortVersion(
+              "<plist><dict><key>CFBundleShortVersionString</key><string>1.0\x01</string></dict></plist>")
+              .empty());
+    CHECK(server::plistShortVersion(
+              "<plist><dict><key>CFBundleShortVersionString</key><string>1.0<tag></string></dict></plist>")
+              .empty());
+
+    // Hello.version travels through Client newRequest / parseNewRequest.
+    server::Client c;
+    c.id = "macbook-main";
+    c.next = 3;
+    c.format = sync::kStateFormat;
+    c.hasHello = true;
+    c.hello = sync::Hello{sync::kStateFormat, sync::kOldestServer, sync::kSchemaBuild, "1.0.27"};
+    server::Client parsed;
+    CHECK(server::parseNewRequest(server::newRequest(c), &parsed));
+    CHECK(parsed.hasHello && parsed.hello.version == "1.0.27");
+
+    // formatVersionReply covers connected links (known and pre-1.0.27), none connected, swapped last-seen, and Nexus.app.
+    CHECK(server::formatVersionReply("1.0.27", "", "", {{"win-1", "1.0.27"}, {"legacy", ""}}, {}, "") ==
+          "server: 1.0.27 (build none)\n"
+          "client: 1.0.27 (win-1), unknown (before 1.0.27) (legacy)");
+    CHECK(server::formatVersionReply("1.0.27", "abc123", "deadbeef", {}, {{"win-1", "1.0.26"}}, "1.0.27") ==
+          "server: 1.0.27 (build abc123, commit deadbeef)\n"
+          "client: none connected (last before swap: 1.0.26 (win-1)); installed Nexus.app 1.0.27");
+    CHECK(server::formatVersionReply("1.0.27", "", "", {}, {}, "") ==
+          "server: 1.0.27 (build none)\n"
+          "client: none connected");
+
+    // BUG-10: processStartUnixSeconds and housePidMatches verify child start times against housekeeping.status.
+    const auto selfStart = server::processStartUnixSeconds(::getpid());
+    CHECK(selfStart.has_value() && *selfStart > 1'500'000'000);
+    CHECK(server::housePidMatches(1700000000, 1700000002));
+    CHECK(!server::housePidMatches(1700000000, 1700000120));
+    CHECK(!server::housePidMatches(0, 1700000000));
+}
+
 struct Case {
     const char* name;
     void (*fn)();
@@ -425,11 +519,13 @@ const Case kCases[] = {
     {"bootstrap_command_reconnect", bootstrap_command_reconnect},
     {"bootstrap_command_local", bootstrap_command_local},
     {"bootstrap_reads_connect_line", bootstrap_reads_connect_line},
+    {"mobile_bootstrap_reports_the_step", mobile_bootstrap_reports_the_step},
     {"bootstrap_failures_say_why_without_key", bootstrap_failures_say_why_without_key},
     {"bootstrap_failures_never_show_the_environment", bootstrap_failures_never_show_the_environment},
     {"resolve_host_uses_ssh_hostname", resolve_host_uses_ssh_hostname},
     {"a_host_is_never_an_ssh_option", a_host_is_never_an_ssh_option},
     {"server_logins_stay_under_home", server_logins_stay_under_home},
+    {"version_helpers_and_client_hello_version", version_helpers_and_client_hello_version},
 };
 
 } // namespace

@@ -16,6 +16,25 @@ target_compile_options(link_unit PRIVATE ${warnings})
 add_test(NAME link_unit COMMAND link_unit)
 set_tests_properties(link_unit PROPERTIES LABELS unit TIMEOUT 30)
 
+# The mobile link's POSIX file writer runs on the desktop PR runners too.
+add_executable(device_file_unit device_file_unit.cpp)
+target_include_directories(device_file_unit PRIVATE ${PROJECT_SOURCE_DIR}/src)
+target_compile_options(device_file_unit PRIVATE ${warnings})
+add_test(NAME device_file_unit COMMAND device_file_unit ${CMAKE_CURRENT_BINARY_DIR})
+set_tests_properties(device_file_unit PROPERTIES LABELS unit TIMEOUT 30)
+
+# Where the device's ssh key is kept (src/link/device_key_store.h): a fresh install, a key file moved into the store
+# the same key, a move cut short at every step, a key already moved, and a store that cannot be read failing loud with
+# no key made. Over fakes, and the POSIX key file in a directory of its own under the build tree. Not on Windows (no
+# in-app ssh).
+if(NOT WIN32)
+    add_executable(device_key_unit device_key_unit.cpp)
+    target_link_libraries(device_key_unit PRIVATE nexus_device_key)
+    target_compile_options(device_key_unit PRIVATE ${warnings})
+    add_test(NAME device_key_unit COMMAND device_key_unit ${CMAKE_CURRENT_BINARY_DIR}/device_key)
+    set_tests_properties(device_key_unit PROPERTIES LABELS unit TIMEOUT 30)
+endif()
+
 # mosh's Instruction message, nexus's own codec in place of protobuf (src/link/instruction): held to the bytes and
 # answers of the real protobuf runtime (fixtures/instruction/corpus.txt, made by make_corpus.cpp there), to every
 # prefix, oversized lengths and noise from fixed seeds, and through mosh's fragmenter and reassembly, old wire and new.
@@ -57,6 +76,9 @@ add_test(NAME link_e2e_older_server COMMAND link_e2e ${server} ${e2e_dir}-older 
 add_test(NAME link_e2e_flush COMMAND link_e2e ${seams} ${e2e_dir}-flush flush $<TARGET_FILE:nexus_fake_driver>)
 add_test(NAME link_e2e_secret COMMAND link_e2e ${server} ${e2e_dir}-secret secret $<TARGET_FILE:nexus_fake_driver>)
 add_test(NAME link_e2e_ais COMMAND link_e2e ${server} ${e2e_dir}-ais ais $<TARGET_FILE:nexus_fake_driver>)
+# The client UI bundle from the server (sync/ui_bundle.h): carried to the windows whose Hello says another stamp, and
+# again at each deploy; never to a window that does not take it.
+add_test(NAME link_e2e_ui_bundle COMMAND link_e2e ${server} ${e2e_dir}-ui-bundle ui_bundle)
 # In-app sign-in through the real server with the FAKE claude (tests/server/fake_claude.cpp), and its reversed witness:
 # nexus-server-leaky, which writes the forwarded query to server.log, which the run's search must find.
 add_test(NAME link_e2e_signin COMMAND link_e2e ${server} ${e2e_dir}-signin signin $<TARGET_FILE:nexus_fake_claude>)
@@ -102,10 +124,10 @@ endif()
 set(e2e_tests link_e2e_loopback link_e2e_outage link_e2e_soak link_e2e_restart link_e2e_older_server link_e2e_flush
     link_e2e_secret link_e2e_ais link_e2e_signin link_e2e_signin_leaky link_e2e_verified_claude link_e2e_account_switch
     link_e2e_takeover link_e2e_install_swap link_e2e_install_swap_idle link_e2e_install_stale_supervisor
-    link_e2e_install_interrupt link_e2e_silent_window)
+    link_e2e_install_interrupt link_e2e_silent_window link_e2e_ui_bundle)
 set(e2e_dirs -loopback -outage -soak -restart -older
     -flush -secret -ais -signin -leaky -verified-claude -account-switch -takeover
-    -install -install-idle -install-stale -install-interrupt -silent)
+    -install -install-idle -install-stale -install-interrupt -silent -ui-bundle)
 if(APPLE)
     list(APPEND e2e_tests link_e2e_install_rollback_supervised)
     list(APPEND e2e_dirs -install-rollback)
@@ -143,6 +165,25 @@ if(Python3_Interpreter_FOUND)
         list(APPEND e2e_dirs ${e2e_dir}-${suffix})
     endforeach()
 endif()
+# A swap keeps both kinds of AI's work (link_e2e.cpp swapKeepsWork): ada on the fake driver playing the Claude driver
+# (never retired), bo on the real rpc driver (drivers/rpc, harness codex) over the offline Codex fake replaying a
+# sub-agent that outlives its turn (swap_rpc_driver.py). Each with a turn open and a background agent at the swap: the
+# same server and driver processes, both turns done with every word after it, both agents' wakes answered on the new
+# image, nothing written again, then bo's driver retired at idle and started fresh from the second build, ada's kept.
+# And the swap refused (a target whose formats state no server-swap): the install defers (exit 6), nothing is cut.
+# The test build of the server: the refused case shortens the drain (NEXUS_DRAIN_MS).
+if(Python3_Interpreter_FOUND)
+    foreach(case swap_keeps_work swap_refused_keeps_work)
+        string(REPLACE "_" "-" suffix ${case})
+        add_test(NAME link_e2e_${case} COMMAND link_e2e ${seams} ${e2e_dir}-${suffix} ${case}
+            $<TARGET_FILE:nexus_fake_driver> ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/drivers/rpc
+            ${CMAKE_CURRENT_SOURCE_DIR}/swap_rpc_driver.py)
+        list(APPEND e2e_tests link_e2e_${case})
+        list(APPEND e2e_dirs ${e2e_dir}-${suffix})
+    endforeach()
+endif()
+# Seen by tests/tiers.txt's conditions, which are read at the top level after every test directory.
+set(NEXUS_LINK_PYTHON ${Python3_Interpreter_FOUND} CACHE INTERNAL "A Python 3.11 or later for the link's functional tests")
 if(NEXUS_E2E_TAILNET)
     add_test(NAME link_e2e_tailnet COMMAND link_e2e ${server} ${e2e_dir}-tailnet roundtrip ${NEXUS_E2E_TAILNET}
         $<TARGET_FILE:nexus_fake_driver>)

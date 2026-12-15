@@ -20,8 +20,97 @@ pub mod ui_layer;
 
 pub const LIMIT: usize = 2 * 1024 * 1024;
 
+// The window's verdict on the client bundle it last read, beside the bundle (docs/ui-configuration.md, "Changing the UI
+// live"): `{"bundle": stamp, "applied": bool, "why": text}`. The window writes it when it takes an edit or refuses one;
+// `nexus-policy apply client` reads it for the bundle it wrote, so whoever made the edit gets the window's reason back
+// (the owner, 2026-12-04: "yes. if you can't update it, you fall back and try again.").
+pub const VERDICT_FILE: &str = "policy.verdict.json";
+
+// A bundle's stamp in a verdict: FNV-1a over its bytes, 16 hex digits. Names the bytes, never a secret.
+pub fn stamp(bytes: &[u8]) -> String {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in bytes {
+        h ^= u64::from(*b);
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("{h:016x}")
+}
+
+// The verdict in `dir` for the bundle stamped `stamp`: Some((applied, why)) once the window has said, None while the
+// file is absent, unreadable or about another bundle.
+pub fn verdict_for(dir: &Path, stamp: &str) -> Option<(bool, String)> {
+    verdict_in(&std::fs::read(dir.join(VERDICT_FILE)).ok()?, stamp)
+}
+
+// The same, from the file's text.
+fn verdict_in(text: &[u8], stamp: &str) -> Option<(bool, String)> {
+    let v: Value = serde_json::from_slice(text).ok()?;
+    if v.get("bundle")?.as_str()? != stamp {
+        return None;
+    }
+    Some((v.get("applied")?.as_bool()?, v.get("why").and_then(Value::as_str).unwrap_or("").to_owned()))
+}
+
+fn verdict_text(stamp: &str, applied: bool, why: &str) -> Result<Vec<u8>> {
+    Ok(serde_json::to_vec(&json!({"bundle": stamp, "applied": applied, "why": why}))?)
+}
+
+// Writes the verdict on the bundle stamped `stamp` into `dir`, whole or not at all (a rename).
+fn write_verdict(dir: &Path, stamp: &str, applied: bool, why: &str) -> Result<()> {
+    let text = verdict_text(stamp, applied, why)?;
+    let tmp = dir.join(format!("{VERDICT_FILE}.tmp"));
+    std::fs::write(&tmp, text).with_context(|| format!("writing {}", tmp.display()))?;
+    std::fs::rename(&tmp, dir.join(VERDICT_FILE)).with_context(|| format!("renaming {}", tmp.display()))?;
+    Ok(())
+}
+
 // policy/rules/config.json, built in beside the modules (build.rs watches ../rules).
 pub(crate) const SHIPPED_CONFIG: &str = include_str!("../../rules/config.json");
+
+// A Value map silently keeps the last occurrence of a name. Check dashboard names before
+// converting to Value, both at profile import and when a window reads a server bundle.
+fn config_value<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Value, D::Error> {
+    #[derive(Deserialize)]
+    struct Config {
+        #[serde(default, deserialize_with = "named_dashboards")]
+        dashboards: Option<Value>,
+        #[serde(flatten)]
+        rest: serde_json::Map<String, Value>,
+    }
+    let Config { dashboards, mut rest } = Config::deserialize(d)?;
+    if let Some(entries) = dashboards {
+        rest.insert("dashboards".into(), entries);
+    }
+    Ok(Value::Object(rest))
+}
+
+fn named_dashboards<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Option<Value>, D::Error> {
+    struct Names;
+    impl<'de> serde::de::Visitor<'de> for Names {
+        type Value = Value;
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("a map of unique dashboard names")
+        }
+        fn visit_map<M: serde::de::MapAccess<'de>>(self, mut map: M) -> std::result::Result<Value, M::Error> {
+            let mut names = serde_json::Map::new();
+            while let Some((name, entry)) = map.next_entry::<String, Value>()? {
+                if names.contains_key(&name) {
+                    return Err(serde::de::Error::custom(format!("duplicate dashboard name {name:?}")));
+                }
+                names.insert(name, entry);
+            }
+            Ok(Value::Object(names))
+        }
+    }
+    d.deserialize_map(Names).map(Some)
+}
+
+pub fn read_config(bytes: &[u8]) -> Result<Value> {
+    let mut d = serde_json::Deserializer::from_slice(bytes);
+    let value = config_value(&mut d)?;
+    d.end()?;
+    Ok(value)
+}
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -29,6 +118,7 @@ pub struct Bundle {
     pub version: u32,
     pub side: String,
     pub sources: BTreeMap<String, String>,
+    #[serde(deserialize_with = "config_value")]
     pub config: Value,
 }
 
@@ -50,7 +140,7 @@ fn defaults(side: &str) -> Result<Bundle> {
         // The shipped config.json is the defaults' config, as `nexus-policy apply` passes it with the
         // shipped modules: a host with no applied bundle (a new install, iOS) runs exactly what an
         // apply of the shipped profile would.
-        config: serde_json::from_str(SHIPPED_CONFIG).context("the shipped policy/rules/config.json")?,
+        config: read_config(SHIPPED_CONFIG.as_bytes()).context("the shipped policy/rules/config.json")?,
     })
 }
 
@@ -80,7 +170,7 @@ pub fn packaged(side: &str) -> Result<Bundle> {
         version: 1,
         side: side.to_owned(),
         sources,
-        config: serde_json::from_str(PACKAGED_CONFIG).context("reading the packaged config.json")?,
+        config: read_config(PACKAGED_CONFIG.as_bytes()).context("reading the packaged config.json")?,
     })
 }
 
@@ -135,6 +225,7 @@ fn compile(
     bundle: &Bundle,
     done: &mut HashMap<String, FrozenModule>,
     visiting: &mut HashSet<String>,
+    counted: &mut usize,
 ) -> Result<FrozenModule> {
     let opposite = if bundle.side == "server" {
         "client"
@@ -160,7 +251,7 @@ fn compile(
     for load in ast.loads() {
         imports.push((
             load.module_id.to_owned(),
-            compile(load.module_id, bundle, done, visiting)?,
+            compile(load.module_id, bundle, done, visiting, counted)?,
         ));
     }
     let frozen = Module::with_temp_heap(|module| -> Result<_> {
@@ -173,6 +264,9 @@ fn compile(
             eval.set_loader(&loader);
             eval.eval_module(ast, &Globals::standard())
                 .map_err(|e| anyhow!("{e}"))?;
+            // What the heap limit counted at the module's end (Evaluator::check_heap_size_limit).
+            *counted = (*counted)
+                .max(eval.heap().peak_allocated_bytes() + eval.frozen_heap().allocated_bytes());
         }
         module
             .freeze_named(FrozenHeapName::User(Box::new(name.to_owned())))
@@ -183,10 +277,34 @@ fn compile(
     Ok(frozen)
 }
 
+// A bundle's modules compiled on a thread of their own, which ends with the compile. Starlark keeps the unused tails
+// of each thread's frozen-heap chunks for the next frozen heap made on that thread (its per-thread chunk cache), and a
+// heap counts every chunk it takes whole: a compile on a thread that had compiled before (a window's main thread, the
+// policy watcher) counted chunks earlier heaps left, and the heap limit (bounded) read them as this policy's memory.
+// The shipped client rules counted from 130 KiB to 523 KiB, by what had run on the thread before, the server's from
+// 96 KiB to 585 KiB, and once past the 2 MiB limit on a macOS runner (travel_keys_unit, 2026-12-04: "Heap memory limit
+// of 2097152 bytes exceeded"). On a thread of its own a compile counts its own chunks alone: the same every time (203
+// KiB, 133 KiB). The stack is the main thread's 8 MiB, which compiles ran on before.
+fn compile_alone(side: &str, bundle: &Bundle, counted: &mut usize) -> Result<FrozenModule> {
+    thread::scope(|scope| {
+        thread::Builder::new()
+            .name("nexus-policy-compile".into())
+            .stack_size(8 * 1024 * 1024)
+            .spawn_scoped(scope, || {
+                compile(&format!("{side}.star"), bundle, &mut HashMap::new(), &mut HashSet::new(), counted)
+            })?
+            .join()
+            .unwrap_or_else(|_| Err(anyhow!("policy compiler panicked")))
+    })
+}
+
 pub struct Program {
     module: FrozenModule,
     config: Value,
     application: FrozenModule,
+    // The most memory the heap limit counted for one of its modules' compiles (compile_alone), read by the tests.
+    #[cfg_attr(not(test), allow(dead_code))]
+    counted: usize,
 }
 
 // The names a policy read and wrote before nexus called its AIs "AI" (docs/policy.md, "Names before AI"): the tab
@@ -255,12 +373,8 @@ impl Program {
             bundle.config.is_object() && bundle.sources.len() <= 128,
             "expected a config object and at most 128 source files"
         );
-        let module = compile(
-            &format!("{side}.star"),
-            &bundle,
-            &mut HashMap::new(),
-            &mut HashSet::new(),
-        )?;
+        let mut counted = 0;
+        let module = compile_alone(side, &bundle, &mut counted)?;
         let decider = module.get_option("decide")?;
         let handler = module.get_option("handle")?;
         ensure!(
@@ -274,12 +388,7 @@ impl Program {
             );
         }
         let fallback = if decider.is_none() || handler.is_none() {
-            compile(
-                &format!("{side}.star"),
-                &defaults(side)?,
-                &mut HashMap::new(),
-                &mut HashSet::new(),
-            )?
+            compile_alone(side, &defaults(side)?, &mut counted)?
         } else {
             module.clone()
         };
@@ -291,6 +400,7 @@ impl Program {
             },
             module: if decider.is_some() { module } else { fallback },
             config: bundle.config,
+            counted,
         })
     }
 
@@ -362,6 +472,10 @@ pub struct Host {
     previous: Option<(Option<Vec<u8>>, Program)>,
     watch: Option<Watch>,
     generation: u64,
+    // The bundle's path (watch, adopt), and the stamps of the bundles of `active` and `previous`, for the verdict.
+    path: Option<String>,
+    stamp: Option<String>,
+    previous_stamp: Option<String>,
 }
 
 // What the window's policy reader last read: the bundle, the Nova AI directory beside it, and the person's
@@ -410,7 +524,7 @@ impl Reader {
 struct Watch {
     stop: mpsc::Sender<()>,
     thread: Option<JoinHandle<()>>,
-    pending: Arc<Mutex<Option<Program>>>,
+    pending: Arc<Mutex<Option<(Program, Option<String>)>>>,
 }
 
 impl Drop for Watch {
@@ -498,6 +612,8 @@ impl Host {
         }
         let side = self.side.clone();
         let initial = self.active.as_ref().unwrap().0.clone();
+        self.path = Some(path.clone());
+        self.stamp = initial.as_deref().map(stamp);
         // nova-config friend watch writes nova-friends.json: its name, so the word stays only at this boundary.
         let directory_path = Path::new(&path).with_file_name("nova-friends.json");
         let directory_path = directory_path
@@ -537,10 +653,11 @@ impl Host {
                             read_revision(&directory_path)?,
                             read_revision(&layer_path)?,
                         );
+                        let read = now.0.as_deref().map(stamp);
                         if let Some(program) = reader.read(now, |(bytes, directory, layer)| {
                             compile_inputs(bytes, &side, directory.as_deref(), layer.as_deref())
                         })? {
-                            *publish.lock().unwrap() = Some(program);
+                            *publish.lock().unwrap() = Some((program, read));
                         }
                         Ok(())
                     })();
@@ -564,9 +681,10 @@ impl Host {
     fn refresh(&mut self) -> u64 {
         if let Some(watch) = &self.watch
             && let Ok(mut pending) = watch.pending.try_lock()
-            && let Some(program) = pending.take()
+            && let Some((program, read)) = pending.take()
         {
             self.previous = self.active.replace((None, program));
+            self.previous_stamp = std::mem::replace(&mut self.stamp, read);
             self.generation += 1;
         }
         self.generation
@@ -583,8 +701,13 @@ impl Host {
                 Path::new(path).with_file_name(ui_layer::LAYER_FILE).to_str().context("invalid layer path")?,
             )?,
         };
-        let program = compile_inputs(&read_revision(path)?, &self.side, None, layer.as_deref())?;
+        let bytes = read_revision(path)?;
+        let program = compile_inputs(&bytes, &self.side, None, layer.as_deref())?;
         self.previous = self.active.replace((None, program));
+        self.previous_stamp = std::mem::replace(&mut self.stamp, bytes.as_deref().map(stamp));
+        if !path.is_empty() {
+            self.path = Some(path.to_owned());
+        }
         self.generation += 1;
         Ok(self.generation)
     }
@@ -595,10 +718,21 @@ impl Host {
         match self.previous.take() {
             Some(previous) => {
                 self.active = Some(previous);
+                self.stamp = self.previous_stamp.take();
                 true
             }
             None => false,
         }
+    }
+
+    // The window's verdict on the program in use (its bundle read from `path`): taken, or refused and why. Written
+    // beside the bundle for `nexus-policy apply` (VERDICT_FILE); nothing when there is no bundle (the packaged rules).
+    fn verdict(&self, applied: bool, why: &str) -> Result<()> {
+        if let (Some(path), Some(stamp)) = (&self.path, &self.stamp) {
+            let dir = Path::new(path).parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
+            write_verdict(dir, stamp, applied, why)?;
+        }
+        Ok(())
     }
 
     fn decide(&mut self, path: &str, event: &str, context: Value) -> Result<String> {
@@ -625,6 +759,9 @@ pub unsafe extern "C" fn nexus_star_open_v1(
             previous: None,
             watch: None,
             generation: 0,
+            path: None,
+            stamp: None,
+            previous_stamp: None,
         })
     })
     .unwrap_or_else(|_| Err(anyhow!("policy compiler panicked")));
@@ -673,6 +810,19 @@ pub unsafe extern "C" fn nexus_star_adopt_v1(
             unsafe { *err = message(format!("{e:#}")) };
             0
         }
+    }
+}
+
+// The window's verdict on the program in use, written beside its bundle (Host::verdict); null, or why it could not be.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nexus_star_verdict_v1(p: *mut Host, applied: bool, why: *const c_char) -> *mut c_char {
+    let result = (|| -> Result<()> {
+        let host = unsafe { p.as_ref() }.context("no policy host")?;
+        host.verdict(applied, unsafe { arg(why) }?)
+    })();
+    match result {
+        Ok(()) => std::ptr::null_mut(),
+        Err(e) => message(format!("{e:#}")),
     }
 }
 
@@ -836,6 +986,46 @@ pub unsafe extern "C" fn nexus_star_free_v1(p: *mut c_char) {
 mod tests {
     use super::*;
 
+    #[test]
+    fn dashboard_names_are_unique_before_map_conversion() {
+        let config = r#"{"dashboards":{"Build":{},"Build":{"style":"p{}"}}}"#;
+        assert!(read_config(config.as_bytes()).unwrap_err().to_string().contains("duplicate dashboard name"));
+        let bundle = format!(r#"{{"version":1,"side":"client","sources":{{}},"config":{config}}}"#);
+        assert!(serde_json::from_str::<Bundle>(&bundle).is_err());
+        assert_eq!(read_config(SHIPPED_CONFIG.as_bytes()).unwrap(), serde_json::from_str::<Value>(SHIPPED_CONFIG).unwrap());
+    }
+
+    // What a compile's heap limit counts (compile_alone): the same for the same rules, whatever this thread compiled
+    // before, and far under the limit. Before, a compile on a thread that had compiled counted the chunks those
+    // compiles left: the shipped client rules from 130 KiB to 523 KiB over these rounds, the server's to 585 KiB.
+    #[test]
+    fn a_compile_counts_its_own_memory_whatever_its_thread_did_before() {
+        for side in ["client", "server"] {
+            // The process's first compile makes Starlark's own statics, whose leftovers it counts: not this test's.
+            Program::new(defaults(side).unwrap(), side).unwrap();
+            let first = Program::new(defaults(side).unwrap(), side).unwrap().counted;
+            assert!(first > 0 && first < 512 * 1024, "{side} rules: a compile counted {first} bytes, near the 2 MiB limit");
+            let mut kept = Vec::new();
+            for round in 0..20 {
+                // This thread's chunk cache as a long-lived thread's is: compiles made on it, some kept, some dropped.
+                let mut ignored = 0;
+                let module = super::compile(
+                    &format!("{side}.star"),
+                    &defaults(side).unwrap(),
+                    &mut HashMap::new(),
+                    &mut HashSet::new(),
+                    &mut ignored,
+                )
+                .unwrap();
+                if round % 2 == 0 {
+                    kept.push(module);
+                }
+                let again = Program::new(defaults(side).unwrap(), side).unwrap().counted;
+                assert_eq!(first, again, "{side} rules, round {round}: a compile counted {again} bytes, first {first}");
+            }
+        }
+    }
+
     fn input(bundle: &str) -> Input {
         (Some(bundle.as_bytes().to_vec()), None, None)
     }
@@ -882,6 +1072,24 @@ mod tests {
         assert!(reader.read(with_directory.clone(), compile(&mut calls)).unwrap().is_some());
         assert!(reader.read(with_directory, compile(&mut calls)).unwrap().is_none());
         assert_eq!(calls, 1);
+    }
+
+    // A refused edit's reason reaches whoever applied it (nexus-policy apply client): the verdict the window writes is
+    // read back for that bundle's stamp alone, a taken one says so, and another bundle's verdict is no answer.
+    #[test]
+    fn a_verdict_is_read_back_for_its_own_bundle() {
+        let bad = stamp(b"{\"bad\":1}");
+        let good = stamp(b"{\"good\":1}");
+        assert_ne!(bad, good);
+        assert_eq!(bad.len(), 16);
+        let refused = verdict_text(&bad, false, "transcript_style.scanner_motion must be \"ease\" or \"linear\"").unwrap();
+        assert_eq!(
+            verdict_in(&refused, &bad),
+            Some((false, "transcript_style.scanner_motion must be \"ease\" or \"linear\"".to_owned()))
+        );
+        assert_eq!(verdict_in(&refused, &good), None);
+        assert_eq!(verdict_in(&verdict_text(&good, true, "").unwrap(), &good), Some((true, String::new())));
+        assert_eq!(verdict_in(b"not json", &good), None);
     }
 
     // The person's customization layer is read with the bundle: a change to it alone is compiled and adopted.

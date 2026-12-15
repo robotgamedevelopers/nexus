@@ -61,6 +61,8 @@ ClientLink::ClientLink(Options options) : options_(std::move(options)) {
         wakeWrite_ = fds[1];
         fcntl(wakeRead_, F_SETFL, O_NONBLOCK);
         fcntl(wakeWrite_, F_SETFL, O_NONBLOCK);
+        fcntl(wakeRead_, F_SETFD, FD_CLOEXEC);
+        fcntl(wakeWrite_, F_SETFD, FD_CLOEXEC);
     }
     thread_ = std::thread([this] { run(); });
 }
@@ -130,6 +132,7 @@ void ClientLink::run() {
     bool failedLast = false;    // the latest attempt failed: the phase says so, with why
     bool lostLogged = false;
     std::uint64_t handed = 0;   // actions moved into a session (each once: one sent again is not counted again)
+    sync::UiBundleRef bundleHanded;   // the client UI bundle last handed to uiBundleArrived, as the link read it
     int lastUnknown = 0;
     std::string why;
     const CommandRunner run = linkRunner(options_.run);
@@ -139,6 +142,7 @@ void ClientLink::run() {
     auto dial = [&](std::string* problem) -> bool {
         std::string ip = options_.ip;
         if (ip.empty() && !resolveHost(options_.bootstrap, run, &ip, problem)) {
+            if (!NEXUS_PROCESSES) *problem = "Check the server address.";
             return false;
         }
         Bootstrap b = options_.bootstrap;
@@ -146,8 +150,9 @@ void ClientLink::run() {
         b.next = session ? session->firstUnacknowledged() : 1;
         b.askRunning = !redial.mayStart();
         b.udpAddress = ip;      // the session's UDP is bound on the address this window sends to, and no other
+        if (options_.uiBundleStamp) b.uiBundle = options_.uiBundleStamp();   // the stamp of its bundle now
         Connect connect;
-        if (!bootstrap(b, run, &connect, problem)) {
+        if (!bootstrap(b, run, &connect, problem, !NEXUS_PROCESSES)) {
             // The server's own refusal of this window's Hello (its ERROR line, through nexus-server new) is the same
             // card as the window's refusal of the server's: the sentence alone, from where it starts.
             const std::string refusal = sync::refusalIn(*problem);
@@ -190,7 +195,7 @@ void ClientLink::run() {
             made = std::make_unique<ClientSession>(connect.key, ip, connect.port, b.next, connect.format);
         } catch (const std::exception& e) {
             connect.key.assign(connect.key.size(), '\0');
-            *problem = e.what();
+            *problem = NEXUS_PROCESSES ? e.what() : "Could not open the server link.";
             return false;
         }
         connect.key.assign(connect.key.size(), '\0');
@@ -205,6 +210,7 @@ void ClientLink::run() {
                 static_cast<unsigned long long>(b.next));
         }
         s.loopback = ip == "127.0.0.1" || ip == "::1";
+        s.serverCapabilities = connect.hello.capabilities;
         session = std::move(made);   // the old one goes: its server ended it, or ends it for this one
         return true;
     };
@@ -308,6 +314,13 @@ void ClientLink::run() {
                 s.sent != lastHanded || s.reconnects != lastReconnects || s.phase != lastPhase) {
             if (live) {
                 s.sessions = session->state();
+                // The server's client UI bundle, to the window's taker now, on this thread: never from a frame, which a
+                // hidden overlay does not draw (models/UiBundle.tla Settles; window_functional_client_bundle_hidden).
+                if (const sync::UiBundleRef& bundle = s.sessions.uiBundle();
+                        bundle && options_.uiBundleArrived && bundle != bundleHanded) {
+                    bundleHanded = bundle;
+                    options_.uiBundleArrived(bundle);
+                }
                 // What a later server's state held that this window skipped (sync/sessions.h): logged when it changes,
                 // so a window that shows a notice for an unknown entry kind says why.
                 if (s.sessions.unknown() != lastUnknown) {

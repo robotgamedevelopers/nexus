@@ -95,6 +95,7 @@ class Goals(unittest.IsolatedAsyncioTestCase):
         # An additional autonomous goal turn after the first send uses Nexus's regular wake/turn handoff.
         self.pipe.event("turn/started", dict(threadId="parent", turn=dict(id="native-next")))
         wake = await backends.codex_idle(self.rpc, self.turn)
+        self.assertEqual(wake, "Codex started a turn to continue its goal.")
         self.turn.renew(wake, 2, True)
         self.pipe.event("thread/goal/updated", dict(threadId="parent", goal={
             "threadId": "parent", "objective": "Local wire fixture", "status": "complete"}))
@@ -190,6 +191,21 @@ class Goals(unittest.IsolatedAsyncioTestCase):
                 await self.run_handshake(rpc, turn)
                 self.assertEqual([m["method"] for m in pipe.sent if m["method"].startswith("turn/")], [method])
                 self.assertEqual(pipe.sent[-1]["params"], {**params, "input": [backends.text(turn.prompt)]})
+
+    async def test_adopted_turn_keeps_text_buffered_before_the_correction_in_order(self):
+        self.turn.renew("Use high effort.", 2, False)
+        self.rpc.events.append(NATIVE_START)
+        def message(text):
+            return ("item/completed", dict(threadId="parent", turnId="native-turn",
+                                           item=dict(type="agentMessage", text=text)))
+        self.rpc.events.append(message("Earlier answer"))
+        self.pipe.result(1, {"turnId": "native-turn"})
+        self.pipe.event(*message("Current answer"))
+        self.pipe.complete_turn("native-turn")
+        await backends.codex_prompt(self.rpc, self.turn)
+        texts = [e for e in self.events if e["kind"] == "text"]
+        self.assertEqual([e["delta"] for e in texts], ["Earlier answer", "Current answer"])
+        self.assertFalse(any("beforePrompt" in e for e in texts))
 
     async def test_model_and_effort_selection_waits_for_next_nexus_started_turn(self):
         self.turn.codex_goal.updated(ACTIVE_SNAPSHOT["goal"])

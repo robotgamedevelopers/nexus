@@ -303,11 +303,11 @@ jobs:
                       -DCMAKE_OBJCXX_COMPILER_LAUNCHER=ccache)
           fi
           cmake -S . -DNEXUS_V1_LEGACY=ON -B build -DCMAKE_BUILD_TYPE=Release -DNEXUS_LINK=OFF -DNEXUS_TLC_UNCAPPED=ON "${launcher[@]}"
-      - name: Build the label, account-picker and window-login trace programs
-        run: cmake --build build --parallel "$JOBS" --target label_walk account_picker_trace window_login_walk
-      - name: Check tab-label, account-picker and window-login traces
+      - name: Build the window trace programs
+        run: cmake --build build --parallel "$JOBS" --target label_walk account_picker_trace window_login_walk nexus_live_policy_tests
+      - name: Check tab-label, account-picker, window-login and live UI bundle traces
         run: |
-          for family in label_trace window_account_picker_trace window_login_trace; do
+          for family in label_trace window_account_picker_trace window_login_trace ui_bundle_live_trace; do
             bash .github/ctest.sh --test-dir build -L '^model$' -R "^tlc_${family}" -j "$TEST_JOBS" --output-on-failure || exit 1
           done
 
@@ -1135,6 +1135,10 @@ jobs:
     if: (!inputs.only || contains(format(' {0} ', inputs.only), ' macos-release '))
     runs-on: [self-hosted, nexus-nightly, macOS, ARM64, xcode]
     timeout-minutes: 7200
+    # The tests that reach the window server (a window, the keyboard focus, a sound: tests/window/display_guard.h) run
+    # here only: the nightly's Mac is a bench no person works at. No pull-request job sets this; its Macs are the Studio's.
+    env:
+      NEXUS_TEST_DISPLAY: "1"
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -1183,6 +1187,10 @@ jobs:
     if: (!inputs.only || contains(format(' {0} ', inputs.only), ' macos-debug '))
     runs-on: [self-hosted, nexus-nightly, macOS, ARM64, xcode]
     timeout-minutes: 7200
+    # The tests that reach the window server (a window, the keyboard focus, a sound: tests/window/display_guard.h) run
+    # here only: the nightly's Mac is a bench no person works at. No pull-request job sets this; its Macs are the Studio's.
+    env:
+      NEXUS_TEST_DISPLAY: "1"
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:

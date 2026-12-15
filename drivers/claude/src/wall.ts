@@ -40,8 +40,10 @@ import type {
 import { accountsDir, type Account } from './account.js';
 import { claudeTmpOf } from './env.js';
 import { decide, type Resolve } from './egress.js';
+import { laterWorkRefusal } from './later-work.js';
 import { rootToolRefusal } from './roots.js';
 import { kSandboxBinVariable } from './tools.js';
+import { kWallFloor } from './wall-floor.js';
 
 /**
  * Where people keep their files, by platform: the folders a limited AI's shell may not read (with HOME, wherever
@@ -277,6 +279,46 @@ export function novaReserveDir(lstat: (p: string) => { isDirectory(): boolean; i
     } catch {
         return undefined;
     }
+}
+
+/**
+ * Why an AI's configured directory (ais.json writable_dirs or readable_dirs, --write-dir or --read-dir) is not granted,
+ * or undefined: the launcher checked its name (policy/ai_identity.py directory_refusal), and the driver checks again on
+ * the same rules before it grants one. Its own real path (realpath(3), which on macOS gives each component's case on
+ * disk), so no link in it makes the wall grant the link's target; off the floor (kWallFloor, policy/wall_floor.txt);
+ * strictly inside no directory an AI writes (NEXUS_AI_WRITERS, the list the server and the launcher hand on), whose
+ * writer could put a link in its place. On macOS, whose file systems ignore case by default, compared in one case.
+ */
+export function configuredDirRefusal(dir: string, home: string, env: Readonly<Record<string, string | undefined>>,
+    realpath: (p: string) => string = realpathSync.native, platform: string = process.platform): string | undefined {
+    const fold = (p: string): string => (platform === 'darwin' ? p.toLowerCase() : p);
+    const under = (p: string, r: string): boolean => fold(p) === fold(r) || r === '/' || fold(p).startsWith(`${fold(r)}/`);
+    const named = dir.replace(/\/+$/, '') || '/';
+    let real: string;
+    try {
+        real = realpath(named);
+    } catch {
+        return 'is not an existing directory';
+    }
+    if (real !== named) {
+        return `is not its own real path (it is ${real}): name the directory itself, with no link in it, in ais.json`;
+    }
+    const homes = new Set([home.replace(/\/+$/, '')]);
+    try { homes.add(realpath(home)); } catch { /* not there: as given */ }
+    for (const h of homes) {
+        if (under(h, real)) return 'is the home directory or holds it';
+        for (const store of kWallFloor) {
+            if (under(real, `${h}/${store}`) || under(`${h}/${store}`, real)) {
+                return `is, holds or is inside ~/${store}, which no AI's wall reaches`;
+            }
+        }
+    }
+    for (const w of (env['NEXUS_AI_WRITERS'] ?? '').split(':').filter((p) => isAbsolute(p) && p !== '/')) {
+        if (fold(w) !== fold(real) && under(real, w)) {
+            return `is inside ${w}, a directory an AI writes, which could put a link in its place`;
+        }
+    }
+    return undefined;
 }
 
 /** The descriptor Claude reads the token from. */
@@ -861,8 +903,7 @@ export function toolRefusal(tool: string, input: Record<string, unknown>, wall: 
         if (limit !== undefined) {
             const places = kWriters.test(tool) ? limit.roots : [...limit.roots, ...limit.reads];
             if (!reals.every((r) => places.some((p) => within(r, p)))) {
-                return `nexus limits this AI to its directory, ${limit.roots[0] ?? cwd}: ${raw} is outside it `
-                    + '(docs/accounts.md, "limit")';
+                return limitedRefusal(raw, kWriters.test(tool), limit, cwd);
             }
         }
         const id = fs.identity(reals[0] ?? raw);
@@ -888,6 +929,30 @@ export function toolRefusal(tool: string, input: Record<string, unknown>, wall: 
 }
 
 /**
+ * The end of every capability refusal nexus gives an AI: who grants it, how, and how to ask (`how` the change that
+ * grants it, `what` what the AI names when it asks). The words are defined once, in tests/policy/refusal_cases.json
+ * (site way-out), and said the same by tools/capabilities (WayOut), src/accounts/way_out.h and credentials.star.
+ */
+export function wayOut(how: string, what: string): string {
+    return `the person, or the AI marked admin in ais.json, grants it by ${how}; ask for it with nexus_bus_send to the `
+        + `admin AI, or ask the person in your tab, naming ${what} and what you need it for`;
+}
+
+/**
+ * A limited AI's file tool refused a path outside its directory: never a dead end (cold reader's audit, 2026-12-05),
+ * it says where the tool does reach (`write`: the places it writes, else the places it reads), that the shell also
+ * writes the AI's own temporary directory, and who grants another directory and how to ask.
+ */
+export function limitedRefusal(raw: string, write: boolean, limit: Pick<Limit, 'roots' | 'reads'>, cwd: string): string {
+    const places = [...new Set(write ? limit.roots : [...limit.roots, ...limit.reads])];
+    return `nexus limits this AI to its directory, ${limit.roots[0] ?? cwd}: ${raw} is outside it (docs/accounts.md, `
+        + `"limit"). Its file tools ${write ? 'write' : 'read'} ${places.join(', ') || cwd} only; its shell also writes `
+        + 'its own temporary directory, $TMPDIR (never /tmp). For another directory, '
+        + wayOut('adding it to this AI\'s startup.writable_dirs (to write) or startup.readable_dirs (to read only) in '
+            + 'nova-config, which its next start takes', 'the directory');
+}
+
+/**
  * The root rule's hook alone (roots.ts), for an AI that runs with no sandbox (ais.json's admin mark, --no-sandbox): it
  * has no wall, and the rule still refuses a command that acts on a root before it runs. `aiDir` is the AI's directory.
  */
@@ -903,7 +968,8 @@ export function rootHooks(aiDir: string, home: string, realpath: (p: string) => 
                     ? input.tool_input as Record<string, unknown> : {};
                 let why: string | undefined;
                 try {
-                    why = rootToolRefusal(input.tool_name, toolInput, input.cwd === '' ? aiDir : input.cwd, aiDir, home, realpath);
+                    why = laterWorkRefusal(input.tool_name, toolInput)
+                        ?? rootToolRefusal(input.tool_name, toolInput, input.cwd === '' ? aiDir : input.cwd, aiDir, home, realpath);
                 } catch (e) {
                     why = `nexus could not check this call (${e instanceof Error ? e.message : String(e)}), so it is refused`;
                 }
@@ -933,7 +999,8 @@ export function wallHooks(wall: Wall, cwd: string, home: string, fs: WallFs = re
                 let why: string | undefined;
                 try {
                     const at = input.cwd === '' ? cwd : input.cwd;
-                    why = rootToolRefusal(input.tool_name, toolInput, at, cwd, home, (p) => fs.realpath(p))
+                    why = laterWorkRefusal(input.tool_name, toolInput)
+                        ?? rootToolRefusal(input.tool_name, toolInput, at, cwd, home, (p) => fs.realpath(p))
                         ?? toolRefusal(input.tool_name, toolInput, wall, at, home, fs, limit);
                 } catch (e) {
                     // A call the hook cannot judge is refused, never let through.
@@ -989,6 +1056,21 @@ export function widenToWall(limit: Limit, wide: { read: readonly string[]; write
     }
 }
 
+/**
+ * The push guard's directory the launcher gave this driver (nexus_policy push_guard: core.hooksPath, the last one named
+ * among the GIT_CONFIG pairs, in `<guard>/git-hooks`): `<guard>`, or undefined. The RPC drivers' pushGuard
+ * (git_grant.push_guard) answers the same for the same environment.
+ */
+export function pushGuardOf(env: Readonly<Record<string, string | undefined>>): string | undefined {
+    const count = Number(env['GIT_CONFIG_COUNT'] ?? 0);
+    let hooks: string | undefined;
+    for (let i = 0; Number.isSafeInteger(count) && i < count; i++) {
+        const value = env[`GIT_CONFIG_VALUE_${String(i)}`];
+        if (env[`GIT_CONFIG_KEY_${String(i)}`] === 'core.hooksPath' && value !== undefined && isAbsolute(value)) hooks = value;
+    }
+    return hooks === undefined ? undefined : dirname(hooks);
+}
+
 /** The options of query() that build the wall (the rest are the driver's own: main.ts). */
 export type WallOptions = Required<Pick<Options, 'spawnClaudeCodeProcess' | 'sandbox' | 'settings' | 'hooks'>>;
 
@@ -1011,7 +1093,7 @@ export function hasWildcard(path: string): boolean {
  */
 export function wallOptions(account: Account, home: string, cwd: string, stderr: (data: string) => void,
     egressPort: number, env: Readonly<Record<string, string | undefined>>,
-    layers: { hook: boolean } = { hook: true }, limited = false, keepsOut: readonly string[] = [], writeDirs: readonly string[] = [],
+    layers: { hook: boolean; projectSettings?: boolean } = { hook: true }, limited = false, keepsOut: readonly string[] = [], writeDirs: readonly string[] = [],
     readDirs: readonly string[] = [], memoryDir?: string, claudePath?: string): WallOptions {
     // Claude's sandbox reads its paths as patterns: a wildcard character in one would grant or deny other places than it
     // names, so a home, directory or keep-out holding one refuses the start, as a configured directory does.
@@ -1021,6 +1103,8 @@ export function wallOptions(account: Account, home: string, cwd: string, stderr:
     [home, cwd, ...keepsOut, ...(memoryDir === undefined ? [] : [memoryDir])].forEach(refuseWildcard);
     const programs = programsOf(home, process.execPath, kDriverDir, env, claudePath);
     const wall = wallOf(home, cwd, account.configDir, realpathSync, programs, env);
+    // Protect the parent as well as its files, including when it did not exist at the startup check.
+    if (layers.projectSettings) wall.config.push(...bothForms(cwd).map(dir => dir + '/.claude'));
     const writable = [...new Set([home, cwd, tmpdir(), '/tmp', '/private/tmp', '/var/folders',
         ...(memoryDir === undefined ? [] : [memoryDir])])];
     // An AI that is not limited is held to the process wall the server names (processWallDirs, docs/policy.md "The
@@ -1081,6 +1165,15 @@ export function wallOptions(account: Account, home: string, cwd: string, stderr:
         // snapshot, CLAUDE_CONFIG_DIR); a limited AI reads only the parts its shell uses (limitOf).
         limit.allowRead.push(...bothForms(account.configDir));
     }
+    // A configured directory is granted only as its own real path: the server checked its name, and a link put in its
+    // place since (by whoever writes its parent) would make the wall grant the link's target (~/.ssh, the person's
+    // own files, another AI's directory). Refused, never resolved to what it names.
+    for (const dir of [...writeDirs, ...readDirs]) {
+        const refused = configuredDirRefusal(dir, home, env);
+        if (refused !== undefined) {
+            throw new Error(`Configured directory ${dir} ${refused}`);
+        }
+    }
     const directories = [...new Set(writeDirs.map(dir => realpathSync(dir)))];
     // An AI not limited keeps its file tools' reach into its own Claude state (its memory under projects/), as before
     // reads were an allow-list: a working directory for Claude's permissions only, not the sandbox's writes; the deny
@@ -1091,6 +1184,15 @@ export function wallOptions(account: Account, home: string, cwd: string, stderr:
             limit.allowRead.push(m);
             limit.allowWrite.push(m);
             limit.roots.push(m);
+        }
+    }
+    // The push guard's hooks and what they run are read in the wall, as the RPC drivers' walls read them: a hook the
+    // shell cannot read is a push that fails, never one that is checked (docs/security.md, "The push guard").
+    const guard = limit ? pushGuardOf(env) : undefined;
+    if (limit && guard !== undefined) {
+        for (const g of bothForms(guard)) {
+            limit.allowRead.push(g);
+            limit.reads.push(g);
         }
     }
     // Claude's own limit on its file tools takes the memory as one of its working directories.

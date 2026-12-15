@@ -22,7 +22,7 @@
 # Warnings are errors: CMakeLists.txt sets the flags, so these jobs use the plain build commands.
 #
 # Build directories. Each runner keeps its own build directory per configuration beside its checkout, never inside it
-# (.github/actions/fleet-build, windows-build): nothing is downloaded or restored, and a build compiles only what changed
+# ($RUNNER_WORKSPACE/v1-build, apart from the branch v2's: .github/actions/fleet-build, windows-build): nothing is downloaded or restored, and a build compiles only what changed
 # since the last job on that runner; ccache is shared by the runners of a machine, so a runner whose directory is new
 # compiles little. A cold directory (a new runner, a Prax pin change) is warmed by .github/workflows/cache-warm.yml,
 # with no per-commit limit. Each configuration's build and its tests run in one job, on the runner that holds the
@@ -46,11 +46,14 @@ env:
   # Why: one job built the pull request's changes (66 to 94 s of cache misses on the Studio, PRs #775 and #781) and then
   # ran these tests, 41 to 46 s alone at the longest, and went past its 2 minutes with the host busy; the re-run passed
   # because its build directory already held the objects. Neither job takes the other's build time any more.
-  NEXUS_MAC_LINK: '^(link_e2e_|setup_functional_|supervision_functional_|claude_auth_|bus_listener_functional$)'
+  NEXUS_MAC_LINK: '^(link_e2e_|setup_functional_|supervision_functional_|claude_auth_|bus_listener_functional$|merge_functional_)'
 
-# A pull request's run is superseded by a newer push to it (one group per workflow and pull request number). A run on
-# main never is: each commit to main has a group of its own (a group holds one pending run, and a newer one cancels it,
-# cancel-in-progress or not), so every merge gets a finished result.
+# A pull request's run is superseded by a newer push to it: one group per workflow and pull request number, and the
+# newer run cancels the older one, queued or running. A run on main never is: each commit to main has a group of its
+# own (a group holds one pending run, and a newer one cancels it, cancel-in-progress or not), so every merge gets a
+# finished result. The cancelled run ends at once only since its verdict jobs skip in a cancelled run (ci-everywhere,
+# below); the newer run waits for it to end. The reusable workflows it calls (tailscale.yml) set no concurrency of their
+# own: there github.workflow is the caller's, so a group there would be this one, and the call would wait on itself.
 concurrency:
   group: >-
     ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number)
@@ -205,6 +208,13 @@ jobs:
           (cd tools/config && GOTOOLCHAIN=local "$go" vet ./... && GOTOOLCHAIN=local "$go" test -count=1 ./...)
           python3 -m venv "$runtime/venv"
           "$runtime/venv/bin/python" -I -m pip --disable-pip-version-check install ./policy
+          # Every module of the installed package imports from the install alone, outside the checkout (v1.0.72: a module
+          # the runtime lacked stopped every new driver; tests/build/deploy_policy_runtime_check.cmake checks the deploy's copy).
+          (cd "$runtime" && venv/bin/python -I -c 'import importlib, os, sys, sysconfig, tomllib
+          site = sysconfig.get_paths()["purelib"]
+          for m in tomllib.load(open(sys.argv[1], "rb"))["tool"]["setuptools"]["py-modules"]:
+              f = importlib.import_module(m).__file__
+              assert os.path.dirname(f) == site, f"{m} imported from {f}, not the installed package"' "$GITHUB_WORKSPACE/policy/pyproject.toml")
           "$runtime/venv/bin/python" .github/python-tests.py --tier pr --start policy
 
   # The rpc drivers' Python tests (the driver launcher among them). The project tools' MCP tests run the roadmap, Cairn
@@ -224,14 +234,15 @@ jobs:
           runtime=$(mktemp -d "$RUNNER_TEMP/nexus-rpc.XXXXXX")
           trap 'rm -rf "$runtime"' EXIT
           go=$(command -v go || echo "$HOME/sdk/bin/go")
-          for helper in roadmap cairn reserve; do
+          # The sandbox too: Grok's and Antigravity's wall on Linux, whose dial the driver's end is tested against.
+          for helper in roadmap cairn reserve sandbox; do
             (cd "tools/$helper" && CGO_ENABLED=0 GOTOOLCHAIN=local "$go" build -trimpath -buildvcs=false -o "$runtime/nexus-$helper" .) &
           done
           python3 -m venv "$runtime/venv"
           "$runtime/venv/bin/python" -I -m pip --disable-pip-version-check install ./policy ./drivers/rpc
           for build in $(jobs -p); do wait "$build"; done
           export NEXUS_TEST_ROADMAP="$runtime/nexus-roadmap" NEXUS_TEST_CAIRN="$runtime/nexus-cairn"
-          export NEXUS_TEST_RESERVE="$runtime/nexus-reserve"
+          export NEXUS_TEST_RESERVE="$runtime/nexus-reserve" NEXUS_TEST_SANDBOX="$runtime/nexus-sandbox"
           # A fleet runner closes /tmp and /var/tmp to its jobs (they write only their own directory) and gives them a
           # short TMPDIR. The drivers' sockets then go to a short directory of the job's own beside its TMPDIR, never in
           # it (git_grant.socket_root): every sandbox writes TMPDIR.
@@ -435,7 +446,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          plain="$RUNNER_WORKSPACE/fleet-build/linux-plain"
+          plain="$NEXUS_BUILD_ROOT/linux-plain"
           rm -rf "$plain"
           # Its own output and status go to files (the step's pipes are closed to it, or the step would wait on it), and
           # the status file is written whole once the configure ends. Prax's download cache is safe to share: each file
@@ -469,7 +480,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          plain="$RUNNER_WORKSPACE/fleet-build/linux-plain"
+          plain="$NEXUS_BUILD_ROOT/linux-plain"
           # Started before the build (above): its result, waited for.
           until [ -f "$RUNNER_TEMP/configure-plain.rc" ]; do
             if ! kill -0 "$(cat "$RUNNER_TEMP/configure-plain.pid")" 2>/dev/null && [ ! -f "$RUNNER_TEMP/configure-plain.rc" ]; then
@@ -552,6 +563,9 @@ jobs:
           targets: tier_pr_build_window
           # Whole-program optimisation is for shipping (CMakeLists.txt NEXUS_LTO); off for a pull request.
           lto: "OFF"
+          # All of vision's 64 cores, whatever its load from other repositories' runners there: a 2-minute job
+          # (nexus-build's load-limit says why; the linux job's too).
+          load-limit: "false"
       # The tier_pr tests under tests/window but those that run the nexus program (linux-window-program's), by name,
       # through the ctest wrapper (which fails a skipped test and a selection of none).
       - name: The window's tier_pr tests
@@ -612,6 +626,9 @@ jobs:
           targets: tier_pr_build_window_program
           # Whole-program optimisation is for shipping (CMakeLists.txt NEXUS_LTO); off for a pull request.
           lto: "OFF"
+          # All of vision's 64 cores, whatever its load from other repositories' runners there: a 2-minute job
+          # (nexus-build's load-limit says why; the linux job's too).
+          load-limit: "false"
       # The tier_pr tests under tests/window that run the nexus program, by name, through the ctest wrapper; the
       # screenshot from a state must be among them, or the window's drawing went untested.
       - name: The window's tier_pr tests that start the nexus program
@@ -663,6 +680,8 @@ jobs:
           # As the pull requests build it: no whole-program optimisation (CMakeLists.txt NEXUS_LTO).
           lto: "OFF"
           targets: tier_pr_build
+          # All of the machine's cores, whatever its load: a 2-minute job (nexus-build's load-limit says why).
+          load-limit: "false"
       - name: The tier_pr tests, through qemu
         run: bash .github/ctest.sh --test-dir "$NEXUS_BUILD" -L '^tier_pr$' -j "$TEST_JOBS" --output-on-failure
 
@@ -671,9 +690,12 @@ jobs:
   # always what the pin makes of the schema files, and schema/tables.baseline has refused any edit that changes what
   # stored data means. Go comes from the runner's machine (the fleet's sdk/bin); the compiler is built once per pin and
   # runner, and kept outside the workspace under ~/.cache/nexus-ci/<runner>/schema.
-  # The roadmap (docs/roadmap.sexp) parses and docs/ROADMAP.md's tables are what it renders: the repository's own
-  # roadmap tool (tools/roadmap, nexus-roadmap: nova-roadmap's verbs), built here with the fleet's Go. First a copy of
-  # the roadmap with its last parenthesis cut, which the check must refuse.
+  # The roadmap (docs/roadmap.sexp) parses and renders into docs/ROADMAP.md's marker pairs: the repository's own roadmap
+  # tool (tools/roadmap, nexus-roadmap: nova-roadmap's verbs), built here with the fleet's Go. The page is committed with
+  # its marker pairs empty (.github/roadmap-page-empty.sh), so a pull request that edits the roadmap never changes the
+  # page and parallel roadmap edits do not force each other to rebase and re-render; roadmap-publish (below) renders the
+  # tables from each push to main onto the branch roadmap. Each guard is first shown to refuse a planted failure: a
+  # roadmap with its last parenthesis cut, and a page with a table committed.
   roadmap:
     runs-on: [self-hosted, nexus-pr, Linux, X64]
     timeout-minutes: 2
@@ -687,7 +709,7 @@ jobs:
           set -euo pipefail
           go=$(command -v go || echo "$HOME/sdk/bin/go")
           (cd tools/roadmap && CGO_ENABLED=0 GOTOOLCHAIN=local "$go" build -trimpath -buildvcs=false -o "$RUNNER_TEMP/nexus-roadmap" .)
-      - name: The check refuses a roadmap that does not parse, as planted
+      - name: The render refuses a roadmap that does not parse, as planted
         shell: bash
         run: |
           set -uo pipefail
@@ -698,16 +720,93 @@ jobs:
             exit 1
           fi
           set +e
-          "$RUNNER_TEMP/nexus-roadmap" check --file "$planted" --out docs/ROADMAP.md
+          "$RUNNER_TEMP/nexus-roadmap" render --dry-run --file "$planted" --out docs/ROADMAP.md
           rc=$?
-          # 2 is refused: the data does not parse (1 would be drift, 0 up to date).
+          # 2 is refused: the data does not parse.
           if [ "$rc" != 2 ]; then
-            echo "::error::the roadmap check exited $rc on a roadmap with its last parenthesis cut, not 2 (refused)"
+            echo "::error::the roadmap render exited $rc on a roadmap with its last parenthesis cut, not 2 (refused)"
             exit 1
           fi
-          echo "the check refused the planted roadmap (exit 2), as it should"
-      - name: The roadmap parses and ROADMAP.md matches it
+          echo "the render refused the planted roadmap (exit 2), as it should"
+      - name: The roadmap parses and renders into ROADMAP.md's markers
+        run: '"$RUNNER_TEMP/nexus-roadmap" render --dry-run --file docs/roadmap.sexp --out docs/ROADMAP.md'
+      # On v2 the page is committed with its tables rendered (v2's policy; the sync of main 1.0.73, SYNC-NOTES.md): the
+      # tables are what the data renders, with no drift. main's empty-page guard (.github/roadmap-page-empty.sh) and
+      # roadmap-publish stay for main.
+      - name: ROADMAP.md's tables are up to date with the roadmap
         run: '"$RUNNER_TEMP/nexus-roadmap" check --file docs/roadmap.sexp --out docs/ROADMAP.md'
+
+  # On a push to main, the page with its tables rendered is committed on top of that main commit and force-pushed to the
+  # branch roadmap, where it is read (docs/ROADMAP.md links it); relative links work there because the branch holds the
+  # whole tree. Nothing runs on that branch: ci.yml runs on pushes to main only, and a push made with the job's token
+  # starts no workflow. When main has moved on by the time it pushes, it leaves the branch to the newer commit's run.
+  roadmap-publish:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: roadmap
+    runs-on: [self-hosted, nexus-pr, Linux, X64]
+    timeout-minutes: 2
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Build the roadmap tool
+        shell: bash
+        run: |
+          set -euo pipefail
+          go=$(command -v go || echo "$HOME/sdk/bin/go")
+          (cd tools/roadmap && CGO_ENABLED=0 GOTOOLCHAIN=local "$go" build -trimpath -buildvcs=false -o "$RUNNER_TEMP/nexus-roadmap" .)
+      - name: Render the tables and publish the page on the branch roadmap
+        shell: bash
+        run: |
+          set -euo pipefail
+          "$RUNNER_TEMP/nexus-roadmap" render --file docs/roadmap.sexp --out docs/ROADMAP.md
+          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+            commit -q -m "roadmap: docs/ROADMAP.md rendered from main at $GITHUB_SHA" -- docs/ROADMAP.md
+          git fetch -q origin main
+          head=$(git rev-parse FETCH_HEAD)
+          if [ "$head" != "$GITHUB_SHA" ]; then
+            echo "::notice::main is at $head now, past $GITHUB_SHA: that commit's run publishes the roadmap"
+            exit 0
+          fi
+          git push -q --force origin HEAD:refs/heads/roadmap
+          echo "published the roadmap rendered from $GITHUB_SHA on the branch roadmap"
+
+  # The fleet plays nexus packages (tools/toolkit/assets/fleet, and drivers/fleet when staged) are the pinned nova-tools
+  # commit's, byte for byte (tools/fleet/stage.py REV): a copy edited apart from its pin, or a pin moved without its
+  # copies, is red here. First a copy with one byte changed, which the check must refuse.
+  fleet-pin:
+    runs-on: [self-hosted, nexus-pr, Linux, X64]
+    timeout-minutes: 2
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Reject changed fleet staging tools before execution
+        run: python3 -IB tests/driver/test_fleet_stage.py
+      - name: The pinned nova-tools commit
+        shell: bash
+        run: |
+          set -euo pipefail
+          rev=$(sed -n 's/^REV = "\([0-9a-f]\{40\}\)"$/\1/p' tools/fleet/stage.py)
+          git init -q "$RUNNER_TEMP/nova-tools"
+          git -C "$RUNNER_TEMP/nova-tools" fetch -q --depth 1 https://github.com/mas-bandwidth/nova-tools.git "$rev"
+      - name: The check refuses a planted difference
+        shell: bash
+        run: |
+          set -uo pipefail
+          f=tools/toolkit/assets/fleet/github-runners.yml
+          cp "$f" "$RUNNER_TEMP/fleet-pin-saved.yml" || exit 1
+          printf '\n' >> "$f"
+          rc=0
+          python3 -I tools/fleet/check_pin.py --source "$RUNNER_TEMP/nova-tools" || rc=$?
+          cp "$RUNNER_TEMP/fleet-pin-saved.yml" "$f" || exit 1
+          if [ "$rc" != 1 ]; then
+            echo "::error::check_pin exited $rc on a planted difference, not 1"
+            exit 1
+          fi
+          echo "the check refused the planted copy (exit 1), as it should"
+      - name: The packaged fleet plays are the pinned commit's
+        run: python3 -I tools/fleet/check_pin.py --source "$RUNNER_TEMP/nova-tools"
 
   schema-generated:
     runs-on: [self-hosted, nexus-pr, Linux, X64]
@@ -748,3 +847,74 @@ jobs:
       # macOS's x86_64 slice under Rosetta runs in the nightly: built and run beside arm64 it took the job past 2 minutes.
       rosetta: false
       status: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+
+  # The verdict on every leg of this run (.github/everywhere.py, its cases in .github/everywhere_test.py). A timeout
+  # is never a failure: this check is red only when a leg finished on its own and was red (or NEEDS is unreadable). A
+  # leg that did not finish (timed out, did not run, cancelled, did not finish, missing) is named by its true cause in
+  # the title, the warnings, the step summary and the per-leg table, and leaves the check not verified: its title
+  # carries the marker " (not verified: 1 timed out at 2m, 2 did not run)", to be run again, never read as red and
+  # never as passed; merge tools refuse it. A leg may be excused only by naming it in OPTIONAL here; none is.
+  # roadmap-publish is a publication, not a check, and is left out.
+  # Both run after a red or timed-out leg (if: !cancelled()), never in a cancelled run: there they skip, so the run ends
+  # as soon as its legs are cancelled and frees its concurrency group for the newer push. With if: always() they were
+  # queued after the cancel, waited for a Linux runner behind every other queued job, and held the group meanwhile, so
+  # the newer run sat pending behind a run that would never test anything. A cancelled run's legs are cancelled check
+  # runs on its head, which the merge tools read as not passed (app/edges forge, nova-sprint's landing); the repository
+  # has no required check, so a skipped ci-everywhere is never read as passed by GitHub.
+  # Two jobs, since a job's title is fixed before it runs: the -legs job judges the legs and gives the marker; the
+  # check merge tools read takes its title from it, and is not verified when the -legs job gave no verdict.
+  ci-everywhere-legs:
+    name: ci-everywhere-legs
+    needs: [runners, macos, macos-link, server-policy, server-policy-rpc, python-macos, go-functional, go-functional-macos,
+            claude-driver, tool-schemas, linux, linux-window, linux-window-program, android, roadmap, fleet-pin,
+            schema-generated, tailscale]
+    if: ${{ !cancelled() }}
+    runs-on: [self-hosted, nexus-pr, Linux, X64]
+    timeout-minutes: 2
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      state: ${{ steps.verdict.outputs.state }}
+      marker: ${{ steps.verdict.outputs.marker }}
+      verdict: ${{ steps.verdict.outputs.verdict }}
+      summary: ${{ steps.verdict.outputs.summary }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github
+      - name: Every leg, by name
+        id: verdict
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 -I .github/everywhere.py ci-everywhere 2m roadmap-publish
+
+  ci-everywhere:
+    # Its title: the marker, or " (not verified: the verdict did not run)" when the -legs job gave no state.
+    name: >-
+      ci-everywhere${{ needs.ci-everywhere-legs.outputs.marker != '' && format(' ({0})', needs.ci-everywhere-legs.outputs.marker)
+      || ((needs.ci-everywhere-legs.outputs.state != 'passed' && needs.ci-everywhere-legs.outputs.state != 'red')
+      && ' (not verified: the verdict did not run)' || '') }}
+    needs: [ci-everywhere-legs]
+    if: ${{ !cancelled() }}
+    runs-on: [self-hosted, nexus-pr, Linux, X64]
+    timeout-minutes: 2
+    permissions: {}
+    steps:
+      - name: The verdict
+        env:
+          RESULT: ${{ needs.ci-everywhere-legs.result }}
+          STATE: ${{ needs.ci-everywhere-legs.outputs.state }}
+          MARKER: ${{ needs.ci-everywhere-legs.outputs.marker }}
+          VERDICT: ${{ needs.ci-everywhere-legs.outputs.verdict }}
+          SUMMARY: ${{ needs.ci-everywhere-legs.outputs.summary }}
+        run: |
+          if [ -n "$SUMMARY" ]; then printf '%s\n' "$SUMMARY" >> "$GITHUB_STEP_SUMMARY"; fi
+          echo "${VERDICT:-ci-everywhere: not verified: ci-everywhere-legs ended $RESULT with no verdict, to be run again}"
+          if [ "$STATE" = red ]; then echo "::error title=ci-everywhere::$VERDICT"; exit 1; fi
+          if [ "$STATE" != passed ]; then
+            echo "::warning title=ci-everywhere (${MARKER:-not verified: the verdict did not run})::to be run again"
+          fi

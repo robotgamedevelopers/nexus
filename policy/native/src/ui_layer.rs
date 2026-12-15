@@ -21,14 +21,15 @@ pub const LAYER_VERSION: u64 = 1;
 pub const CLIENT_KEYS: &[&str] = &[
     "account_auto_label", "account_menu", "account_picker_keys", "account_picker_shortcuts", "account_shortcuts",
     "account_switch_keys", "centered_account_menu", "clear_draft_keys", "clock", "close_session", "command_help",
-    "copy_message_keys", "find_bar_keys", "find_keys", "help", "help_keys", "hide_mode_keys", "hide_when_apps_open",
-    "hold_on_enter", "limit_choice_keys", "lock_idle_minutes", "message_card", "model_effort_keys",
+    "copy_message_keys", "dashboards", "find_bar_keys", "find_keys", "help", "hide_mode_keys", "hide_when_apps_open",
+    "hold_on_enter", "limit_choice_keys", "lock_idle_minutes", "message_card", "modals", "model_effort_keys",
     "notification_quiet_ais",
     "output_selection_keys", "overlay_hotkey", "overlay_opacity", "phone", "prompt_commands",
     "prompt_selection_shortcuts",
-    "prompt_style", "quote_style", "reload_dashboard_keys", "reorder_tabs", "repeating_keys", "show_tabs",
-    "sign_in_on_select", "sounds",
+    "prompt_style", "quote_style", "reload_dashboard_keys", "reorder_tabs", "repeating_keys", "session_menu_passes",
+    "show_tabs", "sign_in_on_select", "sounds",
     "tab_groups", "tab_labels", "tab_navigation", "tab_navigation_wrap", "tab_reorder", "tab_style", "tab_types",
+    "terminal_undo_close_kept", "terminal_undo_close_seconds",
     "transcript_scroll_keys", "transcript_style", "ui_colors", "ui_flags", "ui_fonts", "ui_keys", "ui_palette",
     "ui_scroll", "ui_style", "ui_text", "window_keys",
 ];
@@ -37,6 +38,7 @@ pub const CLIENT_KEYS: &[&str] = &[
 /// the rule. Readable through show; a set, an unset or an undo that touches one is refused. Only the owner changes a
 /// locked rule, in AGENTS.md and the shipped defaults, never in a person's layer.
 pub const LOCKED: &[(&str, &str)] = &[
+    ("dashboards", "dashboard scripts and styles belong to the trusted client profile (docs/ui-configuration.md)"),
     ("overlay_hotkey", "the hotkey is Command-backtick (AGENTS.md, \"Launch and the overlay\")"),
     ("ui_flags.overlay_accessory", "nexus runs as an Accessory app with no Dock icon (AGENTS.md, \"Launch and the overlay\")"),
     ("ui_keys.dismiss", "Escape backs out one context and hides the overlay (AGENTS.md, \"Launch and the overlay\")"),
@@ -98,6 +100,8 @@ pub fn read_layer(bytes: Option<&[u8]>) -> Result<Value> {
     );
     let settings = layer.get("settings").cloned().unwrap_or_else(|| json!({}));
     ensure!(settings.is_object(), "ui-layer.json's settings must be an object");
+    // A hand-edited layer must not install web scripts either.
+    ensure!(settings.get("dashboards").is_none(), "dashboards is locked to the client profile");
     Ok(settings)
 }
 
@@ -368,6 +372,18 @@ mod tests {
     }
 
     #[test]
+    fn dashboard_scripts_are_profile_only() {
+        let settings = json!({});
+        for key in ["dashboards", "dashboards.X", "dashboards.X.script", "dashboards.X.style"] {
+            let edit = request("set", key, Some(json!("globalThis.label = 'test'")));
+            let why = plan(&settings, &[], &edit).unwrap_err().to_string();
+            assert!(why.contains("locked") && why.contains("client profile"), "{key}: {why}");
+        }
+        let layer = layer_text(&json!({"dashboards":{"X":{"script":"globalThis.label = 'test'"}}}));
+        assert!(read_layer(Some(layer.as_bytes())).is_err());
+    }
+
+    #[test]
     fn a_request_names_who_asked() {
         let mut r = request("set", "overlay_opacity", Some(json!(0.8)));
         r.as_object_mut().unwrap().remove("who");
@@ -415,12 +431,12 @@ mod tests {
 
     // The product's name is written "nexus" in every fixed text a person reads (owner, 2026-12-02: "Always go \"nexus\"
     // not \"Nexus\""): no string in the rules or the shipped config says "Nexus", but a path or a name a program matches
-    // on (~/NexusWorkspaces, Nexus.app, the `Nexus ui` command). Plant: "Show or hide Nexus" in window.star.
+    // on (~/NexusWorkspaces, Nexus.app). Plant: "Show or hide Nexus" in window.star.
     #[test]
     fn person_facing_text_says_nexus_lower_case() {
         let files: &[(&str, &str)] = include!(concat!(env!("OUT_DIR"), "/rules.rs"));
         let config = ("config.json", include_str!("../../rules/config.json"));
-        let allowed = ["NexusWorkspaces", "Nexus.app", "Nexus ui "];
+        let allowed = ["NexusWorkspaces", "Nexus.app"];
         for (name, text) in files.iter().copied().chain(std::iter::once(config)) {
             for (n, line) in text.lines().enumerate() {
                 let code = if name.ends_with(".star") { line.split(" #").next().unwrap() } else { line };

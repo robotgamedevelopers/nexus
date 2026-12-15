@@ -8,6 +8,12 @@ import subprocess
 import tempfile
 
 IDENTIFIER = "com.robotgamedevelopers.nexus"
+TCC_FOLDER_SERVICES = (
+    "SystemPolicyDownloadsFolder",
+    "SystemPolicyDesktopFolder",
+    "SystemPolicyDocumentsFolder",
+    "SystemPolicyRemovableVolumes",
+)
 
 
 def checked(*args):
@@ -19,19 +25,32 @@ def verify(app):
     checked("/usr/bin/codesign", "--verify", "-R", f'=identifier "{IDENTIFIER}"', app)
 
 
-def same_signer(installed, staged):
-    description = checked("/usr/bin/codesign", "-dv", "--verbose=4", installed).stderr.splitlines()
-    if "Signature=adhoc" in description:
-        return
-    result = checked("/usr/bin/codesign", "-d", "-r-", installed)
+def signer_info(app):
+    description = checked("/usr/bin/codesign", "-dv", "--verbose=4", app).stderr.splitlines()
+    is_adhoc = "Signature=adhoc" in description
+    result = checked("/usr/bin/codesign", "-d", "-r-", app)
     rules = (result.stdout + "\n" + result.stderr).splitlines()
     requirement = next((line.partition(" => ")[2] for line in rules if line.startswith("designated => ")), "")
-    if not requirement:
-        raise ValueError("could not read the installed client's signing requirement")
-    checked("/usr/bin/codesign", "--verify", "-R", "=" + requirement, staged)
+    return is_adhoc, requirement
 
 
-def install(source, destination):
+def same_signer(installed, staged, allow_resign=False):
+    inst_adhoc, inst_req = signer_info(installed)
+    staged_adhoc, staged_req = signer_info(staged)
+    if not inst_adhoc and not allow_resign:
+        if not inst_req:
+            raise ValueError("could not read the installed client's signing requirement")
+        checked("/usr/bin/codesign", "--verify", "-R", "=" + inst_req, staged)
+    return inst_adhoc, inst_req, staged_adhoc, staged_req
+
+
+def reset_folder_tcc():
+    tccutil = os.environ.get("NEXUS_TCCUTIL") or "/usr/bin/tccutil"
+    for service in TCC_FOLDER_SERVICES:
+        subprocess.run([tccutil, "reset", service, IDENTIFIER], check=False, capture_output=True, text=True)
+
+
+def install(source, destination, allow_resign=False, reset_tcc=True):
     if destination.is_symlink() or source.resolve() == destination.resolve():
         raise ValueError("choose a separate application directory as the install destination")
     if destination.suffix != ".app" or not source.is_dir():
@@ -44,7 +63,7 @@ def install(source, destination):
             staged.rename(destination)
             return
         verify(destination)
-        same_signer(destination, staged)
+        inst_adhoc, inst_req, staged_adhoc, staged_req = same_signer(destination, staged, allow_resign=allow_resign)
         # Both directory entries live on the same volume. A failed swap leaves the old client in place.
         libc = ctypes.CDLL(None, use_errno=True)
         rename = libc.renamex_np
@@ -52,15 +71,23 @@ def install(source, destination):
         if rename(os.fsencode(staged), os.fsencode(destination), 0x2):
             error = ctypes.get_errno()
             raise OSError(error, os.strerror(error))
+        # Upgrading from an ad-hoc build (cdhash-pinned) or across signers leaves stale TCC folder denies/mismatches;
+        # reset the four per-folder services best-effort (never Full Disk Access) so macOS grants persist hereafter.
+        if reset_tcc and not staged_adhoc and (inst_adhoc or inst_req != staged_req):
+            reset_folder_tcc()
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("source", type=Path)
     parser.add_argument("destination", type=Path)
+    parser.add_argument("--allow-resign", action="store_true",
+                        help="allow replacing an app signed by a different non-adhoc identity")
+    parser.add_argument("--no-tcc-reset", action="store_true",
+                        help="skip per-folder TCC reset when upgrading from ad-hoc or another signer")
     args = parser.parse_args()
     try:
-        install(args.source, args.destination)
+        install(args.source, args.destination, allow_resign=args.allow_resign, reset_tcc=not args.no_tcc_reset)
     except subprocess.CalledProcessError as exc:
         parser.exit(1, exc.stderr or str(exc))
     except (OSError, ValueError) as exc:

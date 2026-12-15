@@ -105,7 +105,11 @@ looks at:
    it can keep the limit here, and starts the harness without a model (`--version`), and, for Codex in a git
    checkout, that the AI can commit there (a lock file made and removed in `.git` from inside its own sandbox); for
    Muse, that a session starts (no prompt is sent), its refusal named in Muse's own words; and
-   its hello must list what the AI's settings need (`limit` for a limited AI). A driver too old to take `--check` leaves the AI unknown, with why.
+   its hello must list what the AI's settings need (`limit` for a limited AI). A driver too old to take `--check` leaves the AI unknown, with why. A check that runs out of time (the probe's
+   `probe_ms`, or a step past the driver's own deadline, `errno` `ETIMEDOUT`) found nothing wrong, only something
+   slow: it leaves the AI unknown, with what was slow, never not ready, so no tab goes red on a loaded machine (Studio,
+   2026-12-12: the credential broker took 26 s at a load average over 100 and every idle tab of rowan's went red; a
+   timeout is not a failure). A start that really fails still says so in its session.
 
 Each AI is then ready, or not ready with one plain sentence saying why and one action that fixes it. A not-ready AI's
 tab shows its state cursor steady red, never a notice in its transcript (a failure is the log and the red cursor, as for
@@ -326,7 +330,9 @@ going back to an account shows its state at once with no new lookup, and an acco
 minutes. An account known to be out stops being so at its reset time: the bubble goes then, and the next switch to it
 looks it up again. While a lookup runs, and whenever nothing is known, the tab is ready: nexus never shows "Out of
 credits" on a guess. The bubble is always the current account's: a late answer for an account you have left draws
-nothing. It holds nothing back either: your prompt always goes, and an answer with no error removes the bubble.
+nothing. It holds nothing back either: your prompt always goes (hiding the bubble and pulsing the blue working cursor
+from the press while it tries), and a turn answered with no error or a lookup reading available clears the bubble and
+credit hold across every conversation using that account.
 
 The automatic switch at a usage limit (Auto) asks nothing: it uses what is already known, skips accounts known to be
 out, and with all of them out leaves the conversation out of credits and says so once in the server log, with the
@@ -350,13 +356,17 @@ When Claude reports a **Fable-only** limit, the account is not out of credits: o
 while the account's week and five-hour window are not. nexus never marks the account out, pins it or moves the
 session for it, and shows no "Out of credits" bubble. By default it switches the session to Opus on the same account
 at the same effort and the unfinished work goes on there at once (Glenn, 2026-12-02: "If you are out of fable on
-Claude, please automatically switch to opus." and "(and put up a notification)"). The transcript says **"Switched to
-Opus (medium): out of Fable credits"**, and a session no window shows raises a notification, under the notification
-settings of `config.json`.
+Claude, please automatically switch to opus." and "(and put up a notification)"). The transcript shows
+**Switched to Opus. Out of Fable credits** in the same light blue bubble and bold white text as an account
+switch, even in hide mode. For a session no window shows, the notification names the AI and gives the same
+reason, subject to the notification settings of `config.json`.
 
 With `fable_fallback_auto` set false in server policy, nexus pauses the turn instead. If both alternatives are
 available, the AI tab asks **“Out of Fable. Switch to another account or drop to Opus?”** Choose the account option to
-keep the model or the model option to keep the account. Each button shows its keyboard shortcut. The choice closes the
+keep the model or the model option to keep the account. The question is the selection dialog, centred on the window:
+each choice is a row that shows its keyboard shortcut; Up and Down step the lit row, Enter or a click picks it, and the
+shortcut picks its own; Escape closes the dialog with nothing chosen, the question staying above the transcript, where
+the shortcuts still work. The choice closes the
 card and gives the prompt back at once, never waiting on the server; what is sent meanwhile is held in the window and goes
 once the server has taken the choice (or, if it refuses it, goes back to the held bubble, and the card comes back). The
 server checks the choice again and continues the unfinished work. A `/model` to another model is that choice too: the pause ends and the
@@ -536,10 +546,10 @@ session menu's in `models/SessionMenu.tla`.
 | `retire_at_idle` | each AI | no (`true`) | `true` or `false`, without quotes: whether a driver of the AI that an install adopted from an older build is retired at its next idle point, so the next prompt starts one of the new build ([builds](builds.md), "The swap"); `false` keeps it until it ends of itself, and `nexus-server stale` lists it. Written only when `false`. A build before 2026-12-01 refuses the key, so set it after the install that brings it |
 | `memory` | each AI | no (nexus's own place) | the absolute path of a directory that already exists, other than `"/"`: where the AI's memory is, the same on every account (below, "Where an AI's memory lives"); or `true` or `false`, without quotes: memory on or off for this AI ([one-home.md](one-home.md), "No memory"). Off, no memory directory is given, made or loaded; every driver is also given `--no-memory`, which turns the harness's own memory off where it has a switch (below, "Memory off"). Written only when given. A build before 2026-12-01 refuses the key |
 | `memory` | top | no (`true`) | `false`, without quotes: memory off for every AI that does not say otherwise. Written only when `false` |
-| `max_subagents` | top | no (`32`) | a whole number from 1 to 1024, without quotes: how many sub-agents every AI that does not say runs at once (below, "How many sub-agents an AI runs"). Written only when given. A build before 2026-12-05 refuses the key |
+| `max_subagents` | top | no (`1024`) | a whole number from 1 to 1024, without quotes: how many sub-agents every AI that does not say runs at once (below, "How many sub-agents an AI runs"). Written only when given. A build before 2026-12-05 refuses the key |
 | `home_root` | top | no (`~/nexus`) | the absolute directory every AI's home is in, `<home_root>/<name>` ([one-home.md](one-home.md)); never `/`, your home directory or one above it, or `~/.nexus`. Written only when given |
 | `cairns` | each AI | no (nexus's per-session store) | the absolute directory of the AI's own notes store, as `~/nexus/<name>/cairns`: `nexus_cairn` writes there, one nova-cairn session per nexus session ([one-home.md](one-home.md), "Cairns come home"). Written only when given |
-| `max_subagents` | each AI | no (the top-level `max_subagents`, else `32`) | a whole number from 1 to 1024, without quotes: how many sub-agents this AI runs at once, on every harness that has a setting for it (below, "How many sub-agents an AI runs"). Written only when given. A build before 2026-12-05 refuses the key |
+| `max_subagents` | each AI | no (the top-level `max_subagents`, else `1024`) | a whole number from 1 to 1024, without quotes: how many sub-agents this AI runs at once, on every harness that has a setting for it (below, "How many sub-agents an AI runs"). Written only when given. A build before 2026-12-05 refuses the key |
 | `old_homes` | each AI | no (none) | a list of absolute directories, each once, never `/`: where the AI lived before, given to every limited driver (`claude`, `codex`, `grok`, `antigravity`, `muse` via `takesReadDirs`, `--read-dir`), never written, until it says it has moved; none may be, hold or sit inside another AI's directories ([one-home.md](one-home.md), "Old homes"). Written only when it holds one |
 | `accounts` | each AI | no (none) | a list of account names from accounts.json, each once; the shipped account rotation policy uses this order (see [customizing policy](policy.md)) |
 | `default` | each AI | no (none) | one of the AI's `accounts`, or `null` for none |
@@ -553,6 +563,13 @@ the file is a remove of the old name and an add of the new: the old name's tab g
 and the new name gets a new tab, and the old name's sessions stay with the old name, which is out of the file. Rename as
 one change, which would carry the sessions, the tab and its draft to the new name, is not built (`docs/roadmap.sexp`
 `ai-rename`).
+
+Two AIs linked to the same Claude account on the same machine must use distinct Claude project folders.
+Claude derives the folder name from the working path by replacing punctuation, separators and other
+characters outside ASCII letters and digits with dashes. For example, `/work/a.b`, `/work/a-b` and
+`/work/a/b` would share memory and transcripts. The registry checks the configured instance paths
+even for an account that is not the default. If it reports a collision, rename one working directory
+to differ by a letter or digit and update that instance’s `dir`.
 
 The two files must agree: every account an AI links to is set up in accounts.json, and every default is one of its
 AI's accounts. Moving an instance (its `machine` or `dir`) is an edit like any other, and every session of it is
@@ -579,7 +596,7 @@ like any others (an account no longer linked moves, and so on), and their queued
 
 The server's machine is the name the `machine` fields are compared with. It is the server's short host name (the
 `hostname` up to its first `.`), unless the server's config, `~/.nexus/server/config` (one `key value` per line,
-`#` for a comment; `dashboard <url> <name>` lines, one per dashboard tab, are the one setting given more than once,
+`#` for a comment; `dashboard [id=<id>] <url> <name>` lines, one per dashboard tab, are the one setting given more than once,
 `docs/formats.md`), says `machine <name>`, the name the fleet knows it by. An instance is on this server's machine when
 its `machine` equals, ignoring case, either that name or the full host name: on a Mac whose `hostname` is
 `studio.local`, both `studio` and `studio.local` are this machine. When the host name cannot be read and the config
@@ -588,36 +605,37 @@ names none, the server has no machine: no instance is on it, and it says so in i
 The same config may say `claude <absolute path>`: the `claude` program a claude account's sign-in runs
 (browser enrollment, described in [Sign-in](secrets.md#sign-in-a-claude-account-in-the-browser)). Without it the sign-in runs the first `claude` on the server's PATH.
 
-To have an account signed in, an AI runs `nexus-server config sign-in <account>` (over ssh too). It waits, asking the
-server once a second, and prints one line: `signed in` (at once when the account already is), or `refused: <why>`
-(no such account, a provider without in-app sign-in, no server, or not signed in within the sign-in's 10 minutes and
-one more). The person signs the account in in the browser from nexus's window; the AI sees nothing of the sign-in. A
+An AI can run `nexus-server config sign-in <account>` over ssh or locally. The command polls once a second.
+If the desktop has yet to start or the window is hidden, the command reports the wait once on stderr.
+At login, the window connects to the running server and receives the pending offer. Show the window to start
+the browser or code card. The command allows ten minutes plus one minute of grace from the first poll that
+sees an active sign-in. Disconnecting does not reset that budget.
+
+Stdout still carries just one line, `signed in` (immediately for an account already signed in) or
+`refused: <why>` (for example, an unknown account, an unsupported provider, no server or an expired wait).
+The AI sees nothing of the sign-in. A
 driver started after a sign-in runs under its AI's `limit` as every driver start does (below).
 
 ### How many sub-agents an AI runs
 
-Glenn, 2026-12-05, after an AI hit Claude Code's limit of 20 sub-agents running at once inside nexus: "I would like
-you to do this, when you run claude inside nexus. Also, for all other AIs. They should each have 32 max (this should
-be configurable)."
-
-Every AI may run 32 sub-agents at once. ais.json's top-level `max_subagents` changes that for every AI that does not
-say, and an AI's own `max_subagents` changes it for that AI; each is a whole number from 1 to 1024. The server gives
-every driver `--max-subagents <n>` (docs/driver-protocol.md), and the driver hands it to its harness by the harness's
-own setting:
+Every AI may run up to 1024 sub-agents at once (owner, 2026-12-06: "Please increase all AIs so they can have up to 1024
+child agents per-session. OK?"). ais.json's top-level `max_subagents` changes that for every AI that does not say, and
+an AI's own `max_subagents` changes it for that AI; each is a whole number from 1 to 1024. The server gives every driver
+`--max-subagents <n>` (docs/driver-protocol.md), and the driver hands it to its harness by the harness's own setting:
 
 | Harness | Setting | Given as |
 |---|---|---|
 | Claude | `CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS` (Claude's own default is 20) | `<n>` in Claude's environment |
 | Codex | `agents.max_concurrent_threads_per_session` (the sub-agents; the root's own thread is not counted) | `-c agents.max_concurrent_threads_per_session=<n>` |
 | Grok | `GROK_MAX_CONCURRENT_SUBAGENTS` (its `subagents.max_concurrent`) | `<n>` in Grok's environment |
-| Muse | `agents.execution_capacity` (counts the root's own slot; Muse's own default is 8) | `-c agents.execution_capacity=<n + 1>` |
+| Muse | `agents.execution_capacity` (counts the root's own slot; Muse's own default is 8, and Muse 1.4.25 enforces a hard ceiling of 64, i.e. 63 sub-agents + 1 root) | `-c agents.execution_capacity=<min(n + 1, 64)>` |
 | Antigravity | none: agy's flags, settings and environment name no limit on concurrent sub-agents | nothing; its readout says so |
 
-`nexus_health` reads the limit out beside what runs (`Sub-agents: 2 running; at most 32 at once.`; Muse's slots
-`used of <n + 1>`), and `nexus_bus_status` `who <name>` gives a `sub-agents` line: `at most <n> at once` and how many
-children run now. A change after `nexus-server config reload` takes effect the next time the AI's driver starts: a
-driver already running keeps the value it started with. The cases, the same for every
-harness, are `tests/driver/subagent_limit_cases.json`.
+`nexus_health` reads the limit out beside what runs (`Sub-agents: 2 running; at most 1024 at once.`; Muse's slots
+`used of <min(n + 1, 64)>`), and `nexus_bus_status` `who <name>` gives a `sub-agents` line: `at most <n> at once` and
+how many children run now. A change after `nexus-server config reload` takes effect the next time the AI's driver
+starts: a driver already running keeps the value it started with. The cases, the same for every harness, are
+`tests/driver/subagent_limit_cases.json`.
 
 ## Where an AI's memory lives
 
@@ -641,6 +659,12 @@ Claude takes it as its auto-memory directory (its `MEMORY.md` index and the note
 kept memory under each account's own state, `~/.nexus/server/harness/claude/<account>/projects/<directory>/memory`,
 so an AI on a new account, or in a new directory, woke with none; what is there is left as it was, and an AI may move
 it into its memory directory.
+
+### Concurrent turns on one Codex account
+
+Set `max_concurrent_turns` on the account in `accounts.json` to share a budget across its Nexus conversation tabs. It accepts 2 through 1024. An omitted limit leaves the account on its existing per-session settings. A value of 32 counts both each app server's root and the child threads it can run. All drivers for the account use its Nexus server's queue, including when their tools work on remote fleet machines.
+
+Codex sets its child limit when an app server starts. Nexus reserves capacity for that process, dividing the budget among registered root sessions, and gives Codex the admitted child limit. A new root waits in arrival order when fewer than two slots are available. Capacity returns when the app server exits, including after a restart or cancellation. A session can have unused reserved slots while it runs. The native Codex child limit also applies inside that reservation.
 
 ### Memory on Codex, Grok, Antigravity and Muse
 
@@ -764,9 +788,11 @@ the field existed: under the token wall (docs/secrets.md), but free to read the 
   whatever the file's version: an AI added by hand to a version 1 file, not yet reloaded, reads limited too (only
   the AIs a version 1 file already held when it was committed read unlimited, as they ran). Set `"limit": false` on
   an AI you want unlimited (yourself as administrator, say) by editing the file.
-- **A fresh install's first AI is unlimited.** The AIs a new server makes from its drivers file, at its first
-  start with no accounts set up (or the upgrade of an install from before accounts), are `"limit": false`, as they ran:
-  that is the person setting nexus up, as administrator. Every AI added after that is limited.
+- **The AIs of an install from before accounts are unlimited.** The AIs a server makes from its drivers file's `ai`
+  lines, at its first start with no accounts set up, are `"limit": false`, as they ran. Every AI added after that is
+  limited. The installing AI of a fresh install is not one of them: setup makes it the primary conversation, admin by
+  its drivers file's `primary-admin` line, or sandboxed and limited to its workspace without it
+  ([setup](setup.md#admin-or-sandboxed-the-one-choice-for-each-ai)).
 - **An AI on an API-billed account is always limited.** An AI that links any account with `"billing": "api"`
   cannot be `false`: `config check` and a reload refuse it, naming both files and the fix; linking such an account to an
   unlimited AI in the window is refused the same way. (The fleet's own workers that run models at API rate outside
@@ -820,6 +846,18 @@ sandboxed, and each lockdown step (docs/secrets.md, "Lockdown") applies to every
 
 - **Explicit, never by name.** Only an edit that says `"admin": true` makes an admin; an AI added, in the window or
   by hand, is not. Absent is `false`, and the file is written back without the field.
+- **The installing AI is admin by default.** Setup writes `primary-admin` into the drivers file for the primary
+  conversation it makes, unless the person chose sandboxed (`setup --sandboxed`), and the server starts that
+  conversation's driver with `--no-sandbox` while the line is there and its account is not API-billed. The line is not
+  in ais.json, so the choice never writes it; removing the line makes the installing AI sandboxed and limited to its
+  workspace from the conversation's next driver start (a restart of the server starts it again). `check-ais` says which on its `primary conversation`
+  line.
+- **One answer, everywhere.** Whether a session is admin is decided in one place (`isAdmin` in
+  `src/server/driver_table.h`): ais.json's `"admin": true` for an AI of the files, or the drivers file's `primary-admin`
+  line for the primary conversation, never on an API-billed account, an account the files do not hold, or a drivers file
+  with an error. Every check asks it, never ais.json alone: the driver's `--no-sandbox` and its limit, the seat
+  `nexus_bus_status who` shows (`who` lists the primary conversation as `@primary`), the admin the mail and Bluesky
+  tools' credentials are chosen with, `nexus_bus_status start`, and `check-ais` (`admin_unit_*`).
 - **Never limited, never API-billed.** An admin's `limit` defaults to `false`; `"limit": true` beside it, or a link to an
   account with `"billing": "api"`, is refused by `config check` and a reload, naming the fix. An AI or account the files
   do not hold is never admin (deny-leaning).
@@ -920,10 +958,15 @@ To keep the history somewhere else too, make a **private** repository of your ow
 - `nexus-server config remote` prints it, or `none`.
 - `nexus-server config remote --clear` removes it.
 
-With a remote, every commit is followed by a push. The push runs in the background, as a child process the server
+With a remote, every commit requests a push. The push runs in the background, as a child process the server
 watches with a 60 s deadline, so nothing waits on it: the reload replies at once (`applied: committed; pushing to <url>
 in the background ...`), and the push's result goes to the server's log (`nexus-server: config push: pushed to <url>`,
 or why it failed). A push that fails or runs past its deadline never undoes the change; the next commit pushes again.
+
+On macOS, a server starting outside the login session keeps any automatic config upgrade local. This avoids
+starting GitHub or SSH helpers while the login keychain may be locked. The server logs the deferral once.
+The next config commit requests a push of the whole history, including the upgrade. Logging in alone does
+not trigger a retry. This applies to all configured destinations, including a local path.
 
 A push uses exactly one of two credentials, and never asks for anything:
 
@@ -1039,6 +1082,48 @@ Use the real directory path. On macOS, `startup.github_ssh_alias` grants fetch a
 receive-pack protocols and runs SSH on the host with the configured alias. The sandbox receives access
 to those two sockets. Host keys must already be trusted. Grants take effect on the next driver launch.
 
+A home on another git host is granted the same way once the host is on the closed list: name it under `git_hosts`
+in the launcher profile's `config.json`, with its ssh `user`, `port`, the `host_key` name its key is pinned under in
+`known_hosts`, and under `aliases` this AI's own ssh alias for it, then set `startup.repository` to the remote
+(`git@<host>:<owner>/<repo>.git`) and keep the checkout's origin spelled the same. There is no person's login to fall
+back on for such a host: an AI with no alias of its own there gets no git grant, and the server log says why
+(`docs/policy.md`, "Git hosts").
+
+Repositories beyond the home, on a listed host, are granted with `repos` beside `aliases`: under the AI's name, a list
+of `"owner/name"` and `"owner/*"` entries (`"owner/*"` is every repository of that owner, and no other owner's). The
+AI must also have its own alias for that host; the route then reaches exactly the listed repositories, and a list it
+does not read refuses the whole of `git_hosts` (`docs/policy.md`, "Git hosts"). Like every grant, it takes effect on
+the AI's next driver launch.
+
+
+### An AI's git identity
+
+Every AI commits under its own name and address, never those of the login the server runs as (owner, 2026-12-14:
+"everybody gets their own identity on git"). The launcher (`nexus_policy ai-driver`) gives each AI's driver
+`GIT_AUTHOR_NAME`, `GIT_AUTHOR_EMAIL`, `GIT_COMMITTER_NAME` and `GIT_COMMITTER_EMAIL`, which git takes over the
+login's `~/.gitconfig`, a checkout's own config and a `-c` on the command line; each driver gives all four to the AI's
+commands, walled or admin, on every harness (Claude through its environment; Codex in its shell's
+`shell_environment_policy.set`; Grok, Muse and Antigravity in the project shell's wall and the harness's own process).
+
+They come from two optional fields of the AI's registry row in nova-config:
+
+| Field | Default | What it is |
+|---|---|---|
+| `startup.git_name` | the AI's name, first letter capitalised (`review` is `Review`) | the name on its commits: 1 to 128 printable characters, no `<` or `>`, no space at either end |
+| `startup.git_email` | `<name>@robotgamedevelopers.ai` | the address on its commits: a plain `local@domain.tld`, no name or brackets |
+
+For example, `nova-config friend set review --startup '{..., "git_email": "review@example.org"}'` (the whole
+startup object, as for any of its fields). The AI's start is refused, with the reason in the server log and in
+`nexus_policy identity`, when its address:
+
+- is malformed (a field above that does not read);
+- is another AI's in the registry, compared in lower case, enabled or not: an address stays its AI's;
+- is a person's the commit guard protects: a `person <address>` line of `~/.config/nova-fleet/commit-guard` (the
+  fleet's push-guard play) or `~/.nexus/server/fleet-config/commit-guard` (`nexus_config` fleet commit-guard). A
+  rules file another user owns or could change refuses every start, as it refuses the guard.
+
+A change takes effect at the AI's next driver start. `nexus_policy identity <profile> <ai>` shows the identity
+(`git_name`, `git_email`) without starting a model.
 
 ### Message bus ownership
 
@@ -1305,5 +1390,5 @@ An AI with `"admin": true` in ais.json (above, "admin") runs commands with the o
 
 nexus checks the AI registry in the background (normally every 30 seconds).
 
-Slash commands in an AI conversation use that session and its selected account. Use `/account` to explicitly change its binding; the touch account menu remains available. Run `/usage` to see only the bound account’s subscription limits. Claude shows the weekly and Fable percentages remaining separately. Grok shows the share of its plan's included credits left in the current billing period, Weekly or Monthly by the period's length, from the billing answer its driver already reads at each start (`_x.ai/billing`'s `config.creditUsagePercent` and `currentPeriod`). Antigravity's ACP reports its plan's tier and no quota, so `/usage` says "Antigravity does not report usage" (agy's own `/usage` and `/quota` show it).
-nexus looks up a verified Claude or standard Codex RPC slot's usage only when a person asks, with `/usage` in a session using it or by switching a session to it ("Credits at a switch" above), at most once per account per five minutes, and once more after the account's reset time arrived; never on a timer, at a start, a swap or a deploy, nor at the server's own switch at a limit, so an account no session uses is never contacted. The one exception is a turn's own usage limit with no reset time: its driver reads that harness's usage once for it (docs/driver-protocol.md, `usage-limit`; Glenn, 2026-12-01: "You can add a load if you have something you can QUERY to get it (once)"). The lookup runs in the background, and the next `/usage` shows what it found; until then, the readings the harness reported on its own turns, or unreported. API-billed accounts are excluded. The command uses no model turn.
+Slash commands in an AI conversation use that session and its selected account. Use `/account` to explicitly change its binding; the touch account menu remains available. Run `/usage` to see the bound account's usage: the usage card, LOCKED (AGENTS.md "The usage card"; owner, 2026-12-08: "This usage dialog is *NOT SUBJECT TO CHANGE*"). Every harness shows the one line "Usage x% used" (the most used of the windows its provider reported); Claude shows "Weekly x% used" and "Fable y% used", the Fable line only when Claude supplied it. Nothing more: no title, no lookup failure, no context, token, cost or API-rate line. With no percentage known, nothing is drawn and the server log says why. Grok's percentage is the share of its plan's included credits used in the current billing period (`_x.ai/billing`'s `config.creditUsagePercent`); Antigravity's the most used model quota of Cloud Code's `retrieveUserQuota`.
+nexus looks up a verified Claude or standard Codex RPC slot's usage only when a person asks, with `/usage` in a session using it or by switching a session to it ("Credits at a switch" above), at most once per account per five minutes, and once more after the account's reset time arrived; never on a timer, at a start, a swap or a deploy, nor at the server's own switch at a limit, so an account no session uses is never contacted. The one exception is a turn's own usage limit with no reset time: its driver reads that harness's usage once for it (docs/driver-protocol.md, `usage-limit`; Glenn, 2026-12-01: "You can add a load if you have something you can QUERY to get it (once)"). The lookup runs in the background. A `/usage` that has a reading (one the harness reported on its own turns, or an earlier lookup's) shows it at once; one with none is answered when the lookup ends, or 20 s after it was asked, and never says to wait or ask again. Nothing is drawn while it waits and nothing waits on it: prompts and commands go as ever. An answer with no reading draws nothing; the server log says how the lookup ended. API-billed accounts are excluded. The command uses no model turn.

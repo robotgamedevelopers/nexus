@@ -6,6 +6,7 @@
 #pragma once
 
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -41,6 +42,11 @@ bool serverCommandWords(const std::string& text, std::vector<std::string>* words
 
 // The line ssh runs on the server's machine: `exec "$SHELL" -l -c '<command>'`, each word of the command quoted.
 std::string remoteLine(const std::vector<std::string>& command);
+// The same line for a bootstrap on this machine (Bootstrap::local), which /bin/sh runs: with SHELL unset or empty (a
+// window started by a desktop's or a service manager's environment that has none; the Linux cold run of 2026-12-04,
+// "exec: : Permission denied"), the login shell is /bin/sh, never an empty program. Not used over ssh, where the line
+// is read by the person's own login shell, which need not take `${SHELL:-...}` (fish does not), and sshd sets SHELL.
+std::string localLine(const std::vector<std::string>& command);
 
 struct Bootstrap {
     std::string ssh = "/usr/bin/ssh";
@@ -67,6 +73,10 @@ struct Bootstrap {
     // address alone, not on every interface. Empty: states none, and the server binds every interface, as before; a
     // server from before it ignores it.
     std::string udpAddress;
+    // The window takes the server's client UI bundle (sync/ui_bundle.h): its Hello names sync::kCapUiBundle and says
+    // this stamp of its own bundle (empty: it has no bundle file). Unset: it takes none and says nothing, as a window
+    // from before it. The link sets it afresh before every bootstrap (ClientLink::Options::uiBundleStamp).
+    std::optional<std::string> uiBundle;
     // Run the command on this machine, in the login shell, with no ssh (`/bin/sh -c` and the line ssh would run):
     // nexus-link-relay's --local, for the window on Windows whose server is the one in WSL2, beside the relay. The host
     // is then only a name for messages.
@@ -97,9 +107,13 @@ bool sshHostUsable(std::string_view host, std::string* why);
 // bootstrap names a client.
 Command bootstrapCommand(const Bootstrap& b);
 
+// The safe diagnostic for a failed mobile bootstrap. Raw command output can include a session key.
+std::string bootstrapDiagnostic(const CommandResult& r);
+
 // Runs the command over ssh with `run` and reads its output for the CONNECT line. False, with why (what ssh or the
 // command printed on standard error among it, never the key), when ssh fails or prints no CONNECT line.
-bool bootstrap(const Bootstrap& b, const CommandRunner& run, Connect* out, std::string* why);
+// A mobile window requests the short line. Wire-version refusals must still reach the retry decision.
+bool bootstrap(const Bootstrap& b, const CommandRunner& run, Connect* out, std::string* why, bool brief = false);
 
 // The numeric address of the host ssh reaches: ssh's own HostName for it (`ssh -G host`, run with `run`), resolved,
 // IPv4 first.

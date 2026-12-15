@@ -4,7 +4,8 @@
 # inventory name unless a host variable says otherwise), the name nova-secrets --as and services.yml open it by.
 #
 #   1. on the machine: the seat key <nova_secrets_key_dir>/<seat>.key made by age-keygen where it is missing, never over
-#      an existing file and never copied; only its public half leaves the machine.
+#      an existing file and never copied, of the kind of the store's recovery key (post-quantum for an age1pq1...
+#      recovery key, else classic); only its public half leaves the machine.
 #   2. on the control node, in the store clone nova_seal_store (each machine's task delegated there, one at a time):
 #      where .sops.yaml has no rule for the seat,
 #      `nova-secrets seat add <seat> <public half> --store <clone>`, which writes the rule and commits it. A rule that
@@ -16,11 +17,242 @@
 #
 #   nova-fleet seat --check --diff -- -l <machine> -e nova_seal_store=<store clone>
 #   nova-fleet seat -- -l <machine> -e nova_seal_store=<store clone>
-- name: the seat key, made on the machine, and its rule in the store
-  hosts: "{{ nova_join_host | default('all:!windows') }}"   # a plain Windows host (group windows) has no seat or tailnet here
+#
+# A managed machine (the inventory group managed: no roles, no runners) gets no seat: neither play reaches it, run by
+# join or across the fleet.
+#
+# With -e nova_seat_pq=<step> the play does only that step of the move to post-quantum seat keys (nexus
+# docs/post-quantum-migration.md, 1.2 and 1.7; cmd/nova-fleet/README.md, "seat"), on the machine, and nothing else:
+#   mint       <seat>.pq.key (age-keygen -pq, 0600) beside <seat>.key where missing; the old key is never touched.
+#              Prints SEAT PQ PUB <seat> <age1pq1...>, the public half only; with -e nova_seat_pq_keys=<file> it
+#              is also written, one "<seat> <public half>" line per seat, into that file on the control node.
+#   swap       <seat>.key moved to <seat>.classic.key and <seat>.pq.key into <seat>.key (after the store's rekey).
+#   swap-back  the reverse: <seat>.key back to <seat>.pq.key and <seat>.classic.key back to <seat>.key.
+# Each step is for the machine's own seat and, with -e nova_seal_store=<store clone>, also for every other seat whose
+# key is in the machine's key directory (<seat>.key, or <seat>/identity.age) and whose rule is in that store's .sops.yaml (a person's or an AI's seat kept
+# there; a key with no rule, such as the recovery key, is never touched). Each is idempotent: a step already done reports so and changes nothing, and a swap or swap-back cut off between
+# its two moves is finished by running it again.
+#
+#   nova-fleet seat -- -e nova_seat_pq=mint -e nova_seat_pq_keys=<keys file>
+#   nova-fleet seat -- -l <machine> -e nova_seat_pq=swap
+- name: the seat's post-quantum key, minted beside the seat key, swapped in or swapped back (only with nova_seat_pq)
+  hosts: "{{ (nova_join_host ~ ':!managed') if nova_join_host is defined else 'all:!windows:!managed' }}"   # a managed machine (group managed) has no seat
   gather_facts: true
   gather_subset: [min]
   tasks:
+    - name: no post-quantum step asked
+      ansible.builtin.meta: end_host
+      when: nova_seat_pq | default('') | length == 0
+
+    - name: the post-quantum step is one the play knows
+      ansible.builtin.assert:
+        that: nova_seat_pq in ['mint', 'swap', 'swap-back']
+        fail_msg: "SEAT PQ STOP: nova_seat_pq={{ nova_seat_pq }}; the steps are mint, swap and swap-back"
+        quiet: true
+
+    - name: an age-keygen on the machine that makes post-quantum keys (age 1.3 or later)
+      ansible.builtin.command: "{{ nova_age_keygen }} --version"
+      register: seat_pq_keygen
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    - name: age-keygen is 1.3 or later
+      ansible.builtin.assert:
+        that:
+          - seat_pq_keygen.rc == 0
+          - (seat_pq_keygen.stdout | trim | regex_replace('^v', '') | regex_replace('[^0-9.].*$', '') | default('0', true)) is version('1.3', '>=')
+        fail_msg: >-
+          SEAT PQ STOP {{ inventory_hostname }}: {{ nova_age_keygen }} --version gave
+          {{ (seat_pq_keygen.stdout | trim) or (seat_pq_keygen.stderr | default('') | trim) or 'nothing' }}; post-quantum keys need age 1.3 or later
+          (nova_age_version; install.yml on Linux, brew upgrade age on macOS)
+        quiet: true
+
+    # The seats the step is for: the machine's own, and, given nova_seal_store, every other seat whose key is in the key
+    # directory (<seat>.key, .pq.key or .classic.key) and has a rule in the store's .sops.yaml (a person's or an AI's
+    # seat kept on this machine). A key with no rule (a local tool's key, the recovery key) is never a seat here.
+    - name: the store's seat names (control node, only with nova_seal_store)
+      ansible.builtin.slurp: { src: "{{ nova_seal_store }}/.sops.yaml" }
+      delegate_to: localhost
+      become: false
+      register: seat_pq_rules
+      when: nova_seal_store | default('') | length > 0
+
+    - name: the key files on the machine (names only)
+      ansible.builtin.find:
+        paths: "{{ nova_secrets_key_dir }}"
+        patterns: ["*.key", "identity.age", "identity.pq.age", "identity.classic.age"]
+        file_type: file
+        recurse: true
+        depth: 2
+      register: seat_pq_found
+      when: seat_pq_rules.content is defined
+
+    - name: the seats this step is for
+      ansible.builtin.set_fact:
+        seat_pq_seats: >-
+          {%- set ruled = [] -%}
+          {%- if seat_pq_rules.content is defined -%}
+          {%- for r in ((seat_pq_rules.content | b64decode | from_yaml) or {}).get('creation_rules') or [] -%}
+          {%- set p = r.path_regex | default('') | string -%}
+          {%- set s = p[1:-7] -%}
+          {%- if p.startswith('^') and p.endswith('.yaml$') and s is match('^[A-Za-z0-9_-]+$') -%}{%- set _ = ruled.append(s) -%}{%- endif -%}
+          {%- endfor -%}
+          {%- endif -%}
+          {%- set here = [] -%}
+          {%- for f in (seat_pq_found.files | default([])) | map(attribute='path') -%}
+          {%- set rel = f[(nova_secrets_key_dir | length) + 1:] -%}
+          {%- if '/' not in rel and rel.endswith('.key') -%}{%- set _ = here.append(rel | regex_replace('([.]pq|[.]classic)?[.]key$', '')) -%}
+          {%- elif rel.split('/') | length == 2 and rel.split('/')[1] in ['identity.age', 'identity.pq.age', 'identity.classic.age'] -%}{%- set _ = here.append(rel.split('/')[0]) -%}
+          {%- endif -%}
+          {%- endfor -%}
+          {{ ([nova_seat] + (here | select('in', ruled) | reject('equalto', 'recovery') | sort)) | unique | list }}
+
+    # One script per seat: it reads which of <seat>.key, <seat>.pq.key and <seat>.classic.key are there, does the step
+    # (or under --check only says what it would do) and prints "<result> [public half]". No private half is printed:
+    # age-keygen -o writes it to the file, and only age-keygen -y (the public half) is read back.
+    - name: "the step {{ nova_seat_pq }} for each seat on the machine (the private halves never leave this machine)"
+      ansible.builtin.shell: |
+        set -eu
+        umask 077
+        k="$SEAT_DIR/$SEAT.key"; p="$SEAT_DIR/$SEAT.pq.key"; c="$SEAT_DIR/$SEAT.classic.key"
+        # a seat kept as <seat>/identity.age (no <seat>.key): its keys are identity.age, identity.pq.age, identity.classic.age
+        if [ ! -e "$k" ] && [ ! -e "$p" ] && [ ! -e "$c" ] && [ -d "$SEAT_DIR/$SEAT" ] && [ ! -L "$SEAT_DIR/$SEAT" ]; then
+          i="$SEAT_DIR/$SEAT/identity"
+          if [ -e "$i.age" ] || [ -e "$i.pq.age" ] || [ -e "$i.classic.age" ]; then k="$i.age"; p="$i.pq.age"; c="$i.classic.age"; fi
+        fi
+        stop() { echo "SEAT PQ STOP $SEAT: $*" >&2; exit 3; }
+        pub() { "$KEYGEN" -y "$1" 2>/dev/null || stop "$1 is not an age key age-keygen can read; check it by hand"; }
+        pq() { case "$1" in age1pq1*) return 0 ;; *) return 1 ;; esac; }
+        has() { if [ -e "$1" ]; then printf 1; else printf 0; fi; }
+        state="$(has "$k")$(has "$p")$(has "$c")"   # key, pq, classic
+        case "$STEP:$state" in
+          mint:1?1|mint:0?1) [ -e "$k" ] || stop "$c is there and $k is not: a swap was cut off; run the swap again"
+                             x=$(pub "$k"); pq "$x" || stop "$c is there but $k is classic"; echo "already-swapped $x" ;;
+          mint:0??) stop "no seat key $k: run nova-fleet seat for the machine first" ;;
+          mint:1??)
+            x=$(pub "$k"); if pq "$x"; then echo "already-pq $x"; exit 0; fi
+            if [ -e "$p" ]; then r=present
+            elif [ -n "$DRY" ]; then echo would-mint; exit 0
+            else "$KEYGEN" -pq -o "$p" 2>/dev/null || stop "age-keygen -pq -o $p failed"; r=minted
+            fi
+            [ -n "$DRY" ] || chmod 600 "$p"
+            x=$(pub "$p"); pq "$x" || stop "$p is there and is not a post-quantum key; move it aside by hand"
+            echo "$r $x" ;;
+          swap:110)
+            x=$(pub "$p"); pq "$x" || stop "$p is not a post-quantum key"
+            y=$(pub "$k"); pq "$y" && stop "$k is post-quantum already and $p is beside it; check them by hand"
+            [ -n "$DRY" ] && { echo "would-swap $x"; exit 0; }
+            mv "$k" "$c" && mv "$p" "$k" && echo "swapped $x" ;;
+          swap:011)
+            x=$(pub "$p"); pq "$x" || stop "$p is not a post-quantum key"
+            [ -n "$DRY" ] && { echo "would-resume $x"; exit 0; }
+            mv "$p" "$k" && echo "resumed $x" ;;
+          swap:101)
+            x=$(pub "$k"); pq "$x" || stop "$k is classic and $c is beside it; check them by hand"; echo "already $x" ;;
+          swap:*) stop "nothing to swap (key=${state%??} pq=$(echo "$state" | cut -c2) classic=${state#??}): mint first" ;;
+          swap-back:101)
+            x=$(pub "$k"); pq "$x" || stop "$k is classic already and $c is beside it; check them by hand"
+            [ -n "$DRY" ] && { echo "would-swap-back $(pub "$c")"; exit 0; }
+            mv "$k" "$p" && mv "$c" "$k" && echo "swapped-back $(pub "$k")" ;;
+          swap-back:011)
+            [ -n "$DRY" ] && { echo "would-resume $(pub "$c")"; exit 0; }
+            mv "$c" "$k" && echo "resumed $(pub "$k")" ;;
+          swap-back:110|swap-back:100)
+            x=$(pub "$k"); pq "$x" && stop "$k is post-quantum and no $c is there to swap back to"; echo "already $x" ;;
+          *) stop "unexpected key files (key=${state%??} pq=$(echo "$state" | cut -c2) classic=${state#??}) for $STEP; check them by hand" ;;
+        esac
+      args: { executable: /bin/bash }
+      environment:
+        SEAT_DIR: "{{ nova_secrets_key_dir }}"
+        SEAT: "{{ item }}"
+        KEYGEN: "{{ nova_age_keygen }}"
+        STEP: "{{ nova_seat_pq }}"
+        DRY: "{{ '1' if ansible_check_mode else '' }}"
+      loop: "{{ seat_pq_seats }}"
+      register: seat_pq_run
+      check_mode: false
+      changed_when: (seat_pq_run.stdout | trim).split(' ') | first in ['minted', 'swapped', 'resumed', 'swapped-back']
+      failed_when: seat_pq_run.rc != 0 or (seat_pq_run.stdout | trim | length == 0)
+
+    - name: what the step did, and each key's public half
+      ansible.builtin.set_fact:
+        seat_pq_done: >-
+          {%- set out = [] -%}
+          {%- for r in seat_pq_run.results -%}
+          {%- set w = (r.stdout | trim).split(' ') + [''] -%}
+          {%- set _ = out.append({'seat': r.item, 'result': w[0], 'pub': w[1]}) -%}
+          {%- endfor -%}
+          {{ out }}
+
+    - name: the step's receipt
+      ansible.builtin.debug:
+        msg: >-
+          SEAT PQ {{ item.seat }} host={{ inventory_hostname }} step={{ nova_seat_pq }} result={{ item.result }}{{
+          ' (check: nothing changed)' if ansible_check_mode else '' }}
+      loop: "{{ seat_pq_done }}"
+      loop_control: { label: "{{ item.seat }}" }
+
+    - name: the post-quantum public half
+      ansible.builtin.debug:
+        msg: "SEAT PQ PUB {{ item.seat }} {{ item.pub }}"
+      loop: "{{ seat_pq_done }}"
+      loop_control: { label: "{{ item.seat }}" }
+      when: nova_seat_pq == 'mint' and item.pub is match('^age1pq1')
+
+    # ---- the keys file on the control node (nexus docs/post-quantum-migration.md, 1.2): public halves only ----
+    - name: the seats with a post-quantum public half to write
+      ansible.builtin.set_fact:
+        seat_pq_lines: "{{ seat_pq_done | selectattr('pub', 'match', '^age1pq1') | list if (nova_seat_pq == 'mint' and nova_seat_pq_keys is defined) else [] }}"
+
+    - name: the keys file now (control node)
+      ansible.builtin.stat: { path: "{{ nova_seat_pq_keys }}" }
+      delegate_to: localhost
+      become: false
+      register: seat_pq_keys_file
+      when: seat_pq_lines | length > 0
+
+    - name: this machine's seats' lines in the keys file (control node)
+      ansible.builtin.slurp: { src: "{{ nova_seat_pq_keys }}" }
+      delegate_to: localhost
+      become: false
+      register: seat_pq_keys_now
+      when: (seat_pq_keys_file.stat | default({})).exists | default(false)
+
+    - name: a line that names another key is a person's to replace
+      ansible.builtin.fail:
+        msg: >-
+          SEAT PQ STOP {{ inventory_hostname }}: {{ nova_seat_pq_keys }} has a line for {{ item.seat }} with another key
+          (the machine's {{ item.seat }}.pq.key was made again?); remove the line by hand and run again.
+      loop: "{{ seat_pq_lines }}"
+      loop_control: { label: "{{ item.seat }}" }
+      when: >-
+        seat_pq_keys_now.content is defined and
+        ((seat_pq_keys_now.content | b64decode).splitlines() | select('match', '^' ~ (item.seat | regex_escape) ~ ' ')
+        | reject('equalto', item.seat ~ ' ' ~ item.pub) | list | length > 0)
+
+    - name: the seats' public halves in the keys file (control node, one machine at a time)
+      ansible.builtin.lineinfile:
+        path: "{{ nova_seat_pq_keys }}"
+        line: "{{ item.seat }} {{ item.pub }}"
+        regexp: "^{{ item.seat | regex_escape }} "
+        create: true
+        mode: "0600"
+      delegate_to: localhost
+      become: false
+      throttle: 1
+      loop: "{{ seat_pq_lines }}"
+      loop_control: { label: "{{ item.seat }}" }
+
+- name: the seat key, made on the machine, and its rule in the store
+  hosts: "{{ (nova_join_host ~ ':!managed') if nova_join_host is defined else 'all:!windows:!managed' }}"   # a plain Windows host (group windows) or a managed one (group managed) has no seat
+  gather_facts: true
+  gather_subset: [min]
+  tasks:
+    - name: a post-quantum step runs alone (the play above)
+      ansible.builtin.meta: end_host
+      when: nova_seat_pq | default('') | length > 0
+
     - name: the store clone is given
       ansible.builtin.assert:
         that: nova_seal_store is defined and nova_seal_store | length > 0
@@ -48,9 +280,29 @@
     - name: the key directory (private)
       ansible.builtin.file: { path: "{{ nova_secrets_key_dir }}", state: directory, mode: "0700" }
 
+    # The seat key is of the kind of the store's recovery key (age1pq1...: post-quantum, else classic): nova-secrets
+    # refuses a seat file sealed to both kinds. -pq and -pq=false mean the same in age 1.3 and 1.4, whose defaults differ.
+    - name: the store's recovery key, whose kind the seat key takes (control node)
+      ansible.builtin.slurp: { src: "{{ nova_seal_store }}/recovery.pub" }
+      delegate_to: localhost
+      become: false
+      register: seat_store_rec
+
+    # A swap or swap-back cut off between its two moves leaves no <seat>.key: making one here would lose the seat.
+    - name: a cut-off post-quantum swap is finished, never papered over with a new key
+      ansible.builtin.shell: |
+        d="{{ nova_secrets_key_dir }}"; s="{{ nova_seat }}"
+        if [ ! -e "$d/$s.key" ] && { [ -e "$d/$s.pq.key" ] || [ -e "$d/$s.classic.key" ]; }; then
+          echo "SEAT STOP $s: $d/$s.key is missing but $s.pq.key or $s.classic.key is there: a swap was cut off; run nova-fleet seat -- -e nova_seat_pq=swap (or swap-back) for the machine" >&2
+          exit 3
+        fi
+      args: { executable: /bin/bash }
+      changed_when: false
+      check_mode: false
+
     - name: "the seat key {{ nova_seat }}, made here where it is missing (the private half never leaves this machine)"
       ansible.builtin.command:
-        argv: ["{{ nova_age_keygen }}", -o, "{{ nova_secrets_key_dir }}/{{ nova_seat }}.key"]
+        argv: ["{{ nova_age_keygen }}", "{{ '-pq' if (seat_store_rec.content | b64decode | trim) is match('^age1pq1') else '-pq=false' }}", -o, "{{ nova_secrets_key_dir }}/{{ nova_seat }}.key"]
         creates: "{{ nova_secrets_key_dir }}/{{ nova_seat }}.key"
       register: seat_keygen
 

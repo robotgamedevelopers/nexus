@@ -328,6 +328,149 @@ void refusalCases() {
     check(answered > 0, "a credentials case");
 }
 
+void discordCredentialsArePerAiOnly() {
+    const std::string valid = R"({
+      "discord": {
+        "emma-bot": {"bot": "emma-bot", "secret": "DISCORD_EMMA_BOT"},
+        "stella-bot": {"bot": "stella-bot", "secret": "DISCORD_STELLA_BOT", "api": "http://127.0.0.1:8080/api/v10"}
+      },
+      "ais": {
+        "emma": {"discord": "emma-bot"},
+        "stella": {"discord": "stella-bot"}
+      }
+    })";
+    auto emma = call(valid, "discord", "emma", false, "guilds");
+    check(emma.ran() && emma.kind == "discord" && emma.name == "emma-bot" && emma.account == "emma-bot" &&
+        emma.secret == "DISCORD_EMMA_BOT" && emma.from == "ai" && emma.api.empty(),
+        "emma resolves her own Discord bot credential", said(emma));
+    auto stella = call(valid, "discord", "stella", false, "read");
+    check(stella.ran() && stella.secret == "DISCORD_STELLA_BOT" && stella.api == "http://127.0.0.1:8080/api/v10",
+        "stella resolves her own Discord bot credential and api", said(stella));
+    auto rowan = call(valid, "discord", "rowan", true, "guilds");
+    check(rowan.outcome == "refused-credential" && has(rowan.why, "ais.rowan.discord"),
+        "admin without own ais.<ai>.discord cannot borrow another AI's credential", said(rowan));
+
+    // show includes discord only when configured, without altering configs that do not use it.
+    std::string why;
+    const auto shown = nexus::server::showCredentials(*host, kBundle, valid, true, {{"emma", false}, {"rowan", true}}, why);
+    const auto rowanPos = shown.find("rowan (admin)\n");
+    const auto stellaPos = shown.find("stella (not in ais.json)\n");
+    const std::string rowanBlock = (rowanPos != std::string::npos && stellaPos != std::string::npos && stellaPos > rowanPos)
+        ? shown.substr(rowanPos, stellaPos - rowanPos) : std::string();
+    check(why.empty() &&
+        has(shown, "emma\n") &&
+        has(shown, "  discord=emma-bot bot=emma-bot key=DISCORD_EMMA_BOT from=ai\n") &&
+        has(shown, "  discord=stella-bot bot=stella-bot key=DISCORD_STELLA_BOT from=ai\n") &&
+        !rowanBlock.empty() && !has(rowanBlock, "discord="),
+        "show prints discord lines only for AIs that configure one", shown);
+
+    // Log line stays secret-free and names-only.
+    check(emma.line == "credentials discord ai=emma target=guilds ran discord=emma-bot bot=emma-bot key=DISCORD_EMMA_BOT from=ai",
+        "discord log line is names only", emma.line);
+
+    // Config rejections: default.discord forbidden, duplicate entry across AIs forbidden, duplicate secret forbidden,
+    // non-DISCORD_ secret forbidden, unknown entry forbidden, trailing slash or non-https API forbidden.
+    for (const auto& [what, raw] : std::vector<std::pair<std::string, std::string>>{
+             {"default.discord forbidden", R"({"discord":{"b":{"bot":"b","secret":"DISCORD_B"}},"default":{"discord":"b"}})"},
+             {"shared discord entry forbidden", R"({"discord":{"b":{"bot":"b","secret":"DISCORD_B"}},"ais":{"emma":{"discord":"b"},"rowan":{"discord":"b"}}})"},
+             {"shared discord secret forbidden", R"({"discord":{"b1":{"bot":"b1","secret":"DISCORD_SAME"},"b2":{"bot":"b2","secret":"DISCORD_SAME"}},"ais":{"emma":{"discord":"b1"},"rowan":{"discord":"b2"}}})"},
+             {"non DISCORD_ secret forbidden", R"({"discord":{"b":{"bot":"b","secret":"BOT_TOKEN"}}})"},
+             {"unknown discord entry", R"({"discord":{},"ais":{"emma":{"discord":"missing"}}})"},
+             {"bad api scheme", R"({"discord":{"b":{"bot":"b","secret":"DISCORD_B","api":"http://discord.com/api/v10"}}})"},
+             {"trailing slash api", R"({"discord":{"b":{"bot":"b","secret":"DISCORD_B","api":"https://discord.com/api/v10/"}}})"}}) {
+        const auto bad = call(raw, "discord", "emma", false, "guilds");
+        check(bad.outcome == "refused-config" && has(bad.why, "CREDENTIALS REFUSED: credentials.json"),
+            what + ": " + raw, said(bad));
+    }
+}
+
+void mailCredentials() {
+    const std::string cfg = R"({
+      "mail": {
+        "stella-mox": {"address": "stella@example.com", "secret": "MOX_STELLA_PASSWORD", "host": "mail.example.com"},
+        "emma-mox": {"address": "emma@example.com", "secret": "MOX_EMMA_PASSWORD", "host": "127.0.0.1", "imap_port": 1143, "smtp_port": 1025, "tls": false}
+      },
+      "ais": {
+        "stella": {"mail": "stella-mox"},
+        "emma": {"mail": "emma-mox"},
+        "johnny": {}
+      }
+    })";
+    auto a = call(cfg, "mail", "stella", false, "list");
+    check(a.ran() && a.kind == "mail" && a.name == "stella-mox" && a.account == "stella@example.com" &&
+          a.secret == "MOX_STELLA_PASSWORD" && a.from == "ai" && a.host == "mail.example.com" &&
+          a.imapPort == "993" && a.smtpPort == "587" && a.tls == "true",
+          "stella resolves her own Mox mailbox and defaults", said(a));
+    a = call(cfg, "mail", "emma", false, "send");
+    check(a.ran() && a.kind == "mail" && a.account == "emma@example.com" && a.secret == "MOX_EMMA_PASSWORD" &&
+          a.host == "127.0.0.1" && a.imapPort == "1143" && a.smtpPort == "1025" && a.tls == "false",
+          "emma resolves her own loopback Mox mailbox", said(a));
+    a = call(cfg, "mail", "johnny", true, "list");
+    check(a.outcome == "refused-credential" && has(a.why, "CREDENTIALS REFUSED") &&
+          has(a.why, "ais.johnny.mail") && has(a.why, "nova-secrets seat nexus-server"),
+          "unconfigured AI (even admin) is refused with way out", said(a));
+
+    for (const auto& [what, bad] : std::vector<std::pair<std::string, std::string>>{
+             {"default.mail forbidden", R"({"mail":{"s":{"address":"a@example.com","secret":"MOX_A","host":"mail.example.com"}},"default":{"mail":"s"}})"},
+             {"secret must start with MOX_", R"({"mail":{"s":{"address":"a@example.com","secret":"BSKY_A","host":"mail.example.com"}}})"},
+             {"two mail entries share secret", R"({"mail":{"a":{"address":"a@example.com","secret":"MOX_SHARED","host":"m.example.com"},"b":{"address":"b@example.com","secret":"MOX_SHARED","host":"m.example.com"}}})"},
+             {"two mail entries share address", R"({"mail":{"a":{"address":"A@example.com","secret":"MOX_A","host":"m.example.com"},"b":{"address":"a@example.com","secret":"MOX_B","host":"m.example.com"}}})"},
+             {"two ais share mail entry", R"({"mail":{"a":{"address":"a@example.com","secret":"MOX_A","host":"m.example.com"}},"ais":{"stella":{"mail":"a"},"emma":{"mail":"a"}}})"},
+             {"tls false refused on non-loopback host", R"({"mail":{"a":{"address":"a@example.com","secret":"MOX_A","host":"mail.example.com","tls":false}}})"}}) {
+        const auto r = call(bad, "mail", "stella", false, "list");
+        check(r.outcome == "refused-config" && has(r.why, "CREDENTIALS REFUSED"), what, said(r));
+    }
+    std::string why;
+    const auto shown = nexus::server::showCredentials(*host, kBundle, cfg, true,
+        {{"stella", false}, {"emma", false}, {"johnny", false}}, why);
+    check(why.empty() && has(shown, "mail=stella-mox address=stella@example.com key=MOX_STELLA_PASSWORD host=mail.example.com") &&
+          has(shown, "mail=emma-mox address=emma@example.com key=MOX_EMMA_PASSWORD host=127.0.0.1"),
+          "show includes mail when configured", shown);
+}
+
+void bskyCredentials() {
+    const std::string cfg = R"({
+      "bsky": {
+        "stella-bsky": {"handle": "stella.bsky.social", "secret": "BSKY_STELLA_APP_PASSWORD"},
+        "emma-bsky": {"handle": "did:plc:emma123456", "secret": "BSKY_EMMA_APP_PASSWORD", "pds": "http://127.0.0.1:18080"}
+      },
+      "ais": {
+        "stella": {"bsky": "stella-bsky"},
+        "emma": {"bsky": "emma-bsky"},
+        "johnny": {}
+      }
+    })";
+    auto a = call(cfg, "bsky", "stella", false, "timeline");
+    check(a.ran() && a.kind == "bsky" && a.name == "stella-bsky" && a.account == "stella.bsky.social" &&
+          a.secret == "BSKY_STELLA_APP_PASSWORD" && a.from == "ai" && a.pds == "https://bsky.social",
+          "stella resolves her own bsky handle and default pds", said(a));
+    a = call(cfg, "bsky", "emma", false, "post");
+    check(a.ran() && a.kind == "bsky" && a.account == "did:plc:emma123456" &&
+          a.secret == "BSKY_EMMA_APP_PASSWORD" && a.pds == "http://127.0.0.1:18080",
+          "emma resolves her own bsky DID and loopback pds", said(a));
+    a = call(cfg, "bsky", "johnny", true, "timeline");
+    check(a.outcome == "refused-credential" && has(a.why, "CREDENTIALS REFUSED") &&
+          has(a.why, "ais.johnny.bsky") && has(a.why, "nova-secrets seat nexus-server"),
+          "unconfigured AI (even admin) is refused with way out", said(a));
+
+    // default.bsky, non-BSKY_ secret, shared entry, shared secret, and bad PDS must all be refused.
+    for (const auto& [what, bad] : std::vector<std::pair<std::string, std::string>>{
+             {"default.bsky forbidden", R"({"bsky":{"s":{"handle":"a.bsky.social","secret":"BSKY_A"}},"default":{"bsky":"s"}})"},
+             {"secret must start with BSKY_", R"({"bsky":{"s":{"handle":"a.bsky.social","secret":"GH_A"}}})"},
+             {"two bsky entries share secret", R"({"bsky":{"a":{"handle":"a.bsky.social","secret":"BSKY_SHARED"},"b":{"handle":"b.bsky.social","secret":"BSKY_SHARED"}}})"},
+             {"two ais share bsky entry", R"({"bsky":{"a":{"handle":"a.bsky.social","secret":"BSKY_A"}},"ais":{"stella":{"bsky":"a"},"emma":{"bsky":"a"}}})"},
+             {"bad pds scheme", R"({"bsky":{"a":{"handle":"a.bsky.social","secret":"BSKY_A","pds":"http://bsky.social"}}})"}}) {
+        const auto r = call(bad, "bsky", "stella", false, "timeline");
+        check(r.outcome == "refused-config" && has(r.why, "CREDENTIALS REFUSED"), what, said(r));
+    }
+    std::string why;
+    const auto shown = nexus::server::showCredentials(*host, kBundle, cfg, true,
+        {{"stella", false}, {"emma", false}, {"johnny", false}}, why);
+    check(why.empty() && has(shown, "bsky=stella-bsky handle=stella.bsky.social key=BSKY_STELLA_APP_PASSWORD") &&
+          has(shown, "bsky=emma-bsky handle=did:plc:emma123456 key=BSKY_EMMA_APP_PASSWORD"),
+          "show includes bsky when configured", shown);
+}
+
 int main(int argc, char** argv) {
     if (argc > 1 && std::strcmp(argv[1], "file") == 0) {
         fileRead();
@@ -345,6 +488,9 @@ int main(int argc, char** argv) {
         largeFile();
         secretNames();
         refusalCases();
+        discordCredentialsArePerAiOnly();
+        mailCredentials();
+        bskyCredentials();
     }
     if (failures) {
         std::fprintf(stderr, "%d failed\n", failures);

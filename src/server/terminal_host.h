@@ -26,6 +26,7 @@
 #include <poll.h>
 #include <sys/types.h>
 
+#include <chrono>
 #include <cstdint>
 #include <map>
 #include <memory>
@@ -90,10 +91,16 @@ private:
     void kill(Running& t);
     sync::TerminalRef view(TerminalId id, Running& t);
 
+    struct Closing {
+        pid_t pid = -1;
+        std::chrono::steady_clock::time_point closedAt{};
+        bool termed = false;
+        bool killed = false;
+    };
     TerminalBook book_;
     ShellLaunch launch_;
     std::map<TerminalId, std::unique_ptr<Running>> running_;
-    std::vector<pid_t> closing_;         // shells of closed terminals, signalled and not yet reaped
+    std::vector<Closing> closing_;       // shells of closed terminals, signalled and not yet reaped
     bool changed_ = true;
 };
 

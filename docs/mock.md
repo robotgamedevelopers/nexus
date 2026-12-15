@@ -44,10 +44,11 @@ A client runs the mock's command on the server's machine in place of `nexus-serv
 `localhost` when the client is on the same machine).
 
 - **Mac window.** `--server-command`, with a HOME of the mock's own so that the window shares nothing with yours (its
-  tab order, drafts and lock are under `<dir>/client`):
+  tab order, drafts and lock are under `<dir>/client`), and `NEXUS_SILENT=1`, so that it plays no cue and posts no
+  system notification on the machine it runs on (tests and benches make no sound and show nothing, AGENTS.md):
 
   ```
-  HOME=/tmp/nexus-mock/client build/Nexus.app/Contents/MacOS/Nexus --server localhost --server-command "$(build/tests/mock/nexus-mock command)"
+  NEXUS_SILENT=1 HOME=/tmp/nexus-mock/client build/Nexus.app/Contents/MacOS/Nexus --server localhost --server-command "$(build/tests/mock/nexus-mock command)"
   ```
 
   The client config's `server-command <words>` does the same as the flag.
@@ -143,7 +144,7 @@ taken for a real login. Then:
 - **More AIs and accounts.** The Mock serves any number of AIs at once, each in its own tab and session, and each reply
   names its AI. Add an account with the provider `mock` and an AI linked to it, as for any provider
   ([accounts.md](accounts.md#accountsjson)); an account added from a window is shown as `<name>@localhost`, and one
-  written in accounts.json by hand takes that address as its `email`. Two Mock accounts make `/select` and account
+  written in accounts.json by hand takes that address as its `email`. Two Mock accounts make `/account` and account
   switching testable.
 
 The driver is `nexus server mock-driver` and the sign-in `nexus server mock-signin`, verbs of the one program: the

@@ -25,7 +25,7 @@ type cappedLog struct {
 
 // openLog opens (creating) the log file at path for appending, owner-only.
 func openLog(path string) (*cappedLog, error) {
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_APPEND|noFollowFlag, 0o600)
 	if err != nil {
 		return nil, fmt.Errorf("cannot write the log file %s: %v; the state directory must be writable by this user",
 			path, err)
