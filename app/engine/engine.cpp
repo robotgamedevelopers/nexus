@@ -1508,6 +1508,12 @@ std::size_t UnifiedServerEngine::tick_bus() {
     if (drivers_) {
         const std::uint64_t now_ms = bus_clock_ ? bus_clock_->now_ms() : 0ULL;
         for (const auto& sid_str : drivers_->session_ids()) {
+            // Drain replies before publishing turn state. This tick also runs while
+            // the window is disconnected. Never wait on one driver for another.
+            const auto poll = drivers_->poll_session(sid_str, 0, now_ms);
+            if (!poll.is_ok()) {
+                std::fprintf(stderr, "nexus engine: driver poll failed for %s\n", sid_str.c_str());
+            }
             const drivers::SessionSnapshot* snap = drivers_->session(sid_str);
             if (snap == nullptr) continue;
             std::uint64_t bus_sid = 0;

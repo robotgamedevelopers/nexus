@@ -97,6 +97,28 @@ void test_live_and_offline_bus_delivery() {
         CHECK(bmsgs[0].stage == bus::MessageStage::Delivered);
     }
 
+    // Only beta is running. Its reply must reach the transcript through the
+    // normal server tick even with no window connected or explicit driver poll.
+    if (bsnap != nullptr && bsnap->open_turn != 0) {
+        drivers::proto::Text reply;
+        reply.turn = bsnap->open_turn;
+        reply.delta = "beta completed the delivery";
+        drivers::proto::Done done;
+        done.turn = reply.turn;
+        mock_host.enqueue_stdout_all(drivers::proto::encode_driver_message(reply));
+        mock_host.enqueue_stdout_all(drivers::proto::encode_driver_message(done));
+        (void)eng.tick_bus();
+        const auto* finished = eng.drivers().session(bcfg.session_id);
+        CHECK(finished != nullptr && finished->open_turn == 0);
+        CHECK(finished != nullptr && transcript_contains(*finished, reply.delta));
+        if (finished != nullptr) {
+            const auto count = finished->transcript.size();
+            eng.pump_sync();
+            const auto* again = eng.drivers().session(bcfg.session_id);
+            CHECK(again != nullptr && again->open_turn == 0 && again->transcript.size() == count);
+        }
+    }
+
     // 2. Offline AI (gamma): no live driver session -> must NOT be falsely marked Delivered.
     CHECK(eng.bus().add_ai("gamma").ok);
     std::uint64_t gamma_sid = 0;
