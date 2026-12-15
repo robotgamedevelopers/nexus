@@ -20,7 +20,7 @@ if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CXX_COMPILER AND NOT DE
     endif()
 endif()
 
-project(nexus VERSION 1.0.71 LANGUAGES C CXX)
+project(nexus VERSION 1.0.75 LANGUAGES C CXX)
 # Apple Watch builds the watch app alone, without Prax or the desktop's parts (cmake/watchos.cmake, docs/watch.md).
 if(CMAKE_SYSTEM_NAME STREQUAL "watchOS")
     include(cmake/watchos.cmake)
@@ -1369,6 +1369,18 @@ if(UNIX)
         -P "${PROJECT_SOURCE_DIR}/tests/build/deploy_window_first_check.cmake")
     set_tests_properties(build_unit_deploy_window_first_detects_settings_first PROPERTIES LABELS unit TIMEOUT 30
         PASS_REGULAR_EXPRESSION "deploy_window:FAIL")
+    # The same deploy gives the policy runtime every module policy/pyproject.toml names, each imported from the installed
+    # copy in a clean venv, and puts the old ones back when one does not import (tests/build/deploy_policy_runtime_check.cmake;
+    # v1.0.72, 2026-12-15: three hand-listed modules, wall_floor missed, every new driver failed at its import). Reversed
+    # case: the hand-kept list, as the script had it.
+    add_test(NAME build_unit_deploy_policy_runtime COMMAND ${CMAKE_COMMAND} "-DROOT=${PROJECT_SOURCE_DIR}"
+        "-DWORK=${CMAKE_BINARY_DIR}/deploy_policy_runtime" -P "${PROJECT_SOURCE_DIR}/tests/build/deploy_policy_runtime_check.cmake")
+    set_tests_properties(build_unit_deploy_policy_runtime PROPERTIES LABELS unit TIMEOUT 60)
+    add_test(NAME build_unit_deploy_policy_runtime_detects_hardcoded COMMAND ${CMAKE_COMMAND}
+        "-DROOT=${PROJECT_SOURCE_DIR}" "-DWORK=${CMAKE_BINARY_DIR}/deploy_policy_runtime_hardcoded" -DPLANT=hardcoded
+        -P "${PROJECT_SOURCE_DIR}/tests/build/deploy_policy_runtime_check.cmake")
+    set_tests_properties(build_unit_deploy_policy_runtime_detects_hardcoded PROPERTIES LABELS unit TIMEOUT 60
+        PASS_REGULAR_EXPRESSION "deploy_runtime:FAIL")
     add_test(NAME build_unit_deploy_source COMMAND ${CMAKE_COMMAND} "-DROOT=${PROJECT_SOURCE_DIR}"
         "-DWORK=${CMAKE_BINARY_DIR}/deploy_source" -P "${PROJECT_SOURCE_DIR}/tests/build/deploy_source_check.cmake")
     set_tests_properties(build_unit_deploy_source PROPERTIES LABELS unit TIMEOUT 30)

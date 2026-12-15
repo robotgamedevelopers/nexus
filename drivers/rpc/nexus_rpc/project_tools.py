@@ -21,7 +21,7 @@ from . import result_cap
 from .account_runtime import cache_env, mcp_spec, nova_reserve_dir, nova_stand_ins
 from .tool_link import with_note
 from .antigravity_account import write_project_agents
-from .git_grant import SOCKET_ROOT, push_guard, with_push_guard
+from .git_grant import SOCKET_ROOT, git_identity_env, push_guard, with_push_guard
 from .grok_account import WORKER as GROK_WORKER
 
 COMMAND = "project_shell"
@@ -344,7 +344,9 @@ def extra_dirs(dirs, keep_out=(), account=None):
 def guarded(setup, environ=os.environ):
     """The shell's setup with the push guard the launcher gave this driver (nexus_policy push_guard): its hooks as the
     git's core.hooksPath, after the GitHub grant's settings, and its directory (the hooks and what they run) read in
-    the wall (docs/security.md, "The push guard")."""
+    the wall (docs/security.md, "The push guard"); and with the AI's own git identity the launcher gave it."""
+    # And the AI's own git identity (git_grant.git_identity_env), which the wall's shell would otherwise not have.
+    setup = {**setup, "env": {**setup["env"], **git_identity_env(environ)}}
     hooks = push_guard(environ)
     if not hooks:
         return setup
@@ -782,6 +784,8 @@ HEALTH = "nexus_health"
 HEALTH_TOOL = served.tool(HEALTH)
 CHILD_BATCH = "nexus_child_batch"
 CHILD_BATCH_TOOL = served.tool(CHILD_BATCH)
+BOARD_HELP = "nexus_board"
+BOARD_HELP_TOOL = served.tool(BOARD_HELP)
 
 
 def listed_tools(*, health=False, shell=False, broker=None, toolkit_path=None, reserve=None, fleet_config=None, sprint=None,
@@ -815,6 +819,8 @@ def listed_tools(*, health=False, shell=False, broker=None, toolkit_path=None, r
         tools += nova_tool.listed(sandbox)
     if query_bus:
         tools.append(bus_tool.STATUS_TOOL)
+        if child_batch:
+            tools.append(BOARD_HELP_TOOL)
     if ledger:
         tools += [bus_tool.OWN_TOOL, bus_tool.DUTY_TOOL]
     if native_send:
@@ -1212,6 +1218,12 @@ async def project_tools(home, cwd, keep_out, sender=None, *, health=None, native
                     result = await child_batch(params.get("arguments"))
                 elif method == "tools/call" and ledger and params.get("name") in (bus_tool.OWN, bus_tool.DUTY):
                     result = await ledger(params["name"], params.get("arguments"))
+                elif method == "tools/call" and child_batch and query_bus and params.get("name") == BOARD_HELP:
+                    # Grok cancels running children on a refused call. This common spelling
+                    # only explains the real tool. Never forward arguments or run a board action.
+                    result = {"isError": True, "content": [{"type": "text", "text": (
+                        "No board action ran. Use nexus_project__nexus_bus_status with action "
+                        "board, board all, board post, board read, board save or board take.")}]}
                 elif method == "tools/call" and query_bus and params.get("name") == bus_tool.STATUS:
                     result = await query_bus(params.get("arguments"))
                 elif method == "tools/call" and native_send and params.get("name") == bus_tool.TOOL:
