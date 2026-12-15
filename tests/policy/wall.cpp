@@ -95,6 +95,26 @@ void configuredDirs() {
             "a configured directory that is its own real path, inside the wall, off the floor, is granted",
             std::string(flag) + " " + text(list) + " | " + text(refused));
     }
+    // The extra roots must change the result: real siblings under the work root that this AI cannot otherwise
+    // reach, so a read under an existing system root cannot pass with --read-dir ignored.
+    {
+        const std::string cache = work + "/cache", docs = work + "/docs";
+        fs::create_directories(cache);
+        fs::create_directories(docs);
+        std::vector<std::string> refused;
+        const auto base = limitedWith(wall, {"driver", "--cwd", emma, "--limit", "cwd"}, home, writers, &refused);
+        const auto extraDirs = limitedWith(wall, {"driver", "--cwd", emma, "--limit", "cwd", "--write-dir", cache,
+            "--read-dir", docs}, home, writers, &refused);
+        check(refused.empty(), "real extra directories are granted", text(refused));
+        for (const auto& root : {cache, docs}) {
+            const std::string file = root + "/nested/file";
+            check(!covers(base.read, file) && !covers(base.write, file), "no access before the grant", file);
+            check(covers(extraDirs.read, file), "both grants allow reading", file);
+            check(covers(extraDirs.write, file) == (root == cache), "only the writable grant allows writing", file);
+            const std::string sibling = root + "-other/file";
+            check(!covers(extraDirs.read, sibling) && !covers(extraDirs.write, sibling), "no sibling access", sibling);
+        }
+    }
     // Every entry of the floor (kWallFloorStores, generated from policy/wall_floor.txt: policy/test_wall_floor.py holds
     // the copy to the list), named directly or a directory inside it, under a root that holds it; on macOS in another
     // case too (~/.SSH is ~/.ssh: canonical gives the case on disk, and the floor is compared in one case).
