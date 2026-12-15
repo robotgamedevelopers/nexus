@@ -1953,7 +1953,7 @@ void test_claude_steer_emits_stream_json() {
     // Case B (second result without ack): a second result arriving while still awaiting ack for an
     // untaken steer must NOT suppress Done a second time; it closes turn 1 and immediately drains
     // the requeued steer as turn 2 in that same poll_session call.
-    {
+    for (bool stop : {false, true}) {
         st::MemFs mem;
         std::unique_ptr<st::Store> store;
         CHECK(st::Store::open(mem, "/srv/claude-steer-res2", st::OpenOptions{}, store).is_ok());
@@ -1982,14 +1982,21 @@ void test_claude_steer_emits_stream_json() {
         CHECK(mgr->poll_session("s-cl-r2", 0, 2000).is_ok());
         CHECK(mgr->session("s-cl-r2")->open_turn == 1);
 
-        // Result #2 with no matching user_message_uuid: closes turn 1 and drains steer as turn 2 immediately!
+        // Stop drops both the queued prompt and any steer handed back at completion.
+        // A new prompt submitted after the stop must still run.
+        if (stop) {
+            CHECK(mgr->submit_prompt("s-cl-r2", "discard before stop").is_ok());
+            CHECK(mgr->stop_and_clear_queue("s-cl-r2").is_ok());
+            CHECK(mgr->session("s-cl-r2")->queue.empty());
+            CHECK(mgr->submit_prompt("s-cl-r2", "fresh after stop").is_ok());
+        }
         host.enqueue_stdout_all(R"({"type":"result","subtype":"success","is_error":false,"result":"part2"})");
         CHECK(mgr->poll_session("s-cl-r2", 0, 2500).is_ok());
         const auto* snap = mgr->session("s-cl-r2");
         CHECK(snap->open_turn == 2);
         CHECK(snap->queue.empty());
         CHECK(sent.size() > sent_before_close);
-        CHECK(sent.back().find("untaken-second-result-steer") != std::string::npos);
+        CHECK(sent.back().find(stop ? "fresh after stop" : "untaken-second-result-steer") != std::string::npos);
     }
 
     std::printf("  PASS test_claude_steer_emits_stream_json\n");

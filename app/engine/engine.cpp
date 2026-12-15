@@ -1759,7 +1759,7 @@ drivers::Status apply_slash_command(drivers::DriverSessionManager& drivers,
         const auto& [op, args] = *route;
         if (op == "info" && args.empty()) return drivers.submit_user_command(sid, "/info");
         if (op == "usage" && args.empty()) return drivers.submit_user_command(sid, "/usage");
-        if (op == "stop" && args.empty()) return drivers.stop_open_turn(sid);
+        if (op == "stop" && args.empty()) return drivers.stop_and_clear_queue(sid);
         if (op == "model") {
             return drivers.apply_model_effort_command(sid, true,
                 args.empty() ? "" : args[0], args.size() == 2 ? args[1] : "");

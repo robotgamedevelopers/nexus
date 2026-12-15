@@ -1492,6 +1492,29 @@ Status DriverSessionManager::steer_open_turn(const std::string& session_id, std:
     return persist_session(rt.snap);
 }
 
+Status DriverSessionManager::stop_and_clear_queue(const std::string& session_id) {
+    auto it = sessions_.find(session_id);
+    if (it == sessions_.end()) return Status::not_found("unknown session: " + session_id);
+    Runtime& rt = it->second;
+    // Commit the removal before interrupting. Done can immediately drain the queue.
+    if (!rt.snap.queue.empty() || rt.snap.wake_pending) {
+        decltype(rt.snap.queue) saved;
+        saved.swap(rt.snap.queue);
+        const bool wake = rt.snap.wake_pending;
+        rt.snap.wake_pending = false;
+        Status status = persist_session(rt.snap);
+        if (!status.is_ok()) {
+            saved.swap(rt.snap.queue);
+            rt.snap.wake_pending = wake;
+            return status;
+        }
+    }
+    rt.snap.pending_steers.clear();
+    if (rt.adapter) rt.adapter->set_has_pending_steers(false);
+    rt.discard_steers_for_turn = rt.snap.open_turn;
+    return stop_open_turn(session_id);
+}
+
 Status DriverSessionManager::stop_open_turn(const std::string& session_id) {
     auto it = sessions_.find(session_id);
     if (it == sessions_.end()) return Status::not_found("unknown session: " + session_id);
@@ -1920,6 +1943,9 @@ Status DriverSessionManager::apply_driver_message(Runtime& rt, const proto::Driv
             rt.snap.return_carried = false; // Must re-deliver if still owed.
         }
         auto untaken = rt.adapter->take_untaken_steers();
+        // Only discard returns belonging to the stopped turn. A fresh prompt may
+        // already have arrived while its interrupt was in flight.
+        if (rt.discard_steers_for_turn == dn->turn) untaken.clear();
         for (auto uit = untaken.rbegin(); uit != untaken.rend(); ++uit) {
             rt.snap.queue.push_front(SessionSnapshot::QueuedPrompt{std::move(*uit), false, false});
         }

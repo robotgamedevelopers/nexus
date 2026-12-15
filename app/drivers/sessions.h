@@ -224,7 +224,10 @@ public:
     Status steer_open_turn(const std::string& session_id, std::string text, bool person = true,
                            std::string* yield_notice_out = nullptr, std::uint64_t now_ms = 0);
 
-    // Stops the open turn safely.
+    // A person's /stop also discards the session's waiting work.
+    Status stop_and_clear_queue(const std::string& session_id);
+
+    // Interrupt only, preserving the queue.
     Status stop_open_turn(const std::string& session_id);
 
     // Requests an automated wake (`resetAt` recovery or background subagent wake); blocked while held!
@@ -300,6 +303,7 @@ private:
         bool codex_boot_reaping = false;
         std::uint64_t next_req_id = 1;
         std::uint64_t next_steer_id = 1;
+        std::uint64_t discard_steers_for_turn = 0;
         // First observation of stdout EOF or process exit, and polls since. Keep draining until both arrive
         // or the bounded grace expires. No outbound work while the handle is closing.
         std::optional<std::uint64_t> closing_since_ms;
