@@ -140,7 +140,8 @@ End(a) == /\ turns[a] # 0
 
 \* A check is due: on the timer, or for a too-old start once per version installed. A harness held after a refusal only
 \* has its version read (Look). A harness that cannot check is run only with no ceiling declared.
-CheckWhen(asked) == /\ phase = "idle"
+CheckWhen(asked) ==
+         /\ phase = "idle"
          /\ ~PersonPin
          /\ asked \/ DueTimer \/ DueOld \/ Fault = "rate"
          /\ held # installed
@@ -154,7 +155,8 @@ CheckWhen(asked) == /\ phase = "idle"
          /\ UNCHANGED <<now, latest, installed, target, refused, held, keep, turns, installs, cut>>
 
 \* A held harness's version read on the timer, nothing installed (a person's own update lifts the hold).
-LookWhen(asked) == /\ phase = "idle"
+LookWhen(asked) ==
+        /\ phase = "idle"
         /\ ~PersonPin
         /\ held # 0 /\ held = installed
         /\ (asked \/ DueTimer)
