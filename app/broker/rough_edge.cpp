@@ -89,14 +89,14 @@ const char* const kToolDescription =
     "the fix is running. mine lists the edges you reported and their state.";
 
 const char* const kToolSchema =
-    R"({"type":"object","properties":{)"
-    R"("action":{"type":"string","enum":["report","mine"],"description":"report (the default) or mine"},)"
-    R"("did":{"type":"string","maxLength":4096,"description":"What you did"},)"
-    R"("happened":{"type":"string","maxLength":4096,"description":"What happened"},)"
-    R"("expected":{"type":"string","maxLength":4096,"description":"What you expected"},)"
-    R"("how_often":{"type":"string","enum":["once","sometimes","often","always"],)"
-    R"("description":"How often it happens (once when left out)"}},)"
-    R"("additionalProperties":false})";
+    R"J({"type":"object","properties":{)J"
+    R"J("action":{"type":"string","enum":["report","mine"],"description":"report (the default) or mine"},)J"
+    R"J("did":{"type":"string","maxLength":4096,"description":"What you did"},)J"
+    R"J("happened":{"type":"string","maxLength":4096,"description":"What happened"},)J"
+    R"J("expected":{"type":"string","maxLength":4096,"description":"What you expected"},)J"
+    R"J("how_often":{"type":"string","enum":["once","sometimes","often","always"],)J"
+    R"J("description":"How often it happens (once when left out)"}},)J"
+    R"J("additionalProperties":false})J";
 
 std::string escape(std::string_view text) {
     std::string out;
