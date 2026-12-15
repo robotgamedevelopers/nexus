@@ -13,6 +13,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <memory>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -326,9 +327,66 @@ void test_inline_math_symbol_anywhere_1206() {
     CHECK(drawn("Unknown $\\foo$ and $x$ stay.") == "Unknown $\\foo$ and $x$ stay.");
     auto person = parse_transcript_markdown(99, "a $\\to$ b", true, false);
     CHECK(person.size() == 1 && person.front().rendered_text == "a $\\to$ b");
+    auto person_display = parse_transcript_markdown(99, "$$ \\to $$", true, false);
+    CHECK(person_display.size() == 1 && person_display.front().kind != TranscriptBlockKind::MathDisplay &&
+          person_display.front().rendered_text == "$$ \\to $$");
     auto fenced = parse_transcript_markdown(99, "```\na $\\to$ b\n```", false, false);
     CHECK(fenced.size() == 1 && fenced.front().kind == TranscriptBlockKind::CodeBlock &&
           fenced.front().rendered_text == "a $\\to$ b");
+}
+
+
+void test_transcript_parse_blocks_desktop_port() {
+    const auto one = [](const std::string& md, bool person = false, bool held = false) {
+        return parse_transcript_markdown(7, md, person, held);
+    };
+    auto quote = one("> hello world");
+    CHECK(quote.size() == 1 && quote[0].kind == TranscriptBlockKind::Quote && quote[0].rendered_text == "hello world");
+    auto bullet = one("- buy milk");
+    CHECK(bullet.size() == 1 && bullet[0].kind == TranscriptBlockKind::ListItem && bullet[0].rendered_text == "buy milk");
+    auto ordered = one("1. first");
+    CHECK(ordered.size() == 1 && ordered[0].kind == TranscriptBlockKind::ListItem && ordered[0].rendered_text == "first");
+    auto ordered_paren = one("12) twelfth");
+    CHECK(ordered_paren.size() == 1 && ordered_paren[0].kind == TranscriptBlockKind::ListItem &&
+          ordered_paren[0].rendered_text == "twelfth");
+    auto not_ordered = one("2026.5 is not a list");
+    CHECK(not_ordered.size() == 1 && not_ordered[0].kind == TranscriptBlockKind::Paragraph);
+    auto multi = one("# T\n\n> q\n\n- a\n\nplain");
+    CHECK(multi.size() == 4 && multi[0].kind == TranscriptBlockKind::Heading &&
+          multi[1].kind == TranscriptBlockKind::Quote && multi[2].kind == TranscriptBlockKind::ListItem &&
+          multi[3].kind == TranscriptBlockKind::Paragraph);
+    CHECK(multi[0].entry_id == 7 && multi[3].block_index == 3);
+    auto held = one("hi\n> q\n- a", false, true);
+    CHECK(held.size() == 3 && held[0].queued_or_held && held[1].queued_or_held && held[2].queued_or_held);
+    auto soft = one("line1\nline2");
+    CHECK(soft.size() == 1 && soft[0].rendered_text == "line1 line2" && soft[0].raw_markdown == "line1\nline2");
+    auto soft_split = one("a\n\nb");
+    CHECK(soft_split.size() == 2);
+    auto soft_person = one("line1\nline2", true);
+    CHECK(soft_person.size() == 2);
+    auto quotes = one("> q1\n> q2");
+    CHECK(quotes.size() == 1 && quotes[0].rendered_text == "q1 q2");
+    auto nested = one(">> deep");
+    CHECK(nested.size() == 1 && nested[0].rendered_text == "deep");
+    auto nested_bare = one(">>>x");
+    CHECK(nested_bare.size() == 1 && nested_bare[0].rendered_text == "x");
+    auto person_quotes = one("> a\n> b", true);
+    CHECK(person_quotes.size() == 2 && person_quotes[0].rendered_text == "a" && person_quotes[1].rendered_text == "b");
+}
+
+void test_knight_rider_nonfinite_dt_desktop_port() {
+    KnightRiderBar bar;
+    bar.apply_sync_cursor(sync_ns::CursorState::Busy, 2);
+    AnimationPolicy anim;
+    bar.tick(0.050, anim);
+    const float scan_before = bar.state().scan_pos;
+    bar.tick(std::numeric_limits<double>::quiet_NaN(), anim);
+    bar.tick(std::numeric_limits<double>::infinity(), anim);
+    CHECK(std::isfinite(bar.state().scan_pos));
+    CHECK(bar.state().scan_pos == scan_before);
+    bar.tick(0.050, anim);
+    CHECK(std::isfinite(bar.state().lit_level));
+    for (float level : bar.state().lamp_levels) CHECK(std::isfinite(level));
 }
 
 void test_transcript_slot_rich_display_and_search_offsets() {
@@ -3255,6 +3313,8 @@ int main() {
     test_pending_dash_perimeter_snapping_all_64_steps();
     test_issue_1098_image_quote_rich_copy_and_math();
     test_inline_math_symbol_anywhere_1206();
+    test_transcript_parse_blocks_desktop_port();
+    test_knight_rider_nonfinite_dt_desktop_port();
     test_transcript_slot_rich_display_and_search_offsets();
     test_r239_knight_rider_cursor_and_a10_sync();
     test_terminal_kinetic_scroll_and_audio_cues();
