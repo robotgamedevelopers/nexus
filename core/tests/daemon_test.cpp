@@ -11,6 +11,7 @@
 
 #include "boot/boot.h"
 #include "check.h"
+#include "scoped_work_dir.h"
 #include "rescue/rescue.h"
 #include "rescue/terminal.h"
 #include "supervisor/daemon.h"
@@ -601,6 +602,7 @@ void test_control_channel_keeps_first_client() {
 }  // namespace
 
 int main() {
+    check::ScopedCoreWorkDir scoped_work_dir;
     test_mark_good_retries_after_error();
     test_control_channel_keeps_first_client();
     test_promotion_save_retried();

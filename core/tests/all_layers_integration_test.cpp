@@ -18,6 +18,7 @@
 
 #include "boot/boot.h"
 #include "check.h"
+#include "scoped_work_dir.h"
 #include "crypto/crypto.h"
 #include "crypto/pq_sign.h"
 #include "held/held.h"
@@ -604,6 +605,7 @@ void run_production_core_executable_boot() {
 }  // namespace
 
 int main() {
+    check::ScopedCoreWorkDir scoped_work_dir;
     run_headless_all_layers_pipeline();
     run_production_core_executable_boot();
     return check::finish("core_all_layers_integration_test");

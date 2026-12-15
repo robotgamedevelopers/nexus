@@ -11,6 +11,7 @@
 
 #include "boot_core.h"
 #include "check.h"
+#include "scoped_work_dir.h"
 #include "held/held.h"
 #include "platform/internal.h"
 #include "record/record.h"
@@ -612,6 +613,7 @@ int main(int argc, char** argv) {
     if (tc >= 0) return tc;
 
     CHECK_OK(platform::self_path(self_exe));
+    check::ScopedCoreWorkDir scoped_work_dir;
     const std::string base = fs::absolute("fs_torture_work").string();
     fs::remove_all(base);
     fs::create_directories(base);
