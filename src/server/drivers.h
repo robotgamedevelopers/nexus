@@ -459,6 +459,7 @@ private:
     mutable std::string oldNamesSaid_;   // the drivers file's old-name notice last logged (readDriverTable)
     const sync::SessionStore& store_;
     Options options_;
+    std::unique_ptr<Host> ownedHost_;
     Host* host_ = nullptr;
     sync::Hub* hub_ = nullptr;
     std::map<sync::SessionId, Slot> slots_;

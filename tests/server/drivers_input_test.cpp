@@ -7,12 +7,14 @@
 #include <errno.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cstdio>
 #include <cstring>
 #include <map>
 #include <memory>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <vector>
 
 #include "accounts/registry.h"
@@ -173,10 +175,37 @@ void aDriverThatStopsReadingIsTakenAsBroken() {
     CHECK(!host.inOpen);
 }
 
+void concurrentDefaultHostConstructionIsRaceFree() {
+    std::atomic<int> ready{0};
+    auto worker = [&](int holdFd) {
+        ready.fetch_add(1, std::memory_order_acq_rel);
+        while (ready.load(std::memory_order_acquire) < 2) {}
+        for (int i = 0; i < 64; ++i) {
+            store::MemFs fs;
+            DurableStore store;
+            std::string why;
+            CHECK(store.open(fs, "/store", &why));
+            Drivers::Options o;
+            o.table = "/drivers";
+            o.home = "/home";
+            o.timing = Timing{kFar, kFar, kFar, 100};
+            o.clock = [] { return kNow; };
+            o.quiet = true;
+            o.buildHold = holdFd;
+            Drivers d(store, std::move(o));
+        }
+    };
+    std::thread t1(worker, 10);
+    std::thread t2(worker, 20);
+    t1.join();
+    t2.join();
+}
+
 }  // namespace
 
 int main() {
     aDriverThatStopsReadingIsTakenAsBroken();
+    concurrentDefaultHostConstructionIsRaceFree();
     if (failures != 0) {
         std::fprintf(stderr, "drivers_input_test: %d check(s) failed\n", failures);
         return 1;
