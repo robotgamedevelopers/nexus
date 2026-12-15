@@ -78,8 +78,7 @@ void test_two_account_credit_isolation_and_reopen(const char* repo_root) {
             }
             if (line.find(kAlphaTurn2Prompt) != std::string_view::npos) {
                 ++alpha_t2_sends;
-                const std::uint64_t turn = (alpha_wake_sends > 0) ? 3u : 2u;
-                return {make_mock_text(turn, kAlphaTurn2Partial)};
+                return {make_mock_text(3, kAlphaTurn2Partial)};
             }
         }
         if (seat == "beta" && line.find(kBetaTurn1Prompt) != std::string_view::npos) {
@@ -194,9 +193,19 @@ void test_two_account_credit_isolation_and_reopen(const char* repo_root) {
                 "alpha stayed credit-held with zero replay while beta ran");
         desktop.verify_render_clean();
 
-        // Phase 3: Call clear_account_credits("acct-a") -> clears credits_out/driver_down, settles any
-        // automated credit-restoration wake turn, then submit human recovery Turn on alpha.
-        (void)server.drivers().clear_account_credits("acct-a", clock.now_ms());
+        // Restoring the healthy account must leave the other account's hold intact.
+        require(server.drivers().clear_account_credits("acct-b", clock.now_ms()).empty(),
+                "clearing beta's credits woke no sessions");
+        (void)server.tick_bus();
+        desktop.pump();
+        const auto* held = server.drivers().session(alpha_sid);
+        const auto* held_status = desktop.shell().session_status_for(alpha_id);
+        require(held && held->credits.out() && held->driver_down && held->wake_pending &&
+                    held_status && held_status->credits_out && alpha_wake_sends == 0u,
+                "alpha remained held after clearing beta's credits");
+
+        const auto woke = server.drivers().clear_account_credits("acct-a", clock.now_ms());
+        require(woke == std::vector<std::string>{alpha_sid}, "only alpha woke on credit restoration");
         desktop.select(alpha);
         require(desktop.pump_until([&] {
                     (void)server.tick_bus();
@@ -210,8 +219,8 @@ void test_two_account_credit_isolation_and_reopen(const char* repo_root) {
 
         desktop.type_and_submit(alpha, kAlphaTurn2Prompt);
         const auto* a2_stream = wait_for_stream(desktop, alpha_id);
-        const std::uint64_t rec_turn = (alpha_wake_sends > 0) ? 3u : 2u;
-        require(alpha_t2_sends == 1u && a2_stream &&
+        constexpr std::uint64_t rec_turn = 3;
+        require(alpha_wake_sends == 1u && alpha_t2_sends == 1u && a2_stream &&
                     is_visible_stream_prefix(a2_stream->streaming_text(), kAlphaTurn2Partial),
                 "alpha recovery turn streamed cleanly after clear_account_credits(acct-a)");
         desktop.verify_render_clean();
@@ -260,7 +269,6 @@ void test_two_account_credit_isolation_and_reopen(const char* repo_root) {
     // Phase 4: Full server + desktop reopen preserves both alpha and beta verbatim with zero replay.
     {
         const std::size_t spawns_before_reopen = host.spawned_specs().size();
-        const unsigned wakes_before_reopen = alpha_wake_sends;
         engine::UnifiedServerEngine server(config);
         const auto reopening = server.open();
         if (!reopening.ok()) throw std::runtime_error("reopen server: " + reopening.what);
@@ -291,7 +299,7 @@ void test_two_account_credit_isolation_and_reopen(const char* repo_root) {
         for (std::size_t i = 0; i < beta_settled.size(); ++i) {
             require(bv->committed_entries()[i].text == beta_settled[i], "beta entry preserved verbatim");
         }
-        require(alpha_t1_sends == 1u && alpha_wake_sends == wakes_before_reopen &&
+        require(alpha_t1_sends == 1u && alpha_wake_sends == 1u &&
                     alpha_t2_sends == 1u && beta_t1_sends == 1u &&
                     host.spawned_specs().size() == spawns_before_reopen,
                 "reopen had zero spawns and zero replay");

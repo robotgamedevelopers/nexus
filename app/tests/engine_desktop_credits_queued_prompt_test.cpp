@@ -82,7 +82,7 @@ void test_desktop_credits_queued_prompt(const char* repo_root) {
                 make_text_delta(kTurn3Partial),
             };
         }
-        if (line.find(R"("type":"user")") != std::string_view::npos) {
+        if (line.find("account credits restored") != std::string_view::npos) {
             ++wake_sends;
             dispatch_order.emplace_back("wake");
             return {
@@ -180,7 +180,8 @@ void test_desktop_credits_queued_prompt(const char* repo_root) {
 
         // 3. Clear account credits (dispatches credits-restored wake) + submit explicit recovery Turn 3.
         //    Once the wake completes, queued Turn 2 drains first, followed by recovery Turn 3 in FIFO order.
-        (void)server.drivers().clear_account_credits(kAccountName, clock.now_ms());
+        const auto woke = server.drivers().clear_account_credits(kAccountName, clock.now_ms());
+        require(woke == std::vector<std::string>{alpha_sid}, "credit restoration woke alpha once");
         require(desktop->pump_until([&] {
                     const auto* v = desktop->transcript(alpha_id);
                     return wake_sends == 1u && v &&
