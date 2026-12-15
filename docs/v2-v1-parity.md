@@ -190,3 +190,11 @@ Broker schema: ROADMAP-CARRIED, not a gap — the reduced bridge is the document
 `t-v2-a9`/`t-v2-a7` doing and the Starlark native tools carried; `nexus_duty`/`nexus_ask_secret` are
 driver-served by design, never broker items. The literal tool name `nexus_child_batch` (#2044) was
 never specified for v2 and stays MISSING above.
+
+### Pending branches (verdicts above are at baseline `ab213fd2`)
+
+If merged, these retire baseline verdicts: `aurora/inline-math-1206` (PR #2066) covers #1206;
+`aurora/who-1919-1313` covers #1313 (program label at the bus surface), #1919 (per-tab pip in
+BusEngine::who; the engine-side health producer wiring remains) and #1316 (set time + lone head).
+Fixture packs banked on `aurora/fixture-credits-book` (rows 14/26/32/33) and
+`aurora/fixture-merge-close` (#1209/#1293/#1302/#1242) against desktop `a631c2152`.
