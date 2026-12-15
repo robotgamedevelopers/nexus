@@ -10,7 +10,8 @@
 //
 // Expected on v2 at e7a726da4: FAIL. Delivered messages and delivered wakes keep their full record, body and prompt
 // included (app/bus/bus.cpp:1355-1360), so every growth-max with deliveries in it is exceeded; the refusal wording at
-// the 50-per-author bounds differs from v1's. Exit 0 only when every expectation holds.
+// the 50-per-author bounds differs from v1's. Exit 0 only when every expectation holds. Run on amd-2 (one build,
+// 2026-12-15): M3 PASS; M1 M2 W1 W2 B1 FAIL (M1 grew 4 783 138 bytes for 1000 messages against a 256 000 bound).
 //
 // Usage: bus_blob_parity_test [cases.txt]   (default: the path compiled in as BUS_BLOB_CASES)
 
@@ -80,6 +81,19 @@ bool parse_ms(const std::string& text, std::uint64_t& out) {
     else if (unit == "d") out = n * 86'400'000ull;
     else return false;
     return true;
+}
+
+// Whether `id` appears in `text` as a whole id: "nb-1" is not found inside "nb-11".
+bool has_id(const std::string& text, const std::string& id) {
+    const auto id_char = [](char c) {
+        return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '-' || c == '_';
+    };
+    for (std::size_t at = text.find(id); at != std::string::npos; at = text.find(id, at + 1)) {
+        const bool left = at == 0 || !id_char(text[at - 1]);
+        const bool right = at + id.size() == text.size() || !id_char(text[at + id.size()]);
+        if (left && right) return true;
+    }
+    return false;
 }
 
 std::string kv(const std::vector<std::string>& w, const std::string& key) {
@@ -301,7 +315,7 @@ void Run::op(const std::string& line, int line_no) {
             const bool want_has = w.at(3) == "has";
             std::size_t wrong = 0;
             for (const auto& id : group[w.at(4)]) {
-                if ((text.find(id) != std::string::npos) != want_has) ++wrong;
+                if (has_id(text, id) != want_has) ++wrong;
             }
             check(!group[w.at(4)].empty() && wrong == 0, line_no,
                   "board all " + w.at(3) + " " + w.at(4) + ": " + std::to_string(wrong) + " of " +
