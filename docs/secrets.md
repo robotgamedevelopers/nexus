@@ -317,6 +317,10 @@ window on the server's machine opens the private page as before. No code from an
 (`models/SignInPaste.tla` with `Device`, `NoCodeToDevice`; bound by `signin_paste_walk --device`). A helper from before
 this sends no page: a remote window then waits and says, once, to sign in from nexus on the server machine.
 
+After Muse sign-in, the helper checks the staged subscription once. Each check can mint a key. If the service is
+unavailable, the helper leaves the staged login for the next sign-in to check again. Once the approval is recorded,
+the helper can retry a failed receipt write locally without repeating the subscription check.
+
 Codex keeps its normal browser flow wherever a window's browser can reach the server's loopback (a window on the
 server's machine, or a desktop window with its ssh forward), and runs its own device flow only for a window that
 cannot: every sign-in claim says so (`Action.off_machine`, `LinkSignIn::offMachine`), and the claim that starts a
@@ -452,8 +456,9 @@ The state machine is `models/SignIn.tla`, bound to the code by [sign-in trace wa
    That mints a flow id, durable and never reused across restarts (the store's applied counter of the client
    `nexus:sign-ins`), and offers the flow in the state every window receives. One flow per account at most; none while
    a login for it is held in the one-chance store. Each session on the account gets one notice: "needs signing in:
-   show nexus's window (its hotkey) to sign in in the browser". The AI that asked gets one line back, `signed in` or
-   `refused: <why>`, and nothing of the flow.
+   show nexus's window (its hotkey) to sign in in the browser". A window that connects later receives the same offer.
+   Before any window connects, the server logs the wait once per offer. The command prints the wait once on
+   stderr and keeps its single stdout result, `signed in` or `refused: <why>`, free of any flow details.
 2. **Claimed.** A window claims a flow only once the person has shown it (the hotkey: the person is there), and only
    the oldest offer no window holds that it has not claimed before. Each window claims by a claim token of its own,
    32 random letters and digits made at launch; the state names a flow's holder to the holder alone and shows every

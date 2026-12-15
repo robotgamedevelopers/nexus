@@ -28,7 +28,7 @@ inline constexpr std::string_view kAccountSwitchPrefix = "Switched to ";
 struct Entry {
     EntryKind kind;
     std::string text;
-    std::uint32_t accountEmailEnd = 0;  // byte offset after the address in an account-switch notice; zero for other entries
+    std::uint32_t accountEmailEnd = 0;  // switch address end, or prefix length for the full line. Zero for other entries.
     std::uint64_t origin = 0;           // 1 + the entry's index in its session's transcript on the server (sync/mirror.h);
                                         // 0 for an entry the window made itself. The find bar's cursor is keyed by it.
     // A notice in plain words with its technical detail after it (a driver's error): the byte where the detail starts.
@@ -49,7 +49,8 @@ struct Entry {
 
 // An account-switch notice (the server's Hub::switchNotice: "Switched to <email> (<label>)", or "Switched to <label>"
 // with no email), and the line its blue bubble shows: "Switched to <email>", or "Switched to <label>" (Glenn,
-// 2026-11-30: "Switched to <account email>"). Empty for any other entry.
+// 2026-11-30: "Switched to <account email>"). An automatic model switch uses the same full-line marker as a
+// label without an email. Empty for any other entry.
 inline std::string_view switchLine(const Entry& e) {
     const std::string_view text = e.text;
     if (e.kind != EntryKind::Notice || e.accountEmailEnd < kAccountSwitchPrefix.size() || e.accountEmailEnd > text.size() ||

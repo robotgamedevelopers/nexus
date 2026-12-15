@@ -105,7 +105,11 @@ looks at:
    it can keep the limit here, and starts the harness without a model (`--version`), and, for Codex in a git
    checkout, that the AI can commit there (a lock file made and removed in `.git` from inside its own sandbox); for
    Muse, that a session starts (no prompt is sent), its refusal named in Muse's own words; and
-   its hello must list what the AI's settings need (`limit` for a limited AI). A driver too old to take `--check` leaves the AI unknown, with why.
+   its hello must list what the AI's settings need (`limit` for a limited AI). A driver too old to take `--check` leaves the AI unknown, with why. A check that runs out of time (the probe's
+   `probe_ms`, or a step past the driver's own deadline, `errno` `ETIMEDOUT`) found nothing wrong, only something
+   slow: it leaves the AI unknown, with what was slow, never not ready, so no tab goes red on a loaded machine (Studio,
+   2026-12-12: the credential broker took 26 s at a load average over 100 and every idle tab of rowan's went red; a
+   timeout is not a failure). A start that really fails still says so in its session.
 
 Each AI is then ready, or not ready with one plain sentence saying why and one action that fixes it. A not-ready AI's
 tab shows its state cursor steady red, never a notice in its transcript (a failure is the log and the red cursor, as for
@@ -352,9 +356,10 @@ When Claude reports a **Fable-only** limit, the account is not out of credits: o
 while the account's week and five-hour window are not. nexus never marks the account out, pins it or moves the
 session for it, and shows no "Out of credits" bubble. By default it switches the session to Opus on the same account
 at the same effort and the unfinished work goes on there at once (Glenn, 2026-12-02: "If you are out of fable on
-Claude, please automatically switch to opus." and "(and put up a notification)"). The transcript says **"Switched to
-Opus (medium): out of Fable credits"**, and a session no window shows raises a notification, under the notification
-settings of `config.json`.
+Claude, please automatically switch to opus." and "(and put up a notification)"). The transcript shows
+**Switched to Opus. Out of Fable credits** in the same light blue bubble and bold white text as an account
+switch, even in hide mode. For a session no window shows, the notification names the AI and gives the same
+reason, subject to the notification settings of `config.json`.
 
 With `fable_fallback_auto` set false in server policy, nexus pauses the turn instead. If both alternatives are
 available, the AI tab asks **“Out of Fable. Switch to another account or drop to Opus?”** Choose the account option to
@@ -600,10 +605,15 @@ names none, the server has no machine: no instance is on it, and it says so in i
 The same config may say `claude <absolute path>`: the `claude` program a claude account's sign-in runs
 (browser enrollment, described in [Sign-in](secrets.md#sign-in-a-claude-account-in-the-browser)). Without it the sign-in runs the first `claude` on the server's PATH.
 
-To have an account signed in, an AI runs `nexus-server config sign-in <account>` (over ssh too). It waits, asking the
-server once a second, and prints one line: `signed in` (at once when the account already is), or `refused: <why>`
-(no such account, a provider without in-app sign-in, no server, or not signed in within the sign-in's 10 minutes and
-one more). The person signs the account in in the browser from nexus's window; the AI sees nothing of the sign-in. A
+An AI can run `nexus-server config sign-in <account>` over ssh or locally. The command polls once a second.
+If the desktop has yet to start or the window is hidden, the command reports the wait once on stderr.
+At login, the window connects to the running server and receives the pending offer. Show the window to start
+the browser or code card. The command allows ten minutes plus one minute of grace from the first poll that
+sees an active sign-in. Disconnecting does not reset that budget.
+
+Stdout still carries just one line, `signed in` (immediately for an account already signed in) or
+`refused: <why>` (for example, an unknown account, an unsupported provider, no server or an expired wait).
+The AI sees nothing of the sign-in. A
 driver started after a sign-in runs under its AI's `limit` as every driver start does (below).
 
 ### How many sub-agents an AI runs
@@ -943,10 +953,15 @@ To keep the history somewhere else too, make a **private** repository of your ow
 - `nexus-server config remote` prints it, or `none`.
 - `nexus-server config remote --clear` removes it.
 
-With a remote, every commit is followed by a push. The push runs in the background, as a child process the server
+With a remote, every commit requests a push. The push runs in the background, as a child process the server
 watches with a 60 s deadline, so nothing waits on it: the reload replies at once (`applied: committed; pushing to <url>
 in the background ...`), and the push's result goes to the server's log (`nexus-server: config push: pushed to <url>`,
 or why it failed). A push that fails or runs past its deadline never undoes the change; the next commit pushes again.
+
+On macOS, a server starting outside the login session keeps any automatic config upgrade local. This avoids
+starting GitHub or SSH helpers while the login keychain may be locked. The server logs the deferral once.
+The next config commit requests a push of the whole history, including the upgrade. Logging in alone does
+not trigger a retry. This applies to all configured destinations, including a local path.
 
 A push uses exactly one of two credentials, and never asks for anything:
 
@@ -1074,6 +1089,35 @@ AI must also have its own alias for that host; the route then reaches exactly th
 does not read refuses the whole of `git_hosts` (`docs/policy.md`, "Git hosts"). Like every grant, it takes effect on
 the AI's next driver launch.
 
+
+### An AI's git identity
+
+Every AI commits under its own name and address, never those of the login the server runs as (owner, 2026-12-14:
+"everybody gets their own identity on git"). The launcher (`nexus_policy ai-driver`) gives each AI's driver
+`GIT_AUTHOR_NAME`, `GIT_AUTHOR_EMAIL`, `GIT_COMMITTER_NAME` and `GIT_COMMITTER_EMAIL`, which git takes over the
+login's `~/.gitconfig`, a checkout's own config and a `-c` on the command line; each driver gives all four to the AI's
+commands, walled or admin, on every harness (Claude through its environment; Codex in its shell's
+`shell_environment_policy.set`; Grok, Muse and Antigravity in the project shell's wall and the harness's own process).
+
+They come from two optional fields of the AI's registry row in nova-config:
+
+| Field | Default | What it is |
+|---|---|---|
+| `startup.git_name` | the AI's name, first letter capitalised (`review` is `Review`) | the name on its commits: 1 to 128 printable characters, no `<` or `>`, no space at either end |
+| `startup.git_email` | `<name>@robotgamedevelopers.ai` | the address on its commits: a plain `local@domain.tld`, no name or brackets |
+
+For example, `nova-config friend set review --startup '{..., "git_email": "review@example.org"}'` (the whole
+startup object, as for any of its fields). The AI's start is refused, with the reason in the server log and in
+`nexus_policy identity`, when its address:
+
+- is malformed (a field above that does not read);
+- is another AI's in the registry, compared in lower case, enabled or not: an address stays its AI's;
+- is a person's the commit guard protects: a `person <address>` line of `~/.config/nova-fleet/commit-guard` (the
+  fleet's push-guard play) or `~/.nexus/server/fleet-config/commit-guard` (`nexus_config` fleet commit-guard). A
+  rules file another user owns or could change refuses every start, as it refuses the guard.
+
+A change takes effect at the AI's next driver start. `nexus_policy identity <profile> <ai>` shows the identity
+(`git_name`, `git_email`) without starting a model.
 
 ### Message bus ownership
 
