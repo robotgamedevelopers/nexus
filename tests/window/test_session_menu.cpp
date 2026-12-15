@@ -741,6 +741,23 @@ void aDoubleClickOnATabOnlySelects() {
     CHECK(w.view.accounts.dialog == AccountMenuView::Dialog::None);
 }
 
+// The same diagonal gesture, through the window's layer and real pointer route. The first
+// decisive movement owns the rest of the drag, even when it later turns horizontal.
+void diagonalIntentFollowsTheProfile() {
+    for (int bias : {1, 2, 3}) {
+        Window w({{1, "first"}, {2, "second"}});
+        w.layer(R"({"account_menu":{"tab_move_bias":)" + std::to_string(bias) + "}}");
+        const PrVec2 start = w.centre(w.tabNode("rowan"));
+        w.press(start);
+        CHECK(w.menuShows());
+        w.slide({start.x + 20, start.y + 10});
+        CHECK(w.menuShows() == (bias >= 2));
+        w.slide({start.x + 40, start.y});
+        CHECK(w.menuShows() == (bias >= 2));
+        w.lift({start.x + 40, start.y});
+    }
+}
+
 // A press on the selected tab then a drag mostly sideways past the threshold: the menu closes and the tab moves, as a
 // tab's drag always did. Plant: keep the menu (and the press) when the movement is sideways.
 void aSidewaysDragMovesTheTab() {
@@ -3269,6 +3286,7 @@ int main(int argc, char** argv) {
     keysPickAndEscapeCloses();
     aClickOffTheMenuCloses();
     aDoubleClickOnATabOnlySelects();
+    diagonalIntentFollowsTheProfile();
     aSidewaysDragMovesTheTab();
     theMenuFitsANarrowWindow();
     commandNMakesAndShows();

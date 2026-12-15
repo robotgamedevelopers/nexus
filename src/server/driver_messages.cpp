@@ -23,6 +23,10 @@ const std::vector<Rule>& rules() {
     // Slower than a deadline, no failure seen (ErrorCode::Slow; Glenn, 2026-12-12: "We should just be slower."): what
     // a harness that does not answer in time is, never red; the server tries it again.
     {"harness_unresponsive", {"slow"}, {}},
+    // A toolbox refusal leaves the AI unable to start. Show the cause even if it quotes
+    // a more general error such as an RPC failure or a permission problem.
+    {"toolbox_failed", {"harness"}, {"could not load the nexus toolbox", "refused the nexus tool ",
+                                     "building toolbox:", "advertises an invalid parameter schema"}},
     {"home_unreadable", {}, {"home folder (", "home folder "}},
     {"launcher_setup", {}, {"nexus driver policy:"}},
     // A login that could not be checked because the provider could not be reached (the drivers' reach.py and
@@ -39,8 +43,10 @@ const std::vector<Rule>& rules() {
     {"usage_limit", {}, {"exhausted its included usage"}},
     {"rate_limited", {"rate-limit"}, {}},
     {"rate_limited", {}, {"rate limit", "overloaded"}},
-    // An account drawing on paid extra usage: the person's own choice, said once, and the turn goes on (Glenn,
-    // 2026-12-03: "Yes, allow it" and "All accounts should!"). Before the subscription rule, whose words it shares.
+    // An account drawing on paid extra usage: the person's own choice, and the turn goes on (Glenn, 2026-12-03: "Yes,
+    // allow it" and "All accounts should!"). Shown nowhere (Glenn, 2026-12-12: "I don't even want to see this in nexus
+    // OK?"): the Claude driver no longer writes it, and a driver from before that does is kept Quiet, never a broken
+    // session. Before the subscription rule, whose words it shares.
     {"extra_usage", {"other"}, {"is now using paid extra usage"}},
     {"subscription_required", {}, {"subscription", "billing", "api key", "billing an api", "would bill"}},
     {"conversation_too_long", {}, {"prompt is too long", "context length", "context window", "too many tokens",
@@ -116,9 +122,9 @@ std::string_view driverMessageId(std::string_view code, std::string_view cause) 
 }
 
 MessageShown driverMessageShown(std::string_view id) {
-    if (id == "server_stopping" || id == "session_fresh") return MessageShown::Quiet;
+    if (id == "server_stopping" || id == "session_fresh" || id == "extra_usage") return MessageShown::Quiet;
     for (const std::string_view shown : {"conversation_not_resumed", "model_unavailable", "effort_unavailable",
-                                         "setting_refused", "image_not_seen", "extra_usage"}) {
+                                         "setting_refused", "image_not_seen", "toolbox_failed"}) {
         if (id == shown) return MessageShown::Shown;
     }
     return MessageShown::Broken;

@@ -54,7 +54,8 @@ history.
 An account switch is a durable Notice whose text includes the destination address and label as they were when
 the switch succeeded. `EntryChange.account_email_end` and `StoreEntry.account_email_end` mark the byte just
 after the email in `Switched to <email> (<label>)`. When no email is configured, the notice reads `Switched to <label>`
-and the offset equals the prefix length. A zero or absent offset means an ordinary notice. Earlier readers show
+and the offset equals the prefix length. An automatic model switch uses that same offset to show the whole
+line, including the reason. A zero or absent offset means an ordinary notice. Earlier readers show
 the complete notice in their usual text color.
 
 Fields appended to a format's frames do not change its number: a reader from before them skips them (rule 1), and
@@ -262,6 +263,8 @@ protobuf's bytes through mosh's own fragmenter, compressor and reassembly in bot
 server's state is.
 
 ## The store (`src/store/store.h`)
+
+[Store growth](store-growth.md) measures what is retained and how much each compaction rewrites.
 
 | Kind | Format | Reader byte | What it is |
 | --- | --- | --- | --- |

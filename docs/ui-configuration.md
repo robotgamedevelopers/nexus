@@ -106,10 +106,14 @@ until its own file is removed.
 - **The window takes it as it takes a local apply.** The bundle is checked by the window's own validator before
   anything is written (a client host compiles it with the person's layer beside it, then the window reads its answers
   for an AI's tab, a dashboard and a terminal), written whole as `policy.bundle.json` by a rename, and adopted live by
-  the policy reader at the next frame boundary, which writes the verdict. No restart. The client log says
+  the policy reader at the next frame or desktop policy tick, which writes the verdict. No restart. The client log says
   `took the server's UI bundle <stamp>`. The check and the write run on the link's own thread and the window's taker,
   never from a frame, so a window not yet shown since its launch (an overlay draws no frames while hidden) takes the
-  bundle too (`window_functional_client_bundle_hidden`). Its verdict is written at its next frame, when it shows.
+  bundle too (`window_functional_client_bundle_hidden`). A frame or the desktop policy timer checks the loaded
+  program, including a local edit, in the three standard `app.window` cases and the current window context. Even
+  before the first reveal it records one verdict for that generation and restores the previous program on refusal
+  (`live_policy_unit`, `models/UiBundleLive.tla`). This verdict covers those window answers. The hotkey and other
+  events have their own checks when read.
 - **A refused bundle changes nothing.** A bundle the window refuses (a newer server's setting an older window cannot
   take, one that does not compile) is never written: the window's file and its rules stay as they were, the verdict
   beside them names the refused stamp and why, and the client log says why. Nothing is drawn in the window. The same
@@ -343,6 +347,13 @@ canonical, and `docs/policy.md` documents the existing style groups.
 
 ## ui_style
 
+Phone geometry is in logical points and scales with text zoom. The list and microphone area share
+`phone_menu_side` and `phone_menu_gap`. The gap also pads the top of the microphone area.
+`phone_menu_vertical` pads both ends of the list. `phone_menu_row_height` applies to tabs and commands.
+`phone_talk_bottom` preserves the original float rounding of 1.25 line pitches.
+`phone_bar_top` moves the title and back button together. The title reserves `phone_back_edge` plus
+`phone_back_size` on each side. The latter also sets the minimum bar height.
+
 | Field | Shipped default |
 |---|---|
 | `body_size` | `28` |
@@ -370,6 +381,14 @@ canonical, and `docs/policy.md` documents the existing style groups.
 | `default_zoom_desktop` | `1` |
 | `default_zoom_mobile` | `0.8` |
 | `tablet_edge` | `20` |
+| `phone_menu_gap` | `9.94` |
+| `phone_menu_side` | `39.76` |
+| `phone_menu_vertical` | `19.88` |
+| `phone_menu_row_height` | `75.544` |
+| `phone_talk_bottom` | `49.699997` |
+| `phone_back_edge` | `19.88` |
+| `phone_bar_top` | `9.94` |
+| `phone_back_size` | `87.472` |
 | `title_scale` | `1.35` |
 | `heading_scale` | `1.15` |
 | `small_line_height` | `1.2` |
@@ -570,8 +589,28 @@ checks every row of this table with the setting on and off for Linux and Windows
 
 ## ui_scroll
 
+A list drag or Android pan starts at `touch_slop` logical pixels of vertical travel (1–64).
+The same distance is the tolerance for tapping outside a modal, ending prompt editing, tapping
+the Android prompt and holding an image. A transcript link has its own tolerance, `link_slop`
+(1–64 pixels on each axis). Crossing it cancels the link even if the pointer returns.
+The finger list and Android pan measure release speed over recent moves within
+`velocity_window_seconds` (0.001–1 second). At least `fling_min_speed` (1–10000 pixels per
+second) starts a fling. Motion stops below that speed.
+
+For both the session and account menus, the first drag past `account_menu.tab_move_threshold`
+on either axis decides the gesture. Moving the tab wins only when horizontal travel exceeds
+both the threshold and vertical travel multiplied by `account_menu.tab_move_bias`. The menu
+keeps ties and retains the gesture even if the drag later turns sideways. For example, setting
+`{"account_menu":{"tab_move_bias":2},"ui_scroll":{"touch_slop":16}}` keeps a 20-point
+sideways, 10-point downward drag in the menu and lets a finger move farther before scrolling.
+Platform gestures intercepted before the window receives an event keep the platform's rules.
+
 | Field | Shipped default |
 |---|---|
+| `touch_slop` | `10` |
+| `link_slop` | `3` |
+| `fling_min_speed` | `50` |
+| `velocity_window_seconds` | `0.1` |
 | `coast_decay_per_ms` | `0.99` |
 | `hold_pixels_per_second` | `2000` |
 | `hold_tap_seconds` | `0.08` |

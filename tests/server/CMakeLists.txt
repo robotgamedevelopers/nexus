@@ -262,10 +262,16 @@ add_executable(signin_test signin_test.cpp)
 target_link_libraries(signin_test PRIVATE nexus_durable)
 target_compile_options(signin_test PRIVATE ${warnings})
 target_include_directories(signin_test PRIVATE ${CMAKE_SOURCE_DIR}/tests)
-foreach(group urls desk opener gate scanner codecs hub hub_switch hub_late hub_check_login hub_older hub_notice_once hub_own_email hub_restart_no_card hub_select_no_card leak leak_scan paste)
+foreach(group urls desk opener gate scanner codecs hub hub_switch hub_late hub_check_login hub_older hub_notice_once hub_own_email hub_restart_no_card hub_select_no_card leak leak_scan paste window_later)
     add_test(NAME signin_unit_${group} COMMAND signin_test ${group})
     set_tests_properties(signin_unit_${group} PROPERTIES LABELS unit TIMEOUT 30)
 endforeach()
+foreach(provider claude antigravity)
+    tlc_test(tlc_window_later_${provider} WindowLaterTrace WindowLaterTrace.cfg pass
+             SIMPLEWALK signin_test DATA WindowLaterTraceData SEED ${provider} STEPS 6)
+endforeach()
+tlc_test(tlc_window_later_early WindowLaterTrace WindowLaterTrace.cfg invariant PROPERTY WaitForClaim
+         SIMPLEWALK signin_test DATA WindowLaterTraceData SEED claude STEPS 6 FAULTY early)
 
 # Sign-in's processes for real, functional: the runner starting a FAKE `claude` (fake_claude.cpp: a made-up URL, a
 # listener on loopback, a made-up token) under a pty, the helper, the window's gate on loopback, the replay; the test
@@ -1626,6 +1632,12 @@ foreach(group decisions target check descriptors file)
     add_test(NAME swap_unit_${group} COMMAND swap_test ${group})
     set_tests_properties(swap_unit_${group} PROPERTIES LABELS unit TIMEOUT 30)
 endforeach()
+
+if(Python3_Interpreter_FOUND)
+    add_test(NAME swap_unit_control_wiring COMMAND ${Python3_EXECUTABLE} -I
+             ${CMAKE_CURRENT_SOURCE_DIR}/swap_control_wiring.py ${PROJECT_SOURCE_DIR}/src/server)
+    set_tests_properties(swap_unit_control_wiring PROPERTIES LABELS unit TIMEOUT 30)
+endif()
 
 # The swap point (models/SwapPoint.tla): an exec never drops what the server holds and the record does not carry (a
 # pasted value held for its file, a sign-in being cancelled, a config push), and never overrides a stop taken in its
