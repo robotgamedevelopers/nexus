@@ -60,4 +60,9 @@ Launch launchModeOf(std::string_view argv0, std::string_view argv1);
 // Rewrites argv in place; `*count` gets the new argc.
 char** modeArguments(const Launch& launch, int argc, char** argv, int* count);
 
+// Whether the arguments the mode sees (after modeArguments) are only a request for the version: `--version` or `-V`
+// and nothing else, in the window's mode or the server's. The caller prints the version and exits 0 before any window,
+// display, lock or state is touched. Any other flag is the mode's own to refuse (the window's usage, exit 2).
+bool isVersionRequest(const Launch& launch, int argc, char** argv);
+
 } // namespace nexus
