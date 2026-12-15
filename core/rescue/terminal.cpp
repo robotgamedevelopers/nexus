@@ -10,7 +10,14 @@ platform::SpawnOptions build_shell_spawn_options(const std::string& root, const 
                                                  const std::string& env_shell, const std::string& env_path,
                                                  const std::vector<std::string>& env_entries,
                                                  platform::native_handle terminal_handle) {
-    std::string shell = (!env_shell.empty() && env_shell[0] == '/') ? env_shell : "/bin/sh";
+    auto has_bad_bytes = [](const std::string& s) noexcept {
+        for (char ch : s) {
+            const auto c = static_cast<unsigned char>(ch);
+            if (c < 0x20u || c == 0x7fu) return true;
+        }
+        return false;
+    };
+    std::string shell = (!env_shell.empty() && env_shell[0] == '/' && !has_bad_bytes(env_shell)) ? env_shell : "/bin/sh";
     std::string path = env_path;
     if (!core_id.empty()) {
         path = root + "/cores/" + core_id + (path.empty() ? "" : ":" + path);
@@ -19,6 +26,7 @@ platform::SpawnOptions build_shell_spawn_options(const std::string& root, const 
     sp.argv = {std::move(shell), "-i"};
     sp.inherit_environment = false;
     for (const std::string& entry : env_entries) {
+        if (entry.find('\0') != std::string::npos) continue;
         const std::string name = entry.substr(0, entry.find('='));
         if (name != "TERM" && name != "PATH" && name != "NEXUS_CORE_ROOT") {
             sp.environment.push_back(entry);
