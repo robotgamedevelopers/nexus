@@ -709,14 +709,16 @@ void test_nexus_duty_served_and_checked() {
         is_err);
     CHECK(!is_err && text == "You are off duty.");
     CHECK(host.asks.size() == 1);
-    CHECK(host.asks[0].ai == "rowan" && host.asks[0].session_id == "7");
-    CHECK(host.asks[0].state == "off" && host.asks[0].until == "+2h" && host.asks[0].note == "reading the design");
+    if (host.asks.size() == 1) {
+        CHECK(host.asks[0].ai == "rowan" && host.asks[0].session_id == "7");
+        CHECK(host.asks[0].state == "off" && host.asks[0].until == "+2h" && host.asks[0].note == "reading the design");
+    }
 
     // No state asks the presence: until and note are not passed on (v1).
     host.next = DutyAnswer{true, "Your presence: on duty."};
     text = extract_text(call_tool_json(srv, rowan, 302, "nexus_duty", R"({"note":"ignored"})"), is_err);
     CHECK(!is_err && text == "Your presence: on duty.");
-    CHECK(host.asks.size() == 2 && host.asks[1].state.empty() && host.asks[1].note.empty());
+    CHECK(host.asks.size() == 2 && host.asks.back().state.empty() && host.asks.back().note.empty());
     (void)extract_text(call_tool_json(srv, rowan, 303, "nexus_duty", "{}"), is_err);
     CHECK(!is_err && host.asks.size() == 3);
 
@@ -760,7 +762,7 @@ void test_nexus_duty_served_and_checked() {
                                       std::string(R"({"state":"available","until":"2026-12-16T18:00:00Z","note":")") +
                                           std::string(200, 'n') + R"("})"),
                        is_err);
-    CHECK(!is_err && host.asks.size() == 5 && host.asks[4].note.size() == 200);
+    CHECK(!is_err && host.asks.size() == 5 && host.asks.back().note.size() == 200);
 
     // A child agent never sets its AI's presence.
     CallerContext child = rowan;
