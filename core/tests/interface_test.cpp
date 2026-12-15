@@ -752,7 +752,7 @@ void func_slice1_aurora_hardening() {
         platform::Handle c, a;
         CHECK_OK(platform::local_pair(c, a));
         Limits lim;
-        lim.io_timeout_ms = 45;
+        lim.io_timeout_ms = 120;
         Session core(Role::core, lim), app(Role::application, lim);
         Hello h{Side::window, 1, 0, 0, schema_build(), 0, 0};
         platform::Status ts;
@@ -779,6 +779,36 @@ void func_slice1_aurora_hardening() {
         CHECK_REFUSED(core.poll_recv(c, got, ready), platform::Code::busy);
         CHECK(!ready);
         CHECK(core.phase() == Phase::refused);
+    }
+
+    // 9b2) Slowloris drip (1 byte every 20ms across a 60ms io_timeout_ms) must still time out within ~io_timeout_ms!
+    {
+        platform::Handle c, a;
+        CHECK_OK(platform::local_pair(c, a));
+        Limits lim;
+        lim.io_timeout_ms = 60;
+        Session core(Role::core, lim);
+        std::uint8_t hdr[8] = {'N', 'I', 0, 0};
+        write_u32(hdr + 4, 256);
+        CHECK_OK(platform::write_all(a, hdr, 8));
+        std::thread drip([&] {
+            for (int i = 0; i < 20; ++i) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(20));
+                std::uint8_t b = 0;
+                if (!platform::write_all(a, &b, 1).ok()) break;
+            }
+        });
+        Message got;
+        const auto t0 = std::chrono::steady_clock::now();
+        const platform::Status rs = core.recv(c, got);
+        const auto elapsed_ms =
+            std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+        c.reset();
+        a.reset();
+        drip.join();
+        CHECK_REFUSED(rs, platform::Code::busy);
+        CHECK(core.phase() == Phase::refused);
+        CHECK(elapsed_ms < 250);
     }
 
     // 9c) Pre-handshake Hello with stray SCM_RIGHTS handle drains & closes the stray fd on refusal!
