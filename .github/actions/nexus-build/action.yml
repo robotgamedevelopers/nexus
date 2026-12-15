@@ -113,6 +113,18 @@ runs:
         DIR: ${{ inputs.dir || 'build' }}
       run: |
         set -euo pipefail
+        # A build directory configured against an Xcode SDK that Xcode has since replaced cannot be generated again: its
+        # cache holds the old SDK's paths (ZLIB::ZLIB's include directory among them), and cmake stops with "Imported
+        # target ... includes non-existent path" (mini-m5, 2026-12-15: Xcode 27.3 replaced MacOSX27.2.sdk, and every
+        # macOS job that configured failed, main's too). Such a cache goes, and the directory is configured afresh.
+        if [ "$RUNNER_OS" = macOS ] && [ -f "$DIR/CMakeCache.txt" ]; then
+          gone=$({ grep -oE '/[^;:" ]*/SDKs/[A-Za-z]+[0-9.]*\.sdk' "$DIR/CMakeCache.txt" || true; } | sort -u |
+                 while read -r sdk; do [ -e "$sdk" ] || echo "$sdk"; done)
+          if [ -n "$gone" ]; then
+            echo "$DIR's cache names an SDK this Xcode no longer has ($(echo $gone)): configuring it afresh"
+            rm -rf "$DIR/CMakeCache.txt" "$DIR/CMakeFiles"
+          fi
+        fi
         generator=()
         if [ ! -f "$DIR/CMakeCache.txt" ]; then generator=(-G Ninja); fi
         launch=(-DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache)

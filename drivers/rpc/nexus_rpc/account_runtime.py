@@ -9,6 +9,8 @@ import stat
 import sys
 from pathlib import Path
 
+from .git_grant import git_identity_env
+
 PROVIDERS = frozenset(("codex", "antigravity", "grok", "muse"))
 ACCOUNT = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]{0,63}")
 RECEIPT = ".nexus-enrolled"
@@ -90,6 +92,16 @@ def mcp_spec(socket, wall=None):
     if wall is not None:
         return {"command": str(wall), "args": ["dial"]}
     return {"command": "/usr/bin/nc", "args": ["-U", str(socket)]}
+
+
+def acp_session_params(cwd, mcp=None):
+    """session/new's params for an ACP harness (Grok, Antigravity), the one constructor the parent's session
+    (backends.acp) and each Grok child worker's (grok_batch) are both built by, so the two cannot drift. `mcp` is the
+    command for the driver's project tools (mcp_spec: nc on the socket, or nexus-sandbox dial in a Linux wall), or None
+    for none. ACP's stdio McpServer has four required fields, name, command, args and env, and Grok refuses the whole
+    session/new without any one of them ("data did not match any variant of untagged enum McpServer": every child
+    worker, 2026-12-14, whose entry was mcp_spec's two)."""
+    return {"cwd": cwd, "mcpServers": [{"name": "nexus_project", **mcp, "env": []}] if mcp else []}
 
 
 class EnrollmentRefused(ValueError):
@@ -206,6 +218,8 @@ def process_env(provider, home):
         # it makes under the temporary directory. Its sandbox lets it write only its own data directory.
         env["TMPDIR"] = str(home / ".grok/tmp")
         env[GROK_MCP_OUTPUT] = str(grok_mcp_output_bytes())
+    # The AI's own git identity, for any command the harness runs itself (git_grant.git_identity_env).
+    env.update(git_identity_env(os.environ))
     if "TMPDIR" in env:
         # The tools the harness runs keep their caches in its temporary directory, which its sandbox writes; the
         # harness's own XDG_CACHE_HOME stays where its state is.

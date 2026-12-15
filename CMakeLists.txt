@@ -20,7 +20,7 @@ if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CXX_COMPILER AND NOT DE
     endif()
 endif()
 
-project(nexus VERSION 1.0.71 LANGUAGES C CXX)
+project(nexus VERSION 1.0.75 LANGUAGES C CXX)
 # Apple Watch builds the watch app alone, without Prax or the desktop's parts (cmake/watchos.cmake, docs/watch.md).
 if(CMAKE_SYSTEM_NAME STREQUAL "watchOS")
     include(cmake/watchos.cmake)
@@ -748,6 +748,17 @@ add_library(nexus_terminal_watch STATIC src/terminal_watch.cpp)
 target_include_directories(nexus_terminal_watch PUBLIC src)
 target_compile_options(nexus_terminal_watch PRIVATE ${NEXUS_WARNINGS})
 
+# Where the in-app ssh keeps the device's key (src/link/device_key_store.h, models/DeviceKeyMigration.tla): the move of
+# an old key file into a secret store (the Keychain on iOS), over a store, a file and crypto passed in. No OS but the
+# POSIX key file, no crypto, no time, so it builds and is unit-tested everywhere (tests/link device_key_unit) and walked
+# for its traces (tests/model device_key_walk); the iOS and Android links link it. Not on Windows, which has no in-app
+# ssh.
+if(NOT WIN32)
+    add_library(nexus_device_key STATIC src/link/device_key_store.cpp)
+    target_include_directories(nexus_device_key PUBLIC src)
+    target_compile_options(nexus_device_key PRIVATE ${NEXUS_WARNINGS})
+endif()
+
 # The relay (src/relay/relay_wire.h): how the native window on Windows reaches nexus-server through the link run inside
 # WSL2 (nexus-link-relay): its frames, both ends as bytes in and out, and the window's side of the relays' life
 # (relay_life.h, models/RelayLife.tla). No OS, no time, so it builds and is unit-tested
@@ -1359,6 +1370,18 @@ if(UNIX)
         -P "${PROJECT_SOURCE_DIR}/tests/build/deploy_window_first_check.cmake")
     set_tests_properties(build_unit_deploy_window_first_detects_settings_first PROPERTIES LABELS unit TIMEOUT 30
         PASS_REGULAR_EXPRESSION "deploy_window:FAIL")
+    # The same deploy gives the policy runtime every module policy/pyproject.toml names, each imported from the installed
+    # copy in a clean venv, and puts the old ones back when one does not import (tests/build/deploy_policy_runtime_check.cmake;
+    # v1.0.72, 2026-12-15: three hand-listed modules, wall_floor missed, every new driver failed at its import). Reversed
+    # case: the hand-kept list, as the script had it.
+    add_test(NAME build_unit_deploy_policy_runtime COMMAND ${CMAKE_COMMAND} "-DROOT=${PROJECT_SOURCE_DIR}"
+        "-DWORK=${CMAKE_BINARY_DIR}/deploy_policy_runtime" -P "${PROJECT_SOURCE_DIR}/tests/build/deploy_policy_runtime_check.cmake")
+    set_tests_properties(build_unit_deploy_policy_runtime PROPERTIES LABELS unit TIMEOUT 60)
+    add_test(NAME build_unit_deploy_policy_runtime_detects_hardcoded COMMAND ${CMAKE_COMMAND}
+        "-DROOT=${PROJECT_SOURCE_DIR}" "-DWORK=${CMAKE_BINARY_DIR}/deploy_policy_runtime_hardcoded" -DPLANT=hardcoded
+        -P "${PROJECT_SOURCE_DIR}/tests/build/deploy_policy_runtime_check.cmake")
+    set_tests_properties(build_unit_deploy_policy_runtime_detects_hardcoded PROPERTIES LABELS unit TIMEOUT 60
+        PASS_REGULAR_EXPRESSION "deploy_runtime:FAIL")
     add_test(NAME build_unit_deploy_source COMMAND ${CMAKE_COMMAND} "-DROOT=${PROJECT_SOURCE_DIR}"
         "-DWORK=${CMAKE_BINARY_DIR}/deploy_source" -P "${PROJECT_SOURCE_DIR}/tests/build/deploy_source_check.cmake")
     set_tests_properties(build_unit_deploy_source PROPERTIES LABELS unit TIMEOUT 30)
