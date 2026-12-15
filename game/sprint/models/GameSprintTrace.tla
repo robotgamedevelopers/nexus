@@ -27,6 +27,7 @@ TraceSpec == TraceInit /\ [][TraceNext]_allVars
 
 Matches == LET r == Trace[cursor] IN
     /\ busGen = r.busGen
+    /\ seatRole = r.seatRole
     /\ seatHeld = r.seatHeld
     /\ seatSession = r.seatSession
     /\ seatHand = r.seatHand
@@ -36,5 +37,7 @@ Matches == LET r == Trace[cursor] IN
     /\ cardReviewers = r.cardReviewers
     /\ cardReadOk = r.cardReadOk
     /\ cardGateOk = r.cardGateOk
+    /\ cardPaths = r.cardPaths
+    /\ landRateOpen = r.landRateOpen
     /\ retriedAfterDone = r.retriedAfterDone
 =============================================================================
