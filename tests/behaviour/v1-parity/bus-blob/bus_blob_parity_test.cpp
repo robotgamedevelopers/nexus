@@ -1,0 +1,389 @@
+// v1 parity behaviour test, card bus-blob: bounded bus storage (v2 finding fable-whole.md H6, "Bus state is one blob
+// that only grows"). Runs tests/fixtures/v1-parity/bus-blob/cases.txt (v1's retention behaviour as message volumes over
+// time, with the retained set and a size bound; sources in that directory's README) against v2's A9 bus.
+//
+// Surface: BusEngine's public API (send, dispatch_session, tick, schedule, board_post, board_take, board, set_duty,
+// delivery_status), the calls v2's engine ops `bus.send` / `bus.status` sit on (app/engine/engine.cpp). v2's MCP tools
+// nexus_bus_send and nexus_bus_status do not reach A9 today (app/broker/mcp_server.cpp: a bridge to the nova-bus CLI),
+// so there is no MCP path to this feature to drive. Sizes are the durable bus bytes in A9's store (MemoryStoreBackend,
+// the keyed records A2 holds: meta plus each message, wake and board record). No real time, sockets or network.
+//
+// Expected on v2 at e7a726da4: FAIL. Delivered messages and delivered wakes keep their full record, body and prompt
+// included (app/bus/bus.cpp:1355-1360), so every growth-max with deliveries in it is exceeded; the refusal wording at
+// the 50-per-author bounds differs from v1's. Exit 0 only when every expectation holds. Run on amd-2 (one build,
+// 2026-12-15): M3 PASS; M1 M2 W1 W2 B1 FAIL (M1 grew 4 783 138 bytes for 1000 messages against a 256 000 bound).
+//
+// Usage: bus_blob_parity_test [cases.txt]   (default: the path compiled in as BUS_BLOB_CASES)
+
+#include "bus.h"
+
+#include <cstdint>
+#include <cstdio>
+#include <fstream>
+#include <map>
+#include <memory>
+#include <set>
+#include <sstream>
+#include <string>
+#include <vector>
+
+#ifndef BUS_BLOB_CASES
+#define BUS_BLOB_CASES "tests/fixtures/v1-parity/bus-blob/cases.txt"
+#endif
+
+namespace {
+
+using namespace nexus::app::bus;
+
+constexpr std::uint64_t kStartMs = 1'796'000'000'000ull;  // 2026-11-30T00:53:20Z, any fixed time
+constexpr const char* kGuid = "0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7a4";
+
+class AcceptingSink final : public WakeSink {
+public:
+    WakeDeliveryOutcome deliver(const WakeDeliveryRequest& req) override {
+        return WakeDeliveryOutcome{WakeDeliveryOutcome::Kind::AcceptedInTurn,
+                                   "vt-" + std::to_string(req.expected_attempt), {}};
+    }
+    ReconcileProbe probe_attempt(std::uint64_t, std::uint64_t, const std::string&) override {
+        return ReconcileProbe::ConfirmedAccepted;
+    }
+};
+
+std::vector<std::string> words(const std::string& line) {
+    std::istringstream in(line);
+    std::vector<std::string> out;
+    std::string w;
+    while (in >> w) out.push_back(w);
+    return out;
+}
+
+// The text after the n-th word (0-based) and the spaces before it.
+std::string rest_after(const std::string& line, std::size_t n) {
+    std::size_t i = 0;
+    for (std::size_t k = 0; k < n; ++k) {
+        while (i < line.size() && line[i] == ' ') ++i;
+        while (i < line.size() && line[i] != ' ') ++i;
+    }
+    while (i < line.size() && line[i] == ' ') ++i;
+    return line.substr(i);
+}
+
+bool parse_ms(const std::string& text, std::uint64_t& out) {
+    std::size_t i = 0;
+    while (i < text.size() && text[i] >= '0' && text[i] <= '9') ++i;
+    if (i == 0) return false;
+    const std::uint64_t n = std::stoull(text.substr(0, i));
+    const std::string unit = text.substr(i);
+    if (unit == "ms") out = n;
+    else if (unit == "s") out = n * 1000ull;
+    else if (unit == "m") out = n * 60'000ull;
+    else if (unit == "h") out = n * 3'600'000ull;
+    else if (unit == "d") out = n * 86'400'000ull;
+    else return false;
+    return true;
+}
+
+// Whether `id` appears in `text` as a whole id: "nb-1" is not found inside "nb-11".
+bool has_id(const std::string& text, const std::string& id) {
+    const auto id_char = [](char c) {
+        return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '-' || c == '_';
+    };
+    for (std::size_t at = text.find(id); at != std::string::npos; at = text.find(id, at + 1)) {
+        const bool left = at == 0 || !id_char(text[at - 1]);
+        const bool right = at + id.size() == text.size() || !id_char(text[at + id.size()]);
+        if (left && right) return true;
+    }
+    return false;
+}
+
+std::string kv(const std::vector<std::string>& w, const std::string& key) {
+    for (const auto& x : w) {
+        if (x.rfind(key + "=", 0) == 0) return x.substr(key.size() + 1);
+    }
+    return {};
+}
+
+std::string as_group(const std::vector<std::string>& w) {
+    for (std::size_t i = 0; i + 1 < w.size(); ++i) {
+        if (w[i] == "as") return w[i + 1];
+    }
+    return {};
+}
+
+struct Run {
+    std::string case_id, case_title;
+    std::unique_ptr<MemoryStoreBackend> store;
+    std::unique_ptr<ManualClock> clock;
+    std::unique_ptr<BuiltinSecretScanner> scanner;
+    std::unique_ptr<AcceptingSink> sink;
+    std::unique_ptr<BusEngine> bus;
+    std::map<std::string, std::uint64_t> session;           // AI -> its session
+    std::map<std::string, std::vector<std::string>> group;  // group -> ids, in order
+    std::map<std::string, std::string> sender;              // message id -> sending AI
+    std::set<std::string> taken;
+    std::uint64_t mark_bytes = 0;
+    int checks = 0, failed = 0, case_failed = 0;
+    std::map<std::string, bool> case_ok;
+    std::vector<std::string> case_order;
+    std::uint64_t nonce = 0;
+
+    void fail(int line_no, const std::string& what) {
+        ++failed;
+        ++case_failed;
+        case_ok[case_id] = false;
+        std::fprintf(stderr, "FAIL %s (cases.txt:%d): %s\n", case_id.c_str(), line_no, what.c_str());
+    }
+    void check(bool ok, int line_no, const std::string& what) {
+        ++checks;
+        if (!ok) fail(line_no, what);
+    }
+
+    void begin(const std::string& id, const std::string& title) {
+        case_id = id;
+        case_title = title;
+        case_order.push_back(id);
+        case_ok[id] = true;
+        bus.reset();
+        store = std::make_unique<MemoryStoreBackend>();
+        clock = std::make_unique<ManualClock>(kStartMs);
+        scanner = std::make_unique<BuiltinSecretScanner>();
+        sink = std::make_unique<AcceptingSink>();
+        bus = std::make_unique<BusEngine>(*store, *clock, *scanner, *sink);
+        session.clear();
+        group.clear();
+        sender.clear();
+        taken.clear();
+        mark_bytes = 0;
+        if (!bus->init_home(kGuid).ok) fail(0, "init_home refused");
+    }
+
+    std::uint64_t durable_bytes() const {
+        std::uint64_t n = 0;
+        if (store->supports_keyed()) {
+            KeyedSnapshot snap;
+            if (!store->load_keyed(snap).ok) return 0;
+            n += snap.meta_bytes.size() + snap.legacy_bytes.size();
+            for (const auto* m : {&snap.messages, &snap.wakes, &snap.board}) {
+                for (const auto& [k, v] : *m) n += k.size() + v.size();
+            }
+        } else {
+            StoredState raw;
+            if (!store->load(raw).ok) return 0;
+            n = raw.encoded_bytes.size();
+        }
+        return n;
+    }
+
+    std::size_t inflight() const {
+        std::size_t n = 0;
+        for (const auto& m : bus->snapshot().messages) {
+            switch (m.stage) {
+                case MessageStage::Queued:
+                case MessageStage::Held:
+                case MessageStage::TakenPending:
+                case MessageStage::WakeFailed:
+                case MessageStage::Unknown:
+                    ++n;
+                    break;
+                case MessageStage::Delivered:
+                case MessageStage::Returned:
+                case MessageStage::Refused:
+                    break;
+            }
+        }
+        return n;
+    }
+
+    void deliver(int line_no) {
+        (void)bus->tick();
+        for (const auto& [ai, sid] : session) {
+            for (int i = 0; i < 100000; ++i) {
+                const DispatchReport rep = bus->dispatch_session(sid);
+                if (!rep.status.ok) {
+                    if (rep.status.code != "not_live") fail(line_no, "dispatch " + ai + ": " + rep.status.message);
+                    break;
+                }
+                if (rep.attempted_messages == 0) break;
+            }
+        }
+    }
+
+    std::string body(std::size_t bytes) {
+        // A repeated word: plain text no secret scanner rule reads as a token.
+        std::string b;
+        while (b.size() < bytes) b += "lorem ";
+        b.resize(bytes);
+        return b;
+    }
+
+    void op(const std::string& line, int line_no);
+};
+
+void Run::op(const std::string& line, int line_no) {
+    const auto w = words(line);
+    const std::string& v = w[0];
+    if (v == "ai") {
+        check(bus->add_ai(w.at(1)).ok, line_no, "add_ai " + w.at(1));
+        std::uint64_t sid = 0;
+        check(bus->open_session(w.at(1), sid, "main", "local", true).ok, line_no, "open_session " + w.at(1));
+        session[w.at(1)] = sid;
+    } else if (v == "duty") {
+        const Duty d = w.at(2) == "off" ? Duty::Off : Duty::On;
+        check(bus->set_duty(w.at(1), d).ok, line_no, "set_duty " + w.at(1) + " " + w.at(2));
+    } else if (v == "clock") {
+        std::uint64_t ms = 0;
+        if (!parse_ms(w.at(1), ms)) return fail(line_no, "bad duration " + w.at(1));
+        clock->advance(ms);
+    } else if (v == "mark") {
+        mark_bytes = durable_bytes();
+    } else if (v == "deliver") {
+        deliver(line_no);
+    } else if (v == "tick") {
+        (void)bus->tick();
+    } else if (v == "send" || v == "send-refused") {
+        const std::string from = w.at(1), to = w.at(2);
+        const int count = std::stoi(w.at(3));
+        const std::string b = body(static_cast<std::size_t>(std::stoul(w.at(4))));
+        for (int i = 0; i < count; ++i) {
+            const SendReceipt rc = bus->send(SendRequest{session[from], {}, to, "s" + std::to_string(++nonce), b, {}, {}});
+            if (v == "send") {
+                check(rc.status.ok, line_no, "send " + from + "->" + to + " accepted: " + rc.status.message);
+                if (rc.status.ok) {
+                    group[as_group(w)].push_back(rc.message_id);
+                    sender[rc.message_id] = from;
+                }
+            } else {
+                check(!rc.status.ok, line_no, "send " + from + "->" + to + " refused");
+            }
+        }
+    } else if (v == "wake" || v == "wake-refused") {
+        const std::string author = w.at(1), to = w.at(2);
+        const int count = v == "wake" ? std::stoi(w.at(3)) : 1;
+        const std::size_t bytes_at = v == "wake" ? 5 : 4;
+        const std::string b = body(static_cast<std::size_t>(std::stoul(w.at(bytes_at))));
+        for (int i = 0; i < count; ++i) {
+            const ScheduleReceipt rc = bus->schedule(ScheduleRequest{session[author], author, to,
+                                                                     "w" + std::to_string(++nonce), b, "", kv(w, "in"),
+                                                                     kv(w, "every"), kv(w, "key")});
+            if (v == "wake") {
+                check(rc.status.ok, line_no, "wake accepted: " + rc.status.message);
+                if (rc.status.ok) group[as_group(w)].push_back(rc.id);
+            } else {
+                const std::string want = rest_after(line, 6);
+                check(!rc.status.ok, line_no, "wake refused at the bound");
+                check(rc.status.message == want, line_no,
+                      "wake refusal text\n  v1: " + want + "\n  v2: " + rc.status.message);
+            }
+        }
+    } else if (v == "post") {
+        const int count = std::stoi(w.at(2));
+        for (int i = 0; i < count; ++i) {
+            const BoardPostReceipt rc = bus->board_post(BoardPostRequest{w.at(1), {}, "task " + std::to_string(++nonce), {}});
+            check(rc.status.ok, line_no, "post accepted: " + rc.status.message);
+            if (rc.status.ok) group[as_group(w)].push_back(rc.id);
+        }
+    } else if (v == "post-refused") {
+        const BoardPostReceipt rc = bus->board_post(BoardPostRequest{w.at(1), {}, "task " + std::to_string(++nonce), {}});
+        const std::string want = rest_after(line, 3);
+        check(!rc.status.ok, line_no, "post refused at the bound");
+        check(rc.status.message == want, line_no, "board refusal text\n  v1: " + want + "\n  v2: " + rc.status.message);
+    } else if (v == "take") {
+        int left = std::stoi(w.at(3));
+        for (const auto& id : group[w.at(2)]) {
+            if (left == 0) break;
+            if (taken.count(id)) continue;
+            const BoardTakeReceipt rc = bus->board_take(w.at(1), id);
+            check(rc.status.ok, line_no, "take " + id + ": " + rc.status.message);
+            taken.insert(id);
+            group[as_group(w)].push_back(id);
+            --left;
+        }
+        check(left == 0, line_no, "enough untaken notes in " + w.at(2));
+    } else if (v == "expect") {
+        const std::string& what = w.at(1);
+        if (what == "inflight") {
+            const std::size_t got = inflight();
+            check(got == std::stoul(w.at(2)), line_no, "inflight " + w.at(2) + ", v2 has " + std::to_string(got));
+        } else if (what == "wakes") {
+            const std::size_t got = bus->snapshot().wakes.size();
+            check(got == std::stoul(w.at(2)), line_no, "wakes " + w.at(2) + ", v2 has " + std::to_string(got));
+        } else if (what == "board-records") {
+            const std::size_t got = bus->snapshot().board.size();
+            check(got == std::stoul(w.at(2)), line_no, "board records " + w.at(2) + ", v2 has " + std::to_string(got));
+        } else if (what == "board-all") {
+            const std::string text = bus->board(w.at(2), true);
+            const bool want_has = w.at(3) == "has";
+            std::size_t wrong = 0;
+            for (const auto& id : group[w.at(4)]) {
+                if (has_id(text, id) != want_has) ++wrong;
+            }
+            check(!group[w.at(4)].empty() && wrong == 0, line_no,
+                  "board all " + w.at(3) + " " + w.at(4) + ": " + std::to_string(wrong) + " of " +
+                      std::to_string(group[w.at(4)].size()) + " wrong");
+        } else if (what == "status") {
+            const std::string prefix = rest_after(line, 3);
+            std::size_t wrong = 0;
+            std::string example;
+            for (const auto& id : group[w.at(2)]) {
+                const std::string st = bus->delivery_status(sender[id], id);
+                if (st.rfind(prefix, 0) != 0) {
+                    if (wrong++ == 0) example = id + ": \"" + st + "\"";
+                }
+            }
+            check(!group[w.at(2)].empty() && wrong == 0, line_no,
+                  "status of " + w.at(2) + " starts \"" + prefix + "\": " + std::to_string(wrong) + " of " +
+                      std::to_string(group[w.at(2)].size()) + " do not (first " + example + ")");
+        } else if (what == "growth-max") {
+            const std::uint64_t now = durable_bytes();
+            const std::uint64_t grew = now > mark_bytes ? now - mark_bytes : 0;
+            check(grew <= std::stoull(w.at(2)), line_no,
+                  "growth at most " + w.at(2) + " bytes, v2 grew " + std::to_string(grew) + " (" +
+                      std::to_string(now) + " now)");
+        } else {
+            fail(line_no, "unknown expectation " + what);
+        }
+    } else {
+        fail(line_no, "unknown op " + v);
+    }
+}
+
+} // namespace
+
+int main(int argc, char** argv) {
+    const std::string path = argc > 1 ? argv[1] : BUS_BLOB_CASES;
+    std::ifstream in(path);
+    if (!in) {
+        std::fprintf(stderr, "cannot read %s\n", path.c_str());
+        return 2;
+    }
+    std::vector<std::pair<int, std::string>> lines;
+    std::string raw;
+    for (int n = 1; std::getline(in, raw); ++n) {
+        while (!raw.empty() && (raw.back() == ' ' || raw.back() == '\r')) raw.pop_back();
+        if (raw.empty() || raw[0] == '#') continue;
+        lines.emplace_back(n, raw);
+    }
+    Run run;
+    for (std::size_t i = 0; i < lines.size(); ++i) {
+        const auto& [n, line] = lines[i];
+        const auto w = words(line);
+        if (w[0] == "case") {
+            run.begin(w.at(1), rest_after(line, 2));
+            continue;
+        }
+        if (w[0] == "repeat") {
+            std::size_t end = i + 1;
+            while (end < lines.size() && words(lines[end].second)[0] != "end") ++end;
+            const int times = std::stoi(w.at(1));
+            for (int t = 0; t < times; ++t) {
+                for (std::size_t j = i + 1; j < end; ++j) run.op(lines[j].second, lines[j].first);
+            }
+            i = end;
+            continue;
+        }
+        run.op(line, n);
+    }
+    std::printf("bus-blob v1 parity: %zu cases, %d checks, %d failed\n", run.case_order.size(), run.checks, run.failed);
+    for (const auto& id : run.case_order) std::printf("  %s %s\n", run.case_ok[id] ? "PASS" : "FAIL", id.c_str());
+    return run.failed == 0 ? 0 : 1;
+}
