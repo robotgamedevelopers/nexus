@@ -159,6 +159,14 @@ After the first merge (`6afcc425c`), `origin/v2` moved to `15dd8d9fb` (#2060, th
 - `docs/ROADMAP.md` was rendered again from the merged sexp with `nova-roadmap render`.
 - `check` says up to date. The sprint-essence and team-works areas, and the `v2-v1-stop-clears-harness-later` row (done), are present.
 
+## Fixes after the merge
+
+- **`app/cutover/cutover_e2e.cpp:452` (app-cutover, both Linux legs, run 49559779782).** `cutover_t1` failed with `CUTOVER FAIL [app/cutover/cutover_e2e.cpp:452]: nexuswire::BuildVersion == 0x6d87aa123df66f34ull`. The same legs pass on v2 `15dd8d9fb` (run 49558688650, jobs 152592107302 and 152592107990), so the sync caused it.
+  - Cause: main's #1701 and #1894 edited `schema/Nexus.schema`, so its build version (`sync::kSchemaBuild`, `schema/gen/NexusTable.h`) is `0x44ea9699878371a1` at v1.0.73. The test pinned the 1.0.17-era value.
+  - Fix: pin the v1.0.73 value, the wire v1 speaks at the freeze point. The test is unchanged otherwise and stays mock-only; the real cutover stays disabled.
+  - Check: `cutover_t1` passes, and the suite passes 7/7 on hetzner2 (gcc).
+- **`.github/workflows/ci.yml`:** the roadmap job's comment now describes the drift check.
+
 ## Build and test
 
 (filled in as results come)

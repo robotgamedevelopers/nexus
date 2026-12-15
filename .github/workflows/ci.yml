@@ -691,11 +691,11 @@ jobs:
   # stored data means. Go comes from the runner's machine (the fleet's sdk/bin); the compiler is built once per pin and
   # runner, and kept outside the workspace under ~/.cache/nexus-ci/<runner>/schema.
   # The roadmap (docs/roadmap.sexp) parses and renders into docs/ROADMAP.md's marker pairs: the repository's own roadmap
-  # tool (tools/roadmap, nexus-roadmap: nova-roadmap's verbs), built here with the fleet's Go. The page is committed with
-  # its marker pairs empty (.github/roadmap-page-empty.sh), so a pull request that edits the roadmap never changes the
-  # page and parallel roadmap edits do not force each other to rebase and re-render; roadmap-publish (below) renders the
-  # tables from each push to main onto the branch roadmap. Each guard is first shown to refuse a planted failure: a
-  # roadmap with its last parenthesis cut, and a page with a table committed.
+  # tool (tools/roadmap, nexus-roadmap: nova-roadmap's verbs), built here with the fleet's Go. On v2 the page is committed
+  # with its tables rendered, and this job checks that they are what the data renders, with no drift (nexus-roadmap
+  # check); a roadmap edit re-renders the page in the same pull request. First the render is shown to refuse a planted
+  # roadmap with its last parenthesis cut. main commits the page with its marker pairs empty
+  # (.github/roadmap-page-empty.sh) and publishes the tables from each push to main (roadmap-publish, below).
   roadmap:
     runs-on: [self-hosted, nexus-pr, Linux, X64]
     timeout-minutes: 2

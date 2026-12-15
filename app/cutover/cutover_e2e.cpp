@@ -448,8 +448,10 @@ struct CanonicalWireFixtures {
 CanonicalWireFixtures build_canonical_wire_fixtures() {
     CanonicalWireFixtures out;
 
-    // 1. Nexus.schema (`nexuswire::Hello` with `nexuswire::BuildVersion == 0x6d87aa123df66f34ull`).
-    CUTOVER_CHECK(nexuswire::BuildVersion == 0x6d87aa123df66f34ull);
+    // 1. Nexus.schema (`nexuswire::Hello` with `nexuswire::BuildVersion == 0x44ea9699878371a1ull`): v1.0.73's schema, the
+    // v1 freeze point (`sync::kSchemaBuild` in src/sync/formats.h; schema/gen/NexusTable.h). It was 0x6d87aa123df66f34
+    // before the sync of main 1.0.73 into v2 (#1701, #1894 edited schema/Nexus.schema).
+    CUTOVER_CHECK(nexuswire::BuildVersion == 0x44ea9699878371a1ull);
     nexuswire::HelloBuilder hb;
     nexuswire::Hello* root = hb.GetRoot();
     CUTOVER_CHECK(root != nullptr);
