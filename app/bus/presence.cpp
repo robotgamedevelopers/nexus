@@ -72,6 +72,48 @@ std::string children_count_text(std::size_t count) {
     return std::to_string(count) + " children running";
 }
 
+std::string program_label(std::string_view command) {
+    // Port of v1 drivers/claude programLabel (#1313): the program its command runs — first word, past
+    // `VAR=value` settings and `env`/`nohup`/`exec`/`time`, past a leading `cd <dir> &&` or `;`, its
+    // directory left out. Arguments are never read beyond that, so a command holding a secret is safe.
+    std::string one(command);
+    for (char& c : one) if (c == '\n' || c == '\t' || c == '\r') c = ' ';
+    std::vector<std::string> words;
+    for (std::size_t i = 0; i < one.size();) {
+        while (i < one.size() && one[i] == ' ') ++i;
+        std::size_t j = i;
+        while (j < one.size() && one[j] != ' ') ++j;
+        if (j > i) words.push_back(one.substr(i, j - i));
+        i = j;
+    }
+    const auto is_assignment = [](const std::string& w) {
+        const std::size_t eq = w.find('=');
+        if (eq == std::string::npos || eq == 0) return false;
+        for (std::size_t k = 0; k < eq; ++k) {
+            const char c = w[k];
+            if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || (k > 0 && c >= '0' && c <= '9')))
+                return false;
+        }
+        return true;
+    };
+    std::size_t i = 0;
+    for (;;) {
+        if (i >= words.size()) break;
+        const std::string& w = words[i];
+        if (is_assignment(w) || w == "env" || w == "nohup" || w == "exec" || w == "time") { ++i; continue; }
+        if (w == "cd" && i + 2 < words.size() && (words[i + 2] == "&&" || words[i + 2] == ";")) { i += 3; continue; }
+        if (w == "cd" && i + 1 < words.size() && !words[i + 1].empty() && words[i + 1].back() == ';') { i += 2; continue; }
+        break;
+    }
+    std::string program = i < words.size() ? words[i] : "";
+    if (const std::size_t slash = program.rfind('/'); slash != std::string::npos) program = program.substr(slash + 1);
+    bool ok = !program.empty() && program.size() <= 40;
+    for (char c : program) {
+        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '+' || c == '-')) ok = false;
+    }
+    return ok ? "background program: " + program : "background program";
+}
+
 bool friend_signed_out(const FriendStatus& f) {
     return f.state != "configured" && f.offline.rfind("signed out", 0) == 0;
 }
@@ -158,7 +200,7 @@ std::string compute_hold_reason(const BusState& state, const SessionEndpoint& se
             return sess.ai_name + "'s account is out of credits (" + back_text(av.reset_at_s) + "); nexus gives it then.";
         }
         if (av.blocked) return sess.ai_name + " is waiting on a person prompt; nexus gives it once unblocked.";
-        if (!av.driver_down_why.empty()) return sess.ai_name + "'s driver is down (" + av.driver_down_why + "); held until ready.";
+        if (!av.driver_down_why.empty() && !av.health_unknown) return sess.ai_name + "'s driver is down (" + av.driver_down_why + "); held until ready.";
         if (av.machine_disconnected) return sess.ai_name + "'s machine is disconnected; held until connected.";
         if (av.person_queued > 0) return sess.ai_name + " has queued person prompts ahead; delivered after them.";
         if (from_timer && !timer_author.empty() && ascii_lower(timer_author) != ai_low &&

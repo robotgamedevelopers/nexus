@@ -119,6 +119,7 @@ struct RuntimeAvailability {
     bool machine_disconnected = false;
     std::size_t person_queued = 0;
     std::uint32_t kinds_off = 0; // bitmask of NoteKind
+    bool health_unknown = false; // last field on purpose (positional inits): health check timed out (#1919)
 };
 
 struct FriendStatus {

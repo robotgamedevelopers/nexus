@@ -18,6 +18,9 @@ std::string presence_line(const Presence& p, std::uint64_t now_ms);
 
 std::string display_ai_name(std::string_view name);
 std::string children_count_text(std::size_t count);
+// #1313: an unlabelled background shell's label in who — what it is and the program its command runs,
+// never its arguments (a shell's command can hold a secret). "background program" where no name can be read.
+std::string program_label(std::string_view command);
 bool friend_signed_out(const FriendStatus& f);
 bool friend_blocked(const FriendStatus& f);
 bool friend_down_or_signed_out(const FriendStatus& f);

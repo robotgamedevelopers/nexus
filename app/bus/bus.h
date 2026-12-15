@@ -86,6 +86,9 @@ public:
                     std::string* return_summary_out = nullptr);
     Presence presence(std::string_view ai_name) const;
     void set_availability(std::string ai_name, RuntimeAvailability avail);
+    // #1919 producer: record that this AI's health check timed out (Unknown — never red in who).
+    // Bus-side only; the engine-side checker that calls this is wired separately.
+    void set_health_unknown(std::string ai_name, bool unknown);
     void on_driver_state(std::uint64_t session_id, DriverSessionState st);
     void set_relies_on_fn(ReliesOnFn fn);
     void set_outside_relay_fn(OutsideRelayFn fn);
@@ -147,6 +150,13 @@ private:
     mutable std::mutex mu_;
     std::map<std::string, RuntimeAvailability> avail_;
     std::map<std::uint64_t, DriverSessionState> drivers_;
+    // #1919: per-session pip (colour, since it last changed, why), observed in who().
+    struct PipState {
+        std::string colour;
+        std::uint64_t since_ms = 0;
+        std::string why;
+    };
+    mutable std::map<std::uint64_t, PipState> pips_;
     std::set<std::uint64_t> woke_from_off_;
     std::set<std::uint64_t> active_deliveries_;
     FriendNotes friend_notes_;

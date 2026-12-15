@@ -1708,10 +1708,75 @@ void test_refused_stored_ai_names_are_reported() {
     check(!bus.add_ai("con").ok, "refused-stored: add_ai still refuses the stored name");
 }
 
+
+// #1919 + #1313: who says each tab's pip (colour, since, why), a timed-out health check never turns
+// a tab red, and an unlabelled background shell says what it is, never "unlabelled".
+void test_who_pip_and_child_labels() {
+    std::printf("-- who_pip_and_child_labels\n");
+    MemoryStoreBackend store;
+    ManualClock clock(1'796'000'000'000ull);
+    BuiltinSecretScanner scanner;
+    NullWakeSink sink;
+    BusEngine bus(store, clock, scanner, sink);
+    check(bus.init_home("0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7a4").ok, "who pip: init_home");
+    check(bus.add_ai("emma").ok, "who pip: add emma");
+    std::uint64_t e1 = 0;
+    check(bus.open_session("emma", e1).ok, "who pip: open session");
+
+    FriendStatus emma;
+    emma.name = "emma";
+    emma.state = "working";
+    emma.children = {"", "review the diff"};
+    bus.update_friends({emma});
+
+    check(program_label("cd /srv/app && FOO=1 /usr/bin/python3 -m pytest") == "background program: python3",
+          "program_label: program only, past cd/VAR/path");
+    check(program_label("cat ~/.ssh/config") == "background program: cat", "program_label: never arguments");
+    check(program_label("") == "background program", "program_label: no name readable");
+    check(program_label("FOO=bar") == "background program", "program_label: assignments only");
+
+    std::string who = bus.who();
+    check(who.find("emma\tchild\tbackground program") != std::string::npos, "who: unlabelled child named");
+    check(who.find("emma\tchild\treview the diff") != std::string::npos, "who: labelled child kept");
+    check(who.find("unlabelled") == std::string::npos, "who: never says unlabelled");
+    check(who.find("pip grey") != std::string::npos, "who: idle tab grey");
+
+    DriverSessionState busy;
+    busy.driver_running = true;
+    busy.turn_open = true;
+    bus.on_driver_state(e1, busy);
+    who = bus.who();
+    check(who.find("pip blue") != std::string::npos && who.find("a turn or its harness's work runs") != std::string::npos,
+          "who: busy tab blue with why");
+    const std::size_t since1 = who.find(" since ");
+    check(since1 != std::string::npos, "who: pip has since");
+    clock.advance(60'000);
+    who = bus.who();
+    check(who.find(" since ") != std::string::npos, "who: since kept while colour unchanged");
+
+    RuntimeAvailability down;
+    down.driver_down_why = "supervisor: exited 1";
+    bus.set_availability("emma", down);
+    who = bus.who();
+    check(who.find("pip red") != std::string::npos && who.find("its driver is down: supervisor: exited 1") != std::string::npos,
+          "who: down tab red with reason");
+
+    DriverSessionState idle;
+    idle.driver_running = true;
+    bus.on_driver_state(e1, idle);
+    RuntimeAvailability unknown = down;
+    unknown.health_unknown = true; // timed out: Unknown, never red (#1919)
+    bus.set_availability("emma", unknown);
+    who = bus.who();
+    check(who.find("pip red") == std::string::npos, "who: health timeout never red");
+    check(who.find("the health check timed out") != std::string::npos, "who: timeout why said");
+}
+
 int main() {
     test_failed_start_finish_commit();
     test_due_batch_preserves_order();
     test_idle_dispatch_loads();
+    test_who_pip_and_child_labels();
     test_session_page_after_id();
     test_continuing_instance_order();
     test_addressing_and_sessions();
