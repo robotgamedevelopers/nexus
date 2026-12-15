@@ -1,11 +1,12 @@
 // /restart of one AI on the server (app/drivers/restart.cpp; v1 #2018): the stop path, then a fresh driver on the same
 // vendor session; never refused; a sign-in hold stands; only that AI. Mock processes only: no real time, sockets or
-// network.
+// network. Linked against nexus_app_drivers as shipped (not the Mock-for-anyone test variant).
 #include "sessions.h"
 
 #include <cstdio>
 #include <cstdlib>
 #include <memory>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -40,11 +41,47 @@ struct Written {
     std::string line;
 };
 
+// The mock host, with each driver's end recorded: a restart that let go of the old driver without ending it would
+// leave a real process running beside the fresh one.
+class EndsRecordingHost final : public ProcessHost {
+public:
+    explicit EndsRecordingHost(MockProcessHost& inner) : inner_(inner) {}
+    Status spawn(const HarnessLaunchSpec& spec, const std::vector<int>& preserve_fds,
+                 std::unique_ptr<ProcessHandle>& out) override {
+        std::unique_ptr<ProcessHandle> h;
+        Status s = inner_.spawn(spec, preserve_fds, h);
+        if (s.is_ok()) out = std::make_unique<Handle>(std::move(h), ended);
+        return s;
+    }
+    std::set<std::int64_t> ended;
+
+private:
+    class Handle final : public ProcessHandle {
+    public:
+        Handle(std::unique_ptr<ProcessHandle> h, std::set<std::int64_t>& ended) : h_(std::move(h)), ended_(ended) {}
+        Status write_line(std::string_view line) override { return h_->write_line(line); }
+        Status close_stdin() override { return h_->close_stdin(); }
+        Status read_lines(int t, std::vector<std::string>& l, bool& eof) override { return h_->read_lines(t, l, eof); }
+        ProcessExit poll_exit() override { return h_->poll_exit(); }
+        Status terminate(bool force) override {
+            ended_.insert(h_->pid());
+            return h_->terminate(force);
+        }
+        std::int64_t pid() const override { return h_->pid(); }
+
+    private:
+        std::unique_ptr<ProcessHandle> h_;
+        std::set<std::int64_t>& ended_;
+    };
+    MockProcessHost& inner_;
+};
+
 struct Rig {
     st::MemFs mem;
     std::unique_ptr<st::Store> store;
     std::vector<Written> written;
     MockProcessHost host;
+    EndsRecordingHost ends{host};
     std::unique_ptr<DriverSessionManager> mgr;
 
     explicit Rig(bool with_wall = true) {
@@ -53,8 +90,11 @@ struct Rig {
             return std::vector<std::string>{};
         });
         CHECK(st::Store::open(mem, "restart", st::OpenOptions{}, store).is_ok());
-        CHECK(DriverSessionManager::open(*store, host, "srv1", "/srv", mgr).is_ok());
+        CHECK(DriverSessionManager::open(*store, ends, "srv1", "/srv", mgr).is_ok());
         if (with_wall) mgr->set_wall_wrapper(pass_through_wall);
+        // Linked against the library as shipped: a Mock driver starts only for the admin seat, so every AI here is
+        // admin but "nw", the non-admin whose start the failed-start test needs refused.
+        mgr->set_admin_authority([](const std::string& ai) { return ai != "nw"; });
     }
 
     void add(const char* id, const char* ai, Harness h = Harness::Mock) {
@@ -112,6 +152,8 @@ void test_restart_stops_then_starts_only_its_ai() {
     CHECK(ada->open_turn == 0);
     CHECK(ada->return_owed == ada_owed);
     CHECK(r.mgr->driver_pid("ada") != ada_old);
+    CHECK(r.ends.ended.count(ada_old) == 1);
+    CHECK(r.ends.ended.count(bo_old) == 0);
     CHECK(r.mgr->driver_pid("ada") > 0);
     CHECK(notice.find("Restarted") != std::string::npos);
     // bo is untouched.
