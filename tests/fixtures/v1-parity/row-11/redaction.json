@@ -1,0 +1,41 @@
+{
+  "about": "v1's redacted() (driver.py:222-230): the refusal's text and data as the server log gets them. Synthetic strings only; the token-like run is invented. Log-only: v2 has no log seam at the adapter, so the behaviour test does not drive these; they are the port's reference.",
+  "log_line_v1": "nexus-rpc-driver: grok turn <n>: session/prompt refused: code <rpc code>, <redacted cause>; data <redacted data or 'none'>",
+  "cases": [
+    {
+      "name": "plain",
+      "input": "The harness refused session/prompt: Internal error",
+      "output": "The harness refused session/prompt: Internal error"
+    },
+    {
+      "name": "address-and-token-like-run",
+      "input": "{\"detail\": \"billing check for someone@example.invalid via key zqzqzqzqzqzqzqzqzqzqzqzqzqzqzq\"}",
+      "output": "{\"detail\": \"billing check for [email] via key [redacted]\"}"
+    },
+    {
+      "name": "whitespace-folded",
+      "input": "short_run_23_characters and   spaced\nlines",
+      "output": "short_run_23_characters and spaced lines"
+    },
+    {
+      "name": "24-char-run-is-redacted",
+      "input": "ab12cd34ef56gh78ij90kl12",
+      "output": "[redacted]"
+    },
+    {
+      "name": "23-char-run-is-kept",
+      "input": "ab12cd34ef56gh78ij90kl1",
+      "output": "ab12cd34ef56gh78ij90kl1"
+    },
+    {
+      "name": "cut-at-600",
+      "input": "word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word ",
+      "output": "word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word "
+    },
+    {
+      "name": "empty",
+      "input": "",
+      "output": ""
+    }
+  ]
+}
