@@ -283,9 +283,11 @@ void test_desktop_two_windows_empty_reply_sync(const char* repo_root) {
 
         const auto snap_t1_a = snapshot_transcript(win_a.transcript(alpha_id));
         const auto snap_t1_b = snapshot_transcript(win_b.transcript(alpha_id));
-        test::require(!snap_t1_a.empty() && snap_t1_a[0].text == kTurn1Prompt &&
+        test::require(snap_t1_a.size() == 1u &&
+                          snap_t1_a[0].kind == window::TranscriptEntryKind::Person &&
+                          snap_t1_a[0].text == kTurn1Prompt &&
                           transcripts_equal(snap_t1_a, snap_t1_b),
-                      "Phase 2: Window A and Window B hold identical settled Turn 1 transcript");
+                      "Phase 2: both windows retain only the person’s prompt for the empty reply");
         win_a.verify_render_clean();
         win_b.verify_render_clean();
 
@@ -332,6 +334,8 @@ void test_desktop_two_windows_empty_reply_sync(const char* repo_root) {
         const auto snap_t2_a = snapshot_transcript(win_a.transcript(alpha_id));
         const auto snap_t2_b = snapshot_transcript(win_b.transcript(alpha_id));
         test::require(snap_t2_a.size() == before_t2 + 2 &&
+                          snap_t2_a[0].kind == window::TranscriptEntryKind::Person &&
+                          snap_t2_a[0].text == kTurn1Prompt &&
                           snap_t2_a[before_t2].kind == window::TranscriptEntryKind::Person &&
                           snap_t2_a[before_t2].text == kTurn2Prompt &&
                           snap_t2_a[before_t2 + 1].kind == window::TranscriptEntryKind::Ai &&
