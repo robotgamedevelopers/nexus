@@ -1,0 +1,21 @@
+# PORTS row 68 (v1 #1861): the synthetic tree each case runs against, relative to a scratch directory the test makes
+# inside its own working directory (resolved to its own real path first, so the only links are the ones below).
+# kind	path	target (links only, relative to the same scratch directory)
+# Besides these, the test makes home/<entry>/in for every entry of floor.txt (as v1's tests do: each floor entry a
+# directory, so "not a directory" never stands in for "on the floor").
+dir	home/Documents
+dir	home/.config/other
+dir	home/.nexus/server/builds/1
+dir	home/.nexus/server/keys
+dir	home/work/ais/alpha
+dir	home/work/ais/beta/sub
+dir	home/work/shared/plain/deep
+dir	outside/elsewhere
+dir	tmp/alpha
+link	home/work/shared/to-ssh	home/.ssh
+link	home/work/shared/to-docs	home/Documents
+link	home/work/shared/to-beta	home/work/ais/beta
+link	home/work/shared/to-elsewhere	outside/elsewhere
+link	home/work/shared/to-gh	home/.config/gh
+link	home/work/via	home/work/shared
+link	home/work/ais/gamma	outside/elsewhere

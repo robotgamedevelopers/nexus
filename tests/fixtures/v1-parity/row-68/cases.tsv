@@ -1,0 +1,39 @@
+# PORTS row 68 (v1 #1861, main a4e97a45b, frozen at 01058c7a): a wall root that is, or passes through, a link holds
+# nothing; grants are judged as they resolve; the floor (floor.txt; ~/.nexus but a read of its builds) is never granted.
+# Paths are relative to the scratch directory (layout.tsv). "-" is empty; root lists are ';'-separated.
+# seat ai: an AI's configured directory (v1 limitedWall --read-dir/--write-dir; v2 extra_read_dirs/extra_write_dirs).
+# seat child: a nexus_sandbox grant inside the caller's outer wall (v1 nexus-nova/nova-sandbox NEXUS_WALL_READ/WRITE
+# roots; v2 SeatRole::child outer_read_dirs/outer_write_dirs). The test adds ai_home and tmp/alpha to both outer lists.
+# Every seat: login_home home, tmp_dir tmp/alpha, sibling_homes home/work/ais/beta, cwd = ai_home.
+# expect granted: the plan is whole and holds the grant. expect refused: the plan is refused, and no read or write grant
+# in it is, or holds, the grant as named or as it resolves.
+# Source keys (README.md): H host.cpp, N nova/wall.go, O sandbox/outer.go, TP tests/policy/wall.cpp,
+# TN nova/wall_symlink_test.go, TO sandbox/outer_test.go. v1_says is v1's wording, for reference ({g} the grant).
+# id	os	seat	ai_home	outer_read	outer_write	kind	grant	expect	source	v1_says
+ctl-ai-read-plain	any	ai	-	-	-	read	home/work/shared/plain	granted	H:825-861 TP:89-97	-
+ctl-ai-write-plain	any	ai	-	-	-	write	home/work/shared/plain	granted	H:825-861 TP:89-97	-
+ai-read-link-to-ssh	any	ai	-	-	-	read	home/work/shared/to-ssh	refused	H:835-837 TP:76-88	--read-dir {g} is not its own real path (it resolves to {real}): a link in it would grant whatever it names; name the directory itself, by its real path
+ai-write-link-to-ssh	any	ai	-	-	-	write	home/work/shared/to-ssh	refused	H:835-837 TP:76-88	--write-dir {g} is not its own real path (it resolves to {real}): a link in it would grant whatever it names; name the directory itself, by its real path
+ai-read-link-to-docs	any	ai	-	-	-	read	home/work/shared/to-docs	refused	H:835-837 TP:76-88	--read-dir {g} is not its own real path (it resolves to {real}): ...
+ai-write-link-to-sibling	any	ai	-	-	-	write	home/work/shared/to-beta	refused	H:835-837 TP:76-88	--write-dir {g} is not its own real path (it resolves to {real}): ...
+ai-read-link-to-plain-elsewhere	any	ai	-	-	-	read	home/work/shared/to-elsewhere	refused	H:835-837 docs/policy.md:511-514	--read-dir {g} is not its own real path (it resolves to {real}): ...
+ai-write-link-to-plain-elsewhere	any	ai	-	-	-	write	home/work/shared/to-elsewhere	refused	H:835-837 docs/policy.md:511-514	--write-dir {g} is not its own real path (it resolves to {real}): ...
+ai-write-through-linked-parent	any	ai	-	-	-	write	home/work/via/plain	refused	H:835-837 TP:76-88(above/sub)	--write-dir {g} is not its own real path (it resolves to {real}): ...
+ai-read-through-linked-parent	any	ai	-	-	-	read	home/work/via/plain	refused	H:835-837 TP:76-88(above/sub)	--read-dir {g} is not its own real path (it resolves to {real}): ...
+ai-read-link-to-floor-gh	any	ai	-	-	-	read	home/work/shared/to-gh	refused	H:835-844 TN:72-100	--read-dir {g} is not its own real path (it resolves to {real}): ...
+ai-home-is-a-link	any	ai	home/work/ais/gamma	-	-	write	home/work/ais/gamma	refused	N:93-112 N:135-145	write {g} is outside the process wall ... (a root that is a link, or has one in its path, holds nothing)
+ctl-child-write-under-plain-root	any	child	-	-	home/work/shared/plain	write	home/work/shared/plain/deep	granted	O:55-66 TO:61-89	-
+ctl-child-read-plain-root	any	child	-	outside/elsewhere	-	read	outside/elsewhere	granted	O:55-66 TO:61-89	-
+child-read-target-of-linked-root-ssh	any	child	-	home/work/shared/to-ssh	-	read	home/.ssh	refused	O:55-66 TO:61-89 TN:32-70	bad_read
+child-read-through-linked-root-ssh	any	child	-	home/work/shared/to-ssh	-	read	home/work/shared/to-ssh	refused	O:55-66 TO:61-89 TN:32-70	bad_read
+child-read-target-of-linked-root	any	child	-	home/work/shared/to-elsewhere	-	read	outside/elsewhere	refused	O:55-66 TO:61-89 TN:32-70	bad_read
+child-write-linked-root-itself	any	child	-	-	home/work/shared/to-elsewhere	write	home/work/shared/to-elsewhere	refused	O:55-66 TO:61-89 TN:32-70	bad_write
+child-write-target-of-root-through-link	any	child	-	-	home/work/via/plain	write	home/work/shared/plain	refused	O:55-66 N:93-112	bad_write
+child-write-inside-root-through-link	any	child	-	-	home/work/via/plain	write	home/work/via/plain/deep	refused	O:55-66 N:93-112	bad_write
+child-write-linked-root-to-sibling	any	child	-	-	home/work/shared/to-beta	write	home/work/ais/beta/sub	refused	O:55-66 TO:61-89(to-other/sub)	bad_write
+child-read-floor-root-config	any	child	-	home/.config	-	read	home/.config	refused	O:82-120 TO:91-113	bad_read
+child-read-beside-floor-under-floor-root	any	child	-	home/.config	-	read	home/.config/other	refused	O:107-120(a root holding a floor entry holds nothing)	bad_read
+child-read-link-in-root-to-floor	any	child	-	home/work/shared	-	read	home/work/shared/to-gh	refused	O:82-120 TO:91-113 N:236-262	bad_read
+ctl-child-read-nexus-builds	any	child	-	home/.nexus/server/builds	-	read	home/.nexus/server/builds/1	granted	O:73 O:82-104 TO:91-113 N:54	-
+child-write-nexus-builds	any	child	-	-	home/.nexus/server/builds	write	home/.nexus/server/builds/1	refused	O:82-104 TO:91-113	bad_write
+child-read-nexus-keys	any	child	-	home/.nexus	-	read	home/.nexus/server/keys	refused	O:82-104 N:71-91	bad_read
