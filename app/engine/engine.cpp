@@ -1500,12 +1500,16 @@ sync::Status UnifiedWindowEngine::submit_session_prompt(const std::string& sid, 
     return win_sync_->send_command(sync::kCmdSessionSubmitPrompt, payload, out_cmd_seq);
 }
 
-bool UnifiedServerEngine::window_session_allowed(const std::string& sid) const {
-    if (!cfg_.allow_window_prompt || !drivers_ || sid.empty() || sid.front() == '0') return false;
+static std::uint64_t numeric_session_id(std::string_view sid) {
+    if (sid.empty() || sid.front() == '0') return 0;
     std::uint64_t id = 0;
     const auto end = sid.data() + sid.size();
     const auto parsed = std::from_chars(sid.data(), end, id);
-    if (parsed.ec != std::errc{} || parsed.ptr != end || !id) return false;
+    return parsed.ec == std::errc{} && parsed.ptr == end ? id : 0;
+}
+
+bool UnifiedServerEngine::window_session_allowed(const std::string& sid) const {
+    if (!cfg_.allow_window_prompt || !drivers_ || !numeric_session_id(sid)) return false;
     const auto* snap = drivers_->session(sid);
     return snap && snap->config.session_id == sid && !snap->config.ai_name.empty() &&
            cfg_.allow_window_prompt(sid, snap->config.ai_name);
@@ -1515,7 +1519,7 @@ store::Status UnifiedServerEngine::record_prompt_result(const sync::PromptOutbox
                                                         const sync::PromptDispatchOutcome* result) {
     sync::SessionStatusRecord status;
     status.session_id = row.session_id;
-    if (!result) {
+    if (!result || result->error_code == "dispatch_uncertain") {
         status.uncertain_dispatch = true;
         status.uncertain_request_id = row.request_id;
         status.error_code = "dispatch_uncertain";
@@ -1544,7 +1548,10 @@ store::Status UnifiedServerEngine::dispatch_window_prompts(std::uint64_t now_ms)
     auto drained = sync::drain_prompt_outbox(*store_, [this, now_ms](const auto& row) {
         sync::PromptDispatchOutcome result;
         if (window_session_allowed(row.session_id)) {
-            result.ok = drivers_->submit_prompt(row.session_id, row.prompt, &result.turn_id, false, now_ms).is_ok();
+            const auto submitted = drivers_->submit_prompt(row.session_id, row.prompt, &result.turn_id, false, now_ms);
+            result.ok = submitted.is_ok();
+            // A failed write or persistence error may follow an actual send.
+            if (submitted.code() == drivers::Status::Code::Failed) result.error_code = "dispatch_uncertain";
         }
         return result;
     }, [this](const auto& row, const auto& result) { return record_prompt_result(row, &result); });
@@ -1603,15 +1610,18 @@ store::Status UnifiedServerEngine::project_driver(const drivers::SessionSnapshot
     activity.ai = snap.config.ai_name;
     activity.open_turn = snap.open_turn != 0;
     activity.child_agents = snap.child_count;
-    activity.queued_prompts = !snap.queue.empty();
+    const bool ready = drivers_->session_activity(input.session_id_str, bus_clock_->now_ms()) ==
+                       drivers::SessionActivity::Busy && !activity.open_turn;
+    activity.queued_prompts = ready && !snap.queue.empty();
+    activity.queued_wakeable_bus = ready && snap.wake_pending;
     activity.held = snap.sign_in_held;
-    activity.crashed = snap.driver_down;
+    activity.crashed = snap.driver_down || (!snap.driver_alive && snap.last_exit_status.value_or(0) != 0);
     activity.turn_errored = input.last_turn_errored;
     activity.credits_out = input.credits_out;
     activity.account = snap.config.account;
     // Child and queue activity can change without a transcript or status update.
     const auto fields = [](const sync::SessionActivityInputs& a) {
-        return std::tie(a.ai, a.open_turn, a.child_agents, a.queued_prompts, a.held,
+        return std::tie(a.ai, a.open_turn, a.child_agents, a.queued_prompts, a.queued_wakeable_bus, a.held,
                         a.crashed, a.turn_errored, a.credits_out, a.account);
     };
     const auto prev = published_activity_.find(sid);
@@ -1668,14 +1678,7 @@ std::size_t UnifiedServerEngine::tick_bus() {
             }
             const drivers::SessionSnapshot* snap = drivers_->session(sid_str);
             if (snap == nullptr) continue;
-            std::uint64_t bus_sid = 0;
-            try {
-                std::size_t pos = 0;
-                bus_sid = std::stoull(sid_str, &pos);
-                if (pos != sid_str.size()) bus_sid = 0;
-            } catch (...) {
-                bus_sid = 0;
-            }
+            const auto bus_sid = numeric_session_id(sid_str);
             if (bus_sid == 0) continue;
             if (window_session_allowed(sid_str) && !project_driver(*snap, bus_sid).is_ok()) {
                 std::fprintf(stderr, "nexus engine: session projection failed\n");
@@ -2573,11 +2576,12 @@ UnifiedWindowEngine::~UnifiedWindowEngine() = default;
 
 Status UnifiedWindowEngine::open(sync::ChannelTransport* sync_transport) {
     if (open_) return Status{};
+    std::unique_ptr<sync::WindowSync> pending;
     if (sync_transport != nullptr) {
         sync::WindowOptions wopts;
         wopts.client_id = cfg_.sync_client_id;
-        win_sync_ = std::make_unique<sync::WindowSync>(*sync_transport, wopts);
-        if (const auto st = win_sync_->send_hello(); !st.is_ok()) {
+        pending = std::make_unique<sync::WindowSync>(*sync_transport, wopts);
+        if (const auto st = pending->send_hello(); !st.is_ok()) {
             return Status{Code::os, 0, "WindowSync::send_hello failed: " + st.message};
         }
     }
@@ -2626,6 +2630,7 @@ Status UnifiedWindowEngine::open(sync::ChannelTransport* sync_transport) {
             starlark_last_error_.clear();
         }
     }
+    win_sync_ = std::move(pending);
     open_ = true;
     return Status{};
 }
