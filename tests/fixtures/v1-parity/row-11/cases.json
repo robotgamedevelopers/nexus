@@ -1,0 +1,404 @@
+{
+  "row": 11,
+  "feature": "Grok: a prompt refused as 'Internal error' on used-up billing is out of credits",
+  "v1": "main 01058c7a, PR #1037 (b0b6a26c8), shipped v1.0.23",
+  "about": "Each case: the _x.ai/billing answer the turn read at its start ('billing': the JSON-RPC result body, null for none), then the harness refusing a request with a JSON-RPC error ('refusal'). expect.code is the code of the turn's error event ('usage-limit' shows the red Out of credits bubble; 'harness' is the plain red cursor); expect.resets_at is its reset time in Unix seconds, or null. expect.v1_cause is v1's error text, which goes to the server log only (no transcript text), recorded for reference and not compared. Every case runs twice on one session: v1 answers a second refused turn the same way (test_driver.py:1614-1616).",
+  "cases": [
+    {
+      "name": "used-up-week",
+      "source": "test_driver.py:1581 case 'used up'",
+      "billing": {
+        "subscription_tier": "SuperGrok",
+        "on_demand_enabled": false,
+        "config": {
+          "creditUsagePercent": 100,
+          "currentPeriod": {
+            "start": "2026-11-30T00:00:00Z",
+            "end": "2026-12-07T00:00:00Z"
+          }
+        }
+      },
+      "refused_method": "session/prompt",
+      "refusal": {
+        "code": -32603,
+        "message": "Internal error",
+        "data": {
+          "detail": "upstream refused the request"
+        }
+      },
+      "expect": {
+        "code": "usage-limit",
+        "resets_at": 1796601600,
+        "v1_cause": "The provider reports that this account has exhausted its included usage."
+      },
+      "note": ""
+    },
+    {
+      "name": "on-demand-billing",
+      "source": "test_driver.py:1581 case 'on-demand billing'",
+      "billing": {
+        "subscription_tier": "SuperGrok",
+        "on_demand_enabled": true,
+        "config": {
+          "creditUsagePercent": 100,
+          "currentPeriod": {
+            "start": "2026-11-30T00:00:00Z",
+            "end": "2026-12-07T00:00:00Z"
+          }
+        }
+      },
+      "refused_method": "session/prompt",
+      "refusal": {
+        "code": -32603,
+        "message": "Internal error",
+        "data": {
+          "detail": "upstream refused the request"
+        }
+      },
+      "expect": {
+        "code": "harness",
+        "resets_at": null,
+        "v1_cause": "The harness refused session/prompt: Internal error"
+      },
+      "note": ""
+    },
+    {
+      "name": "credits-left",
+      "source": "test_driver.py:1581 case 'credits left' (fake_harness.py:275 default 37.4)",
+      "billing": {
+        "subscription_tier": "SuperGrok",
+        "on_demand_enabled": false,
+        "config": {
+          "creditUsagePercent": 37.4,
+          "currentPeriod": {
+            "start": "2026-11-30T00:00:00Z",
+            "end": "2026-12-07T00:00:00Z"
+          }
+        }
+      },
+      "refused_method": "session/prompt",
+      "refusal": {
+        "code": -32603,
+        "message": "Internal error",
+        "data": {
+          "detail": "upstream refused the request"
+        }
+      },
+      "expect": {
+        "code": "harness",
+        "resets_at": null,
+        "v1_cause": "The harness refused session/prompt: Internal error"
+      },
+      "note": ""
+    },
+    {
+      "name": "no-reading",
+      "source": "test_driver.py:1581 case 'no reading'",
+      "billing": {
+        "subscription_tier": "SuperGrok",
+        "on_demand_enabled": false,
+        "config": {}
+      },
+      "refused_method": "session/prompt",
+      "refusal": {
+        "code": -32603,
+        "message": "Internal error",
+        "data": {
+          "detail": "upstream refused the request"
+        }
+      },
+      "expect": {
+        "code": "harness",
+        "resets_at": null,
+        "v1_cause": "The harness refused session/prompt: Internal error"
+      },
+      "note": ""
+    },
+    {
+      "name": "over-100",
+      "source": "backends.py:683,686 used >= 100",
+      "billing": {
+        "subscription_tier": "SuperGrok",
+        "on_demand_enabled": false,
+        "config": {
+          "creditUsagePercent": 120,
+          "currentPeriod": {
+            "start": "2026-11-30T00:00:00Z",
+            "end": "2026-12-07T00:00:00Z"
+          }
+        }
+      },
+      "refused_method": "session/prompt",
+      "refusal": {
+        "code": -32603,
+        "message": "Internal error",
+        "data": {
+          "detail": "upstream refused the request"
+        }
+      },
+      "expect": {
+        "code": "usage-limit",
+        "resets_at": 1796601600,
+        "v1_cause": "The provider reports that this account has exhausted its included usage."
+      },
+      "note": ""
+    },
+    {
+      "name": "just-under-100",
+      "source": "backends.py:686 used >= 100",
+      "billing": {
+        "subscription_tier": "SuperGrok",
+        "on_demand_enabled": false,
+        "config": {
+          "creditUsagePercent": 99.9,
+          "currentPeriod": {
+            "start": "2026-11-30T00:00:00Z",
+            "end": "2026-12-07T00:00:00Z"
+          }
+        }
+      },
+      "refused_method": "session/prompt",
+      "refusal": {
+        "code": -32603,
+        "message": "Internal error",
+        "data": {
+          "detail": "upstream refused the request"
+        }
+      },
+      "expect": {
+        "code": "harness",
+        "resets_at": null,
+        "v1_cause": "The harness refused session/prompt: Internal error"
+      },
+      "note": ""
+    },
+    {
+      "name": "on-demand-absent",
+      "source": "backends.py:686 on_demand_enabled is not True",
+      "billing": {
+        "subscription_tier": "SuperGrok",
+        "config": {
+          "creditUsagePercent": 100,
+          "currentPeriod": {
+            "start": "2026-11-30T00:00:00Z",
+            "end": "2026-12-07T00:00:00Z"
+          }
+        }
+      },
+      "refused_method": "session/prompt",
+      "refusal": {
+        "code": -32603,
+        "message": "Internal error",
+        "data": {
+          "detail": "upstream refused the request"
+        }
+      },
+      "expect": {
+        "code": "usage-limit",
+        "resets_at": 1796601600,
+        "v1_cause": "The provider reports that this account has exhausted its included usage."
+      },
+      "note": ""
+    },
+    {
+      "name": "on-demand-string-true",
+      "source": "backends.py:686 'is not True': only JSON true counts",
+      "billing": {
+        "subscription_tier": "SuperGrok",
+        "on_demand_enabled": "true",
+        "config": {
+          "creditUsagePercent": 100,
+          "currentPeriod": {
+            "start": "2026-11-30T00:00:00Z",
+            "end": "2026-12-07T00:00:00Z"
+          }
+        }
+      },
+      "refused_method": "session/prompt",
+      "refusal": {
+        "code": -32603,
+        "message": "Internal error",
+        "data": {
+          "detail": "upstream refused the request"
+        }
+      },
+      "expect": {
+        "code": "usage-limit",
+        "resets_at": 1796601600,
+        "v1_cause": "The provider reports that this account has exhausted its included usage."
+      },
+      "note": ""
+    },
+    {
+      "name": "percent-is-bool",
+      "source": "backends.py:674 type(used) in (int, float); test_driver.py:140",
+      "billing": {
+        "subscription_tier": "SuperGrok",
+        "on_demand_enabled": false,
+        "config": {
+          "creditUsagePercent": true,
+          "currentPeriod": {
+            "start": "2026-11-30T00:00:00Z",
+            "end": "2026-12-07T00:00:00Z"
+          }
+        }
+      },
+      "refused_method": "session/prompt",
+      "refusal": {
+        "code": -32603,
+        "message": "Internal error",
+        "data": {
+          "detail": "upstream refused the request"
+        }
+      },
+      "expect": {
+        "code": "harness",
+        "resets_at": null,
+        "v1_cause": "The harness refused session/prompt: Internal error"
+      },
+      "note": ""
+    },
+    {
+      "name": "period-reversed",
+      "source": "backends.py:677 end <= start is no reading; test_driver.py:143",
+      "billing": {
+        "subscription_tier": "SuperGrok",
+        "on_demand_enabled": false,
+        "config": {
+          "creditUsagePercent": 100,
+          "currentPeriod": {
+            "start": "2026-12-07T00:00:00Z",
+            "end": "2026-11-30T00:00:00Z"
+          }
+        }
+      },
+      "refused_method": "session/prompt",
+      "refusal": {
+        "code": -32603,
+        "message": "Internal error",
+        "data": {
+          "detail": "upstream refused the request"
+        }
+      },
+      "expect": {
+        "code": "harness",
+        "resets_at": null,
+        "v1_cause": "The harness refused session/prompt: Internal error"
+      },
+      "note": ""
+    },
+    {
+      "name": "period-in-milliseconds",
+      "source": "backends.py:615 _instant: > 1e11 is milliseconds",
+      "billing": {
+        "subscription_tier": "SuperGrok",
+        "on_demand_enabled": false,
+        "config": {
+          "creditUsagePercent": 100,
+          "currentPeriod": {
+            "start": 1795996800000,
+            "end": 1796601600000
+          }
+        }
+      },
+      "refused_method": "session/prompt",
+      "refusal": {
+        "code": -32603,
+        "message": "Internal error",
+        "data": {
+          "detail": "upstream refused the request"
+        }
+      },
+      "expect": {
+        "code": "usage-limit",
+        "resets_at": 1796601600,
+        "v1_cause": "The provider reports that this account has exhausted its included usage."
+      },
+      "note": ""
+    },
+    {
+      "name": "monthly-period",
+      "source": "backends.py:680,683 reset is the period's end",
+      "billing": {
+        "subscription_tier": "SuperGrok",
+        "on_demand_enabled": false,
+        "config": {
+          "creditUsagePercent": 100,
+          "currentPeriod": {
+            "start": "2026-12-01T00:00:00Z",
+            "end": "2027-01-01T00:00:00Z"
+          }
+        }
+      },
+      "refused_method": "session/prompt",
+      "refusal": {
+        "code": -32603,
+        "message": "Internal error",
+        "data": {
+          "detail": "upstream refused the request"
+        }
+      },
+      "expect": {
+        "code": "usage-limit",
+        "resets_at": 1798761600,
+        "v1_cause": "The provider reports that this account has exhausted its included usage."
+      },
+      "note": ""
+    },
+    {
+      "name": "other-refusal-words",
+      "source": "driver.py:421,1680 any untyped refusal of session/prompt is judged, not only 'Internal error'",
+      "billing": {
+        "subscription_tier": "SuperGrok",
+        "on_demand_enabled": false,
+        "config": {
+          "creditUsagePercent": 100,
+          "currentPeriod": {
+            "start": "2026-11-30T00:00:00Z",
+            "end": "2026-12-07T00:00:00Z"
+          }
+        }
+      },
+      "refused_method": "session/prompt",
+      "refusal": {
+        "code": -32603,
+        "message": "Upstream failure"
+      },
+      "expect": {
+        "code": "usage-limit",
+        "resets_at": 1796601600,
+        "v1_cause": "The provider reports that this account has exhausted its included usage."
+      },
+      "note": ""
+    },
+    {
+      "name": "refusal-not-of-prompt",
+      "source": "driver.py:1680 only session/prompt is judged",
+      "billing": {
+        "subscription_tier": "SuperGrok",
+        "on_demand_enabled": false,
+        "config": {
+          "creditUsagePercent": 100,
+          "currentPeriod": {
+            "start": "2026-11-30T00:00:00Z",
+            "end": "2026-12-07T00:00:00Z"
+          }
+        }
+      },
+      "refused_method": "session/new",
+      "refusal": {
+        "code": -32603,
+        "message": "Internal error",
+        "data": {
+          "detail": "upstream refused the request"
+        }
+      },
+      "expect": {
+        "code": "harness",
+        "resets_at": null,
+        "v1_cause": "The harness refused session/new: Internal error"
+      },
+      "note": "The refused request is not the turn's prompt: in the v2 test its JSON-RPC id is not the p0 request id."
+    }
+  ]
+}
