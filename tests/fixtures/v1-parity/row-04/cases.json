@@ -1,0 +1,1692 @@
+{
+ "provider_session": "provider-session",
+ "prompt_request_id": 3,
+ "cases": [
+  {
+   "name": "Codex overloaded",
+   "harness": "codex",
+   "lines": [
+    {
+     "jsonrpc": "2.0",
+     "id": 3,
+     "error": {
+      "code": -32000,
+      "message": "Request rejected",
+      "data": {
+       "codexErrorInfo": "serverOverloaded"
+      }
+     }
+    }
+   ],
+   "expect": {
+    "code": "rate-limit",
+    "cause": "The codex provider reported a rate limit or overload.",
+    "reply": ""
+   },
+   "source": "drivers/rpc/fixtures/throttle.json + test_throttle.py:23 (test_provider_limits)"
+  },
+  {
+   "name": "Grok global_rate_limit",
+   "harness": "grok",
+   "lines": [
+    {
+     "jsonrpc": "2.0",
+     "id": 3,
+     "error": {
+      "code": -32000,
+      "message": "Request rejected",
+      "data": {
+       "kind": "global_rate_limit"
+      }
+     }
+    }
+   ],
+   "expect": {
+    "code": "rate-limit",
+    "cause": "The grok provider reported a rate limit or overload.",
+    "reply": ""
+   },
+   "source": "drivers/rpc/fixtures/throttle.json + test_throttle.py:23 (test_provider_limits)"
+  },
+  {
+   "name": "Grok concurrency_limit",
+   "harness": "grok",
+   "lines": [
+    {
+     "jsonrpc": "2.0",
+     "id": 3,
+     "error": {
+      "code": -32000,
+      "message": "Request rejected",
+      "data": {
+       "kind": "concurrency_limit"
+      }
+     }
+    }
+   ],
+   "expect": {
+    "code": "rate-limit",
+    "cause": "The grok provider reported a rate limit or overload.",
+    "reply": ""
+   },
+   "source": "drivers/rpc/fixtures/throttle.json + test_throttle.py:23 (test_provider_limits)"
+  },
+  {
+   "name": "Grok rate_limited",
+   "harness": "grok",
+   "lines": [
+    {
+     "jsonrpc": "2.0",
+     "id": 3,
+     "error": {
+      "code": -32000,
+      "message": "Request rejected",
+      "data": {
+       "kind": "rate_limited"
+      }
+     }
+    }
+   ],
+   "expect": {
+    "code": "rate-limit",
+    "cause": "The grok provider reported a rate limit or overload.",
+    "reply": ""
+   },
+   "source": "drivers/rpc/fixtures/throttle.json + test_throttle.py:23 (test_provider_limits)"
+  },
+  {
+   "name": "Grok service_unavailable",
+   "harness": "grok",
+   "lines": [
+    {
+     "jsonrpc": "2.0",
+     "id": 3,
+     "error": {
+      "code": -32000,
+      "message": "Request rejected",
+      "data": {
+       "kind": "service_unavailable"
+      }
+     }
+    }
+   ],
+   "expect": {
+    "code": "rate-limit",
+    "cause": "The grok provider reported a rate limit or overload.",
+    "reply": ""
+   },
+   "source": "drivers/rpc/fixtures/throttle.json + test_throttle.py:23 (test_provider_limits)"
+  },
+  {
+   "name": "Grok prompt completion",
+   "harness": "grok",
+   "lines": [
+    {
+     "jsonrpc": "2.0",
+     "method": "_x.ai/session/prompt_complete",
+     "params": {
+      "sessionId": "provider-session",
+      "errorKind": "rate_limited"
+     }
+    },
+    {
+     "jsonrpc": "2.0",
+     "id": 3,
+     "result": {
+      "stopReason": "cancelled"
+     }
+    }
+   ],
+   "expect": {
+    "code": "rate-limit",
+    "cause": "The grok provider reported a rate limit or overload.",
+    "reply": ""
+   },
+   "source": "drivers/rpc/fixtures/throttle.json + test_throttle.py:23 (test_provider_limits)"
+  },
+  {
+   "name": "Grok prompt result",
+   "harness": "grok",
+   "lines": [
+    {
+     "jsonrpc": "2.0",
+     "id": 3,
+     "result": {
+      "stopReason": "cancelled",
+      "_meta": {
+       "errorKind": "rate_limited"
+      }
+     }
+    }
+   ],
+   "expect": {
+    "code": "rate-limit",
+    "cause": "The grok provider reported a rate limit or overload.",
+    "reply": ""
+   },
+   "source": "drivers/rpc/fixtures/throttle.json + test_throttle.py:23 (test_provider_limits)"
+  },
+  {
+   "name": "Muse terminal model error after HTTP 429",
+   "harness": "muse",
+   "lines": [
+    {
+     "jsonrpc": "2.0",
+     "id": 3,
+     "result": {
+      "turnId": "t"
+     }
+    },
+    {
+     "jsonrpc": "2.0",
+     "method": "turn/retryScheduled",
+     "params": {
+      "sessionId": "provider-session",
+      "turnId": "t",
+      "nextAttempt": 2,
+      "maxAttempts": 2,
+      "retryDelayMs": 1,
+      "system": "synthetic",
+      "errorKind": "opaque",
+      "httpStatus": 429
+     }
+    },
+    {
+     "jsonrpc": "2.0",
+     "method": "turn/completed",
+     "params": {
+      "sessionId": "provider-session",
+      "turnId": "t",
+      "terminal": "failed",
+      "error": {
+       "kind": "modelError",
+       "message": "Request rejected",
+       "retryable": false,
+       "quota": null
+      }
+     }
+    }
+   ],
+   "expect": {
+    "code": "rate-limit",
+    "cause": "The muse provider reported a rate limit or overload.",
+    "reply": ""
+   },
+   "source": "drivers/rpc/fixtures/throttle.json + test_throttle.py:23 (test_provider_limits)"
+  },
+  {
+   "name": "Muse terminal model error after HTTP 503",
+   "harness": "muse",
+   "lines": [
+    {
+     "jsonrpc": "2.0",
+     "id": 3,
+     "result": {
+      "turnId": "t"
+     }
+    },
+    {
+     "jsonrpc": "2.0",
+     "method": "turn/retryScheduled",
+     "params": {
+      "sessionId": "provider-session",
+      "turnId": "t",
+      "nextAttempt": 2,
+      "maxAttempts": 2,
+      "retryDelayMs": 1,
+      "system": "synthetic",
+      "errorKind": "opaque",
+      "httpStatus": 503
+     }
+    },
+    {
+     "jsonrpc": "2.0",
+     "method": "turn/completed",
+     "params": {
+      "sessionId": "provider-session",
+      "turnId": "t",
+      "terminal": "failed",
+      "error": {
+       "kind": "modelError",
+       "message": "Request rejected",
+       "retryable": false,
+       "quota": null
+      }
+     }
+    }
+   ],
+   "expect": {
+    "code": "rate-limit",
+    "cause": "The muse provider reported a rate limit or overload.",
+    "reply": ""
+   },
+   "source": "drivers/rpc/fixtures/throttle.json + test_throttle.py:23 (test_provider_limits)"
+  },
+  {
+   "name": "Muse terminal model error after HTTP 529",
+   "harness": "muse",
+   "lines": [
+    {
+     "jsonrpc": "2.0",
+     "id": 3,
+     "result": {
+      "turnId": "t"
+     }
+    },
+    {
+     "jsonrpc": "2.0",
+     "method": "turn/retryScheduled",
+     "params": {
+      "sessionId": "provider-session",
+      "turnId": "t",
+      "nextAttempt": 2,
+      "maxAttempts": 2,
+      "retryDelayMs": 1,
+      "system": "synthetic",
+      "errorKind": "opaque",
+      "httpStatus": 529
+     }
+    },
+    {
+     "jsonrpc": "2.0",
+     "method": "turn/completed",
+     "params": {
+      "sessionId": "provider-session",
+      "turnId": "t",
+      "terminal": "failed",
+      "error": {
+       "kind": "modelError",
+       "message": "Request rejected",
+       "retryable": false,
+       "quota": null
+      }
+     }
+    }
+   ],
+   "expect": {
+    "code": "rate-limit",
+    "cause": "The muse provider reported a rate limit or overload.",
+    "reply": ""
+   },
+   "source": "drivers/rpc/fixtures/throttle.json + test_throttle.py:23 (test_provider_limits)"
+  },
+  {
+   "name": "Antigravity rpc error: code = ResourceExhausted desc = too many requests",
+   "harness": "antigravity",
+   "lines": [
+    {
+     "jsonrpc": "2.0",
+     "id": 3,
+     "error": {
+      "code": -32000,
+      "message": "rpc error: code = ResourceExhausted desc = too many requests"
+     }
+    }
+   ],
+   "expect": {
+    "code": "rate-limit",
+    "cause": "The antigravity provider reported a rate limit or overload.",
+    "reply": ""
+   },
+   "source": "drivers/rpc/fixtures/throttle.json + test_throttle.py:23 (test_provider_limits)"
+  },
+  {
+   "name": "Antigravity 503 MODEL_CAPACITY_EXHAUSTED",
+   "harness": "antigravity",
+   "lines": [
+    {
+     "jsonrpc": "2.0",
+     "id": 3,
+     "error": {
+      "code": -32000,
+      "message": "503 MODEL_CAPACITY_EXHAUSTED"
+     }
+    }
+   ],
+   "expect": {
+    "code": "rate-limit",
+    "cause": "The antigravity provider reported a rate limit or overload.",
+    "reply": ""
+   },
+   "source": "drivers/rpc/fixtures/throttle.json + test_throttle.py:23 (test_provider_limits)"
+  },
+  {
+   "name": "Antigravity RATE_LIMIT_EXCEEDED",
+   "harness": "antigravity",
+   "lines": [
+    {
+     "jsonrpc": "2.0",
+     "id": 3,
+     "error": {
+      "code": -32000,
+      "message": "RATE_LIMIT_EXCEEDED"
+     }
+    }
+   ],
+   "expect": {
+    "code": "rate-limit",
+    "cause": "The antigravity provider reported a rate limit or overload.",
+    "reply": ""
+   },
+   "source": "drivers/rpc/fixtures/throttle.json + test_throttle.py:23 (test_provider_limits)"
+  },
+  {
+   "name": "Antigravity executor",
+   "harness": "antigravity",
+   "lines": [
+    {
+     "jsonrpc": "2.0",
+     "method": "session/update",
+     "params": {
+      "sessionId": "provider-session",
+      "update": {
+       "sessionUpdate": "agent_message_chunk",
+       "content": {
+        "type": "text",
+        "text": "agent executor error: rpc error: code = Resource"
+       }
+      }
+     }
+    },
+    {
+     "jsonrpc": "2.0",
+     "method": "session/update",
+     "params": {
+      "sessionId": "provider-session",
+      "update": {
+       "sessionUpdate": "agent_message_chunk",
+       "content": {
+        "type": "text",
+        "text": "Exhausted desc = too many requests"
+       }
+      }
+     }
+    },
+    {
+     "jsonrpc": "2.0",
+     "id": 3,
+     "result": {
+      "stopReason": "end_turn"
+     }
+    }
+   ],
+   "expect": {
+    "code": "rate-limit",
+    "cause": "The antigravity provider reported a rate limit or overload.",
+    "reply": ""
+   },
+   "source": "drivers/rpc/fixtures/throttle.json + test_throttle.py:23 (test_provider_limits)"
+  },
+  {
+   "name": "Codex httpStatusCode 429",
+   "harness": "codex",
+   "lines": [
+    {
+     "jsonrpc": "2.0",
+     "id": 3,
+     "error": {
+      "code": -32000,
+      "message": "Request rejected",
+      "data": {
+       "codexErrorInfo": {
+        "httpConnectionFailed": {
+         "httpStatusCode": 429
+        }
+       }
+      }
+     }
+    }
+   ],
+   "expect": {
+    "code": "rate-limit",
+    "cause": "The codex provider reported a rate limit or overload.",
+    "reply": ""
+   },
+   "source": "test_throttle.py:54 (test_provider_fields_and_http_statuses); backends.py:134 turn_throttle"
+  },
+  {
+   "name": "Codex httpStatusCode 503",
+   "harness": "codex",
+   "lines": [
+    {
+     "jsonrpc": "2.0",
+     "id": 3,
+     "error": {
+      "code": -32000,
+      "message": "Request rejected",
+      "data": {
+       "codexErrorInfo": {
+        "httpConnectionFailed": {
+         "httpStatusCode": 503
+        }
+       }
+      }
+     }
+    }
+   ],
+   "expect": {
+    "code": "rate-limit",
+    "cause": "The codex provider reported a rate limit or overload.",
+    "reply": ""
+   },
+   "source": "test_throttle.py:54 (test_provider_fields_and_http_statuses); backends.py:134 turn_throttle"
+  },
+  {
+   "name": "Codex httpStatusCode 529",
+   "harness": "codex",
+   "lines": [
+    {
+     "jsonrpc": "2.0",
+     "id": 3,
+     "error": {
+      "code": -32000,
+      "message": "Request rejected",
+      "data": {
+       "codexErrorInfo": {
+        "httpConnectionFailed": {
+         "httpStatusCode": 529
+        }
+       }
+      }
+     }
+    }
+   ],
+   "expect": {
+    "code": "rate-limit",
+    "cause": "The codex provider reported a rate limit or overload.",
+    "reply": ""
+   },
+   "source": "test_throttle.py:54 (test_provider_fields_and_http_statuses); backends.py:134 turn_throttle"
+  },
+  {
+   "name": "Codex rateLimitExceeded",
+   "harness": "codex",
+   "lines": [
+    {
+     "jsonrpc": "2.0",
+     "id": 3,
+     "error": {
+      "code": -32000,
+      "message": "Request rejected",
+      "data": {
+       "codexErrorInfo": "rateLimitExceeded"
+      }
+     }
+    }
+   ],
+   "expect": {
+    "code": "rate-limit",
+    "cause": "The codex provider reported a rate limit or overload.",
+    "reply": ""
+   },
+   "source": "test_throttle.py:54 (test_provider_fields_and_http_statuses); backends.py:134 turn_throttle"
+  },
+  {
+   "name": "Grok kind overloaded is not a throttle",
+   "harness": "grok",
+   "lines": [
+    {
+     "jsonrpc": "2.0",
+     "id": 3,
+     "error": {
+      "code": -32000,
+      "message": "Request rejected",
+      "data": {
+       "kind": "overloaded"
+      }
+     }
+    }
+   ],
+   "expect": {
+    "code": "harness"
+   },
+   "source": "test_throttle.py:54 (test_provider_fields_and_http_statuses); backends.py:134 turn_throttle"
+  },
+  {
+   "name": "Muse turn/start data.kind overloaded is the local server, not a throttle",
+   "harness": "muse",
+   "lines": [
+    {
+     "jsonrpc": "2.0",
+     "id": 3,
+     "error": {
+      "code": -32000,
+      "message": "Request rejected",
+      "data": {
+       "kind": "overloaded"
+      }
+     }
+    }
+   ],
+   "expect": {
+    "code": "harness"
+   },
+   "source": "test_throttle.py:54 (test_provider_fields_and_http_statuses); backends.py:134 turn_throttle"
+  },
+  {
+   "name": "Grok completion errorKind api is not a throttle",
+   "harness": "grok",
+   "lines": [
+    {
+     "jsonrpc": "2.0",
+     "method": "_x.ai/session/prompt_complete",
+     "params": {
+      "sessionId": "provider-session",
+      "errorKind": "api"
+     }
+    },
+    {
+     "jsonrpc": "2.0",
+     "id": 3,
+     "result": {
+      "stopReason": "end_turn"
+     }
+    }
+   ],
+   "expect": {
+    "code": "ok"
+   },
+   "source": "test_throttle.py:54 (test_provider_fields_and_http_statuses); backends.py:134 turn_throttle"
+  },
+  {
+   "name": "Grok completion errorKind serialization is not a throttle",
+   "harness": "grok",
+   "lines": [
+    {
+     "jsonrpc": "2.0",
+     "method": "_x.ai/session/prompt_complete",
+     "params": {
+      "sessionId": "provider-session",
+      "errorKind": "serialization"
+     }
+    },
+    {
+     "jsonrpc": "2.0",
+     "id": 3,
+     "result": {
+      "stopReason": "end_turn"
+     }
+    }
+   ],
+   "expect": {
+    "code": "ok"
+   },
+   "source": "test_throttle.py:54 (test_provider_fields_and_http_statuses); backends.py:134 turn_throttle"
+  },
+  {
+   "name": "Grok completion errorKind idle_timeout is not a throttle",
+   "harness": "grok",
+   "lines": [
+    {
+     "jsonrpc": "2.0",
+     "method": "_x.ai/session/prompt_complete",
+     "params": {
+      "sessionId": "provider-session",
+      "errorKind": "idle_timeout"
+     }
+    },
+    {
+     "jsonrpc": "2.0",
+     "id": 3,
+     "result": {
+      "stopReason": "end_turn"
+     }
+    }
+   ],
+   "expect": {
+    "code": "ok"
+   },
+   "source": "test_throttle.py:54 (test_provider_fields_and_http_statuses); backends.py:134 turn_throttle"
+  },
+  {
+   "name": "Grok completion errorKind max_tokens_truncation is not a throttle",
+   "harness": "grok",
+   "lines": [
+    {
+     "jsonrpc": "2.0",
+     "method": "_x.ai/session/prompt_complete",
+     "params": {
+      "sessionId": "provider-session",
+      "errorKind": "max_tokens_truncation"
+     }
+    },
+    {
+     "jsonrpc": "2.0",
+     "id": 3,
+     "result": {
+      "stopReason": "end_turn"
+     }
+    }
+   ],
+   "expect": {
+    "code": "ok"
+   },
+   "source": "test_throttle.py:54 (test_provider_fields_and_http_statuses); backends.py:134 turn_throttle"
+  },
+  {
+   "name": "Antigravity RESOURCE_EXHAUSTED_OTHER is not a throttle",
+   "harness": "antigravity",
+   "lines": [
+    {
+     "jsonrpc": "2.0",
+     "id": 3,
+     "error": {
+      "code": -32000,
+      "message": "RESOURCE_EXHAUSTED_OTHER"
+     }
+    }
+   ],
+   "expect": {
+    "code": "harness"
+   },
+   "source": "test_throttle.py:54 (test_provider_fields_and_http_statuses); backends.py:134 turn_throttle"
+  },
+  {
+   "name": "Antigravity code -32603 data RESOURCE_EXHAUSTED",
+   "harness": "antigravity",
+   "lines": [
+    {
+     "jsonrpc": "2.0",
+     "id": 3,
+     "error": {
+      "code": -32603,
+      "message": "Internal error",
+      "data": "RESOURCE_EXHAUSTED"
+     }
+    }
+   ],
+   "expect": {
+    "code": "rate-limit",
+    "cause": "The antigravity provider reported a rate limit or overload.",
+    "reply": ""
+   },
+   "source": "test_throttle.py:54 (test_provider_fields_and_http_statuses); backends.py:134 turn_throttle"
+  },
+  {
+   "name": "Antigravity per-model quota is neither throttle nor account limit",
+   "harness": "antigravity",
+   "lines": [
+    {
+     "jsonrpc": "2.0",
+     "id": 3,
+     "error": {
+      "code": -32000,
+      "message": "RESOURCE_EXHAUSTED: You have exhausted your quota on this model.",
+      "data": {
+       "reason": "QUOTA_EXHAUSTED"
+      }
+     }
+    }
+   ],
+   "expect": {
+    "code": "harness"
+   },
+   "source": "test_throttle.py:66 / :73; backends.py:120 antigravity_throttle, :160 turn_quota"
+  },
+  {
+   "name": "Antigravity per-model quota said only in the message",
+   "harness": "antigravity",
+   "lines": [
+    {
+     "jsonrpc": "2.0",
+     "id": 3,
+     "error": {
+      "code": -32000,
+      "message": "RESOURCE_EXHAUSTED: You have exhausted your quota on this model."
+     }
+    }
+   ],
+   "expect": {
+    "code": "harness"
+   },
+   "source": "test_throttle.py:66 / :73; backends.py:120 antigravity_throttle, :160 turn_quota"
+  },
+  {
+   "name": "Antigravity reason GEMINI_ENTERPRISE_USER_QUOTA_EXHAUSTED overrides RESOURCE_EXHAUSTED",
+   "harness": "antigravity",
+   "lines": [
+    {
+     "jsonrpc": "2.0",
+     "id": 3,
+     "error": {
+      "code": -32000,
+      "message": "RESOURCE_EXHAUSTED",
+      "data": {
+       "reason": "GEMINI_ENTERPRISE_USER_QUOTA_EXHAUSTED"
+      }
+     }
+    }
+   ],
+   "expect": {
+    "code": "harness"
+   },
+   "source": "test_throttle.py:66 / :73; backends.py:120 antigravity_throttle, :160 turn_quota"
+  },
+  {
+   "name": "Antigravity gateway text with GEMINI_ENTERPRISE_USER_QUOTA_EXHAUSTED",
+   "harness": "antigravity",
+   "lines": [
+    {
+     "jsonrpc": "2.0",
+     "id": 3,
+     "error": {
+      "code": -32000,
+      "message": "rpc error: code = ResourceExhausted desc = GEMINI_ENTERPRISE_USER_QUOTA_EXHAUSTED"
+     }
+    }
+   ],
+   "expect": {
+    "code": "harness"
+   },
+   "source": "test_throttle.py:66 / :73; backends.py:120 antigravity_throttle, :160 turn_quota"
+  },
+  {
+   "name": "Antigravity reason STOP_REASON_QUOTA_EXHAUSTED overrides RESOURCE_EXHAUSTED",
+   "harness": "antigravity",
+   "lines": [
+    {
+     "jsonrpc": "2.0",
+     "id": 3,
+     "error": {
+      "code": -32000,
+      "message": "RESOURCE_EXHAUSTED",
+      "data": {
+       "reason": "STOP_REASON_QUOTA_EXHAUSTED"
+      }
+     }
+    }
+   ],
+   "expect": {
+    "code": "harness"
+   },
+   "source": "test_throttle.py:66 / :73; backends.py:120 antigravity_throttle, :160 turn_quota"
+  },
+  {
+   "name": "Antigravity gateway text with STOP_REASON_QUOTA_EXHAUSTED",
+   "harness": "antigravity",
+   "lines": [
+    {
+     "jsonrpc": "2.0",
+     "id": 3,
+     "error": {
+      "code": -32000,
+      "message": "rpc error: code = ResourceExhausted desc = STOP_REASON_QUOTA_EXHAUSTED"
+     }
+    }
+   ],
+   "expect": {
+    "code": "harness"
+   },
+   "source": "test_throttle.py:66 / :73; backends.py:120 antigravity_throttle, :160 turn_quota"
+  },
+  {
+   "name": "Antigravity reply naming a gateway status is reply text",
+   "harness": "antigravity",
+   "lines": [
+    {
+     "jsonrpc": "2.0",
+     "method": "session/update",
+     "params": {
+      "sessionId": "provider-session",
+      "update": {
+       "sessionUpdate": "agent_message_chunk",
+       "content": {
+        "type": "text",
+        "text": "RESOURCE_EXHAUSTED is a possible status."
+       }
+      }
+     }
+    },
+    {
+     "jsonrpc": "2.0",
+     "id": 3,
+     "result": {
+      "stopReason": "end_turn"
+     }
+    }
+   ],
+   "expect": {
+    "code": "ok",
+    "reply": "RESOURCE_EXHAUSTED is a possible status."
+   },
+   "source": "test_throttle.py:81 (test_mention_of_gateway_status_is_normal_reply_text)"
+  },
+  {
+   "name": "Muse modelError with no retry",
+   "harness": "muse",
+   "lines": [
+    {
+     "jsonrpc": "2.0",
+     "id": 3,
+     "result": {
+      "turnId": "t"
+     }
+    },
+    {
+     "jsonrpc": "2.0",
+     "method": "turn/completed",
+     "params": {
+      "sessionId": "provider-session",
+      "turnId": "t",
+      "terminal": "failed",
+      "error": {
+       "kind": "modelError",
+       "message": "Request rejected",
+       "retryable": false,
+       "quota": null
+      }
+     }
+    }
+   ],
+   "expect": {
+    "code": "harness"
+   },
+   "source": "test_throttle.py:90 (test_muse_uses_only_the_latest_retry_of_this_turn); backends.py:2739 muse_turn"
+  },
+  {
+   "name": "Muse later retry without a status replaces 429",
+   "harness": "muse",
+   "lines": [
+    {
+     "jsonrpc": "2.0",
+     "id": 3,
+     "result": {
+      "turnId": "t"
+     }
+    },
+    {
+     "jsonrpc": "2.0",
+     "method": "turn/retryScheduled",
+     "params": {
+      "sessionId": "provider-session",
+      "turnId": "t",
+      "nextAttempt": 2,
+      "maxAttempts": 2,
+      "retryDelayMs": 1,
+      "system": "synthetic",
+      "errorKind": "opaque",
+      "httpStatus": 429
+     }
+    },
+    {
+     "jsonrpc": "2.0",
+     "method": "turn/retryScheduled",
+     "params": {
+      "sessionId": "provider-session",
+      "turnId": "t",
+      "nextAttempt": 2,
+      "maxAttempts": 2,
+      "retryDelayMs": 1,
+      "system": "synthetic",
+      "errorKind": "opaque",
+      "httpStatus": null
+     }
+    },
+    {
+     "jsonrpc": "2.0",
+     "method": "turn/completed",
+     "params": {
+      "sessionId": "provider-session",
+      "turnId": "t",
+      "terminal": "failed",
+      "error": {
+       "kind": "modelError",
+       "message": "Request rejected",
+       "retryable": false,
+       "quota": null
+      }
+     }
+    }
+   ],
+   "expect": {
+    "code": "harness"
+   },
+   "source": "test_throttle.py:90 (test_muse_uses_only_the_latest_retry_of_this_turn); backends.py:2739 muse_turn"
+  },
+  {
+   "name": "Muse retries of another session or turn do not count",
+   "harness": "muse",
+   "lines": [
+    {
+     "jsonrpc": "2.0",
+     "id": 3,
+     "result": {
+      "turnId": "t"
+     }
+    },
+    {
+     "jsonrpc": "2.0",
+     "method": "turn/retryScheduled",
+     "params": {
+      "sessionId": "other-session",
+      "turnId": "t",
+      "nextAttempt": 2,
+      "maxAttempts": 2,
+      "retryDelayMs": 1,
+      "system": "synthetic",
+      "errorKind": "opaque",
+      "httpStatus": 429
+     }
+    },
+    {
+     "jsonrpc": "2.0",
+     "method": "turn/retryScheduled",
+     "params": {
+      "sessionId": "provider-session",
+      "turnId": "other-turn",
+      "nextAttempt": 2,
+      "maxAttempts": 2,
+      "retryDelayMs": 1,
+      "system": "synthetic",
+      "errorKind": "opaque",
+      "httpStatus": 503
+     }
+    },
+    {
+     "jsonrpc": "2.0",
+     "method": "turn/completed",
+     "params": {
+      "sessionId": "provider-session",
+      "turnId": "t",
+      "terminal": "failed",
+      "error": {
+       "kind": "modelError",
+       "message": "Request rejected",
+       "retryable": false,
+       "quota": null
+      }
+     }
+    }
+   ],
+   "expect": {
+    "code": "harness"
+   },
+   "source": "test_throttle.py:90 (test_muse_uses_only_the_latest_retry_of_this_turn); backends.py:2739 muse_turn"
+  },
+  {
+   "name": "Muse last retry 500 after 503",
+   "harness": "muse",
+   "lines": [
+    {
+     "jsonrpc": "2.0",
+     "id": 3,
+     "result": {
+      "turnId": "t"
+     }
+    },
+    {
+     "jsonrpc": "2.0",
+     "method": "turn/retryScheduled",
+     "params": {
+      "sessionId": "provider-session",
+      "turnId": "t",
+      "nextAttempt": 2,
+      "maxAttempts": 2,
+      "retryDelayMs": 1,
+      "system": "synthetic",
+      "errorKind": "opaque",
+      "httpStatus": 503
+     }
+    },
+    {
+     "jsonrpc": "2.0",
+     "method": "turn/retryScheduled",
+     "params": {
+      "sessionId": "provider-session",
+      "turnId": "t",
+      "nextAttempt": 2,
+      "maxAttempts": 2,
+      "retryDelayMs": 1,
+      "system": "synthetic",
+      "errorKind": "opaque",
+      "httpStatus": 500
+     }
+    },
+    {
+     "jsonrpc": "2.0",
+     "method": "turn/completed",
+     "params": {
+      "sessionId": "provider-session",
+      "turnId": "t",
+      "terminal": "failed",
+      "error": {
+       "kind": "modelError",
+       "message": "Request rejected",
+       "retryable": false,
+       "quota": null
+      }
+     }
+    }
+   ],
+   "expect": {
+    "code": "harness"
+   },
+   "source": "test_throttle.py:90 (test_muse_uses_only_the_latest_retry_of_this_turn); backends.py:2739 muse_turn"
+  },
+  {
+   "name": "Muse last retry of this turn is 429",
+   "harness": "muse",
+   "lines": [
+    {
+     "jsonrpc": "2.0",
+     "id": 3,
+     "result": {
+      "turnId": "t"
+     }
+    },
+    {
+     "jsonrpc": "2.0",
+     "method": "turn/retryScheduled",
+     "params": {
+      "sessionId": "provider-session",
+      "turnId": "t",
+      "nextAttempt": 2,
+      "maxAttempts": 2,
+      "retryDelayMs": 1,
+      "system": "synthetic",
+      "errorKind": "opaque",
+      "httpStatus": 500
+     }
+    },
+    {
+     "jsonrpc": "2.0",
+     "method": "turn/retryScheduled",
+     "params": {
+      "sessionId": "provider-session",
+      "turnId": "t",
+      "nextAttempt": 2,
+      "maxAttempts": 2,
+      "retryDelayMs": 1,
+      "system": "synthetic",
+      "errorKind": "opaque",
+      "httpStatus": 429
+     }
+    },
+    {
+     "jsonrpc": "2.0",
+     "method": "turn/retryScheduled",
+     "params": {
+      "sessionId": "provider-session",
+      "turnId": "other-turn",
+      "nextAttempt": 2,
+      "maxAttempts": 2,
+      "retryDelayMs": 1,
+      "system": "synthetic",
+      "errorKind": "opaque",
+      "httpStatus": 500
+     }
+    },
+    {
+     "jsonrpc": "2.0",
+     "method": "turn/completed",
+     "params": {
+      "sessionId": "provider-session",
+      "turnId": "t",
+      "terminal": "failed",
+      "error": {
+       "kind": "modelError",
+       "message": "Request rejected",
+       "retryable": false,
+       "quota": null
+      }
+     }
+    }
+   ],
+   "expect": {
+    "code": "rate-limit",
+    "cause": "The muse provider reported a rate limit or overload.",
+    "reply": ""
+   },
+   "source": "test_throttle.py:90 (test_muse_uses_only_the_latest_retry_of_this_turn); backends.py:2739 muse_turn"
+  },
+  {
+   "name": "Muse tierLimit quota is a usage limit, not a throttle",
+   "harness": "muse",
+   "lines": [
+    {
+     "jsonrpc": "2.0",
+     "id": 3,
+     "result": {
+      "turnId": "t"
+     }
+    },
+    {
+     "jsonrpc": "2.0",
+     "method": "turn/retryScheduled",
+     "params": {
+      "sessionId": "provider-session",
+      "turnId": "t",
+      "nextAttempt": 2,
+      "maxAttempts": 2,
+      "retryDelayMs": 1,
+      "system": "synthetic",
+      "errorKind": "opaque",
+      "httpStatus": 529
+     }
+    },
+    {
+     "jsonrpc": "2.0",
+     "method": "turn/completed",
+     "params": {
+      "sessionId": "provider-session",
+      "turnId": "t",
+      "terminal": "failed",
+      "error": {
+       "kind": "modelError",
+       "message": "Request rejected",
+       "retryable": false,
+       "quota": {
+        "limitKind": "tierLimit"
+       }
+      }
+     }
+    }
+   ],
+   "expect": {
+    "code": "usage-limit"
+   },
+   "source": "test_throttle.py:90 (test_muse_uses_only_the_latest_retry_of_this_turn); backends.py:2739 muse_turn"
+  },
+  {
+   "name": "Muse item/started clears the retry",
+   "harness": "muse",
+   "lines": [
+    {
+     "jsonrpc": "2.0",
+     "id": 3,
+     "result": {
+      "turnId": "t"
+     }
+    },
+    {
+     "jsonrpc": "2.0",
+     "method": "turn/retryScheduled",
+     "params": {
+      "sessionId": "provider-session",
+      "turnId": "t",
+      "nextAttempt": 2,
+      "maxAttempts": 2,
+      "retryDelayMs": 1,
+      "system": "synthetic",
+      "errorKind": "opaque",
+      "httpStatus": 429
+     }
+    },
+    {
+     "jsonrpc": "2.0",
+     "method": "item/started",
+     "params": {
+      "sessionId": "provider-session",
+      "item": {
+       "itemId": "i",
+       "turnId": "t",
+       "kind": "agentMessage",
+       "text": "partial"
+      }
+     }
+    },
+    {
+     "jsonrpc": "2.0",
+     "method": "turn/completed",
+     "params": {
+      "sessionId": "provider-session",
+      "turnId": "t",
+      "terminal": "failed",
+      "error": {
+       "kind": "modelError",
+       "message": "400 context too long",
+       "retryable": false,
+       "quota": null
+      }
+     }
+    }
+   ],
+   "expect": {
+    "code": "harness"
+   },
+   "source": "test_throttle.py:130-163 (muse_progress cases); backends.py:2749-2798"
+  },
+  {
+   "name": "Muse item/delta of an open item clears the retry",
+   "harness": "muse",
+   "lines": [
+    {
+     "jsonrpc": "2.0",
+     "id": 3,
+     "result": {
+      "turnId": "t"
+     }
+    },
+    {
+     "jsonrpc": "2.0",
+     "method": "item/started",
+     "params": {
+      "sessionId": "provider-session",
+      "item": {
+       "itemId": "i",
+       "turnId": "t",
+       "kind": "agentMessage",
+       "text": "partial"
+      }
+     }
+    },
+    {
+     "jsonrpc": "2.0",
+     "method": "turn/retryScheduled",
+     "params": {
+      "sessionId": "provider-session",
+      "turnId": "t",
+      "nextAttempt": 2,
+      "maxAttempts": 2,
+      "retryDelayMs": 1,
+      "system": "synthetic",
+      "errorKind": "opaque",
+      "httpStatus": 429
+     }
+    },
+    {
+     "jsonrpc": "2.0",
+     "method": "item/delta",
+     "params": {
+      "sessionId": "provider-session",
+      "itemId": "i",
+      "field": "text",
+      "delta": "ok"
+     }
+    },
+    {
+     "jsonrpc": "2.0",
+     "method": "turn/completed",
+     "params": {
+      "sessionId": "provider-session",
+      "turnId": "t",
+      "terminal": "failed",
+      "error": {
+       "kind": "modelError",
+       "message": "400 context too long",
+       "retryable": false,
+       "quota": null
+      }
+     }
+    }
+   ],
+   "expect": {
+    "code": "harness"
+   },
+   "source": "test_throttle.py:130-163 (muse_progress cases); backends.py:2749-2798"
+  },
+  {
+   "name": "Muse item/completed clears the retry",
+   "harness": "muse",
+   "lines": [
+    {
+     "jsonrpc": "2.0",
+     "id": 3,
+     "result": {
+      "turnId": "t"
+     }
+    },
+    {
+     "jsonrpc": "2.0",
+     "method": "turn/retryScheduled",
+     "params": {
+      "sessionId": "provider-session",
+      "turnId": "t",
+      "nextAttempt": 2,
+      "maxAttempts": 2,
+      "retryDelayMs": 1,
+      "system": "synthetic",
+      "errorKind": "opaque",
+      "httpStatus": 429
+     }
+    },
+    {
+     "jsonrpc": "2.0",
+     "method": "item/completed",
+     "params": {
+      "sessionId": "provider-session",
+      "item": {
+       "itemId": "i",
+       "turnId": "t",
+       "kind": "agentMessage",
+       "text": "partial"
+      }
+     }
+    },
+    {
+     "jsonrpc": "2.0",
+     "method": "turn/completed",
+     "params": {
+      "sessionId": "provider-session",
+      "turnId": "t",
+      "terminal": "failed",
+      "error": {
+       "kind": "modelError",
+       "message": "400 context too long",
+       "retryable": false,
+       "quota": null
+      }
+     }
+    }
+   ],
+   "expect": {
+    "code": "harness"
+   },
+   "source": "test_throttle.py:130-163 (muse_progress cases); backends.py:2749-2798"
+  },
+  {
+   "name": "Muse token usage clears the retry",
+   "harness": "muse",
+   "lines": [
+    {
+     "jsonrpc": "2.0",
+     "id": 3,
+     "result": {
+      "turnId": "t"
+     }
+    },
+    {
+     "jsonrpc": "2.0",
+     "method": "turn/retryScheduled",
+     "params": {
+      "sessionId": "provider-session",
+      "turnId": "t",
+      "nextAttempt": 2,
+      "maxAttempts": 2,
+      "retryDelayMs": 1,
+      "system": "synthetic",
+      "errorKind": "opaque",
+      "httpStatus": 429
+     }
+    },
+    {
+     "jsonrpc": "2.0",
+     "method": "session/tokenUsage",
+     "params": {
+      "sessionId": "provider-session",
+      "turnId": "t",
+      "promptTokens": 10
+     }
+    },
+    {
+     "jsonrpc": "2.0",
+     "method": "turn/completed",
+     "params": {
+      "sessionId": "provider-session",
+      "turnId": "t",
+      "terminal": "failed",
+      "error": {
+       "kind": "modelError",
+       "message": "400 context too long",
+       "retryable": false,
+       "quota": null
+      }
+     }
+    }
+   ],
+   "expect": {
+    "code": "harness"
+   },
+   "source": "test_throttle.py:130-163 (muse_progress cases); backends.py:2749-2798"
+  },
+  {
+   "name": "Muse context too long after a successful step",
+   "harness": "muse",
+   "lines": [
+    {
+     "jsonrpc": "2.0",
+     "id": 3,
+     "result": {
+      "turnId": "t"
+     }
+    },
+    {
+     "jsonrpc": "2.0",
+     "method": "turn/retryScheduled",
+     "params": {
+      "sessionId": "provider-session",
+      "turnId": "t",
+      "nextAttempt": 2,
+      "maxAttempts": 2,
+      "retryDelayMs": 1,
+      "system": "synthetic",
+      "errorKind": "opaque",
+      "httpStatus": 429
+     }
+    },
+    {
+     "jsonrpc": "2.0",
+     "method": "item/completed",
+     "params": {
+      "sessionId": "provider-session",
+      "item": {
+       "itemId": "i",
+       "turnId": "t",
+       "kind": "agentMessage",
+       "text": "partial"
+      }
+     }
+    },
+    {
+     "jsonrpc": "2.0",
+     "method": "session/tokenUsage",
+     "params": {
+      "sessionId": "provider-session",
+      "turnId": "t",
+      "promptTokens": 10
+     }
+    },
+    {
+     "jsonrpc": "2.0",
+     "method": "turn/completed",
+     "params": {
+      "sessionId": "provider-session",
+      "turnId": "t",
+      "terminal": "failed",
+      "error": {
+       "kind": "modelError",
+       "message": "400 context too long",
+       "retryable": false,
+       "quota": null
+      }
+     }
+    }
+   ],
+   "expect": {
+    "code": "harness"
+   },
+   "source": "test_throttle.py:130-163 (muse_progress cases); backends.py:2749-2798"
+  },
+  {
+   "name": "Muse unrelated progress does not clear the retry",
+   "harness": "muse",
+   "lines": [
+    {
+     "jsonrpc": "2.0",
+     "id": 3,
+     "result": {
+      "turnId": "t"
+     }
+    },
+    {
+     "jsonrpc": "2.0",
+     "method": "turn/retryScheduled",
+     "params": {
+      "sessionId": "provider-session",
+      "turnId": "t",
+      "nextAttempt": 2,
+      "maxAttempts": 2,
+      "retryDelayMs": 1,
+      "system": "synthetic",
+      "errorKind": "opaque",
+      "httpStatus": 429
+     }
+    },
+    {
+     "jsonrpc": "2.0",
+     "method": "item/started",
+     "params": {
+      "sessionId": "provider-session",
+      "item": {
+       "itemId": "i",
+       "turnId": "other-turn",
+       "kind": "agentMessage",
+       "text": "partial"
+      }
+     }
+    },
+    {
+     "jsonrpc": "2.0",
+     "method": "item/delta",
+     "params": {
+      "sessionId": "provider-session",
+      "itemId": "i",
+      "field": "text",
+      "delta": "ok"
+     }
+    },
+    {
+     "jsonrpc": "2.0",
+     "method": "item/completed",
+     "params": {
+      "sessionId": "provider-session",
+      "item": {
+       "itemId": "i",
+       "turnId": "other-turn",
+       "kind": "agentMessage",
+       "text": "partial"
+      }
+     }
+    },
+    {
+     "jsonrpc": "2.0",
+     "method": "session/tokenUsage",
+     "params": {
+      "sessionId": "other-session",
+      "turnId": "t"
+     }
+    },
+    {
+     "jsonrpc": "2.0",
+     "method": "turn/completed",
+     "params": {
+      "sessionId": "provider-session",
+      "turnId": "t",
+      "terminal": "failed",
+      "error": {
+       "kind": "modelError",
+       "message": "Request rejected",
+       "retryable": false,
+       "quota": null
+      }
+     }
+    }
+   ],
+   "expect": {
+    "code": "rate-limit",
+    "cause": "The muse provider reported a rate limit or overload.",
+    "reply": ""
+   },
+   "source": "test_throttle.py:130-163 (muse_progress cases); backends.py:2749-2798"
+  },
+  {
+   "name": "Muse vendor retry can succeed",
+   "harness": "muse",
+   "lines": [
+    {
+     "jsonrpc": "2.0",
+     "id": 3,
+     "result": {
+      "turnId": "t"
+     }
+    },
+    {
+     "jsonrpc": "2.0",
+     "method": "turn/retryScheduled",
+     "params": {
+      "sessionId": "provider-session",
+      "turnId": "t",
+      "nextAttempt": 2,
+      "maxAttempts": 2,
+      "retryDelayMs": 1,
+      "system": "synthetic",
+      "errorKind": "opaque",
+      "httpStatus": 503
+     }
+    },
+    {
+     "jsonrpc": "2.0",
+     "method": "turn/completed",
+     "params": {
+      "sessionId": "provider-session",
+      "turnId": "t",
+      "terminal": "completed"
+     }
+    }
+   ],
+   "expect": {
+    "code": "ok"
+   },
+   "source": "test_throttle.py:156 (test_muse_vendor_retry_can_succeed)"
+  },
+  {
+   "name": "Grok rate_limited completion of another session is ignored",
+   "harness": "grok",
+   "lines": [
+    {
+     "jsonrpc": "2.0",
+     "method": "_x.ai/session/prompt_complete",
+     "params": {
+      "sessionId": "other-session",
+      "errorKind": "rate_limited"
+     }
+    },
+    {
+     "jsonrpc": "2.0",
+     "method": "_x.ai/session/prompt_complete",
+     "params": {
+      "sessionId": "provider-session",
+      "errorKind": "api",
+      "message": "rate_limited"
+     }
+    },
+    {
+     "jsonrpc": "2.0",
+     "id": 3,
+     "result": {
+      "stopReason": "end_turn"
+     }
+    }
+   ],
+   "expect": {
+    "code": "ok"
+   },
+   "source": "test_throttle.py:166 (test_grok_only_the_current_provider_refusal); backends.py:108, :2424"
+  },
+  {
+   "name": "Grok usage_limit_reached completion is a usage limit",
+   "harness": "grok",
+   "lines": [
+    {
+     "jsonrpc": "2.0",
+     "method": "_x.ai/session/prompt_complete",
+     "params": {
+      "sessionId": "provider-session",
+      "errorKind": "usage_limit_reached"
+     }
+    },
+    {
+     "jsonrpc": "2.0",
+     "id": 3,
+     "result": {
+      "stopReason": "end_turn"
+     }
+    }
+   ],
+   "expect": {
+    "code": "usage-limit"
+   },
+   "source": "test_throttle.py:166 (test_grok_only_the_current_provider_refusal); backends.py:108, :2424"
+  }
+ ]
+}
