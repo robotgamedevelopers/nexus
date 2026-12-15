@@ -24,7 +24,7 @@ v1's behaviour for `nexus_asked` (show the open round, answer it, round names, r
     `server.cpp:819-824`).
 - `oracle/`: checks `cases.json` against v1 itself (main's `house_tool.house_fields` for the driver side, main's
   `House` through `v1_house_cli.cpp` for the server side). Run on a bench, never on the Studio:
-  `c++ -std=c++17 -I <main>/src oracle/v1_house_cli.cpp <main>/src/server/house.cpp <main>/src/server/sha256.cpp -o cli`
+  `c++ -std=c++20 -I <main>/src oracle/v1_house_cli.cpp <main>/src/server/house.cpp <main>/src/server/sha256.cpp -o cli`
   then `python3 -I oracle/check_v1.py <main> ./cli`.
 
 ## What v1 does (and where)
