@@ -131,6 +131,32 @@ int main() {
     check_side_survives_debug_crash("server", ci::Side::server, root / "server_state");
     check_side_survives_debug_crash("window", ci::Side::window, root / "window_state");
 
+    // Reject overflowing, negative, or non-numeric CLI numeric flags cleanly (no silent uint16/uint32 truncation).
+    {
+        const std::vector<std::vector<std::string>> bad_invocations = {
+            {"ssp-client", "--port", "65536"},
+            {"ssp-client", "--port", "-1"},
+            {"ssp-client", "--port", "80abc"},
+            {"ssp-client", "--expected-held", "4294967296"},
+            {"ssp-client", "--max-ms", "99999999999999999999"},
+            {"ssp-client", "--max-ms", "-1"},
+            {"ssp-client", "--connection-fd", "abc"},
+            {"ssp-client", "--heartbeat-timeout-ms", "-1"},
+        };
+        for (const auto& extra : bad_invocations) {
+            cp::SpawnOptions sopts;
+            sopts.argv.push_back(NEXUS_NDC_ENGINE_BIN);
+            for (const auto& a : extra) sopts.argv.push_back(a);
+            sopts.inherit_environment = false;
+            sopts.environment = {"PATH=/usr/local/bin:/usr/bin:/bin"};
+            cp::Process p;
+            CHECK(cp::Process::spawn(sopts, p).ok());
+            cp::ExitStatus es{};
+            CHECK(p.wait(es).ok());
+            CHECK(!es.signaled && es.code == 2);
+        }
+    }
+
     fs::remove_all(root, ec);
     std::printf("[PASS] app_engine_no_debug_crash_test\n");
     return 0;

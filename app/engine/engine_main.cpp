@@ -6,6 +6,7 @@
 #include <filesystem>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
 #include <string>
 #include <vector>
 #if !defined(_WIN32)
@@ -66,12 +67,36 @@ int main(int argc, char** argv) {
         auto next_val = [&]() -> std::string {
             return (i + 1 < argc) ? std::string(argv[++i]) : std::string{};
         };
+        auto parse_u64_flag = [&](const char* flag, std::uint64_t max_v, std::uint64_t& dst) -> bool {
+            const std::string raw = next_val();
+            std::uint64_t v = 0;
+            if (!parse_strict_u64(raw, v) || v > max_v) {
+                std::fprintf(stderr, "nexus-engine: invalid %s '%s'\n", flag, raw.c_str());
+                return false;
+            }
+            dst = v;
+            return true;
+        };
+        auto parse_i64_flag = [&](const char* flag, std::int64_t min_v, std::int64_t max_v, std::int64_t& dst) -> bool {
+            const std::string raw = next_val();
+            std::int64_t v = 0;
+            if (!parse_strict_i64(raw, v) || v < min_v || v > max_v) {
+                std::fprintf(stderr, "nexus-engine: invalid %s '%s'\n", flag, raw.c_str());
+                return false;
+            }
+            dst = v;
+            return true;
+        };
         if (arg == "--state-dir") cfg.state_dir = next_val();
         else if (arg == "--repo-root") cfg.repo_root = next_val();
         else if (arg == "--module") module_path = next_val();
         else if (arg == "--bind") bind_host = next_val();
         else if (arg == "--host") server_host = next_val();
-        else if (arg == "--port") port = static_cast<std::uint16_t>(std::strtoul(next_val().c_str(), nullptr, 10));
+        else if (arg == "--port") {
+            std::uint64_t v = 0;
+            if (!parse_u64_flag("--port", 65535u, v)) return 2;
+            port = static_cast<std::uint16_t>(v);
+        }
         else if (arg == "--connect-file") connect_file = next_val();
         else if (arg == "--print-connect") print_connect = true;
         else if (arg == "--key-hex") {
@@ -81,11 +106,29 @@ int main(int argc, char** argv) {
             return 2;
         }
         else if (arg == "--ready-file") ready_file = next_val();
-        else if (arg == "--max-ms") max_ms = std::strtoll(next_val().c_str(), nullptr, 10);
-        else if (arg == "--connection-fd") conn_fd = static_cast<std::intptr_t>(std::strtoll(next_val().c_str(), nullptr, 10));
+        else if (arg == "--max-ms") {
+            if (!parse_i64_flag("--max-ms", 0, std::numeric_limits<std::int64_t>::max() / 2, max_ms)) return 2;
+        }
+        else if (arg == "--connection-fd") {
+            std::int64_t v = 0;
+            if (!parse_i64_flag("--connection-fd",
+                                static_cast<std::int64_t>(std::numeric_limits<std::intptr_t>::min()),
+                                static_cast<std::int64_t>(std::numeric_limits<std::intptr_t>::max()), v)) {
+                return 2;
+            }
+            conn_fd = static_cast<std::intptr_t>(v);
+        }
         else if (arg == "--expect-handover") expect_handover = true;
-        else if (arg == "--expected-held") expected_held = static_cast<std::uint32_t>(std::strtoul(next_val().c_str(), nullptr, 10));
-        else if (arg == "--heartbeat-timeout-ms") hb_timeout_ms = std::strtoull(next_val().c_str(), nullptr, 10);
+        else if (arg == "--expected-held") {
+            std::uint64_t v = 0;
+            if (!parse_u64_flag("--expected-held", std::numeric_limits<std::uint32_t>::max(), v)) return 2;
+            expected_held = static_cast<std::uint32_t>(v);
+        }
+        else if (arg == "--heartbeat-timeout-ms") {
+            if (!parse_u64_flag("--heartbeat-timeout-ms", std::numeric_limits<std::uint64_t>::max(), hb_timeout_ms)) {
+                return 2;
+            }
+        }
         else if (arg == "--shutdown") send_shutdown = true;
         else if (arg == "--ephemeral-state") ephemeral_state = true;
         else if (arg == "--dry-run") cutover_dry_run = true;

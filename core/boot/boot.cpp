@@ -4,7 +4,9 @@
 #include <chrono>
 #include <csignal>
 #include <cstdio>
+#include <cerrno>
 #include <cstdlib>
+#include <limits>
 #include <thread>
 
 #include "crypto/pq_sign.h"
@@ -206,7 +208,16 @@ int first_starts(const std::string& root, const std::string& id) {
     }
     int n = 1;
     if (text.rfind("tried ", 0) == 0) {
-        n = std::atoi(text.c_str() + 6);
+        const char* start = text.c_str() + 6;
+        if (*start >= '0' && *start <= '9') {
+            errno = 0;
+            char* end = nullptr;
+            const long parsed = std::strtol(start, &end, 10);
+            if (errno == 0 && end != start && (*end == '\0' || *end == '\n' || *end == '\r')) {
+                const long max_cap = static_cast<long>(std::numeric_limits<int>::max()) - 1;
+                n = (parsed > max_cap) ? static_cast<int>(max_cap) : static_cast<int>(parsed);
+            }
+        }
     }
     return n < 1 ? 1 : n;
 }

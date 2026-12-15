@@ -74,7 +74,15 @@ int main(int argc, char** argv) {
             else if (arg == "--state-dir") cfg.state_dir = next_val();
             else if (arg == "--dylib") dylib_path = next_val();
             else if (arg == "--host") server_host = next_val();
-            else if (arg == "--port") port = static_cast<std::uint16_t>(std::strtoul(next_val().c_str(), nullptr, 10));
+            else if (arg == "--port") {
+                const std::string raw = next_val();
+                std::uint64_t v = 0;
+                if (!nexus::app::engine::parse_strict_u64(raw, v) || v > 65535u) {
+                    std::fprintf(stderr, "Nexus.app: invalid --port '%s'\n", raw.c_str());
+                    return 2;
+                }
+                port = static_cast<std::uint16_t>(v);
+            }
             else if (arg == "--connect-file") connect_file = next_val();
             else if (arg == "--gui") headless = false;
             else if (arg == "--headless") headless = true;

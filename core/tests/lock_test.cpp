@@ -11,6 +11,7 @@
 #include <windows.h>
 #else
 #include <fcntl.h>
+#include <sys/file.h>
 #include <unistd.h>
 #include <vector>
 #endif
@@ -138,6 +139,27 @@ int main() {
     refusals();
     phase("lock_fd_cloexec");
     lock_fd_cloexec();
+#if !defined(_WIN32)
+    {
+        const std::string p = "work/malformed_holder.lock";
+        int fd = ::open(p.c_str(), O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+        CHECK(fd >= 0);
+        CHECK(::flock(fd, LOCK_EX | LOCK_NB) == 0);
+        const char bad1[] = "99999999999999999999999\n";
+        CHECK(::write(fd, bad1, sizeof(bad1) - 1) == static_cast<ssize_t>(sizeof(bad1) - 1));
+        bool held = false;
+        std::int64_t pid = -1;
+        CHECK_OK(read_lock_holder_pid(p, held, pid));
+        CHECK(held && pid == 0);
+        CHECK(::ftruncate(fd, 0) == 0);
+        CHECK(::lseek(fd, 0, SEEK_SET) == 0);
+        const char bad2[] = "123abc\n";
+        CHECK(::write(fd, bad2, sizeof(bad2) - 1) == static_cast<ssize_t>(sizeof(bad2) - 1));
+        CHECK_OK(read_lock_holder_pid(p, held, pid));
+        CHECK(held && pid == 0);
+        ::close(fd);
+    }
+#endif
     fs::remove_all("work");
     return check::finish("core_lock_test");
 }
