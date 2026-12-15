@@ -1,0 +1,27 @@
+# PORTS row 45 (v1.0.21, PR #987): a broken session is red at once, the recovery owed underneath.
+# One state per line. flags: v2 SessionActivityInputs fields set true (child_agents=N for a count); "-" for none.
+# activity: v1 Supervisor::activity() at main 01058c7a; cursor/look: v2 names for what the window shows (link Connected, heard 0 ms ago).
+# class: core = PR #987 itself; boundary = the BrokenNeverBusy WorkRuns edge (models/Supervisor.tla:1439-1440), v1 at 01058c7a.
+# Sources: src/server/supervisor.cpp (sup), tests/server/supervisor_test.cpp (st), tests/server/drivers_functional.cpp (df), all at 01058c7a.
+# case	class	flags	activity	cursor	look	v1_source
+turn-error-owed	core	turn_errored,recovery_owed	Down	Down	red	st:2739-2741; df:886; sup:712,724-725
+turn-error-owed-backoff	core	turn_errored,recovery_owed	Down	Down	red	st:2743-2746
+crash-turn-open-owed	core	crashed,recovery_owed	Down	Down	red	st:2793-2794
+crash-idle-owed	core	crashed,recovery_owed	Down	Down	red	st:2804-2806
+second-failure-owed	core	turn_errored,recovery_owed	Down	Down	red	st:2777-2778
+recoveries-spent	core	turn_errored	Down	Down	red	st:2781-2785
+held-no-login-owed	core	held,turn_errored,recovery_owed	Down	Down	red	st:2829-2832; sup:694-695
+signed-in-still-broken-owed	core	turn_errored,recovery_owed	Down	Down	red	st:2833-2835
+usage-limit-not-owed	core	turn_errored	Down	Down	red	st:2844-2847
+mended-owed	core	recovery_owed	Busy	Busy	pulse	sup:700-703,712-713 (adminStart 1008-1020, hello clears crashed 1275)
+recovery-runs-prompt-waits	core	queued_prompts	Busy	Busy	pulse	st:2749-2753; sup:2668-2690 (recover clears crashed, turnErrored)
+recovery-starts-driver	core	driver_starting,queued_prompts	Busy	Busy	pulse	st:2836-2839
+recovery-turn-open	core	open_turn	Busy	Busy	pulse	st:2756-2758
+recovered-answered	core	-	Idle	Idle	grey	st:2760-2761
+crash-idle-recovered	core	-	Idle	Idle	grey	st:2807-2808
+person-prompt-after-spent	core	open_turn	Busy	Busy	pulse	st:2786-2787; sup:2441-2443
+broken-harness-busy	boundary	turn_errored,recovery_owed,harness_busy	Busy	Busy	pulse	sup:710,716; Supervisor.tla:1439-1440
+broken-child-agents	boundary	crashed,recovery_owed,child_agents=2	Working	Working	pulse	sup:697
+crashed-driver-starting	boundary	crashed,driver_starting	Busy	Busy	pulse	sup:712,716 (Phase::Starting); sup:1275 (crashed cleared only at hello); Supervisor.tla:1440
+crashed-owed-person-prompt-queued	boundary	crashed,recovery_owed,queued_prompts	Busy	Busy	pulse	sup:711,716 (deliverable 845-855); sync/stop_rule.h:40; Supervisor.tla:1440
+errored-owed-continuation-queued	boundary	turn_errored,recovery_owed,queued_continuations	Busy	Busy	pulse	sup:711,716 (deliverable 848); Supervisor.tla:1440
