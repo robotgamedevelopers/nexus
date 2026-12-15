@@ -1,0 +1,13 @@
+As of 2026-11-30T00:53:20Z
+fay	offline	driver down since 2026-11-30T00:53:20Z: Internal error (0% credits left)	not online since this server started 2026-11-30T00:53:20Z
+fay	goal	none
+fay	model	opus	effort high
+fay	session	nexus-fay-1	new session	model opus	effort high	pip red since 2026-11-30T00:53:20Z: its driver is down
+fay	account	acct-g	credits 7d 0% left
+fay	tool	none
+fay	waiting	0 messages from other AIs
+fay	restarts today	0
+fay	last driver end	exited 1
+fay	says	nothing	not said if taking new work
+fay	seat	limited
+fay	sub-agents	at most 1024 at once	0 children running now

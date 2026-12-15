@@ -1,0 +1,20 @@
+As of 2026-11-30T00:53:25Z
+ada	working	pips 3	for 5s
+ada	goal	none
+ada	model	opus	effort high
+ada	session	nexus-ada-1	new session	model opus	effort high	pip blue since 2026-11-30T00:53:20Z: a turn or its harness's work runs
+ada	session	nexus-ada-5	new session	model opus	effort high	pip grey since 2026-11-30T00:53:20Z: waiting for the person
+ada	account	none	credits not known
+ada	tool	none
+ada	waiting	0 messages from other AIs
+ada	restarts today	2
+ada	last driver end	none since this server started
+ada	says	Reviewing PRs	open for new work
+ada	seat	admin
+ada	sub-agents	at most 1024 at once	8 children running now
+ada	from you	nx-2-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa	sent 2026-11-30T00:53:25Z; given to the driver at 2026-11-30T00:53:25Z; not yet in a turn
+ada	child	Review the parser fix	in nexus-ada-1
+ada	child	Run the tests (2 running)	in nexus-ada-1
+ada	child	3 unlabelled: background programs, or sub-agents their harness gave no label	in nexus-ada-1
+ada	child	Draft the docs	in nexus-ada-5
+ada	child	unlabelled	in nexus-ada-5

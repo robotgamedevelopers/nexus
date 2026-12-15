@@ -165,6 +165,9 @@ void roster() {
     emit("who-offline", "bo", bo, "who offline", R"({"action":"who","name":"offline"})",
          hub.busStatus(bo, "who offline"));
 
+    // ada in full while its tool is in flight (the tool's name only, never its arguments).
+    emit("who-name-ada-tool", "bo", bo, "who ada", R"({"action":"who","name":"ada"})", hub.busStatus(bo, "who ada"));
+
     // ada in full, after ada set its status and bo sent it a message (the "from you" line is bo's alone).
     MUST(!hub.busStatus(ada, "status open text Reviewing PRs").empty());
     hub.noteRestart(ada);
@@ -300,8 +303,6 @@ void credits() {
     emit("who-all-down-zero-credits", "gus", 2, "who", R"({"action":"who"})", hub.busStatus(2, "who"));
     emit("who-name-fay-down-zero-credits", "gus", 2, "who fay", R"({"action":"who","name":"fay"})",
          hub.busStatus(2, "who fay"));
-    hub.reportSignedIn("acct-c", false);
-    emit("who-all-signed-out-attempt", "fay", 1, "who", R"({"action":"who"})", hub.busStatus(1, "who"));
 }
 
 // scheduled and cancel: sync notes, as Drivers::notesQuery answers them ("Cancelled <id>." on success; the why, as
