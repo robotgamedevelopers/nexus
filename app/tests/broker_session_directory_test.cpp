@@ -154,7 +154,7 @@ void test_mcp_name_and_show_sessions() {
         R"({"action":"name","text":"   \n  "})",
         R"({"action":"name","text":"Clear"})",
         R"({"action":"name","text":"x","after":"1"})",
-        R"({"action":"name","text":"evil‮name"})",
+        R"({"action":"name","text":"evil\u202ename"})",
         R"({"action":"name","text":"bell\u0007"})",
         std::string(R"({"action":"name","text":")") + std::string(1025, 'a') + "\"}",
     };
