@@ -1,0 +1,37 @@
+{
+  "row": 3,
+  "about": "v1 1.0.72 (#1841) checkProjectSettings: before every Claude harness start (a resume too), the selected project/local setting sources are checked. Paths, uid 501 and modes are synthetic. Source: drivers/claude/src/project-settings.ts (main 01058c7a, 37 lines) and drivers/claude/test/unit/project-settings.test.ts.",
+  "owner_uid": 501,
+  "cwd": "/project",
+  "paths": {
+    "cwd": "/project",
+    "config": "/project/.claude",
+    "project": "/project/.claude/settings.json",
+    "local": "/project/.claude/settings.local.json",
+    "mcp": "/project/.mcp.json"
+  },
+  "default_sources": [],
+  "launch_flag_default": "no --setting-sources flag: none load by default (drivers/claude/drivers.example:16-20)",
+  "cases": [
+    {"id": "S1", "sources": [], "inspects": [], "returns": false, "why": "default start inspects no project path (project-settings.ts:14)"},
+    {"id": "S2", "sources": ["user"], "inspects": [], "returns": false, "why": "user-only start inspects no project path"},
+    {"id": "S3", "sources": ["local"], "all_present": true, "inspects": ["/project", "/project/.claude", "/project/.claude/settings.local.json", "/project/.mcp.json"], "returns": true},
+    {"id": "S4", "sources": ["project"], "all_present": true, "inspects": ["/project", "/project/.claude", "/project/.claude/settings.json", "/project/.mcp.json"], "returns": true},
+    {"id": "S5", "sources": ["local", "project"], "present": ["/project"], "returns": true, "why": "absent .claude and .mcp.json are fine; true makes the wall protect /project/.claude (wall.ts wallOptions projectSettings)"},
+    {"id": "S6", "sources": ["project", "local"], "present": [], "error": "Claude settings: missing working directory /project"}
+  ],
+  "refusals": {
+    "applies_to_each_of": ["/project", "/project/.claude", "/project/.claude/settings.json", "/project/.claude/settings.local.json", "/project/.mcp.json"],
+    "sources": ["project", "local"],
+    "bad": [
+      {"id": "R1", "change": "uid 502 (not the driver user)", "error": "Claude settings: <path> must belong to the driver user and allow no group or other writes"},
+      {"id": "R2", "change": "mode group-writable (0o775 dir / 0o664 file)", "error": "Claude settings: <path> must belong to the driver user and allow no group or other writes"},
+      {"id": "R3", "change": "mode other-writable (0o757)", "error": "Claude settings: <path> must belong to the driver user and allow no group or other writes"},
+      {"id": "R4", "change": "a symbolic link", "error_dir": "Claude settings: <path> must be a directory without links", "error_file": "Claude settings: <path> must be a regular file with one name without links"},
+      {"id": "R5", "change": "wrong kind (file for a directory, directory for a file)", "error_dir": "Claude settings: <path> must be a directory without links", "error_file": "Claude settings: <path> must be a regular file with one name without links"},
+      {"id": "R6", "change": "file with nlink 2 (files only)", "error_file": "Claude settings: <path> must be a regular file with one name without links"}
+    ],
+    "linked_config_stops_inspection": {"sources": ["local"], "inspects": ["/project", "/project/.claude"], "error_matches": "without links"},
+    "read_error_refuses_start": {"sources": ["project"], "lstat_throws": "EIO", "error_matches": "EIO"}
+  }
+}
