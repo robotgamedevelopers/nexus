@@ -32,6 +32,13 @@ std::string boot_build_state(const std::string& root, const std::string& id) { i
 
 int cli_err(std::FILE* err, const char* what, const Status& s) { std::fprintf(err, "%s (%s)\n", what, s.what.c_str()); return 1; }
 
+bool has_control_chars(const std::string& s) {
+    for (unsigned char c : s) {
+        if (c < 0x20 || c == 0x7f) return true;
+    }
+    return false;
+}
+
 Status update_record_locked(const std::string& root, const std::function<Status(record::CoreRecord&)>& fn) { platform::EmergencyFdReserve reserve; (void)reserve.reserve(8);
     record::WriteOptions wopts; wopts.fd_reserve = &reserve; Status s; for (int tries = 0; tries < 50; ++tries) { s = record::update(root, fn, wopts);
         if (s.code != Code::busy) return s;
@@ -78,6 +85,7 @@ int cmd_reset_record(const std::vector<std::string>& args, std::FILE* out, std::
         return 2;
     }
     const std::string& root = args[1];
+    if (root.empty()) { std::fprintf(err, "nexus core reset-record: ROOT must not be empty\n"); return 2; }
     std::vector<std::string> kept;
     if (Status s = record::reset_storage(root, kept); !s.ok()) {
         return cli_err(err, "nexus core reset-record", s);
@@ -97,6 +105,7 @@ int cmd_swap(const std::vector<std::string>& args, std::FILE* out, std::FILE* er
     }
     const std::string& root = args[1];
     const std::string& id = args[2];
+    if (root.empty()) { std::fprintf(err, "nexus core swap: ROOT must not be empty\n"); return 2; }
     if (!valid_build_id(id) || !FileRecordStore(root).is_placed(id)) {
         std::fprintf(err, "nexus core swap: build '%s' is not placed under %s/apps/\n", id.c_str(), root.c_str());
         return 1;
@@ -108,6 +117,7 @@ int cmd_swap(const std::vector<std::string>& args, std::FILE* out, std::FILE* er
 bool parse_u64_cli(const std::string& s, std::uint64_t& out) { if (s.empty() || s.find_first_not_of("0123456789") != std::string::npos) return false; errno = 0; char* end = nullptr; unsigned long long v = std::strtoull(s.c_str(), &end, 10); if (errno == ERANGE || end == nullptr || *end != '\0') return false; out = static_cast<std::uint64_t>(v); return true; }
 int cmd_status(const std::vector<std::string>& args, std::FILE* out, std::FILE* err) { if (args.size() != 2) { std::fprintf(err, "usage: core status ROOT\n"); return 2; }
     const std::string& root = args[1];
+    if (root.empty()) { std::fprintf(err, "nexus core status: ROOT must not be empty\n"); return 2; }
     if (!platform::directory_exists(root)) { std::fprintf(err, "nexus core status: root '%s' not found\n", root.c_str()); return 1; }
     record::CoreRecord rec; record::LoadInfo linfo;
     record::StorageStatus st; (void)record::inspect_storage(root, st);
@@ -142,10 +152,11 @@ int cmd_status(const std::vector<std::string>& args, std::FILE* out, std::FILE* 
 int cmd_logs(const std::vector<std::string>& args, std::FILE* out, std::FILE* err) {
     if (args.size() < 2 || args.size() > 3) { std::fprintf(err, "usage: core logs ROOT [LINES]\n"); return 2; }
     const std::string& root = args[1];
+    if (root.empty()) { std::fprintf(err, "nexus core logs: ROOT must not be empty\n"); return 2; }
     if (!platform::directory_exists(root)) { std::fprintf(err, "nexus core logs: root '%s' not found\n", root.c_str()); return 1; }
     std::size_t want_lines = 100;
-    if (args.size() == 3) { char* end = nullptr; long n = std::strtol(args[2].c_str(), &end, 10);
-        if (end == args[2].c_str() || *end != '\0' || n <= 0 || n > 10000) { std::fprintf(err, "nexus core logs: invalid line count '%s'\n", args[2].c_str()); return 2; }
+    if (args.size() == 3) { std::uint64_t n = 0;
+        if (!parse_u64_cli(args[2], n) || n == 0 || n > 10000) { std::fprintf(err, "nexus core logs: invalid line count '%s'\n", args[2].c_str()); return 2; }
         want_lines = static_cast<std::size_t>(n); } std::string log_text;
     Status ls = platform::read_file_tail(root + "/boot.log", std::size_t(4) << 20, log_text);
     if (ls.ok() && !log_text.empty()) { std::vector<std::string> lines;
@@ -166,8 +177,13 @@ int cmd_logs(const std::vector<std::string>& args, std::FILE* out, std::FILE* er
 int cmd_rollback(const std::vector<std::string>& args, std::FILE* out, std::FILE* err) {
     if (args.size() < 2 || args.size() > 3) { std::fprintf(err, "usage: core rollback ROOT [BUILD_ID]\n"); return 2; }
     const std::string& root = args[1];
-    FileRecordStore fs_store(root);
+    if (root.empty()) { std::fprintf(err, "nexus core rollback: ROOT must not be empty\n"); return 2; }
     const std::string req_target = args.size() == 3 ? args[2] : std::string();
+    if (args.size() == 3 && !valid_build_id(req_target)) {
+        std::fprintf(err, "nexus core rollback: invalid build id '%s'\n", req_target.c_str());
+        return 2;
+    }
+    FileRecordStore fs_store(root);
     if (const int rc = via_daemon(root, "rollback" + (req_target.empty() ? std::string() : " " + req_target), out, err); rc >= 0) {
         return rc;
     }
@@ -205,6 +221,7 @@ int cmd_rollback(const std::vector<std::string>& args, std::FILE* out, std::FILE
 int cmd_last_good(const std::vector<std::string>& args, std::FILE* out, std::FILE* err) {
     if (args.size() != 2) { std::fprintf(err, "usage: core last-good ROOT\n"); return 2; }
     const std::string& root = args[1];
+    if (root.empty()) { std::fprintf(err, "nexus core last-good: ROOT must not be empty\n"); return 2; }
     if (const int rc = via_daemon(root, "last-good", out, err); rc >= 0) {
         return rc;
     }
@@ -228,12 +245,14 @@ int cmd_last_good(const std::vector<std::string>& args, std::FILE* out, std::FIL
 int cmd_shun(const std::vector<std::string>& args, std::FILE* out, std::FILE* err) {
     if (args.size() < 2) { std::fprintf(err, "usage: core shun ROOT [list | clear BUILD_ID | BUILD_ID [REASON]]\n"); return 2; }
     const std::string& root = args[1];
+    if (root.empty()) { std::fprintf(err, "nexus core shun: ROOT must not be empty\n"); return 2; }
     if (args.size() == 2 || (args.size() == 3 && args[2] == "list")) { record::CoreRecord rec;
         Status s = record::load(root, rec, nullptr, true);
         if (!s.ok()) return cli_err(err, "nexus core shun: load failed", s);
         if (rec.shun.empty()) { std::fprintf(out, "(none)\n"); return 0; }
         for (const auto& e : rec.shun) std::fprintf(out, "%s %s\n", e.id.c_str(), e.reason.c_str());
         return 0; } if (args[2] == "clear") { if (args.size() != 4) { std::fprintf(err, "usage: core shun ROOT clear BUILD_ID\n"); return 2; }
+        if (!valid_build_id(args[3])) { std::fprintf(err, "nexus core shun: invalid build id '%s'\n", args[3].c_str()); return 2; }
         if (const int rc = via_daemon(root, "unshun " + args[3], out, err); rc >= 0) {
             return rc;
         }
@@ -244,6 +263,7 @@ int cmd_shun(const std::vector<std::string>& args, std::FILE* out, std::FILE* er
     if (!valid_build_id(id)) { std::fprintf(err, "nexus core shun: invalid build id '%s'\n", id.c_str()); return 2; }
     std::string reason = args.size() >= 4 ? args[3] : "cli shun";
     for (std::size_t i = 4; i < args.size(); ++i) reason += " " + args[i];
+    if (reason.empty() || has_control_chars(reason)) { std::fprintf(err, "nexus core shun: invalid reason\n"); return 2; }
     if (const int rc = via_daemon(root, "shun " + id + " " + reason, out, err); rc >= 0) {
         return rc;
     }
@@ -356,6 +376,7 @@ int service_config_impl(const std::string& root, const std::string& home, std::s
 int cmd_install(const std::vector<std::string>& args, std::FILE* out, std::FILE* err) {
     if (args.size() == 2 && args[1].rfind("--", 0) != 0) { std::fprintf(err, "usage: core install [ROOT EXECUTABLE | --root DIR ...]\n"); return 2; }
     if (args.size() == 3 && args[1].rfind("--", 0) != 0 && args[2].rfind("--", 0) != 0) {
+        if (args[1].empty() || args[2].empty()) { std::fprintf(err, "nexus core install: ROOT and EXECUTABLE must not be empty\n"); return 2; }
         RecordHeldTable table(args[1]); std::string id;
         if (Status s = ensure_parent_dirs(args[1]); !s.ok()) return cli_err(err, "nexus core install", s);
         if (Status s = held::install(args[1], args[2], id, &table); !s.ok()) return cli_err(err, "nexus core install", s);
@@ -364,11 +385,11 @@ int cmd_install(const std::vector<std::string>& args, std::FILE* out, std::FILE*
     std::string home = resolve_home_dir(), root, exe, app_lib, app_sig, sign_seeds, svc_kind, svc_path;
     bool force_boot = false, write_svc = false;
     for (std::size_t i = 1; i < args.size(); ++i) {
-        const std::string& a = args[i]; auto next = [&](std::string& dst) { if (i + 1 >= args.size()) return false; dst = args[++i]; return true; };
+        const std::string& a = args[i]; auto next = [&](std::string& dst) { if (i + 1 >= args.size() || args[i + 1].empty()) return false; dst = args[++i]; return true; };
         if (a == "--root" && next(root)) {} else if (a == "--executable" && next(exe)) {} else if (a == "--app" && next(app_lib)) {}
         else if (a == "--signature" && next(app_sig)) {} else if (a == "--sign-seeds" && next(sign_seeds)) {}
         else if (a == "--install-boot") force_boot = true; else if (a == "--write-service") write_svc = true;
-        else if (a == "--service" && i + 2 < args.size()) { svc_kind = args[++i]; svc_path = args[++i]; }
+        else if (a == "--service" && i + 2 < args.size() && !args[i + 1].empty() && !args[i + 2].empty()) { svc_kind = args[++i]; svc_path = args[++i]; }
         else { std::fprintf(err, "usage: core install [--root DIR] [--executable EXE] [--install-boot] [--app LIB] [--signature SIG|--sign-seeds ID:ED:PQ] [--service launchd|systemd PATH|--write-service]\n"); return 2; }
     }
     root = resolve_core_root(root, home);
@@ -395,12 +416,12 @@ int cmd_place_app(const std::vector<std::string>& args, std::FILE* out, std::FIL
     std::string home = resolve_home_dir(), root, app_lib, app_sig, sign_seeds;
     SchemaVersion schema{1, 0}; std::uint64_t min_ep = 0, cur_ep = 1; bool activate = false;
     for (std::size_t i = 1; i < args.size(); ++i) {
-        const std::string& a = args[i]; auto next = [&](std::string& dst) { if (i + 1 >= args.size()) return false; dst = args[++i]; return true; };
+        const std::string& a = args[i]; auto next = [&](std::string& dst) { if (i + 1 >= args.size() || args[i + 1].empty()) return false; dst = args[++i]; return true; };
         if (a == "--root" && next(root)) {} else if (a == "--app" && next(app_lib)) {}
         else if (a == "--signature" && next(app_sig)) {} else if (a == "--sign-seeds" && next(sign_seeds)) {}
         else if (a == "--activate") activate = true;
         else if (a == "--state-epoch" && i + 2 < args.size()) {
-            if (!parse_u64_cli(args[++i], min_ep) || !parse_u64_cli(args[++i], cur_ep)) { std::fprintf(err, "nexus core place-app: bad --state-epoch\n"); return 2; }
+            if (!parse_u64_cli(args[++i], min_ep) || !parse_u64_cli(args[++i], cur_ep) || min_ep > cur_ep) { std::fprintf(err, "nexus core place-app: bad --state-epoch\n"); return 2; }
         } else { std::fprintf(err, "usage: core place-app [--root DIR] --app LIB [--signature SIG|--sign-seeds ID:ED:PQ] [--state-epoch MIN CUR] [--activate]\n"); return 2; }
     }
     root = resolve_core_root(root, home);
@@ -416,7 +437,7 @@ int cmd_place_app(const std::vector<std::string>& args, std::FILE* out, std::FIL
 int cmd_service_config(const std::vector<std::string>& args, std::FILE* out, std::FILE* err) {
     std::string home = resolve_home_dir(), root, kind, out_path; bool write_def = false;
     for (std::size_t i = 1; i < args.size(); ++i) {
-        const std::string& a = args[i]; auto next = [&](std::string& dst) { if (i + 1 >= args.size()) return false; dst = args[++i]; return true; };
+        const std::string& a = args[i]; auto next = [&](std::string& dst) { if (i + 1 >= args.size() || args[i + 1].empty()) return false; dst = args[++i]; return true; };
         if (a == "--root" && next(root)) {} else if (a == "--kind" && next(kind)) {}
         else if (a == "--output" && next(out_path)) {} else if (a == "--write") write_def = true;
         else { std::fprintf(err, "usage: core service-config [--root DIR] [--kind launchd|systemd] [--output PATH|--write]\n"); return 2; }

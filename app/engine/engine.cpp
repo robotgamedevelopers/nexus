@@ -2606,7 +2606,10 @@ int run_ssp_server_loop(
     bool sync_started = false;
 
     std::map<core::link::ChannelId, std::string> rx_accum;
-    const std::int64_t deadline = core::link::system_clock().now_ms() + max_ms;
+    const std::int64_t start_ms = core::link::system_clock().now_ms();
+    const std::int64_t deadline = (max_ms <= 0 || max_ms > std::numeric_limits<std::int64_t>::max() - start_ms)
+                                      ? (max_ms <= 0 ? start_ms : std::numeric_limits<std::int64_t>::max())
+                                      : (start_ms + max_ms);
     while (core::link::system_clock().now_ms() < deadline) {
         (void)session.tick();
         if (session.connected() && !sync_started) {
