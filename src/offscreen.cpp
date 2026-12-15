@@ -91,13 +91,12 @@ OffscreenFrame::OffscreenFrame(View& view, PrFontSet* fonts, PrVec2 extent, floa
     // The window paints its fill once over the transparent canvas, as in the live overlay; at the text scale the view
     // asks for, as the live window's first frame takes it (view.h beginWindowFrame).
     // The prompt and the column take the share of the width the view asks for, and the replies and the person's
-    // messages the column's whole width where it asks for that, as beginWindowFrame gives them (an iPad's regular
-    // a tablet's, promptWidthFor; iOS and iPadOS, View::fullWidthMessages).
+    // messages the column's whole width on phones and tablets, as beginWindowFrame gives them.
     if (view_.look != nullptr) {
         view_.look->textSteps = view_.askedTextSteps;
         view_.look->prompt.width = promptWidthFor(view_, extent_.x);
-        if (view_.fullWidthMessages) view_.look->transcriptStyle.replyWidth = 100;
-        if (view_.fullWidthMessages) view_.look->ui.person_bubble_max_percent = 100;
+        if (view_.fullWidthMessages()) view_.look->transcriptStyle.replyWidth = 100;
+        if (view_.fullWidthMessages()) view_.look->ui.person_bubble_max_percent = 100;
     }
     // The window's configured theme (its message_card, transcript, tabs, prompt, metrics, colours and fonts), as the live
     // window's kit has it: the window pushes its theme into a kit only when its settings change (beginWindowFrame), and
