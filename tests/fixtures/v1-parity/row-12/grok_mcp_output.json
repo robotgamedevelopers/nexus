@@ -1,0 +1,81 @@
+{
+  "env_var": "GROK_MAX_MCP_OUTPUT_BYTES",
+  "grok_builtin_default_bytes": 20000,
+  "nexus_answer_limit_default_bytes": 65536,
+  "harness": "grok",
+  "set_for_grok": true,
+  "set_for_other_harnesses": {
+    "codex": false,
+    "antigravity": false,
+    "muse": false
+  },
+  "cases": [
+    {
+      "name": "default: no NEXUS_TOOL_ANSWER",
+      "NEXUS_TOOL_ANSWER": null,
+      "GROK_MAX_MCP_OUTPUT_BYTES": "131072"
+    },
+    {
+      "name": "server answer limit 100000",
+      "NEXUS_TOOL_ANSWER": "answer=100000,head=8192",
+      "GROK_MAX_MCP_OUTPUT_BYTES": "200000"
+    },
+    {
+      "name": "server answer limit 65536 given",
+      "NEXUS_TOOL_ANSWER": "answer=65536,head=8192,file=67108864,keep=32",
+      "GROK_MAX_MCP_OUTPUT_BYTES": "131072"
+    },
+    {
+      "name": "unreadable value falls back to defaults",
+      "NEXUS_TOOL_ANSWER": "nonsense",
+      "GROK_MAX_MCP_OUTPUT_BYTES": "131072"
+    },
+    {
+      "name": "head above answer falls back to defaults",
+      "NEXUS_TOOL_ANSWER": "answer=1000,head=2000",
+      "GROK_MAX_MCP_OUTPUT_BYTES": "131072"
+    },
+    {
+      "name": "zero answer falls back to defaults",
+      "NEXUS_TOOL_ANSWER": "answer=0",
+      "GROK_MAX_MCP_OUTPUT_BYTES": "131072"
+    },
+    {
+      "name": "unknown key falls back to defaults",
+      "NEXUS_TOOL_ANSWER": "answer=100000,colour=3",
+      "GROK_MAX_MCP_OUTPUT_BYTES": "131072"
+    }
+  ],
+  "payloads": [
+    {
+      "result_bytes": 19999,
+      "nexus_gives_whole": true,
+      "grok_passes_whole_what_nexus_gives": true
+    },
+    {
+      "result_bytes": 20000,
+      "nexus_gives_whole": true,
+      "grok_passes_whole_what_nexus_gives": true
+    },
+    {
+      "result_bytes": 20001,
+      "nexus_gives_whole": true,
+      "grok_passes_whole_what_nexus_gives": true
+    },
+    {
+      "result_bytes": 30000,
+      "nexus_gives_whole": true,
+      "grok_passes_whole_what_nexus_gives": true
+    },
+    {
+      "result_bytes": 65536,
+      "nexus_gives_whole": true,
+      "grok_passes_whole_what_nexus_gives": true
+    },
+    {
+      "result_bytes": 65537,
+      "nexus_gives_whole": false,
+      "grok_passes_whole_what_nexus_gives": true
+    }
+  ]
+}

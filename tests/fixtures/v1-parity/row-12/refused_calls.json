@@ -1,0 +1,650 @@
+{
+  "cases": [
+    {
+      "name": "served tool allowed: no line",
+      "params": {
+        "sessionId": "s",
+        "options": [
+          {
+            "optionId": "always-allow",
+            "kind": "allow_always"
+          },
+          {
+            "optionId": "allow-once",
+            "kind": "allow_once"
+          },
+          {
+            "optionId": "reject-once",
+            "kind": "reject_once"
+          }
+        ],
+        "toolCall": {
+          "toolCallId": "call-1",
+          "kind": "other",
+          "title": "nexus_project__project_shell",
+          "rawInput": {
+            "variant": "UseTool",
+            "tool_name": "nexus_project__project_shell",
+            "tool_input": {
+              "command": "date"
+            }
+          },
+          "_meta": {
+            "x.ai/tool": {
+              "version": 1,
+              "name": "use_tool",
+              "kind": "use_tool",
+              "namespace": "grok_build"
+            }
+          }
+        }
+      },
+      "outcome": {
+        "outcome": "selected",
+        "optionId": "allow-once"
+      },
+      "log_line": null
+    },
+    {
+      "name": "unserved tool from a sub-agent: named, arguments never shown",
+      "params": {
+        "sessionId": "s",
+        "options": [
+          {
+            "optionId": "always-allow",
+            "kind": "allow_always"
+          },
+          {
+            "optionId": "allow-once",
+            "kind": "allow_once"
+          },
+          {
+            "optionId": "reject-once",
+            "kind": "reject_once"
+          }
+        ],
+        "toolCall": {
+          "toolCallId": "call-1",
+          "kind": "other",
+          "title": "open_page",
+          "rawInput": {
+            "variant": "UseTool",
+            "tool_name": "open_page",
+            "tool_input": {
+              "url": "https://example.invalid/private-path"
+            }
+          },
+          "_meta": {
+            "x.ai/tool": {
+              "version": 1,
+              "name": "use_tool",
+              "kind": "use_tool",
+              "namespace": "grok_build"
+            },
+            "x.ai/requestingSessionId": "child-7"
+          }
+        }
+      },
+      "outcome": {
+        "outcome": "selected",
+        "optionId": "reject-once"
+      },
+      "log_line": "nexus-rpc-driver: refused open_page for a sub-agent: not a tool nexus serves to this session; the harness may end that agent's turn over it"
+    },
+    {
+      "name": "unserved tool from the session itself",
+      "params": {
+        "sessionId": "s",
+        "options": [
+          {
+            "optionId": "always-allow",
+            "kind": "allow_always"
+          },
+          {
+            "optionId": "allow-once",
+            "kind": "allow_once"
+          },
+          {
+            "optionId": "reject-once",
+            "kind": "reject_once"
+          }
+        ],
+        "toolCall": {
+          "toolCallId": "call-1",
+          "kind": "other",
+          "title": "open_page",
+          "rawInput": {
+            "variant": "UseTool",
+            "tool_name": "open_page",
+            "tool_input": {
+              "command": "date"
+            }
+          },
+          "_meta": {
+            "x.ai/tool": {
+              "version": 1,
+              "name": "use_tool",
+              "kind": "use_tool",
+              "namespace": "grok_build"
+            }
+          }
+        }
+      },
+      "outcome": {
+        "outcome": "selected",
+        "optionId": "reject-once"
+      },
+      "log_line": "nexus-rpc-driver: refused open_page: not a tool nexus serves to this session; the harness may end that agent's turn over it"
+    },
+    {
+      "name": "requesting session equals session: not a sub-agent",
+      "params": {
+        "sessionId": "s",
+        "options": [
+          {
+            "optionId": "always-allow",
+            "kind": "allow_always"
+          },
+          {
+            "optionId": "allow-once",
+            "kind": "allow_once"
+          },
+          {
+            "optionId": "reject-once",
+            "kind": "reject_once"
+          }
+        ],
+        "toolCall": {
+          "toolCallId": "call-1",
+          "kind": "other",
+          "title": "open_page",
+          "rawInput": {
+            "variant": "UseTool",
+            "tool_name": "open_page",
+            "tool_input": {
+              "command": "date"
+            }
+          },
+          "_meta": {
+            "x.ai/tool": {
+              "version": 1,
+              "name": "use_tool",
+              "kind": "use_tool",
+              "namespace": "grok_build"
+            },
+            "x.ai/requestingSessionId": "s"
+          }
+        }
+      },
+      "outcome": {
+        "outcome": "selected",
+        "optionId": "reject-once"
+      },
+      "log_line": "nexus-rpc-driver: refused open_page: not a tool nexus serves to this session; the harness may end that agent's turn over it"
+    },
+    {
+      "name": "control characters in the name become spaces",
+      "params": {
+        "sessionId": "s",
+        "options": [
+          {
+            "optionId": "always-allow",
+            "kind": "allow_always"
+          },
+          {
+            "optionId": "allow-once",
+            "kind": "allow_once"
+          },
+          {
+            "optionId": "reject-once",
+            "kind": "reject_once"
+          }
+        ],
+        "toolCall": {
+          "toolCallId": "call-1",
+          "kind": "other",
+          "title": "bind\nlocal\tx",
+          "rawInput": {
+            "variant": "UseTool",
+            "tool_name": "bind\nlocal\tx",
+            "tool_input": {
+              "command": "date"
+            }
+          },
+          "_meta": {
+            "x.ai/tool": {
+              "version": 1,
+              "name": "use_tool",
+              "kind": "use_tool",
+              "namespace": "grok_build"
+            }
+          }
+        }
+      },
+      "outcome": {
+        "outcome": "selected",
+        "optionId": "reject-once"
+      },
+      "log_line": "nexus-rpc-driver: refused bind local  x: not a tool nexus serves to this session; the harness may end that agent's turn over it"
+    },
+    {
+      "name": "name cut to 160 characters",
+      "params": {
+        "sessionId": "s",
+        "options": [
+          {
+            "optionId": "always-allow",
+            "kind": "allow_always"
+          },
+          {
+            "optionId": "allow-once",
+            "kind": "allow_once"
+          },
+          {
+            "optionId": "reject-once",
+            "kind": "reject_once"
+          }
+        ],
+        "toolCall": {
+          "toolCallId": "call-1",
+          "kind": "other",
+          "title": "tttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt",
+          "rawInput": {
+            "variant": "UseTool",
+            "tool_name": "tttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt",
+            "tool_input": {
+              "command": "date"
+            }
+          },
+          "_meta": {
+            "x.ai/tool": {
+              "version": 1,
+              "name": "use_tool",
+              "kind": "use_tool",
+              "namespace": "grok_build"
+            }
+          }
+        }
+      },
+      "outcome": {
+        "outcome": "selected",
+        "optionId": "reject-once"
+      },
+      "log_line": "nexus-rpc-driver: refused tttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt: not a tool nexus serves to this session; the harness may end that agent's turn over it"
+    },
+    {
+      "name": "general-purpose sub-agent refused, type named",
+      "params": {
+        "sessionId": "s",
+        "options": [
+          {
+            "optionId": "always-allow",
+            "kind": "allow_always"
+          },
+          {
+            "optionId": "allow-once",
+            "kind": "allow_once"
+          },
+          {
+            "optionId": "reject-once",
+            "kind": "reject_once"
+          }
+        ],
+        "toolCall": {
+          "toolCallId": "call-2",
+          "kind": "other",
+          "title": "task",
+          "rawInput": {
+            "variant": "Task",
+            "description": "Shard A",
+            "prompt": "list files",
+            "subagent_type": "general-purpose"
+          },
+          "_meta": {
+            "x.ai/tool": {
+              "version": 1,
+              "name": "task",
+              "kind": "task",
+              "namespace": "grok_build"
+            }
+          }
+        }
+      },
+      "outcome": {
+        "outcome": "selected",
+        "optionId": "reject-once"
+      },
+      "log_line": "nexus-rpc-driver: refused task (sub-agent type general-purpose): not a tool nexus serves to this session; the harness may end that agent's turn over it"
+    },
+    {
+      "name": "worker sub-agent allowed: no line",
+      "params": {
+        "sessionId": "s",
+        "options": [
+          {
+            "optionId": "always-allow",
+            "kind": "allow_always"
+          },
+          {
+            "optionId": "allow-once",
+            "kind": "allow_once"
+          },
+          {
+            "optionId": "reject-once",
+            "kind": "reject_once"
+          }
+        ],
+        "toolCall": {
+          "toolCallId": "call-2",
+          "kind": "other",
+          "title": "task",
+          "rawInput": {
+            "variant": "Task",
+            "description": "Shard A",
+            "prompt": "list files",
+            "subagent_type": "nexus-worker"
+          },
+          "_meta": {
+            "x.ai/tool": {
+              "version": 1,
+              "name": "task",
+              "kind": "task",
+              "namespace": "grok_build"
+            }
+          }
+        }
+      },
+      "outcome": {
+        "outcome": "selected",
+        "optionId": "allow-once"
+      },
+      "log_line": null
+    },
+    {
+      "name": "omitted sub-agent type refused",
+      "params": {
+        "sessionId": "s",
+        "options": [
+          {
+            "optionId": "always-allow",
+            "kind": "allow_always"
+          },
+          {
+            "optionId": "allow-once",
+            "kind": "allow_once"
+          },
+          {
+            "optionId": "reject-once",
+            "kind": "reject_once"
+          }
+        ],
+        "toolCall": {
+          "toolCallId": "call-2",
+          "kind": "other",
+          "title": "task",
+          "rawInput": {
+            "variant": "Task",
+            "description": "Shard A",
+            "prompt": "list files"
+          },
+          "_meta": {
+            "x.ai/tool": {
+              "version": 1,
+              "name": "task",
+              "kind": "task",
+              "namespace": "grok_build"
+            }
+          }
+        }
+      },
+      "outcome": {
+        "outcome": "selected",
+        "optionId": "reject-once"
+      },
+      "log_line": "nexus-rpc-driver: refused task: not a tool nexus serves to this session; the harness may end that agent's turn over it"
+    },
+    {
+      "name": "wrong session refused",
+      "params": {
+        "sessionId": "other-session",
+        "options": [
+          {
+            "optionId": "always-allow",
+            "kind": "allow_always"
+          },
+          {
+            "optionId": "allow-once",
+            "kind": "allow_once"
+          },
+          {
+            "optionId": "reject-once",
+            "kind": "reject_once"
+          }
+        ],
+        "toolCall": {
+          "toolCallId": "call-1",
+          "kind": "other",
+          "title": "nexus_project__project_shell",
+          "rawInput": {
+            "variant": "UseTool",
+            "tool_name": "nexus_project__project_shell",
+            "tool_input": {
+              "command": "date"
+            }
+          },
+          "_meta": {
+            "x.ai/tool": {
+              "version": 1,
+              "name": "use_tool",
+              "kind": "use_tool",
+              "namespace": "grok_build"
+            }
+          }
+        }
+      },
+      "outcome": {
+        "outcome": "selected",
+        "optionId": "reject-once"
+      },
+      "log_line": "nexus-rpc-driver: refused nexus_project__project_shell: not a tool nexus serves to this session; the harness may end that agent's turn over it"
+    },
+    {
+      "name": "empty params, cancelled",
+      "params": {},
+      "outcome": {
+        "outcome": "cancelled"
+      },
+      "log_line": "nexus-rpc-driver: refused an unnamed tool: not a tool nexus serves to this session; the harness may end that agent's turn over it"
+    },
+    {
+      "name": "no tool_name: falls back to toolCall name",
+      "params": {
+        "sessionId": "s",
+        "options": [
+          {
+            "optionId": "always-allow",
+            "kind": "allow_always"
+          },
+          {
+            "optionId": "allow-once",
+            "kind": "allow_once"
+          },
+          {
+            "optionId": "reject-once",
+            "kind": "reject_once"
+          }
+        ],
+        "toolCall": {
+          "name": "fetch_url",
+          "title": "Fetch"
+        }
+      },
+      "outcome": {
+        "outcome": "cancelled"
+      },
+      "log_line": "nexus-rpc-driver: refused fetch_url: not a tool nexus serves to this session; the harness may end that agent's turn over it"
+    },
+    {
+      "name": "no tool_name or name: falls back to title",
+      "params": {
+        "sessionId": "s",
+        "options": [
+          {
+            "optionId": "always-allow",
+            "kind": "allow_always"
+          },
+          {
+            "optionId": "allow-once",
+            "kind": "allow_once"
+          },
+          {
+            "optionId": "reject-once",
+            "kind": "reject_once"
+          }
+        ],
+        "toolCall": {
+          "title": "Fetch a page"
+        }
+      },
+      "outcome": {
+        "outcome": "cancelled"
+      },
+      "log_line": "nexus-rpc-driver: refused Fetch a page: not a tool nexus serves to this session; the harness may end that agent's turn over it"
+    },
+    {
+      "name": "selected option that is a reject: named",
+      "params": {
+        "sessionId": "s",
+        "options": [
+          {
+            "optionId": "always-allow",
+            "kind": "allow_always"
+          },
+          {
+            "optionId": "allow-once",
+            "kind": "allow_once"
+          },
+          {
+            "optionId": "reject-once",
+            "kind": "reject_once"
+          }
+        ],
+        "toolCall": {
+          "toolCallId": "call-1",
+          "kind": "other",
+          "title": "open_page",
+          "rawInput": {
+            "variant": "UseTool",
+            "tool_name": "open_page",
+            "tool_input": {
+              "command": "date"
+            }
+          },
+          "_meta": {
+            "x.ai/tool": {
+              "version": 1,
+              "name": "use_tool",
+              "kind": "use_tool",
+              "namespace": "grok_build"
+            }
+          }
+        }
+      },
+      "outcome": {
+        "outcome": "selected",
+        "optionId": "reject-once"
+      },
+      "log_line": "nexus-rpc-driver: refused open_page: not a tool nexus serves to this session; the harness may end that agent's turn over it"
+    },
+    {
+      "name": "selected unknown option id: named",
+      "params": {
+        "sessionId": "s",
+        "options": [
+          {
+            "optionId": "always-allow",
+            "kind": "allow_always"
+          },
+          {
+            "optionId": "allow-once",
+            "kind": "allow_once"
+          },
+          {
+            "optionId": "reject-once",
+            "kind": "reject_once"
+          }
+        ],
+        "toolCall": {
+          "toolCallId": "call-1",
+          "kind": "other",
+          "title": "nexus_project__project_shell",
+          "rawInput": {
+            "variant": "UseTool",
+            "tool_name": "nexus_project__project_shell",
+            "tool_input": {
+              "command": "date"
+            }
+          },
+          "_meta": {
+            "x.ai/tool": {
+              "version": 1,
+              "name": "use_tool",
+              "kind": "use_tool",
+              "namespace": "grok_build"
+            }
+          }
+        }
+      },
+      "outcome": {
+        "outcome": "selected",
+        "optionId": "no-such-option"
+      },
+      "log_line": "nexus-rpc-driver: refused nexus_project__project_shell: not a tool nexus serves to this session; the harness may end that agent's turn over it"
+    },
+    {
+      "name": "allow_always selected: no line",
+      "params": {
+        "sessionId": "s",
+        "options": [
+          {
+            "optionId": "always-allow",
+            "kind": "allow_always"
+          },
+          {
+            "optionId": "allow-once",
+            "kind": "allow_once"
+          },
+          {
+            "optionId": "reject-once",
+            "kind": "reject_once"
+          }
+        ],
+        "toolCall": {
+          "toolCallId": "call-1",
+          "kind": "other",
+          "title": "nexus_project__project_shell",
+          "rawInput": {
+            "variant": "UseTool",
+            "tool_name": "nexus_project__project_shell",
+            "tool_input": {
+              "command": "date"
+            }
+          },
+          "_meta": {
+            "x.ai/tool": {
+              "version": 1,
+              "name": "use_tool",
+              "kind": "use_tool",
+              "namespace": "grok_build"
+            }
+          }
+        }
+      },
+      "outcome": {
+        "outcome": "selected",
+        "optionId": "always-allow"
+      },
+      "log_line": null
+    }
+  ]
+}
