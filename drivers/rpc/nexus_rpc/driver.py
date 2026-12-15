@@ -466,7 +466,11 @@ class _PreemptHandle:
 
 class Turn:
     def __init__(self, args, prompt, number):
-        self.__dict__.update(vars(args))
+        # A turn's own methods are never shadowed by what it copies from args: args also keeps objects that outlive a
+        # turn under a method's name (args.grok_batch, the GrokBatchRunner Turn.grok_batch makes), and one copied over
+        # the method made every later turn of the process fail with "'GrokBatchRunner' object is not callable".
+        self.__dict__.update({key: value for key, value in vars(args).items()
+                              if not callable(getattr(Turn, key, None))})
         self.args = args
         self.names = getattr(args, "names", None)   # harness_name.HarnessName: serve's, across the process's turns
         self.prompt = prompt
