@@ -125,10 +125,12 @@ int homeCommand(const Paths& paths, const std::vector<std::string>& args, const 
         return 0;
     }
     auto makeDir = [&](const std::string& d) {
-        if (::mkdir(d.c_str(), 0700) != 0 && errno != EEXIST) {
-            return fail("cannot make " + d + ": " + std::strerror(errno));
-        }
-        return 0;
+        if (::mkdir(d.c_str(), 0700) == 0) return 0;
+        if (errno != EEXIST) return fail("cannot make " + d + ": " + std::strerror(errno));
+        // A clone or another maker may have filled this slot since the plan.
+        struct stat st {};
+        if (::lstat(d.c_str(), &st) == 0 && S_ISDIR(st.st_mode)) return 0;
+        return fail(d + " is not a plain directory; check the layout and retry");
     };
     std::size_t next = 0;
     if (next < plan.makeDirs.size() && plan.makeDirs[next] == plan.root) {
@@ -157,7 +159,7 @@ int homeCommand(const Paths& paths, const std::vector<std::string>& args, const 
         }
     }
     std::string why;
-    if (!writeWorking(repo.aisPath(), accounts::aisText(plan.after), &why)) return fail(why);
+    if (registry.ais != plan.after.ais && !writeWorking(repo.aisPath(), accounts::aisText(plan.after), &why)) return fail(why);
     std::printf("OK %s's home is %s; `nexus-server config reload` points it there (its next session starts in it)\n",
                 args[1].c_str(), plan.home.c_str());
     return 0;

@@ -63,9 +63,13 @@ HomeLook realHomeLook(const std::string& home) {
         struct stat st {};
         return ::lstat(p.c_str(), &st) == 0;
     };
+    look.isLink = [](const std::string& p) {
+        struct stat st {};
+        return ::lstat(p.c_str(), &st) == 0 && S_ISLNK(st.st_mode);
+    };
     look.isDirectory = [](const std::string& p) {
-        std::error_code ec;
-        return std::filesystem::is_directory(p, ec);
+        struct stat st {};
+        return ::lstat(p.c_str(), &st) == 0 && S_ISDIR(st.st_mode);
     };
     look.isEmpty = [](const std::string& p) {
         std::error_code ec;
@@ -129,13 +133,15 @@ HomePlan planHome(const accounts::Registry& before, const std::string& home, con
     }
     const bool there = look.exists(p.home);
     if (there && !look.isDirectory(p.home)) {
-        p.refusals.push_back(p.home + " is there and is not a directory; move it aside first");
+        p.refusals.push_back(p.home + (look.isLink(p.home) ? " is a link" : " is not a directory") +
+                             "; move it aside first");
+        return p;
     }
     if (!repo.empty() && there && !look.isEmpty(p.home)) {
         p.refusals.push_back(p.home + " is there and is not empty, so " + repo + " cannot be cloned into it; leave "
                              "out --repo to keep what is there, or move it aside");
     }
-    // Before: where it worked and what it read as its memory; both stay as they are, read and never written.
+    // Only the local instance moves. An old workspace outside the new home stays readable.
     accounts::Instance* here = nullptr;
     for (accounts::Instance& in : f->instances) {
         if (sameMachine(in.machine, machine)) {
@@ -163,8 +169,24 @@ HomePlan planHome(const accounts::Registry& before, const std::string& home, con
             p.steps.push_back("grant " + ai + " read, never write, of its old " + what + " " + d);
         }
     };
-    if (here != nullptr) grant(here->dir, "work directory");
-    if (!f->memory.empty()) grant(f->memory, "memory");
+    // Repairing a populated home must not replace a working store with an empty directory.
+    // An empty default created at first launch has nothing to carry over. Populated default memory
+    // stays active, since the old-home grant cannot reach inside ~/.nexus.
+    const bool inPlace = here != nullptr && (trimmed(here->dir) == p.home ||
+                         (there && look.resolved(trimmed(here->dir)) == look.resolved(p.home)));
+    const bool memory = before.memoryOn(ai);
+    const std::string memoryDir = p.home + "/" + kHomeMemory;
+    const std::string cairnsDir = p.home + "/" + kHomeCairns;
+    const std::string priorMemory = aiMemoryDir(home, &before, ai);
+    const bool keepMemory = memory && (f->memory.empty()
+        ? look.exists(priorMemory) && (!look.isDirectory(priorMemory) || !look.isEmpty(priorMemory))
+        : inPlace && trimmed(f->memory) != memoryDir);
+    // The server uses the configured store directly. An old-home read grant cannot replace it.
+    const bool keepCairns = !f->cairns.empty() && trimmed(f->cairns) != cairnsDir;
+    if (keepMemory) p.steps.push_back("keep memory at " + priorMemory);
+    if (keepCairns) p.steps.push_back("keep cairns at " + f->cairns);
+    if (here != nullptr && !inPlace) grant(here->dir, "work directory");
+    if (!keepMemory && !f->memory.empty()) grant(f->memory, "memory");
     for (const std::string& o : olds) grant(o, "home");
     if (!p.refusals.empty()) {
         return p;
@@ -176,22 +198,27 @@ HomePlan planHome(const accounts::Registry& before, const std::string& home, con
         if (repo.empty()) p.makeDirs.push_back(p.home);
     }
     // An AI with memory off (docs/one-home.md, "No memory") gets no memory directory, here or in ais.json.
-    const bool memory = before.memoryOn(ai);
-    for (const char* sub : {kHomeMemory, kHomeCairns, kHomeWork}) {
-        if (!memory && std::string(sub) == kHomeMemory) continue;
-        const std::string d = p.home + "/" + sub;
-        if (!there || !repo.empty() || !look.exists(d)) p.makeDirs.push_back(d);
-    }
+    auto ensure = [&](const std::string& d) {
+        if (!there || !repo.empty() || !look.exists(d)) {
+            p.makeDirs.push_back(d);
+        } else if (!look.isDirectory(d)) {
+            p.refusals.push_back(d + " is not a plain directory; move the file or link aside first");
+        }
+    };
+    if (memory && !keepMemory) ensure(memoryDir);
+    if (!keepCairns) ensure(cairnsDir);
+    ensure(p.home + "/" + kHomeWork);
+    if (!p.refusals.empty()) return p;
     p.exclude = std::string("/") + kHomeWork + "/";
-    // The configuration: the instance here works in the home; the memory and the cairns are the home's.
+    // Use the new home for this instance while retaining the active stores identified above.
     if (here != nullptr) {
         here->dir = p.home;
     } else {
         const std::string name = accounts::isName(machine) ? machine : std::string("here");
         f->instances.insert(f->instances.begin(), accounts::Instance{name, machine, p.home});
     }
-    if (memory) f->memory = p.home + "/" + kHomeMemory;
-    f->cairns = p.home + "/" + kHomeCairns;
+    if (memory && !keepMemory) f->memory = memoryDir;
+    if (!keepCairns) f->cairns = cairnsDir;
     f->oldHomes = granted;
     p.changes = accounts::changes(before, p.after);
     for (const std::string& e : accounts::problems(p.after)) {
