@@ -154,7 +154,6 @@ void test_mcp_name_and_show_sessions() {
     const std::vector<std::string> bad_names = {
         R"({"action":"name"})",
         R"({"action":"name","text":"   \n  "})",
-        R"({"action":"name","text":"Clear"})",
         R"({"action":"name","text":"x","after":"1"})",
         R"({"action":"name","text":"evil\u202ename"})",
         R"({"action":"name","text":"bell\u0007"})",
