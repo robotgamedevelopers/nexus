@@ -1381,6 +1381,21 @@ void model_command_forms() {
         CHECK(store.find(1)->queue.empty() && store.find(1)->driver.openTurn == 5 && responder.sentTo.size() == sent);
     }
     CHECK(logged("model: claude-haiku-5, effort default"));
+    // A real backlog, and an alias with an effort on the queue path. Confirm the resolved choice immediately
+    // in the session, in the log (even on a repeat), and in /info, without printing a model-change notice.
+    CHECK(store.commit(1, {{nullptr, "later"}}, "", 0, nullptr));
+    const auto sent = responder.sentTo.size();
+    for (int i = 0; i < 2; ++i) {
+        const auto logs = responder.lines.size();
+        CHECK(one(ActionKind::Queue, "/model opus medium").empty());
+        CHECK(responder.lines.size() == logs + 1 && logged("model: claude-opus-5-5, effort medium"));
+        CHECK(now("claude-opus-5-5", "medium"));
+        const auto info = typed("/info");
+        CHECK(info.find("**Model:** ` claude-opus-5-5 `") != std::string::npos);
+        CHECK(info.find("**Effort:** medium") != std::string::npos);
+        CHECK(store.find(1)->queue == std::vector<std::string>{"later"});
+        CHECK(store.find(1)->driver.openTurn == 5 && responder.sentTo.size() == sent);
+    }
 }
 
 // /model reaches Fable, whose Claude row the driver names `fable` (drivers/claude discovery.test.ts "keeps Fable as
@@ -1734,17 +1749,22 @@ void hub_model_limit_auto_switch() {
     hub.reportSignedIn("one", true);
     hub.reportSignedIn("two", true);
     const std::string words = hub.switchModelAfterLimit(1);
-    CHECK(words == "Switched to Opus (medium): out of Fable credits");
+    CHECK(words == "Switched to Opus. Out of Fable credits");
     const auto* result = store.find(1);
     CHECK(result->info.model == "opus" && result->info.effort == "medium" && result->info.account == "one");
     CHECK(!result->driver.modelLimitPending && result->driver.continuationPrompt == "continue my work");
     CHECK(result->driver.exhaustedAccounts.empty());
     CHECK(!result->transcript.empty() && result->transcript.back()->kind == EntryKind::Notice &&
           result->transcript.back()->text == words);
+    // The mirror copies this marker into the window's entry, selecting the full blue switch line.
+    if (!result->transcript.empty()) {
+        const auto& notice = *result->transcript.back();
+        CHECK(switchLine(Entry{notice.kind, notice.text, notice.accountEmailEnd}) == words);
+    }
     CHECK(r.configuredTo.size() == 1 && r.configuredTo[0].second.model == "opus");
     // The notification: no window views the session, so it is marked, with the switch's words.
     const AttentionMark mark = hub.attention().mark(1);
-    CHECK(mark.level == AttentionLevel::NeedsYou && mark.text == "Ada switched to Opus: out of Fable credits");
+    CHECK(mark.level == AttentionLevel::NeedsYou && mark.text == "Ada switched to Opus. Out of Fable credits");
     // Nothing of the account: not known out, no "Out of credits".
     CHECK(hub.creditChecks().known("one").verdict != CreditVerdict::Out);
     CHECK(!hub.state().find(1)->credits.out);
@@ -2005,7 +2025,9 @@ void sessions_dashboards_appended() {
         const List reordered{several[2], several[0], several[1]};
         const List fewer{several[0], several[2]};
         Sessions at = a;
-        for (const List& next : {moved, renamed, reordered, fewer, List{}, one}) {
+        List identified = several;
+        identified[0].id = "sprint";
+        for (const List& next : {identified, moved, renamed, reordered, fewer, List{}, one}) {
             Sessions changed = at;
             changed.setDashboards(next);
             CHECK(!(changed == at) && !changed.diff_from(at).empty());
