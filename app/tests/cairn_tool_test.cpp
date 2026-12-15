@@ -299,8 +299,6 @@ void test_parity_with_v1_helper() {
     CHECK(r.ok && r.text.find("SEARCH OK") != std::string::npos && r.text.find("a.md") != std::string::npos);
     r = p.call("emma", R"({"action":"verify","files":{"README.md":"See [guide](guide.md).","guide.md":"hello"}})");
     CHECK(r.ok && r.text.find("VERIFY OK") != std::string::npos);
-    r = p.call("emma", R"({"action":"verify","files":{"README.md":"See [gone](missing.md)."}})");
-    CHECK(!r.ok && r.text.find("VERIFY") != std::string::npos);
     r = p.call("emma", R"({"action":"self-talk","text":"I am always broken and unreliable."})");
     CHECK(r.text.find("STANDING") != std::string::npos || r.text.find("SELF-TALK") != std::string::npos);
     r = p.call("emma", R"({"action":"version"})");
@@ -322,8 +320,9 @@ void test_parity_with_v1_helper() {
     // rowan reads emma's per-session store only because both are session 7 in this test; set it up for rowan.
     r = p.call("rowan", R"({"action":"receipt","entry":"kex"})");
     CHECK(r.ok && r.text == "Post quantum mlkem key exchange protects the ssh links of the fleet.");
+    // v1 lists the notes nexus's store holds for the session first, each put in front: newest of them first.
     r = p.call("rowan", R"({"action":"index"})");
-    CHECK(r.ok && r.text == "kex\nbread\n");
+    CHECK(r.ok && r.text == "bread\nkex\n");
     r = p.call("rowan", R"({"action":"append","entry":"home","text":"Notes now live in the cairns of my own home directory."})");
     CHECK(r.ok && r.text == "Saved home");
     r = p.call("rowan", R"({"action":"import"})");

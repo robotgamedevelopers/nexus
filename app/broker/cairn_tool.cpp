@@ -15,18 +15,18 @@ const char* const kCairnToolDescription =
     "held before.";
 
 const char* const kCairnInputSchema =
-    R"({"type":"object","required":["action"],"additionalProperties":false,"properties":{)"
-    R"("action":{"type":"string","enum":["append","receipt","index","search","open","stats","check","verify","document-search","self-talk","version","import"]},)"
-    R"("files":{"type":"object","additionalProperties":{"type":"string"},"description":"Relative Markdown filenames mapped to document text for inspection"},)"
-    R"("links":{"type":"string","enum":["gate","info"]},)"
-    R"("coverage":{"type":"array","items":{"type":"string"}},)"
-    R"("frontmatter":{"type":"array","items":{"type":"string"}},)"
-    R"("exclude":{"type":"array","items":{"type":"string"}},)"
-    R"("exempt":{"type":"array","items":{"type":"string"}},)"
-    R"("entry":{"type":"string","description":"Note ID for append or receipt"},)"
-    R"("text":{"type":"string","description":"Exact note or draft text for append, check or self-talk"},)"
-    R"("query":{"type":"string","description":"Keywords for search"},)"
-    R"("limit":{"type":"integer","minimum":1,"maximum":100,"description":"Maximum index or search results (default 20)"}}})";
+    R"J({"type":"object","required":["action"],"additionalProperties":false,"properties":{)J"
+    R"J("action":{"type":"string","enum":["append","receipt","index","search","open","stats","check","verify","document-search","self-talk","version","import"]},)J"
+    R"J("files":{"type":"object","additionalProperties":{"type":"string"},"description":"Relative Markdown filenames mapped to document text for inspection"},)J"
+    R"J("links":{"type":"string","enum":["gate","info"]},)J"
+    R"J("coverage":{"type":"array","items":{"type":"string"}},)J"
+    R"J("frontmatter":{"type":"array","items":{"type":"string"}},)J"
+    R"J("exclude":{"type":"array","items":{"type":"string"}},)J"
+    R"J("exempt":{"type":"array","items":{"type":"string"}},)J"
+    R"J("entry":{"type":"string","description":"Note ID for append or receipt"},)J"
+    R"J("text":{"type":"string","description":"Exact note or draft text for append, check or self-talk"},)J"
+    R"J("query":{"type":"string","description":"Keywords for search"},)J"
+    R"J("limit":{"type":"integer","minimum":1,"maximum":100,"description":"Maximum index or search results (default 20)"}}})J";
 
 namespace {
 
