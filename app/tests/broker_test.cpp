@@ -1539,6 +1539,20 @@ void test_h7_ssh_copy_middle_component_symlink_race() {
             CHECK(!confined_commit_copy_from(staged, ws, "fifo", why));
             ::unlink((ws + "/fifo").c_str());
             CHECK(!confined_stage_copy_to(ws, "../outside/sec.txt", base + "/staged-y", why));
+            // Trailing-slash / trailing-dot symlink as workspace root MUST be refused.
+            const std::string ws_sym = base + "/ws_sym";
+            CHECK(::symlink(ws.c_str(), ws_sym.c_str()) == 0);
+            write_file(ws + "/real.txt", "inside\n");
+            CHECK(!confined_stage_copy_to(ws_sym + "/", "real.txt", base + "/staged-sym", why));
+            CHECK(!confined_stage_copy_to(ws_sym + "/.", "real.txt", base + "/staged-sym", why));
+            CHECK(!confined_commit_copy_from(staged, ws_sym + "/", "sym_out.txt", why));
+            CHECK(!confined_commit_copy_from(staged, ws_sym + "/.", "sym_out.txt", why));
+            CHECK(!exists(ws + "/sym_out.txt"));
+            CHECK(confined_stage_copy_to(ws + "/", "real.txt", base + "/staged-real-slash", why));
+            ::unlink((base + "/staged-real-slash").c_str());
+            ::unlink((base + "/staged-sym").c_str());
+            ::unlink((ws + "/real.txt").c_str());
+            ::unlink(ws_sym.c_str());
             CHECK(!confined_stage_copy_to(ws, "/etc/passwd", base + "/staged-y", why));
             CHECK(!exists(base + "/staged-y"));
             ::unlink((base + "/staged-x").c_str());
@@ -2459,6 +2473,25 @@ void test_h9_no_tmp_defaults_for_github_and_ssh() {
     }
     CHECK(saw_cfg && saw_nonexistent_home && saw_no_git_disc);
 
+    // Trailing-slash and trailing-dot symlink github_config_dir MUST be refused.
+    const std::string sym_dir = base + "/gh_sym";
+    CHECK(::symlink(good_dir.c_str(), sym_dir.c_str()) == 0);
+    for (const std::string& p : {sym_dir, sym_dir + "/", sym_dir + "/."}) {
+        RecordingProcessRunner r_sym;
+        BrokerConfig cfg_sym;
+        cfg_sym.directory = sample_directory();
+        cfg_sym.directory.github_config_dir = p;
+        cfg_sym.process_runner = &r_sym;
+        McpServer srv_sym(std::move(cfg_sym));
+        bool sym_err = false;
+        (void)extract_text(
+            call_tool_json(srv_sym, emma, 1, "nexus_github",
+                           R"({"args":["pr","list","-R","robotgamedevelopers/nexus"]})"),
+            sym_err);
+        CHECK(sym_err);
+        CHECK(r_sym.specs.empty());
+    }
+    ::unlink(sym_dir.c_str());
     ::rmdir(good_dir.c_str());
     ::rmdir(bad_dir.c_str());
     ::rmdir(base.c_str());

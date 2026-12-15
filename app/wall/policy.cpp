@@ -32,6 +32,21 @@ std::string trim_trailing_slashes(std::string p) {
     return p;
 }
 
+inline std::string strip_trailing_dir_slashes(std::string_view p) {
+    while (p.size() > 1) {
+        if (p.back() == '/') {
+            p.remove_suffix(1);
+        } else if (p.size() >= 2 && p.substr(p.size() - 2) == "/.") {
+            p.remove_suffix(2);
+            if (p.empty()) return "/";
+        } else {
+            break;
+        }
+    }
+    return std::string(p);
+}
+
+
 bool is_abs(const std::string& p) { return !p.empty() && p[0] == '/'; }
 
 void append_utf8_cp(std::string& out, std::uint32_t cp) {
@@ -1238,13 +1253,20 @@ std::string ssh_stand_in_script(const std::string& program) {
 }
 
 RefusalStatus write_ssh_stand_ins(const std::string& dir) {
-    if (!is_abs(dir) || !exists_dir(dir)) {
+    const std::string clean_dir = strip_trailing_dir_slashes(dir);
+    if (!is_abs(clean_dir) || clean_dir == "/" || !exists_dir(clean_dir)) {
         return RefusalStatus{false, "bad_stand_ins", "ssh_stand_in_dir must be an existing absolute directory"};
     }
+#if !defined(_WIN32)
+    struct stat dst{};
+    if (::lstat(clean_dir.c_str(), &dst) != 0 || !S_ISDIR(dst.st_mode)) {
+        return RefusalStatus{false, "bad_stand_ins", "ssh_stand_in_dir must be a real directory (not a symlink)"};
+    }
+#endif
     static const char* const kTools[] = {"ssh", "scp", "sftp", "slogin", "ssh-add", "ssh-keygen", "ssh-agent",
                                          "ssh-keyscan"};
     for (const char* name : kTools) {
-        const std::string path = trim_trailing_slashes(dir) + "/" + name;
+        const std::string path = clean_dir + "/" + name;
         const std::string script = ssh_stand_in_script(name);
 #if !defined(_WIN32)
         const std::string tmp = path + ".tmp";
@@ -1278,26 +1300,30 @@ RefusalStatus wire_push_guard(const std::string& guard_dir, std::vector<std::str
         notice = "push_guard: none configured";
         return RefusalStatus{true, {}, {}};
     }
-    if (!exists_dir(guard_dir)) {
-        if (require_present) return RefusalStatus{false, "push_guard_missing", "push guard missing at " + guard_dir};
-        notice = "push_guard: none installed at " + guard_dir;
-        return RefusalStatus{true, {}, {}};
+    const std::string clean_guard = strip_trailing_dir_slashes(guard_dir);
+    if (clean_guard == "/" || !exists_dir(clean_guard)) {
+        if (clean_guard != "/" && !require_present) {
+            notice = "push_guard: none installed at " + guard_dir;
+            return RefusalStatus{true, {}, {}};
+        }
+        return RefusalStatus{false, clean_guard == "/" ? "push_guard_invalid" : "push_guard_missing",
+                             "push guard missing at " + guard_dir};
     }
 #if !defined(_WIN32)
     struct stat st{};
-    if (::lstat(guard_dir.c_str(), &st) != 0 || !S_ISDIR(st.st_mode)) {
+    if (::lstat(clean_guard.c_str(), &st) != 0 || !S_ISDIR(st.st_mode)) {
         return RefusalStatus{false, "push_guard_invalid", "push guard at " + guard_dir + " must be a real directory"};
     }
     if ((st.st_mode & 0022) != 0 || (st.st_uid != ::getuid() && st.st_uid != 0)) {
         return RefusalStatus{false, "push_guard_tamper",
                              "push guard " + guard_dir + " is owned or writable by another user"};
     }
-    const std::string hooks_dir = trim_trailing_slashes(guard_dir) + "/git-hooks";
+    const std::string hooks_dir = clean_guard + "/git-hooks";
     if (!exists_dir(hooks_dir)) {
         return RefusalStatus{false, "push_guard_invalid", "push guard missing git-hooks/ at " + hooks_dir};
     }
 #else
-    const std::string hooks_dir = trim_trailing_slashes(guard_dir) + "/git-hooks";
+    const std::string hooks_dir = clean_guard + "/git-hooks";
 #endif
     const std::string real_guard = real_if_exists(guard_dir);
     const std::string real_hooks = real_if_exists(hooks_dir);

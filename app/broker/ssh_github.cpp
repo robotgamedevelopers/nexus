@@ -219,6 +219,20 @@ std::vector<std::string> minimal_safe_env(const std::vector<std::string>& inheri
     return {"PATH=" + path, "HOME=" + home, "LANG=" + lang};
 }
 
+inline std::string strip_trailing_dir_slashes(std::string_view p) {
+    while (p.size() > 1) {
+        if (p.back() == '/') {
+            p.remove_suffix(1);
+        } else if (p.size() >= 2 && p.substr(p.size() - 2) == "/.") {
+            p.remove_suffix(2);
+            if (p.empty()) return "/";
+        } else {
+            break;
+        }
+    }
+    return std::string(p);
+}
+
 bool is_shared_tmp_root_or_direct_child(std::string_view p) {
     while (p.size() > 1 && p.back() == '/') p.remove_suffix(1);
     for (std::string_view root : {"/tmp", "/var/tmp", "/private/tmp"}) {
@@ -252,8 +266,13 @@ bool validate_broker_private_path(const std::string& path, const char* label, st
         err = std::string("broker ") + label + " must not point to shared tmp";
         return false;
     }
+    const std::string norm = strip_trailing_dir_slashes(path);
+    if (norm == "/") {
+        err = std::string("broker ") + label + " must not point to filesystem root";
+        return false;
+    }
     struct stat st{};
-    if (::lstat(path.c_str(), &st) == 0) {
+    if (::lstat(norm.c_str(), &st) == 0) {
         if (S_ISLNK(st.st_mode)) {
             err = std::string("broker ") + label + " must not be a symlink";
             return false;
@@ -348,8 +367,13 @@ bool validate_gh_config_dir(const std::string& dir, std::string& why) {
     }
     std::error_code ec;
 #if !defined(_WIN32)
+    const std::string norm = strip_trailing_dir_slashes(dir);
+    if (norm == "/") {
+        why = "SEC-02 REFUSED: github_config_dir must not point to filesystem root";
+        return false;
+    }
     struct stat st{};
-    if (::lstat(dir.c_str(), &st) != 0) {
+    if (::lstat(norm.c_str(), &st) != 0) {
         why = "SEC-02 REFUSED: github_config_dir does not exist or cannot be inspected";
         return false;
     }

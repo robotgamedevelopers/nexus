@@ -418,7 +418,15 @@ Status read_memory_markdown(std::string_view memory_dir, std::string_view server
     if (!vs.is_ok()) return vs;
 
 #if !defined(_WIN32)
-    const std::string dir_str(memory_dir);
+    std::string_view mv(memory_dir);
+    while (mv.size() > 1) {
+        if (mv.back() == '/') mv.remove_suffix(1);
+        else if (mv.size() >= 2 && mv.substr(mv.size() - 2) == "/.") {
+            mv.remove_suffix(2);
+            if (mv.empty()) mv = "/";
+        } else break;
+    }
+    const std::string dir_str(mv);
     const int dfd = ::open(dir_str.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
     if (dfd < 0) {
         if (errno == ENOENT) return Status::ok();

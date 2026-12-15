@@ -175,21 +175,36 @@ Status write_private_file_at(int dir_fd, const std::string& filename, std::strin
     return Status::ok();
 }
 
+inline std::string strip_trailing_dir_slashes(std::string_view p) {
+    while (p.size() > 1) {
+        if (p.back() == '/') {
+            p.remove_suffix(1);
+        } else if (p.size() >= 2 && p.substr(p.size() - 2) == "/.") {
+            p.remove_suffix(2);
+            if (p.empty()) return "/";
+        } else {
+            break;
+        }
+    }
+    return std::string(p);
+}
+
 Status open_or_mkdir_chain(const std::string& root, const std::vector<std::string>& parts, int& out_fd) {
-    int fd = ::open(root.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+    const std::string clean_root = strip_trailing_dir_slashes(root);
+    int fd = ::open(clean_root.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
     if (fd < 0) {
         if (errno != ENOENT) return Status::failed("cannot open directory " + root + ": errno " + std::to_string(errno));
         // Create root recursively if it is inside tmp or a test path: walk segments cautiously without touching parent/..
         std::string cur;
         std::size_t pos = 0;
-        while (pos < root.size()) {
-            const std::size_t next = root.find('/', pos + 1);
-            cur = (next == std::string::npos) ? root : root.substr(0, next);
+        while (pos < clean_root.size()) {
+            const std::size_t next = clean_root.find('/', pos + 1);
+            cur = (next == std::string::npos) ? clean_root : clean_root.substr(0, next);
             if (!cur.empty()) (void)::mkdir(cur.c_str(), 0700);
             if (next == std::string::npos) break;
             pos = next;
         }
-        fd = ::open(root.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+        fd = ::open(clean_root.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
         if (fd < 0) return Status::failed("cannot open created directory " + root);
     }
     for (const auto& part : parts) {
@@ -363,7 +378,7 @@ std::map<std::string, std::string> build_process_env(Harness harness, std::strin
     if (!admin) {
         env = strip_credential_vars(env);
     }
-    const std::string home(account_home);
+    const std::string home = strip_trailing_dir_slashes(account_home);
     if (!home.empty()) {
         env["HOME"] = home;
         env["XDG_CONFIG_HOME"] = home + "/.config";
@@ -926,7 +941,8 @@ Status write_muse_room(std::string_view account_home, bool include_project_tools
         }
         ::close(ag_fd);
     } else {
-        int fd = ::open(std::string(account_home).c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+        const std::string clean_home = strip_trailing_dir_slashes(account_home);
+        int fd = ::open(clean_home.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
         if (fd >= 0) {
             for (const char* p : {"room", ".agents", "agents"}) {
                 const int nfd = ::openat(fd, p, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
@@ -1095,7 +1111,8 @@ std::vector<std::string> settle_muse_session_subagents(std::string_view account_
         return fd;
     };
 
-    int cur_fd = open_owned_sub(-1, std::string(account_home).c_str());
+    const std::string clean_home = strip_trailing_dir_slashes(account_home);
+    int cur_fd = open_owned_sub(-1, clean_home.c_str());
     if (cur_fd < 0) return closed_ids;
     for (const char* p : {".local", "share", "muse", "sessions"}) {
         const int nxt = open_owned_sub(cur_fd, p);
