@@ -999,6 +999,7 @@ void cursor_looks() {
     CHECK(cursorLook(CursorState::Lost) == CursorLook::Outline);
     CHECK(cursorLook(CursorState::Busy) == CursorLook::Pulse && cursorLook(CursorState::Working) == CursorLook::Pulse);
     CHECK(cursorLook(CursorState::Down) == CursorLook::Red);
+    CHECK(cursorLook(CursorState::OutOfCredits) == CursorLook::Red);
     CHECK(cursorLook(CursorState::None) == CursorLook::None);
     for (const auto s : {CursorState::None, CursorState::Busy, CursorState::Working, CursorState::Down, CursorState::Lost})
         CHECK(cursorLook(s) != CursorLook::Grey);

@@ -704,8 +704,7 @@ sync::Activity Supervisor::activity() const {
     // The one rule (sync/stop_rule.h; models/StopGrey.tla Blue): what runs shows at work (a turn open, the harness's
     // own work, a driver starting for a prompt, the child agents above); what is only pending (a prompt that waits, a
     // recovery owed, a wake kept, a limit's wake) shows at work only while it may open a turn by itself and the
-    // account is not out of credits (Glenn, 2026-12-09: "stay stopped."; 2026-12-10: "I always want to see the grey
-    // pip, even if out of credits."). The person's own queue, which goes while the AI is stopped, is work about to run.
+    // account is not out of credits. The person's own queue, which goes while the AI is stopped, is work about to run.
     const bool pending = sync::pendingShowsWork(stoppedNow(), credits_.out());
     if (state_.openTurn != 0 || harnessBusy_ ||
         (deliverable() && (pending || personNext_) && !state_.modelLimitPending && config_.here && config_.present) ||
@@ -738,10 +737,8 @@ bool shownInTranscript(const Effect& e) {
 sync::Activity Supervisor::shownActivity() const {
     const sync::Activity a = activity();
     if (!credits_.out()) return a;
-    // Out of credits is no break (Glenn, 2026-11-30: "I don't need to see a red cursor when out of credits. No cursor is
-    // fine." and "red prompt is just a convenient way to signal ai is broken somehow"): the window's bubble is the one
-    // status, over the grey pip (sync::withCredits, OutOfCredits.tla GreyWhileOut). So the limit's own marks,
-    // the turn that ended in it (turnErrored_) and the start held after it (held_, rotationExhausted), show idle here;
+    // Only the window colours an idle limit red (sync::withCredits, OutOfCredits.tla RedWhileOut).
+    // A turn ending at the limit (turnErrored_) and the start held after it (held_, rotationExhausted) show idle.
     // Down stays only for a break besides the credits: no driver configured, the AI's place or presence gone, a crash,
     // starts that keep failing, no login, a model limit waiting on the person's choice, or a turn that
     // ended in an error besides the limit (AGENTS.md: a harness that failed is red).

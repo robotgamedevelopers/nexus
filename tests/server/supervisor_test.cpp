@@ -17,6 +17,7 @@
 #include "driver/protocol.h"
 #include "server/supervisor.h"
 #include "sync/bus_peer.h"
+#include "sync/client.h"
 #include "sync/hub.h"
 
 namespace {
@@ -3025,7 +3026,7 @@ void testOutOfCredits() {
     CHECK(!told(o));
     CHECK(s.credits() == (sync::Credits{true, 1796090400, "first"}));
     CHECK(s.shownActivity() == sync::Activity::Idle);
-    // The check: a prompt opens a turn while out (the window pulses the cursor red); still out, nothing more is said
+    // The check: a prompt opens a turn while out (the window pulses the cursor blue); still out, nothing more is said
     // and there is still one state, out, its reset time kept though the harness gave none this time (ResetKept).
     s.prompt("again", kStart);
     CHECK(s.state().openTurn == 2 && s.credits().out && s.shownActivity() == sync::Activity::Busy);
@@ -3189,7 +3190,7 @@ void testCreditsAtStart() {
     CHECK(s.credits() == (sync::Credits{true, 1796090400, "first"}));
     CHECK(s.creditsHeld() && s.held() && o.commands.empty());
     CHECK(s.state().waiting == std::vector<std::string>{kInterruptedPrompt});
-    CHECK(s.shownActivity() == sync::Activity::Idle);  // the bubble is the one status: no red (GreyWhileOut)
+    CHECK(s.shownActivity() == sync::Activity::Idle);  // the server remains idle, the window supplies the colour
     // A prompt of the server's (a bus message): not taken.
     o = s.prompt("from the bus", kStart + 1, false);
     CHECK(o.effects.empty() && o.commands.empty());
@@ -3560,11 +3561,7 @@ void testCreditsKept() {
 // the credits that ran out were the old account's. When the session's account changes, the bubble and its hold go,
 // the cursor is no longer red for them, a hold the limit put on starting is lifted, and the prompts the person queued
 // go on the new account. Nothing new is sent that the person did not ask for.
-// Out of credits is no break (Glenn, 2026-11-30: "I don't need to see a red cursor when out of credits. No cursor is
-// fine." and "red prompt is just a convenient way to signal ai is broken somehow"): while out, the supervisor shows
-// the AI idle or busy, never Down for the credits, and the window draws no cursor (sync::withCredits); the bubble is
-// the one status. A break while out is still Down, so still red: here, the AI's place gone. Plant: shownActivity
-// turning Down while out, as it did.
+// A limit makes the window red at rest while the server stays idle. Losing the AI's place is a separate break.
 void testCreditsCursor() {
     Config c = config();
     c.account = "first";
@@ -3577,7 +3574,14 @@ void testCreditsCursor() {
     s.message(Done{1, Outcome::Error, std::nullopt, std::nullopt}, kStart);
     s.rotationExhausted();
     CHECK(s.credits().out && s.shownActivity() == sync::Activity::Idle);
+    const auto cursor = [&] {
+        const auto activity = s.shownActivity();
+        return sync::withCredits(sync::cursorFrom(sync::LinkPhase::Connected, 0, &activity), s.credits());
+    };
+    CHECK(cursor() == CursorState::OutOfCredits && cursorLook(cursor()) == CursorLook::Red);
+    CHECK(sync::showsOutOfCredits(cursor(), s.credits()));
     s.setPresent(false, kStart + 1);
+    CHECK(cursor() == CursorState::Down);
     CHECK(s.credits().out && s.shownActivity() == sync::Activity::Down);
     s.setPresent(true, kStart + 2);
     CHECK(s.credits().out && s.shownActivity() != sync::Activity::Down);

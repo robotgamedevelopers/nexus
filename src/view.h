@@ -328,7 +328,7 @@ struct HideAnchor {
 struct SessionMenuRow {
     std::uint64_t id = 0;
     std::string label;
-    CursorState state = CursorState::Idle;     // the row's light: grey stopped, blue at work, red down
+    CursorState state = CursorState::Idle;     // the row's light: grey stopped, blue at work, red down or out of credits
     bool shown = false;                         // the session the tab shows: marked
 };
 
