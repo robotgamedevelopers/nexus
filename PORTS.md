@@ -1,14 +1,14 @@
 # PORTS: every v1 change since the split, and where it lands in v2 (v2 wide push, card x-ports)
 
-Generated 2026-12-15 14:46Z (Tue Dec 15 09:46:57 EST 2026). Owner: Rowan (x-ports, mapper and aggregator). Refreshed every 20 minutes from the card reports in `/Volumes/nova/ai/rowan/working/v2w/` until every card has reported or 3 hours have passed.
+Generated 2026-12-15 14:47Z (Tue Dec 15 09:47:11 EST 2026). Owner: Rowan (x-ports, mapper and aggregator). Refreshed every 20 minutes from the card reports in `/Volumes/nova/ai/rowan/working/v2w/` until every card has reported or 3 hours have passed.
 
 ## SUMMARY
 
 - **Range:** main `bb73e4f9..01058c7a` (v1.0.17 to v1.0.73): 324 first-parent commits (907 commits in all, merges included). Every one is in the ledger at the end, with its v2 state and the row that carries it.
-- **Ledger states:** missing 180, obsolete 80, partial 48, present 16.
-- **Feature rows:** 152 (missing 109, partial 43), plus 2 flip guard and 5 v2 findings that cards carry.
+- **Ledger states:** missing 179, obsolete 80, partial 49, present 16.
+- **Feature rows:** 152 (missing 108, partial 44), plus 2 flip guard and 5 v2 findings that cards carry.
 - **Coverage:** 64 open rows have a running or parked card; 95 open rows have only a proposed new card (19 proposed cards below).
-- **Cards:** 97 of 108 have reported or are parked; still running: p-merge, p-bus-blob, p-board, p-timers, p-own, p-cairn, p-roadmap, p-reserve, p-ws-tools, c-models, c-ci.
+- **Cards:** 98 of 108 have reported or are parked; still running: p-merge, p-bus-blob, p-board, p-timers, p-own, p-cairn, p-roadmap, p-reserve, c-models, c-ci.
 - Ports done on branches (unmerged; each needs a "for Stella" engine wiring patch before an AI reaches it): P1 child batch, P22 duty, P23 notices, P27 addressing and listing (compat PASS), P28 asked/rough-edge/source, P31 nexus_ui, P49 /restart, P50 + stop set (p-stop), P61 registry, P62/S5 sandbox, S1 health/version, S8 usage card, t-v2-no-self-delivery.
 - Two v2 tools were broken outright, found by p-registry and p-sandbox: the bridge passed --as to nova-config and nova-sandbox, which take none, so every nexus_registry and nexus_sandbox call failed. Fixed on their branches.
 - Parked by Stella (secrets, credentials, remote): p-ask-secret, p-secrets, p-net-creds, p-ssh, p-fleet; row-08 stopped (credentials).
@@ -47,7 +47,7 @@ Generated 2026-12-15 14:46Z (Tue Dec 15 09:46:57 EST 2026). Owner: Rowan (x-port
 | p-usage | reported | `1144e4edb` on 2542e007f | Locked usage card (t-v2-usage-card-locked, S8; v1 #1177, #1153, #1139): "Usage x% used", Claude Weekly, no paid-usage lines; v1 usage_card_cases.json 12/12; unit, functional, window tests PASS; negative controls fail. Left: usage lookups and non-waiting /usage (t-v2-usage-never-waits, #1156, #1019). |
 | p-notices | reported | `5c87f9630` on 2542e007f | notify and friend notes at v1 parity (P23; v1 notify, #1340/#1342): app/bus/notify.{h,cpp}, NoteKind in v1's order, carry of the old stopped setting. 5/5 ctest (notify 76 checks); negative controls fail. Left for Stella: engine never calls bus.update_friends; migration of notify settings. |
 | p-tab-address | reported | `0dc92590d` on 2542e007f | nexus-<ai>-<id> and nexus-<ai>-* in app/bus, Reply address line, reply checks, no self-delivery (P27 addressing, t-v2-no-self-delivery; v1 #1134, #1170). app_bus_test 603/0; negative control 9 fail. Left: engine bus.send passes reply_to/from_session (for Stella); MCP description. |
-| p-bus-lease | reported |  | report present; not yet read into this table |
+| p-bus-lease | reported | `8568a7c39` on 2542e007f | H3 fixed in app/bus: the pending lease and its requeue are gone (no engine change). TLA+ witness app_bus_tlc_leaserequeue violates AtMostOnceIntoTurn as expected. fix-bus-lease fixture on the branch: 9 of 33 steps fail, all status wording (v1 QUEUED ... WAKE FAILED lines); without the fix 14 fail. |
 | p-bus-blob | running |  |  |
 | p-board | running |  |  |
 | p-timers | running |  |  |
@@ -63,7 +63,7 @@ Generated 2026-12-15 14:46Z (Tue Dec 15 09:46:57 EST 2026). Owner: Rowan (x-port
 | p-net-creds | parked | none | Parked by Stella. Survey: likely an out-of-process transport via nova-secrets exec, as v1; a design choice for the owner. |
 | p-health | reported | `a064a751f` on 2542e007f | nexus_health/nexus_version say v1's words (S1; formatVersionReply replaces a stale hard-coded 1.0.17); held to tests/driver/health_cases.json. ctest 25/25; negative control 4 fail. Left: engine fills CallerContext.health/.versions (Stella). |
 | p-who | rerouted | - | Rerouted by Stella: Aurora ports who (#1919, #1313); this card became fix-who. |
-| p-ws-tools | running |  |  |
+| p-ws-tools | reported | `4bd4cad1d` on 2542e007f | nexus_sprint, nexus_tools, nexus_go_cache_clean at v1 parity (S2): v1's own helpers on stdin; no 3600 s cap; sprint hook rules. app_broker_test 760/0, ctest 25/25; negative control 64 of 755 fail on base. No Stella patch needed. |
 | c-drivers-py | reported | `84ffa7ca6` on 2542e007f | v1 Python driver tests on v2: 806/806 PASS at 2542e007f; shared corpora ported to a C++ test (app_drivers_cases 113 PASS; negative control 5 fail). app_drivers_unit timed out at its 60 s CTest limit under load; passed directly (600 s limit). Proposes a longer CTest timeout (for Stella). |
 | c-policy | reported | none (no change needed) | Legacy policy/ is byte-identical to main; nothing to port. hetzner2: policy tier 50/50 passed; amd-2 legacy configure passed (566 tier_pr, 2254 nightly registered). |
 | c-models | running |  |  |
@@ -281,7 +281,7 @@ States: **present** (v2 code does it), **partial** (pieces exist, behaviour not 
 | t-v2-availability-and-health | roadmap task | Collaborator availability pushes, resetAt credit auto-wakeup, SessionMeter health | #1071, #1072, #1092, #1124 |  | partial | A8, A9, A10, S4 | p-health (reported) | roadmap :doing; friend-alert half overlaps p-notices | - | - |
 | t-v2-ended-work | roadmap task | Durable ended-work driver job-tree notices across swaps and restarts | #1015, #1066, #1072, #1124, #1267 |  | partial | A2, A6, A8 | p-own (running) | roadmap :doing | - | - |
 | t-v2-wall-broker-hardening | roadmap task | Sandbox, wall and broker parity through v1.0.35 | #1067, #1085, #1253, #1270, #1281, #1288 |  | partial | A5, A7, S2 | n-wall (proposed) | roadmap :doing | - | - |
-| t-fa-hook-kept | roadmap task | nexus_sprint: an AI's sprint hook survives a real server restart | #933 |  | missing | S8 | p-ws-tools (running) | v1-area row | - | - |
+| t-fa-hook-kept | roadmap task | nexus_sprint: an AI's sprint hook survives a real server restart | #933 |  | partial | S8 | p-ws-tools (reported) | v1-area row; p-ws-tools ported the hook rules (SprintHook.tla OnlyTheAIHooks); the survive-a-restart proof is not claimed | - | - |
 | t-linux-needs-sandbox-first | roadmap task | Linux: say a harness needs the sandbox before asking for its login | #945 |  | missing | A8 sign-in | n-signin (proposed) | v1-area row | - | - |
 | t-linux-setup-undo-lines | roadmap task | Linux setup: undo lines; the first ten minutes | #991, #995 |  | missing | setup (core L9) | n-install (proposed) | v1-area row | - | - |
 | t-android-links-browser | roadmap task | Android: links open in the device's browser | #870 |  | missing | core/window (Android) | n-platforms (proposed) | v1-area row | - | - |
@@ -293,7 +293,7 @@ States: **present** (v2 code does it), **partial** (pieces exist, behaviour not 
 | A1731 | Aurora MISSING | Server-swap test machinery | #1731 |  | missing | core/supervisor/ tests | n-server (proposed) | Aurora c6b692964 verdict; the sync list had it as no port | - | - |
 | A1710 | Aurora MISSING | Link/swap test machinery | #1710 |  | missing | core/link/ tests | n-server (proposed) | Aurora c6b692964 verdict; the sync list had it as no port | - | - |
 | S1 | pre-split surface | nexus_health and nexus_version answer as v1 does | pre-split (v1.0.17) | 1.0.17 | partial | app/broker/mcp_server.cpp (served) | p-health (reported) | p-health at a064a751f; fix-health 73 fail on base | - | - |
-| S2 | pre-split surface | nexus_sprint, nexus_tools, nexus_go_cache_clean, nexus_registry help as passthroughs | pre-split (v1.0.17) | 1.0.17 | partial | app/broker/mcp_server.cpp (bridged) | p-ws-tools (running) |  | - | - |
+| S2 | pre-split surface | nexus_sprint, nexus_tools, nexus_go_cache_clean, nexus_registry help as passthroughs | pre-split (v1.0.17) | 1.0.17 | partial | app/broker/mcp_server.cpp (bridged) | p-ws-tools (reported) | p-ws-tools at 4bd4cad1d (no engine wiring needed) | - | - |
 | S3 | pre-split surface | nexus_secrets: names, init, seat add/list/remove, set dialog, grant, exec with only and masked output | pre-split (v1.0.17) | 1.0.17 | partial | app/broker/mcp_server.cpp, A3 vault | p-secrets (parked) |  | - | - |
 | S4 | pre-split surface | nexus_ssh: fleet-name resolution, argument building, refusal of non-fleet names | pre-split (v1.0.17) | 1.0.17 | partial | app/broker/ (ssh) | p-ssh (parked) |  | - | - |
 | S5 | pre-split surface | nexus_sandbox run/check/probe/help, read/write, netDeny/netAllow, gpu | pre-split (v1.0.17) | 1.0.17 | partial | app/broker/mcp_server.cpp (bridged), A5 | p-sandbox (reported) | p-sandbox at 3d67e23d4; fix-sandbox fails 106/197 on base | - | - |
@@ -302,7 +302,7 @@ States: **present** (v2 code does it), **partial** (pieces exist, behaviour not 
 | S8 | pre-split surface | /usage: percent only, no paid-usage notices | pre-split (v1.0.17) | 1.0.17 | partial | S3 command, A8 meter | p-usage (reported) | p-usage locked card at 1144e4edb; fix-usage fails 0/31 on base | - | - |
 | G1 | flip guard | A v1-configured build directory (WSL2, and the Linux housekeep-* hosts building /home/nova/nexus/build/nexus-server) is refused at configure without -DNEXUS_V1_LEGACY, instead of turning silently into a v2 build that leaves a stale nexus-server behind | - |  | missing | top-level CMakeLists.txt (before option(NEXUS_V1_LEGACY)), cmake/tests/ beside v2_target_guard_test.cmake | n-legacy-guard (proposed) | from cov-windows.md finding 4, which carries the exact patch; owed before v2 becomes main's default | - | - |
 | G2 | flip guard | The v1 CI guard for a vanished macOS SDK in a build directory (#2057) reaches v2 build directories | #2057 |  | missing | .github/ (a macos-stale-sdk.sh DIR step for v2 jobs) | n-macos-ci (proposed) | cov-macos C2: #2057 is in the sync but only v1 jobs use .github/actions/nexus-build | - | - |
-| F1 | v2 finding | Bus double delivery past the 10-minute lease (v2 finding H3) | - |  | v2 bug | app/bus/ delivery (engine.cpp parts go to Stella) | p-bus-lease (reported) | fix-bus-lease: H3 does not reproduce through the engine RPC (sink answers only AcceptedInTurn/Busy/FailedStart); case 02 via the driver contract does | - | - |
+| F1 | v2 finding | Bus double delivery past the 10-minute lease (v2 finding H3) | - |  | v2 bug: fixed on p-bus-lease 8568a7c39 (unmerged) | app/bus/ delivery (engine.cpp parts go to Stella) | p-bus-lease (reported) | status wording still differs from v1 (9 fixture steps) | - | - |
 | F2 | v2 finding | Bus state as one ever-growing blob (v2 finding H6) | - |  | v2 bug | app/bus/ store | p-bus-blob (running) | fix-bus-blob fixture fails on base | - | - |
 | F3 | v2 finding | host_has_grant always answers yes (drivers C2) | - |  | v2 bug | app/engine/engine.cpp, app/starlark/ | p-secrets (parked) |  | - | - |
 | F4 | v2 finding | nexus_ssh command lines rejected by OpenSSH (fable H8) | - |  | v2 bug: fixed by #1290 (in base) per p-ssh; ssh -G check on OpenSSH 10.5 not done | app/broker/ (ssh) | p-ssh (parked) |  | - | - |
@@ -352,7 +352,7 @@ Feature rows: none. PRs: #1298 (app/window/transcript.cpp quote_image_into_draft
 | `2c73b4674` | #931 | 1.0.18 | missing | t-v2-tcc-preflight | Ask macOS privacy before opening an AI's directory on another volume: no prompt (t-fa-subagent-cwd) (#931) |
 | `f62da0230` | #930 | 1.0.18 | partial | P62 | nexus_sandbox run runs a probe cold in the AI's work directory (t-fa-sandbox-probe) (#930) |
 | `fb90eb22c` | #934 | 1.0.18 | missing | P33 | Several live sessions of one AI, side by side; Command-N makes one (t-fa-tab-sessions step 1) (#934) |
-| `b7fb66d7a` | #933 | 1.0.18 | missing | t-fa-hook-kept | nexus_sprint: prove an AI's sprint hook survives a real server restart (t-fa-hook-kept) (#933) |
+| `b7fb66d7a` | #933 | 1.0.18 | partial | t-fa-hook-kept | nexus_sprint: prove an AI's sprint hook survives a real server restart (t-fa-hook-kept) (#933) |
 | `722ca5d95` | #943 | 1.0.18 | missing | t-v2-device-flow-at-once | Sign-in from another machine: a device flow starts its CLI without a page visit (#943) |
 | `f940d3f5b` | #945 | 1.0.18 | missing | t-linux-needs-sandbox-first | rpc driver: say a harness needs the macOS sandbox before asking for its login (#945) |
 | `1b4c74d75` | #928 | 1.0.18 | obsolete | no port: Docs, roadmap or README only | Roadmap: t-fa-memory-others and t-fa-one-home done, with their evidence (#928) |
