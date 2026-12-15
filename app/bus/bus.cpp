@@ -549,18 +549,6 @@ Status BusEngine::archive_session(std::uint64_t session_id) {
     });
 }
 
-void BusEngine::requeue_expired_pending_locked(BusState& st, std::uint64_t now_ms) const {
-    if (opts_.pending_lease_ms == 0) return;
-    for (auto& m : st.messages) {
-        if (m.stage == MessageStage::TakenPending && m.given_at_ms > 0 &&
-            now_ms >= m.given_at_ms + opts_.pending_lease_ms) {
-            m.stage = MessageStage::Queued;
-            m.attempt = 0;
-            m.given_at_ms = 0;
-        }
-    }
-}
-
 void BusEngine::release_held_if_ready_locked(BusState& st, std::uint64_t now_ms) const {
     std::vector<BusMessage*> held;
     for (auto& m : st.messages) {
@@ -1181,9 +1169,7 @@ DispatchReport BusEngine::dispatch_session(std::uint64_t session_id, DispatchScr
             const auto dit_fast = drivers_.find(session_id);
             const bool fast_turn_open = (dit_fast != drivers_.end()) && dit_fast->second.turn_open;
             for (const auto& m : scratch.st.messages) {
-                if (m.stage == MessageStage::Held ||
-                    (m.stage == MessageStage::TakenPending && opts_.pending_lease_ms > 0 &&
-                     m.given_at_ms > 0 && now_ms >= m.given_at_ms + opts_.pending_lease_ms)) {
+                if (m.stage == MessageStage::Held) {
                     any_held = true;
                     break;
                 }
@@ -1212,7 +1198,6 @@ DispatchReport BusEngine::dispatch_session(std::uint64_t session_id, DispatchScr
         }
         take_st = mutate([&](BusState& st) {
             if (st.read_only) return Status::Refused("read_only", "read-only store refuses dispatch", "open writable store");
-            requeue_expired_pending_locked(st, now_ms);
             release_held_if_ready_locked(st, now_ms);
             const auto* sess = find_session(st, session_id);
             if (!sess || sess->archived) {
@@ -1628,7 +1613,6 @@ std::size_t BusEngine::tick() {
             if (st.read_only) return Status::Ok();
             drop_old_taken_notes(st, now_ms);
             prune_retired_bridges(st, now_ms);
-            requeue_expired_pending_locked(st, now_ms);
             release_held_if_ready_locked(st, now_ms);
 
             const auto due = collect_due_wakes(st, now_ms);

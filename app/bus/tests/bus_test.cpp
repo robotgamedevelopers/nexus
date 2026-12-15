@@ -524,9 +524,7 @@ void test_a9_bus_hardening_scanner_cas_relay_confirm_corrupt_fifo_lease_and_send
     MemoryStoreBackend store;
     ManualClock clock(1'796'000'000'000ull);
     TestWakeSink sink;
-    BusOptions opts;
-    opts.pending_lease_ms = 5000;
-    BusEngine bus(store, clock, scanner, sink, opts);
+    BusEngine bus(store, clock, scanner, sink);
     check(bus.init_home("0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7a4").ok, "init_home");
     check(bus.add_ai("emma", "studio", {"emma-code"}).ok, "add emma");
     check(bus.add_ai("rowan", "studio", {"rowan-code"}).ok, "add rowan");
@@ -553,7 +551,8 @@ void test_a9_bus_hardening_scanner_cas_relay_confirm_corrupt_fifo_lease_and_send
     check(bus.schedule(ScheduleRequest{e1, "rowan", "emma", "s", "b", "", "10m", "", ""}).status.code == "sender_mismatch",
           "mismatched author_ai vs from_session refused in schedule");
 
-    // 4. confirm_vendor_turn returns error when matching 0 TakenPending messages, and TakenPending lease expiry requeues!
+    // 4. confirm_vendor_turn returns error when matching 0 TakenPending messages; a TakenPending message is never
+    //    requeued by time (state.md H3: no lease), so a confirm long after still lands on its own attempt.
     check(bus.confirm_vendor_turn(r1, 99999, "vt-none").code == "unknown_attempt",
           "confirm_vendor_turn with 0 matching messages returns unknown_attempt error");
 
@@ -563,13 +562,13 @@ void test_a9_bus_hardening_scanner_cas_relay_confirm_corrupt_fifo_lease_and_send
     check(dr1.status.ok && dr1.attempted_messages == 1 && sink.delivered.size() == 1, "dispatched into TakenPending");
     const std::uint64_t first_attempt = sink.delivered.back().expected_attempt;
 
-    // Advance clock past pending_lease_ms (5000ms) -> dispatch_session requeues expired TakenPending and re-delivers!
-    clock.advance(6000);
+    // Eleven minutes on, past the old 10-minute lease: dispatch gives nothing again, and the late confirm lands.
+    clock.advance(11 * 60'000);
     sink.next_kind = WakeDeliveryOutcome::Kind::AcceptedInTurn;
     const DispatchReport dr2 = bus.dispatch_session(r1);
-    check(dr2.status.ok && dr2.delivered_messages == 1, "expired TakenPending lease requeued and delivered");
-    check(bus.confirm_vendor_turn(r1, first_attempt, "late-vt").code == "unknown_attempt",
-          "stale confirm_vendor_turn after lease expiry refused");
+    check(dr2.status.ok && dr2.attempted_messages == 0 && sink.delivered.size() == 1,
+          "TakenPending past 10 minutes is not given again");
+    check(bus.confirm_vendor_turn(r1, first_attempt, "late-vt").ok, "late confirm_vendor_turn lands on its attempt");
 
     // 5. FIFO timestamp ordering preserved when releasing held / moved messages!
     sink.delivered.clear();

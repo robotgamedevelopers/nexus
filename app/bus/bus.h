@@ -21,7 +21,9 @@ struct BusOptions {
     SecretPolicy secret_policy = SecretPolicy::Refuse;
     bool auto_dispatch = false;
     bool auto_commit_sink = false;
-    std::uint64_t pending_lease_ms = 600000;
+    // No lease on a message given to a turn (state.md H3): it stays TakenPending however long the turn runs, until
+    // the turn's confirm or the driver's end reconciles it, as v1 writes a prompt at most once and never again
+    // (src/server/supervisor.h: "There is no deadline on a working turn"). AppBus.tla AtMostOnceIntoTurn.
 };
 
 struct [[nodiscard]] DispatchReport {
@@ -126,7 +128,6 @@ private:
     Status mutate_writable(const std::function<Status(BusState&)>& fn);
     BusState load_unlocked() const;
     Status load_checked_unlocked(BusState& out) const;
-    void requeue_expired_pending_locked(BusState& st, std::uint64_t now_ms) const;
     void refresh_held_locked(BusState& st, std::uint64_t now_ms) const;
     void release_held_if_ready_locked(BusState& st, std::uint64_t now_ms) const;
     Status reconcile_state_locked(BusState& st, std::uint64_t session_id, bool driver_exited, std::uint64_t now_ms);
