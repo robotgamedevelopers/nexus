@@ -2229,7 +2229,7 @@ void test_h8_openssh_accepts_argv_and_blocks_server_user_keys() {
         ofs << "ok\n";
     }
     const std::string h8_root_str = h8_root.string();
-    const std::string h8_file_str = h8_file.string();
+
 
     BrokerConfig cfg;
     cfg.directory = sample_directory();
@@ -2255,18 +2255,13 @@ void test_h8_openssh_accepts_argv_and_blocks_server_user_keys() {
                                       R"({"action":"run","host":"vision","command":"true"})"),
                        is_err);
     CHECK(!is_err);
-    std::string h8_file_json;
-    for (char ch : h8_file_str) {
-        if (ch == '\\' || ch == '"') h8_file_json.push_back('\\');
-        h8_file_json.push_back(ch);
-    }
-    (void)extract_text(call_tool_json(srv, caller, 2, "nexus_ssh",
-                                      std::string(R"({"action":"copy_to","host":"vision","path":")") + h8_file_json +
-                                          R"(","remote":"/tmp/out.txt"})"),
-                       is_err);
+    const auto copy_result = extract_text(call_tool_json(srv, caller, 2, "nexus_ssh",
+        R"({"action":"copy_to","host":"vision","path":"fictional.txt","remote":"/tmp/out.txt"})"), is_err);
     std::filesystem::remove_all(h8_root, h8_ec);
+    if (is_err) std::fprintf(stderr, "H8 fixture copy failed: %s\n", copy_result.c_str());
     CHECK(!is_err);
     CHECK(runner.specs.size() == 2);
+    if (runner.specs.size() != 2) return;
 
     // Both ssh and scp must scrub HOME to /nonexistent and pass IdentityFile=none + IdentitiesOnly=yes.
     for (std::size_t idx = 0; idx < 2; ++idx) {

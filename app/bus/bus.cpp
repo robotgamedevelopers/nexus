@@ -1,6 +1,7 @@
 #include "bus.h"
 
 #include <algorithm>
+#include <optional>
 #include <set>
 #include <charconv>
 
@@ -1260,7 +1261,8 @@ DispatchReport BusEngine::dispatch_session(std::uint64_t session_id, DispatchScr
     scratch.req.is_turn_open_steer = false;
     scratch.req.expected_attempt = 0;
     std::uint64_t attempt_id = 0;
-    std::set<std::uint64_t> included_unknown;
+    // MSVC allocates a sentinel even for an empty set. Keep idle dispatch allocation-free.
+    std::optional<std::set<std::uint64_t>> included_unknown;
 
     // Claim through the unlocked call and the completion transaction.
     struct ActiveDelivery {
@@ -1358,7 +1360,7 @@ DispatchReport BusEngine::dispatch_session(std::uint64_t session_id, DispatchScr
         }
         take_st = mutate([&](BusState& st) {
             // A CAS retry must only retain notices reserved by the committed take.
-            included_unknown.clear();
+            included_unknown.reset();
             // A CAS retry may find that another dispatcher claimed this batch.
             // Never submit a request assembled from a previous, uncommitted snapshot.
             scratch.req.message_ids.clear();
@@ -1435,7 +1437,8 @@ DispatchReport BusEngine::dispatch_session(std::uint64_t session_id, DispatchScr
             for (auto& um : st.messages) {
                 if (drv.turn_open && um.from_timer) continue; // Notices include the original timed prompt.
                 if (um.to_session == session_id && um.stage == MessageStage::Unknown && !um.unknown_told_to_ai) {
-                    included_unknown.insert(um.seq);
+                    if (!included_unknown) included_unknown.emplace();
+                    included_unknown->insert(um.seq);
                     um.unknown_told_to_ai = true;
                     scratch.combined += "[nexus: earlier message ";
                     scratch.combined += um.id;
@@ -1518,10 +1521,10 @@ DispatchReport BusEngine::dispatch_session(std::uint64_t session_id, DispatchScr
         rep.wake_failed_messages = 0;
         // A refused steer or failed start never showed the recipient these notices.
         // Keep the earlier messages Unknown, and restore only their warning flags.
-        if (!included_unknown.empty() && (outcome.kind == WakeDeliveryOutcome::Kind::BusyRetryLater ||
+        if (included_unknown && (outcome.kind == WakeDeliveryOutcome::Kind::BusyRetryLater ||
                                           outcome.kind == WakeDeliveryOutcome::Kind::FailedStart)) {
             for (auto& m : st.messages) {
-                if (m.to_session == session_id && m.stage == MessageStage::Unknown && included_unknown.count(m.seq)) {
+                if (m.to_session == session_id && m.stage == MessageStage::Unknown && included_unknown->count(m.seq)) {
                     m.unknown_told_to_ai = false;
                 }
             }
