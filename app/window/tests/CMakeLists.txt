@@ -16,3 +16,9 @@ target_compile_options(app_window_walk PRIVATE ${app_window_warnings})
 
 add_test(NAME build_unit_app_window_probe COMMAND app_window_probe)
 set_tests_properties(build_unit_app_window_probe PROPERTIES LABELS "unit" TIMEOUT 30)
+
+add_executable(app_window_sync_integration_test window_sync_integration_test.cpp)
+target_link_libraries(app_window_sync_integration_test PRIVATE nexus_app_window)
+target_compile_options(app_window_sync_integration_test PRIVATE ${app_window_warnings})
+add_test(NAME app_window_sync_integration_test COMMAND app_window_sync_integration_test)
+set_tests_properties(app_window_sync_integration_test PROPERTIES LABELS "unit;functional" TIMEOUT 60)
