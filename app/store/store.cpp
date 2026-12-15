@@ -100,29 +100,31 @@ bool Transaction::try_get_bytes(std::string_view kind, std::string_view key, Byt
 
 std::vector<Record> Transaction::list(const std::string& kind, const std::string& key_prefix) const {
     std::vector<Record> base = store_.list(kind, key_prefix);
-    if (finished_) {
-        return base;
-    }
-    std::map<std::string, Record> merged;
-    for (auto& r : base) {
-        merged.emplace(r.key, std::move(r));
-    }
+    if (finished_ || staged_.empty()) return base;
+
+    // Both inputs are ordered by (kind, key). Skip unrelated mutations, then
+    // overlay the contiguous matching range in one pass without a temporary map.
+    auto it = staged_.lower_bound(RecordKeyView{kind, key_prefix});
+    const auto matches = [&](const RecordKey& rk) {
+        return rk.kind == kind && rk.key.compare(0, key_prefix.size(), key_prefix) == 0;
+    };
+    if (it == staged_.end() || !matches(it->first)) return base;
+
+    std::vector<Record> out;
+    out.reserve(base.size());
+    auto committed = base.begin();
     const std::uint64_t next_seq = store_.seq() + 1;
-    for (const auto& [rk, st] : staged_) {
-        if (rk.kind != kind) continue;
-        if (!key_prefix.empty() && rk.key.compare(0, key_prefix.size(), key_prefix) != 0) continue;
-        if (st.op == HistoryOp::Erase) {
-            merged.erase(rk.key);
-        } else {
-            merged[rk.key] = Record{rk.kind, rk.key, next_seq, st.schema, st.value};
+    for (; it != staged_.end() && matches(it->first); ++it) {
+        const auto& [rk, st] = *it;
+        while (committed != base.end() && committed->key < rk.key) {
+            out.push_back(std::move(*committed++));
+        }
+        if (committed != base.end() && committed->key == rk.key) ++committed;
+        if (st.op != HistoryOp::Erase) {
+            out.push_back(Record{rk.kind, rk.key, next_seq, st.schema, st.value});
         }
     }
-    std::vector<Record> out;
-    out.reserve(merged.size());
-    for (auto& [k, r] : merged) {
-        (void)k;
-        out.push_back(std::move(r));
-    }
+    while (committed != base.end()) out.push_back(std::move(*committed++));
     return out;
 }
 
@@ -529,8 +531,12 @@ Status Store::poll_watches(std::uint64_t after_tx_seq, std::vector<WatchEvent>& 
         return Status::not_found("watch history truncated through seq " + std::to_string(oldest_cursor) +
                                  "; resync from get()");
     }
-    for (const auto& h : history_) {
-        if (h.tx_seq <= after_tx_seq) continue;
+    // Commits append a group of entries with the same tx_seq. Seek past
+    // the entire acknowledged group instead of rescanning retained history.
+    const auto first = std::upper_bound(history_.begin(), history_.end(), after_tx_seq,
+        [](std::uint64_t seq, const HistoryEntry& h) { return seq < h.tx_seq; });
+    for (auto it = first; it != history_.end(); ++it) {
+        const auto& h = *it;
         WatchEvent e{h.tx_seq, h.op, h.kind, h.key, h.record_version, h.schema, h.value};
         if (filter.matches(e)) {
             out.push_back(std::move(e));
@@ -646,7 +652,7 @@ Status Store::apply_batch_bytes(std::uint64_t batch_seq, ByteSpan payload,
                                  Record{dop.kind, dop.key, batch_seq, dop.sv, dop.val});
             }
             include_version(disk_kinds_[dop.kind], dop.sv);
-            history_.push_back(HistoryEntry{next_history_seq_++, batch_seq, HistoryOp::Put, dop.kind, dop.key,
+            append_history_unlocked(HistoryEntry{next_history_seq_++, batch_seq, HistoryOp::Put, dop.kind, dop.key,
                                             batch_seq, dop.sv, dop.val});
             if (out_events != nullptr) {
                 out_events->push_back(WatchEvent{batch_seq, HistoryOp::Put, dop.kind, dop.key,
@@ -655,7 +661,7 @@ Status Store::apply_batch_bytes(std::uint64_t batch_seq, ByteSpan payload,
         } else {
             auto rit = records_.find(RecordKeyView{dop.kind, dop.key});
             if (rit != records_.end()) records_.erase(rit);
-            history_.push_back(HistoryEntry{next_history_seq_++, batch_seq, HistoryOp::Erase, dop.kind, dop.key,
+            append_history_unlocked(HistoryEntry{next_history_seq_++, batch_seq, HistoryOp::Erase, dop.kind, dop.key,
                                             0, {}, {}});
             if (out_events != nullptr) {
                 out_events->push_back(WatchEvent{batch_seq, HistoryOp::Erase, dop.kind, dop.key, 0, {}, {}});
@@ -767,6 +773,9 @@ Status Store::decode_snapshot(ByteSpan payload) {
         HistoryEntry h;
         h.history_seq = r.u64();
         h.tx_seq = r.u64();
+        if (!history_.empty() && h.tx_seq < history_.back().tx_seq) {
+            return Status::failed("out-of-order snapshot history in " + dir_);
+        }
         const std::uint8_t raw_op = r.u8();
         if (!r.ok() || (raw_op != static_cast<std::uint8_t>(HistoryOp::Put) &&
                         raw_op != static_cast<std::uint8_t>(HistoryOp::Erase))) {
@@ -781,7 +790,7 @@ Status Store::decode_snapshot(ByteSpan payload) {
         h.schema.min_reader_major = r.u16();
         h.value = r.bytes();
         if (h.op == HistoryOp::Put) include_version(disk_kinds_[h.kind], h.schema);
-        history_.push_back(std::move(h));
+        append_history_unlocked(std::move(h));
     }
 
     if (!r.ok()) {
@@ -822,51 +831,37 @@ Status Store::decode_snapshot(ByteSpan payload) {
     return Status::ok();
 }
 
+static std::size_t history_payload_bytes(const HistoryEntry& h) {
+    return h.kind.size() + h.key.size() + h.value.size();
+}
+
+void Store::append_history_unlocked(HistoryEntry entry) {
+    history_.push_back(std::move(entry));
+    history_bytes_ += history_payload_bytes(history_.back());
+}
+
 void Store::trim_history_unlocked() {
-    auto fold_into_floor = [&](const HistoryEntry& h) {
-        if (h.op == HistoryOp::Erase) {
-            auto fit = floor_records_.find(RecordKeyView{h.kind, h.key});
-            if (fit != floor_records_.end()) floor_records_.erase(fit);
-        } else {
-            floor_records_[RecordKey{h.kind, h.key}] =
-                Record{h.kind, h.key, h.record_version, h.schema, h.value};
-        }
-    };
-    if (opts_.max_history_entries == 0 || opts_.max_history_bytes == 0) {
-        for (const auto& h : history_) fold_into_floor(h);
-        history_floor_seq_ = seq_;
-        history_.clear();
-        return;
+    // Each entry pays for its own removal. Never scan or shift the retained suffix.
+    const bool disabled = opts_.max_history_entries == 0 || opts_.max_history_bytes == 0;
+    while (!history_.empty() && (disabled || history_.size() > opts_.max_history_entries ||
+                                 history_bytes_ > opts_.max_history_bytes)) {
+        // Fold the entire transaction even if only its first entry is over budget.
+        const auto folded_tx = history_.front().tx_seq;
+        do {
+            auto& h = history_.front();
+            history_bytes_ -= history_payload_bytes(h);
+            if (h.op == HistoryOp::Erase) {
+                auto fit = floor_records_.find(RecordKeyView{h.kind, h.key});
+                if (fit != floor_records_.end()) floor_records_.erase(fit);
+            } else {
+                floor_records_[RecordKey{h.kind, h.key}] =
+                    Record{h.kind, h.key, h.record_version, h.schema, std::move(h.value)};
+            }
+            history_.pop_front();
+        } while (!history_.empty() && history_.front().tx_seq == folded_tx);
+        history_floor_seq_ = history_.empty() ? std::min(folded_tx, seq_) : folded_tx + 1;
     }
-    std::size_t cut = (history_.size() > opts_.max_history_entries)
-                          ? (history_.size() - opts_.max_history_entries)
-                          : 0;
-    auto entry_bytes = [](const HistoryEntry& h) -> std::size_t {
-        return h.kind.size() + h.key.size() + h.value.size();
-    };
-    std::size_t kept_bytes = 0;
-    for (std::size_t i = cut; i < history_.size(); ++i) {
-        kept_bytes += entry_bytes(history_[i]);
-    }
-    while (cut < history_.size() && kept_bytes > opts_.max_history_bytes) {
-        kept_bytes -= entry_bytes(history_[cut]);
-        ++cut;
-    }
-    if (cut == 0) {
-        return;
-    }
-    // Whole-transaction drop rule: advance `cut` past any remaining mutations from `split_tx` (including records
-    // that would individually fit inside the budget) so `floor_records_` and `history_floor_seq_` always align
-    // cleanly to whole committed transactions. Clamp `history_floor_seq_` to `<= seq_` so even when every entry
-    // is folded into `floor_records_`, `get_at(seq_)` still answers cleanly from `floor_records_`.
-    const std::uint64_t split_tx = history_[cut - 1].tx_seq;
-    while (cut < history_.size() && history_[cut].tx_seq == split_tx) {
-        ++cut;
-    }
-    for (std::size_t i = 0; i < cut; ++i) fold_into_floor(history_[i]);
-    const std::uint64_t folded_tx = history_[cut - 1].tx_seq;
-    history_floor_seq_ = (cut < history_.size()) ? (folded_tx + 1) : std::min(folded_tx, seq_);
-    history_.erase(history_.begin(), history_.begin() + static_cast<std::ptrdiff_t>(cut));
+    if (disabled) history_floor_seq_ = seq_;
 }
 
 void Store::dispatch_watches(std::vector<Watcher> watchers_copy, std::uint64_t tx_seq,

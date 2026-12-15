@@ -7,6 +7,7 @@
 #include "status.h"
 
 #include <cstdint>
+#include <deque>
 #include <functional>
 #include <map>
 #include <memory>
@@ -234,6 +235,7 @@ private:
                              std::vector<WatchEvent>* out_events);
     Status decode_snapshot(ByteSpan payload);
     Bytes encode_snapshot() const;
+    void append_history_unlocked(HistoryEntry entry);
     void trim_history_unlocked();
     void dispatch_watches(std::vector<Watcher> watchers_copy, std::uint64_t tx_seq,
                           const std::vector<WatchEvent>& events);
@@ -254,7 +256,8 @@ private:
     std::map<std::string, SchemaVersion> disk_kinds_;
     std::map<RecordKey, Record, RecordKeyLess> records_;
     std::map<RecordKey, Record, RecordKeyLess> floor_records_;
-    std::vector<HistoryEntry> history_;
+    std::deque<HistoryEntry> history_;
+    std::size_t history_bytes_ = 0;
     Bytes batch_writer_scratch_;
 
     std::uint64_t next_watcher_id_ = 1;

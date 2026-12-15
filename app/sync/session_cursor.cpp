@@ -546,7 +546,15 @@ store::Status SessionCursorEngine::flush_session_unlocked(store::Transaction& tx
     rec.activity = act;
     rec.active_agents = compute_active_agents(in, act);
     rec.credits_out = in.credits_out;
-    return tx.put(kKindSessionCursor, std::to_string(in.session_id), encode_session_cursor_record(rec));
+    // Wait changes can affect any tab of this AI, but only changed cursors need
+    // a new version. Compare the durable projection, including its schema.
+    const auto key = std::to_string(in.session_id);
+    auto value = encode_session_cursor_record(rec);
+    const auto previous = tx.get(kKindSessionCursor, key);
+    if (previous && previous->schema == store::SchemaVersion{} && previous->value == value) {
+        return store::Status::ok();
+    }
+    return tx.put(kKindSessionCursor, key, std::move(value));
 }
 
 store::Status SessionCursorEngine::flush_ai_cursors_unlocked(store::Transaction& tx, const std::string& ai) {

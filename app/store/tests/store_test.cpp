@@ -41,6 +41,97 @@ std::string str_of(const Bytes& b) {
     return std::string(b.begin(), b.end());
 }
 
+void test_retention_budget_after_reopen() {
+    MemFs mem;
+    OpenOptions opts;
+    opts.max_history_bytes = 10;
+    std::unique_ptr<Store> s;
+    CHECK(Store::open(mem, "retained", opts, s).is_ok());
+    CHECK(s->transact([](Transaction& tx) {
+        auto st = tx.put("k", "a", bytes_of("1"));
+        return st.is_ok() ? tx.put("k", "b", bytes_of("2")) : st;
+    }).is_ok());
+    CHECK(s->transact([](Transaction& tx) { return tx.put("k", "c", bytes_of("34")); }).is_ok());
+    CHECK(s->history().size() == 3); // 3 + 3 + 4 bytes, exactly at budget
+    CHECK(s->compact().is_ok());
+    CHECK(s->close().is_ok());
+    s.reset();
+    CHECK(Store::open(mem, "retained", opts, s).is_ok());
+    // An erase costs two bytes. Restore the byte tally and evict both entries of tx 1.
+    CHECK(s->transact([](Transaction& tx) { return tx.erase("k", "b"); }).is_ok());
+    CHECK(s->history_floor_seq() == 2 && s->history().size() == 2);
+    std::optional<Record> rec;
+    CHECK(s->get_at("k", "b", 2, rec).is_ok() && rec && rec->value == bytes_of("2"));
+    CHECK(s->get_at("k", "b", 3, rec).is_ok() && !rec);
+    CHECK(s->transact([](Transaction& tx) { return tx.put("k", "d", bytes_of("56")); }).is_ok());
+    CHECK(s->history().size() == 3); // 4 + 2 + 4 fits after removing the full split tx
+    CHECK(s->close().is_ok());
+}
+
+void test_list_ordered_overlay() {
+    MemFs mem;
+    std::unique_ptr<Store> s;
+    CHECK(Store::open(mem, "store", OpenOptions{}, s).is_ok());
+    auto seed = s->begin();
+    for (const char* key : {"p0", "p2", "p4", "p6", "q0"}) {
+        CHECK(seed->put("outbox", key, bytes_of("old")).is_ok());
+    }
+    CHECK(seed->commit().is_ok());
+
+    auto tx = s->begin();
+    CHECK(tx->list("outbox", "p").size() == 4);
+    CHECK(tx->put("before", "p1", {}).is_ok());
+    CHECK(tx->erase("outbox", "q0").is_ok());
+    CHECK(tx->put("zz", "p9", {}).is_ok());
+    CHECK(tx->list("outbox", "p").size() == 4);
+    CHECK(tx->put("outbox", "p1", bytes_of("added")).is_ok());
+    CHECK(tx->erase("outbox", "p2").is_ok());
+    CHECK(tx->erase("outbox", "p3").is_ok());
+    CHECK(tx->put("outbox", "p4", bytes_of("updated")).is_ok());
+    const auto rows = tx->list("outbox", "p");
+    CHECK(rows.size() == 4);
+    CHECK(rows[0].key == "p0" && rows[0].version == 1);
+    CHECK(rows[1].key == "p1" && rows[1].version == 2 && str_of(rows[1].value) == "added");
+    CHECK(rows[2].key == "p4" && rows[2].version == 2 && str_of(rows[2].value) == "updated");
+    CHECK(rows[3].key == "p6" && rows[3].version == 1);
+    CHECK(tx->list("outbox").size() == 4);
+    CHECK(tx->list("outbox", "q").empty());
+    CHECK(tx->list("outbox", "r").empty());
+    CHECK(tx->list("zz").size() == 1);
+    tx->rollback();
+    CHECK(tx->list("outbox").size() == 5);
+}
+
+void test_watch_cursor_transaction_boundaries() {
+    MemFs mem;
+    OpenOptions opts;
+    opts.max_history_entries = 9;
+    std::unique_ptr<Store> s;
+    CHECK(Store::open(mem, "delta", opts, s).is_ok());
+    for (int i = 1; i <= 6; ++i) {
+        CHECK(s->transact([&](Transaction& tx) {
+            CHECK(tx.put("tab", "a", bytes_of(std::to_string(i))).is_ok());
+            CHECK(tx.put("tab", "b", bytes_of("b")).is_ok());
+            return tx.put("tab", "c", bytes_of("c"));
+        }).is_ok());
+    }
+    CHECK(s->compact().is_ok());
+    CHECK(s->close().is_ok());
+    CHECK(Store::open(mem, "delta", opts, s).is_ok());
+    CHECK(s->history_floor_seq() == 4);
+    std::vector<WatchEvent> events;
+    CHECK(s->poll_watches(2, events).code() == Status::Code::NotFound);
+    CHECK(s->poll_watches(3, events).is_ok() && events.size() == 9);
+    CHECK(s->poll_watches(4, events).is_ok() && events.size() == 6);
+    CHECK(events[0].tx_seq == 5 && events[2].tx_seq == 5 && events[3].tx_seq == 6);
+    CHECK(s->poll_watches(5, events, WatchFilter{"tab", "a"}).is_ok());
+    CHECK(events.size() == 1 && events.front().tx_seq == 6 && str_of(events.front().value) == "6");
+    CHECK(s->poll_watches(6, events).is_ok() && events.empty());
+    CHECK(s->transact([](Transaction& tx) { return tx.erase("tab", "a"); }).is_ok());
+    CHECK(s->poll_watches(6, events).is_ok());
+    CHECK(events.size() == 1 && events.front().op == HistoryOp::Erase && events.front().tx_seq == 7);
+}
+
 void test_codec_and_crc32c() {
     // Standard Castagnoli CRC-32C check vector ("123456789" -> 0xE3069283).
     const std::string vec = "123456789";
@@ -1700,6 +1791,9 @@ int main(int argc, char** argv) {
         test_watch_after_history_refills();
         std::printf("Running app_store unit tests:\n");
         test_codec_and_crc32c();
+        test_retention_budget_after_reopen();
+        test_list_ordered_overlay();
+        test_watch_cursor_transaction_boundaries();
         test_transact_callback_refusal();
         test_sync_failure_ack_and_recovery();
         test_live_unwatch_and_failed_append();

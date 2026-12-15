@@ -606,6 +606,33 @@ void test_session_cursor_pending_waits() {
     }
 }
 
+void test_cursor_only_publishes_changed_sessions() {
+    store_ns::MemFs fs;
+    std::unique_ptr<store_ns::Store> store;
+    CHECK(store_ns::Store::open(fs, "cursor-deltas", store_ns::OpenOptions{}, store).is_ok());
+    sync_ns::SessionCursorEngine engine(*store);
+    CHECK(engine.open(false).is_ok());
+    constexpr std::uint64_t tabs = 32;
+    for (std::uint64_t sid = 1; sid <= tabs; ++sid) CHECK(engine.register_session("alpha", sid, sid == 1).is_ok());
+    const auto before = store->seq();
+    CHECK(engine.schedule_wake({"one", "alpha", "alpha", 7, 0, false, false}).is_ok());
+    const auto changes = store->history(sync_ns::kKindSessionCursor, {}, before);
+    CHECK(changes.size() == 1);
+    CHECK(changes[0].key == "7");
+    CHECK(engine.activity_for(7) == sync_ns::Activity::Working);
+    const auto after = store->seq();
+    CHECK(engine.declare_ownership({"two", "alpha", 7, "pending", false}).is_ok());
+    CHECK(engine.mark_wake_delivered("one").is_ok());
+    CHECK(store->history(sync_ns::kKindSessionCursor, {}, after).empty());
+    sync_ns::SessionCursorEngine reopened(*store);
+    CHECK(reopened.open(false).is_ok());
+    CHECK(reopened.activity_for(7) == sync_ns::Activity::Working);
+    CHECK(store->history(sync_ns::kKindSessionCursor, {}, after).empty());
+    CHECK(reopened.release_ownership("two").is_ok());
+    CHECK(reopened.activity_for(7) == sync_ns::Activity::Idle);
+    CHECK(store->history(sync_ns::kKindSessionCursor, {}, after).size() == 1);
+}
+
 void test_functional_session_cursor_restart_handover_and_sync() {
     auto dir = std::filesystem::current_path() / "a10_sync_func_cursor";
     std::filesystem::remove_all(dir);
@@ -2844,6 +2871,7 @@ int main(int argc, char** argv) {
         test_handover_zero_resync_and_idempotent_commands();
         test_blobs_and_version_mismatch_refusals();
         test_session_cursor_pending_waits();
+        test_cursor_only_publishes_changed_sessions();
         test_close_primary_never_wakes_a_closed_session();
         test_late_state_update_never_reopens_a_closed_session();
         test_failed_close_keeps_memory_and_disk_agreeing();
