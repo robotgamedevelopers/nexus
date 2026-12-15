@@ -1309,8 +1309,12 @@
       "additionalProperties": false
     }
   },
+  "nexus_board": {
+    "description": "Help only. Use nexus_bus_status for boards.",
+    "inputSchema": {"type": "object", "properties": {}}
+  },
   "nexus_child_batch": {
-    "description": "Dispatch and track a flat batch of Grok nexus-worker child sessions (depth 1) with automatic refill, per-child status, preserved results, and cancel.",
+    "description": "Run independent Grok workers in parallel with automatic refill, results and cancel.",
     "inputSchema": {
       "type": "object",
       "properties": {
