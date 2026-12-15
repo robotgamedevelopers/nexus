@@ -371,7 +371,7 @@ if(NEXUS_UNIFIED_ENGINE)
                 model_effort_switch scheduled_wake slash_commands board_roundtrip
                 repeating_wake_cancel turn_interrupt
                 child_agents tool_call_lifecycle starlark_reload image_sync usage_meter
-                three_ai_concurrent window_handover resize_keyboard session_waits)
+                three_ai_concurrent window_handover resize_keyboard session_waits tab_focus_return)
             set(target app_engine_desktop_${scenario}_test)
             add_executable(${target} tests/engine_desktop_${scenario}_test.cpp)
             target_link_libraries(${target} PRIVATE nexus_app_engine)
