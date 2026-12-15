@@ -427,7 +427,7 @@ bool Store::write_locked(const Fields& fields, std::string* why) {
 
 Reply Store::report(const std::string& ai, const std::string& harness, const std::string& did,
                     const std::string& happened, const std::string& expected, const std::string& often,
-                    std::uint64_t now) {
+                    std::uint64_t now, const std::function<std::string(const std::string&)>& keep) {
     const std::string how = often.empty() ? "once" : often;
     if (how != "once" && how != "sometimes" && how != "often" && how != "always")
         return {{}, "how_often is once, sometimes, often or always; \"" + cut(how, 40) + "\" is none of them."};
