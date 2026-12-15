@@ -374,7 +374,7 @@ if(NEXUS_UNIFIED_ENGINE)
                 three_ai_concurrent window_handover resize_keyboard session_waits
                 secret_dialog multiline_composer transcript_scroll client_lock
                 prompt_validation reconnect_churn outbox_crash_recovery tab_focus_return
-                crash_loop_recovery fault_isolation error_codes bus_fanout
+                crash_loop_recovery fault_isolation error_codes sign_in_queued_prompt bus_fanout
                 midturn_stop bus_reply_thread queued_stop_clear headless_attach
                 non_admin_peer_bus headless_streaming_attach rapid_tab_cycle empty_reply_turn
                 tool_call_crash two_windows_diff_tabs tool_call_stop multi_ai_config_isolation
