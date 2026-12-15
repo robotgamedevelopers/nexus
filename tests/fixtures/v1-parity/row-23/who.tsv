@@ -1,0 +1,7 @@
+# id	setup	action (caller ada)	expected: substrings that must appear (+) or must not (!), \t and \n escaped
+W01	bo stopped by the person just now	who	+\nbo\tstopped\tpips 0\tfor 0s\n
+W02	bo stopped 7 s ago	who bo	+\nbo\tstopped\tpips 0\tfor 7s\nbo\tstopped\tnexus holds messages and wakes for it until the person prompts it\nbo\tgoal\t
+W03	bo stopped 7 s ago	who bo	!\tperson\t
+W04	bo stopped, then the person prompts bo	who bo	+\nbo\tidle\tpips 0
+W05	bo stopped, then the person prompts bo	who bo	!\tstopped
+W06	bo stopped while its driver is down (offline)	who	+\tstopped (appended to the offline head: bo<TAB>offline<TAB><why><TAB>last online ...<TAB>stopped)

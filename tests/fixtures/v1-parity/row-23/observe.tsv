@@ -1,0 +1,7 @@
+# id	recipient	recipient kinds off (comma list or -)	recipient relies on ada (0/1)	ada before	ada after	expected notes ready for recipient at after+kCoalesceMs (joined by \n; - for none)
+O01	bo	turn-ended	0	working|||x,y	idle|||	-
+O02	cy	-	0	working|||x,y	idle|||	Your friends since your last turn:\n- ada finished its turn and is at rest.
+O03	bo	session-broke	0	idle|||	down|||	-
+O04	bo	session-broke	1	idle|||	down|||	Your friends since your last turn:\n- Ada offline (driver down); zero children running.
+O05	bo	turn-ended,session-broke,off-duty	0	working|||x,y	stopped|||	Your friends since your last turn:\n- ada is stopped: nexus holds what you send it until the person prompts it; do not wait on it.
+O06	bo	stopped	0	idle|||	stopped|||	-
