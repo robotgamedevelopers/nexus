@@ -1,0 +1,10 @@
+# v1 surfaces with exact wording that v2 has no counterpart for yet (recorded as data; the test names them as unported).
+# id	v1_exact_text	v1_source
+client-log-line	nexus: The client policy edit was refused: {why}. The last good settings stay; fix client/window.star or config.json and apply again.	src/window_app.cpp:1586-1588
+apply-taken	Applied client policy to {path}; the window took it	policy/native/src/main.rs:125
+apply-refused-exit-1	the window refused this client policy and keeps the last good settings: {why}. Fix the edit and apply again	policy/native/src/main.rs:128-131
+apply-no-window	Applied client policy to {path}; no window answered within 3 s (none running here?), so no window has checked it yet: one that runs takes it or refuses it at its next read, and says why on screen	policy/native/src/main.rs:136-140
+nexus-ui-refused	nexus_ui refused on {where}; the window keeps the last good settings: {why}	src/server/ui_call.cpp:96-100
+verdict-file	policy.verdict.json = {"bundle":"<stamp>","applied":<bool>,"why":"<why>"}	policy/native/src/lib.rs:23-65
+verdict-stamp-bad	{"bad":1} -> 5ed953a6b08e3af1 (FNV-1a 64, 16 hex)	policy/native/src/lib.rs:29-37,1078-1095
+verdict-stamp-good	{"good":1} -> e2497548347a4533 (FNV-1a 64, 16 hex)	policy/native/src/lib.rs:29-37,1078-1095
