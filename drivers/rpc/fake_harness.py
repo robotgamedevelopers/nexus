@@ -525,6 +525,8 @@ for line in sys.stdin:
             # No response: the harness holds the prompt open, as agy may after its agent executor error.
             if "response" in fault:
                 print(json.dumps({"id": msg["id"], **fault["response"]}), flush=True)
+                for notification in fault.get("after_response", []):
+                    event(notification["method"], **notification["params"])
             continue
         if prompt == "hold-tool":
             # A tool command started in a process group of its own, as Codex starts a shell command.

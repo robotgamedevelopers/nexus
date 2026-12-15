@@ -1677,6 +1677,38 @@ class Protocol(unittest.TestCase):
 
         cancelled = {"result": {"stopReason": "cancelled"}}
         board = "nexus_project__nexus_board"
+        # Exercise the native ACP path, independent of nexus_child_batch. The same
+        # host must still be reading all 64 child results after the prompt ends.
+        def child_event(kind, number):
+            method, params = GrokAgentCount.note(kind, f"worker-{number}", session="provider-session")
+            if kind == "subagent_finished":
+                params["update"]["output"] = f"result-{number}"
+            return {"method": method, "params": params}
+
+        with self.driver("grok") as (p, home):
+            import threading
+            deadline = threading.Timer(20, p.kill)
+            deadline.start()
+            try:
+                (home / "prompt-errors.json").write_text(json.dumps({
+                    "events": [child_event("subagent_spawned", i) for i in range(64)],
+                    "permissions": [ask(board)], "response": cancelled,
+                    "after_response": [child_event("subagent_finished", i) for i in range(64)] + [
+                        {"method": "_x.ai/queue/changed", "params": {
+                            "sessionId": "provider-session", "runningPromptId": "subagent-results"}}]}))
+                events = self.reply(p, 1)
+                self.assertEqual(events[-1]["outcome"], "ok", events)
+                self.assertEqual([e["count"] for e in events if e["kind"] == "child-agents"], list(range(1, 65)))
+                for remaining in reversed(range(64)):
+                    self.assertEqual(self.read(p), {"kind": "child-agents", "count": remaining})
+                wake = self.read(p)
+                self.assertEqual(wake["kind"], "wake")
+                self.assertEqual(wake["prompt"], backends.woke([f"worker-{i}: result-{i}" for i in range(64)]))
+                self.assertEqual((home / "methods.log").read_text().split().count("session/prompt"), 1)
+            finally:
+                deadline.cancel()
+                deadline.join()
+
         with self.driver("grok") as (p, home):
             def turn(number, scenario):
                 (home / "prompt-errors.json").write_text(json.dumps(scenario))
