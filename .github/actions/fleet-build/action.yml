@@ -80,17 +80,20 @@ runs:
           exit 1
         fi
         echo "$RUNNER_NAME" > "$build/.nexus-ci-runner"
-        # A macOS Xcode update removes the prior versioned MacOSX*.sdk path; drop stale CMake cache so configure re-detects the live SDK.
-        if [ "$RUNNER_OS" = macOS ] && [ -f "$build/CMakeCache.txt" ]; then
-          cached_sysroot=$(sed -n 's/^CMAKE_OSX_SYSROOT:[^=]*=//p' "$build/CMakeCache.txt" | head -n 1)
-          case "$cached_sysroot" in
-            /*)
-              if [ ! -d "$cached_sysroot" ]; then
-                echo "fleet-build: cached CMAKE_OSX_SYSROOT '$cached_sysroot' no longer exists; clearing CMakeCache.txt and CMakeFiles" >&2
-                rm -rf "$build/CMakeCache.txt" "$build/CMakeFiles"
-              fi
-              ;;
-          esac
+        # A macOS Xcode update removes the prior versioned MacOSX*.sdk path; drop stale CMake caches (root or nested subdirs) so configure re-detects the live SDK.
+        if [ "$RUNNER_OS" = macOS ]; then
+          for cache in "$build/CMakeCache.txt" "$build"/*/CMakeCache.txt "$build"/*/*/CMakeCache.txt; do
+            [ -f "$cache" ] || continue
+            cached_sysroot=$(sed -n 's/^CMAKE_OSX_SYSROOT:[^=]*=//p' "$cache" | head -n 1)
+            case "$cached_sysroot" in
+              /*)
+                if [ ! -d "$cached_sysroot" ]; then
+                  echo "fleet-build: cached CMAKE_OSX_SYSROOT '$cached_sysroot' in $cache no longer exists; clearing CMakeCache.txt and CMakeFiles" >&2
+                  rm -rf "$cache" "$(dirname "$cache")/CMakeFiles"
+                fi
+                ;;
+            esac
+          done
         fi
         missing=()
         for tool in cmake ninja ccache zstd git; do command -v "$tool" >/dev/null 2>&1 || missing+=("$tool"); done
