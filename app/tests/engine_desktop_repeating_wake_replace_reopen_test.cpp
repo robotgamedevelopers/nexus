@@ -39,6 +39,7 @@ void test_repeating_wake_replace_reopen_and_cancel(const char* repo_root) {
     std::uint64_t alpha_id = 0;
     std::string alpha_sid;
     std::string replaced_wake_id;
+    std::uint64_t replacement_due_ms = 0;
     std::vector<std::string> settled_texts;
 
     // Phases 1 & 2: Schedule hb (5m, hb-v1), fire once at +5m5s, replace same key hb (10m, hb-v2),
@@ -130,6 +131,7 @@ void test_repeating_wake_replace_reopen_and_cancel(const char* repo_root) {
         require(r2.status.ok && !r2.id.empty() && r2.every_ms == 600'000ULL,
                 "replaced hb repeating wake with 10m hb-v2");
         replaced_wake_id = r2.id;
+        replacement_due_ms = clock.now_ms() + r2.every_ms;
 
         // Advance +5m5s (past old 5m cadence, before new 10m cadence) -> MUST NOT fire!
         clock.advance(305'000ULL);
@@ -191,15 +193,21 @@ void test_repeating_wake_replace_reopen_and_cancel(const char* repo_root) {
         require(host2.spawned_specs().size() == 1u && v1_sends2 == 0u && v2_sends2 == 0u,
                 "bringing alpha online before 10m deadline had zero premature fire");
 
-        // Advance +5m5s more (total +10m10s since replace) -> hb-v2 fires ONCE (never hb-v1)!
-        clock.advance(305'000ULL);
+        // The replacement starts a new interval that survives the restart.
+        clock.set(replacement_due_ms - 1);
+        (void)server.tick_bus();
+        desktop.pump();
+        require(v1_sends2 == 0u && v2_sends2 == 0u &&
+                    server.bus().scheduled("alpha").find(replaced_wake_id) != std::string::npos,
+                "replacement still pending one millisecond before its deadline");
+        clock.advance(1);
         require(desktop.pump_until([&] {
                     (void)server.tick_bus();
                     const auto* view = desktop.transcript(alpha_id);
                     return v2_sends2 == 1u && v1_sends2 == 0u && view &&
                            is_visible_stream_prefix(view->streaming_text(), kV2Partial);
                 }, 64),
-                "hb-v2 fired once past 10m deadline after reopen (never hb-v1)");
+                "hb-v2 fired once at 10m deadline after reopen (never hb-v1)");
         desktop.verify_render_clean();
 
         enqueue_completion(host2, "alpha", kV2Suffix, kV2Full);
@@ -248,6 +256,8 @@ void test_repeating_wake_replace_reopen_and_cancel(const char* repo_root) {
         require(alpha.session_id == alpha_id, "final reopen kept alpha session identity");
         desktop.select(alpha);
 
+        require(server.bus().scheduled("alpha") == "No timed messages pending.",
+                "neither timer returned after cancellation and restart");
         clock.advance(1'800'000ULL);
         for (unsigned i = 0; i < 6; ++i) {
             (void)server.tick_bus();

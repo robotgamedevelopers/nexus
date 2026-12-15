@@ -228,7 +228,7 @@ void run_two_windows_credits_sync_test(const char* repo_root) {
     std::vector<TranscriptSnapshot> settled_transcript;
 
     // Phases 1-3: Two simultaneous windows observing baseline Turn 1, UsageLimit banner,
-    // Window B queued prompt held across +150s, and automatic reset drain + convergence past resetsAt.
+    // Window B queued prompt held until the reset deadline, and automatic reset drain + convergence past resetsAt.
     {
         engine::UnifiedServerEngine server(server_cfg);
         test::require(server.open().ok(), "open UnifiedServerEngine");
@@ -363,24 +363,20 @@ void run_two_windows_credits_sync_test(const char* repo_root) {
         win_a.verify_render_clean();
         win_b.verify_render_clean();
 
-        // Phase 3: Advance +150s -> queued Window B prompt stays held with zero spawns;
-        // then advance past resetsAt (+305s total) -> auto-wake + Window B queued prompt drain & clear banners on BOTH windows!
-        clock.advance(150'000ULL);
-        const auto early = server.drivers().check_reset_auto_wakes(clock.now_ms());
+        // Only the engine poll may lift the hold and wake the driver.
+        clock.set(kResetSec * 1000ULL - 1);
         pump_all(6);
-        test::require(early.empty() && wake_sends == 0u && winb_sends == 0u &&
-                          server.drivers().session(alpha_sid)->credits.out() &&
-                          server.drivers().session(alpha_sid)->queue.size() == 1u &&
-                          win_a.session_status(alpha_id)->credits_out &&
-                          win_b.session_status(alpha_id)->credits_out,
-                      "+150s kept credits_out and Window B queued prompt held on both windows");
+        const auto* held = server.drivers().session(alpha_sid);
+        const auto* held_a = win_a.session_status(alpha_id);
+        const auto* held_b = win_b.session_status(alpha_id);
+        test::require(wake_sends == 0u && winb_sends == 0u && held && held->credits.out() &&
+                          held->queue.size() == 1u && held->queue.front().text == kWinBPrompt &&
+                          held_a && held_a->credits_out && held_b && held_b->credits_out,
+                      "both windows remained held with Window B's prompt queued until the deadline");
         win_a.verify_render_clean();
         win_b.verify_render_clean();
 
-        clock.advance(155'000ULL);
-        const auto woke = server.drivers().check_reset_auto_wakes(clock.now_ms());
-        test::require(woke.size() == 1u && woke[0] == alpha_sid,
-                      "check_reset_auto_wakes lifted credits hold past resetsAt");
+        clock.advance(1);
         test::require(pump_until([&] {
                           const auto* drv = server.drivers().session(alpha_sid);
                           const auto* ta = win_a.transcript(alpha_id);
