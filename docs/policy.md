@@ -153,7 +153,8 @@ style, never bigger; a long email is cut with "…", never wrapped.
 | `join_radius` | 10 | points: the concave fillet where the tab's edge meets the menu's edge; it shrinks, with the corner beside it, when the step between the edges is narrower than both |
 | `max_width_em` | 22 | the widest the menu grows, in the tab label's em |
 | `dialog_text_em` | 16 | the widest a row's text is in the signed-in accounts dialog and the `/account` card, in their text's em; longer is cut with "…" |
-| `tab_move_threshold` | 12 | points sideways from the press past which the press becomes the tab's move |
+| `tab_move_threshold` | 12 | distance in points on either axis before choosing between menu selection and tab movement (4–128) |
+| `tab_move_bias` | 1 | multiplier on vertical distance when deciding whether horizontal movement wins (0.25–4) |
 | `fill`, `ink` | `#2a2a2a`, `#ffffff` | the menu and its text |
 | `hover_fill`, `hover_opacity` | `#86c5ff`, 0.5 | the row under the finger |
 | `mark`, `mark_ink` | `✓`, `#86c5ff` | the current account's mark |
@@ -507,6 +508,25 @@ slot in the host's one ledger, counted with every other build on the machine, an
   only for the other AIs, whose own directories in it stay writable as their own entries; the temporary directories
   stay writable. A launcher reads an AI's standing instructions from the commit it checked, never the working tree.
 
+- An AI's configured directories (`ais.json` `writable_dirs` and `readable_dirs`, the driver's `--write-dir` and
+  `--read-dir`) are named by the server and opened by every layer under it as the file system resolves them, so a
+  link put in one's place would make the wall grant the link's target (`~/.ssh`, `~/Documents`, another AI's
+  directory). Each is granted only as an existing directory that is its own real path (no link in any component),
+  never the home directory or above it, never `~/.ssh`, `~/.nexus`, `~/.config/nova-bus` or a credential store (nor
+  one holding them), and never strictly inside a directory an AI writes, whose writer could rename it. The floor is
+  one list, `policy/wall_floor.txt`, which `policy/wall_floor_gen.py` writes into every layer (a test fails while a
+  copy differs). Who writes what is one list too, `NEXUS_AI_WRITERS`: the server names each AI's `ais.json` directory,
+  its instances' and the temporary directories, and the launcher adds the registry's homes and `writable_dirs` and
+  hands the whole on to the driver. `policy/ai_identity.py` refuses the driver's start on a bad registry directory;
+  the server starts a driver without a refused `ais.json` read directory (`policy::withoutRefusedDirs`) and says so in
+  the session; the Claude and RPC drivers check each one again before they grant it. On macOS a real path is taken in
+  its case on disk and the floor and the writers are compared in one case, so `~/.SSH` is `~/.ssh`. nexus-nova and
+  nova-sandbox hold a wall root that is a link, or has one in its path, to nothing, judge each grant as it resolves,
+  and never grant the floor; on Linux nova-sandbox opens a granted directory with `openat2(RESOLVE_NO_SYMLINKS)` where
+  the kernel has it. `models/ConfiguredDirs.tla` holds that a granted path is its own name, off the floor and inside
+  the wall's roots; its reversed witnesses (the name alone checked, the real path alone, which a swap between the
+  check and the open defeats, or the registry's writers alone) are caught.
+
 To widen it for your machine, add a directory to `process_wall.work_roots` (read and write) or `process_wall.reads`
 (read only) in your fork's `config.json` and apply the server side again. The floor above still holds.
 
@@ -557,7 +577,7 @@ the same keys once and, on a refusal, says so and uses the built-in values. Time
 | Key | Default | Range | What it is |
 |---|---|---|---|
 | `new_limit_ms` | 30000 | 1000 to 3600000 | `nexus-server new`'s last-resort wait for a server to start and answer |
-| `probe_ms` | 20000 | 1000 to 600000 | the longest an AI's health check (a driver started with `--check`) may take before the AI shows not ready |
+| `probe_ms` | 20000 | 1000 to 600000 | the longest an AI's health check (a driver started with `--check`) may take before it is stopped and the AI shows unknown (a timeout is no verdict) |
 | `probes_at_once` | 3 | 1 to 32 | how many health checks run at once |
 | `not_ready_recheck_ms` | 30000 | 1000 to 86400000 | how often an AI shown not ready is checked again |
 | `ready_recheck_ms` | 900000 | 1000 to 86400000 | how often an AI shown ready is checked again |
@@ -996,6 +1016,8 @@ A server profile can keep `identities.json` next to `policy.star`. The launcher 
 harness, model, pronouns, note, enabled state and `startup` object. Its `home` is the absolute checkout
 of the named `repository`, its `prefix` holds the opening instructions, and `files` lists home documents
 in reading order. Set them together with `nova-config friend set NAME --startup '<json>' --actor NAME`.
+Its optional `git_name` and `git_email` are the AI's own git identity, given to its driver as `GIT_AUTHOR_*` and
+`GIT_COMMITTER_*` (`docs/accounts.md`, "An AI's git identity").
 The profile only selects the registry command, for example:
 
 ```json
@@ -1139,7 +1161,9 @@ window's `prompt_command` (which keeps the account reminder's Enter and the wind
 names, and the server's `server/conversation.star` `_command` answers its server rows, changed together. `/help` stays the reference for what each command does.
 
 nexus uses the paid extra usage or credits an account already has, and never buys them (Glenn, 2026-12-03: "Just don't
-allow *buying it* from inside nexus OK"). A harness's own command that would buy usage, change a plan or turn extra
+allow *buying it* from inside nexus OK"). A turn that draws on them goes on silently: no notice, no bubble, nothing in
+the transcript (Glenn, 2026-12-12: "I don't even want to see this in nexus OK?"); `driver_messages` words no
+`extra_usage`, which the server keeps Quiet for a driver from before that still says it. A harness's own command that would buy usage, change a plan or turn extra
 usage on (`/upgrade`, `/extra-usage`, `/buy`, `/billing`, `/subscribe`, `/purchase`, `/top-up`, `/topup`; any case,
 any words after; `_PURCHASE_COMMANDS` in `server/conversation.star`) is answered by the server in every state with one
 notice, "nexus never buys usage, changes a plan or turns extra usage on. Do that in the provider's own settings,
@@ -1199,10 +1223,16 @@ the person's next key, as every line under the transcript does. `/usage` and `/i
 | `/restart` | window | no | restarts the window | restarts the window |
 | `/quit` | window | no | quits the window | quits the window |
 
+While a prompt uploads, bare queries (`/info`, `/usage`, `/name`, `/model`, `/effort`, `/agents`) can pass it.
+Changes such as `/clear`, `/compact` and `/model opus medium` wait in submission order for the upload to finish.
+Commands leave ready files for the next prompt. `/goal <text>` is itself a prompt and takes the ready files
+with it, after the verb. A slash line Nexus does not recognize also travels as a prompt with its attachments.
+
 A typed `/model` or `/effort` takes an alias (`opus`, `sonnet`, `haiku`, `fable`: the newest model of that family in
 the harness's list), a full id, and an optional effort as a second word. One that takes, a change or a no-op, prints
 nothing in the transcript (Glenn, 2026-11-30: "I don't want the model change stuff printing"); the server logs it
-("model: claude-opus-5-5, effort medium"), and mid-turn it applies from the next turn. Input it does not know is refused
+("model: claude-opus-5-5, effort medium"), and mid-turn it applies from the next turn. The session selectors
+and `/info` confirm the resolved choice immediately after the server applies it. Input it does not know is refused
 in one line that lists the choices, and nothing changes.
 
 `/compact` asks the model for nothing: it releases the provider session and starts the next turn from nexus's own
@@ -1245,7 +1275,9 @@ immediately. Plain `/stop` and Command–Escape are the blank slate (below), the
 live, ~05:05 ET: "stop clears queued prompts"; then "its a blank slate. tabula rasa." and "It means stop everything. The
 only thing not done is clearing the context." This supersedes "stop the session on screen only and keep its queue: the
 prompts queued go once the stopped turn is done" (models/TurnStop.tla `StopKeepsQueue`, now `StopClearsQueue`). Every
-stop also stops the AI until the person prompts it (stay stopped, below).
+stop also stops the AI until the person prompts it (stay stopped, below). In the window that issued the stop,
+a prompt still uploading and commands waiting behind it for that AI are cancelled. A late upload result can
+neither send a prompt nor restore a held bubble. An upload for a different AI continues.
 
 The blank slate (Glenn, 2026-12-09, 15:15 ET, "Yes fine" to the proposal; his words: "I want to get it back to a blank
 slate when I go /stop, when I go and close all sessions, or I go /stop all, I expect the same blank slate after all tabs

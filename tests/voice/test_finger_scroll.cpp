@@ -30,6 +30,27 @@ FingerScroll list() {
     return s;
 }
 
+void tunedGestures() {
+    auto s = list();
+    s.tuning.touch_slop = 20;
+    s.down(300, 0, 0);
+    s.move(285, 0.05);
+    CHECK(s.up(0.1, 0.1));
+    auto flick = [](double speed, double window) {
+        auto f = list();
+        f.tuning.fling_min_speed = speed;
+        f.tuning.velocity_window_seconds = window;
+        f.down(400, 0, 0);
+        f.move(380, 0.02);
+        f.move(360, 0.04);
+        f.up(0.04, 0.04);
+        return f.phase();
+    };
+    CHECK(flick(900, 0.1) == FingerPhase::Fling);
+    CHECK(flick(1100, 0.1) == FingerPhase::Rest);
+    CHECK(flick(900, 0.01) == FingerPhase::Rest);
+}
+
 void aPressThatStaysIsATap() {
     auto s = list();
     s.down(300, 0, 0);
@@ -320,6 +341,7 @@ void theMotionIsThePolicys() {
 }
 
 int main() {
+    tunedGestures();
     aPressThatStaysIsATap();
     theContentFollowsTheFinger();
     aFlickFlingsOnAndSlows();
