@@ -54,6 +54,25 @@ def _service_secret(op, ai_tag):
         return "DISCORD_" + ai_tag
     return ""
 
+def _normalize_github_repo(raw):
+    if type(raw) != "string":
+        return "", ""
+    t = raw.strip().lower()
+    for prefix in ["https://github.com/", "http://github.com/", "ssh://git@github.com/", "git@github.com:"]:
+        if t.startswith(prefix):
+            t = t[len(prefix):]
+            break
+    t = t.strip("/")
+    if t.endswith(".git"):
+        t = t[:-4]
+    parts = t.split("/")
+    if len(parts) != 2:
+        return "", ""
+    org, repo = parts[0], parts[1]
+    if not _valid_ai(org) or not _valid_ai(repo) or ".." in org or ".." in repo:
+        return "", ""
+    return org, repo
+
 def resolve_credentials(ask, config = {}):
     """Pure credential resolution from server-bound caller metadata; never trusts caller override fields."""
     ai = ask.get("ai", "")
@@ -65,7 +84,7 @@ def resolve_credentials(ask, config = {}):
     target = ask.get("target", "")
     req_ai = ask.get("requested_ai", "")
     req_key = ask.get("key_requested", "")
-    target_domain = ask.get("target_domain", "")
+    target_domain = ask.get("target_domain", "").strip().lower()
 
     if not _valid_ai(ai) or not owner:
         return _fail_msg("invalid server caller ai or owner")
@@ -83,9 +102,12 @@ def resolve_credentials(ask, config = {}):
     if op == "secrets.set":
         if is_child:
             return _fail_msg("R241: child subagents cannot open interactive vault secret prompt")
-        acct = ask.get("account", "").lower() if ask.get("account", "") else owner
+        raw_acct = ask.get("account", "")
+        acct = raw_acct.strip().lower() if raw_acct else owner
         if not _valid_ai(acct):
             return _fail_msg("R241: invalid bound account '" + acct + "'")
+        if acct != owner:
+            return _fail_msg("R241: cross-owner vault account ('" + acct + "' != '" + owner + "') is forbidden")
         if not _valid_ai(target) or len(target) > 128:
             return _fail_msg("R241: invalid secret key name '" + target + "'")
         for bad_k in ["value", "secret", "secret_value", "plaintext", "password", "token"]:
@@ -110,17 +132,22 @@ def resolve_credentials(ask, config = {}):
         return _ok_msg(keys, domain, secret = keys[-1], service = "ssh")
 
     if op in ["bsky", "mail", "discord"]:
+        if is_child:
+            return _fail_msg("child subagents cannot access " + op + " credentials")
         expected = _service_secret(op, ai_tag)
         if req_key and req_key != expected:
             return _fail_msg("service " + op + " permits only " + expected + ", not " + req_key)
-        allowed_map = config.get(op + "_accounts", {})
-        if allowed_map and ai not in allowed_map:
+        allowed_map = config.get(op + "_accounts", None)
+        if not allowed_map or ai not in allowed_map:
             return _fail_msg("no " + op + " credential configured for AI '" + ai + "'")
         return _ok_msg([expected], domain, secret = expected, service = op)
 
     if op == "github":
-        if target.startswith("mas-bandwidth/") and (owner != "glenn" or domain != "mas-bandwidth"):
-            return _fail_msg("repository '" + target + "' requires owner glenn in mas-bandwidth domain")
+        repo_org, repo_name = _normalize_github_repo(target)
+        if not repo_org:
+            return _fail_msg("invalid github repository target '" + target + "'")
+        if repo_org == "mas-bandwidth" and (owner != "glenn" or domain != "mas-bandwidth"):
+            return _fail_msg("repository '" + repo_org + "/" + repo_name + "' requires owner glenn in mas-bandwidth domain")
         return _ok_msg(["GH_CENTRAL_TOKEN"], domain, secret = "GH_CENTRAL_TOKEN", service = "github")
 
     return _fail_msg("unknown credential operation '" + op + "'")
@@ -158,7 +185,7 @@ def test_credentials_policy():
         fail("secrets.exec must allow non-child admin only")
 
     # Service keys + cross-AI refusal
-    s1 = resolve_credentials({"ai": "emma", "owner": "glenn", "op": "bsky"})
+    s1 = resolve_credentials({"ai": "emma", "owner": "glenn", "op": "bsky"}, {"bsky_accounts": {"emma": True}})
     s2 = resolve_credentials({"ai": "muse", "owner": "patrick", "op": "mail", "requested_ai": "emma"})
     if s1["secret"] != "BSKY_EMMA" or s2["outcome"] != "refused":
         fail("service credential isolation failed")
@@ -171,3 +198,33 @@ def test_credentials_policy():
         fail("R241 secrets.set should bind live masked prompt to vault/emma/glenn")
     if p_ch["outcome"] != "refused" or p_raw["outcome"] != "refused":
         fail("R241 secrets.set must refuse child subagent and raw secret values")
+
+    # Round 2 Finding #10: github mas-bandwidth guard bypasses (case, leading slash, URL, empty)
+    for bad_repo in ["MAS-BANDWIDTH/emma", "/mas-bandwidth/emma", "https://github.com/mas-bandwidth/emma", ""]:
+        g_bad = resolve_credentials({"ai": "muse", "owner": "patrick", "workspace_org": "robotgamedevelopers", "op": "github", "target": bad_repo})
+        if g_bad["outcome"] != "refused":
+            fail("github guard bypass for target='" + bad_repo + "'")
+    g_ok = resolve_credentials({"ai": "muse", "owner": "patrick", "workspace_org": "robotgamedevelopers", "op": "github", "target": "robotgamedevelopers/nexus"})
+    if g_ok["outcome"] != "allowed":
+        fail("valid non-mas github repo should be allowed")
+
+    # Round 2 Finding #10: secrets.set cross-owner vault binding must be refused
+    p_xowner = resolve_credentials({"ai": "muse", "owner": "patrick", "account": "glenn", "is_child": False, "op": "secrets.set", "target": "OPENAI_API_KEY"})
+    if p_xowner["outcome"] != "refused":
+        fail("secrets.set must refuse cross-owner account binding")
+
+    # Round 2 Finding #10: mail/bsky/discord fail closed on empty config={} and for child subagents
+    m_empty = resolve_credentials({"ai": "muse", "owner": "patrick", "op": "mail"}, {})
+    if m_empty["outcome"] != "refused":
+        fail("mail with empty config must fail closed")
+    m_child = resolve_credentials({"ai": "emma", "owner": "glenn", "is_child": True, "op": "mail"}, {"mail_accounts": {"emma": True}})
+    if m_child["outcome"] != "refused":
+        fail("mail for child subagent must be refused")
+    m_ok = resolve_credentials({"ai": "emma", "owner": "glenn", "is_child": False, "op": "mail"}, {"mail_accounts": {"emma": True}})
+    if m_ok["outcome"] != "allowed" or m_ok["secret"] != "MOX_EMMA":
+        fail("configured non-child mail should be allowed")
+
+    # Round 2 Finding #10: case-insensitive target_domain == "MAS-BANDWIDTH"
+    r_upper = resolve_credentials({"ai": "muse", "owner": "patrick", "workspace_org": "mas-bandwidth", "op": "ssh", "target": "space", "target_domain": "MAS-BANDWIDTH"})
+    if r_upper["outcome"] != "refused":
+        fail("uppercase target_domain MAS-BANDWIDTH must be refused for non-owner")
