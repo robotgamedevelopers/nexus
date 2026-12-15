@@ -390,6 +390,48 @@ void test_handover_zero_resync_and_idempotent_commands() {
     CHECK(srv->deduped_cmds() == 2);
 }
 
+void test_lost_ack_command_only_handover() {
+    store_ns::MemFs fs;
+    std::unique_ptr<store_ns::Store> store;
+    CHECK(store_ns::Store::open(fs, "lost-ack", store_ns::OpenOptions{}, store).is_ok());
+    sync_ns::MemoryChannelPair channels;
+    sync_ns::ServerSync server(*store, channels.server_side());
+    int executions = 0;
+    server.set_command_handler([&](const auto& cmd, auto& tx, auto& result) {
+        ++executions;
+        result.accepted = true;
+        return tx.put("turns", "prompt", cmd.payload);
+    });
+    CHECK(server.start().is_ok());
+    sync_ns::WindowSync prior(channels.window_side());
+    pump(server, prior);
+    std::uint64_t seq = 0;
+    CHECK(prior.send_command("submit", bytes_of("same prompt"), &seq).is_ok());
+    CHECK(server.tick().is_ok());
+    CHECK(executions == 1 && prior.pending_command_count() == 1);
+    channels.drop_channel_queues(sync_ns::kChannelCmd);
+
+    store_ns::Bytes handover;
+    CHECK(prior.save_handover(handover, false).is_ok());
+    FlakyTransport interrupted(channels.window_side());
+    sync_ns::WindowSync replacement(interrupted);
+    CHECK(replacement.restore_handover(handover, true).is_ok());
+    CHECK(replacement.pending_command_count() == 1);
+    CHECK(replacement.list("turns").empty());
+    const auto before = server.snapshots_sent();
+    interrupted.fail_next[sync_ns::kChannelState] = 1;
+    CHECK(replacement.tick().is_ok());
+    CHECK(replacement.pending_command_count() == 1);
+    pump(server, replacement);
+    CHECK(executions == 1 && server.deduped_cmds() == 1);
+    CHECK(server.snapshots_sent() == before + 1);
+    const auto result = replacement.take_command_result(seq);
+    CHECK(result && result->accepted);
+    CHECK(replacement.pending_command_count() == 0);
+    const auto row = replacement.get("turns", "prompt");
+    CHECK(row && str_of(row->value) == "same prompt");
+}
+
 void test_blobs_and_version_mismatch_refusals() {
     store_ns::MemFs fs;
     std::unique_ptr<store_ns::Store> store;
@@ -2951,6 +2993,7 @@ int main(int argc, char** argv) {
         test_kind_filter_snapshot_delta_and_resume();
         test_outage_catchup_and_compaction_snapshot_fallback();
         test_handover_zero_resync_and_idempotent_commands();
+        test_lost_ack_command_only_handover();
         test_blobs_and_version_mismatch_refusals();
         test_session_cursor_pending_waits();
         test_cursor_only_publishes_changed_sessions();

@@ -1,5 +1,6 @@
 #include "app/engine/engine.h"
 #include "app/engine/composer_caret_channel.h"
+#include "app/engine/composer_checkpoint.h"
 #include "app/application/surface_bridge.h"
 #include "app/engine/wall_enforcer.h"
 #include "app/window/prompt_clipboard.h"
@@ -8,6 +9,7 @@
 #include "app/starlark/json_lite.h"
 #include "app/window/prompt_lines.h"
 #include "app/window/composer_key_event.h"
+#include "app/store/codec.h"
 #include "core/crypto/pq_sign.h"
 #include "app/window/transcript_glyph.h"
 #include "core/window/window.h"
@@ -1773,7 +1775,12 @@ bool UnifiedWindowEngine::active_draft_is_slash_command() {
 
 sync::Status UnifiedWindowEngine::submit_session_prompt(const std::string& sid, const std::string& prompt,
                                                         std::uint64_t* out_cmd_seq) {
-    if (!open_ || !win_sync_) return sync::Status::make(sync::Code::Closed, "window disconnected");
+    if (!open_ || !win_sync_ || awaiting_window_handover_) {
+        return sync::Status::make(sync::Code::Closed, "window disconnected");
+    }
+    if (checkpoint_blocked_) {
+        return sync::Status::make(sync::Code::Refused, "composer checkpoint could not be read");
+    }
     if (sid.empty() || sid.size() > sync::kMaxPromptSessionIdBytes ||
         prompt.empty() || prompt.size() > sync::kMaxPromptBytes) {
         return sync::Status::make(sync::Code::Refused, "invalid session or prompt length");
@@ -1805,6 +1812,7 @@ void UnifiedWindowEngine::submit_active_draft() {
     std::optional<std::size_t> slash_position;
     if (active_draft_is_slash_command()) slash_position = shell_.prompt_history_position(sid);
     draft_submissions_.emplace(sid, DraftSubmission{seq, draft.text, slash_position});
+    checkpoint_composers();
 }
 
 void UnifiedWindowEngine::apply_draft_submission_results() {
@@ -1853,7 +1861,12 @@ static constexpr char kKindSessionCreate[] = "session_create_outbox";
 static constexpr std::size_t kMaxSessionAiBytes = 255;
 
 sync::Status UnifiedWindowEngine::create_session_for_ai(const std::string& ai, std::uint64_t* out_cmd_seq) {
-    if (!open_ || !win_sync_) return sync::Status::make(sync::Code::Closed, "window disconnected");
+    if (!open_ || !win_sync_ || awaiting_window_handover_) {
+        return sync::Status::make(sync::Code::Closed, "window disconnected");
+    }
+    if (checkpoint_blocked_) {
+        return sync::Status::make(sync::Code::Refused, "composer checkpoint could not be read");
+    }
     if (ai.empty() || ai.size() > kMaxSessionAiBytes)
         return sync::Status::make(sync::Code::Refused, "invalid AI name length");
     return win_sync_->send_command(kCmdSessionCreate, str_to_bytes(ai), out_cmd_seq);
@@ -3217,13 +3230,48 @@ UnifiedWindowEngine::UnifiedWindowEngine(EngineConfig cfg)
 
 UnifiedWindowEngine::~UnifiedWindowEngine() = default;
 
-Status UnifiedWindowEngine::open(sync::ChannelTransport* sync_transport) {
+Status UnifiedWindowEngine::open(sync::ChannelTransport* sync_transport, bool await_handover) {
     if (open_) return Status{};
     std::unique_ptr<sync::WindowSync> pending;
+    awaiting_window_handover_ = await_handover;
     if (sync_transport != nullptr) {
         sync::WindowOptions wopts;
         wopts.client_id = cfg_.sync_client_id;
+        wopts.durable_commands = !cfg_.composer_checkpoint_path.empty();
         pending = std::make_unique<sync::WindowSync>(*sync_transport, wopts);
+    }
+
+    if (!cfg_.composer_checkpoint_path.empty()) {
+        auto checkpoint = std::make_unique<ComposerCheckpoint>(cfg_.composer_checkpoint_path);
+        ComposerCheckpoint::Snapshot saved;
+        auto status = checkpoint->load(saved);
+        if (status.ok() && !await_handover && !saved.command_recovery.empty()) {
+            if (pending) {
+                store::Reader reader(saved.command_recovery);
+                status = restore_command_recovery(*pending, reader);
+            } else {
+                status = {Code::invalid, 0, "composer checkpoint requires a sync transport"};
+            }
+        }
+        if (status.ok()) {
+            if (!await_handover) {
+                shell_.restore_composer_drafts(std::move(saved.drafts));
+                checkpoint_revision_ = shell_.composer_revision();
+                if (pending) {
+                    checkpoint_commands_ = pending->command_checkpoint_range();
+                    checkpoint->adopt_persisted_commands(checkpoint_commands_);
+                    pending->allow_checkpointed_commands(checkpoint_commands_);
+                }
+            }
+            composer_checkpoint_ = std::move(checkpoint);
+        } else {
+            checkpoint_blocked_ = true;
+            std::fprintf(stderr, "nexus window: composer checkpoint: %s\n", status.what.c_str());
+        }
+    }
+
+    // Cold launch and live replacement must advertise the restored lineage first.
+    if (pending && !await_handover) {
         if (const auto st = pending->send_hello(); !st.is_ok()) {
             return Status{Code::os, 0, "WindowSync::send_hello failed: " + st.message};
         }
@@ -3454,13 +3502,14 @@ Status UnifiedWindowEngine::render_surface_rgba(
         ? animation_clock_.sample(cfg_.frame_time_override(frame_seq))
         : animation_clock_.sample();
     if (win_sync_) {
-        (void)win_sync_->tick();
+        (void)tick_window_sync();
         sync_roster_tabs();
         window::AnimationPolicy anim{};
         const auto phase = win_sync_->ready() ? sync::LinkPhase::Connected : sync::LinkPhase::Connecting;
         shell_.sync_from_engine(*win_sync_, phase, 0, animation.delta_sec, anim);
-        apply_draft_submission_results();
     }
+
+    checkpoint_composers();
 
     const auto* tab = shell_.tab_strip().active_tab();
     const bool show_ai = follow_active_tab && tab && tab->group == window::TabGroup::Ai && tab->session_id != 0;
@@ -3590,6 +3639,43 @@ bool UnifiedWindowEngine::handle_session_switch_key(const core::interface::Input
     return true;
 }
 
+void UnifiedWindowEngine::checkpoint_composers() {
+    if (!composer_checkpoint_ || awaiting_window_handover_) return;
+    const auto commands = win_sync_ ? win_sync_->command_checkpoint_range() : sync::CommandCheckpointRange{};
+    if (checkpoint_revision_ == shell_.composer_revision() &&
+        checkpoint_commands_.last_sequence == commands.last_sequence &&
+        checkpoint_commands_.acked_through == commands.acked_through &&
+        !composer_checkpoint_->retry_due()) return;
+
+    ComposerCheckpoint::Snapshot snapshot{shell_.composer_drafts(), {}, commands};
+    if (commands.last_sequence != 0) {
+        if (const auto status = save_command_recovery(*win_sync_, snapshot.command_recovery); !status.ok()) {
+            std::fprintf(stderr, "nexus window: composer checkpoint: %s\n", status.what.c_str());
+            return;
+        }
+    }
+    composer_checkpoint_->save(std::move(snapshot));
+    checkpoint_revision_ = shell_.composer_revision();
+    checkpoint_commands_ = commands;
+}
+
+Status UnifiedWindowEngine::flush_composer_checkpoint() {
+    checkpoint_composers();
+    if (composer_checkpoint_) return composer_checkpoint_->flush();
+    return {};
+}
+
+sync::Status UnifiedWindowEngine::tick_window_sync() {
+    if (!win_sync_ || awaiting_window_handover_) return sync::Status::ok();
+    if (composer_checkpoint_) {
+        win_sync_->allow_checkpointed_commands(composer_checkpoint_->persisted_commands());
+    }
+    const auto status = win_sync_->tick();
+    apply_draft_submission_results();
+    checkpoint_composers();
+    return status;
+}
+
 void UnifiedWindowEngine::route_input(const core::interface::Input& input) {
     using core::interface::InputKind;
     const double now_sec =
@@ -3654,19 +3740,128 @@ void UnifiedWindowEngine::route_input(const core::interface::Input& input) {
     case InputKind::key_up:
         break;
     }
+    checkpoint_composers();
 }
 
-Status UnifiedWindowEngine::save_handover(std::vector<std::uint8_t>& out) const {
-    out = shell_.save_handover();
-    return Status{};
+namespace {
+constexpr std::uint32_t kWindowEngineHandover = 0x3145574eu;  // NWE1
+}
+
+Status UnifiedWindowEngine::save_command_recovery(sync::WindowSync& synchronizer,
+                                                  store::Bytes& out) const {
+    if (draft_submissions_.size() > 4096) return {Code::too_long, 0, "too many pending draft submissions"};
+    store::Bytes sync_bytes;
+    if (const auto status = synchronizer.save_handover(sync_bytes, false); !status.is_ok()) {
+        return {Code::invalid, 0, status.message};
+    }
+    store::Writer w;
+    w.bytes(sync_bytes);
+    w.u32(static_cast<std::uint32_t>(draft_submissions_.size()));
+    for (const auto& [sid, submission] : draft_submissions_) {
+        w.u64(sid);
+        w.u64(submission.command_seq);
+        w.str(submission.text);
+    }
+    const auto positions = std::count_if(draft_submissions_.begin(), draft_submissions_.end(),
+                                         [](const auto& item) { return item.second.slash_position.has_value(); });
+    if (positions != 0) {
+        w.u32(static_cast<std::uint32_t>(positions));
+        for (const auto& [sid, submission] : draft_submissions_) {
+            if (!submission.slash_position) continue;
+            w.u64(sid);
+            w.u64(*submission.slash_position);
+        }
+    }
+    out = w.take();
+    return {};
+}
+
+Status UnifiedWindowEngine::restore_command_recovery(sync::WindowSync& synchronizer, store::Reader& r) {
+    const auto invalid = Status{Code::invalid, 0, "invalid window command recovery"};
+    const auto sync_bytes = r.span_bytes();
+    const auto count = r.u32();
+    if (!r.ok() || sync_bytes.empty() || count > 4096) return invalid;
+    decltype(draft_submissions_) submissions;
+    for (std::uint32_t i = 0; i < count; ++i) {
+        const auto sid = r.u64();
+        const auto seq = r.u64();
+        auto text = r.str();
+        if (!r.ok() || sid == 0 || seq == 0 || text.empty() || text.size() > sync::kMaxPromptBytes ||
+            !submissions.emplace(sid, DraftSubmission{seq, std::move(text), std::nullopt}).second) return invalid;
+    }
+    if (!r.done()) {
+        const auto positions = r.u32();
+        if (positions == 0 || positions > count) return invalid;
+        for (std::uint32_t i = 0; i < positions; ++i) {
+            const auto it = submissions.find(r.u64());
+            const auto position = r.u64();
+            if (!r.ok() || it == submissions.end() || it->second.slash_position ||
+                position > std::numeric_limits<std::size_t>::max()) return invalid;
+            it->second.slash_position = static_cast<std::size_t>(position);
+        }
+    }
+    if (!r.done()) return invalid;
+    if (const auto status = synchronizer.restore_handover(sync_bytes, true); !status.is_ok()) {
+        return {Code::invalid, 0, status.message};
+    }
+    draft_submissions_ = std::move(submissions);
+    return {};
+}
+
+Status UnifiedWindowEngine::save_handover(std::vector<std::uint8_t>& out) {
+    apply_draft_submission_results();
+    if (const auto status = flush_composer_checkpoint(); !status.ok()) return status;
+
+    auto shell_bytes = shell_.save_handover();
+    if (!win_sync_) {
+        out = std::move(shell_bytes);
+        return {};
+    }
+    store::Bytes command_recovery;
+    if (const auto status = save_command_recovery(*win_sync_, command_recovery); !status.ok()) return status;
+    store::Writer w;
+    w.u32(kWindowEngineHandover);
+    w.bytes(shell_bytes);
+    w.raw(command_recovery);
+    w.u32(store::crc32c(w.out()));
+    out = w.take();
+    return {};
 }
 
 Status UnifiedWindowEngine::restore_handover(const std::vector<std::uint8_t>& data) {
-    if (data.empty()) return Status{};
-    const auto st = shell_.restore_handover(store::ByteSpan(data.data(), data.size()));
-    if (!st.is_ok()) return Status{Code::invalid, 0, st.message()};
+    if (data.empty()) {
+        awaiting_window_handover_ = false;
+        return {};
+    }
+    const store::ByteSpan bytes(data);
+    window::WindowHandoverState shell_state;
+    if (bytes.size() >= 4 && store::get_u32(bytes.data()) == kWindowEngineHandover) {
+        const auto invalid = Status{Code::invalid, 0, "invalid window engine handover"};
+        if (bytes.size() < 8 || !win_sync_) return invalid;
+        const auto body = bytes.subspan(0, bytes.size() - 4);
+        if (store::get_u32(bytes.data() + body.size()) != store::crc32c(body)) return invalid;
+        store::Reader r(body.subspan(4, body.size() - 4));
+        if (const auto st = window::decode_window_handover(r.span_bytes(), shell_state); !st.is_ok()) {
+            return {Code::invalid, 0, st.message()};
+        }
+        if (const auto status = restore_command_recovery(*win_sync_, r); !status.ok()) return status;
+        if (composer_checkpoint_ && awaiting_window_handover_) {
+            // The sender drained its checkpoint. Advertise its known outcome floor,
+            // but wait for the local checkpoint before sending any pending command.
+            const auto range = win_sync_->command_checkpoint_range();
+            composer_checkpoint_->adopt_persisted_commands({0, range.acked_through});
+        }
+    } else {
+        if (const auto st = window::decode_window_handover(bytes, shell_state); !st.is_ok()) {
+            return {Code::invalid, 0, st.message()};
+        }
+        draft_submissions_.clear();
+    }
+    shell_.restore_handover_state(std::move(shell_state));
     roster_revision_.reset();
-    return Status{};
+    awaiting_window_handover_ = false;
+    checkpoint_composers();
+    return {};
 }
 
 // ---------------------------------------------------------------------------
@@ -3859,7 +4054,6 @@ public:
 
     Status on_handover(std::uint64_t generation, const std::vector<std::uint8_t>& payload) override {
         last_gen_ = generation;
-        last_handover_ = payload;
         return win_.restore_handover(payload);
     }
 
@@ -3870,7 +4064,7 @@ public:
 
     Status on_heartbeat(const core::interface::Heartbeat& beat) override {
         if (Status st = host_.send_heartbeat(conn_, beat.round); !st.ok()) return st;
-        return l6_sync_status(win_.window_sync()->tick());
+        return l6_sync_status(win_.tick_window_sync());
     }
 
     Status on_frame_tick(const core::interface::FrameTick& tick) override {
@@ -3925,7 +4119,7 @@ public:
     Status on_channel(const core::interface::Channel& ch) override {
         if (L6SyncTransport::handles(ch)) {
             if (Status st = transport_.accept(ch); !st.ok()) return st;
-            return l6_sync_status(win_.window_sync()->tick());
+            return l6_sync_status(win_.tick_window_sync());
         }
         if (ch.op != core::interface::ChannelOp::data) return Status{};
         if (ch.name == "echo") {
@@ -3952,8 +4146,7 @@ public:
             if (!ch.payload.empty()) {
                 ho = ch.payload;
             } else {
-                (void)win_.save_handover(ho);
-                if (ho.empty()) ho = last_handover_;
+                if (Status st = win_.save_handover(ho); !st.ok()) return st;
             }
             return host_.emit_handover(conn_, last_gen_ + 1, ho);
         }
@@ -3979,7 +4172,6 @@ private:
     std::string surface_fn_;
     std::uint64_t frame_seq_ = 0;
     std::uint64_t last_gen_ = 0;
-    std::vector<std::uint8_t> last_handover_;
 };
 
 }  // namespace
@@ -4117,8 +4309,15 @@ int run_unified_l6_side(
         return 0;
     }
 
+    if (cfg.composer_checkpoint_path.empty()) {
+        std::string local_dir;
+        if (resolve_state_dir(cfg.state_dir, std::getenv("NEXUS_ENGINE_STATE_DIR"),
+                              std::getenv("NEXUS_APP_ROOT"), local_dir).ok()) {
+            cfg.composer_checkpoint_path = local_dir + "/l6-composers.bin";
+        }
+    }
     UnifiedWindowEngine win_eng(cfg);
-    if (Status os = win_eng.open(&transport); !os.ok()) {
+    if (Status os = win_eng.open(&transport, hcfg.require_handover); !os.ok()) {
         write_opt_error(options, os.what);
         return static_cast<int>(os.code);
     }
@@ -4486,7 +4685,7 @@ Status run_ssp_client_e2e(
         std::string accum;
         while (core::link::system_clock().now_ms() < dl) {
             (void)session.tick();
-            if (win_eng.window_sync()) (void)win_eng.window_sync()->tick();
+            (void)win_eng.tick_window_sync();
             std::string chunk;
             if (session.read_channel_string(mcp_cid, 262144, chunk).ok() && !chunk.empty()) {
                 accum.append(chunk);
@@ -4551,7 +4750,7 @@ Status run_ssp_client_e2e(
     while (core::link::system_clock().now_ms() < sync_dl) {
         (void)session.tick();
         if (win_eng.window_sync()) {
-            (void)win_eng.window_sync()->tick();
+            (void)win_eng.tick_window_sync();
             if (win_eng.window_sync()->ready() &&
                 !win_eng.window_sync()->list("sprint").empty() &&
                 win_eng.window_sync()->get("fleet_machine", "vision").has_value()) {

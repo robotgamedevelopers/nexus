@@ -2298,7 +2298,22 @@ void test_handover_preserves_terminal_bytes_and_session_transcript() {
     tx.append_streaming_ai(42, "All green so far");
     tx.set_scroll_y(245.5f);
 
+    auto& draft = a.draft_for_session(101);
+    draft.text = "keep this edit";
+    draft.caret = 4;
+    draft.selection_anchor = 1;
+    // A plain draft still emits v5, which carries transcript scroll state.
+    const auto old_blob = a.save_handover();
+    CHECK(old_blob[4] == 5);
+    WindowShell v5(ChromeConfig{}, PlatformAuthKind::AppleLocalAuthentication, 600.0, false);
+    CHECK(v5.restore_handover(old_blob).is_ok());
+    CHECK(v5.draft_for_session(101).text == draft.text);
+    CHECK(v5.draft_for_session(101).quoted_text_blocks.empty());
+    CHECK(std::abs(v5.transcript_for_session(101).scroll_y() - 245.5f) < 0.01f);
+
+    draft.quoted_text_blocks = {"quoted context"};
     const auto blob = a.save_handover();
+    CHECK(blob[4] == 6);
 
     // Corrupt byte fails CRC without altering target!
     auto corrupt = blob;
@@ -2311,6 +2326,10 @@ void test_handover_preserves_terminal_bytes_and_session_transcript() {
     // Valid restore into fresh WindowShell preserves exact terminal bytes & transcript entries!
     CHECK(b.restore_handover(store_ns::ByteSpan(blob)).is_ok());
     CHECK(!b.hide_mode());
+    const auto& restored_draft = b.draft_for_session(101);
+    CHECK(restored_draft.text == "keep this edit");
+    CHECK(restored_draft.caret == 4 && restored_draft.selection_anchor == 1);
+    CHECK(restored_draft.quoted_text_blocks == std::vector<std::string>{"quoted context"});
     const TerminalTabView* rt = b.find_terminal_for_tab(2);
     CHECK(rt != nullptr);
     CHECK(rt->held_id() == 202);

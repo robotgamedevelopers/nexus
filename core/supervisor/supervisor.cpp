@@ -138,7 +138,8 @@ Status Supervisor::start() { if (Status vs = validate_options(); !vs.ok()) retur
     return Status{}; }
 
 void Supervisor::begin_restart_last_good(const std::string& reason, std::int64_t now) { (void)reason; const PairId pid = next_pair_id_++;
-    Status s = peer_.start_pair_limited(pid, record_.last_good, app_dir(record_.last_good), record_.handover, options_.candidate_limits);
+    Status s = peer_.start_pair_with_window_handover(pid, record_.last_good, app_dir(record_.last_good),
+                                                     record_.handover, {}, options_.candidate_limits);
     if (!s.ok()) {
         // A start that fails is a failed restart, judged at the next step as one is (fail_restart_last_good): tried
         // again below the crash-loop limit, then the ring steps back. Never straight to rescue on the first failure.
@@ -185,15 +186,24 @@ Status Supervisor::swap(const std::string& build_id) { if (Status vs = validate_
     const std::int64_t now = monotonic_now_ms();
     const auto prev_ho = record_.handover;
     const auto prev_held = record_.held_ids;
-    if (lg_pair_ != 0) { std::vector<std::uint8_t> ho;
-        if (peer_.request_handover(lg_pair_, ho).ok() && !ho.empty()) record_.handover = std::move(ho); }
+    std::vector<std::uint8_t> window_handover;
+    if (lg_pair_ != 0) {
+        std::vector<std::uint8_t> server_handover;
+        if (peer_.request_pair_handover(lg_pair_, server_handover, window_handover).ok()) {
+            if (!server_handover.empty()) record_.handover = std::move(server_handover);
+        } else {
+            window_handover.clear();
+        }
+    }
     record_.held_ids = held_.list_held();
     record_.probation = build_id;
     s = save_record_durable();
     if (!s.ok()) { record_.probation.clear(); record_.handover = prev_ho; record_.held_ids = prev_held; return s; }
 
     const PairId cid = next_pair_id_++;
-    s = peer_.start_pair_limited(cid, build_id, app_dir(build_id), record_.handover, options_.candidate_limits);
+    // Window drafts belong to this live transfer, outside the durable boot record.
+    s = peer_.start_pair_with_window_handover(cid, build_id, app_dir(build_id), record_.handover,
+                                              window_handover, options_.candidate_limits);
     if (!s.ok()) { add_shun(build_id, "failed to start: " + s.what, now);
         record_.probation.clear(); (void)save_record_durable();
         return s; } if (!(s = held_.lend_to(cid)).ok()) { PairId p = cid; stop_and_revoke(p);

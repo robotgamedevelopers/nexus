@@ -162,17 +162,21 @@ std::uint64_t WindowSync::acked_cmd_watermark_unlocked() const {
 // wire-1 handover has no epoch (0) and keeps the wire-1 hello: next_cmd_seq, no epoch, which the
 // server does not take as a watermark.
 Status WindowSync::send_hello_unlocked(bool force_resync) {
+    force_resync = force_resync || force_snapshot_on_hello_;
     store::Writer w;
     w.str(opts_.client_id);
     w.u64(applied_seq_);
-    w.u64(client_epoch_ != 0 ? acked_cmd_watermark_unlocked() : next_cmd_seq_);
+    const auto acked = acked_cmd_watermark_unlocked();
+    const auto watermark = opts_.durable_commands ? std::min(acked, checkpointed_commands_.acked_through) : acked;
+    w.u64(client_epoch_ != 0 ? watermark : next_cmd_seq_);
     w.u8(force_resync ? 1 : 0);
     if (client_epoch_ != 0) w.u64(client_epoch_);
     store::Bytes frame = wire::encode_frame(opts_.version, wire::MsgType::WindowHello, w.out());
     Status s = transport_.send(kChannelState, frame.data(), frame.size());
     if (s.is_ok()) {
         needs_hello_ = false;
-        reported_watermark_ = acked_cmd_watermark_unlocked();
+        force_snapshot_on_hello_ = false;
+        reported_watermark_ = watermark;
         observe(SyncStep::SendHello, applied_seq_, next_cmd_seq_, force_resync ? 1 : 0);
     }
     return s;
@@ -183,7 +187,8 @@ Status WindowSync::send_hello_unlocked(bool force_resync) {
 // only to a server whose frames on this link said it speaks wire 2 (a wire-1 server does not know
 // message 13 and would drop its whole read buffer at it).
 Status WindowSync::send_watermark_unlocked() {
-    const std::uint64_t wm = acked_cmd_watermark_unlocked();
+    const auto acked = acked_cmd_watermark_unlocked();
+    const auto wm = opts_.durable_commands ? std::min(acked, checkpointed_commands_.acked_through) : acked;
     if (needs_hello_ || client_epoch_ == 0 || server_major_ < 2 || wm <= reported_watermark_) return Status::ok();
     store::Writer w;
     w.str(opts_.client_id);
@@ -231,6 +236,7 @@ Status WindowSync::flush_pending_commands() {
     // server that refused this window either; they stay pending for the next link.
     if (needs_hello_ || refused_) return Status::ok();
     for (auto& cmd : pending_cmds_) {
+        if (opts_.durable_commands && cmd.cmd_seq > checkpointed_commands_.last_sequence) break;
         if (cmd.sent) continue;
         store::Writer w;
         w.str(opts_.client_id);
@@ -610,18 +616,33 @@ Status WindowSync::tick() {
     return final_status;
 }
 
-Status WindowSync::save_handover(store::Bytes& out) const {
+CommandCheckpointRange WindowSync::command_checkpoint_range() const {
+    std::lock_guard<std::mutex> g(mu_);
+    return {next_cmd_seq_, acked_cmd_watermark_unlocked()};
+}
+
+void WindowSync::allow_checkpointed_commands(CommandCheckpointRange range) {
+    std::lock_guard<std::mutex> g(mu_);
+    checkpointed_commands_ = range;
+}
+
+Status WindowSync::save_handover(store::Bytes& out, bool include_replica) const {
     std::lock_guard<std::mutex> g(mu_);
     std::vector<SyncCommand> cmds;
     cmds.reserve(pending_cmds_.size());
     for (const auto& p : pending_cmds_) cmds.push_back(SyncCommand{opts_.client_id, p.cmd_seq, p.name, p.payload});
-    out = wire::encode_window_handover(opts_.version, opts_.client_id, applied_seq_, next_cmd_seq_,
-                                       kinds_, records_, cmds, blobs_, client_epoch_);
+    if (include_replica) {
+        out = wire::encode_window_handover(opts_.version, opts_.client_id, applied_seq_, next_cmd_seq_,
+                                           kinds_, records_, cmds, blobs_, client_epoch_);
+    } else {
+        out = wire::encode_window_handover(opts_.version, opts_.client_id, 0, next_cmd_seq_,
+                                           {}, {}, cmds, {}, client_epoch_);
+    }
     if (opts_.observer) opts_.observer->on_step({SyncStep::SaveHandover, applied_seq_, next_cmd_seq_, cmds.size()});
     return Status::ok();
 }
 
-Status WindowSync::restore_handover(store::ByteSpan data) {
+Status WindowSync::restore_handover(store::ByteSpan data, bool force_snapshot) {
     SyncVersion ver;
     std::string cid;
     std::uint64_t app_seq = 0, ncmd = 0;
@@ -634,6 +655,18 @@ Status WindowSync::restore_handover(store::ByteSpan data) {
     if (!ds.is_ok()) {
         if (ds.code == Code::VersionMismatch) observe(SyncStep::VersionRefused, app_seq, 0, 1);
         return ds;
+    }
+
+    if (cid.empty() || ncmd == UINT64_MAX || (opts_.durable_commands && rest_epoch == 0)) {
+        return Status::make(Code::Refused, "invalid window command lineage");
+    }
+    std::uint64_t previous = 0;
+    for (const auto& command : cmds) {
+        if (command.client_id != cid || command.cmd_seq <= previous || command.cmd_seq > ncmd ||
+            command.name.empty()) {
+            return Status::make(Code::Refused, "invalid pending window command");
+        }
+        previous = command.cmd_seq;
     }
 
     std::lock_guard<std::mutex> g(mu_);
@@ -650,6 +683,9 @@ Status WindowSync::restore_handover(store::ByteSpan data) {
     records_ = std::move(rmap);
     blobs_ = std::move(bmap);
     pending_cmds_.clear();
+    completed_cmds_.clear();
+    reported_watermark_ = 0;
+    checkpointed_commands_ = {};
     for (auto& cmd : cmds) {
         pending_cmds_.push_back(PendingCmd{cmd.cmd_seq, std::move(cmd.name), std::move(cmd.payload), false});
     }
@@ -659,6 +695,7 @@ Status WindowSync::restore_handover(store::ByteSpan data) {
     init_scratch_unlocked();
     queued_watches_.clear();
     needs_hello_ = true;
+    force_snapshot_on_hello_ = force_snapshot;
     ready_ = false;
     last_error_ = Status::ok();
     observe(SyncStep::RestoreHandover, applied_seq_, next_cmd_seq_, pending_cmds_.size());

@@ -195,6 +195,7 @@ public:
     // Core L7 Engine swap handover:
     [[nodiscard]] store::Bytes save_handover() const;
     [[nodiscard]] Status restore_handover(store::ByteSpan data);
+    void restore_handover_state(WindowHandoverState st);
 
     // Sub-object accessors:
     ChromeConfig& chrome_config() noexcept { return chrome_; }
@@ -228,6 +229,9 @@ public:
     TerminalTabView& terminal_for_tab(std::uint64_t tab_id, std::uint64_t held_id = 0);
     const TerminalTabView* find_terminal_for_tab(std::uint64_t tab_id) const noexcept;
     DraftState& draft_for_session(std::uint64_t session_id);
+    const std::map<std::uint64_t, DraftState>& composer_drafts() const noexcept { return drafts_; }
+    std::uint64_t composer_revision() const noexcept { return composer_revision_; }
+    void restore_composer_drafts(std::map<std::uint64_t, DraftState> drafts);
     TranscriptSelection& selection_for_session(std::uint64_t session_id);
     // Session menus and /name share the label supplied by the server. The caller
     // supplies its UI policy's unnamed label.
@@ -281,6 +285,7 @@ private:
     std::map<std::uint64_t, KnightRiderBar> cursors_;
     std::map<std::uint64_t, TerminalTabView> terminals_;
     std::map<std::uint64_t, DraftState> drafts_;
+    std::uint64_t composer_revision_ = 0;
     std::map<std::uint64_t, TranscriptSelection> selections_;
     std::map<std::uint64_t, SessionTranscript> transcripts_;
 

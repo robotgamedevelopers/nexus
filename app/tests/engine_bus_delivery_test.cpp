@@ -8,6 +8,7 @@
 #include <unistd.h>
 #endif
 #include "app/engine/engine.h"
+#include "app/store/fs.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -345,26 +346,57 @@ void test_window_prompt_turn(bool recover_uncertain) {
     CHECK(executed == 2);
     link.drop_channel_queues(sync::kChannelCmd);
     CHECK(replica->pending_command_count() == 2);
-    replica->on_link_reconnected();
+    std::vector<std::uint8_t> handover;
+    auto& quoted = window.shell().draft_for_session(43);
+    quoted.text = "separate draft";
+    quoted.caret = 3;
+    quoted.selection_anchor = 1;
+    quoted.quoted_text_blocks = {"preserve this quote"};
+    CHECK(window.save_handover(handover).ok());
+    engine::UnifiedWindowEngine candidate(cfg);
+    CHECK(candidate.open(&link.window_side(), true).ok());
+    auto corrupted = handover;
+    CHECK(!corrupted.empty());
+    if (corrupted.empty()) return;
+    corrupted.back() ^= 1;
+    CHECK(!candidate.restore_handover(corrupted).ok());
+    CHECK(candidate.restore_handover(handover).ok());
+    replica = candidate.window_sync();
+    CHECK(replica->pending_command_count() == 2);
+    auto& restored = candidate.shell().draft_for_session(42);
+    CHECK(restored.text == "window question");
+    CHECK(restored.caret == restored.text.size());
+    auto& restored_quote = candidate.shell().draft_for_session(43);
+    CHECK(restored_quote.text == "separate draft");
+    CHECK(restored_quote.caret == 3 && restored_quote.selection_anchor == 1);
+    CHECK(restored_quote.quoted_text_blocks == std::vector<std::string>{"preserve this quote"});
+    candidate.submit_active_draft();
+    CHECK(replica->pending_command_count() == 2);
     pump();
+    CHECK(replica->ready());
     CHECK(replica->pending_command_count() == 0);
     CHECK(server.server_sync()->executed_cmds() == executed);
     CHECK(server.server_sync()->deduped_cmds() == deduped + 2);
-    CHECK(window.shell().select_tab(43, 0).is_ok());
-    auto& denied_draft = window.shell().draft_for_session(43);
+    CHECK(candidate.shell().select_tab(43, 0).is_ok());
+    auto& denied_draft = candidate.shell().draft_for_session(43);
     denied_draft.text = "denied question";
-    window.apply_draft_submission_results();
-    CHECK(draft.text.empty() && draft.caret == 0);
+    denied_draft.quoted_text_blocks.clear();
+    candidate.apply_draft_submission_results();
+    CHECK(restored.text.empty() && restored.caret == 0);
     CHECK(denied_draft.text == "denied question");
     const auto results = replica->take_command_results();
     CHECK(results.size() == 1);
     CHECK(std::count_if(results.begin(), results.end(), [refused](const auto& r) {
         return r.cmd_seq == refused && !r.accepted;
     }) == 1);
-    window.submit_active_draft();
+    candidate.submit_active_draft();
     pump();
-    window.apply_draft_submission_results();
-    CHECK(denied_draft.text == "denied question");
+    CHECK(candidate.save_handover(handover).ok());
+    engine::UnifiedWindowEngine next(cfg);
+    CHECK(next.open(&link.window_side(), true).ok());
+    CHECK(next.restore_handover(handover).ok());
+    CHECK(next.shell().draft_for_session(43).text == "denied question");
+    CHECK(next.window_sync()->pending_command_count() == 0);
     CHECK(replica->pending_command_count() == 0);
     const auto* other = server.drivers().session("43");
     CHECK(other && other->open_turn == 0 && other->transcript.empty());
@@ -432,6 +464,83 @@ void test_window_prompt_turn(bool recover_uncertain) {
     server.close();
     std::error_code ec;
     std::filesystem::remove_all(dir, ec);
+}
+
+void test_cold_window_prompt_receipt() {
+    using namespace nexus::app;
+    const auto dir = make_temp_dir("nexus_cold_window_prompt_receipt");
+    engine::EngineConfig cfg;
+    cfg.composer_checkpoint_path = (dir / "l6-composers.bin").string();
+    store::MemFs fs;
+    std::unique_ptr<store::Store> state;
+    CHECK(store::Store::open(fs, "cold-window", {}, state).is_ok());
+    if (!state) return;
+    std::size_t executions = 0;
+    const auto accept = [&](const sync::SyncCommand& cmd, store::Transaction& tx,
+                            sync::CommandResult& answer) {
+        ++executions;
+        answer.accepted = true;
+        return tx.put("turns", std::to_string(cmd.cmd_seq), cmd.payload);
+    };
+    std::string client_id;
+    std::uint64_t epoch = 0;
+    {
+        sync::MemoryChannelPair link;
+        sync::ServerSync server(*state, link.server_side());
+        server.set_command_handler(accept);
+        CHECK(server.start().is_ok());
+        engine::UnifiedWindowEngine before(cfg);
+        CHECK(before.open(&link.window_side()).ok());
+        CHECK(server.tick().is_ok());
+        CHECK(before.tick_window_sync().is_ok());
+        window::TabState tab;
+        tab.tab_id = tab.session_id = 42;
+        tab.group = window::TabGroup::Ai;
+        tab.title = "test";
+        CHECK(before.shell().open_tab(tab).is_ok());
+        CHECK(before.shell().select_tab(tab.tab_id, 0).is_ok());
+        before.shell().draft_for_session(tab.session_id).text = "send once";
+        before.shell().draft_for_session(43).text = "retain me";
+        before.submit_active_draft();
+        std::vector<std::uint8_t> transfer;
+        CHECK(before.save_handover(transfer).ok());  // Wait for the worker's pending commit.
+        CHECK(before.tick_window_sync().is_ok());
+        CHECK(server.tick().is_ok());
+        CHECK(executions == 1);
+        client_id = before.window_sync()->client_id();
+        epoch = before.window_sync()->client_epoch();
+        // The server has accepted the turn. Discard the window and its transport
+        // before the receive loop can apply the result or erase the composer.
+    }
+    {
+        sync::MemoryChannelPair link;
+        sync::ServerSync server(*state, link.server_side());
+        server.set_command_handler(accept);
+        CHECK(server.start().is_ok());
+        engine::UnifiedWindowEngine recovered(cfg);
+        CHECK(recovered.open(&link.window_side()).ok());
+        CHECK(recovered.window_sync()->client_id() == client_id);
+        CHECK(recovered.window_sync()->client_epoch() == epoch);
+        CHECK(recovered.shell().draft_for_session(42).text == "send once");
+        CHECK(recovered.tick_window_sync().is_ok());
+        CHECK(server.tick().is_ok());
+        CHECK(recovered.tick_window_sync().is_ok());
+        CHECK(executions == 1 && server.deduped_cmds() == 1);
+        CHECK(recovered.shell().draft_for_session(42).text.empty());
+        CHECK(recovered.shell().draft_for_session(43).text == "retain me");
+        std::vector<std::uint8_t> transfer;
+        CHECK(recovered.save_handover(transfer).ok());
+    }
+    {
+        sync::MemoryChannelPair link;
+        engine::UnifiedWindowEngine recovered(cfg);
+        CHECK(recovered.open(&link.window_side()).ok());
+        CHECK(recovered.window_sync()->pending_command_count() == 0);
+        CHECK(recovered.shell().draft_for_session(42).text.empty());
+        CHECK(recovered.shell().draft_for_session(43).text == "retain me");
+    }
+    std::error_code ignored;
+    std::filesystem::remove_all(dir, ignored);
 }
 
 void test_local_roster_window_policy(bool local_window) {
@@ -531,6 +640,7 @@ int main() {
     test_window_prompt_turn(true);
     test_window_prompt_turn(false);
     test_local_roster_window_policy(false);
+    test_cold_window_prompt_receipt();
     test_local_roster_window_policy(true);
     std::printf("app_engine_bus_delivery_test: %d checks, %d failed\n", g_checks, g_failed);
     return g_failed == 0 ? 0 : 1;

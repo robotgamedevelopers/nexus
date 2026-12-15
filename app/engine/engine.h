@@ -45,6 +45,8 @@
 
 namespace nexus::core::window { struct TextCaret; }
 
+namespace nexus::app::store { class Reader; }
+
 namespace nexus::app::engine {
 
 struct EngineConfig {
@@ -89,6 +91,8 @@ struct EngineConfig {
     // the same client_id and epoch into both windows, so the second one's seqs would be answered
     // with the first one's outcomes. Restore a handover once.
     std::string sync_client_id;
+    // Scoped to one local L6 installation and configured by the window runner.
+    std::string composer_checkpoint_path;
     // Installed by the host for a trusted window. Never infer authority from a client id.
     // Called inside the command transaction, so this policy must not access the store.
     std::function<bool(const std::string&, const std::string&)> allow_window_prompt;
@@ -325,6 +329,8 @@ private:
     std::string rpc_caller_;
 };
 
+class ComposerCheckpoint;
+
 // Unified Window-Side Engine (A10 WindowSync + A13/ui_kit + S1/S3/S9 Views + A11 WindowShell).
 class UnifiedWindowEngine {
 public:
@@ -334,7 +340,8 @@ public:
     UnifiedWindowEngine(const UnifiedWindowEngine&) = delete;
     UnifiedWindowEngine& operator=(const UnifiedWindowEngine&) = delete;
 
-    [[nodiscard]] core::platform::Status open(sync::ChannelTransport* sync_transport = nullptr);
+    [[nodiscard]] core::platform::Status open(sync::ChannelTransport* sync_transport = nullptr,
+                                             bool await_handover = false);
     [[nodiscard]] std::string starlark_last_error() const;
     starlark::ReloadResult reload_starlark_if_changed(bool* out_changed = nullptr);
 
@@ -348,6 +355,7 @@ public:
     [[nodiscard]] sync::Status create_session_for_ai(const std::string& ai, std::uint64_t* out_cmd_seq = nullptr);
     sync::WindowSync* window_sync() noexcept { return win_sync_.get(); }
 
+    sync::Status tick_window_sync();
     void route_input(const core::interface::Input& input);
 
     // Feeds replicated store records directly into Starlark view evaluation & renders RGBA frame.
@@ -363,10 +371,14 @@ public:
         core::window::TextCaret* text_caret = nullptr,
         bool follow_active_tab = false);
 
-    [[nodiscard]] core::platform::Status save_handover(std::vector<std::uint8_t>& out) const;
+    [[nodiscard]] core::platform::Status save_handover(std::vector<std::uint8_t>& out);
     [[nodiscard]] core::platform::Status restore_handover(const std::vector<std::uint8_t>& data);
 
 private:
+    void checkpoint_composers();
+    core::platform::Status flush_composer_checkpoint();
+    core::platform::Status save_command_recovery(sync::WindowSync& synchronizer, store::Bytes& out) const;
+    core::platform::Status restore_command_recovery(sync::WindowSync& synchronizer, store::Reader& reader);
     bool handle_session_switch_key(const core::interface::Input& input, double now_sec);
     void sync_roster_tabs();
     bool dispatch_view_capability(
@@ -379,6 +391,11 @@ private:
     bool open_ = false;
     window::WindowShell shell_;
     AnimationClock animation_clock_;
+    std::unique_ptr<ComposerCheckpoint> composer_checkpoint_;
+    std::uint64_t checkpoint_revision_ = 0;
+    sync::CommandCheckpointRange checkpoint_commands_;
+    bool checkpoint_blocked_ = false;
+    bool awaiting_window_handover_ = false;
     struct DraftSubmission {
         std::uint64_t command_seq;
         std::string text;

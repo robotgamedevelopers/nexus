@@ -72,8 +72,20 @@ public: virtual ~AppPeer() = default;
                                       const std::vector<std::uint8_t>& handover, const platform::ResourceLimits& limits) {
         (void)limits; return start_pair(pair, build_id, app_dir, handover);
     }
+    virtual Status start_pair_with_window_handover(
+        PairId pair, const std::string& build_id, const std::string& app_dir,
+        const std::vector<std::uint8_t>& server_handover, const std::vector<std::uint8_t>& window_handover,
+        const platform::ResourceLimits& limits) {
+        (void)window_handover;
+        return start_pair_limited(pair, build_id, app_dir, server_handover, limits);
+    }
     virtual Status stop_pair(PairId pair) = 0;
     virtual Status request_handover(PairId pair, std::vector<std::uint8_t>& out) = 0;
+    virtual Status request_pair_handover(PairId pair, std::vector<std::uint8_t>& server,
+                                         std::vector<std::uint8_t>& window) {
+        window.clear();
+        return request_handover(pair, server);
+    }
     virtual void send_frame_tick(PairId pair, std::uint64_t frame_seq) = 0;
     virtual void switch_presentation(PairId active_pair, std::uint64_t surface_handle, std::uint64_t frame_seq) = 0;
     virtual void set_idle(PairId pair, bool idle) = 0;

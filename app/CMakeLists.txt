@@ -128,6 +128,7 @@ if(NEXUS_UNIFIED_ENGINE)
     add_library(nexus_app_engine STATIC
         engine/engine.h
         engine/engine.cpp
+        engine/composer_checkpoint.h
         engine/wall_enforcer.h
         engine/wall_enforcer.cpp
         engine/jobs_store.h
@@ -257,6 +258,14 @@ if(NEXUS_UNIFIED_ENGINE)
     endif()
 
     if(NEXUS_APP_TESTS)
+        if(UNIX)
+            add_executable(engine_composer_checkpoint_test engine/composer_checkpoint_test.cpp)
+            target_link_libraries(engine_composer_checkpoint_test PRIVATE nexus_app_engine)
+            target_compile_options(engine_composer_checkpoint_test PRIVATE ${app_warnings})
+            add_test(NAME engine_composer_checkpoint_test COMMAND engine_composer_checkpoint_test "${CMAKE_CURRENT_BINARY_DIR}")
+            set_tests_properties(engine_composer_checkpoint_test PROPERTIES LABELS "unit" TIMEOUT 15)
+        endif()
+
         # resolve_state_dir on strings, POSIX- and Windows-shaped: portable.
         add_executable(engine_state_dir_unit engine/state_dir_unit.cpp)
         target_link_libraries(engine_state_dir_unit PRIVATE nexus_app_engine)

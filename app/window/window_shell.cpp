@@ -14,7 +14,7 @@ namespace nexus::app::window {
 
 namespace {
 inline constexpr std::uint32_t kHandoverMagic = 0x3148574Eu;  // "NWH1"
-inline constexpr std::uint16_t kHandoverVersion = 5u;
+inline constexpr std::uint16_t kHandoverVersion = 6u;
 
 std::uint32_t float_to_bits(float v) noexcept {
     std::uint32_t bits = 0;
@@ -79,8 +79,10 @@ bool read_term_rows(store::Reader& r,
 
 store::Bytes encode_window_handover(const WindowHandoverState& st) {
     store::Writer w;
+    const bool has_text_quotes = std::any_of(st.session_drafts.begin(), st.session_drafts.end(),
+        [](const auto& draft) { return !draft.second.quoted_text_blocks.empty(); });
     w.u32(kHandoverMagic);
-    w.u16(kHandoverVersion);
+    w.u16(has_text_quotes ? kHandoverVersion : 5u);
     w.u8(st.lock_enabled ? 1 : 0);
     w.u8(st.locked ? 1 : 0);
     w.u64(st.active_tab_id);
@@ -126,6 +128,10 @@ store::Bytes encode_window_handover(const WindowHandoverState& st) {
             w.u32(img.header.width_px);
             w.u32(img.header.height_px);
             w.bytes(store::ByteSpan(img.original_bytes));
+        }
+        if (has_text_quotes) {
+            w.u32(static_cast<std::uint32_t>(kv.second.quoted_text_blocks.size()));
+            for (const auto& quote : kv.second.quoted_text_blocks) w.str(quote);
         }
     }
 
@@ -296,6 +302,15 @@ Status decode_window_handover(store::ByteSpan data, WindowHandoverState& out) {
             img.header.height_px = r.u32();
             img.original_bytes = r.bytes();
             d.quoted_images.push_back(std::move(img));
+        }
+        if (version >= 6u) {
+            const auto text_count = r.u32();
+            if (!r.ok() || text_count > r.remaining() / 4u) {
+                return Status::refused("window handover invalid text quote count");
+            }
+            for (std::uint32_t q = 0; q < text_count && r.ok(); ++q) {
+                d.quoted_text_blocks.push_back(r.str());
+            }
         }
         st.session_drafts[sid] = std::move(d);
     }
@@ -1883,6 +1898,11 @@ Status WindowShell::restore_handover(store::ByteSpan data) {
     WindowHandoverState st;
     Status s = decode_window_handover(data, st);
     if (!s.is_ok()) return s;
+    restore_handover_state(std::move(st));
+    return Status::ok();
+}
+
+void WindowShell::restore_handover_state(WindowHandoverState st) {
     pending_archive_.reset();
     painted_transcript_session_ = 0;
     tabs_.replace_all(std::move(st.tabs), st.active_tab_id, std::move(st.closed_tabs));
@@ -1893,7 +1913,7 @@ Status WindowShell::restore_handover(store::ByteSpan data) {
         if (it->second == TabMenuKind::SessionMenu) it = tab_menus_.erase(it);
         else ++it;
     }
-    drafts_ = std::move(st.session_drafts);
+    restore_composer_drafts(std::move(st.session_drafts));
     selections_ = std::move(st.session_selections);
     find_query_ = std::move(st.find_query);
     phone_in_tab_ = st.phone_in_tab;
@@ -1917,7 +1937,6 @@ Status WindowShell::restore_handover(store::ByteSpan data) {
     if (st.lock_enabled && st.locked) {
         lock_.relock(LockReason::Launch);
     }
-    return Status::ok();
 }
 
 KnightRiderBar& WindowShell::cursor_for_session(std::uint64_t session_id) { return cursors_[session_id]; }
@@ -1932,7 +1951,15 @@ TerminalTabView& WindowShell::terminal_for_tab(std::uint64_t tab_id, std::uint64
     return it->second;
 }
 
-DraftState& WindowShell::draft_for_session(std::uint64_t session_id) { return drafts_[session_id]; }
+DraftState& WindowShell::draft_for_session(std::uint64_t session_id) {
+    ++composer_revision_;
+    return drafts_[session_id];
+}
+
+void WindowShell::restore_composer_drafts(std::map<std::uint64_t, DraftState> drafts) {
+    drafts_ = std::move(drafts);
+    ++composer_revision_;
+}
 
 TranscriptSelection& WindowShell::selection_for_session(std::uint64_t session_id) { return selections_[session_id]; }
 

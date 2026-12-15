@@ -1,0 +1,186 @@
+#include "app/engine/composer_checkpoint.h"
+
+#include <chrono>
+#include <cstdlib>
+#include <filesystem>
+#include <iostream>
+
+#include <sys/wait.h>
+#include <unistd.h>
+
+using nexus::app::engine::ComposerCheckpoint;
+namespace platform = nexus::core::platform;
+namespace window = nexus::app::window;
+
+#define CHECK(expression) do { \
+    if (!(expression)) { \
+        std::cerr << "line " << __LINE__ << ": " << #expression << '\n'; \
+        return 1; \
+    } \
+} while (false)
+
+static int check_command_recovery(const std::string& path) {
+    namespace store = nexus::app::store;
+    namespace sync = nexus::app::sync;
+    store::MemFs fs;
+    std::unique_ptr<store::Store> journal;
+    CHECK(store::Store::open(fs, "command-recovery", {}, journal).is_ok());
+    int executions = 0;
+    const auto accept = [&](const sync::SyncCommand& command, store::Transaction& tx,
+                            sync::CommandResult& response) {
+        ++executions;
+        response.accepted = true;
+        return tx.put("turns", "1", command.payload);
+    };
+    sync::WindowOptions options;
+    options.durable_commands = true;
+    const store::Bytes prompt{'h', 'e', 'l', 'l', 'o'};
+    std::uint64_t sequence = 0;
+
+    {
+        sync::MemoryChannelPair link;
+        sync::ServerSync server(*journal, link.server_side());
+        server.set_command_handler(accept);
+        CHECK(server.start().is_ok());
+        sync::WindowSync window(link.window_side(), options);
+        CHECK(window.tick().is_ok());
+        CHECK(window.send_command("submit", prompt, &sequence).is_ok());
+        CHECK(window.tick().is_ok() && server.tick().is_ok());
+        CHECK(executions == 0);
+
+        ComposerCheckpoint checkpoint(path);
+        ComposerCheckpoint::Snapshot snapshot;
+        snapshot.drafts[11].text = "hello";
+        snapshot.drafts[27].text = "keep me";
+        snapshot.commands = window.command_checkpoint_range();
+        CHECK(window.save_handover(snapshot.command_recovery, false).is_ok());
+        platform::Lock locked;
+        CHECK(platform::Lock::try_acquire(path + ".lock", locked).ok());
+        checkpoint.save(snapshot);
+        CHECK(checkpoint.flush().code == platform::Code::busy);
+        window.allow_checkpointed_commands(checkpoint.persisted_commands());
+        CHECK(window.tick().is_ok() && server.tick().is_ok());
+        CHECK(executions == 0);
+
+        locked.release();
+        checkpoint.save(std::move(snapshot));
+        CHECK(checkpoint.flush().ok());
+        window.allow_checkpointed_commands(checkpoint.persisted_commands());
+        CHECK(window.tick().is_ok() && server.tick().is_ok());
+        CHECK(executions == 1);
+
+        // The first window has received the ACK, but the checkpoint has yet to
+        // record the composer clear. A tick and a reconnect still must not tell
+        // the server to discard the response.
+        CHECK(window.tick().is_ok());
+        const auto response = window.take_command_result(sequence);
+        CHECK(response && response->accepted);
+        window.on_link_reconnected();
+        CHECK(window.tick().is_ok() && server.tick().is_ok());
+        CHECK(executions == 1);
+    }
+
+    {
+        sync::MemoryChannelPair link;
+        sync::ServerSync server(*journal, link.server_side());
+        server.set_command_handler(accept);
+        CHECK(server.start().is_ok());
+        sync::WindowSync window(link.window_side(), options);
+        ComposerCheckpoint checkpoint(path);
+        ComposerCheckpoint::Snapshot recovered;
+        CHECK(checkpoint.load(recovered).ok());
+        CHECK(recovered.drafts.at(11).text == "hello");
+        CHECK(window.restore_handover(recovered.command_recovery, true).is_ok());
+        CHECK(window.pending_command_count() == 1);
+        window.allow_checkpointed_commands(window.command_checkpoint_range());
+        CHECK(window.tick().is_ok() && server.tick().is_ok() && window.tick().is_ok());
+        CHECK(executions == 1 && server.deduped_cmds() == 1);
+        const auto response = window.take_command_result(sequence);
+        CHECK(response && response->accepted);
+        CHECK(journal->get("turns", "1")->value == prompt);
+
+        recovered.drafts.erase(11);
+        recovered.commands = window.command_checkpoint_range();
+        CHECK(window.save_handover(recovered.command_recovery, false).is_ok());
+        checkpoint.save(std::move(recovered));
+        CHECK(checkpoint.flush().ok());
+        window.allow_checkpointed_commands(checkpoint.persisted_commands());
+        CHECK(window.tick().is_ok() && server.tick().is_ok());
+    }
+
+    ComposerCheckpoint cold_open(path);
+    ComposerCheckpoint::Snapshot recovered;
+    CHECK(cold_open.load(recovered).ok());
+    CHECK(recovered.drafts.count(11) == 0);
+    CHECK(recovered.drafts.at(27).text == "keep me");
+    sync::MemoryChannelPair link;
+    sync::WindowSync clean(link.window_side(), options);
+    CHECK(clean.restore_handover(recovered.command_recovery, true).is_ok());
+    CHECK(clean.pending_command_count() == 0);
+    CHECK(clean.command_checkpoint_range().acked_through == sequence);
+    std::puts("Durable command gating, ACK replay and composer clear passed");
+    return 0;
+}
+
+int main(int argc, char** argv) {
+    CHECK(argc == 2);
+    const auto dir = std::filesystem::path(argv[1]) /
+        ("composer-checkpoint-test-" + std::to_string(platform::current_process_id()));
+    CHECK(std::filesystem::create_directory(dir));
+    struct Cleanup {
+        std::filesystem::path path;
+        ~Cleanup() {
+            std::error_code ignored;
+            std::filesystem::remove_all(path, ignored);
+        }
+    } cleanup{dir};
+    const auto path = (dir / "composers.bin").string();
+    CHECK(check_command_recovery((dir / "pending.bin").string()) == 0);
+
+    const pid_t child = fork();
+    CHECK(child >= 0);
+    if (child == 0) {
+        ComposerCheckpoint checkpoint(path);
+        ComposerCheckpoint::Drafts drafts;
+        drafts[11].text = "first session\nnotes";
+        drafts[11].caret = 5;
+        drafts[11].selection_anchor = 2;
+        checkpoint.save({drafts, {}, {}});
+        drafts[27].text = "second session";
+        drafts[27].quoted_text_blocks.push_back("quote");
+        drafts[27].quoted_images.push_back(window::QuotedImageRef{
+            "relative.png", "blob", "alt", {1, 2, 3}, {window::ImageFormat::Png, 1, 1}});
+        checkpoint.save({drafts, {}, {}});
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (std::chrono::steady_clock::now() < deadline) {
+            ComposerCheckpoint::Snapshot written;
+            if (checkpoint.load(written).ok() && written.drafts.size() == 2) std::_Exit(0);
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        std::_Exit(1);
+    }
+    int status = 0;
+    CHECK(waitpid(child, &status, 0) == child);
+    CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+    {
+        ComposerCheckpoint restarted(path);
+        ComposerCheckpoint::Snapshot snapshot;
+        CHECK(restarted.load(snapshot).ok());
+        auto& drafts = snapshot.drafts;
+        CHECK(drafts.size() == 2);
+        CHECK(drafts.at(11).text == "first session\nnotes");
+        CHECK(drafts.at(11).caret == 5 && drafts.at(11).selection_anchor == 2);
+        CHECK(drafts.at(27).text == "second session");
+        CHECK(drafts.at(27).quoted_text_blocks == std::vector<std::string>{"quote"});
+        CHECK(drafts.at(27).quoted_images.size() == 1);
+        CHECK(drafts.at(27).quoted_images.front().original_bytes == (std::vector<std::uint8_t>{1, 2, 3}));
+        drafts.erase(11);
+        restarted.save(std::move(snapshot));
+    }
+    ComposerCheckpoint reopened(path);
+    ComposerCheckpoint::Snapshot restored;
+    CHECK(reopened.load(restored).ok() && restored.drafts.size() == 1 && restored.drafts.count(27) == 1);
+    const std::string truncated = "NCP1";
+    CHECK(platform::durable_replace(path, truncated.data(), truncated.size()).ok());
+    CHECK(reopened.load(restored).code == platform::Code::invalid && restored.drafts.count(27) == 1);
+}

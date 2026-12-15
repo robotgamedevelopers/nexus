@@ -35,8 +35,14 @@ public:
     Status start_pair_limited(PairId pair, const std::string& build_id, const std::string& app_dir,
                               const std::vector<std::uint8_t>& handover,
                               const platform::ResourceLimits& limits) override;
+    Status start_pair_with_window_handover(
+        PairId pair, const std::string& build_id, const std::string& app_dir,
+        const std::vector<std::uint8_t>& server_handover, const std::vector<std::uint8_t>& window_handover,
+        const platform::ResourceLimits& limits) override;
     Status stop_pair(PairId pair) override;
     Status request_handover(PairId pair, std::vector<std::uint8_t>& out) override;
+    Status request_pair_handover(PairId pair, std::vector<std::uint8_t>& server,
+                                 std::vector<std::uint8_t>& window) override;
     void send_frame_tick(PairId pair, std::uint64_t frame_seq) override;
     void switch_presentation(PairId active_pair, std::uint64_t surface_handle, std::uint64_t frame_seq) override;
     void set_idle(PairId pair, bool idle) override;
