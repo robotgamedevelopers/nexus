@@ -3,7 +3,7 @@
 // and SignOut) over a MemoryStore with a seeded random walk, and writes the trace as LoginSwitchTraceData.tla, for TLC
 // to check against models/LoginSwitch.tla (models/LoginSwitchTrace.tla). No files, no clock, no sockets, no processes.
 //
-//   login_switch_walk <seed> <steps> <out.tla> [--faulty-move-first | --faulty-keep-driver]
+//   login_switch_walk <seed> <steps> <out.tla> [--faulty-move-first | --faulty-keep-driver | --faulty-keep-refused]
 //
 // AI f has accounts a1, a2 and a3 (claude, each with its own login) and two sessions, s1 on a1 and s2 on a2; a2 is
 // signed in at the start (the probe), a1 and a3 are not.
@@ -19,7 +19,11 @@
 // account's sign-in running or not, the switches waiting on each account, each session's driver):
 //   claim   the person runs /login of another of the AI's accounts in a session (a window's SignInClaim naming both)
 //   ok      that account's sign-in prints its login, which is stored, and its process exits
-//   fail    that account's sign-in exits with no login (declined, failed or expired)
+//   fail    that account's sign-in exits with no login
+//   decline its holder cancels and the stopped process exits
+//   learn   the browser confirms a new email and the hub records it
+//   refuse  the browser reports another account's email while learning this one
+//   as      the helper already filed a login under its actual account
 //   start   a prompt starts the session's driver on its account's login
 //   retire  the session's driver, on an account the session left, is ended
 //   logout  /logout of the session's account (a window's SignOut)
@@ -27,6 +31,7 @@
 // The faults, for the tests that show the check can fail:
 //   --faulty-move-first   the account picker before the fix: the session is set to the account first (SetAccount), and
 //                         its sign-in claimed after
+//   --faulty-keep-refused the sign-out hook leaves the refused login on disk
 //   --faulty-keep-driver  a sign-out hook that deletes the login and leaves the driver that read it running
 
 #include <algorithm>
@@ -58,7 +63,7 @@ const std::vector<std::string> kAccts{"a1", "a2", "a3"};
 const std::vector<std::string> kSessions{"s1", "s2"};
 const char* const kNone = "none";
 
-enum class Fault { None, MoveFirst, KeepDriver };
+enum class Fault { None, MoveFirst, KeepDriver, KeepRefused };
 
 [[noreturn]] void fail(const std::string& why) {
     std::fprintf(stderr, "login_switch_walk: %s\n", why.c_str());
@@ -82,6 +87,8 @@ std::uint64_t rnd() {
 std::size_t pick(std::size_t n) { return static_cast<std::size_t>(rnd() % n); }
 
 std::string q(const std::string& s) { return "\"" + s + "\""; }
+
+std::string address(const std::string& a) { return a + "@example.test"; }
 
 struct Keeper : sync::SecretKeeper {
     std::set<std::string> files;    // the accounts whose login is stored
@@ -123,7 +130,9 @@ public:
         for (const std::string& a : kAccts) r.accounts.push_back(accounts::Account{a, "claude"});
         r.ais = {accounts::AI{"f", {"a1", "a2", "a3"}, "a1"}};
         // The login files the helper keeps (nexus-claude-auth): a2's at the start, and each one an "as" step files.
-        hub_->probeSignInWith([this](const accounts::Account& a) { return a.name == "a2" || filed_.contains(a.name); });
+        keeper_.files.insert("a2");
+        hub_->identityWith([this](const accounts::Account&) { return identity_; });
+        hub_->probeSignInWith([this](const accounts::Account& a) { return keeper_.files.contains(a.name); });
         if (!hub_->useAccounts(r, nullptr).empty()) fail("useAccounts");
         hub_->adoptDefaults();
         hub_->secretsWith(&keeper_, &events_, [] { return true; }, [this] { return now_; });
@@ -138,8 +147,8 @@ public:
                     if (d == account.name) fired_ = true;
                 }
             }
-            keeper_.files.erase(account.name);
-            filed_.erase(account.name);
+            if (fault_ == Fault::KeepRefused && !identity_.empty()) fired_ = true;
+            else keeper_.files.erase(account.name);
             return std::string();
         });
         sync::SignInHooks hooks;
@@ -196,6 +205,13 @@ public:
             }
             for (const std::string& a : kAccts) {
                 if (running(a)) {
+                    if (email(a).empty()) {
+                        ops.push_back({"learn", 0, a});
+                        for (const auto& c : kAccts) {
+                            if (!email(c).empty()) ops.push_back({"refuse", 0, a, c});
+                        }
+                    }
+                    ops.push_back({"decline", 0, a});
                     ops.push_back({"ok", 0, a});
                     ops.push_back({"fail", 0, a});
                     // The person signs in as another of the accounts than the one the sign-in was started for.
@@ -213,14 +229,15 @@ public:
     bool fired() const {
         if (fault_ != Fault::None) return fired_;
         return movedOnOk_ > 0 && movedAtOnce_ > 0 && stayedOnFail_ > 0 && logouts_ > 0 && retires_ > 0 &&
-               bothWaiting_ > 0 && movedOnAs_ > 0;
+               bothWaiting_ > 0 && movedOnAs_ > 0 && learned_ && refused_ && declined_ && printed_;
     }
 
     void write(const std::string& path, std::uint64_t seed) const {
         std::ofstream out(path);
         out << "---- MODULE LoginSwitchTraceData ----\n"
             << "\\* Written by tests/model/login_switch_walk.cpp, seed " << seed
-            << (fault_ == Fault::MoveFirst ? ", --faulty-move-first" : fault_ == Fault::KeepDriver ? ", --faulty-keep-driver" : "")
+            << (fault_ == Fault::MoveFirst ? ", --faulty-move-first" : fault_ == Fault::KeepDriver ? ", --faulty-keep-driver" :
+                fault_ == Fault::KeepRefused ? ", --faulty-keep-refused" : "")
             << ".\nEXTENDS Naturals, Sequences, TLC\nTraceAccounts == {\"a1\", \"a2\", \"a3\"}\n"
             << "TraceSessions == {\"s1\", \"s2\"}\nTraceOn == " << initOn_ << "\nTraceSignedIn == " << initSignedIn_
             << "\nTrace == <<\n";
@@ -235,6 +252,8 @@ private:
         if (s == nullptr) fail("a session left the store");
         return s->info.account;
     }
+
+    std::string email(const std::string& a) const { return hub_->accounts()->account(a)->email; }
 
     bool running(const std::string& a) const {
         const auto flow = hub_->signIns().flowOf(a);
@@ -273,12 +292,36 @@ private:
             const auto& w = hub_->switchesWaiting();
             const std::set<sync::SessionId> waiting = w.contains(a) ? w.at(a) : std::set<sync::SessionId>{};
             const std::uint64_t flow = hub_->signIns().flowOf(a)->first;
-            hub_->signInPrinted(a, sync::SecretValue(fakeLogin(static_cast<char>('p' + (a.back() - '1')))));
-            hub_->signInExited(a, flow, "it exited 0");
+            if (email(a).empty()) {
+                hub_->signInPrinted(a, sync::SecretValue(fakeLogin(static_cast<char>('p' + (a.back() - '1')))));
+                hub_->signInExited(a, flow, "it exited 0");
+                printed_ = true;
+            } else {
+                keeper_.files.insert(a);
+                hub_->signInEnrolled(a, "claude", flow);
+            }
             if (!keeper_.files.contains(a)) fail("a printed login was not stored for " + a);
             for (sync::SessionId s : waiting) {
                 if (store_.find(s)->info.account == a) ++movedOnOk_;
             }
+        } else if (op == "learn" || op == "refuse") {
+            // Unlike "as", this helper stored the login under the requested account. The hub must
+            // check the reported identity before moving any waiting session, removing a refused login.
+            identity_ = address(op == "learn" ? a : c);
+            keeper_.files.insert(a);
+            hub_->signInEnrolled(a, "claude", hub_->signIns().flowOf(a)->first);
+            identity_.clear();
+            if (op == "learn") learned_ = true;
+            else refused_ = true;
+        } else if (op == "decline") {
+            sync::Action cancel;
+            cancel.kind = sync::ActionKind::SignInCancel;
+            cancel.request = hub_->signIns().flowOf(a)->first;
+            cancel.text = "w1";
+            if (!apply(cancel, &why) || hub_->signIns().flowOf(a)->second != sync::SignInState::Cancelling)
+                fail("holder could not cancel " + a + ": " + why);
+            hub_->signInExited(a, cancel.request, "cancelled");
+            declined_ = true;
         } else if (op == "fail") {
             const auto& w = hub_->switchesWaiting();
             const bool waited = w.contains(a) && !w.at(a).empty();
@@ -290,7 +333,7 @@ private:
             const auto& w = hub_->switchesWaiting();
             const std::set<sync::SessionId> waiting = w.contains(a) ? w.at(a) : std::set<sync::SessionId>{};
             const std::uint64_t flow = hub_->signIns().flowOf(a)->first;
-            filed_.insert(c);
+            keeper_.files.insert(c);
             hub_->signInEnrolledAs(a, c, "claude", flow);
             if (!hub_->signedIn().contains(c)) fail("the login kept under " + c + " did not sign it in");
             if (running(a)) fail("the sign-in of " + a + " still runs after it ended as " + c);
@@ -348,9 +391,16 @@ private:
         }
         flow += ")";
         pending += ")";
+        std::set<std::string> learned;
+        for (const auto& acct : kAccts) {
+            if (email(acct).empty()) continue;
+            if (email(acct) != address(acct)) fail("wrong learned email for " + acct);
+            learned.insert(acct);
+        }
         std::ostringstream r;
         r << "[op |-> " << q(op) << ", s |-> " << q(kSessions[k]) << ", a |-> " << q(a.empty() ? kNone : a)
           << ", c |-> " << q(c.empty() ? kNone : c) << ", on |-> " << fnOf([this](std::size_t j) { return q(on(j)); })
+          << ", learned |-> " << setOf(learned) << ", files |-> " << setOf(keeper_.files)
           << ", signedIn |-> " << setOf(hub_->signedIn()) << ", flow |-> " << flow << ", pending |-> " << pending
           << ", driver |-> " << fnOf([this](std::size_t j) { return q(driver_.at(ids_[j])); }) << "]";
         trace_.push_back(r.str());
@@ -370,7 +420,8 @@ private:
     std::string initOn_, initSignedIn_;
     std::size_t movedOnOk_ = 0, movedAtOnce_ = 0, stayedOnFail_ = 0, logouts_ = 0, retires_ = 0, bothWaiting_ = 0;
     std::size_t movedOnAs_ = 0;         // sessions moved to the account a sign-in ended as
-    std::set<std::string> filed_;       // the accounts whose login an "as" step filed (the probe reads it)
+    std::string identity_;
+    bool learned_ = false, refused_ = false, declined_ = false, printed_ = false;
     bool fired_ = false;
     std::vector<std::string> trace_;
 };
@@ -379,16 +430,18 @@ private:
 
 int main(int argc, char** argv) {
     const bool faultArg = argc == 5 && (std::strcmp(argv[4], "--faulty-move-first") == 0 ||
-                                        std::strcmp(argv[4], "--faulty-keep-driver") == 0);
+                                        std::strcmp(argv[4], "--faulty-keep-driver") == 0 ||
+                                        std::strcmp(argv[4], "--faulty-keep-refused") == 0);
     if (argc < 4 || argc > 5 || (argc == 5 && !faultArg)) {
         std::fprintf(stderr,
-                     "usage: login_switch_walk <seed> <steps> <out.tla> [--faulty-move-first | --faulty-keep-driver]\n");
+                     "usage: login_switch_walk <seed> <steps> <out.tla> [--faulty-move-first | --faulty-keep-driver | --faulty-keep-refused]\n");
         return 2;
     }
     const std::uint64_t seed = std::strtoull(argv[1], nullptr, 10);
     const std::size_t steps = std::strtoull(argv[2], nullptr, 10);
     const Fault fault = argc < 5 ? Fault::None
-        : std::strcmp(argv[4], "--faulty-move-first") == 0 ? Fault::MoveFirst : Fault::KeepDriver;
+        : std::strcmp(argv[4], "--faulty-move-first") == 0 ? Fault::MoveFirst :
+          std::strcmp(argv[4], "--faulty-keep-driver") == 0 ? Fault::KeepDriver : Fault::KeepRefused;
     // A walk that never did what its check is about would pass for the wrong reason: try the seed's next attempts until
     // one does.
     for (std::uint64_t attempt = 0; attempt < 1000; ++attempt) {
