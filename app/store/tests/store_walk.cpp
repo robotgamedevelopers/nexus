@@ -86,6 +86,7 @@ private:
     class WalkAppend : public AppendFile {
     public:
         WalkAppend(WalkFs& wfs, std::unique_ptr<AppendFile> base) : wfs_(wfs), base_(std::move(base)) {}
+        Status size(std::uint64_t& bytes) const override { return base_->size(bytes); }
         Status append(ByteSpan data) override {
             Status s = base_->append(data);
             if (s.is_ok() && wfs_.crash_kind_ == 1) {

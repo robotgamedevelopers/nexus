@@ -22,7 +22,9 @@ namespace nexus::app::store {
 //             [u32 magic "SNA2"][u16 fmt_major][u16 min_reader_major]
 //             [u64 seq][u32 flags][u32 payload_bytes][u32 payload_crc][u32 header_crc]
 //             followed by `payload_bytes` payload bytes.
-//   snapshot.tmp, log.new   compaction temporaries cleaned on open.
+//   log.floor  24-byte committed byte floor: [u32 magic "JLF1"][u64 seq][u64 log_bytes][u32 crc].
+//              A snapshot at or past seq supersedes this floor. Older writers ignore this sidecar.
+//   snapshot.tmp, log.new, log.floor.tmp   temporaries cleaned on writable open.
 class Journal {
 public:
     static constexpr std::uint32_t kBatchHeaderBytes = 32;
@@ -60,6 +62,8 @@ public:
     Journal(Fs& fs, std::string dir, Fault fault = Fault::None);
 
     Status open(std::uint16_t reader_major, bool read_only, Recovery& out);
+    // Called after Store has validated and replayed all recovered records.
+    Status protect_recovered_log();
     Status commit_batch(std::uint64_t seq, std::uint16_t min_reader_major, std::uint32_t op_count,
                         ByteSpan payload);
     Status compact(std::uint64_t seq, std::uint16_t min_reader_major, ByteSpan payload);
@@ -75,6 +79,10 @@ private:
     std::string path(const char* name) const { return dir_ + "/" + name; }
     Status fail_unsynced(Status cause);
     Status check_writable() const;
+    Status check_log_size() const;
+    Status publish_floor(std::uint64_t seq, std::uint64_t bytes);
+    bool needs_floor_ = false;
+    bool has_floor_ = false;
 
     Fs& fs_;
     std::string dir_;

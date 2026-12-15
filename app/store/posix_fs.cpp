@@ -7,6 +7,9 @@
 #include <chrono>
 #include <cstring>
 #include <dirent.h>
+#ifdef __APPLE__
+#include <dispatch/dispatch.h>
+#endif
 #include <fcntl.h>
 #include <map>
 #include <sys/file.h>
@@ -197,13 +200,30 @@ using Roots = std::map<std::string, int>;
 
 class PosixAppendFile : public AppendFile {
 public:
-    PosixAppendFile(Fd fd, std::string path) : fd_(std::move(fd)), path_(std::move(path)) {}
+    PosixAppendFile(Fd fd, Fd parent, std::string path)
+        : fd_(std::move(fd)), parent_(std::move(parent)), path_(std::move(path)), name_(name_of(path_)) {}
+    Status size(std::uint64_t& bytes) const override {
+        struct stat held{};
+        if (::fstat(fd_.get(), &held) != 0) return os_error("fstat", path_);
+        struct stat named{};
+        if (::fstatat(parent_.get(), name_.c_str(), &named, AT_SYMLINK_NOFOLLOW) != 0) {
+            if (errno != ENOENT) return os_error("fstatat", path_);
+            return Status::refused("journal log " + path_ + " is missing; restore it and reopen");
+        }
+        if (held.st_dev != named.st_dev || held.st_ino != named.st_ino) {
+            return Status::refused("journal log " + path_ + " was replaced; restore it and reopen");
+        }
+        bytes = static_cast<std::uint64_t>(held.st_size);
+        return Status::ok();
+    }
     Status append(ByteSpan data) override { return write_all(fd_.get(), data, path_); }
     Status sync() override { return full_sync(fd_.get(), path_); }
 
 private:
     Fd fd_;
+    Fd parent_;
     std::string path_;
+    std::string name_;
 };
 
 class PosixLock : public FileLock {
@@ -349,16 +369,39 @@ public:
 
     Status write_new(const std::string& path, ByteSpan data) override {
         Fd opened;
-        Status s = open_pinned(path, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0600, opened);
-        if (!s.is_ok()) {
-            return s;
-        }
-        Status w = write_all(opened.get(), data, path);
-        if (!w.is_ok()) {
-            return w;
-        }
-        return full_sync(opened.get(), path);
+        const Status opened_file = open_new(path, opened);
+        if (!opened_file.is_ok()) return opened_file;
+        return write_and_sync(opened.get(), path, data);
     }
+
+#ifdef __APPLE__
+    Status sync_with_new_file(AppendFile& append, const std::string& path, ByteSpan data) override {
+        Fd staged;
+        const Status opened_file = open_new(path, staged);
+        if (!opened_file.is_ok()) return opened_file;
+
+        // Both pre-publication flushes are independent. The directory rename
+        // still waits for both to finish, and each keeps its full durability barrier.
+        struct Flushes {
+            AppendFile& append;
+            int staged;
+            const std::string& path;
+            ByteSpan data;
+            Status wal;
+            Status floor;
+        } flushes{append, staged.get(), path, data, Status::ok(), Status::ok()};
+        dispatch_apply_f(2, dispatch_get_global_queue(QOS_CLASS_DEFAULT, 0), &flushes, [](void* context, std::size_t index) {
+            auto& flush = *static_cast<Flushes*>(context);
+            if (index == 0) {
+                flush.wal = flush.append.sync();
+            } else {
+                flush.floor = write_and_sync(flush.staged, flush.path, flush.data);
+            }
+        });
+        if (!flushes.wal.is_ok()) return flushes.wal;
+        return flushes.floor;
+    }
+#endif
 
     Status rename(const std::string& from, const std::string& to) override {
         const std::string fd_dir = dir_of(from);
@@ -405,11 +448,15 @@ public:
     Status open_append(const std::string& path, std::unique_ptr<AppendFile>& out,
                        std::uint64_t* size_out) override {
         out.reset();
-        Fd opened;
-        Status s = open_pinned(path, O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW | O_CLOEXEC, 0600, opened);
-        if (!s.is_ok()) {
-            return s;
-        }
+        const std::string dir = dir_of(path);
+        Fd temp;
+        const int dirfd = dir_handle(dir, temp);
+        if (dirfd < 0) return os_error("open", dir);
+        Fd parent(::fcntl(dirfd, F_DUPFD_CLOEXEC, 0));
+        if (parent.get() < 0) return os_error("fcntl F_DUPFD_CLOEXEC", dir);
+        Fd opened(::openat(parent.get(), name_of(path).c_str(),
+                           O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW | O_CLOEXEC, 0600));
+        if (opened.get() < 0) return os_error("openat", path);
         struct stat st{};
         if (::fstat(opened.get(), &st) != 0) {
             return os_error("fstat", path);
@@ -420,7 +467,7 @@ public:
         if (size_out != nullptr) {
             *size_out = st.st_size > 0 ? static_cast<std::uint64_t>(st.st_size) : 0;
         }
-        out = std::make_unique<PosixAppendFile>(std::move(opened), path);
+        out = std::make_unique<PosixAppendFile>(std::move(opened), std::move(parent), path);
         return Status::ok();
     }
 
@@ -553,6 +600,16 @@ private:
         }
         owned_temp.reset(::open(dir.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC));
         return owned_temp.get();
+    }
+
+    Status open_new(const std::string& path, Fd& opened) const {
+        return open_pinned(path, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0600, opened);
+    }
+
+    static Status write_and_sync(int fd, const std::string& path, ByteSpan data) {
+        const Status written = write_all(fd, data, path);
+        if (!written.is_ok()) return written;
+        return full_sync(fd, path);
     }
 
     Status open_pinned(const std::string& path, int flags, mode_t mode, Fd& out) const {
