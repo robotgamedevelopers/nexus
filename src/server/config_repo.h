@@ -140,6 +140,15 @@ public:
     bool setRemote(const std::string& url, std::string* why);
     bool clearRemote(std::string* why);
 
+    // At the end of startup a Mac outside the login session must not launch git's login helpers.
+    // Leave the upgrade in local history. The next config commit will push it with its own change.
+    bool deferStartupPush(const std::string& macSession) {
+        if (!pushWanted_ || macSession == "login") return false;
+        pushWanted_ = false;
+        notes_.clear();
+        return true;
+    }
+
     // The push, for the server's loop. pushWanted(): a commit asked for one. pushStart(): checks the history and starts
     // `git push` as a child, without waiting; false, with why, when it cannot (nothing to watch then). While it runs,
     // pushFds() are its output pipes to poll and pushWaitMs() the time to its deadline; pushServe() reads what it
