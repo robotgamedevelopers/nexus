@@ -376,7 +376,7 @@ if(NEXUS_UNIFIED_ENGINE)
                 prompt_validation reconnect_churn outbox_crash_recovery tab_focus_return
                 crash_loop_recovery fault_isolation error_codes bus_fanout
                 midturn_stop bus_reply_thread queued_stop_clear headless_attach
-                non_admin_peer_bus headless_streaming_attach rapid_tab_cycle empty_reply_turn)
+                non_admin_peer_bus headless_streaming_attach rapid_tab_cycle empty_reply_turn mid_tool_reconnect)
             set(target app_engine_desktop_${scenario}_test)
             add_executable(${target} tests/engine_desktop_${scenario}_test.cpp)
             target_link_libraries(${target} PRIVATE nexus_app_engine)
