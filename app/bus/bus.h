@@ -62,8 +62,12 @@ public:
                   std::vector<std::string> outside_endpoints = {});
     Status add_outside_endpoint(std::string ai_name, std::string endpoint_name);
     Status remove_ai(std::string name);
+    // A keyed backend may include an application record in the same commit as allocation.
+    // The committer receives the CAS version, bus delta, and allocated session ID.
+    using SessionCommit = std::function<Status(std::uint64_t, const KeyedDelta&, std::uint64_t)>;
     Status open_session(std::string ai_name, std::uint64_t& session_id_out, std::string slug = {},
-                        std::string instance = "local", bool authoritative_acceptance = false);
+                        std::string instance = "local", bool authoritative_acceptance = false,
+                        const SessionCommit& commit = {});
     Status set_session_slug(std::uint64_t session_id, std::string slug);
     Status mark_session_replied(std::uint64_t session_id);
     // Archiving is one way: no BusEngine call sets archived back to false. A restore, if one is ever
@@ -123,8 +127,9 @@ public:
     void set_fault_for_test(BusFault fault);
 
 private:
-    Status mutate(const std::function<Status(BusState&)>& fn);
-    Status mutate_writable(const std::function<Status(BusState&)>& fn);
+    using KeyedCommit = std::function<Status(std::uint64_t, const KeyedDelta&)>;
+    Status mutate(const std::function<Status(BusState&)>& fn, const KeyedCommit& commit = {});
+    Status mutate_writable(const std::function<Status(BusState&)>& fn, const KeyedCommit& commit = {});
     BusState load_unlocked() const;
     Status load_checked_unlocked(BusState& out) const;
     void refresh_held_locked(BusState& st, std::uint64_t now_ms) const;

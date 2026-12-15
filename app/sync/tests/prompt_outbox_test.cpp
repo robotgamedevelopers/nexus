@@ -324,6 +324,73 @@ void test_link_drop_dedup_and_validation_and_v1_transcript() {
     CHECK(entries.size() == 3u && entries.back().text == "newest queued");
 }
 
+void test_session_name_is_durable_silent_and_scoped() {
+    store_ns::MemFs fs;
+    std::unique_ptr<store_ns::Store> st;
+    CHECK(store_ns::Store::open(fs, "session_names", store_ns::OpenOptions{}, st).is_ok());
+    if (!st) return;
+    SessionProjectionInput proj;
+    proj.session_id = 1;
+    proj.transcript_entries = {
+        {1u, 1u, SyncedTranscriptKind::Ai, true, false, "An AI reply"},
+        {2u, 1u, SyncedTranscriptKind::Person, true, false, "/old"},
+        {3u, 2u, SyncedTranscriptKind::Person, true, false, "  First prompt\nMore detail"}
+    };
+    CHECK(publish_session_projection(*st, proj).is_ok());
+
+    MemoryChannelPair pair;
+    ServerSync srv(*st, pair.server_side());
+    srv.set_command_handler(make_submit_prompt_command_handler(
+        [](const SyncCommand&, const SubmitPromptRequest& req, store_ns::Transaction&) {
+            return req.session_id == "2" ? Status::make(Code::Refused, "another session") : Status::ok();
+        }));
+    CHECK(srv.start().is_ok());
+    WindowOptions opts;
+    opts.client_id = "session-name-window";
+    WindowSync win(pair.window_side(), opts);
+    CHECK(win.send_hello().is_ok());
+    pump_pair(srv, win);
+    const auto send = [&](std::string sid, std::string text) {
+        CHECK(win.send_command(kCmdSessionSubmitPrompt, encode_submit_prompt_payload({sid, text})).is_ok());
+        pump_pair(srv, win);
+        auto results = win.take_command_results();
+        CHECK(results.size() == 1u);
+        return results.empty() ? CommandResult{} : results.front();
+    };
+    CHECK(read_replicated_session_name(win, 1) == "First prompt");
+    CHECK(send("1", "/name  My Title\nignored").payload.empty());
+    CHECK(read_replicated_session_name(win, 1) == "My Title");
+    CHECK(!send("2", "/name Wrong title").accepted);
+    CHECK(read_replicated_session_name(win, 2).empty());
+    CHECK(decode_session_name_answer(send("1", "\n/name\t").payload) == "My Title");
+    CHECK(send("1", "/name clear").payload.empty());
+    CHECK(send("1", "/name clear").accepted);
+    CHECK(read_replicated_session_name(win, 1) == "First prompt");
+    CHECK(decode_session_name_answer(send("1", "/name").payload) == "First prompt");
+    CHECK(decode_session_name_answer(send("3", "/name").payload) == "");
+    CHECK(st->list(kKindPromptOutbox).empty());
+    std::uint64_t open = 0;
+    std::vector<SyncedTranscriptEntry> entries;
+    CHECK(read_replicated_session_transcript(win, 1u, open, entries));
+    CHECK(entries.size() == 3u);
+
+    std::string unicode_title;
+    for (int i = 0; i < 49; ++i) unicode_title += "\u2605";
+    CHECK(send("1", "/name " + unicode_title).accepted);
+    const auto expected = unicode_title.substr(0, 48u * 3u) + "\u2026";
+    CHECK(read_replicated_session_name(win, 1) == expected);
+    CHECK(decode_session_name_answer(send("1", "/name").payload) == expected);
+    CHECK(!decode_session_name_answer(send("1", "/named is ordinary").payload));
+    srv.stop();
+
+    CHECK(st->close().is_ok());
+    st.reset();
+    CHECK(store_ns::Store::open(fs, "session_names", store_ns::OpenOptions{}, st).is_ok());
+    if (!st) return;
+    const auto record = st->get(kKindSessionName, "1");
+    CHECK(record && std::string(record->value.begin(), record->value.end()) == expected);
+}
+
 }  // namespace
 
 int main() {
@@ -331,6 +398,7 @@ int main() {
     test_codecs_bounds_and_full_consumption();
     test_crash_before_and_after_external_call();
     test_link_drop_dedup_and_validation_and_v1_transcript();
+    test_session_name_is_durable_silent_and_scoped();
     if (g_failed != 0) {
         std::fprintf(stderr, "app_sync_prompt_outbox_test: %d/%d FAILED\n", g_failed, g_checks);
         return 1;

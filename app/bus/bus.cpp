@@ -271,7 +271,7 @@ Status BusEngine::migrate_legacy() {
     return Status::Refused("cas_exhausted", "legacy migration conflicted across retries", "retry operation");
 }
 
-Status BusEngine::mutate(const std::function<Status(BusState&)>& fn) {
+Status BusEngine::mutate(const std::function<Status(BusState&)>& fn, const KeyedCommit& commit) {
     if (store_.supports_keyed()) {
         for (int attempt = 0; attempt < kMaxCasRetries; ++attempt) {
             KeyedSnapshot snap;
@@ -284,12 +284,15 @@ Status BusEngine::mutate(const std::function<Status(BusState&)>& fn) {
             if (migrating && fault_ == BusFault::MigrateDrop && !st.messages.empty()) {
                 delta.msg_puts.erase(st.messages.back().id);
             }
-            const Status cs = store_.commit_keyed(snap.meta_version, delta);
+            const Status cs = commit ? commit(snap.meta_version, delta) :
+                                       store_.commit_keyed(snap.meta_version, delta);
             if (cs.ok) return Status::Ok();
             if (cs.code != "cas_conflict") return cs;
         }
         return Status::Refused("cas_exhausted", "store commit conflicted across retries", "retry operation");
     }
+    if (commit) return Status::Refused("no_keyed_store", "session commit needs a keyed backend",
+                                       "use a keyed backend");
     for (int attempt = 0; attempt < kMaxCasRetries; ++attempt) {
         StoredState raw;
         if (const Status ls = store_.load(raw); !ls.ok) return ls;
@@ -308,11 +311,11 @@ Status BusEngine::mutate(const std::function<Status(BusState&)>& fn) {
     return Status::Refused("cas_exhausted", "store commit conflicted across retries", "retry operation");
 }
 
-Status BusEngine::mutate_writable(const std::function<Status(BusState&)>& fn) {
+Status BusEngine::mutate_writable(const std::function<Status(BusState&)>& fn, const KeyedCommit& commit) {
     return mutate([&](BusState& st) {
         if (st.read_only) return Status::Refused("read_only", "read-only store refuses writes", "open writable store");
         return fn(st);
-    });
+    }, commit);
 }
 
 void BusEngine::notify_sent_and_bridge_withdraw(BusState& st, std::string_view reserved_lower) {
@@ -461,11 +464,19 @@ Status BusEngine::remove_ai(std::string name) {
 }
 
 Status BusEngine::open_session(std::string ai_name, std::uint64_t& session_id_out, std::string slug,
-                               std::string instance, bool authoritative_acceptance) {
+                               std::string instance, bool authoritative_acceptance,
+                               const SessionCommit& commit) {
     session_id_out = 0;
+    std::uint64_t allocated = 0;
+    KeyedCommit keyed_commit;
+    if (commit) {
+        keyed_commit = [&](std::uint64_t version, const KeyedDelta& delta) {
+            return commit(version, delta, allocated);
+        };
+    }
     const std::uint64_t now_ms = clock_.now_ms();
     std::lock_guard<std::mutex> lock(mu_);
-    return mutate_writable([&](BusState& st) {
+    const auto status = mutate_writable([&](BusState& st) {
         if (st.server_guid.empty()) {
             return Status::Refused("no_home", "home server GUID is not initialized", "call init_home first");
         }
@@ -497,9 +508,11 @@ Status BusEngine::open_session(std::string ai_name, std::uint64_t& session_id_ou
 
         claim_homeless_held(st, ai->name, cont, now_ms);
         release_held_if_ready_locked(st, now_ms);
-        session_id_out = sess.id;
+        allocated = sess.id;
         return Status::Ok();
-    });
+    }, keyed_commit);
+    if (status.ok) session_id_out = allocated;
+    return status;
 }
 
 Status BusEngine::set_session_slug(std::uint64_t session_id, std::string slug) {

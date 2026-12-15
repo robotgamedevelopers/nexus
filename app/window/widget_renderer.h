@@ -247,6 +247,7 @@ struct DrawCmd {
     float y2 = 0.0f;
     std::string_view text;
     TextAlign text_align = TextAlign::Start;
+    bool clip_text_to_rect = false;
 };
 
 enum class HitRole : std::uint8_t {
@@ -298,6 +299,7 @@ enum class KeyCode : std::uint16_t {
     Right,
     Up,
     Down,
+    CharN,
     CharK,
     CharT,
     CharW,
@@ -316,6 +318,7 @@ struct KeyEvent {
     bool ctrl = false;
     bool alt = false;
     bool mac_mode = true;
+    bool repeated = false;
 };
 
 enum class UiActionKind : std::uint8_t {
@@ -332,6 +335,32 @@ enum class UiActionKind : std::uint8_t {
     ShortcutToggleHideMode,
     PromptUnlock,
     BlockedWhileLocked,
+    ShortcutNewSession,
+};
+
+struct QuestionOverlay {
+    std::string_view title;
+    Rect card;
+};
+
+struct NativeTabStrip {
+    const StripLayout& layout;
+    const TabStrip& tabs;
+    const TabStyleConfig& style;
+};
+
+struct SessionMenuRow {
+    std::uint64_t session_id = 0;
+    Rect rect;
+    std::string label;
+    sync::CursorLook cursor = sync::CursorLook::Grey;
+    bool selected = false;
+    bool highlighted = false;
+};
+
+struct SessionMenuOverlay {
+    Rect bounds;
+    std::vector<SessionMenuRow> rows;
 };
 
 struct UiAction {
@@ -357,6 +386,9 @@ public:
                                const ClientLock& lock,
                                const ResponsiveMetrics& metrics,
                                std::uint64_t anim_step = 0,
+                               const QuestionOverlay* question = nullptr,
+                               const SessionMenuOverlay* session_menu = nullptr,
+                               const NativeTabStrip* tab_strip = nullptr,
                                std::string_view session_status = {},
                                bool session_status_error = false);
 

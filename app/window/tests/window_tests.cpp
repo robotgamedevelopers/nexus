@@ -1,7 +1,9 @@
+#include "composer_key_event.h"
 #include "prompt_lines.h"
 #include "window.h"
 
 #include "fs.h"
+#include "prompt_outbox.h"
 #include "session_cursor.h"
 #include "store.h"
 #include "sync.h"
@@ -56,6 +58,133 @@ std::vector<std::uint8_t> make_valid_png(std::uint32_t w, std::uint32_t h, std::
     b[22] = static_cast<std::uint8_t>((h >> 8) & 0xFF);
     b[23] = static_cast<std::uint8_t>(h & 0xFF);
     return b;
+}
+
+void test_session_menu_renders_and_selects_visible_rows() {
+    store_ns::MemFs fs;
+    std::unique_ptr<store_ns::Store> store;
+    CHECK(store_ns::Store::open(fs, "menu", store_ns::OpenOptions{}, store).is_ok());
+    auto project = [&](std::uint64_t id, sync_ns::Activity activity, std::string name, bool credits_out = false) {
+        auto tx = store->begin();
+        const auto key = std::to_string(id);
+        sync_ns::SessionCursorRecord record{id, "Emma", activity, 1, credits_out};
+        CHECK(tx->put("session_cursor", key, sync_ns::encode_session_cursor_record(record)).is_ok());
+        if (!name.empty()) {
+            CHECK(tx->put(sync_ns::kKindSessionName, key, store_ns::Bytes(name.begin(), name.end())).is_ok());
+        }
+        CHECK(tx->commit().is_ok());
+    };
+    project(13, sync_ns::Activity::Working, "Working row");
+    project(12, sync_ns::Activity::Down, "Broken row");
+    project(11, sync_ns::Activity::Idle, "");
+    project(10, sync_ns::Activity::Idle, "Out of credits", true);
+
+    sync_ns::MemoryChannelPair ch;
+    sync_ns::ServerSync server(*store, ch.server_side());
+    CHECK(server.start().is_ok());
+    sync_ns::WindowOptions opts;
+    opts.client_id = "menu-window";
+    sync_ns::WindowSync replica(ch.window_side(), opts);
+    CHECK(replica.send_hello().is_ok());
+    pump(server, replica);
+
+    ChromeConfig chrome;
+    WindowShell shell(chrome, PlatformAuthKind::AppleLocalAuthentication, 600.0, false);
+    shell.set_viewport(FormFactor::Desktop, 540.0f, 340.0f);
+    TabState dashboard;
+    dashboard.tab_id = 1;
+    dashboard.group = TabGroup::Dashboard;
+    dashboard.title = "Dashboard";
+    CHECK(shell.open_tab(dashboard).is_ok());
+    TabState ai;
+    ai.tab_id = 2;
+    ai.title = "Emma";
+    ai.session_id = 11;
+    CHECK(shell.open_tab(ai).is_ok());
+    CHECK(shell.set_tab_sessions(2, {13, 12, 11, 10}).is_ok());
+    CHECK(shell.select_tab(1, 0).is_ok());
+
+    WidgetTree tree;
+    WidgetNode root;
+    root.kind = WidgetKind::Column;
+    const auto root_id = tree.add_node(std::move(root));
+    WidgetNode prompt;
+    prompt.kind = WidgetKind::Composer;
+    prompt.focusable = true;
+    const auto prompt_id = tree.add_node(std::move(prompt), root_id);
+    shell.set_panel_tree(1, std::move(tree));
+    shell.renderer().set_prompt_widget_id(prompt_id);
+    auto& draft = shell.draft_for_session(13);
+    draft.text = "Draft belongs to 13";
+    draft.caret = draft.text.size();
+
+    auto render = [&] { return shell.render_active_frame(1, &replica, "Untitled", true); };
+    auto command_by_text = [](const RenderedFrame& frame, std::string_view text) -> const DrawCmd* {
+        for (std::size_t i = 0; i < frame.cmd_count; ++i) {
+            if (frame.cmds[i].text == text) return &frame.cmds[i];
+        }
+        return nullptr;
+    };
+    auto has_color_in_row = [](const RenderedFrame& frame, Rect row, std::uint32_t rgba) {
+        for (std::size_t i = 0; i < frame.cmd_count; ++i) {
+            const auto& cmd = frame.cmds[i];
+            if (cmd.kind == DrawCmdKind::RoundedRect && cmd.rgba == rgba && cmd.rect.y >= row.y &&
+                cmd.rect.y + cmd.rect.h <= row.y + row.h) return true;
+        }
+        return false;
+    };
+
+    const auto strip = shell.tab_strip().compute_layout(chrome, 540.0f, {}, FormFactor::Desktop);
+    const auto tab = strip.tabs[1];
+    const auto initial = render();
+    CHECK(command_by_text(initial, "Emma"));
+    CHECK(!command_by_text(initial, "Working row"));
+    CHECK(shell.click(tab.x + 5, tab.y + 5, 1).action_id == "tab.select");
+    CHECK(shell.click(tab.x + 5, tab.y + 5, 2, false, true).action_id == "session.open");
+    CHECK(shell.pending_session(2) == 0);
+    const auto menu = render();
+    const auto* work = command_by_text(menu, "Working row");
+    const auto* broke = command_by_text(menu, "Broken row");
+    const auto* idle = command_by_text(menu, "Untitled");
+    const auto* credits = command_by_text(menu, "Out of credits");
+    const auto* mark = command_by_text(menu, "✓");
+    CHECK(work && broke && idle && credits && mark);
+    CHECK(work->rect.y == tab.y + tab.h + 4.0f);
+    CHECK(work->rect.y < broke->rect.y && broke->rect.y < idle->rect.y && idle->rect.y < credits->rect.y);
+    CHECK(mark->rect.y == idle->rect.y);
+    CHECK(has_color_in_row(menu, work->rect, 0x86C5FFFFu));
+    CHECK(has_color_in_row(menu, broke->rect, 0xEA3D38FFu));
+    CHECK(has_color_in_row(menu, idle->rect, 0x777777FFu));
+    CHECK(has_color_in_row(menu, credits->rect, 0xEA3D38FFu));
+    const auto work_point = work->rect;
+    const auto broken_point = broke->rect;
+    shell.move_session_menu_pointer(broken_point.x + 2, broken_point.y + 3);
+    CHECK(shell.pending_session(2) == 12);
+    CHECK(shell.tab_strip().active_tab()->session_id == 11);
+    CHECK(has_color_in_row(render(), broken_point, 0x86C5FF80u));
+
+    (void)shell.click(work_point.x + 2, work_point.y + 3, 3, false, true);
+    shell.release_session_menu_pointer(broken_point.x + 2, broken_point.y + 3, 4);
+    CHECK(shell.tab_strip().active_tab()->session_id == 11);
+    (void)shell.click(work_point.x + 2, work_point.y + 3, 5, false, true);
+    shell.release_session_menu_pointer(work_point.x + 2, work_point.y + 3, 6);
+    CHECK(shell.tab_strip().active_tab()->session_id == 13);
+    auto picked = render();
+    CHECK(!command_by_text(picked, "Working row"));
+    CHECK(command_by_text(picked, "Draft belongs to 13"));
+
+    CHECK(shell.step_session(2, 1).is_ok());
+    auto keyed = render();
+    CHECK(has_color_in_row(keyed, broken_point, 0x86C5FF80u));
+    CHECK(shell.click(530, 270, 8).action_id == "session.dismiss");
+    CHECK(shell.tab_strip().active_tab()->session_id == 13);
+    CHECK(shell.step_session(2, 1).is_ok());
+    CHECK(command_by_text(render(), "Broken row"));
+    (void)shell.click(broken_point.x + 2, broken_point.y + 3, 9, false, true);
+    CHECK(shell.set_tab_sessions(2, {13, 11, 10}).is_ok());
+    shell.release_session_menu_pointer(broken_point.x + 2, broken_point.y + 3, 10);
+    CHECK(shell.tab_strip().active_tab()->session_id == 13);
+    CHECK(!command_by_text(render(), "Broken row"));
 }
 
 void test_chrome_tabs_groups_drag_pips_undo_and_responsive() {
@@ -1004,6 +1133,92 @@ void test_r243_streaming_command_ordering() {
     }
     CHECK(idx_pre < blocks.size() && idx_model < blocks.size() && idx_usage < blocks.size() && idx_post < blocks.size());
     CHECK(idx_pre < idx_model && idx_model < idx_usage && idx_usage < idx_post);
+}
+
+void test_client_session_selection_in_one_ai_tab() {
+    WindowShell shell(ChromeConfig{}, PlatformAuthKind::AppleLocalAuthentication, 600.0, false);
+    shell.set_viewport(FormFactor::Desktop, 1000.0f, 780.0f);
+    TabState ai;
+    ai.tab_id = 1;
+    ai.session_id = 11;
+    ai.title = "Emma";
+    CHECK(shell.open_tab(ai).is_ok());
+    TabState second_ai = ai;
+    second_ai.tab_id = 2;
+    second_ai.session_id = 21;
+    second_ai.title = "Rowan";
+    CHECK(shell.open_tab(second_ai).is_ok());
+    CHECK(shell.set_tab_sessions(1, {11, 12, 13}).is_ok());
+    CHECK(shell.set_tab_sessions(2, {21, 22}).is_ok());
+
+    shell.draft_for_session(11).text = "draft belonging to session 11";
+    WidgetTree tree;
+    WidgetNode composer;
+    composer.kind = WidgetKind::Composer;
+    composer.focusable = true;
+    (void)tree.add_node(std::move(composer));
+    shell.set_panel_tree(0, std::move(tree));
+    const auto depicts_first_draft = [](const RenderedFrame& frame) {
+        return std::any_of(frame.cmds, frame.cmds + frame.cmd_count, [](const DrawCmd& cmd) {
+            return cmd.text == "draft belonging to session 11";
+        });
+    };
+    CHECK(depicts_first_draft(shell.render_active_frame(1)));
+
+    CHECK(shell.step_session(1, -1, 0.0, false).is_ok());
+    CHECK(shell.pending_session(1) == 11);
+    CHECK(shell.step_session(1, -1).is_ok());
+    CHECK(shell.pending_session(1) == 13);
+    CHECK(shell.tab_strip().active_tab()->session_id == 11);
+    CHECK(shell.step_session(1, 1).is_ok());
+    CHECK(shell.pending_session(1) == 11);
+    CHECK(shell.step_session(1, 1).is_ok());
+    CHECK(shell.pending_session(1) == 12);
+    shell.close_tab_menu();
+    CHECK(shell.pending_session(1) == 0);
+    CHECK(shell.tab_strip().active_tab()->session_id == 11);
+
+    CHECK(shell.step_session(1, 1).is_ok());
+    CHECK(!shell.step_session(2, -1).is_ok());
+    CHECK(!shell.select_session(1, 21, 0.0).is_ok());
+    CHECK(!shell.set_tab_sessions(1, {11, 11}).is_ok());
+    CHECK(shell.pending_session(1) == 12);
+    CHECK(shell.commit_session_selection(1, 0.0).is_ok());
+    CHECK(shell.tab_strip().active_tab_id() == 1);
+    CHECK(shell.tab_strip().active_tab()->session_id == 12);
+    CHECK(shell.tab_strip().active_tab()->title == "Emma");
+    CHECK(shell.active_tab_menu() == TabMenuKind::None);
+    CHECK(!depicts_first_draft(shell.render_active_frame(2)));
+    CHECK(shell.select_session(1, 11, 0.0).is_ok());
+    CHECK(depicts_first_draft(shell.render_active_frame(3)));
+
+    CHECK(shell.step_session(1, 1).is_ok());
+    CHECK(shell.set_tab_sessions(1, {13, 11}).is_ok());
+    CHECK(shell.active_tab_menu() == TabMenuKind::None);
+    CHECK(shell.tab_strip().active_tab()->session_id == 11);
+    CHECK(shell.step_session(1, 1).is_ok());
+    CHECK(shell.pending_session(1) == 13);
+    CHECK(shell.commit_session_selection(1, 0.0).is_ok());
+    CHECK(shell.set_tab_sessions(1, {11, 13}).is_ok());
+    CHECK(shell.tab_strip().active_tab()->session_id == 13);
+
+    WindowShell swapped(ChromeConfig{}, PlatformAuthKind::AppleLocalAuthentication, 600.0, false);
+    const auto saved = shell.save_handover();
+    CHECK(swapped.restore_handover(saved).is_ok());
+    CHECK(swapped.tab_strip().active_tab()->session_id == 13);
+    CHECK(swapped.set_tab_sessions(1, {11, 13}).is_ok());
+    CHECK(swapped.tab_strip().active_tab()->session_id == 13);
+    CHECK(swapped.set_tab_sessions(1, {14, 13, 12, 11}).is_ok());
+    CHECK(swapped.set_tab_sessions(1, {14, 12, 11}).is_ok());
+    CHECK(swapped.tab_strip().active_tab()->session_id == 12);
+    CHECK(swapped.set_tab_sessions(1, {11}).is_ok());
+    CHECK(swapped.tab_strip().active_tab()->session_id == 11);
+    CHECK(swapped.step_session(1, 1).is_ok());
+    CHECK(swapped.pending_session(1) == 11);
+    CHECK(swapped.commit_session_selection(1, 0.0).is_ok());
+    CHECK(swapped.set_tab_sessions(1, {}).is_ok());
+    CHECK(!swapped.step_session(1, 1).is_ok());
+    CHECK(swapped.tab_strip().active_tab()->session_id == 0);
 }
 
 void test_r244_antigravity_usage_reporting() {
@@ -2394,12 +2609,159 @@ void test_composer_grapheme_geometry() {
     CHECK(painted == u8"界");
 }
 
+
+void test_command_w_archives_sessions_without_closing_the_ai_tab() {
+    WindowShell shell({}, PlatformAuthKind::AppleLocalAuthentication, 600.0, false);
+    TabState tab;
+    tab.tab_id = 41;
+    tab.session_id = 101;
+    tab.title = "Emma";
+    CHECK(shell.open_tab(tab).is_ok());
+
+    KeyEvent close{KeyCode::CharW};
+    close.super_or_cmd = true;
+    const auto press = [&](const KeyEvent& event) { return shell.key_press(event, 1.0); };
+    CHECK(press(close).kind == UiActionKind::None);
+    CHECK(shell.tab_strip().active_tab_id() == 41);
+
+    bool eligible = true;
+    bool allow_dispatch = true;
+    unsigned sends = 0;
+    std::uint64_t sent_session = 0;
+    shell.set_session_archive_handlers(
+        [&](std::uint64_t tab_id, std::uint64_t requested) -> std::optional<SessionArchiveTarget> {
+            CHECK(tab_id == 41);
+            if (!eligible) return std::nullopt;
+            return SessionArchiveTarget{requested == 0 ? 102 : requested, "Fix CI", false};
+        },
+        [&](std::uint64_t tab_id, std::uint64_t session_id) {
+            CHECK(tab_id == 41);
+            ++sends;
+            sent_session = session_id;
+            return allow_dispatch;
+        });
+
+    close.repeated = true;
+    CHECK(press(close).kind == UiActionKind::None);
+    CHECK(sends == 0);
+    close.repeated = false;
+    CHECK(press(close).action_id == "archive_session");
+    CHECK(sends == 1 && sent_session == 102);
+    CHECK(shell.tab_strip().active_tab_id() == 41);
+
+    shell.draft_for_session(102).text = "unfinished";
+    CHECK(shell.open_tab_menu(41, TabMenuKind::SessionMenu).is_ok());
+    CHECK(press(close).action_id == "ask_archive_session");
+    CHECK(shell.active_tab_menu() == TabMenuKind::None);
+    CHECK(shell.archive_question_open() && shell.is_prompt_suppressed());
+    const auto frame = shell.render_active_frame();
+    CHECK(frame.cmd_count >= 3);
+    CHECK(frame.cmds[frame.cmd_count - 1].kind == DrawCmdKind::TextRun);
+    CHECK(frame.cmds[frame.cmd_count - 1].text == "Archive Fix CI?");
+    const Rect card = frame.cmds[frame.cmd_count - 1].rect;
+    CHECK(shell.click(card.x + 1, card.y + 1, 1.0).kind == UiActionKind::None);
+
+    KeyEvent enter{KeyCode::Enter};
+    enter.repeated = true;
+    CHECK(press(enter).kind == UiActionKind::None);
+    enter.repeated = false;
+    enter.super_or_cmd = true;
+    CHECK(press(enter).kind == UiActionKind::None);
+    CHECK(shell.archive_question_open() && sends == 1);
+    CHECK(press(KeyEvent{KeyCode::Escape}).kind == UiActionKind::DismissModal);
+    CHECK(!shell.archive_question_open() && !shell.is_prompt_suppressed());
+
+    CHECK(press(close).action_id == "ask_archive_session");
+    CHECK(shell.click(0, 0, 1.0).kind == UiActionKind::DismissModal);
+    CHECK(sends == 1);
+    CHECK(press(close).action_id == "ask_archive_session");
+    eligible = false;
+    enter.super_or_cmd = false;
+    CHECK(press(enter).kind == UiActionKind::None);
+    CHECK(!shell.archive_question_open() && sends == 1);
+
+    eligible = true;
+    CHECK(press(close).action_id == "ask_archive_session");
+    CHECK(press(enter).action_id == "archive_session");
+    CHECK(sends == 2 && sent_session == 102);
+    CHECK(shell.draft_for_session(102).text == "unfinished");
+    CHECK(shell.tab_strip().active_tab_id() == 41);
+
+    allow_dispatch = false;
+    CHECK(press(close).action_id == "ask_archive_session");
+    CHECK(press(enter).kind == UiActionKind::None);
+    CHECK(sends == 3 && shell.tab_strip().active_tab_id() == 41);
+    CHECK(shell.draft_for_session(102).text == "unfinished");
+    CHECK(!shell.archive_question_open());
+
+    TabState terminal;
+    terminal.tab_id = 42;
+    terminal.group = TabGroup::Terminal;
+    CHECK(shell.open_tab(terminal).is_ok());
+    CHECK(shell.select_tab(41, 1.0).is_ok());
+    CHECK(press(close).action_id == "ask_archive_session");
+    CHECK(shell.select_tab(42, 1.0).is_ok());
+    CHECK(!shell.archive_question_open());
+    CHECK(press(close).kind == UiActionKind::ShortcutCloseTab);
+    CHECK(shell.tab_strip().find_tab(42) == nullptr);
+
+    WindowShell lockable({}, PlatformAuthKind::AppleLocalAuthentication, 10.0, true);
+    CHECK(lockable.open_tab(tab).is_ok());
+    const auto attempt = lockable.client_lock().prompt();
+    CHECK(lockable.client_lock().answer(attempt, LockAnswer::Granted, 1.0));
+    lockable.set_session_archive_handlers(
+        [](std::uint64_t, std::uint64_t) { return SessionArchiveTarget{101, "Lock test", true}; },
+        [&](std::uint64_t, std::uint64_t) { ++sends; return true; });
+    CHECK(lockable.key_press(close, 2.0).action_id == "ask_archive_session");
+    CHECK(lockable.key_press(enter, 12.0).kind == UiActionKind::BlockedWhileLocked);
+    CHECK(sends == 3 && !lockable.archive_question_open());
+}
+
+void test_new_session_shortcut() {
+    WindowShell shell({}, PlatformAuthKind::AppleLocalAuthentication, 60.0, false);
+    CHECK(shell.open_ai_named_session(1, 101, "Emma", "test").is_ok());
+    CHECK(shell.select_tab(1, 0.0).is_ok());
+    CHECK(shell.open_tab_menu(1, TabMenuKind::SessionMenu).is_ok());
+
+    namespace ci = nexus::core::interface;
+    ci::Input input{};
+    input.kind = ci::InputKind::key_down;
+    input.key_sym = 'n';
+    input.modifiers = ci::mod::super;
+    input.repeated = true;
+    auto event = window_key_event(input);
+    // Exercise the desktop Command binding after translating the physical event.
+    event.mac_mode = true;
+    CHECK(event.key == KeyCode::CharN && event.repeated && event.super_or_cmd);
+    CHECK(shell.key_press(event, 1.0).kind == UiActionKind::None);
+    CHECK(shell.active_tab_menu() == TabMenuKind::SessionMenu);
+
+    event.repeated = false;
+    CHECK(shell.key_press(event, 2.0).kind == UiActionKind::ShortcutNewSession);
+    CHECK(shell.active_tab_menu() == TabMenuKind::None);
+    CHECK(shell.tab_strip().active_tab_id() == 1);
+
+    CHECK(shell.open_tab_menu(1, TabMenuKind::AccountMenu).is_ok());
+    CHECK(shell.key_press(event, 3.0).kind == UiActionKind::None);
+    CHECK(shell.active_tab_menu() == TabMenuKind::AccountMenu);
+
+    TabState terminal;
+    terminal.tab_id = 2;
+    terminal.group = TabGroup::Terminal;
+    CHECK(shell.open_tab(terminal).is_ok());
+    CHECK(shell.select_tab(2, 3.5).is_ok());
+    CHECK(shell.key_press(event, 4.0).kind == UiActionKind::None);
+}
+
 int main() {
     test_composer_grapheme_geometry();
     test_composer_visual_wrapping_preserves_draft_offsets();
     test_composer_pointer_selection();
     test_focused_prompt_history();
     test_slash_prompt_history_remains_per_session();
+    test_command_w_archives_sessions_without_closing_the_ai_tab();
+    test_new_session_shortcut();
+    test_session_menu_renders_and_selects_visible_rows();
     test_chrome_tabs_groups_drag_pips_undo_and_responsive();
     test_pending_dash_perimeter_snapping_all_64_steps();
     test_issue_1098_image_quote_rich_copy_and_math();
@@ -2425,6 +2787,7 @@ int main() {
     test_v1043_hide_mode_zero_shuffle_and_cross_mode_backfill();
     test_handover_preserves_inflight_terminal_csi_osc();
     test_v1044_passive_waits_out_of_credits_and_agents_table();
+    test_client_session_selection_in_one_ai_tab();
     std::printf("app_window_tests: %d checks passed, 0 failed\n", g_checks.load());
     return 0;
 }

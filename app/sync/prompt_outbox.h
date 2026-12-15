@@ -26,6 +26,7 @@ struct SyncedTranscriptEntry;
 
 inline constexpr const char* kKindPromptOutbox = "__sync_prompt_outbox";
 inline constexpr const char* kKindSessionPromptQueue = "session_prompt_queue";
+inline constexpr const char* kKindSessionName = "session_name";
 inline constexpr const char* kKindSessionStatus = "session_status";
 inline constexpr const char* kCmdSessionSubmitPrompt = "session.submit_prompt";
 
@@ -68,6 +69,11 @@ struct PromptValidationLimits {
 
 [[nodiscard]] store::Bytes encode_submit_prompt_ack(const SubmitPromptAck& ack);
 [[nodiscard]] bool decode_submit_prompt_ack(store::ByteSpan data, SubmitPromptAck& out);
+
+// A bare /name returns a distinct acknowledgement. An empty name selects the
+// same configured unnamed label as the session menu. Set and clear are silent.
+[[nodiscard]] std::optional<std::string> decode_session_name_answer(store::ByteSpan data);
+[[nodiscard]] std::string read_replicated_session_name(const WindowSync& win, std::uint64_t session_id);
 
 // Replicated per-session live/error status (separate kind "session_status" so v1 readers of
 // "session_transcript" remain 100% compatible). Key in A2 Store: session_id string (e.g. "1").

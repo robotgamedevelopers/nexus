@@ -702,6 +702,35 @@ void test_functional_session_cursor_restart_handover_and_sync() {
     CHECK(engine->eager_notes_loaded());
     CHECK(engine->register_session("stella", 1, true).is_ok());
     CHECK(engine->register_session("stella", 2, false).is_ok());
+    CHECK(engine->register_session("stella", 10, false).is_ok());
+    CHECK(engine->register_session("another-ai", 11, true).is_ok());
+
+    const auto stella_ids = [&] {
+        std::vector<std::uint64_t> ids;
+        for (const auto& row : sync_ns::read_replicated_live_sessions(*win, "stella")) {
+            CHECK(row.ai == "stella");
+            ids.push_back(row.session_id);
+        }
+        return ids;
+    };
+    const std::vector<std::uint64_t> creation_order{10, 2, 1};
+    pump(*srv, *win);
+    CHECK(stella_ids() == creation_order);
+    CHECK(sync_ns::read_replicated_live_sessions(*win, "missing").empty());
+    CHECK(store->transact([](store_ns::Transaction& tx) {
+        auto put = tx.put(sync_ns::kKindSessionCursor, "20", {1});
+        if (!put.is_ok()) return put;
+        return tx.put(sync_ns::kKindSessionCursor, "21",
+                      sync_ns::encode_session_cursor_record({22, "stella"}));
+    }).is_ok());
+    pump(*srv, *win);
+    CHECK(stella_ids() == creation_order);
+    CHECK(engine->close_session(2).is_ok());
+    pump(*srv, *win);
+    CHECK(stella_ids() == (std::vector<std::uint64_t>{10, 1}));
+    CHECK(engine->register_session("stella", 2, false).is_ok());
+    pump(*srv, *win);
+    CHECK(stella_ids() == creation_order);
 
     pump(*srv, *win);
     CHECK(sync_ns::cursor_look(sync_ns::replicated_cursor_of(*win, 1, sync_ns::LinkPhase::Connected, 0)) ==
@@ -712,6 +741,7 @@ void test_functional_session_cursor_restart_handover_and_sync() {
     pump(*srv, *win);
     CHECK(sync_ns::cursor_look(sync_ns::replicated_cursor_of(*win, 1, sync_ns::LinkPhase::Connected, 0)) ==
           sync_ns::CursorLook::Pulse);
+    CHECK(stella_ids() == creation_order);
     CHECK(engine->release_ownership("own-inky").is_ok());
     pump(*srv, *win);
     CHECK(sync_ns::cursor_look(sync_ns::replicated_cursor_of(*win, 1, sync_ns::LinkPhase::Connected, 0)) ==
@@ -773,6 +803,7 @@ void test_functional_session_cursor_restart_handover_and_sync() {
     CHECK(srv->start().is_ok());
     win->on_link_reconnected();
     pump(*srv, *win);
+    CHECK(stella_ids() == creation_order);
     CHECK(sync_ns::cursor_look(sync_ns::replicated_cursor_of(*win, 1, sync_ns::LinkPhase::Connected, 0)) ==
           sync_ns::CursorLook::Pulse);
 

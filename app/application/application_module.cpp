@@ -663,7 +663,8 @@ public:
             window::window_key_event(input).key == window::KeyCode::Escape) {
             shell_.end_prompt_history();
         }
-        const bool menu_open = shell_.active_tab_menu() != window::TabMenuKind::None;
+        const bool archive_open = shell_.archive_question_open();
+        const bool menu_open = archive_open || shell_.active_tab_menu() != window::TabMenuKind::None;
         const OverlayInputAction act = overlay_.route_input(input, menu_open);
         if (act != OverlayInputAction::DeliverToUi || input.kind == core::interface::InputKind::pointer_cancel ||
             (input.kind == core::interface::InputKind::focus && !input.focused)) {
@@ -674,7 +675,13 @@ public:
         case OverlayInputAction::PassToCoreRescue:
             return core::platform::Status{};
         case OverlayInputAction::DismissMenuOrModal:
-            shell_.close_tab_menu(0);
+            if (archive_open) {
+                auto ev = window::window_key_event(input);
+                ev.key = window::KeyCode::Escape;
+                (void)shell_.key_press(ev, static_cast<double>(++frame_seq_) * 0.016);
+            } else {
+                shell_.close_tab_menu(0);
+            }
             break;
         case OverlayInputAction::ToggledShow:
         case OverlayInputAction::HiddenByUser:
@@ -704,7 +711,7 @@ public:
                 if (!window::handle_prompt_clipboard_key(shell_, input, now_sec) && !input.composing) {
                     (void)shell_.key_press(window::window_key_event(input), now_sec);
                 }
-            } else if (input.kind == core::interface::InputKind::text) {
+            } else if (input.kind == core::interface::InputKind::text && !shell_.archive_question_open()) {
                 if (input.composing) shell_.update_composing_text(input.text, input.key_code, input.key_sym);
                 else (void)shell_.insert_committed_text(input.text, static_cast<double>(++frame_seq_) * 0.016);
             }

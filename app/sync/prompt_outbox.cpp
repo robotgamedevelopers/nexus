@@ -10,6 +10,87 @@ namespace {
 constexpr const char* kOutboxSeqKey = "__meta/seq";
 constexpr const char* kOutboxEntryPrefix = "p/";
 
+constexpr std::uint16_t kSessionNameAnswerFormat = 2;
+constexpr std::size_t kSessionNameChars = 48;
+constexpr std::size_t kMaxSessionNameBytes = kSessionNameChars * 4 + 3;
+constexpr std::string_view kNameSpaces = " \t\n\r\f\v";
+
+std::string_view trim_name_text(std::string_view text) {
+    const auto first = text.find_first_not_of(kNameSpaces);
+    if (first == std::string_view::npos) return {};
+    return text.substr(first, text.find_last_not_of(kNameSpaces) - first + 1);
+}
+
+std::string short_session_name(std::string_view text) {
+    text = trim_name_text(text);
+    text = trim_name_text(text.substr(0, text.find('\n')));
+    std::size_t end = 0;
+    for (std::size_t chars = 0; end < text.size() && chars < kSessionNameChars; ++chars) {
+        ++end;
+        while (end < text.size() && (static_cast<unsigned char>(text[end]) & 0xC0) == 0x80) ++end;
+    }
+    // Bound records even when malformed input contains a long run of continuation bytes.
+    if (end > kSessionNameChars * 4) return {};
+    std::string name(text.substr(0, end));
+    if (end < text.size()) name += "\u2026";
+    return name;
+}
+
+std::string effective_session_name(const std::optional<store::Record>& own,
+                                   const std::optional<store::Record>& transcript,
+                                   std::uint64_t session_id) {
+    if (own && !own->value.empty()) return std::string(own->value.begin(), own->value.end());
+    if (!transcript) return {};
+    std::uint64_t decoded_sid = 0;
+    std::uint64_t open_turn = 0;
+    std::vector<SyncedTranscriptEntry> entries;
+    if (!decode_synced_transcript(transcript->value, decoded_sid, open_turn, entries) ||
+        decoded_sid != session_id) return {};
+    for (const auto& entry : entries) {
+        if (entry.kind != SyncedTranscriptKind::Person) continue;
+        const auto text = trim_name_text(entry.text);
+        if (text.empty() || text.front() == '/') continue;
+        auto name = short_session_name(text);
+        if (!name.empty()) return name;
+    }
+    return {};
+}
+
+bool is_session_name_command(std::string_view prompt) {
+    prompt = trim_name_text(prompt);
+    return prompt.substr(0, prompt.find_first_of(kNameSpaces)) == "/name";
+}
+
+store::Status apply_session_name(const SubmitPromptRequest& req, store::Transaction& tx,
+                                 CommandResult& res) {
+    const auto text = trim_name_text(trim_name_text(req.prompt).substr(5));
+    const auto own = tx.get(kKindSessionName, req.session_id);
+    if (text.empty()) {
+        std::uint64_t sid = 0;
+        if (!parse_canonical_session_id(req.session_id, sid)) {
+            return store::Status::failed("invalid session id in /name");
+        }
+        store::Writer answer;
+        answer.u16(kSessionNameAnswerFormat);
+        answer.str(effective_session_name(own, tx.get(kKindSessionTranscript, req.session_id), sid));
+        res.payload = answer.take();
+    } else if (text == "clear") {
+        if (own) return tx.erase(kKindSessionName, req.session_id);
+    } else {
+        const auto short_name = short_session_name(text);
+        if (short_name.empty()) {
+            res.accepted = false;
+            res.code = static_cast<std::uint32_t>(Code::Refused);
+            constexpr std::string_view why = "Session name must be valid text.";
+            res.payload.assign(why.begin(), why.end());
+            return store::Status::ok();
+        }
+        store::Bytes name(short_name.begin(), short_name.end());
+        if (!own || own->value != name) return tx.put(kKindSessionName, req.session_id, std::move(name));
+    }
+    return store::Status::ok();
+}
+
 std::string hex16(std::uint64_t v) {
     char buf[17];
     std::snprintf(buf, sizeof(buf), "%016llx", static_cast<unsigned long long>(v));
@@ -77,6 +158,21 @@ std::string make_prompt_request_id(std::string_view client_id,
     out.push_back(':');
     out += seq_hex;
     return out;
+}
+
+std::optional<std::string> decode_session_name_answer(store::ByteSpan data) {
+    store::Reader reader(data);
+    if (reader.u16() != kSessionNameAnswerFormat) return std::nullopt;
+    auto name = reader.str();
+    if (!reader.ok() || !reader.done() || name.size() > kMaxSessionNameBytes) return std::nullopt;
+    return name;
+}
+
+std::string read_replicated_session_name(const WindowSync& win, std::uint64_t session_id) {
+    const auto key = std::to_string(session_id);
+    const auto own = win.get(kKindSessionName, key);
+    if (own && !own->value.empty()) return std::string(own->value.begin(), own->value.end());
+    return effective_session_name(own, win.get(kKindSessionTranscript, key), session_id);
 }
 
 store::Bytes encode_submit_prompt_payload(const SubmitPromptRequest& req) {
@@ -321,6 +417,8 @@ ServerSync::CommandHandler make_submit_prompt_command_handler(PromptSessionValid
             res.payload.assign(vst.message.begin(), vst.message.end());
             return store::Status::ok();
         }
+        if (is_session_name_command(req.prompt)) return apply_session_name(req, tx, res);
+
         std::string request_id;
         store::Status es = enqueue_prompt_in_tx(tx, cmd, req, request_id);
         if (!es.is_ok()) return es;

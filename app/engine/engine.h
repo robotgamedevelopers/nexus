@@ -35,6 +35,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <set>
 #include <string>
 #include <string_view>
@@ -121,6 +122,8 @@ public:
     [[nodiscard]] bool supports_keyed() const override { return true; }
     [[nodiscard]] bus::Status load_keyed(bus::KeyedSnapshot& out) override;
     [[nodiscard]] bus::Status commit_keyed(std::uint64_t expected_meta_version, const bus::KeyedDelta& delta) override;
+    [[nodiscard]] bus::Status commit_keyed(std::uint64_t expected_meta_version, const bus::KeyedDelta& delta,
+                                          const std::function<store::Status(store::Transaction&)>& stage);
 
 private:
     store::Store& store_;
@@ -232,6 +235,12 @@ private:
     store::Status record_prompt_result(const sync::PromptOutboxRecord& row,
                                        const sync::PromptDispatchOutcome* result);
     store::Status dispatch_window_prompts(std::uint64_t now_ms);
+    store::Status queue_session_create(const sync::SyncCommand& cmd, store::Transaction& tx, sync::CommandResult& res);
+    store::Status provision_window_sessions();
+    store::Status publish_roster_sessions();
+    const drivers::SessionConfig* roster_session_template(const std::string& ai, const std::string& sid) const;
+    store::Status finish_session_create(const store::Record& request, std::uint64_t sid,
+                                       const std::string& ai, const std::string& failure);
     store::Status project_driver(const drivers::SessionSnapshot& snap, std::uint64_t sid);
     bool recover_prompts_ = true;
     std::map<std::uint64_t, sync::SessionActivityInputs> published_activity_;
@@ -332,6 +341,7 @@ public:
     void apply_draft_submission_results();
     [[nodiscard]] sync::Status submit_session_prompt(const std::string& sid, const std::string& prompt,
                                                      std::uint64_t* out_cmd_seq = nullptr);
+    [[nodiscard]] sync::Status create_session_for_ai(const std::string& ai, std::uint64_t* out_cmd_seq = nullptr);
     sync::WindowSync* window_sync() noexcept { return win_sync_.get(); }
 
     void route_input(const core::interface::Input& input);
@@ -352,6 +362,8 @@ public:
     [[nodiscard]] core::platform::Status restore_handover(const std::vector<std::uint8_t>& data);
 
 private:
+    bool handle_session_switch_key(const core::interface::Input& input, double now_sec);
+    void sync_roster_tabs();
     bool dispatch_view_capability(
         const std::string& cap,
         const std::string& args_json,
@@ -369,11 +381,14 @@ private:
     };
     std::map<std::uint64_t, DraftSubmission> draft_submissions_;
     std::unique_ptr<sync::WindowSync> win_sync_;
+    std::optional<std::pair<std::uint64_t, std::uint64_t>> roster_revision_;
+    std::size_t roster_visible_tab_count_ = 0;
     std::unique_ptr<starlark::CapabilityHost> starlark_caps_;
     std::unique_ptr<starlark::StarlarkHost> starlark_;
     mutable std::mutex starlark_state_mu_;
     std::string starlark_last_error_;
     std::unique_ptr<ui_kit::UiPanelRuntime> panel_rt_;
+    std::string unnamed_session_;
 };
 
 // Runs UnifiedServerEngine or UnifiedWindowEngine over a Core Layer 6 IPC socket/pipe handle.

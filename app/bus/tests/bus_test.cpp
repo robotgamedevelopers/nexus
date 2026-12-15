@@ -1735,6 +1735,32 @@ int main() {
     test_board_cas_and_concurrency(true);
     test_store_refusals_cas_and_corruption();
     test_a9_bus_hardening_scanner_cas_relay_confirm_corrupt_fifo_lease_and_sender();
+    {
+        MemoryStoreBackend store;
+        ManualClock clock;
+        BuiltinSecretScanner scanner;
+        NullWakeSink sink;
+        BusEngine bus(store, clock, scanner, sink);
+        check(bus.init_home("0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7a4").ok, "session allocation initializes home");
+        check(bus.add_ai("alpha").ok, "session allocation adds AI");
+        std::uint64_t sid = 42;
+        const auto refused = bus.open_session("alpha", sid, {}, "local", true,
+            [](std::uint64_t, const KeyedDelta&, std::uint64_t) {
+                return Status::Refused("receipt_failed", "synthetic receipt failure", "retry");
+            });
+        check(!refused.ok && sid == 0, "failed commit exposes no allocated ID");
+        check(bus.snapshot().sessions.empty(), "failed commit leaves no bus session");
+        store.inject_conflict_once();
+        unsigned attempts = 0;
+        const auto created = bus.open_session("alpha", sid, {}, "local", true,
+            [&](std::uint64_t version, const KeyedDelta& delta, std::uint64_t id) {
+                ++attempts;
+                check(id == 1 && sid == 0, "candidate ID is stable through CAS retry and hidden until commit");
+                return store.commit_keyed(version, delta);
+            });
+        check(created.ok && sid == 1 && attempts == 2, "CAS retry commits one allocated ID");
+        check(bus.snapshot().sessions.size() == 1, "CAS retry creates one bus session");
+    }
     test_archive_is_one_way();
     test_refused_stored_ai_names_are_reported();
     {

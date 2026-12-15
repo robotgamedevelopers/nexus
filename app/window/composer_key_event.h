@@ -11,6 +11,7 @@ inline KeyEvent window_key_event(const core::interface::Input& input) noexcept {
     using core::interface::mod::shift;
     using core::interface::mod::super;
     KeyEvent key{};
+    key.repeated = input.repeated;
 #if !defined(__APPLE__)
     key.mac_mode = false;
 #endif
@@ -30,6 +31,7 @@ inline KeyEvent window_key_event(const core::interface::Input& input) noexcept {
     case 'f': case 'F': key.key = KeyCode::CharF; break;
     case 'h': case 'H': key.key = KeyCode::CharH; break;
     case 'k': case 'K': key.key = KeyCode::CharK; break;
+    case 'n': case 'N': key.key = KeyCode::CharN; break;
     case 't': case 'T': key.key = KeyCode::CharT; break;
     case 'w': case 'W': key.key = KeyCode::CharW; break;
 #if defined(_WIN32)

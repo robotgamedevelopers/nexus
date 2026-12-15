@@ -10,6 +10,12 @@ target_compile_options(app_window_tests PRIVATE ${app_window_warnings})
 add_test(NAME app_window_tests COMMAND app_window_tests)
 set_tests_properties(app_window_tests PROPERTIES LABELS "unit;functional" TIMEOUT 60)
 
+add_executable(app_window_roster_test roster_test.cpp)
+target_link_libraries(app_window_roster_test PRIVATE nexus_app_window)
+target_compile_options(app_window_roster_test PRIVATE ${app_window_warnings})
+add_test(NAME app_window_roster_test COMMAND app_window_roster_test)
+set_tests_properties(app_window_roster_test PROPERTIES LABELS "unit" TIMEOUT 30)
+
 add_executable(app_window_bench_test window_bench_test.cpp)
 target_link_libraries(app_window_bench_test PRIVATE nexus_app_window)
 target_compile_options(app_window_bench_test PRIVATE ${app_window_warnings})

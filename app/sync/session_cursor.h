@@ -238,6 +238,8 @@ bool decode_session_meter_record(store::ByteSpan data, SessionMeter& out);
 
 // Replicated window-side lookup from WindowSync's A2 replica ("session_cursor" and "session_agents" kinds).
 std::optional<SessionCursorRecord> read_replicated_session_cursor(const WindowSync& win, std::uint64_t session_id);
+// Live sessions of one AI in descending creation ID, including reopened sessions in their original place.
+std::vector<SessionCursorRecord> read_replicated_live_sessions(const WindowSync& win, std::string_view ai);
 std::optional<SessionAgentsRecord> read_replicated_session_agents(const WindowSync& win, std::uint64_t session_id);
 std::optional<SessionMeter> read_replicated_session_meter(const WindowSync& win, std::uint64_t session_id);
 CursorState replicated_cursor_of(const WindowSync& win,

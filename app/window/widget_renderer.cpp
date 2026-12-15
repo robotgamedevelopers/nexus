@@ -543,6 +543,9 @@ RenderedFrame WidgetRenderer::render_frame(const WidgetTree& tree,
                                            const ClientLock& lock,
                                            const ResponsiveMetrics& metrics,
                                            std::uint64_t anim_step,
+                                           const QuestionOverlay* question,
+                                           const SessionMenuOverlay* session_menu,
+                                           const NativeTabStrip* tab_strip,
                                            std::string_view session_status,
                                            bool session_status_error) {
     arena_.reset();
@@ -552,7 +555,9 @@ RenderedFrame WidgetRenderer::render_frame(const WidgetTree& tree,
 
     const std::size_t n = tree.nodes().size();
     node_count_ = n;
-    cmd_cap_ = std::clamp<std::size_t>(n * 8u + 64u, 256u, kMaxDrawCmds);
+    const std::size_t menu_commands = session_menu ? 1 + 4 * session_menu->rows.size() : 0;
+    const std::size_t strip_commands = tab_strip ? 2 + 4 * tab_strip->layout.tabs.size() : 0;
+    cmd_cap_ = std::clamp<std::size_t>(n * 8u + 64u + menu_commands + strip_commands, 256u, kMaxDrawCmds);
     hit_cap_ = std::clamp<std::size_t>(n * 2u + 16u, 64u, kMaxHits);
     link_cap_ = std::clamp<std::size_t>(hit_cap_ * 4u, 256u, kMaxGridLinks);
     focus_cap_ = std::max<std::size_t>(64u, n);
@@ -599,7 +604,7 @@ RenderedFrame WidgetRenderer::render_frame(const WidgetTree& tree,
         return out;
     }
 
-    popup_active_in_frame_ = has_open_menu_or_popup(tree);
+    popup_active_in_frame_ = question != nullptr || has_open_menu_or_popup(tree);
 
     Rect content_bounds{
         metrics.content_left,
@@ -638,6 +643,87 @@ RenderedFrame WidgetRenderer::render_frame(const WidgetTree& tree,
         }
 
         paint_node(tree, 0, diagnostics, diagnostic_count, metrics, anim_step);
+    }
+
+    if (tab_strip && tab_strip->layout.visible) {
+        const auto& strip = tab_strip->layout;
+        const auto& style = tab_strip->style;
+        const float left = metrics.safe.left;
+        const float right = last_vp_w_ - metrics.safe.right;
+        const Rect bar{left, metrics.safe.top, std::max(0.0f, right - left), strip.header_height};
+        push_cmd(DrawCmd{DrawCmdKind::FillRect, bar, 0, 0, style.bg_color,
+                         0, kInvalidNode, 0, 0, 0, 0, {}});
+        const Rect divider{left, strip.divider_y, bar.w, strip.divider_height};
+        push_cmd(DrawCmd{DrawCmdKind::FillRect, divider, 0, 0, style.divider_color,
+                         0, kInvalidNode, 0, 0, 0, 0, {}});
+        for (std::size_t i = 0; i < strip.tabs.size(); ++i) {
+            const auto& tab = strip.tabs[i];
+            if (tab.x >= right) break;
+            const float width = std::min(tab.w, right - tab.x);
+            if (tab.selected) {
+                push_cmd(DrawCmd{DrawCmdKind::RoundedRect, {tab.x, tab.y, width, tab.h},
+                                 style.selected_radius, 0, style.selected_fill,
+                                 0, kInvalidNode, 0, 0, 0, 0, {}});
+            }
+            const float padding = style.padding_x * metrics.zoom_k;
+            const float text_width = width - 2 * padding;
+            const float pip_space = tab.working || tab.unread ? 10.0f : 0.0f;
+            if (text_width > pip_space) {
+                const Rect title{tab.x + padding, tab.y, text_width - pip_space, tab.h};
+                push_cmd(DrawCmd{DrawCmdKind::TextRun, title, 0, 0,
+                                 tab.selected ? style.selected_ink : style.ink,
+                                 0, kInvalidNode, 0, 0, 0, 0, tab_strip->tabs.tabs()[i].title, TextAlign::Start, true});
+            }
+            if (pip_space != 0.0f && text_width >= 2 * pip_space) {
+                const Rect pip{tab.x + width - padding - 6.0f, tab.y + (tab.h - 6.0f) * 0.5f, 6.0f, 6.0f};
+                push_cmd(DrawCmd{DrawCmdKind::RoundedRect, pip, 3, 0, style.accent_color,
+                                 0, kInvalidNode, 0, 0, 0, 0, {}});
+            }
+        }
+    }
+
+    if (session_menu && !session_menu->rows.empty()) {
+        constexpr std::uint32_t blue = 0x86C5FFFFu;
+        constexpr std::uint32_t grey = 0x777777FFu;
+        constexpr std::uint32_t red = 0xEA3D38FFu;
+        const WidgetStyle defaults;
+        push_cmd(DrawCmd{DrawCmdKind::RoundedRect, session_menu->bounds, 10.0f, 0.0f,
+                         0x2A2A2AFFu, 0, kInvalidNode, 0, 0, 0, 0, {}});
+        for (const auto& row : session_menu->rows) {
+            const Rect r = row.rect;
+            if (row.highlighted) {
+                push_cmd(DrawCmd{DrawCmdKind::RoundedRect, r, defaults.radius, 0.0f,
+                                 0x86C5FF80u, 0, kInvalidNode, 0, 0, 0, 0, {}});
+            }
+            const auto pip_color = row.cursor == sync::CursorLook::Pulse ? blue :
+                                   row.cursor == sync::CursorLook::Red ? red : grey;
+            if (r.w >= 52.0f && r.h >= 8.0f) {
+                const Rect pip{r.x + 14.0f, r.y + (r.h - 8.0f) * 0.5f, 8.0f, 8.0f};
+                const auto pip_kind = row.cursor == sync::CursorLook::Outline ?
+                                      DrawCmdKind::StrokeRect : DrawCmdKind::RoundedRect;
+                push_cmd(DrawCmd{pip_kind, pip, 4.0f, 1.0f, pip_color, 0, kInvalidNode, 0, 0, 0, 0, {}});
+            }
+            const Rect label{r.x + 30.0f, r.y, std::max(0.0f, r.w - 60.0f), r.h};
+            if (!row.label.empty() && label.w > 0.0f && r.h >= 16.0f) {
+                push_cmd(DrawCmd{DrawCmdKind::TextRun, label, 0, 0, defaults.text_rgba,
+                                 0, kInvalidNode, 0, 0, 0, 0, row.label, TextAlign::Start, true});
+            }
+            if (row.selected && r.w >= 32.0f && r.h >= 16.0f) {
+                const Rect mark{r.x + r.w - 27.0f, r.y, 24.0f, r.h};
+                push_cmd(DrawCmd{DrawCmdKind::TextRun, mark, 0, 0, blue,
+                                 0, kInvalidNode, 0, 0, 0, 0, "✓", TextAlign::Start, true});
+            }
+        }
+    }
+
+    if (question != nullptr) {
+        const WidgetStyle style;
+        push_cmd(DrawCmd{DrawCmdKind::FillRect, Rect{0, 0, last_vp_w_, last_vp_h_}, 0, 0,
+                         0x00000080u, 0, kInvalidNode, 0, 0, 0, 0, {}, TextAlign::Start});
+        push_cmd(DrawCmd{DrawCmdKind::RoundedRect, question->card, style.radius, style.border_width,
+                         style.fill_rgba, style.border_rgba, kInvalidNode, 0, 0, 0, 0, {}, TextAlign::Center});
+        push_cmd(DrawCmd{DrawCmdKind::TextRun, question->card, 0, 0,
+                         style.text_rgba, 0, kInvalidNode, 0, 0, 0, 0, question->title, TextAlign::Center});
     }
 
     out.locked = false;
@@ -714,6 +800,10 @@ UiAction WidgetRenderer::route_key(const KeyEvent& ev,
         return UiAction{UiActionKind::BlockedWhileLocked, kInvalidNode, {}, 0};
     }
     const bool cmd = ev.mac_mode ? ev.super_or_cmd : (ev.ctrl || ev.alt);
+    if (cmd && ev.key == KeyCode::CharN && !ev.shift && !ev.repeated &&
+        (!ev.mac_mode || (!ev.ctrl && !ev.alt))) {
+        return UiAction{UiActionKind::ShortcutNewSession, kInvalidNode, "new_session", 0};
+    }
     if (cmd && ev.key == KeyCode::CharK) return UiAction{UiActionKind::ShortcutQuickSwitcher, kInvalidNode, "quick_switcher", 0};
     if (cmd && ev.key == KeyCode::CharT && ev.shift) return UiAction{UiActionKind::ShortcutUndoCloseTab, kInvalidNode, "undo_close_tab", 0};
     if (cmd && ev.key == KeyCode::CharT && !ev.shift) return UiAction{UiActionKind::ShortcutNewTerminal, kInvalidNode, "new_terminal", 0};

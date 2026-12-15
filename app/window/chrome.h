@@ -182,6 +182,11 @@ public:
     [[nodiscard]] Status validate_config(const ChromeConfig& cfg) const;
     [[nodiscard]] Status add_tab(TabState tab);
     [[nodiscard]] Status add_background_tab(TabState tab);
+
+    // Apply a complete primary AI roster keyed by stable tab IDs.
+    // Existing tabs retain their selected sessions, order and undo-close state.
+    [[nodiscard]] Status reconcile_roster_tabs(const std::vector<TabState>& roster);
+    std::uint64_t roster_tab_id(std::string_view ai) const noexcept;
     [[nodiscard]] Status open_ai_named_session(std::uint64_t tab_id,
                                                std::uint64_t session_id,
                                                std::string name,
