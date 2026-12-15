@@ -1,0 +1,403 @@
+#include "desktop_test_harness.h"
+
+#include <cstddef>
+#include <cstdint>
+#include <iostream>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace {
+
+using namespace nexus::app;
+namespace ci = nexus::core::interface;
+namespace test = nexus::app::test;
+
+sync::ServerOptions make_server_options() {
+    sync::ServerOptions options;
+    options.expose_kind = [](std::string_view kind) {
+        return kind == "roster" || kind == sync::kKindSessionCursor ||
+               kind == sync::kKindSessionStatus || kind == sync::kKindSessionTranscript ||
+               kind == sync::kKindSessionPromptQueue || kind == sync::kKindSessionName;
+    };
+    return options;
+}
+
+std::size_t count_pending_outbox_rows(store::Store& st) {
+    auto tx = st.begin();
+    test::require(tx != nullptr, "begin transaction on store succeeded");
+    std::size_t count = 0;
+    for (const auto& rec : tx->list(sync::kKindPromptOutbox)) {
+        if (rec.key.rfind("__meta/", 0) != 0) ++count;
+    }
+    return count;
+}
+
+class WindowPeer {
+public:
+    explicit WindowPeer(const engine::EngineConfig& config) : window_(config) {}
+
+    template <class Channel>
+    void open(Channel& channel) {
+        test::require(window_.open(&channel).ok(), "open UnifiedWindowEngine peer");
+    }
+
+    bool ready() {
+        return window_.window_sync() && window_.window_sync()->ready();
+    }
+
+    void render_frame() {
+        test::require(window_.render_surface_rgba("game/sprint/dashboard.star",
+                                                  "build_sprint_dashboard", "", ++frame_, 640,
+                                                  360, rgba_, 1.0f, nullptr, true)
+                          .ok(),
+                      "render window peer RGBA frame");
+    }
+
+    void verify_render_clean() {
+        const auto frame = window_.shell().render_active_frame(++frame_, window_.window_sync());
+        test::require(!frame.arena_overflow, "render_active_frame must not overflow arena");
+        test::require(!frame.locked, "render_active_frame must not be locked");
+        test::require(!frame.content_blanked, "render_active_frame must not blank content");
+        test::require(frame.node_count > 0u, "render_active_frame produced layout nodes");
+        test::require(frame.cmd_count > 0u, "render_active_frame produced draw commands");
+    }
+
+    window::TabState tab(std::string_view title) const {
+        for (const auto& t : window_.shell().tab_strip().tabs()) {
+            if (t.group == window::TabGroup::Ai && t.title == title) return t;
+        }
+        throw std::runtime_error("configured AI tab did not appear: " + std::string(title));
+    }
+
+    template <class PumpFn>
+    void select(const window::TabState& t, PumpFn&& pump_all) {
+        test::require(window_.shell().select_tab(t.tab_id, 0).is_ok(),
+                      "select AI tab on window peer");
+        pump_all();
+        test::require(window_.shell().focused_composer_session() == t.session_id,
+                      "selected AI tab composer owns focus on window peer");
+    }
+
+    void type_and_enter(const window::TabState& t, std::string_view prompt) {
+        ci::Input text;
+        text.kind = ci::InputKind::text;
+        text.text = std::string(prompt);
+        window_.route_input(text);
+        test::require(window_.shell().draft_for_session(t.session_id).text == prompt,
+                      "typed text reached window peer draft");
+        ci::Input enter;
+        enter.kind = ci::InputKind::key_down;
+        enter.key_sym = 13u;
+        window_.route_input(enter);
+    }
+
+    const window::SessionTranscript* transcript(std::uint64_t sid) {
+        return &window_.shell().transcript_for_session(sid);
+    }
+
+    sync::CursorLook cursor_look(std::uint64_t sid) {
+        return window_.shell().cursor_for_session(sid).state().look;
+    }
+
+private:
+    engine::UnifiedWindowEngine window_;
+    std::uint64_t frame_ = 0;
+    std::vector<std::uint8_t> rgba_;
+};
+
+void require_four_entries(WindowPeer& peer, std::uint64_t sid,
+                          std::string_view p1, std::string_view a1,
+                          std::string_view p2, std::string_view a2,
+                          const char* context) {
+    const auto* view = peer.transcript(sid);
+    test::require(view != nullptr && view->streaming_text().empty(), context);
+    const auto& entries = view->committed_entries();
+    test::require(entries.size() == 4 &&
+                      entries[0].kind == window::TranscriptEntryKind::Person && entries[0].text == p1 &&
+                      entries[1].kind == window::TranscriptEntryKind::Ai && entries[1].closed && entries[1].text == a1 &&
+                      entries[2].kind == window::TranscriptEntryKind::Person && entries[2].text == p2 &&
+                      entries[3].kind == window::TranscriptEntryKind::Ai && entries[3].closed && entries[3].text == a2,
+                  context);
+}
+
+void test_two_windows_queued_stop_drain(const char* repo_root) {
+    test::Scratch state("nexus-two-win-qstop");
+    (void)test::write_roster_fixtures(
+        state.path,
+        R"({"version":2,"ais":[{"name":"alpha","accounts":["fixture"],"admin":true}]})");
+
+    constexpr char kTurn1Prompt[] = "Window A turn one before Window B queues and Window A stops.";
+    constexpr char kTurn1Partial[] = "Turn one partial before stop";
+
+    constexpr char kDiscardedPrompt[] = "Window B queued prompt discarded by Window A /stop.";
+
+    constexpr char kTurn2Prompt[] = "Window B clean follow-up turn two after stop cleared queue.";
+    constexpr char kTurn2Partial[] = "Follow-up turn two ";
+    constexpr char kTurn2Tail[] = "settled across both windows.";
+    constexpr char kTurn2Answer[] = "Follow-up turn two settled across both windows.";
+
+    unsigned turn1_sends = 0;
+    unsigned discarded_sends = 0;
+    unsigned stop_requests = 0;
+    unsigned turn2_sends = 0;
+
+    test::PerSessionMockHost host([&](const std::string& seat, std::string_view line) -> std::vector<std::string> {
+        if (seat != "alpha") return {};
+        if (line.find(kTurn1Prompt) != std::string_view::npos) {
+            ++turn1_sends;
+            return {
+                R"({"type":"stream_event","parent_tool_use_id":null,"event":{"type":"message_start","message":{"id":"twqs-t1"}}})",
+                test::make_text_delta(kTurn1Partial),
+            };
+        }
+        if (line.find(kDiscardedPrompt) != std::string_view::npos) {
+            ++discarded_sends;
+            return {};
+        }
+        if (line.find("control_request") != std::string_view::npos &&
+            line.find("interrupt") != std::string_view::npos) {
+            ++stop_requests;
+            return {
+                R"({"type":"stream_event","parent_tool_use_id":null,"event":{"type":"content_block_stop","index":0}})",
+                R"({"type":"stream_event","parent_tool_use_id":null,"event":{"type":"message_stop"}})",
+                std::string(R"({"type":"result","subtype":"success","is_error":false,"result":")") +
+                    kTurn1Partial + R"("})",
+            };
+        }
+        if (line.find(kTurn2Prompt) != std::string_view::npos) {
+            ++turn2_sends;
+            return {
+                R"({"type":"stream_event","parent_tool_use_id":null,"event":{"type":"message_start","message":{"id":"twqs-t2"}}})",
+                test::make_text_delta(kTurn2Partial),
+            };
+        }
+        return {};
+    });
+
+    bus::ManualClock clock;
+    engine::EngineConfig base_cfg;
+    base_cfg.state_dir = state.path.string();
+    base_cfg.roster_selection_path = (state.path / "selection-server.bin").string();
+    base_cfg.game_dir = repo_root;
+    base_cfg.day1_bridge_nova_clis = false;
+    base_cfg.server_guid = "0193a6f2-4c1e-7d3b-9a52-61f0c8e2b818";
+    base_cfg.clock_override = &clock;
+    base_cfg.driver_process_host_override = &host;
+    base_cfg.local_roster_window = true;
+
+    std::uint64_t alpha_id = 0;
+
+    // Phases 1-3: Live server + 2 simultaneous windows (window-a, window-b).
+    {
+        engine::UnifiedServerEngine server(base_cfg);
+        test::require(server.open().ok(), "open UnifiedServerEngine");
+
+        engine::EngineConfig cfg_a = base_cfg;
+        cfg_a.sync_client_id = "window-a";
+        cfg_a.roster_selection_path = (state.path / "selection-a.bin").string();
+
+        engine::EngineConfig cfg_b = base_cfg;
+        cfg_b.sync_client_id = "window-b";
+        cfg_b.roster_selection_path = (state.path / "selection-b.bin").string();
+
+        sync::MemoryChannelPair link_a;
+        test::require(server.start_sync_channel(link_a.server_side(), make_server_options()).ok(),
+                      "start Window A sync channel");
+        WindowPeer win_a(cfg_a);
+        win_a.open(link_a.window_side());
+
+        sync::MemoryChannelPair link_b;
+        sync::ServerSync sync_b(server.store(), link_b.server_side(), make_server_options());
+        sync_b.set_active_connection(2);
+        sync_b.set_command_handler(sync::make_submit_prompt_command_handler(
+            [](const sync::SyncCommand&, const sync::SubmitPromptRequest& req, store::Transaction& tx) {
+                if (!tx.get(drivers::DriverSessionManager::kSessionKind, req.session_id)) {
+                    return sync::Status::make(sync::Code::NotFound, "unknown session");
+                }
+                return sync::Status::ok();
+            }));
+        test::require(sync_b.start().is_ok(), "start Window B ServerSync");
+        WindowPeer win_b(cfg_b);
+        win_b.open(link_b.window_side());
+
+        auto pump_all = [&](unsigned rounds = 8) {
+            for (unsigned r = 0; r < rounds; ++r) {
+                server.pump_sync();
+                test::require(sync_b.tick().is_ok(), "tick Window B ServerSync");
+                win_a.render_frame();
+                win_b.render_frame();
+            }
+        };
+        auto pump_until = [&](auto&& pred, unsigned max_rounds = 48) {
+            for (unsigned i = 0; i < max_rounds; ++i) {
+                if (pred()) return true;
+                pump_all(2);
+            }
+            return pred();
+        };
+
+        // Phase 1: Baseline ready & clean render on both windows.
+        test::require(pump_until([&] { return win_a.ready() && win_b.ready(); }),
+                      "both windows reached ready sync state");
+        const auto alpha_a = win_a.tab("alpha");
+        const auto alpha_b = win_b.tab("alpha");
+        alpha_id = alpha_a.session_id;
+        const std::string alpha_sid = std::to_string(alpha_id);
+        test::require(alpha_id != 0 && alpha_b.session_id == alpha_id,
+                      "both windows share identical alpha session identity");
+        win_a.select(alpha_a, [&] { pump_all(4); });
+        win_b.select(alpha_b, [&] { pump_all(4); });
+        win_a.verify_render_clean();
+        win_b.verify_render_clean();
+
+        // Phase 2: Window A submits Turn 1 -> both windows observe live stream -> Window B queues prompt.
+        win_a.type_and_enter(alpha_a, kTurn1Prompt);
+        test::require(pump_until([&] {
+                          const auto* va = win_a.transcript(alpha_id);
+                          const auto* vb = win_b.transcript(alpha_id);
+                          return turn1_sends == 1u && host.spawned_specs().size() == 1u &&
+                                 win_a.cursor_look(alpha_id) == sync::CursorLook::Pulse &&
+                                 win_b.cursor_look(alpha_id) == sync::CursorLook::Pulse &&
+                                 va && test::is_visible_stream_prefix(va->streaming_text(), kTurn1Partial) &&
+                                 vb && test::is_visible_stream_prefix(vb->streaming_text(), kTurn1Partial);
+                      }),
+                      "both windows observed Turn 1 live stream with Pulse cursor");
+
+        win_b.type_and_enter(alpha_b, kDiscardedPrompt);
+        test::require(pump_until([&] {
+                          const auto* drv = server.drivers().session(alpha_sid);
+                          return drv && drv->open_turn == 1 && drv->queue.size() == 1u &&
+                                 drv->queue[0].text == kDiscardedPrompt;
+                      }),
+                      "Window B prompt queued behind open Turn 1 (queue.size() == 1)");
+        test::require(discarded_sends == 0u, "queued prompt did not dispatch while Turn 1 open");
+        win_a.verify_render_clean();
+        win_b.verify_render_clean();
+
+        // Phase 3: Window A issues /stop mid-Turn-1 -> interrupts Turn 1 & clears Window B's queued prompt.
+        win_a.type_and_enter(alpha_a, "/stop");
+        test::require(pump_until([&] {
+                          const auto* drv = server.drivers().session(alpha_sid);
+                          const auto* va = win_a.transcript(alpha_id);
+                          const auto* vb = win_b.transcript(alpha_id);
+                          return stop_requests == 1u && drv && drv->open_turn == 0 &&
+                                 drv->driver_alive && !drv->driver_down && drv->queue.empty() &&
+                                 win_a.cursor_look(alpha_id) == sync::CursorLook::Grey &&
+                                 win_b.cursor_look(alpha_id) == sync::CursorLook::Grey &&
+                                 va && va->streaming_text().empty() && va->committed_entries().size() == 2 &&
+                                 va->committed_entries()[1].text == kTurn1Partial &&
+                                 vb && vb->streaming_text().empty() && vb->committed_entries().size() == 2 &&
+                                 vb->committed_entries()[1].text == kTurn1Partial;
+                      }),
+                      "Window A /stop interrupted Turn 1, cleared queued prompt, and settled both windows to Grey");
+        test::require(discarded_sends == 0u && count_pending_outbox_rows(server.store()) == 0u &&
+                          host.spawned_specs().size() == 1u,
+                      "discarded queued prompt was never sent, outbox empty, driver #1 alive");
+        win_a.verify_render_clean();
+        win_b.verify_render_clean();
+
+        // Phase 3b: Window B submits clean follow-up Turn 2 -> both windows observe stream & settle identically.
+        win_b.type_and_enter(alpha_b, kTurn2Prompt);
+        test::require(pump_until([&] {
+                          const auto* va = win_a.transcript(alpha_id);
+                          const auto* vb = win_b.transcript(alpha_id);
+                          return turn2_sends == 1u && host.spawned_specs().size() == 1u &&
+                                 va && test::is_visible_stream_prefix(va->streaming_text(), kTurn2Partial) &&
+                                 vb && test::is_visible_stream_prefix(vb->streaming_text(), kTurn2Partial);
+                      }),
+                      "both windows observed Window B clean follow-up Turn 2 live stream");
+        test::enqueue_completion(host, "alpha", kTurn2Tail, kTurn2Answer);
+        test::require(pump_until([&] {
+                          const auto* va = win_a.transcript(alpha_id);
+                          const auto* vb = win_b.transcript(alpha_id);
+                          return win_a.cursor_look(alpha_id) == sync::CursorLook::Grey &&
+                                 win_b.cursor_look(alpha_id) == sync::CursorLook::Grey &&
+                                 va && va->streaming_text().empty() && va->committed_entries().size() == 4 &&
+                                 vb && vb->streaming_text().empty() && vb->committed_entries().size() == 4;
+                      }),
+                      "both windows settled Turn 2 identically (4 entries, Grey cursor)");
+        require_four_entries(win_a, alpha_id, kTurn1Prompt, kTurn1Partial, kTurn2Prompt, kTurn2Answer,
+                             "Window A all 4 entries verbatim");
+        require_four_entries(win_b, alpha_id, kTurn1Prompt, kTurn1Partial, kTurn2Prompt, kTurn2Answer,
+                             "Window B all 4 entries verbatim");
+        test::require(discarded_sends == 0u && count_pending_outbox_rows(server.store()) == 0u &&
+                          turn1_sends == 1u && stop_requests == 1u && turn2_sends == 1u &&
+                          host.spawned_specs().size() == 1u,
+                      "exact dispatch counts on 1 live driver process with 0 pending outbox rows");
+        win_a.verify_render_clean();
+        win_b.verify_render_clean();
+    }
+
+    // Phase 4: Full server + both-window reopen -> verbatim entries on both windows, zero spawns/replay.
+    {
+        test::PerSessionMockHost reopen_host(
+            [&](const std::string&, std::string_view) -> std::vector<std::string> { return {}; });
+        engine::EngineConfig rcfg = base_cfg;
+        rcfg.driver_process_host_override = &reopen_host;
+
+        engine::UnifiedServerEngine server(rcfg);
+        test::require(server.open().ok(), "reopen UnifiedServerEngine");
+
+        engine::EngineConfig cfg_a = rcfg;
+        cfg_a.sync_client_id = "window-a";
+        cfg_a.roster_selection_path = (state.path / "selection-a.bin").string();
+
+        engine::EngineConfig cfg_b = rcfg;
+        cfg_b.sync_client_id = "window-b";
+        cfg_b.roster_selection_path = (state.path / "selection-b.bin").string();
+
+        sync::MemoryChannelPair link_a;
+        test::require(server.start_sync_channel(link_a.server_side(), make_server_options()).ok(),
+                      "reopen Window A sync channel");
+        WindowPeer win_a(cfg_a);
+        win_a.open(link_a.window_side());
+
+        sync::MemoryChannelPair link_b;
+        sync::ServerSync sync_b(server.store(), link_b.server_side(), make_server_options());
+        sync_b.set_active_connection(2);
+        test::require(sync_b.start().is_ok(), "reopen Window B ServerSync");
+        WindowPeer win_b(cfg_b);
+        win_b.open(link_b.window_side());
+
+        auto pump_all = [&](unsigned rounds = 8) {
+            for (unsigned r = 0; r < rounds; ++r) {
+                server.pump_sync();
+                test::require(sync_b.tick().is_ok(), "tick reopened Window B ServerSync");
+                win_a.render_frame();
+                win_b.render_frame();
+            }
+        };
+        for (unsigned i = 0; i < 32 && !(win_a.ready() && win_b.ready()); ++i) pump_all(2);
+        test::require(win_a.ready() && win_b.ready(), "both reopened windows reached ready sync state");
+        pump_all(4);
+
+        require_four_entries(win_a, alpha_id, kTurn1Prompt, kTurn1Partial, kTurn2Prompt, kTurn2Answer,
+                             "reopened Window A preserved all 4 entries verbatim");
+        require_four_entries(win_b, alpha_id, kTurn1Prompt, kTurn1Partial, kTurn2Prompt, kTurn2Answer,
+                             "reopened Window B preserved all 4 entries verbatim");
+        test::require(reopen_host.spawned_specs().empty() &&
+                          turn1_sends == 1u && discarded_sends == 0u &&
+                          stop_requests == 1u && turn2_sends == 1u,
+                      "reopen caused zero driver spawns or duplicate sends");
+        win_a.verify_render_clean();
+        win_b.verify_render_clean();
+    }
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    try {
+        if (argc < 2 || !argv[1] || argv[1][0] == '\0') {
+            throw std::runtime_error("usage: app_engine_desktop_two_windows_queued_stop_drain_test <repo-root>");
+        }
+        test_two_windows_queued_stop_drain(argv[1]);
+    } catch (const std::exception& e) {
+        std::cerr << "FAIL: " << e.what() << "\n";
+        return 1;
+    }
+    std::cout << "app_engine_desktop_two_windows_queued_stop_drain_test: PASS\n";
+    return 0;
+}
