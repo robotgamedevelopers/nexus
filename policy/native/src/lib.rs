@@ -111,15 +111,30 @@ pub fn difference(applied: &[u8], side: &str) -> Result<Option<String>> {
 }
 
 pub fn read(path: &Path) -> Result<Vec<u8>> {
+    let lmeta = path.symlink_metadata()?;
     ensure!(
-        path.symlink_metadata()?.is_file(),
+        lmeta.is_file(),
         "expected a regular file: {}",
         path.display()
     );
+    let file = std::fs::File::open(path)?;
+    let fmeta = file.metadata()?;
+    ensure!(
+        fmeta.is_file(),
+        "expected a regular file after open: {}",
+        path.display()
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        ensure!(
+            lmeta.dev() == fmeta.dev() && lmeta.ino() == fmeta.ino(),
+            "file changed concurrently (possible symlink swap): {}",
+            path.display()
+        );
+    }
     let mut data = Vec::new();
-    std::fs::File::open(path)?
-        .take(LIMIT as u64 + 1)
-        .read_to_end(&mut data)?;
+    file.take(LIMIT as u64 + 1).read_to_end(&mut data)?;
     ensure!(data.len() <= LIMIT, "file exceeds {LIMIT} bytes");
     Ok(data)
 }
@@ -631,7 +646,9 @@ pub unsafe extern "C" fn nexus_star_open_v1(
     match result {
         Ok(p) => Box::into_raw(Box::new(p)),
         Err(e) => {
-            unsafe { *err = message(format!("{e:#}")) };
+            if !err.is_null() {
+                unsafe { *err = message(format!("{e:#}")) };
+            }
             std::ptr::null_mut()
         }
     }
@@ -640,6 +657,7 @@ pub unsafe extern "C" fn nexus_star_open_v1(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn nexus_star_watch_v1(p: *mut Host, path: *const c_char) -> *mut c_char {
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+        ensure!(!p.is_null(), "null policy host");
         (*p).watch(arg(path)?.to_owned())
     }))
     .unwrap_or_else(|_| Err(anyhow!("policy watcher panicked")));
@@ -651,7 +669,10 @@ pub unsafe extern "C" fn nexus_star_watch_v1(p: *mut Host, path: *const c_char) 
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn nexus_star_refresh_v1(p: *mut Host) -> u64 {
-    unsafe { (*p).refresh() }
+    if p.is_null() {
+        return 0;
+    }
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe { (*p).refresh() })).unwrap_or(0)
 }
 
 // The new generation, or 0 with `err` saying why the bundle at `path` was not adopted (the program in use stays).
@@ -663,6 +684,7 @@ pub unsafe extern "C" fn nexus_star_adopt_v1(
     err: *mut *mut c_char,
 ) -> u64 {
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+        ensure!(!p.is_null(), "null policy host");
         let layer = if layer.is_null() { None } else { Some(arg(layer)?) };
         (*p).adopt(arg(path)?, layer)
     }))
@@ -670,7 +692,9 @@ pub unsafe extern "C" fn nexus_star_adopt_v1(
     match result {
         Ok(generation) => generation,
         Err(e) => {
-            unsafe { *err = message(format!("{e:#}")) };
+            if !err.is_null() {
+                unsafe { *err = message(format!("{e:#}")) };
+            }
             0
         }
     }
@@ -678,7 +702,10 @@ pub unsafe extern "C" fn nexus_star_adopt_v1(
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn nexus_star_reject_v1(p: *mut Host) -> bool {
-    unsafe { (*p).reject() }
+    if p.is_null() {
+        return false;
+    }
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe { (*p).reject() })).unwrap_or(false)
 }
 
 #[unsafe(no_mangle)]
@@ -690,13 +717,16 @@ pub unsafe extern "C" fn nexus_star_call_v1(
     err: *mut *mut c_char,
 ) -> *mut c_char {
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+        ensure!(!p.is_null(), "null policy host");
         (*p).decide(arg(path)?, arg(event)?, serde_json::from_str(arg(json)?)?)
     }))
     .unwrap_or_else(|_| Err(anyhow!("policy evaluation panicked")));
     match result {
         Ok(s) => message(s),
         Err(e) => {
-            unsafe { *err = message(format!("{e:#}")) };
+            if !err.is_null() {
+                unsafe { *err = message(format!("{e:#}")) };
+            }
             std::ptr::null_mut()
         }
     }
@@ -743,15 +773,71 @@ fn ui_call(dir: &str, request: &Value, mut check: impl FnMut(&str) -> Option<Str
             let mut file = tempfile::NamedTempFile::new_in(dir).context("writing ui-layer.json")?;
             file.write_all(text.as_bytes()).context("writing ui-layer.json")?;
             file.as_file().sync_all().context("writing ui-layer.json")?;
-            file.persist(&layer_path).context("writing ui-layer.json")?;
-            let mut log = std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(&history_path)
-                .context("writing ui-layer-history.jsonl")?;
+            let (mut log, created_new) = open_history_log_for_append(&history_path)?;
+            if let Err(e) = file.persist(&layer_path) {
+                if created_new {
+                    let _ = std::fs::remove_file(&history_path);
+                }
+                return Err(e).context("writing ui-layer.json");
+            }
             writeln!(log, "{}", plan.entry).context("writing ui-layer-history.jsonl")?;
             Ok(json!({"ok": true, "text": plan.text, "entry": plan.entry}))
         }
+    }
+}
+
+fn open_history_log_for_append(history_path: &str) -> Result<(std::fs::File, bool)> {
+    match std::fs::symlink_metadata(history_path) {
+        Ok(hmeta) => {
+            ensure!(
+                hmeta.is_file(),
+                "ui-layer-history.jsonl must be a regular file, not a symlink"
+            );
+            let log = std::fs::OpenOptions::new()
+                .append(true)
+                .open(history_path)
+                .context("writing ui-layer-history.jsonl")?;
+            let fmeta = log.metadata().context("writing ui-layer-history.jsonl")?;
+            ensure!(
+                fmeta.is_file(),
+                "ui-layer-history.jsonl must be a regular file, not a symlink"
+            );
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::MetadataExt;
+                ensure!(
+                    hmeta.dev() == fmeta.dev() && hmeta.ino() == fmeta.ino(),
+                    "ui-layer-history.jsonl changed concurrently (possible symlink swap)"
+                );
+            }
+            Ok((log, false))
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let log = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(history_path)
+                .context("writing ui-layer-history.jsonl")?;
+            Ok((log, true))
+        }
+        Err(e) => Err(e).context("writing ui-layer-history.jsonl"),
+    }
+}
+
+unsafe fn run_ui_check_ffi(
+    check: Option<UiCheck>,
+    context: *mut std::ffi::c_void,
+    candidate: &str,
+) -> Option<String> {
+    let check = check?;
+    let Ok(text) = CString::new(candidate) else {
+        return Some("candidate layer contains NUL byte".to_owned());
+    };
+    let why = unsafe { check(context, text.as_ptr()) };
+    if why.is_null() {
+        None
+    } else {
+        Some(unsafe { CStr::from_ptr(why) }.to_string_lossy().into_owned())
     }
 }
 
@@ -764,12 +850,7 @@ pub unsafe extern "C" fn nexus_ui_v1(
 ) -> *mut c_char {
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
         let request: Value = serde_json::from_str(arg(request)?).context("the request is not JSON")?;
-        ui_call(arg(dir)?, &request, |candidate| {
-            let check = check?;
-            let text = CString::new(candidate).ok()?;
-            let why = check(context, text.as_ptr());
-            if why.is_null() { None } else { Some(CStr::from_ptr(why).to_string_lossy().into_owned()) }
-        })
+        ui_call(arg(dir)?, &request, |candidate| run_ui_check_ffi(check, context, candidate))
     }))
     .unwrap_or_else(|_| Err(anyhow!("the customization layer panicked")));
     message(
@@ -812,7 +893,9 @@ pub unsafe extern "C" fn nexus_star_packaged_v1(side: *const c_char, err: *mut *
     match result {
         Ok(s) => message(s),
         Err(e) => {
-            unsafe { *err = message(format!("{e:#}")) };
+            if !err.is_null() {
+                unsafe { *err = message(format!("{e:#}")) };
+            }
             std::ptr::null_mut()
         }
     }
@@ -893,5 +976,94 @@ mod tests {
         assert!(reader.read(with_layer.clone(), compile(&mut calls)).unwrap().is_some());
         assert!(reader.read(with_layer, compile(&mut calls)).unwrap().is_none());
         assert_eq!(calls, 1);
+    }
+
+    #[test]
+    fn ffi_handles_null_host_and_null_err_safely() {
+        unsafe {
+            assert!(nexus_star_open_v1(std::ptr::null(), std::ptr::null_mut()).is_null());
+            assert_eq!(nexus_star_refresh_v1(std::ptr::null_mut()), 0);
+            assert!(!nexus_star_reject_v1(std::ptr::null_mut()));
+            assert_eq!(
+                nexus_star_adopt_v1(std::ptr::null_mut(), std::ptr::null(), std::ptr::null(), std::ptr::null_mut()),
+                0
+            );
+            assert!(
+                nexus_star_call_v1(
+                    std::ptr::null_mut(),
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    std::ptr::null_mut()
+                )
+                .is_null()
+            );
+            assert!(nexus_star_packaged_v1(std::ptr::null(), std::ptr::null_mut()).is_null());
+            let w = nexus_star_watch_v1(std::ptr::null_mut(), std::ptr::null());
+            assert!(!w.is_null());
+            nexus_star_free_v1(w);
+        }
+    }
+
+    #[test]
+    fn ui_check_fails_closed_on_embedded_nul() {
+        unsafe extern "C" fn always_ok(_ctx: *mut std::ffi::c_void, _text: *const c_char) -> *const c_char {
+            std::ptr::null()
+        }
+        let why = unsafe { run_ui_check_ffi(Some(always_ok), std::ptr::null_mut(), "bad\0layer") };
+        assert!(why.is_some(), "embedded NUL must fail closed, never bypass validator");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ui_call_refuses_symlinked_history_and_read_refuses_symlink() {
+        let td = tempfile::tempdir().unwrap();
+        let target = td.path().join("outside.txt");
+        std::fs::write(&target, b"original").unwrap();
+        let link = td.path().join("link.json");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        assert!(read(&link).is_err(), "read() must refuse symlinks");
+
+        let hist_link = td.path().join(ui_layer::HISTORY_FILE);
+        std::os::unix::fs::symlink(&target, &hist_link).unwrap();
+        let req = json!({
+            "verb": "set",
+            "key": "transcript_style.scanner_motion",
+            "value": "linear",
+            "who": "glenn",
+            "ai": "emma",
+            "time": "2026-12-12T00:00:00Z"
+        });
+        let res = ui_call(td.path().to_str().unwrap(), &req, |_| None);
+        assert!(res.is_err(), "ui_call must refuse symlinked history file");
+        assert_eq!(std::fs::read(&target).unwrap(), b"original");
+        assert!(!td.path().join(ui_layer::LAYER_FILE).exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ui_call_toctou_symlink_swap_during_check_writes_nothing() {
+        let td = tempfile::tempdir().unwrap();
+        let target = td.path().join("outside.txt");
+        std::fs::write(&target, b"original").unwrap();
+        let hist_link = td.path().join(ui_layer::HISTORY_FILE);
+        let req = json!({
+            "verb": "set",
+            "key": "transcript_style.scanner_motion",
+            "value": "linear",
+            "who": "glenn",
+            "ai": "emma",
+            "time": "2026-12-12T00:00:00Z"
+        });
+        let res = ui_call(td.path().to_str().unwrap(), &req, |_| {
+            std::os::unix::fs::symlink(&target, &hist_link).unwrap();
+            None
+        });
+        assert!(res.is_err(), "ui_call must refuse history symlink planted during check");
+        assert_eq!(std::fs::read(&target).unwrap(), b"original");
+        assert!(
+            !td.path().join(ui_layer::LAYER_FILE).exists(),
+            "refused ui_call must not leave ui-layer.json persisted on disk"
+        );
     }
 }
