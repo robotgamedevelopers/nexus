@@ -240,13 +240,21 @@ void test_broker_tool() {
                                 R"({"action":"answer","round":")" + round + R"(","good":"yes","comfortable":"mostly","love":"not yet"})",
                                 err);
     CHECK(!err && contains(ok, "Your answer to round " + round + " is kept in your own words"));
-    const auto a = rounds.rounds().back().answers.at("ada");
+    const auto all = rounds.rounds().back().answers;
+    if (all.count("ada") == 0) {
+        CHECK(all.count("ada") == 1);
+        return;
+    }
+    const auto a = all.at("ada");
     CHECK(a.good == "yes" && a.comfortable == "mostly" && a.love == "not yet" && a.harness == "claude" &&
           a.at == kT0 + 7 * kDay + 5);
     CHECK(rounds.rounds().back().answers.count("bo") == 0);
     CHECK(contains(call(srv, ada, ++id, R"({"action":"show"})", err), "  3. not yet") && !err);
     CHECK(contains(call(srv, ada, ++id, R"({"action":"answer","round":"2026-12-01","love":"x"})", err),
                    "is not the open round; the open round is " + round) && err);
+    // v1 caps no digits after the day: an over-long round is not the open round, never a format refusal.
+    CHECK(call(srv, ada, ++id, R"({"action":"answer","round":"2026-12-08-1234567890123","love":"x"})", err) ==
+              "Round \"2026-12-08-123456789...\" is not the open round; the open round is " + round + "." && err);
 
     // A store that cannot be read: the tool says so, and keeps nothing.
     MemoryAskedStore broken;

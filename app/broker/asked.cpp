@@ -100,6 +100,17 @@ BrokerInfraResult result(const CallerContext& caller, bool ok, std::string text,
     return r;
 }
 
+// The v1 drivers' check, ^[0-9]{4}-[0-9]{2}-[0-9]{2}(-[0-9]+)?$: any run of digits after the day, no length cap
+// (a round the store could not hold is then "not the open round", as v1's server says).
+bool round_shaped(const std::string& r) {
+    if (r.size() < 10) return false;
+    for (std::size_t i = 0; i < 10; ++i)
+        if ((i == 4 || i == 7) ? r[i] != '-' : (r[i] < '0' || r[i] > '9')) return false;
+    if (r.size() == 10) return true;
+    if (r[10] != '-' || r.size() == 11) return false;
+    return r.find_first_not_of("0123456789", 11) == std::string::npos;
+}
+
 }  // namespace
 
 // ---- records ----
@@ -565,7 +576,7 @@ BrokerInfraResult handle_asked(const CallerContext& caller, const JsonValue& arg
     bool given[3] = {false, false, false};
     if (verb == "answer") {
         const JsonValue* r = args.find("round");
-        if (r == nullptr || !r->is_string() || !valid_round(r->string_val))
+        if (r == nullptr || !r->is_string() || !round_shaped(r->string_val))
             return result(caller, false, "round is the round's name, as show gives it (like 2026-12-01).", "refused", "");
         round = r->string_val;
         static const char* const kKeys[3] = {"good", "comfortable", "love"};
