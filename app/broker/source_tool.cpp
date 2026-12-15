@@ -22,12 +22,12 @@ const char* const kSourceToolDescription =
     "regular expression. Paths are relative to the repository root.";
 
 const char* const kSourceToolSchema =
-    R"({"type":"object","properties":{"action":{"type":"string","enum":["about","list","read","grep"]},)"
-    R"("path":{"type":"string","maxLength":4096,"description":"A file or directory relative to the repository root; empty for the root"},)"
-    R"("offset":{"type":"integer","minimum":1,"description":"read: the first line, from 1 (default 1)"},)"
-    R"("limit":{"type":"integer","minimum":1,"maximum":2000,"description":"read: how many lines (default 400, at most 2000)"},)"
-    R"("pattern":{"type":"string","minLength":1,"maxLength":4096,"description":"grep: the regular expression to search each line for"}},)"
-    R"("required":["action"],"additionalProperties":false})";
+    R"j({"type":"object","properties":{"action":{"type":"string","enum":["about","list","read","grep"]},)j"
+    R"j("path":{"type":"string","maxLength":4096,"description":"A file or directory relative to the repository root; empty for the root"},)j"
+    R"j("offset":{"type":"integer","minimum":1,"description":"read: the first line, from 1 (default 1)"},)j"
+    R"j("limit":{"type":"integer","minimum":1,"maximum":2000,"description":"read: how many lines (default 400, at most 2000)"},)j"
+    R"j("pattern":{"type":"string","minLength":1,"maxLength":4096,"description":"grep: the regular expression to search each line for"}},)j"
+    R"j("required":["action"],"additionalProperties":false})j";
 
 namespace {
 

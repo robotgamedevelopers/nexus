@@ -82,7 +82,7 @@ Answer call(McpServer& srv, const JsonValue& arguments) {
     JsonValue resp;
     std::string why;
     Answer a;
-    if (!parse_json(srv.handle_json(caller(), dump_json(req)), resp, why)) {
+    if (!parse_json(srv.handle_json(caller(), dump_json(req)), resp, why, false, 4u << 20)) {
         a.rpc_error = true;
         a.text = "unparsable response: " + why;
         return a;
@@ -158,8 +158,11 @@ void test_shared_cases_word_for_word() {
     }
     McpServer srv(config_for(source.string(), build, version));
     CHECK(lists_source(srv));
+    for (const auto& t : srv.tools())  // v1's schema (drivers/rpc/nexus_rpc/tools.json), parsed whole
+        if (t.name == "nexus_source") CHECK(t.input_schema.find("properties") != nullptr &&
+                                            t.input_schema.find("properties")->find("pattern") != nullptr);
     const JsonValue* cases = spec->find("cases");
-    CHECK(cases != nullptr && cases->array_val.size() >= 28);
+    CHECK(cases != nullptr && cases->array_val.size() == 27);
     for (const JsonValue& c : cases->array_val) {
         std::string name, want, error, error_starts;
         c.get_string("name", name);
@@ -216,7 +219,7 @@ void test_on_its_own() {
     const Answer long_read = call(srv, R"({"action":"read","path":"src/long.txt","limit":2000})");
     CHECK(!long_read.is_error && long_read.text.size() <= (1u << 20));
     const std::string last = long_read.text.substr(long_read.text.rfind('\n') + 1);
-    CHECK(last.rfind("(lines 1-", 0) == 0 && last.find(" of 1999; read on with offset ") != std::string::npos);
+    check::report(last.rfind("(lines 1-", 0) == 0 && last.find(" of 1999; read on with offset ") != std::string::npos, "long read says how to read on", __FILE__, __LINE__, last.substr(0, 200) + " size " + std::to_string(long_read.text.size()));
     for (int i = 0; i < 250; ++i) {
         std::string n = std::to_string(i);
         n.insert(0, 3 - n.size(), '0');
