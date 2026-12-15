@@ -1,0 +1,103 @@
+{
+  "row": 38,
+  "v1": "1.0.67",
+  "pr": 1322,
+  "feature": "Session menu dots in the cursor colours: blue at work, red down, grey otherwise",
+  "defaults_dark": {
+    "blue": "#86c5ff",
+    "blue_source": "transcript_style.scanner_ink, else tab_style.selected_fill",
+    "grey": "#999999",
+    "grey_source": "tab_style.ink",
+    "red": "#ea3d38",
+    "red_source": "cursor red, oklch(0.62 0.21 27) in sRGB",
+    "never": "cursor_working's own colour (orange): no cursor draws it"
+  },
+  "tolerance": 0.01,
+  "red_rule": "r > g + 0.2 and r > b + 0.2",
+  "cases": [
+    {
+      "name": "v1_test_each_light_is_its_cursors_colour",
+      "ai": "juniper",
+      "link": "connected",
+      "theme_layer": {},
+      "rows": [
+        {"id": 1, "label": "tools",   "activity": "working", "credits_out": false, "shown": false},
+        {"id": 2, "label": "busy",    "activity": "busy",    "credits_out": false, "shown": false},
+        {"id": 3, "label": "down",    "activity": "down",    "credits_out": false, "shown": false},
+        {"id": 4, "label": "stopped", "activity": "idle",    "credits_out": false, "shown": true}
+      ],
+      "expect_order": [4, 3, 2, 1],
+      "expect": {
+        "1": {"cursor": "Working", "look": "Pulse", "dot": "blue"},
+        "2": {"cursor": "Busy",    "look": "Pulse", "dot": "blue"},
+        "3": {"cursor": "Down",    "look": "Red",   "dot": "red"},
+        "4": {"cursor": "Idle",    "look": "Grey",  "dot": "grey"}
+      }
+    },
+    {
+      "name": "link_lost_every_dot_grey",
+      "ai": "juniper",
+      "link": "lost",
+      "theme_layer": {},
+      "rows": [
+        {"id": 11, "label": "was working", "activity": "working", "credits_out": false, "shown": true},
+        {"id": 12, "label": "was down",    "activity": "down",    "credits_out": false, "shown": false}
+      ],
+      "expect_order": [12, 11],
+      "expect": {
+        "11": {"cursor": "Lost", "look": "Outline", "dot": "grey"},
+        "12": {"cursor": "Lost", "look": "Outline", "dot": "grey"}
+      }
+    },
+    {
+      "name": "no_activity_held_is_lost_grey",
+      "ai": "juniper",
+      "link": "connected",
+      "theme_layer": {},
+      "rows": [
+        {"id": 21, "label": "unheard", "activity": null,   "credits_out": false, "shown": false},
+        {"id": 22, "label": "busy",    "activity": "busy", "credits_out": false, "shown": true}
+      ],
+      "expect_order": [22, 21],
+      "expect": {
+        "21": {"cursor": "Lost", "look": "Outline", "dot": "grey"},
+        "22": {"cursor": "Busy", "look": "Pulse",   "dot": "blue"}
+      }
+    },
+    {
+      "name": "out_of_credits_changes_nothing",
+      "ai": "juniper",
+      "link": "connected",
+      "theme_layer": {},
+      "rows": [
+        {"id": 31, "label": "at rest", "activity": "idle",    "credits_out": true, "shown": true},
+        {"id": 32, "label": "trying",  "activity": "busy",    "credits_out": true, "shown": false},
+        {"id": 33, "label": "tools",   "activity": "working", "credits_out": true, "shown": false},
+        {"id": 34, "label": "broken",  "activity": "down",    "credits_out": true, "shown": false}
+      ],
+      "expect_order": [34, 33, 32, 31],
+      "expect": {
+        "31": {"cursor": "Idle",    "look": "Grey",  "dot": "grey"},
+        "32": {"cursor": "Busy",    "look": "Pulse", "dot": "blue"},
+        "33": {"cursor": "Working", "look": "Pulse", "dot": "blue"},
+        "34": {"cursor": "Down",    "look": "Red",   "dot": "red"}
+      }
+    },
+    {
+      "name": "scanner_ink_overrides_blue",
+      "ai": "juniper",
+      "link": "connected",
+      "theme_layer": {"transcript_style": {"scanner_ink": "#40e0d0"}},
+      "blue_override": "#40e0d0",
+      "rows": [
+        {"id": 41, "label": "tools",   "activity": "working", "credits_out": false, "shown": true},
+        {"id": 42, "label": "stopped", "activity": "idle",    "credits_out": false, "shown": false}
+      ],
+      "expect_order": [42, 41],
+      "expect": {
+        "41": {"cursor": "Working", "look": "Pulse", "dot": "blue"},
+        "42": {"cursor": "Idle",    "look": "Grey",  "dot": "grey"}
+      }
+    }
+  ]
+}
