@@ -88,6 +88,8 @@ tlc_test(tlc_claude_driver_secrets ClaudeDriver MCClaudeDriverSecrets.cfg pass W
 # with two secret asks and two setting values (197,452 states, 20 s on eight workers).
 tlc_test(tlc_claude_driver_two_settings ClaudeDriver MCClaudeDriverTwo.cfg pass WORKERS 8 NIGHTLY)
 tlc_test(tlc_claude_driver_secrets_wide ClaudeDriver MCClaudeDriverSecretsWide.cfg pass WORKERS 8 NIGHTLY)
+tlc_test(tlc_claude_driver_witness_answered_resume WDrvAnsweredResume WDrvAnsweredResume.cfg invariant
+         PROPERTY AnsweredResume)
 tlc_test(tlc_claude_driver_witness_done_left_open WDrvDoneLeftOpen WDrvDoneLeftOpen.cfg invariant PROPERTY OneDone)
 tlc_test(tlc_claude_driver_witness_apply_during_interrupt WDrvApplyDuringInterrupt WDrvApplyDuringInterrupt.cfg
          invariant PROPERTY StopNeverLater)
@@ -296,6 +298,32 @@ tlc_test(tlc_rpc_child_agents_trace_faulty_ignore-kill_rejected RpcChildAgentsTr
 tlc_test(tlc_rpc_child_agents_trace_faulty_stall-counted_rejected RpcChildAgentsTrace RpcChildAgentsTrace.cfg invariant
          PROPERTY TraceMatches PYWALK PYSCRIPT child_agents_walk.py DATA RpcChildAgentsTraceData SEED 4 STEPS 600
          FAULTY stall-counted)
+# A Grok AI's child batch (models/GrokChildBatch.tla; drivers/rpc/nexus_rpc/grok_batch.py, nexus_child_batch): the
+# spec per commit, and a reversed witness for each fault of 2026-12-14: the driver before the batch ledger, whose
+# restart wiped every batch (restart-wipes), the child session/new the harness refused for its params (malformed), a
+# restore that leaves the old driver's children running (no-sweep), and the driver that told the children of a turn
+# ended in an error "conversation cleared" (cleared-reason). The binding: the driver's own walk
+# (drivers/rpc/grok_batch_walk.py) checked against the spec (GrokChildBatchTrace.tla), and each planted fault shown
+# rejected (cancel-unstarted: the runner whose cancel promoted a queued task and started no child for it, which this
+# check found). drivers/rpc/test_grok_batch.py holds the code to the same behaviours.
+tlc_test(tlc_grok_child_batch GrokChildBatch GrokChildBatch.cfg pass)
+tlc_test(tlc_grok_child_batch_witness_restart_wipes WGrokBatchRestartWipes witnesses/WGrokBatchRestartWipes.cfg
+         invariant PROPERTY NoSilentLoss)
+tlc_test(tlc_grok_child_batch_witness_malformed_session WGrokBatchMalformedSession
+         witnesses/WGrokBatchMalformedSession.cfg invariant PROPERTY WorkersCanRun)
+tlc_test(tlc_grok_child_batch_witness_no_sweep WGrokBatchNoSweep witnesses/WGrokBatchNoSweep.cfg invariant
+         PROPERTY NoOrphanChild)
+tlc_test(tlc_grok_child_batch_witness_cleared_reason WGrokBatchClearedReason witnesses/WGrokBatchClearedReason.cfg
+         invariant PROPERTY ReasonIsCause)
+foreach(seed 1 2 3 4)
+    tlc_test(tlc_grok_child_batch_trace_seed_${seed} GrokChildBatchTrace GrokChildBatchTrace.cfg pass PYWALK
+             PYSCRIPT grok_batch_walk.py DATA GrokChildBatchTraceData SEED ${seed} STEPS 600)
+endforeach()
+foreach(fault no-persist silent-refuse clear-reason no-sweep malformed cancel-unstarted)
+    tlc_test(tlc_grok_child_batch_trace_faulty_${fault}_rejected GrokChildBatchTrace GrokChildBatchTrace.cfg invariant
+             PROPERTY TraceMatches PYWALK PYSCRIPT grok_batch_walk.py DATA GrokChildBatchTraceData SEED 1 STEPS 600
+             FAULTY ${fault})
+endforeach()
 # A Codex AI's background programs (models/CodexPrograms.tla, backends.codex_programs, Turn.program): a command counts
 # only once its exec_command call returned with it running, never one that ends within its call (Glenn, 2026-12-01:
 # "phantom flashes of cells in the knight rider bar for a few frames"). The spec per commit, two threads and two
@@ -376,6 +404,12 @@ tlc_test(tlc_rpc_tool_link_trace_faulty_silent_no_tell_rejected ToolLinkTrace To
 # a promote that does not compare the account's login with the record's); and the binding, the helper's own walk
 # (drivers/rpc/enroll_walk.py, over a real directory), each fault of the code shown rejected (a deadlock: no step).
 tlc_test(tlc_enroll_journal_spec EnrollJournal EnrollJournal.cfg pass)
+# The Muse checking phase, including recovery on a later sign-in. Reversing the retry rule
+# repeats the subscription check in a single helper, even with the provider unavailable.
+tlc_test(tlc_enroll_journal_muse_grant MuseGrantTrace MuseGrantTrace.cfg pass
+         PYWALK PYSCRIPT muse_grant_walk.py DATA MuseGrantTraceData SEED 1 STEPS 3)
+tlc_test(tlc_enroll_journal_muse_grant_retry MuseGrantTrace MuseGrantTrace.cfg invariant
+         PROPERTY SingleCheck PYWALK PYSCRIPT muse_grant_walk.py DATA MuseGrantTraceData SEED 1 STEPS 3 FAULTY retry)
 tlc_test(tlc_enroll_journal_witness_no_sweep EnrollJournal witnesses/WEnrollNoSweep.cfg invariant
          PROPERTY NoStageLeak)
 tlc_test(tlc_enroll_journal_witness_keep_pending EnrollJournal witnesses/WEnrollKeepPending.cfg invariant

@@ -22,7 +22,7 @@
 EXTENDS Integers, Sequences, TLC, ClaudeDriverTraceData
 
 VARIABLES phase, resume, open, stage, stopping, textOpen, failure, intFor, pending, carry, inUse, last,
-          secrets, asking, asks, bus, own, woke, sent, dones, wrote, want, turnWant, act, k, l
+          secrets, asking, asks, bus, own, woke, sent, dones, wrote, want, turnWant, answered, act, k, l
 
 D == INSTANCE ClaudeDriver WITH MaxTurn <- TraceMaxTurn, MaxAsk <- TraceMaxAsk, Fields <- TraceFields,
                                 Values <- TraceValues, Resumes <- {"none", "given"}
@@ -62,6 +62,7 @@ Step(r) ==
       [] r.op = "settings"        -> D!S(D!Settings(r.changes))
       [] r.op = "secret"          -> D!Secret(r.ask)
       [] r.op = "end"             -> D!S(D!EndInput)
+      [] r.op = "relaunch"        -> D!S(D!Relaunch)
       [] r.op = "checked"         -> D!S(D!CheckPass)
       [] r.op = "apply"           -> D!S(D!Apply)
       [] r.op = "push"            -> D!S(D!Push)
@@ -83,7 +84,7 @@ Step(r) ==
       [] OTHER                    -> FALSE
 
 traceVars == <<phase, resume, open, stage, stopping, textOpen, failure, intFor, pending, carry, inUse, last,
-               secrets, asking, asks, bus, own, woke, sent, dones, wrote, want, turnWant, act, k, l>>
+               secrets, asking, asks, bus, own, woke, sent, dones, wrote, want, turnWant, answered, act, k, l>>
 
 TraceInit == k \in 1..Len(Traces) /\ l = 1 /\ D!InitWith(Traces[k][1].resume)
 
@@ -101,6 +102,7 @@ TraceSpec == TraceInit /\ [][TraceNext \/ Done]_traceVars
 \* ClaudeDriver's spec (without its fairness, which a finite trace cannot meet) and its properties, checked on traces
 ClaudeDriverSpec == D!SafeSpec
 TypeOK == D!TypeOK
+AnsweredResume == D!AnsweredResume
 OneDone == D!OneDone
 StopNeverLater == D!StopNeverLater
 AskOnlyRunning == D!AskOnlyRunning
