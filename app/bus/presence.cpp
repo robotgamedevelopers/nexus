@@ -200,7 +200,7 @@ std::string compute_hold_reason(const BusState& state, const SessionEndpoint& se
             return sess.ai_name + "'s account is out of credits (" + back_text(av.reset_at_s) + "); nexus gives it then.";
         }
         if (av.blocked) return sess.ai_name + " is waiting on a person prompt; nexus gives it once unblocked.";
-        if (!av.driver_down_why.empty() && !av.health_unknown) return sess.ai_name + "'s driver is down (" + av.driver_down_why + "); held until ready.";
+        if (!av.driver_down_why.empty()) return sess.ai_name + "'s driver is down (" + av.driver_down_why + "); held until ready.";
         if (av.machine_disconnected) return sess.ai_name + "'s machine is disconnected; held until connected.";
         if (av.person_queued > 0) return sess.ai_name + " has queued person prompts ahead; delivered after them.";
         if (from_timer && !timer_author.empty() && ascii_lower(timer_author) != ai_low &&
