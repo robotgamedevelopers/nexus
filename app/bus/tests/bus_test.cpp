@@ -793,8 +793,12 @@ void test_lone_overdue_wake() {
         const auto& prompt = sink.delivered.front().prompt;
         check((prompt.find("OVERDUE:") != std::string::npos) == expect_overdue, "overdue threshold and cadence");
         if (expect_overdue) {
-            check(prompt.find("OVERDUE: due " + utc_time(rc.due_at_ms) + " (1m ago)") != std::string::npos,
-                  "exact due time, lateness rounded down to minutes");
+            check(prompt.find("OVERDUE: due " + utc_time(rc.due_at_ms) + " (1m ago; set " + utc_time(posted) + ")") !=
+                      std::string::npos,
+                  "exact due time, lateness in minutes, and set time (#1316)");
+            check(prompt.find("A timed message came due while you were away or busy") != std::string::npos &&
+                      prompt.find("[1 of 1]") == std::string::npos,
+                  "lone overdue wake carries the singular head, no batch numbering");
         }
         check(prompt.find("posted " + utc_time(posted)) != std::string::npos &&
               prompt.find("original body") != std::string::npos, "preserve timestamp and original envelope");
@@ -803,6 +807,27 @@ void test_lone_overdue_wake() {
     check_wake(60'000, false, true, true);
     check_wake(119'999, false, false, true);
     check_wake(120'000, true, true, false);
+    {
+        // 90m30s late reads "1h30m ago": seconds are cut, never rounded up (#1316).
+        MemoryStoreBackend store;
+        ManualClock clock(1'796'000'000'997ull);
+        BuiltinSecretScanner scanner;
+        TestWakeSink sink;
+        BusEngine bus(store, clock, scanner, sink);
+        check(bus.init_home("0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7a4").ok, "overdue 90m: init");
+        check(bus.add_ai("emma").ok, "overdue 90m: ai");
+        std::uint64_t sid = 0;
+        check(bus.open_session("emma", sid, {}, "local", true).ok, "overdue 90m: session");
+        const auto rc = bus.schedule(ScheduleRequest{sid, "emma", "emma", "s", "b", "", "5m", "", ""});
+        check(rc.status.ok, "overdue 90m: schedule");
+        clock.advance(300'000);
+        check(bus.tick() == 1, "overdue 90m: fire");
+        clock.advance(5'430'000);
+        check(bus.dispatch_session(sid).attempted_messages == 1, "overdue 90m: dispatch");
+        check(sink.delivered.size() == 1 &&
+                  sink.delivered.front().prompt.find("(1h30m ago; set ") != std::string::npos,
+              "overdue 90m30s: lateness cut to minutes");
+    }
 }
 
 void test_timer_notice_waits_for_idle() {
