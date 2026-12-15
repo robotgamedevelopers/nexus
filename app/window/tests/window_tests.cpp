@@ -249,6 +249,17 @@ void test_transcript_parse_blocks() {
     CHECK(multi[0].entry_id == 7 && multi[3].block_index == 3);
     auto held = one("hi\n> q\n- a", false, true);
     CHECK(held.size() == 3 && held[0].queued_or_held && held[1].queued_or_held && held[2].queued_or_held);
+    auto soft = one("line1\nline2");
+    CHECK(soft.size() == 1 && soft[0].kind == TranscriptBlockKind::Paragraph && soft[0].rendered_text == "line1 line2" &&
+          soft[0].raw_markdown == "line1\nline2");
+    auto soft_split = one("a\n\nb");
+    CHECK(soft_split.size() == 2);
+    auto soft_person = one("line1\nline2", true);
+    CHECK(soft_person.size() == 2); // a person's line feeds are kept
+    auto quotes = one("> q1\n> q2");
+    CHECK(quotes.size() == 1 && quotes[0].kind == TranscriptBlockKind::Quote && quotes[0].rendered_text == "q1 q2");
+    auto nested = one(">> deep");
+    CHECK(nested.size() == 1 && nested[0].rendered_text == "deep");
     auto person_quote = one("> $\\to$", true);
     CHECK(person_quote.size() == 1 && person_quote[0].kind == TranscriptBlockKind::Quote &&
           person_quote[0].rendered_text == "$\\to$" && person_quote[0].from_person);

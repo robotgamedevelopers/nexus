@@ -1,6 +1,7 @@
 #include "transcript.h"
 
 #include <algorithm>
+#include <optional>
 #include <cctype>
 #include <cmath>
 #include <set>
@@ -531,12 +532,20 @@ std::vector<TranscriptBlock> parse_transcript_markdown(std::uint64_t entry_id,
     bool in_fence = false;
     std::string fence_buf;
     std::size_t image_count = 0;
+    // Soft-break join (AI only): consecutive plain lines accumulate here and flush as one
+    // Paragraph on a blank line, any other block, or end of input. Same for quote lines.
+    std::optional<TranscriptBlock> pending_para, pending_quote;
+    const auto flush_pending = [&]() {
+        if (pending_para) { blocks.push_back(std::move(*pending_para)); pending_para.reset(); }
+        if (pending_quote) { blocks.push_back(std::move(*pending_quote)); pending_quote.reset(); }
+    };
 
     while (start <= markdown.size()) {
         const std::size_t nl = markdown.find('\n', start);
         const std::string_view line = (nl == std::string_view::npos) ? markdown.substr(start) : markdown.substr(start, nl - start);
         const std::string trimmed = trim_copy(line);
 
+        if (trimmed.empty() && !in_fence) flush_pending();
         if (trimmed.rfind("```", 0) == 0) {
             if (!in_fence) {
                 in_fence = true;
@@ -550,6 +559,7 @@ std::vector<TranscriptBlock> parse_transcript_markdown(std::uint64_t entry_id,
                 b.queued_or_held = queued_or_held;
                 b.raw_markdown = fence_buf;
                 b.rendered_text = fence_buf;
+                flush_pending();
                 blocks.push_back(std::move(b));
                 in_fence = false;
             }
@@ -572,6 +582,7 @@ std::vector<TranscriptBlock> parse_transcript_markdown(std::uint64_t entry_id,
                 b.image_key = std::to_string(entry_id) + ":" + path;
                 b.image_blob_id = path;
                 b.rendered_text = alt.empty() ? path : (alt + " (" + path + ")");
+                flush_pending();
                 blocks.push_back(std::move(b));
             } else if (!from_person && trimmed.size() >= 4 && trimmed.rfind("$$", 0) == 0 &&
                        trimmed.substr(trimmed.size() - 2) == "$$") {
@@ -583,6 +594,7 @@ std::vector<TranscriptBlock> parse_transcript_markdown(std::uint64_t entry_id,
                 b.queued_or_held = queued_or_held;
                 b.raw_markdown = trimmed;
                 b.rendered_text = render_math_unicode(std::string_view(trimmed).substr(2, trimmed.size() - 4));
+                flush_pending();
                 blocks.push_back(std::move(b));
             } else {
                 TranscriptBlock b;
@@ -602,7 +614,19 @@ std::vector<TranscriptBlock> parse_transcript_markdown(std::uint64_t entry_id,
                     b.rendered_text = draw_text(trim_copy(std::string_view(trimmed).substr(h)));
                 } else if (trimmed[0] == '>') {
                     b.kind = TranscriptBlockKind::Quote;
-                    b.rendered_text = draw_text(trim_copy(std::string_view(trimmed).substr(1)));
+                    std::string qtext = trim_copy(std::string_view(trimmed).substr(1));
+                    while (qtext.rfind("> ", 0) == 0) qtext.erase(0, 2);
+                    if (qtext.rfind(">", 0) == 0) qtext.erase(0, 1);
+                    b.rendered_text = draw_text(qtext);
+                    if (!from_person && pending_quote) {
+                        pending_quote->rendered_text += " " + b.rendered_text;
+                        pending_quote->raw_markdown += "\n" + b.raw_markdown;
+                        bidx = pending_quote->block_index + 1;
+                    } else {
+                        if (pending_para) { blocks.push_back(std::move(*pending_para)); pending_para.reset(); }
+                        pending_quote = std::move(b);
+                    }
+                    goto line_done;
                 } else if (trimmed.rfind("- ", 0) == 0 || trimmed.rfind("* ", 0) == 0) {
                     b.kind = TranscriptBlockKind::ListItem;
                     b.rendered_text = draw_text(trim_copy(std::string_view(trimmed).substr(2)));
@@ -613,12 +637,26 @@ std::vector<TranscriptBlock> parse_transcript_markdown(std::uint64_t entry_id,
                     b.kind = TranscriptBlockKind::Paragraph;
                     b.rendered_text = draw_text(trimmed);
                 }
-                blocks.push_back(std::move(b));
+                if (b.kind == TranscriptBlockKind::Paragraph && !from_person) {
+                    if (pending_quote) { blocks.push_back(std::move(*pending_quote)); pending_quote.reset(); }
+                    if (pending_para) {
+                        pending_para->rendered_text += " " + b.rendered_text;
+                        pending_para->raw_markdown += "\n" + b.raw_markdown;
+                        bidx = pending_para->block_index + 1;
+                    } else {
+                        pending_para = std::move(b);
+                    }
+                } else {
+                    flush_pending();
+                    blocks.push_back(std::move(b));
+                }
             }
         }
+      line_done:
         if (nl == std::string_view::npos) break;
         start = nl + 1;
     }
+    flush_pending();
     return blocks;
 }
 
