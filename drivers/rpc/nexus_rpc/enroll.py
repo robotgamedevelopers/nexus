@@ -250,7 +250,13 @@ def staging_directory(home, resume=None):
             shutil.rmtree(path)
 
 
+class GrantCheckAttempted(OSError):
+    """Another recovery attempt could mint a second Muse key."""
+
+
 def _retryable(error):
+    if isinstance(error, GrantCheckAttempted):
+        return False
     return error.errno in {
         errno.EAGAIN,
         errno.EBUSY,
@@ -306,10 +312,15 @@ def recover(home, provider, module, binary, *, promote=None, expected_pending=No
         # mint rotates its private auth file. Resume that check only inside the *same* staging directory.
         if not staged or current != record.prior or module.grant_stamp(stage) is None:
             return abandon()
-        if not module.check_grant(binary, stage):
-            return abandon()
-        approved = record._replace(stamp=module.grant_stamp(stage), phase="approved")
-        _publish(home, approved.encode(), replaces=encoded)
+        # Both prepare and Login.poll retry local I/O. Until the new phase is durable
+        # that retry would also repeat the provider call. Leave recovery to the next sign-in.
+        try:
+            if not module.check_grant(binary, stage):
+                return abandon()
+            approved = record._replace(stamp=module.grant_stamp(stage), phase="approved")
+            _publish(home, approved.encode(), replaces=encoded)
+        except OSError as error:
+            raise GrantCheckAttempted(error.errno, "Could not finish the Muse grant check") from error
         record, encoded = approved, approved.encode()
     if current != record.stamp:
         if (
