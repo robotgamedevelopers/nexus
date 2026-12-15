@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <limits>
 #include <cstdio>
 #include <cstdlib>
 #include <memory>
@@ -1946,6 +1947,97 @@ void test_secret_dialog_ai_name_takes_the_shared_ai_name_rule() {
     }
 }
 
+
+void test_transcript_numeric_and_float_edge_hardening() {
+    namespace sync = nexus::app::sync;
+    const float qnan = std::numeric_limits<float>::quiet_NaN();
+    const float inf = std::numeric_limits<float>::infinity();
+
+    // 1. compute_knight_rider_layout: NaN/Inf inputs must never trigger float-to-uint32 UB or produce NaN widths.
+    {
+        const KnightRiderLayout l1 = compute_knight_rider_layout(4u, qnan, 10.0f, 4.0f, 66.0f, 24.0f, 50.0f);
+        CHECK(l1.rendered_lamps >= 1u && l1.rendered_lamps <= 4u);
+        CHECK(std::isfinite(l1.bar_width_pt) && std::isfinite(l1.drawn_width_pt));
+
+        const KnightRiderLayout l2 = compute_knight_rider_layout(4u, 200.0f, qnan, inf, qnan, inf, qnan);
+        CHECK(l2.rendered_lamps >= 1u && l2.rendered_lamps <= 4u);
+        CHECK(std::isfinite(l2.bar_width_pt) && std::isfinite(l2.drawn_width_pt));
+
+        const KnightRiderLayout l3 = compute_knight_rider_layout(4u, inf, 10.0f, 4.0f, 66.0f, 24.0f, 50.0f);
+        CHECK(l3.rendered_lamps >= 1u && l3.rendered_lamps <= 4u);
+        CHECK(std::isfinite(l3.bar_width_pt) && std::isfinite(l3.drawn_width_pt));
+    }
+
+    // 2. KnightRiderBar::tick: NaN/Inf dt_sec must not poison phase_sec_ or lamp_levels.
+    {
+        KnightRiderBar bar;
+        bar.apply_sync_cursor(sync::CursorState::Working, 3u);
+        AnimationPolicy anim;
+        bar.tick(std::numeric_limits<double>::quiet_NaN(), anim);
+        bar.tick(std::numeric_limits<double>::infinity(), anim);
+        bar.tick(0.1, anim);
+        CHECK(std::isfinite(bar.state().lit_level));
+        CHECK(std::isfinite(bar.state().scan_pos));
+        for (float lvl : bar.state().lamp_levels) {
+            CHECK(std::isfinite(lvl));
+        }
+    }
+
+    // 3. fit_image_poster_bounds: NaN/Inf/non-positive zoom_k or display_scale must return finite {0, 0}.
+    {
+        const auto b1 = fit_image_poster_bounds(1000, 800, qnan, 2.0f, 1.0f);
+        CHECK(b1.first == 0.0f && b1.second == 0.0f);
+        const auto b2 = fit_image_poster_bounds(1000, 800, 500.0f, inf, 1.0f);
+        CHECK(b2.first == 0.0f && b2.second == 0.0f);
+        const auto b3 = fit_image_poster_bounds(1000, 800, 500.0f, 2.0f, -1.0f);
+        CHECK(b3.first == 0.0f && b3.second == 0.0f);
+        const auto b4 = fit_image_poster_bounds(1000, 800, 500.0f, 2.0f, qnan);
+        CHECK(b4.first == 0.0f && b4.second == 0.0f);
+    }
+
+    // 4. compute_pending_dash_pattern: +Inf dimensions must not yield draw=true with NaN/Inf period.
+    {
+        const PendingDashPattern p1 = compute_pending_dash_pattern(inf, 100.0f, 2.0f, 8.0f, 4.0f, 2.0f, 0u);
+        CHECK(!p1.draw && !p1.dashed);
+        const PendingDashPattern p2 = compute_pending_dash_pattern(100.0f, 100.0f, 2.0f, qnan, 4.0f, 2.0f, 0u);
+        CHECK(!p2.draw && !p2.dashed);
+        const PendingDashPattern p3 = compute_pending_dash_pattern(100.0f, 100.0f, 2.0f, 8.0f, 4.0f, inf, 0u);
+        CHECK(p3.draw && !p3.dashed && std::isfinite(p3.perimeter));
+    }
+
+    // 5. format_antigravity_usage: huge context_used (even when context_used/context_size * 100 > UINT64_MAX) must not UB.
+    {
+        sync::SessionMeter meter;
+        meter.context_used = (std::numeric_limits<std::uint64_t>::max() / 100u) * 2u;
+        meter.context_size = meter.context_used * 2u;
+        const std::string usage = format_antigravity_usage(meter);
+        CHECK(usage.find("(50%)") != std::string::npos);
+
+        sync::SessionMeter extreme;
+        extreme.context_used = std::numeric_limits<std::uint64_t>::max();
+        extreme.context_size = 1u;
+        const std::string ex_usage = format_antigravity_usage(extreme);
+        CHECK(ex_usage.find("Context:") != std::string::npos);
+    }
+    // 6. Huge finite float/double inputs must never overflow outputs to +Inf or poison tick() to NaN.
+    {
+        const KnightRiderLayout l_inf = compute_knight_rider_layout(4u, 1e38f, 1e38f, 1e38f, 100.0f, 1e38f, 50.0f);
+        CHECK(std::isfinite(l_inf.bar_width_pt) && std::isfinite(l_inf.drawn_width_pt) && std::isfinite(l_inf.max_bar_width_pt));
+
+        KnightRiderBar bar;
+        bar.apply_sync_cursor(sync::CursorState::Working, 3u);
+        AnimationPolicy anim;
+        bar.tick(1e308, anim);
+        bar.tick(1e308, anim);
+        bar.tick(0.1, anim);
+        CHECK(std::isfinite(bar.state().lit_level) && std::isfinite(bar.state().scan_pos));
+        for (float lvl : bar.state().lamp_levels) CHECK(std::isfinite(lvl));
+
+        const PendingDashPattern p_big = compute_pending_dash_pattern(1e38f, 1e38f, 1.0f, 0.0f, 4.0f, 2.0f, 0u);
+        CHECK(!p_big.draw && !p_big.dashed);
+    }
+}
+
 int main() {
     test_chrome_tabs_groups_drag_pips_undo_and_responsive();
     test_pending_dash_perimeter_snapping_all_64_steps();
@@ -1970,6 +2062,7 @@ int main() {
     test_v1043_hide_mode_zero_shuffle_and_cross_mode_backfill();
     test_handover_preserves_inflight_terminal_csi_osc();
     test_v1044_passive_waits_out_of_credits_and_agents_table();
+    test_transcript_numeric_and_float_edge_hardening();
     std::printf("app_window_tests: %d checks passed, 0 failed\n", g_checks.load());
     return 0;
 }
