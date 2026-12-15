@@ -24,7 +24,8 @@ void check(bool ok, const std::string& what, int line) {
 struct World {
     bool pulseThere = true, pulseRefuses = false, alsaThere = true, alsaRefuses = false;
     int pulseWritesBeforeFail = -1;     // -1: never fails
-    int alsaShortWrite = 0;             // frames the first ALSA write takes, 0 for all
+    int alsaShortWrite = 0;
+    long alsaOverrideReturn = -1;             // frames the first ALSA write takes, 0 for all
     int alsaUnderruns = 0;              // ALSA writes that fail (and are recovered) before one goes through
     bool alsaRecoverFails = false;
     std::vector<std::string> opened, closed;
@@ -94,6 +95,11 @@ long alsaWrite(void* pcm, const void* buffer, unsigned long frames) {
     if (w->alsaUnderruns > 0) {
         --w->alsaUnderruns;
         return -32;     // -EPIPE, an underrun
+    }
+    if (w->alsaOverrideReturn >= 0) {
+        const long ret = w->alsaOverrideReturn;
+        w->alsaOverrideReturn = -1;
+        return ret;
     }
     unsigned long take = frames;
     if (w->alsaShortWrite > 0) {
@@ -280,6 +286,45 @@ int main() {
         w = &old;
         auto sink = nexus::openPcmSink(fakes(), kFormat, nullptr);
         CHECK(sink && std::strcmp(sink->name(), "alsa") == 0 && old.alsaErrorHandler == nullptr);
+    }
+
+    // Over-long / zero ALSA return and invalid audio format / double-start guards (never OOB read, hang, or abort).
+    {
+        World world;
+        world.pulseThere = false;
+        w = &world;
+        std::string why;
+        CHECK(!nexus::openPcmSink(fakes(), {48000, 0}, &why));
+        CHECK(!nexus::openPcmSink(fakes(), {48000, 256}, &why));
+        CHECK(!nexus::openPcmSink(fakes(), {0, 2}, &why));
+        auto sink = nexus::openPcmSink(fakes(), kFormat, nullptr);
+        CHECK(sink && std::strcmp(sink->name(), "alsa") == 0);
+        if (sink) {
+            nexus::PcmOutput output(std::move(sink), kFormat, false);
+            Voice voice;
+            CHECK(output.start(render, &voice));
+            world.alsaOverrideReturn = static_cast<long>(nexus::kPcmFrames) + 32;
+            CHECK(!output.pump());
+            // Recreate sink to verify zero return does not loop infinitely either (guarded cleanly).
+            auto sink2 = nexus::openPcmSink(fakes(), kFormat, nullptr);
+            CHECK(sink2 != nullptr);
+            if (sink2) {
+                nexus::PcmOutput out2(std::move(sink2), kFormat, false);
+                CHECK(out2.start(render, &voice));
+                world.alsaOverrideReturn = 0;
+                CHECK(!out2.pump());
+            }
+        }
+        // Null sink must not crash pump(), and double start on threaded PcmOutput must return false cleanly.
+        nexus::PcmOutput nullOut(nullptr, kFormat, false);
+        Voice voice2;
+        CHECK(!nullOut.pump());
+        auto sink3 = nexus::openPcmSink(fakes(), kFormat, nullptr);
+        if (sink3) {
+            nexus::PcmOutput threaded(std::move(sink3), kFormat, true);
+            CHECK(threaded.start(render, &voice2));
+            CHECK(!threaded.start(render, &voice2));
+        }
     }
 
     if (failures) return 1;

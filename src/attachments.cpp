@@ -52,13 +52,20 @@ bool PromptAttachments::remove(std::uint64_t id) {
     return std::erase_if(list_, [&](const Attachment& a) { return a.id == id; }) != 0;
 }
 
+namespace {
+std::size_t saturatingAdd(std::size_t a, std::size_t b) {
+    const std::size_t max = std::numeric_limits<std::size_t>::max();
+    return a > max - b ? max : a + b;
+}
+}  // namespace
+
 std::vector<Attachment> PromptAttachments::take(std::size_t tab) {
     std::vector<Attachment> taken, kept;
     for (auto& a : list_)
         (a.tab == tab && a.state == AttachmentState::Ready ? taken : kept).push_back(std::move(a));
     list_ = std::move(kept);
     for (const auto& a : taken)
-        if (a.bytes) uploading_ += a.bytes->size();
+        if (a.bytes) uploading_ = saturatingAdd(uploading_, a.bytes->size());
     return taken;
 }
 
@@ -96,13 +103,13 @@ bool PromptAttachments::readyIn(std::size_t tab) const {
 std::size_t PromptAttachments::bytesHeld() const {
     std::size_t total = 0;
     for (const auto& a : list_)
-        if (a.bytes) total += a.bytes->size();
+        if (a.bytes) total = saturatingAdd(total, a.bytes->size());
     return total;
 }
 
 std::size_t PromptAttachments::staged() const {
-    std::size_t total = bytesHeld() + uploading_;
-    for (const auto& [id, bytes] : reserved_) total += bytes;
+    std::size_t total = saturatingAdd(bytesHeld(), uploading_);
+    for (const auto& [id, bytes] : reserved_) total = saturatingAdd(total, bytes);
     return total;
 }
 

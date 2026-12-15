@@ -403,6 +403,46 @@ void reconnectForgets() {
     CHECK(readNotify(bus.last()).replaces == 0);
 }
 
+void securityAndBounds() {
+    // Array length must bound BodyReader::strings/variants strictly within `end` (no reading past `end`).
+    {
+        dbus::BodyWriter w;
+        // Craft an `as` array declaring 4 bytes, followed by a valid string that crosses `end` (must leave `out` empty).
+        w.u32(4);
+        w.string("abcd");
+        std::vector<std::string> out{"keep"};
+        dbus::BodyReader r(w.bytes());
+        CHECK(!r.strings(out) && out.empty());
+        // Craft `a{sv}` declaring 0 bytes vs overflowing entry key across trailing data.
+        dbus::BodyWriter vw;
+        vw.u32(8);
+        vw.u32(0);
+        vw.string("oversized-key");
+        std::vector<dbus::BodyWriter::Variant> vout{{"keep", "v"}};
+        dbus::BodyReader vr(vw.bytes());
+        CHECK(!vr.variants(vout) && vout.empty());
+    }
+    // Signature fields longer than 255 bytes must not wrap their 1-byte length into a mismatched frame.
+    {
+        BusMessage m;
+        m.type = MessageType::Call;
+        m.serial = 1;
+        m.member = "Hi";
+        m.signature = std::string(260, 's');
+        const std::string wire = dbus::encodeMessage(m);
+        const auto decoded = dbus::decodeMessage(wire);
+        CHECK(decoded.has_value());
+        if (decoded) CHECK(decoded->signature.size() <= 255);
+    }
+    // Embedded NUL via %00 in a non-abstract unix:path= must be refused (pathname C-string smuggling).
+    {
+        bool abstract = true;
+        CHECK(dbus::sessionBusPath("unix:path=/tmp/bad%00ignored", "", &abstract).empty());
+        CHECK(dbus::sessionBusPath("unix:path=/tmp/bad%00ignored;unix:path=/tmp/good", "", &abstract) == "/tmp/good" &&
+              !abstract);
+    }
+}
+
 } // namespace
 
 int main() {
@@ -419,6 +459,7 @@ int main() {
     launchErrorHasNoClick();
     errorsSaidOnce();
     reconnectForgets();
+    securityAndBounds();
     if (failures != 0) {
         std::fprintf(stderr, "desktop_notify_test: %d check(s) failed\n", failures);
         return 1;

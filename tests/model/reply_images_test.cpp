@@ -134,6 +134,9 @@ int main() {
     asks();
     unreached();
     trims();
+    // checkImage handles null optional output pointers cleanly.
+    CHECK(!checkImage({}, nullptr, nullptr));
+    CHECK(checkImage(test::pngHeader(4, 4), nullptr, nullptr));
     if (failures) std::fprintf(stderr, "reply_images_test: %d failures\n", failures);
     return failures ? 1 : 0;
 }
