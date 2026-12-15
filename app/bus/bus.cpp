@@ -1085,7 +1085,7 @@ void BusEngine::update_friends(const std::vector<FriendStatus>& friends,
     }
     const auto off_fn = [&](const std::string& ai) -> KindsOff {
         const auto it = avail_.find(ascii_lower(ai));
-        return it != avail_.end() ? it->second.kinds_off : 0;
+        return (it != avail_.end() ? it->second.kinds_off : 0) | notify_off(st, ai);
     };
     const auto relies_fn = [&](const std::string& recipient, const std::string& about) -> bool {
         return (relies_on_fn_ && relies_on_fn_(recipient, about)) || default_relies_on(st, recipient, about);
@@ -1099,6 +1099,30 @@ std::vector<std::string> BusEngine::take_ready_friend_notes(std::string_view ai_
     auto notes = friend_notes_.ready(std::string(ai_name), now_ms);
     if (!notes.empty()) friend_notes_.given(std::string(ai_name), now_ms);
     return notes;
+}
+
+std::string BusEngine::notify(std::string_view ai_name, std::string_view action, Status* status_out) {
+    std::lock_guard<std::mutex> lock(mu_);
+    NotifyAnswer ans;
+    Status st = Status::Ok();
+    {
+        BusState probe;
+        st = load_checked_unlocked(probe);
+        if (st.ok) {
+            ans = notify_apply(probe, ai_name, action);
+            if (ans.refused) st = Status::Refused("unknown_kind", ans.text, "name kinds from the list");
+        }
+    }
+    if (st.ok && ans.changed) {
+        st = mutate_writable([&](BusState& s) {
+            ans = notify_apply(s, ai_name, action);
+            return Status::Ok();
+        });
+        if (st.ok) friend_notes_.turned_off(ascii_lower(ai_name), ans.off);
+    }
+    if (status_out) *status_out = st;
+    if (!st.ok && !ans.refused) return "Not kept: " + st.message;
+    return ans.text;
 }
 
 std::vector<std::string> BusEngine::friends_to_wake(const std::function<bool(const std::string&)>& working) const {

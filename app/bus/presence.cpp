@@ -1,6 +1,7 @@
 #include "presence.h"
 
 #include "addressing.h"
+#include "notify.h"
 
 #include <algorithm>
 #include <array>
@@ -22,8 +23,9 @@ bool held_ready(const FriendNotes::Held& held, std::uint64_t now_ms) {
 
 std::string flip_line(const FriendEvent& e) {
     if (e.flips <= 1) return e.line;
-    const std::string tail = (e.kind == NoteKind::Working) ? "started working again" : "stopped working again";
-    return e.about + " " + tail + " (" + std::to_string(e.flips) + " changes since " + utc_time(e.since) + ").";
+    // Where the friend is now, since when, and how often it went between working and idle (v1 flipLine).
+    return e.about + " is " + (e.kind == NoteKind::Working ? "working" : "idle") + " since " + utc_time(e.since) +
+           " (it went between working and idle " + std::to_string(e.flips) + " times since your last turn).";
 }
 
 bool is_word_char(char c) {
@@ -125,8 +127,8 @@ bool relies_on_mention(std::string_view text, std::string_view collaborator) {
 
 const char* kind_name(NoteKind kind) {
     static constexpr std::array<const char*, static_cast<std::size_t>(NoteKind::Count)> kNames{{
-        "working", "stopped", "credits", "credits-low", "online", "account", "model",
-        "human", "goal", "compaction", "ai-added", "ai-removed", "restart", "delivery",
+        "working", "turn-ended", "session-broke", "off-duty", "stopped", "credits", "credits-low", "online",
+        "account", "model", "goal", "compaction", "ai-added", "ai-removed", "restart", "delivery",
         "wake-from-others", "blocked"
     }};
     const auto idx = static_cast<std::size_t>(kind);
@@ -161,8 +163,11 @@ std::string compute_hold_reason(const BusState& state, const SessionEndpoint& se
         if (!av.driver_down_why.empty()) return sess.ai_name + "'s driver is down (" + av.driver_down_why + "); held until ready.";
         if (av.machine_disconnected) return sess.ai_name + "'s machine is disconnected; held until connected.";
         if (av.person_queued > 0) return sess.ai_name + " has queued person prompts ahead; delivered after them.";
-        if (from_timer && !timer_author.empty() && ascii_lower(timer_author) != ai_low &&
-            (av.kinds_off & bit(NoteKind::WakeFromOthers)) != 0) {
+    }
+    if (from_timer && !timer_author.empty() && ascii_lower(timer_author) != ai_low) {
+        const auto ait = avail_map.find(ai_low);
+        const KindsOff off = (ait != avail_map.end() ? ait->second.kinds_off : 0) | notify_off(state, ai_low);
+        if ((off & bit(NoteKind::WakeFromOthers)) != 0) {
             return sess.ai_name + " disabled wake-from-others; held until next turn.";
         }
     }
@@ -192,18 +197,34 @@ std::vector<FriendEvent> FriendNotes::changes(const std::vector<FriendStatus>& b
             say(NoteKind::AiAdded, now.name, now.name + " joined nexus.", false, true);
             continue;
         }
+        // The person's stop, and its end at the person's prompt (v1 Hub::stopped), before the turn that prompt
+        // opens. An AI the person stopped is stopped, never idle: a turn the stop ends is no turn ending.
+        if (was->state != "stopped" && now.state == "stopped") {
+            say(NoteKind::Stopped, now.name,
+                now.name + " is stopped: nexus holds what you send it until the person prompts it; do not wait on it.",
+                false, true);
+        }
+        if (was->state == "stopped" && now.state != "stopped") {
+            say(NoteKind::Stopped, now.name, now.name + " was prompted again: its stop is over.", false, true);
+        }
+        // Working and turn-ended: the strip going from grey to working and back (never a child's pip).
         if (was->state != "working" && now.state == "working") {
             say(NoteKind::Working, now.name, now.name + " started working.", true, false);
         } else if (was->state == "working" && now.state == "idle") {
-            say(NoteKind::Stopped, now.name, now.name + " stopped working.", true, false);
+            say(NoteKind::TurnEnded, now.name, now.name + " finished its turn and is at rest.", true, false);
         }
 
-        if (!friend_blocked(*was) && friend_blocked(now)) {
-            say(now.blocked && !friend_down_or_signed_out(now) ? NoteKind::Blocked : NoteKind::Stopped,
-                now.name, friend_unavailable_line(now), false, true);
+        if (!friend_down_or_signed_out(*was) && friend_down_or_signed_out(now)) {
+            say(NoteKind::SessionBroke, now.name, friend_unavailable_line(now), false, true);
         }
         if (!was->off_duty && now.off_duty) {
-            say(NoteKind::Stopped, now.name, friend_unavailable_line(now), false, true);
+            say(NoteKind::OffDuty, now.name, friend_unavailable_line(now), false, true);
+        }
+        if (!was->blocked && now.blocked && !friend_down_or_signed_out(now)) {
+            say(NoteKind::Blocked, now.name, friend_unavailable_line(now), false, true);
+        }
+        if (was->blocked && !now.blocked && now.state != "configured" && !friend_down_or_signed_out(now)) {
+            say(NoteKind::Blocked, now.name, display_ai_name(now.name) + " is past its prompt.", false, true);
         }
 
         const auto key = std::make_pair(now.name, now.account);
@@ -216,7 +237,12 @@ std::vector<FriendEvent> FriendNotes::changes(const std::vector<FriendStatus>& b
             zero_told_.insert(key);
             say(NoteKind::Credits, now.name, friend_unavailable_line(now), false, true);
         }
-        if (friend_unavailable(*was) && !friend_unavailable(now) && now.state != "configured") {
+        // Back from a hard outage; a blocked AI past its prompt is told by Blocked, and a broken AI the person
+        // stopped is not back: it is stopped (told above).
+        const auto hard_out = [](const FriendStatus& f) {
+            return f.out_of_credits || friend_zero_credits(f) || friend_down_or_signed_out(f) || f.off_duty;
+        };
+        if (hard_out(*was) && !hard_out(now) && now.state != "configured" && now.state != "stopped") {
             zero_said_.erase(key);
             zero_told_.erase(key);
             say(NoteKind::Online, now.name,
@@ -230,6 +256,30 @@ std::vector<FriendEvent> FriendNotes::changes(const std::vector<FriendStatus>& b
                 now.name + " is low on credits (" + std::to_string(*now.least_left) + "% left).", false, false);
         } else if (now.least_left && *now.least_left >= kLowCreditsPercent) {
             low_said_.erase(key);
+        }
+        // The provider-side changes v1 tells (src/sync/friend_notes.cpp): account, model and effort, goal,
+        // compaction, and a recovery restart.
+        if (!was->account.empty() && !now.account.empty() && was->account != now.account) {
+            say(NoteKind::Account, now.name, now.name + " switched to account " + now.account + ".");
+        }
+        if (was->state != "configured" && (was->model != now.model || was->effort != now.effort)) {
+            std::string line = now.name + " now runs ";
+            if (was->model != now.model) line += now.model.empty() ? "its default model" : now.model;
+            if (was->model != now.model && was->effort != now.effort) line += ", ";
+            if (was->effort != now.effort) line += "effort " + (now.effort.empty() ? std::string("default") : now.effort);
+            say(NoteKind::Model, now.name, line + ".");
+        }
+        if (was->state != "configured" && was->goal != now.goal) {
+            say(NoteKind::Goal, now.name,
+                now.goal.empty() ? now.name + "'s goal was cleared." : now.name + " set its goal: " + now.goal);
+        }
+        if (now.context_resets > was->context_resets) {
+            say(NoteKind::Compaction, now.name,
+                now.name + "'s context was compacted or cleared: it may have lost what it knew.");
+        }
+        if (now.restarts_today > was->restarts_today) {
+            say(NoteKind::Restart, now.name,
+                now.name + "'s driver was restarted to recover it: its background work may be gone.");
         }
     }
 
@@ -283,8 +333,11 @@ void FriendNotes::observe(std::uint64_t now_ms, const std::vector<FriendStatus>&
             if (to == event.about && event.kind != NoteKind::Delivery) continue;
             if (!event.only.empty() && to != event.only) continue;
             const bool muted = off && (off(to) & bit(event.kind)) != 0;
-            const bool relied_hard_offline = (event.kind == NoteKind::Stopped && !event.flip &&
-                                              relies_on && relies_on(to, event.about));
+            // A friend it relies on going offline or blocked is told even when that kind is off (v1 observe).
+            const bool relied_hard_offline =
+                (event.kind == NoteKind::SessionBroke || event.kind == NoteKind::OffDuty ||
+                 event.kind == NoteKind::Blocked) &&
+                relies_on && relies_on(to, event.about);
             if (muted && !relied_hard_offline) continue;
             if (event.kind == NoteKind::AiAdded) {
                 joined_[to].push_back(event);
@@ -440,14 +493,15 @@ std::string build_return_summary(const BusState& state, std::uint64_t session_id
     std::vector<std::string> unavailable;
     const KindsOff muted = [&]() -> KindsOff {
         const auto ait = avail_map.find(ascii_lower(sess->ai_name));
-        return ait != avail_map.end() ? ait->second.kinds_off : 0;
+        return (ait != avail_map.end() ? ait->second.kinds_off : 0) | notify_off(state, sess->ai_name);
     }();
     for (const auto& f : friends) {
         if (ascii_lower(f.name) == ascii_lower(sess->ai_name) || !friend_unavailable(f)) continue;
         const bool relied = relies_on && relies_on(sess->ai_name, f.name);
         const bool hard = f.out_of_credits || friend_zero_credits(f) || friend_down_or_signed_out(f) || f.blocked;
         const NoteKind k = (f.out_of_credits || friend_zero_credits(f)) ? NoteKind::Credits
-            : (f.blocked && !friend_down_or_signed_out(f)) ? NoteKind::Blocked : NoteKind::Stopped;
+            : friend_down_or_signed_out(f) ? NoteKind::SessionBroke
+            : f.blocked ? NoteKind::Blocked : NoteKind::OffDuty;
         if (!relied && (!hard || (muted & bit(k)) != 0)) continue;
         std::string duty_text;
         if (f.off_duty) {

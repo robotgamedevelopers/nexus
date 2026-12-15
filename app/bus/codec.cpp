@@ -441,6 +441,13 @@ void write_meta_records(Writer& w, const BusState& s) {
     for (const auto& kv : s.interrupted_turns) { w.rec("INT"); w.u(kv.first); w.u(kv.second); }
     for (const auto& occ : s.fired_occurrences) { w.rec("FIRED"); w.s(occ); }
     for (const auto& n : s.session_notices) { w.rec("NOTICE"); w.s(n); }
+    // Written only when there is something to keep, so a store without notify settings encodes as it always did.
+    for (const auto& kv : s.notify_off) {
+        if (kv.second.empty()) continue;
+        w.rec("NOFF"); w.s(kv.first); w.u(kv.second.size());
+        for (const auto& k : kv.second) w.s(k);
+    }
+    if (s.notify_carried) { w.rec("NCARRY"); w.b(true); }
 }
 
 void write_msg_record(Writer& w, const BusMessage& m) {
@@ -572,6 +579,17 @@ Status decode_stream(std::string_view bytes, BusState& out, bool allow_items) {
             BoardNote bn;
             if (!read_board_fields(r, bn)) return bad("malformed BOARD");
             out.board.push_back(std::move(bn));
+        } else if (tag == "NOFF") {
+            std::string ai; std::uint64_t n = 0;
+            if (!(r.s(ai) && r.u(n) && n <= 64)) return bad("malformed NOFF");
+            auto& kinds = out.notify_off[std::move(ai)];
+            for (std::uint64_t i = 0; i < n; ++i) {
+                std::string k;
+                if (!r.s(k)) return bad("malformed NOFF kind");
+                kinds.insert(std::move(k));
+            }
+        } else if (tag == "NCARRY") {
+            if (!r.b(out.notify_carried)) return bad("malformed NCARRY");
         } else if (tag == "NOTICE") {
             std::string txt;
             if (!r.s(txt)) return bad("malformed NOTICE");

@@ -34,12 +34,14 @@ add_library(nexus_app_bus STATIC
     traits.h
     addressing.h
     presence.h
+    notify.h
     scheduler.h
     bus.h
     codec.cpp
     scanner.cpp
     addressing.cpp
     presence.cpp
+    notify.cpp
     scheduler.cpp
     bus.cpp
 )

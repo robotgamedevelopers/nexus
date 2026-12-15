@@ -236,7 +236,7 @@ void test_duty_availability_and_friend_notes() {
     check(bus.delivery_status("emma", held_rc.message_id).rfind("DELIVERED", 0) == 0, "held message delivered after On duty");
 
     // Put rowan off duty again, seed Collaborator availability, send 2 msgs, resume -> ReturnSummary!
-    bus.set_availability("emma", RuntimeAvailability{false, true, 1'796'003'600, 0, false, {}, false, 0, bit(NoteKind::Stopped)});
+    bus.set_availability("emma", RuntimeAvailability{false, true, 1'796'003'600, 0, false, {}, false, 0, bit(NoteKind::SessionBroke)});
     FriendStatus ef;
     ef.name = "emma";
     ef.state = "idle";
@@ -276,14 +276,14 @@ void test_duty_availability_and_friend_notes() {
     a1.name = "stella"; a1.state = "working"; a1.least_left = 50;
     FriendStatus a2;
     a2.name = "emma"; a2.state = "idle"; a2.least_left = 50;
-    fn.observe(1000, {a1, a2}, {}, [](const std::string&) { return bit(NoteKind::Stopped); }, {},
+    fn.observe(1000, {a1, a2}, {}, [](const std::string&) { return bit(NoteKind::SessionBroke); }, {},
                [](const std::string& to, const std::string& about) { return to == "emma" && about == "stella"; });
-    // Even with NoteKind::Stopped muted, reliesOn override delivers Stella blocked/driver-down immediately (0ms)!
+    // Even with NoteKind::SessionBroke muted, reliesOn override delivers Stella blocked/driver-down immediately (0ms)!
     a1.state = "down";
     a1.offline = "driver down: crash";
     a1.children = {"worker-1", "worker-2"};
     fn.observe(1001, {a1, a2}, {Undelivered{"nx-1", "emma", "stella"}},
-               [](const std::string&) { return bit(NoteKind::Stopped); }, {},
+               [](const std::string&) { return bit(NoteKind::SessionBroke); }, {},
                [](const std::string& to, const std::string& about) { return to == "emma" && about == "stella"; });
     const auto notes_now = fn.ready("emma", 1001); // 0 ms elapsed since observe!
     check(!notes_now.empty() && notes_now[0].find("2 children running") != std::string::npos,

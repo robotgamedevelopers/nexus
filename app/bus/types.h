@@ -123,7 +123,7 @@ struct RuntimeAvailability {
 
 struct FriendStatus {
     std::string name;
-    std::string state = "configured"; // working, idle, down, configured
+    std::string state = "configured"; // working, idle, down, configured, stopped (the person stopped it)
     std::vector<std::string> children;
     std::string goal, model, effort, harness, account;
     bool out_of_credits = false;
@@ -147,9 +147,13 @@ struct FriendStatus {
     }
 };
 
+// The kinds of friend notes an AI chooses among (nexus_bus_status notify), v1's list (src/sync/friend_notes.h, v1.0.69
+// #1340/#1342): stopped is the person's stop and its end, nothing else; a turn ending, a session breaking and going
+// off duty are kinds of their own. wake-from-others is a setting other work reads (whether timed notes from others
+// wake it); no change is told by it. The names are what the store keeps (BusState::notify_off); the order is not.
 enum class NoteKind : std::uint8_t {
-    Working, Stopped, Credits, CreditsLow, Online, Account, Model, Human, Goal, Compaction, AiAdded, AiRemoved,
-    Restart, Delivery, WakeFromOthers, Blocked, Count
+    Working, TurnEnded, SessionBroke, OffDuty, Stopped, Credits, CreditsLow, Online, Account, Model, Goal, Compaction,
+    AiAdded, AiRemoved, Restart, Delivery, WakeFromOthers, Blocked, Count
 };
 using KindsOff = std::uint32_t;
 constexpr KindsOff bit(NoteKind k) { return KindsOff(1) << static_cast<unsigned>(k); }
@@ -345,6 +349,11 @@ struct BusState {
     std::set<std::string> fired_occurrences;                    // "<wake_id>@<due_ms>"
     std::vector<BoardNote> board;
     std::vector<std::string> session_notices;                   // human/system audit notices attached to sessions
+    // Friend-note kinds each AI turned off (nexus_bus_status notify), lower(ai) -> kind names (notify.h). Every
+    // kind is on unless named here. Names, never bits, so the kind list can grow or reorder without moving a setting.
+    std::map<std::string, std::set<std::string>> notify_off;
+    // Set once the settings kept before stopped meant the person's stop were carried (notify.h carry_notify_kinds).
+    bool notify_carried = false;
 };
 
 struct DriverSessionState {

@@ -3,6 +3,7 @@
 #pragma once
 
 #include "addressing.h"
+#include "notify.h"
 #include "presence.h"
 #include "scheduler.h"
 #include "traits.h"
@@ -89,6 +90,11 @@ public:
                         const std::vector<Undelivered>& landed = {});
     std::vector<std::string> take_ready_friend_notes(std::string_view ai_name);
     std::vector<std::string> friends_to_wake(const std::function<bool(const std::string&)>& working) const;
+    // nexus_bus_status notify for `ai_name` (identity from the transport, never the payload): "notify" shows its
+    // kinds, "notify on <kinds>" / "notify off <kinds>" turns them, kept in the store (notify.h). Notes of a kind it
+    // turned off that are already held for it are let go at once. `status_out`: Refused for an unknown kind or a
+    // malformed action, or the store's refusal when the change could not be kept.
+    std::string notify(std::string_view ai_name, std::string_view action, Status* status_out = nullptr);
 
     // Dispatch & A8 vendor turn reconciliation (#1016 §3.5)
     DispatchReport dispatch_session(std::uint64_t session_id);
