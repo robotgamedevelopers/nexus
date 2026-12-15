@@ -30,7 +30,7 @@ commit (local.go:19-31, field at :39).
 | v1 | v2 (A2 store) |
 |---|---|
 | `history.jsonl` | `<store>/log` (TXB2 batches) |
-| `state.json` (committed length) | `<store>/snapshot` (SNA2; seq only, written by `compact()`) |
+| `state.json` (committed length) | `<store>/log.floor` (committed sequence and log length), superseded by `<store>/snapshot` when compaction covers that sequence |
 | history id | committed transaction seq (`Transaction::commit(&seq)`) |
 | `Write` returns error, id 0 | `Store::open` or the write's `commit` returns non-ok, no seq |
 
@@ -55,10 +55,11 @@ Tab-separated, one case per line, header first.
 
 Values are synthetic (invented names `ada`, `claude`, `anthropic`); nothing secret.
 
-## For whoever ports it
+## Torn-tail recovery
 
-v2 treats a torn log tail as an uncommitted write and truncates it on open (journal.cpp open, "Partial / torn tail at
-EOF"; store_test.cpp's torn-tail cases). That must stay true for a tail that was never synced. v1 can tell the two
-apart because `state.json` names the committed length; v2 has no record of the committed length or seq outside the
-log, so a port needs one (as v1 does) before `open` can refuse a short or missing log without breaking torn-tail
-recovery.
+A durable floor records the committed prefix independently of the journal. Short or missing committed prefixes are
+refused before the journal is changed. Recovery can still trim a torn tail beyond the committed prefix. A legacy store
+without a floor records the intact recovered log on its first successful writable open, after replay and schema checks.
+A read-only open never enrolls a log. Transactions written by older binaries after rollback remain outside the protected
+prefix until the next successful writable open with an upgraded binary. A missing complete batch that predates enrollment
+cannot be discovered from a shorter valid legacy log alone. Compaction retires the floor only after syncing the snapshot.

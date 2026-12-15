@@ -105,6 +105,13 @@ Status write_all_win(HANDLE h, ByteSpan data, const std::string& path) {
 class WinAppendFile : public AppendFile {
 public:
     WinAppendFile(WinHandle h, std::string path) : h_(std::move(h)), path_(std::move(path)) {}
+    Status size(std::uint64_t& bytes) const override {
+        // The append handle denies FILE_SHARE_DELETE, pinning the name while open.
+        LARGE_INTEGER size{};
+        if (!::GetFileSizeEx(h_.get(), &size)) return win_error("GetFileSizeEx", path_);
+        bytes = static_cast<std::uint64_t>(size.QuadPart);
+        return Status::ok();
+    }
     Status append(ByteSpan data) override {
         LARGE_INTEGER zero{};
         if (!::SetFilePointerEx(h_.get(), zero, nullptr, FILE_END)) {

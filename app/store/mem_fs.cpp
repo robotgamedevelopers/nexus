@@ -27,6 +27,14 @@ public:
     MemAppendFile(MemFs* fs, std::string path, int inode)
         : fs_(fs), path_(std::move(path)), inode_(inode) {}
 
+    Status size(std::uint64_t& bytes) const override {
+        if (fs_->resolve_live_inode(path_) != inode_) {
+            return Status::refused("journal log " + path_ + " was removed or replaced; restore it and reopen");
+        }
+        bytes = fs_->inodes_.at(inode_).live.size();
+        return Status::ok();
+    }
+
     Status append(ByteSpan data) override {
         Status s = fs_->step("write", path_);
         if (!s.is_ok()) {

@@ -7,8 +7,7 @@
 //
 //   row53_journal_committed_bytes_test <path to cases.tsv>
 //
-// Exit 0 when every case matches v1, 1 when any does not (expected on v2 today for the four damage cases), 2 when
-// the fixture cannot be read.
+// Exit 0 when every case matches v1, 1 when any does not, and 2 when the fixture cannot be read.
 
 #include "store.h"
 

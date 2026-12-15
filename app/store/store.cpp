@@ -393,6 +393,9 @@ Status Store::open(Fs& fs, std::string dir, OpenOptions opts, std::unique_ptr<St
         }
     }
 
+    Status protected_log = s->journal_.protect_recovered_log();
+    if (!protected_log.is_ok()) return protected_log;
+
     if (report != nullptr) {
         report->snapshot_seq = rec.snapshot_seq;
         report->recovered_seq = s->seq_;

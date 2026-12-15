@@ -74,6 +74,9 @@ if(NOT NEXUS_V1_LEGACY)
     if(_nexus_v2_mode STREQUAL "UNIFIED")
         add_subdirectory(app)
         add_subdirectory(game)
+        if(NEXUS_APP_TESTS)
+            add_subdirectory(tests/behaviour/v1-parity/row-53)
+        endif()
 
         # v1-parity behaviour tests (tests/behaviour/v1-parity/): red until each v1 feature is ported, so off by
         # default and out of per-commit CI. ctest -L v1-parity runs them.

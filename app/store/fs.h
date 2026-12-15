@@ -17,6 +17,8 @@ inline constexpr const char* kGateName = "gate";
 class AppendFile {
 public:
     virtual ~AppendFile() = default;
+    // Check the current length of the file this handle still names.
+    virtual Status size(std::uint64_t& bytes) const = 0;
     virtual Status append(ByteSpan data) = 0;
     virtual Status sync() = 0;
 };
@@ -51,6 +53,13 @@ public:
     virtual Status list(const std::string& dir, std::vector<std::string>& names) = 0;
     virtual Status read_whole(const std::string& path, Bytes& out) = 0;
     virtual Status write_new(const std::string& path, ByteSpan data) = 0;
+    // Flush a newly written staging file and the append file before publication.
+    // Both must be durable on success. The staging name must remain unpublished.
+    virtual Status sync_with_new_file(AppendFile& append, const std::string& path, ByteSpan data) {
+        const Status synced = append.sync();
+        if (!synced.is_ok()) return synced;
+        return write_new(path, data);
+    }
     virtual Status rename(const std::string& from, const std::string& to) = 0;
     virtual Status remove(const std::string& path) = 0;
     virtual Status sync_dir(const std::string& dir) = 0;

@@ -5,8 +5,7 @@
 #              ctest --test-dir build/row-53 --output-on-failure
 # In the tree: add_subdirectory(tests/behaviour/v1-parity/row-53) after add_subdirectory(app).
 #
-# Expected to fail on v2 today (four damage cases): label v1-parity keeps it out of per-commit runs until the port
-# lands; ctest -L v1-parity runs it.
+# Run with ctest -L v1-parity.
 cmake_minimum_required(VERSION 3.20)
 project(nexus_v1_parity_row_53 LANGUAGES CXX)
 
