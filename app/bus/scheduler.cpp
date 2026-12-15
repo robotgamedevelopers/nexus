@@ -3,6 +3,7 @@
 #include "addressing.h"
 
 #include <algorithm>
+#include <limits>
 #include <set>
 
 namespace nexus::app::bus {
@@ -32,9 +33,14 @@ std::optional<std::uint64_t> parse_single_wake_time(std::string_view at, std::st
                                   "use <n><s|m|h|d>, e.g. 40m or 1h30m");
             return std::nullopt;
         }
+        if (*d == 0 || *d > kMaxWakeAheadMs || *d > std::numeric_limits<std::uint64_t>::max() - now_ms) {
+            err = Status::Refused("schedule_out_of_range", "wake must be strictly in the future and within 30 days",
+                                  "choose a time between now+1s and now+30d");
+            return std::nullopt;
+        }
         due = now_ms + *d;
     }
-    if (due <= now_ms || due > now_ms + kMaxWakeAheadMs) {
+    if (due <= now_ms || (due - now_ms) > kMaxWakeAheadMs) {
         err = Status::Refused("schedule_out_of_range", "wake must be strictly in the future and within 30 days",
                               "choose a time between now+1s and now+30d");
         return std::nullopt;
@@ -104,6 +110,10 @@ Status parse_wake_schedule(std::string_view at, std::string_view in, std::string
                                "pass key=\"<slug>\"");
     }
     if (at.empty() && in.empty()) {
+        if (*period > std::numeric_limits<std::uint64_t>::max() - now_ms) {
+            return Status::Refused("schedule_out_of_range", "wake must be strictly in the future and within 30 days",
+                                   "choose a time between now+1s and now+30d");
+        }
         out.due_at_ms = now_ms + *period;
         out.every_ms = *period;
         return Status::Ok();
