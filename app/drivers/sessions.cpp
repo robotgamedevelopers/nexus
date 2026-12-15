@@ -1845,6 +1845,8 @@ Status DriverSessionManager::poll_session(const std::string& session_id, int tim
     }
 
     const ProcessExit ex = rt.proc->poll_exit();
+    // The person's restart waits for its stopped turn's end, the driver's exit or the stop's deadline (restart.cpp).
+    if (rt.restart_pending) return restart_step(rt, session_id, now_ms, ex, eof);
     if (eof && !ex.exited) {
         // Stdout closed but waitpid has not seen the exit yet (the usual order for a driver that is exiting).
         // Never sleep on the engine thread: come back on a later poll, which sees the exit and its status, and
@@ -2090,24 +2092,23 @@ Status DriverSessionManager::submit_user_command(const std::string& session_id, 
     if (it == sessions_.end()) return Status::not_found("unknown session: " + session_id);
     Runtime& rt = it->second;
     std::string notice;
-    if (command_text == "/restart") {
-        // The AI's restart (restart.cpp): the stop path, then a fresh driver. Never refused, never asks.
-        Status rs = restart_driver(session_id);
-        if (rs.is_ok()) {
-            notice = rt.snap.sign_in_held ? "Restarted: stopped; the driver starts after sign-in."
-                                          : "Restarted: stopped, and a fresh driver started.";
-        } else {
-            notice = "Restart: stopped; the fresh driver failed to start: " + rs.message();
-        }
-        notice = scrub_text(notice);
-        Status as = append_mid_turn_notice(session_id, notice);
-        if (notice_out) *notice_out = notice;
+    // /restart, whitespace aside (v1 hub.cpp restartCommand): the AI's restart (restart.cpp). Never refused; its answer
+    // says what it did. Words after it are answered with v1's usage line (conversation.star) and nothing restarts.
+    const auto first = command_text.find_first_not_of(" \t\r\n");
+    const auto last = command_text.find_last_not_of(" \t\r\n");
+    const std::string trimmed =
+        first == std::string::npos ? std::string() : command_text.substr(first, last - first + 1);
+    if (trimmed == "/restart") {
+        std::string answer;
+        Status rs = restart_driver(session_id, true, 0, &answer);
         if (!rs.is_ok()) return rs;
+        Status as = append_mid_turn_notice(session_id, answer);
+        if (notice_out) *notice_out = answer;
         return as;
-    } else if (command_text.rfind("/restart ", 0) == 0) {
-        // Only the exact command restarts (v1's window rule: "/restart takes nothing after it"); /restart window is
-        // the window's own and never reaches an AI. Nothing is stopped or started here.
-        notice = "/restart takes nothing after it: it restarts this AI only. Nothing was restarted.";
+    }
+    if (trimmed.rfind("/restart", 0) == 0 && trimmed.size() > 8 &&
+        (trimmed[8] == ' ' || trimmed[8] == '\t')) {
+        notice = "Use /restart on its own to restart this AI's driver, or /restart window to restart this window.";
     } else if (command_text == "/usage" || command_text.rfind("/usage ", 0) == 0) {
         notice = usage_report(session_id);
     } else if (command_text == "/model" || command_text.rfind("/model ", 0) == 0) {

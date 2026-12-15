@@ -131,6 +131,7 @@ void test_restart_stops_then_starts_only_its_ai() {
     CHECK(r.mgr->submit_prompt("ada", "ada's turn").is_ok());
     CHECK(r.mgr->submit_prompt("bo", "bo's turn").is_ok());
     CHECK(r.mgr->submit_prompt("bo", "bo's queued").is_ok());
+    CHECK(r.mgr->submit_prompt("ada", "ada's queued").is_ok());
     CHECK(r.mgr->session("ada")->open_turn != 0);
     CHECK(r.mgr->session("bo")->open_turn != 0);
     const std::int64_t ada_old = r.mgr->driver_pid("ada");
@@ -139,11 +140,23 @@ void test_restart_stops_then_starts_only_its_ai() {
     const std::uint32_t ada_owed = r.mgr->session("ada")->return_owed;
 
     std::string notice;
-    CHECK(r.mgr->submit_user_command("ada", "/restart", &notice).is_ok());
+    CHECK(r.mgr->submit_user_command("ada", "  /restart ", &notice).is_ok());
 
-    // The stop path ran on ada's old driver, before the fresh one was spawned; bo was sent no stop.
+    // The stop path ran on ada's old driver (its queue dropped, as /stop drops it); bo was sent no stop. ada's turn
+    // is open, so its driver ends at that turn's end or the stop's deadline: here the driver never ends it.
     CHECK(r.stop_written_while(2));
     CHECK(r.stops_written() == 1);
+    CHECK(r.mgr->session("ada")->queue.empty());
+    CHECK(r.host.spawned_specs().size() == 2);
+    CHECK(r.mgr->poll_session("ada", 0, 1000).is_ok());
+    CHECK(r.host.spawned_specs().size() == 2);
+    CHECK(r.mgr->poll_session("ada", 0, 10999).is_ok());
+    CHECK(r.host.spawned_specs().size() == 2);
+    CHECK(r.mgr->poll_session("ada", 0, 11000).is_ok());
+    bool cut = false;
+    for (const auto& t : r.mgr->session("ada")->transcript)
+        cut = cut || t.text == "This turn was ended by the restart: its driver did not stop it within 10 s.";
+    CHECK(cut);
     // A fresh driver for ada, ready: alive, not down, no turn open, nothing owed for a cut the person asked for.
     CHECK(r.host.spawned_specs().size() == 3);
     const SessionSnapshot* ada = r.mgr->session("ada");
@@ -155,7 +168,10 @@ void test_restart_stops_then_starts_only_its_ai() {
     CHECK(r.ends.ended.count(ada_old) == 1);
     CHECK(r.ends.ended.count(bo_old) == 0);
     CHECK(r.mgr->driver_pid("ada") > 0);
-    CHECK(notice.find("Restarted") != std::string::npos);
+    CHECK(notice == "Restarting ada's driver: the work that ran is stopped and its driver ends with its child agents, "
+                    "then it starts again on the drivers file and its launcher's files as they are now, resuming this "
+                    "conversation. As /stop does, everything else goes: what was queued, the wakes and timers it set, "
+                    "its declarations. It is ready for your next prompt.");
     // bo is untouched.
     const SessionSnapshot* bo = r.mgr->session("bo");
     CHECK(r.mgr->driver_pid("bo") == bo_old);
@@ -169,7 +185,7 @@ void test_restart_stops_then_starts_only_its_ai() {
 void test_restart_is_never_refused() {
     Rig r;
     r.add("cold", "cold");
-    CHECK(r.mgr->restart_driver("cold", 1000).is_ok());
+    CHECK(r.mgr->restart_driver("cold", true, 1000).is_ok());
     CHECK(r.host.spawned_specs().size() == 1);
     CHECK(r.mgr->session("cold")->driver_alive);
 
@@ -177,13 +193,13 @@ void test_restart_is_never_refused() {
     CHECK(r.mgr->handle_driver_crash("cold", "killed").is_ok());
     CHECK(r.mgr->session("cold")->driver_down);
     CHECK(!r.mgr->session("cold")->driver_alive);
-    CHECK(r.mgr->restart_driver("cold", 2000).is_ok());
+    CHECK(r.mgr->restart_driver("cold", true, 2000).is_ok());
     CHECK(r.host.spawned_specs().size() == 2);
     CHECK(r.mgr->session("cold")->driver_alive);
     CHECK(!r.mgr->session("cold")->driver_down);
 
     // Twice in a row is two restarts, not one refused.
-    CHECK(r.mgr->restart_driver("cold", 3000).is_ok());
+    CHECK(r.mgr->restart_driver("cold", true, 3000).is_ok());
     CHECK(r.host.spawned_specs().size() == 3);
     CHECK(r.mgr->session("cold")->driver_alive);
     std::printf("  PASS test_restart_is_never_refused\n");
@@ -198,7 +214,7 @@ void test_restart_keeps_the_conversation() {
     CHECK(r.mgr->poll_session("cl", 0, 1000).is_ok());
     CHECK(r.mgr->session("cl")->vendor_session_id == "vend-1");
 
-    CHECK(r.mgr->restart_driver("cl", 2000).is_ok());
+    CHECK(r.mgr->restart_driver("cl", true, 2000).is_ok());
     CHECK(r.host.spawned_specs().size() == 2);
     CHECK(r.mgr->session("cl")->vendor_session_id == "vend-1");
     const auto& argv = r.host.spawned_specs()[1].argv;
@@ -210,42 +226,53 @@ void test_restart_keeps_the_conversation() {
     std::printf("  PASS test_restart_keeps_the_conversation\n");
 }
 
-// A sign-in hold stands: the stop runs, no driver starts, the session waits for the sign-in; it is not a refusal.
-void test_restart_keeps_a_sign_in_hold() {
-    Rig r;
-    r.add("si", "si");
-    CHECK(r.mgr->start_driver("si").is_ok());
-    CHECK(r.mgr->submit_prompt("si", "a turn").is_ok());
+// The person's own restart lifts a sign-in hold and starts a driver; another's (restart-ai) keeps it and starts none.
+void sign_in_held(Rig& r, const char* id) {
+    r.add(id, id);
+    CHECK(r.mgr->start_driver(id).is_ok());
+    CHECK(r.mgr->submit_prompt(id, "a turn").is_ok());
     proto::Error nc;
     nc.cause = "Not signed in";
-    nc.turn = r.mgr->session("si")->open_turn;
+    nc.turn = r.mgr->session(id)->open_turn;
     nc.code = proto::ErrorCode::NoCredential;
     r.host.enqueue_stdout_all(proto::encode_driver_message(nc));
-    CHECK(r.mgr->poll_session("si", 0, 1000).is_ok());
-    CHECK(r.mgr->session("si")->sign_in_held);
-
-    std::string notice;
-    CHECK(r.mgr->submit_user_command("si", "/restart", &notice).is_ok());
-    CHECK(r.host.spawned_specs().size() == 1);
-    CHECK(!r.mgr->session("si")->driver_alive);
-    CHECK(r.mgr->session("si")->driver_down);
-    CHECK(r.mgr->session("si")->sign_in_held);
-    CHECK(r.mgr->session("si")->open_turn == 0);
-    CHECK(notice.find("sign-in") != std::string::npos);
-    std::printf("  PASS test_restart_keeps_a_sign_in_hold\n");
+    CHECK(r.mgr->poll_session(id, 0, 1000).is_ok());
+    CHECK(r.mgr->session(id)->sign_in_held);
 }
 
-// A start that fails is reported as that start's failure, after the stop: here a non-admin Claude driver with no
+void test_person_restart_lifts_a_sign_in_hold() {
+    {
+        Rig r;
+        sign_in_held(r, "si");
+        std::string notice;
+        CHECK(r.mgr->submit_user_command("si", "/restart", &notice).is_ok());
+        CHECK(r.host.spawned_specs().size() == 2);
+        CHECK(r.mgr->session("si")->driver_alive);
+        CHECK(!r.mgr->session("si")->sign_in_held);
+        CHECK(notice.rfind("Restarting si's driver: it ", 0) == 0);
+    }
+    {
+        Rig r;
+        sign_in_held(r, "sa");
+        std::string answer;
+        CHECK(r.mgr->restart_driver("sa", /*person=*/false, 2000, &answer).is_ok());
+        CHECK(r.host.spawned_specs().size() == 1);
+        CHECK(!r.mgr->session("sa")->driver_alive);
+        CHECK(r.mgr->session("sa")->sign_in_held);
+        CHECK(answer.find("the start failed: its harness needs a sign-in") != std::string::npos);
+    }
+    std::printf("  PASS test_person_restart_lifts_a_sign_in_hold\n");
+}
+
+// A start that fails is said in the answer (the command itself never fails), after the stop: here a non-admin Claude driver with no
 // wall set, which start_driver refuses before anything is spawned.
 void test_restart_reports_a_failed_start() {
     Rig r(/*with_wall=*/false);
     r.add("nw", "nw", Harness::Claude);
     std::string notice;
-    const Status s = r.mgr->submit_user_command("nw", "/restart", &notice);
-    CHECK(!s.is_ok());
-    CHECK(s.code() == Status::Code::Refused);
+    CHECK(r.mgr->submit_user_command("nw", "/restart", &notice).is_ok());
     CHECK(r.host.spawned_specs().empty());
-    CHECK(notice.find("failed to start") != std::string::npos);
+    CHECK(notice.rfind("Restarting nw's driver: the start failed: ", 0) == 0);
     std::printf("  PASS test_restart_reports_a_failed_start\n");
 }
 
@@ -259,8 +286,35 @@ void test_restart_with_words_after_restarts_nothing() {
     CHECK(r.mgr->submit_user_command("w", "/restart window", &notice).is_ok());
     CHECK(r.host.spawned_specs().size() == 1);
     CHECK(r.mgr->driver_pid("w") == pid);
-    CHECK(notice.find("takes nothing after it") != std::string::npos);
+    CHECK(notice == "Use /restart on its own to restart this AI's driver, or /restart window to restart this window.");
     std::printf("  PASS test_restart_with_words_after_restarts_nothing\n");
+}
+
+// Every session of the AI restarts, never another AI's; their ended background work is told at the next prompt.
+void test_restart_reaches_every_session_of_the_ai() {
+    Rig r;
+    r.add("a1", "ada");
+    r.add("a2", "ada");
+    r.add("b1", "bo");
+    CHECK(r.mgr->start_driver("a1").is_ok());
+    CHECK(r.mgr->start_driver("a2").is_ok());
+    CHECK(r.mgr->start_driver("b1").is_ok());
+    const std::int64_t bo = r.mgr->driver_pid("b1");
+    proto::ChildAgents kids;
+    kids.count = 1;
+    kids.labels = {"bench"};
+    r.host.enqueue_stdout_all(proto::encode_driver_message(kids));
+    CHECK(r.mgr->poll_session("a1", 0, 1000).is_ok());
+    std::string notice;
+    CHECK(r.mgr->submit_user_command("a1", "/restart", &notice).is_ok());
+    CHECK(r.host.spawned_specs().size() == 5);
+    CHECK(r.mgr->driver_pid("b1") == bo);
+    CHECK(notice.rfind("Restarting ada's 2 drivers: the work that ran is stopped", 0) == 0);
+    CHECK(r.mgr->session("a1")->return_owed == 1);
+    CHECK(r.mgr->session("a1")->last_return_notice.rfind("nexus: notice ended-work-", 0) == 0);
+    CHECK(r.mgr->session("a1")->last_return_notice.find("- sub-agent or task \"bench\" of your harness: nexus ended its driver at ") != std::string::npos);
+    CHECK(r.mgr->session("a2")->return_owed == 0);
+    std::printf("  PASS test_restart_reaches_every_session_of_the_ai\n");
 }
 
 } // namespace
@@ -269,9 +323,10 @@ int main() {
     test_restart_stops_then_starts_only_its_ai();
     test_restart_is_never_refused();
     test_restart_keeps_the_conversation();
-    test_restart_keeps_a_sign_in_hold();
+    test_person_restart_lifts_a_sign_in_hold();
     test_restart_reports_a_failed_start();
     test_restart_with_words_after_restarts_nothing();
+    test_restart_reaches_every_session_of_the_ai();
     std::printf("app_drivers_restart: %d checks passed\n", g_checks);
     return 0;
 }
