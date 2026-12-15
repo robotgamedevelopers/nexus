@@ -179,6 +179,18 @@ void testModes() {
     // CAN cancels a sequence.
     m.feed("\x1b[?1\x18h");
     CHECK(m.text() == "1000,1006,2004");
+    // Tracking modes replace one another in arrival order. Resetting an older one leaves its successor.
+    m.feed("\x1b[?1003;10");
+    m.feed("02h");
+    CHECK(m.text() == "1002,1006,2004");
+    m.feed("\x1b[?1003l");
+    CHECK(m.text() == "1002,1006,2004");
+    m.feed("\x1b[?1000h");
+    CHECK(m.text() == "1000,1006,2004");
+    m.feed("\x1b[?1000l");
+    CHECK(m.text() == "1006,2004");
+    m.feed("\x1b[?1003;9h");
+    CHECK(m.text() == "1006,2004");
     // DECSTR and RIS reset all.
     m.feed("\x1b[!p");
     CHECK(m.text().empty());

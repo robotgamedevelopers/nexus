@@ -160,6 +160,13 @@ void TerminalModes::finishCsi(char final) {
     for (std::size_t i = 1; i <= params_.size(); ++i) {
         const char c = i < params_.size() ? params_[i] : ';';
         if (c == ';') {
+            // Prax has one tracking mode, independent of SGR encoding (1006). DECSET replaces it even
+            // when the program sends no preceding reset. X10 (9) takes its place but has no wire mode.
+            if (digits && final == 'h' && (value == 9 || value == 1000 || value == 1002 || value == 1003)) {
+                set_.erase(1000);
+                set_.erase(1002);
+                set_.erase(1003);
+            }
             if (digits && sync::isInputMode(value)) {
                 if (final == 'h') set_.insert(value);
                 else set_.erase(value);
