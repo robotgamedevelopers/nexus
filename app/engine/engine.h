@@ -257,6 +257,8 @@ private:
         std::string& out_json,
         bool& handled);
 
+    void close_components();
+
     EngineConfig cfg_;
     bool open_ = false;
     [[nodiscard]] std::string handle_rpc_inner(const std::string& caller_ai, std::string_view request_json);

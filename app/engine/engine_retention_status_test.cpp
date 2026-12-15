@@ -100,6 +100,40 @@ int main() {
         return 5;
     }
 
+    // Corrupt only the keyed bus payload while leaving the A2 store itself valid.
+    const auto meta = eng.store().get("bus.meta", "state");
+    if (!meta || !eng.store().transact([](nexus::app::store::Transaction& tx) {
+            return tx.put("bus.meta", "state", {'b', 'a', 'd'});
+        }).is_ok()) {
+        std::fprintf(stderr, "could not write invalid bus metadata fixture\n");
+        return 6;
+    }
+    eng.close();
+
+    const auto failed = eng.open(true);
+    if (failed.ok() || eng.is_open() ||
+        failed.what.find("A9 BusEngine::simulate_restart_recovery failed") == std::string::npos) {
+        std::fprintf(stderr, "expected restart recovery failure from a closed engine, got: %s\n",
+                     failed.what.c_str());
+        return 7;
+    }
+
+    // Repair through a new A2 handle to prove that failed open released the writer lock.
+    {
+        auto repair_fs = nexus::app::store::make_os_fs();
+        std::unique_ptr<nexus::app::store::Store> repair;
+        const auto opened = nexus::app::store::Store::open(*repair_fs, (tmp / "store").string(), {}, repair);
+        if (!opened.is_ok() || !repair->transact([&](nexus::app::store::Transaction& tx) {
+                return tx.put("bus.meta", "state", meta->value);
+            }).is_ok()) {
+            std::fprintf(stderr, "could not repair bus fixture after failed open\n");
+            return 8;
+        }
+    }
+    if (const auto retried = eng.open(true); !retried.ok() || !eng.is_open()) {
+        std::fprintf(stderr, "could not retry engine open after repair: %s\n", retried.what.c_str());
+        return 9;
+    }
     eng.close();
     fs::remove_all(tmp, ec);
     std::printf("[PASS] app_engine_retention_status_test (%s, %s)\n",

@@ -1495,7 +1495,10 @@ Status UnifiedServerEngine::open(bool is_restart_recovery) {
             return Status{Code::os, 0, "A9 BusEngine::init_home failed: " + bs.message};
         }
     } else if (is_restart_recovery) {
-        { auto _s = bus_->simulate_restart_recovery(); (void)_s; }
+        if (const auto recovery = bus_->simulate_restart_recovery(); !recovery.ok) {
+            close_components();
+            return Status{Code::os, 0, "A9 BusEngine::simulate_restart_recovery failed: " + recovery.message};
+        }
     }
     {
         const bus::BusState before_roster = bus_->snapshot();
@@ -1659,6 +1662,10 @@ std::size_t UnifiedServerEngine::deliver_pending_ended_work_notices() {
 // session manager and its wall wrapper and admin authority have no lock. Called after, a start is refused.
 void UnifiedServerEngine::close() {
     if (!open_) return;
+    close_components();
+}
+
+void UnifiedServerEngine::close_components() {
     if (server_sync_) {
         server_sync_->stop();
         server_sync_.reset();
