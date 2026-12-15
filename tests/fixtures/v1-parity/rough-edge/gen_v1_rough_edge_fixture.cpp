@@ -239,9 +239,9 @@ std::string repeat(const std::string& s, int n) {
 
 int main() {
     // ---- report: the receipt for a new edge ----
-    { Scenario s("report-new-tree-build", "house.cpp:452-492 (report), 59-62 (named), 244-276 (edgeId, utcMinute)", {}, kTree);
+    { Scenario s("report-new-tree-build", "house.cpp:454-491 (report), 59-62 (named), 244-276 (edgeId, utcMinute)", {}, kTree);
       s.call("ada", "claude", kT1, report(kDid, kHappened, kExpected)); }
-    { Scenario s("report-new-explicit-action-and-often", "house.cpp:452-492; drivers/claude/src/house.ts:356-368", {}, kTree);
+    { Scenario s("report-new-explicit-action-and-often", "house.cpp:454-491; drivers/claude/src/house.ts:356-368", {}, kTree);
       s.call("ada", "claude", kT1, report(kDid, kHappened, kExpected, "sometimes", true)); }
     { Scenario s("report-new-named-build", "house.cpp:59-62, 476-479", {"running-build"}, kBuild);
       s.call("ada", "claude", kT1, report(kDid, kHappened, kExpected)); }
@@ -340,7 +340,7 @@ int main() {
     }
 
     // ---- records kept across a restart ----
-    { Scenario s("restart-keeps-edges", "house.cpp:370-408 (load), 480-486", {"restart"}, kTree);
+    { Scenario s("restart-keeps-edges", "house.cpp:374-451 (load), 480-486", {"restart"}, kTree);
       s.call("ada", "claude", kT1, report(kDid, kHappened, kExpected));
       s.restart(kTree);
       s.call("ada", "claude", kT2, mine());
