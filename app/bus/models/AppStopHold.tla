@@ -53,7 +53,8 @@ Stop == /\ personStop' = TRUE
         /\ UNCHANGED <<sent, given>>
 
 \* The person prompts: the stop ends, and their prompt opens the next turn, first.
-PersonPrompt == /\ personStop' = FALSE /\ stopped' = FALSE
+PersonPrompt == /\ Len(inbox) < MaxMsgs
+                /\ personStop' = FALSE /\ stopped' = FALSE
                 /\ IF turn = "none"
                      THEN /\ turn' = "person" /\ inbox' = inbox /\ personNext' = FALSE
                      ELSE /\ turn' = turn /\ inbox' = <<"person">> \o inbox /\ personNext' = personStop
