@@ -26,6 +26,8 @@ from .spawn_slots import SpawnSlots
 from pathlib import Path
 
 
+MAX_PENDING_EVENTS = 4096
+
 # The Claude build copies this same file next to wake.js. Keep display summaries separate from the
 # full Codex result envelope: the latter is what the model receives.
 WAKE = json.loads(Path(__file__).with_name("wake.json").read_text(encoding="utf-8"))
@@ -1101,7 +1103,11 @@ class GrokAgents:
         self.running = {}   # child session: the description Grok gave it at its spawn
         self.models = {}    # child session: the model Grok gave it at its spawn (/agents); Grok gives no effort
 
-    def update(self, method, params):
+        self.finished_wakes = set()  # root children whose completion was already collected on this host
+        self.wake_count = 0
+        self.wake_previews = []
+
+    def update(self, method, params, *, idle=False):
         """Takes one notification from the harness; returns the number of agents running."""
         session = params.get("sessionId")
         update = params.get("update") if method == self.METHOD and isinstance(session, str) and session in self.family else None
@@ -1117,7 +1123,22 @@ class GrokAgents:
             elif kind == "subagent_finished":
                 self.running.pop(child, None)
                 self.models.pop(child, None)
+                will_wake = update.get("will_wake")
+                if (session == self.root and (will_wake is True or (idle and will_wake is None))
+                        and child not in self.finished_wakes):
+                    self.finished_wakes.add(child)
+                    self.wake_count += 1
+                    if len(self.wake_previews) < WAKE["maxLines"]:
+                        result = update.get("output") or update.get("error") or update.get("status") or "no result text"
+                        self.wake_previews.append(f"{child}: {result}"[:WAKE["maxChars"] + 1])
         return len(self.running)
+
+    def take_wake(self):
+        """Take the pending summaries at a queue transition. Replay suppression lasts for the host."""
+        prompt = woke(self.wake_previews, count=self.wake_count)
+        self.wake_count = 0
+        self.wake_previews.clear()
+        return prompt
 
     def labels(self):
         """What each running sub-agent works on: the description Grok reported at its spawn; "" where none."""
@@ -2372,7 +2393,7 @@ def executor_failure(said):
     return Failure("Antigravity failed the turn: its agent could not start: " + " ".join(said.split())[:300])
 
 
-def acp_update(turn):
+def acp_update(turn, *, queued_wake=None):
     """The handler of an ACP turn's notifications: its replies, its sub-agents, its quota and, for Grok, its goal.
     On Antigravity a reply that opens with its agent executor error is never shown as the AI's words: it fails the
     turn (executor_failure), once a refused schema or a full toolbox error line arrives, else at step or prompt end."""
@@ -2416,6 +2437,17 @@ def acp_update(turn):
             held = []
 
     def update(method, params):
+        if queued_wake is not None:
+            running = params.get("runningPromptId")
+            starts_wake = (method == "_x.ai/queue/changed" and params.get("sessionId") == sid
+                           and isinstance(running, str) and running.startswith("subagent-completed-"))
+            # The result prompt can start while session/prompt's response (or a steer acknowledgement) is in flight.
+            # Its transcript belongs to the next Nexus turn, whose reader will adopt this queue entry.
+            if starts_wake or (queued_wake and method != "_x.ai/session/prompt_complete"):
+                if len(queued_wake) >= MAX_PENDING_EVENTS:
+                    raise Failure("The harness sent too many pending notifications.")
+                queued_wake.append((method, params))
+                return
         if agents:
             turn.child_agents(agents.update(method, params))
         if turn.harness == "grok" and method == "_x.ai/models/update":
@@ -2511,21 +2543,24 @@ async def _acp_prompt(rpc, turn):
     results, if one waits (grok_idle), read to its turn_completed, then, unless this turn opened for that wake, the
     prompt."""
     sid, caps = turn.sid, turn.caps
-    update = acp_update(turn)
     own = turn.adopt
     turn.adopt = None
     rpc.interrupt = {"method": "session/cancel", "params": {"sessionId": sid}}
-    while own:
-        method, params = await rpc.event()
-        update(method, params)
-        u = params.get("update") if isinstance(params.get("update"), dict) else {}
-        if (method == "_x.ai/session_notification" and params.get("sessionId") == sid
-                and u.get("sessionUpdate") == "turn_completed" and u.get("prompt_id") == own):
-            update.end_step()
-            acp_usage(turn, u.get("usage"), replace_live=True)
-            break
-    if turn.wake and own:
-        return
+    if own:
+        update = acp_update(turn)
+        while True:
+            method, params = await rpc.event()
+            update(method, params)
+            u = params.get("update") if isinstance(params.get("update"), dict) else {}
+            if (method == "_x.ai/session_notification" and params.get("sessionId") == sid
+                    and u.get("sessionUpdate") == "turn_completed" and u.get("prompt_id") == own):
+                update.end_step()
+                acp_usage(turn, u.get("usage"), replace_live=True)
+                break
+        if turn.wake:
+            return
+    queued_wake = [] if turn.harness == "grok" else None
+    update = acp_update(turn, queued_wake=queued_wake)
     if (turn.model, turn.effort) != (turn.session_model, turn.session_effort):
         # A model or effort chosen since the host started.
         await acp_select(rpc, turn, sid, turn.configs, False, model=turn.model != turn.session_model)
@@ -2576,6 +2611,10 @@ async def _acp_prompt(rpc, turn):
     finally:
         rpc.refusals = None
     await turn.steered_end(rpc, update)
+    if queued_wake:
+        if len(rpc.events) + len(queued_wake) > MAX_PENDING_EVENTS:
+            raise Failure("The harness sent too many pending notifications.")
+        rpc.events.extend(queued_wake)
     update.release()
     metadata = result.get("_meta")
     if turn.harness == "grok":
@@ -2925,28 +2964,22 @@ async def grok_idle(rpc, turn):
     agent_message_chunk must never emit `text` or `text-end` for the previous turn (Johnny, 2026-12-14: turn 1578
     protocol violation ended the driver and killed running sub-agents)."""
     sid, agents = turn.sid, turn.agents
-    done = {}
     while True:
         method, params = await rpc.event()
         if agents:
-            turn.child_agents(agents.update(method, params))
+            turn.child_agents(agents.update(method, params, idle=True))
         if method == "_x.ai/models/update":
             grok_models(turn, params, prefer_current=True)
         if params.get("sessionId") == sid:
             report = grok_goal(method, params)
             if report:
                 turn.goal(report["state"], report.get("text", ""))
-        u = params.get("update") if isinstance(params.get("update"), dict) else {}
-        if (method == "_x.ai/session_notification" and params.get("sessionId") == sid
-                and u.get("sessionUpdate") == "subagent_finished"):
-            result = u.get("output") or u.get("error") or u.get("status") or "no result text"
-            done[u.get("subagent_id")] = f"{u.get('subagent_id') or 'sub-agent'}: {result}"
         running = params.get("runningPromptId")
         if (method == "_x.ai/queue/changed" and params.get("sessionId") == sid and isinstance(running, str)
                 and running):
             rpc.events.appendleft((method, params))
             turn.adopt = running
-            return woke(list(done.values()))
+            return agents.take_wake() if agents else woke([])
 
 
 def sentence_cut(text, limit):
@@ -2962,11 +2995,12 @@ def sentence_cut(text, limit):
     return text[:space].rstrip() if space > 0 and text[:space].strip() else text[:limit]
 
 
-def woke(results):
+def woke(results, *, count=None):
     """The wake summary the session shows, counting even results beyond the display limit."""
-    if not results:
+    if count is None:
+        count = len(results)
+    if not count:
         return WAKE["empty"]
-    count = len(results)
     noun = WAKE["agents"]["one" if count == 1 else "many"]
     limit = WAKE["maxChars"]
     lines = [r if len(r) <= limit else sentence_cut(r, limit - 2) + " …" for r in results[:WAKE["maxLines"]]]
