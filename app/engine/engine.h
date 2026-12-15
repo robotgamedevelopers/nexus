@@ -30,6 +30,7 @@
 #include "core/platform/platform.h"
 
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -78,6 +79,9 @@ struct EngineConfig {
     // the same client_id and epoch into both windows, so the second one's seqs would be answered
     // with the first one's outcomes. Restore a handover once.
     std::string sync_client_id;
+    // Installed by the host for a trusted window. Never infer authority from a client id.
+    // Called inside the command transaction, so this policy must not access the store.
+    std::function<bool(const std::string&, const std::string&)> allow_window_prompt;
 };
 
 // AI roster and owner loaded from <state_dir>/nexus-config/{accounts,ais}.json.
@@ -211,6 +215,13 @@ public:
     [[nodiscard]] core::platform::Status restore_handover(const std::vector<std::uint8_t>& data);
 
 private:
+    bool window_session_allowed(const std::string& sid) const;
+    store::Status record_prompt_result(const sync::PromptOutboxRecord& row,
+                                       const sync::PromptDispatchOutcome* result);
+    store::Status dispatch_window_prompts(std::uint64_t now_ms);
+    store::Status project_driver(const drivers::SessionSnapshot& snap, std::uint64_t sid);
+    bool recover_prompts_ = true;
+    std::map<std::uint64_t, sync::SessionActivityInputs> published_activity_;
     bool dispatch_starlark_capability(
         const std::string& cap,
         const std::string& args_json,
@@ -303,6 +314,8 @@ public:
 
     window::WindowShell& shell() noexcept { return shell_; }
     const window::WindowShell& shell() const noexcept { return shell_; }
+    [[nodiscard]] sync::Status submit_session_prompt(const std::string& sid, const std::string& prompt,
+                                                     std::uint64_t* out_cmd_seq = nullptr);
     sync::WindowSync* window_sync() noexcept { return win_sync_.get(); }
 
     // Feeds replicated store records directly into Starlark view evaluation & renders RGBA frame.

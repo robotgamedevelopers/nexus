@@ -8,6 +8,7 @@
 #include "core/window/window.h"
 
 #include <algorithm>
+#include <charconv>
 #include <chrono>
 #include <cmath>
 #include <csignal>
@@ -17,6 +18,7 @@
 #include <filesystem>
 #include <fstream>
 #include <thread>
+#include <tuple>
 
 #if !defined(_WIN32)
 #include <fcntl.h>
@@ -1478,6 +1480,8 @@ void UnifiedServerEngine::close() {
         shared_redactor_->clear();
         shared_redactor_.reset();
     }
+    recover_prompts_ = true;
+    published_activity_.clear();
     stop_sync_channel();
     if (store_) {
         (void)store_->close();
@@ -1485,11 +1489,151 @@ void UnifiedServerEngine::close() {
     open_ = false;
 }
 
+sync::Status UnifiedWindowEngine::submit_session_prompt(const std::string& sid, const std::string& prompt,
+                                                        std::uint64_t* out_cmd_seq) {
+    if (!open_ || !win_sync_) return sync::Status::make(sync::Code::Closed, "window disconnected");
+    if (sid.empty() || sid.size() > sync::kMaxPromptSessionIdBytes ||
+        prompt.empty() || prompt.size() > sync::kMaxPromptBytes) {
+        return sync::Status::make(sync::Code::Refused, "invalid session or prompt length");
+    }
+    const auto payload = sync::encode_submit_prompt_payload({sid, prompt});
+    return win_sync_->send_command(sync::kCmdSessionSubmitPrompt, payload, out_cmd_seq);
+}
+
+bool UnifiedServerEngine::window_session_allowed(const std::string& sid) const {
+    if (!cfg_.allow_window_prompt || !drivers_ || sid.empty() || sid.front() == '0') return false;
+    std::uint64_t id = 0;
+    const auto end = sid.data() + sid.size();
+    const auto parsed = std::from_chars(sid.data(), end, id);
+    if (parsed.ec != std::errc{} || parsed.ptr != end || !id) return false;
+    const auto* snap = drivers_->session(sid);
+    return snap && snap->config.session_id == sid && !snap->config.ai_name.empty() &&
+           cfg_.allow_window_prompt(sid, snap->config.ai_name);
+}
+
+store::Status UnifiedServerEngine::record_prompt_result(const sync::PromptOutboxRecord& row,
+                                                        const sync::PromptDispatchOutcome* result) {
+    sync::SessionStatusRecord status;
+    status.session_id = row.session_id;
+    if (!result) {
+        status.uncertain_dispatch = true;
+        status.uncertain_request_id = row.request_id;
+        status.error_code = "dispatch_uncertain";
+        status.error_message = "Prompt delivery could not be confirmed. Check the transcript before retrying.";
+        status.has_terminal_error = true;
+    } else if (!result->ok) {
+        status.has_terminal_error = true;
+        status.error_code = "dispatch_failed";
+        status.error_message = "The driver could not accept this prompt.";
+    } else {
+        status.open_turn_id = result->turn_id;
+    }
+    return sync::write_session_status_record(*store_, status);
+}
+
+store::Status UnifiedServerEngine::dispatch_window_prompts(std::uint64_t now_ms) {
+    if (recover_prompts_) {
+        auto recovered = sync::recover_prompt_outbox(*store_, [this](const auto& row) {
+            return record_prompt_result(row, nullptr);
+        });
+        if (!recovered.is_ok()) return recovered;
+        recover_prompts_ = false;
+    }
+    // The claim commits before any driver I/O. A failed completion must be
+    // reconciled as uncertain before any later command can run.
+    auto drained = sync::drain_prompt_outbox(*store_, [this, now_ms](const auto& row) {
+        sync::PromptDispatchOutcome result;
+        if (window_session_allowed(row.session_id)) {
+            result.ok = drivers_->submit_prompt(row.session_id, row.prompt, &result.turn_id, false, now_ms).is_ok();
+        }
+        return result;
+    }, [this](const auto& row, const auto& result) { return record_prompt_result(row, &result); });
+    if (!drained.is_ok()) recover_prompts_ = true;
+    return drained;
+}
+
+store::Status UnifiedServerEngine::project_driver(const drivers::SessionSnapshot& snap, std::uint64_t sid) {
+    sync::SessionProjectionInput input;
+    input.session_id = sid;
+    input.session_id_str = snap.config.session_id;
+    input.open_turn_id = snap.open_turn;
+    input.growing_text = snap.growing_text;
+    input.growing_continuing = snap.growing_continuing;
+    input.driver_alive = snap.driver_alive;
+    input.driver_down = snap.driver_down;
+    input.sign_in_held = snap.sign_in_held;
+    input.credits_out = snap.credits.out();
+    input.last_exit_status = snap.last_exit_status;
+    input.last_turn_errored = snap.turn_errored;
+    // Preserve delivery errors across idle ticks and restarts until another submission.
+    if (auto old = store_->get(sync::kKindSessionStatus, input.session_id_str)) {
+        sync::SessionStatusRecord prior;
+        if (!sync::decode_session_status_record(old->value, prior)) return store::Status::failed("invalid session status");
+        if (prior.uncertain_dispatch || prior.error_code == "dispatch_failed") {
+            input.uncertain_dispatch = prior.uncertain_dispatch;
+            input.uncertain_request_id = prior.uncertain_request_id;
+            input.last_turn_errored = true;
+            input.last_error_code = prior.error_code;
+            input.last_error_message = prior.error_message;
+        }
+    }
+    input.transcript_entries.reserve(snap.transcript.size());
+    using Kind = drivers::SessionSnapshot::TranscriptItem::Kind;
+    for (const auto& item : snap.transcript) {
+        sync::SyncedTranscriptEntry entry;
+        entry.entry_seq = input.transcript_entries.size() + 1;
+        entry.turn_id = item.turn;
+        entry.text = item.text;
+        switch (item.kind) {
+        case Kind::UserPrompt: entry.kind = sync::SyncedTranscriptKind::Person; break;
+        case Kind::AiText: entry.kind = sync::SyncedTranscriptKind::Ai; break;
+        case Kind::Notice: entry.kind = sync::SyncedTranscriptKind::CommandNotice; break;
+        }
+        input.transcript_entries.push_back(std::move(entry));
+    }
+    auto published = sync::publish_session_projection(*store_, input);
+    if (!published.is_ok()) return published;
+    if (!cursor_->is_open(sid)) {
+        if (!cursor_->register_session(snap.config.ai_name, sid, false).is_ok())
+            return store::Status::failed("cursor registration failed");
+        published_activity_.erase(sid);
+    }
+    sync::SessionActivityInputs activity;
+    activity.session_id = sid;
+    activity.ai = snap.config.ai_name;
+    activity.open_turn = snap.open_turn != 0;
+    activity.child_agents = snap.child_count;
+    activity.queued_prompts = !snap.queue.empty();
+    activity.held = snap.sign_in_held;
+    activity.crashed = snap.driver_down;
+    activity.turn_errored = input.last_turn_errored;
+    activity.credits_out = input.credits_out;
+    activity.account = snap.config.account;
+    // Child and queue activity can change without a transcript or status update.
+    const auto fields = [](const sync::SessionActivityInputs& a) {
+        return std::tie(a.ai, a.open_turn, a.child_agents, a.queued_prompts, a.held,
+                        a.crashed, a.turn_errored, a.credits_out, a.account);
+    };
+    const auto prev = published_activity_.find(sid);
+    if (prev != published_activity_.end() && fields(prev->second) == fields(activity)) return store::Status::ok();
+    if (!cursor_->set_session_state(activity).is_ok()) return store::Status::failed("cursor update failed");
+    published_activity_[sid] = std::move(activity);
+    return store::Status::ok();
+}
+
 Status UnifiedServerEngine::start_sync_channel(sync::ChannelTransport& transport) {
     stop_sync_channel();
     active_sync_conn_id_ = (transport.connection_id() != 0) ? transport.connection_id() : next_sync_conn_id_++;
     server_sync_ = std::make_unique<sync::ServerSync>(*store_, transport);
     server_sync_->set_active_connection(active_sync_conn_id_);
+    server_sync_->set_command_handler(sync::make_submit_prompt_command_handler(
+        [this](const sync::SyncCommand&, const sync::SubmitPromptRequest& req, store::Transaction& tx) {
+            if (!tx.get(drivers::DriverSessionManager::kSessionKind, req.session_id))
+                return sync::Status::make(sync::Code::NotFound, "unknown session");
+            if (!window_session_allowed(req.session_id))
+                return sync::Status::make(sync::Code::Refused, "window cannot submit to this session");
+            return sync::Status::ok();
+        }));
     const auto st = server_sync_->start();
     if (!st.is_ok()) {
         active_sync_conn_id_ = 0;
@@ -1512,6 +1656,9 @@ std::size_t UnifiedServerEngine::tick_bus() {
     if (!bus_) return 0;
     if (drivers_) {
         const std::uint64_t now_ms = bus_clock_ ? bus_clock_->now_ms() : 0ULL;
+        if (cfg_.allow_window_prompt && !dispatch_window_prompts(now_ms).is_ok()) {
+            std::fprintf(stderr, "nexus engine: prompt delivery needs recovery\n");
+        }
         for (const auto& sid_str : drivers_->session_ids()) {
             // Drain replies before publishing turn state. This tick also runs while
             // the window is disconnected. Never wait on one driver for another.
@@ -1530,6 +1677,9 @@ std::size_t UnifiedServerEngine::tick_bus() {
                 bus_sid = 0;
             }
             if (bus_sid == 0) continue;
+            if (window_session_allowed(sid_str) && !project_driver(*snap, bus_sid).is_ok()) {
+                std::fprintf(stderr, "nexus engine: session projection failed\n");
+            }
             bus::DriverSessionState dstate;
             dstate.driver_running = snap->driver_alive && !snap->driver_down;
             dstate.turn_open = snap->open_turn != 0;
@@ -2328,7 +2478,9 @@ std::string UnifiedServerEngine::handle_rpc_inner(const std::string& caller_ai, 
     }
 
     auto protected_store_kind = [](const std::string& kind) {
-        return kind == "engine_grant" || kind == "roster";
+        return kind == "engine_grant" || kind == "roster" ||
+               kind == sync::kKindPromptOutbox || kind == sync::kSyncDedupKind ||
+               kind == sync::kKindSessionStatus || kind == sync::kKindSessionTranscript;
     };
 
     if (op == "store.put") {
@@ -2336,7 +2488,7 @@ std::string UnifiedServerEngine::handle_rpc_inner(const std::string& caller_ai, 
         const std::string key = (obj.count("key") && obj.at("key").as_string()) ? *obj.at("key").as_string() : "";
         const std::string val = (obj.count("value") && obj.at("value").as_string()) ? *obj.at("value").as_string() : "";
         if (protected_store_kind(kind)) {
-            return R"({"ok":false,"error":"REFUSED: engine_grant and roster are not writable through store.put"})";
+            return R"({"ok":false,"error":"REFUSED: internal records are not writable through store.put"})";
         }
         std::uint64_t seq = 0;
         const auto st = store_->transact([&](store::Transaction& tx) {
@@ -2351,7 +2503,7 @@ std::string UnifiedServerEngine::handle_rpc_inner(const std::string& caller_ai, 
         const std::string kind = (obj.count("kind") && obj.at("kind").as_string()) ? *obj.at("kind").as_string() : "kv";
         const std::string key = (obj.count("key") && obj.at("key").as_string()) ? *obj.at("key").as_string() : "";
         if (protected_store_kind(kind)) {
-            return R"({"ok":false,"error":"REFUSED: engine_grant and roster are not readable through store.get"})";
+            return R"({"ok":false,"error":"REFUSED: internal records are not readable through store.get"})";
         }
         store::Record rec;
         if (!store_->get_into(kind, key, rec)) {

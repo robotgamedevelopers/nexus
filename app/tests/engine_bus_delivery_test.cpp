@@ -1,5 +1,6 @@
 #include "app/engine/engine.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <filesystem>
 #include <string>
@@ -201,10 +202,89 @@ void test_live_and_offline_bus_delivery() {
     std::filesystem::remove_all(dir, ec);
 }
 
+void test_window_prompt_turn() {
+    using namespace nexus::app;
+    const auto dir = make_temp_dir("nexus_engine_window_prompt");
+    sync::MemoryChannelPair link;
+    drivers::MockProcessHost host;
+    engine::EngineConfig cfg;
+    cfg.state_dir = dir.string();
+    cfg.driver_process_host_override = &host;
+    cfg.allow_window_prompt = [](const std::string& sid, const std::string& ai) {
+        return sid == "42" && ai == "beta";
+    };
+    engine::UnifiedServerEngine server(cfg);
+    const auto opened = server.open();
+    CHECK(opened.ok());
+    if (!opened.ok()) return;
+    vault::PqIdentity id;
+    CHECK(server.vault().create_seat_identity("beta", "beta", vault::Owner::glenn, id, true, false).ok());
+    drivers::SessionConfig sc;
+    sc.ai_name = "beta";
+    sc.harness = drivers::Harness::Mock;
+    sc.binary = "/bin/mock";
+    sc.project_dir = dir.string();
+    for (const char* sid : {"42", "43"}) {
+        sc.session_id = sid;
+        CHECK(server.drivers().create_or_update_session(sc).is_ok());
+    }
+    CHECK(server.drivers().start_driver("42").is_ok());
+    CHECK(server.start_sync_channel(link.server_side()).ok());
+    engine::UnifiedWindowEngine window(cfg);
+    CHECK(window.open(&link.window_side()).ok());
+    auto* replica = window.window_sync();
+    CHECK(replica);
+    if (!replica) return;
+    const auto pump = [&] {
+        for (int i = 0; i < 8; ++i) {
+            server.pump_sync();
+            CHECK(replica->tick().is_ok());
+        }
+    };
+    pump();
+    CHECK(replica->ready());
+    std::uint64_t refused = 0, accepted = 0;
+    CHECK(window.submit_session_prompt("43", "other tab", &refused).is_ok());
+    CHECK(window.submit_session_prompt("42", "window question", &accepted).is_ok());
+    pump();
+    const auto results = replica->take_command_results();
+    CHECK(results.size() == 2);
+    for (const auto& result : results) {
+        CHECK((result.cmd_seq == refused && !result.accepted) || (result.cmd_seq == accepted && result.accepted));
+    }
+    const auto* other = server.drivers().session("43");
+    CHECK(other && other->open_turn == 0 && other->transcript.empty());
+    const auto* target = server.drivers().session("42");
+    CHECK(target && target->open_turn != 0 && transcript_contains(*target, "window question"));
+    if (target && target->open_turn) {
+        drivers::proto::Text reply;
+        reply.turn = target->open_turn;
+        reply.delta = "window answer";
+        drivers::proto::Done done;
+        done.turn = reply.turn;
+        host.enqueue_stdout_all(drivers::proto::encode_driver_message(reply));
+        host.enqueue_stdout_all(drivers::proto::encode_driver_message(done));
+        pump();
+        std::vector<sync::SyncedTranscriptEntry> entries;
+        std::uint64_t open_turn = 1;
+        CHECK(sync::read_replicated_session_transcript(*replica, 42, open_turn, entries));
+        CHECK(open_turn == 0);
+        for (const char* text : {"window question", "window answer"}) {
+            CHECK(std::count_if(entries.begin(), entries.end(), [text](const auto& e) { return e.text == text; }) == 1);
+        }
+        CHECK(replica->list(sync::kKindPromptOutbox).empty());
+        CHECK(server.store().list(sync::kKindPromptOutbox).empty());
+    }
+    server.close();
+    std::error_code ec;
+    std::filesystem::remove_all(dir, ec);
+}
+
 }  // namespace
 
 int main() {
     test_live_and_offline_bus_delivery();
+    test_window_prompt_turn();
     std::printf("app_engine_bus_delivery_test: %d checks, %d failed\n", g_checks, g_failed);
     return g_failed == 0 ? 0 : 1;
 }
