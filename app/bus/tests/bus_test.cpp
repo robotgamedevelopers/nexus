@@ -1683,6 +1683,9 @@ void test_who_pip_and_child_labels() {
     check(who.find("pip red") != std::string::npos && who.find("its driver is down: supervisor: exited 1") != std::string::npos,
           "who: down tab red with reason");
 
+    DriverSessionState idle;
+    idle.driver_running = true;
+    bus.on_driver_state(e1, idle);
     RuntimeAvailability unknown = down;
     unknown.health_unknown = true; // timed out: Unknown, never red (#1919)
     bus.set_availability("emma", unknown);

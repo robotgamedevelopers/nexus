@@ -116,10 +116,10 @@ struct RuntimeAvailability {
     std::optional<unsigned> least_left;
     bool blocked = false;
     std::string driver_down_why;
-    bool health_unknown = false; // the health check timed out: says nothing of whether the AI can run (#1919)
     bool machine_disconnected = false;
     std::size_t person_queued = 0;
     std::uint32_t kinds_off = 0; // bitmask of NoteKind
+    bool health_unknown = false; // last field on purpose (positional inits): health check timed out (#1919)
 };
 
 struct FriendStatus {

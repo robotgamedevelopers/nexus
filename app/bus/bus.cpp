@@ -977,13 +977,19 @@ std::string BusEngine::who() const {
         // the label from its command via program_label, plain "background program" where none could).
         for (const auto& f : friend_notes_.last()) {
             if (ascii_lower(f.name) != ascii_lower(ai.name)) continue;
-            for (const auto& child : f.children) {
-                out += "\n" + ai.name + "\tchild\t" + (child.empty() ? program_label("") : child);
+            for (const auto& child_label : f.children) {
+                std::string label = child_label;
+                for (char& c : label) if (c == '\t' || c == '\n' || c == '\r') c = ' ';
+                const bool blank = label.find_first_not_of(' ') == std::string::npos;
+                out += "\n" + ai.name + "\tchild\t" + (blank ? program_label("") : label);
             }
         }
     }
     for (const auto& s : st.sessions) {
-        if (s.archived) continue;
+        if (s.archived) {
+            pips_.erase(s.id);
+            continue;
+        }
         const auto addrs = session_addresses(st, s);
         std::string addr_list;
         for (std::size_t i = 0; i < addrs.size(); ++i) {
@@ -1004,15 +1010,15 @@ std::string BusEngine::who() const {
         const auto ait = avail_.find(ascii_lower(s.ai_name));
         const RuntimeAvailability* av = ait != avail_.end() ? &ait->second : nullptr;
         const auto dit = drivers_.find(s.id);
-        if (av && av->health_unknown) {
-            colour = "grey";
-            why = "the health check timed out, which says nothing of whether " + s.ai_name + " can start";
-        } else if (av && !av->driver_down_why.empty()) {
+        if (av && !av->driver_down_why.empty() && !av->health_unknown) {
             colour = "red";
             why = "its driver is down: " + av->driver_down_why;
         } else if (dit != drivers_.end() && (dit->second.turn_open || dit->second.active_children > 0)) {
             colour = "blue";
             why = "a turn or its harness's work runs";
+        } else if (av && av->health_unknown) {
+            colour = "grey";
+            why = "the health check timed out, which says nothing of whether " + s.ai_name + " can start";
         }
         for (char& c : why) if (c == '\t' || c == '\n' || c == '\r') c = ' ';
         if (why.size() > 300) {
@@ -1116,6 +1122,11 @@ void BusEngine::set_availability(std::string ai_name, RuntimeAvailability avail)
 void BusEngine::on_driver_state(std::uint64_t session_id, DriverSessionState st) {
     std::lock_guard<std::mutex> lock(mu_);
     drivers_[session_id] = st;
+}
+
+void BusEngine::set_health_unknown(std::string ai_name, bool unknown) {
+    std::lock_guard<std::mutex> lock(mu_);
+    avail_[ascii_lower(ai_name)].health_unknown = unknown;
 }
 
 void BusEngine::set_relies_on_fn(ReliesOnFn fn) {
