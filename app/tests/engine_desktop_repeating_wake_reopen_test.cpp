@@ -64,6 +64,8 @@ void test_desktop_repeating_wake_reopen(const char* repo_root) {
     base_config.local_roster_window = true;
 
     std::uint64_t alpha_id = 0;
+    constexpr std::uint64_t sched_interval_ms = 300'000ULL;
+    const auto start_ms = clock.now_ms();
     std::string wake_id;
     unsigned wake1_sends = 0;
     unsigned wake2_sends = 0;
@@ -103,7 +105,7 @@ void test_desktop_repeating_wake_reopen(const char* repo_root) {
         req.every = "5m";
         req.key = kWakeKey;
         const auto sched = server.bus().schedule(req);
-        require(sched.status.ok && !sched.id.empty() && sched.every_ms == 300'000ULL,
+        require(sched.status.ok && !sched.id.empty() && sched.every_ms == sched_interval_ms,
                 "scheduled repeating 5m wake hb on server #1");
         wake_id = sched.id;
 
@@ -174,8 +176,14 @@ void test_desktop_repeating_wake_reopen(const char* repo_root) {
         desktop.pump();
         require(wake2_sends == 0u, "starting alpha at T0 + 7m did not prematurely fire wake");
 
-        // Advance to T0 + 10m 10s (+190s more = 610s total, past next 5m boundary).
-        clock.advance(190'000ULL);
+        // The first poll was five seconds late. The next deadline must still
+        // be anchored to the original schedule across the restart.
+        clock.set(start_ms + 2 * sched_interval_ms - 1);
+        (void)server.tick_bus();
+        desktop.pump();
+        require(wake2_sends == 0u && server.bus().scheduled("alpha").find(wake_id) != std::string::npos,
+                "original repeating wake remained pending one millisecond before its deadline");
+        clock.advance(1);
         require(desktop.pump_until([&] {
                     (void)server.tick_bus();
                     return wake2_sends == 1u;
@@ -219,6 +227,8 @@ void test_desktop_repeating_wake_reopen(const char* repo_root) {
         engine::UnifiedServerEngine server(cfg);
         const auto opening = server.open();
         if (!opening.ok()) throw std::runtime_error("open server #3: " + opening.what);
+        require(server.bus().scheduled("alpha") == "No timed messages pending.",
+                "cancelled timer stayed absent from the reopened schedule");
         Desktop desktop(server, cfg);
         (void)server.tick_bus();
         desktop.pump();

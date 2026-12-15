@@ -334,6 +334,11 @@ void run_two_windows_steer_sync_test(const char* repo_root) {
         check(beta_sends == 0u && host.spawned_specs().size() == 1u,
               "peer steer did not spawn beta driver");
 
+        const auto* pending = server.drivers().session(alpha_sid_str);
+        check(pending && pending->in_flight_steers.size() == 1u && pending->delivered_steers.empty(),
+              "one peer steer awaits acknowledgment with both windows attached");
+        const auto steer_id = pending->in_flight_steers.front();
+
         // 3. Complete Turn 1: pre-steer boundary -> command_lifecycle started -> steered reply -> completed + result.
         test::enqueue_completion(host, "alpha", r1_tail, r1_full);
         check(pump_until([&]() {
@@ -386,6 +391,10 @@ void run_two_windows_steer_sync_test(const char* repo_root) {
                    tb && tb->streaming_text().empty() && tb->committed_entries().size() == 3u;
         }), "both windows settled steered Turn 1 identically (3 entries, open_turn == 0, Grey)");
 
+        const auto* settled = server.drivers().session(alpha_sid_str);
+        check(settled && settled->in_flight_steers.empty() &&
+                  settled->delivered_steers == std::vector<std::uint64_t>{steer_id},
+              "both lifecycle events confirmed the original steer exactly once");
         verify_steered_turn1(win_a.transcript(alpha_sid), p1, r1_full, steer_full,
                              "Window A steered Turn 1 matches 3 entries verbatim");
         verify_steered_turn1(win_b.transcript(alpha_sid), p1, r1_full, steer_full,
