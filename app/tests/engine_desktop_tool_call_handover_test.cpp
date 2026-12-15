@@ -16,86 +16,17 @@ constexpr char kPostToolPartial[] = "Tool completed after handover ";
 constexpr char kPostToolSuffix[] = "cleanly.";
 constexpr char kPostToolFull[] = "Tool completed after handover cleanly.";
 
-sync::ServerOptions make_sync_options() {
-    sync::ServerOptions options;
-    options.expose_kind = [](std::string_view kind) {
-        return kind == "roster" || kind == sync::kKindSessionCursor ||
-               kind == sync::kKindSessionStatus || kind == sync::kKindSessionTranscript ||
-               kind == sync::kKindSessionPromptQueue || kind == sync::kKindSessionName ||
-               kind == sync::kKindSessionAgents || kind == sync::kKindSessionMeter ||
-               kind == sync::kKindSessionWaits;
-    };
-    return options;
+constexpr char kTurn2Prompt[] = "Continue from the replacement window.";
+constexpr char kTurn2Partial[] = "Replacement window ";
+constexpr char kTurn2Answer[] = "Replacement window ready.";
+
+bool both_turns_settled(const window::SessionTranscript* view) {
+    if (!view || !view->streaming_text().empty()) return false;
+    const auto& entries = view->committed_entries();
+    return entries.size() == 5 && entries[0].text == kTurn1Prompt &&
+           entries[1].text == kPreToolText && entries[2].text == kPostToolFull &&
+           entries[3].text == kTurn2Prompt && entries[4].text == kTurn2Answer;
 }
-
-class HandoverDesktop {
-public:
-    HandoverDesktop(engine::UnifiedServerEngine& server,
-                    const engine::EngineConfig& config,
-                    const std::vector<std::uint8_t>& handover_blob)
-        : server_(server), window_(config) {
-        require(server_.start_sync_channel(link_.server_side(), make_sync_options()).ok(),
-                "restart local WindowSync server for handed-over window");
-        require(window_.open(&link_.window_side(), /*await_handover=*/true).ok(),
-                "open handed-over desktop window awaiting handover");
-        require(window_.restore_handover(handover_blob).ok(),
-                "restore window handover blob");
-        pump();
-        require(window_.window_sync() && window_.window_sync()->ready(),
-                "handed-over desktop WindowSync became ready");
-    }
-    ~HandoverDesktop() { server_.stop_sync_channel(); }
-
-    void render_once() {
-        require(window_.render_surface_rgba("game/sprint/dashboard.star", "build_sprint_dashboard",
-                                            "", ++frame_, 640, 360, rgba_, 1.0f, nullptr, true)
-                    .ok(),
-                "render handed-over desktop frame");
-    }
-
-    void pump(unsigned rounds = 8) {
-        for (unsigned i = 0; i < rounds; ++i) {
-            server_.pump_sync();
-            render_once();
-        }
-    }
-
-    template <class Pred>
-    bool pump_until(Pred&& pred, unsigned max_rounds = 48) {
-        for (unsigned i = 0; i < max_rounds; ++i) {
-            if (pred()) return true;
-            server_.pump_sync();
-            render_once();
-        }
-        return pred();
-    }
-
-    window::TabState tab(std::string_view title) const {
-        for (const auto& t : window_.shell().tab_strip().tabs()) {
-            if (t.group == window::TabGroup::Ai && t.title == title) return t;
-        }
-        throw std::runtime_error("configured AI tab did not appear in handed-over window");
-    }
-
-    void verify_render_clean() {
-        const auto frame = window_.shell().render_active_frame(++frame_, window_.window_sync());
-        require(!frame.arena_overflow && !frame.locked && !frame.content_blanked &&
-                    frame.node_count > 0u && frame.cmd_count > 0u,
-                "handed-over render_active_frame clean");
-    }
-
-    window::WindowShell& shell() { return window_.shell(); }
-    const window::SessionTranscript* transcript(std::uint64_t id) const {
-        return window_.shell().find_transcript_for_session(id);
-    }
-
-private:
-    engine::UnifiedServerEngine& server_;
-    sync::MemoryChannelPair link_;
-    engine::UnifiedWindowEngine window_;
-    std::vector<std::uint8_t> rgba_;
-    std::uint64_t frame_ = 0;
-};
 
 void test_live_window_handover_mid_tool_call(const char* repo_root) {
     Scratch state("nexus-tcho");
@@ -110,6 +41,13 @@ void test_live_window_handover_mid_tool_call(const char* repo_root) {
             return {
                 R"({"type":"stream_event","parent_tool_use_id":null,"event":{"type":"message_start","message":{"id":"tcho-m1"}}})",
                 make_text_delta(kPreToolText),
+            };
+        }
+        if (seat == "alpha" && line.find(kTurn2Prompt) != std::string_view::npos) {
+            ++sends;
+            return {
+                R"({"type":"stream_event","parent_tool_use_id":null,"event":{"type":"message_start","message":{"id":"tcho-m3"}}})",
+                make_text_delta(kTurn2Partial),
             };
         }
         return {};
@@ -172,7 +110,7 @@ void test_live_window_handover_mid_tool_call(const char* repo_root) {
         // Window 1 torn down; restore into Window 2 on the same live server while ToolCall is still in flight.
         const std::string alpha_sid = std::to_string(alpha_id);
         {
-            HandoverDesktop desktop2(server, config, window_handover_blob);
+            Desktop desktop2(server, config, &window_handover_blob);
             const auto alpha2 = desktop2.tab("alpha");
             require(alpha2.session_id == alpha_id, "handed-over Window 2 retained alpha session identity");
             require(desktop2.pump_until([&] {
@@ -218,10 +156,25 @@ void test_live_window_handover_mid_tool_call(const char* repo_root) {
                     }),
                     "Window 2 settled Turn 1 cleanly (3 entries, Grey) with zero duplicates");
             desktop2.verify_render_clean();
+
+            // The replacement must also be able to send the next command exactly once.
+            desktop2.type_and_submit(alpha2, kTurn2Prompt);
+            const auto* followup = wait_for_stream(desktop2, alpha_id);
+            require(sends == 2u && followup &&
+                        is_visible_stream_prefix(followup->streaming_text(), kTurn2Partial),
+                    "replacement window submitted Turn 2 and received its stream");
+            enqueue_completion(host, "alpha", "ready.", kTurn2Answer);
+            require(desktop2.pump_until([&] {
+                        const auto* drv = server.drivers().session(alpha_sid);
+                        return drv && drv->open_turn == 0 && drv->next_turn == 3 &&
+                               both_turns_settled(desktop2.transcript(alpha_id));
+                    }),
+                    "both turns settled in the replacement window");
+            desktop2.verify_render_clean();
         }
     }
 
-    // 4. Full server + desktop reopen: preserves all 3 entries verbatim with zero replay.
+    // 4. Reopen both turns without replaying either command.
     {
         engine::UnifiedServerEngine server(config);
         const auto opening = server.open();
@@ -232,15 +185,11 @@ void test_live_window_handover_mid_tool_call(const char* repo_root) {
         require(alpha.session_id == alpha_id, "reopened roster retained alpha session identity");
         desktop.select(alpha);
 
-        const auto* view = desktop.transcript(alpha_id);
-        require(view && view->streaming_text().empty() && view->committed_entries().size() == 3 &&
-                    view->committed_entries()[0].text == kTurn1Prompt &&
-                    view->committed_entries()[1].text == kPreToolText &&
-                    view->committed_entries()[2].text == kPostToolFull,
-                "reopened desktop window preserved all 3 entries verbatim");
+        require(both_turns_settled(desktop.transcript(alpha_id)),
+                "reopened desktop window preserved all five entries verbatim");
         desktop.verify_render_clean();
-        require(sends == 1u && host.spawned_specs().size() == 1u,
-                "reopen did not replay Turn 1");
+        require(sends == 2u && host.spawned_specs().size() == 1u,
+                "reopen did not replay either turn");
     }
 }
 

@@ -227,7 +227,8 @@ inline void enqueue_completion(PerSessionMockHost& host,
 
 class Desktop {
 public:
-    Desktop(engine::UnifiedServerEngine& server, const engine::EngineConfig& config)
+    Desktop(engine::UnifiedServerEngine& server, const engine::EngineConfig& config,
+            const std::vector<std::uint8_t>* handover = nullptr)
         : server_(server), window_(config) {
         sync::ServerOptions options;
         options.expose_kind = [](std::string_view kind) {
@@ -239,7 +240,9 @@ public:
         };
         require(server_.start_sync_channel(link_.server_side(), std::move(options)).ok(),
                 "start local WindowSync server");
-        require(window_.open(&link_.window_side()).ok(), "open desktop window engine");
+        require(window_.open(&link_.window_side(), /*await_handover=*/handover != nullptr).ok(),
+                "open desktop window engine");
+        if (handover) require(window_.restore_handover(*handover).ok(), "restore desktop handover");
         pump();
         require(window_.window_sync() && window_.window_sync()->ready(), "desktop WindowSync became ready");
     }
