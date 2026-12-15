@@ -238,29 +238,54 @@ std::size_t encode_key(const KeyEvent& ev, std::uint8_t* out, std::size_t out_ca
 }
 
 namespace {
+std::size_t valid_utf8_multibyte_len(const std::uint8_t* p, std::size_t rem) noexcept {
+    const std::uint8_t b0 = p[0];
+    if (b0 >= 0xC2u && b0 <= 0xDFu) {
+        if (rem < 2 || (p[1] & 0xC0u) != 0x80u) return 0;
+        const std::uint32_t cp = (std::uint32_t(b0 & 0x1Fu) << 6u) | (p[1] & 0x3Fu);
+        return cp >= 0xA0u ? 2u : 0u;
+    }
+    if (b0 >= 0xE0u && b0 <= 0xEFu) {
+        if (rem < 3 || (p[1] & 0xC0u) != 0x80u || (p[2] & 0xC0u) != 0x80u) return 0;
+        if (b0 == 0xE0u && p[1] < 0xA0u) return 0;
+        if (b0 == 0xEDu && p[1] >= 0xA0u) return 0;
+        return 3u;
+    }
+    if (b0 >= 0xF0u && b0 <= 0xF4u) {
+        if (rem < 4 || (p[1] & 0xC0u) != 0x80u || (p[2] & 0xC0u) != 0x80u || (p[3] & 0xC0u) != 0x80u) return 0;
+        if (b0 == 0xF0u && p[1] < 0x90u) return 0;
+        if (b0 == 0xF4u && p[1] > 0x8Fu) return 0;
+        return 4u;
+    }
+    return 0;
+}
+
 std::size_t sanitize_paste_slice(const std::uint8_t* src, std::size_t len, std::uint8_t* dst, std::size_t cap, std::size_t& consumed) noexcept {
-    consumed = 0; std::size_t w = 0; int u8_rem = 0;
+    consumed = 0; std::size_t w = 0;
     while (consumed < len) {
         const std::size_t rem = len - consumed;
         const std::uint8_t b = src[consumed];
         if (b == 0x1Bu) {
-            if (rem >= 6 && std::memcmp(src + consumed, "\x1b[201~", 6) == 0) { consumed += 6; u8_rem = 0; continue; }
-            ++consumed; u8_rem = 0; continue;
+            if (rem >= 6 && std::memcmp(src + consumed, "\x1b[201~", 6) == 0) { consumed += 6; continue; }
+            ++consumed; continue;
         }
-        if (u8_rem == 0 && b == 0xC2u && rem >= 2 && src[consumed + 1] >= 0x80u && src[consumed + 1] <= 0x9Fu) {
+        if (b == 0xC2u && rem >= 2 && src[consumed + 1] >= 0x80u && src[consumed + 1] <= 0x9Fu) {
             if (src[consumed + 1] == 0x9Bu && rem >= 6 && std::memcmp(src + consumed + 2, "201~", 4) == 0) { consumed += 6; continue; }
             consumed += 2; continue;
         }
-        if (u8_rem == 0 && b == 0x9Bu) {
+        if (b == 0x9Bu) {
             if (rem >= 5 && std::memcmp(src + consumed + 1, "201~", 4) == 0) { consumed += 5; continue; }
             ++consumed; continue;
         }
-        if (u8_rem > 0) u8_rem = ((b & 0xC0u) == 0x80u) ? (u8_rem - 1) : 0;
-        else if (b >= 0x80u) {
-            if (b >= 0xC2u && b <= 0xDFu) u8_rem = 1; else if (b >= 0xE0u && b <= 0xEFu) u8_rem = 2;
-            else if (b >= 0xF0u && b <= 0xF4u) u8_rem = 3; else if (b < 0xA0u) { ++consumed; continue; }
+        if (b >= 0x80u) {
+            const std::size_t seq_len = valid_utf8_multibyte_len(src + consumed, rem);
+            if (seq_len == 0) { ++consumed; continue; }
+            if (w + seq_len > cap) break;
+            std::memcpy(dst + w, src + consumed, seq_len);
+            w += seq_len; consumed += seq_len;
+            continue;
         }
-        if ((b < 0x20u && b != '\t' && b != '\n' && b != '\r') || b == 0x7Fu) { ++consumed; u8_rem = 0; continue; }
+        if ((b < 0x20u && b != '\t' && b != '\n' && b != '\r') || b == 0x7Fu) { ++consumed; continue; }
         if (w >= cap) break;
         dst[w++] = b; ++consumed;
     }
@@ -363,6 +388,7 @@ Status RescueSession::on_input(const nexus::core::interface::Input& input, const
         if (!pty_out || pty_cap == 0) return {pty_out ? Code::too_long : Code::invalid, 0, "pty capacity insufficient"};
         std::size_t used = 0;
         result.bytes_written = sanitize_paste_slice(reinterpret_cast<const std::uint8_t*>(input.text.data() + text_offset), rem, pty_out, pty_cap, used);
+        if (used == 0) return {Code::too_long, 0, "pty capacity insufficient"};
         result.text_consumed = used; result.consumed = (used == rem);
         if (result.bytes_written > 0) emit("RouteInput");
         return {};

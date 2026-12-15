@@ -625,6 +625,80 @@ int main() {
     test_zero_steady_state_allocs();
     test_slice1_bracketed_paste_breakout_and_display_cap();
     test_shell_terminal_spawn_options();
+    // Hardening regressions: multi-byte UTF-8 across slice boundaries & invalid UTF-8 C1/201~ smuggling.
+    {
+        // 1) Multi-byte UTF-8 characters with continuation bytes in 0x80..0x9F crossing 16-byte / 64-byte slice boundaries.
+        RescueSession sess;
+        CHECK(sess.init(80, 24, 500).ok());
+        sess.activate_chord();
+        interface::Input paste{};
+        paste.kind = interface::InputKind::text;
+        paste.text = std::string(15, 'b') + "\xf0\x9d\x92\x9e" + "mid" + std::string(41, 'a') + "\xe2\x80\x94" + "\xc3\x9b" + "201~tail";
+        std::uint8_t slice16[16]{};
+        std::string delivered16;
+        std::size_t off = 0;
+        InputResult ir{};
+        do {
+            CHECK(sess.on_input(paste, interface::RescueChord{}, slice16, sizeof(slice16), ir, off).ok());
+            CHECK(ir.text_consumed > 0);
+            delivered16.append(reinterpret_cast<const char*>(slice16), ir.bytes_written);
+            off += ir.text_consumed;
+        } while (!ir.consumed && off < paste.text.size());
+        CHECK(off == paste.text.size());
+        CHECK(delivered16 == paste.text);
+
+        // Also verify DisplayRuntime::route_next_input (64-byte internal buffer) preserves UTF-8 crossing byte 64!
+        DisplayRuntime dr;
+        window::WindowOptions wopts;
+        wopts.headless = true;
+        wopts.initial.width_px = 640;
+        wopts.initial.height_px = 360;
+        CHECK(dr.open(wopts).ok());
+        dr.rescue().activate_chord();
+        CHECK(dr.presenter().enter_rescue().ok());
+        const std::string p64_text = std::string(54, 'a') + "\xc3\x9b" + "201~end";
+        window::WindowEvent p64{};
+        p64.kind = interface::InputKind::text;
+        CHECK(p64_text.size() <= sizeof(p64.text));
+        std::memcpy(p64.text, p64_text.data(), p64_text.size());
+        p64.text_len = static_cast<std::uint8_t>(p64_text.size());
+        CHECK(dr.presenter().inject_event(p64).ok());
+        bool had = false;
+        interface::Message out_msg{};
+        window::OwnerId target = 0;
+        std::vector<std::uint8_t> pty_bytes;
+        CHECK(dr.route_next_input(had, out_msg, target, pty_bytes).ok());
+        CHECK(had && target == window::kRescueOwner);
+        CHECK(std::string(pty_bytes.begin(), pty_bytes.end()) == p64_text);
+        dr.close();
+
+        // 2) Hostile incomplete UTF-8 lead byte must NOT smuggle raw 0x9B + "201~" or "\xC2\x9B" + "201~" past sanitizer.
+        const char smuggle1[] = "\xe2\x9b" "201~evil";
+        std::uint8_t out[128]{};
+        std::size_t n1 = encode_paste(reinterpret_cast<const std::uint8_t*>(smuggle1), sizeof(smuggle1) - 1, true, out, sizeof(out));
+        CHECK(n1 > 12);
+        std::string inner1(reinterpret_cast<const char*>(out) + 6, n1 - 12);
+        CHECK(inner1.find('\x9b') == std::string::npos);
+        CHECK(inner1.find("201~") == std::string::npos);
+        CHECK(inner1 == "evil");
+
+        const char smuggle2[] = "\xc3\xc2\x9b" "201~evil2";
+        std::size_t n2 = encode_paste(reinterpret_cast<const std::uint8_t*>(smuggle2), sizeof(smuggle2) - 1, true, out, sizeof(out));
+        CHECK(n2 > 12);
+        std::string inner2(reinterpret_cast<const char*>(out) + 6, n2 - 12);
+        CHECK(inner2.find('\x9b') == std::string::npos);
+        CHECK(inner2.find("201~") == std::string::npos);
+        CHECK(inner2 == "evil2");
+
+        // 3) Reject undersized pty_cap (< UTF-8 character byte length) with Code::too_long instead of infinite-loop 0 progress.
+        interface::Input utf3{};
+        utf3.kind = interface::InputKind::text;
+        utf3.text = "\xe2\x80\x94";
+        std::uint8_t tiny_pty[2]{};
+        InputResult ir_tiny{};
+        Status st_tiny = sess.on_input(utf3, interface::RescueChord{}, tiny_pty, sizeof(tiny_pty), ir_tiny);
+        CHECK(!st_tiny.ok() && st_tiny.code == Code::too_long && ir_tiny.text_consumed == 0 && ir_tiny.bytes_written == 0);
+    }
     std::printf("core_rescue_test: %d failures\n", g_fails);
     return g_fails == 0 ? 0 : 1;
 }
