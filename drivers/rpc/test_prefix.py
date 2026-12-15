@@ -13,7 +13,8 @@ import prefix_table
 # Tools rose ~126 tokens on 2026-12-06 for nexus_bsky (roadmap t-v1-bsky-min), ~140 tokens for nexus_mail
 # (t-v1-mail-min), and ~176 tokens for nexus_discord (t-v1-discord-min); measured 7934 (codex) / 8146 (others) + ~3%.
 # Budgets include the secret-setting guidance and exclude the retired session-opening tool.
-BUDGET = {"codex": {"startup": 565, "tools": 8250}, "grok": {"startup": 820, "tools": 8470},
+# Grok tools rose 244 tokens on 2026-12-14 for nexus_child_batch (roadmap t-fn-grok-child-batches; Grok only).
+BUDGET = {"codex": {"startup": 565, "tools": 8250}, "grok": {"startup": 820, "tools": 8715},
           "antigravity": {"startup": 740, "tools": 8470}, "muse": {"startup": 925, "tools": 8470}}
 
 

@@ -1,4 +1,5 @@
 #include "hotkey_portal.h"
+#include "linux_hotkey.h"
 
 #include "dbus_linux.h"
 
@@ -284,17 +285,8 @@ std::string portalRequestPath(const std::string& uniqueName, const std::string& 
 }
 
 bool portalHotkeyWanted(const char* currentDesktop) {
-    if (currentDesktop == nullptr) return true;
-    const std::string list = currentDesktop;
-    std::size_t at = 0;
-    while (at <= list.size()) {
-        const std::size_t end = list.find(':', at);
-        const std::string name = list.substr(at, end == std::string::npos ? std::string::npos : end - at);
-        if (name == "GNOME" || name == "KDE") return false;
-        if (end == std::string::npos) break;
-        at = end + 1;
-    }
-    return true;
+    const auto desktop = hotkeyDesktop(currentDesktop ? currentDesktop : "");
+    return desktop != HotkeyDesktop::Gnome && desktop != HotkeyDesktop::Kde;
 }
 
 std::unique_ptr<PortalHotkey> PortalHotkey::start(std::function<void()> wake) {
