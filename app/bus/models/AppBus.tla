@@ -7,12 +7,19 @@
 (* single-winner board take, and one-way archiving: closing a session     *)
 (* archives it, and no close ever brings back an archived session; only   *)
 (* an explicit Restore may (BusEngine has none today).                    *)
+(* At most once into a turn (state.md H3): a message handed to a turn    *)
+(* stays pending however long that turn runs; only the driver's end      *)
+(* (reconcile: delivered, unknown, or a probe-confirmed not-taken) or    *)
+(* its confirm moves it, as v1 writes a prompt at most once and never    *)
+(* sends it again (src/server/supervisor.h). Mode "leaserequeue" is the  *)
+(* reversed witness: the old 10-minute lease put a pending message back  *)
+(* in the queue while its turn still ran, and it was given twice.        *)
 (***************************************************************************)
 EXTENDS Integers, Sequences, FiniteSets
 
 CONSTANTS AIs, Sessions, Owner, Keys, BoardNotes, MaxMsgs, MaxCrashes, Mode, Tabs
 
-Modes == {"ok", "silentlylost", "doubletake", "midturnavailable", "deliverwhileoff", "secretmessage", "stackscheduled", "closerestores", "migratedrop"}
+Modes == {"ok", "silentlylost", "doubletake", "midturnavailable", "deliverwhileoff", "secretmessage", "stackscheduled", "closerestores", "migratedrop", "leaserequeue"}
 DefaultOwner == [s \in Sessions |-> IF s = 1 THEN "a" ELSE "b"]
 ASSUME Mode \in Modes
 ASSUME \A s \in Sessions : Owner[s] \in AIs
@@ -41,12 +48,15 @@ VARIABLES
     archived,               \* [Tabs -> BOOLEAN], SessionEndpoint.archived
     closed,                 \* ghost SUBSET Tabs: closed and not since explicitly restored
     legacyBlob,             \* BOOLEAN: TRUE while legacy single-blob bus_state has not been migrated
-    lostOnMigrate           \* ghost BOOLEAN: TRUE if MigrateLegacy dropped an existing message
+    lostOnMigrate,          \* ghost BOOLEAN: TRUE if MigrateLegacy dropped an existing message
+    msgInTurn,              \* [1..MaxMsgs -> BOOLEAN]: this attempt's turn has taken the message in (unseen by the bus)
+    msgTaken                \* ghost [1..MaxMsgs -> 0..2]: how many turns took the message in
 
 vars == <<duty, turn, crashes, msgCount, msgTo, msgState, msgClean, msgTurns,
           schedCount, boardOpen, boardChecked, boardTakers, midTurnDeliveredAvail, deliveredWhileOff,
-          archived, closed, legacyBlob, lostOnMigrate>>
-tabVars == <<archived, closed, legacyBlob, lostOnMigrate>>
+          archived, closed, legacyBlob, lostOnMigrate, msgInTurn, msgTaken>>
+tabVars == <<archived, closed, legacyBlob, lostOnMigrate, msgInTurn, msgTaken>>
+takeVars == <<msgInTurn, msgTaken>>
 migVars == <<legacyBlob, lostOnMigrate>>
 
 TypeOK ==
@@ -67,6 +77,8 @@ TypeOK ==
     /\ closed \subseteq Tabs
     /\ legacyBlob \in BOOLEAN
     /\ lostOnMigrate \in BOOLEAN
+    /\ msgInTurn \in [1..MaxMsgs -> BOOLEAN]
+    /\ msgTaken \in [1..MaxMsgs -> 0..2]
 
 Init ==
     /\ duty = [a \in AIs |-> "on"]
@@ -87,6 +99,8 @@ Init ==
     /\ closed = {}
     /\ legacyBlob = TRUE
     /\ lostOnMigrate = FALSE
+    /\ msgInTurn = [m \in 1..MaxMsgs |-> FALSE]
+    /\ msgTaken = [m \in 1..MaxMsgs |-> 0]
 
 SendClean(s) ==
     /\ msgCount < MaxMsgs
@@ -125,7 +139,8 @@ DispatchSet(s, M) ==
           /\ turn' = [turn EXCEPT ![s] = TRUE]
           /\ midTurnDeliveredAvail' = (midTurnDeliveredAvail \/ isMidAvail)
           /\ deliveredWhileOff' = (deliveredWhileOff \/ isOff)
-    /\ UNCHANGED tabVars
+          /\ msgInTurn' = [m \in 1..MaxMsgs |-> IF m \in M THEN FALSE ELSE msgInTurn[m]]
+    /\ UNCHANGED <<archived, closed, legacyBlob, lostOnMigrate, msgTaken>>
     /\ UNCHANGED <<duty, crashes, msgCount, msgTo, msgClean, msgTurns, schedCount, boardOpen,
                  boardChecked, boardTakers>>
 
@@ -135,14 +150,16 @@ DeliverSet(M) ==
     /\ \A m \in M : msgState[m] = "pending" /\ msgTurns[m] = 0
     /\ msgState' = [m \in 1..MaxMsgs |-> IF m \in M THEN "delivered" ELSE msgState[m]]
     /\ msgTurns' = [m \in 1..MaxMsgs |-> IF m \in M THEN 1 ELSE msgTurns[m]]
-    /\ UNCHANGED tabVars
+    /\ msgInTurn' = [m \in 1..MaxMsgs |-> IF m \in M THEN TRUE ELSE msgInTurn[m]]
+    /\ msgTaken' = [m \in 1..MaxMsgs |-> IF m \in M /\ ~msgInTurn[m] THEN msgTaken[m] + 1 ELSE msgTaken[m]]
+    /\ UNCHANGED <<archived, closed, legacyBlob, lostOnMigrate>>
     /\ UNCHANGED <<duty, turn, crashes, msgCount, msgTo, msgClean, schedCount, boardOpen,
                  boardChecked, boardTakers, midTurnDeliveredAvail, deliveredWhileOff>>
 
 WakeFailSet(M) ==
     /\ M # {}
     /\ M \subseteq 1..msgCount
-    /\ \A m \in M : msgState[m] \in {"queued", "pending"}
+    /\ \A m \in M : msgState[m] = "queued" \/ (msgState[m] = "pending" /\ ~msgInTurn[m])
     /\ LET nxt == IF Mode = "silentlylost" THEN "lost" ELSE "wake_failed"
        IN msgState' = [m \in 1..MaxMsgs |-> IF m \in M THEN nxt ELSE msgState[m]]
     /\ UNCHANGED tabVars
@@ -152,7 +169,7 @@ WakeFailSet(M) ==
 ReconcileNegSet(M) ==
     /\ M # {}
     /\ M \subseteq 1..msgCount
-    /\ \A m \in M : msgState[m] = "pending"
+    /\ \A m \in M : msgState[m] = "pending" /\ ~msgInTurn[m]
     /\ msgState' = [m \in 1..MaxMsgs |-> IF m \in M THEN "queued" ELSE msgState[m]]
     /\ UNCHANGED tabVars
     /\ UNCHANGED <<duty, turn, crashes, msgCount, msgTo, msgClean, msgTurns, schedCount, boardOpen,
@@ -172,6 +189,30 @@ DeliverPending(m) == DeliverSet({m})
 WakeFail(m) == WakeFailSet({m})
 ReconcileNegative(m) == ReconcileNegSet({m})
 MarkUnknown(m) == MarkUnknownSet({m})
+
+\* The recipient's turn takes a pending message in: the harness has it, whether or not the bus hears so yet (the
+\* confirm may come late, or never, as when the driver dies first). Hidden from the bus, so no trace step names it.
+TakeIntoTurn(m) ==
+    /\ m <= msgCount
+    /\ msgState[m] = "pending"
+    /\ ~msgInTurn[m]
+    /\ msgTaken[m] < 2
+    /\ msgInTurn' = [msgInTurn EXCEPT ![m] = TRUE]
+    /\ msgTaken' = [msgTaken EXCEPT ![m] = msgTaken[m] + 1]
+    /\ UNCHANGED <<archived, closed, legacyBlob, lostOnMigrate>>
+    /\ UNCHANGED <<duty, turn, crashes, msgCount, msgTo, msgState, msgClean, msgTurns, schedCount, boardOpen,
+                 boardChecked, boardTakers, midTurnDeliveredAvail, deliveredWhileOff>>
+
+\* The old BusEngine::requeue_expired_pending_locked, reversed: past the 10-minute lease a pending message went back
+\* to the queue whatever its turn had done, and the next dispatch gave it to a turn again. BusEngine has no lease now.
+LeaseExpire(m) ==
+    /\ Mode = "leaserequeue"
+    /\ m <= msgCount
+    /\ msgState[m] = "pending"
+    /\ msgState' = [msgState EXCEPT ![m] = "queued"]
+    /\ UNCHANGED tabVars
+    /\ UNCHANGED <<duty, turn, crashes, msgCount, msgTo, msgClean, msgTurns, schedCount, boardOpen,
+                 boardChecked, boardTakers, midTurnDeliveredAvail, deliveredWhileOff>>
 
 SetDuty(a, d) ==
     /\ duty[a] # d
@@ -266,6 +307,7 @@ CloseTab(t) ==
                                     ELSE IF Mode = "closerestores" THEN FALSE ELSE archived[u]]
     /\ closed' = closed \cup {t}
     /\ UNCHANGED migVars
+    /\ UNCHANGED takeVars
     /\ UNCHANGED <<duty, turn, crashes, msgCount, msgTo, msgState, msgClean, msgTurns, schedCount, boardOpen,
                  boardChecked, boardTakers, midTurnDeliveredAvail, deliveredWhileOff>>
 
@@ -276,6 +318,7 @@ Restore(t) ==
     /\ archived' = [archived EXCEPT ![t] = FALSE]
     /\ closed' = closed \ {t}
     /\ UNCHANGED migVars
+    /\ UNCHANGED takeVars
     /\ UNCHANGED <<duty, turn, crashes, msgCount, msgTo, msgState, msgClean, msgTurns, schedCount, boardOpen,
                  boardChecked, boardTakers, midTurnDeliveredAvail, deliveredWhileOff>>
 
@@ -289,7 +332,7 @@ MigrateLegacy ==
             /\ lostOnMigrate' = TRUE
        ELSE /\ msgState' = msgState
             /\ lostOnMigrate' = lostOnMigrate
-    /\ UNCHANGED <<archived, closed>>
+    /\ UNCHANGED <<archived, closed, msgInTurn, msgTaken>>
     /\ UNCHANGED <<duty, turn, crashes, msgCount, msgTo, msgClean, msgTurns, schedCount, boardOpen,
                  boardChecked, boardTakers, midTurnDeliveredAvail, deliveredWhileOff>>
 
@@ -298,6 +341,7 @@ Stutter == UNCHANGED vars
 Next ==
     \/ \E s \in Sessions : SendClean(s) \/ SendSecret(s) \/ HumanPrompt(s) \/ EndTurn(s)
     \/ \E m \in 1..MaxMsgs : Dispatch(m) \/ DeliverPending(m) \/ WakeFail(m) \/ ReconcileNegative(m) \/ MarkUnknown(m)
+                              \/ TakeIntoTurn(m) \/ LeaseExpire(m)
     \/ \E a \in AIs, d \in Duties : SetDuty(a, d)
     \/ \E a \in AIs, k \in Keys : Schedule(a, k) \/ CancelScheduled(a, k)
     \/ \E n \in BoardNotes : BoardPost(n) \/ \E a \in AIs : BoardCheck(a, n) \/ BoardTake(a, n)
@@ -318,5 +362,7 @@ OneTurnPerMessage == \A m \in 1..MaxMsgs : msgTurns[m] <= 1
 \* A session archived stays archived unless an explicit Restore: no close brings one back.
 ArchivedStaysArchived == \A t \in closed : archived[t]
 NoMessageLostOnMigrate == ~lostOnMigrate
+\* state.md H3: each message is taken into a turn at most once, however long a turn runs.
+AtMostOnceIntoTurn == \A m \in 1..MaxMsgs : msgTaken[m] <= 1
 
 =============================================================================

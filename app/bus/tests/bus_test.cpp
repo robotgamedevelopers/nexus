@@ -937,6 +937,81 @@ void test_refused_stored_ai_names_are_reported() {
     check(!bus.add_ai("con").ok, "refused-stored: add_ai still refuses the stored name");
 }
 
+// state.md H3: a message handed to a turn is given at most once, however long that turn runs. v1 has no deadline on a
+// working turn and writes a prompt at most once, never again (src/server/supervisor.h); the old 10-minute lease put a
+// TakenPending message back in the queue and the next dispatch gave it to the turn a second time.
+void test_turn_past_ten_minutes_gets_message_once() {
+    std::printf("-- turn_past_ten_minutes_gets_message_once\n");
+    MemoryStoreBackend store;
+    ManualClock clock(1'796'000'000'000ull);
+    BuiltinSecretScanner scanner;
+    TestWakeSink sink;
+    BusEngine bus(store, clock, scanner, sink); // default options: what the engine runs
+    check(bus.init_home("0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7a4").ok, "h3: init_home");
+    check(bus.add_ai("emma").ok, "h3: add emma");
+    check(bus.add_ai("rowan").ok, "h3: add rowan");
+    std::uint64_t e1 = 0, r1 = 0;
+    check(bus.open_session("emma", e1, {}, "local", true).ok, "h3: open emma");
+    check(bus.open_session("rowan", r1, {}, "local", true).ok, "h3: open rowan");
+
+    const SendReceipt rc = bus.send(SendRequest{e1, "emma", "rowan", "long", "LONG_TURN_BODY", {}, {}});
+    check(rc.status.ok, "h3: send");
+    sink.next_kind = WakeDeliveryOutcome::Kind::DispatchedPendingConfirm;
+    const DispatchReport dr1 = bus.dispatch_session(r1);
+    check(dr1.status.ok && dr1.attempted_messages == 1 && sink.delivered.size() == 1, "h3: given to the turn");
+    const std::uint64_t attempt = sink.delivered.empty() ? 0 : sink.delivered.back().expected_attempt;
+    bus.on_driver_state(r1, DriverSessionState{true, true, 0, clock.now_ms(), false, false});
+
+    // The turn works on for an hour: every dispatch and tick along the way finds nothing new to give.
+    sink.next_kind = WakeDeliveryOutcome::Kind::AcceptedInTurn;
+    for (int minute = 1; minute <= 60; ++minute) {
+        clock.advance(60'000);
+        (void)bus.tick();
+        (void)bus.dispatch_session(r1);
+        (void)bus.dispatch_all();
+    }
+    std::size_t given = 0;
+    for (const auto& req : sink.delivered) {
+        for (const auto& id : req.message_ids) given += id == rc.message_id ? 1 : 0;
+    }
+    check(given == 1, "h3: a turn past 10 minutes is given the message once, never again");
+    MessageStage stage = MessageStage::Refused;
+    for (const auto& m : bus.messages_for_session(r1)) {
+        if (m.id == rc.message_id) stage = m.stage;
+    }
+    check(stage == MessageStage::TakenPending, "h3: still pending its turn after an hour, not queued again");
+
+    // The turn's confirm, an hour late, still lands: delivered once, in that turn.
+    check(bus.confirm_vendor_turn(r1, attempt, "vt-late").ok, "h3: a late confirm of the open turn is accepted");
+    for (const auto& m : bus.messages_for_session(r1)) {
+        if (m.id == rc.message_id) stage = m.stage;
+    }
+    check(stage == MessageStage::Delivered, "h3: delivered after the late confirm");
+    (void)bus.dispatch_session(r1);
+    check(sink.delivered.size() == 1, "h3: nothing given again after delivery");
+
+    // A second message whose driver dies mid-turn without a confirm is never re-given either: it is unknown
+    // (non-authoritative session) as v1 cuts the turn, and the person decides whether to send it again.
+    std::uint64_t r2 = 0;
+    check(bus.open_session("rowan", r2, "side", "local", false).ok, "h3: open non-authoritative rowan session");
+    const SendReceipt rc2 = bus.send(SendRequest{e1, "emma", "rowan." + std::to_string(r2), "long2", "B2", {}, {}});
+    check(rc2.status.ok, "h3: send 2");
+    sink.next_kind = WakeDeliveryOutcome::Kind::DispatchedPendingConfirm;
+    check(bus.dispatch_session(r2).attempted_messages == 1, "h3: message 2 given");
+    clock.advance(11 * 60'000);
+    (void)bus.tick();
+    (void)bus.dispatch_session(r2);
+    check(sink.delivered.size() == 2, "h3: message 2 not given again past 10 minutes");
+    check(bus.on_driver_exit(r2).ok, "h3: driver exit");
+    (void)bus.dispatch_session(r2);
+    MessageStage stage2 = MessageStage::Refused;
+    for (const auto& m : bus.messages_for_session(r2)) {
+        if (m.id == rc2.message_id) stage2 = m.stage;
+    }
+    check(stage2 == MessageStage::Unknown && sink.delivered.size() == 2,
+          "h3: a driver that dies with it pending leaves it unknown, never re-given");
+}
+
 int main() {
     test_addressing_and_sessions();
     test_secret_scanner_gate();
@@ -948,6 +1023,7 @@ int main() {
     test_board_cas_and_concurrency();
     test_store_refusals_cas_and_corruption();
     test_a9_bus_hardening_scanner_cas_relay_confirm_corrupt_fifo_lease_and_sender();
+    test_turn_past_ten_minutes_gets_message_once();
     test_archive_is_one_way();
     test_refused_stored_ai_names_are_reported();
     {
