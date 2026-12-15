@@ -8,11 +8,11 @@ package main
 const (
 	// An action the kernel does not know is treated as a kill, so KILL_PROCESS is safe
 	// on kernels older than 4.14 too.
-	secRetKill       = 0x80000000 // SECCOMP_RET_KILL_PROCESS
+	secRetKill        = 0x80000000 // SECCOMP_RET_KILL_PROCESS
 	secRetErrnoEPERM  = 0x00050000 | 1
 	secRetErrnoENOSYS = 0x00050000 | 38
-	secRetAllow      = 0x7fff0000
-	x32Bit           = 0x40000000
+	secRetAllow       = 0x7fff0000
+	x32Bit            = 0x40000000
 )
 
 // classic-BPF opcodes.
@@ -38,14 +38,14 @@ const (
 
 // Linux values, written out so the program is the same whatever OS builds it.
 const (
-	afUnix       = 1
-	afInet       = 2
-	afInet6      = 10
-	afNetlink    = 16
-	netlinkRoute = 0 // NETLINK_ROUTE: interfaces and addresses; sock_diag (4) lists other processes' sockets
-	msgFastopen  = 0x20000000
-	sockStream   = 1
-	sockTypeMsk  = 0xf // SOCK_TYPE_MASK: drops SOCK_NONBLOCK and SOCK_CLOEXEC
+	afUnix        = 1
+	afInet        = 2
+	afInet6       = 10
+	afNetlink     = 16
+	netlinkRoute  = 0 // NETLINK_ROUTE: interfaces and addresses; sock_diag (4) lists other processes' sockets
+	msgFastopen   = 0x20000000
+	sockStream    = 1
+	sockTypeMsk   = 0xf // SOCK_TYPE_MASK: drops SOCK_NONBLOCK and SOCK_CLOEXEC
 	ipprotoTCP    = 6
 	cloneNewFlags = 0x7e020000 // CLONE_NEWNS|NEWCGROUP|NEWUTS|NEWIPC|NEWUSER|NEWPID|NEWNET
 )
