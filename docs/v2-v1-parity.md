@@ -33,7 +33,7 @@ No row is spec only: every behaviour is either in v2 code or has a task.
 | 4 | v1.0.36, #1106, `67b684a1` | macOS persistent "Nexus Local Signer" so privacy grants survive upgrades | Layers A5/A6 | Covered: `core/cmake/macos_signing.cmake` |
 | 5 | v1.0.36, #1106, `67b684a1` | Upgrade from ad-hoc signing resets per-folder TCC grants; LaunchAgent names `AssociatedBundleIdentifiers` | Layers A5/A6 | Roadmap `t-v2-macos-tcc-reset` |
 | 6 | v1.0.37, #1107, `e3ac8aad` | Cursor stays blue while waiting on `nexus_own`, wakes or a queued retry | UI 6, R239 | Covered: `app/sync/session_cursor.cpp`, `app/sync/models/AppSyncCursor.tla`; behaviourally pinned by `test_session_cursor_pending_waits` in `app/sync/tests/sync_test.cpp` |
-| 7 | v1.0.37, #1114, `df2dd1a6` | Antigravity nudge during a turn preempts quickly, clearing queued work | UI 5.8, R250 | Covered: `app/drivers/sessions.cpp`, `app/drivers/adapters.cpp` (preempt) — symbol-verified only; no separate behavioural evidence |
+| 7 | v1.0.37, #1114, `df2dd1a6` | Antigravity nudge during a turn preempts quickly, clearing queued work | UI 5.8, R250 | Covered: `app/drivers/sessions.cpp`, `app/drivers/adapters.cpp` (preempt); behaviourally pinned by `test_person_steer_preempts_antigravity_mcp_without_cancel` in `app/drivers/tests/drivers_test.cpp` |
 | 8 | v1.0.37, #1114, `df2dd1a6` | Secrets dialog: centred mask, paste then Enter, no confirmation, focus back to prompt | UI 7.7, 7.8, R240 | Covered: `app/window/secret_dialog.{h,cpp}` |
 | 9 | v1.0.37, #1114, `df2dd1a6` | `nexus_secrets set` opens the masked dialog in the calling AI's tab | UI 7.7, 10.10, R241 | Covered: `app/window/secret_dialog.h`, `app/window/window_shell.h` |
 | 10 | v1.0.37, #1114, `df2dd1a6` | `nexus_session_open` (superseded by row 53) | UI R242, superseded by R267 | Roadmap `t-v2-retire-session-open` (v2 still serves it) |
@@ -57,7 +57,7 @@ No row is spec only: every behaviour is either in v2 code or has a task.
 | 28 | v1.0.43, #1123, `b5fd88ea` | Unfinished Muse sub-agents settled before `session/resume` | UI 6.4, R259 | Covered: `app/drivers/wall_spec.{h,cpp}` |
 | 29 | v1.0.44, #1126, `d25197c2` | Stock `max_subagents` 1024; Muse capacity `min(n + 1, 64)` | UI R260; Layers A8 | Covered: `app/drivers/wall_spec.{h,cpp}` |
 | 30 | v1.0.44, #1126, `78d29433` | Up to 1024 child labels, true count beyond | UI 4.5.4, R260; Layers A2/A10 | Covered: `app/drivers/protocol.h`, `app/sync/session_cursor.h` |
-| 31 | v1.0.44, #1126, `78d29433` | `/agents` shows Antigravity and Muse children's real model and effort | UI 4.5.4, R260; Layers A8 | Covered: `app/drivers/adapters.cpp`, `app/window/transcript.h`, `game/views/ui_dsl.star` — symbol-verified only; no separate behavioural evidence |
+| 31 | v1.0.44, #1126, `78d29433` | `/agents` shows Antigravity and Muse children's real model and effort | UI 4.5.4, R260; Layers A8 | Covered: `app/drivers/adapters.cpp`, `app/window/transcript.h`, `game/views/ui_dsl.star`; behaviourally pinned by `test_v1044_passive_waits_out_of_credits_and_agents_table` in `app/window/tests/window_tests.cpp` |
 | 32 | v1.0.44, #1126, `453d6804` | Passive waits yield to the Out of credits bubble; never block lookups or show working | UI 6, R261; Layers A2/A10 | Covered: `app/sync/session_cursor.cpp`, `app/drivers/sessions.cpp`, `AppSyncCursor.tla` `PassiveWaitYieldsToOutOfCredits` |
 | 33 | v1.0.44, #1126, `453d6804`, `3255fe7d` | Credits book applied on cold start, after `/clear` and on swap adoption | UI R261; Layers A2/A10 | Covered: `app/drivers/sessions.cpp` (`apply_credits_book_if_idle`) |
 | 34 | v1.0.44, #1126, `3255fe7d` | Parked Antigravity host keeps idle children's role, model and effort | UI R260; Layers A8 | Covered: `app/drivers/adapters.cpp` (`park_antigravity_turn`) |
@@ -94,7 +94,7 @@ Verdicts: VERIFIED (source evidence found), MISSING (no v2 code and no roadmap t
 All 53 rows re-verified: every named file and symbol exists, every roadmap task id exists. Totals hold:
 31 covered in v2 code, 21 on the roadmap, 1 (row 21) test-only. One substantive drift: row 25 says Muse
 `wonder` defaults to high; v1 #1217 changed it to medium (recorded in `t-v2-muse-fixes`), but v2 code at this
-checkout still says high (`app/drivers/adapters.cpp`, muse-wonder-1.0 line). Thin-evidence rows 7, 22, 31:
+checkout still says high (`app/drivers/adapters.cpp`, muse-wonder-1.0 line). Thin-evidence row 22 only (settling test: drive a session Out, then feed a 100% quota with fallback and assert the Out clears and the CreditsBook is cleared):
 named files/symbols exist but the exact behaviour wording has no literal source hit — counted VERIFIED on the
 named symbol, flagged here rather than upgraded silently.
 
