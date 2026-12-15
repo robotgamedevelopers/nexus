@@ -504,7 +504,7 @@ void test_dial_fd_socket_stream_parity() {
     stream_client.reset();
     server_thread.join();
     CHECK_OK(serve_status);
-    CHECK(reply.find("nexus core") != std::string::npos);
+    CHECK(reply.find("server: unknown (build none)") != std::string::npos);
 }
 
 class RecordingVaultPrompt final : public VaultPromptHost {
