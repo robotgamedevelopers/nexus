@@ -184,13 +184,17 @@ void test_usage_meter_accounting_and_reopen(const char* repo_root) {
             require(!server.drivers().session(beta_sid)->meter.has_value(),
                     "alpha turn 2 usage did not bleed onto beta");
         }
+        // This fixture reports tokens and cost only. Wait for the following
+        // /info notice to prove /usage was processed without adding a card.
         desktop.type_and_submit(alpha, "/usage");
+        desktop.type_and_submit(alpha, "/info");
         require(desktop.pump_until([&] {
                     const auto* view = desktop.transcript(alpha_id);
                     return view && view->committed_entries().size() == 5 &&
-                           view->committed_entries().back().kind == window::TranscriptEntryKind::Notice;
+                           view->committed_entries().back().kind == window::TranscriptEntryKind::Notice &&
+                           view->committed_entries().back().text.find("**Session info**") != std::string::npos;
                 }),
-                "alpha /usage appended usage notice cleanly");
+                "alpha token-only meter produced no usage card");
         require_clean_render(desktop, anim_step, "post-alpha-usage render succeeded");
 
         // 3. Beta Turn 1 with independent usage + tab switch render verification.
@@ -219,13 +223,17 @@ void test_usage_meter_accounting_and_reopen(const char* repo_root) {
                         am.tokens->cached_read == 900 && approx_eq(*am.cost_usd, 0.0350),
                     "beta usage did not mutate alpha meter");
         }
+        // This fixture reports tokens and cost only. Wait for the following
+        // /info notice to prove /usage was processed without adding a card.
         desktop.type_and_submit(beta, "/usage");
+        desktop.type_and_submit(beta, "/info");
         require(desktop.pump_until([&] {
                     const auto* view = desktop.transcript(beta_id);
                     return view && view->committed_entries().size() == 3 &&
-                           view->committed_entries().back().kind == window::TranscriptEntryKind::Notice;
+                           view->committed_entries().back().kind == window::TranscriptEntryKind::Notice &&
+                           view->committed_entries().back().text.find("**Session info**") != std::string::npos;
                 }),
-                "beta /usage appended usage notice cleanly");
+                "beta token-only meter produced no usage card");
         require_clean_render(desktop, anim_step, "beta tab render succeeded");
         desktop.select(alpha);
         require_clean_render(desktop, anim_step, "alpha tab render after switch succeeded");
@@ -250,8 +258,9 @@ void test_usage_meter_accounting_and_reopen(const char* repo_root) {
                     a_view->committed_entries()[1].text == kAlphaT1Answer &&
                     a_view->committed_entries()[2].text == kAlphaT2Prompt &&
                     a_view->committed_entries()[3].text == kAlphaT2Answer &&
-                    a_view->committed_entries()[4].kind == window::TranscriptEntryKind::Notice,
-                "reopened alpha preserved both turns and usage notice verbatim");
+                    a_view->committed_entries()[4].kind == window::TranscriptEntryKind::Notice &&
+                    a_view->committed_entries()[4].text.find("**Session info**") != std::string::npos,
+                "reopened alpha preserved both turns and the session info notice");
         require_clean_render(desktop, anim_step, "reopened alpha render succeeded");
 
         desktop.select(beta);
@@ -259,8 +268,9 @@ void test_usage_meter_accounting_and_reopen(const char* repo_root) {
         require(b_view && b_view->streaming_text().empty() && b_view->committed_entries().size() == 3 &&
                     b_view->committed_entries()[0].text == kBetaT1Prompt &&
                     b_view->committed_entries()[1].text == kBetaT1Answer &&
-                    b_view->committed_entries()[2].kind == window::TranscriptEntryKind::Notice,
-                "reopened beta preserved turn 1 and usage notice verbatim");
+                    b_view->committed_entries()[2].kind == window::TranscriptEntryKind::Notice &&
+                    b_view->committed_entries()[2].text.find("**Session info**") != std::string::npos,
+                "reopened beta preserved turn 1 and the session info notice");
         require_clean_render(desktop, anim_step, "reopened beta render succeeded");
 
         require(alpha_sends == 2 && beta_sends == 1 && host.spawned_specs().size() == 2,
