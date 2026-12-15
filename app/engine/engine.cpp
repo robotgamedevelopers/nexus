@@ -2862,7 +2862,7 @@ Status run_ssp_client_e2e(
         EngineConfig c3_scfg;
         c3_scfg.state_dir = (c3_base / "srv_data").string();
         c3_scfg.repo_root = c3_root.string();
-        c3_scfg.server_guid = "c3-srv";
+        c3_scfg.server_guid = "00000000-0000-4000-8000-00000000c301";
         UnifiedServerEngine c3_srv(c3_scfg);
         if (Status os = c3_srv.open(); !os.ok()) return os;
         if (c3_srv.starlark_last_error().empty()) {
