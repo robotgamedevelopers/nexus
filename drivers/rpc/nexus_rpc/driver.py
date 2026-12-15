@@ -268,7 +268,10 @@ class Rpc:
                 raise Failure(f"The harness sent an RPC line longer than the {RPC_LINE_LIMIT} bytes nexus reads.") from err
             if not line:
                 raise Failure("The harness closed its RPC stream.")
-            msg = json.loads(line)
+            try:
+                msg = json.loads(line)
+            except ValueError as err:   # the harness's own line, never the driver's: said so (driver_failure)
+                raise Failure("The harness sent an RPC line that is not JSON.") from err
             if "id" in msg and "method" in msg:
                 # Only the project tools registered for this turn may receive one-time approval.
                 decide = None
@@ -1653,7 +1656,7 @@ class Turn:
             resets = {"resets_at": at} if at else {}
             error(code, cause, account=self.account, turn=self.number, fix=exc.fix if code == exc.code else None, **resets)
             fatal = code == "no-credential"
-        except (TimeoutError, OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
+        except (TimeoutError, OSError) as exc:
             self.end()
             # The server's log keeps the driver's stderr: what went wrong, so a failure is never only "invalid or late".
             print(f"nexus-rpc-driver: {self.harness} turn {self.number}: {type(exc).__name__}: {str(exc)[:300]}",
@@ -1663,6 +1666,15 @@ class Turn:
                 "The harness failed to start or returned an invalid or late RPC response.",
                 turn=self.number,
             )
+        except Exception as exc:
+            # The driver's own code failed (a bug of its own, or an answer of the harness's it could not read): said as
+            # what it is, the exception and where, never as the harness failing to start (2026-12-14: "'GrokBatchRunner'
+            # object is not callable" was told as an invalid or late RPC response). Still the harness code, so the
+            # server recovers the turn, and counts a failure on a build, as it did.
+            self.end()
+            said = driver_failure(exc)
+            print(f"nexus-rpc-driver: {self.harness} turn {self.number}: {said}", file=sys.stderr, flush=True)
+            error("harness", said, turn=self.number)
         finally:
             self.ending = True
             self.clear_parent_tools(push=False)
@@ -1736,6 +1748,21 @@ class Turn:
                 # Stopped or not: finished jobs' declarations go now, and while any is held, every SWEEP_EVERY.
                 self.kick_job_sweep()
         return fatal
+
+
+def driver_failure(exc):
+    """The cause of a turn the driver's own code failed: the exception's type and message, and the innermost frame of
+    the driver's that raised it, by file name and line (never a path; the server's message table reads the words)."""
+    where = ""
+    tb = exc.__traceback__
+    while tb is not None:
+        frame = tb.tb_frame
+        if Path(frame.f_code.co_filename).parent == Path(__file__).parent:
+            where = f" (at {Path(frame.f_code.co_filename).name}:{tb.tb_lineno} in {frame.f_code.co_name})"
+        tb = tb.tb_next
+    text = " ".join(str(exc).split())
+    text = text if len(text) <= 300 else text[:299] + "\u2026"
+    return f"The driver failed the turn: {type(exc).__name__}" + (f": {text}" if text else "") + where
 
 
 # How long a harness is given to exit by itself once its input is closed, in seconds.

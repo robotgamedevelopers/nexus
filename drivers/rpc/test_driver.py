@@ -2851,6 +2851,13 @@ class RpcLines(unittest.TestCase):
         self.assertIn("RPC line longer than", str(caught.exception))
 
 
+    def test_a_line_that_is_not_json_is_the_harnesss(self):
+        # The harness's own line: said as the harness's, never as the driver failing (driver_failure).
+        with self.assertRaises(backends.Failure) as caught:
+            self.read(b"{not json\n")
+        self.assertEqual(caught.exception.code, "harness")
+        self.assertIn("RPC line that is not JSON", str(caught.exception))
+
 class CodexAgentCount(unittest.TestCase):
     """backends.CodexAgents over notifications as Codex's app server writes them (models/RpcChildAgents.tla)."""
 
@@ -3824,6 +3831,62 @@ class TurnKeepsItsMethods(unittest.TestCase):
         self.assertTrue(callable(second.grok_batch))
         self.assertIs(second.grok_batch(), runner)
         self.assertEqual(second.harness, "grok")
+
+
+
+class DriverFailureSaid(unittest.IsolatedAsyncioTestCase):
+    """A turn the driver's own code fails is said as what it is: the exception's type and message and where it was
+    raised, never "The harness failed to start or returned an invalid or late RPC response" (2026-12-14: "'GrokBatchRunner'
+    object is not callable", from the driver, was told as the harness's). The driver goes on to its next turn. No harness
+    is started: the turn's start raises in-process."""
+
+    async def turns(self, raised, count=2):
+        reader = asyncio.StreamReader()
+        with tempfile.TemporaryDirectory() as home:
+            args = SimpleNamespace(harness="grok", account="test", account_home=Path(home), cwd=home, resume=None,
+                                   limit=None, project_root=None, keep_out=[], instructions="")
+
+            def enrolled(*a):
+                raise raised
+
+            out, err = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), \
+                    patch.object(driver, "enrolled", enrolled), patch.object(driver, "home_for", lambda *a: Path(home)):
+                serving = asyncio.ensure_future(driver.serve(args, reader))
+                for n in range(1, count + 1):
+                    reader.feed_data(json.dumps({"kind": "send", "turn": n, "prompt": "hi"}).encode() + b"\n")
+                    for _ in range(200):
+                        if out.getvalue().count('"kind": "done"') + out.getvalue().count('"kind":"done"') >= n:
+                            break
+                        await asyncio.sleep(0)
+                reader.feed_eof()
+                code = await serving
+        lines = [json.loads(line) for line in out.getvalue().splitlines()]
+        return code, [line for line in lines if line["kind"] in ("error", "done")], err.getvalue()
+
+    async def test_a_driver_bug_is_said_as_its_exception_and_the_driver_goes_on(self):
+        for raised in (TypeError("'GrokBatchRunner' object is not callable"), KeyError("agentCapabilities"),
+                       RuntimeError("an error of the driver's own")):
+            with self.subTest(type(raised).__name__):
+                code, lines, err = await self.turns(raised)
+                self.assertEqual(code, 0)
+                self.assertEqual([(line["kind"], line.get("turn")) for line in lines],
+                                 [("error", 1), ("done", 1), ("error", 2), ("done", 2)])
+                cause = lines[0]["cause"]
+                self.assertTrue(cause.startswith(f"The driver failed the turn: {type(raised).__name__}: "), cause)
+                self.assertIn(str(raised).strip("'"), cause)
+                self.assertRegex(cause, r"\(at driver\.py:\d+ in run\)$")
+                self.assertNotIn("invalid or late", cause)
+                self.assertNotIn("nexus_rpc/", cause)
+                self.assertEqual(lines[0]["code"], "harness")
+                self.assertIn(cause, err)
+
+    async def test_a_harness_late_or_not_started_is_said_as_before(self):
+        for raised in (TimeoutError("late"), PermissionError(13, "Permission denied", "/opt/grok")):
+            with self.subTest(type(raised).__name__):
+                _, lines, _ = await self.turns(raised, count=1)
+                self.assertEqual(lines[0]["cause"],
+                                 "The harness failed to start or returned an invalid or late RPC response.")
 
 
 if __name__ == "__main__":
