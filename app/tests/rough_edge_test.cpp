@@ -25,24 +25,34 @@ constexpr std::uint64_t kDay = 24ULL * 60 * 60 * 1000;
 
 struct FakeDisk {
     std::map<std::string, std::string> files;
+    std::map<std::string, std::string> unreadable;  // path -> why its read fails
     bool fail = false;
     int writes = 0;
 
     re::Disk disk() {
         re::Disk d;
-        d.read = [this](const std::string& path, std::string* text) {
+        d.read = [this](const std::string& path, std::string* text, std::string* why) {
+            if (const auto u = unreadable.find(path); u != unreadable.end()) {
+                if (why) *why = u->second;
+                return re::ReadResult::Error;
+            }
             const auto it = files.find(path);
-            if (it == files.end()) return false;
+            if (it == files.end()) return re::ReadResult::Absent;
             *text = it->second;
-            return true;
+            return re::ReadResult::Ok;
         };
-        d.replace = [this](const std::string& path, const std::string& text, std::string* why) {
+        // v1's append: header on a fresh file, a crash-cut last line dropped first.
+        d.append = [this](const std::string& path, const std::string& header, const std::string& text, std::string* why) {
             if (fail) {
                 if (why) *why = "disk full";
                 return false;
             }
             ++writes;
-            files[path] = text;
+            std::string& f = files[path];
+            const std::size_t nl = f.rfind('\n');
+            f = nl == std::string::npos ? std::string() : f.substr(0, nl + 1);
+            if (f.empty()) f = header + "\n";
+            f += text;
             return true;
         };
         return d;
@@ -152,6 +162,40 @@ void test_restart_and_v1_file() {
     CHECK(has(why, "not this server's house file"));
 
     CHECK(has(re::Store("/none", fd.disk(), build("b1", "1")).mine("emma").receipt, "You have reported no rough edges"));
+}
+
+// A file that is there but cannot be read (or is not a house file) is never written over: every write is refused,
+// whether the store was loaded or not, and the records already in it stay.
+void test_unreadable_file_never_written() {
+    FakeDisk fd;
+    {
+        re::Store s("/h", fd.disk(), build("b1", "1"));
+        (void)s.report("emma", "claude", "d1", "h1", "e1", "", kT0);
+    }
+    const std::string before = fd.files["/h/edges"];
+    fd.unreadable["/h/edges"] = "cannot read /h/edges: Input/output error";
+    {
+        re::Store s("/h", fd.disk(), build("b1", "1", {{re::edge_id("d1", "h1"), "x"}}));
+        std::string why;
+        CHECK(!s.load(&why));
+        CHECK(has(why, "Input/output error"));
+        const re::Reply r = s.report("emma", "claude", "d2", "h2", "e2", "", kT0);
+        CHECK(r.receipt.empty());
+        CHECK(r.error == "Not recorded: cannot read /h/edges: Input/output error. Nothing was kept; call again.");
+        CHECK(s.pass(kT0, {"emma"}).empty());
+    }
+    {
+        re::Store s("/h", fd.disk(), build("b1", "1"));  // never loaded: the first use loads, and refuses
+        CHECK(!s.report("emma", "claude", "d2", "h2", "e2", "", kT0).error.empty());
+    }
+    CHECK(fd.files["/h/edges"] == before);
+    fd.unreadable.clear();
+    fd.files["/x/edges"] = "not a house file\nkind=report\n";
+    re::Store bad("/x", fd.disk(), build("b1", "1"));
+    std::string why;
+    CHECK(!bad.load(&why));
+    CHECK(!bad.report("emma", "claude", "d", "h", "e", "", kT0).error.empty());
+    CHECK(fd.files["/x/edges"] == "not a house file\nkind=report\n");
 }
 
 // ToldOnlyIfFixed, TellOnce and Told, across a crash between the bus taking a tell and its record.
@@ -273,19 +317,33 @@ void test_broker_tool() {
     // Identity is the server's: an "ai" argument is refused before the tool runs.
     (void)call(srv, emma, 4, R"({"action":"mine","ai":"ivy"})", err);
     CHECK(err);
-    (void)call(srv, emma, 5, R"({"action":"delete"})", err);
-    CHECK(err);
-    (void)call(srv, emma, 6, R"({"did":"a","happened":"b","expected":"c","extra":"z"})", err);
-    CHECK(err);
+    // v1's driver words and order (drivers/claude/src/house.ts houseFields).
+    t = call(srv, emma, 5, R"({"action":"delete"})", err);
+    CHECK(err && t == "Unknown action \"delete\": use report or mine.");
+    t = call(srv, emma, 6, R"({"x":1,"action":"delete"})", err);
+    CHECK(err && t == "Unknown field \"x\".");
     t = call(srv, emma, 7, R"({"did":"a","happened":"b","expected":"c","how_often":"daily"})", err);
-    CHECK(err);
-    CHECK(has(t, "how_often is once, sometimes, often or always"));
+    CHECK(err && t == "how_often is once, sometimes, often or always.");
+    t = call(srv, emma, 9, R"({"action":5})", err);
+    CHECK(err && t == "Unknown action \"5\": use report or mine.");
+    t = call(srv, emma, 10, R"({"did":"a","happened":"b"})", err);
+    CHECK(err && t == "A report needs did, happened and expected.");
+    t = call(srv, emma, 11, R"({"did":7,"happened":"b","expected":"c"})", err);
+    CHECK(err && t == "did is text.");
+    t = call(srv, emma, 12, "{\"did\":\"" + std::string(4097, 'x') + "\",\"happened\":\"b\",\"expected\":\"c\"}", err);
+    CHECK(err && t == "did is 4097 bytes; at most 4096.");
+    // A NUL is refused before any scrub sees it (the redactor would turn it into a space).
+    t = call(srv, emma, 13, R"({"did":"a\u0000b","happened":"b","expected":"c"})", err);
+    CHECK(err && t == "did is past 4096 bytes, or holds a NUL; say it shorter.");
+    // The id is v1's, over the words as given, even when a secret in them is scrubbed from what is kept.
+    t = call(srv, emma, 14, R"({"did":"ran z","happened":"TOPSECRET-VALUE-1234567890 again","expected":"y"})", err);
+    CHECK(!err && has(t, re::edge_id("ran z", "TOPSECRET-VALUE-1234567890 again")));
+    CHECK(!has(fd.files["/h/edges"], "TOPSECRET-VALUE-1234567890"));
 
     BrokerConfig none;
     McpServer bare(std::move(none));
     t = call(bare, emma, 8, R"({"action":"mine"})", err);
-    CHECK(err);
-    CHECK(has(t, "keeps no rough edges"));
+    CHECK(err && t == "This server keeps no house (its log says why).");
 }
 
 void test_platform_disk_round_trip() {
@@ -307,6 +365,13 @@ void test_platform_disk_round_trip() {
     std::string why;
     CHECK(s2.load(&why));
     CHECK(s2.edges().size() == 1);
+    // A read error (here: edges is a directory) is not "absent": nothing is written over it.
+    CHECK(nexus::core::platform::durable_make_directory(root + "/house2").ok());
+    CHECK(nexus::core::platform::durable_make_directory(root + "/house2/edges").ok());
+    re::Store s3(root + "/house2", re::platform_disk(), build("b1", "1"));
+    CHECK(!s3.load(&why));
+    CHECK(!s3.report("emma", "claude", "d", "h", "e", "", kT0).error.empty());
+    CHECK(nexus::core::platform::directory_exists(root + "/house2/edges"));
     CHECK(nexus::core::platform::remove_tree(root).ok());
 #endif
 }
@@ -320,6 +385,7 @@ int main() {
     test_report_validation();
     test_same_edge_added();
     test_restart_and_v1_file();
+    test_unreadable_file_never_written();
     test_tells();
     test_report_on_fixed_build();
     test_broker_tool();

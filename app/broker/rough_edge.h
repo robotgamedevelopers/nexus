@@ -12,10 +12,10 @@
 // between the send and its record is taken, not repeated; the store then records it as told.
 //
 // The file is v1's own: <server dir>/house/edges, header "nexus-house-edges 1", one record per line of tab-separated
-// key=value fields (kind=report|fixed|told), so a v2 server reads the edges a v1 server kept, and the ids match v1's
-// (the same SHA-256 of the same words). v2 writes it whole with core::platform::durable_replace (old bytes or new,
-// never a mix) where v1 appended and fsynced; a last line without its newline (a v1 append a crash cut) is still not a
-// record, and is dropped at the next write. The clock is an argument everywhere: nothing here reads the time.
+// key=value fields (kind=report|fixed|told), appended and fsynced as v1 did, so a v2 server reads the edges a v1
+// server kept, and the ids match v1's (the same SHA-256 of the same words). A last line without its newline (an
+// append a crash cut) is not a record, and is dropped at the next append. A file that is there but cannot be read
+// stops every write: the store never writes over what it could not read. The clock is an argument everywhere.
 #pragma once
 
 #include <cstddef>
@@ -70,13 +70,17 @@ inline constexpr std::size_t kFileMax = 256u * 1024u * 1024u;
 // The name a tell comes from, as a bus message's sender.
 inline constexpr const char* kSender = "nexus";
 
-// How the store reads and writes: the whole file, or false when it is not there; and a durable whole-file replace,
-// making the directory first. A test gives a fake that can fail.
+// How the store reads and writes, v1's Disk: a read tells a file that is not there (Absent) from one that cannot be
+// read (Error, with why); append adds `text` to the file and makes it durable, making the file (0600, `header` its
+// first line) and its directory (0700) when they are not there, and first dropping a last line a crash cut. A test
+// gives a fake that can fail.
+enum class ReadResult { Ok, Absent, Error };
 struct Disk {
-    std::function<bool(const std::string& path, std::string* text)> read;
-    std::function<bool(const std::string& path, const std::string& text, std::string* why)> replace;
+    std::function<ReadResult(const std::string& path, std::string* text, std::string* why)> read;
+    std::function<bool(const std::string& path, const std::string& header, const std::string& text, std::string* why)> append;
 };
-// core::platform::read_file and durable_make_directory + durable_replace.
+// v1's posixDisk (open O_APPEND, write, fsync; directories made durable in their parents). On Windows: a read of the
+// whole file through core::platform and a durable_replace of it with the line added, never from a cached copy.
 Disk platform_disk();
 
 // A UTC time as "2026-12-01 18:04 UTC", and a day as "2026-12-01".
@@ -113,13 +117,18 @@ public:
     Store(std::function<std::string()> house_dir, Disk disk, RunningBuild running);
     Store(std::string house_dir, Disk disk, RunningBuild running);
 
-    // Reads the edges file. False, with why, when it is there and is not a house edges file or cannot be read.
+    // Reads the edges file. False, with why, when it is there and is not a house edges file or cannot be read: the
+    // store then refuses every write (a report is "Not recorded"), so a file it could not read is never added to
+    // blind. A store not loaded loads at its first use.
     bool load(std::string* why);
 
     // nexus_rough_edge report: recorded (a new edge, or one more report of the same edge), on disk before the
     // receipt. An edge already fixed in the running build is still recorded, and the receipt says it is fixed.
+    // The words are checked (blank, NUL, size) and the edge's id is made from them as given, as v1 did; `keep`, when
+    // given, is what is written of each (the broker's secret scrub).
     Reply report(const std::string& ai, const std::string& harness, const std::string& did, const std::string& happened,
-                 const std::string& expected, const std::string& often, std::uint64_t now);
+                 const std::string& expected, const std::string& often, std::uint64_t now,
+                 const std::function<std::string(const std::string&)>& keep = nullptr);
     // nexus_rough_edge mine: the AI's edges and their state.
     Reply mine(const std::string& ai) const;
 
@@ -142,12 +151,15 @@ public:
 
 private:
     bool write_locked(const Fields& fields, std::string* why);
+    bool load_locked(std::string* why);
+    bool ready_locked(std::string* why);
 
     std::function<std::string()> dir_;
     Disk disk_;
     RunningBuild running_;
     mutable std::mutex mu_;
-    std::string text_;  // the edges file as last read or written
+    bool loaded_ = false;
+    std::string broken_;  // why the edges file could not be loaded: no write until a load succeeds
     std::map<std::string, Edge> edges_;
     std::string trouble_;
 };
@@ -156,6 +168,9 @@ private:
 // harness as the server knows it (never typed by the AI); `red` scrubs a secret out of the words before they are kept.
 BrokerInfraResult handle_rough_edge(const CallerContext& caller, const JsonValue& args, Store* store,
                                     const std::string& harness, std::uint64_t now_ms, const SecretRedactor* red);
+
+// v1's answer when the server keeps no house (src/server/server.cpp houseCall).
+extern const char* const kNoHouse;
 
 // The tool's MCP description and input schema, as v1 served them (drivers/rpc/nexus_rpc/tools.json).
 extern const char* const kToolDescription;

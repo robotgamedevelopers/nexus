@@ -24,6 +24,9 @@
 
 #include "app/broker/json.h"
 #include "app/broker/mcp_server.h"
+#include "app/broker/rough_edge.h"
+#include <map>
+#include <memory>
 
 #ifndef NEXUS_V1_PARITY_ROUGH_EDGE_DIR
 #define NEXUS_V1_PARITY_ROUGH_EDGE_DIR "tests/fixtures/v1-parity/rough-edge"
@@ -89,14 +92,46 @@ bool same(const JsonValue& a, const JsonValue& b) {
 }
 
 struct Server {
+    // Adapter (compat review, committed as the seam): a store over an in-memory disk, the wall clock per step.
     std::uint64_t now = 0;
-    McpServer mcp;
+    std::string harness;
+    std::map<std::string, std::string> files;
+    std::string fail_next;
+    bool no_house = false;
+    std::unique_ptr<rough_edge::Store> store;
+    std::unique_ptr<McpServer> mcp_;
+    McpServer& mcp_ref() { return *mcp_; }
     int id = 1;
-    explicit Server() : mcp(config(this)) {}
+    explicit Server(rough_edge::RunningBuild rb = {}, bool noHouse = false) : no_house(noHouse) { start(std::move(rb)); }
+    void start(rough_edge::RunningBuild rb) {
+        rough_edge::Disk d;
+        d.read = [this](const std::string& p, std::string* t, std::string*) {
+            auto it = files.find(p);
+            if (it == files.end()) return rough_edge::ReadResult::Absent;
+            *t = it->second;
+            return rough_edge::ReadResult::Ok;
+        };
+        d.append = [this](const std::string& p, const std::string& header, const std::string& t, std::string* why) {
+            if (!fail_next.empty()) { if (why) *why = fail_next; fail_next.clear(); return false; }
+            std::string& f = files[p];
+            const std::size_t nl = f.rfind('\n');
+            f = nl == std::string::npos ? std::string() : f.substr(0, nl + 1);
+            if (f.empty()) f = header + "\n";
+            f += t;
+            return true;
+        };
+        store = std::make_unique<rough_edge::Store>(std::string("/srv/house"), d, std::move(rb));
+        std::string why; if (!store->load(&why)) std::fprintf(stderr, "load: %s\n", why.c_str());
+        mcp_.reset();
+        mcp_ = std::make_unique<McpServer>(config(this));
+    }
     static BrokerConfig config(Server* self) {
         BrokerConfig cfg;
         cfg.directory.owner = "olive";
         cfg.clock_ms = [self]() { return self->now; };
+        cfg.wall_clock_ms = [self]() { return self->now; };
+        cfg.harness_of = [self](const CallerContext&) { return self->harness; };
+        cfg.rough_edges = self->no_house ? nullptr : self->store.get();
         return cfg;
     }
     static CallerContext caller(const std::string& ai) {
@@ -119,7 +154,7 @@ struct Server {
         req.set("id", JsonValue::make_int(id++));
         req.set("method", JsonValue::make_string("tools/call"));
         req.set("params", std::move(params));
-        raw = mcp.handle_json(caller(ai), dump_json(req));
+        raw = mcp_ref().handle_json(caller(ai), dump_json(req));
         JsonValue doc;
         std::string why;
         if (!parse_json(raw, doc, why)) return false;
@@ -159,7 +194,7 @@ void listing(const std::string& dir) {
         return;
     }
     Server s;
-    const std::string raw = s.mcp.handle_json(Server::caller("ada"), R"({"jsonrpc":"2.0","id":1,"method":"tools/list"})");
+    const std::string raw = s.mcp_ref().handle_json(Server::caller("ada"), R"({"jsonrpc":"2.0","id":1,"method":"tools/list"})");
     JsonValue doc;
     const JsonValue* tools = nullptr;
     if (parse_json(raw, doc, why) && doc.find("result") != nullptr) tools = doc.find("result")->find("tools");
@@ -212,7 +247,13 @@ void driverCases(const std::string& dir, const std::string& mineNone) {
 }
 
 // What this test can set up beyond an MCP call with a caller and a clock (none on v2 at e7a726da4).
-const std::set<std::string> kCanSetUp = {};
+const std::set<std::string> kCanSetUp = {"running-build","fixed-list","restart","pass","disk-fail","no-house"};
+rough_edge::RunningBuild runningOf(const JsonValue* r) {
+    rough_edge::RunningBuild rb; if (!r) return rb;
+    r->get_string("version", rb.version); r->get_string("build", rb.build);
+    if (const JsonValue* f = r->find("fixed"); f && f->is_object()) for (const auto& [k, v] : f->object_val) rb.fixed[k] = v.string_val;
+    return rb;
+}
 
 void serverCases(const std::vector<JsonValue>& scenarios) {
     for (const JsonValue& sc : scenarios) {
@@ -227,7 +268,9 @@ void serverCases(const std::vector<JsonValue>& scenarios) {
             std::fprintf(stderr, "NOT DRIVEN server/%s (needs: %s)\n", id.c_str(), missing.c_str());
             continue;
         }
-        Server s;
+        bool nh = false;
+        if (const JsonValue* needs = sc.find("needs"); needs && needs->is_array()) for (const JsonValue& n : needs->array_val) if (n.string_val == "no-house") nh = true;
+        Server s(runningOf(sc.find("running")), nh);
         const JsonValue* steps = sc.find("steps");
         int n = 0;
         for (const JsonValue& st : steps->array_val) {
@@ -236,10 +279,32 @@ void serverCases(const std::vector<JsonValue>& scenarios) {
             std::int64_t at = 0;
             bool isError = false;
             st.get_string("kind", kind);
-            if (kind != "call") {   // a step needing a hook; kCanSetUp would have named it
-                fail("server/" + id + " step " + std::to_string(n), "a call", kind);
+            const std::string what = "server/" + id + " step " + std::to_string(n) + " (" + kind + ")";
+            if (kind == "restart") { s.start(runningOf(st.find("running"))); pass(what); continue; }
+            if (kind == "disk_fail") { st.get_string("problem", s.fail_next); pass(what); continue; }
+            if (kind == "delivered") {
+                std::int64_t a = 0; st.get_int("at_ms", a); rough_edge::Tell t; st.get_string("to", t.to); st.get_string("edge", t.edge);
+                std::string why; if (s.store->delivered(t, static_cast<std::uint64_t>(a), &why)) pass(what); else fail(what, "recorded", why);
                 continue;
             }
+            if (kind == "pass") {
+                std::int64_t a = 0; st.get_int("at_ms", a); std::vector<std::string> ais;
+                for (const JsonValue& x : st.find("ais")->array_val) ais.push_back(x.string_val);
+                const auto tells = s.store->pass(static_cast<std::uint64_t>(a), ais);
+                std::string want, got;
+                for (const JsonValue& m : st.find("messages")->array_val) {
+                    std::string to, mid, from, body; m.get_string("to", to); m.get_string("id", mid); m.get_string("from", from); m.get_string("body", body);
+                    want += to + "|" + mid + "|" + from + "|" + body + "\n";
+                }
+                for (const auto& t : tells) got += t.to + "|house-edge-" + t.edge + "|" + rough_edge::kSender + "|" + t.body + "\n";
+                if (want == got) pass(what); else fail(what, clip(want), clip(got));
+                continue;
+            }
+            if (kind != "call") {
+                fail(what, "a call", kind);
+                continue;
+            }
+            st.get_string("harness", s.harness);
             st.get_string("ai", ai);
             st.get_int("at_ms", at);
             st.get_string("text", text);

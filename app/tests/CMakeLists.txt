@@ -63,6 +63,8 @@ target_link_libraries(app_rough_edge_test PRIVATE nexus_app_broker)
 target_include_directories(app_rough_edge_test PRIVATE ${PROJECT_SOURCE_DIR}/../core)
 target_compile_options(app_rough_edge_test PRIVATE ${test_warnings})
 add_test(NAME app_rough_edge_test COMMAND app_rough_edge_test)
+# v1 parity for nexus_rough_edge: main's own answers (tests/fixtures/v1-parity/rough-edge) through the v2 broker.
+add_subdirectory(${PROJECT_SOURCE_DIR}/../tests/behaviour/v1-parity/rough-edge ${CMAKE_CURRENT_BINARY_DIR}/v1-parity-rough-edge)
 
 add_test(NAME app_host_check_only
     COMMAND $<TARGET_FILE:nexus_app_host> server --check-only --module $<TARGET_FILE:nexus_application>)
@@ -86,7 +88,7 @@ target_include_directories(app_broker_walk PRIVATE ${PROJECT_SOURCE_DIR}/../core
 target_compile_options(app_broker_walk PRIVATE ${test_warnings})
 
 add_custom_target(app_test_suite
-    DEPENDS app_runtime_test app_broker_test app_rough_edge_test app_runtime_walk app_broker_walk
+    DEPENDS app_runtime_test app_broker_test app_rough_edge_test v1_parity_rough_edge_test app_runtime_walk app_broker_walk
             nexus_application nexus_app_host nexus_broker_host)
 
 if(NEXUS_APP_FUZZ)

@@ -6,7 +6,14 @@
 #include "core/platform/platform.h"
 
 #include <algorithm>
+#include <cerrno>
+#include <cstring>
 #include <ctime>
+#if !defined(_WIN32)
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
 
 namespace nexus::app::broker::rough_edge {
 
@@ -55,12 +62,6 @@ std::string named(const std::string& version, const std::string& build) {
 }
 
 bool whole_text(const std::string& s) { return s.find('\0') == std::string::npos; }
-
-// `text` without a last line a crash cut (no newline): what a write appends to.
-std::string complete_prefix(const std::string& text) {
-    const std::size_t nl = text.rfind('\n');
-    return nl == std::string::npos ? std::string() : text.substr(0, nl + 1);
-}
 
 BrokerInfraResult ok_result(const std::string& action, AccessDomain dom, std::string text) {
     BrokerInfraResult r;
@@ -214,25 +215,122 @@ RunningBuild read_running_build(const std::string& source_dir, const std::string
 
 Disk platform_disk() {
     Disk d;
-    d.read = [](const std::string& path, std::string* text) {
-        return core::platform::read_file(path, kFileMax, *text).ok();
+#if !defined(_WIN32)
+    d.read = [](const std::string& path, std::string* text, std::string* why) {
+        const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
+        if (fd < 0) {
+            if (errno == ENOENT) return ReadResult::Absent;
+            if (why) *why = "cannot open " + path + ": " + std::strerror(errno);
+            return ReadResult::Error;
+        }
+        text->clear();
+        char buffer[64 * 1024];
+        for (;;) {
+            const ssize_t n = ::read(fd, buffer, sizeof buffer);
+            if (n < 0 && errno == EINTR) continue;
+            if (n < 0) {
+                if (why) *why = "cannot read " + path + ": " + std::strerror(errno);
+                ::close(fd);
+                return ReadResult::Error;
+            }
+            if (n == 0) break;
+            text->append(buffer, static_cast<std::size_t>(n));
+        }
+        ::close(fd);
+        return ReadResult::Ok;
     };
-    d.replace = [](const std::string& path, const std::string& text, std::string* why) {
-        const std::size_t slash = path.find_last_of('/');
-        if (slash != std::string::npos && slash > 0) {
-            const std::string dir = path.substr(0, slash);
-            if (!core::platform::directory_exists(dir)) {
-                const core::platform::Status st = core::platform::durable_make_directory(dir);
-                if (!st.ok()) {
-                    if (why) *why = st.what;
-                    return false;
+    // v1's posixDisk append (src/server/house.cpp), as it was.
+    d.append = [](const std::string& path, const std::string& header, const std::string& text, std::string* why) {
+        const auto fail = [&](const std::string& what) {
+            if (why) *why = what + " " + path + ": " + std::strerror(errno);
+            return false;
+        };
+        for (std::size_t slash = path.find('/', 1); slash != std::string::npos; slash = path.find('/', slash + 1)) {
+            const std::string sub = path.substr(0, slash);
+            if (::mkdir(sub.c_str(), 0700) == 0) {
+                const std::string parent = sub.substr(0, sub.rfind('/'));
+                const int pfd = ::open(parent.empty() ? "/" : parent.c_str(), O_RDONLY | O_CLOEXEC);
+                if (pfd >= 0) {
+                    ::fsync(pfd);
+                    ::close(pfd);
                 }
+            } else if (errno != EEXIST) {
+                return fail("cannot make the directory for");
             }
         }
-        const core::platform::Status st = core::platform::durable_replace(path, text.data(), text.size());
+        struct stat st{};
+        bool fresh = ::stat(path.c_str(), &st) != 0 || st.st_size == 0;
+        const int fd = ::open(path.c_str(), O_RDWR | O_APPEND | O_CREAT | O_CLOEXEC, 0600);
+        if (fd < 0) return fail("cannot open");
+        // A last line a crash cut (no newline) was never receipted: it goes.
+        char last = '\n';
+        if (!fresh && ::pread(fd, &last, 1, st.st_size - 1) == 1 && last != '\n') {
+            off_t keep = st.st_size - 1;
+            for (char c = 0; keep > 0 && ::pread(fd, &c, 1, keep - 1) == 1 && c != '\n';) --keep;
+            if (::ftruncate(fd, keep) != 0) {
+                ::close(fd);
+                return fail("cannot cut the unfinished last line of");
+            }
+            fresh = keep == 0;
+        }
+        const std::string all = fresh ? header + "\n" + text : text;
+        const char* p = all.data();
+        std::size_t left = all.size();
+        while (left > 0) {
+            const ssize_t n = ::write(fd, p, left);
+            if (n < 0 && errno == EINTR) continue;
+            if (n <= 0) {
+                ::close(fd);
+                return fail("cannot write");
+            }
+            p += n;
+            left -= static_cast<std::size_t>(n);
+        }
+        if (::fsync(fd) != 0) {
+            ::close(fd);
+            return fail("cannot make durable");
+        }
+        ::close(fd);
+        if (fresh) {
+            const std::string parent = path.substr(0, path.rfind('/'));
+            const int pfd = ::open(parent.c_str(), O_RDONLY | O_CLOEXEC);
+            if (pfd >= 0) {
+                ::fsync(pfd);
+                ::close(pfd);
+            }
+        }
+        return true;
+    };
+#else
+    d.read = [](const std::string& path, std::string* text, std::string* why) {
+        const core::platform::Status st = core::platform::read_file(path, kFileMax, *text);
+        if (st.ok()) return ReadResult::Ok;
+        if (st.code == core::platform::Code::not_found) return ReadResult::Absent;
+        if (why) *why = st.what;
+        return ReadResult::Error;
+    };
+    d.append = [read = d.read](const std::string& path, const std::string& header, const std::string& text,
+                               std::string* why) {
+        std::string whole;
+        const ReadResult r = read(path, &whole, why);
+        if (r == ReadResult::Error) return false;
+        const std::size_t nl = whole.rfind('\n');
+        whole = nl == std::string::npos ? std::string() : whole.substr(0, nl + 1);
+        if (whole.empty()) whole = header + "\n";
+        whole += text;
+        const std::size_t slash = path.find_last_of("/\\");
+        if (slash != std::string::npos && slash > 0 && !core::platform::directory_exists(path.substr(0, slash))) {
+            const core::platform::Status st = core::platform::durable_make_directory(path.substr(0, slash));
+            if (!st.ok()) {
+                if (why) *why = st.what;
+                return false;
+            }
+        }
+        const core::platform::Status st = core::platform::durable_replace(path, whole.data(), whole.size());
         if (!st.ok() && why) *why = st.what;
         return st.ok();
     };
+#endif
     return d;
 }
 
@@ -259,15 +357,27 @@ Store::Store(std::string house_dir, Disk disk, RunningBuild running)
 
 bool Store::load(std::string* why) {
     std::lock_guard<std::mutex> lock(mu_);
+    return load_locked(why);
+}
+
+bool Store::load_locked(std::string* why) {
     edges_.clear();
-    text_.clear();
-    std::string text;
-    if (!disk_.read(dir_() + "/edges", &text)) return true;
-    const std::string want = std::string(kEdgesHeader).substr(0, std::string(kEdgesHeader).rfind(' ') + 1);
-    if (!text.empty() && text.rfind(want, 0) != 0) {
-        if (why) *why = dir_() + "/edges does not start with \"" + want + "\": it is not this server's house file";
+    loaded_ = true;
+    broken_.clear();
+    const auto refuse = [&](const std::string& what) {
+        broken_ = what;
+        trouble_ = what;
+        if (why) *why = what;
         return false;
-    }
+    };
+    std::string text, problem;
+    const ReadResult rr = disk_.read(dir_() + "/edges", &text, &problem);
+    if (rr == ReadResult::Absent) return true;
+    if (rr == ReadResult::Error)
+        return refuse(problem.empty() ? "cannot read " + dir_() + "/edges" : problem);
+    const std::string want = std::string(kEdgesHeader).substr(0, std::string(kEdgesHeader).rfind(' ') + 1);
+    if (!text.empty() && text.rfind(want, 0) != 0)
+        return refuse(dir_() + "/edges does not start with \"" + want + "\": it is not this server's house file");
     const auto lines = complete_lines(text);
     for (std::size_t i = 1; i < lines.size(); ++i) {
         const auto r = parse_record(lines[i]);
@@ -291,21 +401,27 @@ bool Store::load(std::string* why) {
             if (e != edges_.end()) e->second.told.insert(get(r, "ai"));
         }
     }
-    text_ = std::move(text);
     return true;
 }
 
+bool Store::ready_locked(std::string* why) {
+    if (!loaded_) (void)load_locked(nullptr);
+    if (broken_.empty()) return true;
+    if (why) *why = broken_;
+    return false;
+}
+
 bool Store::write_locked(const Fields& fields, std::string* why) {
-    std::string base = complete_prefix(text_);
-    if (base.empty()) base = std::string(kEdgesHeader) + "\n";
-    std::string next = base + record_line(fields);
     std::string problem;
-    if (!disk_.replace(dir_() + "/edges", next, &problem)) {
+    if (!ready_locked(&problem)) {
+        if (why) *why = problem;
+        return false;
+    }
+    if (!disk_.append(dir_() + "/edges", kEdgesHeader, record_line(fields), &problem)) {
         trouble_ = problem.empty() ? std::string("cannot write ") + dir_() + "/edges" : problem;
         if (why) *why = trouble_;
         return false;
     }
-    text_ = std::move(next);
     return true;
 }
 
@@ -325,16 +441,18 @@ Reply Store::report(const std::string& ai, const std::string& harness, const std
                             " bytes, or holds a NUL; say it shorter."};
     }
     const std::string id = edge_id(did, happened);
+    const std::string kept_did = keep ? keep(did) : did, kept_happened = keep ? keep(happened) : happened,
+                      kept_expected = keep ? keep(expected) : expected;
     std::lock_guard<std::mutex> lock(mu_);
     std::string problem;
     if (!write_locked({{"kind", "report"}, {"id", id}, {"ai", ai}, {"harness", harness}, {"build", running_.build},
-                       {"version", running_.version}, {"at", std::to_string(now)}, {"often", how}, {"did", did},
-                       {"happened", happened}, {"expected", expected}},
+                       {"version", running_.version}, {"at", std::to_string(now)}, {"often", how}, {"did", kept_did},
+                       {"happened", kept_happened}, {"expected", kept_expected}},
                       &problem))
         return {{}, "Not recorded: " + problem + ". Nothing was kept; call again."};
     Edge& e = edges_[id];
     e.id = id;
-    e.reports.push_back({ai, harness, running_.build, running_.version, how, now, did, happened, expected});
+    e.reports.push_back({ai, harness, running_.build, running_.version, how, now, kept_did, kept_happened, kept_expected});
     std::string receipt;
     if (e.reports.size() == 1) {
         receipt = "Rough edge " + id + " recorded at " + utc_minute(now) + ", on " + named(running_.version, running_.build) +
@@ -356,6 +474,7 @@ Reply Store::report(const std::string& ai, const std::string& harness, const std
 
 Reply Store::mine(const std::string& ai) const {
     std::lock_guard<std::mutex> lock(mu_);
+    if (!loaded_) (void)const_cast<Store*>(this)->load_locked(nullptr);
     std::string out;
     std::size_t n = 0;
     for (const auto& kv : edges_) {
@@ -384,7 +503,7 @@ Reply Store::mine(const std::string& ai) const {
 std::vector<Tell> Store::pass(std::uint64_t now, const std::vector<std::string>& ais) {
     std::lock_guard<std::mutex> lock(mu_);
     std::vector<Tell> owed;
-    if (running_.build.empty()) return owed;
+    if (!ready_locked(nullptr) || running_.build.empty()) return owed;
     // The edges the running build lists as fixed, noted once each.
     for (const auto& kv : running_.fixed) {
         const auto e = edges_.find(kv.first);
@@ -453,41 +572,58 @@ std::string Store::trouble() const {
     return trouble_;
 }
 
+const char* const kNoHouse = "This server keeps no house (its log says why).";
+
+// v1's driver checks (drivers/claude/src/house.ts houseFields, drivers/rpc/nexus_rpc/house_tool.py), in their order and
+// words, then v1's server (src/server/server.cpp houseCall, House::report). In v2 no driver stands in front of the
+// broker, so these are the words the AI sees.
 BrokerInfraResult handle_rough_edge(const CallerContext& caller, const JsonValue& args, Store* store,
                                     const std::string& harness, std::uint64_t now_ms, const SecretRedactor* red) {
     const AccessDomain dom = caller.access_domain();
-    static const char* const kAllowed[] = {"action", "did", "happened", "expected", "how_often"};
-    if (!args.is_object()) return refusal("", dom, "nexus_rough_edge: arguments must be an object");
-    for (const auto& kv : args.object_val) {
-        if (std::find_if(std::begin(kAllowed), std::end(kAllowed), [&](const char* k) { return kv.first == k; }) ==
-            std::end(kAllowed))
-            return refusal("", dom, "nexus_rough_edge: unknown argument \"" + cut(kv.first, 40) + "\"");
-        if (!kv.second.is_string())
-            return refusal("", dom, "nexus_rough_edge: " + kv.first + " is a string");
-    }
+    static const char* const kKnown[] = {"action", "did", "happened", "expected", "how_often"};
+    if (!args.is_object()) return refusal("", dom, "Unknown field \"\".");
+    for (const auto& kv : args.object_val)
+        if (std::find_if(std::begin(kKnown), std::end(kKnown), [&](const char* k) { return kv.first == k; }) ==
+            std::end(kKnown))
+            return refusal("", dom, "Unknown field \"" + kv.first + "\".");
+    // args['action'] ?? 'report': missing or null is report; a non-string is shown as JSON.
     std::string action = "report";
-    args.get_string("action", action);
+    if (const JsonValue* a = args.find("action"); a != nullptr && !a->is_null()) {
+        if (a->is_string()) {
+            action = a->string_val;
+        } else {
+            return refusal("", dom, "Unknown action \"" + dump_json(*a) + "\": use report or mine.");
+        }
+    }
     if (action != "report" && action != "mine")
-        return refusal("", dom, "nexus_rough_edge: action is report or mine; \"" + cut(action, 40) + "\" is neither.");
-    if (store == nullptr)
-        return refusal(action, dom, "nexus_rough_edge: this server keeps no rough edges (no house store configured)");
-    if (caller.ai_name.empty()) return refusal(action, dom, "nexus_rough_edge: the caller has no AI name");
-    if (action == "mine") {
-        const Reply r = store->mine(caller.ai_name);
-        return ok_result(action, dom, r.receipt);
-    }
+        return refusal("", dom, "Unknown action \"" + action + "\": use report or mine.");
     std::string did, happened, expected, often;
-    args.get_string("did", did);
-    args.get_string("happened", happened);
-    args.get_string("expected", expected);
-    args.get_string("how_often", often);
-    // A secret pasted into a report is scrubbed before it is kept: the house file is read by the builders.
-    if (red != nullptr) {
-        did = red->redact(did);
-        happened = red->redact(happened);
-        expected = red->redact(expected);
+    if (action == "report") {
+        for (const char* k : {"did", "happened", "expected"})
+            if (args.find(k) == nullptr) return refusal(action, dom, "A report needs did, happened and expected.");
+        for (const auto& field : {std::pair<const char*, std::string*>{"did", &did}, {"happened", &happened},
+                                  {"expected", &expected}}) {
+            const JsonValue* v = args.find(field.first);
+            if (!v->is_string()) return refusal(action, dom, std::string(field.first) + " is text.");
+            if (v->string_val.size() > kEdgeTextMax)
+                return refusal(action, dom, std::string(field.first) + " is " + std::to_string(v->string_val.size()) +
+                                                " bytes; at most " + std::to_string(kEdgeTextMax) + ".");
+            *field.second = v->string_val;
+        }
+        if (const JsonValue* v = args.find("how_often"); v != nullptr) {
+            if (!v->is_string() || (v->string_val != "once" && v->string_val != "sometimes" && v->string_val != "often" &&
+                                    v->string_val != "always"))
+                return refusal(action, dom, "how_often is once, sometimes, often or always.");
+            often = v->string_val;
+        }
     }
-    const Reply r = store->report(caller.ai_name, harness, did, happened, expected, often, now_ms);
+    if (store == nullptr || caller.ai_name.empty()) return refusal(action, dom, kNoHouse);
+    if (action == "mine") return ok_result(action, dom, store->mine(caller.ai_name).receipt);
+    // The words are checked and the id made from them as given (v1's id); a secret in them is scrubbed from what is
+    // kept, since the house file is read by the builders.
+    std::function<std::string(const std::string&)> keep;
+    if (red != nullptr) keep = [red](const std::string& t) { return red->redact(t); };
+    const Reply r = store->report(caller.ai_name, harness, did, happened, expected, often, now_ms, keep);
     if (!r.error.empty()) return refusal(action, dom, r.error);
     return ok_result(action, dom, r.receipt);
 }
