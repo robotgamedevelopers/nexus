@@ -13,7 +13,9 @@
 #  endif
 #  include <windows.h>
 #else
+#  include <cerrno>
 #  include <dlfcn.h>
+#  include <sys/stat.h>
 #endif
 
 namespace nexus::app::runtime {
@@ -83,6 +85,9 @@ Status open_native_library(const std::string& path, void*& out_handle) {
     if (path.empty()) return fail(Code::invalid, "app load: empty module path");
     if (path.find('\0') != std::string::npos) return fail(Code::invalid, "app load: NUL byte in module path");
 #if defined(_WIN32)
+    if (path.find('/') == std::string::npos && path.find('\\') == std::string::npos) {
+        return fail(Code::invalid, "app load: bare module filename without path separator refused: " + path);
+    }
     const int needed = ::MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path.c_str(), -1, nullptr, 0);
     if (needed <= 0) {
         return fail(Code::invalid, "app load: invalid UTF-8 in module path", static_cast<int>(::GetLastError()));
@@ -90,6 +95,20 @@ Status open_native_library(const std::string& path, void*& out_handle) {
     std::wstring wide(static_cast<std::size_t>(needed), L'\0');
     if (::MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path.c_str(), -1, wide.data(), needed) <= 0) {
         return fail(Code::invalid, "app load: UTF-16 conversion failed", static_cast<int>(::GetLastError()));
+    }
+    const DWORD attrs = ::GetFileAttributesW(wide.c_str());
+    if (attrs == INVALID_FILE_ATTRIBUTES) {
+        const DWORD err = ::GetLastError();
+        const Code c = (err == ERROR_MOD_NOT_FOUND || err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND)
+                           ? Code::not_found
+                           : Code::os;
+        return fail(c, "app load: module path not found: " + path, static_cast<int>(err));
+    }
+    if ((attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
+        return fail(Code::invalid, "app load: symlink/reparse module path refused: " + path);
+    }
+    if ((attrs & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+        return fail(Code::invalid, "app load: module path is not a regular file: " + path);
     }
     HMODULE mod = ::LoadLibraryW(wide.c_str());
     if (mod == nullptr) {
@@ -113,6 +132,21 @@ Status open_native_library(const std::string& path, void*& out_handle) {
 #else
     const int dlopen_flags = RTLD_NOW | RTLD_LOCAL;
 #endif
+    if (path.find('/') == std::string::npos) {
+        return fail(Code::invalid, "app load: bare module filename without path separator refused: " + path);
+    }
+    struct stat lst {};
+    if (::lstat(path.c_str(), &lst) != 0) {
+        const int err = errno;
+        const Code c = (err == ENOENT || err == ENOTDIR) ? Code::not_found : Code::os;
+        return fail(c, "app load: lstat failed for " + path + ": " + std::strerror(err), err);
+    }
+    if (S_ISLNK(lst.st_mode)) {
+        return fail(Code::invalid, "app load: symlink module path refused: " + path);
+    }
+    if (!S_ISREG(lst.st_mode)) {
+        return fail(Code::invalid, "app load: module path is not a regular file: " + path);
+    }
     void* mod = ::dlopen(path.c_str(), dlopen_flags);
     if (mod == nullptr) {
         const char* err = ::dlerror();
@@ -164,8 +198,23 @@ Status manifest_from_c(const NexusAppManifest* raw, AppManifest& out) {
         return fail(Code::invalid, "app manifest: abi version mismatch: module " + std::to_string(raw->abi_version) +
                                        " != runtime " + std::to_string(NEXUS_APP_ABI_VERSION));
     }
+    constexpr std::size_t kMaxAppVersionLen = 256u;
+    constexpr std::size_t kMaxManifestRecordVersions = 4096u;
     if (raw->app_version == nullptr || raw->app_version[0] == '\0') {
         return fail(Code::invalid, "app manifest: empty app_version");
+    }
+    std::size_t app_ver_len = 0;
+    while (app_ver_len <= kMaxAppVersionLen && raw->app_version[app_ver_len] != '\0') {
+        ++app_ver_len;
+    }
+    if (app_ver_len > kMaxAppVersionLen) {
+        return fail(Code::invalid, "app manifest: app_version exceeds maximum length");
+    }
+    if (raw->record_versions_read_count > kMaxManifestRecordVersions) {
+        return fail(Code::invalid, "app manifest: record_versions_read_count exceeds limit");
+    }
+    if (raw->record_versions_written_count > kMaxManifestRecordVersions) {
+        return fail(Code::invalid, "app manifest: record_versions_written_count exceeds limit");
     }
     if (raw->record_versions_read_count > 0 && raw->record_versions_read == nullptr) {
         return fail(Code::invalid, "app manifest: non-zero read count with null array");
@@ -178,7 +227,7 @@ Status manifest_from_c(const NexusAppManifest* raw, AppManifest& out) {
     out.core_min_minor = raw->core_min_minor;
     out.core_minor = raw->core_minor;
     out.schema_build = raw->schema_build;
-    out.app_version = raw->app_version;
+    out.app_version.assign(raw->app_version, app_ver_len);
     if (raw->record_versions_read_count > 0) {
         out.record_versions_read.assign(raw->record_versions_read,
                                         raw->record_versions_read + raw->record_versions_read_count);
@@ -214,6 +263,12 @@ Status check_app_manifest(const AppManifest& manifest, std::uint32_t core_major,
         !contains_version(manifest.record_versions_read, manifest.record_write)) {
         return fail(Code::invalid, "app manifest: module cannot read its own write record version " +
                                        std::to_string(manifest.record_write));
+    }
+    for (std::uint32_t wv : manifest.record_versions_written) {
+        if (wv == 0 || !contains_version(manifest.record_versions_read, wv)) {
+            return fail(Code::invalid, "app manifest: invalid or unreadable written record version " +
+                                           std::to_string(wv));
+        }
     }
     return Status{};
 }

@@ -287,6 +287,9 @@ Status AppHost::dispatch_message(Message& msg, AppHandler& handler, std::uint64_
             if (phase_ != AppPhase::adopting && phase_ != AppPhase::ready && phase_ != AppPhase::draining) {
                 return refuse(Code::invalid, "app dispatch: handover received in invalid phase");
             }
+            if (msg.handover.side != config_.side) {
+                return refuse(Code::invalid, "app dispatch: handover side mismatch");
+            }
             if (Status s = handler.on_handover(msg.handover.generation, msg.handover.payload); !s.ok()) return s;
             handover_adopted_ = true;
             return Status{};
@@ -339,6 +342,13 @@ Status AppHost::dispatch_message(Message& msg, AppHandler& handler, std::uint64_
         case MessageKind::channel: {
             if (phase_ != AppPhase::ready && phase_ != AppPhase::draining) {
                 return refuse(Code::invalid, "app dispatch: channel message received before ready");
+            }
+            if (msg.channel.id == 0) {
+                return refuse(Code::invalid, "app dispatch: zero channel id");
+            }
+            if (msg.channel.op != ChannelOp::open && msg.channel.op != ChannelOp::data &&
+                msg.channel.op != ChannelOp::close) {
+                return refuse(Code::invalid, "app dispatch: invalid channel op");
             }
             ChannelState& state = channels_[msg.channel.id];
             state.id = msg.channel.id;
