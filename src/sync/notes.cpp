@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <charconv>
 #include <cstdio>
+#include <iterator>
 #include <limits>
 
 #include "sync/codec.h"
@@ -280,8 +281,8 @@ std::string postWake(Notes& notes, const std::string& author, const std::string&
     });
     const auto open = std::count_if(notes.wakes.begin(), notes.wakes.end(),
                                     [&](const Wake& w) { return w.author == author; }) - (same != notes.wakes.end());
-    if (static_cast<std::size_t>(open) >= kMaxOpenPerAuthor)
-        return refuse("You have " + std::to_string(kMaxOpenPerAuthor) + " timed messages pending, the most one AI may "
+    if (static_cast<std::size_t>(open) >= kMaxPendingWakesPerAuthor)
+        return refuse("You have " + std::to_string(kMaxPendingWakesPerAuthor) + " timed messages pending, the most one AI may "
                       "have; cancel one (nexus_bus_status scheduled lists them) or wait for one to be delivered.");
     Wake w{numbered(notes, "nw-"), author, to, now, due, subject, body, key, comesTo, every, every != 0 ? due : 0};
     if (same != notes.wakes.end()) {
@@ -505,11 +506,7 @@ std::string postNote(Notes& notes, const std::string& author, const std::string&
         total += f.size;
     }
     if (total > kMaxNoteBytes) return refuse("The files come to over 50 MB, the most one note may carry.");
-    const auto open = std::count_if(notes.board.begin(), notes.board.end(),
-                                    [&](const BoardNote& b) { return b.author == author && b.takenBy.empty(); });
-    if (static_cast<std::size_t>(open) >= kMaxOpenPerAuthor)
-        return refuse("You have " + std::to_string(kMaxOpenPerAuthor) + " notes on the board, the most one AI may "
-                      "have; take one off (board take <id>) first.");
+    // No cap on how many notes one AI has open: "There should be no limit to board size" (Glenn, 2026-12-12).
     BoardNote b{numbered(notes, "nb-"), author, to == author ? author : to, now, text, files, {}, 0};
     notes.board.push_back(b);
     return b.id;
@@ -541,6 +538,36 @@ bool takeNote(Notes& notes, const std::string& ai, const std::string& id, std::u
 
 void dropOldTaken(Notes& notes, std::uint64_t now) {
     std::erase_if(notes.board, [&](const BoardNote& n) { return !n.takenBy.empty() && n.takenAt + kTakenKeptMs < now; });
+}
+
+namespace {
+
+// 1536 -> "1.5 KB": one decimal, binary units, as the board's refusals say sizes.
+std::string bytesText(std::uint64_t bytes) {
+    static const char* const units[] = {"bytes", "KB", "MB", "GB", "TB", "PB"};
+    std::size_t u = 0;
+    std::uint64_t whole = bytes, rest = 0;
+    while (whole >= 1024 && u + 1 < std::size(units)) {
+        rest = whole % 1024;
+        whole /= 1024;
+        ++u;
+    }
+    if (u == 0) return std::to_string(bytes) + " bytes";
+    return std::to_string(whole) + "." + std::to_string(rest * 10 / 1024) + " " + units[u];
+}
+
+} // namespace
+
+std::string boardDiskRefusal(std::uint64_t freeBytes, std::uint64_t totalBytes) {
+    if (totalBytes == 0) return std::string();
+    // freeBytes * 100 < totalBytes * kBoardFreeFloorPercent, without overflow: floor = ceil(total * pct / 100).
+    const std::uint64_t floor = totalBytes / 100 * kBoardFreeFloorPercent +
+                                ((totalBytes % 100) * kBoardFreeFloorPercent + 99) / 100;
+    if (freeBytes >= floor) return std::string();
+    return "Nothing was posted: the server's disk has " + bytesText(freeBytes) + " free of " + bytesText(totalBytes) +
+           ", under the " + std::to_string(kBoardFreeFloorPercent) + "% the board keeps free. Take notes you no longer "
+           "need off the board (board take <id>; their files go with them), or ask the person to free space on the "
+           "server's disk, then post again.";
 }
 
 std::string boardText(const Notes& notes, const std::string& ai, bool all) {
