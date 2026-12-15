@@ -276,6 +276,11 @@ void test_two_windows_multi_steer(const char* repo_root) {
         test::require(pump_until([&] { return alpha_peer_steers == 1u && !peer1_uuid.empty(); }),
                       "peer steer #1 delivered mid-turn to alpha");
 
+        const auto* first = server.drivers().session(alpha_sid);
+        test::require(first && first->in_flight_steers.size() == 1u && first->delivered_steers.empty(),
+                      "first steer awaits acknowledgment");
+        const auto first_id = first->in_flight_steers.front();
+
         // Pre-steer boundary seals initial text while keeping open_turn == 1 on BOTH windows.
         test::enqueue_completion(host, "alpha", kTurn1Suffix, kTurn1Full);
         test::require(pump_until([&] {
@@ -325,6 +330,14 @@ void test_two_windows_multi_steer(const char* repo_root) {
                       }),
                       "peer steer #2 delivered with distinct uuid while Turn 1 still open");
 
+        const auto* second = server.drivers().session(alpha_sid);
+        test::require(second && second->delivered_steers.size() == 1u &&
+                          second->delivered_steers.front() == first_id &&
+                          second->in_flight_steers.size() == 1u &&
+                          second->in_flight_steers.front() != first_id,
+                      "only the first steer is acknowledged while the second is pending");
+        const auto second_id = second->in_flight_steers.front();
+
         host.enqueue_stdout(
             "alpha",
             std::string(R"({"type":"command_lifecycle","state":"completed","command_uuid":")") +
@@ -355,6 +368,8 @@ void test_two_windows_multi_steer(const char* repo_root) {
                           const auto* vb = win_b.transcript(alpha_id);
                           return drv && drv->open_turn == 0 && drv->in_flight_steers.empty() &&
                                  drv->delivered_steers.size() == 2u &&
+                                 drv->delivered_steers[0] == first_id &&
+                                 drv->delivered_steers[1] == second_id &&
                                  win_a.cursor_look(alpha_id) == sync::CursorLook::Grey &&
                                  win_b.cursor_look(alpha_id) == sync::CursorLook::Grey &&
                                  va && va->streaming_text().empty() && va->committed_entries().size() == 3 &&
