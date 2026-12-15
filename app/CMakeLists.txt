@@ -353,6 +353,12 @@ if(NEXUS_UNIFIED_ENGINE)
         add_test(NAME app_engine_desktop_two_session_switch_test COMMAND app_engine_desktop_two_session_switch_test
             "${CMAKE_CURRENT_SOURCE_DIR}/..")
         set_tests_properties(app_engine_desktop_two_session_switch_test PROPERTIES LABELS "e2e;functional" TIMEOUT 60)
+        add_executable(app_engine_desktop_repeating_wake_cancel_test tests/engine_desktop_repeating_wake_cancel_test.cpp)
+        target_link_libraries(app_engine_desktop_repeating_wake_cancel_test PRIVATE nexus_app_engine)
+        target_compile_options(app_engine_desktop_repeating_wake_cancel_test PRIVATE ${app_warnings})
+        add_test(NAME app_engine_desktop_repeating_wake_cancel_test COMMAND app_engine_desktop_repeating_wake_cancel_test
+            "${CMAKE_CURRENT_SOURCE_DIR}/..")
+        set_tests_properties(app_engine_desktop_repeating_wake_cancel_test PROPERTIES LABELS "e2e;functional" TIMEOUT 60)
         add_executable(app_engine_desktop_non_admin_first_turn_test tests/engine_desktop_non_admin_first_turn_test.cpp)
         target_link_libraries(app_engine_desktop_non_admin_first_turn_test PRIVATE nexus_app_engine)
         target_compile_options(app_engine_desktop_non_admin_first_turn_test PRIVATE ${app_warnings})
