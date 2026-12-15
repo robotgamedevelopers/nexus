@@ -7,9 +7,11 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 enable_testing()
 
-set(NEXUS_APP_BUS_TESTS OFF CACHE BOOL "" FORCE)
 set(row29_root ${CMAKE_CURRENT_SOURCE_DIR}/../../../..)
-add_subdirectory(${row29_root}/app/bus app_bus_build EXCLUDE_FROM_ALL)
+if(NOT TARGET nexus_app_bus)
+    set(NEXUS_APP_BUS_TESTS OFF CACHE BOOL "" FORCE)
+    add_subdirectory(${row29_root}/app/bus app_bus_build EXCLUDE_FROM_ALL)
+endif()
 
 add_executable(v1_parity_row_29 row29_test.cpp)
 target_link_libraries(v1_parity_row_29 PRIVATE nexus_app_bus)

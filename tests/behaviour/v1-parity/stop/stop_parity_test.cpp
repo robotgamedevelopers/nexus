@@ -257,7 +257,7 @@ struct Rig {
     }
     void open(bool restart = false) {
         eng = std::make_unique<engine::UnifiedServerEngine>(config());
-        check(eng->open(restart).is_ok(), "engine opens");
+        check(eng->open(restart).ok(), "engine opens");
     }
     // The server restarts on the same state; each AI's driver is started again if the engine did not already.
     void restart() {

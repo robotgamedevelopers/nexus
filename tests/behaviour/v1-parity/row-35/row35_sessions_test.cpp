@@ -92,7 +92,7 @@ int main(int argc, char** argv) {
         }
         fixtures = (fs::path(root) / "tests/fixtures/v1-parity/row-35").string();
     }
-    JsonValue fx;
+    nexus::views::detail::JsonValue fx;
     {
         std::ifstream in(fs::path(fixtures) / "session_settings.json", std::ios::in | std::ios::binary);
         std::ostringstream ss;
@@ -154,14 +154,14 @@ int main(int argc, char** argv) {
                 continue;
             }
             const std::string scope = sid == session ? "typed" : "untouched";
-            if (const JsonValue* m = field(want, "model"))
+            if (const nexus::views::detail::JsonValue* m = field(want, "model"))
                 report(id + " " + sid + " model (" + scope + ")", snap->config.model == m->as_string_or(""),
                        "model \"" + snap->config.model + "\", v1 \"" + m->as_string_or("") + "\"");
-            if (const JsonValue* e = field(want, "effort"))
+            if (const nexus::views::detail::JsonValue* e = field(want, "effort"))
                 report(id + " " + sid + " effort (" + scope + ")", snap->config.effort == e->as_string_or(""),
                        "effort \"" + snap->config.effort + "\", v1 \"" + e->as_string_or("") + "\"");
         }
-        if (const JsonValue* lines = field(step, "new_transcript_lines"); lines && lines->is_int()) {
+        if (const nexus::views::detail::JsonValue* lines = field(step, "new_transcript_lines"); lines && lines->is_int()) {
             const SessionSnapshot* after = mgr->session(session);
             const std::size_t added = after && after->transcript.size() >= before ? after->transcript.size() - before : 0;
             const auto want = static_cast<std::size_t>(std::get<std::int64_t>(lines->data));

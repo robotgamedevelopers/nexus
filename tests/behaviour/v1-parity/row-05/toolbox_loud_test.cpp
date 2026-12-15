@@ -76,7 +76,7 @@ const proto::Error* first_error(const std::vector<proto::DriverMessage>& evs) {
 std::string shown_text(const std::vector<proto::DriverMessage>& evs) {
     std::string out;
     for (const auto& e : evs) {
-        if (const auto* t = std::get_if<proto::Text>(&e)) out += t->text;
+        if (const auto* t = std::get_if<proto::Text>(&e)) out += t->delta;
     }
     return out;
 }
