@@ -1,0 +1,166 @@
+#!/usr/bin/env python3
+"""v1-parity acceptance test for nexus_cairn on v2's MCP surface.
+
+Drives v2's broker host (app/broker/broker_main.cpp: `nexus_broker_host --stdio`, newline-delimited JSON-RPC) with
+the calls in tests/fixtures/v1-parity/cairn/cases.json and compares each answer with what v1 (main 01058c7a5, the
+nexus-cairn helper behind nexus_cairn) gave for the same call, from expected.json.
+
+    python3 -I tests/behaviour/v1-parity/cairn/test_cairn_v1_parity.py --broker <build>/app/nexus_broker_host \
+        [--nova-bin-dir DIR] [--require-own]
+
+What is compared, per call (cases.json "layer"):
+  helper  isError and the text, byte for byte after the fixture's "normalise" masks (a timing, a stamp).
+  schema  only that v2 refuses the call: v1's inputSchema refused it before the helper ran. A JSON-RPC error or a
+          result with isError true both count.
+Scenarios of mode "own" (ais.json "cairns": the AI's own store, nexus's old store as <previous>) need a per-AI
+cairns setting the broker host does not take today; they are listed as NOT DRIVEN, and --require-own makes that a
+failure. Each scenario gets a fresh HOME and TMPDIR and its own session ID, so it starts from empty stores.
+
+Exit: 0 every driven call matched; 1 a call did not match (each named, with v1's and v2's answers); 2 could not run
+(no broker binary, the broker refused to start or to initialise).
+"""
+import argparse
+import hashlib
+import hmac
+import json
+import os
+import re
+import secrets
+import subprocess
+import sys
+import tempfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+FIXTURE = os.path.normpath(os.path.join(HERE, "..", "..", "..", "fixtures", "v1-parity", "cairn"))
+AI, OWNER, ORG = "quill", "tester", ""  # synthetic caller
+
+
+def expand(v):
+    if isinstance(v, dict):
+        if set(v) == {"$repeat"}:
+            s, n = v["$repeat"]
+            return s * n
+        return {k: expand(x) for k, x in v.items()}
+    if isinstance(v, list):
+        return [expand(x) for x in v]
+    return v
+
+
+def claim(session):
+    # app/broker/policy.cpp canonical_caller_claim: account empty, so the bound account is the owner.
+    lp = lambda s: f"{len(s.encode())}:{s}"
+    return f"v2-broker-auth|{lp(AI)}|{lp(OWNER)}|{lp(ORG)}|{lp(OWNER)}|{lp(session)}|adm=0|chd=0"
+
+
+class Broker:
+    def __init__(self, binary, session, home, nova_bin_dir):
+        key = secrets.token_hex(32)
+        token = hmac.new(key.encode(), claim(session).encode(), hashlib.sha256).hexdigest()
+        argv = [binary, "--ai", AI, "--owner", OWNER, "--session", session, "--stdio"]
+        if nova_bin_dir:
+            argv[1:1] = ["--nova-bin-dir", nova_bin_dir]
+        env = {"PATH": "/usr/bin:/bin", "HOME": home, "TMPDIR": home, "LANG": "C.UTF-8",
+               "NEXUS_BROKER_HMAC_KEY": key, "NEXUS_BROKER_AUTH_TOKEN": token}
+        self.p = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
+        self.next_id = 1
+
+    def rpc(self, method, params=None):
+        msg = {"jsonrpc": "2.0", "id": self.next_id, "method": method}
+        self.next_id += 1
+        if params is not None:
+            msg["params"] = params
+        self.p.stdin.write((json.dumps(msg, ensure_ascii=False) + "\n").encode())
+        self.p.stdin.flush()
+        line = self.p.stdout.readline()
+        if not line:
+            err = self.p.stderr.read().decode(errors="replace").strip()
+            raise RuntimeError(f"broker closed its output (exit {self.p.wait()}): {err}")
+        return json.loads(line)
+
+    def close(self):
+        try:
+            self.p.stdin.close()
+            self.p.wait(timeout=10)
+        except Exception:
+            self.p.kill()
+
+
+def answer(reply):
+    """(refused_by_protocol, isError, text) of one tools/call reply."""
+    if "error" in reply:
+        return True, True, reply["error"].get("message", "")
+    res = reply.get("result", {})
+    text = "".join(c.get("text", "") for c in res.get("content", []) if c.get("type") == "text")
+    return False, bool(res.get("isError")), text
+
+
+def masked(text, rules):
+    for pat, rep in rules:
+        text = re.sub(pat, rep, text)
+    return text
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--broker", default=os.environ.get("NEXUS_BROKER_HOST", ""))
+    ap.add_argument("--nova-bin-dir", default=os.environ.get("NEXUS_NOVA_BIN_DIR", ""))
+    ap.add_argument("--require-own", action="store_true")
+    a = ap.parse_args()
+    if not a.broker or not os.access(a.broker, os.X_OK):
+        print(f"COULD NOT RUN: no broker host binary (--broker or NEXUS_BROKER_HOST): {a.broker!r}")
+        return 2
+    cases = json.load(open(os.path.join(FIXTURE, "cases.json"), encoding="utf-8"))
+    expected = json.load(open(os.path.join(FIXTURE, "expected.json"), encoding="utf-8"))
+    want = {(s["name"], r["name"]): r for s in expected["scenarios"] for r in s["results"]}
+    passed, failed, undriven = 0, [], 0
+    for sc in cases["scenarios"]:
+        if sc["mode"] == "own":
+            undriven += len(sc["calls"])
+            print(f"NOT DRIVEN {sc['name']}: {len(sc['calls'])} calls need a per-AI cairns store the broker host "
+                  f"cannot be given today")
+            continue
+        with tempfile.TemporaryDirectory() as home:
+            session = f"{sc['session_id']}{os.getpid() % 100000:05d}"
+            b = Broker(os.path.abspath(a.broker), session, home, a.nova_bin_dir)
+            try:
+                init = b.rpc("initialize", {"protocolVersion": "2024-11-05", "capabilities": {},
+                                            "clientInfo": {"name": "v1-parity", "version": "0"}})
+                if "result" not in init:
+                    print(f"COULD NOT RUN: initialize refused: {init}")
+                    return 2
+                listed = b.rpc("tools/list", {})
+                tools = {t["name"]: t for t in listed.get("result", {}).get("tools", [])}
+                if "nexus_cairn" not in tools:
+                    print(f"FAIL {sc['name']}: tools/list has no nexus_cairn")
+                for c in sc["calls"]:
+                    exp = want[(sc["name"], c["name"])]
+                    reply = b.rpc("tools/call", {"name": "nexus_cairn", "arguments": expand(c["args"])})
+                    by_protocol, is_err, text = answer(reply)
+                    rules = cases.get("normalise", []) + c.get("normalise", [])
+                    if c["layer"] == "schema":
+                        ok = is_err
+                    else:
+                        ok = (not by_protocol and is_err == exp["isError"]
+                              and masked(text, rules) == masked(exp["text"], rules))
+                    if ok:
+                        passed += 1
+                    else:
+                        failed.append(f"{sc['name']}/{c['name']} ({c['cite']})\n"
+                                      f"    v1: isError={exp['isError']} {masked(exp['text'], rules)[:600]!r}\n"
+                                      f"    v2: isError={is_err}{' (JSON-RPC error)' if by_protocol else ''} "
+                                      f"{masked(text, rules)[:600]!r}")
+            except RuntimeError as e:
+                print(f"COULD NOT RUN: {sc['name']}: {e}")
+                return 2
+            finally:
+                b.close()
+    for f in failed:
+        print("FAIL " + f)
+    print(f"nexus_cairn v1 parity: {passed} passed, {len(failed)} failed, {undriven} not driven")
+    if failed or (a.require_own and undriven):
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
