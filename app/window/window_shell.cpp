@@ -707,7 +707,11 @@ void WindowShell::sync_from_engine(sync::WindowSync& win,
                 session_agents_.erase(t.session_id);
             }
             if (auto st = sync::read_replicated_session_status(win, t.session_id)) {
-                session_statuses_[t.session_id] = std::move(*st);
+                const auto existing = session_statuses_.find(t.session_id);
+                if (existing == session_statuses_.end() || existing->second.record != *st) {
+                    auto banner = format_session_status_banner(*st);
+                    session_statuses_.insert_or_assign(t.session_id, SessionStatusSurface{std::move(*st), std::move(banner)});
+                }
             } else {
                 session_statuses_.erase(t.session_id);
             }
@@ -829,15 +833,10 @@ RenderedFrame WindowShell::render_active_frame(std::uint64_t anim_step) {
     if (secret_on_active) {
         renderer_.set_active_modal_id(secret_modal_id_);
     }
-    if (auto banner = active_session_status_banner()) {
-        rendered_diagnostics_ = diagnostics_;
-        const TabState* active = tabs_.find_tab(tabs_.active_tab_id());
-        const std::string title = (active && !active->title.empty()) ? active->title : ("session " + std::to_string(banner->session_id));
-        rendered_diagnostics_.push_back(DiagnosticBannerState{
-            true, 0u, title, std::move(banner->summary), std::move(banner->detail), true});
-        return renderer_.render_frame(active_tree, rendered_diagnostics_.data(), rendered_diagnostics_.size(), lock_, m, anim_step);
-    }
-    return renderer_.render_frame(active_tree, diagnostics_.data(), diagnostics_.size(), lock_, m, anim_step);
+    const auto* banner = status_banner_for_tab(tabs_.active_tab_id());
+    return renderer_.render_frame(active_tree, diagnostics_.data(), diagnostics_.size(), lock_, m, anim_step,
+                                  banner ? std::string_view(banner->summary) : std::string_view{},
+                                  banner && banner->severity == SessionStatusSeverity::Error);
 }
 
 UiAction WindowShell::click(float px, float py, double now_sec) {
@@ -1061,29 +1060,31 @@ SessionStatusBanner format_session_status_banner(const sync::SessionStatusRecord
 
 const sync::SessionStatusRecord* WindowShell::session_status_for(std::uint64_t session_id) const noexcept {
     auto it = session_statuses_.find(session_id);
-    return it == session_statuses_.end() ? nullptr : &it->second;
+    return it == session_statuses_.end() ? nullptr : &it->second.record;
+}
+
+const SessionStatusBanner* WindowShell::status_banner_for_session(std::uint64_t session_id) const noexcept {
+    const auto it = session_statuses_.find(session_id);
+    return it != session_statuses_.end() && it->second.banner.active ? &it->second.banner : nullptr;
+}
+
+const SessionStatusBanner* WindowShell::status_banner_for_tab(std::uint64_t tab_id) const noexcept {
+    const TabState* tab = tabs_.find_tab(tab_id);
+    return tab && tab->group == TabGroup::Ai && tab->session_id != 0 ? status_banner_for_session(tab->session_id) : nullptr;
 }
 
 std::optional<SessionStatusBanner> WindowShell::session_status_banner_for(std::uint64_t session_id) const {
-    const sync::SessionStatusRecord* st = session_status_for(session_id);
-    if (!st) return std::nullopt;
-    SessionStatusBanner banner = format_session_status_banner(*st);
-    if (!banner.active) return std::nullopt;
-    return banner;
+    const auto* banner = status_banner_for_session(session_id);
+    return banner ? std::optional<SessionStatusBanner>(*banner) : std::nullopt;
 }
 
 std::optional<SessionStatusBanner> WindowShell::active_session_status_banner() const {
-    const TabState* active = tabs_.find_tab(tabs_.active_tab_id());
-    if (!active || active->group != TabGroup::Ai || active->session_id == 0) return std::nullopt;
-    return session_status_banner_for(active->session_id);
+    const auto* banner = status_banner_for_tab(tabs_.active_tab_id());
+    return banner ? std::optional<SessionStatusBanner>(*banner) : std::nullopt;
 }
 
 bool WindowShell::tab_has_error(std::uint64_t tab_id) const noexcept {
-    const TabState* t = tabs_.find_tab(tab_id);
-    if (!t || t->group != TabGroup::Ai || t->session_id == 0) return false;
-    const sync::SessionStatusRecord* st = session_status_for(t->session_id);
-    if (!st) return false;
-    return st->uncertain_dispatch || st->has_terminal_error || st->driver_down || st->sign_in_held || st->credits_out;
+    return status_banner_for_tab(tab_id) != nullptr;
 }
 
 const sync::SessionAgentsRecord* WindowShell::agents_for_session(std::uint64_t session_id) const noexcept {

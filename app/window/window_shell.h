@@ -228,7 +228,13 @@ private:
     std::map<std::uint64_t, OutOfCreditsStatus> session_credits_;
     std::map<std::uint64_t, sync::SessionMeter> meters_;
     std::map<std::uint64_t, sync::SessionAgentsRecord> session_agents_;
-    std::map<std::uint64_t, sync::SessionStatusRecord> session_statuses_;
+    struct SessionStatusSurface {
+        sync::SessionStatusRecord record;
+        SessionStatusBanner banner;
+    };
+    const SessionStatusBanner* status_banner_for_session(std::uint64_t session_id) const noexcept;
+    const SessionStatusBanner* status_banner_for_tab(std::uint64_t tab_id) const noexcept;
+    std::map<std::uint64_t, SessionStatusSurface> session_statuses_;
     std::map<std::uint64_t, store::Bytes> last_synced_transcript_raw_;
 
     void refresh_secret_overlay();
@@ -245,7 +251,6 @@ private:
     std::uint32_t secret_pill_id_ = kInvalidNode;
     std::uint32_t pre_secret_focus_id_ = kInvalidNode;
     std::vector<DiagnosticBannerState> diagnostics_;
-    std::vector<DiagnosticBannerState> rendered_diagnostics_;
     std::vector<std::string> ai_diagnostics_;
 };
 

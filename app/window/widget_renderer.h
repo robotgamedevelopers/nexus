@@ -350,7 +350,9 @@ public:
                                std::size_t diagnostic_count,
                                const ClientLock& lock,
                                const ResponsiveMetrics& metrics,
-                               std::uint64_t anim_step = 0);
+                               std::uint64_t anim_step = 0,
+                               std::string_view session_status = {},
+                               bool session_status_error = false);
 
     // O(1) spatial grid hit test over last rendered frame.
     const HitEntry* hit_test(float px, float py) const noexcept;

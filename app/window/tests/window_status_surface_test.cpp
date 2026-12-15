@@ -186,7 +186,31 @@ void test_window_shell_sync_banner_render_and_recovery() {
         }
     }
     CHECK(found_overlay);
+    for (std::size_t i = 0; i < err_frame.hit_count; ++i) {
+        CHECK(err_frame.hits[i].role != window::HitRole::DiagnosticSendToAi);
+    }
     CHECK(shell.diagnostics().empty());
+
+    shell.set_panel_starlark_error(0u, "example panel", "example error", "example detail");
+    const auto combined_frame = shell.render_active_frame(3u);
+    const window::DrawCmd* status_draw = nullptr;
+    const window::DrawCmd* diagnostic_draw = nullptr;
+    for (std::size_t i = 0; i < combined_frame.cmd_count; ++i) {
+        const auto& cmd = combined_frame.cmds[i];
+        if (cmd.kind != window::DrawCmdKind::DiagnosticOverlay) continue;
+        if (cmd.text.find("exit 137") != std::string_view::npos) status_draw = &cmd;
+        if (cmd.text == "example error") diagnostic_draw = &cmd;
+    }
+    CHECK(status_draw != nullptr && diagnostic_draw != nullptr);
+    if (status_draw && diagnostic_draw) {
+        CHECK(status_draw->rect.y + status_draw->rect.h <= diagnostic_draw->rect.y);
+    }
+    std::size_t send_actions = 0;
+    for (std::size_t i = 0; i < combined_frame.hit_count; ++i) {
+        if (combined_frame.hits[i].role == window::HitRole::DiagnosticSendToAi) ++send_actions;
+    }
+    CHECK(send_actions == 1u);
+    shell.clear_panel_starlark_error(0u);
     CHECK(shell.find_transcript_for_session(1u)->committed_entries().size() == 2u);
 
     // Switching to healthy tab 2 hides active banner while tab 1 error flag remains set.

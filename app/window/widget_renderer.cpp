@@ -515,7 +515,9 @@ RenderedFrame WidgetRenderer::render_frame(const WidgetTree& tree,
                                            std::size_t diagnostic_count,
                                            const ClientLock& lock,
                                            const ResponsiveMetrics& metrics,
-                                           std::uint64_t anim_step) {
+                                           std::uint64_t anim_step,
+                                           std::string_view session_status,
+                                           bool session_status_error) {
     arena_.reset();
     last_vp_w_ = std::max(1.0f, metrics.viewport_w);
     last_vp_h_ = std::max(1.0f, metrics.viewport_h);
@@ -571,13 +573,23 @@ RenderedFrame WidgetRenderer::render_frame(const WidgetTree& tree,
 
     popup_active_in_frame_ = has_open_menu_or_popup(tree);
 
+    Rect content_bounds{
+        metrics.content_left,
+        metrics.content_top,
+        std::max(1.0f, metrics.content_right - metrics.content_left),
+        std::max(1.0f, metrics.content_bottom - metrics.content_top),
+    };
+    if (!session_status.empty()) {
+        const float height = std::min(36.0f, content_bounds.h);
+        const Rect banner{content_bounds.x, content_bounds.y, content_bounds.w, height};
+        push_cmd(DrawCmd{DrawCmdKind::DiagnosticOverlay, banner, 6.0f, 1.0f,
+                         session_status_error ? 0x831A18E0u : 0x614510E0u,
+                         session_status_error ? 0xEA3D38FFu : 0xE7A736FFu,
+                         kInvalidNode, 0, 0.0f, 0.0f, 0.0f, session_status, TextAlign::Start});
+        content_bounds.y += height;
+        content_bounds.h = std::max(0.0f, content_bounds.h - height);
+    }
     if (n > 0 && boxes_ != nullptr) {
-        const Rect content_bounds{
-            metrics.content_left,
-            metrics.content_top,
-            std::max(1.0f, metrics.content_right - metrics.content_left),
-            std::max(1.0f, metrics.content_bottom - metrics.content_top),
-        };
         solve_node(tree, 0, content_bounds, metrics);
 
         if (popup_active_in_frame_) {
