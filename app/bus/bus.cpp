@@ -15,7 +15,8 @@ constexpr int kMaxCasRetries = 16;
 // display or the time tick() created the message. Do not rewrite the stored
 // prompt on retry. Legacy rows do not distinguish recurring and one-shot
 // occurrences, so leave their text alone.
-void append_delivery_prompt(std::string& out, const BusMessage& msg, std::uint64_t now_ms) {
+void append_delivery_prompt(std::string& out, const BusMessage& msg, std::uint64_t now_ms,
+                            bool lone_message = false) {
     std::string_view prompt = msg.prompt;
     if (msg.from_timer && prompt.substr(0, kOneShotHeader.size()) == kOneShotHeader) {
         prompt.remove_prefix(kOneShotHeader.size());
@@ -27,7 +28,22 @@ void append_delivery_prompt(std::string& out, const BusMessage& msg, std::uint64
             constexpr std::uint64_t minute = 60'000;
             if (parsed.ec == std::errc{} && parsed.ptr == end && now_ms >= due && now_ms - due >= minute) {
                 const auto late = (now_ms - due) / minute * minute;
-                out += "OVERDUE: due " + utc_time(due) + " (" + duration_text(late) + " ago)\n";
+                // #1316: the line also says when the note was set. The posted time is carried in
+                // the wake envelope head ("(posted <time>; id ...)") the message was built with.
+                std::string set_text;
+                if (const auto pp = prompt.find("(posted "); pp != std::string_view::npos) {
+                    const auto semi = prompt.find(';', pp);
+                    if (semi != std::string_view::npos) set_text = std::string(prompt.substr(pp + 8, semi - (pp + 8)));
+                }
+                if (lone_message) {
+                    out += "A timed message came due while you were away or busy. It is marked OVERDUE "
+                           "with the time it was due, how late it is and when it was set, then its "
+                           "subject and text as its author wrote them; weigh whether it is still "
+                           "wanted now.\n";
+                }
+                out += "OVERDUE: due " + utc_time(due) + " (" + duration_text(late) + " ago";
+                if (!set_text.empty()) out += "; set " + set_text;
+                out += ")\n";
             }
         }
     }
@@ -1431,7 +1447,7 @@ DispatchReport BusEngine::dispatch_session(std::uint64_t session_id, DispatchScr
                 if (m->own_moved) scratch.combined += "[nexus: your own message, moved]\n";
                 // A delayed acknowledgement can arrive after any timeout. Only a
                 // known refusal or negative reconciliation makes this retryable.
-                append_delivery_prompt(scratch.combined, *m, now_ms);
+                append_delivery_prompt(scratch.combined, *m, now_ms, batch.size() == 1);
                 m->stage = MessageStage::TakenPending;
                 m->origin_session = session_id;
                 m->attempt = attempt_id;
