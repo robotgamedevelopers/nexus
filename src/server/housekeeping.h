@@ -212,6 +212,20 @@ struct Space {
     std::int64_t totalBytes = 0;
 };
 bool low(const Space& space, const Settings& settings);
+// A run going now, as its status file names it (housekeeping_posix.h kStatusName): its process, when it started and
+// why. The server swapped to (serve --swap; the same process, so the run is still its child) adopts the run its image
+// before started, rather than start a second beside it: at most one run at a time, across swaps (2026-12-05: four runs
+// at once on the Studio, one left by each swap of the day).
+struct Running {
+    long pid = 0;
+    std::int64_t started = 0;
+    std::string reason;
+    bool operator==(const Running&) const = default;
+};
+// The status a run writes while it goes: the line a person reads, then the line the server adopts it by.
+std::string runningText(const Running& run, bool dryRun);
+// The run a status names as going, or none (an ended run's status, an older run's that names no process, garbage).
+std::optional<Running> runningFrom(const std::string& status);
 class Schedule {
 public:
     explicit Schedule(std::int64_t started) : started_(started) {}
@@ -222,6 +236,9 @@ public:
     bool lookDue(std::int64_t now, const Settings& settings) const;
     void looked(std::int64_t now) { lookedAt_ = now; }
     void started(std::int64_t now, bool pressure);
+    // A run already going when this schedule began (the image before a swap started it): as if this schedule had
+    // started it, so none is due while it goes, and after it the timer and the pressure repeat count from its start.
+    void adopt(const Running& run);
     void ended() { running_ = false; }
     bool running() const { return running_; }
     // Seconds until the next thing is due (a look or the timer), for the server's poll.

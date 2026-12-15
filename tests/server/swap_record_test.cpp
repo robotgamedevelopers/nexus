@@ -103,6 +103,7 @@ Supervisor::Snapshot fullSnapshot() {
     s.driverAccount = "acct";
     s.driverCwd = "/w";
     s.driverLimited = true;
+    s.driverReads = {"/old/1", "/old/" + awkward()};
     s.driverKeepsOut = {"/k1", "/k2"};
     s.driverModel = "sonnet";
     s.driverEffort = "low";
@@ -118,6 +119,11 @@ Supervisor::Snapshot fullSnapshot() {
     s.settled = true;
     s.creditsShown = {true, 1700000000, {}};
     s.creditsReported = 1700000500;
+    s.creditsHold = true;
+    s.limitWake = true;
+    s.limitInterrupted = true;
+    s.lastWokeResetAt = 1700000100;
+    s.lastNow = 50000;
     s.turnErrorRecovers = true;
     s.recoveries = 2;
     s.forgetAt = 90000;
@@ -168,6 +174,7 @@ SwapRecord fullRecord() {
     s2.helper = 6666;
     s2.stopping = true;
     r.services = {s1, s2};
+    r.clients = {{"win-1", "1.0.27"}, {"", "1.0.27-dev"}, {"old-win", ""}};
     return r;
 }
 
@@ -200,14 +207,29 @@ void testCodec() {
     expected.sessions.front().sup.written.front().goalCommand = false;
     CHECK(old == expected);
     CHECK(encodeSwapRecord(expected) == legacy);
-    // `continuing` is a line only when set: a record without it is the record a build from before it wrote.
+    // `continuing`, `driver-read`, auto-wakeup limit fields, and `clients` are emitted only when present.
     CHECK(text.find("\ncontinuing 1\n") != std::string::npos);
+    CHECK(text.find("\ncredits-hold 1\n") != std::string::npos);
     SwapRecord unset = r;
-    for (auto& s : unset.sessions) s.sup.continuing = false;
+    for (auto& s : unset.sessions) {
+        s.sup.continuing = false;
+        s.sup.driverReads.clear();
+        s.sup.creditsHold = false;
+        s.sup.limitWake = false;
+        s.sup.limitInterrupted = false;
+        s.sup.lastWokeResetAt = 0;
+        s.sup.lastNow = 0;
+    }
+    unset.clients.clear();
     const std::string plain = encodeSwapRecord(unset);
-    std::string without = text;
-    without.erase(without.find("continuing 1\n"), std::string("continuing 1\n").size());
-    CHECK(plain.find("continuing") == std::string::npos && without == plain);
+    CHECK(plain.find("continuing") == std::string::npos);
+    CHECK(plain.find("credits-hold") == std::string::npos);
+    CHECK(plain.find("limit-wake") == std::string::npos);
+    CHECK(plain.find("limit-interrupted") == std::string::npos);
+    CHECK(plain.find("last-woke-reset-at") == std::string::npos);
+    CHECK(plain.find("last-now") == std::string::npos);
+    CHECK(plain.find("driver-reads ") == std::string::npos);
+    CHECK(plain.find("\nclients ") == std::string::npos);
     CHECK(decodeSwapRecord(plain, &back, &why) && back == unset);
     // Only the version line, `end`, and lines of `key value`: no raw control byte reaches the text but newlines.
     for (const char ch : text) {
@@ -289,6 +311,7 @@ void testRefusals() {
     refused(replaced(good, "\ncontrol 14\n", "\ncontrol 13\n"), "descriptor 13 is named twice", __LINE__);
     refused(replaced(good, "\nhelper 6666\n", "\nhelper 1\n"), "not a process id or 0", __LINE__);
     refused(replaced(good, "\nphase none\n", "\nphase idle\n"), "a driver phase but no process", __LINE__);
+    refused(replaced(good, "\nclients 3\n", "\nclients 99999999\n"), "a count the record holds", __LINE__);
     refused(replaced(good, "\nfrom abc123\n", "\nfrom abc123"), "", __LINE__);
     refused(replaced(good, "\nfrom abc123\n", "\nfrom\n"), "has no value", __LINE__);
     // The binary to go back to reads from any version, and from nothing else.
@@ -497,6 +520,99 @@ void testSupervisor() {
             const Supervisor adoptedOut = Supervisor::adopt(c, carried.sessions[0].sup);
             CHECK(adoptedOut.credits() == out.credits());
             CHECK(adoptedOut.snapshot() == out.snapshot());
+        }
+    }
+
+    // Auto-wakeup at `resetAt` survives a server swap (`creditsHold_`, `limitWake_`, `lastNow_`): `deadline()` aims at
+    // `resetAt` and `tick()` wakes the continuation turn once `resetAt` passes.
+    {
+        std::uint64_t wall = 1796090000ull * 1000;
+        Config c = config();
+        c.account = "first";
+        c.autoAccount = false;
+        c.wallMs = [&wall] { return wall; };
+        Output o;
+        Supervisor sup(c, {}, kStart, &o);
+        sup.prompt("go", kStart);
+        sup.message(Hello{1, "h"}, kStart);
+        sup.message(Error{"usage limit reached", "wait", 1, ErrorCode::UsageLimit, 1796090400}, kStart);
+        sup.message(Done{1, Outcome::Error, std::nullopt, std::nullopt}, kStart);
+        sup.rotationExhausted();
+        CHECK(sup.creditsHold() && sup.limitWake());
+        SwapRecord rec;
+        rec.storeLock = 3;
+        SwapProcess p;
+        p.pid = 100;
+        p.in = 4;
+        p.out = 5;
+        rec.sessions.push_back(SwapSession{1, sup.snapshot(), p});
+        SwapRecord carried;
+        std::string why;
+        CHECK(decodeSwapRecord(encodeSwapRecord(rec), &carried, &why) && carried.sessions.size() == 1);
+        if (carried.sessions.size() == 1) {
+            Supervisor adoptedWake = Supervisor::adopt(c, carried.sessions[0].sup);
+            CHECK(adoptedWake.snapshot() == sup.snapshot());
+            CHECK(adoptedWake.deadline() == kStart + 400'000);
+            wall = 1796090400ull * 1000;
+            const Output wakeOut = adoptedWake.tick(kStart + 1000);
+            CHECK(!adoptedWake.creditsHeld() && !adoptedWake.limitWake() && !wakeOut.commands.empty());
+        }
+    }
+
+    // SEC-08: driverReads_ survives the swap record, enforcing read revocation (weaker()) while not spuriously retiring
+    // unchanged limited drivers at idle, and clears on exited().
+    {
+        Config c = config();
+        c.limited = true;
+        c.reads = {"/old/a", "/old/b"};
+        Output o;
+        Supervisor sup(c, {}, kStart, &o);
+        sup.prompt("work", kStart + 1);
+        sup.message(Hello{kProtocolVersion, "claude", {"limit"}}, kStart + 2);
+        CHECK(sup.phase() == Phase::Working);
+        CHECK((sup.snapshot().driverReads == std::vector<std::string>{"/old/a", "/old/b"}));
+        SwapRecord rec;
+        rec.storeLock = 3;
+        SwapProcess p;
+        p.pid = 100;
+        p.in = 4;
+        p.out = 5;
+        rec.sessions.push_back(SwapSession{1, sup.snapshot(), p});
+        SwapRecord carried;
+        std::string why;
+        CHECK(decodeSwapRecord(encodeSwapRecord(rec), &carried, &why) && carried.sessions.size() == 1);
+        if (carried.sessions.size() == 1) {
+            // Revoking an old_home across a swap stops the open turn.
+            Config revoked = c;
+            revoked.reads = {"/old/b"};
+            Supervisor adoptedRevoked = Supervisor::adopt(revoked, carried.sessions[0].sup);
+            CHECK((adoptedRevoked.snapshot().driverReads == std::vector<std::string>{"/old/a", "/old/b"}));
+            const Output stopOut = adoptedRevoked.adopted(kStart + 10);
+            CHECK(adoptedRevoked.phase() == Phase::Stopping);
+            CHECK(!stopOut.commands.empty());
+
+            // Exiting clears the prior driver's driverReads_; here kInterruptedPrompt immediately starts the
+            // replacement driver under the revoked config (only "/old/b").
+            adoptedRevoked.exited("exit 0", kStart + 20);
+            CHECK((adoptedRevoked.snapshot().driverReads == std::vector<std::string>{"/old/b"}));
+        }
+        // Unchanged old_homes at idle stays Idle and is NOT spuriously retired after adoption.
+        sup.message(Done{1, Outcome::Ok, std::nullopt, std::nullopt}, kStart + 3);
+        CHECK(sup.phase() == Phase::Idle);
+        rec.sessions[0].sup = sup.snapshot();
+        SwapRecord carriedIdle;
+        CHECK(decodeSwapRecord(encodeSwapRecord(rec), &carriedIdle, &why) && carriedIdle.sessions.size() == 1);
+        if (carriedIdle.sessions.size() == 1) {
+            Supervisor adoptedIdle = Supervisor::adopt(c, carriedIdle.sessions[0].sup);
+            const Output idleOut = adoptedIdle.adopted(kStart + 10);
+            CHECK(idleOut.commands.empty());
+            const Output setOut = adoptedIdle.setReads(c.reads, kStart + 11);
+            CHECK(adoptedIdle.phase() == Phase::Idle);
+            CHECK(setOut.commands.empty());
+            // Exiting at idle with no replacement driver leaves driverReads empty.
+            adoptedIdle.shutdown(kStart + 20);
+            adoptedIdle.exited("exit 0", kStart + 21);
+            CHECK(adoptedIdle.snapshot().driverReads.empty());
         }
     }
 }

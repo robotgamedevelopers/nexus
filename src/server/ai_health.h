@@ -78,7 +78,10 @@ struct Subject {
     std::vector<std::string> keepsOut;
     std::vector<std::string> reads;     // its old homes, read only (home.h oldHomesReadable): --read-dir when limited
     std::string accountEmail;       // a Claude account with a configured email: verified (Drivers::resolve)
-    bool admin = false;             // ais.json's admin (accounts::adminFor), never limited: started with --no-sandbox
+    // Its account is a verified Claude login and the check's helper was refused (World::verifiedHelperRefused): why.
+    // Not ready for it (before), never checked without its verified login.
+    std::string helperRefused;
+    bool admin = false;            // admin (isAdmin, server/driver_table.h), never limited: started with --no-sandbox
 };
 
 // What the server knows to build each subject: the accounts and AIs it holds, the drivers file, which accounts are
@@ -97,6 +100,10 @@ struct World {
     std::string home;               // $HOME
     std::string verifiedHelper;     // as Drivers::Options: a verified Claude account's start takes them
     std::string authClaude;
+    // Why the helper of the build checked was refused (builds::helperOfBuild, helperOfPlacedBuild), with verifiedHelper
+    // empty: an AI on a verified Claude account is then not ready, saying so (Subject::helperRefused), and never
+    // checked without --verified-helper, which would ask its driver about another login than the one it runs on.
+    std::string verifiedHelperRefused;
     // Each account out of credits with a reset time ahead, Unix seconds (Drivers::outUntil, the credits book): an AI
     // on one is out of credits until then (before), never called signed out for it.
     std::map<std::string, std::uint64_t> outUntil;
@@ -122,6 +129,10 @@ bool makeDefaultHome(const Subject& subject);
 // What a path is to macOS privacy, for the fix that names the grant.
 enum class Place { Ordinary, OtherVolume, NetworkVolume, ProtectedFolder };
 
+// What macOS privacy has recorded for the server's process and a place: granted, refused, or nothing yet. Nothing yet
+// is the case that puts up a prompt at the first access (t-fa-subagent-cwd, docs/builds.md "The privacy grant").
+enum class Grant { Granted, Refused, Unasked };
+
 // The files, as nexus-server's own process sees them (macOS privacy judges each access by the responsible process,
 // so this is looked at from the server, never from another program).
 class FileLook {
@@ -129,12 +140,20 @@ public:
     virtual ~FileLook() = default;
     virtual int listable(const std::string& dir) = 0;      // 0, or the errno opening and reading it gave
     virtual int executable(const std::string& path) = 0;   // 0, or the errno (ENOENT, EACCES...)
+    // Never opens anything inside the path: a volume is told by its mount point under /Volumes, so finding the place
+    // asks macOS privacy nothing.
     virtual Place place(const std::string& path) = 0;
+    // Asked of macOS privacy without a prompt (a preflight): Full Disk Access, else the place's own grant.
+    virtual Grant privacy(const std::string& path, Place place) = 0;
     virtual bool mac() const = 0;
 };
 FileLook& realFiles();
 
-// The verdict found before anything is started, or none when the driver should be started to tell.
+// The verdict found before anything is started, or none when the driver should be started to tell. On macOS a
+// directory the AI is given (its work directory and its old homes) in a place macOS privacy guards is not opened, and
+// the driver not started, until the server's grant is there: the first access with no grant would put up macOS's
+// prompt, for the server's own check or for the driver, its shell or a sub-agent, all of which macOS holds the server
+// responsible for. So the AI is not ready, with the grant to make, and no prompt ever comes up.
 std::optional<Verdict> before(const Subject& subject, FileLook& files, const std::string& home,
                               const std::string& tablePath, const std::string& serverPath);
 

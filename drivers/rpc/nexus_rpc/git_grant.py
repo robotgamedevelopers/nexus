@@ -11,9 +11,19 @@ An AI's grant directory is the same every turn and across driver restarts (`/var
 and the sockets are bound each turn. Every URL names the login's own copy of the helper (`/var/tmp/nexus-git-<uid>`,
 GitGrant._helper), which no turn removes, and the helper takes the turn's sockets from NEXUS_GIT_GRANT: a URL the AI kept
 (in a remote, a script) works in every later turn, also one from a turn that served from a fresh directory (Johnny,
-2026-12-02: "The first fetch died with 'No such file or directory' on git-connect")."""
+2026-12-02: "The first fetch died with 'No such file or directory' on git-connect").
+
+A second git host (docs/policy.md, "Git hosts"). The launcher may give the driver routes (--git-host, GitRoute, once
+each): a host of the server's closed list, with its address, user, port and the name its key is pinned under, and the
+AI's own ssh alias for it; the home's route reaches its one `repository`, an extra route the `repositories` it lists
+("owner/name", or "owner/*": every repository of that owner and no other). The grant then also takes over those
+hosts' ssh URLs. The AI's git names the host with the repository ("@<host>/<owner>/<repo>", written by the insteadOf
+rewrite, never by the helper); the driver matches it against the routes it was given and refuses any other host and
+any repository no route there lists, so what the walled side says can only pick among what the server already chose.
+Without a route nothing here changes: github.com alone, argv for argv and setting for setting."""
 import asyncio
 import fcntl
+import json
 import os
 import re
 import shutil
@@ -28,6 +38,11 @@ SERVICES = ("git-upload-pack", "git-receive-pack")
 # An AI name a stable grant directory may carry (GitGrant._stable): the names ais.json gives.
 STABLE_NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
 HELPER = Path(__file__).with_name("git-connect")
+# How long a grant's close waits for its open connections (GitGrant.__aexit__). Server.wait_closed waits for every open
+# handler from Python 3.12, and a handler lasts as long as its ssh to github.com, which a stalled network holds with no
+# end; the close runs in every turn's wrap-up, also when the driver's input ends (docs/driver-protocol.md rule 9), so it
+# is bounded: under the server's 2 s from closing a driver's input to its SIGTERM (policy/rules/config.json end_grace_ms).
+CLOSE_LIMIT = 1.0
 # Every way git spells a GitHub repository's URL (git help fetch, GIT URLS), each taken over by the grant: one left out
 # sends git to ssh inside the wall, which holds no key and cannot read ~/.ssh/known_hosts (Johnny, 2026-12-01).
 GITHUB_URLS = ("git@github.com:", "ssh://git@github.com/", "https://github.com/", "github.com:", "ssh://github.com/",
@@ -54,22 +69,177 @@ def parse_repository(name):
     return name
 
 
-def ssh_argv(alias, repository, service):
-    """The ssh the driver runs for one connection: only github.com, only one of Git's two services."""
+GIT_HOST = re.compile(r"[a-z0-9][a-z0-9.-]{0,252}")
+GIT_USER = re.compile(r"[a-z_][a-z0-9_-]{0,31}")
+ROUTE_FIELDS = ("alias", "host", "host_key", "port", "repository", "user")
+# An extra route (the launcher's git_extra_routes): the same, with the list of repositories in place of the home's one.
+EXTRA_ROUTE_FIELDS = ("alias", "host", "host_key", "port", "repositories", "user")
+REPOS_MAX = 256
+OWNER = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")
+NAME = re.compile(r"[A-Za-z0-9._-]+")
+
+
+def is_repo_pattern(text):
+    """One entry of an extra route's list, as the launcher reads it (policy/nexus_policy.py is_git_repo_pattern):
+    "owner/name" or "owner/*"; no "..", no "%", one "/", no ".git" at the end."""
+    if not isinstance(text, str) or len(text) > 512:
+        return False
+    owner, slash, name = text.partition("/")
+    if slash != "/" or not OWNER.fullmatch(owner):
+        return False
+    return name == "*" or (bool(NAME.fullmatch(name)) and name != "." and ".." not in name and not name.endswith(".git"))
+
+
+def repo_matches(pattern, repository):
+    """Whether a list's entry takes `repository` (owner/name, from parse_repository): the same text, or for "owner/*"
+    the same owner; compared exactly, case and all (nexus_policy git_repo_matches)."""
+    owner, _, name = pattern.partition("/")
+    if name == "*":
+        return repository.count("/") == 1 and repository.partition("/")[0] == owner
+    return repository == pattern
+
+
+class GitRoute:
+    """A second git host for this AI, as the launcher read it from the server's closed list (policy/nexus_policy.py
+    git_route and git_extra_routes): `host` (what ssh connects to), `user`, `port`, `host_key` (the name its key is
+    pinned under in known_hosts), `alias` (the AI's own ssh alias for the host: its key and no other), and either
+    `repository` (its home there; `repositories` None) or `repositories` (an extra route's list of "owner/name" and
+    "owner/*"; `repository` None). Never github.com, whose grant is the driver's own."""
+
+    def __init__(self, host, user, port, host_key, alias, repository=None, repositories=None):
+        for name in (host, host_key, alias):
+            if not isinstance(name, str) or not GIT_HOST.fullmatch(name) or ".." in name:
+                raise ValueError("Invalid git host route.")
+        if (host == "github.com" or not isinstance(user, str) or not GIT_USER.fullmatch(user)
+                or type(port) is not int or not 1 <= port <= 65535 or (repository is None) == (repositories is None)):
+            raise ValueError("Invalid git host route.")
+        self.host, self.user, self.port, self.host_key, self.alias = host, user, port, host_key, alias
+        self.repository = self.repositories = None
+        if repository is not None:
+            if not isinstance(repository, str):
+                raise ValueError("Invalid git host route.")
+            self.repository = parse_repository(repository)
+        else:
+            if (not isinstance(repositories, list) or not 1 <= len(repositories) <= REPOS_MAX
+                    or not all(is_repo_pattern(each) for each in repositories)
+                    or len(set(repositories)) != len(repositories)):
+                raise ValueError("Invalid git host route.")
+            self.repositories = tuple(repositories)
+
+    def takes(self, repository):
+        """Whether this route reaches `repository` (owner/name): the home's one, or one its list takes."""
+        if self.repository is not None:
+            return repository == self.repository
+        return any(repo_matches(pattern, repository) for pattern in self.repositories)
+
+    def connection(self):
+        return (self.host, self.user, self.port, self.host_key, self.alias)
+
+    def urls(self):
+        """Every way git spells an ssh URL on this host, each taken over by the grant: one left out sends git to ssh
+        inside the wall, which holds no key (GITHUB_URLS)."""
+        at, host, port = self.user + "@" + self.host, self.host, str(self.port)
+        return (f"{at}:", f"ssh://{at}/", f"{host}:", f"ssh://{host}/", f"ssh://{at}:{port}/", f"ssh://{host}:{port}/",
+                f"git+ssh://{at}/", f"ssh+git://{at}/")
+
+
+def parse_route(text):
+    """The launcher's --git-host value, a JSON object of exactly ROUTE_FIELDS (the home's route) or EXTRA_ROUTE_FIELDS
+    (an extra route), as a GitRoute; or ValueError."""
+    try:
+        fields = json.loads(text)
+    except (TypeError, ValueError):
+        raise ValueError("Invalid git host route.") from None
+    if not isinstance(fields, dict) or sorted(fields) not in (list(ROUTE_FIELDS), list(EXTRA_ROUTE_FIELDS)):
+        raise ValueError("Invalid git host route.")
+    return GitRoute(**fields)
+
+
+def parse_routes(texts):
+    """Every --git-host the launcher gave, as a tuple of GitRoutes; or ValueError. At most one is the home's, and the
+    routes to one host agree on how it is reached (its address, user, port, pinned key name and the AI's alias), as
+    the launcher reads them from one entry of the list: two that differ are refused whole, never one chosen."""
+    routes = tuple(parse_route(text) for text in (texts or ()))
+    if sum(route.repository is not None for route in routes) > 1:
+        raise ValueError("Invalid git host route.")
+    by_host = {}
+    for route in routes:
+        if by_host.setdefault(route.host, route.connection()) != route.connection():
+            raise ValueError("Invalid git host route.")
+    return routes
+
+
+def _routes(route):
+    """A GitRoute, a sequence of them, or None, as a tuple."""
+    if route is None:
+        return ()
+    return (route,) if isinstance(route, GitRoute) else tuple(route)
+
+
+def split_request(line, route=None):
+    """What the AI's git asked for, as (route or None, "owner/repo"): a bare repository is github.com's; "@<host>/..."
+    names a second git host, which must be the host of a route this driver was given (`route`: a GitRoute, a sequence
+    of them, or None), and on it a repository one of those routes takes: the home's one, or one an extra route lists.
+    The alias's key may read others there, and the grant reaches none of them (Johnny, 2026-12-10, on #1338), as the
+    Claude driver's grant does (drivers/claude/src/git-grant.ts gitRouteRequest). Anything else is a ValueError: the
+    walled side picks among what the server chose, and never adds to it."""
+    if not line.startswith("@"):
+        return None, parse_repository(line)
+    routes = _routes(route)
+    host, slash, repository = line[1:].partition("/")
+    there = [each for each in routes if each.host == host]
+    if slash != "/" or not there:
+        raise ValueError("Unknown git host.")
+    repository = parse_repository(repository)
+    if repository.endswith(".git"):
+        # One .git is taken off what is asked, and no listed name ends in .git: a second would make the name decided
+        # and the name ssh asks for (ssh_argv takes one off again) two different repositories.
+        raise ValueError("Invalid GitHub repository.")
+    for each in there:
+        if each.takes(repository):
+            return each, repository
+    if all(each.repository is not None for each in there):
+        raise ValueError("Not this AI's home on that git host.")
+    raise ValueError("Not a repository this AI's routes reach on that git host.")
+
+
+def git_error(why):
+    """One Git error packet, "ERR nexus: <why>": the first thing git reads from a host, and on it git says "remote
+    error" and ends. git-connect (printf|cat|nc -U) passes nothing back when the driver only closes the socket, and git
+    waits for the host's first line for ever; with this packet it ends at once, and the helper with it (Johnny,
+    2026-12-10, on #1338). `why` is the driver's own words, never what the walled side sent."""
+    body = ("ERR nexus: " + why + "\n").encode()
+    return b"%04x" % (len(body) + 4) + body
+
+
+def ssh_argv(alias, repository, service, route=None):
+    """The ssh the driver runs for one connection: only github.com, or with `route` only that host, on the port, as the
+    user and against the pinned key name the server's list gives; only one of Git's two services."""
     if service not in SERVICES:
         raise ValueError("Unknown Git service.")
+    if route is not None:
+        return ["/usr/bin/ssh", "-T", "-oBatchMode=yes", "-oStrictHostKeyChecking=yes", "-oClearAllForwardings=yes",
+                "-oForwardAgent=no", "-oHostname=" + route.host, "-oHostKeyAlias=" + route.host_key,
+                "-p", str(route.port), route.user + "@" + route.alias,
+                f"{service} '{parse_repository(repository)}.git'"]
     return ["/usr/bin/ssh", "-T", "-oBatchMode=yes", "-oStrictHostKeyChecking=yes", "-oClearAllForwardings=yes",
             "-oForwardAgent=no", "-oHostname=github.com", "-p", "22", "git@" + alias,
             f"{service} '{parse_repository(repository)}.git'"]
 
 
-def git_env(directory, helper=None):
+def git_env(directory, helper=None, route=None):
     """The environment the AI's commands get: every GitHub URL taken over by the grant's sockets in `directory`,
     through the copy of git-connect in `helper` (the login's own, GitGrant._helper; else the grant directory's). The
-    helper reaches the sockets NEXUS_GIT_GRANT names, so a URL kept from an earlier turn reaches this turn's."""
+    helper reaches the sockets NEXUS_GIT_GRANT names, so a URL kept from an earlier turn reaches this turn's. With
+    `route` (a GitRoute or a sequence of them), their hosts' ssh URLs too, each rewritten to name the host before the
+    repository (split_request)."""
     helper = helper or directory
     base = f"ext::/bin/sh {helper}/git-connect {directory} %S "
     pairs = [("protocol.ext.allow", "user")] + [(f"url.{base}.insteadOf", url) for url in GITHUB_URLS]
+    for each in _routes(route):
+        for pair in ((f"url.{base}@{each.host}/.insteadOf", url) for url in each.urls()):
+            if pair not in pairs:   # two routes to one host (the home's and an extra) rewrite its URLs once
+                pairs.append(pair)
     env = {"GIT_CONFIG_COUNT": str(len(pairs)), "NEXUS_GIT_GRANT": str(directory)}
     for i, (key, value) in enumerate(pairs):
         env[f"GIT_CONFIG_KEY_{i}"] = key
@@ -130,6 +300,51 @@ def socket_root(given, environ=None, shared=None):
 
 
 SOCKET_ROOT = socket_root(os.environ.get("NEXUS_SOCKET_ROOT"))
+CODEX_SOCKET_ROOT_MAX = 52
+
+
+def _ensure_private_dir(path):
+    """Ensure `path` is a real non-symlink directory owned by this user with mode 0700."""
+    try:
+        os.mkdir(path, 0o700)
+    except FileExistsError:
+        pass
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except OSError as error:
+        raise ValueError(f"Codex socket directory {str(path)!r} is not a real directory: {error}") from error
+    try:
+        info = os.fstat(fd)
+        if info.st_uid != os.getuid():
+            raise ValueError(f"Codex socket directory {str(path)!r} is not owned by this user (uid {os.getuid()})")
+        if (info.st_mode & 0o777) != 0o700:
+            os.fchmod(fd, 0o700)
+    finally:
+        os.close(fd)
+
+
+def codex_socket_root(environ=None, home=None):
+    """Socket root for Codex's GitGrant: a configured NEXUS_SOCKET_ROOT outside /tmp and /var/tmp, or ~/.nexus/git.
+
+    Codex's macOS Seatbelt profile denies /tmp/** and /private/var/tmp/** with glob rules that override specific grants,
+    so Codex's GitGrant cannot live under /var/tmp. ~/.nexus carries only a plain "none", so specific "read" entries on
+    ~/.nexus/git/nexus-git-* win while staying within unix socket sun_path limits (< 104 bytes)."""
+    env = os.environ if environ is None else environ
+    given = env.get("NEXUS_SOCKET_ROOT")
+    if given:
+        candidate = socket_root(given, environ=env)
+        real = Path(candidate).resolve()
+        tmp_roots = {Path(p).resolve() for p in ("/tmp", "/private/tmp", "/var/tmp", "/private/var/tmp")}
+        if not any(real == root or real.is_relative_to(root) for root in tmp_roots):
+            return candidate
+    base_home = (Path(home) if home is not None else Path.home()).resolve()
+    nexus_dir = base_home / ".nexus"
+    git_dir = nexus_dir / "git"
+    if len(str(git_dir)) > CODEX_SOCKET_ROOT_MAX:
+        return SOCKET_ROOT
+    _ensure_private_dir(nexus_dir)
+    _ensure_private_dir(git_dir)
+    return str(git_dir)
 
 
 def _install_helper(directory):
@@ -166,6 +381,34 @@ def push_guard(environ):
     return hooks
 
 
+def git_config_env(environ):
+    """The git settings the launcher gave this driver (GIT_CONFIG_COUNT and its pairs, the push guard's among them), as
+    an environment of their own; empty when it gave none or a count that is no number."""
+    try:
+        count = int(environ.get("GIT_CONFIG_COUNT", "0"))
+    except ValueError:
+        return {}
+    out = {}
+    for i in range(count):
+        for name in (f"GIT_CONFIG_KEY_{i}", f"GIT_CONFIG_VALUE_{i}"):
+            if name not in environ:
+                return {}
+            out[name] = environ[name]
+    return {"GIT_CONFIG_COUNT": str(count), **out} if count else {}
+
+
+# The AI's own git identity, author and committer, which the launcher gives every driver (policy/ai_identity.py
+# git_identity; docs/accounts.md, "An AI's git identity"). git takes them over every config file and every -c.
+GIT_IDENTITY_VARIABLES = ("GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL")
+
+
+def git_identity_env(environ):
+    """The AI's git identity the launcher gave this driver, as an environment of its own: all four variables, or none
+    when any is missing or empty (a driver started by hand), so an AI never commits half as itself."""
+    out = {name: environ.get(name, "") for name in GIT_IDENTITY_VARIABLES}
+    return out if all(out.values()) else {}
+
+
 def with_push_guard(env, hooks):
     """`env` with core.hooksPath = `hooks` added after the git settings it already gives, so an AI's own git runs the
     push guard (docs/security.md, "The push guard")."""
@@ -179,12 +422,14 @@ def with_push_guard(env, hooks):
 class GitGrant:
     """Serves the two sockets while open (`async with`); `directory`, `sockets` and `env` are what the sandbox gets."""
 
-    def __init__(self, alias="github.com", *, ai="", spawn=None, base=SOCKET_ROOT):
+    def __init__(self, alias="github.com", *, ai="", spawn=None, base=SOCKET_ROOT, route=None):
         self.alias = parse_alias(alias)
+        self.route = _routes(route)     # the routes to second git hosts (GitRoute each), or none: github.com alone
         self.ai = ai
         self._spawn = spawn or self._ssh
         self._base = base
         self._servers = []
+        self._procs = set()     # the ssh of each connection being served (_serve), ended by a close past CLOSE_LIMIT
         self.directory = None
         self.helper = None
         self.sockets = ()
@@ -199,11 +444,24 @@ class GitGrant:
     async def _serve(self, service, reader, writer):
         proc = None
         repository = "?"
+        host = "github.com"
         result = "refused"
+        why = None          # what ended the connection before ssh said anything: told to the AI's git (git_error)
+        answered = False    # ssh wrote at least one byte to the AI's git
         try:
             line = await reader.readuntil(b"\n")
-            repository = parse_repository(line.decode(errors="replace").strip()[:512])
-            proc = await self._spawn(ssh_argv(self.alias, repository, service))
+            asked = line.decode(errors="replace").strip()[:512]
+            if asked.startswith("@"):
+                host = "?"      # a host the walled side named: logged by name only once it is the route's
+            try:
+                route, repository = split_request(asked, self.route)
+            except ValueError as error:
+                why = f"refused: {error}"
+                raise
+            if route is not None:
+                host = route.host
+            proc = await self._spawn(ssh_argv(self.alias, repository, service, route))
+            self._procs.add(proc)
 
             async def inbound():
                 while chunk := await reader.read(65536):
@@ -212,7 +470,9 @@ class GitGrant:
                 proc.stdin.close()
 
             async def outbound():
+                nonlocal answered
                 while chunk := await proc.stdout.read(65536):
+                    answered = True
                     writer.write(chunk)
                     await writer.drain()
 
@@ -222,8 +482,10 @@ class GitGrant:
             await asyncio.gather(up, return_exceptions=True)
             await proc.wait()
             result = f"exit {proc.returncode}"
+            if not answered:
+                why = f"the git host's ssh ended with {result} before any answer"
         except (OSError, ConnectionError, ValueError, asyncio.IncompleteReadError, asyncio.LimitOverrunError):
-            pass
+            why = why or "the connection to the git host failed"
         finally:
             if proc and proc.returncode is None:
                 try:
@@ -231,8 +493,14 @@ class GitGrant:
                 except ProcessLookupError:
                     pass
                 await proc.wait()
+            self._procs.discard(proc)
+            if why and not answered:
+                try:
+                    writer.write(git_error(why))
+                except (OSError, ConnectionError):
+                    pass
             writer.close()
-            log(self.ai, "git", f"github.com/{repository}", service, result)
+            log(self.ai, "git", f"{host}/{repository}", service, result)
 
     def _stable(self):
         """The grant's directory for this login and AI, the same every turn and across driver restarts, so a path the AI
@@ -303,14 +571,23 @@ class GitGrant:
             self._servers.append(server)
             sockets.append(path)
         self.sockets = tuple(sockets)
-        self.env = git_env(self.directory, self.helper)
+        self.env = git_env(self.directory, self.helper, self.route)
         return self
 
     async def __aexit__(self, *exc):
         for server in self._servers:
             server.close()
-        for server in self._servers:
-            await server.wait_closed()
+        try:
+            await asyncio.wait_for(asyncio.gather(*(server.wait_closed() for server in self._servers)), CLOSE_LIMIT)
+        except TimeoutError:
+            live = [proc for proc in self._procs if proc.returncode is None]
+            log(self.ai, "git", "github.com", "close", f"{len(live)} connection(s) still open {CLOSE_LIMIT:g} s after the "
+                "grant closed, their ssh to github.com not ended: killed")
+            for proc in live:
+                try:
+                    proc.kill()     # its handler then ends as any does (_serve), with its own log line
+                except ProcessLookupError:
+                    pass
         self._servers = []
         if self.directory and self._keep:
             # The directory and its helper stay for the next turn's grant; the sockets go with this one.

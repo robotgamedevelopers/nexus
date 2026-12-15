@@ -20,7 +20,7 @@
 # or key on the pin): each pin's URL is the line `set(nexus_prax_url_<pin> <url>)`, and the default is the value of the
 # `set(NEXUS_PRAX_PIN <pin> CACHE ...)` line.
 #
-# The fork pin, fd5c91c6 (branch nexus-android):
+# The fork pin, 77764d7c (branch nexus-pin-modifier-repeat, a descendant of nexus-android fd5c91c6; v1.0.73's pin):
 # Prax pull request 112's head (ccc5fbb7, its Linux backends) with two fixes that the Linux window needs, from the
 # fork robotgamedevelopers/prax (branch test-bc: each fix a branch of its own, offered to Prax): a surface has no
 # buffer when it takes its role again (mutter dropped the connection on the second show of an overlay that hid
@@ -37,23 +37,30 @@
 # build tool that compares times (MSBuild on Windows) stops compiling the shaders on every build once an input is
 # newer than an unchanged header. And two for iOS on top (the fork's nexus-uikit-touch-2, fd8a9cdc): a finger's drag
 # pans, as Scroll events with UIKit's own coast, where the ui context asks for it (prUiSetTouchPans); and no shortcuts
-# bar over the keyboard while nothing is edited. Tested on the iOS 27.2 simulator beside Safari. And the Android
-# client's six (the fork's nexus-android, fd5c91c6: d428e1a3 merged with each, then with fd8a9cdc; each a branch of
-# its own offered to Prax): android-surface, a PrSurfaceKind_AndroidWindow surface (the activity's ANativeWindow)
-# that the Vulkan backend presents through VK_KHR_android_surface; android-app, lib/app's Android backend over
-# NativeActivity and the NDK's native_app_glue (pr/app_android.h: android_main hands the glue's activity over with
+# bar over the keyboard while nothing is edited; and a third (nexus-uikit-touch-3, 84f3f94d): the frame says whether a
+# hardware keyboard is attached (PrAppFrame::hardwareKeyboard), and while one is no shortcuts bar shows even while
+# text is edited; and a fourth (nexus-uikit-touch-4, bcbb0269): that fact turns false once the system raises its
+# on-screen keyboard anyway (the Simulator's Mac keyboard), until a keyboard is attached again. Tested on the iOS
+# 27.2 simulator beside Safari. And the Android client's six (the fork's nexus-android-kb, c99549fe: d428e1a3 merged
+# with each, then with bcbb0269), with the Android frame's hardwareKeyboard on top, the keyboard the activity
+# reported: android-surface, a PrSurfaceKind_AndroidWindow surface (the activity's ANativeWindow) that the Vulkan
+# backend presents through VK_KHR_android_surface; android-app, lib/app's Android backend over NativeActivity and
+# the NDK's native_app_glue (pr/app_android.h: android_main hands the glue's activity over with
 # prAppAndroidSetActivity, then prAppCreate's default backend is Android's; the program's Java side gives the insets
 # and the hardware keyboard), its lifecycle a TLA+ module of its own; android-font, lib/font's Android backend
 # (PrFontSystemBackend_Android, the default there), the system's fonts as /system/etc/fonts.xml lists them;
 # vulkan-vertex-stores-optional, vertexPipelineStoresAndAtomics asked for only where the device has it (the
 # Mali-G1-Ultra has not, and Prax fell back to drawing nothing); studio-surface-change, a window's swap chain follows
 # its surface (Android gives a new window on every resume); and android-audio, lib/audio's AAudio backend, Android's
-# output. Prax is not patched here: the pin is a commit.
-set(NEXUS_PRAX_PIN fork CACHE STRING "The Prax pin: fork (the default, fd5c91c6) or main (the fork's main)")
+# output. And one for macOS on top (the fork's nexus-pin-modifier-repeat, 77764d7c: c99549fe with pdoane/prax#137
+# cherry-picked): a modifier's flagsChanged no longer asks AppKit whether it repeats, which raised
+# NSInternalInconsistencyException, so a modifier's key-down reaches the program. Prax is not patched here: the pin
+# is a commit.
+set(NEXUS_PRAX_PIN fork CACHE STRING "The Prax pin: fork (the default, 77764d7c) or main (the fork's main)")
 set_property(CACHE NEXUS_PRAX_PIN PROPERTY STRINGS fork main)
 
-set(nexus_prax_url_fork https://codeload.github.com/robotgamedevelopers/prax/tar.gz/fd5c91c6d677d03f9888ea942d96af699e067f9e)
-set(nexus_prax_sha256_fork 01d14feacb2b18127b1347c86bd0f8e40783071fdf0ce8a92e29d5914133647f)
+set(nexus_prax_url_fork https://codeload.github.com/robotgamedevelopers/prax/tar.gz/77764d7c5a0518fb8be3ba05082c0a6d7497cb56)
+set(nexus_prax_sha256_fork ddf02cddf6bec9cb64556058084572d863060b9581d9ad3599a06d4e0ed0bfce)
 # The main pin: a commit of the fork's main, cc3f70a3. Each Prax change the port needs is merged into the fork's main
 # (FORK.md) and bumped here, as a pull request of its own, to that newer commit.
 set(nexus_prax_url_main https://codeload.github.com/robotgamedevelopers/prax/tar.gz/da2c9c6d9657f318bb518b155cf22482a90382c7)

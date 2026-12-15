@@ -32,20 +32,20 @@ constexpr PrAppInsets kIPadSafe{24, 0, 20, 0};
 void theContentEndsAtTheKeyboardsTop() {
     // A docked keyboard whose top is at 640: the content runs from 24 to 640, and its foot is the keyboard's top.
     const PrRect keyboard{0, 640, 1376, 1032};
-    const float room = roomAboveKeyboard(kIPad, kIPadSafe, keyboard);
+    const float room = roomAboveKeyboard(kIPad, kIPadSafe, keyboard, false);
     CHECK(room == 640 - 24);
     CHECK(kIPadSafe.top + room == keyboard.top);
     // An iPhone's: 402 by 874, 62 at the top and 34 at the foot, a keyboard from 538.
-    CHECK(roomAboveKeyboard({402, 874}, {62, 0, 34, 0}, {0, 538, 402, 874}) == 538 - 62);
+    CHECK(roomAboveKeyboard({402, 874}, {62, 0, 34, 0}, {0, 538, 402, 874}, false) == 538 - 62);
 }
 
 void noKeyboardOrNoneOverTheContentLeavesItWhole() {
-    CHECK(roomAboveKeyboard(kIPad, kIPadSafe, PrRect{}) == 0);
+    CHECK(roomAboveKeyboard(kIPad, kIPadSafe, PrRect{}, false) == 0);
     // A hardware keyboard's bar under the safe area's foot covers none of the content.
-    CHECK(roomAboveKeyboard(kIPad, kIPadSafe, {0, 1012, 1376, 1032}) == 0);
-    CHECK(roomAboveKeyboard(kIPad, kIPadSafe, {0, 1020, 1376, 1032}) == 0);
+    CHECK(roomAboveKeyboard(kIPad, kIPadSafe, {0, 1012, 1376, 1032}, false) == 0);
+    CHECK(roomAboveKeyboard(kIPad, kIPadSafe, {0, 1020, 1376, 1032}, false) == 0);
     // A keyboard over the whole content leaves no room, never less.
-    CHECK(roomAboveKeyboard(kIPad, kIPadSafe, {0, 10, 1376, 1032}) == 0);
+    CHECK(roomAboveKeyboard(kIPad, kIPadSafe, {0, 10, 1376, 1032}, false) == 0);
 }
 
 void theContentBoxIsTheSafeAreaOrTheRoomAboveTheKeyboard() {

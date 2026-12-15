@@ -41,8 +41,8 @@ key that prints (`src/link/client.h`).
   `no_backup`, the app's no-backup files directory, with backups off (`allowBackup="false"`): a file of nexus's, as
   AGENTS.md has every key, and never in a backup. Its public line goes into the server's
   `~/.ssh/authorized_keys` behind `tools/nexus-ios-gate`, exactly as an iPhone's does.
-- **The server's host key** is trusted on first use and kept in `known_hosts` in the client home; a different key later
-  is refused.
+- **The server's host key** is trusted on first use and kept in `known_hosts` in `no_backup`, beside the device's key
+  (`src/main_android.cpp` gives the in-app ssh that directory); a different key later is refused.
 
 `android_ssh_unit` runs iOS's own cases of the in-app ssh (`tests/ios/ssh_unit.cpp`) through qemu.
 `android_ssh_functional` runs it end to end through qemu against iOS's fixture (`tests/ios/sshd_fixture.sh`): an sshd
@@ -76,6 +76,29 @@ rule follows from it in shared code, as on iPad and iPhone (AGENTS.md, "Phones a
 iPad's form, with no header clock (the system's status bar shows the time, `DeviceFacts::systemShowsClock`) and its
 content 20 points from each side on one edge (`ui_style.tablet_edge`).
 
+**The keyboard.** The activity holds one view for the input method, `ImeView`, whose input connection
+(`EditorInfo`: multi-line text with autocorrect and capitals, `IME_FLAG_NO_EXTRACT_UI | IME_FLAG_NO_FULLSCREEN`, so the
+prompt stays on screen beside the keyboard) hands each edit to `src/android_ime.h`: committed text types, a composition
+(an autocorrect's word in progress, a swipe) is Prax's composition events, and Return, Backspace and Delete are the
+keys they are, through Prax's key table, so the soft keyboard queues and deletes with the shared rules, as a hardware
+keyboard does. The soft keyboard comes up only when the person taps the prompt, with no hardware keyboard attached:
+never for the prompt's focus alone, at launch, on resume or on a tab switch, though the prompt keeps the focus so that
+a hardware keyboard types into it at once (`src/soft_keyboard.h`: `softKeyboardMove` decides, and `PromptTap` finds the
+tap in the window's events). It goes down when the prompt stops editing (Prax's hook, `prAppAndroidSetTextInputFn`)
+or a hardware keyboard is attached. The activity reads the
+hardware keyboard from its `Configuration` (`KEYBOARD_QWERTY` and not hidden) at the start and at every change, and
+hands it to the window (`prAppAndroidSetHardwareKeyboard`): `DeviceFacts::hardwareKeyboard` takes it each frame, so the
+keyboard's room is not kept for one. A hardware key's character is read from the key event (`getUnicodeChar`, the layout's and Shift's)
+before the input method sees it, since Prax's Android backend reports keys by position only; a key held with Control,
+Alt (Command, `style.h`) or Meta types nothing.
+
+**Links.** Prax's Android backend opens no URL, and the NDK cannot start an activity, so the window's link opener (`src/url_opener.h` `handedBrowser`) hands each link to `NexusActivity.openUrl` over JNI, on the opener's own thread (attached to Java for its life, detached as it ends): an `ACTION_VIEW` intent, `CATEGORY_BROWSABLE`, as a new task, so the device's browser opens a sign-in page, a chat's link or a board's. A link the system cannot take (no browser, or no activity open) is said in the log by its length alone.
+
+**A finger's drag.** On the tablet a finger's drag over the transcript scrolls it and does not select, as on iPad
+(`View::touchPans`): `src/touch_pan.h` turns a touch that moves past the slop into a cancelled pointer and a pan of
+`Scroll` events, and a lift at speed into a coast with UIScrollView's decay (`src/finger_scroll.h`), the events Prax's
+UIKit backend makes on iOS. A tap, a mouse, a pen and a second finger pass as they came; a finger on a coast stops it.
+
 ```sh
 cmake --build build-android --target nexus_android
 # once, a debug key that never leaves its directory (Android's debug convention: alias androiddebugkey, password android)
@@ -106,10 +129,14 @@ adb shell am start -S -n com.robotgamedevelopers.nexus/.NexusActivity --es serve
 adb exec-out screencap -p > shot.png
 ```
 
-With no server named and none kept, the window asks for one (`src/server_choice.h`) and keeps it.
+With no server named and none kept, the window asks for one (`src/server_choice.h`) and keeps it; a server named with
+`--es server` is kept when none is, as on iOS, so the next launch from the launcher does not ask.
 
 **Where it keeps its files.** The client home is `files/.nexus/client` (HOME is the app's files directory, set before
-anything reads it); the device's key and `known_hosts` are in `no_backup`; the key's public line is copied to
+anything reads it), and it keeps there what every window keeps (`src/client_home_keep.h`): the AIs' order, the tab
+layout, the selected tab, the text scale, hide mode, and for its server the kept drafts and every AI tab's held message
+and draft, read as the link starts and written as they change and whenever the app leaves the foreground. The
+device's key and `known_hosts` are in `no_backup`; the key's public line is copied to
 `/storage/emulated/0/Android/data/com.robotgamedevelopers.nexus/files/nexus-ssh-key.pub`, which `adb pull` reads.
 
 **The log.** stdout and stderr go to the system log under the tag `nexus`, and Prax's own under `prax`:
@@ -124,11 +151,14 @@ rate and ratio), its first frame (size and safe area), and whenever it cannot dr
   native window): the fork's `studio-surface-change`, in the pin.
 - The safe area was empty under the edge-to-edge layout, so the tab strip drew under the status bar and the prompt
   under the taskbar: the activity's insets (above).
+- The header drew its own clock beside the status bar's: none on Android (`DeviceFacts::systemShowsClock`).
+- The tablet took the phone's form: the form factor (above).
+- The soft keyboard never came up, and a finger's drag selected text: the keyboard and the finger's drag (above).
 
 ## Sounds
 
 The window plays the same cues as the desktop's and the iOS app's (`sounds` in `docs/policy.md`: send, hold, nudge,
-copy, tab, dialog, confirm, cancel, discard, step, ready), through the same voice (`src/ui_sounds.h`). Its output is an
+copy, tab, session_close, session_new, dialog, confirm, cancel, discard, step, ready), through the same voice (`src/ui_sounds.h`). Its output is an
 AAudio stream of nexus's own (`src/ui_audio_aaudio.h`, `src/ui_audio_android.cpp`), playback only: float frames, shared
 with other apps and never exclusive, low latency, opened when a cue comes and kept open while cues follow. The stream
 is the system's own sounds (usage `ASSISTANCE_SONIFICATION`, content `SONIFICATION`, as a key's click), so the system's
@@ -148,7 +178,11 @@ unit tests run as the desktop runs them, with `android_unit_build_parts` (the bu
 arm64's) and its reversed witness, and `android_launch_unit` (the launch's extras, arguments and directories). `android_form_unit` runs
 the tablet's form and insets: the form factor from the window's smaller side, and the activity's pixels through Prax's
 own arithmetic (its Android backend's `androidFrameInsets`, compiled from the pinned source) to the box nexus lays out
-in, with the input method over the taskbar and a cutout on one side. The app
+in, with the input method over the taskbar, a cutout on one side and a hardware keyboard's room. `android_keys_unit` runs
+the input method's edits (`src/android_ime.h`) and the key codes they press through Prax's own Android key table
+(`android_input.cpp`, compiled from the pinned source) to nexus's queue and editing keys. `android_soft_keyboard_unit` runs when the soft keyboard comes up: only for a tap on the prompt.
+`android_touch_pan_unit` runs
+a finger's taps, drags, flicks, coasts caught and cancels through `src/touch_pan.h`. The app
 itself is a shared library over Android's own loader, which qemu's user mode has not: it is built there and run on a
 device. ci.yml's `android` job runs the `tier_pr` tests on every pull request, inside its
 2 minutes, from a build directory and an NDK that `cache-warm.yml` keeps warm on each Linux runner. The tests too slow through qemu for a pull request (`tests/tiers.txt`) run in nightly.yml's `android-nightly`, with every other test of the build.

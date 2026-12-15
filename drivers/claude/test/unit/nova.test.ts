@@ -7,6 +7,7 @@ import { test } from 'node:test';
 import { type spawn } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 
+import { servedLever, servedWait } from '../../src/served.js';
 import { callNova, kNovaKeep, kNovaLinesQueued, novaArgv, runNovaOn, type NovaName, type NovaRun } from '../../src/nova.js';
 import { line, started } from './host.js';
 
@@ -84,6 +85,19 @@ void test('nexus_fleet tells the helper the admin mark and the AI\'s grants from
     assert.deepEqual(novaArgv({helper: kHelper}, 'nexus_fleet'), [kHelper, 'mcp-call', 'fleet']);
 });
 
+// t-fa-sandbox-probe (Aurora): nexus_sandbox's helper is given the AI's work directory after the sandbox, so a run that
+// names no directory runs there, read only (tools/nova main.go), never in the server's directory, which it refused.
+void test('nexus_sandbox tells the helper the AI\'s work directory from the driver\'s --cwd', async () => {
+    const {host, driver} = await started();
+    driver.feed(line({kind: 'server', features: [], nova: kHelper, sandbox: kWall}));
+    const context = host.harness.start.nova?.() ?? {helper: ''};
+    assert.deepEqual(context, {helper: kHelper, sandbox: kWall, workDir: '/work'});
+    assert.deepEqual(novaArgv(context, 'nexus_sandbox'), [kHelper, 'mcp-call', 'sandbox', kWall, '/work']);
+    assert.deepEqual(novaArgv(context, 'nexus_fleet'), [kHelper, 'mcp-call', 'fleet']);
+    // With no packaged sandbox there is no sandbox context at all, the work directory included.
+    assert.deepEqual(novaArgv({helper: kHelper, workDir: '/work'}, 'nexus_sandbox'), [kHelper, 'mcp-call', 'sandbox']);
+});
+
 /** A child process in memory: what runNovaOn reads from it is what the test emits on its streams. */
 function fakeChild() {
     const child = Object.assign(new EventEmitter(), {
@@ -100,7 +114,7 @@ void test('a flood of output lines holds a bounded number waiting to stream; the
     let release: () => void = () => undefined;
     const held = new Promise<void>(resolve => { release = resolve; });
     const streamed: string[] = [];
-    const run = runNovaOn(start)(['/bin/nexus-nova'], '{}', async (text) => { streamed.push(text); await held; });
+    const run = runNovaOn(start)(['/bin/nexus-nova'], '{}', async (text) => { streamed.push(text); await held; }, 1000);
     const lines = 50000;
     for (let i = 0; i < lines; i += 1000) {
         child.stdout.emit('data', Buffer.from(Array.from({length: 1000}, (_, j) => `line ${i + j}`).join('\n') + '\n'));
@@ -118,10 +132,60 @@ void test('a flood of output lines holds a bounded number waiting to stream; the
 void test('output with no line end streams in pieces, never held whole', async () => {
     const {child, start} = fakeChild();
     const streamed: string[] = [];
-    const run = runNovaOn(start)(['/bin/nexus-nova'], '{}', (text) => { streamed.push(text); return Promise.resolve(); });
+    const run = runNovaOn(start)(['/bin/nexus-nova'], '{}', (text) => { streamed.push(text); return Promise.resolve(); }, 1000);
     for (let i = 0; i < 64; i++) child.stderr.emit('data', Buffer.from('x'.repeat(16384)));
     child.emit('close', 0, null);
     await run;
     assert.ok(streamed.length >= 2 && streamed.every(s => s.length <= kNovaKeep), `${streamed.length} pieces`);
     assert.equal(streamed.join('').length, 64 * 16384);
+});
+
+// The AI's own timeoutSeconds (roadmap t-fh-own-timeout): the driver's, never the helper's.
+void test('timeoutSeconds is the driver\'s: the default or the AI\'s own reaches the runner and never the helper', async () => {
+    for (const name of ['nexus_fleet', 'nexus_sandbox', 'nexus_go_cache_clean'] as const) {
+        const policy = servedLever('nexus_fleet');
+        assert.deepEqual(servedLever(name), policy);
+        assert.equal(servedWait(name, {}), policy.default + policy.margin);
+        assert.equal(servedWait(name, {timeoutSeconds: policy.default + 1}), policy.default + policy.margin + 1);
+        const seen: number[] = [];
+        const bodies: unknown[] = [];
+        const run: NovaRun = (_argv, body, _line, timeoutMs) => { seen.push(timeoutMs); bodies.push(JSON.parse(body)); return Promise.resolve({code: 0, text: 'ok\n'}); };
+        const year = 365 * 24 * 3600;
+        const args = {action: 'x', timeoutSeconds: year};
+        await callNova({helper: kHelper, sandbox: kWall}, name, args, undefined, run, () => undefined);
+        await callNova({helper: kHelper, sandbox: kWall}, name, {action: 'x'}, undefined, run, () => undefined);
+        assert.deepEqual(seen, [year * 1000, servedLever(name).default * 1000], name);
+        assert.deepEqual(bodies, [{action: 'x'}, {action: 'x'}], name);
+        assert.equal(args.timeoutSeconds, year, 'the caller\'s arguments are not changed');
+    }
+});
+
+void test('a timeoutSeconds that is no whole number from 1 up is refused before the helper runs; no ceiling', async () => {
+    for (const bad of [0, -1, 1.5, '60', true]) {
+        const {result, calls} = await call('nexus_fleet', {action: 'x', timeoutSeconds: bad});
+        assert.equal(result.isError, true, String(bad));
+        assert.equal(calls.length, 0, String(bad));
+        assert.match(result.content[0]?.text ?? '', /whole number of seconds, 1 or more \(any length you want; there is no upper limit\)/);
+    }
+});
+
+void test('a call that ran out is ended and says so, with the limit it had and how to ask for more', async () => {
+    const {child, start} = fakeChild();
+    const killed: number[] = [];
+    let fire: () => void = () => undefined;
+    const timers = {set: (f: () => void) => { fire = f; return undefined; }, kill: (group: number) => { killed.push(group); }};
+    const running = runNovaOn(start, timers)(['/bin/nexus-nova'], '{}', () => Promise.resolve(), 120000);
+    child.stdout.emit('data', Buffer.from('PLAY [join]\n'));
+    fire();
+    child.emit('close', null, 'SIGKILL');
+    const ended = await running;
+    assert.deepEqual(killed, [-1]);
+    assert.equal(ended.code, 'timeout');
+    const run: NovaRun = () => Promise.resolve(ended);
+    const result = await callNova({helper: kHelper}, 'nexus_fleet', {action: 'up', timeoutSeconds: 120}, undefined, run, () => undefined);
+    const text = result.content[0]?.text ?? '';
+    assert.equal(result.isError, true);
+    assert.match(text, /^Exit timeout\nTimed out after 120 s \(the limit\), killed: nexus-nova fleet was ended when its timeoutSeconds ran out\./);
+    assert.match(text, /no upper limit/);
+    assert.ok(text.endsWith('PLAY [join]\n'));
 });

@@ -86,6 +86,15 @@ bool VoiceTurn::press(Ms now, bool micAllowed) {
     }
 }
 
+bool VoiceTurn::recordFailed(const std::string& why) {
+    if (phase_ != Phase::Listening)
+        return false;
+    notice(why.empty() ? std::string("The microphone would not start.") : why);
+    phase_ = rest();
+    settle();
+    return true;
+}
+
 bool VoiceTurn::release(Ms now) {
     if (phase_ != Phase::Listening)
         return false;
@@ -271,6 +280,17 @@ bool VoiceTurn::tick(Ms now) {
 
 void VoiceTurn::setAis(std::vector<std::string> ais) {
     ais_ = std::move(ais);
+}
+
+void VoiceTurn::restoreOutbox(const std::vector<Prompt>& outbox) {
+    unapplied_.clear();
+    for (const Prompt& p : outbox) {
+        unapplied_.push_back(p.num);
+        if (!p.aiName.empty())
+            current_ = p.aiName;
+    }
+    if (phase_ == Phase::Idle && !unapplied_.empty())
+        phase_ = rest();
 }
 
 } // namespace nexus::watch

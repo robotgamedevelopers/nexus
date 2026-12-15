@@ -56,7 +56,7 @@ func reserve(dir string, owner int) (*dirLock, error) {
 // lockOS takes the OS lock on dir's lock file, which ensureDir has made exist. It refuses if another process holds it.
 func (l *dirLock) lockOS(dir string) error {
 	path := filepath.Join(dir, lockName)
-	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600)
+	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|noFollowFlag, 0o600)
 	if err != nil {
 		return fmt.Errorf("cannot open the lock file %s: %v; the state directory must be writable by this user",
 			path, err)

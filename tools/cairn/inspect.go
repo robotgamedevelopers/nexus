@@ -7,6 +7,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -34,18 +35,27 @@ func (w *inspectionOutput) WriteString(s string) (int, error) {
 
 // Inspection reads a session's own corpus or a fresh private tree populated
 // entirely from this call. Caller-supplied options never select host paths.
-func inspectNotes(store string, req noteRequest, limit int, out io.Writer) error {
+func inspectNotes(store string, own bool, req noteRequest, limit int, out io.Writer) error {
 	root := store
 	if len(req.Files) > 256 {
 		return errors.New("at most 256 Markdown documents per call")
 	}
-	// version and self-talk read no corpus. The others build the supplied documents beside the session store, in the
-	// server's own state, never in the shared temporary directory.
+	// version and self-talk read no corpus. For an AI's own cairns (which sits inside AI-writable home), build
+	// supplied documents under os.TempDir(); for nexus's private per-session store, build beside it.
 	if len(req.Files) > 0 && req.Action != "version" && req.Action != "self-talk" {
 		if !filepath.IsAbs(store) {
 			return errors.New("missing session store")
 		}
-		tmp, err := os.MkdirTemp(filepath.Dir(store), "."+filepath.Base(store)+"-docs-")
+		tmpParent := os.TempDir()
+		prefix := ".cairn-docs-"
+		if !own {
+			tmpParent = filepath.Dir(store)
+			if info, err := os.Lstat(tmpParent); err != nil || info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+				return errors.New("cannot prepare documents")
+			}
+			prefix = "." + filepath.Base(store) + "-docs-"
+		}
+		tmp, err := os.MkdirTemp(tmpParent, prefix)
 		if err != nil {
 			return errors.New("cannot prepare documents")
 		}
@@ -99,7 +109,12 @@ func inspectNotes(store string, req noteRequest, limit int, out io.Writer) error
 		}
 	}
 	var result inspectionOutput
-	code := run(args, strings.NewReader(req.Text), &result, &result)
+	var code int
+	if req.Action == "version" || req.Action == "self-talk" {
+		code = run(args, strings.NewReader(req.Text), &result, &result)
+	} else {
+		code = runMemoryWith(args[1:], strings.NewReader(req.Text), &result, &result, true)
+	}
 	if result.overflow {
 		return errors.New("inspection exceeds 1 MiB; use fewer documents or a smaller limit")
 	}
@@ -111,26 +126,26 @@ func inspectNotes(store string, req noteRequest, limit int, out io.Writer) error
 	return err
 }
 
-// writeCorpus writes each supplied document as a new regular file under root, making its directories one at a time:
-// a name that meets a link, or anything but a directory this tree holds, is refused, never written through.
+// writeCorpus writes each supplied document as a new regular file through an *os.Root
+// descriptor pinned to root, checking every component with Lstat and O_NOFOLLOW.
 func writeCorpus(root string, files map[string]string) error {
+	rs, err := openRootStore(root, false, false)
+	if err != nil {
+		return errors.New("invalid document tree")
+	}
+	defer rs.close()
 	for name, text := range files {
 		if !fs.ValidPath(name) || strings.Contains(name, "\\") || !strings.HasSuffix(name, ".md") || len(name) > 512 {
 			return errors.New("supply relative Markdown filenames")
 		}
-		parts := strings.Split(name, "/")
-		dir := root
-		for _, part := range parts[:len(parts)-1] {
-			dir = filepath.Join(dir, part)
-			if err := os.Mkdir(dir, 0700); err != nil && !errors.Is(err, fs.ErrExist) {
-				return errors.New("invalid document tree")
-			}
-			if info, err := os.Lstat(dir); err != nil || !info.IsDir() {
+		dir := path.Dir(name)
+		if dir != "." {
+			if err := rs.mkdirAll(dir); err != nil {
 				return errors.New("invalid document tree")
 			}
 		}
-		// O_EXCL with O_CREATE refuses a name that is already there, a link included.
-		f, err := os.OpenFile(filepath.Join(dir, parts[len(parts)-1]), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+		// openFile checks all prefixes with Lstat and passes O_NOFOLLOW; O_EXCL refuses any existing name.
+		f, err := rs.openFile(name, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 		if err != nil {
 			return errors.New("duplicate or invalid document name")
 		}

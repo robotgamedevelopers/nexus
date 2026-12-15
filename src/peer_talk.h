@@ -1,9 +1,10 @@
-// Peer talk as the window hides it (docs/peer-talk.md): in hide mode the entries the server marked peer talk
-// (sync::SessionEntry::peer: another AI's message that opened a turn, and the AI's text and tool lines in that turn
-// before the person wrote into it) show nothing at all: no line, no count, no space (Glenn, 2026-12-02: "i don't need
-// or want to see 3 messages with stella"). What the person must see still shows: the AI's text that ends its turn
-// with a question (sync::asksQuestion), since the text of a turn another AI opened is read by no one but the person (a
-// reply to an AI goes by nexus_bus_send).
+// Peer talk when folded in hide mode (`transcript_style.hide_mode.peer_talk` `"fold"`, docs/peer-talk.md; stock is
+// `"show"`, which draws peer talk by `hide_mode.kinds` so the AI's prose always shows): under `"fold"`, entries the
+// server marked peer talk (`sync::SessionEntry::peer`: another AI's message that opened a turn, and the AI's text and
+// tool lines in that turn before the person wrote into it) show nothing at all: no line, no count, no space (Glenn,
+// 2026-12-02: "i don't need or want to see 3 messages with stella"). What the person must see still shows: the AI's
+// text that ends its turn with a question (sync::asksQuestion), since the text of a turn another AI opened is read by
+// no one but the person (a reply to an AI goes by nexus_bus_send).
 //
 // Pure: no Prax, no clock. The view (src/view.cpp itemsOf) lays out what this says; tests/window/test_input.cpp
 // drives it.

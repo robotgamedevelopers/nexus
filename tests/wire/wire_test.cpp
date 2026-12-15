@@ -101,6 +101,7 @@ Bytes helloBytes() {
     HelloBuilder b;
     b.GetRoot()->proto = 3;
     b.GetRoot()->min_peer = 2;
+    setText(b.main, b.GetRoot()->version, "1.0.27");
     return saved(b, [](const HelloBuilder& x) { return HelloMeasure(x); },
         [](const HelloBuilder& x, std::uint8_t* out, int64_t n) { return HelloSave(x, out, n); });
 }
@@ -276,6 +277,7 @@ void roundtripHello() {
     if (h != nullptr) {
         CHECK(h->proto == 3);
         CHECK(h->min_peer == 2);
+        CHECK(textOf(h->version) == "1.0.27");
     }
 }
 
@@ -344,7 +346,7 @@ void roundtripActions() {
     }
     CHECK(d->start == 9);
     constexpr int kinds = static_cast<int>(ActionKind::Max);
-    static_assert(kinds == 30);     // through SignOut (20), ResolveLimit (21), SignInCancel (22), SignInCode (23), Close (24), View (25), TakeQueue (26) and the terminals' four (27 to 30)
+    static_assert(kinds == 31);     // through SignOut (20), ResolveLimit (21), SignInCancel (22), SignInCode (23), Close (24), View (25), TakeQueue (26), the terminals' four (27 to 30) and Load (31)
     CHECK(d->actions.size() == kinds);
     for (int32_t i = 0; i < d->actions.size(); ++i) {
         const int k = i + 1;

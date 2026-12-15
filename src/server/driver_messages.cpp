@@ -20,13 +20,22 @@ struct Rule {
 const std::vector<Rule>& rules() {
     static const std::vector<Rule> kRules = {
     {"session_fresh", {"session-fresh"}, {}},
+    // A toolbox refusal leaves the AI unable to start. Show the cause even if it quotes
+    // a more general error such as an RPC failure or a permission problem.
+    {"toolbox_failed", {"harness"}, {"could not load the nexus toolbox", "refused the nexus tool ",
+                                     "building toolbox:", "advertises an invalid parameter schema"}},
     {"home_unreadable", {}, {"home folder (", "home folder "}},
     {"launcher_setup", {}, {"nexus driver policy:"}},
     // A login that could not be checked because the provider could not be reached (the drivers' reach.py and
     // reach.ts): before sign_in_needed, and never told as one.
+    {"provider_access_denied", {"harness"}, {"application network permission was revoked"}},
     {"provider_unreachable", {"unreachable"}, {}},
     {"provider_unreachable", {}, {"can't reach "}},
     {"sign_in_needed", {"no-credential"}, {}},
+    // The provider wants the account verified in a browser (Antigravity's VALIDATION_REQUIRED, 2026-12-09): the tab
+    // shows the link as the turn's text; the log and the red cursor say why.
+    {"account_verification", {"account-verification"}, {}},
+    {"account_verification", {}, {"account verification required", "to be verified before it answers"}},
     {"usage_limit", {"usage-limit", "model-limit"}, {}},
     {"usage_limit", {}, {"exhausted its included usage"}},
     {"rate_limited", {"rate-limit"}, {}},
@@ -110,7 +119,7 @@ std::string_view driverMessageId(std::string_view code, std::string_view cause) 
 MessageShown driverMessageShown(std::string_view id) {
     if (id == "server_stopping" || id == "session_fresh") return MessageShown::Quiet;
     for (const std::string_view shown : {"conversation_not_resumed", "model_unavailable", "effort_unavailable",
-                                         "setting_refused", "image_not_seen", "extra_usage"}) {
+                                         "setting_refused", "image_not_seen", "extra_usage", "toolbox_failed"}) {
         if (id == shown) return MessageShown::Shown;
     }
     return MessageShown::Broken;

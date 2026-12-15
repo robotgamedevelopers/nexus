@@ -41,7 +41,7 @@ the person keeps files.
 - Can: work, commit, build and test in its own folder, talk to the other AIs, and use the nexus tools it is granted.
 - Cannot: change nexus, reach the person's keys, or (kept to its folder) touch anything outside it. Machine changes,
   such as installing software, need the person or an admin AI.
-- Risk: lower. A mistake stays inside its folder. Today a sandboxed AI still runs as the person's Unix login,
+- Risk: lower. A mistake stays inside its folder. In nexus 1 a sandboxed AI still runs as the person's Unix login,
   walled by its harness's sandbox and nexus's process wall ([secrets.md](secrets.md#the-token-wall)).
 
 **In nexus 2** the two kinds are the same choice, made harder to get around: an admin AI runs as the person's own
@@ -53,17 +53,20 @@ the wall, with its secrets held in the server's vault and every outside call mad
 normal: one admin and the rest sandboxed is the usual shape, and all sandboxed (the person administers by hand) or
 more than one admin also work.
 
-**Picking at setup.** Setup itself does not yet mark the installing AI admin: it writes it to ais.json with
-`"limit": false` (sandboxed, but not kept to one folder), and every AI added later is sandboxed and limited. So when
-the person keeps the default for you, make yourself admin once "Check it works" passes: add `"admin": true`
-to your own entry in `~/.nexus/server/nexus-config/ais.json`, then run `nexus-server config check` and
-`nexus-server config reload` (in `~/.nexus/server/current/bin/`). When they choose sandboxed, change nothing; for the
-tighter wall, set your `"limit"` to `true` instead.
+**Picking at setup.** Setup makes you admin by default: it writes the line `primary-admin` into the drivers file
+(`~/.nexus/server/drivers`), and your conversation, the primary one, starts with no sandbox. When the person chooses
+sandboxed for you, run setup with `--sandboxed`: the line is left out, and you are sandboxed and kept to your
+workspace (`"limit": true`'s wall). Every AI added later is sandboxed and limited, whichever you are. Setup writes the
+drivers file only when there is none, so running it again never changes the choice, and the choice never writes
+ais.json: the primary conversation is not one of its AIs. `nexus-server check-ais` says which you are, on its
+`primary conversation` line. An admin is never on an account billed at API rate: on one, you run sandboxed.
 
-**Changing it later.** Edit the AI's entry in ais.json and reload, or ask an admin AI to: `"admin": true` makes it
-admin; removing it (or `false`) makes it sandboxed again; `"limit"` says whether a sandboxed AI is kept to its folder.
-Taking admin away stops a turn running with no sandbox at once; giving it waits for the turn's end. An admin cannot
-be limited or use an account billed at API rate, and `config check` says so. Every field is in
+**Changing it later.** For an AI in ais.json, edit its entry and reload, or ask an admin AI to: `"admin": true` makes
+it admin; removing it (or `false`) makes it sandboxed again; `"limit"` says whether a sandboxed AI is kept to its
+folder. Taking admin away there stops a turn running with no sandbox at once; giving it waits for the turn's end. For
+the installing AI's primary conversation, add or remove the `primary-admin` line in the drivers file: it is taken when
+that conversation's driver next starts (a restart of the server starts it again). An admin cannot be limited or use an
+account billed at API rate, and `config check` says so. Every field is in
 [accounts.md](accounts.md#admin-the-one-ai-with-no-sandbox) ("admin" and "limit").
 
 ## macOS
@@ -155,6 +158,12 @@ or, with your name:
 build/nexus-server setup --name NAME
 ```
 
+and, when the person chose sandboxed for you, add `--sandboxed`:
+
+```sh
+build/nexus-server setup --name NAME --sandboxed
+```
+
 That one command, from the checkout, does the rest (`build/nexus-server setup help` lists the steps):
 
 - runs the build's unit tests (`ctest -L unit`) and refuses a build whose tests do not all pass, or that ran none;
@@ -162,13 +171,14 @@ That one command, from the checkout, does the rest (`build/nexus-server setup he
   driver runs your `claude`, which setup finds on your PATH, names in the drivers file (`--claude`) and in the
   server's config, and says the version of;
 - makes the drivers' Python environment in `~/.nexus/server/venv` (with uv);
-- configures you as the primary AI, using account `main` and workspace `~/NexusWorkspaces/<harness>` by default (for example, `~/NexusWorkspaces/codex`). Setup writes the drivers file. The server creates `accounts.json` and `ais.json` from it. Run `nexus-server check-ais` to see the primary conversation and any other configured AIs.
+- configures you as the primary AI, using account `main` and workspace `~/NexusWorkspaces/<harness>` by default (for example, `~/NexusWorkspaces/codex`), as admin unless you pass `--sandboxed` ([Admin or sandboxed](#admin-or-sandboxed-the-one-choice-for-each-ai)). Setup writes the drivers file. The server creates `accounts.json` and `ais.json` from it. Run `nexus-server check-ais` to see the primary conversation and any other configured AIs.
 - writes and loads the login items: the server's, and the window's, which starts nexus hidden now and at every login;
-- confirms the server answers `SERVING`, and prints the person's one step.
+- confirms the server answers `SERVING` and is not draining, and prints the person's one step.
 
 Options: `--harness codex` if you are Codex (likewise `antigravity`, `grok`, `muse`, with `--binary PATH` if its
 program is not on your PATH); `--workspace DIR` for the folder you should work in (not the home directory itself);
-`--account NAME` for another account name. `--dry-run` says what it would do and changes nothing.
+`--account NAME` for another account name; `--sandboxed` when the person chose sandboxed for you. `--dry-run` says
+what it would do and changes nothing.
 
 If it stops with exit 4, it names each missing program and the command that installs it (a `claude` older than 2.1.322
 counts as missing, with `claude update`); install those and run it again. For exit 3, read the reason setup prints. If it reports the wrong desktop session, run it from the person’s graphical login. If it reports an existing installation, follow the [update procedure](builds.md#install).
@@ -242,8 +252,9 @@ cmake --build build -j "$(nproc)"
 
 On a server, the same without `-DNEXUS_WINDOW=ON`.
 
-It worked when the last command exits 0 and `build/nexus` is there. On a server, `build/nexus` with no words says this
-build has no window and exits 2: that is right there.
+The first build takes 5 to 20 minutes, by the machine's cores (about 4 on 32 cores, about 15 on 12). It worked when the
+last command exits 0 and `build/nexus` is there. On a server, `build/nexus` with no words says this build has no window
+and exits 2: that is right there.
 
 ### 3. Set up
 
@@ -259,7 +270,9 @@ as the server's login item. On a desktop it also:
 - binds the hotkey. No Wayland program can take a key by itself, so the desktop's own shortcut runs
   `nexus --toggle`. On GNOME setup binds Alt-\` (Alt and the key left of 1) to it, and takes that key from GNOME's
   "switch windows of an application", which keeps Super-\`; it also takes Alt-Escape, nexus's stop key, from GNOME's
-  "switch windows directly" (Alt-Tab still switches). On KDE Plasma setup binds Alt-\` through KWin's own shortcut
+  "switch windows directly" (Alt-Tab still switches). For each key it takes it prints the line that gives it back,
+  `hotkey: to give Alt-Escape back to GNOME, run: gsettings set org.gnome.desktop.wm.keybindings cycle-windows ...`,
+  with the exact list GNOME had. On KDE Plasma setup binds Alt-\` through KWin's own shortcut
   service (kglobalaccel, on the session bus): it takes Alt-\` from KWin's "Walk Through Windows of Current
   Application" and Alt-~ from its reverse, which keep Meta-\` and Meta-~; it writes
   `~/.local/share/applications/nexus-toggle.desktop`, which runs `nexus --toggle`; and it gives Alt-\` to that, as
@@ -268,20 +281,24 @@ as the server's login item. On a desktop it also:
   prints the one line that undoes it, `hotkey: to undo this, run: ...` (it gives KWin back exactly the keys it had);
   pass that line on to the person. Run setup from a terminal in the Plasma session: where KWin does not answer, it
   binds nothing and prints the steps in System Settings instead. On any other desktop it prints the one line to bind,
-  by the desktop's name in `XDG_CURRENT_DESKTOP`; add it to the desktop's shortcuts. With `<nexus>` standing for
-  `~/.nexus/server/current/bin/nexus`: sway, `bindsym Mod1+grave exec <nexus> --toggle` in the sway config, then
-  `swaymsg reload`; Hyprland, `bind = ALT, grave, exec, <nexus> --toggle`; river and labwc get their own line too.
+  using the first supported name in `XDG_CURRENT_DESKTOP` (colon-separated, case-insensitive). If it is empty,
+  setup recognizes Hyprland by `HYPRLAND_INSTANCE_SIGNATURE` and sway by `SWAYSOCK`. With `<nexus>` standing for
+  `~/.nexus/server/current/bin/nexus`: sway, `bindsym Mod1+grave exec <nexus> --toggle` in `~/.config/sway/config`, then
+  `swaymsg reload` (with no such file, copy `/etc/sway/config` there first: sway reads yours in place of its own); Hyprland, `bind = ALT, grave, exec, <nexus> --toggle`; river and labwc get their own line too.
   Tested live on GNOME 46 and sway 1.9 (Ubuntu 24.04), at scales 1, 1.25 and 2, and on KDE Plasma 6.6 (Ubuntu 26.04).
-  Beside that line, on Hyprland the window itself asks the desktop's GlobalShortcuts portal for the key (not on GNOME
-  or KDE, whose key setup binds, nor on sway, river or labwc, which have no such portal); Hyprland binds what its
-  config says, and the window's stderr says whether the portal bound it. On sway, river, labwc, Hyprland and KDE the
+  Outside GNOME and KDE the window also asks for Alt-\` through the GlobalShortcuts portal. Check the window's
+  stderr to see if the portal bound the key. If it did, skip the manual binding to avoid toggling twice.
+  Otherwise add the printed line (on Hyprland, in `~/.config/hypr/hyprland.conf`). Test from another app:
+  one press should reveal the hidden overlay and the next should hide it. Repeat after a fresh login.
+  On sway, river, labwc, Hyprland and KDE the
   overlay is a wlr-layer-shell surface over the whole screen, bars and panels included; on GNOME it is a fullscreen
   window;
 - says when the desktop has no default web browser. The sign-in page opens in one on this machine (its page returns
   here), so install one (`sudo apt install firefox`) or set one (`xdg-settings set default-web-browser
   firefox.desktop`) before the person signs in.
 
-On a machine with no systemd user manager (`systemctl --user` fails), run `build/nexus-server setup --no-login-item`:
+On a machine with no systemd user manager (`systemctl --user` fails: a container, `su`, a machine booted without
+systemd), setup stops with exit 3 before anything is done and says so; run `build/nexus-server setup --no-login-item`:
 it starts the server from this session, and it does not come back after a restart. To keep the server running while
 nobody is logged in, the person (or you) runs `loginctl enable-linger` once; it may ask for their password. On a
 desktop, `--no-login-item` leaves out the window's login item and nothing else: setup still binds the hotkey and checks
@@ -293,9 +310,8 @@ after each restart.
 Ask the person, in these words or yours: "Use mac mode (Alt for editing, like a Mac)? [Y/n]". With mac mode, nexus's
 text fields edit as on a Mac by key position: Alt+C, Alt+V, Alt+Z copy, paste and undo, and the Windows key moves by
 word; without it they edit on Control, as a PC's do (`docs/ui-configuration.md`, "Mac mode"). Yes is the default and
-needs nothing: it is the shipped setting. Only on a no, run
-`~/.nexus/server/current/bin/nexus ui set ui_flags.mac_mode false --who <their name> --ai <your name>` in their
-session; the window takes it at its next frame. They can change it later by asking any AI.
+needs nothing: it is the shipped setting. Only on a no, call `nexus_ui` with action `set`, key `ui_flags.mac_mode`,
+value `false` and who, their name; the window takes it at its next frame. They can change it later by asking any AI.
 
 ### 4. The person signs in
 

@@ -20,6 +20,7 @@
 #include <fcntl.h>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <poll.h>
 #include <sstream>
 #include <string>
@@ -635,7 +636,14 @@ void caseLaunchAgent(const fs::path& work, const std::string& serverDir, const s
     }
 
     // `supervise --start` from a session that is not the agent's job: the agent starts the server, the command ends.
+    // `nexus-server stop` had left the marker and `stopped 1` in supervise/state, and a halt `halted 1`: --start clears
+    // all of them, or the agent's supervisor (run without --start) reads them, prints "stopped" and starts nothing.
     stopAnyServer(serverDir);
+    fs::create_directories(fs::path(serverDir) / "supervise");
+    fs::permissions(fs::path(serverDir) / "supervise", fs::perms(0700));
+    std::ofstream(fs::path(serverDir) / "supervise/state")
+        << "nexus-supervise 1\nbuild " << b2 << "\ncrashes 3\nhalted 1\nstopped 1\nend\n";
+    std::ofstream(fs::path(serverDir) / "supervise/stopped") << "1\n";
     {
         supervision::Options so;
         so.launch = seam;
@@ -645,6 +653,12 @@ void caseLaunchAgent(const fs::path& work, const std::string& serverDir, const s
     }
     CHECK(countLines(state / "calls") == 3);
     CHECK(waitServing(serverDir, b2));
+    CHECK(!fs::exists(fs::path(serverDir) / "supervise/stopped"));
+    {
+        std::ifstream in(fs::path(serverDir) / "supervise/state");
+        const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        CHECK(text.find("crashes 0\nhalted 0\nstopped 0\n") != std::string::npos);
+    }
 
     // The agent's own job (launchd gave it the label) forks the server as before: no kickstart.
     launch::Seam own = seam;

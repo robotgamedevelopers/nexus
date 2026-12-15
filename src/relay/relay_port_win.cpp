@@ -132,6 +132,20 @@ void RelayPort::requestHistory(sync::SessionId id, std::uint64_t epoch, std::uin
     changed_.notify_all();
 }
 
+void RelayPort::requestArchived(const std::string& ai, sync::SessionId before) {
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        life_.archived(ai, before);
+        changed_.notify_all();
+    }
+    if (options_.wake) options_.wake();     // a page answered at once (the window closing) is taken at the next frame
+}
+
+std::vector<ArchivedPage> RelayPort::takeArchived() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return life_.takeArchived();
+}
+
 std::uint64_t RelayPort::send(sync::Action action) {
     std::uint64_t number = 0;
     {
@@ -240,6 +254,10 @@ void RelayPort::run() {
                 // The relay's Hello read lets the actions that waited for it go: the writer asks again.
                 changed_.notify_all();
                 wake();
+            }
+            {
+                volatile char* p = buf;
+                for (std::size_t i = 0; i < sizeof buf; ++i) p[i] = 0;
             }
             // The relay has ended only once its process has: RelayLife hears of it after, never before.
             WaitForSingleObject(process.info.hProcess, INFINITE);

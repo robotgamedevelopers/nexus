@@ -9,9 +9,9 @@ import sys
 from contextlib import contextmanager
 from pathlib import Path
 
-from . import served
+from . import served, wall_dirs
 from .account_runtime import EnrollmentRefused, cache_env, nova_stand_ins
-from .git_grant import push_guard, with_push_guard
+from .git_grant import git_config_env, git_identity_env, push_guard, with_push_guard
 
 PERSONAL_PAID_PLANS = frozenset({"go", "plus", "pro", "prolite", "promax"})
 PROFILE = "nexus-chat"
@@ -21,10 +21,17 @@ SUPPORTS_LIMIT = sys.platform == "darwin" and Path("/usr/bin/sandbox-exec").is_f
 APPROVED_TOOLS = ("nexus_roadmap", "nexus_cairn", "nexus_secrets", "nexus_registry", "nexus_bus_status", "nexus_config",
                   "nexus_reserve", "nexus_tools", "nexus_bus_send", "nexus_github", "nexus_ssh", "nexus_sprint",
                   "nexus_fleet", "nexus_sandbox", "nexus_go_cache_clean", "nexus_ask_secret", "nexus_health",
-                  "nexus_own", "nexus_duty", "nexus_source", "nexus_rough_edge", "nexus_asked")
-# How long Codex waits for a nexus tool's answer: nexus_ask_secret's, past the server's 10-minute dialog deadline
-# (tools.json's timeoutSeconds for it), so the server's own timeout answers first. Codex's default is 60 s.
-TOOL_TIMEOUT_SECONDS = served.timeout("nexus_ask_secret")
+                  "nexus_own", "nexus_duty", "nexus_source", "nexus_rough_edge", "nexus_asked", "nexus_ui",
+                  "nexus_version", "nexus_discord", "nexus_bsky", "nexus_mail")
+# How long Codex waits for a nexus tool's answer: never less than the tool's own timeout, which the AI sets to any length
+# (no ceiling, Glenn 2026-12-05: "A tool timeout should be whatever length of time you want to set. There doesn't need
+# to be a limit."; roadmap t-fh-own-timeout). One value serves every tool, so it is served.FOREVER (about 68 years):
+# each tool's own deadline (tools.json, the helper's, or the AI's timeoutSeconds) always answers first. Codex's default
+# is 60 s.
+TOOL_TIMEOUT_SECONDS = served.FOREVER
+# A local connection and tools/list should finish well before the driver's 45-second RPC deadline.
+# Bound startup separately so a stalled server is reported without cutting off long tool calls.
+TOOL_STARTUP_SECONDS = 15
 # A conversation starts only inside the macOS sandbox, limited or not (chat_command); the admin runs with none.
 NEEDS_SANDBOX = True
 _AUTH = (
@@ -193,6 +200,10 @@ def permission_settings(home, cwd, *, keep_out=(), limited=False, write_dirs=(),
             path.is_relative_to(p) or p.is_relative_to(path) for p in resolved
         ):
             raise ValueError("Choose a writable directory separate from the protected directories.")
+        refused = wall_dirs.refusal(item, home=str(operator))
+        if refused:
+            # A link in it would make the profile grant the link's target, not the directory the launcher checked.
+            raise ValueError(f"Choose another writable directory: {item} {refused}.")
         access[str(path)] = "write"
     # ais.json's readable_dirs: read, never written (a writable directory named again stays writable).
     for item in read_dirs:
@@ -201,6 +212,10 @@ def permission_settings(home, cwd, *, keep_out=(), limited=False, write_dirs=(),
             path.is_relative_to(p) or p.is_relative_to(path) for p in resolved
         ):
             raise ValueError("Choose a readable directory separate from the protected directories.")
+        refused = wall_dirs.refusal(item, home=str(operator))
+        if refused:
+            # A link in it would make the profile grant the link's target, not the directory the launcher checked.
+            raise ValueError(f"Choose another readable directory: {item} {refused}.")
         access.setdefault(str(path), "read")
     if tmp_dir:
         tmp = Path(tmp_dir).resolve(strict=True)
@@ -218,14 +233,13 @@ def permission_settings(home, cwd, *, keep_out=(), limited=False, write_dirs=(),
     if user_tmp:
         shared_tmp += [user_tmp, user_tmp.parent] if user_tmp.name == "T" else [user_tmp]
     # The AI commits in its own checkout: Codex keeps a workspace root's .git read-only unless the profile names it, so
-    # it is named writable; its hooks and config, which git runs or reads for the person outside any sandbox, stay
-    # read-only, so nothing the AI writes there runs as the person.
+    # it is named writable; its hooks, config and commondir, and Claude/MCP settings in the workspace, stay read-only
+    # unconditionally so nothing the AI writes there runs outside the sandbox.
     git = workspace / ".git"
     if git.is_dir() and not git.is_symlink():
         access[str(git)] = "write"
-        for part in ("hooks", "config"):
-            if (git / part).exists():
-                access[str(git / part)] = "read"
+    for rel in (".git/hooks", ".git/config", ".git/commondir", ".mcp.json", ".claude"):
+        access[str(workspace / rel)] = "read"
     access.update({str(path): "none" for path in sorted(resolved)})
     if memory_dir:
         # The AI's own memory directory (memory.open_memory_dir, which refused it on a floor or a keep-out): written,
@@ -233,9 +247,9 @@ def permission_settings(home, cwd, *, keep_out=(), limited=False, write_dirs=(),
         # from the AI's shell). That one directory, never another AI's or the rest of ~/.nexus.
         access[str(Path(memory_dir).resolve(strict=True))] = "write"
     if git_grant:
-        access[str(git_grant.directory)] = "read"
+        access[str(Path(git_grant.directory).resolve())] = "read"
         if git_grant.helper:
-            access[str(git_grant.helper)] = "read"
+            access[str(Path(git_grant.helper).resolve())] = "read"
     # The push guard the launcher gave this driver (nexus_policy push_guard): Codex's git runs its hooks, so they and
     # what they run are read (docs/security.md, "The push guard").
     hooks = push_guard(os.environ if environ is None else environ)
@@ -264,7 +278,7 @@ def permission_settings(home, cwd, *, keep_out=(), limited=False, write_dirs=(),
     filesystem = ", ".join(
         f"{json.dumps(path, ensure_ascii=False)}={json.dumps(mode)}" for path, mode in access.items()
     )
-    unix_sockets = ", ".join(f'{json.dumps(str(path), ensure_ascii=False)}="allow"'
+    unix_sockets = ", ".join(f'{json.dumps(str(Path(path).resolve()), ensure_ascii=False)}="allow"'
                              for path in (git_grant.sockets if git_grant else ()))
     shell_env = {}
     if tmp_dir:
@@ -279,6 +293,8 @@ def permission_settings(home, cwd, *, keep_out=(), limited=False, write_dirs=(),
         shell_env.update(git_grant.env)
     if hooks:
         shell_env = with_push_guard(shell_env, hooks)
+    # The AI's own git identity (git_grant.git_identity_env), named for its shell as the git settings are.
+    shell_env.update(git_identity_env(os.environ if environ is None else environ))
     return workspace, [
         f'default_permissions="{PROFILE}"',
         f"permissions.{PROFILE}.filesystem={{{filesystem}}}",
@@ -306,9 +322,18 @@ def chat_command(binary, home, cwd, *, keep_out=(), limited=False, write_dirs=()
     its TMPDIR. git_grant: the driver's GitHub grant (git_grant.GitGrant) whose sockets the AI's git reaches."""
     if admin:
         settings = admin_settings() + (list(MEMORY_OFF) if memory_off else [])
+        # The push guard goes to the admin's git as to every AI's (docs/security.md, "The push guard"). Codex's shell drops
+        # an inherited variable whose name holds KEY by default (GIT_CONFIG_KEY_0), leaving a count with no pair, so the
+        # launcher's git settings are named again, whole, for its shell.
+        # The AI's own git identity is named the same way, beside them (git_grant.git_identity_env).
+        shell_env = {**(git_config_env(os.environ) if push_guard(os.environ) else {}), **git_identity_env(os.environ)}
+        if shell_env:
+            settings.append("shell_environment_policy.set={" + ", ".join(
+                f"{name}={json.dumps(value, ensure_ascii=False)}" for name, value in shell_env.items()) + "}")
         if project_socket:
             settings.extend(['mcp_servers.nexus.command="/usr/bin/nc"',
                              "mcp_servers.nexus.args=" + json.dumps(["-U", str(project_socket)]),
+                             f"mcp_servers.nexus.startup_timeout_sec={TOOL_STARTUP_SECONDS}",
                              f"mcp_servers.nexus.tool_timeout_sec={TOOL_TIMEOUT_SECONDS}"])
         return [binary, "app-server", "--stdio", *_AUTH, *(item for setting in settings for item in ("-c", setting))]
     if not SUPPORTS_LIMIT:
@@ -342,6 +367,7 @@ def chat_command(binary, home, cwd, *, keep_out=(), limited=False, write_dirs=()
     if project_socket:
         settings.extend(['mcp_servers.nexus.command="/usr/bin/nc"',
                          "mcp_servers.nexus.args=" + json.dumps(["-U", str(project_socket)]),
+                         f"mcp_servers.nexus.startup_timeout_sec={TOOL_STARTUP_SECONDS}",
                          f"mcp_servers.nexus.tool_timeout_sec={TOOL_TIMEOUT_SECONDS}",
                          *(f'mcp_servers.nexus.tools.{name}.approval_mode="approve"' for name in APPROVED_TOOLS)])
     elif bus_sender:
@@ -352,6 +378,7 @@ def chat_command(binary, home, cwd, *, keep_out=(), limited=False, write_dirs=()
         settings.extend([
             "mcp_servers.nexus.command=" + json.dumps(sys.executable),
             "mcp_servers.nexus.args=" + json.dumps(args),
+            f"mcp_servers.nexus.startup_timeout_sec={TOOL_STARTUP_SECONDS}",
             "mcp_servers.nexus.env.HOME=" + json.dumps(str(operator)),
             'mcp_servers.nexus.tools.nexus_bus_send.approval_mode="approve"',
         ])

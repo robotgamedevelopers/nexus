@@ -672,6 +672,10 @@ void panicsUnit() {
     CHECK(std::string(nts_state_name(NTS_STATE_READY)) == "unknown");
     nts_test_inject_panic("nts_reason_name");
     CHECK(std::string(nts_reason_name(NTS_REASON_NONE)) == "unknown");
+    // SEC-15: out-of-range size_t on recover/write must clamp safely and never double-panic across cgo.
+    nts_test_inject_panic("nts_login_url");
+    CHECK(nts_login_url(1, text, static_cast<size_t>(-1), err, static_cast<size_t>(-1)) == -1 &&
+          has(err, kPanicReason));
     nts_test_inject_panic(nullptr);
     CHECK(std::string(nts_state_name(NTS_STATE_READY)) == "ready");
 }
@@ -819,6 +823,14 @@ void refusals() {
     CHECK(nts_prepare(nullptr, err, sizeof err) == -1 && has(err, "no state directory"));
     CHECK(nts_prepare("", err, sizeof err) == -1 && has(err, "no state directory"));
     CHECK(nts_prepare("relative/state", err, sizeof err) == -1 && has(err, "not an absolute path"));
+#if !defined(_WIN32)
+    fs::path linkTarget = work / "link-target";
+    fs::create_directories(linkTarget);
+    fs::path symDir = work / "sym-state";
+    fs::create_directory_symlink(linkTarget, symDir);
+    why = prepare(symDir);
+    CHECK(has(why, "symbolic link"));
+#endif
     CHECK(!fs::exists(fs::current_path() / "relative"));
 
     // A file where the directory or a parent of it would be.

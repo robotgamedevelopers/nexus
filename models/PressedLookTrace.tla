@@ -19,7 +19,7 @@
 (***************************************************************************)
 EXTENDS Naturals, Sequences, TLC, PressedLookTraceData
 
-VARIABLES sTurn, sGoal, applied, answers, acts, hTurn, hGoal, hApplied, hAnswers, outgoing, pgoal, pans, stopping, i
+VARIABLES sTurn, sGoal, applied, answers, acts, hTurn, hGoal, hApplied, hAnswers, outgoing, pgoal, pans, stopping, pending, i
 
 P == INSTANCE PressedLook WITH MaxAct <- TraceMaxAct, MaxAns <- TraceMaxAns, Fault <- "none"
 
@@ -29,6 +29,7 @@ Step(r) ==
     CASE r.op = "send"   -> P!PressSend
       [] r.op = "goal"   -> P!PressGoal(r.x)
       [] r.op = "stop"   -> P!PressStop
+      [] r.op = "new"    -> P!PressNew
       [] r.op = "apply"  -> P!Apply
       [] r.op = "ends"   -> P!TurnEnds
       [] r.op = "work"   -> P!Work
@@ -40,15 +41,15 @@ Step(r) ==
 Is(r) ==
     /\ sTurn = r.sTurn /\ sGoal = r.sGoal /\ applied = r.applied /\ answers = r.answers /\ Len(acts) = r.n
     /\ hTurn = r.hTurn /\ hGoal = r.hGoal /\ hApplied = r.hApplied /\ hAnswers = r.hAnswers /\ outgoing = r.outgoing
-    /\ P!Look = r.look /\ P!Overlay = r.overlay
+    /\ P!Look = r.look /\ P!Overlay = r.overlay /\ (pending # 0) = r.pending
 
 IsNext(r) ==
     /\ sTurn' = r.sTurn /\ sGoal' = r.sGoal /\ applied' = r.applied /\ answers' = r.answers /\ Len(acts') = r.n
     /\ hTurn' = r.hTurn /\ hGoal' = r.hGoal /\ hApplied' = r.hApplied /\ hAnswers' = r.hAnswers
     /\ outgoing' = r.outgoing
-    /\ (P!Look)' = r.look /\ (P!Overlay)' = r.overlay
+    /\ (P!Look)' = r.look /\ (P!Overlay)' = r.overlay /\ (pending' # 0) = r.pending
 
-traceVars == <<sTurn, sGoal, applied, answers, acts, hTurn, hGoal, hApplied, hAnswers, outgoing, pgoal, pans, stopping, i>>
+traceVars == <<sTurn, sGoal, applied, answers, acts, hTurn, hGoal, hApplied, hAnswers, outgoing, pgoal, pans, stopping, pending, i>>
 
 \* The walk's first record is the window's first state (op "init"): Init.
 TraceInit == P!Init /\ Is(Trace[1]) /\ i = 2
@@ -69,4 +70,6 @@ PressedIsNeverGrey == P!PressedIsNeverGrey
 PressEndsWhenHeld == P!PressEndsWhenHeld
 GoalClears == P!GoalClears
 GoalShown == P!GoalShown
+PendingIsActive == P!PendingIsActive
+PendingEndsWhenHeard == P!PendingEndsWhenHeard
 =============================================================================

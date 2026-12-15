@@ -12,6 +12,7 @@ TOOL = served.tool(NAME)
 
 # An account's name, and a secret file's: as drivers/claude/src/account.ts isAccountName (it reaches an argv).
 NAME_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]{0,63}")
+ENV_NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,127}")
 MAX_WHY = 200
 MALFORMED_ACCOUNT = ("refused: malformed (account must be 1 to 64 letters, digits, -, _ or ., not starting with . "
                      "or -)")
@@ -19,10 +20,15 @@ MALFORMED_WHAT = ("refused: malformed (what must be a secret file name of 1 to 6
                   "starting with . or -)")
 MALFORMED_WHY = ("refused: malformed (why must be one line of at most 200 UTF-8 bytes with no control, bidirectional "
                  "or zero-width characters)")
+MALFORMED_VAULT_NAME = ("refused: malformed (name must be 1 to 128 letters, digits or _, not starting with a digit)")
 
 
 def is_name(value):
     return isinstance(value, str) and NAME_RE.fullmatch(value) is not None
+
+
+def is_vault_name(value):
+    return isinstance(value, str) and ENV_NAME_RE.fullmatch(value) is not None
 
 
 def is_why(why):
@@ -125,3 +131,24 @@ class Asker:
         self.asking = (self.asks, future)
         self.write("ask-secret", ask=self.asks, account=account, what=what, why=why)
         return result(await future)
+
+    async def set_vault(self, arguments):
+        """Live masked vault entry via ask-secret (`nexus_secrets(action='set', name=...)`)."""
+        arguments = arguments if isinstance(arguments, dict) else {}
+        name = arguments.get("name")
+        if not is_vault_name(name):
+            return result(MALFORMED_VAULT_NAME)
+        if not self.turn:
+            return result("cancelled")
+        if not self.secrets:
+            return result("refused: no-client")
+        if self.asking is not None:
+            return result("refused: busy")
+        self.asks += 1
+        future = asyncio.get_running_loop().create_future()
+        self.asking = (self.asks, future)
+        self.write("ask-secret", ask=self.asks, account="", what=name, why="", vault=True)
+        reply = await future
+        if reply == "refused: cancelled":
+            reply = "cancelled"
+        return result(reply)

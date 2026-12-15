@@ -16,12 +16,14 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <set>
 #include <string>
 #include <vector>
 
+#include "pr/draw_commands.h"
 #include "pr/font_set.h"
 #include "pr/kit.h"
 #include "pr/kit_panel.h"
@@ -34,6 +36,7 @@
 #include "pr/text_select.h"
 #endif
 #include "pr/ui.h"
+#include "pr/ui_text_edit.h"
 
 #include "frame_host.h"
 #include "ui_compositor.h"
@@ -41,6 +44,9 @@
 #include "scanner_glow.h"
 #include "test_link_port.h"
 #include "view.h"
+#ifdef NEXUS_POPUPS_SHOT
+#include "offscreen.h"
+#endif
 
 namespace {
 
@@ -68,25 +74,53 @@ struct FakeSecrets final : Secrets {
     std::string_view typed() override { return text; }
     void type(std::string_view t) override { text = t; }
     void submit() override { given.push_back(text); text.clear(); on = false; }
-    void cancel() override { text.clear(); on = false; }
+    void cancel() override { text.clear(); on = false; ++cancels; }
+    std::vector<std::string> opened;    // each vault page asked for, as "action:name"
+    int cancels = 0;
+    bool openVault(std::string_view action, std::string_view name) override {
+        opened.push_back(std::string(action) + ":" + std::string(name));
+        return true;
+    }
 };
 
 struct FakeServerChoice final : ServerChoice {
     bool on = false;
+    std::string text = "me@server.test";
     bool asking() override { return on; }
     std::string_view current() override { return "me@server.test"; }
-    std::string_view typed() override { return "me@server.test"; }
-    std::string_view problem() override { return {}; }
-    void type(std::string_view) override {}
-    void submit() override { on = false; }
+    std::string_view typed() override { return text; }
+    std::string why;                    // the reason the last Enter was not taken
+    int submits = 0, cancels = 0;
+    std::string_view problem() override { return why; }
+    void type(std::string_view t) override { text = t; }
+    void submit() override { on = false; ++submits; }
     void change() override { on = true; }
-    void cancel() override { on = false; }
+    void cancel() override { on = false; ++cancels; }
 };
 
-struct Window {
+struct SharedFonts {
     PrFontSystem* system = prFontSystemCreate(PrFontSystemBackend_Default);
     PrFontSet* fonts = prFontSetCreate(nullptr);
     PrTextShaper* shaper = prTextShaperCreate(PrTextShaperBackend_Default);
+    SharedFonts() {
+        prFontSetSetSystem(fonts, system);
+        prFontSetSetDefaultFamily(fonts, prFontFamilyGeneric(PrFontGeneric_SystemUi));
+    }
+    ~SharedFonts() {
+        prTextShaperDestroy(shaper);
+        prFontSetDestroy(fonts);
+        prFontSystemDestroy(system);
+    }
+};
+
+SharedFonts& sharedFonts() {
+    static SharedFonts shared;
+    return shared;
+}
+
+struct Window {
+    PrFontSet* fonts = sharedFonts().fonts;
+    PrTextShaper* shaper = sharedFonts().shaper;
     PrLayoutTree* tree = nullptr;
     PrUi* ui = nullptr;
     PrKit* kit = nullptr;
@@ -101,11 +135,10 @@ struct Window {
     PrAppUserPreferences preferences{};
     PrVec2 extent;
     std::string current = "a1";
+    bool limit = false;     // publish an out-of-Fable limit offer
     std::string catalog;
 
-    explicit Window(PrVec2 size) : extent(size) {
-        prFontSetSetSystem(fonts, system);
-        prFontSetSetDefaultFamily(fonts, prFontFamilyGeneric(PrFontGeneric_SystemUi));
+    explicit Window(PrVec2 size, bool scrolledTranscript = true) : extent(size) {
         PrLayoutTreeDesc desc{.shaper = shaper, .targetPixelRatio = 2};
         tree = prLayoutTreeCreate(&desc);
         ui = createUi(tree);
@@ -120,21 +153,21 @@ struct Window {
         host.connect(&link, "server.test");
         view.secrets = &secrets;
         view.serverChoice = &server;
-        publish();
-        for (int i = 0; i < 3; ++i) frame();
+        publish(scrolledTranscript ? 200 : 2);
+        for (int i = 0; i < 2; ++i) frame();
         for (std::size_t i = 0; i < model.tab_count(); ++i)
             if (model.tab(i).kind == TabKind::AI) model.select_tab(i);
-        for (int i = 0; i < 3; ++i) frame();
-        // Away from the transcript's end: a popup's place never follows the scroll.
-        for (int i = 0; i < 20; ++i) {
+        for (int i = 0; i < 2; ++i) frame();
+        if (scrolledTranscript) {
+            // Away from the transcript's end: a popup's place never follows the scroll.
             PrAppEvent s{};
             s.kind = PrAppEventKind_Scroll;
             s.time = time;
             s.scroll.position = PrVec2{extent.x / 2, extent.y / 2};
-            s.scroll.delta = PrVec2{0, 200};
+            s.scroll.delta = PrVec2{0, 4000};
             s.scroll.unit = PrAppScrollUnit_Pixel;
             if (!host.event(s)) prUiPushEvent(ui, kPrUiViewportMain, &s);
-            frame();
+            frames(2);
         }
     }
 
@@ -142,16 +175,13 @@ struct Window {
         prKitDestroy(kit);
         destroyUi(ui);
         prLayoutTreeDestroy(tree);
-        prTextShaperDestroy(shaper);
-        prFontSetDestroy(fonts);
-        prFontSystemDestroy(system);
     }
 
     // rowan's session on `current`, with a transcript far longer than the window; a dashboard.
-    void publish() {
+    void publish(int entryCount = 200) {
         auto r = std::make_shared<sync::SessionView>();
         r->id = kRowan;
-        for (int i = 0; i < 200; ++i) {
+        for (int i = 0; i < entryCount; ++i) {
             auto e = std::make_shared<sync::SessionEntry>();
             e->kind = EntryKind::AI;
             e->text = "Line " + std::to_string(i) + " of a long reply that wraps across the column more than once, so "
@@ -159,6 +189,11 @@ struct Window {
             r->entries.push_back(e);
         }
         r->info = {"rowan", "claude", current, "", ""};
+        if (limit) {    // out of Fable: the limit offer (view.cpp limitPanel), its choices the selection dialog
+            r->info.limitRequest = 87;
+            r->info.limitAccount = "a2";
+            r->info.limitModel = "opus";
+        }
         r->info.catalog = catalog;
         link.state.phase = sync::LinkPhase::Connected;
         link.state.heardMsAgo = 0;
@@ -290,7 +325,9 @@ void disconnected() {
         Window w(size);
         w.link.state.phase = sync::LinkPhase::Connecting;
         w.link.changed = true;
-        w.frames(int(1.2 / kFrame));
+        w.frame();
+        w.time += 1.2;
+        w.frames(2);
         CHECK(w.centred("disconnected"));
         for (std::size_t i = 0; i < w.model.tab_count(); ++i)
             if (w.model.tab(i).kind == TabKind::Dashboard) w.model.select_tab(i);
@@ -329,33 +366,101 @@ void signIn() {
     }
 }
 
-// The /account dialog, the /select modal, the secret dialog and the server dialog: Prax's, centred. Plant: typedDialogStyle at the top
+// The signed-in accounts dialog, the /account modal, the secret dialog, the server dialog and the policy's modals: centred. Plant: modalStyle at the top
 // on the desktop (PrKitModalPlacement_Top).
 void dialogs() {
     for (const auto size : kSizes) {
-        {
-            Window w(size);
-            CHECK(openAccountDialog(w.view, AccountMenuView::Dialog::Account));
-            w.frames(4);
-            CHECK(w.centred("account_dialog"));
-        }
-        {
-            Window w(size);
-            CHECK(openAccountDialog(w.view, AccountMenuView::Dialog::Select));
-            w.frames(4);
-            CHECK(w.centred("account_modal"));
-        }
-        {
-            Window w(size);
-            w.secrets.on = true;
-            w.frames(4);
-            CHECK(w.centred("secret"));
-        }
-        {
-            Window w(size);
-            w.server.on = true;
-            w.frames(4);
-            CHECK(w.centred("server"));
+        Window w(size);
+        CHECK(openAccountDialog(w.view, AccountMenuView::Dialog::Account));
+        w.frames(3);
+        CHECK(w.centred("account_dialog"));
+        w.key(PrAppKey_Escape, PrAppKeyCode_Escape);
+        w.frames(2);
+
+        CHECK(openAccountDialog(w.view, AccountMenuView::Dialog::Select));
+        w.frames(3);
+        CHECK(w.centred("account_modal"));
+        w.key(PrAppKey_Escape, PrAppKeyCode_Escape);
+        w.frames(2);
+
+        w.secrets.on = true;
+        w.frames(3);
+        CHECK(w.centred("secret"));
+        w.secrets.on = false;
+        w.frames(2);
+
+        w.server.on = true;
+        w.frames(3);
+        CHECK(w.centred("server"));
+        w.server.on = false;
+        w.frames(2);
+
+        CHECK(openModalCard(w.view, "archive_session", kRowan));   // Command-W's modal (view.cpp modalCard)
+        w.frames(3);
+        CHECK(w.centred("modal"));
+        w.key(PrAppKey_Escape, PrAppKeyCode_Escape);
+        w.frames(2);
+
+        CHECK(openAccountDialog(w.view, AccountMenuView::Dialog::Logout));   // /logout's, the same modal
+        w.frames(3);
+        CHECK(w.centred("modal"));
+        w.key(PrAppKey_Escape, PrAppKeyCode_Escape);
+        w.frames(2);
+
+        w.limit = true;     // the limit offer's choices, the selection dialog
+        w.publish();
+        w.frames(3);
+        CHECK(w.centred("limit"));
+    }
+}
+
+// The server dialog says what to type, in one plain line, and its empty field shows an example in full (the owner,
+// 2026-12-03: "I have no idea what to put in."): X// on an iPhone's narrower card, and the placeholder, you@your-mac.your-tailnet.ts.net, is drawn whole inside the field
+// at both sizes (whole where the font allows, else cut with "…" inside the field: never half an address with no mark;
+// the old text, cut at the field's edge, showed "ts.n"). Plants: the
+// four-line description of PR 812 (policy/rules/config.json server_description), a field in the body type, which cuts the placeholder
+// at the field's edge.
+void serverDialogSaysWhatToType() {
+    for (const auto& [size, name] : {std::pair{PrVec2{1032, 1376}, "iPad"}, std::pair{PrVec2{402, 874}, "iPhone"}}) {
+        Window w(size);
+        w.view.askedTextSteps = -2;      // the text scale an iOS window starts at (style.h kDefaultTextSteps)
+        w.server.text.clear();
+        w.server.on = true;
+        w.frames(4);
+        const PrLayoutNode card = w.popup("server");
+        CHECK(card != kPrLayoutNodeNone);
+        if (card == kPrLayoutNodeNone) continue;
+        const PrRect box = w.bounds(card);
+        PrLayoutNode about = kPrLayoutNodeNone, hint = kPrLayoutNodeNone;
+        const std::function<void(PrLayoutNode)> walk = [&](PrLayoutNode n) {
+            if (prLayoutNodeKind(w.tree, n) == PrLayoutNodeKind_Text) {
+                const auto t = prLayoutNodeText(w.tree, n);
+                const std::string_view text(t.data, t.size);
+                if (text == w.look.words.server_description) about = n;
+                // Whole, or cut with "…" where the system's font is too wide for the field (view.cpp serverDialog).
+                if (text == w.look.words.server_placeholder ||
+                    (text.ends_with("\xE2\x80\xA6") && text.size() > 12 &&
+                     std::string_view(w.look.words.server_placeholder).starts_with(text.substr(0, text.size() - 3))))
+                    hint = n;
+            }
+            for (PrLayoutNode c = prLayoutNodeFirstChild(w.tree, n); c != kPrLayoutNodeNone; c = prLayoutNodeNextSibling(w.tree, c))
+                walk(c);
+        };
+        walk(card);
+        CHECK(about != kPrLayoutNodeNone && hint != kPrLayoutNodeNone);
+        if (about == kPrLayoutNodeNone || hint == kPrLayoutNodeNone) continue;
+        const PrRect a = w.bounds(about), h = w.bounds(hint);
+        // The description is the modal's title (window.star "server"), in the body type (title_size "body").
+        const float line = w.kit->theme.types[PrKitTextRole_Body].lineHeight;
+        const int lines = int(std::lround((a.bottom - a.top) / line));
+        std::fprintf(stderr, "%s: description %d line(s) of %.1f; placeholder %.1f..%.1f in the card %.1f..%.1f\n", name,
+                     lines, line, h.left, h.right, box.left, box.right);
+        CHECK(lines <= 2);
+        CHECK(h.left >= box.left && h.right <= box.right);
+        CHECK(!w.view.textFields.empty());
+        if (!w.view.textFields.empty()) {
+            const PrRect field = w.bounds(w.view.textFields.back());
+            CHECK(h.left >= field.left && h.right <= field.right);
         }
     }
 }
@@ -393,9 +498,9 @@ void askHidesTheSelector() {
     }
 }
 
-// The card is the /select card's (Part::SelectorCard: its fill and corners), wide, one centred line and one pill, and
+// The card is the /account card's (Part::SelectorCard: its fill and corners), wide, one centred line and one pill, and
 // nothing else: no title bar, no close button, no "asked by", no reveal, no quote marks. Plants: draw it as Prax's
-// dialog (typedDialogStyle) again; put back the reveal or the "asked by" line; quote the line.
+// dialog (modalStyle) again; put back the reveal or the "asked by" line; quote the line.
 void askCardLook() {
     for (const auto size : kSizes) {
         Window w(size);
@@ -479,6 +584,7 @@ void askTakesAllInput() {
 // Enter gives what is typed, the card gone in that frame. Plants: no paste submit (askCard ignores secretPasted); close
 // only on the secrets' reply (keep the card until showing() is null at the next frame's start); submit an empty paste.
 void askPasteGivesAtOnce() {
+    // Paste displays centered masked dots without auto-submitting; Enter submits, closes, and returns focus to prompt.
     for (const std::string& pasted : {"  \"" + kFakeCode + "\"\n", kFakeCode, "\xe2\x80\x9c" + kFakeCode + "\xe2\x80\x9d"}) {
         Window w(kSizes[0]);
         askOverSelector(w);
@@ -488,8 +594,31 @@ void askPasteGivesAtOnce() {
         CHECK(shown != 0);
         w.paste(pasted);
         w.frame();
+        CHECK(w.secrets.given.empty() && w.view.secretShown == shown && w.popup("secret") != kPrLayoutNodeNone);
+        const PrLayoutNode value = prLayoutNodeFirstChild(w.tree, w.view.secretField);
+        CHECK(value != kPrLayoutNodeNone);
+        if (value != kPrLayoutNodeNone) {
+            const auto style = prLayoutStyleRecord(w.tree, prLayoutNodeStyle(w.tree, value));
+            const auto font = prLayoutFontStyleRecord(w.tree, style.groups[PrLayoutGroup_Font]);
+            CHECK(font.textAlign == PrLayoutTextAlign_Center && font.textAlignLast == PrLayoutTextAlign_Center);
+        }
+        w.key(PrAppKey_Enter, PrAppKeyCode_Enter);
+        w.frame();
         CHECK(w.secrets.given.size() == 1 && askValue(w.secrets.given.empty() ? "" : w.secrets.given[0]) == kFakeCode);
         CHECK(w.view.secretShown == 0 && w.popup("secret") == kPrLayoutNodeNone);
+    }
+    {
+        // With no underlying selector open, Enter on secret card closes it and returns focus to prompt.
+        Window w(kSizes[0]);
+        w.secrets.on = true;
+        w.frames(3);
+        w.paste(kFakeCode);
+        w.frame();
+        w.key(PrAppKey_Enter, PrAppKeyCode_Enter);
+        w.frame();
+        CHECK(w.secrets.given.size() == 1 && askValue(w.secrets.given[0]) == kFakeCode);
+        CHECK(w.view.secretShown == 0 && w.popup("secret") == kPrLayoutNodeNone);
+        CHECK(w.view.prompt != kPrLayoutNodeNone && prUiFocus(w.ui) == w.view.prompt);
     }
     {
         Window w(kSizes[0]);
@@ -498,22 +627,45 @@ void askPasteGivesAtOnce() {
         w.frames(3);
         w.paste("  \"\" \n");
         w.frame();
+        w.key(PrAppKey_Enter, PrAppKeyCode_Enter);
+        w.frame();
         CHECK(w.secrets.given.empty() && w.popup("secret") != kPrLayoutNodeNone);
     }
     {
-        // A secret that never closes itself: the card goes on its own, in the frame of the Enter.
+        // Vault Write/Saving flow: stays open on failure with reason, closes on success with focus returned to prompt.
+        struct VaultFlow final : Secrets {
+            SecretAsk ask{10, "a1", "MINIMAX_API_KEY", "", "MINIMAX_API_KEY: Enter secret value", VaultPage::Write, {}};
+            bool open = true;
+            std::string value;
+            bool nextFail = true;
+            const SecretAsk* showing() override { return open ? &ask : nullptr; }
+            std::string_view typed() override { return value; }
+            void type(std::string_view t) override { value = t; }
+            void submit() override { ask.page = VaultPage::Saving; ask.why.clear(); }
+            void cancel() override { open = false; }
+        } flow;
         Window w(kSizes[0]);
-        askOverSelector(w);
-        w.secrets.on = true;
+        w.view.secrets = &flow;
         w.frames(3);
-        w.typeText(kFakeCode);
+        w.paste("sk-secret-123");
         w.frame();
-        CHECK(w.secrets.given.empty());
-        w.secrets.on = true;
+        CHECK(flow.ask.page == VaultPage::Write && w.popup("secret") != kPrLayoutNodeNone);
         w.key(PrAppKey_Enter, PrAppKeyCode_Enter);
         w.frame();
-        CHECK(w.secrets.given.size() == 1 && w.secrets.given[0] == kFakeCode);
-        CHECK(w.view.secretShown == 0);
+        CHECK(flow.ask.page == VaultPage::Saving && w.popup("secret") != kPrLayoutNodeNone);
+        // Failure returns to Write with error reason; modal stays open.
+        flow.ask.page = VaultPage::Write;
+        flow.ask.why = "Could not save secret";
+        w.frames(2);
+        CHECK(w.popup("secret") != kPrLayoutNodeNone && w.holdsText("Could not save secret"));
+        // Retry Enter -> Saving -> success closes dialog without follow-up confirmation and focuses prompt.
+        w.key(PrAppKey_Enter, PrAppKeyCode_Enter);
+        w.frame();
+        CHECK(flow.ask.page == VaultPage::Saving);
+        flow.open = false;
+        w.frames(2);
+        CHECK(w.view.secretShown == 0 && w.popup("secret") == kPrLayoutNodeNone);
+        CHECK(w.view.prompt != kPrLayoutNodeNone && prUiFocus(w.ui) == w.view.prompt);
     }
 }
 
@@ -574,16 +726,33 @@ void showDashboard(Window& w) {
 // the connecting word, and a shell that cannot run; at three window sizes and two text scales. Plant: put any back in
 // the tab's column (Part::BoardBox, Part::Column) instead of wholeWindowLine.
 void lines() {
-    for (const auto size : kSizes) for (const int steps : kScaleSteps) {
-        { Window w(size); FailedBoard board; w.view.board = &board; w.view.askedTextSteps = steps;
-          showDashboard(w); w.frames(4); CHECK(w.centred("dashboard_failed")); }
-        { Window w(size); w.view.askedTextSteps = steps; showDashboard(w); w.frames(4);
-          CHECK(w.centred("dashboard_failed")); }
-        { Window w(size); w.view.askedTextSteps = steps; showDashboard(w);
-          w.link.state.phase = sync::LinkPhase::Connecting; w.link.changed = true; w.frames(4);
-          CHECK(w.centred("connecting")); }
-        { Window w(size); BrokenShell shell; w.view.terminals = &shell; w.view.askedTextSteps = steps;
-          w.model.add_terminal(); w.frames(4); CHECK(w.centred("terminal_problem")); }
+    for (const auto size : kSizes) {
+        Window w(size, false);
+        FailedBoard board;
+        BrokenShell shell;
+        for (const int steps : kScaleSteps) {
+            w.view.askedTextSteps = steps;
+            w.link.state.phase = sync::LinkPhase::Connected;
+            w.link.changed = true;
+            w.view.board = &board;
+            showDashboard(w);
+            w.frames(3);
+            CHECK(w.centred("dashboard_failed"));
+
+            w.view.board = nullptr;
+            w.frames(3);
+            CHECK(w.centred("dashboard_failed"));
+
+            w.link.state.phase = sync::LinkPhase::Connecting;
+            w.link.changed = true;
+            w.frames(3);
+            CHECK(w.centred("connecting"));
+
+            w.view.terminals = &shell;
+            w.model.add_terminal();
+            w.frames(3);
+            CHECK(w.centred("terminal_problem"));
+        }
     }
 }
 
@@ -592,7 +761,8 @@ void lines() {
 void everyKindWalked() {
     const std::set<std::string> walked = {"disconnected", "refusal", "account_selector", "sign_in",
         "account_dialog", "account_modal", "secret", "server", "lock", "dashboard_failed", "connecting",
-        "terminal_problem", "no_tabs", "help"};
+        "terminal_problem", "no_tabs", "help", "modal", "limit",
+        "archived"};  // Command-L's list: walked in tests/window/test_session_menu.cpp archivedListLoads
     std::set<std::string> named;
     for (const char* kind : kPopupKinds) named.insert(kind);
     CHECK(walked == named);
@@ -603,10 +773,10 @@ void everyKindWalked() {
 //
 // The help sheet's thick pulsing outline (view.cpp modalOutline: the caret's lamp, its pulse modal_pulse_slowdown times
 // slower, held lit when idle animation is off) is on every select page and the login page too, through the same code:
-// the /select modal ("account_modal"), the signed-out selector and the model and effort choices ("account_selector"),
-// the /account dialog, and the sign-in card ("sign_in"). Each is checked on the outline's own box: over the popup's card
+// the /account modal ("account_modal"), the signed-out selector and the model and effort choices ("account_selector"),
+// the signed-in accounts dialog, and the sign-in card ("sign_in"). Each is checked on the outline's own box: over the popup's card
 // (or the face drawn on it), as big and with its corners, at the outermost edge any fill in the card reaches, in the lamp, and stacked so nothing inside the card can paint
-// over it (Prax paints an outline with its box, so a box painted later covers it: the /account dialog's
+// over it (Prax paints an outline with its box, so a box painted later covers it: the signed-in accounts dialog's
 // title bar, a selector's face). Plants: draw the outline on the card's own decoration (the title bar and the face
 // cover it); leave the sign-in card without one; give a page a lamp of its own; let it take the pointer.
 
@@ -699,16 +869,25 @@ Outlined outlined(Window& w, const std::string& kind) {
     return out;
 }
 
-// Each page, its window made by `open`, at a frame time `at`.
+// Each page's window made once by `open`, then stepped across frame times `at`.
+struct OutlinePage {
+    std::string kind;
+    std::unique_ptr<Window> window;
+};
+
 template <class Open>
-Outlined pageAt(const std::string& kind, double at, Open open, bool reducedMotion = false) {
-    Window w(kSizes[0]);
-    w.preferences.reducedMotion = reducedMotion;
-    open(w);
-    w.frames(4);
-    w.time = at - kFrame;
-    w.frame();
-    return outlined(w, kind);
+OutlinePage makeOutlinePage(const std::string& kind, Open open) {
+    auto w = std::make_unique<Window>(kSizes[0]);
+    open(*w);
+    w->frames(3);
+    return {kind, std::move(w)};
+}
+
+Outlined sampleAt(OutlinePage& page, double at, bool reducedMotion = false) {
+    page.window->preferences.reducedMotion = reducedMotion;
+    page.window->time = at - kFrame;
+    page.window->frame();
+    return outlined(*page.window, page.kind);
 }
 
 void goldenOutlines() {
@@ -716,11 +895,6 @@ void goldenOutlines() {
     const auto& style = look.transcriptStyle;
     const PipPulse pulse{&style.scannerCurve, style.scannerSeconds * std::max(1.0f, style.modalPulseSlowdown),
         style.scannerPulseFloor, style.scannerMotion};
-    const auto help = [](Window& w) { CHECK(openHelp(w.view)); };
-    const auto select = [](Window& w) { CHECK(openAccountDialog(w.view, AccountMenuView::Dialog::Select)); };
-    const auto account = [](Window& w) { CHECK(openAccountDialog(w.view, AccountMenuView::Dialog::Account)); };
-    const auto signedOut = [](Window& w) { w.current = "a3"; w.publish(); };
-    const auto ask = [](Window& w) { askOverSelector(w); w.secrets.on = true; };
     const auto choice = [](const char* kind) {
         return [kind](Window& w) {
             w.catalog = R"({"default":"model-a","models":{"model-a":["low","high"],"model-b":["high"]}})";
@@ -730,29 +904,30 @@ void goldenOutlines() {
             w.view.choiceTab = w.model.tab(w.model.active()).id;
         };
     };
+    OutlinePage pages[] = {
+        makeOutlinePage("help", [](Window& w) { CHECK(openHelp(w.view)); }),
+        makeOutlinePage("account_modal", [](Window& w) { CHECK(openAccountDialog(w.view, AccountMenuView::Dialog::Select)); }),
+        makeOutlinePage("account_dialog", [](Window& w) { CHECK(openAccountDialog(w.view, AccountMenuView::Dialog::Account)); }),
+        makeOutlinePage("account_selector", [](Window& w) { w.current = "a3"; w.publish(); }),
+        makeOutlinePage("account_selector", choice("model")),
+        makeOutlinePage("account_selector", choice("effort")),
+        makeOutlinePage("secret", [](Window& w) { askOverSelector(w); w.secrets.on = true; }),
+    };
     for (const double at : {1000.0, 1000.375, 1000.75, 1001.5}) {
         const auto expected = int(std::lround(pulse.opposite(at) * 255));
-        const Outlined pages[] = {
-            pageAt("help", at, help),
-            pageAt("account_modal", at, select),
-            pageAt("account_dialog", at, account),
-            pageAt("account_selector", at, signedOut),
-            pageAt("account_selector", at, choice("model")),
-            pageAt("account_selector", at, choice("effort")),
-            pageAt("secret", at, ask),
-        };
-        for (const auto& page : pages) {
+        Outlined sampled[7];
+        for (int i = 0; i < 7; ++i) sampled[i] = sampleAt(pages[i], at);
+        for (const auto& page : sampled) {
             CHECK(page.drawn);
             // The same lamp: the help sheet's colour and light, the slowed pulse at the frame's time.
             CHECK(page.level == expected);
-            CHECK(page.ink.r == pages[0].ink.r && page.ink.g == pages[0].ink.g && page.ink.b == pages[0].ink.b);
+            CHECK(page.ink.r == sampled[0].ink.r && page.ink.g == sampled[0].ink.g && page.ink.b == sampled[0].ink.b);
         }
     }
     // No idle animation (reduced motion: view.cpp idleAnimation): every page holds the lamp lit, at any time.
     for (const double at : {1000.0, 1000.375}) {
-        for (const auto& page : {pageAt("help", at, help, true), pageAt("account_modal", at, select, true),
-                                 pageAt("account_selector", at, signedOut, true), pageAt("account_dialog", at, account, true),
-                                 pageAt("secret", at, ask, true)}) {
+        for (const int idx : {0, 1, 2, 3, 6}) {
+            const Outlined page = sampleAt(pages[idx], at, true);
             CHECK(page.drawn);
             CHECK(page.level == 255);
         }
@@ -772,13 +947,698 @@ void loginOutline() {
     CHECK(outlined(w, card ? "sign_in" : "account_selector").drawn);
 }
 
+// --- Rounded, never square (Glenn, 2026-12-04: "Always rounded rectangle dialog. not square.") ---
+//
+// Every popup card the window can build, walked: the card's corners are all round, the pulsing outline (when it is on
+// this card) has the card's corners, and every box in the card that paints (a fill, a border or an outline: the title
+// bar, the close box, a button and its selected fill, a field, a row) has every corner round, but the title bar, the
+// card's first box, whose top corners are round and whose bottom meets the body. Plants: drop roundPopups from
+// buildWindow, or the corners from dialogCard or modalOutline; the modal, the server, account and secret dialogs fail.
+
+bool round(const PrLayoutDecorationStyle& d, int from = 0, int to = 8) {
+    for (int i = from; i < to; ++i)
+        if (lengthPx(d.radii[i]) <= 0) return false;
+    return true;
+}
+
+PrLayoutDecorationStyle decorationOf(const Window& w, PrLayoutNode node) {
+    return prLayoutDecorationStyleRecord(w.tree,
+        prLayoutStyleRecord(w.tree, prLayoutNodeStyle(w.tree, node)).groups[PrLayoutGroup_Decoration]);
+}
+
+int squareBoxes(const Window& w, PrLayoutNode card, PrLayoutNode node, const std::string& kind) {
+    int square = 0;
+    for (PrLayoutNode c = prLayoutNodeFirstChild(w.tree, node); c != kPrLayoutNodeNone; c = prLayoutNodeNextSibling(w.tree, c)) {
+        if (!(prLayoutNodeKind(w.tree, c) & PrLayoutNodeKindFlag_Box)) continue;
+        const auto d = decorationOf(w, c);
+        bool paints = d.background.a > 0 || d.outlineStyle != PrDrawBorderStyle_None;
+        for (int side = 0; side < PrRectSide_Count; ++side) paints = paints || d.borderStyle[side] != PrDrawBorderStyle_None;
+        const bool bar = node == card && c == prLayoutNodeFirstChild(w.tree, card);
+        if (paints && !(bar ? round(d, 0, 4) : round(d))) {
+            const PrRect b = w.bounds(c);
+            std::fprintf(stderr, "%s: a square box at (%g, %g)-(%g, %g)\n", kind.c_str(), b.left, b.top, b.right, b.bottom);
+            ++square;
+        }
+        square += squareBoxes(w, card, c, kind);
+    }
+    return square;
+}
+
+bool roundedCard(Window& w, const std::string& kind) {
+    const PrLayoutNode card = w.popup(kind);
+    if (card == kPrLayoutNodeNone) {
+        std::fprintf(stderr, "%s: no popup\n", kind.c_str());
+        return false;
+    }
+    const auto d = decorationOf(w, card);
+    bool ok = round(d);
+    if (!ok) std::fprintf(stderr, "%s: the card is square\n", kind.c_str());
+    const auto& outline = w.view.modalOutlineDrawn;
+    if (outline.node != kPrLayoutNodeNone && prLayoutNodeIsValid(w.tree, outline.node) &&
+            prLayoutNodeParent(w.tree, outline.node) == card) {
+        const auto o = decorationOf(w, outline.node);
+        bool same = round(o);
+        for (int i = 0; i < 8; ++i) same = same && o.radii[i].bits == d.radii[i].bits;
+        if (!same) std::fprintf(stderr, "%s: the outline's corners are not the card's\n", kind.c_str());
+        ok = ok && same;
+    }
+    return squareBoxes(w, card, card, kind) == 0 && ok;
+}
+
+// The shipped modals are the question alone (Glenn, 2026-12-04: "no rounded yes/no buttons", "just the question.",
+// "enter/esc are implicit.", "we are MINIMAL here"; 2026-12-05: "There is not any YES or NO buttons."): every modal
+// window.star declares has no line, the policy reader takes no buttons, and the card it draws holds its title alone.
+// Plant: give the logout modal its lines.
+void shippedModalsAreTheQuestion() {
+    Window w(kSizes[0]);
+    const auto& modals = w.view.windowApp.surface.modals;
+    CHECK(modals.count("archive_session") == 1 && modals.count("logout") == 1);
+    for (const auto& [id, spec] : modals) {
+        // The questions (the confirms; the window's own dialogs, server, secret and vault, are no question).
+        if (spec.action != "archive_session" && spec.action != "logout") continue;
+        if (!spec.lines.empty()) std::fprintf(stderr, "%s: %zu line(s)\n", id.c_str(), spec.lines.size());
+        CHECK(spec.lines.empty() && !spec.field);
+    }
+    CHECK(openAccountDialog(w.view, AccountMenuView::Dialog::Logout));
+    w.frames(4);
+    CHECK(w.holds(w.popup("modal"), "Log out of person@home.test?"));
+}
+
+void roundedEverywhere() {
+    Window w(kSizes[0]);
+    const auto checkOn = [&](const std::string& kind, auto open, auto close) {
+        open();
+        w.frames(3);
+        CHECK(roundedCard(w, kind));
+        close();
+        w.frames(2);
+    };
+    const auto esc = [&] { w.key(PrAppKey_Escape, PrAppKeyCode_Escape); };
+    checkOn("modal", [&] { CHECK(openModalCard(w.view, "archive_session", kRowan)); }, esc);
+    checkOn("modal", [&] { CHECK(openAccountDialog(w.view, AccountMenuView::Dialog::Logout)); }, esc);
+    checkOn("account_dialog", [&] { CHECK(openAccountDialog(w.view, AccountMenuView::Dialog::Account)); }, esc);
+    checkOn("account_modal", [&] { CHECK(openAccountDialog(w.view, AccountMenuView::Dialog::Select)); }, esc);
+    checkOn("limit", [&] { w.limit = true; w.publish(); }, [&] { w.limit = false; w.publish(); });
+    checkOn("server", [&] { w.server.on = true; }, [&] { w.server.on = false; });
+    checkOn("secret", [&] { w.secrets.on = true; }, [&] { w.secrets.on = false; });
+    checkOn("secret", [&] {
+        w.secrets.ask.page = VaultPage::Names;
+        w.secrets.ask.names = {"one", "two"};
+        w.secrets.on = true;
+    }, [&] {
+        w.secrets.on = false;
+        w.secrets.ask.page = VaultPage::None;
+        w.secrets.ask.names.clear();
+    });
+    checkOn("help", [&] { CHECK(openHelp(w.view)); }, esc);
+    checkOn("lock", [&] { w.view.lockScreen = View::LockScreen{"Locked", "Press Enter to unlock."}; },
+            [&] { w.view.lockScreen.reset(); });
+    checkOn("disconnected", [&] {
+        w.link.state.phase = sync::LinkPhase::Connecting;
+        w.link.changed = true;
+        w.frame();
+        w.time += 1.2;
+    }, [&] {
+        w.link.state.phase = sync::LinkPhase::Connected;
+        w.link.changed = true;
+    });
+    w.current = "a3";
+    w.publish();
+    w.frames(3);
+    CHECK(roundedCard(w, "account_selector"));
+}
+
+int promptCaretNodeCount(const Window& w) {
+    if (w.view.promptBox == kPrLayoutNodeNone || !prLayoutNodeIsValid(w.tree, w.view.promptBox)) return 0;
+    int count = 0;
+    for (PrLayoutNode n = prLayoutNodeFirstChild(w.tree, w.view.promptBox); n != kPrLayoutNodeNone;
+         n = prLayoutNodeNextSibling(w.tree, n)) {
+        const auto record = prLayoutStyleRecord(w.tree, prLayoutNodeStyle(w.tree, n));
+        if (prLayoutBoxStyleRecord(w.tree, record.groups[PrLayoutGroup_Box]).position != PrLayoutPosition_Absolute)
+            continue;
+        if (record.groups[PrLayoutGroup_Decoration] == 0) continue;
+        const auto dec = prLayoutDecorationStyleRecord(w.tree, record.groups[PrLayoutGroup_Decoration]);
+        if (dec.background.a > 0) ++count;
+    }
+    return count;
+}
+
+void walkPromptTextLeaves(PrLayoutTree* tree, PrLayoutNode node, const std::function<void(PrLayoutNode)>& fn) {
+    if (node == kPrLayoutNodeNone || !prLayoutNodeIsValid(tree, node)) return;
+    if (prLayoutNodeKind(tree, node) == PrLayoutNodeKind_Text) {
+        fn(node);
+        return;
+    }
+    for (PrLayoutNode c = prLayoutNodeFirstChild(tree, node); c != kPrLayoutNodeNone;
+         c = prLayoutNodeNextSibling(tree, c))
+        walkPromptTextLeaves(tree, c, fn);
+}
+
+int promptSelectionHighlightCount(const Window& w) {
+    if (w.view.prompt == kPrLayoutNodeNone || !prLayoutNodeIsValid(w.tree, w.view.prompt)) return 0;
+    int count = 0;
+    walkPromptTextLeaves(w.tree, w.view.prompt, [&](PrLayoutNode leaf) {
+        const uint32_t n = prLayoutNodeHighlights(w.tree, leaf, nullptr, 0);
+        std::vector<PrLayoutHighlight> hs(n);
+        if (n) prLayoutNodeHighlights(w.tree, leaf, hs.data(), n);
+        for (const auto& h : hs)
+            if (h.background.a > 0) ++count;
+    });
+    return count;
+}
+
+void countPromptOverlayQuadsInList(const PrDrawList* list, PrDAffine2 xform, PrRect promptTargetPx, int& count) {
+    if (!list) return;
+    const uint32_t n = prDrawListCommandCount(list);
+    const PrDrawCommand* cmds = prDrawListCommands(list);
+    std::vector<PrDAffine2> stack;
+    PrDAffine2 cur = xform;
+    auto compose = [](PrDAffine2 u, PrDAffine2 v) {
+        return PrDAffine2{
+            u.a * v.a + u.c * v.b,
+            u.b * v.a + u.d * v.b,
+            u.a * v.c + u.c * v.d,
+            u.b * v.c + u.d * v.d,
+            u.a * v.e + u.c * v.f + u.e,
+            u.b * v.e + u.d * v.f + u.f,
+        };
+    };
+    auto checkBox = [&](PrRect r) {
+        const double mx = (r.left + r.right) * 0.5;
+        const double my = (r.top + r.bottom) * 0.5;
+        const double cx = cur.a * mx + cur.c * my + cur.e;
+        const double cy = cur.b * mx + cur.d * my + cur.f;
+        const double w = std::fabs(cur.a * (r.right - r.left));
+        const double h = std::fabs(cur.d * (r.bottom - r.top));
+        // Strictly inside prompt area and smaller than the outer prompt box itself.
+        if (w > 0.5 && h > 0.5 && w < (promptTargetPx.right - promptTargetPx.left) * 0.98 &&
+                cx >= promptTargetPx.left && cx <= promptTargetPx.right &&
+                cy >= promptTargetPx.top && cy <= promptTargetPx.bottom) {
+            ++count;
+        }
+    };
+    for (uint32_t i = 0; i < n; ++i) {
+        const PrDrawCommand& c = cmds[i];
+        switch (c.kind) {
+            case PrDrawCommandKind_PushTransformAffine2:
+                stack.push_back(cur);
+                cur = compose(cur, c.affine);
+                break;
+            case PrDrawCommandKind_PopTransform:
+                if (!stack.empty()) { cur = stack.back(); stack.pop_back(); }
+                break;
+            case PrDrawCommandKind_Embed: {
+                PrDAffine2 sub = compose(cur, PrDAffine2{1, 0, 0, 1, c.embed.offset.x, c.embed.offset.y});
+                countPromptOverlayQuadsInList(c.embed.list, sub, promptTargetPx, count);
+                break;
+            }
+            case PrDrawCommandKind_Rect:
+                if (c.color.a > 0 || c.brush != nullptr) checkBox(c.rect);
+                break;
+            case PrDrawCommandKind_CornerRect:
+                if (c.cornerRect && (c.color.a > 0 || c.brush != nullptr)) checkBox(c.cornerRect->rect);
+                break;
+            case PrDrawCommandKind_DropShadow:
+                if (c.shadow && (c.color.a > 0 || c.brush != nullptr)) checkBox(c.shadow->shape.rect);
+                break;
+            default:
+                break;
+        }
+    }
+}
+
+int promptPaintedOverlayQuadCount(const Window& w) {
+    if (w.view.prompt == kPrLayoutNodeNone || !prLayoutNodeIsValid(w.tree, w.view.prompt)) return 0;
+    const PrRect b = w.bounds(w.view.prompt);
+    const float ratio = std::max(1.0f, prUiDisplay(w.ui).pixelRatio);
+    const PrRect targetPx{b.left * ratio - 2.0f, b.top * ratio - 2.0f, b.right * ratio + 2.0f, b.bottom * ratio + 2.0f};
+    PrDrawList* list = prDrawListCreate();
+    prLayoutCompositorPlay(prUiCompositor(w.ui), 0, list);
+    int count = 0;
+    countPromptOverlayQuadsInList(list, PrDAffine2{1, 0, 0, 1, 0, 0}, targetPx, count);
+    prDrawListRelease(list);
+    return count;
+}
+
+void publishTwoSessions(Window& w) {
+    auto r1 = std::make_shared<sync::SessionView>();
+    r1->id = kRowan;
+    r1->info = {"rowan", "claude", w.current, "", ""};
+    auto e1 = std::make_shared<sync::SessionEntry>();
+    e1->kind = EntryKind::Person;
+    e1->text = "first session";
+    r1->entries.push_back(e1);
+
+    auto r2 = std::make_shared<sync::SessionView>();
+    r2->id = kRowan + 1;
+    r2->info = {"rowan", "claude", w.current, "", ""};
+    auto e2 = std::make_shared<sync::SessionEntry>();
+    e2->kind = EntryKind::Person;
+    e2->text = "second session";
+    r2->entries.push_back(e2);
+
+    w.link.state.phase = sync::LinkPhase::Connected;
+    w.link.state.heardMsAgo = 0;
+    w.link.state.sessions = sync::Sessions({r1, r2});
+    w.link.state.sessions.setAIs({{"rowan", {{"a1", "Home", false, "person@home.test"},
+                                             {"a2", "Work", false, "work@example.test"}}}});
+    w.link.state.sessions.setNextAction(w.link.sent.size() + 1);
+    w.link.changed = true;
+    w.frames(3);
+}
+
+void clickAt(Window& w, PrVec2 p, int clicks = 1) {
+    PrAppEvent down{};
+    down.kind = PrAppEventKind_PointerDown;
+    down.pointer.position = p;
+    down.pointer.button = 0;
+    down.pointer.clicks = clicks;
+    w.push(down);
+    PrAppEvent up = down;
+    up.kind = PrAppEventKind_PointerUp;
+    w.push(up);
+}
+
+// While a menu or modal popup is open on a tab, zero selection highlight and zero cursor/caret are drawn in the
+// prompt window; dismissing the menu/popup restores focus, caret and prior selection without losing draft state.
+void menuAndPopupSuppressPromptCaretAndSelection() {
+    Window w(kSizes[0], false);
+    publishTwoSessions(w);
+    const auto active = w.model.active();
+    CHECK(w.model.tab(active).kind == TabKind::AI);
+
+    // 1. Tab session menu with active plain-text selection: dismissed via Escape and via click outside.
+    w.typeText("hello world");
+    w.frame();
+    prUiTextEditSetSelection(w.ui, w.view.prompt, PrUiTextSelection{6, 11});
+    w.frames(2);
+    CHECK(prUiFocus(w.ui) == w.view.prompt);
+    CHECK(promptSelectionHighlightCount(w) > 0);
+    CHECK(promptPaintedOverlayQuadCount(w) > 0);
+
+    const PrRect tabRect = w.bounds(w.view.tabNodes[active]);
+    const PrVec2 tabCenter{(tabRect.left + tabRect.right) * 0.5f, (tabRect.top + tabRect.bottom) * 0.5f};
+    clickAt(w, tabCenter);
+    w.frame();
+    CHECK(w.view.sessionMenu.gesture.open() && w.view.sessionMenu.node != kPrLayoutNodeNone);
+    CHECK(promptCaretNodeCount(w) == 0);
+    CHECK(prLayoutTreeCarets(w.tree, nullptr, 0) == 0);
+    CHECK(promptSelectionHighlightCount(w) == 0);
+    CHECK(promptPaintedOverlayQuadCount(w) == 0);
+
+    // Escape dismisses session menu and restores focus + prior selection immediately.
+    w.key(PrAppKey_Escape, PrAppKeyCode_Escape);
+    w.frame();
+    CHECK(!w.view.sessionMenu.gesture.open() && w.view.sessionMenu.node == kPrLayoutNodeNone);
+    CHECK(prUiFocus(w.ui) == w.view.prompt);
+    CHECK(w.model.tab(active).draft == "hello world");
+    const auto selAfterEsc = prUiTextEditSelection(w.ui, w.view.prompt);
+    CHECK(selAfterEsc.anchor == 6 && selAfterEsc.caret == 11);
+    CHECK(promptSelectionHighlightCount(w) > 0);
+    CHECK(promptPaintedOverlayQuadCount(w) > 0);
+
+    // Re-open and dismiss by clicking outside the menu.
+    clickAt(w, tabCenter);
+    w.frame();
+    CHECK(w.view.sessionMenu.gesture.open());
+    CHECK(promptCaretNodeCount(w) == 0 && prLayoutTreeCarets(w.tree, nullptr, 0) == 0);
+    CHECK(promptSelectionHighlightCount(w) == 0 && promptPaintedOverlayQuadCount(w) == 0);
+
+    clickAt(w, PrVec2{w.extent.x * 0.5f, w.extent.y * 0.5f});
+    w.frame();
+    CHECK(!w.view.sessionMenu.gesture.open());
+    CHECK(prUiFocus(w.ui) == w.view.prompt);
+    CHECK(w.model.tab(active).draft == "hello world");
+    const auto selAfterClick = prUiTextEditSelection(w.ui, w.view.prompt);
+    CHECK(selAfterClick.anchor == 6 && selAfterClick.caret == 11);
+    CHECK(promptSelectionHighlightCount(w) > 0 && promptPaintedOverlayQuadCount(w) > 0);
+
+    // 2. Tab session menu with collapsed caret, and with Markdown styled buffer + active selection.
+    prUiTextEditSetSelection(w.ui, w.view.prompt, PrUiTextSelection{0, 11});
+    w.typeText("hello *world* again");
+    w.frame();
+    prUiTextEditSetSelection(w.ui, w.view.prompt, PrUiTextSelection{5, 5});
+    w.frames(2);
+    CHECK(promptCaretNodeCount(w) == 1 && promptPaintedOverlayQuadCount(w) > 0);
+
+    CHECK(commandSessionMenu(w.view, w.tree, 1));
+    w.frame();
+    CHECK(w.view.sessionMenu.gesture.open());
+    CHECK(promptCaretNodeCount(w) == 0);
+    CHECK(prLayoutTreeCarets(w.tree, nullptr, 0) == 0);
+    CHECK(promptSelectionHighlightCount(w) == 0);
+    CHECK(promptPaintedOverlayQuadCount(w) == 0);
+
+    w.key(PrAppKey_Escape, PrAppKeyCode_Escape);
+    w.frame();
+    CHECK(!w.view.sessionMenu.gesture.open());
+    const auto caretBack = prUiTextEditSelection(w.ui, w.view.prompt);
+    CHECK(caretBack.anchor == 5 && caretBack.caret == 5);
+    CHECK(promptCaretNodeCount(w) == 1 && promptPaintedOverlayQuadCount(w) > 0);
+
+    // Select "*world*" (6..13) in Markdown prompt -> open session menu -> zero selection highlight -> Escape restores.
+    prUiTextEditSetSelection(w.ui, w.view.prompt, PrUiTextSelection{6, 13});
+    w.frames(2);
+    CHECK(promptSelectionHighlightCount(w) > 0 && promptPaintedOverlayQuadCount(w) > 0);
+
+    CHECK(commandSessionMenu(w.view, w.tree, 1));
+    w.frame();
+    CHECK(w.view.sessionMenu.gesture.open());
+    CHECK(promptCaretNodeCount(w) == 0 && prLayoutTreeCarets(w.tree, nullptr, 0) == 0);
+    CHECK(promptSelectionHighlightCount(w) == 0 && promptPaintedOverlayQuadCount(w) == 0);
+
+    w.key(PrAppKey_Escape, PrAppKeyCode_Escape);
+    w.frame();
+    const auto mdSel = prUiTextEditSelection(w.ui, w.view.prompt);
+    CHECK(mdSel.anchor == 6 && mdSel.caret == 13);
+    CHECK(promptSelectionHighlightCount(w) > 0 && promptPaintedOverlayQuadCount(w) > 0);
+
+    // 3. Modal card, touch tab account menu, and compact phone menu preserve selection and hide caret/selection.
+    prUiTextEditSetSelection(w.ui, w.view.prompt, PrUiTextSelection{0, 6});
+    w.frames(2);
+    CHECK(promptSelectionHighlightCount(w) > 0 && promptPaintedOverlayQuadCount(w) > 0);
+
+    // Modal card (archive_session) over tab: hides selection & caret, Escape restores focus and {0, 6} selection.
+    CHECK(openModalCard(w.view, "archive_session", kRowan));
+    w.frames(2);
+    CHECK(w.popup("modal") != kPrLayoutNodeNone);
+    CHECK(promptCaretNodeCount(w) == 0 && prLayoutTreeCarets(w.tree, nullptr, 0) == 0);
+    CHECK(promptSelectionHighlightCount(w) == 0 && promptPaintedOverlayQuadCount(w) == 0);
+
+    w.key(PrAppKey_Escape, PrAppKeyCode_Escape);
+    w.frames(2);
+    CHECK(w.popup("modal") == kPrLayoutNodeNone);
+    CHECK(prUiFocus(w.ui) == w.view.prompt);
+    const auto afterModal = prUiTextEditSelection(w.ui, w.view.prompt);
+    CHECK(afterModal.anchor == 0 && afterModal.caret == 6);
+    CHECK(promptSelectionHighlightCount(w) > 0 && promptPaintedOverlayQuadCount(w) > 0);
+
+    // Touch tab account menu (double-tap hold on active AI tab).
+    w.view.touchScreen = true;
+    w.frame();
+    const PrRect anchorRect = w.bounds(w.view.menuAnchor);
+    const PrVec2 anchorCenter{(anchorRect.left + anchorRect.right) * 0.5f, (anchorRect.top + anchorRect.bottom) * 0.5f};
+    PrAppEvent down2{};
+    down2.kind = PrAppEventKind_PointerDown;
+    down2.pointer.position = anchorCenter;
+    down2.pointer.button = 0;
+    down2.pointer.clicks = 2;
+    w.push(down2);
+    w.frame();
+    CHECK(w.view.accounts.gesture.open() && w.view.accounts.node != kPrLayoutNodeNone);
+    CHECK(promptCaretNodeCount(w) == 0 && prLayoutTreeCarets(w.tree, nullptr, 0) == 0);
+    CHECK(promptSelectionHighlightCount(w) == 0 && promptPaintedOverlayQuadCount(w) == 0);
+
+    PrAppEvent up2 = down2;
+    up2.kind = PrAppEventKind_PointerUp;
+    w.push(up2);
+    w.key(PrAppKey_Escape, PrAppKeyCode_Escape);
+    w.view.touchScreen = false;
+    w.frames(2);
+    CHECK(!w.view.accounts.gesture.open());
+    const auto afterTouchMenu = prUiTextEditSelection(w.ui, w.view.prompt);
+    CHECK(afterTouchMenu.anchor == 0 && afterTouchMenu.caret == 6);
+    CHECK(promptSelectionHighlightCount(w) > 0 && promptPaintedOverlayQuadCount(w) > 0);
+
+    // Compact phone menu (menuShown): zero prompt caret or selection while menuShown is active.
+    w.view.idiom = "phone";
+    w.view.phoneMenu = true;
+    w.view.menuShown = false;
+    w.frames(2);
+    CHECK(w.view.menuShown);
+    CHECK(promptCaretNodeCount(w) == 0 && prLayoutTreeCarets(w.tree, nullptr, 0) == 0);
+    CHECK(promptSelectionHighlightCount(w) == 0 && promptPaintedOverlayQuadCount(w) == 0);
+}
+
+// --- No toolkit dialogs (Glenn, 2026-12-05, of the Load dialog, a Prax dialog with a title bar and a close box: "Are
+// there any other dialogs that look like the yuck load dialog. I want these to stop being created. They are gross.",
+// "They do not match the style of nexus.") ---
+//
+// Every dialog stands where the one modal builder (view.cpp modalLayer) puts its card, as the policy's modal does (the
+// same number of boxes up to Prax's overlay: a titled dialog's card sits deeper, under its title bar's frame), and a
+// rounded modal holds its declared words and field alone: no title bar's word ("Server"), no button's ("Hold to
+// reveal"). A list is the selection dialog: its rows are the selector's. Plants: draw the server dialog or a vault page
+// with dialogCard again; the reference depth is the archive modal's.
+
+int depthToOverlay(const Window& w, PrLayoutNode card) {
+    int depth = 0;
+    for (PrLayoutNode n = card; n != kPrLayoutNodeNone; n = prLayoutNodeParent(w.tree, n)) ++depth;
+    return depth;
+}
+
+std::vector<std::string> textsIn(const Window& w, PrLayoutNode node) {
+    std::vector<std::string> out;
+    const std::function<void(PrLayoutNode)> walk = [&](PrLayoutNode n) {
+        if (prLayoutNodeKind(w.tree, n) == PrLayoutNodeKind_Text) {
+            const auto t = prLayoutNodeText(w.tree, n);
+            // A field's own empty text (a space) is the field's, not words on the card.
+            const std::string_view text(t.data, t.size);
+            if (text.find_first_not_of(" ") != std::string_view::npos) out.emplace_back(text);
+        }
+        for (PrLayoutNode c = prLayoutNodeFirstChild(w.tree, n); c != kPrLayoutNodeNone; c = prLayoutNodeNextSibling(w.tree, c))
+            walk(c);
+    };
+    walk(node);
+    return out;
+}
+
+constexpr std::uint64_t kVault = std::uint64_t{1} << 62;
+
+void openVaultPage(Window& w, VaultPage page, std::string what, std::string why, std::vector<std::string> names = {}) {
+    w.secrets.ask = SecretAsk{kVault | 1, "a1", std::move(what), "", std::move(why), page, std::move(names)};
+    w.secrets.on = true;
+}
+
+void noToolkitDialogs() {
+    int reference = 0;
+    {
+        Window w(kSizes[0]);
+        CHECK(openModalCard(w.view, "archive_session", kRowan));
+        w.frames(4);
+        reference = depthToOverlay(w, w.popup("modal"));
+        CHECK(reference > 0);
+    }
+    struct Case {
+        const char* name;
+        const char* kind;
+        std::function<void(Window&)> open;
+        std::vector<std::string> words;     // a rounded modal's texts, all of them; empty: a selection dialog
+        std::size_t rows;                   // a selection dialog's rows
+    };
+    const Look look;
+    const Case cases[] = {
+        {"server", "server", [](Window& w) { w.server.text.clear(); w.server.on = true; },
+         {look.words.server_description, look.words.server_placeholder}, 0},
+        {"vault entry", "secret", [](Window& w) { openVaultPage(w, VaultPage::Read, "GH_GATE_TOKEN", ""); },
+         {"a1: GH_GATE_TOKEN", "\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022"}, 0},
+        {"vault wait", "secret", [](Window& w) { openVaultPage(w, VaultPage::Waiting, "GH_GATE_TOKEN", ""); },
+         {"a1: GH_GATE_TOKEN"}, 0},
+        {"vault message", "secret", [](Window& w) { openVaultPage(w, VaultPage::Message, "GH_GATE_TOKEN", "It failed."); },
+         {"a1: GH_GATE_TOKEN", "It failed."}, 0},
+        {"vault empty", "secret", [](Window& w) { openVaultPage(w, VaultPage::Names, "Vault", "No secrets yet."); },
+         {"a1: Vault", "No secrets yet."}, 0},
+        {"vault names", "secret", [](Window& w) { openVaultPage(w, VaultPage::Names, "Vault", "", {"one", "two"}); }, {}, 2},
+        {"signed-in accounts", "account_dialog",
+         [](Window& w) { CHECK(openAccountDialog(w.view, AccountMenuView::Dialog::Account)); }, {}, 3},
+        {"/account", "account_modal",
+         [](Window& w) { CHECK(openAccountDialog(w.view, AccountMenuView::Dialog::Select)); }, {}, 3},
+        {"secret", "secret", [](Window& w) { w.secrets.on = true; }, {}, 0},
+        {"limit offer", "limit", [](Window& w) { w.limit = true; w.publish(); }, {}, 2},
+    };
+    for (const auto& c : cases) {
+        Window w(kSizes[0]);
+        c.open(w);
+        w.frames(4);
+        const PrLayoutNode card = w.popup(c.kind);
+        CHECK(card != kPrLayoutNodeNone);
+        if (card == kPrLayoutNodeNone) continue;
+        const int depth = depthToOverlay(w, card);
+        if (depth != reference) std::fprintf(stderr, "%s: the card is %d boxes deep, the modal's %d\n", c.name, depth, reference);
+        CHECK(depth == reference);
+        if (!c.words.empty()) {
+            const auto texts = textsIn(w, card);
+            for (const auto& t : texts)
+                if (std::find(c.words.begin(), c.words.end(), t) == c.words.end())
+                    std::fprintf(stderr, "%s: \"%s\" is on the card\n", c.name, t.c_str());
+            CHECK(texts == c.words);
+        } else if (c.rows) {
+            if (w.view.accountRows.size() != c.rows)
+                std::fprintf(stderr, "%s: %zu selector rows, not %zu\n", c.name, w.view.accountRows.size(), c.rows);
+            CHECK(w.view.accountRows.size() == c.rows && w.view.accountMenu == card);
+        }
+    }
+}
+
+// The vault's list of names is the selection dialog: Down and Up step the lit name, wrapping, and Enter opens the lit
+// one (its entry is asked for: openVault "show"), with the accept cue. Plant: drop the wrap.
+void vaultNamesKeys() {
+    Window w(kSizes[0]);
+    openVaultPage(w, VaultPage::Names, "Vault", "", {"one", "two", "three"});
+    w.frames(4);
+    CHECK(w.view.vaultSelection == 0);
+    w.key(PrAppKey_Down, PrAppKeyCode_ArrowDown);
+    w.frames(2);
+    CHECK(w.view.vaultSelection == 1);
+    w.key(PrAppKey_Up, PrAppKeyCode_ArrowUp);
+    w.frames(2);
+    w.key(PrAppKey_Up, PrAppKeyCode_ArrowUp);
+    w.frames(2);
+    CHECK(w.view.vaultSelection == 2);                  // wraps from the first to the last
+    w.key(PrAppKey_Down, PrAppKeyCode_ArrowDown);
+    w.frames(2);
+    CHECK(w.view.vaultSelection == 0);                  // and from the last to the first
+    w.key(PrAppKey_Down, PrAppKeyCode_ArrowDown);
+    w.frames(2);
+    CHECK(w.secrets.opened.empty());
+    w.key(PrAppKey_Enter, PrAppKeyCode_Enter);
+    w.frames(2);
+    CHECK((w.secrets.opened == std::vector<std::string>{"show:two"}));
+}
+
+// A stored entry shows masked; a press held on the masked value shows it, and it is masked again when the press lifts
+// (docs/secrets.md: reveal by holding). Nothing else on the card reveals it, and Enter does nothing. Plant: show the
+// value unheld; or reveal on a button of its own again (a press on the dots then shows nothing).
+void vaultEntryRevealsWhileHeld() {
+    Window w(kSizes[0]);
+    openVaultPage(w, VaultPage::Read, "GH_GATE_TOKEN", "");
+    w.secrets.text = "ghp_madeup";
+    w.frames(4);
+    const PrLayoutNode card = w.popup("secret");
+    CHECK(card != kPrLayoutNodeNone);
+    PrLayoutNode dots = kPrLayoutNodeNone;
+    const std::function<void(PrLayoutNode)> walk = [&](PrLayoutNode n) {
+        if (prLayoutNodeKind(w.tree, n) == PrLayoutNodeKind_Text) {
+            const auto t = prLayoutNodeText(w.tree, n);
+            if (std::string_view(t.data, t.size).starts_with("\u2022")) dots = n;
+        }
+        for (PrLayoutNode c = prLayoutNodeFirstChild(w.tree, n); c != kPrLayoutNodeNone; c = prLayoutNodeNextSibling(w.tree, c))
+            walk(c);
+    };
+    if (card != kPrLayoutNodeNone) walk(card);
+    CHECK(dots != kPrLayoutNodeNone);
+    CHECK(!w.holds(card, "ghp_madeup"));
+    if (dots == kPrLayoutNodeNone) return;
+    const PrRect b = w.bounds(dots);
+    PrAppEvent e{};
+    e.pointer.position = PrVec2{(b.left + b.right) / 2, (b.top + b.bottom) / 2};
+    e.pointer.primary = true;
+    e.pointer.clicks = 1;
+    e.pointer.type = PrAppPointerType_Mouse;
+    e.kind = PrAppEventKind_PointerMove;
+    w.push(e);
+    w.frame();
+    e.kind = PrAppEventKind_PointerDown;
+    w.push(e);
+    w.frames(2);
+    CHECK(w.holds(w.popup("secret"), "ghp_madeup"));
+    e.kind = PrAppEventKind_PointerUp;
+    w.push(e);
+    w.frames(2);
+    CHECK(w.popup("secret") != kPrLayoutNodeNone && !w.holds(w.popup("secret"), "ghp_madeup"));
+    w.key(PrAppKey_Enter, PrAppKeyCode_Enter);
+    w.frames(2);
+    CHECK(w.secrets.on && w.secrets.given.empty() && w.secrets.cancels == 0);
+}
+
+// The server dialog: what is typed goes to the choice, Enter gives it (with its reason under the field when it was not
+// taken), Escape keeps the server there was. Plant: drop answer.typed from serverDialog.
+void serverDialogKeys() {
+    {
+        Window w(kSizes[0]);
+        w.server.text.clear();
+        w.server.on = true;
+        w.frames(4);
+        w.typeText("me@studio");
+        w.frames(2);
+        CHECK(w.server.text == "me@studio");
+        w.key(PrAppKey_Enter, PrAppKeyCode_Enter);
+        w.frames(2);
+        CHECK(w.server.submits == 1 && w.server.cancels == 0);
+    }
+    {
+        Window w(kSizes[0]);
+        w.server.on = true;
+        w.server.why = "No such host.";
+        w.frames(4);
+        CHECK(w.holds(w.popup("server"), "No such host."));
+        w.key(PrAppKey_Escape, PrAppKeyCode_Escape);
+        w.frames(2);
+        CHECK(w.server.cancels == 1 && w.server.submits == 0 && w.popup("server") == kPrLayoutNodeNone);
+    }
+}
+
+#ifdef NEXUS_POPUPS_SHOT
+// `nexus_popups_shot DIR`: every dialog the window draws, each opened over an AI's tab at 1376x1032 and drawn at 2x as
+// the window draws it (offscreen.h), one PNG each in DIR, to look at. A program of its own, run by hand and by no test.
+int dialogsShot(const std::string& dir) {
+    struct Shot {
+        const char* name;
+        std::function<void(Window&)> open;
+    };
+    const Shot shots[] = {
+        {"account-signed-in", [](Window& w) { openAccountDialog(w.view, AccountMenuView::Dialog::Account); }},
+        {"account-select", [](Window& w) { openAccountDialog(w.view, AccountMenuView::Dialog::Select); }},
+        {"logout", [](Window& w) { openAccountDialog(w.view, AccountMenuView::Dialog::Logout); }},
+        {"archive-session", [](Window& w) { openModalCard(w.view, "archive_session", kRowan); }},
+        {"secret-ask", [](Window& w) { w.secrets.on = true; }},
+        {"vault-names", [](Window& w) {
+            w.secrets.ask = SecretAsk{(std::uint64_t{1} << 62) | 1, "a1", "Vault", "", "", VaultPage::Names,
+                                      {"GH_GATE_TOKEN", "OPENAI_KEY", "STRIPE_TEST"}};
+            w.secrets.on = true;
+        }},
+        {"vault-empty", [](Window& w) {
+            w.secrets.ask = SecretAsk{(std::uint64_t{1} << 62) | 2, "a1", "Vault", "", "No secrets yet.",
+                                      VaultPage::Names, {}};
+            w.secrets.on = true;
+        }},
+        {"vault-read", [](Window& w) {
+            w.secrets.ask = SecretAsk{(std::uint64_t{1} << 62) | 3, "a1", "GH_GATE_TOKEN", "", "", VaultPage::Read, {}};
+            w.secrets.text = "ghp_madeup";
+            w.secrets.on = true;
+        }},
+        {"vault-waiting", [](Window& w) {
+            w.secrets.ask = SecretAsk{(std::uint64_t{1} << 62) | 4, "a1", "GH_GATE_TOKEN", "", "", VaultPage::Waiting, {}};
+            w.secrets.on = true;
+        }},
+        {"vault-message", [](Window& w) {
+            w.secrets.ask = SecretAsk{(std::uint64_t{1} << 62) | 5, "a1", "GH_GATE_TOKEN", "",
+                                      "The vault could not be read.", VaultPage::Message, {}};
+            w.secrets.on = true;
+        }},
+        {"server", [](Window& w) { w.server.text.clear(); w.server.on = true; }},
+        {"server-typed", [](Window& w) { w.server.on = true; }},
+        {"limit-offer", [](Window& w) { w.limit = true; w.publish(); for (int i = 0; i < 3; ++i) w.frame(); w.view.limitShown = false; }},
+    };
+    int failed = 0;
+    for (const auto& shot : shots) {
+        Window w(kSizes[0]);
+        OffscreenFrame frame(w.view, w.fonts, w.extent, 2, false);
+        shot.open(w);
+        for (int i = 0; i < 6; ++i) frame.frame();
+        const std::string path = dir + "/" + shot.name + ".png";
+        if (!frame.write(path.c_str(), false)) ++failed;
+        else std::printf("%s\n", path.c_str());
+    }
+    return failed ? 1 : 0;
+}
+#endif
+
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
+#ifdef NEXUS_POPUPS_SHOT
+    if (argc == 2) return dialogsShot(argv[1]);
+    std::fprintf(stderr, "usage: nexus_popups_shot DIR\n");
+    return 2;
+#else
+    (void)argc;
+    (void)argv;
+#endif
     disconnected();
     refusal();
     signIn();
     dialogs();
+    serverDialogSaysWhatToType();
     askHidesTheSelector();
     askCardLook();
     askTakesAllInput();
@@ -789,6 +1649,13 @@ int main() {
     everyKindWalked();
     goldenOutlines();
     loginOutline();
+    roundedEverywhere();
+    shippedModalsAreTheQuestion();
+    menuAndPopupSuppressPromptCaretAndSelection();
+    noToolkitDialogs();
+    vaultNamesKeys();
+    vaultEntryRevealsWhileHeld();
+    serverDialogKeys();
     if (failures) {
         std::fprintf(stderr, "popup tests: %d failure(s)\n", failures);
         return 1;

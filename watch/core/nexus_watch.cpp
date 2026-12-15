@@ -55,6 +55,7 @@ nw_client* nw_client_new(const char* watch_id, const char* saved, size_t saved_l
     }
     auto* c = new nw_client{std::move(link), VoiceTurn{1, false}};
     c->turn = VoiceTurn{c->link.nextPrompt(), false, c->link.utterances()};
+    c->turn.restoreOutbox(c->link.outbox());
     if (unread)
         c->turn.says().push_back(Say{Say::Kind::Notice,
             "The words this watch kept to send could not be read back (" + (why.empty() ? std::string("another watch's")
@@ -73,6 +74,10 @@ void nw_free(void* p) {
 int nw_press(nw_client* c, uint64_t now_ms, int mic_allowed) {
     c->now = now_ms;
     return c->turn.press(now_ms, mic_allowed != 0) ? 1 : 0;
+}
+
+void nw_record_failed(nw_client* c, const char* why) {
+    c->turn.recordFailed(why ? why : "");
 }
 
 int nw_release(nw_client* c, uint64_t now_ms, const void* audio, size_t audio_len, const char* format) {
@@ -191,10 +196,6 @@ char* nw_ai(const nw_client* c, size_t i) {
 
 char* nw_why(const nw_client* c) {
     return dup(c->turn.why());
-}
-
-char* nw_words(const nw_client* c) {
-    return dup(c->turn.words());
 }
 
 size_t nw_outbox(const nw_client* c) {

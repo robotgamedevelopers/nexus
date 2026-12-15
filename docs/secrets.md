@@ -123,10 +123,11 @@ credential starts its driver for the prompt waiting, without a restart (`Supervi
   instruction to the person.
 - nexus never shows itself for a request (the launch rule: only the hotkey shows the overlay). A request that arrives
   while the overlay is hidden waits for the next show.
-- It is Prax's dialog (`prKitDialog`, the highest layer that does the job) holding one Prax text field of the password
-  kind, with no placeholder and no hint. The field has the focus while the dialog shows, and while it shows no event
+- It is nexus's one modal (`modalCard` in `src/view.cpp`, declared as `window.star`'s `secret` modal): a rounded card
+  centred on the whole window with no title bar, close box or button, one line saying what to paste, and one Prax text
+  field of the password kind, with no placeholder and no hint. The field has the focus while the dialog shows, and while it shows no event
   reaches the sprint tab's page or a terminal's shell (`FrameHost::event`). One paste (Command-V) fills it; typing works
-  too; a paste's line break and the spaces at its ends are cut at Enter. Enter sends; Escape, the close button or a
+  too; a paste's line break and the spaces at its ends are cut at Enter. Enter sends; Escape or a
   press outside the card cancels the request, for every window (Escape backs out one context, and this dialog is one,
   on a terminal tab too).
 - The mask is Prax's: one U+2022 for each code point, so the length shows. A fixed row of dots, whatever the length, is
@@ -316,6 +317,10 @@ window on the server's machine opens the private page as before. No code from an
 (`models/SignInPaste.tla` with `Device`, `NoCodeToDevice`; bound by `signin_paste_walk --device`). A helper from before
 this sends no page: a remote window then waits and says, once, to sign in from nexus on the server machine.
 
+After Muse sign-in, the helper checks the staged subscription once. Each check can mint a key. If the service is
+unavailable, the helper leaves the staged login for the next sign-in to check again. Once the approval is recorded,
+the helper can retry a failed receipt write locally without repeating the subscription check.
+
 Codex keeps its normal browser flow wherever a window's browser can reach the server's loopback (a window on the
 server's machine, or a desktop window with its ssh forward), and runs its own device flow only for a window that
 cannot: every sign-in claim says so (`Action.off_machine`, `LinkSignIn::offMachine`), and the claim that starts a
@@ -376,8 +381,24 @@ ends the whole login (`invalid_grant`). So the renewer keeps these rules:
   `credential` line says `api-key`) is no refused token, and is never renewed or asked to sign in; its driver is held
   until the person's next prompt, with the cause in the server's log. Paid extra usage is no refusal at all.
 - **The same request the CLI makes.** The helper reads the token endpoint and client id from the installed Claude CLI
-  (its production OAuth settings: exactly one of each, on a Claude or Anthropic host, or it refuses with exit 17)
   and sends the CLI's refresh: `grant_type=refresh_token`, the refresh token, the client id and the grant's scopes.
+  The CLI holds them in one of two forms. Up to Claude Code 2.1.337 its file holds its JavaScript as source text, and
+  the helper reads them from the production OAuth object (the one that begins
+  `{BASE_API_URL:"https://api.anthropic.com"`): exactly one such object, with one `TOKEN_URL` and one `CLIENT_ID`.
+  From 2.1.339 the file holds it compiled: no such object is left, and its strings sit in a pool end to end with no
+  delimiter between them, so no byte says where one ends. A file is taken for that form only when it holds no
+  source-text key at all (no `TOKEN_URL:"` and no `CLIENT_ID:"` anywhere; 2.1.339 holds none); one that still holds
+  source text but no production object (its base, endpoint or id changed) is refused with exit 17, even if a stray
+  copy of the old values is elsewhere in it. There the helper takes the known production pair (the
+  token endpoint `https://platform.claude.com/v1/oauth/token` and the client id 2.1.337 holds, public constants of
+  the CLI) only when each value is in the file exactly once and not continued as a longer value (a path, query or
+  fragment after the endpoint; a dash beside the id). Either way the endpoint is on a Claude or Anthropic host, or
+  the helper refuses with exit 17, and a CLI that changes either value or holds a second copy of one is refused.
+  `nexus-claude-auth settings --claude <path>` runs this read alone (no account, no credential, no network: exit 0
+  or 17), and the Claude driver's `--check` runs it for a verified account, so a Claude nexus cannot renew on fails
+  the check, and a harness update to it is sent back (docs/harness-updates.md). Claude Code 2.1.339, installed by
+  the harness updater on 2026-12-07, was the CLI that changed form: before this read every renewal was refused with
+  17, and once the access token ended the verified AI's driver could not start for hours.
 - **A write-ahead journal.** The journal `.verified-claude-renew` names the stored grant by its digest, never the
   token, and a phase: `guard` at rest, `sending` before a first request, `resending` before the one resend, `revoked`
   after `invalid_grant`. Each phase is written and synced before the act it names. The reply is saved durably (a
@@ -435,8 +456,9 @@ The state machine is `models/SignIn.tla`, bound to the code by [sign-in trace wa
    That mints a flow id, durable and never reused across restarts (the store's applied counter of the client
    `nexus:sign-ins`), and offers the flow in the state every window receives. One flow per account at most; none while
    a login for it is held in the one-chance store. Each session on the account gets one notice: "needs signing in:
-   show nexus's window (its hotkey) to sign in in the browser". The AI that asked gets one line back, `signed in` or
-   `refused: <why>`, and nothing of the flow.
+   show nexus's window (its hotkey) to sign in in the browser". A window that connects later receives the same offer.
+   Before any window connects, the server logs the wait once per offer. The command prints the wait once on
+   stderr and keeps its single stdout result, `signed in` or `refused: <why>`, free of any flow details.
 2. **Claimed.** A window claims a flow only once the person has shown it (the hotkey: the person is there), and only
    the oldest offer no window holds that it has not claimed before. Each window claims by a claim token of its own,
    32 random letters and digits made at launch; the state names a flow's holder to the holder alone and shows every
@@ -1080,7 +1102,7 @@ Seatbelt on macOS), and nsjail, a comparable process jail.
 
 ## Stored secrets in an AI tab
 
-Open `/secrets` on the desktop to list names in the selected account’s vault. Select a name and hold Reveal to see its value. Release to mask it again. Escape closes the window. Switching tabs or account slots clears the value. Use `/secrets set NAME` to store or replace a value, and `/secrets NAME` to open one directly. Type secret values only in the masked field. A failed save keeps the entered value available for retry while the dialog is open.
+Open `/secrets` on the desktop to list names in the selected account’s vault. Up and Down pick a name and Enter opens it; hold a press on its masked value to see it. Release to mask it again. Escape closes the window. Switching tabs or account slots clears the value. Use `/secrets set NAME` to store or replace a value, and `/secrets NAME` to open one directly. Type secret values only in the masked field. A failed save keeps the entered value available for retry while the dialog is open.
 
 Each AI and account slot has its own encrypted store under the server’s `vault/AI/SLOT/` directory. The first write initializes an owner seat and recovery identity. Back up this private directory with the server's protected state. Existing external nova-secrets directories are separate. New vaults are sealed to post-quantum age keys, and a vault never mixes a classic key with a post-quantum one; moving an older vault (and the fleet store) to post-quantum keys is [a runbook](post-quantum-migration.md). The desktop opens a private request over the configured server connection, and the live server checks the tab's active AI and account binding. The vault contents never enter conversation history.
 
@@ -1099,6 +1121,34 @@ To allow an AI to run a particular job with secrets, grant `secrets.exec.JOB` to
 - the network is as it was: `gh` and `git` reach a forge with the token they are handed.
 
 The command must be under a system root (`/usr`, `/bin`, `/opt/homebrew` on macOS) or the AI's own directories. A machine where the wall cannot run refuses the command rather than running it unwalled: a server build with no `nexus-sandbox` refuses with `SECRETS EXEC REFUSED reason=wall`, and nova-sandbox refuses (exit 125, `SANDBOX REFUSED` lines) where its backend is missing (Linux below Landlock ABI 6). The admin AI's exec is unchanged: its driver runs unwalled by design ("The token wall"), so a wall around its exec would keep out nothing it cannot already reach. Named jobs the operator installs (`secrets.exec.JOB`) and the registry's nova-config are the operator's own programs and are not walled. Tested: `tools/secrets/exec_wall_test.go`, and `exec_wall_functional_test.go` with the real wall (a login token under a test home's `~/.nexus/server/accounts` is not read and `tool-grants` is not written; the AI's own directory is read and written).
+
+### Starting a fleet job with a vault secret
+
+An operator can bind one process on a trusted fleet machine to one named secret in
+an AI's active account. Create a named job and its grant as for a local vault job.
+In `vault-jobs/<AI>/<account>/<job>.json`, set `fleet` to true and include one
+key, and the absolute executable and arguments on that host. For example:
+
+```json
+{"fleet":true,"keys":["MODEL_API_KEY"],"argv":["/opt/bench/bin/probe"]}
+```
+
+Grant `<AI> secrets.exec.<job>` in `tool-grants`. Keep the job file owner-only
+(mode 0600) and the executable and its inputs under the operator's control. The
+AI calls `nexus_ssh` with `{"action":"run","host":"bench","vaultJob":"probe","secret":"MODEL_API_KEY"}`
+for a record named `probe.json`. The driver supplies the account binding. The
+vault helper checks the grant, fleet record and single key before writing the
+process arguments and value to SSH's private input. The caller may choose any
+registered fleet member for each run. On the server machine the broker starts
+the approved process locally through the same private pipe and keeps its job
+records in the active account's namespace under `fleet-jobs/`. The receiving Unix host
+needs Python 3 at `/usr/bin/python3` and a verified SSH host key.
+
+The process receives the value in its environment. A trusted executable must
+handle that value privately, including its own logs, files and child processes.
+Nexus discards its stdout and stderr before creating any job output. The reply
+includes the job ID and the usual wait operation returns the exit status. The
+remote job record contains the job name, PID and status.
 
 ### Server-brokered service credentials (`nexus_bsky`, `nexus_mail`, `nexus_discord`)
 

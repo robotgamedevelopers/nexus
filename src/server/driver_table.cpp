@@ -68,6 +68,10 @@ std::string DriverTable::Primary::shownName() const {
     return product.empty() ? harness : std::string(product);
 }
 
+sync::SessionInfo DriverTable::Primary::session() const {
+    return sync::SessionInfo{std::string(kPrimaryChat), harness, account, {}, {}, instance()};
+}
+
 bool DriverTable::Primary::matches(const sync::SessionInfo& info) const {
     return info.aiName == kPrimaryChat && info.account == account && info.harness == harness && info.instance == instance();
 }
@@ -77,6 +81,7 @@ DriverTable parseDriverTable(std::string_view text, const std::string& home) {
     table.home = home;
     std::string resume;
     std::string name;
+    bool admin = false, adminSaid = false;
     std::size_t number = 0;
     while (!text.empty()) {
         ++number;
@@ -108,6 +113,10 @@ DriverTable parseDriverTable(std::string_view text, const std::string& home) {
         } else if (w[0] == "primary-name") {
             table.errors.push_back(where + "a primary-name line is `primary-name <name>`, once: 1 to 64 letters, "
                                    "digits, '-', '_' or '.', not starting with '.' or '-'");
+        } else if (w[0] == "primary-admin" && w.size() == 1 && !adminSaid) {
+            admin = adminSaid = true;
+        } else if (w[0] == "primary-admin") {
+            table.errors.push_back(where + "a primary-admin line is `primary-admin`, alone and once");
         } else if (w[0] == "primary-driver" || w[0] == "signin") {
             auto command = w.size() >= 3 ? commandWords(tailAfter(line, 2)) : std::vector<std::string>{};
             if (command.empty() || !accounts::isProvider(w[1]) || !command.front().starts_with('/')) {
@@ -132,8 +141,19 @@ DriverTable parseDriverTable(std::string_view text, const std::string& home) {
     if (table.primary) {
         table.primary->resume = resume;
         table.primary->name = name;
+        table.primary->admin = admin;
     }
     return table;
+}
+
+bool isAdmin(const DriverTable& table, const accounts::Registry* registry, const sync::SessionInfo& info) {
+    if (info.aiName != kPrimaryChat) return accounts::adminFor(registry, info.aiName, info.account);
+    if (registry == nullptr || !table.errors.empty() || !table.primary || !table.primary->admin ||
+        !table.primary->matches(info)) {
+        return false;
+    }
+    const accounts::Account* a = registry->account(info.account);
+    return a != nullptr && a->billing != accounts::Billing::Api;
 }
 
 std::string oldNamesNotice(const DriverTable& table, const std::string& path) {

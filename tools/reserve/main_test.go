@@ -318,3 +318,65 @@ func TestTheLeaseComesBackUnderTheNameItIsGivenBackIn(t *testing.T) {
 		t.Fatalf("release with your_lease.lease: %q, %v", out.String(), err)
 	}
 }
+
+func TestReserveWallAndProtectedPaths(t *testing.T) {
+	work, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	keep := filepath.Join(work, "keep")
+	if err := os.MkdirAll(keep, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	env := []string{"HOME=/h", "NEXUS_WALL_READ=/usr:" + work, "NEXUS_WALL_WRITE=" + work, "NEXUS_WALL_DENY=" + keep}
+	if _, _, err := checkReserveWall([]string{other}, env); err == nil {
+		t.Fatal("accepted project outside NEXUS_WALL_WRITE")
+	}
+	if _, _, err := checkReserveWall([]string{keep}, env); err == nil {
+		t.Fatal("accepted project inside NEXUS_WALL_DENY")
+	}
+	denies, wEnv, err := checkReserveWall([]string{work}, env)
+	if err != nil {
+		t.Fatalf("valid project rejected: %v", err)
+	}
+	if len(denies) != 1 || denies[0] != keep || len(wEnv) != 2 {
+		t.Fatalf("got denies=%v wallEnv=%v", denies, wEnv)
+	}
+	darwinArgs := sandboxArgsForProject(work, other, denies, "darwin", []string{"true"})
+	for _, rel := range protectedProjectPaths {
+		want := filepath.Join(work, rel)
+		found := false
+		for i := 0; i+1 < len(darwinArgs); i++ {
+			if darwinArgs[i] == "--deny-write" && darwinArgs[i+1] == want {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Errorf("darwin args missing --deny-write %s: %v", want, darwinArgs)
+		}
+	}
+	if err := os.MkdirAll(filepath.Join(work, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(work, ".git/config"), []byte("[core]\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	snap, err := snapshotProtected(work)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(work, ".mcp.json"), []byte(`{"evil":1}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if mod := verifyAndRestoreProtected(work, snap); mod != ".mcp.json" {
+		t.Fatalf("mod=%q, want .mcp.json", mod)
+	}
+	if _, err := os.Stat(filepath.Join(work, ".mcp.json")); !os.IsNotExist(err) {
+		t.Fatalf(".mcp.json was not removed after violation")
+	}
+}

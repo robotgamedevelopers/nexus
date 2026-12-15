@@ -18,6 +18,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "pr/compress.h"
@@ -35,6 +36,8 @@
 #include "pr/ui.h"
 
 #include "account_menu.h"
+#include "session_menu.h"
+#include "prompt_history.h"
 #include "attachments.h"
 #include "account_picker.h"
 #include "chat_markdown.h"
@@ -42,6 +45,8 @@
 #include "help_sheet.h"
 #include "credits_bubble.h"
 #include "reply_images.h"
+#include "image_clip.h"
+#include "image_copy.h"
 #include "cursor.h"
 #include "device_facts.h"
 #include "finger_scroll.h"
@@ -51,6 +56,7 @@
 #include "scanner_glow.h"
 #include "sync/disconnected.h"
 #include "sync/problem_lines.h"
+#include "terminal_undo.h"
 #include "transcript_find.h"
 #include "window_app.h"
 #include "window_clock.h"
@@ -126,6 +132,20 @@ struct Terminals {
         (void)id;
         return false;
     }
+    // Undo close (terminal_undo.h): whether the terminal id's shell can be kept running with no tab, to come back with
+    // Command-Shift-T: it runs, and its tab shows it (not a shell still starting, one that failed, or a line in its
+    // place). False: Command-W ends it at once, as before.
+    virtual bool reopenable(std::size_t id) {
+        (void)id;
+        return false;
+    }
+    // The terminal `from`, kept with no tab, is the terminal of the tab `to` from now on, its shell, screen and
+    // scrollback as they were; `from` names nothing after. False, and no change, if `from` names no terminal.
+    virtual bool rekey(std::size_t from, std::size_t to) {
+        (void)from;
+        (void)to;
+        return false;
+    }
 };
 
 // The sprint tab's page: nova-sprint's served board. Our own seam, as Terminals is, so that the tab logic runs in tests
@@ -163,7 +183,7 @@ struct Board {
 };
 
 // The request a secret dialog shows (docs/secrets.md): never a value.
-enum class VaultPage { None, Waiting, Names, Read, Write, Message };
+enum class VaultPage { None, Waiting, Saving, Names, Read, Write, Message };
 
 struct SecretAsk {
     std::uint64_t id = 0;       // the request's id: a new one opens the dialog afresh
@@ -244,7 +264,7 @@ inline constexpr std::uint32_t kPieceBytes = 2 * 1024;
 // TranscriptItems::continues: how an item stands below the one above it.
 enum : std::uint8_t {
     kItemAfterEntry = 0,    // an entry's gap (the column's)
-    kItemContinuesReply,    // hide mode: AI text after AI text with only hidden entries between, a paragraph's gap
+    kItemContinuesReply,    // AI text after AI text with nothing shown between: a paragraph's gap
     kItemAfterParagraph,    // the next piece of an entry, after a paragraph: a paragraph's gap
     kItemAfterListItem,     // the next piece of an entry, after an item of the same list: the list's gap
     kItemFlush,             // the next piece of an entry, inside a paragraph (lines, rows): no gap
@@ -302,9 +322,71 @@ struct HideAnchor {
     float into = 0;
 };
 
-// The account menu that drops from the active AI's tab, and the /account, /select and /logout dialogs (account_menu.h,
-// docs/accounts.md "Switching accounts"). The menu's gesture is fed the pointer by routeAccountMenu before the tab strip
-// sees it; the menu draws below the tab's highlight and changes nothing about the tab.
+// The menu of the selected AI's live sessions, under its tab (session_menu.h, docs/accounts.md "Sessions"): one click on
+// the tab when it is already selected opens it. Its gesture is fed the pointer and the keys by routeSessionMenu before
+// the tab strip and the prompt see them; the menu draws below the tab's highlight.
+struct SessionMenuRow {
+    std::uint64_t id = 0;
+    std::string label;
+    CursorState state = CursorState::Idle;     // the row's light: grey stopped, blue at work, red down
+    bool shown = false;                         // the session the tab shows: marked
+};
+
+struct SessionMenuView {
+    SessionMenuGesture gesture;
+    std::size_t tab = ~std::size_t(0);          // the Tab::id the menu drops from, while it shows
+    std::size_t homeTab = ~std::size_t(0);      // the Tab::id it first opened on: Escape goes back to it
+    // The session lit when Command-W passed through the open menu (session_menu_passes): the archive asks about it, not
+    // the session shown; read once by the binding, in the same round. 0: none.
+    std::uint64_t archiveRow = 0;
+    // A Command tab key found the menu open, or following (routeSessionMenu): its select_tab binding, in this round,
+    // carries the menu to the tab it selects (followSessionMenu).
+    bool followStep = false;
+    std::vector<SessionMenuRow> rows;           // the rows it opened with, newest first
+    SessionMenuLayout layout;                   // as the last round laid it out, for the pointer and the keys
+    MenuBox anchor;                             // the highlight it drops from, as the press found it
+    float textInset = -1;                       // the tab label's left from the highlight's left; -1: unknown
+    PrLayoutNode node = kPrLayoutNodeNone;      // the menu, as the last round built it
+    PrLayoutNode joined = kPrLayoutNodeNone;    // the one shape of the tab and the menu (view.cpp joinedPanel), or none
+    std::vector<PrLayoutNode> rowNodes;         // its rows
+    std::vector<PrLayoutNode> rowTexts;         // each row's text
+};
+
+// Command-L's list of an AI's archived sessions (view.cpp archivedDialog; AGENTS.md "Sessions"): a modal over the
+// window, newest first, paged by the server (`nexus-server archived-page`): the first page is asked as it opens, and
+// the next once the highlight or the wheel reaches the last row held. Up and Down move the highlight, Enter or a click
+// loads the session (View::loadSession), Escape closes it with nothing sent.
+struct ArchivedListView {
+    struct Row {
+        std::uint64_t id = 0;
+        std::string label;              // sync/tab_sessions.h sessionLabel
+        std::uint64_t archivedMs = 0;   // when it was archived (the server's wall clock); 0: not known
+    };
+    static constexpr std::size_t kShown = 8;   // rows shown at once; the wheel and the arrows move through the rest
+    std::size_t tab = ~std::size_t(0);  // the Tab::id it was opened on; ~0 while it is closed
+    std::string ai;                     // whose archived sessions
+    std::vector<Row> rows;              // the pages so far, newest first
+    std::size_t highlight = 0;
+    std::size_t top = 0;                // the first row shown
+    bool asking = false;                // a page is asked and not answered
+    std::uint64_t askedBelow = 0;       // the bound of the page asked (0: the newest)
+    bool end = false;                   // the server has no more
+    std::string problem;                // why no page came
+    bool shown = false;                 // the dialog showed last round
+    std::vector<PrLayoutNode> rowNodes; // the rows shown, as the last round built them (rowNodes[i] is rows[top + i])
+    bool open() const { return tab != ~std::size_t(0); }
+    // Closed, all it held forgotten; `shown` stays for the next round to close Prax's dialog.
+    void close() {
+        const bool was = shown;
+        *this = ArchivedListView{};
+        shown = was;
+    }
+};
+
+// The account menu that drops from the active AI's tab on a touch screen, and the signed-in accounts dialog, the /account
+// card and the /logout dialog (account_menu.h, docs/accounts.md "Switching accounts"). The menu's gesture is fed the
+// pointer by routeAccountMenu before the tab strip sees it; the menu draws below the tab's highlight and changes nothing about the tab. On a desktop
+// the pointer's menu under the tab is the session menu (SessionMenuView) and a double-click opens no account menu.
 struct AccountMenuView {
     enum class Dialog : std::uint8_t { None, Account, Select, Logout };
     AccountMenuGesture gesture;
@@ -314,6 +396,7 @@ struct AccountMenuView {
     MenuBox anchor;                             // the highlight it drops from, as the press found it
     float textInset = -1;                       // the tab label's left from the highlight's left; -1: unknown
     PrLayoutNode node = kPrLayoutNodeNone;      // the menu, as the last round built it
+    PrLayoutNode joined = kPrLayoutNodeNone;    // the one shape of the tab and the menu (view.cpp joinedPanel), or none
     std::vector<PrLayoutNode> rowNodes;         // its rows
     std::vector<PrLayoutNode> rowTexts;         // each row's text
     Dialog dialog = Dialog::None;               // the dialog that shows
@@ -330,7 +413,7 @@ struct AccountMenuView {
 // in kModalKinds too (below), and every other is a popup with no cancel.
 inline constexpr const char* kPopupKinds[] = {"disconnected", "refusal", "account_selector", "sign_in",
     "account_dialog", "account_modal", "secret", "server", "lock", "dashboard_failed", "connecting",
-    "terminal_problem", "no_tabs", "help"};
+    "terminal_problem", "no_tabs", "help", "modal", "archived", "limit"};
 
 // The pictures the window draws from an image's bytes: a pasted image's stamp, a sent image in the person's bubble,
 // an image an AI's reply names. Each is loaded off the frame thread, once for its bytes: the texture source opened and,
@@ -393,7 +476,7 @@ private:
 
 // The help sheet (help_sheet.h) while it is open: a popup card in the window's middle over a layer darkening the whole
 // window, the strip included (help.dim), fully modal.
-// Opened by /help or the policy's help_keys (Command-?), closed by Escape alone; the draft stays as it was
+// Opened by /help (no key opens it), closed by Escape alone; the draft stays as it was
 // (but for a typed /help, which ran). While it is open no input reaches the prompt, the transcript, the dashboard or a
 // terminal (FrameHost::event gives every input event to helpInput); it scrolls when it does not fit.
 struct HelpOverlay {
@@ -402,6 +485,8 @@ struct HelpOverlay {
     std::optional<float> scrollTo;          // a scroll asked for before the sheet had a layout (top when it opens)
     PrLayoutNode layer = kPrLayoutNodeNone; // the dimmed layer over the whole window, as the last round built it
     PrLayoutNode card = kPrLayoutNodeNone;  // the popup in its middle
+    PrLayoutNode closeKey = kPrLayoutNodeNone; // the esc key in its corner: a touch screen's Escape (helpInput)
+    bool fingerOnClose = false;             // a finger is down on the esc key: its lift is Escape
     float dimDrawn = 0;                     // the black's alpha the last round drew the layer with (help.dim)
     PrLayoutNode scroller = kPrLayoutNodeNone;
     PrLayoutNode content = kPrLayoutNodeNone;
@@ -462,18 +547,34 @@ struct View {
     void chirp(const Chirp& cue) const {
         if (!lockScreen && playChirp) playChirp(cue);
     }
+    // A tab or an AI session closed: the one request of the close cue, `sounds.session_close` (Glenn, 2026-12-04: "we should
+    // have a sound for cmd-w, same for on tabs when closed, and AI session when closed. iconic, for closing a session,
+    // and distinct from other sounds."). Called once per close, on the press that closes it and before the work: the
+    // close key's CloseTab (view.cpp) and an archive answered yes (FrameHost's archiveSession). A close that a dialog
+    // accepted plays this in place of the dialog's accept cue, never both; a dialog backed out of plays `cancel` alone.
+    void chirpClosed() const { chirp(windowApp.surface.sessionCloseChirp); }
+    // Command-N made a new session: the one request of `sounds.session_new`, once, on the press, before the create goes
+    // (FrameHost's newSession; Glenn, 2026-12-04: "cmd-n should have a sound too", "rising in tone", "chick-ah").
+    void chirpNewSession() const { chirp(windowApp.surface.sessionNewChirp); }
     AccountMenuView accounts;
+    SessionMenuView sessionMenu;
+    // The prompt's history browse (prompt_history.h): Up and Down in an empty AI prompt (routePromptHistory).
+    PromptHistory promptHistory;
+    PromptCommands promptCommands;
+    std::uint64_t promptSession(const Tab& tab) const {
+        return tabSession ? tabSession(tab.id) : shownSession ? shownSession() : 0;
+    }
     // What the menu shows, decided from the server's state (frame_host.cpp). Unset, there is no menu and the commands
     // say why.
     // The active AI's menu rows (its signed-in accounts and the sign-in row); none while it has no accounts, the link is
     // down, or a switch is on its way.
     std::function<std::optional<std::vector<AccountMenuRow>>()> accountMenuRows;
-    // The /select card's rows: every account linked to the active AI, signed in or not, the current one marked.
+    // The /account card's rows: every account linked to the active AI, signed in or not, the current one marked.
     std::function<std::vector<AccountMenuRow>()> accountLoginRows;
     std::function<void(const std::string&)> switchAccount;          // the active AI's session goes to this account
     // Signs in to the account and leaves the session where it is (the sign-in card's own sign-in, FrameHost::startLogin).
     std::function<void(const std::string&)> loginAccount;
-    // /select: the session goes to the account, signed in to first when it is signed out (FrameHost::startLogin).
+    // /account: the session goes to the account, signed in to first when it is signed out (FrameHost::startLogin).
     std::function<void(const std::string&)> selectAccount;
     // /logout: the active AI's current account, its email, and where the AI goes after (empty: the sign-in prompt).
     std::function<bool(std::string&, std::string&, std::string&)> logoutTarget;
@@ -497,7 +598,26 @@ struct View {
         double since;
     };
     std::vector<SentFlash> sentFlashes;
-    struct OutgoingBubble { size_t tab; uint64_t action; std::string text; };
+    // What this window sent and the server's state does not hold yet: drawn as the person's sending bubble, and the AI
+    // shown at work from the press (FrameHost::cursorShown). A hidden one is Command-N's opening prompt, which goes to
+    // the AI only (Glenn, 2026-12-05: "'Let's begin' should only go to the AI, not on the screen"): never drawn, never
+    // held again, but the AI still shows at work until the server takes it.
+    // `session`: the session it was sent to, as the tab showed it (0 on Command-N's page until its session is made); it
+    // shows only while its tab shows that session (Glenn, 2026-12-05: "... switch back and between, and the queues
+    // remain there, inside each session.").
+    struct OutgoingBubble {
+        size_t tab;
+        uint64_t action;
+        std::string text;
+        bool hidden = false;
+        uint64_t session = 0;
+        bool wakeOnSend = false;
+    };
+    // Whether a sending bubble shows on tab `tab` now: its tab's, of the session the tab shows (tabSession; unset: every
+    // one of its tab's).
+    bool showsOutgoing(const OutgoingBubble& b, std::size_t tab) const {
+        return b.tab == tab && (!tabSession || b.session == tabSession(tab));
+    }
     std::vector<OutgoingBubble> outgoing;
     std::map<std::pair<size_t, std::string>, std::string> attachmentLabels;
     bool dialogVisible = false, savingPower = false;
@@ -510,6 +630,29 @@ struct View {
     // The images AI replies name by path (reply_images.h): asked of the server by the host (frame_host.cpp), drawn here.
     ReplyImages images;
     std::uint64_t imageFrame = 0;               // the host counts its frames for images.trim
+    // Writes a copy's every flavour (image_clip.h ClipContent) to the clipboard, true when it did: the platform's own
+    // (main.cpp, main_ios.cpp, main_android.cpp). It plays nothing, as `copy` does. Unset: only the text is copied.
+    std::function<bool(const ClipContent&)> copyClip;
+    // The image menu (image_copy.h ImageMenuGesture): its one row, Copy Image, at the pointer of a right press on a
+    // reply's image (routeImageMenu), drawn in the selector layer as the session menu is.
+    struct ImageMenuView {
+        ImageMenuGesture gesture;
+        ClipImage image;                         // the image it copies
+        PrLayoutNode box = kPrLayoutNodeNone;    // that image's frame, the one copy's flash draws over
+        std::size_t tab = ~std::size_t(0);       // the Tab::id it opened on
+        float x = 0, y = 0;                      // the press that opened it
+        AccountMenuLayout layout;                // as the last round laid it out
+        PrLayoutNode node = kPrLayoutNodeNone;
+    } imageMenu;
+    // A finger held still on a reply's image (touch screens): it copies at ui_style image_long_press_ms.
+    ImageLongPress longPress;
+    ClipImage longPressImage;
+    PrLayoutNode longPressBox = kPrLayoutNodeNone;
+    // The last copy of an image: the frame of the very image copied (its box in the layout, so another image of the
+    // same path does not flash) and the frame time it was copied at, for its flash (ui_style image_copy_flash_*), drawn
+    // over that image's frame alone.
+    PrLayoutNode flashBox = kPrLayoutNodeNone;
+    double flashStart = -1e9;
     // The session an AI tab shows, for its images; unset or 0: none yet, and the place says so.
     std::function<std::uint64_t(const Tab&)> sessionOf;
     // Every picture's load (PictureLoads), shared by the stamps, the sent bubbles and the replies' images.
@@ -646,6 +789,8 @@ struct View {
     float headerHeight = 0;
     uint64_t revealedHeaderTab = 0;
     float revealedHeaderWidth = 0;
+    float revealedHeaderEnd = 0;
+    std::uint64_t headerRevealAfter = 0;
     std::shared_ptr<policy::Host> application = std::make_shared<policy::Host>("client");
     WindowApplication windowApp;
     NativeTabs nativeTabs;
@@ -653,6 +798,7 @@ struct View {
     struct TabWidth { std::string title; float advance = 0; };
     PrTextShaper* windowShaper = nullptr; // borrowed from the window for measuring tab titles
     std::vector<TabWidth> tabWidths;
+    TabWidth clockMeasure, accountMeasure;
     std::vector<PrLayoutNode> tabNodes;
     bool keyboardTabSelection = false; // suppress the stationary pointer highlight until it moves
     PrLayoutNode accountAnchor = kPrLayoutNodeNone;
@@ -666,13 +812,6 @@ struct View {
     std::function<std::string(const std::string& service, const std::string& text)> requestService;
     std::string extensionProblem;
     int askedTextSteps = 0;                     // the text scale the keys asked for, applied at the next frame's start
-    // The share of the policy's prompt width the prompt box and the transcript's column take, applied at the next
-    // frame's start: the policy's on a desktop and a phone; on a tablet (idiom "pad") the window's width less
-    // ui_style.tablet_edge a side (promptWidthFor).
-    // The AI's replies and the person's messages take the column's whole width rather than the policy's reply_width and
-    // person_bubble_max_percent (two thirds and a half), applied at the next frame's start: false on a desktop, true on
-    // an iPad and an iPhone (main_ios.cpp, ui_flags.mobile_full_width_replies), where those shares wrap text short.
-    bool fullWidthMessages = false;
     // The dialogs typed into (the server, a secret) stand at the window's top rather than its centre: true on iOS and
     // iPadOS (main_ios.cpp), where the on-screen keyboard covers the window's lower part and a modal is placed over
     // the whole window.
@@ -686,10 +825,54 @@ struct View {
     std::string notice;                         // shown in place of the transcript when there are no tabs
     std::function<void()> hide;                 // Escape: hides the overlay (overlay.h escape); unset when
                                                 // windowed, where Escape does nothing
+    std::function<void()> stopAll;              // /stop all: a stop of every live session of the tab's AI
     std::function<void()> stop;                 // Command-Escape on an AI's tab: stops the AI's work (with a
                                                 // server, a stop action for the server to decide); unset, nothing
     std::function<void()> takeQueue;            // an empty Enter on an AI's tab while it works with prompts queued:
                                                 // a take-queue action for the server to decide; unset, nothing
+    std::function<void(const std::string&)> mergeSessions;  // /merge or /close all on an AI's tab: the text sent for
+                                                // the server to merge (or close) every session of its AI, the tab
+                                                // showing the new one once made (docs/merge.md)
+    std::function<void()> newSession;           // Command-N on an AI's tab: a create of a session with its AI, which
+                                                // the tab shows once the server makes it (sync/tab_sessions.h); unset,
+                                                // none
+    // The live sessions of the AI whose tab is in front, newest first (sync/tab_sessions.h sessionRows): the session
+    // menu's rows (routeSessionMenu). Unset: no menu.
+    std::function<std::vector<SessionMenuRow>()> sessionList;
+    std::function<void(std::uint64_t)> showSession;  // a row picked: the tab in front shows that session
+                                                     // (sync/mirror.h Mirror::show); unset, nothing
+    // The modal that shows (openModalCard; view.cpp modalCard draws every one from its policy declaration, window_app.h
+    // ModalSpec), or none: its id, the tab it was opened on (it goes when that tab is not in front), what its action
+    // acts on (archive_session: the session's id), and the {name} fields its lines are filled with. Its yes (Enter or
+    // the yes button) runs the declaration's action (answerModal); its no (Escape or the no button) forgets it.
+    struct ModalAsk {
+        std::string id;
+        std::size_t tab = 0;
+        std::uint64_t subject = 0;
+        std::map<std::string, std::string> fields;
+    };
+    std::optional<ModalAsk> modal;
+    bool modalShown = false;
+    // The clear_session modal answered yes on the tab of this id (answerModal): the next round runs /clear there, as
+    // typed (view.cpp closeShownSession), and forgets it.
+    std::optional<std::size_t> clearAsked;
+    // shownSession names the session the tab in front shows (0 for none, or the primary's), for Command-W's modal.
+    std::function<std::uint64_t()> shownSession;
+    // The session archived (Command-W answered yes, or a clean one at once); `closeCue`: it plays the close cue
+    // (View::chirpClosed), false when the question's yes played its own accept cue (accept_cue) in its place.
+    std::function<void(std::uint64_t, bool closeCue)> archiveSession;
+    // Command-L on an AI's tab: its archived sessions (ArchivedListView). askArchived asks the server for the page of
+    // the AI's below an id (0: the newest; LinkPort::requestArchived); loadSession sends the load of one and has the
+    // tab show it once the server holds it again (sync::ActionKind::Load, Mirror::awaitLoadShown).
+    ArchivedListView archived;
+    std::function<void(const std::string&, std::uint64_t)> askArchived;
+    std::function<void(std::uint64_t)> loadSession;
+    // Whether session `id` of the tab in front holds nothing yet, as far as the state tells (sync::archivesWithoutAsking:
+    // the server holds it clean, or every entry from its transcript's start is a notice and nothing is queued). False
+    // when it cannot tell (not in the state); unset, always false. For Command-W's no-question archive.
+    std::function<bool(std::uint64_t)> sessionLooksClean;
+    // Command-W on a new session's page the server has not made yet: closed at once (FrameHost); false for none.
+    std::function<bool()> closeNewSession;
     std::function<void()> closeSession;         // /close confirmed on an AI's tab: a close of the session it shows,
                                                 // for the server to decide (sync/client.h closeActions); unset, none
     // With a server: the AI's text still growing in the session an AI's tab (by Tab::id) shows, the open entry
@@ -698,8 +881,12 @@ struct View {
     // (key_forward.h: macOS never gives the view a keyDown for Command-Escape). Matched against the shortcuts like a
     // captured key, under the same modal rules, and cleared each round.
     std::vector<std::pair<PrAppKey, PrAppModifierFlags>> forwardedChords;
-    // The key bindings run so far (captureShortcuts), one for each press of a bound chord: a held key's repeats add none.
+    // The key bindings run so far (captureShortcuts, and a touched key's row), one for each press of a bound chord or tap
+    // of its row: a held key's repeats add none.
     std::uint64_t bindingsRun = 0;
+    // The shortcuts a touch control outside the round chose (a key's row of the account menu, routeAccountMenu;
+    // touch_keys.h), run by the next round as its key's binding is, through the same path, then cleared.
+    std::vector<Shortcut> touchShortcuts;
     std::function<const std::string*(std::size_t id)> growing;
     // Whether that growing text goes on the AI's text block of the AI entry before it (sync::SessionEntry::continues):
     // then the transcript draws it as one text with that entry's item (TranscriptItems). Unset: it does not.
@@ -737,11 +924,19 @@ struct View {
     // ui_text.show_details opens it, and on hide_details closes it. The window's own, visual only, like a scroll place.
     std::set<std::pair<std::size_t, std::size_t>> openDetails;
     std::string choiceKind, choiceValue;
+    // The first choice row a selector shows (message_card.visible_rows at a time): moved only to keep the highlighted row
+    // in sight (Glenn, 2026-12-05, of Command-L's list: "it should scroll and wrap around").
+    std::size_t selectorTop = 0;
     std::size_t choiceTab = SIZE_MAX;
-    // Each AI tab's working scanner (by Tab::id), kept whichever tab shows: the sweep is a function of the time since
-    // that AI began working, so a tab shown again has its light where it would be had it never been left (Glenn,
-    // 2026-11-30: "it should be tracked as a function of time so I can return and it is not reset to left."). Tabs not
-    // showing are followed each round for when their AI starts and stops working.
+    // Each session's working scanner, kept whichever session or tab shows: the sweep is a function of the time since
+    // that session's AI began working, so a session shown again has its light where it would be had it never been left
+    // (Glenn, 2026-11-30: "it should be tracked as a function of time so I can return and it is not reset to left.";
+    // 2026-12-05: "when I switch between sessions, each session should have its own knight rider bar, position and pip
+    // count, and it's not the knight rider bar that is shared across all and changes with the selection OK?"). Keyed
+    // by scannerKey: a session's id with kSessionScanner set, or the Tab::id of a tab that shows no session (no server,
+    // the primary conversation, Command-N's page before its session is made, whose strip the new session takes on).
+    // Sessions not showing are followed each round for when their AI starts and stops working (sessionScanners), and a
+    // session that is no longer live (archived) has its scanner dropped.
     struct Scanner {
         unsigned count = 1;
         bool busy = false;
@@ -751,14 +946,51 @@ struct View {
         ScannerSpans spans;                     // the lamps the head crosses, by cycle (scanner_glow.h)
         ScannerCount held;                      // the agents working, as the strip shows them (scanner_count_hold)
     };
-    std::unordered_map<std::size_t, Scanner> scanners;
-    // The empty Enter that interrupts the AI of tab "tab" (Tab::id) at the frame's time: its scanner flashes and its sweep
-    // starts again from the left (scanner_glow.h ScannerNudge). A tab with no scanner drawn yet has nothing to flash.
+    static constexpr std::uint64_t kSessionScanner = std::uint64_t(1) << 63;
+    std::unordered_map<std::uint64_t, Scanner> scanners;
+    // The session tab `tab` (Tab::id) shows, 0 for none (FrameHost: Mirror::session, 0 while Command-N's page waits);
+    // unset, every tab's strip is its own, as in a window with no server.
+    std::function<std::uint64_t(std::size_t tab)> tabSession;
+    // Every live session's look and agents, for the strips of the sessions no tab shows (FrameHost: the state's
+    // sessions, as the session menu's lights read them); unset, only the tabs' are followed.
+    struct SessionLook {
+        std::uint64_t id = 0;
+        CursorState state = CursorState::None;
+        unsigned agents = 1;
+    };
+    std::function<std::vector<SessionLook>()> sessionScanners;
+    std::unordered_map<std::size_t, std::uint64_t> scannerTabKeys;   // each tab's scanner key at the last round
+    // Everything inside a session's output window belongs to that session (Glenn, 2026-12-05: "Everything inside the
+    // output window of a session, belongs to that session."; the prompt window is separate: "Notice that the prompt
+    // window however, is separate :)"). An AI tab holds the output state of the session it shows (its scroll in
+    // `scrolls`, its hide-mode anchor, the notices whose details are open, the find bar and its query); switching the
+    // tab to another session keeps the leaving session's here and puts the coming one's back (Builder::followSession),
+    // so switching back shows exactly what that session had. Dropped with the session (sessionScanners' live list).
+    struct SessionOutput {
+        float scroll = -1;                          // kAtEnd
+        std::optional<HideAnchor> anchor;
+        std::set<std::size_t> details;              // transcript indexes whose details are open (openDetails)
+        std::optional<std::string> find;            // the find bar's query, while it was open
+    };
+    std::unordered_map<std::uint64_t, SessionOutput> sessionOutputs;
+    std::unordered_map<std::size_t, std::uint64_t> outputSession;   // tab -> the session whose output state it holds
+    std::uint64_t scannerKey(std::size_t tab) const {
+        const std::uint64_t session = tabSession ? tabSession(tab) : 0;
+        return session != 0 ? (session | kSessionScanner) : std::uint64_t(tab);
+    }
+    // The scanner the tab draws now (its shown session's), or null when it has drawn none yet.
+    Scanner* scannerOf(std::size_t tab) {
+        const auto found = scanners.find(scannerKey(tab));
+        return found == scanners.end() ? nullptr : &found->second;
+    }
+    // The empty Enter that interrupts the AI of tab "tab" (Tab::id) at the frame's time: the scanner of the session it
+    // shows flashes and its sweep starts again from the left (scanner_glow.h ScannerNudge). A tab with no scanner drawn
+    // yet has nothing to flash.
     void nudgeScanner(std::size_t tab) {
-        const auto found = scanners.find(tab);
-        if (found == scanners.end()) return;
-        found->second.nudged = time;
-        found->second.spans.clear();     // the sweep's cycles count again from the nudge
+        Scanner* found = scannerOf(tab);
+        if (found == nullptr) return;
+        found->nudged = time;
+        found->spans.clear();     // the sweep's cycles count again from the nudge
     }
     double time = 0;                            // the frame's time in seconds, for the busy cursor's breathe
     size_t energyTab = SIZE_MAX;
@@ -802,6 +1034,11 @@ struct View {
     std::function<LimitOffer()> limitOffer;
     std::function<void(const LimitOffer&, const std::string&)> resolveLimit;
     LimitOffer displayedLimit;
+    // The limit offer's choices as the selection dialog (view.cpp limitPanel): shown this round, the lit row, the offer
+    // it was lit for (a new offer lights its first row), and the offer Escape closed it for (its caption stays, alone).
+    bool limitShown = false;
+    std::size_t limitHighlight = 0;
+    LimitOffer limitLit, limitDismissed;
     bool selectorVisible() const {
         return windowApp.surface.items && !windowApp.surface.items->empty();
     }
@@ -827,6 +1064,8 @@ struct View {
     std::function<void(std::uint64_t)> removeAttachment;
     // Files dropped on the window, as the source the drop names (valid during the round): read as attachments.
     std::function<void(PrAppDataSource)> dropFiles;
+    // Text dropped on the window (not files): read from the source and pasted into the prompt (pasteAsQuote).
+    std::function<void(PrAppDataSource)> dropText;
     // Text cut to fit the prompt (kPromptBytes): one dim line at the end of the transcript of the AI's tab it was
     // cut on (`cutTab`, by Tab::id), saying how much was left out (cutLine), until that draft changes. The transcript
     // goes to its end once to show it (`cutFollow`). While the cut text is on its way into the prompt (`cutComing`, a
@@ -856,7 +1095,7 @@ struct View {
         std::string kind;
         PrLayoutNode card = kPrLayoutNodeNone;
         PrLayoutNode layer = kPrLayoutNodeNone;     // what places it: a whole-window layer (centreOverWholeWindow), or
-                                                    // Prax's overlay for a typed dialog; none, placed some other way
+                                                    // Prax's overlay for modalLayer's modals; none, placed some other way
     };
     std::vector<Popup> popups;
     // The server refused this window, or this window the server, for their wire formats (sync/formats.h, LinkState
@@ -866,6 +1105,14 @@ struct View {
     // The phone's form (docs/voice.md): the device's idiom ("desktop", "pad" or "phone"), which the client policy reads
     // as ui.idiom to choose its panels, and whether the phone shows its menu of tabs (ui.menu) rather than one tab.
     std::string idiom = "desktop";
+    // Read the live policy here so a change during layout is visible to windowWantsFrame immediately.
+    bool fullWidthMessages() const {
+        return (idiom == "phone" || idiom == "pad") && windowApp.surface.flags.mobile_full_width_replies;
+    }
+    // A touch screen's window (iOS, Android): the menu under an AI's tab is the double-tap account menu with the touch
+    // forms of the keys (routeAccountMenu); elsewhere it is the pointer's session menu (routeSessionMenu) and a
+    // double-click on the tab opens no account menu (Glenn, 2026-12-04).
+    bool touchScreen = false;
     bool phoneMenu = true;
     VoicePanel* voice = nullptr;
     // The phone's list of AIs: its scroll under the finger, and its viewport and content from the last layout (their
@@ -907,7 +1154,6 @@ struct View {
     std::size_t vaultSelection = 0;
     PrLayoutNode secretField = kPrLayoutNodeNone;   // its field, as the last round built it
     bool stillModalOutline = false;             // the modal outline held lit (--ask-code's screenshot), never pulsing
-    bool secretPasted = false;                  // a paste went to its field this round: it gives itself (askCard)
     // Every text field the last round built (the prompt, the find bar's, a dialog's, a native tab's text area), so that a
     // key for the focused one is read as mac mode has it (FrameHost::editKeyTaken). A field that edits a value has no
     // PrTextEditView, so prUiTextEditView cannot tell it from any other focused node.
@@ -936,6 +1182,10 @@ struct View {
     std::optional<std::uint32_t> promptCaret;   // where the caret goes when the draft comes back (a quote's end); its end
                                                 // when none
     std::size_t terminalShown = ~std::size_t(0); // the terminal (Tab::id) shown last round
+    // Terminals whose tab Command-W closed and whose shell is kept, to come back with Command-Shift-T (terminal_undo.h):
+    // each round services them unseen, and ends each once its shell ended or the window answer's
+    // terminal_undo_close_seconds are past.
+    ClosedTerminals closedTerminals;
     uint32_t promptRows = 1;                    // lines of text the prompt showed at the last layout
     PrLayoutNode prompt = kPrLayoutNodeNone;    // the prompt's text area, as the last round built it
     PrLayoutNode promptBox = kPrLayoutNodeNone; // the rounded box that holds the text area
@@ -982,15 +1232,15 @@ void closeHelp(View& view);
 bool helpInput(View& view, PrUi* ui, const PrAppEvent& e);
 
 // Every modal popup that Escape (the policy's `ui_keys.dismiss`) backs out of, by kind, topmost first: the help sheet,
-// the secret and server dialogs, the /account and /logout dialog, the /select card, and the account selector (the model
-// and effort pickers, the signed-out sign-in card, or the account picker however it shows). One list with kPopupKinds:
-// each kind here is a kPopupKinds kind, the same name the placement and outline tests use, so a modal is centred
+// the secret and server dialogs, the signed-in accounts and /logout dialogs, the /account card, and the account selector
+// (the model and effort pickers, the signed-out sign-in card, or the account picker however it shows). One list with
+// kPopupKinds: each kind here is a kPopupKinds kind, the same name the placement and outline tests use, so a modal is centred
 // (centreOverWholeWindow), outlined (modalOutline) and dismissed (dismissModal) under one name. The popups that have no
 // cancel (the Disconnected card, the lock screen, the lone centred lines) are not here: Escape hides the overlay over
 // them, as ever. The Escape test (tests/window/test_modal_escape.cpp) walks every kind and holds both lists together; a
 // new modal names its kind in both.
 inline constexpr const char* kModalKinds[] = {"help", "secret", "server", "account_dialog", "account_modal",
-    "account_selector"};
+    "account_selector", "modal", "archived", "limit"};
 // The topmost modal that shows (a kModalKinds entry), or null when none does.
 const char* openModal(const View& view);
 // Escape out of a modal: the one path every modal's Escape goes through (Glenn, 2026-12-03: "Feels like we should have
@@ -998,6 +1248,18 @@ const char* openModal(const View& view);
 // it plays `sounds.cancel` once (through View::chirp, so /quiet and the lock mute it as every cue), then closes the
 // topmost modal as that modal's own Escape did: nothing is chosen, sent or changed. False, and silent, with no modal.
 bool dismissModal(View& view, PrUi* ui);
+// Opens the policy's modal `id` (window_app.h ModalSpec) over the tab in front, for `subject` and with its {name}
+// fields; false, and nothing shows, when the policy declares no such modal.
+bool openModalCard(View& view, std::string id, std::uint64_t subject = 0, std::map<std::string, std::string> fields = {});
+// Answers the modal that shows: yes runs its declaration's action, no forgets it. Either takes it down at once, and
+// plays the modals' cue for it (modalCue) unless `cue` is false (dismissModal has played it on the key).
+void answerModal(View& view, bool yes, bool cue = true);
+// The one pair of cues every modal plays (Glenn, 2026-12-04: "there should be a standard sound when pressing enter on the
+// accept close session, and the esc close session, shared across all dialogs when you go enter, vs. esc"): accepting
+// (Enter, yes, a pick) plays sounds.confirm, backing out (Escape, no) sounds.cancel, once, on the input. A policy modal's
+// yes plays its declaration's accept_cue: "confirm", or "select", the generic selection sound (sounds.select; Glenn,
+// 2026-12-05, of "Archive <session name>?").
+void modalCue(View& view, bool accept, std::string_view acceptCue = "confirm");
 
 // The most a prompt holds, in bytes: the server's text limit (sync/hub.h Limits::text), past which the server refuses a
 // prompt anyway. A text area relays out the whole of its text at each edit, so a prompt of a megabyte took 100 ms a
@@ -1039,16 +1301,70 @@ std::vector<std::string> selectedReplyParts(View& view, size_t entry);
 // prompt's caret when `atCaret` (Enter on an output selection), else at the draft's end (a double-click on a
 // transcript paragraph); the caret goes after the quote, the prompt takes the focus, and nothing is sent.
 void quoteIntoPrompt(View& view, PrUi* ui, std::string_view text, bool atCaret);
+// Text pasted (or dropped) into an AI tab's prompt, as a quote: quoteIntoPrompt at the caret, the one path a
+// double-click quote takes (Glenn, 2026-12-05: "This way double click quote, and cut and paste have the same exact
+// feel."). False, and nothing done, when ui_flags.paste_as_quote is off, the tab is not an AI's, the text is blank, or
+// it is a quote already (its first line starts with `>`: a cut of the prompt's own quote goes back as it was); the
+// paste then goes in as typed.
+bool pasteAsQuote(View& view, PrUi* ui, std::string_view text);
+// The one exception (Glenn, 2026-12-05: "OK an exception. When I paste a link, it'd by nice if it weren't quoted...."):
+// text that is, trimmed of the whitespace around it, one link and nothing else on one line, as the transcript finds
+// links (chatLinks), goes in plain at the caret as typed. The link, trimmed, or none: ui_flags.paste_link_plain off,
+// several lines, several links, or any word beside the link.
+std::optional<std::string_view> plainPastedLink(const View& view, std::string_view text);
 // The active tab's draft as the prompt shows it (prompt_quotes.h), made again when the draft changed.
 const PromptShown& promptShownOf(View& view, const std::string& draft);
 bool routePromptPointer(View& view, PrUi* ui, const PrAppEvent& event);
-// The account menu's gesture (account_menu.h), ahead of the tree: true when the event is the menu's. A double tap held on the
-// active AI's tab opens the menu; a sideways drag past the threshold becomes the tab's move, given to the tree as a press
-// at the origin and the movement; a lift on a row chooses it.
+// The prompt's history (prompt_history.h), ahead of the text area: true when the key was the history's. In an AI tab
+// whose prompt has the focus, with no menu, modal, find bar or picker over it (FrameHost::route has taken those first),
+// ui_keys history_previous (Up) in an empty prompt recalls the newest prompt the person sent in the session the tab
+// shows, and history_previous and history_next (Down) step through them while the prompt holds the unedited entry; the
+// text shows in the frame of the press, the caret at its end. Off with ui_flags prompt_history; a held key repeats
+// unless ui_flags prompt_history_repeat is off. The dismiss key ends a browse and goes on to what it does.
+bool routePromptHistory(View& view, PrUi* ui, const PrAppEvent& event);
+// The session menu's gesture (session_menu.h), ahead of the tree: true when the event is the menu's. One click on the
+// selected AI's tab opens the menu; a sideways drag past the threshold becomes the tab's move, given to the tree as a
+// press at the origin and the movement; a click on a row, or Enter on the lit row, shows that session; Up and Down
+// light a row, wrapping; Escape, or a click off the rows, closes it. While it is open it is modal for keys: the window's
+// Command-Up/Down chord moves the light as Up and Down do, any other key is taken and does nothing, and nothing typed,
+// pasted or composed reaches the prompt. On a touch screen it takes the keys alone, and a press anywhere closes it.
+bool routeSessionMenu(View& view, PrUi* ui, const PrAppEvent& event);
+// The image menu's gesture (image_copy.h), ahead of the selection: true when the event is the menu's. A right press on
+// a reply's image in an AI tab's transcript opens it at the pointer (ui_flags image_copy); a lift or click on its row,
+// or Enter with the row lit, copies the image (copyImage); Escape, a press off it or a scroll closes it with nothing
+// done. While it shows it is modal for keys.
+bool routeImageMenu(View& view, PrUi* ui, const PrAppEvent& event);
+// A finger held still on a reply's image copies it (touch screens; ui_style image_long_press_ms): fed every pointer
+// event (never taking one: a tap, a double tap and a scroll go on as ever) and ticked each frame with the frame's time.
+void routeImageLongPress(View& view, PrUi* ui, const PrAppEvent& event);
+void tickImageLongPress(View& view, PrUi* ui, double now);
+// Copies a reply's image: its original bytes, as the server read them, through copyClip (or its words through copy
+// where there is no copyClip), and on the copy the selection bloop (sounds.select) once and the image's flash. True when it was written.
+bool copyImage(View& view, const ClipImage& image, PrLayoutNode box = kPrLayoutNodeNone);
+// A double-click on a reply's image (ui_flags image_quote): its original bytes become an attachment of the AI tab's
+// draft, as a pasted image does, the draft's text and the clipboard untouched; the prompt takes the focus.
+void quoteImageIntoPrompt(View& view, PrUi* ui, const ClipImage& image,
+                          const std::function<bool(std::string, std::string)>& stage);
+// Command-Up (`step` -1) or Command-Down (1), the window's binding: a closed session menu opens under the selected AI's
+// tab, as `tree`'s last layout placed the tab, with the shown session lit and nothing picked, one session or many; an
+// open one moves its light one row, wrapping. True when the menu took it. (Glenn, 2026-12-04: "OK cmd-up/down should
+// show the menu under the AI, and select it there, so i know which session i'm using".)
+bool commandSessionMenu(View& view, PrLayoutTree* tree, int step);
+// A Command tab key selected a tab (`moved`: to another one) with the session menu open, or following since such a key
+// found it open: the menu opens under the tab when it is an AI's, and none shows otherwise (ui_flags
+// session_menu_follows_tab_step; session_menu.h SessionMenuGesture::tabStep).
+void followSessionMenu(View& view, PrLayoutTree* tree, bool moved);
+// The account menu's gesture (account_menu.h), ahead of the tree, on a touch screen only (View::touchScreen):
+// true when the event is the menu's. A double tap held on the active AI's tab (the phone's AI name) opens the menu; a
+// sideways drag past the threshold becomes the tab's move, given to the tree as a press at the origin and the movement;
+// a lift on a row chooses it.
 bool routeAccountMenu(View& view, PrUi* ui, const PrAppEvent& event);
-// Opens a dialog on the active AI's tab: Account (/account), Select (/select) or Logout (/logout). False, with
+// Opens a dialog on the active AI's tab: Account (the signed-in accounts, reached by no command), Select (/account)
+// or Logout (/logout). False, with
 // view.problem saying why, when there is nothing to show.
 bool openAccountDialog(View& view, AccountMenuView::Dialog dialog);
 void buildWindow(View& view, PrKit* kit, PrLayoutNode parent);
+// Check a newly loaded policy against the same window context without drawing a frame.
+uint64_t refreshWindowPolicy(View& view);
 
 } // namespace nexus

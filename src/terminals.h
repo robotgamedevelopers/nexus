@@ -3,7 +3,7 @@
 // prTerminalFrame for the one that shows (its view fills the room the strip leaves in the window) and
 // prTerminalService for the others, prTerminalDestroy on close and at exit.
 //
-// The screen's background is the window's (style::kBackground), at the overlay opacity from the window's policy
+// The screen's background is the window's (UiColors::window_bg), at the overlay opacity from the window's policy
 // and opaque otherwise, as behind the AIs' tabs. Prax takes the background from the kit theme's bg1, opaque
 // (terminal.cpp updateTheme 738-751, color8Of 368-371): each frame sets the screen's background colour back to the
 // window's, and paints it on the window element (PrTerminalBackground_Parent). A request for Prax: a host-set
@@ -88,6 +88,9 @@ public:
     std::string programTitle(std::size_t id);
     void setTextScale(float k) override;
     void setFontFamily(const std::string& family) override;
+    // Undo close (view.h Terminals): a shell started and running in its tab, with no line in its place.
+    bool reopenable(std::size_t id) override;
+    bool rekey(std::size_t from, std::size_t to) override;
 
     void closeAll();
     // Reads each terminal's foreground process and title, once a frame at the frame's `time` in seconds, for its label.
@@ -116,6 +119,9 @@ public:
     std::size_t held(std::size_t id) const;
 
 private:
+    // The unit test of rekey (tests/window/test_terminal_rekey.cpp) fills and reads the maps it moves, with no shell.
+    friend struct PraxTerminalsProbe;
+
     // An event held for a terminal, with its own copy of its text.
     struct Held {
         PrAppEvent event;
@@ -143,6 +149,7 @@ private:
         // On Windows, the number the WSL2 shell is marked with (foreground.h terminalMark), by which foregroundGroup
         // knows it: Windows' own process id is wsl.exe's, which says nothing of the shell inside WSL2. 0 elsewhere.
         int shell = 0;
+        std::string fontFamily{};
     };
 
     PrTerminal* find(std::size_t id);

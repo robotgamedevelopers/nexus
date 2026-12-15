@@ -164,6 +164,9 @@ void the_ids_are_the_right_ones() {
     // The coordinator's two live cases, and the common ones.
     CHECK(driverMessageId("harness", "The harness failed to start or returned an invalid or late RPC response.") ==
           "harness_unresponsive");
+    // The rpc driver's own failure, said as its exception (driver.driver_failure), is a failed turn, never the harness's.
+    CHECK(driverMessageId("harness", "The driver failed the turn: TypeError: 'GrokBatchRunner' object is not callable "
+                                     "(at driver.py:1522 in run)") == "turn_failed");
     CHECK(driverMessageId("other", "nexus driver policy: cy's home folder (/Volumes/external/cy) can't be read: "
                                    "macOS hasn't given nexus-server access to that drive or folder.") ==
           "home_unreadable");
@@ -174,8 +177,22 @@ void the_ids_are_the_right_ones() {
                                          "could not be checked.") == "provider_unreachable");
     CHECK(driverMessageId("starts-held", "Can't reach Google (oauth2.googleapis.com: no DNS answer), so the login "
                                          "could not be checked.") == "provider_unreachable");
+    CHECK(driverMessageId("harness", "Codex reported that application network permission was revoked.") ==
+          "provider_access_denied");
+    for (const auto cause : {"Codex could not load the nexus toolbox: RPC handshake failed",
+                             "Antigravity failed the turn: it refused the nexus tool nexus_sprint",
+                             "Antigravity failed the turn: its agent could not start: agent executor error: building toolbox: tools/list failed",
+                             "The harness refused session/new: building toolbox: tools/list failed"}) {
+        CHECK(driverMessageId("harness", cause) == "toolbox_failed");
+    }
+    CHECK(driverMessageShown("toolbox_failed") == MessageShown::Shown);
+    CHECK(driverMessageShown("provider_access_denied") == MessageShown::Broken);
     CHECK(driverMessageShown("provider_unreachable") == MessageShown::Broken);
     CHECK(driverMessageId("usage-limit", "anything") == "usage_limit");
+    CHECK(driverMessageId("account-verification", "anything") == "account_verification");
+    CHECK(driverMessageId("harness", "Google requires this Antigravity account to be verified before it answers.") ==
+          "account_verification");
+    CHECK(driverMessageShown("account_verification") == MessageShown::Broken);
     CHECK(driverMessageId("harness", "Claude ended the turn with an error (error_during_execution): Prompt is too long")
           == "conversation_too_long");
     CHECK(driverMessageId("session-not-found", "The harness could not find the saved conversation.") ==
@@ -220,7 +237,7 @@ void the_policy_words_every_shown_id() {
     for (const auto id : driverMessageIds()) {
         if (driverMessageShown(id) == MessageShown::Shown) shown.push_back(id);
     }
-    CHECK(shown.size() == 6);
+    CHECK(shown.size() == 7);
     for (const auto id : shown) {
         if (words.find("\"" + std::string(id) + "\":") == std::string::npos) {
             std::fprintf(stderr, "policy/rules/config.json driver_messages words no %.*s\n", int(id.size()), id.data());
@@ -234,6 +251,8 @@ void the_policy_words_every_shown_id() {
         return hub.policyNotice("driver_error", {{"id", std::string(id)}, {"ai", ai}, {"harness", harnessName(harness)},
                                                  {"harness_id", harness}, {"cause", causeInWords(cause)}});
     };
+    CHECK(said("toolbox_failed", "ada", "codex", "Codex could not load the nexus toolbox: handshake failed") ==
+          "Ada's tools are unavailable. Codex could not load the nexus toolbox: handshake failed");
     CHECK(said("extra_usage", "rowan", "claude") == "Rowan's Claude account is now using paid extra usage. Rowan carries on.");
     CHECK(said("model_unavailable", "ada", "codex") ==
           "Ada's Codex doesn't offer that model, so it keeps the one it had. /model lists the choices.");

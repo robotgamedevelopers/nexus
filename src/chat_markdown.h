@@ -3,6 +3,7 @@
 #include "pr/kit_text.h"
 
 #include <list>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -20,10 +21,14 @@ struct ChatRun {
 
 // A table cell: its runs in their own looks (a header cell's too: the bubble draws the header heavier), and its column's
 // alignment, with whether its marker named the start (`:---`) rather than none (`---`), so that a copy writes it back.
+// A cell written whole between `==` (`==**7**==`) is highlighted: drawn on a rounded chip in the working blue, its
+// markers gone (/agents' total; Glenn, 2026-12-05: "highlight it with light blue backgronud"). Only a whole cell: `==`
+// inside a cell's words is text ("a == b").
 struct ChatCell {
     std::vector<ChatRun> runs;
     PrKitTextAlign align = PrKitTextAlign_Start;
     bool markedStart = false;
+    bool highlight = false;
 };
 
 struct ChatParagraph {
@@ -44,6 +49,11 @@ using ChatMarkdown = std::vector<ChatParagraph>;
 // `merge` joins the texts of one look into one run, as the bubbles draw them; off, each text the parse gives is a run of
 // its own, which places each in the source (chatSourceRuns).
 ChatMarkdown parseChatMarkdown(std::string_view source, bool preserveBreaks, bool merge = true);
+
+// The paragraphs as the prompt draws them: each heading's text (a `#` line, or a line over a line of `=` or `-`) at the
+// body's size and weight, as the prompt shows a heading's text, its markers out of sight as before. nullopt when
+// `paragraphs` holds no heading, and nothing changes.
+std::optional<ChatMarkdown> chatAsPrompt(const ChatMarkdown& paragraphs);
 
 // A table paragraph as Markdown, as Command-C copies it: a row per line, each cell's bold, italic, code and links
 // written back, a `|` in a cell escaped, and the alignment row after the header with each column's marker.

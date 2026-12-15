@@ -1,7 +1,9 @@
 // The driver protocol (docs/driver-protocol.md), the driver's side: the lines it reads from nexus-server, refused by
 // the same rules as the reference reader (src/driver/protocol.cpp), and the lines it writes. Pure: no OS, no time.
 
+import type { BskyFields } from './bsky.js';
 import type { HouseFields } from './house.js';
+import type { MailFields } from './mail.js';
 
 /** The version this driver states in its hello. */
 export const kProtocolVersion = 1;
@@ -127,7 +129,7 @@ export type DriverMessage =
     | { kind: 'session'; id: string }
     | { kind: 'text'; turn: number; delta: string }
     | { kind: 'quota'; minutes: number; used_percent: number; model?: string }
-    | { kind: 'child-agents'; count: number; labels?: string[] }
+    | { kind: 'child-agents'; count: number; labels?: string[]; models?: string[]; efforts?: string[] }
     // The harness is doing work of its own, or will wake the AI, with no Nexus turn open (an older server skips it).
     | { kind: 'busy'; busy: boolean }
     // What Claude said of its own goal (docs/goals.md, "Per harness"): set, cleared (or met), or refused with its words.
@@ -136,6 +138,8 @@ export type DriverMessage =
     // Claude Code compacts the AI's context: start, then end (ok false: it failed). An older server skips it.
     | { kind: 'compaction'; phase: 'start' }
     | { kind: 'compaction'; phase: 'end'; ok: boolean }
+    // Claude Code's own name for the session, when it changes (session-title.ts; an older server skips it).
+    | { kind: 'name'; text: string }
     | { kind: 'text-end'; turn: number }
     | { kind: 'tool'; turn: number; name: string; summary: string }
     | { kind: 'queue'; turn: number; steer: number[]; follow_up: number[] }
@@ -144,12 +148,16 @@ export type DriverMessage =
     | { kind: 'error'; cause: string; fix: string; turn?: number; code: ErrorCode; resets_at?: number } & CheckFields
     | { kind: 'ready' }
     | ({ kind: 'bus-query'; turn: number; nonce: string } & BusQueryArgs)
-    | { kind: 'bus-send'; turn: number; nonce: string; to: string; subject: string; body: string; reply_to?: string | undefined; at?: string | undefined; in?: string | undefined; key?: string | undefined }
+    | { kind: 'bus-send'; turn: number; nonce: string; to: string; subject: string; body: string; reply_to?: string | undefined; at?: string | undefined; in?: string | undefined; key?: string | undefined; every?: string | undefined }
     | { kind: 'ledger'; turn: number; nonce: string; action: string; id?: string; what?: string; until?: string;
         how_to_stop?: string; state?: string; note?: string }
-    | { kind: 'ask-secret'; ask: number; account: string; what: string; why: string }
+    | { kind: 'ask-secret'; ask: number; account: string; what: string; why: string; vault?: boolean }
     // nexus_rough_edge and nexus_asked (docs/house.md), answered by a bus-result with the same nonce.
-    | ({ kind: 'house'; turn: number; nonce: string } & HouseFields);
+    | ({ kind: 'house'; turn: number; nonce: string } & HouseFields)
+    // nexus_bsky (roadmap t-v1-bsky-min), answered by a bus-result with the same nonce.
+    | ({ kind: 'bsky'; turn: number; nonce: string } & BskyFields)
+    // nexus_mail (roadmap t-v1-mail-min), answered by a bus-result with the same nonce.
+    | ({ kind: 'mail'; turn: number; nonce: string } & MailFields);
 
 // ---- Reading ----
 
@@ -504,6 +512,26 @@ export function oneLine(s: string): string {
     return whole(s).replace(lineBreakers, ' ').trim();
 }
 
+/** A background program's label for who, when its call named no description of its own: what it is and the name of the
+ * program its command runs, never the command's arguments, paths or anything else it holds (a shell's command can hold a
+ * secret: `cat ~/.ssh/config`). The program is the command's first word, past `VAR=value` settings, a leading
+ * `cd <dir> &&` or `;`, and `env`, `nohup`, `exec`, `time`, with its directory left out; a word of anything but letters,
+ * digits and `._+-` names none (re-d1ab5645: 13 "unlabelled" children said nothing of what they were). */
+export function programLabel(command: string): string {
+    const words = oneLine(command).split(/\s+/).filter((w) => w !== '');
+    let i = 0;
+    for (;;) {
+        const w = words[i];
+        if (w === undefined) break;
+        if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(w) || ['env', 'nohup', 'exec', 'time'].includes(w)) i++;
+        else if (w === 'cd' && words[i + 2] !== undefined && ['&&', ';'].includes(words[i + 2] ?? '')) i += 3;
+        else if (w === 'cd' && words[i + 1]?.endsWith(';')) i += 2;
+        else break;
+    }
+    const program = (words[i] ?? '').split('/').pop() ?? '';
+    return /^[A-Za-z0-9._+-]{1,40}$/.test(program) ? `background program: ${program}` : 'background program';
+}
+
 /** `s` cut to at most `max` UTF-16 units without splitting a character, with an ellipsis when cut. */
 export function cut(s: string, max: number): string {
     if (s.length <= max) {
@@ -515,6 +543,26 @@ export function cut(s: string, max: number): string {
         end--;
     }
     return s.slice(0, end) + '…';
+}
+
+/**
+ * `s` cut to at most `max` UTF-16 units, as `cut`, but ended at the last sentence end inside the limit (., ! or ?
+ * before a space or the end), else at the last word boundary, else as `cut` does: never mid-sentence when a sentence
+ * ends in time (rough edge 5, 2026-12-08). With an ellipsis when cut.
+ */
+export function cutAtSentence(s: string, max: number): string {
+    if (s.length <= max) {
+        return s;
+    }
+    const room = max - 2;   // for ' …'
+    for (let i = room - 1; i >= 0; i--) {
+        if ('.!?'.includes(s[i] ?? '') && (i + 1 === s.length || /\s/u.test(s[i + 1] ?? ''))) {
+            return `${s.slice(0, i + 1)} …`;
+        }
+    }
+    const space = Math.max(s.lastIndexOf(' ', room), s.lastIndexOf('\n', room));
+    const word = space > 0 ? s.slice(0, space).trimEnd() : '';
+    return word ? `${word} …` : cut(s, max);
 }
 
 /** The longest reason an ask-secret may carry, in UTF-8 bytes (docs/secrets.md). */

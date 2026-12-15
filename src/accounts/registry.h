@@ -45,6 +45,7 @@ struct Account {
     std::string label{};     // optional picker text; the name remains the account id and credential directory
     bool signInOnUse = false;
     std::string email{};     // configured address shown to linked windows; Claude verifies it during enrollment
+    std::optional<unsigned> maxConcurrentTurns{}; // shared by all native Codex sessions on this account
     bool requiresVerifiedEmail() const { return provider == "claude" && !email.empty(); }
     bool operator==(const Account&) const = default;
 };
@@ -59,6 +60,10 @@ struct Instance {
     std::string dir;        // an absolute path on that machine
     bool operator==(const Instance&) const = default;
 };
+
+// The sub-agents an AI runs at once when ais.json does not say, and the most ais.json may say.
+inline constexpr unsigned kDefaultMaxSubagents = 1024;
+inline constexpr unsigned kMostMaxSubagents = 1024;
 
 struct AI {
     std::string name;
@@ -93,6 +98,10 @@ struct AI {
     // a limited AI may read, never write, while it moves its own things across (docs/one-home.md). The list only
     // shrinks as the AI says it is done with each (nexus-server home moved). In the file's order.
     std::vector<std::string> oldHomes{};
+    // ais.json's "max_subagents" for this AI: how many sub-agents it may run at once, on every harness that has a
+    // setting for it (docs/accounts.md, "How many sub-agents an AI runs"). Absent: the file's top-level value, else
+    // kDefaultMaxSubagents.
+    std::optional<unsigned> maxSubagents{};
     bool operator==(const AI&) const = default;
 
     const Instance* instance(std::string_view instanceName) const;
@@ -113,6 +122,9 @@ struct Registry {
     // directory (docs/one-home.md, "No memory"). True unless the file says false: a new install's AIs each get an
     // empty memory directory of their own, which they may use or not.
     bool memoryDefault = true;
+    // ais.json's top-level "max_subagents": the sub-agents an AI runs at once when it does not say. Absent:
+    // kDefaultMaxSubagents.
+    std::optional<unsigned> maxSubagentsDefault{};
     bool operator==(const Registry&) const = default;
 
     const Account* account(std::string_view name) const;
@@ -120,6 +132,8 @@ struct Registry {
     AI* aiNamed(std::string_view name);
     // Whether the AI's memory is on: its own "memory" setting, else the file's.
     bool memoryOn(std::string_view aiName) const;
+    // How many sub-agents the AI runs at once: its own "max_subagents", else the file's, else kDefaultMaxSubagents.
+    unsigned maxSubagents(std::string_view aiName) const;
     // Whether the AI links to the account.
     bool linked(std::string_view aiName, std::string_view account) const;
 };

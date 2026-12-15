@@ -11,6 +11,7 @@
 #if !defined(_WIN32)
 #include <cerrno>
 #include <cstddef>
+#include <fcntl.h>
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <unistd.h>
@@ -571,11 +572,18 @@ int openBus(const std::string& address, const std::string& runtimeDir, std::stri
     std::memcpy(where.sun_path + (abstract ? 1 : 0), path.data(), path.size());
     const socklen_t length = static_cast<socklen_t>(offsetof(sockaddr_un, sun_path) + (abstract ? 1 : 0) + path.size() +
         (abstract ? 0 : 1));
+#if defined(SOCK_CLOEXEC)
+    const int fd = ::socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+#else
     const int fd = ::socket(AF_UNIX, SOCK_STREAM, 0);
+#endif
     if (fd < 0) {
         *why = std::string("no socket: ") + std::strerror(errno);
         return -1;
     }
+#if !defined(SOCK_CLOEXEC) && defined(FD_CLOEXEC)
+    ::fcntl(fd, F_SETFD, FD_CLOEXEC);
+#endif
 #if defined(SO_NOSIGPIPE)
     const int on = 1;
     ::setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof on);

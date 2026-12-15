@@ -11,7 +11,7 @@ import { test } from 'node:test';
 
 import type { SDKMessage } from '@anthropic-ai/claude-agent-sdk';
 
-import { Driver, type Host } from '../../src/driver.js';
+import { Driver, type Host, stoppedNote } from '../../src/driver.js';
 import type { DriverMessage } from '../../src/protocol.js';
 import { kSubscription, result } from '../fake-harness.js';
 import { line, settle, started, TestHost } from './host.js';
@@ -188,6 +188,40 @@ void test('busy: a new harness for a changed credential stops the background com
     assert.equal(host.harnesses.length, 2);
     assert.deepEqual(first.calls, ['stopTask sh', 'close']);
     assert.deepEqual(activity(host.take()), ['count 1', 'count 2', 'done 1', 'count 0']);
+    // Claude Code says nothing of it: the AI is told what stopped and why, once, and never that it was a restart.
+    assert.deepEqual(host.harness.prompts, [`${stoppedNote('the login was renewed', 1, 1)}\n\nb`]);
+    assert.ok(stoppedNote('the login was renewed', 1, 1).startsWith(
+        '(nexus: 1 background command and 1 sub-agent of yours stopped: nexus started a new Claude process for this '
+        + 'conversation because the login was renewed'));
+    host.harness.emit(result(host.harness.start.sessionId ?? host.harness.start.resume ?? S));
+    await settle();
+    driver.feed(line({ kind: 'send', turn: 3, prompt: 'c' }));
+    await settle();
+    assert.equal(host.harness.prompts.at(-1), 'c');
+});
+
+void test('busy: a new harness for a changed credential with nothing running says nothing to the AI', async () => {
+    const host = new TestHost();
+    host.prepare = (h) => { h.account = { ...kSubscription, tokenSource: 'CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR' }; };
+    let changed = false;
+    const withCredential: Host = Object.assign(host, {
+        refreshCredential: () => Promise.resolve(changed ? 'changed' as const : 'same' as const),
+    });
+    const driver = new Driver(withCredential, {
+        account: 'personal', cwd: '/work', settingSources: [],
+        verified: { email: 'personal@example.test', helper: '/test/helper', claude: '/test/claude' },
+    });
+    driver.start();
+    await settle();
+    driver.feed(line({ kind: 'send', turn: 1, prompt: 'a' }));
+    await settle();
+    host.harness.emit(result(S));
+    await settle();
+    changed = true;
+    driver.feed(line({ kind: 'send', turn: 2, prompt: 'b' }));
+    await settle();
+    assert.equal(host.harnesses.length, 2);
+    assert.deepEqual(host.harness.prompts, ['b']);
 });
 
 void test('busy: the driver\'s end stops the background commands first, and leaves agents to the harness\'s close', async () => {

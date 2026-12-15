@@ -19,14 +19,14 @@ EXTENDS Integers, Sequences, TLC, InstallTraceData
 CONSTANTS Fault
 
 VARIABLES pc, where, build, sup, stale, oldSwaps, draining, work, repair, healthy, forked, cut, result, intr, reads,
-          halted, breaks, force, adopted, idle, retired, lost, l
+          halted, breaks, force, adopted, idle, retired, arch, archived, lost, l
 
 I == INSTANCE Install
 
 specVars == <<pc, where, build, sup, stale, oldSwaps, draining, work, repair, healthy, forked, cut, result, intr,
-              reads, halted, breaks, force, adopted, idle, retired, lost>>
+              reads, halted, breaks, force, adopted, idle, retired, arch, archived, lost>>
 traceVars == <<pc, where, build, sup, stale, oldSwaps, draining, work, repair, healthy, forked, cut, result, intr,
-               reads, halted, breaks, force, adopted, idle, retired, lost, l>>
+               reads, halted, breaks, force, adopted, idle, retired, arch, archived, lost, l>>
 
 Is(k) ==
     LET r == Trace[k] IN
@@ -35,7 +35,7 @@ Is(k) ==
     /\ healthy = r.healthy /\ forked = r.forked /\ cut = r.cut /\ result = r.result
     /\ intr = r.intr /\ reads = r.reads /\ halted = r.halted
     /\ breaks = r.breaks /\ force = r.force /\ adopted = r.adopted /\ idle = r.idle /\ retired = r.retired
-    /\ lost = r.lost
+    /\ lost = r.lost /\ arch = r.arch /\ archived = r.archived
 
 Becomes(k) ==
     LET r == Trace[k] IN
@@ -44,7 +44,7 @@ Becomes(k) ==
     /\ healthy' = r.healthy /\ forked' = r.forked /\ cut' = r.cut /\ result' = r.result
     /\ intr' = r.intr /\ reads' = r.reads /\ halted' = r.halted
     /\ breaks' = r.breaks /\ force' = r.force /\ adopted' = r.adopted /\ idle' = r.idle /\ retired' = r.retired
-    /\ lost' = r.lost
+    /\ lost' = r.lost /\ arch' = r.arch /\ archived' = r.archived
 
 TraceMatches == Is(l)
 

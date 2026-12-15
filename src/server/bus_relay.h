@@ -49,7 +49,8 @@ public:
     // The config's bus launcher (server/home.h; empty: the installed nova-secrets and nova-bus), its bus-names (true:
     // prefixed, nexus/<name>), and each inbox this server hooks with its Redis address (BusInbox::inboxes): a send
     // goes as its AI, by the name its inbox's hook holds, from that inbox's address.
-    void setRoutes(std::string launcher, bool prefixed, std::map<std::string, std::string> inboxes);
+    void setRoutes(std::string launcher, bool prefixed, std::map<std::string, std::string> inboxes,
+                   std::map<std::string, std::string> lookupProblems = {});
     // The store's note of a relay (sync::Hub::busRelayNoted, noteBusRelay): whether the nonce was ever sent, and the
     // note, written before it is (false when the store did not take it).
     struct Notes {
@@ -92,6 +93,7 @@ private:
     Runner run_;
     Spawn spawn_;
     std::map<std::string, std::string> inboxes_;
+    std::map<std::string, std::string> lookupProblems_;
     std::map<std::string, Running> running_;     // by key: session and nonce
     std::map<std::string, Answer> answered_;     // by key, the last kKeptAnswers
     std::deque<std::string> answeredOrder_;

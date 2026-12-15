@@ -112,6 +112,14 @@ void serverConfig() {
                            "dashboard http://c:2/  Third  one \n", "/s/config", &s, &warnings, &why));
     CHECK(s.dashboards == (std::vector<sync::Dashboard>{{"Build farm", "https://b.example/x"},
                               {"Dashboard", "http://a:1/"}, {"Third  one", "http://c:2/"}}));
+    CHECK(readServerConfig("dashboard id=sprint https://board.test/ Work queue\n"
+                           "dashboard https://other.test/ Dashboard id=plain\n", "/s/config", &s, &warnings, &why));
+    CHECK((s.dashboards == std::vector<sync::Dashboard>{{"Work queue", "https://board.test/", "sprint"},
+        {"Dashboard id=plain", "https://other.test/"}}));
+    CHECK(!readServerConfig("dashboard id= https://plain.test/ Name\n", "/s/config", &s, &warnings, &why));
+    CHECK(!readServerConfig("dashboard id=x/y https://plain.test/ Name\n", "/s/config", &s, &warnings, &why));
+    CHECK(!readServerConfig("dashboard id=work https://first.test/ Name\ndashboard https://other.test/ work\n",
+        "/s/config", &s, &warnings, &why) && has(why, "given twice"));
     // Each bad line is an error naming its line, and the good lines stand.
     CHECK(!readServerConfig("dashboard http://a:1/\n", "/s/config", &s, &warnings, &why));
     CHECK(has(why, "/s/config line 1:") && has(why, "dashboard <url> <name>") && s.dashboards.empty());
@@ -319,6 +327,37 @@ void noMemory() {
     CHECK((c == std::vector<std::string>{"/node", "/main.js", "--no-memory"}));
 }
 
+// How many sub-agents an AI runs at once (docs/accounts.md, "How many sub-agents an AI runs"): every real harness's
+// driver is given --max-subagents, 1024 unless ais.json says, the AI's own value over the file's; a value the command
+// gives already is replaced, once.
+void maxSubagents() {
+    accounts::Registry r;
+    accounts::AI claude{"Claude", {"work"}, "work"};
+    r.ais = {claude};
+    auto told = [&](const std::string& name, const std::string& harness, const accounts::Registry* reg) {
+        std::vector<std::string> c{"/node", "/main.js", "--account", "work"};
+        addMaxSubagents(&c, harness, reg, name);
+        return std::vector<std::string>(c.begin() + 4, c.end());
+    };
+    CHECK(accounts::kDefaultMaxSubagents == 1024);
+    for (const char* harness : {"claude", "codex", "grok", "antigravity", "muse"}) {
+        CHECK(takesMaxSubagents(harness));
+        CHECK((told("Claude", harness, &r) == std::vector<std::string>{"--max-subagents", "1024"}));
+        CHECK((told("Claude", harness, nullptr) == std::vector<std::string>{"--max-subagents", "1024"}));
+    }
+    CHECK(told("Claude", "other", &r).empty() && !takesMaxSubagents("other") && !takesMaxSubagents(""));
+    r.maxSubagentsDefault = 12;
+    CHECK(r.maxSubagents("Claude") == 12 && r.maxSubagents("nobody") == 12);
+    CHECK((told("Claude", "codex", &r) == std::vector<std::string>{"--max-subagents", "12"}));
+    r.ais[0].maxSubagents = 64;
+    CHECK(r.maxSubagents("Claude") == 64);
+    CHECK((told("Claude", "grok", &r) == std::vector<std::string>{"--max-subagents", "64"}));
+    std::vector<std::string> c{"/node", "/main.js", "--max-subagents", "3"};
+    addMaxSubagents(&c, "claude", &r, "Claude");
+    addMaxSubagents(&c, "claude", &r, "Claude");
+    CHECK((c == std::vector<std::string>{"/node", "/main.js", "--max-subagents", "64"}));
+}
+
 void pushGuard() {
     const std::string place = "/home/me/.nexus/server/push-guard";
     CHECK(pushGuardNotice(place, [](const std::string&) { return true; }).empty());
@@ -334,6 +373,7 @@ int main() {
     memory();
     oneHome();
     noMemory();
+    maxSubagents();
     serverConfig();
     if (failures != 0) {
         std::fprintf(stderr, "%d check(s) failed\n", failures);

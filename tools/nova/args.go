@@ -24,6 +24,8 @@ type command struct {
 	// nexus_fleet: the call is one of the read-only shapes every AI may run (readOnlyFleet); anything else needs the
 	// admin mark or the fleet.run capability (main.go, fleetAllowed).
 	ReadOnly bool
+	// nexus_sandbox's run (the other verbs run no command).
+	Run bool
 }
 
 var word = regexp.MustCompile(`^[a-z][a-z0-9-]{0,63}$`)
@@ -144,7 +146,7 @@ func sandboxCommand(raw []byte) (command, error) {
 		for _, n := range a.Env {
 			args = append(args, "--env", n)
 		}
-		return command{Program: "nova-sandbox", Args: append(append(args, "--"), a.Argv...), Reads: a.Read, Writes: a.Write}, nil
+		return command{Program: "nova-sandbox", Args: append(append(args, "--"), a.Argv...), Reads: a.Read, Writes: a.Write, Run: true}, nil
 	}
 	return command{}, errors.New("action: run, check, probe or help")
 }
@@ -160,17 +162,29 @@ func goBuildCache(dir string) (string, error) {
 	if !filepath.IsAbs(dir) {
 		return "", refused
 	}
-	dir = filepath.Clean(dir)
-	f, err := os.Open(filepath.Join(dir, "README"))
+	cleanDir := filepath.Clean(dir)
+	realDir, err := filepath.EvalSymlinks(cleanDir)
+	if err != nil {
+		return "", refused
+	}
+	root, err := os.OpenRoot(realDir)
+	if err != nil {
+		return "", refused
+	}
+	defer root.Close()
+	f, err := root.Open("README")
 	if err != nil {
 		return "", refused
 	}
 	defer f.Close()
+	if info, err := f.Stat(); err != nil || !info.Mode().IsRegular() {
+		return "", refused
+	}
 	head := make([]byte, len(goCacheMark))
 	if _, err := io.ReadFull(f, head); err != nil || string(head) != goCacheMark {
 		return "", refused
 	}
-	return dir, nil
+	return cleanDir, nil
 }
 
 // nexus_go_cache_clean → nova-go-cache-clean, whose settings are its environment (DISK_CLEAN_*, DISK_WARN_PCT).
@@ -215,7 +229,13 @@ func cacheCommand(raw []byte) (command, error) {
 			env = append(env, n.name+"="+strconv.Itoa(*n.v))
 		}
 	}
-	return command{Program: "nova-go-cache-clean", Env: env}, nil
+	cmd := command{Program: "nova-go-cache-clean", Env: env}
+	if a.Action == "clean" {
+		cmd.Writes = []string{cache}
+	} else {
+		cmd.Reads = []string{cache}
+	}
+	return cmd, nil
 }
 
 var tools = map[string]func([]byte) (command, error){

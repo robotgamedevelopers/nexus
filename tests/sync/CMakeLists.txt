@@ -55,11 +55,43 @@ add_executable(credit_checks_test credit_checks_test.cpp)
 target_link_libraries(credit_checks_test PRIVATE nexus_sync)
 target_compile_options(credit_checks_test PRIVATE ${warnings})
 
+# /merge (src/sync/merge.h, src/sync/hub_merge.cpp, docs/merge.md): the interleave and its attribution, the trim from
+# the oldest end, the highest model and effort and its refusal, the opening, lowercase names, the state machine, and the
+# hub's merge and its failure's restore. Logic only: the clock is an argument, the store in memory, the AI the test's.
+add_executable(merge_test merge_test.cpp)
+target_link_libraries(merge_test PRIVATE nexus_sync)
+target_compile_options(merge_test PRIVATE ${warnings})
+# The hub's merge walk (models/MergeTrace.tla), /merge and /close all: the real hub over a store in memory.
+add_executable(merge_walk merge_walk.cpp)
+target_link_libraries(merge_walk PRIVATE nexus_sync)
+target_compile_options(merge_walk PRIVATE ${warnings})
+
 # What an AI is given of a message on the bus (src/sync/bus_envelope.h, audit BUS-1): logic only, the mark's random
 # source an argument.
 add_executable(bus_envelope_test bus_envelope_test.cpp)
 target_link_libraries(bus_envelope_test PRIVATE nexus_sync)
 target_compile_options(bus_envelope_test PRIVATE ${warnings})
+
+# The client UI bundle from the server (src/sync/ui_bundle.h, models/UiBundle.tla): the stamp, each end's decision,
+# the state's diff and the Hello. Logic only.
+add_executable(ui_bundle_test ui_bundle_test.cpp)
+target_link_libraries(ui_bundle_test PRIVATE nexus_sync)
+target_compile_options(ui_bundle_test PRIVATE ${warnings})
+# Its walk (models/UiBundleTrace.tla): the real decisions of both ends, driven by a seeded random walk.
+add_executable(ui_bundle_walk ui_bundle_walk.cpp)
+target_link_libraries(ui_bundle_walk PRIVATE nexus_sync)
+target_compile_options(ui_bundle_walk PRIVATE ${warnings})
+# The server's source of it (src/server/ui_bundle_source.h), where the build has the server's parts: its file in the
+# test's own directory.
+if(NEXUS_SERVER_PARTS)
+    add_executable(ui_bundle_source_test ui_bundle_source_test.cpp)
+    target_link_libraries(ui_bundle_source_test PRIVATE nexus_ui_bundle_source)
+    target_compile_options(ui_bundle_source_test PRIVATE ${warnings})
+    file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/ui-bundle-source-test")
+    add_test(NAME sync_unit_ui_bundle_source COMMAND ui_bundle_source_test
+        WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/ui-bundle-source-test")
+    set_tests_properties(sync_unit_ui_bundle_source PROPERTIES LABELS unit TIMEOUT 30)
+endif()
 
 add_dependencies(model_checks sync_test redial_test attention_test disconnected_test formats_test queue_frames_test
     bus_envelope_test)
@@ -140,12 +172,25 @@ endif()
 # fuzz) in one test of their own, in the nightly (tests/tiers.txt). Every case runs in exactly one of them; a shard
 # with no case fails. The whole was one test in the nightly (12.7 s macOS Debug), so a case broken by a merge was found
 # only by the deploy's `ctest -L unit` (format4_read_caps after #859, 2026-12-03).
+# A case's shard is by its name (sync_test.cpp shardOf), so adding a case moves no other. The slow cases (half a second
+# or more in a macOS Debug build, several seconds through Android's qemu) are in no shard: each is a test of its own,
+# so no shard carries one past its limit (2026-12-05: shards 1 and 3 hit 30 s on the Android job, three times, as a
+# slow case moved between shards when a case was added before it). sync_unit_slow_list holds this list equal to the
+# cases sync_test.cpp marks slow.
 set(sync_unit_shards 12)
 math(EXPR sync_unit_last "${sync_unit_shards} - 1")
 foreach(shard RANGE ${sync_unit_last})
     add_test(NAME sync_unit_shard_${shard} COMMAND sync_test --shard=${shard}/${sync_unit_shards})
     set_tests_properties(sync_unit_shard_${shard} PROPERTIES LABELS unit TIMEOUT 30)
 endforeach()
+set(sync_unit_slow_cases format4_read_caps every_command_answered_out_of_credits_and_signed_out
+    sessions_diff_apply_random_pairs actions_through_mosh_bookkeeping)
+foreach(case ${sync_unit_slow_cases})
+    add_test(NAME sync_unit_slow_${case} COMMAND sync_test ${case})
+    set_tests_properties(sync_unit_slow_${case} PROPERTIES LABELS unit TIMEOUT 60)
+endforeach()
+add_test(NAME sync_unit_slow_list COMMAND sync_test --check-slow ${sync_unit_slow_cases})
+set_tests_properties(sync_unit_slow_list PROPERTIES LABELS unit TIMEOUT 30)
 add_test(NAME sync_unit_heavy COMMAND sync_test --heavy)
 set_tests_properties(sync_unit_heavy PROPERTIES LABELS unit TIMEOUT 30)
 add_test(NAME sync_unit_redial COMMAND redial_test)
@@ -154,10 +199,14 @@ add_test(NAME sync_unit_attention COMMAND attention_test)
 set_tests_properties(sync_unit_attention PROPERTIES LABELS unit TIMEOUT 30)
 add_test(NAME sync_unit_credit_checks COMMAND credit_checks_test)
 set_tests_properties(sync_unit_credit_checks PROPERTIES LABELS unit TIMEOUT 30)
+add_test(NAME sync_unit_merge COMMAND merge_test)
+set_tests_properties(sync_unit_merge PROPERTIES LABELS unit TIMEOUT 30)
 add_test(NAME sync_unit_disconnected COMMAND disconnected_test)
 set_tests_properties(sync_unit_disconnected PROPERTIES LABELS unit TIMEOUT 30)
 add_test(NAME sync_unit_formats COMMAND formats_test)
 set_tests_properties(sync_unit_formats PROPERTIES LABELS unit TIMEOUT 30)
+add_test(NAME sync_unit_ui_bundle COMMAND ui_bundle_test)
+set_tests_properties(sync_unit_ui_bundle PROPERTIES LABELS unit TIMEOUT 30)
 add_test(NAME sync_unit_native_service COMMAND native_service_test
     WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/native-service-test")
 set_tests_properties(sync_unit_native_service PROPERTIES LABELS unit TIMEOUT 30)
@@ -258,6 +307,29 @@ tlc_test(tlc_hello_trace_faulty_floor_rejected HelloTrace HelloTrace.cfg deadloc
          SIMPLEWALK hello_walk DATA HelloTraceData SEED 1 STEPS 400 FAULTY floor)
 tlc_test(tlc_hello_trace_faulty_side_rejected HelloTrace HelloTrace.cfg deadlock
          SIMPLEWALK hello_walk DATA HelloTraceData SEED 1 STEPS 400 FAULTY side)
+
+# UiBundle.tla (models/UiBundle.tla): the client UI bundle from the server, on two windows and three bundles with every
+# server and window build mix (137,696 states, 7 s on two workers on the studio), its reversed witnesses (a link that
+# carries only while the stamps differ, a window that writes what it has not checked, one that writes over the person's
+# own edit), and the code's walks (ui_bundle_walk) checked against it, with a faulty walk rejected.
+tlc_test(tlc_ui_bundle_spec MCUiBundle MCUiBundle.cfg pass)
+tlc_test(tlc_ui_bundle_witness_unsticky WUiBundleUnsticky witnesses/WUiBundleUnsticky.cfg invariant PROPERTY InSync)
+tlc_test(tlc_ui_bundle_witness_no_check WUiBundleNoCheck witnesses/WUiBundleNoCheck.cfg action
+         PROPERTY NeverAdoptInvalid)
+tlc_test(tlc_ui_bundle_witness_no_base WUiBundleNoBase witnesses/WUiBundleNoBase.cfg action
+         PROPERTY WritesOnlyOverBase)
+# Local applies in an overlay, including the interval before the first frame.
+tlc_test(tlc_ui_bundle_live UiBundleLive UiBundleLive.cfg pass)
+tlc_test(tlc_ui_bundle_live_frame_only WUiBundleFrameOnly witnesses/WUiBundleFrameOnly.cfg invariant
+         PROPERTY NeverAdoptInvalidLocal)
+tlc_test(tlc_ui_bundle_live_sample_only WUiBundleSampleOnly witnesses/WUiBundleSampleOnly.cfg invariant
+         PROPERTY OneVerdictPerGeneration)
+foreach(seed 1 2 3 4)
+    tlc_test(tlc_ui_bundle_trace_seed_${seed} UiBundleTrace UiBundleTrace.cfg pass
+             SIMPLEWALK ui_bundle_walk DATA UiBundleTraceData SEED ${seed} STEPS 400)
+endforeach()
+tlc_test(tlc_ui_bundle_trace_faulty_unsticky_rejected UiBundleTrace UiBundleTrace.cfg deadlock
+         SIMPLEWALK ui_bundle_walk DATA UiBundleTraceData SEED 1 STEPS 400 FAULTY unsticky)
 
 # TLC (tlc_test is tests/model's): Link.tla on six instances, all properties (states and times on four workers in a
 # login session on the studio). MCLink.cfg is two windows sharing one AI's session, one send, queue or stop each,
@@ -429,6 +501,63 @@ tlc_test(tlc_grey_cursor_spec GreyCursor GreyCursor.cfg pass)
 tlc_test(tlc_grey_cursor_witness_limit_idle WGreyLimitIdle witnesses/WGreyLimitIdle.cfg invariant PROPERTY BrokenIdle)
 tlc_test(tlc_grey_cursor_witness_lost_solid WGreyLostSolid witnesses/WGreyLostSolid.cfg invariant PROPERTY BrokenGrey)
 
+# StopGrey.tla (models/StopGrey.tla): stop means grey (Glenn, 2026-12-09). The person's stop paths (Command-Escape,
+# /stop, /stop all, /clear and Command-W on an AI's last tab, /close all's fresh session) end the turn and leave the
+# cursor grey unless work is genuinely live; every property, and its reversed witnesses: a declaration of a cleared
+# conversation holding it blue (StopMeansGrey), /stop all stopping the shown session only (StopAllEndsEvery), and a
+# finished job's declaration never released (FinishedReleased).
+tlc_test(tlc_stop_grey_spec StopGrey StopGrey.cfg pass)
+# The same safety with the harness's own timers, which the stop ends with the harness's process (Glenn, 2026-12-10), on
+# one session: with two it nears the 60 s cap.
+tlc_test(tlc_stop_grey_harness StopGrey StopGreyHarness.cfg pass)
+# Its liveness apart (FinishedReleased, BlankSlateGoesGrey): with the safety in one cfg it outruns the 60 s cap.
+tlc_test(tlc_stop_grey_live StopGrey StopGreyLive.cfg pass)
+tlc_test(tlc_stop_grey_witness_old_holds WStopGreyOldHolds witnesses/WStopGreyOldHolds.cfg invariant PROPERTY StopMeansGrey)
+tlc_test(tlc_stop_grey_witness_stop_all_shown WStopGreyStopAllShown witnesses/WStopGreyStopAllShown.cfg invariant
+         PROPERTY StopAllEndsEvery)
+# A finished job's declaration is released, the AI's wait or not (FinishedReleased): rejected with no sweep, and with a
+# job whose wrapper died before it wrote an exit code read as running.
+tlc_test(tlc_stop_grey_witness_no_sweep WStopGreyNoSweep witnesses/WStopGreyNoSweep.cfg liveness)
+tlc_test(tlc_stop_grey_witness_killed_running WStopGreyKilledRunning witnesses/WStopGreyKilledRunning.cfg liveness)
+# The blank slate (Glenn, 2026-12-09: /stop all and every session tab closed): one server action that ends every turn,
+# drops the queue, the person's given-back words, the self-wakes and the declarations, and stops the sub-agents
+# (BlankSlateEmpty), rejected when it keeps any one of them. Every stop of the person's is the blank slate (Glenn,
+# 2026-12-10: "stop clears queued prompts" / "its a blank slate. tabula rasa."): the plain stop as it was before, the
+# session on screen only and its queue kept, is rejected (NoTurnWhileStopped: the queue opened a turn while stopped).
+foreach(row "queue;Queue" "wake;Wake" "own;Own" "agents;Agents" "steer;Steer")
+    list(GET row 0 slug)
+    list(GET row 1 part)
+    tlc_test(tlc_stop_grey_witness_blank_keeps_${slug} WStopGreyBlankKeeps${part}
+             witnesses/WStopGreyBlankKeeps${part}.cfg invariant PROPERTY BlankSlateEmpty)
+endforeach()
+tlc_test(tlc_stop_grey_witness_stop_keeps_queue WStopGreyStopKeepsQueue witnesses/WStopGreyStopKeepsQueue.cfg action
+         PROPERTY NoTurnWhileStopped)
+# Another AI's message waiting for the AI's next turn is never lost by the blank slate (MailKept): closing every tab
+# carries it to the session that remains; rejected when it is left in the archive.
+tlc_test(tlc_stop_grey_mail_spec StopGrey StopGreyMail.cfg pass)
+tlc_test(tlc_stop_grey_witness_blank_loses_mail WStopGreyBlankLosesMail witnesses/WStopGreyBlankLosesMail.cfg invariant
+         PROPERTY MailKept)
+# Stay stopped (Glenn, 2026-12-09: "When I go /stop I want everything to end. No timers. Don't wake up unless I talk to
+# you."): while the AI is stopped no turn opens but by the person (NoTurnWhileStopped), rejected when its own self-wake
+# or another AI's message opens one; grey iff nothing runs while stopped or out of credits (StoppedGreyIffNotLive),
+# rejected when a held declaration or wake, or what is pending while out of credits, shows the AI at work, or when a
+# timer the AI set in its harness's own process outlives the stop and fires (Glenn, 2026-12-10); who reads a stopped AI
+# as stopped (WhoSaysStopped), rejected when it reads it as idle or working (2026-12-10, t-v1-stopped-state); and mail
+# held while stopped is given once the person prompts (HeldMailGiven, on one session).
+tlc_test(tlc_stop_grey_mail_live StopGrey StopGreyMailLive.cfg pass)
+foreach(row "self_wake_fires;SelfWakeFires;action;NoTurnWhileStopped" "peer_opens;PeerOpens;action;NoTurnWhileStopped"
+        "decl_holds_blue;DeclHoldsBlue;invariant;StoppedGreyIffNotLive"
+        "out_shows_working;OutShowsWorking;invariant;StoppedGreyIffNotLive"
+        "peer_given_back;PeerGivenBack;action;NoTurnWhileStopped"
+        "harness_timer_fires;HarnessTimerFires;action;NoTurnWhileStopped"
+        "who_idle;WhoIdle;invariant;WhoSaysStopped")
+    list(GET row 0 slug)
+    list(GET row 1 part)
+    list(GET row 2 kind)
+    list(GET row 3 property)
+    tlc_test(tlc_stop_grey_witness_${slug} WStopGrey${part} witnesses/WStopGrey${part}.cfg ${kind} PROPERTY ${property})
+endforeach()
+
 # OutOfCredits.tla (models/OutOfCredits.tla): one "Out of credits" bubble while out, nothing said, red, pulsing red
 # while it checks, and gone when the credits are back; every property, and its reversed witnesses: a bubble per limit
 # (OneBubble), a limit told in the transcript while out (NothingSaidWhileOut), the bubble kept once a turn is answered
@@ -444,6 +573,8 @@ tlc_test(tlc_out_of_credits_witness_reset_lost WCreditsResetLost witnesses/WCred
 tlc_test(tlc_out_of_credits_witness_reset_unheld WCreditsResetUnheld witnesses/WCreditsResetUnheld.cfg invariant PROPERTY BrokenHeld)
 tlc_test(tlc_out_of_credits_witness_switch WCreditsSwitch witnesses/WCreditsSwitch.cfg invariant PROPERTY BrokenSwitch)
 tlc_test(tlc_out_of_credits_witness_blocked WCreditsBlocked witnesses/WCreditsBlocked.cfg invariant PROPERTY BrokenBlocked)
+tlc_test(tlc_out_of_credits_witness_trying WCreditsTrying witnesses/WCreditsTrying.cfg invariant PROPERTY BrokenTrying)
+tlc_test(tlc_out_of_credits_witness_unanswered WCreditsUnanswered witnesses/WCreditsUnanswered.cfg invariant PROPERTY BrokenUnanswered)
 # The hold across a restart (the credits book, Studio 2026-12-03): the server before it, which kept the credits in
 # memory only, so a restart ended the hold before its reset time (HoldOutlivesRestart).
 tlc_test(tlc_out_of_credits_witness_forget WCreditsForget witnesses/WCreditsForget.cfg action PROPERTY HoldOutlivesRestart)
@@ -487,3 +618,39 @@ foreach(fault unpaced whole)
     tlc_test(tlc_queue_frames_trace_faulty_${fault}_rejected QueueFramesTrace QueueFramesTrace.cfg deadlock
              SIMPLEWALK queue_frames_walk DATA QueueFramesTraceData SEED 1 STEPS 600 FAULTY ${fault})
 endforeach()
+
+# /merge and /close all (models/Merge.tla; docs/merge.md): the spec on three sessions, turns begun again and two server
+# restarts, every invariant and BusyNeverWaited; under the server's pass, a merge never waits forever (MergeLive.cfg,
+# WaitingEnds); a reversed witness per bug class (a busy session archived without its stop: StoppedBeforeArchived; a
+# busy session waited for, the 12-08 design: BusyNeverWaited, and WaitingEnds under fairness; /close all waiting, as
+# it did until 2026-12-10: BusyNeverWaited; a busy session left running while its archive waits for held messages,
+# from HeldWaitInit (MergeHeldWait.cfg): BusyStopped; the pass before every
+# session is archived: CompactAfterAll; a failure that keeps them archived: FailedRestored; a second pass: OnePass; a
+# summary pass for /close all: NoPassForCloseAll; a turn before the opening: NoTurnBeforeOpening; the pass's session
+# archived by the person bringing archived sessions back: PassArchivedRevivesNothing; a restart that forgets what the
+# stop stopped and dropped, so a failure after it gives nothing back, and a /clear that leaves it owed, so a failure
+# gives back what the clear took: FailedGivesBack); the hub's walks (merge_walk)
+# checked against the spec, and a walk whose stop of a busy session is lost rejected.
+tlc_test(tlc_merge Merge Merge.cfg pass)
+tlc_test(tlc_merge_live Merge MergeLive.cfg pass)
+tlc_test(tlc_merge_held_wait Merge MergeHeldWait.cfg pass)
+foreach(witness NoStop:StoppedBeforeArchived Early:CompactAfterAll NoRestore:FailedRestored Twice:OnePass
+                ClosePass:NoPassForCloseAll NoHold:NoTurnBeforeOpening Rearchive:LoadedBackStays DropMail:MailKept
+                NoDedupe:NoDoubleMail Revive:PassArchivedRevivesNothing Forget:FailedGivesBack
+                ClearKeeps:FailedGivesBack)
+    string(REPLACE ":" ";" parts ${witness})
+    list(GET parts 0 name)
+    list(GET parts 1 property)
+    string(TOLOWER ${name} lower)
+    tlc_test(tlc_merge_witness_${lower} Merge witnesses/WMerge${name}.cfg invariant PROPERTY ${property})
+endforeach()
+tlc_test(tlc_merge_witness_wait Merge witnesses/WMergeWait.cfg action PROPERTY BusyNeverWaited)
+tlc_test(tlc_merge_witness_close_wait Merge witnesses/WMergeCloseWait.cfg action PROPERTY BusyNeverWaited)
+tlc_test(tlc_merge_witness_wait_live Merge witnesses/WMergeWaitLive.cfg liveness)
+tlc_test(tlc_merge_witness_held_run Merge witnesses/WMergeHeldRun.cfg liveness)
+foreach(seed 1 2 3 4 5 6 7 8 9 10 11 12 21 39 52)   # 2 to 7, 11, 12 and 39 walk a crash mid-move
+    tlc_test(tlc_merge_trace_seed_${seed} MergeTrace MergeTrace.cfg pass SIMPLEWALK merge_walk
+             DATA MergeTraceData SEED ${seed} STEPS 400)
+endforeach()
+tlc_test(tlc_merge_trace_faulty_nostop_rejected MergeTrace MergeTrace.cfg deadlock
+         SIMPLEWALK merge_walk DATA MergeTraceData SEED 2 STEPS 400 FAULTY nostop)

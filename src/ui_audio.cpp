@@ -4,6 +4,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 
 namespace nexus {
 static_assert(std::atomic<uint64_t>::is_always_lock_free);
@@ -23,11 +24,23 @@ void UiAudio::setQuiet(bool quiet) {
     wake_.notify_one();
 }
 
+// NEXUS_SILENT=1 (ui_audio_output.h uiAudioSilenced): a test, screenshot, mock or bench run, which plays nothing and
+// never starts the worker. The output's open is gated by the same switch (run), so no cue reaches a device either way.
+static const char* silentValue() {
+    return std::getenv(kUiAudioSilentVariable);
+}
+
 void UiAudio::play(const Chirp& cue) {
-    if (cue.gain <= 0) return;
+    if (cue.gain <= 0 || uiAudioSilenced(silentValue())) return;
     std::lock_guard lock(mutex_);
     if (session_.quiet()) return;
-    session_.request(packCue(cue));
+    const auto words = cueWords(cue);
+    if (words.count == 0) return;
+    const uint64_t ticket = ++tickets_;
+    Slot& slot = slots_[ticket % kSlots];
+    for (int i = 0; i < 2 * words.count; ++i) slot.words[i].store(words.words[i]);
+    slot.count.store(words.count);
+    session_.request(ticket);
     if (!worker_.joinable()) worker_ = std::thread([this] { run(); });
     wake_.notify_one();
 }
@@ -62,7 +75,7 @@ void UiAudio::run() {
         if (quitting_) break;
         lock.unlock();
         // A fresh output for each burst, on whatever device is the default now. Playback only (src/ui_audio_output.h).
-        auto output = openUiAudioOutput({48000, 2});
+        auto output = openGatedUiAudioOutput({48000, 2}, silentValue(), openUiAudioOutput);
         bool started = false;
         if (output) {
             const auto format = output->format();
@@ -120,7 +133,12 @@ void UiAudio::render(void* context, float* samples, uint32_t frames) {
         }
         voice.duck_ = sounding ? std::max(0.35f, voice.duck_ * 0.7f) : 1.0f;
         voice.idle_.store(false);
-        voice.tone_ = unpackCue(next, voice.rate_);
+        const Slot& slot = voice.slots_[next % kSlots];
+        voice.partCount_ = std::clamp(slot.count.load(), 1, kChirpMostParts);
+        for (int p = 0; p < voice.partCount_; ++p)
+            voice.parts_[p] = unpackCue(slot.words[2 * p].load(), voice.rate_, slot.words[2 * p + 1].load());
+        voice.part_ = 0;
+        voice.tone_ = voice.parts_[0];
         voice.length_ = voice.tone_.length;
         voice.position_ = 0;
         voice.phase_ = 0;
@@ -128,6 +146,13 @@ void UiAudio::render(void* context, float* samples, uint32_t frames) {
     // A new cue starts now, never waiting for the last press's sound to end.
     if (const uint64_t next = voice.pending_.exchange(0)) start(next);
     for (uint32_t i = 0; i < frames; ++i) {
+        // The cue's next part follows the last at once, its own gap first (CueTone::gap).
+        if (voice.position_ == voice.length_ && voice.part_ + 1 < voice.partCount_) {
+            voice.tone_ = voice.parts_[++voice.part_];
+            voice.length_ = voice.tone_.length;
+            voice.position_ = 0;
+            voice.phase_ = 0;
+        }
         if (voice.position_ == voice.length_ && voice.fadeLeft_ == 0) {
             const uint64_t next = voice.pending_.exchange(0);
             if (!next) {

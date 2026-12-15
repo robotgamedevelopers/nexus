@@ -67,7 +67,7 @@ class SharedToolCases(unittest.TestCase):
         if case["tool"] == "nexus_fleet":
             seen = {}
 
-            async def run(command, body, progress):
+            async def run(command, body, progress, timeout=None):
                 seen["argv"], seen["body"] = command, body
                 return 0, "ok\n"
             b = CASES["binding"]

@@ -17,6 +17,7 @@ import (
 	_ "embed"
 	"fmt"
 	"log"
+	"math"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -59,8 +60,14 @@ func environmentValue(name string) (string, bool) {
 // checkEnvironment applies the policy before a start: it sets the forced variables again (so that a host that unset
 // or changed one cannot turn uploads on), then refuses while any refused variable is set, naming it and never its
 // value.
+var checkEnvMu sync.Mutex
+
 func checkEnvironment() error {
-	envknob.SetNoLogsNoSupport()
+	checkEnvMu.Lock()
+	defer checkEnvMu.Unlock()
+	if v, set := environmentValue("TS_NO_LOGS_NO_SUPPORT"); !set || v != "true" {
+		envknob.SetNoLogsNoSupport()
+	}
 	testForcedMu.Lock()
 	forced := make(map[string]string, len(testForced))
 	for k, v := range testForced {
@@ -68,7 +75,9 @@ func checkEnvironment() error {
 	}
 	testForcedMu.Unlock()
 	for name, value := range forced {
-		envknob.Setenv(name, value)
+		if cur, set := environmentValue(name); !set || cur != value {
+			envknob.Setenv(name, value)
+		}
 	}
 	for _, name := range refusedEnvironment {
 		v, set := environmentValue(name)
@@ -150,7 +159,14 @@ func write(out *C.char, size C.size_t, text string) {
 	if out == nil || size == 0 {
 		return
 	}
-	buffer := unsafe.Slice((*byte)(unsafe.Pointer(out)), int(size))
+	limit := uint64(len(text)) + 1
+	if uint64(size) < limit {
+		limit = uint64(size)
+	}
+	if limit == 0 || limit > uint64(math.MaxInt) {
+		return
+	}
+	buffer := unsafe.Slice((*byte)(unsafe.Pointer(out)), int(limit))
 	n := copy(buffer[:len(buffer)-1], text)
 	buffer[n] = 0
 }
@@ -562,9 +578,9 @@ func nts_login_url(id C.int, url *C.char, urlSize C.size_t, errOut *C.char, errS
 			"needs-login, once tsnet has it", state.Phase)
 		return -1
 	}
-	if url == nil || int(urlSize) < len(state.URL)+1 {
+	if url == nil || uint64(urlSize) < uint64(len(state.URL))+1 {
 		failf(errOut, errSize, "nts_login_url", "the buffer holds %d bytes and the URL needs %d; the URL is never "+
-			"cut", int(urlSize), len(state.URL)+1)
+			"cut", uint64(urlSize), len(state.URL)+1)
 		return -1
 	}
 	write(url, urlSize, state.URL)
