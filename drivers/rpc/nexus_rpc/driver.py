@@ -22,8 +22,8 @@ from . import reach, secret_tool
 from .account_runtime import enrolled, home_for, linux_wall, mcp_spec, process_env, remove_receipt_if_current, walled
 from .ai_dirs import Refused, memory_text, place_text
 from . import backends
-from .backends import (BACKENDS, IDLE, PROMPTS, RESET_QUERIES, Failure, own_work, quota_reset, rate_limit, turn_quota,
-                       quota_notice, turn_throttle, usage_limit)
+from .backends import (BACKENDS, IDLE, MAX_PENDING_EVENTS, PROMPTS, RESET_QUERIES, Failure, own_work, quota_reset,
+                       quota_notice, rate_limit, turn_quota, turn_throttle, usage_limit)
 from .tool_link import RECONNECT, ToolLink
 from .codex_account import work_temp_parent
 from .codex_goal import goal_request
@@ -406,7 +406,7 @@ class Rpc:
                     event = (msg["method"], msg.get("params") or {})
                     if handle:
                         handle(*event)
-                    elif len(self.events) < 4096:
+                    elif len(self.events) < MAX_PENDING_EVENTS:
                         self.events.append(event)
                     else:
                         raise Failure("The harness sent too many pending notifications.")
@@ -1747,8 +1747,14 @@ class Turn:
             # A turn that ends well while sub-agents it started still run, or with results of theirs the AI has not
             # had, keeps the host for them: they go on, and their results wake the AI (Turn.idle, docs/driver-protocol.md
             # "Waking the AI"). Any other end reaps it. models/RpcWake.tla, TurnEndWith and Keeps("fixed").
+            # The provider can start a result prompt without sending will_wake on its last child.
+            grok_wake = self.harness == "grok" and (
+                getattr(getattr(self, "agents", None), "wake_count", 0)
+                or any(backends.grok_result_started(method, params, self.sid)
+                       for method, params in getattr(rpc, "events", ())))
             keep = (outcome == "ok" and not self.abandoned and self.harness in IDLE
-                    and (self.children > 0 or bool(self.results) or (self.codex_goal is not None and self.codex_goal.active))
+                    and (self.children > 0 or self.results or grok_wake
+                         or (self.codex_goal is not None and self.codex_goal.active))
                     and proc is not None and proc.returncode is None)
             # One that ends well with nothing kept, on a harness that parks, parks: the host stays, nothing on it, so
             # the next turn runs in this process (PARKS; models/RpcChildAgents.tla EndWith). agy keeps its prompt open
