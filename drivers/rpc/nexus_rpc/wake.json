@@ -1,0 +1,14 @@
+{
+  "agents": { "one": "sub-agent", "many": "sub-agents" },
+  "commands": { "one": "background command", "many": "background commands" },
+  "join": " and ",
+  "finished": " finished",
+  "empty": "Sub-agents finished.",
+  "intro": ":\n",
+  "bullet": "- ",
+  "maxLines": 16,
+  "maxChars": 400,
+  "codexGoal": "Codex started a turn to continue its goal.",
+  "codexIntro": "[nexus: your sub-agents finished while no turn was open. Their results follow.]",
+  "codexResult": "Sub-agent {path} finished. Its result:"
+}

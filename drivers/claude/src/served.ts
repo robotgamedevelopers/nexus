@@ -9,9 +9,24 @@ import { readFileSync } from 'node:fs';
 
 import { z } from 'zod';
 
-interface ToolSpec { description: string; timeoutSeconds?: Record<string, number>; timeoutArg?: { default: number; margin: number }; inputSchema: Record<string, unknown> }
+interface ToolSpec { description: string; timeoutFrom?: string; timeoutSeconds?: Record<string, number>; timeoutArg?: { default: number; margin: number }; inputSchema: Record<string, unknown> }
 
 const kTools = JSON.parse(readFileSync(new URL('tools.json', import.meta.url), 'utf8')) as Record<string, ToolSpec>;
+
+// Resolve the same direct timeoutArg references as nexus_rpc/served.py before advertising any tools.
+for (const [key, spec] of Object.entries(kTools)) {
+    if (spec.timeoutFrom !== undefined) {
+        const source = kTools[spec.timeoutFrom];
+        if (!source?.timeoutArg || source.timeoutFrom !== undefined || spec.timeoutArg || spec.timeoutSeconds)
+            throw new Error(`tools.json needs one direct timeout source for ${key}`);
+        spec.timeoutArg = source.timeoutArg;
+    }
+    if (spec.timeoutArg && !spec.timeoutSeconds) {
+        spec.timeoutSeconds = {'*': spec.timeoutArg.default + spec.timeoutArg.margin};
+        const props = spec.inputSchema['properties'] as {timeoutSeconds: {description: string}};
+        props.timeoutSeconds.description = props.timeoutSeconds.description.replace('{default}', String(spec.timeoutArg.default));
+    }
+}
 
 /** Every key tools.json defines. */
 export const servedKeys = (): string[] => Object.keys(kTools);

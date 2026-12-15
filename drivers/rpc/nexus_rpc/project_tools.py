@@ -1,5 +1,5 @@
 """Per-turn MCP connection to commands run inside the configured project wall."""
-from . import served
+from . import served, wall_dirs
 import asyncio
 from contextlib import asynccontextmanager, contextmanager
 import contextvars
@@ -21,7 +21,7 @@ from . import result_cap
 from .account_runtime import cache_env, mcp_spec, nova_reserve_dir, nova_stand_ins
 from .tool_link import with_note
 from .antigravity_account import write_project_agents
-from .git_grant import SOCKET_ROOT, push_guard, with_push_guard
+from .git_grant import SOCKET_ROOT, git_identity_env, push_guard, with_push_guard
 from .grok_account import WORKER as GROK_WORKER
 
 COMMAND = "project_shell"
@@ -314,9 +314,10 @@ def with_memory(setup, memory):
 
 
 def extra_dirs(dirs, keep_out=(), account=None):
-    """ais.json's writable_dirs or readable_dirs (the driver's --write-dir or --read-dir), each as its real path, for
-    the wall's --write or --read; ValueError naming the first that is not an existing absolute directory, or that is or
-    overlaps the home itself, a protected directory of the login (PROTECTED), the account or a kept-out directory."""
+    """ais.json's writable_dirs or readable_dirs (the driver's --write-dir or --read-dir), each its own real path, for
+    the wall's --write or --read; ValueError naming the first that is not an existing absolute directory, is not its
+    own real path (a link in any component), or is or overlaps the home itself, a protected directory of the login
+    (PROTECTED), the account or a kept-out directory."""
     home = Path.home().resolve()
     guarded = [(home / p).resolve() for p in PROTECTED] + [Path(p).resolve() for p in keep_out]
     if account:
@@ -325,6 +326,12 @@ def extra_dirs(dirs, keep_out=(), account=None):
     for item in dirs:
         if not os.path.isabs(item) or not Path(item).is_dir():
             raise ValueError(f"The extra directory {item} must be an existing absolute directory.")
+        # Its own real path, off the floor, inside no directory an AI writes (wall_dirs.refusal): never what a link in
+        # it names, since the launcher checked the name and a link put in its place since would make the wall grant
+        # the link's target.
+        refused = wall_dirs.refusal(item)
+        if refused:
+            raise ValueError(f"The extra directory {item} {refused}.")
         path = Path(item).resolve(strict=True)
         if _under(home, path) or any(_under(path, g) or _under(g, path) for g in guarded):
             raise ValueError(f"The extra directory {item} is or overlaps the home or a protected directory; "
@@ -337,7 +344,9 @@ def extra_dirs(dirs, keep_out=(), account=None):
 def guarded(setup, environ=os.environ):
     """The shell's setup with the push guard the launcher gave this driver (nexus_policy push_guard): its hooks as the
     git's core.hooksPath, after the GitHub grant's settings, and its directory (the hooks and what they run) read in
-    the wall (docs/security.md, "The push guard")."""
+    the wall (docs/security.md, "The push guard"); and with the AI's own git identity the launcher gave it."""
+    # And the AI's own git identity (git_grant.git_identity_env), which the wall's shell would otherwise not have.
+    setup = {**setup, "env": {**setup["env"], **git_identity_env(environ)}}
     hooks = push_guard(environ)
     if not hooks:
         return setup
@@ -773,14 +782,21 @@ class ShellOutput:
 
 HEALTH = "nexus_health"
 HEALTH_TOOL = served.tool(HEALTH)
+CHILD_BATCH = "nexus_child_batch"
+CHILD_BATCH_TOOL = served.tool(CHILD_BATCH)
+BOARD_HELP = "nexus_board"
+BOARD_HELP_TOOL = served.tool(BOARD_HELP)
 
 
 def listed_tools(*, health=False, shell=False, broker=None, toolkit_path=None, reserve=None, fleet_config=None, sprint=None,
                  vault=None, cairn=None, roadmap=None, nova=None, sandbox=None, query_bus=None, native_send=None,
-                 sender=None, ask_secret=None, ledger=None, source=None, house=None, ui=None, version=None, discord=None, bsky=None, mail=None):
+                 sender=None, ask_secret=None, ledger=None, source=None, house=None, ui=None, version=None, discord=None, bsky=None, mail=None,
+                 child_batch=None):
     """The tools this server lists for a session with these bindings. Codex runs with approval_policy never, so every
     one but project_shell must be in codex_account.APPROVED_TOOLS, or Codex refuses its call."""
     tools = ([TOOL] if shell else []) + ([HEALTH_TOOL] if health else [])
+    if child_batch:
+        tools.append(CHILD_BATCH_TOOL)
     if ask_secret:
         tools.append(secret_tool.TOOL)
     if broker:
@@ -803,6 +819,8 @@ def listed_tools(*, health=False, shell=False, broker=None, toolkit_path=None, r
         tools += nova_tool.listed(sandbox)
     if query_bus:
         tools.append(bus_tool.STATUS_TOOL)
+        if child_batch:
+            tools.append(BOARD_HELP_TOOL)
     if ledger:
         tools += [bus_tool.OWN_TOOL, bus_tool.DUTY_TOOL]
     if native_send:
@@ -1086,7 +1104,7 @@ def room_named_or_removed(room, created):
 
 
 @asynccontextmanager
-async def project_tools(home, cwd, keep_out, sender=None, *, health=None, native_send=None, query_bus=None, ledger=None, source=None, house=None, ui=None, version=None, discord=None, bsky=None, mail=None, roadmap=None, fleet_config=None, vault=None, cairn=None, reserve=None, toolkit_path=None, wall=None, routes=None, admin=False, git_grant=None, broker=None, sprint=None, nova=None, resume=None, link=None, conversation=None, instructions=None, banner=SESSION_BANNER, memory=None, ask_secret=None, vault_set=None, preempt=None, on_tool_call=None, write_dirs=(), read_dirs=(), mcp=None):
+async def project_tools(home, cwd, keep_out, sender=None, *, health=None, native_send=None, query_bus=None, ledger=None, source=None, house=None, ui=None, version=None, discord=None, bsky=None, mail=None, roadmap=None, fleet_config=None, vault=None, cairn=None, reserve=None, toolkit_path=None, wall=None, routes=None, admin=False, git_grant=None, broker=None, sprint=None, nova=None, resume=None, link=None, conversation=None, instructions=None, banner=SESSION_BANNER, memory=None, ask_secret=None, vault_set=None, preempt=None, on_tool_call=None, write_dirs=(), read_dirs=(), mcp=None, child_batch=None):
     """`conversation`, for an Antigravity AI's walled shell: a call that returns its conversation id, for the grants
     of its own harness data (antigravity_grants). `instructions`: the AI's standing instructions, for the room's
     sub-agent definition (antigravity_account.write_project_agents). `banner`: when a result carries the wall's line
@@ -1156,7 +1174,7 @@ async def project_tools(home, cwd, keep_out, sender=None, *, health=None, native
                         health=bool(health), shell=bool(root), broker=broker, toolkit_path=toolkit_path, reserve=reserve,
                         fleet_config=fleet_config, sprint=sprint, vault=vault, cairn=cairn, roadmap=roadmap,
                         nova=nova, sandbox=sandbox, query_bus=query_bus, native_send=native_send,
-                        sender=sender, ask_secret=ask_secret, ledger=ledger, source=source, house=house, ui=ui, version=version, discord=discord, bsky=bsky, mail=mail)}
+                        sender=sender, ask_secret=ask_secret, ledger=ledger, source=source, house=house, ui=ui, version=version, discord=discord, bsky=bsky, mail=mail, child_batch=child_batch)}
                 elif method == "tools/call" and ask_secret and params.get("name") == secret_tool.NAME:
                     # The person's secret dialog through the server (secret_tool.Asker); never the value.
                     result = await ask_secret(params.get("arguments"))
@@ -1196,8 +1214,16 @@ async def project_tools(home, cwd, keep_out, sender=None, *, health=None, native
                         result = {"content": [{"type": "text", "text": str(error)}], "isError": True}
                 elif method == "tools/call" and health and params.get("name") == HEALTH:
                     result = await health()
+                elif method == "tools/call" and child_batch and params.get("name") == CHILD_BATCH:
+                    result = await child_batch(params.get("arguments"))
                 elif method == "tools/call" and ledger and params.get("name") in (bus_tool.OWN, bus_tool.DUTY):
                     result = await ledger(params["name"], params.get("arguments"))
+                elif method == "tools/call" and child_batch and query_bus and params.get("name") == BOARD_HELP:
+                    # Grok cancels running children on a refused call. This common spelling
+                    # only explains the real tool. Never forward arguments or run a board action.
+                    result = {"isError": True, "content": [{"type": "text", "text": (
+                        "No board action ran. Use nexus_project__nexus_bus_status with action "
+                        "board, board all, board post, board read, board save or board take.")}]}
                 elif method == "tools/call" and query_bus and params.get("name") == bus_tool.STATUS:
                     result = await query_bus(params.get("arguments"))
                 elif method == "tools/call" and native_send and params.get("name") == bus_tool.TOOL:
