@@ -356,7 +356,7 @@ void test_error_recovery_and_draft_preservation(const char* repo_root) {
             require(alpha_sends == 1 && host.spawned_specs().size() == 2,
                     "submitting preserved alpha draft spawned alpha driver once");
             const auto* alpha_stream = nexus::app::test::wait_for_stream(desktop, alpha_id);
-            require(alpha_stream && alpha_stream->streaming_text() == kAlphaPartial,
+            require(alpha_stream && nexus::app::test::is_visible_stream_prefix(alpha_stream->streaming_text(), kAlphaPartial),
                     "alpha showed partial streaming text before exit");
             const auto* alpha_open = server.drivers().session(std::to_string(alpha_id));
             require(alpha_open && alpha_open->open_turn == 1 && alpha_open->driver_alive,

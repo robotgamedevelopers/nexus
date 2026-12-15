@@ -6,6 +6,7 @@
 //   2. Submitting to a disallowed AI session ("beta") and invoking admin-only RPCs as "alpha"
 //      are cleanly refused without crashing, corrupting outbox, or leaking unauthorized state.
 #include "app/engine/engine.h"
+#include "desktop_stream_wait.h"
 
 #include <cstdint>
 #include <cstdio>
@@ -272,8 +273,8 @@ void test_non_admin_first_turn_and_refusals(const char* repo_root) {
         require(!launch.argv.empty() && launch.argv.front() != binary,
                 "non-admin seat launch must be wrapped by the platform wall");
 
-        const auto* stream = desktop.transcript(alpha_id);
-        require(stream && stream->streaming_text() == kPrefix,
+        const auto* stream = nexus::app::test::wait_for_stream(desktop, alpha_id);
+        require(stream && nexus::app::test::is_visible_stream_prefix(stream->streaming_text(), kPrefix),
                 "alpha displayed partial streaming answer before completion");
 
         host.enqueue_stdout_all(

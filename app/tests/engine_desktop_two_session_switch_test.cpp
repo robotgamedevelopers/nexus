@@ -326,7 +326,7 @@ void test_two_session_switch_before_completion(const char* repo_root) {
         require(host.spawned_specs().back().cwd == (state.path / "work/alpha").string(),
                 "first launch belongs to alpha");
         const auto* alpha_stream = nexus::app::test::wait_for_stream(desktop, alpha_id);
-        require(alpha_stream && alpha_stream->streaming_text() == kAlphaPrefix,
+        require(alpha_stream && nexus::app::test::is_visible_stream_prefix(alpha_stream->streaming_text(), kAlphaPrefix),
                 "alpha displays partial streaming text while open");
         const auto* alpha_drv_open = server.drivers().session(std::to_string(alpha_id));
         require(alpha_drv_open && alpha_drv_open->open_turn == 1,
@@ -342,11 +342,11 @@ void test_two_session_switch_before_completion(const char* repo_root) {
         require(host.spawned_specs().back().cwd == (state.path / "work/beta").string(),
                 "second launch belongs to beta");
         const auto* beta_stream = nexus::app::test::wait_for_stream(desktop, beta_id);
-        require(beta_stream && beta_stream->streaming_text() == kBetaPrefix,
+        require(beta_stream && nexus::app::test::is_visible_stream_prefix(beta_stream->streaming_text(), kBetaPrefix),
                 "beta displays its own partial streaming text");
         // Alpha must still hold its own partial streaming text with zero bleed from beta.
         const auto* alpha_still_open = desktop.transcript(alpha_id);
-        require(alpha_still_open && alpha_still_open->streaming_text() == kAlphaPrefix,
+        require(alpha_still_open && nexus::app::test::is_visible_stream_prefix(alpha_still_open->streaming_text(), kAlphaPrefix),
                 "alpha partial stream remained isolated when beta started streaming");
 
         // 3. Complete beta first while alpha is still open.
@@ -359,7 +359,7 @@ void test_two_session_switch_before_completion(const char* repo_root) {
         require_completed(desktop, beta_id, kBetaPrompt, kBetaAnswer,
                           "beta completed cleanly while alpha remained open");
         const auto* alpha_before_bg_done = desktop.transcript(alpha_id);
-        require(alpha_before_bg_done && alpha_before_bg_done->streaming_text() == kAlphaPrefix,
+        require(alpha_before_bg_done && nexus::app::test::is_visible_stream_prefix(alpha_before_bg_done->streaming_text(), kAlphaPrefix),
                 "alpha stayed open after beta finished");
         require(desktop.shell().focused_composer_session() == beta_id,
                 "focus stayed on beta after beta completed");

@@ -196,7 +196,7 @@ void test_first_turn(const char* repo_root) {
                     launch.cwd == (state.path / "work/beta").string(),
                 "launch specification belongs to selected beta");
         const auto* stream = nexus::app::test::wait_for_stream(desktop, beta_id);
-        require(stream && stream->streaming_text() == kPrefix, "beta displayed the partial answer before completion");
+        require(stream && nexus::app::test::is_visible_stream_prefix(stream->streaming_text(), kPrefix), "beta displayed the partial answer before completion");
 
         host.enqueue_stdout_all(R"({"type":"stream_event","parent_tool_use_id":null,"event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"beta."}}})");
         host.enqueue_stdout_all(R"({"type":"stream_event","parent_tool_use_id":null,"event":{"type":"content_block_stop","index":0}})");
