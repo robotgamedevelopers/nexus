@@ -600,7 +600,9 @@ def filter_transcript_entries(entries, hide_mode = True, peer_talk = "show", kin
 
 def layout_transcript_items(entries, hide_mode = True, peer_talk = "show", kinds = ["tool", "bus"], notice_fragments = [], busy = False, growing_peer = False, growing_text = "", line_pitch = 39.76, entry_gap = 44.8, column_width = 600.0, known_layout = None):
     """v1.0.43 (bf4c8464): keep adjacent AI reply paragraph spacing (line_pitch) identical in both hide modes and backfill single-entry cross-mode heights."""
-    vis = list(filter_transcript_entries(entries, hide_mode, peer_talk, kinds, notice_fragments, busy, growing_peer))
+    # Match the source indices used for cross-mode height lookup in v1.
+    indexed = [e if "id" in e else dict(e, id = i) for i, e in enumerate(entries)]
+    vis = list(filter_transcript_entries(indexed, hide_mode, peer_talk, kinds, notice_fragments, busy, growing_peer))
     folds = bool(hide_mode) and peer_talk == "fold"
     if growing_text and not (folds and growing_peer):
         vis.append({"id": "__growing__", "kind": "ai", "text": str(growing_text), "growing": True, "height": 0.0})
@@ -831,6 +833,20 @@ def test_composer_r248_menu_suppression_and_restore():
     if validate_surface(raw_bad)["ok"]:
         fail("expected validate_surface to reject composer showing caret/selection while modal is open")
 
+
+def test_cmd_h_backfill_uses_source_index_when_ids_are_absent():
+    entries = [
+        {"kind": "person", "text": "question", "height": 20.0},
+        {"kind": "bus", "text": "internal", "height": 15.0},
+        {"kind": "ai", "text": "answer", "height": 80.0},
+    ]
+    shown = layout_transcript_items(entries, hide_mode = False)
+    unmeasured = [dict(e, height = 0.0) for e in entries]
+    hidden = layout_transcript_items(unmeasured, hide_mode = True, known_layout = shown)
+    if len(hidden["items"]) != 2 or hidden["items"][1]["height"] != 80.0:
+        fail("hide toggle reused the bus row's height for the reply")
+    if hidden["items"][1]["id"] != 2 or "id" in entries[2]:
+        fail("hide toggle should preserve source indices without changing input entries")
 
 def test_v1043_cmd_h_adjacent_ai_spacing_and_height_backfill():
     for with_growing in [False, True]:
