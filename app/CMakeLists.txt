@@ -393,7 +393,8 @@ if(NEXUS_UNIFIED_ENGINE)
                 two_windows_secret_dialog two_windows_usage_meter two_windows_wake_sync two_windows_peer_bus
                 two_windows_reconnect_churn two_windows_client_lock two_windows_interrupt_sync two_windows_starlark_reload
                 two_windows_handover_sync two_windows_resize_scroll two_windows_multiline_composer two_windows_crash_recovery
-                three_windows_concurrent_turns two_windows_prompt_validation two_windows_empty_reply_sync two_windows_headless_attach)
+                three_windows_concurrent_turns two_windows_prompt_validation two_windows_empty_reply_sync two_windows_headless_attach
+                two_windows_multi_tool_calls two_windows_outbox_recovery two_windows_tool_call_crash two_windows_tool_call_stop)
             set(target app_engine_desktop_${scenario}_test)
             add_executable(${target} tests/engine_desktop_${scenario}_test.cpp)
             target_link_libraries(${target} PRIVATE nexus_app_engine)
