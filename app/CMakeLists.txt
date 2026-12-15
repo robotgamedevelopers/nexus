@@ -365,7 +365,9 @@ if(NEXUS_UNIFIED_ENGINE)
         add_test(NAME app_engine_desktop_error_recovery_test COMMAND app_engine_desktop_error_recovery_test
             "${CMAKE_CURRENT_SOURCE_DIR}/..")
         set_tests_properties(app_engine_desktop_error_recovery_test PROPERTIES LABELS "e2e;functional" TIMEOUT 60)
-        foreach(scenario IN ITEMS multi_window_sync reconnect_midstream queued_turn_burst large_transcript)
+        foreach(scenario IN ITEMS
+                multi_window_sync reconnect_midstream queued_turn_burst large_transcript
+                cursor_meter bus_peer_notice secret_redaction)
             set(target app_engine_desktop_${scenario}_test)
             add_executable(${target} tests/engine_desktop_${scenario}_test.cpp)
             target_link_libraries(${target} PRIVATE nexus_app_engine)
