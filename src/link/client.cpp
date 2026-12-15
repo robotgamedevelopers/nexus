@@ -142,6 +142,7 @@ void ClientLink::run() {
     auto dial = [&](std::string* problem) -> bool {
         std::string ip = options_.ip;
         if (ip.empty() && !resolveHost(options_.bootstrap, run, &ip, problem)) {
+            if (!NEXUS_PROCESSES) *problem = "Check the server address.";
             return false;
         }
         Bootstrap b = options_.bootstrap;
@@ -151,7 +152,7 @@ void ClientLink::run() {
         b.udpAddress = ip;      // the session's UDP is bound on the address this window sends to, and no other
         if (options_.uiBundleStamp) b.uiBundle = options_.uiBundleStamp();   // the stamp of its bundle now
         Connect connect;
-        if (!bootstrap(b, run, &connect, problem)) {
+        if (!bootstrap(b, run, &connect, problem, !NEXUS_PROCESSES)) {
             // The server's own refusal of this window's Hello (its ERROR line, through nexus-server new) is the same
             // card as the window's refusal of the server's: the sentence alone, from where it starts.
             const std::string refusal = sync::refusalIn(*problem);
@@ -194,7 +195,7 @@ void ClientLink::run() {
             made = std::make_unique<ClientSession>(connect.key, ip, connect.port, b.next, connect.format);
         } catch (const std::exception& e) {
             connect.key.assign(connect.key.size(), '\0');
-            *problem = e.what();
+            *problem = NEXUS_PROCESSES ? e.what() : "Could not open the server link.";
             return false;
         }
         connect.key.assign(connect.key.size(), '\0');

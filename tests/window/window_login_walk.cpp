@@ -152,7 +152,7 @@ struct Walk {
         }
         r << "], owned |-> {";
         for (std::size_t i = 0; i < t.owned.size(); ++i) r << (i ? ", " : "") << "\"" << t.owned[i] << "\"";
-        r << "}, sel |-> " << num(t.selection) << ", out |-> " << out() << "]";
+        r << "}, sel |-> " << num(t.selection) << ", picked |-> \"" << t.picked << "\", out |-> " << out() << "]";
         rows << (records++ ? ",\n" : "") << "  " << r.str();
     }
 

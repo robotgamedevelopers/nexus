@@ -94,6 +94,10 @@ PrAppEvent pointer(PrAppEventKind kind, float x, float y, uint32_t id = 2, uint3
 // A press in the prompt's box lifted within the slop is a tap on the prompt; nothing else is.
 void tapsOnThePrompt() {
     PromptTap tap;
+    tap.event(pointer(PrAppEventKind_PointerDown, 100, 900), true, 4);
+    tap.event(pointer(PrAppEventKind_PointerMove, 104, 903), false, 4);
+    expect(!tap.event(pointer(PrAppEventKind_PointerUp, 104, 903), false, 4), "outside the tighter slop");
+
     expect(!tap.event(pointer(PrAppEventKind_PointerDown, 100, 900), true), "the press is no tap yet");
     expect(!tap.event(pointer(PrAppEventKind_PointerMove, 104, 903), false), "a move within the slop");
     expect(tap.event(pointer(PrAppEventKind_PointerUp, 104, 903), false), "lifted: a tap on the prompt");
