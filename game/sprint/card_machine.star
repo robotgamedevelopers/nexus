@@ -112,12 +112,12 @@ def add_card(stream_name, card_id, paths, done_when, needs = [], tier = "pro", p
     if kind not in ["producer", "sentinel"]:
         return _fail("bad_kind", "kind must be producer|sentinel")
     if kind == "producer":
-        if len(paths) == 0:
+        if type(paths) != "list" or len(paths) == 0:
             return _fail("missing_paths", "CARD-CONTRACT requires non-empty PATHS:")
         for p in paths:
-            if ".." in p or not p.strip():
+            if type(p) != "string" or not p.strip() or ".." in p or p.startswith("/") or "\\" in p or "\n" in p or "\r" in p or "\t" in p:
                 return _fail("bad_path", "invalid PATHS entry: " + str(p))
-        if len(done_when) == 0:
+        if type(done_when) != "list" or len(done_when) == 0:
             return _fail("missing_done_when", "CARD-CONTRACT requires non-empty DONE-WHEN")
         for dw in done_when:
             if type(dw) != "string" or not dw.strip():
@@ -1082,3 +1082,14 @@ def test_card_machine_post_done_land_rate_and_refuted():
     assert_true(store_cas_tx({KEY_JUDGE + jid: 0}, {KEY_JUDGE + jid: j})["ok"], "seed land-rate judgement")
     assert_eq(retry_judgement("emma", jid)["code"], "post_done_land_rate_retry_blocked", "no retry after stream done")
     assert_eq(judge_decision("emma", jid, "retry", "try again")["code"], "post_done_land_rate_retry_blocked", "judge retry blocked after stream done")
+
+def test_add_card_rejects_abs_backslash_ctrl_and_bad_types():
+    _setup_basic_sprint()
+    if add_card("s1", "c-abs", ["/etc/passwd"], ["echo ok"])["ok"]:
+        fail("absolute path in PATHS must be refused")
+    if add_card("s1", "c-bs", ["dir\\file.cpp"], ["echo ok"])["ok"]:
+        fail("backslash in PATHS must be refused")
+    if add_card("s1", "c-nl", ["dir/file\n.cpp"], ["echo ok"])["ok"]:
+        fail("control char in PATHS must be refused")
+    if add_card("s1", "c-num", [123], ["echo ok"])["ok"]:
+        fail("non-string PATHS entry must be refused")

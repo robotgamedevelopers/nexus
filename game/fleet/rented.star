@@ -20,13 +20,22 @@ def _days_in_month(yr, mo):
     leap = (yr % 4 == 0) and ((yr % 100 != 0) or (yr % 400 == 0))
     return 29 if leap else 28
 
+def _is_ascii_digits(s):
+    if not s:
+        return False
+    for i in range(len(s)):
+        ch = s[i]
+        if ch < "0" or ch > "9":
+            return False
+    return True
+
 def parse_rfc3339_ms(text):
     if type(text) != "string" or len(text) != 20:
         return None
     if text[4] != "-" or text[7] != "-" or text[10] != "T" or text[13] != ":" or text[16] != ":" or text[19] != "Z":
         return None
     dstr = text[0:4] + text[5:7] + text[8:10] + text[11:13] + text[14:16] + text[17:19]
-    if not dstr.isdigit():
+    if not _is_ascii_digits(dstr):
         return None
     yr = int(text[0:4])
     mo = int(text[5:7])
@@ -45,13 +54,13 @@ def parse_price_ten_thousandths(price_str):
     if type(price_str) != "string" or not price_str:
         return None
     parts = price_str.split(".")
-    if len(parts) > 2 or not parts[0] or not parts[0].isdigit():
+    if len(parts) > 2 or not _is_ascii_digits(parts[0]) or len(parts[0]) > 6:
         return None
     whole = int(parts[0]) * 10000
     frac = 0
     if len(parts) == 2:
         f = parts[1]
-        if not f or not f.isdigit() or len(f) > 4:
+        if not _is_ascii_digits(f) or len(f) > 4:
             return None
         padded = f + "0" * (4 - len(f))
         frac = int(padded)
@@ -189,3 +198,11 @@ def test_rented():
     rep_bad_rby = report_rented([{"name": "corrupt-1", "provider": "aws", "price": "1.00", "rented_at": "2026-12-06T00:00:00Z", "return_by": "not-a-timestamp"}], t1)
     _assert("corrupt-1" in rep_bad_rby["missing_return_by"], "unparseable return_by must trigger missing_return_by alert")
     return True
+
+def test_rented_rejects_unicode_digits_and_huge_prices():
+    if parse_rfc3339_ms("2026-0\u00b2-01T00:00:00Z") != None:
+        fail("unicode superscript digit in rfc3339 must return None")
+    if parse_price_ten_thousandths("\u00b2.50") != None:
+        fail("unicode superscript digit in price must return None")
+    if parse_price_ten_thousandths("9" * 40) != None:
+        fail("oversized price must return None")
