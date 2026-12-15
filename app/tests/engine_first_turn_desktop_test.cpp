@@ -1,4 +1,5 @@
 #include "app/engine/engine.h"
+#include "desktop_stream_wait.h"
 
 #include <chrono>
 #include <cstdint>
@@ -194,13 +195,7 @@ void test_first_turn(const char* repo_root) {
         require(!launch.argv.empty() && launch.argv.front() == binary &&
                     launch.cwd == (state.path / "work/beta").string(),
                 "launch specification belongs to selected beta");
-        // A busy tick can exhaust its polling budget before reaching beta.
-        // Keep the completion off the wire until the window shows the prefix.
-        const auto* stream = desktop.transcript(beta_id);
-        for (unsigned attempt = 0; attempt < 8 && (!stream || stream->streaming_text().empty()); ++attempt) {
-            desktop.pump();
-            stream = desktop.transcript(beta_id);
-        }
+        const auto* stream = nexus::app::test::wait_for_stream(desktop, beta_id);
         require(stream && stream->streaming_text() == kPrefix, "beta displayed the partial answer before completion");
 
         host.enqueue_stdout_all(R"({"type":"stream_event","parent_tool_use_id":null,"event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"beta."}}})");

@@ -1,4 +1,5 @@
 #include "app/engine/engine.h"
+#include "desktop_stream_wait.h"
 
 #include <cerrno>
 #include <cstdint>
@@ -354,7 +355,7 @@ void test_error_recovery_and_draft_preservation(const char* repo_root) {
             desktop.submit_current_draft(alpha);
             require(alpha_sends == 1 && host.spawned_specs().size() == 2,
                     "submitting preserved alpha draft spawned alpha driver once");
-            const auto* alpha_stream = desktop.transcript(alpha_id);
+            const auto* alpha_stream = nexus::app::test::wait_for_stream(desktop, alpha_id);
             require(alpha_stream && alpha_stream->streaming_text() == kAlphaPartial,
                     "alpha showed partial streaming text before exit");
             const auto* alpha_open = server.drivers().session(std::to_string(alpha_id));

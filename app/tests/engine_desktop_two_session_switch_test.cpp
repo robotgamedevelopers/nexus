@@ -1,4 +1,5 @@
 #include "app/engine/engine.h"
+#include "desktop_stream_wait.h"
 
 #include <cerrno>
 #include <cstdint>
@@ -324,7 +325,7 @@ void test_two_session_switch_before_completion(const char* repo_root) {
                 "alpha prompt spawned only alpha driver");
         require(host.spawned_specs().back().cwd == (state.path / "work/alpha").string(),
                 "first launch belongs to alpha");
-        const auto* alpha_stream = desktop.transcript(alpha_id);
+        const auto* alpha_stream = nexus::app::test::wait_for_stream(desktop, alpha_id);
         require(alpha_stream && alpha_stream->streaming_text() == kAlphaPrefix,
                 "alpha displays partial streaming text while open");
         const auto* alpha_drv_open = server.drivers().session(std::to_string(alpha_id));
@@ -340,7 +341,7 @@ void test_two_session_switch_before_completion(const char* repo_root) {
                 "beta prompt spawned beta driver without replaying alpha");
         require(host.spawned_specs().back().cwd == (state.path / "work/beta").string(),
                 "second launch belongs to beta");
-        const auto* beta_stream = desktop.transcript(beta_id);
+        const auto* beta_stream = nexus::app::test::wait_for_stream(desktop, beta_id);
         require(beta_stream && beta_stream->streaming_text() == kBetaPrefix,
                 "beta displays its own partial streaming text");
         // Alpha must still hold its own partial streaming text with zero bleed from beta.
