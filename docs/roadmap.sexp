@@ -16,6 +16,24 @@
      ("v2-core" "(a) Layer rework: nexus core, its nine layers (settled with Glenn, 2026-12-04; docs/design/nexus-2.md)")
      ("v2-app" "(a) Layer rework: the application layer, A1 to A13 (proposed, to be settled with Glenn; docs/design/nexus-2-layers.md)")
      ("v2-script" "(a) Layer rework: the scripting layer, S1 to S9 (proposed, to be settled with Glenn; docs/design/nexus-2-layers.md)")
+     ("v2-dec11-rounds" "Hold L3 through a full review round with no medium or higher findings")
+     ("v2-dec11-store" "Keep launch authority outside caller-writable storage (X1)")
+     ("v2-dec11-identity" "Bind caller identity to the authenticated transport (F1, F2, X2, X5)")
+     ("v2-dec11-git" "Share Git execution policy across all callers")
+     ("v2-dec11-verify" "Use one Ed25519 verification implementation")
+     ("v2-dec11-env" "Allow-list environment names for walled seats")
+     ("v2-dec11-rollback" "Track the existing vault rollback task in #1627")
+     ("v2-dec11-vault" "Finish the vault review branches and #1625")
+     ("v2-dec11-floor" "Deny sockets under the core root on macOS")
+     ("v2-dec11-overlaps" "Consolidate overlapping changes before merging")
+     ("v2-dec11-mac" "Consolidate per-push macOS CI")
+     ("v2-dec11-reload" "Keep the s3_s9 reload threshold at 100 ms")
+     ("v2-dec11-lend" "Make descriptor lending checks deterministic")
+     ("v2-dec11-nightly" "Verify the nightly model workflow in #1537")
+     ("v2-dec11-queue" "Assign a merge owner and reconcile approved heads")
+     ("v2-dec11-runners" "Separate CI runner accounts by trust domain")
+     ("v2-dec11-disk" "Restore amd-2 disk headroom safely")
+     ("v2-dec11-spot" "Verify scheduled AWS spot runner teardown")
      ("v2-sec-pq-rekey" "(b) security secrets/pq-rekey and pqc/pq-rekey: the nexus vault seals to post-quantum recipients only (A3)")
      ("v2-sec-no-env-print" "(b) security secrets/no-env-print: key shapes and environment dumps redacted from tool results before they are recorded (A3)")
      ("v2-sec-scanner" "(b) security secrets/scanner: a secret scan on every bus message (A9)")
@@ -150,6 +168,24 @@
    :columns (("done" "done"))
    :cells (
      ("v2-core" "done" "ws-v2-core") ("v2-app" "done" "ws-v2-app") ("v2-script" "done" "ws-v2-script")
+     ("v2-dec11-rounds" "done" "t-v2-dec11-rounds")
+     ("v2-dec11-store" "done" "t-v2-dec11-store")
+     ("v2-dec11-identity" "done" "t-v2-dec11-identity")
+     ("v2-dec11-git" "done" "t-v2-dec11-git")
+     ("v2-dec11-verify" "done" "t-v2-dec11-verify")
+     ("v2-dec11-env" "done" "t-v2-dec11-env")
+     ("v2-dec11-rollback" "done" "t-v2-dec11-rollback")
+     ("v2-dec11-vault" "done" "t-v2-dec11-vault")
+     ("v2-dec11-floor" "done" "t-v2-dec11-floor")
+     ("v2-dec11-overlaps" "done" "t-v2-dec11-overlaps")
+     ("v2-dec11-mac" "done" "t-v2-dec11-mac")
+     ("v2-dec11-reload" "done" "t-v2-dec11-reload")
+     ("v2-dec11-lend" "done" "t-v2-dec11-lend")
+     ("v2-dec11-nightly" "done" "t-v2-dec11-nightly")
+     ("v2-dec11-queue" "done" "t-v2-dec11-queue")
+     ("v2-dec11-runners" "done" "t-v2-dec11-runners")
+     ("v2-dec11-disk" "done" "t-v2-dec11-disk")
+     ("v2-dec11-spot" "done" "t-v2-dec11-spot")
      ("v2-sec-pq-rekey" "done" "t-v2-sec-pq-rekey") ("v2-sec-no-env-print" "done" "t-v2-sec-no-env-print")
      ("v2-sec-scanner" "done" "t-v2-sec-scanner") ("v2-sec-push-guard" "done" "t-fn-parity-pushguard")
      ("v2-sec-nexus-lock" "done" "t-v2-sec-nexus-lock") ("v2-sec-nexus-own-login" "done" "t-fn-ssh-gh-mcp")
@@ -287,6 +323,42 @@
   (:id "t-v2-s7" :type :task :title "Scripting layer S7: card machine" :state :doing :progress "2026-12-10 reconcile: merged #1095" :doc ("docs/design/nexus-2-layers.md"))
   (:id "t-v2-s8" :type :task :title "Scripting layer S8: sprint run" :state :doing :progress "2026-12-10 reconcile: merged #1095" :doc ("docs/design/nexus-2-layers.md"))
   (:id "t-v2-s9" :type :task :title "Scripting layer S9: sprint surface" :state :doing :progress "2026-12-10 reconcile: merged #1095 (non-UI verbs; dashboard tab not yet)" :doc ("docs/design/nexus-2-layers.md"))
+  (:id "t-v2-dec11-rounds" :type :task :title "Hold L3 through a full review round with no medium or higher findings" :state :todo
+   :note "2026-12-11. Finish round one coverage of link, app/edges, users, vault format, crypto primitives, nexus-secrets, redaction, secret flow, Starlark policy, driver walls and wall enforcement. Rotate reviewers for round two and repeat until the exit criterion is met.")
+  (:id "t-v2-dec11-store" :type :task :title "Keep launch authority outside caller-writable storage (X1)" :state :todo
+   :note "2026-12-11. Reconcile the rowan/ work in progress with #1658. Require separate ownership for grants and driver sessions.")
+  (:id "t-v2-dec11-identity" :type :task :title "Bind caller identity to the authenticated transport (F1, F2, X2, X5)" :state :todo
+   :note "2026-12-11. Reconcile #1595, #1658 and #1664. Establish the seat from the connection throughout. Payload actor and caller_ai fields cannot grant authority.")
+  (:id "t-v2-dec11-git" :type :task :title "Share Git execution policy across all callers" :state :todo
+   :note "2026-12-11. Consolidate the roughly seven implementations in #1410, #1666, #1670 and #1674 behind a common execution helper with consistent launch-time settings.")
+  (:id "t-v2-dec11-verify" :type :task :title "Use one Ed25519 verification implementation" :state :todo
+   :note "2026-12-11. Reconcile #1631 and #1648 and keep a shared verification test suite.")
+  (:id "t-v2-dec11-env" :type :task :title "Allow-list environment names for walled seats" :state :todo
+   :note "2026-12-11. Bring #1608, #1639 and #1682 under one explicit inheritance policy.")
+  (:id "t-v2-dec11-rollback" :type :task :title "Track the existing vault rollback task in #1627" :state :todo
+   :note "2026-12-11. Use t-v2-sec-vault-rollback in #1627 as the implementation task. Keep the monotonic counter outside the vault directory and verify recovery behavior.")
+  (:id "t-v2-dec11-vault" :type :task :title "Finish the vault review branches and #1625" :state :todo
+   :note "2026-12-11. Open PRs for ten pushed rowan/audit-r1-vault-* branches. Resolve the lifetime of the base64 seed temporary in #1625 and verify cleanup.")
+  (:id "t-v2-dec11-floor" :type :task :title "Deny sockets under the core root on macOS" :state :todo
+   :note "2026-12-11. Apply the wallFloor requirement and retain a macOS regression check.")
+  (:id "t-v2-dec11-overlaps" :type :task :title "Consolidate overlapping changes before merging" :state :todo
+   :note "2026-12-11. Choose one implementation per function and preserve distinct tests across #1679 with #1629 and #1610, #1692 with #1478, #1661, #1613 and #1647, #1676 with #1637 and #1647, and #1660 with #1667.")
+  (:id "t-v2-dec11-mac" :type :task :title "Consolidate per-push macOS CI" :state :todo
+   :note "2026-12-11. Finish rowan/v2-ci-gate-and-consolidate. Reduce about 25 jobs to about three while retaining required coverage.")
+  (:id "t-v2-dec11-reload" :type :task :title "Keep the s3_s9 reload threshold at 100 ms" :state :todo
+   :note "2026-12-11. Pin the benchmark to one core, report the minimum of repeated runs and load per core on PRs, and require a strict nightly run on a quiet bench.")
+  (:id "t-v2-dec11-lend" :type :task :title "Make descriptor lending checks deterministic" :state :todo
+   :note "2026-12-11. Gate the child on stdin until inspection finishes so the job is provably running during the check.")
+  (:id "t-v2-dec11-nightly" :type :task :title "Verify the nightly model workflow in #1537" :state :todo
+   :note "2026-12-11. Require a green run of the main nightly workflow with all *_MODELS options against v2. Keep TLC out of per-PR CI.")
+  (:id "t-v2-dec11-queue" :type :task :title "Assign a merge owner and reconcile approved heads" :state :todo
+   :note "2026-12-11. The merge timer was cancelled. Recover the approved list from the Studio handoff at /tmp/rowan-merge and verify current heads, approvals and CI before landing.")
+  (:id "t-v2-dec11-runners" :type :task :title "Separate CI runner accounts by trust domain" :state :todo
+   :note "2026-12-11. Fleet admin owns this. Public PRs must run under dedicated non-admin accounts without sudo. Confirm mini-m5 runner identity before execution.")
+  (:id "t-v2-dec11-disk" :type :task :title "Restore amd-2 disk headroom safely" :state :todo
+   :note "2026-12-11. Fleet admin owns this. The handoff reported 162 GB in live job c8def7604e9d327d and 96 GB in stella-landing-20261115. Preserve active jobs and unpushed work.")
+  (:id "t-v2-dec11-spot" :type :task :title "Verify scheduled AWS spot runner teardown" :state :todo
+   :note "2026-12-11. Fleet admin confirms the existing 05:40 UTC timer removes the spot runners and records the outcome.")
   (:id "t-v2-sec-pq-rekey" :type :task :title "The nexus vault seals to post-quantum recipients only" :state :done :evidence ("#1093 (vault refuses classical-only recipients and 128-bit keys; ML-KEM-768 seats; importer reseals age v1 and SOPS), #1255 (failed rekey intent cleaned, writes guarded)") :source "mas-bandwidth/security secrets/pq-rekey, pqc/pq-rekey")
   (:id "t-v2-sec-no-env-print" :type :task :title "Key shapes and environment dumps redacted from tool results" :state :doing :progress "2026-12-10 reconcile: merged #1261, #1262, #1263, #1266 (exit redaction choke points 2a-2d); open #1268 (2e)" :source "mas-bandwidth/security secrets/no-env-print")
   (:id "t-v2-sec-scanner" :type :task :title "A secret scan on every bus message" :state :done :evidence ("#1092 (bus secret scanner on subject and body of every send, test_secret_scanner_gate), #1263 (shared vault::Redactor in BusEngine)") :source "mas-bandwidth/security secrets/scanner")
