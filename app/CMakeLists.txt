@@ -396,7 +396,8 @@ if(NEXUS_UNIFIED_ENGINE)
                 three_windows_concurrent_turns two_windows_prompt_validation two_windows_empty_reply_sync two_windows_headless_attach
                 two_windows_fault_isolation two_windows_rapid_tab_cycle two_windows_session_waits two_windows_bus_fanout
                 two_windows_multi_tool_calls two_windows_outbox_recovery two_windows_tool_call_crash two_windows_tool_call_stop
-                two_windows_steer_crash two_windows_steer_stop two_windows_steer_redaction two_windows_multi_steer)
+                two_windows_steer_crash two_windows_steer_stop two_windows_steer_redaction two_windows_multi_steer
+                two_windows_shared_account_sign_in)
             set(target app_engine_desktop_${scenario}_test)
             add_executable(${target} tests/engine_desktop_${scenario}_test.cpp)
             target_link_libraries(${target} PRIVATE nexus_app_engine)
