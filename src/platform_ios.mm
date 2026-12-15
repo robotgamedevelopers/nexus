@@ -28,11 +28,16 @@ bool coverScreen(const PrSurface& surface) {
     return view.window != nil;
 }
 
+const char* errorUtf8(NSError* error, const char* fallback) {
+    const char* s = (error != nil && error.localizedDescription != nil) ? error.localizedDescription.UTF8String : nullptr;
+    return s != nullptr ? s : fallback;
+}
+
 void mixSoundsWithOthers() {
     NSError* error = nil;
     if (![[AVAudioSession sharedInstance] setCategory:AVAudioSessionCategoryAmbient error:&error])
         std::fprintf(stderr, "nexus: ui audio: the audio session would not mix with other apps (%s); a sound may pause "
-            "what another app plays\n", error.localizedDescription.UTF8String);
+            "what another app plays\n", errorUtf8(error, "unknown error"));
 }
 
 void releaseFirstResponder(const PrSurface& surface) {
@@ -112,10 +117,12 @@ NSString* identifierOf(std::uint64_t session) {
 }
 
 void notificationsStart(std::function<void()> wake) {
+    const bool clearing = !wake;
     {
         std::lock_guard<std::mutex> hold(gNotifyMutex);
         gNotifyWake = std::move(wake);
     }
+    if (clearing) return;
     UNUserNotificationCenter* center = notificationCenter();
     if (center == nil) return;
     gNotifyDelegate = [NexusNotificationDelegate new];
@@ -135,7 +142,7 @@ void postNotification(std::uint64_t session, const std::string& title, const std
             if (!granted)
                 std::fprintf(stderr, "nexus: notifications are off for nexus (%s); turn them on in Settings, "
                     "Notifications, nexus, or set ui_flags.notifications to false\n",
-                    error ? error.localizedDescription.UTF8String : "not allowed");
+                    errorUtf8(error, "not allowed"));
         }];
     }
     UNMutableNotificationContent* content = [UNMutableNotificationContent new];
@@ -149,7 +156,7 @@ void postNotification(std::uint64_t session, const std::string& title, const std
     UNNotificationRequest* request = [UNNotificationRequest requestWithIdentifier:identifierOf(session) content:content
                                                                           trigger:nil];
     [center addNotificationRequest:request withCompletionHandler:^(NSError* error) {
-        if (error) std::fprintf(stderr, "nexus: a notification was not shown: %s\n", error.localizedDescription.UTF8String);
+        if (error) std::fprintf(stderr, "nexus: a notification was not shown: %s\n", errorUtf8(error, "unknown error"));
     }];
 }
 
