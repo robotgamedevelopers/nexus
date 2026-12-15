@@ -1,0 +1,28 @@
+# v1 test_input.cpp sendCarriesTheLoadingOnesOver (12189, lines 12245-12275). view.cpp 6528: no send chirp for a command.
+ai f1 17
+ai f2 18
+tab f1
+receiver ok
+stage shot.png PNG
+stage notes.txt still loading
+load shot.png
+# A server command runs as typed: the ready image's path is not prepended, and it makes no send sound.
+enter /model opus medium
+expect sent Send 17 /model opus medium
+expect no-more-sent
+expect send-chirps 0
+expect ready shot.png
+expect upload-pending no
+enter-full hello
+# hello takes shot.png and starts its upload; notes.txt, still loading, stays for the next prompt.
+expect upload-pending yes
+expect ready none
+expect loading notes.txt
+# Even a full send of /info goes straight to the server while the upload is pending.
+enter-full /info
+expect draft-empty
+expect problem
+expect sent Send 17 /info
+expect no-more-sent
+expect receiver-calls 0
+expect upload-pending yes

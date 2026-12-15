@@ -1,0 +1,53 @@
+# v1 test_input.cpp commandsDuringUpload() (12046), success path.
+ai f1 17
+ai f2 18
+tab f1
+receiver ok
+stage first.txt a
+load first.txt
+enter-full first
+expect upload-pending yes
+stage goal.txt b
+load goal.txt
+enter /model opus medium
+expect draft-empty
+expect no-more-sent
+enter /effort high
+expect no-more-sent
+enter /clear
+expect no-more-sent
+enter /compact
+expect no-more-sent
+enter /goal second
+expect no-more-sent
+enter /name changed
+expect draft-empty
+expect no-more-sent
+# /goal took goal.txt on Enter; nothing is left ready.
+expect ready none
+expect receiver-calls 0
+enter /info
+expect sent * 17 /info
+enter /usage
+expect sent * 17 /usage
+enter /name
+expect sent * 17 /name
+enter /agents
+expect sent * 17 /agents
+expect no-more-sent
+worker
+frame
+expect sent * 17 incoming/u1/first.txt\nfirst
+expect sent TakeQueue * *
+expect sent * 17 /model opus medium
+expect sent * 17 /effort high
+expect sent * 17 /clear
+expect sent * 17 /compact
+expect no-more-sent
+# The goal reached the front of the queue and started its own upload.
+expect upload-pending yes
+worker
+frame
+expect sent * 17 /goal incoming/u2/goal.txt\nsecond
+expect sent * 17 /name changed
+expect no-more-sent

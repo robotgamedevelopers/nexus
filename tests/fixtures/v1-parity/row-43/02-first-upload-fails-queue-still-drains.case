@@ -1,0 +1,44 @@
+# v1 test_input.cpp commandsDuringUpload("", true) (12046). frame_host.cpp finishUpload 722: drain on failure too.
+ai f1 17
+ai f2 18
+tab f1
+receiver fail nexus-receive: the disk is full.
+stage first.txt a
+load first.txt
+enter-full first
+stage goal.txt b
+load goal.txt
+enter /model opus medium
+enter /effort high
+enter /clear
+enter /compact
+enter /goal second
+enter /name changed
+expect no-more-sent
+enter /info
+expect sent * 17 /info
+enter /usage
+expect sent * 17 /usage
+enter /name
+expect sent * 17 /name
+enter /agents
+expect sent * 17 /agents
+worker
+frame
+# The failed first prompt goes back to held; its file is ready again; the problem line carries the receiver's error.
+expect held first
+expect problem Attachment upload failed for first.txt. nexus-receive: the disk is full.
+expect ready first.txt
+expect sent * 17 /model opus medium
+expect sent * 17 /effort high
+expect sent * 17 /clear
+expect sent * 17 /compact
+expect no-more-sent
+expect upload-pending yes
+receiver ok
+worker
+frame
+# The receiver was called once for the failed first.txt, so goal.txt lands as u2.
+expect sent * 17 /goal incoming/u2/goal.txt\nsecond
+expect sent * 17 /name changed
+expect no-more-sent

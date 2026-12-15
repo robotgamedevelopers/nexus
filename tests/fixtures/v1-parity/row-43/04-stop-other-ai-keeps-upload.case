@@ -1,0 +1,23 @@
+# v1 test_input.cpp commandsDuringUpload("other") (stopDuringUpload, 15333): a stop on another AI leaves this upload and queue alone.
+ai f1 17
+ai f2 18
+tab f1
+receiver ok
+stage first.txt a
+load first.txt
+enter-full first
+expect upload-pending yes
+stage goal.txt b
+load goal.txt
+enter /name kept
+expect no-more-sent
+tab f2
+enter /stop
+expect sent Stop 18 *
+expect no-more-sent
+worker
+frame
+expect sent * 17 incoming/u1/first.txt\nfirst
+expect sent TakeQueue * *
+expect sent * 17 /name kept
+expect no-more-sent
