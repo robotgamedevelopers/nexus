@@ -16,6 +16,12 @@ build=$3
 out=$4
 shift 4
 [ "${1:-}" != "--" ] || shift
+case "$team" in
+    ''|*[!A-Za-z0-9]*) echo "ios-device-run: invalid team id" >&2; exit 2 ;;
+esac
+case "$device" in
+    ''|*[!A-Za-z0-9_-]*) echo "ios-device-run: invalid device udid" >&2; exit 2 ;;
+esac
 bundle=com.robotgamedevelopers.nexus
 profiles="$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles"
 mkdir -p "$out"
@@ -28,9 +34,10 @@ find_profile() {
         security cms -D -i "$p" > "$out/profile.plist" 2>/dev/null || continue
         id=$(plutil -extract Entitlements.application-identifier raw -o - "$out/profile.plist" 2>/dev/null || true)
         [ "$id" = "$team.$bundle" ] || continue
-        grep -q "<string>$device</string>" "$out/profile.plist" || continue
+        grep -Fq "<string>$device</string>" "$out/profile.plist" || continue
         expires=$(plutil -extract ExpirationDate raw -o - "$out/profile.plist")
-        [ "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \< "$expires" ] || continue
+        now=$(LC_ALL=C date -u +%Y-%m-%dT%H:%M:%SZ)
+        LC_ALL=C awk 'BEGIN { exit !(ARGV[1] < ARGV[2]) }' "$now" "$expires" || continue
         echo "$p"
         return 0
     done
