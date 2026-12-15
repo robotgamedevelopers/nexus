@@ -21,8 +21,9 @@ is the `before-login` (`bl-*`/`t-bl-*`) area, and merge work is `v2-merge-*`. Tw
 aliases were missing and `\le` corrupted `\leq`) — fixed on branch `aurora/inline-math-1206`, PR #2066; the v1.0.59 store `at_ms` stamp
 (`aa0bcece4`, inside #1209; an earlier draft cited a wrong hash, `ca152a164`, which does not exist) has no named row — UNVERIFIED. v1.0.65 to v1.0.73 are mapped in the appendix only.
 
-Totals: 53 rows. 31 are already covered in v2 code. 21 are on the roadmap: 20 under nine new `v2` tasks, and one
-(row 37) is the post-v2 fleet roadmap carried over from `main`. 1 (row 21) is test infrastructure with no behaviour.
+Totals: 53 rows. 30 are covered in v2 code outright; row 25 is split (spark covered, wonder effort on the
+roadmap), so 22 rows have a roadmap half: 21 under ten new `t-v2-*` tasks, and one (row 37) is the post-v2 fleet
+roadmap carried over from `main`. 1 (row 21) is test infrastructure with no behaviour.
 No row is spec only: every behaviour is either in v2 code or has a task.
 
 | # | v1 release, PR, commit | Fix or behaviour change | Spec | v2 code, or roadmap task |
@@ -32,8 +33,8 @@ No row is spec only: every behaviour is either in v2 code or has a task.
 | 3 | v1.0.36, #1106, `0f421b33` | Codex generated images staged under `<cwd>/incoming/generated/` and shown as inline Markdown | Layers A8 | Covered: `app/drivers/codex_images.cpp` |
 | 4 | v1.0.36, #1106, `67b684a1` | macOS persistent "Nexus Local Signer" so privacy grants survive upgrades | Layers A5/A6 | Covered: `core/cmake/macos_signing.cmake` |
 | 5 | v1.0.36, #1106, `67b684a1` | Upgrade from ad-hoc signing resets per-folder TCC grants; LaunchAgent names `AssociatedBundleIdentifiers` | Layers A5/A6 | Roadmap `t-v2-macos-tcc-reset` |
-| 6 | v1.0.37, #1107, `e3ac8aad` | Cursor stays blue while waiting on `nexus_own`, wakes or a queued retry | UI 6, R239 | Covered: `app/sync/session_cursor.cpp`, `app/sync/models/AppSyncCursor.tla` — symbol-verified only; no separate behavioural evidence |
-| 7 | v1.0.37, #1114, `df2dd1a6` | Antigravity nudge during a turn preempts quickly, clearing queued work | UI 5.8, R250 | Covered: `app/drivers/sessions.cpp`, `app/drivers/adapters.cpp` (preempt) — symbol-verified only; no separate behavioural evidence |
+| 6 | v1.0.37, #1107, `e3ac8aad` | Cursor stays blue while waiting on `nexus_own`, wakes or a queued retry | UI 6, R239 | Covered: `app/sync/session_cursor.cpp`, `app/sync/models/AppSyncCursor.tla`; behaviourally pinned by `test_session_cursor_pending_waits` in `app/sync/tests/sync_test.cpp` |
+| 7 | v1.0.37, #1114, `df2dd1a6` | Antigravity nudge during a turn preempts quickly, clearing queued work | UI 5.8, R250 | Covered: `app/drivers/sessions.cpp`, `app/drivers/adapters.cpp` (preempt); behaviourally pinned by `test_person_steer_preempts_antigravity_mcp_without_cancel` in `app/drivers/tests/drivers_test.cpp` |
 | 8 | v1.0.37, #1114, `df2dd1a6` | Secrets dialog: centred mask, paste then Enter, no confirmation, focus back to prompt | UI 7.7, 7.8, R240 | Covered: `app/window/secret_dialog.{h,cpp}` |
 | 9 | v1.0.37, #1114, `df2dd1a6` | `nexus_secrets set` opens the masked dialog in the calling AI's tab | UI 7.7, 10.10, R241 | Covered: `app/window/secret_dialog.h`, `app/window/window_shell.h` |
 | 10 | v1.0.37, #1114, `df2dd1a6` | `nexus_session_open` (superseded by row 53) | UI R242, superseded by R267 | Roadmap `t-v2-retire-session-open` (v2 still serves it) |
@@ -46,7 +47,7 @@ No row is spec only: every behaviour is either in v2 code or has a task.
 | 17 | v1.0.39, #1118, `c78cd691` | Antigravity sub-agent `conversationId` tracking across kill, list and `send_message` | UI 6.4, R251 | Covered: `app/drivers/adapters.cpp` |
 | 18 | v1.0.39, #1118, `24b480cb` | Antigravity steers held during parent tool calls; sub-agent MCP never preempted; steered images attached | UI 5.8, R252 | Covered: `app/drivers/adapters.{h,cpp}` (`parent_tools_`, `encode_steer`) |
 | 19 | v1.0.40, #1119, `04e6960a` | No prompt caret or selection while a menu or popup is open | UI 5.3, 7.16, R248 | Covered: `app/window/window_shell.h`, `game/views/ui_dsl.star` |
-| 20 | v1.0.40, #1119, `7d87f4d2`, `04e6960a` | Antigravity silent wake, peer and post-tool turns complete; whitespace-only replies dropped | UI 4.3.1, R249 | Covered: `app/drivers/adapters.h`, `app/drivers/sessions.cpp` (`seal_growing_internal`) — symbol-verified only; no separate behavioural evidence |
+| 20 | v1.0.40, #1119, `7d87f4d2`, `04e6960a` | Antigravity silent wake, peer and post-tool turns complete; whitespace-only replies dropped | UI 4.3.1, R249 | Covered: `app/drivers/adapters.h`, `app/drivers/sessions.cpp` (`seal_growing_internal`); behaviourally pinned by `test_r249_antigravity_silent_empty_output_and_whitespace_reply_filter` in `app/drivers/tests/drivers_test.cpp` |
 | 21 | v1.0.40, #1119, `097a10a4` | Debug `popups_unit` speed-up (tests only, no behaviour) | none needed | none needed |
 | 22 | v1.0.41, #1121, `63e052dd` | Antigravity AI overage credits in ACP mode; stale Out verdicts cleared | UI 4.3.9, 6.3, R253 | Covered: `app/drivers/wall_spec.cpp`, `app/drivers/adapters.cpp` (`useAiCredits`) — symbol-verified only; no separate behavioural evidence |
 | 23 | v1.0.42, #1122, `8e89e925` | Hide mode keeps AI prose visible in peer turns | UI 4.6, 4.7, R254 | Covered: `app/window/transcript.{h,cpp}`, `game/views/ui_dsl.star` |
@@ -57,12 +58,12 @@ No row is spec only: every behaviour is either in v2 code or has a task.
 | 28 | v1.0.43, #1123, `b5fd88ea` | Unfinished Muse sub-agents settled before `session/resume` | UI 6.4, R259 | Covered: `app/drivers/wall_spec.{h,cpp}` |
 | 29 | v1.0.44, #1126, `d25197c2` | Stock `max_subagents` 1024; Muse capacity `min(n + 1, 64)` | UI R260; Layers A8 | Covered: `app/drivers/wall_spec.{h,cpp}` |
 | 30 | v1.0.44, #1126, `78d29433` | Up to 1024 child labels, true count beyond | UI 4.5.4, R260; Layers A2/A10 | Covered: `app/drivers/protocol.h`, `app/sync/session_cursor.h` |
-| 31 | v1.0.44, #1126, `78d29433` | `/agents` shows Antigravity and Muse children's real model and effort | UI 4.5.4, R260; Layers A8 | Covered: `app/drivers/adapters.cpp`, `app/window/transcript.h`, `game/views/ui_dsl.star` — symbol-verified only; no separate behavioural evidence |
+| 31 | v1.0.44, #1126, `78d29433` | `/agents` shows Antigravity and Muse children's real model and effort | UI 4.5.4, R260; Layers A8 | Covered: `app/drivers/adapters.cpp`, `app/window/transcript.h`, `game/views/ui_dsl.star`; behaviourally pinned by `test_v1044_passive_waits_out_of_credits_and_agents_table` in `app/window/tests/window_tests.cpp` |
 | 32 | v1.0.44, #1126, `453d6804` | Passive waits yield to the Out of credits bubble; never block lookups or show working | UI 6, R261; Layers A2/A10 | Covered: `app/sync/session_cursor.cpp`, `app/drivers/sessions.cpp`, `AppSyncCursor.tla` `PassiveWaitYieldsToOutOfCredits` |
 | 33 | v1.0.44, #1126, `453d6804`, `3255fe7d` | Credits book applied on cold start, after `/clear` and on swap adoption | UI R261; Layers A2/A10 | Covered: `app/drivers/sessions.cpp` (`apply_credits_book_if_idle`) |
 | 34 | v1.0.44, #1126, `3255fe7d` | Parked Antigravity host keeps idle children's role, model and effort | UI R260; Layers A8 | Covered: `app/drivers/adapters.cpp` (`park_antigravity_turn`) |
 | 35 | v1.0.45, #1129, `c5d97f19` | `nexus_ssh` private run: one named vault secret to an approved fleet process; output discarded | Layers A3/A7 | Roadmap `t-v2-fleet-vault-job` |
-| 36 | v1.0.45, #1129, `777f0431`, `8302ee76` | Any registered fleet member may be chosen per job, in v1 and v2 | Layers A3/A7 | Roadmap `t-v2-fleet-vault-job`; note on `t-fn-remote-exec` |
+| 36 | v1.0.45, #1129, `777f0431`, `8302ee76` | Any registered fleet member may be chosen per job, in v1 and v2 | Layers A3/A7 | Roadmap `t-v2-fleet-vault-job` (with a related note on the v1-area `t-fn-remote-exec`, not a milestone-`v2` carrier) |
 | 37 | v1.0.45, #1129, `106222c1`, `b6767fc5`, `bcd0d57f`, `b40bd321`, `16566f68` | Post-v2 fleet resource model and Sprint v3 plan (roadmap only) | roadmap | Roadmap `post-v2-fleet` (ported) |
 | 38 | v1.0.46, #1130, `c54443d1`, `a7842d5d` | Antigravity "Your AI credits balance is too low to continue." is the red account bubble | UI 2.9, R264; Layers A8 | Roadmap `t-v2-provider-notices` |
 | 39 | v1.0.47, #1131, `754a0274`, `2cec4c79` | One delivery notice before reply text that arrives while the person's newer message is unconfirmed; `beforePrompt` | UI 2.9, R265; Layers A8 | Roadmap `t-v2-turn-boundary-order` |
@@ -91,23 +92,23 @@ Verdicts: VERIFIED (source evidence found), MISSING (no v2 code and no roadmap t
 
 ### Rows 1 to 53 (v1.0.36 to v1.0.52)
 
-All 53 rows re-verified: every named file and symbol exists, every roadmap task id exists. Totals hold:
-31 covered in v2 code, 21 on the roadmap, 1 (row 21) test-only. One substantive drift: row 25 says Muse
+All 53 rows re-verified: every named file and symbol exists, every roadmap task id exists. Totals hold with the row-25 split counted on both sides:
+30 covered outright, 22 with a roadmap half, 1 (row 21) test-only. One substantive drift: row 25 says Muse
 `wonder` defaults to high; v1 #1217 changed it to medium (recorded in `t-v2-muse-fixes`), but v2 code at this
-checkout still says high (`app/drivers/adapters.cpp`, muse-wonder-1.0 line). Thin-evidence rows 6, 7, 20, 22, 31:
+checkout still says high (`app/drivers/adapters.cpp`, muse-wonder-1.0 line). Thin-evidence row 22 only (settling test: drive a session Out, then feed a 100% quota with fallback and assert the Out clears and the CreditsBook is cleared):
 named files/symbols exist but the exact behaviour wording has no literal source hit — counted VERIFIED on the
 named symbol, flagged here rather than upgraded silently.
 
 ### v1.0.53 to v1.0.64
 
 Every user-visible change maps to a roadmap task (all `:todo` unless noted): #1138 `v2-v1-overdue-timers-one-turn`;
-#1139/#1153/#1177 `v2-v1-usage-card-locked`; #1141/#1176 `v2-v1-who-children`; #1142 `v2-v1-friend-notes-collapse`;
+#1139/#1153/#1177 `v2-v1-usage-card-locked` (v2 `format_usage_report` still emits the old R244 card, not the locked `Usage x% used` form — verified in `app/drivers/meter.cpp`); #1141/#1176 `v2-v1-who-children`; #1142 `v2-v1-friend-notes-collapse`;
 #1140/#1164 `v2-v1-fable-catalog`; #1146 `v2-v1-held-blank-line`; #1144/#1149/#1150 `v2-ai-admin-choice` (:doing);
-#1156 `v2-v1-usage-never-waits`; #1154 superseded into `v2-v1-turn-boundary-order`; #1158 `v2-v1-claude-oauth-check`;
+#1156 `v2-v1-usage-never-waits` (never-waits half VERIFIED in code — no pending/wait mechanism exists in v2; the carrier still shapes the lookup-end answer); #1154 superseded into `v2-v1-turn-boundary-order`; #1158 `v2-v1-claude-oauth-check`;
 #1159/#1185-88/#1191-92 `v2-v1-server-audit-fixes`; #1160 `v2-v1-house-receipt`; #1161/#1199-1202
 `v2-v1-install-audit-fixes`; #1162/#1163 `before-login` rows; #1165/#1166/#1180 `v2-v1-kept-host-tool-calls`;
-#1167/#1181/#1182 `v2-v1-project-tools`; #1168 `v2-v1-own-release-ended-work`; #1169 `v2-v1-sentence-cut`;
-#1170 `v2-v1-no-self-delivery`; #1171 `v2-v1-bus-status-both`; #1172 `v2-v1-return-brief`; #1174/#1175/#1184
+#1167/#1181/#1182 `v2-v1-project-tools`; #1168 `v2-v1-own-release-ended-work`; #1169 `v2-v1-sentence-cut` — MISSING in code (no sentence cut in the wake path); roadmap carrier only;
+#1170 `v2-v1-no-self-delivery` (self-send refusal VERIFIED in `app/bus/bus.cpp` + `bus_test`; the `-*` fan-out itself does not exist in v2 addressing, so only the refusal half applies); #1171 `v2-v1-bus-status-both`; #1172 `v2-v1-return-brief`; #1174/#1175/#1184
 `v2-v1-child-counts`; #1173/#1178 `v2-v1-antigravity-edges`; #1183 `v2-v1-claude-resume-notfound`;
 #1189 `v2-v1-git-grant-close`; #1190 `v2-v1-offduty-goal-order`; #1193/#1195-98 `v2-v1-window-audit-fixes`;
 #1204 `v2-v1-reload-after-closed-load`; #1207 `v2-v1-new-terminal-close`; #1209 `v2-merge-close-all-stop`;
@@ -115,7 +116,7 @@ Every user-visible change maps to a roadmap task (all `:todo` unless noted): #11
 #1219/#1223/#1272 stop set (`v2-v1-stop-blank-slate`, `v2-v1-stop-all-last-tab`, `v2-v1-grey-pip`,
 `v2-v1-fresh-drops-declarations`, `v2-v1-stay-stopped`); #1215 `v2-v1-antigravity-verify`;
 #1216 `v2-v1-large-pasted-images`; #1222 `v2-v1-tab-wrap`; #1225 `v2-v1-one-selection-dialog`;
-#1051 `v2-v1-terminal-undo-close`; #1242 `v2-merge-keeps-archived`; #1293 `v2-merge-close-all-stop`.
+#1051 `v2-v1-terminal-undo-close` — NOT covered by v2's generic tab undo-close (no grace period, kept cap, reopen key, or server-terminal rule); roadmap task only; #1242 `v2-merge-keeps-archived`; #1293 `v2-merge-close-all-stop`.
 Exceptions: #1206 partially implemented at this baseline (four aliases missing; fix in PR #2066) and the
 `at_ms` stamp UNVERIFIED, as noted above; #1155 is CI-only, no behaviour.
 
@@ -171,3 +172,30 @@ move: those last two groups are left OPEN here, not re-verified in this pass.
 Nothing in this pass is left UNVERIFIED: every former unverified item is now VERIFIED,
 MISSING, or NOT APPLICABLE above. v1.0.73 itself is #2058 (deploy-only) plus the release
 commit; all other non-behaviour commits in range are release bumps, CI-only, docs/roadmap-only, or test-only.
+
+
+### Designed divergences (do not port the v1 behaviour)
+
+Settled 2026-12-15 from v2 contracts and design docs, so acceptance does not count these as missing:
+(1) Archiving is one-way — no BusEngine call un-archives (`app/bus/bus.h`, `AppBus.tla`
+ArchivedStaysArchived); #1242's carrier therefore requires merge sources to STAY archived, and #1204 is
+the boundary case (a re-requested session must not be archived by a closed load's late answer), still
+`:todo`. (2) Only the person creates sessions; `nexus_session_open` is retired by design (R267) — rows
+10/53 are a removal, not a port. (3) Tab addressing is redesigned in v2 (`app/bus/addressing.cpp`):
+the v1 `nexus-<ai>-*` fan-out does not exist, so only #1170's self-send refusal half applies.
+(4) #2048/#2050 are NOT APPLICABLE (v1 Python `Turn` args-copy has no v2 class). (5) #1156's never-waits
+half holds by construction — v2 has no pending/wait mechanism. Not a divergence: #1701/#1703 (server UI
+bundle) — the one-binary design may obsolete it, but nothing in the tree states that, so it stays MISSING.
+Broker schema: ROADMAP-CARRIED, not a gap — the reduced bridge is the documented interim
+(`docs/design/nexus-2-nova-bus-bridge.md`: "The bridge is temporary: A9 replaces nova-bus"), with
+`t-v2-a9`/`t-v2-a7` doing and the Starlark native tools carried; `nexus_duty`/`nexus_ask_secret` are
+driver-served by design, never broker items. The literal tool name `nexus_child_batch` (#2044) was
+never specified for v2 and stays MISSING above.
+
+### Pending branches (verdicts above are at baseline `ab213fd2`)
+
+If merged, these retire baseline verdicts: `aurora/inline-math-1206` (PR #2066) covers #1206;
+`aurora/who-1919-1313` covers #1313 (program label at the bus surface), #1919 (per-tab pip in
+BusEngine::who; the engine-side health producer wiring remains) and #1316 (set time + lone head).
+Fixture packs banked on `aurora/fixture-credits-book` (rows 14/26/32/33) and
+`aurora/fixture-merge-close` (#1209/#1293/#1302/#1242) against desktop `a631c2152`.
