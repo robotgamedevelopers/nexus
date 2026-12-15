@@ -803,7 +803,7 @@ public:
     // its email, else its label, else the name itself; empty for none.
     std::string creditsAccountText(const std::string& account) const;
     // True when `harness` or `account` draws on fallback credits past included quota windows (Antigravity's
-    // useG1Credits, or Codex accounts whose lookup reported extra credits available).
+    // useG1Credits, a lookup reporting extra usage, or a meter already beyond its allowance).
     bool accountHasFallbackCredits(const std::string& account, const std::string& harness) const;
     // Non-empty window summary (e.g. "7d 0% left") when `account` has a tracked quota window at 0% left that applies
     // to `model` on `harness` and has no fallback credits; empty otherwise.

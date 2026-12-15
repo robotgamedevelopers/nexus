@@ -170,7 +170,9 @@ class Helper(unittest.TestCase):
         self.assertEqual(windows({"seven_day": {"utilization": 27}, "limits": [scoped]}), (27, 11, -1))
         self.assertEqual(windows({"limits": [dict(scoped, percent=0)]}), (-1, 0, -1))
         self.assertEqual(windows({"seven_day": {"utilization": 100}}), (100, -1, -1))
-        self.assertEqual(windows({"limits": [dict(scoped, percent=101)]}), (-1, -1, -1))
+        self.assertEqual(windows({"limits": [dict(scoped, percent=101)]}), (-1, 101, -1))
+        self.assertEqual(windows({"seven_day": {"utilization": 111.2}}), (112, -1, -1))
+        self.assertEqual(windows({"seven_day": {"utilization": 2**31}}), (-1, -1, -1))
 
     def test_usage_reading_is_five_numbers(self):
         # What a usage lookup prints for the credits check at a switch of account (Glenn, 2026-12-01): the three
