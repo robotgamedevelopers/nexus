@@ -143,8 +143,7 @@ sandbox hardening (v2 `app/wall/policy.cpp` still grants `com.apple.SecurityServ
 Settled 2026-12-15 (behaviour-level pass, prompt/session items first; each item checked against the v1
 commit and v2 code/tests, not grep alone). VERIFIED: #1846 phone/tablet widths
 (`app/window/chrome.cpp:431-447`, pinned in `window_tests.cpp`), #1745 terminal throttles stay out of
-recovery (`app/drivers/sessions.cpp:1585-1587`, pinned in `drivers_test.cpp`), and #2048/#2050 turn-args
-(vacuous by construction: v2 has no Python `Turn` args-copy that could shadow). MISSING, with the evidence
+recovery (`app/drivers/sessions.cpp:1585-1587`, pinned in `drivers_test.cpp`), and #2048/#2050 turn-args, classified NOT APPLICABLE to the v2 architecture (v1 Python `Turn` args-copy; v2 has no such class, not a tested match). MISSING, with the evidence
 that settles it: #1919 (health-timeout still `notReady`, `src/server/ai_health.cpp:614-643`; `who` has only
 aggregate pips, no per-tab pip lines), #1313 (no program-label synthesis; `who` shows child counts only,
 `app/bus/presence.cpp`), #1322 (session menu is open/close state only, `app/window/window_shell.h`), #1870
@@ -170,5 +169,5 @@ Rowan also lists behaviour this appendix originally omitted — #1745 and #1750 
 (fleet play pins, fleet/CI only) and the v1.0.69 stopped-state/friend-note kind commits plus the Prax pin
 move: those last two groups are left OPEN here, not re-verified in this pass.
 Nothing in this pass is left UNVERIFIED: every former unverified item is now VERIFIED,
-MISSING, or vacuous-by-construction above. v1.0.73 itself is #2058 (deploy-only) plus the release
+MISSING, or NOT APPLICABLE above. v1.0.73 itself is #2058 (deploy-only) plus the release
 commit; all other non-behaviour commits in range are release bumps, CI-only, docs/roadmap-only, or test-only.
