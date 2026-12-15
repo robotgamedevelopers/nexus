@@ -91,6 +91,8 @@ bool is_system_reserved_name(const std::string& s) {
         "root", "daemon", "bin", "sys", "sync", "games", "man", "lp", "mail", "news",
         "uucp", "proxy", "www-data", "backup", "list", "irc", "gnats", "nobody", "nogroup",
         "sshd", "wheel", "sudo", "admin", "adm", "staff", "operator", "docker", "nexus",
+        // The fleet's own service login: no AI is ever made it (only the admin AI reaches root, glenn or nova).
+        "nova",
     };
     for (const char* r : kReserved) {
         if (s == r) return true;
@@ -149,6 +151,19 @@ bool ascii_iequals(std::string_view a, std::string_view b) noexcept {
         if (std::tolower(static_cast<unsigned char>(a[i])) != std::tolower(static_cast<unsigned char>(b[i]))) {
             return false;
         }
+    }
+    return true;
+}
+
+bool is_valid_ai_name(const std::string& name) {
+    if (name.empty() || name.size() > 64) return false;
+    const auto first = static_cast<unsigned char>(name[0]);
+    if (!((first >= 'a' && first <= 'z') || (first >= 'A' && first <= 'Z'))) return false;
+    for (char ch : name) {
+        const auto c = static_cast<unsigned char>(ch);
+        const bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' ||
+                        c == '-';
+        if (!ok) return false;
     }
     return true;
 }
@@ -226,6 +241,45 @@ RosterPlan plan_roster(const std::vector<SeatSpec>& specs, const std::vector<std
             taken_uids.insert(s.owner_uid);
         }
     }
+
+    // One principal namespace (audit r1, identity): every AI name, every unix slug and every owner login names exactly
+    // one party. SeatCapabilityGate resolves a principal by AI name or by slug, and the engine compares a caller with
+    // the owner login, so a name that is also another seat's slug or an owner's login (in any letter case) would let
+    // one party be read as another. A seat may share one name with itself only: its ai_name equal to its own slug, or
+    // the admin seat's slug, which is its owner's login.
+    struct NameClaim {
+        std::string name;
+        std::size_t seat;
+    };
+    std::vector<NameClaim> claims;
+    for (std::size_t i = 0; i < specs.size(); ++i) {
+        const SeatSpec& s = specs[i];
+        if (!s.ai_name.empty() && !is_valid_ai_name(s.ai_name)) {
+            out.refusals.push_back({"invalid_ai_name",
+                                    "seat " + std::to_string(i) +
+                                        ": AI name must match ^[A-Za-z][A-Za-z0-9_-]{0,63}$ (plain ASCII, no look-alikes)"});
+        }
+        if (!s.ai_name.empty()) claims.push_back({s.ai_name, i});
+        if (i != 0 && !s.unix_slug.empty() && s.unix_slug != s.ai_name) claims.push_back({s.unix_slug, i});
+    }
+    for (std::size_t a = 0; a < claims.size(); ++a) {
+        for (const std::string& owner : all_owners) {
+            if (ascii_iequals(claims[a].name, owner)) {
+                out.refusals.push_back({"name_collides_owner",
+                                        "seat name '" + claims[a].name + "' is also the owner login '" + owner +
+                                            "'; an AI and a person must never share a name"});
+            }
+        }
+        for (std::size_t b = a + 1; b < claims.size(); ++b) {
+            if (claims[a].seat != claims[b].seat && ascii_iequals(claims[a].name, claims[b].name)) {
+                out.refusals.push_back({"name_collides_seat",
+                                        "name '" + claims[b].name + "' is claimed by two seats (" +
+                                            specs[claims[a].seat].ai_name + ", " + specs[claims[b].seat].ai_name +
+                                            "); AI names and unix slugs share one namespace, ignoring case"});
+            }
+        }
+    }
+    if (!out.refusals.empty()) return out;
 
     std::set<std::string> seen_ai;
     std::set<std::string> seen_slugs;
@@ -773,6 +827,25 @@ Status SeatCapabilityGate::configure(const RosterPlan& roster,
     if (out_refusals) out_refusals->clear();
     if (!roster.ok()) {
         return {false, "invalid_roster", "cannot configure capability gate from refused roster"};
+    }
+
+    // A principal resolves by AI name or slug: refuse a roster in which one string (ignoring case) would name two
+    // seats, whoever built the RosterPlan (audit r1, identity).
+    for (std::size_t a = 0; a < roster.seats.size(); ++a) {
+        const SeatAssignment& sa = roster.seats[a];
+        for (std::size_t b = a + 1; b < roster.seats.size(); ++b) {
+            const SeatAssignment& sb = roster.seats[b];
+            const std::string_view an[] = {sa.ai_name, sa.unix_slug};
+            const std::string_view bn[] = {sb.ai_name, sb.unix_slug};
+            for (std::string_view x : an) {
+                for (std::string_view y : bn) {
+                    if (!x.empty() && ascii_iequals(x, y)) {
+                        return {false, "ambiguous_principal",
+                                "'" + std::string(y) + "' names both " + sa.ai_name + " and " + sb.ai_name};
+                    }
+                }
+            }
+        }
     }
 
     std::string arena;
