@@ -9,7 +9,7 @@
 # build. Slots that named no runner were placed by GitHub, which promises nothing: idle runners took several slots each
 # and others none (amd-3-2 took four of six, run 46542756324), and on 2026-12-03 linux-window ran cold on vision-1 (2 min
 # 0 s) and on #816's runner (cut at 2 minutes). The list is the nexus-pr Linux runners of nova-config's machine records
-# (amd-1, amd-2 and amd-3, 2 each; intel, 2; hetzner2, 8), with captain's; vision's 8 carry nexus-build alone (the
+# (amd-1, amd-2 and amd-3, 2 each; intel, 2; hetzner2, 8); vision's 8 carry nexus-build alone (the
 # window's jobs, linux-window below) and no nexus-pr, so they take no linux or android job and are not warmed for one.
 # A runner added to or taken from nexus is added to or taken from this list in the same change, or its job queues with
 # no runner to take it (hetzner2-5 to -8 joined without it: an android job ran cold on hetzner2-5, run
@@ -61,8 +61,7 @@ jobs:
       fail-fast: false
       matrix:
         runner: [amd-1-1, amd-1-2, amd-2-1, amd-2-2, amd-3-1, amd-3-2, intel-1, intel-2,
-                 hetzner2-1, hetzner2-2, hetzner2-3, hetzner2-4, hetzner2-5, hetzner2-6, hetzner2-7, hetzner2-8,
-                 captain-1, captain-2, captain-3]
+                 hetzner2-1, hetzner2-2, hetzner2-3, hetzner2-4, hetzner2-5, hetzner2-6, hetzner2-7, hetzner2-8]
     env:
       CC: clang
       CXX: clang++

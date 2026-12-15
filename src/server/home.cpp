@@ -308,6 +308,11 @@ bool readServerConfig(const std::string& text, const std::string& path, ServerSe
                 errors.push_back(where + "the dashboard name \"" + d.name + "\" is given twice; give each tab its own");
                 continue;
             }
+            if (std::any_of(out->dashboards.begin(), out->dashboards.end(),
+                            [&](const sync::Dashboard& x) { return x.profileId() == d.profileId(); })) {
+                errors.push_back(where + "the dashboard id " + d.profileId() + " is given twice; give each tab its own");
+                continue;
+            }
             if (out->dashboards.size() == sync::kDashboardsMax) {
                 errors.push_back(where + "more than " + std::to_string(sync::kDashboardsMax) + " dashboards");
                 continue;

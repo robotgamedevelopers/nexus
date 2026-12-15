@@ -106,10 +106,14 @@ until its own file is removed.
 - **The window takes it as it takes a local apply.** The bundle is checked by the window's own validator before
   anything is written (a client host compiles it with the person's layer beside it, then the window reads its answers
   for an AI's tab, a dashboard and a terminal), written whole as `policy.bundle.json` by a rename, and adopted live by
-  the policy reader at the next frame boundary, which writes the verdict. No restart. The client log says
+  the policy reader at the next frame or desktop policy tick, which writes the verdict. No restart. The client log says
   `took the server's UI bundle <stamp>`. The check and the write run on the link's own thread and the window's taker,
   never from a frame, so a window not yet shown since its launch (an overlay draws no frames while hidden) takes the
-  bundle too (`window_functional_client_bundle_hidden`). Its verdict is written at its next frame, when it shows.
+  bundle too (`window_functional_client_bundle_hidden`). A frame or the desktop policy timer checks the loaded
+  program, including a local edit, in the three standard `app.window` cases and the current window context. Even
+  before the first reveal it records one verdict for that generation and restores the previous program on refusal
+  (`live_policy_unit`, `models/UiBundleLive.tla`). This verdict covers those window answers. The hotkey and other
+  events have their own checks when read.
 - **A refused bundle changes nothing.** A bundle the window refuses (a newer server's setting an older window cannot
   take, one that does not compile) is never written: the window's file and its rules stay as they were, the verdict
   beside them names the refused stamp and why, and the client log says why. Nothing is drawn in the window. The same
@@ -131,6 +135,53 @@ does not refuse the server's holds it; `NeverAdoptInvalid`; `OlderLeavesLocal`; 
 `sync_unit_ui_bundle_source` and `client_bundle_unit` test the parts. Not yet covered: the Windows window (its link
 runs in WSL2 through the relay, which states no stamp), and the iOS and Android windows, which keep no bundle file;
 each runs on its own rules as before.
+
+## Dashboard pages
+
+Each server line is `dashboard [id=<id>] <url> <name>`. The optional ID selects the matching key in
+`dashboards` in `policy/rules/config.json`. The server sends this client profile to linked windows.
+The `nexus_ui` tool and the local customization layer cannot change dashboard profiles.
+
+**Upgrading a Sprint board.** Upgrade the server and windows first. In `~/.nexus/server/config`, insert
+`id=sprint` before the current URL, keeping the original address and tab name, then restart the server.
+Here `https://sprint.example/` stands for your existing URL.
+
+```text
+dashboard id=sprint https://sprint.example/ Dashboard
+```
+
+The tab reads `Dashboard`. Change the final name to `Work queue` and it keeps the Sprint profile.
+Old URL-first lines still work. Without an ID, the complete name (spaces and case included) selects the
+profile. A tab called `Dashboard` alone therefore receives no Sprint code. Other tabs can opt into their
+own entries, as `Build farm` does here.
+
+```json
+{
+  "dashboards": {
+    "sprint": { "style": "@sprint", "script": "@sprint", "fit_selector": ".panel.spend" },
+    "Build farm": {
+      "origin": "https://build.example",
+      "style": "body { font-size: 18px }",
+      "script": "globalThis.displayMode = 'compact';",
+      "fit_selector": "#results"
+    }
+  }
+}
+```
+
+An unlisted dashboard keeps the page as served. By default the script follows its ID if the server changes
+the URL, even across hosts. To restrict the whole entry to one site, set `origin` to the browser’s exact serialized
+origin (scheme, lowercase host, and port if non-default, without a trailing slash). On a mismatch the window shows
+the unmodified page. The other three fields are optional strings and an empty string does nothing.
+`@sprint` selects the bundled Sprint sheet and labels in `style`, or the Sprint refresh and formatting prelude in
+`script`. Use a CSS selector for a single panel in `fit_selector` to make the panel reach one gap above the bottom
+of the first screen.
+
+A profile change reloads the selected dashboard. The script runs before the page's own scripts in the top document's
+QuickJS context. It has the page's web capabilities and can read its contents. Put only trusted code here. The window
+passes no native API to the script. It applies these fields only when the committed HTTP(S) document matches the
+configured address after URL normalization, ignoring fragments. For a redirect to another address, configure the final
+URL. An iframe gets no injected script.
 
 ## Applying a profile
 
@@ -296,6 +347,13 @@ canonical, and `docs/policy.md` documents the existing style groups.
 
 ## ui_style
 
+Phone geometry is in logical points and scales with text zoom. The list and microphone area share
+`phone_menu_side` and `phone_menu_gap`. The gap also pads the top of the microphone area.
+`phone_menu_vertical` pads both ends of the list. `phone_menu_row_height` applies to tabs and commands.
+`phone_talk_bottom` preserves the original float rounding of 1.25 line pitches.
+`phone_bar_top` moves the title and back button together. The title reserves `phone_back_edge` plus
+`phone_back_size` on each side. The latter also sets the minimum bar height.
+
 | Field | Shipped default |
 |---|---|
 | `body_size` | `28` |
@@ -323,6 +381,14 @@ canonical, and `docs/policy.md` documents the existing style groups.
 | `default_zoom_desktop` | `1` |
 | `default_zoom_mobile` | `0.8` |
 | `tablet_edge` | `20` |
+| `phone_menu_gap` | `9.94` |
+| `phone_menu_side` | `39.76` |
+| `phone_menu_vertical` | `19.88` |
+| `phone_menu_row_height` | `75.544` |
+| `phone_talk_bottom` | `49.699997` |
+| `phone_back_edge` | `19.88` |
+| `phone_bar_top` | `9.94` |
+| `phone_back_size` | `87.472` |
 | `title_scale` | `1.35` |
 | `heading_scale` | `1.15` |
 | `small_line_height` | `1.2` |
@@ -473,7 +539,7 @@ canonical, and `docs/policy.md` documents the existing style groups.
 | `opaque_history_backdrop` | `true` |
 | `mobile_top_dialogs` | `true` |
 | `mobile_tap_ends_editing` | `true` |
-| `mobile_full_width_replies` | `true`: on iPad and iPhone the AI's replies and the person's messages take the conversation's whole width, where a desktop holds the AI's replies to two thirds and the person's messages to half |
+| `mobile_full_width_replies` | `true`: phones and tablets allow replies, warnings, work lines and the person's messages to use the whole column. Turn this off to use the desktop percentages |
 | `mac_mode` | `true`: on Linux and Windows, text fields edit as on a Mac by key position (below); no effect on macOS |
 
 ### Mac mode
@@ -523,8 +589,28 @@ checks every row of this table with the setting on and off for Linux and Windows
 
 ## ui_scroll
 
+A list drag or Android pan starts at `touch_slop` logical pixels of vertical travel (1–64).
+The same distance is the tolerance for tapping outside a modal, ending prompt editing, tapping
+the Android prompt and holding an image. A transcript link has its own tolerance, `link_slop`
+(1–64 pixels on each axis). Crossing it cancels the link even if the pointer returns.
+The finger list and Android pan measure release speed over recent moves within
+`velocity_window_seconds` (0.001–1 second). At least `fling_min_speed` (1–10000 pixels per
+second) starts a fling. Motion stops below that speed.
+
+For both the session and account menus, the first drag past `account_menu.tab_move_threshold`
+on either axis decides the gesture. Moving the tab wins only when horizontal travel exceeds
+both the threshold and vertical travel multiplied by `account_menu.tab_move_bias`. The menu
+keeps ties and retains the gesture even if the drag later turns sideways. For example, setting
+`{"account_menu":{"tab_move_bias":2},"ui_scroll":{"touch_slop":16}}` keeps a 20-point
+sideways, 10-point downward drag in the menu and lets a finger move farther before scrolling.
+Platform gestures intercepted before the window receives an event keep the platform's rules.
+
 | Field | Shipped default |
 |---|---|
+| `touch_slop` | `10` |
+| `link_slop` | `3` |
+| `fling_min_speed` | `50` |
+| `velocity_window_seconds` | `0.1` |
 | `coast_decay_per_ms` | `0.99` |
 | `hold_pixels_per_second` | `2000` |
 | `hold_tap_seconds` | `0.08` |
@@ -867,7 +953,7 @@ marks a new client run. The last partial batch is flushed on normal shutdown. Re
 reported to inspect the preceding frames, rather than starting a profiler after it has passed. The native limits
 bound diagnostic memory/disk usage. Set the flag to false to stop collecting; existing recordings remain available.
 
-User messages, including held, queued and sending messages, are right aligned and at most half the conversation width on a desktop or laptop (Glenn, 2026-12-03: "max for human bubble is 50% on desktop/laptop."). `ui_style.person_bubble_max_percent` controls this independently of tool and information bubbles. A user message whose paragraphs wrap is balanced over all its lines at once, as CSS's `text-wrap: balance`: its bubble takes the one width that balances all its lines best, however many lines that takes, so each paragraph that wraps comes out as near-equal lines rather than full lines and a short last one. A quote's lines take part like any other: each paragraph is measured as the bubble draws it, a quote's in its face and in the room its bar and gap leave, so a quote wraps to near-equal lines with the rest of the bubble. This applies whenever some paragraph wraps, however long: a paragraph of five lines or more keeps the widest width whose last line is at least three fifths of the bubble, so a long message is never drawn in further than it needs to end well and never ends in one word alone. It is worked out afresh for the text a bubble shows, so prompts merged by taking the queue are balanced as one; a message with a picture, a code block or a table, or a word wider than the bubble keeps the width above. AI replies use `transcript_style.reply_width` (two thirds) from the left. On iPad and iPhone both limits collapse: the person's messages and the AI's replies take the conversation's whole width (`ui_flags.mobile_full_width_replies`).
+User messages, including held, queued and sending messages, are right aligned and at most half the conversation width on a desktop or laptop (Glenn, 2026-12-03: "max for human bubble is 50% on desktop/laptop."). `ui_style.person_bubble_max_percent` controls this independently of tool and information bubbles. A user message whose paragraphs wrap is balanced over all its lines at once, as CSS's `text-wrap: balance`: its bubble takes the one width that balances all its lines best, however many lines that takes, so each paragraph that wraps comes out as near-equal lines rather than full lines and a short last one. A quote's lines take part like any other: each paragraph is measured as the bubble draws it, a quote's in its face and in the room its bar and gap leave, so a quote wraps to near-equal lines with the rest of the bubble. This applies whenever some paragraph wraps, however long: a paragraph of five lines or more keeps the widest width whose last line is at least three fifths of the bubble, so a long message is never drawn in further than it needs to end well and never ends in one word alone. It is worked out afresh for the text a bubble shows, so prompts merged by taking the queue are balanced as one; a message with a picture, a code block or a table, or a word wider than the bubble keeps the width above. AI replies use `transcript_style.reply_width` (two thirds) from the left. On phones and tablets both limits collapse by default: the person's messages and the AI's replies take the conversation's whole width (`ui_flags.mobile_full_width_replies`).
 
 The overlay hides when you switch to another app. This is not a setting (Glenn, 2026-12-02: "i would settle for just
 hide"); an older config's `ui_flags.hide_on_blur` is ignored. The OS's app switcher hides it at once, on the switch:

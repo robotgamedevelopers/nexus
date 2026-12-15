@@ -1099,6 +1099,53 @@ void setting_words_resolve_what_the_catalog_says() {
 
 // Any AI reads each tab of every AI with its model and effort (show sessions, and who <name>), as each runs now: the
 // harness's default, one set explicitly, and one changed mid-session by /model and /effort. Reading changes nothing.
+// An AI reads each tab's pip from who <name>: its colour as the window draws it, since when, and why (Glenn,
+// 2026-12-12: rowan's "made by meat" tab went red, and the AI in it, asked why, could see nothing). The Studio's case:
+// an idle tab, its AI's health check not ready (a slow credential broker), shown red with the check's reason; ready
+// again, grey; at work, blue; each with the time its colour changed.
+void hub_who_says_each_tabs_pip_and_why() {
+    Fixture f;
+    const SessionId tab = f.session();
+    Action create;
+    create.kind = ActionKind::Create;
+    create.aiName = "bea";
+    std::string why;
+    CHECK(f.hub.apply(create, &why));
+    const SessionId asker = f.store.ids().back();
+    const auto has = [](const std::string& text, const std::string& part) {
+        if (text.find(part) != std::string::npos) return true;
+        std::fprintf(stderr, "missing [%s] in:\n%s\n", part.c_str(), text.c_str());
+        return false;
+    };
+    const std::string at = "\nada\tsession\tnexus-ada-" + std::to_string(tab) + "\t";
+    const auto line = [&] {
+        const std::string who = f.hub.busStatus(asker, "who ada");
+        const auto start = who.find(at);
+        if (start == std::string::npos) return std::string();
+        const auto end = who.find('\n', start + 1);
+        return who.substr(start + 1, end == std::string::npos ? std::string::npos : end - start - 1);
+    };
+    CHECK(has(line(), "\tpip grey since 2026-12-08T20:41:00Z: waiting for the person"));
+    f.now = kT0 + 60'000;
+    CHECK(f.hub.setHealth("ada", {Readiness::NotReady, "ada's harness, claude, does not start: the credential broker "
+                                  "did not finish within 10 seconds", "install another Claude Code"}));
+    CHECK(has(line(), "\tpip red since 2026-12-08T20:42:00Z: the health check found ada not ready: ada's harness, "
+                      "claude, does not start: the credential broker did not finish within 10 seconds"));
+    f.now = kT0 + 120'000;
+    CHECK(f.hub.setHealth("ada", {Readiness::Ready, "", ""}));
+    CHECK(has(line(), "\tpip grey since 2026-12-08T20:43:00Z: waiting for the person"));
+    f.now = kT0 + 180'000;
+    CHECK(f.hub.setActivity(tab, Activity::Busy));
+    CHECK(has(line(), "\tpip blue since 2026-12-08T20:44:00Z: a turn or its harness's work runs"));
+    // A driver down says the supervisor's reason.
+    f.now = kT0 + 240'000;
+    f.hub.setDriverEnd(tab, "its driver keeps failing to start", "exit 1: no harness");
+    CHECK(f.hub.setActivity(tab, Activity::Down));
+    CHECK(has(line(), "\tpip red since 2026-12-08T20:45:00Z: its driver is down: its driver keeps failing to start"));
+    // One line, tab-separated, no empty field.
+    CHECK(line().find("\t\t") == std::string::npos);
+}
+
 void hub_shows_each_sessions_setting() {
     Fixture f;
     f.ai.catalogJson = R"({"order":["sonnet","opus"],"models":{"sonnet":["low","high"],"opus":["low","high"]},)"
@@ -1141,9 +1188,9 @@ void hub_shows_each_sessions_setting() {
     // who <name>: every tab of that AI, oldest first, beside the AI's own line.
     const std::string who = f.hub.busStatus(asker, "who ada");
     CHECK(has(who, "\nada\tsession\tnexus-ada-" + p + "\t"));
-    CHECK(has(who, "\tmodel opus (claude-opus-5-5)\teffort low\n"));
+    CHECK(has(who, "\tmodel opus (claude-opus-5-5)\teffort low\tpip grey"));
     CHECK(has(who, "\nada\tsession\tnexus-ada-" + n + "\t"));
-    CHECK(has(who, "\tmodel sonnet (claude-sonnet-5-5)\teffort low\n"));
+    CHECK(has(who, "\tmodel sonnet (claude-sonnet-5-5)\teffort low\tpip grey"));
     CHECK(who.find("ada\tsession\tnexus-ada-" + p) < who.find("ada\tsession\tnexus-ada-" + n));
     CHECK(who.find("nexus-bea-") == std::string::npos);
     // Every line of either answer is tab-separated with no empty field.
@@ -1758,6 +1805,7 @@ int main() {
     setting_words_resolve_what_the_catalog_says();
     std::fprintf(stderr, "- hub_shows_each_sessions_setting\n");
     hub_shows_each_sessions_setting();
+    hub_who_says_each_tabs_pip_and_why();
     std::fprintf(stderr, "- window_refuses_on_an_older_server\n");
     window_refuses_on_an_older_server();
     std::fprintf(stderr, "- hub_moved_mail_goes_back\n");

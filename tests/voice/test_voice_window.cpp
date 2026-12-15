@@ -109,9 +109,12 @@ void aFinalWhileListeningGoesInOnce() {
 // recognizer's words wait for the next touch, as they did on the simulator).
 void framesGoOnWhileListening() {
     Page p;
+    p.look.ui = p.view.windowApp.surface.ui;
+    if (p.view.fullWidthMessages()) p.look.ui.person_bubble_max_percent = 100;
     p.look.prompt = p.view.windowApp.surface.prompt;
     p.look.tabs = p.view.windowApp.surface.tabs;
     p.look.transcriptStyle = p.view.windowApp.transcriptStyle;
+    if (p.view.fullWidthMessages()) p.look.transcriptStyle.replyWidth = 100;
     p.look.messageCard = p.view.windowApp.messageCard;
     p.look.textSteps = p.view.askedTextSteps;
     p.frames(2);
