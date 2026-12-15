@@ -86,6 +86,9 @@ private:
 
     Fs& fs_;
     std::string dir_;
+    // Reuse both names on every commit, including paths beyond small-string storage.
+    std::string floor_path_ = path("log.floor");
+    std::string floor_tmp_path_ = path("log.floor.tmp");
     Fault fault_ = Fault::None;
     std::unique_ptr<AppendFile> log_;
     bool open_ = false;

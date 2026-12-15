@@ -249,7 +249,7 @@ Status Journal::open(std::uint16_t reader_major, bool read_only, Recovery& out) 
     has_floor_ = has_name(names, "log.floor");
     if (has_floor_ && fault_ != Fault::IgnoreMidCorrupt) {
         Bytes floor;
-        Status rf = fs_.read_whole(path("log.floor"), floor);
+        Status rf = fs_.read_whole(floor_path_, floor);
         if (!rf.is_ok()) return rf;
         if (floor.size() != kFloorBytes || get_u32(floor.data()) != kFloorMagic ||
             get_u32(floor.data() + 20) != crc32c(ByteSpan(floor.data(), 20)) ||
@@ -456,9 +456,9 @@ Status Journal::publish_floor(std::uint64_t seq, std::uint64_t bytes) {
     put_u64(floor.data() + 4, seq);
     put_u64(floor.data() + 12, bytes);
     put_u32(floor.data() + 20, crc32c(ByteSpan(floor.data(), 20)));
-    Status wf = fs_.sync_with_new_file(*log_, path("log.floor.tmp"), floor);
+    Status wf = fs_.sync_with_new_file(*log_, floor_tmp_path_, floor);
     if (!wf.is_ok()) return wf;
-    Status rf = fs_.rename(path("log.floor.tmp"), path("log.floor"));
+    Status rf = fs_.rename(floor_tmp_path_, floor_path_);
     if (!rf.is_ok()) return rf;
     Status sd = fs_.sync_dir(dir_);
     if (!sd.is_ok()) {
@@ -552,7 +552,7 @@ Status Journal::compact(std::uint64_t seq, std::uint16_t min_reader_major,
     // Only the durable snapshot can supersede the old committed prefix.
     // The directory sync after log replacement also persists this unlink.
     if (has_floor_) {
-        Status removed = fs_.remove(path("log.floor"));
+        Status removed = fs_.remove(floor_path_);
         if (!removed.is_ok()) return removed;
         has_floor_ = false;
     }
