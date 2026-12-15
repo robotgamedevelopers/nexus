@@ -1,0 +1,473 @@
+// v1 parity, behaviour: the person's /restart (card "restart").
+//
+// v1's behaviour, as data: tests/fixtures/v1-parity/restart/cases.jsonl (README beside it cites the v1 source of each
+// case). /restart is the person's stop of the tab's AI, the very same blank slate /stop runs, then a fresh driver; it is
+// never refused and never asks; it answers in the session in one line what it did; the AI is told what of its old
+// driver's background work ended at its next prompt, and nothing else; another AI's message waiting for it is dropped,
+// its sender told DROPPED.
+//
+// This program drives v2 through its own surfaces, offline: a UnifiedServerEngine on a temporary state directory, a
+// ManualClock (no real time) and a MockProcessHost (no processes, no sockets). The person's command goes in where v2
+// takes a person's slash command (DriverSessionManager::submit_user_command, the seam v2's /usage, /model, /signin and
+// /info already use); what the AI's friends read goes through the engine's RPC (op bus.status: nexus_bus_status
+// delivery's reader) and the bus's friend notes. Each driven case's setup is a scenario below, named by the case's
+// "setup"; its expected outputs are the fixture's, compared exactly where the fixture gives an exact string.
+//
+// Expected today: FAIL. v2 has no /restart: submit_user_command answers "Executed `/restart`" and restarts nothing.
+// Cases the fixture marks "driven": false need a v2 seam that does not exist yet (the person's stop mark, ais.json
+// listing at the drivers layer, `nexus-server restart-ai`); they are listed, never counted as passed.
+
+#include "app/engine/engine.h"
+#include "app/drivers/json.h"
+#include "app/drivers/process.h"
+#include "app/drivers/protocol.h"
+
+#include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include <functional>
+#include <map>
+#include <memory>
+#include <string>
+#include <variant>
+#include <vector>
+
+#ifndef NEXUS_V1_PARITY_RESTART_FIXTURE
+#define NEXUS_V1_PARITY_RESTART_FIXTURE "tests/fixtures/v1-parity/restart/cases.jsonl"
+#endif
+
+namespace {
+
+using namespace nexus::app;
+namespace dr = nexus::app::drivers;
+namespace proto = nexus::app::drivers::proto;
+
+// What one scenario observed after the person's /restart and the steps that follow it.
+struct Actual {
+    bool status_ok = false;
+    std::string answer;                       // the session answer to the command (notice_out)
+    std::size_t spawn_delta = 0;              // drivers started from the restart on (all of the tab's AI's sessions)
+    std::size_t other_ai_spawn_delta = 0;     // another AI's sessions whose driver changed
+    std::size_t queue_after = 0;
+    std::uint64_t open_turn_after = 0;
+    bool sign_in_held_after = true;
+    bool stop_written = false;                // a stop line went to the old driver after the command
+    bool send_after = false;                  // any prompt went to a driver after the command
+    std::vector<std::string> transcript;      // the tab's session transcript, every item's text
+    std::string next_send;                    // the first prompt the fresh driver was given after the person's next one
+    std::string delivery;                     // nexus_bus_status delivery <id>, as the sender reads it
+    std::vector<std::string> friend_notes;    // the sender's friend notes, ready after the restart
+    std::string message_id;                   // the sender's message id, for {id} in the fixture
+};
+
+class World {
+public:
+    explicit World(const std::string& tag) {
+        dir_ = std::filesystem::temp_directory_path() / ("nexus_v1_parity_restart_" + tag);
+        std::error_code ec;
+        std::filesystem::remove_all(dir_, ec);
+        std::filesystem::create_directories(dir_, ec);
+        host_.set_reply_handler([this](std::string_view line) {
+            writes_.emplace_back(line);
+            return std::vector<std::string>{};
+        });
+        engine::EngineConfig cfg;
+        cfg.state_dir = dir_.string();
+        cfg.server_guid = "0193a6f2-4c1e-7d3b-9a52-0000000a11e5";
+        cfg.repo_root.clear();
+        cfg.clock_override = &clock_;
+        cfg.driver_process_host_override = &host_;
+        eng_ = std::make_unique<engine::UnifiedServerEngine>(cfg);
+        ok_ = eng_->open().ok();
+    }
+    ~World() {
+        if (eng_) eng_->close();
+        std::error_code ec;
+        std::filesystem::remove_all(dir_, ec);
+    }
+    bool ok() const { return ok_; }
+    engine::UnifiedServerEngine& eng() { return *eng_; }
+    dr::MockProcessHost& host() { return host_; }
+    bus::ManualClock& clock() { return clock_; }
+    std::size_t writes() const { return writes_.size(); }
+    const std::vector<std::string>& written() const { return writes_; }
+
+    // An AI (invented: wren, ivy) whose Mock driver the shipped drivers library may start: an admin seat, as
+    // app/tests/engine_bus_delivery_test.cpp registers one. Admin plays no part in the person's /restart.
+    bool add_ai(const std::string& name) {
+        vault::PqIdentity id;
+        if (!eng_->vault().create_seat_identity(name, name, vault::Owner::glenn, id, true, false).ok()) return false;
+        return eng_->bus().add_ai(name).ok;
+    }
+    // A session of `ai`, its bus and driver session one id (the engine's mapping).
+    std::string open(const std::string& ai, bool start) {
+        std::uint64_t sid = 0;
+        if (!eng_->bus().open_session(ai, sid, "main", "local", true).ok) return {};
+        dr::SessionConfig c;
+        c.session_id = std::to_string(sid);
+        c.ai_name = ai;
+        c.harness = dr::Harness::Mock;
+        c.binary = "/bin/mock";
+        c.project_dir = (dir_ / ai).string();
+        std::error_code ec;
+        std::filesystem::create_directories(c.project_dir, ec);
+        if (!eng_->drivers().create_or_update_session(c).is_ok()) return {};
+        if (start && !eng_->drivers().start_driver(c.session_id).is_ok()) return {};
+        sessions_.push_back(c.session_id);
+        return c.session_id;
+    }
+    void say(const std::string& line) { host_.enqueue_stdout_all(line); }
+    void done(std::uint64_t turn, proto::Outcome outcome = proto::Outcome::Ok) {
+        proto::Done d;
+        d.turn = turn;
+        d.outcome = outcome;
+        say(proto::encode_driver_message(d));
+    }
+    // One poll of every session at the clock's now, and the engine's own pumps.
+    void poll() {
+        for (const auto& sid : sessions_) (void)eng_->drivers().poll_session(sid, 0, clock_.now_ms());
+        eng_->pump_sync();
+        (void)eng_->tick_bus();
+    }
+    void settle(int rounds = 8) {
+        for (int i = 0; i < rounds; ++i) poll();
+    }
+    std::int64_t pid(const std::string& sid) const { return eng_->drivers().driver_pid(sid); }
+
+private:
+    std::filesystem::path dir_;
+    bus::ManualClock clock_;
+    dr::MockProcessHost host_;
+    std::vector<std::string> writes_;
+    std::vector<std::string> sessions_;
+    std::unique_ptr<engine::UnifiedServerEngine> eng_;
+    bool ok_ = false;
+};
+
+bool is_send(const std::string& line, std::string* prompt = nullptr) {
+    proto::ServerMessage m;
+    if (!proto::decode_server_message(line, m).is_ok()) return false;
+    if (const auto* s = std::get_if<proto::Send>(&m)) {
+        if (prompt) *prompt = s->prompt;
+        return true;
+    }
+    return false;
+}
+
+bool is_stop(const std::string& line) {
+    proto::ServerMessage m;
+    return proto::decode_server_message(line, m).is_ok() && std::holds_alternative<proto::Stop>(m);
+}
+
+// The person's /restart (or the fixture's input) in `sid`'s tab, then `after` (the driver's side of what follows),
+// observed into `a`.
+void restart_in(World& w, const std::string& sid, const std::string& input, Actual& a,
+                const std::function<void()>& after = {}) {
+    const std::size_t spawns = w.host().spawned_specs().size();
+    const std::size_t writes = w.writes();
+    std::string notice;
+    a.status_ok = w.eng().drivers().submit_user_command(sid, input, &notice).is_ok();
+    a.answer = notice;
+    if (after) after();
+    w.settle();
+    a.spawn_delta = w.host().spawned_specs().size() - spawns;
+    for (std::size_t i = writes; i < w.written().size(); ++i) {
+        a.stop_written = a.stop_written || is_stop(w.written()[i]);
+        a.send_after = a.send_after || is_send(w.written()[i]);
+    }
+    if (const auto* s = w.eng().drivers().session(sid)) {
+        a.queue_after = s->queue.size();
+        a.open_turn_after = s->open_turn;
+        a.sign_in_held_after = s->sign_in_held;
+        for (const auto& item : s->transcript) a.transcript.push_back(item.text);
+    }
+}
+
+// A live, idle driver: started, one person turn done.
+std::string idle_wren(World& w) {
+    if (!w.add_ai("wren")) return {};
+    const std::string sid = w.open("wren", true);
+    if (sid.empty() || !w.eng().drivers().submit_prompt(sid, "first", nullptr, false, w.clock().now_ms()).is_ok()) return {};
+    w.done(w.eng().drivers().session(sid)->open_turn);
+    w.settle();
+    return sid;
+}
+
+std::string working_wren(World& w) {
+    if (!w.add_ai("wren")) return {};
+    const std::string sid = w.open("wren", true);
+    if (sid.empty() || !w.eng().drivers().submit_prompt(sid, "long work", nullptr, false, w.clock().now_ms()).is_ok()) return {};
+    w.settle();
+    return sid;
+}
+
+using Scenario = std::function<bool(World&, const std::string& input, Actual&)>;
+
+std::map<std::string, Scenario> scenarios() {
+    std::map<std::string, Scenario> s;
+    s["idle_alive"] = [](World& w, const std::string& in, Actual& a) {
+        const std::string sid = idle_wren(w);
+        if (sid.empty()) return false;
+        restart_in(w, sid, in, a);
+        return true;
+    };
+    s["idle_alive_twice"] = [](World& w, const std::string& in, Actual& a) {
+        const std::string sid = idle_wren(w);
+        if (sid.empty()) return false;
+        const std::size_t spawns = w.host().spawned_specs().size();
+        Actual first;
+        restart_in(w, sid, in, first);
+        restart_in(w, sid, in, a);
+        a.status_ok = a.status_ok && first.status_ok;
+        a.spawn_delta = w.host().spawned_specs().size() - spawns;
+        return true;
+    };
+    s["no_driver"] = [](World& w, const std::string& in, Actual& a) {
+        if (!w.add_ai("wren")) return false;
+        const std::string sid = w.open("wren", false);
+        if (sid.empty()) return false;
+        restart_in(w, sid, in, a);
+        return true;
+    };
+    s["working"] = [](World& w, const std::string& in, Actual& a) {
+        const std::string sid = working_wren(w);
+        if (sid.empty()) return false;
+        const std::uint64_t turn = w.eng().drivers().session(sid)->open_turn;
+        // The driver ends the stopped turn as a driver does: its done, outcome stopped.
+        restart_in(w, sid, in, a, [&] { w.done(turn, proto::Outcome::Stopped); });
+        return turn != 0;
+    };
+    s["working_deadline"] = [](World& w, const std::string& in, Actual& a) {
+        const std::string sid = working_wren(w);
+        if (sid.empty()) return false;
+        // The driver never ends the stopped turn: past v1's stop deadline (10 s), and well past it.
+        restart_in(w, sid, in, a, [&] {
+            w.poll();
+            w.clock().advance(11'000);
+            w.poll();
+            w.clock().advance(60'000);
+        });
+        return true;
+    };
+    s["working_exit"] = [](World& w, const std::string& in, Actual& a) {
+        const std::string sid = working_wren(w);
+        if (sid.empty()) return false;
+        restart_in(w, sid, in, a, [&] { w.host().exit_all(1); });
+        return true;
+    };
+    s["working_queued"] = [](World& w, const std::string& in, Actual& a) {
+        const std::string sid = working_wren(w);
+        if (sid.empty()) return false;
+        auto& d = w.eng().drivers();
+        if (!d.submit_prompt(sid, "queued one", nullptr, false, w.clock().now_ms()).is_ok()) return false;
+        if (!d.submit_prompt(sid, "queued two", nullptr, false, w.clock().now_ms()).is_ok()) return false;
+        if (d.session(sid)->queue.size() != 2) return false;
+        const std::uint64_t turn = d.session(sid)->open_turn;
+        restart_in(w, sid, in, a, [&] { w.done(turn, proto::Outcome::Stopped); });
+        return true;
+    };
+    s["working_queued_peer"] = [](World& w, const std::string& in, Actual& a) {
+        const std::string sid = working_wren(w);
+        if (sid.empty()) return false;
+        auto& d = w.eng().drivers();
+        // Another AI's message waiting for the driver (invented id and text).
+        const std::string peer = "Nexus message from ivy (id nx-1-00000000000000000000000000000abc)\nSubject: hello\n\nping";
+        if (!d.submit_prompt(sid, peer, nullptr, true, w.clock().now_ms()).is_ok()) return false;
+        if (d.session(sid)->queue.empty()) return false;
+        const std::uint64_t turn = d.session(sid)->open_turn;
+        restart_in(w, sid, in, a, [&] { w.done(turn, proto::Outcome::Stopped); });
+        return true;
+    };
+    s["two_sessions"] = [](World& w, const std::string& in, Actual& a) {
+        if (!w.add_ai("wren") || !w.add_ai("ivy")) return false;
+        const std::string w1 = w.open("wren", true);
+        const std::string w2 = w.open("wren", true);
+        const std::string i1 = w.open("ivy", true);
+        if (w1.empty() || w2.empty() || i1.empty()) return false;
+        w.settle();
+        const std::int64_t ivy_pid = w.pid(i1);
+        restart_in(w, w1, in, a);
+        a.other_ai_spawn_delta = w.pid(i1) == ivy_pid ? 0 : 1;
+        return true;
+    };
+    s["sign_in_held"] = [](World& w, const std::string& in, Actual& a) {
+        if (!w.add_ai("wren")) return false;
+        const std::string sid = w.open("wren", true);
+        auto& d = w.eng().drivers();
+        if (sid.empty() || !d.submit_prompt(sid, "initial", nullptr, false, w.clock().now_ms()).is_ok()) return false;
+        proto::Error nc;
+        nc.cause = "Not signed in";
+        nc.fix = "Sign in";
+        nc.turn = d.session(sid)->open_turn;
+        nc.code = proto::ErrorCode::NoCredential;
+        w.say(proto::encode_driver_message(nc));
+        w.settle();
+        if (!d.session(sid)->sign_in_held) return false;
+        restart_in(w, sid, in, a);
+        return true;
+    };
+    s["idle_children"] = [](World& w, const std::string& in, Actual& a) {
+        const std::string sid = idle_wren(w);
+        if (sid.empty()) return false;
+        proto::ChildAgents kids;
+        kids.count = 1;
+        kids.labels = {"bench"};
+        w.say(proto::encode_driver_message(kids));
+        w.settle();
+        restart_in(w, sid, in, a);
+        // The person's next prompt, to the fresh driver: what the AI is told comes ahead of it.
+        const std::size_t from = w.writes();
+        if (!w.eng().drivers().submit_prompt(sid, "next", nullptr, false, w.clock().now_ms()).is_ok()) return true;
+        w.settle();
+        for (std::size_t i = from; i < w.written().size() && a.next_send.empty(); ++i)
+            (void)is_send(w.written()[i], &a.next_send);
+        return true;
+    };
+    s["peer_waiting_bus"] = [](World& w, const std::string& in, Actual& a) {
+        if (!w.add_ai("wren") || !w.add_ai("ivy")) return false;
+        const std::string sid = w.open("wren", true);
+        if (sid.empty() || w.open("ivy", true).empty()) return false;
+        // wren at work, so ivy's message waits for its next turn.
+        if (!w.eng().drivers().submit_prompt(sid, "long work", nullptr, false, w.clock().now_ms()).is_ok()) return false;
+        w.settle();
+        const std::string sent = w.eng().handle_rpc(
+            "ivy", R"({"op":"bus.send","to":"wren","subject":"hello","body":"please look at the bench log"})");
+        dr::JsonValue doc;
+        if (!dr::parse_json(sent, doc).is_ok() || !doc.get_str("message_id")) return false;
+        a.message_id = *doc.get_str("message_id");
+        w.settle();
+        const std::uint64_t turn = w.eng().drivers().session(sid)->open_turn;
+        restart_in(w, sid, in, a, [&] { w.done(turn, proto::Outcome::Stopped); });
+        const std::string status =
+            w.eng().handle_rpc("ivy", R"({"op":"bus.status","message_id":")" + a.message_id + R"("})");
+        dr::JsonValue sdoc;
+        if (dr::parse_json(status, sdoc).is_ok() && sdoc.get_str("delivery")) a.delivery = *sdoc.get_str("delivery");
+        // Friend notes are held and coalesced before they are ready: well past any hold.
+        w.clock().advance(3'600'000);
+        w.settle();
+        a.friend_notes = w.eng().bus().take_ready_friend_notes("ivy");
+        return true;
+    };
+    return s;
+}
+
+std::string subst(std::string text, const Actual& a) {
+    for (std::size_t at = text.find("{id}"); at != std::string::npos; at = text.find("{id}", at + a.message_id.size()))
+        text.replace(at, 4, a.message_id);
+    return text;
+}
+
+bool any_contains(const std::vector<std::string>& lines, const std::string& needle) {
+    for (const auto& l : lines)
+        if (l.find(needle) != std::string::npos) return true;
+    return false;
+}
+
+// Compares one case's expectations with what was observed; each mismatch is printed. Returns the mismatches.
+int compare(const std::string& id, const dr::JsonValue& expect, const Actual& a) {
+    int bad = 0;
+    auto fail = [&](const std::string& what, const std::string& want, const std::string& got) {
+        ++bad;
+        std::fprintf(stderr, "  %s: %s\n    want: %s\n    got:  %s\n", id.c_str(), what.c_str(), want.c_str(), got.c_str());
+    };
+    const auto* obj = expect.as_object();
+    if (!obj) {
+        fail("fixture", "an expect object", "none");
+        return bad;
+    }
+    for (const auto& [key, v] : *obj) {
+        const std::string* str = v.as_string();
+        const std::string want = str ? subst(*str, a) : v.dump();
+        if (key == "status_ok") {
+            if (a.status_ok != v.as_bool().value_or(false)) fail(key, want, a.status_ok ? "true" : "false");
+        } else if (key == "answer") {
+            if (a.answer != want) fail(key, want, a.answer);
+        } else if (key == "answer_prefix") {
+            if (a.answer.rfind(want, 0) != 0) fail(key, want, a.answer);
+        } else if (key == "answer_not_contains") {
+            if (a.answer.find(want) != std::string::npos) fail(key, want, a.answer);
+        } else if (key == "spawn_delta") {
+            if (std::to_string(a.spawn_delta) != want) fail(key, want, std::to_string(a.spawn_delta));
+        } else if (key == "other_ai_spawn_delta") {
+            if (std::to_string(a.other_ai_spawn_delta) != want) fail(key, want, std::to_string(a.other_ai_spawn_delta));
+        } else if (key == "queue_after") {
+            if (std::to_string(a.queue_after) != want) fail(key, want, std::to_string(a.queue_after));
+        } else if (key == "open_turn_after") {
+            if (std::to_string(a.open_turn_after) != want) fail(key, want, std::to_string(a.open_turn_after));
+        } else if (key == "sign_in_held_after") {
+            if (a.sign_in_held_after != v.as_bool().value_or(true)) fail(key, want, a.sign_in_held_after ? "true" : "false");
+        } else if (key == "stop_written") {
+            if (a.stop_written != v.as_bool().value_or(false)) fail(key, want, a.stop_written ? "true" : "false");
+        } else if (key == "no_send_after") {
+            if (a.send_after == v.as_bool().value_or(true)) fail(key, want, a.send_after ? "a prompt was sent" : "none sent");
+        } else if (key == "transcript_contains" || key == "transcript_prefix_contains" || key == "transcript_contains_suffix") {
+            if (!any_contains(a.transcript, want)) fail(key, want, "(not in the session's transcript)");
+        } else if (key == "transcript_not_contains") {
+            if (any_contains(a.transcript, want)) fail(key, "(absent) " + want, "(present)");
+        } else if (key == "next_send_prefix") {
+            if (a.next_send.rfind(want, 0) != 0) fail(key, want, a.next_send.empty() ? "(no prompt sent)" : a.next_send);
+        } else if (key == "next_send_contains") {
+            if (a.next_send.find(want) == std::string::npos) fail(key, want, a.next_send.empty() ? "(no prompt sent)" : a.next_send);
+        } else if (key == "delivery") {
+            if (a.delivery != want) fail(key, want, a.delivery);
+        } else if (key == "friend_note_contains") {
+            if (!any_contains(a.friend_notes, want)) fail(key, want, a.friend_notes.empty() ? "(no notes)" : a.friend_notes[0]);
+        } else {
+            fail("fixture key unknown to this test", key, "(add it here)");
+        }
+    }
+    return bad;
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    const std::string path = argc > 1 ? argv[1] : NEXUS_V1_PARITY_RESTART_FIXTURE;
+    std::ifstream in(path);
+    if (!in) {
+        std::fprintf(stderr, "v1_parity_restart: cannot read the fixture %s\n", path.c_str());
+        return 2;
+    }
+    const auto table = scenarios();
+    int passed = 0, failed = 0, listed = 0, lineno = 0;
+    for (std::string line; std::getline(in, line);) {
+        ++lineno;
+        if (line.empty()) continue;
+        dr::JsonValue c;
+        if (!dr::parse_json(line, c).is_ok()) {
+            std::fprintf(stderr, "v1_parity_restart: %s:%d is not JSON\n", path.c_str(), lineno);
+            return 2;
+        }
+        const std::string id = c.get_str("id").value_or("?");
+        const std::string setup = c.get_str("setup").value_or("");
+        if (!c.get_bool("driven").value_or(false)) {
+            ++listed;
+            std::printf("LISTED %s (fixture only: no v2 seam for %s yet)\n", id.c_str(), setup.c_str());
+            continue;
+        }
+        const auto it = table.find(setup);
+        if (it == table.end()) {
+            ++failed;
+            std::printf("FAIL   %s (no scenario %s in this test)\n", id.c_str(), setup.c_str());
+            continue;
+        }
+        World w(id);
+        Actual a;
+        if (!w.ok() || !it->second(w, c.get_str("input").value_or("/restart"), a)) {
+            ++failed;
+            std::printf("FAIL   %s (its setup %s could not be built on v2)\n", id.c_str(), setup.c_str());
+            continue;
+        }
+        const dr::JsonValue* expect = c.get("expect");
+        const int bad = expect ? compare(id, *expect, a) : 1;
+        if (bad == 0) {
+            ++passed;
+            std::printf("PASS   %s\n", id.c_str());
+        } else {
+            ++failed;
+            std::printf("FAIL   %s (%d mismatch%s)\n", id.c_str(), bad, bad == 1 ? "" : "es");
+        }
+    }
+    std::printf("v1_parity_restart: %d passed, %d failed, %d listed (fixture only)\n", passed, failed, listed);
+    return failed == 0 && passed > 0 ? 0 : 1;
+}
