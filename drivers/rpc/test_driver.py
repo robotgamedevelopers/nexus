@@ -1660,6 +1660,107 @@ class Protocol(unittest.TestCase):
                 self.assertEqual("network permission" in reply[-2]["cause"], number <= 2)
                 self.assertEqual("provider's access" in reply[-2]["fix"], number <= 2)
 
+    def test_grok_cancel_after_a_refused_tool_ends_the_turn_not_the_session(self):
+        """Grok 4.7 cancels its whole prompt (stopReason "cancelled") when nexus refuses one call to a tool it does not
+        serve (Johnny, 2026-12-15 14:49Z: nexus_project__nexus_board). That turn ends as completed, saying which tool
+        was refused and why, and the session stays up; a cancel with no refusal of the driver's in the same turn, a
+        sub-agent's refusal, and a harness that dies keep the failure they had."""
+        def ask(tool, child=False):
+            meta = {"x.ai/tool": {"name": "use_tool"}}
+            if child:
+                meta["x.ai/requestingSessionId"] = "child-session"
+            return {"sessionId": "provider-session", "options": [
+                        {"optionId": "allow", "kind": "allow_once", "name": "Allow"},
+                        {"optionId": "reject", "kind": "reject_once", "name": "Reject"}],
+                    "toolCall": {"toolCallId": "call-1", "_meta": meta,
+                                 "rawInput": {"variant": "UseTool", "tool_name": tool, "arguments": {}}}}
+
+        cancelled = {"result": {"stopReason": "cancelled"}}
+        board = "nexus_project__nexus_board"
+        # If the parent kept working, its eventual cancellation has no known
+        # connection to the earlier refusal. Do not convert it into success.
+        for update in ({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "continued"}},
+                       {"sessionUpdate": "tool_call", "toolCallId": "new-call", "title": "later work"}):
+            with self.subTest(activity=update["sessionUpdate"]), self.driver("grok") as (p, home):
+                (home / "prompt-errors.json").write_text(json.dumps({
+                    "permissions": [ask(board)], "response": cancelled,
+                    "after_permission": [{"method": "session/update", "params": {
+                        "sessionId": "provider-session", "update": update}}]}))
+                events = self.reply(p, 1)
+                self.assertEqual(events[-1]["outcome"], "error", events)
+                self.assertEqual(events[-2]["cause"], "The ACP harness ended the turn before completion.")
+
+        # Exercise the native ACP path, independent of nexus_child_batch. The same
+        # host must still be reading all 64 child results after the prompt ends.
+        def child_event(kind, number):
+            method, params = GrokAgentCount.note(kind, f"worker-{number}", session="provider-session")
+            if kind == "subagent_finished":
+                params["update"]["output"] = f"result-{number}"
+            return {"method": method, "params": params}
+
+        with self.driver("grok") as (p, home):
+            deadline = threading.Timer(20, p.kill)
+            deadline.start()
+            try:
+                (home / "prompt-errors.json").write_text(json.dumps({
+                    "events": [child_event("subagent_spawned", i) for i in range(64)],
+                    "permissions": [ask(board)], "response": cancelled,
+                    "after_response": [child_event("subagent_finished", i) for i in range(64)] + [
+                        {"method": "_x.ai/queue/changed", "params": {
+                            "sessionId": "provider-session", "runningPromptId": "subagent-results"}}]}))
+                events = self.reply(p, 1)
+                self.assertEqual(events[-1]["outcome"], "ok", events)
+                self.assertEqual([e["count"] for e in events if e["kind"] == "child-agents"], list(range(1, 65)))
+                for remaining in reversed(range(64)):
+                    self.assertEqual(self.read(p), {"kind": "child-agents", "count": remaining})
+                wake = self.read(p)
+                self.assertEqual(wake["kind"], "wake")
+                self.assertEqual(wake["prompt"], backends.woke([f"worker-{i}: result-{i}" for i in range(64)]))
+                self.assertEqual((home / "methods.log").read_text().split().count("session/prompt"), 1)
+            finally:
+                deadline.cancel()
+                deadline.join()
+
+        with self.driver("grok") as (p, home):
+            def turn(number, scenario):
+                (home / "prompt-errors.json").write_text(json.dumps(scenario))
+                return self.reply(p, number)
+
+            # The refusal, then the cancel: a completed turn naming the tool, no error, the refusal itself kept.
+            events = turn(1, {"permissions": [ask(board)], "response": cancelled})
+            self.assertEqual(events[-1]["outcome"], "ok", events)
+            self.assertEqual([e for e in events if e["kind"] == "error"], [])
+            said = "".join(e["delta"] for e in events if e["kind"] == "text")
+            self.assertEqual(said, f"The turn ended after nexus refused tool {board}: not a tool nexus serves to "
+                                   "this session.")
+            answers = [json.loads(line) for line in (home / "permission-answers.jsonl").read_text().splitlines()]
+            self.assertEqual(answers, [{"jsonrpc": "2.0", "id": "perm-1",
+                                        "result": {"outcome": {"outcome": "selected", "optionId": "reject"}}}])
+            # The session is up: the next turn runs on it as any other.
+            (home / "prompt-errors.json").unlink()
+            self.assertEqual(self.reply(p, 2)[-1]["outcome"], "ok")
+            # A cancel with no refusal in its own turn (the one before had one) fails as it did.
+            events = turn(3, {"response": cancelled})
+            self.assertEqual(events[-1]["outcome"], "error", events)
+            self.assertEqual((events[-2]["code"], events[-2]["cause"]),
+                             ("harness", "The ACP harness ended the turn before completion."))
+            # A sub-agent's refused call ends that sub-agent's turn, never its parent's: the parent's cancel fails.
+            events = turn(4, {"permissions": [ask(board, child=True)], "response": cancelled})
+            self.assertEqual(events[-1]["outcome"], "error", events)
+            self.assertEqual(events[-2]["cause"], "The ACP harness ended the turn before completion.")
+            # The harness dies after the refusal: a driver failure, as before, never a completed turn.
+            events = turn(5, {"permissions": [ask(board)], "exit": 3})
+            self.assertEqual(events[-1]["outcome"], "error", events)
+            self.assertEqual(events[-2]["kind"], "error")
+            self.assertNotIn("refused tool", events[-2]["cause"])
+            self.assertEqual([e for e in events if e["kind"] == "text"], [])
+            p.stdin.close()
+            p.wait(timeout=10)
+            log = p.stderr.read()
+            self.assertEqual(log.count(f"nexus-rpc-driver: refused {board}: not a tool"), 2, log)
+            self.assertEqual(log.count(f"nexus-rpc-driver: refused {board} for a sub-agent: not a tool"), 1, log)
+            self.assertEqual(log.count(f"grok turn 1: cancelled after nexus refused {board}"), 1, log)
+
     def test_provider_terminal_quota_and_unrelated_errors(self):
         for provider in ("codex", "muse", "grok"):
             with self.subTest(provider=provider), self.driver(provider) as (p, home):
@@ -2838,6 +2939,39 @@ class RpcLines(unittest.TestCase):
             proc = type("Proc", (), {"stdout": reader, "stdin": None})()
             return await driver.Rpc(proc).read()
         return asyncio.run(go())
+
+    def test_grok_child_call_does_not_erase_parent_refusal(self):
+        from test_harness_tools import grok_use_tool
+
+        async def exercise(child):
+            reader = asyncio.StreamReader()
+            rpc = driver.Rpc(SimpleNamespace(stdout=reader), harness="grok")
+            rpc.project_methods = {"nexus_health"}
+            rpc.project_session = "parent"
+            rpc.refusals = []
+            replies = []
+
+            async def record(msg):
+                replies.append(msg["result"]["outcome"]["optionId"])
+
+            rpc.write = record
+            first = grok_use_tool("parent", "nexus_project__missing")
+            second = grok_use_tool("parent", "nexus_project__nexus_health")
+            if child:
+                second["toolCall"]["_meta"]["x.ai/requestingSessionId"] = "worker-42"
+            for n, params in enumerate([first, second]):
+                reader.feed_data(json.dumps({"id": n, "method": "session/request_permission",
+                                             "params": params}).encode() + b"\n")
+            reader.feed_data(b'{"id":3,"result":{"stopReason":"cancelled"}}\n')
+            reader.feed_eof()
+            result = (await rpc.read())["result"]
+            self.assertEqual(replies, ["reject-once", "allow-once"])
+            turn = SimpleNamespace(harness="grok", number=1, refusals=rpc.refusals,
+                                   end=lambda: None, block=lambda text: None)
+            self.assertEqual(backends.grok_cancel_after_refusal(turn, result), child)
+
+        asyncio.run(exercise(True))
+        asyncio.run(exercise(False))
 
     def test_a_line_past_four_mebibytes_is_read(self):
         # A Codex notification or resume carrying a long turn's items: Stella's thread history passed 4 MiB, the old

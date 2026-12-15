@@ -1025,13 +1025,19 @@ class GrokBatchRunner:
             except Exception:
                 pass
 
-    def _launch_promoted(self, promoted: list[BatchTask]) -> None:
+    def _launch_promoted(self, promoted: list[BatchTask], *, notify: bool = True) -> None:
         for task in promoted:
             if task.id in self._jobs:
                 continue
             self._jobs[task.id] = asyncio.create_task(self._run_one(task))
-        if promoted:
+        if promoted and notify:
             self._notify()
+
+    def update_native_running(self, count: int) -> None:
+        previous_capacity = self.state.effective_capacity()
+        self.state.set_native_running(count)
+        if self.state.queue and self.state.effective_capacity() > previous_capacity:
+            self._launch_promoted(self.state.refill())
 
     def _launch_unstarted(self) -> None:
         """A cancel's refill (GrokBatchState.cancel) starts queued tasks in the state: their children start here, so no
@@ -1060,7 +1066,7 @@ class GrokBatchRunner:
                     dial_fd=ctx.get("dial_fd"),
                 )
             next_up = self.state.complete(task.id, output)
-            self._launch_promoted(next_up)
+            self._launch_promoted(next_up, notify=False)
         except asyncio.CancelledError:
             if task.state not in TERMINAL_STATES:
                 self.state.cancel(task_id=task.id, reason="cancelled")
@@ -1071,8 +1077,9 @@ class GrokBatchRunner:
                 f"worker failed: {exc}",
                 "inspect the error, check nexus_health, and resubmit with a new id if needed",
             )
-            self._launch_promoted(next_up)
+            self._launch_promoted(next_up, notify=False)
         finally:
+            # Commit the result and any refill together before the new jobs run.
             self._jobs.pop(task.id, None)
             self._notify()
 
