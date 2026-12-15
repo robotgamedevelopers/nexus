@@ -119,6 +119,9 @@ void test_desktop_steer_crash(const char* repo_root) {
                 }),
                 "peer message steered mid-turn to alpha's open driver");
 
+        const auto* pending = server.drivers().session(alpha_sid);
+        require(pending && pending->in_flight_steers.size() == 1u && pending->delivered_steers.empty(),
+                "peer steer awaits driver acknowledgment");
         host.inject_exit("alpha", 137);
         require(desktop.pump_until([&] {
                     const auto* drv = server.drivers().session(alpha_sid);
@@ -129,6 +132,9 @@ void test_desktop_steer_crash(const char* repo_root) {
                            st->last_exit_status == 137;
                 }),
                 "mid-steer exit 137 closed turn 1 and surfaced driver_down + terminal error");
+        const auto* crashed = server.drivers().session(alpha_sid);
+        require(crashed && crashed->delivered_steers.empty(),
+                "driver exit without acknowledgment did not confirm the peer steer");
         require(desktop.shell().cursor_for_session(alpha_id).state().look == sync::CursorLook::Red,
                 "alpha cursor transitioned to Red after exit 137");
         const auto banner = desktop.shell().active_session_status_banner();

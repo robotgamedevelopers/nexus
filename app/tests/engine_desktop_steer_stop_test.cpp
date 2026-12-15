@@ -153,6 +153,10 @@ void test_steer_stop_interaction_and_reopen(const char* repo_root) {
                 "turn 1 stayed open with Pulse after mid-turn peer steer");
         desktop.verify_render_clean();
 
+        const auto* pending = server.drivers().session(alpha_sid);
+        require(pending && pending->in_flight_steers.size() == 1u && pending->delivered_steers.empty(),
+                "peer steer awaits driver acknowledgment");
+        const auto steer_id = pending->in_flight_steers.front();
         desktop.type_and_submit(alpha, "/stop");
         require(desktop.pump_until([&] {
                     (void)server.tick_bus();
@@ -167,6 +171,10 @@ void test_steer_stop_interaction_and_reopen(const char* repo_root) {
                            view->committed_entries()[1].text == kTurn1Partial;
                 }),
                 "/stop after mid-turn peer steer sent interrupt, settled turn 1, and returned alpha to Grey/Idle");
+        const auto* stopped = server.drivers().session(alpha_sid);
+        require(stopped && stopped->in_flight_steers.empty() && stopped->delivered_steers.size() == 1u &&
+                    stopped->delivered_steers.front() == steer_id,
+                "interrupt-time acknowledgment delivered the original steer exactly once");
         const auto* post_stop_status = desktop.shell().session_status_for(alpha_id);
         require(count_pending_outbox_rows(server.store()) == 0u &&
                     alpha_human_sends == 1u && alpha_peer_steers == 1u &&
