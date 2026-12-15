@@ -32,8 +32,9 @@ def _known(machines):
     return ", ".join(sorted([m["name"] for m in machines]))
 
 def _node(tailnet, name):
+    target = name.lower()
     for n in tailnet:
-        if n["name"] == name:
+        if n["name"].lower() == target:
             return n
     return None
 
@@ -55,28 +56,50 @@ def _self(tailnet):
             return n
     return None
 
+def _is_loopback(addr):
+    a = addr.strip().lower().rstrip(".")
+    if a.startswith("[") and a.endswith("]"):
+        a = a[1:-1]
+    if a in ("localhost", "localhost.localdomain", "::1", "::", "0.0.0.0", "0:0:0:0:0:0:0:1", "::ffff:127.0.0.1"):
+        return True
+    parts = a.split(".")
+    if len(parts) == 4 and parts[0] == "127" and all([p.isdigit() for p in parts]):
+        return True
+    return False
+
+
 def ssh_target(context, config):
     machines = context["machines"]
     tailnet = context["tailnet"]
     asked = context["host"]
     name = _plain(asked)
-    machine = _machine(machines, name)
+    machine = _machine(machines, name) if name else None
     if machine == None:
         return {"refused": asked + " is not a fleet machine. Known machines: " + _known(machines) + "."}
     node = _node(tailnet, machine["name"].lower())
-    me = _self(tailnet)
-    if me != None:
-        mine = [x for x in [me["name"], me["host_name"].lower(), me["dns_name"].lower()] + me["addresses"] if x]
-        if machine["name"].lower() in mine or name in mine or machine["address"].lower() in mine:
-            return {"refused": asked + " is this machine: nexus_ssh reaches only the fleet's other machines."}
-    if not machine["user"]:
-        return {"refused": machine["name"] + " has no user in the fleet's inventory (nova-config machine show " +
-                           machine["name"] + ")."}
     address = machine["address"]
     if not address and node != None:
         address = _ipv4(node)
     if not address:
         address = machine["name"]
+    if _is_loopback(address):
+        return {"refused": asked + " is this machine: nexus_ssh reaches only the fleet's other machines."}
+    me = _self(tailnet)
+    if me != None:
+        mine = [x.lower().rstrip(".") for x in [me["name"], me["host_name"], me["dns_name"]] + me["addresses"] if x]
+        if me["dns_name"]:
+            dns_plain = _plain(me["dns_name"])
+            if dns_plain:
+                mine.append(dns_plain)
+        addr_plain = address.strip().lower().rstrip(".")
+        if addr_plain.startswith("[") and addr_plain.endswith("]"):
+            addr_plain = addr_plain[1:-1]
+        if (machine["name"].lower() in mine or name in mine or
+            (addr_plain and (addr_plain in mine or _plain(addr_plain) in mine))):
+            return {"refused": asked + " is this machine: nexus_ssh reaches only the fleet's other machines."}
+    if not machine["user"]:
+        return {"refused": machine["name"] + " has no user in the fleet's inventory (nova-config machine show " +
+                           machine["name"] + ")."}
     return {"address": address, "user": machine["user"], "host_key_alias": machine["name"]}
 
 def _yes(flag):
@@ -127,12 +150,12 @@ def _tailnet(context):
     names = [m["name"].lower() for m in machines]
     lines = []
     for n in sorted(tailnet, key = lambda n: n["name"]):
-        mark = "" if n["name"] in names else "  NOT IN THE INVENTORY"
+        mark = "" if n["name"].lower() in names else "  NOT IN THE INVENTORY"
         me = "  (this machine)" if n["self"] else ""
         lines.append(n["name"] + "  " + " ".join(n["addresses"]) + "  " + ("online" if n["online"] else "offline") +
                      "  last seen " + (n["last_seen"] or "-") + "  os=" + (n["os"] or "-") +
                      " tags=" + (",".join(n["tags"]) or "-") + me + mark)
-    on = [n["name"] for n in tailnet]
+    on = [n["name"].lower() for n in tailnet]
     for m in sorted(machines, key = lambda m: m["name"]):
         if m["name"].lower() not in on:
             lines.append(m["name"] + "  IN THE INVENTORY, NOT ON THE TAILNET")

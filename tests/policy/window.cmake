@@ -103,6 +103,12 @@ execute_process(COMMAND "${TOOL}" preview server "${ROOT}/rules" account_command
 if(NOT choice STREQUAL "\"b\"")
     message(FATAL_ERROR "wrapped account command returned ${choice}")
 endif()
+file(WRITE "${ROOT}/choice.json" [[{"current":"","linked":[],"command":"custom"}]])
+execute_process(COMMAND "${TOOL}" preview server "${ROOT}/rules" account_command INPUT_FILE "${ROOT}/choice.json"
+    OUTPUT_VARIABLE choice OUTPUT_STRIP_TRAILING_WHITESPACE COMMAND_ERROR_IS_FATAL ANY)
+if(NOT choice STREQUAL "null")
+    message(FATAL_ERROR "empty linked account command returned ${choice}")
+endif()
 
 file(WRITE "${ROOT}/new-session.json" [[{"ai":"ai","source":null,"defaults":{"account":"","instance":"","model":"","effort":""},"roster":{"linked":["a","b"],"preferred":"b","instances":[]}}]])
 foreach(mode preferred first)

@@ -56,7 +56,7 @@ def _is_user(s):
     return _str(s) and len(s) >= 1 and len(s) <= 32 and s[0] in _LOWER + "_" and _only(s, _LOWER + _DIGITS + "_-")
 
 def _is_repo_part(s):
-    return len(s) >= 1 and len(s) <= 100 and _only(s, _ALNUM + "._-")
+    return len(s) >= 1 and len(s) <= 100 and _only(s, _ALNUM + "._-") and s != "." and ".." not in s
 
 def _is_repo(s):
     # owner/name
@@ -126,8 +126,8 @@ def _tokens(p):
     return out
 
 def _is_host_pattern(s):
-    return (_str(s) and len(s) >= 1 and len(s) <= 253 and _only(s, _ALNUM + "*?.-[]") and
-            _tokens(s) != None)
+    return (_str(s) and len(s) >= 1 and len(s) <= 253 and s[0] in _ALNUM + "*?[" and
+            _only(s, _ALNUM + "*?.-[]") and _tokens(s) != None)
 
 def _one(tok, c):
     if type(tok) == "list":
@@ -403,12 +403,15 @@ def _field(s):
         return s
     return repr(s)
 
+def _one_line(s):
+    return "".join([" " if c < " " or c == "\x7f" else c for c in s.elems()])
+
 def log_line(op, ai, target, answer):
     """The decision as one line of the server's log: names only, never a value."""
     head = "credentials " + _field(op) + " ai=" + _field(ai) + " target=" + _field(target) + " "
     if answer["outcome"] == "ran":
         return head + "ran " + choice_text(answer)
-    return head + answer["outcome"] + ": " + answer["why"].replace("\n", " ")
+    return head + answer["outcome"] + ": " + _one_line(answer["why"])
 
 # ---------------------------------------------------------------------------------------------------------------------
 # Show: what the configuration gives each AI, by name only.

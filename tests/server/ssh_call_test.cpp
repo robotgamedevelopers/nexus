@@ -524,11 +524,38 @@ void policy_ssh_target() {
                                                  "nouser, studio."));
         CHECK(t.address.empty());
     }
-    // This machine, by name, MagicDNS name or address.
+    // This machine, by name, MagicDNS name or address (including trailing-dot MagicDNS and IPv6 case).
     for (const char* name : {"studio", "studio.tailbd3740.ts.net", "100.76.29.55"}) {
         CHECK(!policySshTarget(host, {}, name, f.machines, f.tailnet, t, why));
         CHECK(contains(why, "is this machine"));
     }
+    auto aliasSelf = f.machines;
+    aliasSelf.push_back({"mac-alias", "studio.tailbd3740.ts.net.", "glenn", "", "", "", 0, 0, {}});
+    CHECK(!policySshTarget(host, {}, "mac-alias", aliasSelf, f.tailnet, t, why));
+    CHECK(contains(why, "is this machine"));
+    aliasSelf.back().address = "FD7A:115C:A1E0::503B:1D39";
+    CHECK(!policySshTarget(host, {}, "mac-alias", aliasSelf, f.tailnet, t, why));
+    CHECK(contains(why, "is this machine"));
+    // dns_name short prefix matches even when self name/host_name differ from dns_name.
+    auto diffNameTailnet = f.tailnet;
+    for (auto& node : diffNameTailnet) {
+        if (node.self) {
+            node.name = "mac-studio";
+            node.hostName = "studio-host";
+        }
+    }
+    aliasSelf.back().address = "studio";
+    CHECK(!policySshTarget(host, {}, "mac-alias", aliasSelf, diffNameTailnet, t, why));
+    CHECK(contains(why, "is this machine"));
+    // Loopback/unspecified addresses are always self even when tailnet is empty.
+    for (const char* loopAddr : {"127.0.0.1", "127.0.1.1", "::1", "[::1]", "localhost", "localhost.", "0.0.0.0", "::"}) {
+        aliasSelf.back().address = loopAddr;
+        CHECK(!policySshTarget(host, {}, "mac-alias", aliasSelf, {}, t, why));
+        CHECK(contains(why, "is this machine"));
+    }
+    aliasSelf.back().address = ".";
+    CHECK(!policySshTarget(host, {}, ".", aliasSelf, f.tailnet, t, why));
+    CHECK(contains(why, "is not a fleet machine"));
     CHECK(!policySshTarget(host, {}, "nouser", f.machines, f.tailnet, t, why));
     CHECK(contains(why, "nouser has no user in the fleet's inventory"));
     // An inventory row the policy would pass but ssh would read as an option is refused by the floor.

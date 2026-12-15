@@ -157,8 +157,11 @@ void grantsAreOwnElseDefaultsAndAdminIsAll() {
     }
     auto a = call(kSample, "github", "emma", false, "robotgamedevelopers/nexus");
     check(has(a.why, "ais.emma.repos"), "the refusal names the AI's own grant", said(a));
-    a = call(kSample, "github", "aurora", false, "not-a-repo");
-    check(a.outcome == "refused-grant" && has(a.why, "is not a repository"), "a malformed repository", said(a));
+    for (const char* badRepo : {"not-a-repo", "o/..", "o/.", "o/r..x"}) {
+        a = call(kSample, "github", "aurora", false, badRepo);
+        check(a.outcome == "refused-grant" && has(a.why, "is not a repository"),
+            std::string("a malformed repository ") + badRepo, said(a));
+    }
     struct HostCase { const char* ai; bool admin; const char* host; bool allows; };
     for (const HostCase& k : std::vector<HostCase>{
              {"stella", false, "intel", true},
@@ -189,6 +192,8 @@ void parseRefusesATypo() {
              {"a key twice, deep", R"({"logins": {"x": {"account": "x", "account": "y", "secret": "K"}}})"},
              {"a null", R"({"default": {"github": null}})"},
              {"an AI's bad name", R"({"ais": {"-x": {}}})"},
+             {"dot-dot repo pattern", R"({"default": {"repos": {"o/..": "read"}}})"},
+             {"dash host pattern", R"({"default": {"hosts": ["-oProxyCommand"]}})"},
              {"ssh not a list", R"({"default": {"ssh": "fleet"}})"}}) {
         const auto a = call(raw, "github", "x", true, "a/b");
         check(a.outcome == "refused-config" && has(a.why, "CREDENTIALS REFUSED: credentials.json"), what + ": " + raw,
@@ -207,6 +212,9 @@ void logLineIsNamesOnly() {
     a = call(kSample, "ssh", "emma", false, "bad\nhost");
     check(a.outcome == "refused-grant" && a.line.find('\n') == std::string::npos && has(a.line, "target=\"bad\\nhost\""),
         "a refusal's line is one line, the target quoted", a.line);
+    a = call(R"({"logins": {"a\rb": {}}})", "github", "emma", true, "o/r");
+    check(a.outcome == "refused-config" && a.line.find('\r') == std::string::npos && a.line.find('\n') == std::string::npos,
+        "a config error's line strips control chars", a.line);
 }
 
 void show() {
