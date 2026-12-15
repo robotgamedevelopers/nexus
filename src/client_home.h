@@ -13,7 +13,7 @@
 //   composers.lock    and the lock each window's change of them takes
 //   server.txt        iOS's and Android's server, as the person gave it (server_choice.h)
 //   restart.txt       for the moment of a /restart only: what the old window showed (client_restart.h)
-//   nexus.log         on Windows only, its error lines (platform.h startErrorLog)
+//   nexus.log         on macOS and Windows, its error lines (platform.h startErrorLog)
 //
 // ~/.nexus is made mode 0700 by whichever of the window and the server starts first; the window makes ~/.nexus/client,
 // mode 0700, itself.

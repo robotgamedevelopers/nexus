@@ -5,7 +5,13 @@
 #include <mutex>
 #include <utility>
 #include <vector>
+#include <cerrno>
 #include <cstdio>
+#include <cstring>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <syslog.h>
+#include <unistd.h>
 #include <dlfcn.h>
 #include <mach/mach.h>
 #include <mach/task_policy.h>
@@ -250,8 +256,31 @@ std::vector<nexus::ScreenWindow> screenWindows() {
 namespace nexus {
 namespace { char priorityObserverKey; }
 
-std::string startErrorLog(const std::string&) {
-    return {};
+std::string startErrorLog(const std::string& home) {
+    if (home.empty()) return {};
+    // The login item supplies /dev/null. Leave a terminal, a test's pipe, a shell redirection and the log
+    // inherited across /restart alone.
+    struct stat current{}, discard{};
+    if (fstat(STDERR_FILENO, &current) == 0) {
+        if (!S_ISCHR(current.st_mode) || stat("/dev/null", &discard) != 0 || current.st_rdev != discard.st_rdev)
+            return {};
+    } else if (errno != EBADF) {
+        return {};
+    }
+
+    const std::string path = home + "/nexus.log";
+    const int fd = open(path.c_str(), O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW, 0600);
+    if (fd < 0 || dup2(fd, STDERR_FILENO) < 0) {
+        const int error = errno;
+        if (fd >= 0) close(fd);
+        syslog(LOG_ERR, "nexus: cannot append to the client log (%s). Check ~/.nexus/client/nexus.log and its permissions.",
+               std::strerror(error));
+        return {};
+    }
+    if (fd != STDERR_FILENO) close(fd);
+    std::clearerr(stderr);
+    std::setvbuf(stderr, nullptr, _IONBF, 0);
+    return path;
 }
 
 void showLaunchError(const std::string&) {}
