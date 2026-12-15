@@ -169,7 +169,10 @@ void format_banner_lines(const BannerInfo& info, std::uint16_t cols, char (&l0)[
 
 Status render_frame(const Grid& grid, const BannerInfo& banner, const RenderTarget& target, bool show_cursor) noexcept {
     if (!target.pixels || target.width_px == 0 || target.height_px == 0) return {Code::invalid, 0, "render_frame: null target"};
-    if (target.stride_bytes < target.width_px * 4u) return {Code::invalid, 0, "render_frame: bad stride"};
+    if (target.width_px > 16384u || target.height_px > 16384u)
+        return {Code::invalid, 0, "render_frame: target dimensions exceed limit"};
+    if (static_cast<std::uint64_t>(target.stride_bytes) < static_cast<std::uint64_t>(target.width_px) * 4ull)
+        return {Code::invalid, 0, "render_frame: bad stride"};
     FrameLayout ly = compute_layout(target.width_px, target.height_px, target.scale);
     if (ly.total_cols == 0 || ly.total_rows == 0) return {Code::invalid, 0, "render_frame: target below 1 cell"};
     for (std::uint32_t y = 0; y < target.height_px; ++y)
