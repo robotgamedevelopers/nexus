@@ -1,0 +1,5 @@
+# One rule per line: a generated Darwin profile must contain this text (exact case).
+# v1 01058c7a tools/sandbox/profile_test.go:226 (assert.Contains "com.apple.trustd.agent").
+(global-name "com.apple.trustd.agent")
+(global-name "com.apple.system.opendirectoryd.libinfo")
+(global-name "com.apple.system.logger")

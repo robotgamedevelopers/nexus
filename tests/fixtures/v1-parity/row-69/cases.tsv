@@ -1,0 +1,13 @@
+# case	net	gpu	floor_only_global_names
+# Each case builds a walled Darwin plan (role ai) for a synthetic AI home and checks the generated profile text:
+#   - floor-mach-lookup.sbpl appears verbatim, exactly once;
+#   - every forbidden.txt rule is absent; every required.txt rule is present;
+#   - floor_only_global_names=yes: the profile's only (global-name ...) entries are the floor's three.
+# net: deny = net_deny with nothing open; loopback = net_deny + net_allow 127.0.0.1:47011;
+#      egress = net_deny + net_egress_tcp 443 (v2 adds its own resolver mach-lookups there, so not floor-only);
+#      open = net_deny false.
+plain	deny	no	yes
+loopback	loopback	no	yes
+egress	egress	no	no
+open	open	no	yes
+gpu	deny	yes	yes
