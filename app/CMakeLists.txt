@@ -382,7 +382,8 @@ if(NEXUS_UNIFIED_ENGINE)
                 tool_call_handover two_windows_roster wake_during_open_turn peer_during_tool_call
                 steer_stop steer_crash steer_reconnect steer_redaction
                 steer_handover multi_steer_turn two_windows_error_sync steer_queued_prompt
-                queued_prompt_crash two_windows_stop_sync steer_ack_vs_crash queued_prompt_reopen)
+                queued_prompt_crash two_windows_stop_sync steer_ack_vs_crash queued_prompt_reopen
+                two_windows_slash_sync)
             set(target app_engine_desktop_${scenario}_test)
             add_executable(${target} tests/engine_desktop_${scenario}_test.cpp)
             target_link_libraries(${target} PRIVATE nexus_app_engine)
