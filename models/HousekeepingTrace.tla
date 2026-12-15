@@ -19,7 +19,7 @@
 (***************************************************************************)
 EXTENDS Integers, Sequences, FiniteSets, TLC, HousekeepingTraceData
 
-CONSTANTS Dirs, Kind, Managed, ClonesRemove
+CONSTANTS Dirs, Kind, Managed, ClonesRemove, AIWritable
 
 VARIABLES gone, busy, quiet, dirty, phase, pending, dry, low, last, up, scheduled, why, stops, l
 
@@ -29,6 +29,8 @@ TraceDirs == {"b", "c", "t", "g", "s", "o"}
 TraceKind == [d \in TraceDirs |-> CASE d = "b" -> "build" [] d = "c" -> "cache" [] d = "t" -> "temp"
                                     [] d = "g" -> "clone" [] d = "s" -> "source" [] OTHER -> "build"]
 TraceManaged == [d \in TraceDirs |-> d # "o"]
+\* The walk's clone g is under its host root (housekeeping_walk.cpp settings.hostRoots): not one an AI may write.
+TraceAIWritable == [d \in TraceDirs |-> FALSE]
 
 ASSUME Len(Trace) >= 1 /\ Trace[1].op = "init"
 
@@ -92,5 +94,6 @@ DryRemovesNothing == A!DryRemovesNothing
 RemovalSaid == A!RemovalSaid
 NoRunWithoutServer == A!NoRunWithoutServer
 UnscheduledAsksOnly == A!UnscheduledAsksOnly
+KeepsAIClones == A!KeepsAIClones
 
 =============================================================================

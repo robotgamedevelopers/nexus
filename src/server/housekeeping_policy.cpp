@@ -106,7 +106,8 @@ bool fromPolicy(const std::string& answer, const std::string& home, Settings* ou
         !r.number(0, "clone_quiet_days", kDay, 3650, &s.cloneQuietSeconds) ||
         !r.number(0, "cache_max_gib", kGiBd, 1 << 20, &s.cacheMaxBytes) ||
         !r.number(0, "job_keep_hours", kHour, 24 * 365, &s.jobKeepSeconds) ||
-        !r.list(0, "roots", &s.roots) || !r.list(0, "temps", &s.temps) || !r.list(0, "keep", &s.keep) ||
+        !r.list(0, "roots", &s.roots) || !r.list(0, "host_roots", &s.hostRoots) || !r.list(0, "temps", &s.temps) ||
+        !r.list(0, "keep", &s.keep) ||
         !r.list(0, "temp_prefixes", &s.tempPrefixes))
         return false;
     s.lowFreePercent = static_cast<int>(percent);
