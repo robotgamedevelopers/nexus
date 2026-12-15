@@ -1,0 +1,18 @@
+# case	op	server	local	expect_step	expect_base	expect_refused
+# op: connected (server = the Hello's stamp) | got | checked-taken | checked-refused ; "-" = empty ; expect_step "." for ops that return none
+W1-main-walk	connected	L	-	.	L	-
+W1-main-walk	got	L	L	in-sync	L	-
+W1-main-walk	got	S	L	check	L	-
+W1-main-walk	checked-refused	S	-	.	L	S
+W1-main-walk	got	S	L	refused	L	S
+W1-main-walk	got	T	L	check	L	S
+W1-main-walk	checked-taken	T	-	.	T	S
+W1-main-walk	got	U	E	kept	T	S
+W1-main-walk	connected	E	-	.	E	S
+W1-main-walk	got	U	E	check	E	S
+W2-window-without-file	connected	-	-	.	-	-
+W2-window-without-file	got	S	-	check	-	-
+W3-in-sync-wins-over-refused	connected	L	-	.	L	-
+W3-in-sync-wins-over-refused	got	S	L	check	L	-
+W3-in-sync-wins-over-refused	checked-refused	S	-	.	L	S
+W3-in-sync-wins-over-refused	got	S	S	in-sync	S	S

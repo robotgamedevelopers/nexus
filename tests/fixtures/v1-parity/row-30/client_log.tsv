@@ -1,0 +1,4 @@
+# outcome	line   ({stamp} the server bundle's stamp, {why} the validator's reason, {file} <client home>/policy.bundle.json)
+taken	nexus: client policy: took the server's UI bundle {stamp}
+not-taken	nexus: client policy: the server's UI bundle {stamp} was not taken: {why}. This window keeps its own rules.
+kept	nexus: client policy: {file} changed on this machine since this window linked, so it stays over the server's UI bundle {stamp} until the window links again
