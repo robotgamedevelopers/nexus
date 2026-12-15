@@ -1,6 +1,6 @@
 # Continue Nexus v2 on a Mac
 
-Start from the shared `v2` branch in a standalone development session. The December 15 desktop integration includes the 31 completed acceptance packs, the v1.0.73 source sync, and the stop rule for held peer mail. Keep the running v1 installation separate.
+Start from the shared `v2` branch in a standalone development session. The December 15 desktop integration includes the 31 completed acceptance packs, the v1.0.73 source sync, and the corrected test expectations for held peer mail. Keep the running v1 installation separate.
 
 ## First live conversation
 
@@ -26,3 +26,19 @@ With permission to use the accounts, send a short prompt to each AI. Switch tabs
 ## Remaining work
 
 Start with the first failure on that path. Check real provider sign-in failures against the sign-in hold and verify that usage reaches the window. Review [the parity audit](v2-v1-parity.md) and [port inventory](../PORTS.md) against the current code before acting on historical gaps. Reconcile v1 point releases after 1.0.73 separately. Keep migration and cutover separate from the desktop trial.
+
+## Integration notes for December 15
+
+The [port inventory](../PORTS.md) measures the earlier sync baseline. The [port heads](v2-port-heads.tsv) pin the 28 remaining Rowan branch tips outside the desktop history at 00a919218. Each line gives a commit and its branch. Compare the relevant files before applying anything. For example, the stop fixture already matches the fix-stop tip, and the desktop carries its own usage changes.
+
+The desktop clears the human queue on stop. The full stopped-recipient and restart ports still need reconciliation across the bus, driver and cursor. Preserve held peer mail until the person prompts first. The workspace tools port needs the nexus-tools and nexus-nova executables packaged alongside the broker before its replay can pass. Keep the registry port out until its output masking is verified.
+
+The normal build includes the usage and committed-journal tests. The optional parity suite also exercises unfinished ports and has known failures. Use a separate build directory.
+
+```sh
+cmake -S . -B build-parity -DNEXUS_V1_PARITY_TESTS=ON
+cmake --build build-parity
+ctest --test-dir build-parity -L v1-parity --output-on-failure
+```
+
+Journal protection records the acknowledged length and sequence. On the Studio the synthetic median commit rose from 0.54 ms to 1.83 ms. Recheck this cost on the target workload. A writable open enrolls a valid legacy journal. It cannot infer data already missing before enrollment.
