@@ -1,0 +1,167 @@
+{
+ "about": "nexus_version's answer in v1 (main 01058c7a): what the server knows -> exact text. See README.md.",
+ "cases": [
+  {
+   "name": "connected links, one before 1.0.27",
+   "source": "01058c7a:tests/link/link_unit.cpp version_helpers_and_client_hello_version 487-497",
+   "server_version": "1.0.27",
+   "build": "",
+   "commit": "",
+   "active_links": [
+    {
+     "client": "win-1",
+     "version": "1.0.27"
+    },
+    {
+     "client": "legacy",
+     "version": ""
+    }
+   ],
+   "swapped_links": [],
+   "installed_app": "",
+   "answer": "server: 1.0.27 (build none)\nclient: 1.0.27 (win-1), unknown (before 1.0.27) (legacy)"
+  },
+  {
+   "name": "none connected, last before swap, installed app",
+   "source": "01058c7a:tests/link/link_unit.cpp version_helpers_and_client_hello_version 487-497",
+   "server_version": "1.0.27",
+   "build": "abc123",
+   "commit": "deadbeef",
+   "active_links": [],
+   "swapped_links": [
+    {
+     "client": "win-1",
+     "version": "1.0.26"
+    }
+   ],
+   "installed_app": "1.0.27",
+   "answer": "server: 1.0.27 (build abc123, commit deadbeef)\nclient: none connected (last before swap: 1.0.26 (win-1)); installed Nexus.app 1.0.27"
+  },
+  {
+   "name": "none connected, nothing known",
+   "source": "01058c7a:tests/link/link_unit.cpp version_helpers_and_client_hello_version 487-497",
+   "server_version": "1.0.27",
+   "build": "",
+   "commit": "",
+   "active_links": [],
+   "swapped_links": [],
+   "installed_app": "",
+   "answer": "server: 1.0.27 (build none)\nclient: none connected"
+  },
+  {
+   "name": "no server version is unknown",
+   "source": "01058c7a:src/server/server.cpp formatVersionReply 4146-4174, Server::versionCall 2236-2248",
+   "server_version": "",
+   "build": "b7",
+   "commit": "",
+   "active_links": [],
+   "swapped_links": [],
+   "installed_app": "",
+   "answer": "server: unknown (build b7)\nclient: none connected"
+  },
+  {
+   "name": "build without commit",
+   "source": "01058c7a:src/server/server.cpp formatVersionReply 4146-4174, Server::versionCall 2236-2248",
+   "server_version": "1.0.56",
+   "build": "f1bec90e6",
+   "commit": "",
+   "active_links": [
+    {
+     "client": "studio-a",
+     "version": "1.0.56"
+    }
+   ],
+   "swapped_links": [],
+   "installed_app": "",
+   "answer": "server: 1.0.56 (build f1bec90e6)\nclient: 1.0.56 (studio-a)"
+  },
+  {
+   "name": "commit without build",
+   "source": "01058c7a:src/server/server.cpp formatVersionReply 4146-4174, Server::versionCall 2236-2248",
+   "server_version": "1.0.56",
+   "build": "",
+   "commit": "0123abcd",
+   "active_links": [
+    {
+     "client": "studio-a",
+     "version": "1.0.56"
+    }
+   ],
+   "swapped_links": [],
+   "installed_app": "",
+   "answer": "server: 1.0.56 (build none, commit 0123abcd)\nclient: 1.0.56 (studio-a)"
+  },
+  {
+   "name": "active links win over swapped ones, installed app after",
+   "source": "01058c7a:src/server/server.cpp formatVersionReply 4146-4174, Server::versionCall 2236-2248",
+   "server_version": "1.0.56",
+   "build": "b1",
+   "commit": "c1",
+   "active_links": [
+    {
+     "client": "mac-a",
+     "version": "1.0.56"
+    },
+    {
+     "client": "mac-b",
+     "version": "1.0.55"
+    }
+   ],
+   "swapped_links": [
+    {
+     "client": "old-1",
+     "version": "1.0.40"
+    }
+   ],
+   "installed_app": "1.0.56",
+   "answer": "server: 1.0.56 (build b1, commit c1)\nclient: 1.0.56 (mac-a), 1.0.55 (mac-b); installed Nexus.app 1.0.56"
+  },
+  {
+   "name": "several swapped, one before 1.0.27",
+   "source": "01058c7a:src/server/server.cpp formatVersionReply 4146-4174, Server::versionCall 2236-2248",
+   "server_version": "1.0.56",
+   "build": "b1",
+   "commit": "",
+   "active_links": [],
+   "swapped_links": [
+    {
+     "client": "mac-a",
+     "version": "1.0.55"
+    },
+    {
+     "client": "mac-b",
+     "version": ""
+    }
+   ],
+   "installed_app": "",
+   "answer": "server: 1.0.56 (build b1)\nclient: none connected (last before swap: 1.0.55 (mac-a), unknown (before 1.0.27) (mac-b))"
+  },
+  {
+   "name": "a link with no client id",
+   "source": "01058c7a:src/server/server.cpp formatVersionReply 4146-4174, Server::versionCall 2236-2248",
+   "server_version": "1.0.56",
+   "build": "b1",
+   "commit": "",
+   "active_links": [
+    {
+     "client": "",
+     "version": "1.0.56"
+    }
+   ],
+   "swapped_links": [],
+   "installed_app": "",
+   "answer": "server: 1.0.56 (build b1)\nclient: 1.0.56"
+  },
+  {
+   "name": "installed app with nothing connected",
+   "source": "01058c7a:src/server/server.cpp formatVersionReply 4146-4174, Server::versionCall 2236-2248",
+   "server_version": "1.0.56",
+   "build": "b1",
+   "commit": "",
+   "active_links": [],
+   "swapped_links": [],
+   "installed_app": "1.0.57",
+   "answer": "server: 1.0.56 (build b1)\nclient: none connected; installed Nexus.app 1.0.57"
+  }
+ ]
+}
