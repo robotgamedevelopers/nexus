@@ -233,7 +233,9 @@ public:
         options.expose_kind = [](std::string_view kind) {
             return kind == "roster" || kind == sync::kKindSessionCursor ||
                    kind == sync::kKindSessionStatus || kind == sync::kKindSessionTranscript ||
-                   kind == sync::kKindSessionPromptQueue || kind == sync::kKindSessionName;
+                   kind == sync::kKindSessionPromptQueue || kind == sync::kKindSessionName ||
+                   kind == sync::kKindSessionAgents || kind == sync::kKindSessionMeter ||
+                   kind == sync::kKindSessionWaits;
         };
         require(server_.start_sync_channel(link_.server_side(), std::move(options)).ok(),
                 "start local WindowSync server");
@@ -309,6 +311,15 @@ public:
     window::WindowShell& shell() { return window_.shell(); }
     const window::WindowShell& shell() const { return window_.shell(); }
     engine::UnifiedWindowEngine& window() { return window_; }
+    sync::WindowSync* window_sync() { return window_.window_sync(); }
+    void verify_render_clean() {
+        const auto frame = window_.shell().render_active_frame(++frame_, window_.window_sync());
+        require(!frame.arena_overflow, "render_active_frame must not overflow arena");
+        require(!frame.locked, "render_active_frame must not be locked");
+        require(!frame.content_blanked, "render_active_frame must not blank content");
+        require(frame.node_count > 0u, "render_active_frame produced layout nodes");
+        require(frame.cmd_count > 0u, "render_active_frame produced draw commands");
+    }
 
 private:
     engine::UnifiedServerEngine& server_;
