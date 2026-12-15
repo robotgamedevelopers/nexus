@@ -35,6 +35,7 @@
 #include "pr/ui_text_edit.h"
 
 #include "frame_host.h"
+#include "frame_test_fonts.h"
 #include "ui_compositor.h"
 #include "model.h"
 #include "scanner_glow.h"
@@ -94,29 +95,9 @@ struct FakeServerChoice final : ServerChoice {
     void cancel() override { on = false; ++cancels; }
 };
 
-struct SharedFonts {
-    PrFontSystem* system = prFontSystemCreate(PrFontSystemBackend_Default);
-    PrFontSet* fonts = prFontSetCreate(nullptr);
-    PrTextShaper* shaper = prTextShaperCreate(PrTextShaperBackend_Default);
-    SharedFonts() {
-        prFontSetSetSystem(fonts, system);
-        prFontSetSetDefaultFamily(fonts, prFontFamilyGeneric(PrFontGeneric_SystemUi));
-    }
-    ~SharedFonts() {
-        prTextShaperDestroy(shaper);
-        prFontSetDestroy(fonts);
-        prFontSystemDestroy(system);
-    }
-};
-
-SharedFonts& sharedFonts() {
-    static SharedFonts shared;
-    return shared;
-}
-
 struct Window {
-    PrFontSet* fonts = sharedFonts().fonts;
-    PrTextShaper* shaper = sharedFonts().shaper;
+    PrFontSet* fonts = nexus_test::sharedFonts().fonts;
+    PrTextShaper* shaper = nexus_test::sharedFonts().shaper;
     PrLayoutTree* tree = nullptr;
     PrUi* ui = nullptr;
     PrKit* kit = nullptr;
