@@ -45,7 +45,8 @@ inline constexpr std::string_view kAsidePrefix = ".nexus-housekeeping-aside-";
 // The folder a driver keeps the whole of each tool answer too large for one turn in, in the AI's work dir
 // (drivers/claude/src/result-cap.ts kSpillPrefix, drivers/rpc/nexus_rpc/result_cap.py SPILL_PREFIX; docs/policy.md).
 inline constexpr std::string_view kSpillPrefix = ".nexus-spill-";
-// A directory that holds a file of this name is never touched, nor anything in it.
+// A directory that holds a file of this name is never touched, nor anything in it, nor any directory it is in: a
+// candidate with the mark anywhere inside it is kept whole.
 inline constexpr std::string_view kKeepMark = ".nexus-keep";
 
 // The server policy's housekeeping settings (policy/rules/server/housekeeping.star, config.json "housekeeping"), with
@@ -105,6 +106,7 @@ struct Facts {
     bool goCache = false;         // a Go build cache (its README and trim.txt)
     bool git = false;             // .git
     bool keepMark = false;        // kKeepMark
+    bool keepInside = false;      // deep: a kKeepMark anywhere below it, links not followed, or a part unreadable (kept whole)
     bool lockBeside = false;      // a package lock file beside it (for node_modules)
     bool collected = false;       // an ssh job's `collected` mark ...
     std::int64_t collectedAt = 0; // ... and its time

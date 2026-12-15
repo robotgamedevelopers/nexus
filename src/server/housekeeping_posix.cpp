@@ -170,18 +170,24 @@ std::vector<std::string> processPaths() {
     return out;
 }
 
+// The tree's newest time and size, and whether a keep mark is anywhere in it (`keep`; any owner, any type: a
+// mark is never missed for being someone else's). A directory of its own that cannot be read counts as holding one:
+// erase opens such a directory up and empties it, so a mark it could not see would go. Links are not followed and no
+// other file system is entered.
 void sumTreeAt(int rawFd, const struct stat& rootSt, dev_t expectedDev, uid_t uid,
-               std::int64_t* newest, std::int64_t* bytes) {
+               std::int64_t* newest, std::int64_t* bytes, bool* keep) {
     *bytes += static_cast<std::int64_t>(rootSt.st_blocks) * 512;
     DIR* d = ::fdopendir(rawFd);
     if (!d) {
         ::close(rawFd);
+        *keep = true;
         return;
     }
     const int dFd = ::dirfd(d);
     std::vector<std::string> subdirs;
     while (dirent* e = ::readdir(d)) {
         if (std::strcmp(e->d_name, ".") == 0 || std::strcmp(e->d_name, "..") == 0) continue;
+        if (kKeepMark == e->d_name) *keep = true;
         struct stat st{};
         if (::fstatat(dFd, e->d_name, &st, AT_SYMLINK_NOFOLLOW) != 0) continue;
         if (st.st_uid != uid) continue;
@@ -195,10 +201,13 @@ void sumTreeAt(int rawFd, const struct stat& rootSt, dev_t expectedDev, uid_t ui
     for (const std::string& sub : subdirs) {
         struct stat st{};
         ScopedFd child(::openat(dFd, sub.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
-        if (!child || ::fstat(child.fd, &st) != 0 || !S_ISDIR(st.st_mode) ||
-            st.st_uid != uid || st.st_dev != expectedDev)
+        if (!child) {
+            if (errno == EACCES) *keep = true;
             continue;
-        sumTreeAt(child.release(), st, expectedDev, uid, newest, bytes);
+        }
+        if (::fstat(child.fd, &st) != 0 || !S_ISDIR(st.st_mode) || st.st_uid != uid || st.st_dev != expectedDev)
+            continue;
+        sumTreeAt(child.release(), st, expectedDev, uid, newest, bytes, keep);
     }
     ::closedir(d);
 }
@@ -395,9 +404,11 @@ public:
             if (dupFd >= 0) {
                 std::int64_t newest = 0;
                 std::int64_t bytes = 0;
-                sumTreeAt(dupFd, st, st.st_dev, uid_, &newest, &bytes);
+                bool keep = false;
+                sumTreeAt(dupFd, st, st.st_dev, uid_, &newest, &bytes, &keep);
                 f.newest = newest;
                 f.bytes = bytes;
+                f.keepInside = keep;
                 // A lone empty directory has no file to date it: its own time.
                 if (f.newest == 0) f.newest = st.st_mtime;
             }
