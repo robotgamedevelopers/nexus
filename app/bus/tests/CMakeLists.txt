@@ -54,3 +54,8 @@ target_link_libraries(app_bus_notify_test PRIVATE nexus_app_bus)
 target_compile_options(app_bus_notify_test PRIVATE ${app_bus_warnings})
 add_test(NAME app_bus_notify_test COMMAND app_bus_notify_test)
 set_tests_properties(app_bus_notify_test PROPERTIES LABELS unit)
+
+# The v1-parity notices fixture's replay hook (NEXUS_V2_NOTICES_REPLAY); built with the broker's JSON reader only.
+add_executable(app_bus_notices_replay notices_replay.cpp ${PROJECT_SOURCE_DIR}/../broker/json.cpp)
+target_include_directories(app_bus_notices_replay PRIVATE ${PROJECT_SOURCE_DIR}/../..)
+target_link_libraries(app_bus_notices_replay PRIVATE nexus_app_bus)

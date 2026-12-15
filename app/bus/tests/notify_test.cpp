@@ -281,9 +281,59 @@ void test_relied_on_overrides_mute() {
           "a relied-on friend's broken session is told at once though session-broke is off");
 }
 
+void test_removed_and_blocked_lines() {
+    std::printf("-- removed_and_blocked_lines\n");
+    FriendNotes fn;
+    FriendStatus ada = friend_named("ada", "idle");
+    ada.children = {"c1"};
+    const FriendStatus bo = friend_named("bo", "idle");
+    const FriendStatus cy = friend_named("cy", "idle");
+    const auto none = [](const std::string&) { return KindsOff{0}; };
+    fn.observe(0, {ada, bo, cy}, {}, none);
+    ada.blocked = true;
+    fn.observe(1000, {ada, bo, cy}, {}, none);
+    check(joined(fn.ready("bo", 1000)) == "Your friends since your last turn:\n- Ada is waiting on a prompt; 1 child running.\n",
+          "blocked reads as v1: is waiting on a prompt");
+    fn.given("bo", 1000);
+    fn.observe(2000, {bo, cy}, {}, none);
+    check(joined(fn.ready("bo", 2000 + kCoalesceMs)) == "Your friends since your last turn:\n- ada was removed from this nexus.\n",
+          "ai-removed reads as v1");
+    fn.given("bo", 2000 + kCoalesceMs);
+    fn.returned(3000, "bo", "cy");
+    fn.observe(3000, {bo}, {}, none);
+    check(joined(fn.ready("bo", 3000 + kCoalesceMs)) ==
+              "Your friends since your last turn:\n- cy was removed from this nexus. 1 of your messages to it was "
+              "returned: a restart cut the turn they were given in, so cy may never have read them "
+              "(nexus_bus_status delivery <id> says RETURNED for each).\n",
+          "a removal with mail returned is one ai-removed line, as v1");
+}
+
+void test_returned_gated_by_ai_removed() {
+    std::printf("-- returned_gated_by_ai_removed\n");
+    MemoryStoreBackend store;
+    ManualClock clock;
+    BuiltinSecretScanner scanner;
+    NullWakeSink sink;
+    BusEngine bus(store, clock, scanner, sink);
+    check(bus.init_home("0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7a4").ok, "init_home");
+    for (const char* ai : {"emma", "rowan", "cy"}) check(bus.add_ai(ai).ok, "add ai");
+    std::uint64_t e1 = 0, r1 = 0;
+    check(bus.open_session("emma", e1).ok && bus.open_session("rowan", r1).ok, "open sessions");
+    (void)bus.notify("emma", "notify off ai-removed");
+    check(bus.send(SendRequest{e1, {}, "cy", "a", "to cy", {}, {}}).status.ok, "emma to cy");
+    check(bus.send(SendRequest{r1, {}, "cy", "b", "to cy", {}, {}}).status.ok, "rowan to cy");
+    check(bus.remove_ai("cy").ok, "remove cy");
+    clock.advance(kCoalesceMs);
+    check(bus.take_ready_friend_notes("emma").empty(), "emma turned ai-removed off: no returned note");
+    check(has(joined(bus.take_ready_friend_notes("rowan")), "cy was removed from this nexus. 1 of your messages"),
+          "rowan is told its message was returned");
+}
+
 } // namespace
 
 int main() {
+    test_removed_and_blocked_lines();
+    test_returned_gated_by_ai_removed();
     test_kind_names();
     test_notify_apply();
     test_carry_old_stopped();

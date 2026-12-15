@@ -402,7 +402,10 @@ Status BusEngine::remove_ai(std::string name) {
                 (m.stage == MessageStage::Queued || m.stage == MessageStage::Held || m.stage == MessageStage::WakeFailed)) {
                 m.stage = MessageStage::Returned;
                 m.hold_reason = "recipient AI '" + ai->name + "' removed";
-                friend_notes_.returned(now_ms, m.from_ai, ai->name);
+                // Told to its sender unless it turned ai-removed off (v1 Hub::returnCutMail).
+                const auto av = avail_.find(ascii_lower(m.from_ai));
+                const KindsOff off = (av != avail_.end() ? av->second.kinds_off : 0) | notify_off(st, m.from_ai);
+                if ((off & bit(NoteKind::AiRemoved)) == 0) friend_notes_.returned(now_ms, m.from_ai, ai->name);
             }
         }
         st.continuing_sessions.erase(ai->ai_uid);

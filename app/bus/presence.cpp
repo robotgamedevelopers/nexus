@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <array>
+#include <iterator>
 
 namespace nexus::app::bus {
 
@@ -105,10 +106,10 @@ std::string friend_unavailable_line(const FriendStatus& f, std::string_view duty
         return name + " offline (driver down); " + kids + (f.offline.empty() ? "" : " (" + f.offline + ")") + ".";
     }
     if (friend_signed_out(f)) return name + " offline (" + f.offline + "); " + kids + ".";
-    if (f.blocked) return name + " blocked waiting on a person prompt; " + kids + ".";
     if (f.off_duty) {
         return name + " is " + (duty_text.empty() ? std::string("off duty") : std::string(duty_text)) + "; " + kids + ".";
     }
+    if (f.blocked) return name + " is waiting on a prompt; " + kids + "."; // v1 friendUnavailableLine
     return {};
 }
 
@@ -286,7 +287,7 @@ std::vector<FriendEvent> FriendNotes::changes(const std::vector<FriendStatus>& b
     for (const auto& was : before) {
         const bool still_here = std::any_of(after.begin(), after.end(),
                                             [&](const FriendStatus& f) { return f.name == was.name; });
-        if (!still_here) say(NoteKind::AiRemoved, was.name, was.name + " left nexus.", false, true);
+        if (!still_here) say(NoteKind::AiRemoved, was.name, was.name + " was removed from this nexus.");
     }
     return out;
 }
@@ -328,6 +329,7 @@ void FriendNotes::observe(std::uint64_t now_ms, const std::vector<FriendStatus>&
     }
 
     for (const auto& event : events) {
+        if (event.kind == NoteKind::AiRemoved) forget(event.about); // v1 observe: nothing is held for it any more
         for (const auto& f : after) {
             const std::string& to = f.name;
             if (to == event.about && event.kind != NoteKind::Delivery) continue;
@@ -425,24 +427,25 @@ void FriendNotes::forget(const std::string& recipient) {
     held_.erase(recipient);
 }
 
+// v1 FriendNotes::returned: one ai-removed line per removed AI for the sender, its removal and the count of its
+// messages returned (the removal's own line, when held, becomes this one).
 void FriendNotes::returned(std::uint64_t now_ms, const std::string& sender, const std::string& to) {
     Held& h = held_[sender];
     if (h.events.empty()) h.first = now_ms;
-    for (auto& existing : h.events) {
-        if (existing.kind == NoteKind::Delivery && existing.about == to && existing.returned > 0) {
-            ++existing.returned;
-            existing.line = std::to_string(existing.returned) + " messages to " + to + " were returned after removal.";
-            return;
-        }
+    auto it = std::find_if(h.events.begin(), h.events.end(),
+                           [&](const FriendEvent& e) { return e.kind == NoteKind::AiRemoved && e.about == to; });
+    if (it == h.events.end()) {
+        FriendEvent ev;
+        ev.kind = NoteKind::AiRemoved;
+        ev.about = to;
+        h.events.push_back(std::move(ev));
+        it = std::prev(h.events.end());
     }
-    FriendEvent ev;
-    ev.kind = NoteKind::Delivery;
-    ev.about = to;
-    ev.only = sender;
-    ev.returned = 1;
-    ev.immediate = true;
-    ev.line = "1 message to " + to + " was returned after removal.";
-    h.events.push_back(std::move(ev));
+    ++it->returned;
+    it->only = sender;
+    it->line = to + " was removed from this nexus. " + std::to_string(it->returned) + " of your messages to it " +
+               (it->returned == 1 ? "was" : "were") + " returned: a restart cut the turn they were given in, so " + to +
+               " may never have read them (nexus_bus_status delivery <id> says RETURNED for each).";
 }
 
 std::string build_return_summary(const BusState& state, std::uint64_t session_id,
