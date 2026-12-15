@@ -43,10 +43,11 @@ inline void drain_before_exec() { nexus::server::logstamp::flushBeforeExec(); }
 inline constexpr bool kGathersOnFile = false;
 } // namespace row51
 
-#elif defined(ROW51_V2_HEADER) && __has_include(ROW51_V2_HEADER)
+#elif defined(ROW51_V2_HEADER)
 
+// The port's header (a quoted name, e.g. -DROW51_V2_HEADER='"app/engine/log_lines.h"') defines namespace row51
+// with the names in the block below, and ROW51_V2_BINDING_DEFINED.
 #include ROW51_V2_HEADER
-// The port defines ROW51_V2_BIND(...) mappings in its header, or edits this block (tell Rowan: one writer per path).
 #ifndef ROW51_V2_BINDING_DEFINED
 #error "ROW51_V2_HEADER is present but does not define the row51 binding (see row51_binding.h)"
 #endif
