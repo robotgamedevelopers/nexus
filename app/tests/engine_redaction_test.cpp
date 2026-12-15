@@ -5,6 +5,7 @@
 //  (d) short (< 6 byte) secrets keep the 6-byte floor without crashing
 #include "app/engine/engine.h"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdio>
@@ -695,7 +696,7 @@ void test_driver_prompts_metadata_notices_and_cut_seal() {
     CHECK(eng.drivers().append_mid_turn_notice("s-meta", "notice with " + reg_secret).is_ok());
     CHECK(eng.drivers().submit_user_command("s-meta", "/model custom-" + live_secret).is_ok());
 
-    // 3. Cut-seal holdback flush: stream text + split secret across seal_growing_text (cut=true), then Done
+    // 3. Keep split secret redaction active across a mid-turn notice.
     {
         drv::proto::Text t1;
         t1.turn = 1;
@@ -703,7 +704,7 @@ void test_driver_prompts_metadata_notices_and_cut_seal() {
         mock_host.enqueue_stdout_all(drv::proto::encode_driver_message(t1));
         CHECK(eng.drivers().poll_session("s-meta", 0, 1000ULL).is_ok());
     }
-    CHECK(eng.drivers().seal_growing_text("s-meta").is_ok());
+    CHECK(eng.drivers().append_mid_turn_notice("s-meta", "cut within reply").is_ok());
     {
         drv::proto::Text t2;
         t2.turn = 1;
@@ -726,6 +727,16 @@ void test_driver_prompts_metadata_notices_and_cut_seal() {
         CHECK(snap->last_return_notice.find(live_secret) == std::string::npos);
         for (const auto& q : snap->queue) {
             CHECK(q.text.find(live_secret) == std::string::npos);
+        }
+        const auto cut = std::find_if(snap->transcript.begin(), snap->transcript.end(),
+                                      [](const auto& item) { return item.text == "cut within reply"; });
+        CHECK(cut != snap->transcript.begin() && cut != snap->transcript.end());
+        if (cut != snap->transcript.begin() && cut != snap->transcript.end()) {
+            CHECK((cut - 1)->text.find("before_cut ") != std::string::npos);
+            CHECK(cut + 1 != snap->transcript.end());
+            if (cut + 1 != snap->transcript.end()) {
+                CHECK((cut + 1)->text == " after_cut_tail_ok");
+            }
         }
         for (const auto& ti : snap->transcript) {
             CHECK(ti.text.find(reg_secret) == std::string::npos);

@@ -130,6 +130,8 @@ public:
     virtual ~TurnStreamRedactor() = default;
     virtual std::string feed(std::string_view chunk) = 0;
     virtual std::string finish() = 0;
+    virtual bool mark_cut() = 0;
+    virtual std::vector<std::size_t> take_cuts() = 0;
 };
 
 using TurnRedactorFactory = std::function<std::unique_ptr<TurnStreamRedactor>()>;
@@ -273,6 +275,12 @@ private:
         std::unique_ptr<ProcessHandle> proc;
         std::unique_ptr<HarnessAdapter> adapter;
         std::unique_ptr<TurnStreamRedactor> turn_redactor;
+        struct NoticeCut {
+            std::size_t notice_index;
+            bool has_reply;
+            std::string tail;
+        };
+        std::deque<NoticeCut> notice_cuts;
         std::string startup_context;
         std::uint64_t next_req_id = 1;
         std::uint64_t next_steer_id = 1;
@@ -311,6 +319,7 @@ private:
     std::unique_ptr<TurnStreamRedactor> make_turn_redactor() const;
     std::string scrub_text(std::string_view in) const;
     void flush_turn_redactor(Runtime& rt);
+    void append_redacted_text(Runtime& rt, std::string_view text);
     void seal_growing_internal(Runtime& rt, bool cut = false);
     void reset_dead_driver(Runtime& rt);
     // Everything the wall decision for a start depends on, admin from the authority included, as one string.

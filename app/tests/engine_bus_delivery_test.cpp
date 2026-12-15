@@ -326,8 +326,12 @@ void test_window_prompt_turn(bool recover_uncertain) {
             return e.kind == sync::SyncedTranscriptKind::Ai && e.text == "window answer";
         });
         CHECK(resumed != entries.end() && resumed->turn_id == reply.turn && resumed->sealed && resumed->continues);
-        for (const char* text : {"window question", "part one", "mid-turn notice", "window answer"}) {
-            CHECK(std::count_if(entries.begin(), entries.end(), [text](const auto& e) { return e.text == text; }) == 1);
+        CHECK(entries.size() == 4);
+        if (entries.size() == 4) {
+            CHECK(entries[0].text == "window question");
+            CHECK(entries[1].kind == sync::SyncedTranscriptKind::Ai && entries[1].text == "part one");
+            CHECK(entries[2].kind == sync::SyncedTranscriptKind::CommandNotice && entries[2].text == "mid-turn notice");
+            CHECK(entries[3].text == "window answer");
         }
         CHECK(replica->list(sync::kKindPromptOutbox).empty());
         CHECK(server.store().list(sync::kKindPromptOutbox, "p/").empty());

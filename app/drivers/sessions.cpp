@@ -200,6 +200,7 @@ public:
             buf_.append(chunk.data(), chunk.size());
             std::size_t drop = 0;
             const bool still = pem_.consume(buf_, drop);
+            cuts_.consume(drop, {});
             if (drop > 0) buf_.erase(0, drop);
             if (still) return {};
             return drain(false);
@@ -212,11 +213,15 @@ public:
         if (pem_.active) {
             std::size_t drop = 0;
             const bool all_pem = pem_.finish(buf_, drop);
+            cuts_.consume(drop, {});
             if (drop > 0) buf_.erase(0, drop);
             if (all_pem) return {};
         }
         return drain(true);
     }
+
+    bool mark_cut() override { return cuts_.mark(buf_.size()); }
+    std::vector<std::size_t> take_cuts() override { return cuts_.take(); }
 
 private:
     static bool is_ws(char c) noexcept {
@@ -263,17 +268,23 @@ private:
             bool pem_closed = false;
             const bool opens_pem = (pb != std::string_view::npos &&
                 pem_scan::scan_pem_span(slice, pb, pem_closed) == slice.size() - pb && !pem_closed);
-            std::string out = structural_scan::scrub_structural(slice, opts);
+            auto mapped = cuts_.prefix(emit_len);
+            std::string out = structural_scan::scrub_structural(slice, opts, mapped.empty() ? nullptr : &mapped);
+            cuts_.consume(emit_len, mapped);
             if (opens_pem) pem_.enter();
             buf_.erase(0, emit_len);
             return out;
         }
         std::string all = std::move(buf_);
         buf_.clear();
-        return structural_scan::scrub_structural(all, opts);
+        auto mapped = cuts_.prefix(all.size());
+        std::string out = structural_scan::scrub_structural(all, opts, mapped.empty() ? nullptr : &mapped);
+        cuts_.consume(all.size(), mapped);
+        return out;
     }
 
     std::string buf_;
+    StreamRedactionCuts cuts_;
     pem_scan::PemStreamState pem_;
 };
 std::string bytes_to_hex(ByteSpan raw) {
@@ -342,8 +353,36 @@ std::string DriverSessionManager::scrub_text(std::string_view in) const {
 void DriverSessionManager::flush_turn_redactor(Runtime& rt) {
     if (!rt.turn_redactor) return;
     std::string tail = rt.turn_redactor->finish();
-    if (!tail.empty()) rt.snap.growing_text += tail;
+    append_redacted_text(rt, tail);
     rt.turn_redactor.reset();
+}
+
+void DriverSessionManager::append_redacted_text(Runtime& rt, std::string_view text) {
+    auto& transcript = rt.snap.transcript;
+    auto& cuts = rt.notice_cuts;
+    std::size_t offset = 0;
+    for (const auto boundary : rt.turn_redactor->take_cuts()) {
+        auto& cut = cuts.front();
+        cut.tail.append(text.substr(offset, boundary - offset));
+        // The notice is already durable. Complete the reply on its earlier side.
+        if (cut.has_reply) {
+            transcript[cut.notice_index - 1].text += cut.tail;
+        } else if (cut.tail.find_first_not_of(" \t\r\n") != std::string::npos) {
+            auto notice = transcript.begin() + cut.notice_index;
+            const auto turn = notice->turn;
+            transcript.insert(notice, SessionSnapshot::TranscriptItem{
+                SessionSnapshot::TranscriptItem::Kind::AiText, turn, std::move(cut.tail)});
+            for (auto& pending : cuts) ++pending.notice_index;
+            rt.snap.growing_continuing = true;
+        }
+        cuts.pop_front();
+        offset = boundary;
+    }
+    if (cuts.empty()) {
+        rt.snap.growing_text.append(text.substr(offset));
+    } else {
+        cuts.front().tail.append(text.substr(offset));
+    }
 }
 
 DriverSessionManager::DriverSessionManager(store::Store& store, ProcessHost& host, std::string server_guid,
@@ -1453,7 +1492,7 @@ Status DriverSessionManager::apply_driver_message(Runtime& rt, const proto::Driv
         }
         if (!rt.turn_redactor) rt.turn_redactor = make_turn_redactor();
         const std::string scrubbed = rt.turn_redactor->feed(tx->delta);
-        if (!scrubbed.empty()) rt.snap.growing_text += scrubbed;
+        append_redacted_text(rt, scrubbed);
         return Status::ok();
     }
     if (std::get_if<proto::TextEnd>(&msg) != nullptr) {
@@ -1965,8 +2004,14 @@ Status DriverSessionManager::append_mid_turn_notice(const std::string& session_i
     if (it == sessions_.end()) return Status::not_found("unknown session: " + session_id);
     Runtime& rt = it->second;
     if (!faults_.allow_unsealed_notice_order) {
-        // R243 invariant: always seal any non-empty streaming `growing` block BEFORE appending notice!
-        seal_growing_internal(rt, rt.snap.open_turn != 0);
+        // Seal visible text now. The redactor keeps its unfinished suffix
+        // across the notice and reports where the cut lands once it is safe.
+        const auto previous_size = rt.snap.transcript.size();
+        const bool open = rt.snap.open_turn != 0;
+        seal_growing_internal(rt, open);
+        if (open && rt.turn_redactor && rt.turn_redactor->mark_cut()) {
+            rt.notice_cuts.push_back({rt.snap.transcript.size(), rt.snap.transcript.size() != previous_size, {}});
+        }
     }
     rt.snap.transcript.push_back(SessionSnapshot::TranscriptItem{
         SessionSnapshot::TranscriptItem::Kind::Notice, rt.snap.open_turn, scrub_text(notice_text)});

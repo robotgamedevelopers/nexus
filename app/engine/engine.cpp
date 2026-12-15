@@ -977,6 +977,8 @@ public:
     explicit VaultTurnStreamRedactor(const vault::Redactor& redactor) : stream_(redactor) {}
     std::string feed(std::string_view chunk) override { return stream_.feed(chunk); }
     std::string finish() override { return stream_.finish(); }
+    bool mark_cut() override { return stream_.mark_cut(); }
+    std::vector<std::size_t> take_cuts() override { return stream_.take_cuts(); }
 
 private:
     vault::StreamRedactor stream_;

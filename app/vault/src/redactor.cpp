@@ -43,14 +43,18 @@ std::string url_encode(std::string_view s, bool upper) {
     return out;
 }
 
-void replace_exact_all_into(std::string_view text, std::string_view needle, std::string_view repl, std::string& out) {
+void replace_exact_all_into(std::string_view text, std::string_view needle, std::string_view repl, std::string& out,
+                            std::vector<std::size_t>* cuts) {
+    RedactionCutMap map(cuts);
     out.clear();
     std::size_t pos = 0;
     for (std::size_t hit; (hit = text.find(needle, pos)) != std::string_view::npos; pos = hit + needle.size()) {
         out.append(text.data() + pos, hit - pos);
+        map.replace(hit, needle.size(), out.size(), repl.size());
         out.append(repl.data(), repl.size());
     }
     out.append(text.data() + pos, text.size() - pos);
+    map.copy_through(text.size());
 }
 
 } // namespace
@@ -110,12 +114,12 @@ RedactScratch::~RedactScratch() { wipe_str(work); wipe_str(tmp); wipe_str(repl);
 void Redactor::clear() { std::lock_guard<std::mutex> lk(mu_); table_ = std::make_shared<NeedleTable>(); }
 
 void Redactor::scrub_into_with(const NeedleTable& tbl, std::string_view input, RedactScratch& scratch,
-                               std::string& out) const {
+                               std::string& out, std::vector<std::size_t>* cuts) const {
     std::string_view cur = input;
     // Pass 1: registered exact secrets and their encoded representations, longest first (lazy copy on hit).
     for (const auto& rule : tbl.rules) {
         if (!rule.needle.empty() && cur.find(rule.needle) != std::string_view::npos) {
-            replace_exact_all_into(cur, rule.needle, rule.replacement, scratch.tmp);
+            replace_exact_all_into(cur, rule.needle, rule.replacement, scratch.tmp, cuts);
             scratch.work.swap(scratch.tmp);
             cur = scratch.work;
         }
@@ -126,6 +130,7 @@ void Redactor::scrub_into_with(const NeedleTable& tbl, std::string_view input, R
     }
 
     // Pass 2: linear-time structural key & token scanner (no backtracking regex, zero-copy when clean).
+    RedactionCutMap map(cuts);
     std::size_t i = 0, copied = 0;
     bool any_hit = false;
     while (i < cur.size()) {
@@ -136,6 +141,7 @@ void Redactor::scrub_into_with(const NeedleTable& tbl, std::string_view input, R
                 any_hit = true;
             }
             out.append(cur.data() + copied, i - copied);
+            map.replace(i, hit_len, out.size(), scratch.repl.size());
             out.append(scratch.repl);
             i += hit_len;
             copied = i;
@@ -143,6 +149,7 @@ void Redactor::scrub_into_with(const NeedleTable& tbl, std::string_view input, R
         }
         ++i;
     }
+    map.copy_through(cur.size());
     if (!any_hit) out.assign(cur.data(), cur.size());
     else out.append(cur.data() + copied, cur.size() - copied);
 }
@@ -215,6 +222,7 @@ std::string StreamRedactor::feed(std::string_view chunk) {
         chunk = {};
         std::size_t drop = 0;
         const bool still_in_pem = pem_.consume(buffer_, drop);
+        cuts_.consume(drop, {});
         wipe_prefix(buffer_, drop);
         if (still_in_pem) return {};
     }
@@ -247,14 +255,16 @@ std::string StreamRedactor::feed(std::string_view chunk) {
         pem_scan::scan_pem_span(slice, pb, pem_closed) == slice.size() - pb && !pem_closed);
     RedactScratch scratch;
     std::string out;
-    redactor_.scrub_into_with(*tbl, slice, scratch, out);
+    auto mapped = cuts_.prefix(emit_len);
+    redactor_.scrub_into_with(*tbl, slice, scratch, out, mapped.empty() ? nullptr : &mapped);
     if (opens_pem) {
         pem_.enter();
     } else if (forced && out == slice) {
         std::size_t ts = slice.size();
         while (ts > 0 && is_token_char(static_cast<unsigned char>(slice[ts - 1]))) --ts;
         if (slice.size() - ts >= 16384) {
-            redactor_.scrub_into_with(*tbl, slice.substr(0, ts), scratch, out);
+            mapped = cuts_.prefix(ts);
+            redactor_.scrub_into_with(*tbl, slice.substr(0, ts), scratch, out, mapped.empty() ? nullptr : &mapped);
             out.append("[REDACTED:TOKEN]");
             swallowing_secret_token_ = true;
         }
@@ -262,6 +272,7 @@ std::string StreamRedactor::feed(std::string_view chunk) {
         while (emit_len < buffer_.size() && is_token_char(static_cast<unsigned char>(buffer_[emit_len]))) ++emit_len;
         swallowing_secret_token_ = (emit_len == buffer_.size());
     }
+    cuts_.consume(emit_len, mapped, out.size());
     wipe_prefix(buffer_, emit_len);
     return out;
 }
@@ -271,11 +282,16 @@ std::string StreamRedactor::finish() {
     if (pem_.active) {
         std::size_t drop = 0;
         const bool all_pem = pem_.finish(buffer_, drop);
+        cuts_.consume(drop, {});
         wipe_prefix(buffer_, drop);
         if (all_pem) return {};
     }
     if (buffer_.empty()) return {};
-    std::string out = redactor_.scrub(buffer_);
+    auto mapped = cuts_.prefix(buffer_.size());
+    RedactScratch scratch;
+    std::string out;
+    redactor_.scrub_into_with(*redactor_.snapshot(), buffer_, scratch, out, mapped.empty() ? nullptr : &mapped);
+    cuts_.consume(buffer_.size(), mapped, out.size());
     wipe_str(buffer_);
     return out;
 }

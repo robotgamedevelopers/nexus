@@ -1,6 +1,7 @@
 #pragma once
 
 #include "common/pem_scan.h"
+#include "common/redaction_cuts.h"
 
 #include <algorithm>
 #include <cstddef>
@@ -213,13 +214,16 @@ inline std::size_t match_structural(std::string_view s, std::size_t pos, std::st
     return 0;
 }
 
-inline std::string scrub_structural(std::string_view input, const StructuralOptions& opts = {}) {
+inline std::string scrub_structural(std::string_view input, const StructuralOptions& opts = {},
+                                    std::vector<std::size_t>* cuts = nullptr) {
+    RedactionCutMap map(cuts);
     std::string out;
     out.reserve(input.size());
     std::string repl;
     for (std::size_t i = 0; i < input.size();) {
         if (might_start_structural(input[i])) {
             if (const std::size_t n = match_structural(input, i, repl, opts); n > 0) {
+                map.replace(i, n, out.size(), repl.size());
                 out.append(repl);
                 i += n;
                 continue;
@@ -228,6 +232,7 @@ inline std::string scrub_structural(std::string_view input, const StructuralOpti
         out.push_back(input[i]);
         ++i;
     }
+    map.copy_through(input.size());
     return out;
 }
 
