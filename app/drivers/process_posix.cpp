@@ -2,7 +2,9 @@
 #include "process.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cstring>
+#include <limits>
 #include <mutex>
 
 #if !defined(_WIN32)
@@ -46,10 +48,10 @@ public:
     ~PosixHandle() override {
         if (in_fd_ >= 0) ::close(in_fd_);
         if (out_fd_ >= 0) ::close(out_fd_);
-        if (pid_ > 0 && !reaped_) {
+        if (pid_ > 1 && !reaped_) {
             ::kill(-pid_, SIGKILL);
             int st = 0;
-            (void)::waitpid(pid_, &st, 0);
+            while (::waitpid(pid_, &st, 0) < 0 && errno == EINTR) {}
             reaped_ = true;
         }
     }
@@ -60,6 +62,7 @@ public:
         if (line.size() > proto::kMaxWriteLineBytes) return Status::refused("line exceeds kMaxWriteLineBytes");
         std::string framed(line);
         framed.push_back('\n');
+        const auto write_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
         std::size_t off = 0;
         while (off < framed.size()) {
             const ssize_t n = ::write(in_fd_, framed.data() + off, framed.size() - off);
@@ -72,8 +75,14 @@ public:
                     return Status::failed("write to driver stdin failed: EPIPE (driver exited)");
                 }
                 if (err == EAGAIN || err == EWOULDBLOCK) {
+                    const auto now = std::chrono::steady_clock::now();
+                    if (now >= write_deadline) {
+                        return Status::failed("write to driver stdin timed out (driver stalled)");
+                    }
+                    const auto rem_ms =
+                        std::chrono::duration_cast<std::chrono::milliseconds>(write_deadline - now).count();
                     struct pollfd pfd{in_fd_, POLLOUT, 0};
-                    (void)::poll(&pfd, 1, 100);
+                    (void)::poll(&pfd, 1, static_cast<int>(std::min<long long>(rem_ms, 100)));
                     if (pfd.revents & (POLLERR | POLLHUP)) {
                         ::close(in_fd_);
                         in_fd_ = -1;
@@ -110,10 +119,13 @@ public:
             return Status::failed("poll driver stdout failed: errno " + std::to_string(errno));
         }
         if (pr == 0) return Status::ok();
+        constexpr std::size_t kMaxReadLinesCallBytes = 4u * 1024u * 1024u;
+        std::size_t total_read = 0;
         char buf[16384];
-        for (;;) {
+        while (total_read < kMaxReadLinesCallBytes) {
             const ssize_t n = ::read(out_fd_, buf, sizeof(buf));
             if (n > 0) {
+                total_read += static_cast<std::size_t>(n);
                 std::vector<std::string> chunk_lines;
                 Status fs = reader_.feed(std::string_view(buf, static_cast<std::size_t>(n)), chunk_lines);
                 lines_out.insert(lines_out.end(), std::make_move_iterator(chunk_lines.begin()),
@@ -152,7 +164,7 @@ public:
     }
 
     Status terminate(bool force) override {
-        if (pid_ > 0 && !reaped_) {
+        if (pid_ > 1 && !reaped_) {
             const int sig = force ? SIGKILL : SIGTERM;
             (void)::kill(-pid_, sig);
         }
@@ -282,7 +294,8 @@ public:
 
     Status adopt(const HandoverProcessState& state, std::unique_ptr<ProcessHandle>& out) override {
         out.reset();
-        if (state.pid <= 0 || state.stdout_fd < 0) {
+        if (state.pid <= 1 || state.pid > static_cast<std::int64_t>(std::numeric_limits<pid_t>::max()) ||
+            state.stdout_fd < 0) {
             return Status::refused("invalid HandoverProcessState for POSIX driver adoption");
         }
         if (::kill(static_cast<pid_t>(state.pid), 0) != 0 && errno == ESRCH) {
