@@ -5,8 +5,8 @@
 // while keeping kKindSessionTranscript ("session_transcript") 100% v1-reader compatible.
 #pragma once
 
-#include "session_cursor.h"
 #include "sync.h"
+#include "session_cursor.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -17,6 +17,12 @@
 #include <vector>
 
 namespace nexus::app::sync {
+
+// Forward declaration for the include order `session_cursor.h -> sync.h -> prompt_outbox.h`,
+// where `session_cursor.h` has not yet reached `struct SyncedTranscriptEntry` when `sync.h`
+// pulls in `prompt_outbox.h`. `SessionProjectionInput::transcript_entries` relies on C++17
+// incomplete-type support in `std::vector` until `session_cursor.h` finishes defining it.
+struct SyncedTranscriptEntry;
 
 inline constexpr const char* kKindPromptOutbox = "__sync_prompt_outbox";
 inline constexpr const char* kKindSessionStatus = "session_status";
