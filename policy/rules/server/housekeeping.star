@@ -37,11 +37,15 @@ DEFAULTS = {
     "temp_prefixes": ["nx-work-", "nexus-bus-", "nexus-discovery-", "nexus-module."],
 }
 
+def _home_base(home):
+    return home.rstrip("/") if len(home) > 1 else home
+
 def _expand(path, home):
+    base = _home_base(home)
     if path == "~":
-        return home
+        return base
     if path.startswith("~/"):
-        return home + path[1:]
+        return ("" if base == "/" else base) + path[1:]
     return path
 
 def _unique(paths):
@@ -55,18 +59,30 @@ def _unique(paths):
 
 def housekeeping(context, config):
     """context: home, ai_dirs, temp. config: housekeeping.*, process_wall.work_roots."""
-    home = context["home"]
-    settings = config.get("housekeeping", {})
+    home = _home_base(context["home"])
+    raw_settings = config.get("housekeeping")
+    settings = raw_settings if type(raw_settings) == "dict" else {}
     out = {}
     for key, value in DEFAULTS.items():
-        out[key] = settings.get(key, value)
+        val = settings.get(key)
+        out[key] = value if val == None else val
     remove = dict(DEFAULTS["remove"])
-    remove.update(settings.get("remove", {}))
+    raw_remove = settings.get("remove")
+    if type(raw_remove) == "dict":
+        remove.update(raw_remove)
     out["remove"] = remove
-    work = [_expand(root, home) for root in config.get("process_wall", {}).get("work_roots", ["~/NexusWorkspaces"])]
-    extra = [_expand(root, home) for root in settings.get("roots", [])]
-    out["roots"] = _unique(work + context.get("ai_dirs", []) + extra)
-    out["temps"] = _unique(context.get("temp", []))
-    out["jobs"] = home + "/.nexus-jobs"
-    out["keep"] = _unique([_expand(path, home) for path in settings.get("keep", [])])
+    raw_wall = config.get("process_wall")
+    wall_cfg = raw_wall if type(raw_wall) == "dict" else {}
+    raw_work = wall_cfg.get("work_roots")
+    work_roots = raw_work if type(raw_work) == "list" else ["~/NexusWorkspaces"]
+    work = [_expand(root, home) for root in work_roots]
+    raw_extra = settings.get("roots")
+    extra = [_expand(path, home) for path in (raw_extra if type(raw_extra) == "list" else [])]
+    ai_dirs = context.get("ai_dirs")
+    temps = context.get("temp")
+    raw_keep = settings.get("keep")
+    out["roots"] = _unique(work + (ai_dirs if type(ai_dirs) == "list" else []) + extra)
+    out["temps"] = _unique(temps if type(temps) == "list" else [])
+    out["jobs"] = ("" if home == "/" else home) + "/.nexus-jobs"
+    out["keep"] = _unique([_expand(path, home) for path in (raw_keep if type(raw_keep) == "list" else [])])
     return out

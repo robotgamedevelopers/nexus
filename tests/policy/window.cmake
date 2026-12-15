@@ -117,3 +117,36 @@ foreach(mode preferred first)
         message(FATAL_ERROR "expected ${mode} default, got ${chosen}")
     endif()
 endforeach()
+
+# Null-valued sections and trailing-slash home must not crash or double-slash housekeeping/process_wall.
+file(COPY "${RULES}/server" DESTINATION "${ROOT}/rules")
+file(COPY_FILE "${RULES}/server.star" "${ROOT}/rules/server.star")
+string(JSON null_cfg SET "${config}" housekeeping null)
+string(JSON null_cfg SET "${null_cfg}" process_wall null)
+file(WRITE "${ROOT}/rules/config.json" "${null_cfg}")
+file(WRITE "${ROOT}/hk.json" [[{"home":"/Users/glenn/","ai_dirs":[],"temp":[]}]])
+execute_process(COMMAND "${TOOL}" preview server "${ROOT}/rules" housekeeping INPUT_FILE "${ROOT}/hk.json"
+    OUTPUT_VARIABLE hk_out OUTPUT_STRIP_TRAILING_WHITESPACE COMMAND_ERROR_IS_FATAL ANY)
+string(JSON hk_jobs GET "${hk_out}" jobs)
+string(JSON hk_root GET "${hk_out}" roots 0)
+if(NOT hk_jobs STREQUAL "/Users/glenn/.nexus-jobs" OR NOT hk_root STREQUAL "/Users/glenn/NexusWorkspaces")
+    message(FATAL_ERROR "housekeeping trailing-slash/null check failed: ${hk_out}")
+endif()
+file(WRITE "${ROOT}/wall.json" [[{"home":"/Users/glenn/","ai_dirs":[],"temp":[],"install":[],"harness_state":[]}]])
+execute_process(COMMAND "${TOOL}" preview server "${ROOT}/rules" process_wall INPUT_FILE "${ROOT}/wall.json"
+    OUTPUT_VARIABLE wall_out OUTPUT_STRIP_TRAILING_WHITESPACE COMMAND_ERROR_IS_FATAL ANY)
+string(JSON wall_write GET "${wall_out}" write 0)
+if(NOT wall_write STREQUAL "/Users/glenn/NexusWorkspaces")
+    message(FATAL_ERROR "process_wall trailing-slash/null check failed: ${wall_out}")
+endif()
+
+# client/accounts.star: missing highlighted with non-empty accounts must resolve to the default option instead of emitting empty "sign_in:"/"select:".
+file(COPY "${RULES}/client" DESTINATION "${ROOT}/rules")
+file(COPY_FILE "${RULES}/client.star" "${ROOT}/rules/client.star")
+file(WRITE "${ROOT}/rules/config.json" "${config}")
+file(WRITE "${ROOT}/acct.json" [[{"tab":"ai","type":"ai","prompt_open":true,"has_status":false,"active_tab":0,"account_picker_open":true,"needs_sign_in":false,"tab_count":1,"group":"","ui":{"accounts":[{"name":"work","label":"w"}]}}]])
+execute_process(COMMAND "${TOOL}" preview client "${ROOT}/rules" app.window INPUT_FILE "${ROOT}/acct.json"
+    OUTPUT_VARIABLE acct_out OUTPUT_STRIP_TRAILING_WHITESPACE COMMAND_ERROR_IS_FATAL ANY)
+if(acct_out MATCHES "\"select:\"" OR acct_out MATCHES "\"sign_in:\"" OR NOT acct_out MATCHES "\"sign_in:work\"")
+    message(FATAL_ERROR "client/accounts.star confirm fell back to empty action: ${acct_out}")
+endif()

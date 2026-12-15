@@ -1,7 +1,8 @@
 """The personal sign-in surface, its account actions and its keyboard interaction."""
 
 def describe(window, state, config):
-    ui = state.get("ui", {})
+    raw_ui = state.get("ui")
+    ui = raw_ui if type(raw_ui) == "dict" else {}
     if state["tab"] != "ai":
         return window
 
@@ -18,10 +19,11 @@ def describe(window, state, config):
     window["message_card"] = appearance
 
     prompt_command = window["prompt_command"]
-    options = ui.get("accounts", [])
+    raw_options = ui.get("accounts")
+    options = raw_options if type(raw_options) == "list" else []
     names = [a["name"] for a in options]
-    current = ui.get("current", "")
-    highlighted = ui.get("highlighted", current)
+    current = ui.get("current") or ""
+    highlighted = ui.get("highlighted") or current
     signed_out = state.get("needs_sign_in", False)
     opened = state.get("account_picker_open", False)
     dismissed = ui.get("dismissed", False)
@@ -47,8 +49,11 @@ def describe(window, state, config):
     bindings = {}
     if names:
         index = names.index(highlighted) if highlighted in names else 0
+        chosen = highlighted if highlighted else names[index]
+        confirm_prefix = "sign_in:" if chosen == current and signed_out else submit
         steps = {"next": 1, "previous": -1, "open": 0}
-        opening = config.get("account_picker_shortcuts", {})
+        raw_opening = config.get("account_picker_shortcuts")
+        opening = raw_opening if type(raw_opening) == "dict" else {}
         def bind(chord, command):
             if command in steps:
                 target = names[(index + (steps[command] if visible else 0)) % len(names)]
@@ -56,11 +61,13 @@ def describe(window, state, config):
             elif command == "cancel":
                 bindings[chord] = ["account_action", "dismiss"]
             elif command == "confirm":
-                bindings[chord] = ["account_action", enter + highlighted]
+                bindings[chord] = ["account_action", confirm_prefix + chosen]
         for chord, command in opening.items():
             bind(chord, command)
         if visible:
-            for chord, command in config.get("account_picker_keys", {"ArrowUp": "previous", "ArrowDown": "next", "Enter": "confirm", "Escape": "cancel"}).items():
+            raw_keys = config.get("account_picker_keys")
+            picker_keys = raw_keys if type(raw_keys) == "dict" else {"ArrowUp": "previous", "ArrowDown": "next", "Enter": "confirm", "Escape": "cancel"}
+            for chord, command in picker_keys.items():
                 bind(chord, command)
         elif signed_out and not prompt_command:
             bindings["Enter"] = ["account_action", "reveal"]
