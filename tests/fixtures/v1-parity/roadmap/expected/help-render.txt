@@ -1,0 +1,11 @@
+usage: nova-roadmap render [--file docs/roadmap.sexp] [--out ROADMAP.md] [--evidence DIR] [--dry-run]
+
+Renders each area's table and writes it between the area's markers in the page. Every
+byte outside the markers is kept. The page must hold exactly one marker pair per area of
+:page :roadmaps, in that order; when the page does not exist, a starter page is written.
+
+flags:
+  --file <path>      the data (default docs/roadmap.sexp)
+  --out <path>       the page (default ROADMAP.md)
+  --evidence <dir>   the evidence overlay (default roadmap-evidence/ beside --file, when it exists)
+  --dry-run          render, and write nothing
