@@ -1,3 +1,4 @@
-setup: store holds CreditsBook::until(A) > now (unexpired); session snapshot account=A, credits not out, no fallback credits, open_turn==0, child_count==0
-expected on each of: cold recover_from_store; /clear cold open; swap reattach/adopt -> limit_reported(book_reset) + exhausted(); cursor None + Out bubble; agents preserved on swap handover, zeroed on cold restart
-negative: already out; fallback true; open_turn!=0 or child_count!=0; until==0 (expired/missing) -> no mutation
+setup: store holds CreditsBook::until(A) > now (unexpired); session snapshot account=A, credits not out, open_turn==0, child_count==0, harness not busy, phase None/Idle
+expected on each of: cold recover_from_store; /clear cold open; swap adopt -> limit_reported(book_reset) + exhausted(); cursor None + Out bubble
+negative: already out; open_turn!=0 or child_count!=0 or harness busy; until==0 (expired/missing) -> no mutation
+note: fallback credits gate only the zero-quota display, never the book restore path; child-agent preservation on swap belongs to the child-models half of #1126, not this case
