@@ -117,6 +117,7 @@ std::string encode_key(const std::vector<std::uint8_t>& key) {
 }
 
 Status decode_key(const std::string& text, std::vector<std::uint8_t>& out) {
+    if (!out.empty()) secure_zero(out.data(), out.size());
     out.clear(); if (text.empty() || text.size() > 64) return Status{Code::protocol, 0, "decode_key: bad length"};
     std::string raw = text;
     ScrubBuf<std::string> scrub_raw{raw};
@@ -154,6 +155,11 @@ std::string format_connect_line(std::uint16_t port, const std::vector<std::uint8
 // Parsed in place, over views of the output: no stream or line copy holds the key text (#1082 M-03).
 Status parse_connect(const std::string& output, ConnectInfo& out) {
     out = ConnectInfo{};
+    auto fail = [&](Status st) {
+        if (!out.key.empty()) secure_zero(out.key.data(), out.key.size());
+        out = ConnectInfo{};
+        return st;
+    };
     bool found = false;
     constexpr std::string_view kPrefix = "NEXUS CONNECT ";
     auto trim = [](std::string_view v) {
@@ -174,26 +180,26 @@ Status parse_connect(const std::string& output, ConnectInfo& out) {
         if (line.substr(0, kPrefix.size()) != kPrefix) continue;
         std::size_t p = kPrefix.size();
         const std::string_view port_tok = next_token(line, p), key_tok = next_token(line, p), extra = next_token(line, p);
-        if (port_tok.empty() || key_tok.empty() || !extra.empty()) return Status{Code::protocol, 0, "malformed NEXUS CONNECT"};
+        if (port_tok.empty() || key_tok.empty() || !extra.empty()) return fail(Status{Code::protocol, 0, "malformed NEXUS CONNECT"});
         unsigned long pv = 0;
         for (char c : port_tok) {
-            if (!std::isdigit(static_cast<unsigned char>(c))) return Status{Code::protocol, 0, "bad connect port"};
+            if (!std::isdigit(static_cast<unsigned char>(c))) return fail(Status{Code::protocol, 0, "bad connect port"});
             pv = pv * 10 + static_cast<unsigned long>(c - '0');
-            if (pv > 65535) return Status{Code::protocol, 0, "port out of range"};
+            if (pv > 65535) return fail(Status{Code::protocol, 0, "port out of range"});
         }
-        if (pv == 0) return Status{Code::protocol, 0, "zero port"};
+        if (pv == 0) return fail(Status{Code::protocol, 0, "zero port"});
         std::string key_str(key_tok);
         ScrubBuf<std::string> scrub_key{key_str};
         std::vector<std::uint8_t> key;
-        if (Status ks = decode_key(key_str, key); !ks.ok()) return ks;
+        if (Status ks = decode_key(key_str, key); !ks.ok()) return fail(ks);
         if (found) {
             secure_zero(key.data(), key.size());
-            return Status{Code::protocol, 0, "duplicate NEXUS CONNECT line"};
+            return fail(Status{Code::protocol, 0, "duplicate NEXUS CONNECT line"});
         }
         out.port = static_cast<std::uint16_t>(pv); out.key = std::move(key);
         found = true;
     }
-    return found ? Status{} : Status{Code::protocol, 0, "missing NEXUS CONNECT line"};
+    return found ? Status{} : fail(Status{Code::protocol, 0, "missing NEXUS CONNECT line"});
 }
 
 static std::vector<std::string> ssh_base_argv(const BootstrapOptions& opts, const char* flag, bool with_timeout) {

@@ -159,7 +159,13 @@ void test_post_quantum_keys_and_connect_parse() {
     CHECK(!link::parse_connect("NEXUS CONNECT 0 " + e32 + "\n", ci).ok());
     CHECK(!link::parse_connect("NEXUS CONNECT 70000 " + e32 + "\n", ci).ok());
     CHECK(!link::parse_connect("NEXUS CONNECT 60001 " + e32 + "\nNEXUS CONNECT 60002 " + e32 + "\n", ci).ok());
+    CHECK(ci.port == 0 && ci.key.empty());
+    CHECK(!link::parse_connect("NEXUS CONNECT 60001 " + e32 + "\nNEXUS CONNECT badport " + e32 + "\n", ci).ok());
+    CHECK(ci.port == 0 && ci.key.empty());
+    CHECK(!link::parse_connect("NEXUS CONNECT 60001 " + e32 + "\nNEXUS CONNECT 60002 short\n", ci).ok());
+    CHECK(ci.port == 0 && ci.key.empty());
     CHECK(!link::parse_connect("NEXUS CONNECT 60001 " + e32 + " extra\n", ci).ok());
+    CHECK(ci.port == 0 && ci.key.empty());
 
     // Weak 16-byte PacketCipher refused inside Session::tick
     TestClock clock;
@@ -173,6 +179,27 @@ void test_post_quantum_keys_and_connect_parse() {
     opt.epochs = &weak_epochs;
     link::Session weak_sess(opt, weak, port, clock);
     CHECK(weak_sess.tick().code == link::Code::invalid);
+
+    // Constructor fatal_ errors (missing epoch store or invalid counter_bits) fail closed across channel operations.
+    {
+        link::SessionOptions bad_opt = opt;
+        bad_opt.epochs = nullptr;
+        link::Session no_epochs(bad_opt, weak, port, clock);
+        link::ChannelId bad_id = 99;
+        CHECK(no_epochs.open_channel("chan", bad_id).code == link::Code::invalid);
+        CHECK(bad_id == 0 && no_epochs.channels().empty());
+        CHECK(no_epochs.write_channel(1, "x", 1).code == link::Code::invalid);
+        CHECK(no_epochs.close_channel(1).code == link::Code::invalid);
+        CHECK(no_epochs.tick().code == link::Code::invalid);
+
+        link::SessionOptions bad_bits = opt;
+        bad_bits.counter_bits = 0;
+        link::Session zero_bits(bad_bits, weak, port, clock);
+        CHECK(zero_bits.open_channel("chan", bad_id).code == link::Code::invalid);
+        CHECK(zero_bits.write_channel(1, "x", 1).code == link::Code::invalid);
+        CHECK(zero_bits.close_channel(1).code == link::Code::invalid);
+        CHECK(zero_bits.tick().code == link::Code::invalid);
+    }
 }
 
 void test_bootstrap_pq_ssh_and_process(const char* self_argv0) {

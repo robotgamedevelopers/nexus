@@ -955,6 +955,52 @@ void cnsa2_key_size_guards() {
     static_assert(kMlDsa65PublicKeyBytes == 1952 && kMlDsa65SecretKeyBytes == 4032 && kMlDsa65SignatureBytes == 3309);
 }
 
+
+void ed25519_small_order_public_key_refusal() {
+    phase("ed25519 small-order public key refusal");
+    // All 8 torsion points E[8] on Curve25519 Edwards curve (orders 1, 2, 4, 8).
+    static constexpr std::array<std::array<std::uint8_t, kEd25519PublicKeyBytes>, 8> kTorsionPoints = {{
+        {{0x01,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0x00}},
+        {{0xec,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,
+          0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0x7f}},
+        {{0x00,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0x00}},
+        {{0x00,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0x80}},
+        {{0x26,0xe8,0x95,0x8f,0xc2,0xb2,0x27,0xb0,0x45,0xc3,0xf4,0x89,0xf2,0xef,0x98,0xf0,
+          0xd5,0xdf,0xac,0x05,0xd3,0xc6,0x33,0x39,0xb1,0x38,0x02,0x88,0x6d,0x53,0xfc,0x85}},
+        {{0xc7,0x17,0x6a,0x70,0x3d,0x4d,0xd8,0x4f,0xba,0x3c,0x0b,0x76,0x0d,0x10,0x67,0x0f,
+          0x2a,0x20,0x53,0xfa,0x2c,0x39,0xcc,0xc6,0x4e,0xc7,0xfd,0x77,0x92,0xac,0x03,0xfa}},
+        {{0x26,0xe8,0x95,0x8f,0xc2,0xb2,0x27,0xb0,0x45,0xc3,0xf4,0x89,0xf2,0xef,0x98,0xf0,
+          0xd5,0xdf,0xac,0x05,0xd3,0xc6,0x33,0x39,0xb1,0x38,0x02,0x88,0x6d,0x53,0xfc,0x05}},
+        {{0xc7,0x17,0x6a,0x70,0x3d,0x4d,0xd8,0x4f,0xba,0x3c,0x0b,0x76,0x0d,0x10,0x67,0x0f,
+          0x2a,0x20,0x53,0xfa,0x2c,0x39,0xcc,0xc6,0x4e,0xc7,0xfd,0x77,0x92,0xac,0x03,0x7a}},
+    }};
+
+    std::array<std::uint8_t, kEd25519SignatureBytes> forged_sig{};
+    forged_sig[0] = 0x01u;  // R = identity, S = 0
+    const std::uint8_t msg[] = "arbitrary-unauthenticated-app-payload";
+
+    std::array<std::uint8_t, kMlDsa65SeedBytes> xi{};
+    xi[0] = 0x7Cu;
+    Bytes pq_pk, pq_sk;
+    CHECK_OK(mldsa65_keypair_from_seed(xi, pq_pk, pq_sk));
+    const std::string pq_pk_hex = bytes_to_hex(pq_pk.data(), pq_pk.size());
+    const Bytes srv_h = sha256("srv");
+    const Bytes win_h = sha256("win");
+    const Bytes payload = build_app_signing_payload("abcdef0123456789", 1, 0, 0, 1, srv_h, win_h);
+    Bytes pq_sig;
+    CHECK_OK(mldsa65_sign(payload.data(), payload.size(), pq_sk.data(), pq_sk.size(), pq_sig));
+    const std::string forged_nxsig = "NXSIG1 torsion " + bytes_to_hex(forged_sig.data(), forged_sig.size()) + " " + bytes_to_hex(pq_sig.data(), pq_sig.size());
+
+    for (const auto& pk : kTorsionPoints) {
+        CHECK(!ed25519_verify(msg, sizeof(msg) - 1, forged_sig.data(), forged_sig.size(), pk.data(), pk.size()));
+        std::vector<TrustedKey> parsed;
+        const std::string tk_text = "torsion " + bytes_to_hex(pk.data(), pk.size()) + " " + pq_pk_hex + "\n";
+        CHECK_REFUSED(parse_trusted_keys(tk_text, "test-torsion", parsed), nexus::core::platform::Code::invalid);
+        TrustedKey tk{"torsion", pk, pq_pk};
+        CHECK_REFUSED(verify_app_signature({tk}, payload, forged_nxsig), nexus::core::platform::Code::invalid);
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -969,5 +1015,6 @@ int main() {
     pq_sign_kats_and_rng_fail_closed();
     slice1_null_guards_and_ocb_zeroization();
     cnsa2_key_size_guards();
+    ed25519_small_order_public_key_refusal();
     return check::finish("core_crypto_test");
 }
