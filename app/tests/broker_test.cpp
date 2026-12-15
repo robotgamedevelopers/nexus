@@ -208,8 +208,8 @@ void test_json_and_mcp_stringified_args_re_fc59146b() {
     JsonValue list_doc;
     CHECK(parse_json(list_r, list_doc, why));
     const JsonValue* tools = list_doc.find("result")->find("tools");
-    CHECK(tools && tools->is_array() && tools->array_val.size() == 22);
-    CHECK(build_broker_tool_registry(false).size() == 10);
+    CHECK(tools && tools->is_array() && tools->array_val.size() == 23);
+    CHECK(build_broker_tool_registry(false).size() == 11);
 
     // Stringified JSON Arguments rough edge (re-fc59146b) works cleanly!
     const std::string stringified_call =
@@ -678,6 +678,102 @@ void test_r242_nexus_session_open() {
         call_tool_json(srv, child, 230, "nexus_session_open", R"({"name":"ok","brief":"hi"})"), is_err);
     CHECK(is_err);
     CHECK(sess_host.requests.size() == 1);
+}
+
+class RecordingDutyHost final : public DutyHost {
+public:
+    std::vector<DutyAsk> asks;
+    DutyAnswer next{true, "You are off duty."};
+    DutyAnswer duty(const DutyAsk& ask) override {
+        asks.push_back(ask);
+        return next;
+    }
+};
+
+// nexus_duty (v1 Hub::setDuty, docs/coming-back.md): served, caller-bound, checked before the host sees it.
+void test_nexus_duty_served_and_checked() {
+    RecordingDutyHost host;
+    BrokerConfig cfg;
+    cfg.directory = sample_directory();
+    cfg.duty_host = &host;
+    McpServer srv(std::move(cfg));
+    CallerContext rowan{"rowan", "glenn", "robotgamedevelopers", false, "7", false, {}, {}, ""};
+
+    const std::string list = srv.handle_json(rowan, R"({"jsonrpc":"2.0","id":300,"method":"tools/list"})");
+    CHECK(list.find("\"nexus_duty\"") != std::string::npos);
+    CHECK(list.find("off: other AIs' messages wait, held by nexus, and their senders are told") != std::string::npos);
+
+    bool is_err = true;
+    std::string text = extract_text(
+        call_tool_json(srv, rowan, 301, "nexus_duty", R"({"state":"off","until":"+2h","note":"reading the design"})"),
+        is_err);
+    CHECK(!is_err && text == "You are off duty.");
+    CHECK(host.asks.size() == 1);
+    CHECK(host.asks[0].ai == "rowan" && host.asks[0].session_id == "7");
+    CHECK(host.asks[0].state == "off" && host.asks[0].until == "+2h" && host.asks[0].note == "reading the design");
+
+    // No state asks the presence: until and note are not passed on (v1).
+    host.next = DutyAnswer{true, "Your presence: on duty."};
+    text = extract_text(call_tool_json(srv, rowan, 302, "nexus_duty", R"({"note":"ignored"})"), is_err);
+    CHECK(!is_err && text == "Your presence: on duty.");
+    CHECK(host.asks.size() == 2 && host.asks[1].state.empty() && host.asks[1].note.empty());
+    (void)extract_text(call_tool_json(srv, rowan, 303, "nexus_duty", "{}"), is_err);
+    CHECK(!is_err && host.asks.size() == 3);
+
+    // A host refusal is an error to the AI, with its text.
+    host.next = DutyAnswer{false, "Your presence was not kept: disk full"};
+    text = extract_text(call_tool_json(srv, rowan, 304, "nexus_duty", R"({"state":"on"})"), is_err);
+    CHECK(is_err && text == "Your presence was not kept: disk full");
+    CHECK(host.asks.size() == 4);
+
+    // Each refused before the host: bad state, until's shape, note's line, unknown or spoofed keys, non-strings.
+    const std::vector<std::string> bad = {
+        R"({"state":"away"})",
+        R"({"state":"ON"})",
+        R"({"state":"off","until":"2h"})",
+        R"({"state":"off","until":"+0h"})",
+        R"({"state":"off","until":"+5d"})",
+        R"({"state":"off","until":"+1234567m"})",
+        R"({"state":"off","until":"2026-12-01 18:00:00Z"})",
+        R"({"state":"off","note":""})",
+        R"({"state":"off","note":"two\nlines"})",
+        std::string(R"({"state":"off","note":")") + std::string(201, 'n') + R"("})",
+        "{\"state\":\"off\",\"note\":\"bad\xff" "byte\"}",
+        R"({"state":"off","why":"x"})",
+        R"({"state":"off","ai":"emma"})",
+        R"({"state":true})",
+    };
+    int id = 310;
+    for (const auto& args : bad) {
+        is_err = false;
+        const std::string reply = call_tool_json(srv, rowan, ++id, "nexus_duty", args);
+        (void)extract_text(reply, is_err);
+        CHECK(is_err || reply.find("\"error\"") != std::string::npos);
+    }
+    CHECK(host.asks.size() == 4);
+    text = extract_text(call_tool_json(srv, rowan, ++id, "nexus_duty", R"({"state":"away"})"), is_err);
+    CHECK(text == "Give state as on, available or off (or none, to ask what it is).");
+
+    // The longest note and a UTC until pass the broker's checks.
+    host.next = DutyAnswer{true, "ok"};
+    (void)extract_text(call_tool_json(srv, rowan, ++id, "nexus_duty",
+                                      std::string(R"({"state":"available","until":"2026-12-16T18:00:00Z","note":")") +
+                                          std::string(200, 'n') + R"("})"),
+                       is_err);
+    CHECK(!is_err && host.asks.size() == 5 && host.asks[4].note.size() == 200);
+
+    // A child agent never sets its AI's presence.
+    CallerContext child = rowan;
+    child.is_child = true;
+    (void)extract_text(call_tool_json(srv, child, ++id, "nexus_duty", R"({"state":"off"})"), is_err);
+    CHECK(is_err && host.asks.size() == 5);
+
+    // No host wired: refused, never a silent success.
+    BrokerConfig bare;
+    bare.directory = sample_directory();
+    McpServer none(std::move(bare));
+    text = extract_text(call_tool_json(none, rowan, 400, "nexus_duty", R"({"state":"off"})"), is_err);
+    CHECK(is_err && text.find("keeps no presence") != std::string::npos);
 }
 
 void test_adversarial_jsonrpc_framing_and_redaction_torture() {
@@ -2476,6 +2572,7 @@ int main() {
     test_dial_fd_socket_stream_parity();
     test_r241_nexus_secrets_live_vault_prompt();
     test_r242_nexus_session_open();
+    test_nexus_duty_served_and_checked();
     test_adversarial_jsonrpc_framing_and_redaction_torture();
     test_f7_github_write_gate_and_unknown_tool_fail_closed();
     test_f8_authenticated_hmac_session_peer_uid_and_id_replay();

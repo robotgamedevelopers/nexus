@@ -196,6 +196,15 @@ if(EXISTS "${PROJECT_SOURCE_DIR}/store/CMakeLists.txt" AND
     target_compile_options(engine_foundation_bench PRIVATE ${test_warnings})
     add_test(NAME engine_foundation_bench_quick COMMAND engine_foundation_bench --quick)
     set_tests_properties(engine_foundation_bench_quick PROPERTIES LABELS unit TIMEOUT 60)
+
+    # nexus_duty through the broker into the bus (app/broker/bus_duty_host.h; docs/coming-back.md).
+    add_executable(app_duty_bus_test duty_bus_test.cpp)
+    target_link_libraries(app_duty_bus_test PRIVATE nexus_app_broker nexus_app_bus)
+    target_include_directories(app_duty_bus_test PRIVATE ${PROJECT_SOURCE_DIR}/.. ${PROJECT_SOURCE_DIR}/../core)
+    target_compile_definitions(app_duty_bus_test PRIVATE ${test_definitions})
+    target_compile_options(app_duty_bus_test PRIVATE ${test_warnings})
+    add_test(NAME app_duty_bus_test COMMAND app_duty_bus_test)
+    set_tests_properties(app_duty_bus_test PROPERTIES LABELS unit TIMEOUT 60)
 endif()
 
 app_check_test(app_broker_host_refuse_unauth_admin "AUTH REFUSED"

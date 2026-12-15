@@ -9,6 +9,7 @@
 #include <string_view>
 #include <vector>
 
+#include "app/broker/duty_tool.h"
 #include "app/broker/json.h"
 #include "app/broker/policy.h"
 #include "app/broker/social_services.h"
@@ -37,6 +38,8 @@ struct BrokerConfig {
     VaultPromptHost* vault_prompt_host = nullptr;
     VaultSecretStore* vault_store = nullptr;
     SessionManagerHost* session_host = nullptr;
+    // nexus_duty keeps the presence here (the engine gives a BusDutyHost over its bus); none refuses the call.
+    DutyHost* duty_host = nullptr;
     ClockMsFn clock_ms;
     std::vector<std::string> inherited_env;
     std::string broker_hmac_key;
