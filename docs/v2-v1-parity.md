@@ -19,7 +19,7 @@ is the `before-login` (`bl-*`/`t-bl-*`) area, and merge work is `v2-merge-*`. Tw
 (inline-math symbol rendering) has no roadmap row; in v2 code it was PARTIALLY IMPLEMENTED at `ab213fd2`
 (broad inline `$...$` rendering already drew one symbol anywhere, but the `\gets`, `\leq`, `\geq`, `\neq`
 aliases were missing and `\le` corrupted `\leq`) — fixed on branch `aurora/inline-math-1206`, PR #2066; the v1.0.59 store `at_ms` stamp
-(`ca152a164`) has no named row — UNVERIFIED. v1.0.65 to v1.0.73 are mapped in the appendix only.
+(`aa0bcece4`, inside #1209; an earlier draft cited a wrong hash, `ca152a164`, which does not exist) has no named row — UNVERIFIED. v1.0.65 to v1.0.73 are mapped in the appendix only.
 
 Totals: 53 rows. 31 are already covered in v2 code. 21 are on the roadmap: 20 under nine new `v2` tasks, and one
 (row 37) is the post-v2 fleet roadmap carried over from `main`. 1 (row 21) is test infrastructure with no behaviour.
@@ -121,12 +121,17 @@ Exceptions: #1206 partially implemented at this baseline (four aliases missing; 
 
 ### v1.0.65 to v1.0.73
 
-Covered in v2 code: #1298 image quote/Copy Image (`app/window/transcript.{h,cpp}`), #1330 commit guard reads
-raw commit objects (`app/edges/commit_identity.{h,cpp}`), #1861 symlink dir never granted as its target
-(`app/drivers/wall_spec.cpp`). On the roadmap: #1295/#1301/#1302 stop and merge set (`t-v2-stop-blank-slate`,
+Covered in v2 code: #1298 image quote/Copy Image (`app/window/transcript.{h,cpp}`; its roadmap twin
+`t-v2-quote-and-copy-images` is still `:todo`, so roadmap and code disagree — counted covered on code),
+#1330 commit guard reads raw commit objects (`app/edges/commit_identity.{h,cpp}`). #1861 was counted
+covered here in an earlier draft and is NOT: `wall_spec.cpp`'s only symlink refusal is a staged file write,
+while `app/wall/policy.cpp` still resolves a linked root with `realpath` and grants the target — MISSING. On the roadmap: #1295/#1301/#1302 stop and merge set (`t-v2-stop-blank-slate`,
 `t-v2-stay-stopped`, `t-v2-stop-all-last-tab`, `t-v2-grey-pip`, `t-v2-stop-clears-harness-later`,
-`t-v2-merge-close-all-stop`), #1338 `t-v2-git-domains`, #1914 `ios-ssh-edges`, #1708 `t-fn-toolbox-loud`,
-#1733 `t-v2-fable-catalog` (theme only; #1733 not named), #1747 `t-fn-parity-images`. Note: the
+`t-v2-merge-close-all-stop`). Carriers that do not hold on inspection: #1338's cited `t-v2-git-domains`
+is about access domains, not a second git host — no carrier, MISSING; #1914's `ios-ssh-edges` is a parked
+v1-area row (`:later`), not a v2 task — MISSING; #1708 `t-fn-toolbox-loud` and #1747 `t-fn-parity-images`
+are v1-area harness-parity rows, not milestone `v2` rows — cited, port still needed; #1733 has no carrier
+(`t-v2-fable-catalog` does not name it) — MISSING. Note: the
 `t-v2-stop-clears-harness-later` note still calls v1 #1301 "open"; #1301 is merged in v1.0.65 — the note is stale.
 
 MISSING (no v2 code, no naming task): #1316 lone overdue timed message marked with lateness (the existing task
@@ -158,6 +163,12 @@ sends `mcpServers: []`, no child-worker `session/new`), #2052 (no driver-vs-harn
 `sessions.cpp:713,1349`), #1707, #1767 (v2 delegates host-key checking to ssh(1),
 `app/broker/ssh_github.cpp:765`), #1786, #1797, #1979, #1731, #1710 (no v1 server-swap/link machinery in
 the v2 C++ rewrite), #1777, #1778, #1783 (one fixed 5000 ms bridge deadline, `app/engine/engine.h:59`),
-#1764, #1719, #1841. Nothing in this pass is left UNVERIFIED: every former unverified item is now VERIFIED,
+#1764, #1719, #1841. Reconciled against Rowan's `PORTS.md` (branch `rowan/v2-sync-main-1073`, 7a685a257) 2026-12-15: wrong
+`at_ms` hash corrected above; #1861, #1338, #1914 and #1733 demoted to MISSING as shown; #1708/#1747
+carriers qualified as v1-area rows; #1298 counted covered on code with its roadmap twin still `:todo`.
+Rowan also lists behaviour this appendix originally omitted — #1745 and #1750 (settled above), #1445
+(fleet play pins, fleet/CI only) and the v1.0.69 stopped-state/friend-note kind commits plus the Prax pin
+move: those last two groups are left OPEN here, not re-verified in this pass.
+Nothing in this pass is left UNVERIFIED: every former unverified item is now VERIFIED,
 MISSING, or vacuous-by-construction above. v1.0.73 itself is #2058 (deploy-only) plus the release
 commit; all other non-behaviour commits in range are release bumps, CI-only, docs/roadmap-only, or test-only.
