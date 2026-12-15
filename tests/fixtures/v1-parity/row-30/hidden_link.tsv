@@ -1,0 +1,12 @@
+# case	takes	window_file	server_bundles	expect_carried	expect_window_file	expect_log
+# One link, server and window in memory; the window is HIDDEN: only its link is ticked, no frame, no view poll.
+# server_bundles: the server's applied bundle before each settle (comma separated; "none" = no applied bundle).
+# expect_carried: whether the link's state carried a bundle at that settle (1/0). expect_window_file: the window's
+# applied bundle after the last settle. expect_log: client log lines in order, "|" separated, "-" none; {why} = any text.
+H1-hidden-old-stamp-takes	1	good-view	good-view-2	1	good-view-2	nexus: client policy: took the server's UI bundle c86117bc79108f51
+H2-hidden-bad-refused-last-good-kept	1	good-view	bad-view	1	good-view	nexus: client policy: the server's UI bundle e83adf0efff456f0 was not taken: {why}. This window keeps its own rules.
+H3-in-step-carries-nothing	1	good-view	good-view	0	good-view	-
+H4-server-without-bundle	1	good-view	none	0	good-view	-
+H5-older-window-carries-nothing	0	good-view	good-view-2	0	good-view	-
+H6-deploy-back-is-carried	1	good-view	good-view-2,good-view	1,1	good-view	nexus: client policy: took the server's UI bundle c86117bc79108f51|nexus: client policy: took the server's UI bundle bf7512bf007037be
+H7-refused-not-checked-again	1	good-view	bad-view,good-view-2,bad-view	1,1,1	good-view-2	nexus: client policy: the server's UI bundle e83adf0efff456f0 was not taken: {why}. This window keeps its own rules.|nexus: client policy: took the server's UI bundle c86117bc79108f51

@@ -1,0 +1,9 @@
+# case	bundle_file	stamp   (stamp "-" = empty: no bundle)
+S1-one-byte	bundles/one-byte.bin	af63dc4c8601ec8c
+S2-empty-is-none	bundles/empty-is-none.bin	-
+S3-json-1	bundles/v1-json-1.bin	07ebe02b9b5e69f2
+S4-json-2-differs	bundles/v1-json-2.bin	07eee02b9b609fc9
+S5-utf8-bytes	bundles/utf8.bin	bafb60595ef56190
+S6-good-view	bundles/good-view.bin	bf7512bf007037be
+S7-good-view-2	bundles/good-view-2.bin	c86117bc79108f51
+S8-bad-view	bundles/bad-view.bin	e83adf0efff456f0

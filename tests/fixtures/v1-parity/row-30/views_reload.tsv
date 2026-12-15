@@ -1,0 +1,5 @@
+# case	load_bundle	expect_ok	expect_generation	expect_rejected_reloads
+# One ViewsHost, loads in order (module name game/views/fixture_row30.star, the bundle file's bytes as its source).
+V1-good	good-view	1	1	0
+V1-good	bad-view	0	1	1
+V1-good	good-view-2	1	2	1
