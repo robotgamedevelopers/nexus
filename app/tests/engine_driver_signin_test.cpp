@@ -3,6 +3,52 @@
 #include <cstdio>
 #include <filesystem>
 #include <string>
+#include <atomic>
+#include <chrono>
+#include <cstdint>
+#include <cstdlib>
+#if defined(_WIN32)
+#include <process.h>
+#else
+#include <unistd.h>
+#endif
+
+namespace {
+struct ScopedUniqueTempDir {
+    std::filesystem::path path;
+    explicit ScopedUniqueTempDir(const char* prefix) {
+        std::error_code ec;
+        const std::filesystem::path base = std::filesystem::temp_directory_path(ec);
+#if !defined(_WIN32)
+        std::string tmpl = (base / (std::string(prefix) + "-XXXXXX")).string();
+        if (char* created = ::mkdtemp(tmpl.data())) {
+            path = created;
+            return;
+        }
+#endif
+        static std::atomic<std::uint64_t> seq{0};
+        const auto now = static_cast<std::uint64_t>(
+            std::chrono::steady_clock::now().time_since_epoch().count());
+#if defined(_WIN32)
+        const auto pid = static_cast<std::uint64_t>(::_getpid());
+#else
+        const auto pid = static_cast<std::uint64_t>(::getpid());
+#endif
+        path = base / (std::string(prefix) + "-" + std::to_string(pid) + "-" +
+                       std::to_string(now) + "-" + std::to_string(++seq));
+        std::filesystem::create_directories(path, ec);
+    }
+    ~ScopedUniqueTempDir() {
+        if (!path.empty()) {
+            std::error_code ec;
+            std::filesystem::remove_all(path, ec);
+        }
+    }
+    ScopedUniqueTempDir(const ScopedUniqueTempDir&) = delete;
+    ScopedUniqueTempDir& operator=(const ScopedUniqueTempDir&) = delete;
+};
+}  // namespace
+
 
 namespace {
 
@@ -22,10 +68,9 @@ int g_failed = 0;
 
 int main() {
     using namespace nexus::app;
-    const auto dir = std::filesystem::temp_directory_path() / "nexus_engine_driver_signin_rpc_test";
+    const ScopedUniqueTempDir dir_guard("nexus_engine_driver_signin_rpc_test");
+    const auto dir = dir_guard.path;
     std::error_code ec;
-    std::filesystem::remove_all(dir, ec);
-    std::filesystem::create_directories(dir, ec);
 
     engine::EngineConfig cfg;
     cfg.state_dir = dir.string();

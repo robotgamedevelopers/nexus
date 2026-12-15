@@ -1,3 +1,12 @@
+#include <atomic>
+#include <chrono>
+#include <cstdint>
+#include <cstdlib>
+#if defined(_WIN32)
+#include <process.h>
+#else
+#include <unistd.h>
+#endif
 #include "app/engine/engine.h"
 
 #include <algorithm>
@@ -27,9 +36,20 @@ bool transcript_contains(const nexus::app::drivers::SessionSnapshot& snap, const
 }
 
 std::filesystem::path make_temp_dir(const char* name) {
-    auto p = std::filesystem::temp_directory_path() / name;
     std::error_code ec;
-    std::filesystem::remove_all(p, ec);
+    const std::filesystem::path base = std::filesystem::temp_directory_path(ec);
+#if !defined(_WIN32)
+    std::string tmpl = (base / (std::string(name) + "-XXXXXX")).string();
+    if (char* created = ::mkdtemp(tmpl.data())) return std::filesystem::path(created);
+#endif
+    static std::atomic<std::uint64_t> seq{0};
+    const auto now = static_cast<std::uint64_t>(std::chrono::steady_clock::now().time_since_epoch().count());
+#if defined(_WIN32)
+    const auto pid = static_cast<std::uint64_t>(::_getpid());
+#else
+    const auto pid = static_cast<std::uint64_t>(::getpid());
+#endif
+    auto p = base / (std::string(name) + "-" + std::to_string(pid) + "-" + std::to_string(now) + "-" + std::to_string(++seq));
     std::filesystem::create_directories(p, ec);
     return p;
 }

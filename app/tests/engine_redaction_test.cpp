@@ -16,6 +16,49 @@
 #include <string>
 #include <thread>
 #include <vector>
+#include <cstdint>
+#if defined(_WIN32)
+#include <process.h>
+#else
+#include <unistd.h>
+#endif
+
+namespace {
+struct ScopedUniqueTempDir {
+    std::filesystem::path path;
+    explicit ScopedUniqueTempDir(const char* prefix) {
+        std::error_code ec;
+        const std::filesystem::path base = std::filesystem::temp_directory_path(ec);
+#if !defined(_WIN32)
+        std::string tmpl = (base / (std::string(prefix) + "-XXXXXX")).string();
+        if (char* created = ::mkdtemp(tmpl.data())) {
+            path = created;
+            return;
+        }
+#endif
+        static std::atomic<std::uint64_t> seq{0};
+        const auto now = static_cast<std::uint64_t>(
+            std::chrono::steady_clock::now().time_since_epoch().count());
+#if defined(_WIN32)
+        const auto pid = static_cast<std::uint64_t>(::_getpid());
+#else
+        const auto pid = static_cast<std::uint64_t>(::getpid());
+#endif
+        path = base / (std::string(prefix) + "-" + std::to_string(pid) + "-" +
+                       std::to_string(now) + "-" + std::to_string(++seq));
+        std::filesystem::create_directories(path, ec);
+    }
+    ~ScopedUniqueTempDir() {
+        if (!path.empty()) {
+            std::error_code ec;
+            std::filesystem::remove_all(path, ec);
+        }
+    }
+    ScopedUniqueTempDir(const ScopedUniqueTempDir&) = delete;
+    ScopedUniqueTempDir& operator=(const ScopedUniqueTempDir&) = delete;
+};
+}  // namespace
+
 
 namespace fs = std::filesystem;
 namespace engine = nexus::app::engine;
@@ -101,9 +144,9 @@ std::string run_echo_job(const vault::Redactor* redactor, const fs::path& work_d
 }
 
 void test_all_seats_and_live_observer() {
-    const fs::path base = fs::temp_directory_path() / "nexus_engine_redaction_test_1";
+    const ScopedUniqueTempDir tmp_guard("nexus_engine_redaction_test_1");
+    const fs::path base = tmp_guard.path;
     std::error_code ec;
-    fs::remove_all(base, ec);
     fs::create_directories(base / "work", ec);
 
     const std::string non_server_secret = "mk_non_server_seat_secret_776655";
@@ -164,9 +207,9 @@ void test_all_seats_and_live_observer() {
 }
 
 void test_corrupt_seat_marks_unusable_without_bricking_open() {
-    const fs::path base = fs::temp_directory_path() / "nexus_engine_redaction_test_2";
+    const ScopedUniqueTempDir tmp_guard("nexus_engine_redaction_test_2");
+    const fs::path base = tmp_guard.path;
     std::error_code ec;
-    fs::remove_all(base, ec);
     fs::create_directories(base, ec);
 
     vault::PqIdentity emma_id;
@@ -310,9 +353,9 @@ void test_stream_redactor_concurrent_snapshot_and_json_escaped_needles() {
 
 
 void test_rpc_and_mcp_exit_redaction() {
-    const fs::path base = fs::temp_directory_path() / "nexus_engine_redaction_test_3";
+    const ScopedUniqueTempDir tmp_guard("nexus_engine_redaction_test_3");
+    const fs::path base = tmp_guard.path;
     std::error_code ec;
-    fs::remove_all(base, ec);
     fs::create_directories(base, ec);
 
     const std::string rpc_secret = "mk_rpc_registered_secret_554433";
@@ -444,9 +487,9 @@ void test_rpc_and_mcp_exit_redaction() {
 
 
 void test_bus_engine_exit_redaction() {
-    const fs::path base = fs::temp_directory_path() / "nexus_engine_redaction_test_bus";
+    const ScopedUniqueTempDir tmp_guard("nexus_engine_redaction_test_bus");
+    const fs::path base = tmp_guard.path;
     std::error_code ec;
-    fs::remove_all(base, ec);
     fs::create_directories(base, ec);
 
     const std::string open_secret = "mk_bus_open_secret_112233";
@@ -531,9 +574,9 @@ void test_bus_engine_exit_redaction() {
 }
 
 void test_driver_turn_stream_redaction() {
-    const fs::path base = fs::temp_directory_path() / "nexus_engine_redaction_test_drivers";
+    const ScopedUniqueTempDir tmp_guard("nexus_engine_redaction_test_drivers");
+    const fs::path base = tmp_guard.path;
     std::error_code ec;
-    fs::remove_all(base, ec);
     fs::create_directories(base, ec);
 
     const std::string reg_secret = "mk_driver_split_secret_778899";
@@ -653,9 +696,9 @@ void test_driver_turn_stream_redaction() {
 
 
 void test_driver_prompts_metadata_notices_and_cut_seal() {
-    const fs::path base = fs::temp_directory_path() / "nexus_engine_redaction_test_1266_all";
+    const ScopedUniqueTempDir tmp_guard("nexus_engine_redaction_test_1266_all");
+    const fs::path base = tmp_guard.path;
     std::error_code ec;
-    fs::remove_all(base, ec);
     fs::create_directories(base, ec);
 
     const std::string reg_secret = "mk_prompt_secret_445566";
@@ -760,9 +803,9 @@ void test_driver_prompts_metadata_notices_and_cut_seal() {
 }
 
 void test_audit_starlark_and_forge_redaction() {
-    const fs::path base = fs::temp_directory_path() / "nexus_engine_redaction_test_2e";
+    const ScopedUniqueTempDir tmp_guard("nexus_engine_redaction_test_2e");
+    const fs::path base = tmp_guard.path;
     std::error_code ec;
-    fs::remove_all(base, ec);
     fs::create_directories(base, ec);
 
     const std::string reg_secret = "mk_audit_forge_secret_998811";
