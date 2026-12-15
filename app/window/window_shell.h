@@ -19,6 +19,29 @@
 
 namespace nexus::app::window {
 
+enum class SessionStatusSeverity : std::uint8_t {
+    Healthy = 0,
+    Warning = 1,
+    Error = 2,
+};
+
+struct SessionStatusBanner {
+    bool active = false;
+    SessionStatusSeverity severity = SessionStatusSeverity::Healthy;
+    std::uint64_t session_id = 0;
+    std::string code;
+    std::string summary;
+    std::string detail;
+
+    bool operator==(const SessionStatusBanner& o) const noexcept {
+        return active == o.active && severity == o.severity && session_id == o.session_id &&
+               code == o.code && summary == o.summary && detail == o.detail;
+    }
+    bool operator!=(const SessionStatusBanner& o) const noexcept { return !(*this == o); }
+};
+
+[[nodiscard]] SessionStatusBanner format_session_status_banner(const sync::SessionStatusRecord& status);
+
 enum class TabMenuKind : std::uint8_t {
     None,
     SessionMenu,
@@ -163,6 +186,9 @@ public:
     const sync::SessionMeter* meter_for_session(std::uint64_t session_id) const noexcept;
     const sync::SessionAgentsRecord* agents_for_session(std::uint64_t session_id) const noexcept;
     const sync::SessionStatusRecord* session_status_for(std::uint64_t session_id) const noexcept;
+    [[nodiscard]] std::optional<SessionStatusBanner> session_status_banner_for(std::uint64_t session_id) const;
+    [[nodiscard]] std::optional<SessionStatusBanner> active_session_status_banner() const;
+    [[nodiscard]] bool tab_has_error(std::uint64_t tab_id) const noexcept;
     std::string format_usage_for_session(std::uint64_t session_id) const;
     std::string format_agents_for_session(std::uint64_t session_id,
                                           const std::map<std::string, std::string>& default_efforts = {},
@@ -219,6 +245,7 @@ private:
     std::uint32_t secret_pill_id_ = kInvalidNode;
     std::uint32_t pre_secret_focus_id_ = kInvalidNode;
     std::vector<DiagnosticBannerState> diagnostics_;
+    std::vector<DiagnosticBannerState> rendered_diagnostics_;
     std::vector<std::string> ai_diagnostics_;
 };
 
