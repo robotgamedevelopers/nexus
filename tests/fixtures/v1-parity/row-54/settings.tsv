@@ -1,0 +1,7 @@
+# v1 Settings defaults the schedule cases assume (src/server/housekeeping.h:58-64 at 01058c7a). key<TAB>value
+every_seconds	21600
+first_seconds	600
+pressure_check_seconds	300
+pressure_repeat_seconds	3600
+low_free_percent	10
+low_free_bytes	53687091200
