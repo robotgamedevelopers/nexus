@@ -301,6 +301,10 @@ enum class KeyCode : std::uint16_t {
     CharW,
     CharF,
     CharH,
+    CharA,
+    ForwardDelete,
+    Home,
+    End,
 };
 
 struct KeyEvent {

@@ -178,7 +178,11 @@ void ProcessPeer::pump(PairId pair, Pair& p, std::int64_t now) {
             ended(pair, side, r, "", &status);
             continue;
         }
+        Side& sibling = p.sides[1 - r];
         for (int n = 0; n < 32 && side.session; ++n) {
+            // A side may send its first channel frame immediately after ready. Leave
+            // it in the socket until its sibling can receive it, preserving wire order.
+            if (side.ready && !sibling.ready && !sibling.ended) break;
             interface::Message m{};
             bool got = false;
             const Status ps = side.session->poll_recv(side.conn, m, got);
@@ -215,6 +219,12 @@ void ProcessPeer::pump(PairId pair, Pair& p, std::int64_t now) {
                     ev.surface_handle = m.surface.frame_number;
                     ev.frame_number = m.surface.frame_number;
                     events_.push_back(std::move(ev));
+                }
+            } else if (m.kind == interface::MessageKind::channel &&
+                       m.channel.name.rfind("app.pair.", 0) == 0 && side.ready &&
+                       sibling.ready && sibling.session) {
+                if (Status s = sibling.session->send(sibling.conn, m); !s.ok()) {
+                    ended(pair, sibling, 1 - r, s.what);
                 }
             } else if (m.kind == interface::MessageKind::process_request && r == 0 && held_ != nullptr) {
                 handle_process_request(pair, side, m.process_request);

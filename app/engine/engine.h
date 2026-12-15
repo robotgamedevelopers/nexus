@@ -9,6 +9,7 @@
 #include "app/bus/bus.h"
 #include "app/drivers/sessions.h"
 #include "app/edges/edges.h"
+#include "app/engine/animation_clock.h"
 #include "app/engine/jobs_store.h"
 #include "app/jobs/jobs.h"
 #include "app/migration/handover.h"
@@ -85,6 +86,8 @@ struct EngineConfig {
     // Installed by the host for a trusted window. Never infer authority from a client id.
     // Called inside the command transaction, so this policy must not access the store.
     std::function<bool(const std::string&, const std::string&)> allow_window_prompt;
+    // The local L6 host enables roster-backed prompt routing for its paired window.
+    bool local_roster_window = false;
 };
 
 // AI roster and owner loaded from <state_dir>/nexus-config/{accounts,ais}.json.
@@ -180,7 +183,8 @@ public:
 
     // Attaches, pumps, or detaches an A10 ServerSync bound to a transport channel.
     // start_sync_channel allocates a connection id (binding on first hello); stop_sync_channel unbinds on disconnect.
-    [[nodiscard]] core::platform::Status start_sync_channel(sync::ChannelTransport& transport);
+    [[nodiscard]] core::platform::Status start_sync_channel(
+        sync::ChannelTransport& transport, sync::ServerOptions options = {});
     void stop_sync_channel();
     void pump_sync();
     sync::ServerSync* server_sync() noexcept { return server_sync_.get(); }
@@ -218,7 +222,8 @@ public:
     [[nodiscard]] core::platform::Status restore_handover(const std::vector<std::uint8_t>& data);
 
 private:
-    bool window_session_allowed(const std::string& sid) const;
+    bool window_session_allowed(const std::string& sid, const bus::BusState& local_routes) const;
+    bus::BusState window_prompt_routes(const store::Transaction* tx = nullptr) const;
     store::Status record_prompt_result(const sync::PromptOutboxRecord& row,
                                        const sync::PromptDispatchOutcome* result);
     store::Status dispatch_window_prompts(std::uint64_t now_ms);
@@ -317,9 +322,13 @@ public:
 
     window::WindowShell& shell() noexcept { return shell_; }
     const window::WindowShell& shell() const noexcept { return shell_; }
+    void submit_active_draft();
+    void apply_draft_submission_results();
     [[nodiscard]] sync::Status submit_session_prompt(const std::string& sid, const std::string& prompt,
                                                      std::uint64_t* out_cmd_seq = nullptr);
     sync::WindowSync* window_sync() noexcept { return win_sync_.get(); }
+
+    void route_input(const core::interface::Input& input);
 
     // Feeds replicated store records directly into Starlark view evaluation & renders RGBA frame.
     [[nodiscard]] core::platform::Status render_surface_rgba(
@@ -344,6 +353,12 @@ private:
     EngineConfig cfg_;
     bool open_ = false;
     window::WindowShell shell_;
+    AnimationClock animation_clock_;
+    struct DraftSubmission {
+        std::uint64_t command_seq;
+        std::string text;
+    };
+    std::map<std::uint64_t, DraftSubmission> draft_submissions_;
     std::unique_ptr<sync::WindowSync> win_sync_;
     std::unique_ptr<starlark::CapabilityHost> starlark_caps_;
     std::unique_ptr<starlark::StarlarkHost> starlark_;

@@ -349,6 +349,10 @@ void ServerSync::observe(SyncStep step, std::uint64_t seq, std::uint64_t cmd_seq
     if (opts_.observer) opts_.observer->on_step({step, seq, cmd_seq, count});
 }
 
+bool ServerSync::visible_kind(std::string_view kind) const {
+    return !is_internal_sync_kind(kind) && (!opts_.expose_kind || opts_.expose_kind(kind));
+}
+
 Status ServerSync::start() {
     std::lock_guard<std::mutex> g(mu_);
     if (started_) return Status::ok();
@@ -356,13 +360,13 @@ Status ServerSync::start() {
         std::lock_guard<std::mutex> kg(kinds_mu_);
         for (const auto& [k, v] : store_.disk_kinds()) {
             (void)v;
-            if (!is_internal_sync_kind(k)) known_kinds_.insert(k);
+            if (visible_kind(k)) known_kinds_.insert(k);
         }
     }
     watcher_id_ = store_.watch(store::WatchFilter{}, [this](const store::WatchBatch& batch) {
         std::lock_guard<std::mutex> kg(kinds_mu_);
         for (const auto& ev : batch.events) {
-            if (!is_internal_sync_kind(ev.kind)) known_kinds_.insert(ev.kind);
+            if (visible_kind(ev.kind)) known_kinds_.insert(ev.kind);
         }
     });
     load_durable_dedup_unlocked();
@@ -419,13 +423,13 @@ Status ServerSync::send_snapshot(ClientSession& client) {
             kinds_to_scan = known_kinds_;
         }
         for (const auto& [k, v] : store_.disk_kinds()) {
-            if (is_internal_sync_kind(k)) continue;
+            if (!visible_kind(k)) continue;
             kinds_to_scan.insert(k);
             snap_kinds[k] = v;
         }
         std::map<store::RecordKey, store::Record> assembled;
         for (const auto& kind : kinds_to_scan) {
-            if (is_internal_sync_kind(kind)) continue;
+            if (!visible_kind(kind)) continue;
             for (auto& rec : store_.list(kind)) {
                 snap_kinds[rec.kind] = rec.schema;
                 assembled.emplace(store::RecordKey{rec.kind, rec.key}, std::move(rec));
@@ -435,7 +439,7 @@ Status ServerSync::send_snapshot(ClientSession& client) {
         if (!store_.poll_watches(snap_seq, tail).is_ok()) continue;
         for (const auto& ev : tail) {
             snap_seq = std::max(snap_seq, ev.tx_seq);
-            if (is_internal_sync_kind(ev.kind)) continue;
+            if (!visible_kind(ev.kind)) continue;
             store::RecordKey rk{ev.kind, ev.key};
             if (ev.op == store::HistoryOp::Put) {
                 snap_kinds[ev.kind] = ev.schema;
@@ -538,10 +542,10 @@ Status ServerSync::send_delta_range(ClientSession& client, std::uint64_t after_s
 
         std::uint32_t vis_count = 0;
         for (std::size_t k = i; k < j; ++k) {
-            if (!is_internal_sync_kind(events[k].kind)) ++vis_count;
+            if (visible_kind(events[k].kind)) ++vis_count;
         }
         if (vis_count == 0 && client.client_epoch != 0) {
-            // Dedup-only internal transaction: a wire-2 window is never sent one (its batches may
+            // Transaction with no visible records: a wire-2 window is never sent one (its batches may
             // step over it). A wire-1 window (epoch 0) takes only contiguous batches, so it gets an
             // empty batch (count 0) instead, which keeps its sequence whole.
             client.scanned_seq = tx;
@@ -556,7 +560,7 @@ Status ServerSync::send_delta_range(ClientSession& client, std::uint64_t after_s
         w.u32(vis_count);
         for (std::size_t k = i; k < j; ++k) {
             const auto& ev = events[k];
-            if (is_internal_sync_kind(ev.kind)) continue;
+            if (!visible_kind(ev.kind)) continue;
             {
                 std::lock_guard<std::mutex> kg(kinds_mu_);
                 known_kinds_.insert(ev.kind);
@@ -614,12 +618,12 @@ Status ServerSync::handle_hello(store::ByteSpan body) {
                      (!already_known && applied_seq == 0 && head > 0) ||
                      history_truncated;
 
-    // The head a resumed window can reach: transactions that only touch the dedup kind are never
+    // The head a resumed window can reach: transactions with no visible records are never
     // streamed, so when nothing visible follows applied_seq the window is already current.
     std::uint64_t visible_head = head;
     if (!need_snap && applied_seq < head && client.client_epoch != 0 &&
         std::all_of(probe_events.begin(), probe_events.end(),
-                    [](const store::WatchEvent& ev) { return is_internal_sync_kind(ev.kind); })) {
+                    [this](const store::WatchEvent& ev) { return !visible_kind(ev.kind); })) {
         visible_head = applied_seq;
     }
     store::Writer ws;

@@ -1,4 +1,5 @@
 #include "window_shell.h"
+#include "draft_edit.h"
 
 #include <cmath>
 #include <cstring>
@@ -854,6 +855,26 @@ UiAction WindowShell::click(float px, float py, double now_sec) {
     return act;
 }
 
+std::uint64_t WindowShell::focused_composer_session() const noexcept {
+    if (!lock_.draws_content() || is_prompt_suppressed()) return 0;
+    const TabState* active = tabs_.find_tab(tabs_.active_tab_id());
+    if (active == nullptr || active->session_id == 0) return 0;
+    const auto id = renderer_.focused_widget_id();
+    if (id >= live_tree_.nodes().size()) return 0;
+    const WidgetNode& node = live_tree_.nodes()[id];
+    if (node.kind != WidgetKind::Composer || !node.visible || !node.enabled) return 0;
+    if (node.session_id != 0 && node.session_id != active->session_id) return 0;
+    return active->session_id;
+}
+
+bool WindowShell::insert_committed_text(std::string_view text, double now_sec) {
+    const auto sid = focused_composer_session();
+    if (sid == 0 || text.empty() || !lock_.input(now_sec)) return false;
+    auto& draft = draft_for_session(sid);
+    draft_edit::replace_selection(draft.text, draft.caret, draft.selection_anchor, text);
+    return true;
+}
+
 UiAction WindowShell::key_press(const KeyEvent& ev, double now_sec) {
     if (!lock_.draws_content()) {
         if (ev.key == KeyCode::Enter || ev.key == KeyCode::Space) {
@@ -888,6 +909,38 @@ UiAction WindowShell::key_press(const KeyEvent& ev, double now_sec) {
             close_tab_menu();
             return UiAction{UiActionKind::DismissModal, kInvalidNode, "tab_menu_dismissed", 0};
         }
+    }
+    const auto sid = focused_composer_session();
+    if (sid != 0 && !ev.alt) {
+        const bool command = ev.mac_mode ? ev.super_or_cmd : ev.ctrl;
+        const bool plain = !ev.super_or_cmd && !ev.ctrl;
+        if (ev.key == KeyCode::Enter && ev.shift && plain) {
+            (void)insert_committed_text("\n", now_sec);
+            return {};
+        }
+        if (plain && (ev.key == KeyCode::Backspace || ev.key == KeyCode::ForwardDelete)) {
+            auto& draft = draft_for_session(sid);
+            draft_edit::erase(draft.text, draft.caret, draft.selection_anchor,
+                              ev.key == KeyCode::ForwardDelete);
+            return {};
+        }
+        if ((plain || command) &&
+            (ev.key == KeyCode::Left || ev.key == KeyCode::Right ||
+             ev.key == KeyCode::Home || ev.key == KeyCode::End)) {
+            auto& draft = draft_for_session(sid);
+            draft_edit::move(draft.text, draft.caret, draft.selection_anchor,
+                             ev.key == KeyCode::Right || ev.key == KeyCode::End,
+                             ev.shift, command || ev.key == KeyCode::Home || ev.key == KeyCode::End);
+            return {};
+        }
+        if (command && ev.key == KeyCode::CharA) {
+            auto& draft = draft_for_session(sid);
+            draft.selection_anchor = 0;
+            draft.caret = draft.text.size();
+            return {};
+        }
+        // A committed text event carries the space. The key must not activate the composer.
+        if (ev.key == KeyCode::Space) return {};
     }
     const ResponsiveMetrics m = responsive_metrics();
     WidgetTree& active_tree = secret_on_active ? overlay_tree_ : live_tree_;

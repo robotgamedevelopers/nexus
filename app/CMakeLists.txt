@@ -149,6 +149,7 @@ if(NEXUS_UNIFIED_ENGINE)
         ${CMAKE_CURRENT_SOURCE_DIR}/ui_kit
         ${CMAKE_CURRENT_SOURCE_DIR}/migration)
     target_link_libraries(nexus_app_engine PUBLIC
+        nexus_app_bridge
         nexus_app_runtime
         nexus_app_broker
         nexus_app_store
@@ -209,6 +210,17 @@ if(NEXUS_UNIFIED_ENGINE)
         set(unified_icon "${CMAKE_CURRENT_SOURCE_DIR}/../core/cmake/nexus.icns")
         set_source_files_properties("${unified_icon}" PROPERTIES MACOSX_PACKAGE_LOCATION "Resources")
         target_sources(nexus_unified_client_app PRIVATE "${unified_icon}")
+
+        # The Starlark loader expects game/<area>/<module>.star relative to its root.
+        set(unified_game_root "${CMAKE_CURRENT_SOURCE_DIR}/../game")
+        foreach(game_area IN ITEMS prelude policy tools fleet sprint views)
+            file(GLOB game_modules LIST_DIRECTORIES false CONFIGURE_DEPENDS "${unified_game_root}/${game_area}/*.star")
+            foreach(game_module IN LISTS game_modules)
+                set_source_files_properties("${game_module}" PROPERTIES
+                    MACOSX_PACKAGE_LOCATION "Resources/game/${game_area}")
+                target_sources(nexus_unified_client_app PRIVATE "${game_module}")
+            endforeach()
+        endforeach()
         target_link_libraries(nexus_unified_client_app PRIVATE
             nexus_app_engine
             "-framework AppKit"
@@ -234,9 +246,13 @@ if(NEXUS_UNIFIED_ENGINE)
         if(NEXUS_APP_TESTS)
             add_test(NAME macos_nexus_app_client_e2e
                 COMMAND $<TARGET_FILE:nexus_unified_client_app> --verify-client
-                    --dylib "$<TARGET_BUNDLE_CONTENT_DIR:nexus_unified_client_app>/MacOS/application.dylib"
-                    --repo-root "${CMAKE_CURRENT_SOURCE_DIR}/..")
+                    --dylib "$<TARGET_BUNDLE_CONTENT_DIR:nexus_unified_client_app>/MacOS/application.dylib")
             set_tests_properties(macos_nexus_app_client_e2e PROPERTIES LABELS "e2e;functional" TIMEOUT 120)
+            add_test(NAME macos_nexus_app_interactive_startup
+                COMMAND ${CMAKE_COMMAND}
+                    "-DNEXUS_APP=$<TARGET_FILE:nexus_unified_client_app>"
+                    -P "${CMAKE_CURRENT_SOURCE_DIR}/engine/macos_local_pair_test.cmake")
+            set_tests_properties(macos_nexus_app_interactive_startup PROPERTIES LABELS "functional" TIMEOUT 30)
         endif()
     endif()
 
@@ -288,6 +304,12 @@ if(NEXUS_UNIFIED_ENGINE)
         target_compile_options(app_engine_corrupt_session_test PRIVATE ${app_warnings})
         add_test(NAME app_engine_corrupt_session_test COMMAND app_engine_corrupt_session_test)
         set_tests_properties(app_engine_corrupt_session_test PROPERTIES LABELS "unit;functional" TIMEOUT 60)
+        add_executable(app_engine_surface_test engine/engine_surface_test.cpp)
+        target_link_libraries(app_engine_surface_test PRIVATE nexus_app_engine)
+        target_compile_options(app_engine_surface_test PRIVATE ${app_warnings})
+        add_test(NAME app_engine_surface_test COMMAND app_engine_surface_test "${CMAKE_CURRENT_SOURCE_DIR}/..")
+        set_tests_properties(app_engine_surface_test PROPERTIES LABELS "functional" TIMEOUT 30)
+
         add_executable(app_engine_bridge_test engine/engine_bridge_test.cpp)
         target_link_libraries(app_engine_bridge_test PRIVATE nexus_app_engine)
         target_compile_options(app_engine_bridge_test PRIVATE ${app_warnings})

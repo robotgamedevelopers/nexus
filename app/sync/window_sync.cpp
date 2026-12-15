@@ -721,6 +721,16 @@ void WindowSync::unwatch(store::WatcherId id) {
                     watchers_.end());
 }
 
+std::optional<CommandResult> WindowSync::take_command_result(std::uint64_t cmd_seq) {
+    std::lock_guard<std::mutex> g(mu_);
+    const auto it = std::find_if(completed_cmds_.begin(), completed_cmds_.end(),
+                                 [cmd_seq](const CommandResult& r) { return r.cmd_seq == cmd_seq; });
+    if (it == completed_cmds_.end()) return std::nullopt;
+    auto result = std::move(*it);
+    completed_cmds_.erase(it);
+    return result;
+}
+
 std::vector<CommandResult> WindowSync::take_command_results() {
     std::lock_guard<std::mutex> g(mu_);
     std::vector<CommandResult> out = std::move(completed_cmds_);

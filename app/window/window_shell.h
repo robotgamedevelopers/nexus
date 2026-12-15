@@ -142,6 +142,9 @@ public:
 
     RenderedFrame render_active_frame(std::uint64_t anim_step = 0);
     UiAction click(float px, float py, double now_sec);
+    // Zero means no editable composer owns keyboard focus.
+    std::uint64_t focused_composer_session() const noexcept;
+    bool insert_committed_text(std::string_view text, double now_sec);
     UiAction key_press(const KeyEvent& ev, double now_sec);
 
     // Core L7 Engine swap handover:

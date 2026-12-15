@@ -101,6 +101,14 @@ if(NOT NEXUS_V1_LEGACY)
         message(STATUS "Nexus v2: NEXUS_V2_CORE_ONLY=ON — building core/ only (app/ and game/ skipped by explicit request)")
     endif()
 
+    # The unified client owns the public Nexus.app when it is present. A core-only build
+    # still installs the recovery CLI bundle under its established name.
+    if(TARGET nexus_unified_client_app)
+        install(TARGETS nexus_unified_client_app BUNDLE DESTINATION .)
+    elseif(TARGET nexus_app)
+        install(TARGETS nexus_app BUNDLE DESTINATION .)
+    endif()
+
     include(cmake/no_test_timeouts.cmake)
     return()
 endif()

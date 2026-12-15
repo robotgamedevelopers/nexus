@@ -5,6 +5,8 @@
 #import <AppKit/AppKit.h>
 #include <CoreGraphics/CoreGraphics.h>
 
+#include <cstdio>
+
 namespace nexus::app::application {
 namespace {
 
@@ -60,9 +62,19 @@ void return_platform_overlay_focus(bool give_back) {
         if (!give_back || !owner || owner.terminated) return;
         NSRunningApplication* me = NSRunningApplication.currentApplication;
         if ([owner isEqual:me]) return;
+        NSRunningApplication* front = NSWorkspace.sharedWorkspace.frontmostApplication;
+        // A switch can take effect before Nexus processes its focus-loss input.
+        if (front && ![front isEqual:me] && ![front isEqual:owner]) return;
+
+        BOOL activated;
         if (@available(macOS 14.0, *)) {
             [NSApp yieldActivationToApplication:owner];
-            (void)[owner activateFromApplication:me options:0];
+            activated = [owner activateFromApplication:me options:0];
+        } else {
+            activated = [owner activateWithOptions:0];
+        }
+        if (!activated) {
+            std::fprintf(stderr, "nexus: could not return the keyboard to the previous app; click its window to type\n");
         }
     }
 }

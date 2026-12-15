@@ -1,4 +1,5 @@
 #include "app/engine/engine.h"
+#include "app/application/surface_bridge.h"
 #include "app/engine/wall_enforcer.h"
 
 #include "app/migration/v1_json.h"
@@ -15,6 +16,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
 #include <filesystem>
 #include <fstream>
 #include <thread>
@@ -918,7 +920,6 @@ void rasterize_rendered_frame(
             case window::DrawCmdKind::FillRect:
             case window::DrawCmdKind::RoundedRect:
             case window::DrawCmdKind::CursorCell:
-            case window::DrawCmdKind::KnightRiderLamp:
             case window::DrawCmdKind::MeterFill:
             case window::DrawCmdKind::PromptCaret:
             case window::DrawCmdKind::PromptSelection:
@@ -926,6 +927,16 @@ void rasterize_rendered_frame(
             case window::DrawCmdKind::LockScreenOverlay:
                 fill_rect_clamped(out_rgba, width_px, height_px, rx, ry, rw, rh, cmd.rgba);
                 break;
+            case window::DrawCmdKind::KnightRiderLamp: {
+                std::uint32_t rgba = cmd.rgba;
+                if (cmd.secondary_rgba == static_cast<std::uint32_t>(sync::CursorLook::Pulse)) {
+                    const auto alpha = static_cast<std::uint32_t>(
+                        std::lround(static_cast<float>(rgba & 0xFFu) * cmd.aux_f32));
+                    rgba = (rgba & 0xFFFFFF00u) | alpha;
+                }
+                fill_rect_clamped(out_rgba, width_px, height_px, rx, ry, rw, rh, rgba);
+                break;
+            }
             case window::DrawCmdKind::StrokeRect:
                 fill_rect_clamped(out_rgba, width_px, height_px, rx, ry, rw, 1, cmd.rgba);
                 fill_rect_clamped(out_rgba, width_px, height_px, rx, ry + std::max(0, rh - 1), rw, 1, cmd.rgba);
@@ -1012,7 +1023,15 @@ private:
     vault::Redactor& redactor_;
 };
 
-UnifiedServerEngine::UnifiedServerEngine(EngineConfig cfg) : cfg_(std::move(cfg)) {}
+UnifiedServerEngine::UnifiedServerEngine(EngineConfig cfg) : cfg_(std::move(cfg)) {
+    if (cfg_.local_roster_window) {
+        cfg_.allow_window_prompt = [this, extra = std::move(cfg_.allow_window_prompt)](
+                                       const std::string& sid, const std::string& ai) {
+            return std::find(roster_ais_.begin(), roster_ais_.end(), ai) != roster_ais_.end() &&
+                   (!extra || extra(sid, ai));
+        };
+    }
+}
 
 UnifiedServerEngine::~UnifiedServerEngine() { close(); }
 
@@ -1526,6 +1545,53 @@ sync::Status UnifiedWindowEngine::submit_session_prompt(const std::string& sid, 
     return win_sync_->send_command(sync::kCmdSessionSubmitPrompt, payload, out_cmd_seq);
 }
 
+void UnifiedWindowEngine::submit_active_draft() {
+    const auto* tab = shell_.tab_strip().active_tab();
+    if (!shell_.client_lock().draws_content() || !tab ||
+        tab->group != window::TabGroup::Ai || tab->session_id == 0) return;
+
+    const auto sid = tab->session_id;
+    if (draft_submissions_.find(sid) != draft_submissions_.end()) return;
+    const auto& draft = shell_.draft_for_session(sid);
+    if (!draft.quoted_images.empty() || !draft.quoted_text_blocks.empty()) {
+        shell_.append_session_command_notice(sid, "Send requires a plain-text draft on this connection.");
+        return;
+    }
+    if (draft.text.find_first_not_of(" \t\n\r\f\v") == std::string::npos) return;
+
+    std::uint64_t seq = 0;
+    const auto result = submit_session_prompt(std::to_string(sid), draft.text, &seq);
+    if (!result.is_ok()) {
+        shell_.append_session_command_notice(sid, "Could not send prompt: " + result.message);
+        return;
+    }
+    draft_submissions_.emplace(sid, DraftSubmission{seq, draft.text});
+}
+
+void UnifiedWindowEngine::apply_draft_submission_results() {
+    if (!win_sync_) return;
+    for (auto it = draft_submissions_.begin(); it != draft_submissions_.end();) {
+        const auto result = win_sync_->take_command_result(it->second.command_seq);
+        if (!result) {
+            ++it;
+            continue;
+        }
+
+        const auto sid = it->first;
+        if (result->accepted) {
+            auto& draft = shell_.draft_for_session(sid);
+            if (draft.text == it->second.text && draft.quoted_images.empty() && draft.quoted_text_blocks.empty()) {
+                draft = window::DraftState{};
+            }
+        } else {
+            const std::string reason(result->payload.begin(), result->payload.end());
+            shell_.append_session_command_notice(
+                sid, reason.empty() ? "The server declined the prompt." : "Could not send prompt: " + reason);
+        }
+        it = draft_submissions_.erase(it);
+    }
+}
+
 static std::uint64_t numeric_session_id(std::string_view sid) {
     if (sid.empty() || sid.front() == '0') return 0;
     std::uint64_t id = 0;
@@ -1534,11 +1600,28 @@ static std::uint64_t numeric_session_id(std::string_view sid) {
     return parsed.ec == std::errc{} && parsed.ptr == end ? id : 0;
 }
 
-bool UnifiedServerEngine::window_session_allowed(const std::string& sid) const {
-    if (!cfg_.allow_window_prompt || !drivers_ || !numeric_session_id(sid)) return false;
+bus::BusState UnifiedServerEngine::window_prompt_routes(const store::Transaction* tx) const {
+    // Bus metadata contains endpoints without messages, wakes or board entries. Read it
+    // through the command's transaction when enqueueing a prompt.
+    bus::BusState routes;
+    if (cfg_.local_roster_window) {
+        const auto meta = tx ? tx->get("bus.meta", "state") : store_->get("bus.meta", "state");
+        if (meta && !bus::decode_meta(bytes_to_str(meta->value), routes).ok) routes = {};
+    }
+    return routes;
+}
+
+bool UnifiedServerEngine::window_session_allowed(const std::string& sid, const bus::BusState& local_routes) const {
+    const auto id = numeric_session_id(sid);
+    if (!cfg_.allow_window_prompt || !drivers_ || id == 0) return false;
     const auto* snap = drivers_->session(sid);
-    return snap && snap->config.session_id == sid && !snap->config.ai_name.empty() &&
-           cfg_.allow_window_prompt(sid, snap->config.ai_name);
+    if (!snap || snap->config.session_id != sid || snap->config.ai_name.empty() ||
+        !cfg_.allow_window_prompt(sid, snap->config.ai_name)) return false;
+    if (!cfg_.local_roster_window) return true;
+    return std::any_of(local_routes.sessions.begin(), local_routes.sessions.end(), [&](const auto& endpoint) {
+        return endpoint.id == id && endpoint.ai_name == snap->config.ai_name &&
+               endpoint.instance == "local" && !endpoint.archived;
+    });
 }
 
 store::Status UnifiedServerEngine::record_prompt_result(const sync::PromptOutboxRecord& row,
@@ -1593,7 +1676,7 @@ store::Status UnifiedServerEngine::dispatch_window_prompts(std::uint64_t now_ms)
     // reconciled as uncertain before any later command can run.
     auto drained = sync::drain_prompt_outbox(*store_, [this, now_ms](const auto& row) {
         sync::PromptDispatchOutcome result;
-        if (window_session_allowed(row.session_id)) {
+        if (window_session_allowed(row.session_id, window_prompt_routes())) {
             const auto submitted = drivers_->submit_prompt(row.session_id, row.prompt, &result.turn_id, false, now_ms);
             result.ok = submitted.is_ok();
             // A failed write or persistence error may follow an actual send.
@@ -1688,16 +1771,16 @@ store::Status UnifiedServerEngine::project_driver(const drivers::SessionSnapshot
     return store::Status::ok();
 }
 
-Status UnifiedServerEngine::start_sync_channel(sync::ChannelTransport& transport) {
+Status UnifiedServerEngine::start_sync_channel(sync::ChannelTransport& transport, sync::ServerOptions options) {
     stop_sync_channel();
     active_sync_conn_id_ = (transport.connection_id() != 0) ? transport.connection_id() : next_sync_conn_id_++;
-    server_sync_ = std::make_unique<sync::ServerSync>(*store_, transport);
+    server_sync_ = std::make_unique<sync::ServerSync>(*store_, transport, std::move(options));
     server_sync_->set_active_connection(active_sync_conn_id_);
     server_sync_->set_command_handler(sync::make_submit_prompt_command_handler(
         [this](const sync::SyncCommand&, const sync::SubmitPromptRequest& req, store::Transaction& tx) {
             if (!tx.get(drivers::DriverSessionManager::kSessionKind, req.session_id))
                 return sync::Status::make(sync::Code::NotFound, "unknown session");
-            if (!window_session_allowed(req.session_id))
+            if (!window_session_allowed(req.session_id, window_prompt_routes(&tx)))
                 return sync::Status::make(sync::Code::Refused, "window cannot submit to this session");
             return sync::Status::ok();
         }));
@@ -1726,6 +1809,7 @@ std::size_t UnifiedServerEngine::tick_bus() {
         if (cfg_.allow_window_prompt && !dispatch_window_prompts(now_ms).is_ok()) {
             std::fprintf(stderr, "nexus engine: prompt delivery needs recovery\n");
         }
+        const auto local_routes = window_prompt_routes();
         for (const auto& sid_str : drivers_->session_ids()) {
             // Drain replies before publishing turn state. This tick also runs while
             // the window is disconnected. Never wait on one driver for another.
@@ -1737,7 +1821,7 @@ std::size_t UnifiedServerEngine::tick_bus() {
             if (snap == nullptr) continue;
             const auto bus_sid = numeric_session_id(sid_str);
             if (bus_sid == 0) continue;
-            if (window_session_allowed(sid_str) && !project_driver(*snap, bus_sid).is_ok()) {
+            if (window_session_allowed(sid_str, local_routes) && !project_driver(*snap, bus_sid).is_ok()) {
                 std::fprintf(stderr, "nexus engine: session projection failed\n");
             }
             bus::DriverSessionState dstate;
@@ -2791,7 +2875,7 @@ Status UnifiedWindowEngine::render_surface_rgba(
     const std::string& surface_module,
     const std::string& surface_fn,
     const std::string& ctx_json,
-    std::uint64_t frame_seq,
+    std::uint64_t /*frame_seq*/,
     std::uint32_t width_px,
     std::uint32_t height_px,
     std::vector<std::uint8_t>& out_rgba) {
@@ -2800,10 +2884,13 @@ Status UnifiedWindowEngine::render_surface_rgba(
         static_cast<float>(width_px) / cfg_.scale,
         static_cast<float>(height_px) / cfg_.scale);
 
+    const auto animation = animation_clock_.sample();
     if (win_sync_) {
         (void)win_sync_->tick();
         window::AnimationPolicy anim{};
-        shell_.sync_from_engine(*win_sync_, sync::LinkPhase::Connected, 0, 1.0 / 60.0, anim);
+        const auto phase = win_sync_->ready() ? sync::LinkPhase::Connected : sync::LinkPhase::Connecting;
+        shell_.sync_from_engine(*win_sync_, phase, 0, animation.delta_sec, anim);
+        apply_draft_submission_results();
     }
 
     if (!panel_rt_ || panel_rt_->module_name() != surface_module || panel_rt_->fn_name() != surface_fn) {
@@ -2838,9 +2925,92 @@ Status UnifiedWindowEngine::render_surface_rgba(
         }
     }
 
-    const window::RenderedFrame rf = shell_.render_active_frame(frame_seq);
+    const window::RenderedFrame rf = shell_.render_active_frame(animation.step);
     rasterize_rendered_frame(rf, width_px, height_px, out_rgba);
     return Status{};
+}
+
+namespace {
+
+window::KeyEvent window_key_event(const core::interface::Input& input) noexcept {
+    using core::interface::mod::alt;
+    using core::interface::mod::control;
+    using core::interface::mod::shift;
+    using core::interface::mod::super;
+    using window::KeyCode;
+    window::KeyEvent key{};
+#if !defined(__APPLE__)
+    key.mac_mode = false;
+#endif
+    key.shift = (input.modifiers & shift) != 0;
+    key.ctrl = (input.modifiers & control) != 0;
+    key.alt = (input.modifiers & alt) != 0;
+    key.super_or_cmd = (input.modifiers & super) != 0;
+    switch (input.key_sym) {
+    case 8:
+    case 127: key.key = KeyCode::Backspace; break;
+    case 9: key.key = KeyCode::Tab; break;
+    case 10:
+    case 13: key.key = KeyCode::Enter; break;
+    case 27: key.key = KeyCode::Escape; break;
+    case 32: key.key = KeyCode::Space; break;
+    case 'a': case 'A': key.key = KeyCode::CharA; break;
+    case 'f': case 'F': key.key = KeyCode::CharF; break;
+    case 'h': case 'H': key.key = KeyCode::CharH; break;
+    case 'k': case 'K': key.key = KeyCode::CharK; break;
+    case 't': case 'T': key.key = KeyCode::CharT; break;
+    case 'w': case 'W': key.key = KeyCode::CharW; break;
+#if defined(_WIN32)
+    case 0x25: key.key = KeyCode::Left; break;
+    case 0x27: key.key = KeyCode::Right; break;
+    case 0x24: key.key = KeyCode::Home; break;
+    case 0x23: key.key = KeyCode::End; break;
+    case 0x2e: key.key = KeyCode::ForwardDelete; break;
+#elif defined(__APPLE__)
+    case 0xf702: key.key = KeyCode::Left; break;
+    case 0xf703: key.key = KeyCode::Right; break;
+    case 0xf729: key.key = KeyCode::Home; break;
+    case 0xf72b: key.key = KeyCode::End; break;
+    case 0xf728: key.key = KeyCode::ForwardDelete; break;
+#endif
+    default: break;
+    }
+    return key;
+}
+
+}  // namespace
+
+void UnifiedWindowEngine::route_input(const core::interface::Input& input) {
+    using core::interface::InputKind;
+    const double now_sec =
+        std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    switch (input.kind) {
+    case InputKind::pointer_down:
+        if (input.button == 0) (void)shell_.click(input.x, input.y, now_sec);
+        break;
+    case InputKind::key_down: {
+        if (input.composing) break;
+        const window::KeyEvent key = window_key_event(input);
+        if (key.key == window::KeyCode::Enter && !key.shift && !key.alt && !key.ctrl &&
+            shell_.focused_composer_session() != 0) {
+            if (!input.repeated) submit_active_draft();
+        } else {
+            (void)shell_.key_press(key, now_sec);
+        }
+        break;
+    }
+    case InputKind::text:
+        if (!input.composing) (void)shell_.insert_committed_text(input.text, now_sec);
+        break;
+    case InputKind::key_up:
+    case InputKind::pointer_up:
+    case InputKind::pointer_move:
+    case InputKind::pointer_cancel:
+    case InputKind::scroll:
+    case InputKind::resize:
+    case InputKind::focus:
+        break;
+    }
 }
 
 Status UnifiedWindowEngine::save_handover(std::vector<std::uint8_t>& out) const {
@@ -2877,10 +3047,108 @@ void write_opt_error(NexusAppRunOptions* options, const std::string& msg) {
     options->error_buf[n] = '\0';
 }
 
+// Core only relays app.pair.* messages between the two children of one pair.
+class L6SyncTransport final : public sync::ChannelTransport {
+public:
+    L6SyncTransport(runtime::AppHost& host, const Handle& conn) : host_(host), conn_(conn) {}
+
+    static bool handles(const core::interface::Channel& ch) {
+        return ch.name == wire_name(sync::kChannelState) || ch.name == wire_name(sync::kChannelCmd) ||
+               ch.name == wire_name(sync::kChannelBlob);
+    }
+
+    Status accept(const core::interface::Channel& ch) {
+        if (ch.op != core::interface::ChannelOp::data || ch.payload.empty()) return Status{};
+        if (ch.id != wire_id(ch.name)) return Status{Code::invalid, 0, "L6 sync: wrong channel id"};
+        auto& queue = incoming_[ch.name];
+        if (ch.payload.size() > sync::kMaxFrameBytes + kChunkBytes - queue.bytes)
+            return Status{Code::too_long, 0, "L6 sync: receive queue exceeded for " + ch.name};
+        queue.chunks.push_back(ch.payload);
+        queue.bytes += ch.payload.size();
+        return Status{};
+    }
+
+    sync::Status send(const std::string& channel, const void* data, std::size_t size) override {
+        const auto name = wire_name(channel);
+        const auto id = wire_id(name);
+        if (id == 0) return sync::Status::make(sync::Code::Failed, "L6 sync: unknown channel " + channel);
+        const auto* bytes = static_cast<const std::uint8_t*>(data);
+        while (size != 0) {
+            const auto n = std::min(size, kChunkBytes);
+            core::interface::Channel ch{core::interface::ChannelOp::data, id, name, {}, {bytes, bytes + n}};
+            if (host_.phase() == runtime::AppPhase::awaiting_hello) {
+                // WindowSync prepares its hello during open(), before AppHost may write channels.
+                before_ready_.push_back(std::move(ch));
+            } else if (const Status st = host_.send_channel(conn_, ch); !st.ok()) {
+                return sync::Status::make(sync::Code::Closed, st.what);
+            }
+            bytes += n;
+            size -= n;
+        }
+        return sync::Status::ok();
+    }
+
+    Status flush_startup() {
+        for (const auto& ch : before_ready_) {
+            if (const Status st = host_.send_channel(conn_, ch); !st.ok()) return st;
+        }
+        before_ready_.clear();
+        return Status{};
+    }
+
+    sync::Status receive(const std::string& channel, void* data, std::size_t capacity, std::size_t& got) override {
+        got = 0;
+        const auto it = incoming_.find(wire_name(channel));
+        if (it == incoming_.end() || it->second.chunks.empty()) return sync::Status::ok();
+        auto& queue = it->second;
+        const auto& chunk = queue.chunks.front();
+        got = std::min(capacity, chunk.size() - queue.offset);
+        if (got == 0) return sync::Status::ok();
+        std::memcpy(data, chunk.data() + queue.offset, got);
+        queue.offset += got;
+        queue.bytes -= got;
+        if (queue.offset == chunk.size()) {
+            queue.chunks.pop_front();
+            queue.offset = 0;
+        }
+        return sync::Status::ok();
+    }
+
+private:
+    // A10 frames can be larger than an L6 wire frame. Keep each write below both
+    // the interface frame cap and the sync readers' per-tick work allowance.
+    static constexpr std::size_t kChunkBytes = 64u * 1024u;
+    struct ReceiveQueue {
+        std::deque<std::vector<std::uint8_t>> chunks;
+        std::size_t offset = 0;
+        std::size_t bytes = 0;
+    };
+
+    static std::string wire_name(const std::string& channel) { return "app.pair." + channel; }
+
+    static std::uint64_t wire_id(const std::string& name) {
+        if (name == "app.pair.sync.state") return 256;
+        if (name == "app.pair.sync.cmd") return 257;
+        if (name == "app.pair.sync.blob") return 258;
+        return 0;
+    }
+
+    runtime::AppHost& host_;
+    const Handle& conn_;
+    std::vector<core::interface::Channel> before_ready_;
+    std::map<std::string, ReceiveQueue> incoming_;
+};
+
+Status l6_sync_status(const sync::Status& status) {
+    if (status.is_ok()) return Status{};
+    return Status{status.code == sync::Code::Closed ? Code::closed : Code::invalid, 0,
+                  "L6 sync: " + status.message};
+}
+
 class L6ServerHandler final : public runtime::AppHandler {
 public:
-    L6ServerHandler(runtime::AppHost& host, const Handle& conn, UnifiedServerEngine& eng)
-        : host_(host), conn_(conn), eng_(eng) {}
+    L6ServerHandler(runtime::AppHost& host, const Handle& conn, UnifiedServerEngine& eng, L6SyncTransport& transport)
+        : host_(host), conn_(conn), eng_(eng), transport_(transport) {}
 
     Status on_handover(std::uint64_t generation, const std::vector<std::uint8_t>& payload) override {
         last_gen_ = generation;
@@ -2889,10 +3157,18 @@ public:
     }
 
     Status on_heartbeat(const core::interface::Heartbeat& beat) override {
-        return host_.send_heartbeat(conn_, beat.round);
+        if (Status st = host_.send_heartbeat(conn_, beat.round); !st.ok()) return st;
+        (void)eng_.tick_bus();
+        return l6_sync_status(eng_.server_sync()->tick());
     }
 
     Status on_channel(const core::interface::Channel& ch) override {
+        if (L6SyncTransport::handles(ch)) {
+            if (Status st = transport_.accept(ch); !st.ok()) return st;
+            if (Status st = l6_sync_status(eng_.server_sync()->tick()); !st.ok()) return st;
+            (void)eng_.tick_bus();
+            return Status{};
+        }
         if (ch.op != core::interface::ChannelOp::data) return Status{};
         if (ch.name == "echo") {
             core::interface::Channel reply = ch;
@@ -2927,14 +3203,15 @@ private:
     runtime::AppHost& host_;
     const Handle& conn_;
     UnifiedServerEngine& eng_;
+    L6SyncTransport& transport_;
     std::uint64_t last_gen_ = 0;
     std::vector<std::uint8_t> last_handover_;
 };
 
 class L6WindowHandler final : public runtime::AppHandler {
 public:
-    L6WindowHandler(runtime::AppHost& host, const Handle& conn, UnifiedWindowEngine& win)
-        : host_(host), conn_(conn), win_(win) {}
+    L6WindowHandler(runtime::AppHost& host, const Handle& conn, UnifiedWindowEngine& win, L6SyncTransport& transport)
+        : host_(host), conn_(conn), win_(win), transport_(transport) {}
 
     Status on_handover(std::uint64_t generation, const std::vector<std::uint8_t>& payload) override {
         last_gen_ = generation;
@@ -2942,36 +3219,63 @@ public:
         return win_.restore_handover(payload);
     }
 
+    Status on_input(const core::interface::Input& input) override {
+        win_.route_input(input);
+        return Status{};
+    }
+
     Status on_heartbeat(const core::interface::Heartbeat& beat) override {
-        return host_.send_heartbeat(conn_, beat.round);
+        if (Status st = host_.send_heartbeat(conn_, beat.round); !st.ok()) return st;
+        return l6_sync_status(win_.window_sync()->tick());
     }
 
     Status on_frame_tick(const core::interface::FrameTick& tick) override {
         const std::uint32_t w = tick.width_px > 0 ? tick.width_px : 640u;
         const std::uint32_t h = tick.height_px > 0 ? tick.height_px : 360u;
-        std::vector<std::uint8_t> rgba;
-        if (!surface_mod_.empty()) {
-            (void)win_.render_surface_rgba(surface_mod_, surface_fn_, "", tick.frame_number, w, h, rgba);
+        const float scale = tick.scale > 0.0f ? tick.scale : 1.0f;
+        if (Status gs = core::window::validate_geometry({w, h, scale, {}, false}); !gs.ok()) return gs;
+
+        if (surface_mod_.empty()) {
+            const auto frame = win_.shell().render_active_frame(tick.frame_number);
+            rasterize_rendered_frame(frame, w, h, frame_rgba_);
+        } else {
+            Status rs = win_.render_surface_rgba(surface_mod_, surface_fn_, "", tick.frame_number, w, h, frame_rgba_);
+            if (!rs.ok()) return rs;
         }
-        core::interface::Surface surf;
-        surf.frame_number = tick.frame_number;
-        surf.width_px = w;
-        surf.height_px = h;
-        surf.scale = tick.scale > 0.0f ? tick.scale : 1.0f;
-#if defined(__APPLE__)
-        surf.kind = core::interface::SurfaceKind::iosurface;
-#else
-        surf.kind = core::interface::SurfaceKind::shm;
-#endif
-        surf.stride = w * 4u;
-        surf.format = 1u;
-        Handle surf_read, surf_write;
-        if (Status ps = core::platform::local_pair(surf_read, surf_write); !ps.ok()) return ps;
-        if (Status ss = host_.submit_surface(conn_, surf, std::move(surf_read)); !ss.ok()) return ss;
+
+        if (!surface_) surface_ = application::make_surface_bridge();
+        std::string error;
+        if (!surface_->resize(w, h, error)) return Status{Code::os, 0, error};
+
+        std::uint32_t slot = 0;
+        std::uint8_t* bgra = nullptr;
+        std::uint32_t stride = 0;
+        if (!surface_->acquire_write_slot(slot, bgra, stride, error)) return Status{Code::os, 0, error};
+        for (std::uint32_t y = 0; y < h; ++y) {
+            const auto* src = frame_rgba_.data() + static_cast<std::size_t>(y) * w * 4u;
+            auto* dst = bgra + static_cast<std::size_t>(y) * stride;
+            for (std::uint32_t x = 0; x < w; ++x, src += 4, dst += 4) {
+                dst[0] = src[2];
+                dst[1] = src[1];
+                dst[2] = src[0];
+                dst[3] = src[3];
+            }
+        }
+
+        core::interface::Surface frame;
+        Handle handle;
+        if (!surface_->commit_and_export(slot, tick.frame_number, scale, frame, handle, error)) {
+            return Status{Code::os, 0, error};
+        }
+        if (Status ss = host_.submit_surface(conn_, frame, std::move(handle)); !ss.ok()) return ss;
         return host_.send_heartbeat(conn_, tick.frame_number);
     }
 
     Status on_channel(const core::interface::Channel& ch) override {
+        if (L6SyncTransport::handles(ch)) {
+            if (Status st = transport_.accept(ch); !st.ok()) return st;
+            return l6_sync_status(win_.window_sync()->tick());
+        }
         if (ch.op != core::interface::ChannelOp::data) return Status{};
         if (ch.name == "echo") {
             core::interface::Channel reply = ch;
@@ -3014,6 +3318,9 @@ private:
     runtime::AppHost& host_;
     const Handle& conn_;
     UnifiedWindowEngine& win_;
+    L6SyncTransport& transport_;
+    std::unique_ptr<application::SurfaceBridge> surface_;
+    std::vector<std::uint8_t> frame_rgba_;
     std::string surface_mod_;
     std::string surface_fn_;
     std::uint64_t frame_seq_ = 0;
@@ -3103,6 +3410,7 @@ int run_unified_l6_side(
 
     BorrowedHandle borrowed(options->connection_handle);
     runtime::AppHost host(hcfg);
+    L6SyncTransport transport(host, borrowed.handle);
 
     if (side == core::interface::Side::server) {
         if (Status rs = resolve_state_dir(cfg.state_dir, std::getenv("NEXUS_ENGINE_STATE_DIR"),
@@ -3111,12 +3419,25 @@ int run_unified_l6_side(
             write_opt_error(options, "nexus_app_run_server: " + rs.what);
             return static_cast<int>(rs.code);
         }
+        // The L6 application host provides a local IPC connection. SSP constructs
+        // its own engine and leaves roster-backed window prompts disabled.
+        cfg.local_roster_window = true;
         UnifiedServerEngine server_eng(cfg);
         if (Status os = server_eng.open((options->flags & NEXUS_APP_FLAG_EXPECT_HANDOVER) != 0u); !os.ok()) {
             write_opt_error(options, os.what);
             return static_cast<int>(os.code);
         }
-        L6ServerHandler handler(host, borrowed.handle, server_eng);
+        sync::ServerOptions sync_options;
+        sync_options.expose_kind = [](std::string_view kind) {
+            return kind == "roster" || kind == "sprint" || kind == sync::kKindSessionCursor || kind == sync::kKindSessionMeter ||
+                   kind == sync::kKindSessionAgents || kind == sync::kKindSessionStatus ||
+                   kind == sync::kKindSessionTranscript;
+        };
+        if (Status st = server_eng.start_sync_channel(transport, std::move(sync_options)); !st.ok()) {
+            write_opt_error(options, st.what);
+            return static_cast<int>(st.code);
+        }
+        L6ServerHandler handler(host, borrowed.handle, server_eng, transport);
         if (Status s = host.handshake(borrowed.handle); !s.ok()) {
             write_opt_error(options, s.what);
             return static_cast<int>(s.code);
@@ -3143,11 +3464,11 @@ int run_unified_l6_side(
     }
 
     UnifiedWindowEngine win_eng(cfg);
-    if (Status os = win_eng.open(nullptr); !os.ok()) {
+    if (Status os = win_eng.open(&transport); !os.ok()) {
         write_opt_error(options, os.what);
         return static_cast<int>(os.code);
     }
-    L6WindowHandler handler(host, borrowed.handle, win_eng);
+    L6WindowHandler handler(host, borrowed.handle, win_eng, transport);
     if (!cfg.game_root().empty()) {
         handler.set_default_surface("game/sprint/dashboard.star", "build_sprint_dashboard");
     }
@@ -3164,6 +3485,10 @@ int run_unified_l6_side(
     if (Status s = host.mark_ready(borrowed.handle, "nexus-engine-window-ready"); !s.ok()) {
         write_opt_error(options, s.what);
         return static_cast<int>(s.code);
+    }
+    if (Status st = transport.flush_startup(); !st.ok()) {
+        write_opt_error(options, st.what);
+        return static_cast<int>(st.code);
     }
     while (host.phase() == runtime::AppPhase::ready || host.phase() == runtime::AppPhase::draining) {
         Status s = host.recv_once(borrowed.handle, handler);

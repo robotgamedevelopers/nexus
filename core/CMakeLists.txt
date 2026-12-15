@@ -193,6 +193,10 @@ target_compile_options(nexus_core_supervisor PRIVATE ${core_warnings})
 set(window_sources window/window.h window/internal.h window/presenter.cpp window/headless.cpp)
 if(APPLE)
     list(APPEND window_sources window/apple.mm)
+    if(NOT IOS)
+        list(APPEND window_sources window/apple_text_input.h window/apple_text_input.mm)
+        set_source_files_properties(window/apple_text_input.mm PROPERTIES LANGUAGE OBJCXX COMPILE_OPTIONS "-fobjc-arc")
+    endif()
 elseif(WIN32)
     list(APPEND window_sources window/win32.cpp)
 elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT ANDROID)
@@ -201,6 +205,7 @@ endif()
 add_library(nexus_core_window STATIC ${window_sources})
 if(APPLE)
     set_source_files_properties(window/apple.mm PROPERTIES LANGUAGE OBJCXX COMPILE_OPTIONS "-fobjc-arc")
+    set_target_properties(nexus_core_window PROPERTIES OBJCXX_STANDARD 17 OBJCXX_STANDARD_REQUIRED ON)
 endif()
 target_link_libraries(nexus_core_window PUBLIC nexus_core_platform nexus_core_interface nexus_core_supervisor)
 target_include_directories(nexus_core_window PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
@@ -213,7 +218,7 @@ if(APPLE)
     else()
         target_link_libraries(nexus_core_window PUBLIC
             "-framework AppKit" "-framework QuartzCore" "-framework IOSurface"
-            "-framework CoreGraphics" "-framework Foundation")
+            "-framework CoreGraphics" "-framework Foundation" "-framework Carbon")
     endif()
 elseif(WIN32)
     target_link_libraries(nexus_core_window PUBLIC user32 gdi32)
@@ -290,6 +295,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
     add_executable(nexus_app MACOSX_BUNDLE supervisor/cli_main.cpp "${nexus_app_icon}")
     set_target_properties(nexus_app PROPERTIES
         OUTPUT_NAME "Nexus"
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}"
         MACOSX_BUNDLE_INFO_PLIST "${CMAKE_CURRENT_SOURCE_DIR}/cmake/Info.plist.in"
         MACOSX_BUNDLE_EXECUTABLE_NAME "Nexus"
         MACOSX_BUNDLE_GUI_IDENTIFIER "${NEXUS_SIGN_ID}"
@@ -324,7 +330,8 @@ install(TARGETS nexus_core RUNTIME DESTINATION bin BUNDLE DESTINATION .)
 if(NOT IOS)
     install(PROGRAMS "$<TARGET_FILE_DIR:nexus_core>/nexus-core${CMAKE_EXECUTABLE_SUFFIX}" DESTINATION bin)
 endif()
-if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+# The v2 parent selects the public bundle once it knows whether the unified client exists.
+if(TARGET nexus_app AND NOT CMAKE_PROJECT_NAME STREQUAL "nexus_v2")
     install(TARGETS nexus_app BUNDLE DESTINATION .)
 endif()
 if(NOT IOS)

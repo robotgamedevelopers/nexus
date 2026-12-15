@@ -221,6 +221,9 @@ struct ServerOptions {
     // reason. Keep it above the largest snapshot a window may need. 0 = no cap.
     std::size_t max_outbox_bytes = 256u * 1024u * 1024u;
     SyncObserver* observer = nullptr;
+    // If supplied, only these Store kinds are visible to the window. Sync internals
+    // stay private regardless of this filter.
+    std::function<bool(std::string_view)> expose_kind;
 };
 
 class ServerSync {
@@ -307,6 +310,7 @@ private:
     Status handle_watermark(store::ByteSpan body);
     void apply_watermark_unlocked(ClientSession& client, std::uint64_t watermark);
     Status handle_blob_request(store::ByteSpan body);
+    bool visible_kind(std::string_view kind) const;
     Status send_snapshot(ClientSession& client);
     Status send_delta_range(ClientSession& client, std::uint64_t after_seq);
     Status send_blob_payload(const std::string& blob_id, const store::Bytes& data);
@@ -399,6 +403,7 @@ public:
     store::WatcherId watch(store::WatchFilter filter, store::WatchCallback cb);
     void unwatch(store::WatcherId id);
 
+    std::optional<CommandResult> take_command_result(std::uint64_t cmd_seq);
     std::vector<CommandResult> take_command_results();
     std::size_t pending_command_count() const;
 

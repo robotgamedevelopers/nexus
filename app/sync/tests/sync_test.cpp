@@ -78,6 +78,56 @@ void pump(sync_ns::ServerSync& srv, sync_ns::WindowSync& win, int rounds = 6) {
     }
 }
 
+void test_kind_filter_snapshot_delta_and_resume() {
+    store_ns::MemFs fs;
+    std::unique_ptr<store_ns::Store> store;
+    CHECK(store_ns::Store::open(fs, "filtered", store_ns::OpenOptions{}, store).is_ok());
+    CHECK(store->transact([](store_ns::Transaction& tx) {
+        if (auto st = tx.put("private", "server-only", bytes_of("private")); !st.is_ok()) return st;
+        if (auto st = tx.put(sync_ns::kKindPromptOutbox, "internal", bytes_of("private")); !st.is_ok()) return st;
+        return tx.put("session_transcript", "42", bytes_of("visible"));
+    }).is_ok());
+
+    sync_ns::MemoryChannelPair channels;
+    sync_ns::ServerOptions options;
+    options.expose_kind = [](std::string_view kind) {
+        return kind == "session_transcript" || kind == sync_ns::kKindPromptOutbox;
+    };
+    sync_ns::ServerSync server(*store, channels.server_side(), options);
+    CHECK(server.start().is_ok());
+
+    sync_ns::WindowOptions window_options;
+    window_options.client_id = "filtered-window";
+    sync_ns::WindowSync win(channels.window_side(), window_options);
+    pump(server, win);
+    CHECK(win.ready());
+    CHECK(win.get("session_transcript", "42").has_value());
+    CHECK(win.kinds().count("private") == 0);
+    CHECK(win.kinds().count(sync_ns::kKindPromptOutbox) == 0);
+
+    const auto before = win.applied_seq();
+    CHECK(store->transact([](store_ns::Transaction& tx) {
+        return tx.put("private", "new", bytes_of("private update"));
+    }).is_ok());
+    pump(server, win);
+    CHECK(win.applied_seq() == before);
+    win.on_link_reconnected();
+    pump(server, win);
+    CHECK(win.ready());
+    CHECK(win.applied_seq() == before);
+    CHECK(win.kinds().count("private") == 0);
+
+    CHECK(store->transact([](store_ns::Transaction& tx) {
+        if (auto st = tx.put("private", "other", bytes_of("mixed")); !st.is_ok()) return st;
+        return tx.put("session_transcript", "42", bytes_of("visible delta"));
+    }).is_ok());
+    pump(server, win);
+    CHECK(win.applied_seq() == store->seq());
+    CHECK(str_of(win.get("session_transcript", "42")->value) == "visible delta");
+    CHECK(win.kinds().count("private") == 0);
+    CHECK(win.list("private").empty());
+}
+
 void test_initial_snapshot_chunking_and_live_deltas() {
     store_ns::MemFs fs;
     std::unique_ptr<store_ns::Store> store;
@@ -2867,6 +2917,7 @@ int main(int argc, char** argv) {
     }
     if (do_unit) {
         test_initial_snapshot_chunking_and_live_deltas();
+        test_kind_filter_snapshot_delta_and_resume();
         test_outage_catchup_and_compaction_snapshot_fallback();
         test_handover_zero_resync_and_idempotent_commands();
         test_blobs_and_version_mismatch_refusals();

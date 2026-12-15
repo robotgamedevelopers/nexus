@@ -43,6 +43,8 @@ struct WindowOptions {
     interface::RescueChord interface_rescue{};
     bool intercept_platform_rescue = true;
     std::string title = "nexus";
+    // An interactive macOS overlay can start hidden and register Command-backtick.
+    bool global_overlay_hotkey = false;
 };
 
 struct WindowEvent {
@@ -56,6 +58,8 @@ struct WindowEvent {
     bool focused = false;
     std::uint32_t width_px = 0, height_px = 0;
     float scale = 1.0f;
+    // Owned text for a paste larger than the inline keystroke buffer.
+    std::string paste_text;
 };
 
 struct SurfaceDesc {
@@ -111,6 +115,8 @@ public: explicit Presenter(TraceObserver* observer = nullptr);
     bool is_open() const noexcept { return open_; }
     BackendKind backend() const noexcept;
     bool has_native_display() const noexcept;
+    // Set by a regular native window's user close action. The owner controls teardown.
+    bool native_close_requested() const noexcept;
     const WindowGeometry& geometry() const noexcept { return geom_; }
     PresenterSnapshot snapshot() const noexcept;
 
@@ -156,7 +162,7 @@ private: struct RingSlot {
     Status refresh_presented_stream(OwnerStream& cur, bool switch_owner);
     void demote_presented(OwnerStream& stream) noexcept;
     void release_stream(OwnerStream& stream) noexcept;
-    void enqueue_event(const WindowEvent& ev) noexcept;
+    void enqueue_event(WindowEvent ev) noexcept;
     Status enter_rescue_impl(bool emit_trace);
     Status exit_rescue_impl(OwnerId recovered_owner, bool emit_trace);
     void emit(TraceOp op, OwnerId owner, std::uint32_t w, std::uint32_t h, bool flag);

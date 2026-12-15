@@ -1210,6 +1210,60 @@ void test_r246_knight_rider_two_thirds_cap_badge_above_and_clamp() {
 }  // namespace
 
 
+void test_focused_composer_edits_one_session() {
+    WindowShell shell(ChromeConfig{}, PlatformAuthKind::AppleLocalAuthentication, 600.0, false);
+    shell.set_viewport(FormFactor::Desktop, 1000.0f, 780.0f);
+    TabState first;
+    first.tab_id = 1;
+    first.session_id = 101;
+    first.group = TabGroup::Ai;
+    CHECK(shell.open_tab(first).is_ok());
+    TabState second = first;
+    second.tab_id = 2;
+    second.session_id = 202;
+    CHECK(shell.open_tab(second).is_ok());
+    CHECK(shell.select_tab(1, 0.0).is_ok());
+
+    WidgetTree tree;
+    WidgetNode composer;
+    composer.kind = WidgetKind::Composer;
+    composer.focusable = true;
+    const auto id = tree.add_node(std::move(composer));
+    shell.set_panel_tree(1, std::move(tree));
+    (void)shell.render_active_frame(1);
+    shell.renderer().set_focused_widget_id(id);
+
+    CHECK(shell.focused_composer_session() == 101);
+    CHECK(shell.insert_committed_text("a😀éz", 1.0));
+    auto& draft = shell.draft_for_session(101);
+    CHECK(draft.caret == 8);
+    CHECK(draft.selection_anchor == draft.caret);
+
+    (void)shell.key_press(KeyEvent{KeyCode::Left, true}, 2.0);
+    (void)shell.key_press(KeyEvent{KeyCode::Left, true}, 3.0);
+    CHECK(draft.caret == 5);
+    CHECK(shell.insert_committed_text("X", 4.0));
+    CHECK(draft.text == "a😀X");
+    (void)shell.key_press(KeyEvent{KeyCode::Left}, 5.0);
+    (void)shell.key_press(KeyEvent{KeyCode::Backspace}, 6.0);
+    CHECK(draft.text == "aX");
+    (void)shell.key_press(KeyEvent{KeyCode::Enter, true}, 7.0);
+    CHECK(draft.text == "a\nX");
+    CHECK(draft.caret == 2 && draft.selection_anchor == 2);
+
+    CHECK(shell.open_tab_menu(1, TabMenuKind::Picker).is_ok());
+    CHECK(!shell.insert_committed_text("blocked", 8.0));
+    CHECK(draft.text == "a\nX");
+    CHECK(shell.select_tab(2, 9.0).is_ok());
+    (void)shell.render_active_frame(2);
+    shell.renderer().set_focused_widget_id(id);
+    CHECK(shell.insert_committed_text("other", 10.0));
+    CHECK(shell.draft_for_session(202).text == "other");
+    CHECK(draft.text == "a\nX");
+    shell.renderer().set_focused_widget_id(kInvalidNode);
+    CHECK(!shell.insert_committed_text("unfocused", 11.0));
+}
+
 void test_r248_menu_popup_picker_secret_dialog_suppress_prompt_caret_and_selection() {
     WindowShell shell(ChromeConfig{}, PlatformAuthKind::AppleLocalAuthentication, 600.0, false);
     shell.set_viewport(FormFactor::Desktop, 1000.0f, 780.0f);
@@ -1985,6 +2039,7 @@ int main() {
     test_r243_streaming_command_ordering();
     test_r244_antigravity_usage_reporting();
     test_r246_knight_rider_two_thirds_cap_badge_above_and_clamp();
+    test_focused_composer_edits_one_session();
     test_r248_menu_popup_picker_secret_dialog_suppress_prompt_caret_and_selection();
     test_r249_standalone_whitespace_reply_dropped_while_continued_preserved();
     test_v1042_hide_mode_peer_talk_show_and_fold();

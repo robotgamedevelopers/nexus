@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <filesystem>
+#include <fstream>
 #include <string>
 
 namespace {
@@ -296,9 +297,32 @@ void test_window_prompt_turn(bool recover_uncertain) {
     }
     pump();
     CHECK(replica->ready());
-    std::uint64_t refused = 0, accepted = 0;
+    window::TabState selected;
+    selected.tab_id = 42;
+    selected.group = window::TabGroup::Ai;
+    selected.session_id = 42;
+    selected.title = "beta";
+    CHECK(window.shell().open_tab(selected).is_ok());
+    auto denied = selected;
+    denied.tab_id = denied.session_id = 43;
+    CHECK(window.shell().open_tab(denied).is_ok());
+    CHECK(window.shell().select_tab(1, 0).is_ok());
+    window.submit_active_draft();
+    CHECK(replica->pending_command_count() == 0);
+    CHECK(window.shell().select_tab(42, 0).is_ok());
+    auto& draft = window.shell().draft_for_session(42);
+    draft.text = " \n";
+    window.submit_active_draft();
+    CHECK(replica->pending_command_count() == 0);
+    draft.text = "window question";
+    draft.caret = draft.text.size();
+
+    std::uint64_t refused = 0;
     CHECK(window.submit_session_prompt("43", "other tab", &refused).is_ok());
-    CHECK(window.submit_session_prompt("42", "window question", &accepted).is_ok());
+    window.submit_active_draft();
+    window.submit_active_draft();
+    CHECK(draft.text == "window question");
+    CHECK(replica->pending_command_count() == 2);
     // Lose both replies after the server has dispatched but before the window ticks.
     server.pump_sync();
     const auto* before_loss = server.drivers().session("42");
@@ -313,14 +337,22 @@ void test_window_prompt_turn(bool recover_uncertain) {
     CHECK(replica->pending_command_count() == 0);
     CHECK(server.server_sync()->executed_cmds() == executed);
     CHECK(server.server_sync()->deduped_cmds() == deduped + 2);
+    CHECK(window.shell().select_tab(43, 0).is_ok());
+    auto& denied_draft = window.shell().draft_for_session(43);
+    denied_draft.text = "denied question";
+    window.apply_draft_submission_results();
+    CHECK(draft.text.empty() && draft.caret == 0);
+    CHECK(denied_draft.text == "denied question");
     const auto results = replica->take_command_results();
-    CHECK(results.size() == 2);
+    CHECK(results.size() == 1);
     CHECK(std::count_if(results.begin(), results.end(), [refused](const auto& r) {
         return r.cmd_seq == refused && !r.accepted;
     }) == 1);
-    CHECK(std::count_if(results.begin(), results.end(), [accepted](const auto& r) {
-        return r.cmd_seq == accepted && r.accepted;
-    }) == 1);
+    window.submit_active_draft();
+    pump();
+    window.apply_draft_submission_results();
+    CHECK(denied_draft.text == "denied question");
+    CHECK(replica->pending_command_count() == 0);
     const auto* other = server.drivers().session("43");
     CHECK(other && other->open_turn == 0 && other->transcript.empty());
     const auto* target = server.drivers().session("42");
@@ -361,12 +393,104 @@ void test_window_prompt_turn(bool recover_uncertain) {
     std::filesystem::remove_all(dir, ec);
 }
 
+void test_local_roster_window_policy(bool local_window) {
+    using namespace nexus::app;
+    const auto dir = make_temp_dir(local_window ? "nexus_prompt_local_roster" : "nexus_prompt_default_deny");
+    std::filesystem::create_directories(dir / "nexus-config");
+    std::ofstream(dir / "nexus-config/accounts.json")
+        << R"({"version":3,"owner":"pat","accounts":[{"name":"claude-main","provider":"claude","billing":"subscription"}]})";
+    std::ofstream(dir / "nexus-config/ais.json")
+        << R"({"version":2,"ais":[{"name":"beta","accounts":["claude-main"],"admin":true},{"name":"delta","accounts":["claude-main"]}]})";
+
+    sync::MemoryChannelPair link;
+    drivers::MockProcessHost host;
+    engine::EngineConfig cfg;
+    cfg.state_dir = dir.string();
+    cfg.driver_process_host_override = &host;
+    cfg.local_roster_window = local_window;
+    engine::UnifiedServerEngine server(cfg);
+    const auto opened = server.open();
+    CHECK(opened.ok());
+    if (!opened.ok()) return;
+
+    std::uint64_t allowed = 0, archived = 0, remote = 0, mismatch = 0, unlisted = 0;
+    CHECK(server.bus().open_session("beta", allowed, "window-test", "local", true).ok);
+    CHECK(server.bus().open_session("beta", archived, "archive-test", "local", true).ok);
+    CHECK(server.bus().open_session("beta", remote, "remote-test", "other-host", true).ok);
+    CHECK(server.bus().open_session("beta", mismatch, "mismatch-test", "local", true).ok);
+    CHECK(server.bus().add_ai("gamma").ok);
+    CHECK(server.bus().open_session("gamma", unlisted, "unlisted-test", "local", true).ok);
+    CHECK(server.bus().archive_session(archived).ok);
+
+    drivers::SessionConfig sc;
+    sc.harness = drivers::Harness::Mock;
+    sc.binary = "/bin/mock";
+    sc.project_dir = dir.string();
+    const std::vector<std::uint64_t> candidates{allowed, archived, remote, mismatch, unlisted, 10001};
+    for (auto sid : candidates) {
+        sc.session_id = std::to_string(sid);
+        sc.ai_name = "beta";
+        if (sid == mismatch) sc.ai_name = "delta";
+        if (sid == unlisted) sc.ai_name = "gamma";
+        CHECK(server.drivers().create_or_update_session(sc).is_ok());
+    }
+    CHECK(server.drivers().start_driver(std::to_string(allowed)).is_ok());
+    CHECK(server.start_sync_channel(link.server_side()).ok());
+    engine::UnifiedWindowEngine window(cfg);
+    CHECK(window.open(&link.window_side()).ok());
+    auto* replica = window.window_sync();
+    CHECK(replica != nullptr);
+    if (!replica) return;
+    const auto pump = [&] {
+        for (int i = 0; i < 8; ++i) {
+            server.pump_sync();
+            CHECK(replica->tick().is_ok());
+        }
+    };
+    pump();
+    CHECK(replica->ready());
+    std::vector<std::uint64_t> commands;
+    for (auto sid : candidates) {
+        std::uint64_t seq = 0;
+        CHECK(window.submit_session_prompt(std::to_string(sid), "window question", &seq).is_ok());
+        commands.push_back(seq);
+    }
+    pump();
+    const auto results = replica->take_command_results();
+    CHECK(results.size() == commands.size());
+    for (std::size_t i = 0; i < commands.size(); ++i) {
+        const bool should_accept = local_window && i == 0;
+        CHECK(std::count_if(results.begin(), results.end(), [&](const auto& result) {
+            return result.cmd_seq == commands[i] && result.accepted == should_accept;
+        }) == 1);
+        const auto* snap = server.drivers().session(std::to_string(candidates[i]));
+        CHECK(snap && transcript_contains(*snap, "window question") == should_accept);
+    }
+    if (local_window) {
+        const auto id = std::to_string(allowed);
+        CHECK(window.submit_session_prompt(id, "raced with archive").is_ok());
+        CHECK(server.server_sync()->tick().is_ok());  // Commit acceptance without running the outbox.
+        CHECK(server.store().list(sync::kKindPromptOutbox, "p/").size() == 1);
+        CHECK(server.bus().archive_session(allowed).ok);
+        pump();
+        const auto* snap = server.drivers().session(id);
+        CHECK(snap && snap->queue.empty());
+        CHECK(snap && !transcript_contains(*snap, "raced with archive"));
+        CHECK(server.store().list(sync::kKindPromptOutbox, "p/").empty());
+    }
+    server.close();
+    std::error_code ec;
+    std::filesystem::remove_all(dir, ec);
+}
+
 }  // namespace
 
 int main() {
     test_live_and_offline_bus_delivery();
     test_window_prompt_turn(true);
     test_window_prompt_turn(false);
+    test_local_roster_window_policy(false);
+    test_local_roster_window_policy(true);
     std::printf("app_engine_bus_delivery_test: %d checks, %d failed\n", g_checks, g_failed);
     return g_failed == 0 ? 0 : 1;
 }

@@ -17,10 +17,100 @@
 #import <UIKit/UIKit.h>
 #else
 #import <AppKit/AppKit.h>
+
+@interface NexusWindowCloseDelegate : NSObject <NSWindowDelegate>
+@property(nonatomic, readonly) BOOL closeRequested;
+@end
+
+@implementation NexusWindowCloseDelegate
+- (BOOL)windowShouldClose:(NSWindow*)sender {
+    _closeRequested = YES;
+    [sender orderOut:nil];
+    return NO;
+}
+@end
+#import <Carbon/Carbon.h>
+#include "window/overlay_hotkey.h"
+
+@interface NexusHotkeyWindow : NSWindow
+@end
+
+@implementation NexusHotkeyWindow
+- (BOOL)canBecomeKeyWindow { return YES; }
+- (BOOL)canBecomeMainWindow { return YES; }
+@end
+#include "window/apple_pointer.h"
+#include "window/apple_clipboard.h"
+#import "window/apple_text_input.h"
 #endif
 
 #include <algorithm>
-#include <cstring>
+#include <cmath>
+
+#if !TARGET_OS_IPHONE
+@interface NexusDockReopenDelegate : NSObject <NSApplicationDelegate>
+@property(nonatomic, readonly) NSHashTable<NSWindow*>* windows;
+@end
+
+@implementation NexusDockReopenDelegate
+
+- (instancetype)init {
+    self = [super init];
+    if (self) _windows = [NSHashTable weakObjectsHashTable];
+    return self;
+}
+
+- (BOOL)applicationShouldHandleReopen:(NSApplication*)app hasVisibleWindows:(BOOL)hasVisibleWindows {
+    if (app.activationPolicy != NSApplicationActivationPolicyRegular || hasVisibleWindows) return YES;
+
+    NSWindow* window = self.windows.anyObject;
+    if (!window) return YES;
+
+    if (window.isMiniaturized) [window deminiaturize:nil];
+    [window makeKeyAndOrderFront:nil];
+    return NO;
+}
+@end
+#endif
+#include <cstdio>
+
+#if !TARGET_OS_IPHONE
+@interface NexusSurfaceView : NexusCoreTextInputView
+- (void)setPresentationStretch:(BOOL)stretch;
+@end
+
+@implementation NexusSurfaceView {
+    BOOL trackingResize_;
+    BOOL presentationStretch_;
+}
+
+- (void)setPresentationStretch:(BOOL)stretch {
+    presentationStretch_ = stretch;
+    self.layer.contentsGravity = (trackingResize_ || stretch) ? kCAGravityResize : kCAGravityTopLeft;
+}
+
+- (void)viewWillStartLiveResize {
+    [super viewWillStartLiveResize];
+    // AppKit tracks the mouse inside sendEvent:, suspending the presenter's normal ticks.
+    // Resize the retained surface in the compositor without waiting for a fresh frame.
+    trackingResize_ = YES;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    [self setPresentationStretch:presentationStretch_];
+    [CATransaction commit];
+}
+
+- (void)viewDidEndLiveResize {
+    [super viewDidEndLiveResize];
+    trackingResize_ = NO;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    [self setPresentationStretch:presentationStretch_];
+    [CATransaction commit];
+}
+
+@end
+#endif
 
 namespace nexus::core::window { namespace {
 
@@ -60,6 +150,27 @@ bool gui_session_available() noexcept { CFDictionaryRef d = CGSessionCopyCurrent
     if (flags & NSEventModifierFlagCommand) m |= interface::mod::super;
     if (flags & NSEventModifierFlagCapsLock) m |= interface::mod::caps_lock;
     return m; }
+
+std::uint32_t backing_extent(CGFloat extent) noexcept {
+    // Leave unsupported sizes to the existing window geometry validation.
+    return static_cast<std::uint32_t>(
+        std::clamp(std::round(extent), CGFloat{1}, static_cast<CGFloat>(kMaxSurfaceDimension + 1)));
+}
+
+void read_window_geometry(NSWindow* window, WindowGeometry& geom) noexcept {
+    NSView* view = window.contentView;
+    const NSRect backing = [view convertRectToBacking:view.bounds];
+    const CGFloat scale = window.backingScaleFactor;
+    geom.width_px = backing_extent(backing.size.width);
+    geom.height_px = backing_extent(backing.size.height);
+    geom.scale = static_cast<float>(scale > 0.0 ? scale : 1.0);
+    geom.focused = window.isKeyWindow != NO;
+    if (@available(macOS 12.0, *)) {
+        const NSEdgeInsets insets = view.safeAreaInsets;
+        geom.safe_area = {static_cast<float>(insets.top), static_cast<float>(insets.left),
+                          static_cast<float>(insets.bottom), static_cast<float>(insets.right)};
+    }
+}
 #endif
 
 class AppleHost final : public BackendHost { public: BackendKind kind() const noexcept override {
@@ -69,6 +180,14 @@ class AppleHost final : public BackendHost { public: BackendKind kind() const no
         return BackendKind::apple_cocoa;
 #endif
     } bool has_native_display() const noexcept override { return native_display_; }
+
+    bool native_close_requested() const noexcept override {
+#if TARGET_OS_IPHONE
+        return false;
+#else
+        return close_delegate_.closeRequested == YES;
+#endif
+    }
 
     Status open(const WindowOptions& opts, WindowGeometry& in_out_geom) override { in_out_geom = opts.initial; has_presented_ = false;
         @autoreleasepool { layer_ = [CALayer layer]; layer_.frame = CGRectMake(0.0, 0.0, static_cast<CGFloat>(opts.initial.width_px) / opts.initial.scale,
@@ -80,24 +199,67 @@ class AppleHost final : public BackendHost { public: BackendKind kind() const no
                 const CGFloat h = static_cast<CGFloat>(opts.initial.height_px) / opts.initial.scale;
                 const NSWindowStyleMask mask = opts.overlay ? NSWindowStyleMaskBorderless
                     : (NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable);
-                window_ = [[NSWindow alloc] initWithContentRect:NSMakeRect(120.0, 120.0, w, h) styleMask:mask backing:NSBackingStoreBuffered defer:NO];
+                overlay_hotkey_enabled_ = opts.overlay && opts.global_overlay_hotkey;
+                rescue_chord_ = opts.interface_rescue;
+                intercept_rescue_ = opts.intercept_platform_rescue;
+                NSWindow* window = overlay_hotkey_enabled_ ? [NexusHotkeyWindow alloc] : [NSWindow alloc];
+                window_ = [window initWithContentRect:NSMakeRect(120.0, 120.0, w, h) styleMask:mask backing:NSBackingStoreBuffered defer:NO];
                 window_.releasedWhenClosed = NO; window_.title = opts.title.empty() ? @"nexus" : [NSString stringWithUTF8String:opts.title.c_str()]; if (opts.overlay) {
                     window_.level = NSStatusWindowLevel;
                     window_.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorFullScreenAuxiliary; }
-                NSView* view = window_.contentView;
-                view.wantsLayer = YES; view.layer = layer_;
-                [window_ makeKeyAndOrderFront:nil];
-                in_out_geom.scale = static_cast<float>(window_.backingScaleFactor > 0.0 ? window_.backingScaleFactor : 1.0); if (@available(macOS 12.0, *)) {
-                    const NSEdgeInsets ins = view.safeAreaInsets;
-                    in_out_geom.safe_area = {static_cast<float>(ins.top), static_cast<float>(ins.left), static_cast<float>(ins.bottom), static_cast<float>(ins.right)}; }
+                if (!opts.overlay) {
+                    close_delegate_ = [[NexusWindowCloseDelegate alloc] init];
+                    window_.delegate = close_delegate_;
+                }
+                NexusSurfaceView* view = [[NexusSurfaceView alloc] initWithFrame:window_.contentView.bounds];
+                view.layer = layer_;
+                view.wantsLayer = YES;
+                view.layerContentsRedrawPolicy = NSViewLayerContentsRedrawNever;
+                window_.contentView = view;
+                [window_ makeFirstResponder:view];
+                if (!opts.overlay) {
+                    if ([app.delegate isKindOfClass:NexusDockReopenDelegate.class]) {
+                        dock_delegate_ = (NexusDockReopenDelegate*)app.delegate;
+                    } else if (!app.delegate) {
+                        dock_delegate_ = [[NexusDockReopenDelegate alloc] init];
+                        app.delegate = dock_delegate_;
+                    }
+                    [dock_delegate_.windows addObject:window_];
+                }
+                // The presenter pumps events directly instead of entering NSApplication.run.
+                static bool finished_launching = false;
+                if (!finished_launching) {
+                    finished_launching = true;
+                    if (!app.isRunning) [app finishLaunching];
+                }
+                if (!overlay_hotkey_enabled_ || !register_overlay_hotkey())
+                    [window_ makeKeyAndOrderFront:nil];
+                read_window_geometry(window_, in_out_geom);
+                layer_.contentsScale = static_cast<CGFloat>(in_out_geom.scale);
                 native_display_ = true; }
 #endif
         } return Status{}; }
 
     void close() override { @autoreleasepool {
 #if !TARGET_OS_IPHONE
-            if (window_) { [window_ close]; window_ = nil; }
+            if (dock_delegate_) {
+                [dock_delegate_.windows removeObject:window_];
+                if (dock_delegate_.windows.count == 0 && NSApp.delegate == dock_delegate_) {
+                    NSApp.delegate = nil;
+                }
+                dock_delegate_ = nil;
+            }
+            unregister_overlay_hotkey();
+            focus_owner_ = nil;
+            overlay_hotkey_enabled_ = false;
+            if (window_) {
+                if (close_delegate_) window_.delegate = nil;
+                [window_ close];
+                window_ = nil;
+            }
+            close_delegate_ = nil;
             for (auto& sl : imported_) { if (sl.second) { CFRelease(sl.second); sl.second = nullptr; } sl.first = 0; }
+            left_pressed_ = false;
 #endif
             layer_.contents = nil; layer_ = nil; native_display_ = false; has_presented_ = false; } }
 
@@ -170,12 +332,22 @@ class AppleHost final : public BackendHost { public: BackendKind kind() const no
             if (!b->io_surface && !img) return Status{Code::os, 0, "apple present: image creation failed"};
             [CATransaction begin]; [CATransaction setDisableActions:YES];
             layer_.contentsScale = static_cast<CGFloat>(geom.scale);
-            layer_.contentsGravity = stretch ? kCAGravityResize : kCAGravityTopLeft;
+#if !TARGET_OS_IPHONE
+            if (window_) {
+                [(NexusSurfaceView*)window_.contentView setPresentationStretch:stretch];
+            } else
+#endif
+            {
+                layer_.contentsGravity = stretch ? kCAGravityResize : kCAGravityTopLeft;
+            }
             layer_.contents = b->io_surface ? (__bridge id)b->io_surface : (__bridge id)img;
             if (img) CGImageRelease(img);
             [CATransaction commit];
         }
         has_presented_ = true;
+#if !TARGET_OS_IPHONE
+        if (std::exchange(reveal_after_present_, false)) show_overlay();
+#endif
         return Status{};
     }
 
@@ -189,44 +361,65 @@ class AppleHost final : public BackendHost { public: BackendKind kind() const no
 #if !TARGET_OS_IPHONE
         if (!native_display_ || !window_) return Status{};
         @autoreleasepool {
-            const NSRect r = [window_.contentView bounds];
-            const float s = static_cast<float>(window_.backingScaleFactor > 0.0 ? window_.backingScaleFactor : 1.0);
-            in_out_geom.width_px = std::max<std::uint32_t>(1u, static_cast<std::uint32_t>(r.size.width * s));
-            in_out_geom.height_px = std::max<std::uint32_t>(1u, static_cast<std::uint32_t>(r.size.height * s));
-            in_out_geom.scale = s; in_out_geom.focused = window_.isKeyWindow != NO;
-            if (@available(macOS 12.0, *)) {
-                const NSEdgeInsets ins = window_.contentView.safeAreaInsets;
-                in_out_geom.safe_area = {static_cast<float>(ins.top), static_cast<float>(ins.left), static_cast<float>(ins.bottom), static_cast<float>(ins.right)};
-            }
+            auto* input_view = static_cast<NexusSurfaceView*>(window_.contentView);
             while (out_count < cap) {
+                if (!window_.isKeyWindow) {
+                    [input_view cancelComposition];
+                    left_pressed_ = false;
+                }
+                if ([input_view popInput:out[out_count]]) {
+                    ++out_count;
+                    continue;
+                }
                 NSEvent* ev = [NSApp nextEventMatchingMask:NSEventMaskAny untilDate:nil inMode:NSDefaultRunLoopMode dequeue:YES];
                 if (!ev) break;
                 WindowEvent we{}; const NSEventType t = ev.type;
                 if (t == NSEventTypeKeyDown || t == NSEventTypeKeyUp) {
-                    we.kind = (t == NSEventTypeKeyDown) ? interface::InputKind::key_down : interface::InputKind::key_up;
-                    we.modifiers = map_ns_modifiers(ev.modifierFlags); we.key_code = static_cast<std::uint32_t>(ev.keyCode); we.repeated = ev.isARepeat != NO;
-                    if (ev.charactersIgnoringModifiers.length > 0) we.key_sym = static_cast<std::uint32_t>([ev.charactersIgnoringModifiers characterAtIndex:0]);
-                    out[out_count++] = we;
-                    if (t == NSEventTypeKeyDown && ev.characters.length > 0 && out_count < cap) {
-                        const char* utf8 = ev.characters.UTF8String;
-                        if (utf8 && utf8[0] != '\0') {
-                            WindowEvent tev{}; tev.kind = interface::InputKind::text; tev.modifiers = we.modifiers;
-                            tev.text_len = static_cast<std::uint8_t>(std::min<std::size_t>(std::strlen(utf8), kInputTextMaxBytes));
-                            std::memcpy(tev.text, utf8, tev.text_len);
-                            out[out_count++] = tev;
-                        }
+                    if (ev.window != window_ || !window_.isKeyWindow) {
+                        [NSApp sendEvent:ev];
+                        continue;
                     }
-                } else if (t == NSEventTypeLeftMouseDown || t == NSEventTypeLeftMouseUp || t == NSEventTypeMouseMoved || t == NSEventTypeLeftMouseDragged) {
-                    we.kind = (t == NSEventTypeLeftMouseDown) ? interface::InputKind::pointer_down
-                            : (t == NSEventTypeLeftMouseUp ? interface::InputKind::pointer_up : interface::InputKind::pointer_move);
-                    const NSPoint pt = [ev locationInWindow]; we.x = static_cast<float>(pt.x); we.y = static_cast<float>(pt.y);
-                    we.button = static_cast<std::uint32_t>(ev.buttonNumber); out[out_count++] = we;
-                } else if (t == NSEventTypeScrollWheel) {
+                    we.kind = (t == NSEventTypeKeyDown) ? interface::InputKind::key_down : interface::InputKind::key_up;
+                    we.modifiers = map_ns_modifiers(ev.modifierFlags);
+                    we.key_code = static_cast<std::uint32_t>(ev.keyCode);
+                    we.repeated = t == NSEventTypeKeyDown && ev.isARepeat != NO;
+                    NSString* key = ev.charactersIgnoringModifiers;
+                    if (key.length > 0) we.key_sym = [key characterAtIndex:0];
+                    if (is_platform_rescue_chord(we, rescue_chord_, intercept_rescue_)) {
+                        [input_view cancelComposition];
+                        out[out_count++] = we;
+                    } else if (handle_overlay_quit(ev, t)) {
+                        [input_view cancelComposition];
+                    } else if (is_plain_paste_shortcut(we.modifiers, we.key_sym)) {
+                        if (t == NSEventTypeKeyDown && !we.repeated) {
+                            [input_view cancelComposition];
+                            NSString* value = [NSPasteboard.generalPasteboard stringForType:NSPasteboardTypeString];
+                            WindowEvent paste = make_paste_event(value);
+                            if (!paste.paste_text.empty()) out[out_count++] = std::move(paste);
+                        }
+                    } else if (t == NSEventTypeKeyDown) {
+                        [input_view interpretNexusEvent:ev key:we];
+                        if ((we.modifiers & interface::mod::super) != 0) [NSApp sendEvent:ev];
+                    } else {
+                        out[out_count++] = we;
+                        [NSApp sendEvent:ev];
+                    }
+                } else if (t == NSEventTypeLeftMouseDown || t == NSEventTypeLeftMouseUp ||
+                           t == NSEventTypeMouseMoved || t == NSEventTypeLeftMouseDragged) {
+                    if (ev.window == window_ &&
+                        translate_mac_pointer(window_.contentView, t, ev.locationInWindow, left_pressed_, we)) {
+                        if (t == NSEventTypeLeftMouseDown) [input_view cancelComposition];
+                        we.modifiers = map_ns_modifiers(ev.modifierFlags);
+                        we.button = static_cast<std::uint32_t>(ev.buttonNumber);
+                        out[out_count++] = we;
+                    }
+                } else if (t == NSEventTypeScrollWheel && ev.window == window_) {
                     we.kind = interface::InputKind::scroll; we.dx = static_cast<float>(ev.scrollingDeltaX); we.dy = static_cast<float>(ev.scrollingDeltaY);
                     out[out_count++] = we;
                 }
-                if (!is_platform_rescue_chord(we)) [NSApp sendEvent:ev];
+                [NSApp sendEvent:ev];
             }
+            read_window_geometry(window_, in_out_geom);
         }
 #else
         (void)out; (void)cap; (void)in_out_geom;
@@ -253,8 +446,111 @@ class AppleHost final : public BackendHost { public: BackendKind kind() const no
 private: bool native_display_ = false, has_presented_ = false;
     CALayer* layer_ = nil;
 #if !TARGET_OS_IPHONE
+    static constexpr EventHotKeyID overlay_hotkey_id{0x4E585648u, 1}; // NXVH
+
+    static OSStatus handle_overlay_hotkey(EventHandlerCallRef, EventRef event, void* context) {
+        EventHotKeyID id{};
+        const OSStatus status = GetEventParameter(event, kEventParamDirectObject, typeEventHotKeyID,
+                                                   nullptr, sizeof(id), nullptr, &id);
+        if (status != noErr || id.signature != overlay_hotkey_id.signature || id.id != overlay_hotkey_id.id)
+            return eventNotHandledErr;
+        auto& host = *static_cast<AppleHost*>(context);
+        if (host.hotkey_press_.update(GetEventKind(event) == kEventHotKeyPressed))
+            host.toggle_overlay();
+        return noErr;
+    }
+
+    bool register_overlay_hotkey() {
+        const EventTypeSpec events[] = {
+            {kEventClassKeyboard, kEventHotKeyPressed},
+            {kEventClassKeyboard, kEventHotKeyReleased},
+        };
+        EventTargetRef target = GetApplicationEventTarget();
+        OSStatus status = InstallEventHandler(target, &AppleHost::handle_overlay_hotkey,
+                                              2, events, this, &hotkey_handler_);
+        if (status == noErr) {
+            status = RegisterEventHotKey(kVK_ANSI_Grave, cmdKey, overlay_hotkey_id, target,
+                                         kEventHotKeyExclusive, &hotkey_registration_);
+            if (status == noErr) return true;
+        }
+        unregister_overlay_hotkey();
+        std::fprintf(stderr, "nexus: could not register Command-backtick (macOS error %d). "
+                            "The overlay opened. Free the shortcut and relaunch Nexus to enable it.\n", status);
+        return false;
+    }
+
+    void unregister_overlay_hotkey() {
+        if (hotkey_registration_) UnregisterEventHotKey(hotkey_registration_);
+        if (hotkey_handler_) RemoveEventHandler(hotkey_handler_);
+        hotkey_registration_ = nullptr;
+        hotkey_handler_ = nullptr;
+        hotkey_press_ = {};
+        reveal_after_present_ = false;
+    }
+
+    bool handle_overlay_quit(NSEvent* ev, NSEventType type) {
+        if (!overlay_hotkey_enabled_ || ev.window != window_ ||
+            (type != NSEventTypeKeyDown && type != NSEventTypeKeyUp) ||
+            (map_ns_modifiers(ev.modifierFlags) & ~interface::mod::caps_lock) != interface::mod::super ||
+            ![ev.charactersIgnoringModifiers.lowercaseString isEqualToString:@"q"])
+            return false;
+        if (type == NSEventTypeKeyDown && !ev.isARepeat) hide_overlay();
+        return true;
+    }
+
+    void hide_overlay() {
+        NSRunningApplication* me = NSRunningApplication.currentApplication;
+        NSRunningApplication* previous = focus_owner_;
+        focus_owner_ = nil;
+        [window_ orderOut:nil];
+        if (!previous || previous.terminated) return;
+        BOOL restored = NO;
+        if (@available(macOS 14.0, *)) {
+            [NSApp yieldActivationToApplication:previous];
+            restored = [previous activateFromApplication:me options:0];
+        } else restored = [previous activateWithOptions:0];
+        if (!restored)
+            std::fputs("nexus: could not restore keyboard focus after hiding the overlay. "
+                       "Click the previous window to resume typing.\n", stderr);
+    }
+
+    void show_overlay() {
+        @autoreleasepool {
+            NSRunningApplication* me = NSRunningApplication.currentApplication;
+            NSRunningApplication* front = NSWorkspace.sharedWorkspace.frontmostApplication;
+            if (front && ![front isEqual:me]) focus_owner_ = front;
+            if (@available(macOS 14.0, *)) [NSApp activate];
+            else [NSApp activateIgnoringOtherApps:YES];
+            [window_ makeKeyAndOrderFront:nil];
+        }
+    }
+
+    void toggle_overlay() {
+        @autoreleasepool {
+            if (overlay_hotkey_hides(window_.isVisible, window_.isKeyWindow && NSApp.isActive)) {
+                hide_overlay();
+            } else if (has_presented_) {
+                show_overlay();
+            } else {
+                // A second press before the first surface cancels the requested reveal.
+                reveal_after_present_ = !reveal_after_present_;
+            }
+        }
+    }
+
+    EventHotKeyRef hotkey_registration_ = nullptr;
+    EventHandlerRef hotkey_handler_ = nullptr;
+    OverlayHotkeyPress hotkey_press_;
+    bool overlay_hotkey_enabled_ = false;
+    interface::RescueChord rescue_chord_{};
+    bool intercept_rescue_ = true;
+    bool reveal_after_present_ = false;
+    NSRunningApplication* focus_owner_ = nil;
     std::array<std::pair<std::uint64_t, IOSurfaceRef>, 6> imported_{}; std::size_t import_cursor_ = 0;
+    bool left_pressed_ = false;
     NSWindow* window_ = nil;
+    NexusDockReopenDelegate* dock_delegate_ = nil;
+    NexusWindowCloseDelegate* close_delegate_ = nil;
 #endif
 };
 

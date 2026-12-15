@@ -19,6 +19,7 @@ struct BackendHost {
     virtual ~BackendHost() = default;
     virtual BackendKind kind() const noexcept = 0;
     virtual bool has_native_display() const noexcept = 0;
+    virtual bool native_close_requested() const noexcept { return false; }
     virtual Status open(const WindowOptions& opts, WindowGeometry& in_out_geom) = 0;
     virtual void close() = 0;
     virtual Status upload_surface(std::unique_ptr<SurfaceBacking>& backing, const SurfaceDesc& desc,
