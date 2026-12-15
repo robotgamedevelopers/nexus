@@ -319,6 +319,11 @@ export class Egress {
         let waiting: (() => void) | undefined;
         let ended = false;
         const onData = (d: Buffer): void => {
+            if (buf.length + d.length > kMaxHead) {
+                buf = Buffer.alloc(0);
+                client.destroy();
+                return;
+            }
             buf = Buffer.concat([buf, d]);
             const w = waiting;
             waiting = undefined;

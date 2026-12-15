@@ -935,3 +935,66 @@ void test('the shell writes the host\'s nova-reserve ledger by its real path, ne
     const mac = novaReserveDir(() => ({ isDirectory: () => true, isSymbolicLink: () => false }), realpath);
     assert.equal(mac, '/private/var/tmp/nova-reserve');
 });
+
+void test('non-limited walled AI on a shared account cannot read whole account.configDir or peer transcripts', () => {
+    const external = realpathSync(mkdtempSync(join(tmpdir(), 'nexus-shared-')));
+    try {
+        const home = realpathSync(mkdtempSync(join(external, 'home-')));
+        const aiA = realpathSync(mkdtempSync(join(external, 'ai-a-')));
+        const aiB = realpathSync(mkdtempSync(join(external, 'ai-b-')));
+        const configDir = join(home, '.nexus/server/harness/claude/shared');
+        const peerProject = projectStateOf(configDir, aiB);
+        mkdirSync(peerProject, { recursive: true });
+        writeFileSync(join(peerProject, 'session.jsonl'), '{"secret":"peer"}\n');
+        const account = { name: 'shared', dir: join(home, '.nexus/server/accounts/shared'), configDir, token: 'not-a-token' };
+        const tmpA = realpathSync(mkdtempSync(join(external, 'tmp-a-')));
+        const env = { NEXUS_WALL_READ: '', NEXUS_WALL_WRITE: '', PATH: '/usr/bin:/bin', TMPDIR: tmpA };
+        const o = wallOptions(account, home, aiA, () => undefined, 1, env, { hook: true }, false) as ReturnType<typeof wallOptions> & { additionalDirectories?: string[] };
+        const allowRead = o.sandbox.filesystem?.allowRead ?? [];
+        assert.ok(!allowRead.includes(configDir), 'whole account.configDir must not be in allowRead');
+        assert.ok(allowRead.includes(projectStateOf(configDir, aiA)), 'own project state stays readable');
+        assert.ok(allowRead.includes(`${configDir}/shell-snapshots`), 'shell-snapshots stays readable');
+        assert.ok(allowRead.includes(`${configDir}/session-env`), 'session-env stays readable');
+        const addDirs = o.additionalDirectories ?? [];
+        assert.ok(!addDirs.includes(configDir), 'whole account.configDir must not be in additionalDirectories');
+        const peerTranscript = join(peerProject, 'session.jsonl');
+        assert.ok(!allowRead.some((p) => peerTranscript === p || peerTranscript.startsWith(`${p}/`)), 'peer transcript must not be under allowRead');
+    } finally {
+        rmSync(external, { recursive: true, force: true });
+    }
+});
+
+void test('wallOptions refuses memoryDir inside protected non-.nexus wall.config paths like ~/.ssh/sub', () => {
+    const home = realpathSync(mkdtempSync(join(scratch, 'mem-home-')));
+    const cwd = realpathSync(mkdtempSync(join(scratch, 'mem-cwd-')));
+    const sshSub = join(home, '.ssh/sub');
+    mkdirSync(sshSub, { recursive: true });
+    const configDir = join(home, '.nexus/server/harness/claude/a');
+    mkdirSync(configDir, { recursive: true });
+    const account = { name: 'a', dir: join(home, '.nexus/server/accounts/a'), configDir, token: 'not-a-token' };
+    assert.throws(
+        () => wallOptions(account, home, cwd, () => undefined, 1, { PATH: '/usr/bin:/bin' }, { hook: true }, true, [], [], [], sshSub),
+        /memory directory/,
+    );
+});
+
+void test('wallOptions refuses resolved writeDirs containing control characters such as newline', () => {
+    const external = realpathSync(mkdtempSync(join(tmpdir(), 'nexus-ctrl-')));
+    try {
+        const home = realpathSync(mkdtempSync(join(external, 'home-')));
+        const cwd = realpathSync(mkdtempSync(join(external, 'cwd-')));
+        const badTarget = join(external, 'ctrl-bad\ndir');
+        mkdirSync(badTarget, { recursive: true });
+        const linkDir = join(external, 'ctrl-link');
+        symlinkSync(badTarget, linkDir);
+        const configDir = join(home, '.nexus/server/harness/claude/a');
+        mkdirSync(configDir, { recursive: true });
+        const account = { name: 'a', dir: join(home, '.nexus/server/accounts/a'), configDir, token: 'not-a-token' };
+        assert.throws(
+            () => wallOptions(account, home, cwd, () => undefined, 1, { PATH: '/usr/bin:/bin' }, { hook: true }, true, [], [linkDir]),
+            /overlaps a protected path or is not a directory/,
+        );
+    } finally {
+        rmSync(external, { recursive: true, force: true });
+    }
+});

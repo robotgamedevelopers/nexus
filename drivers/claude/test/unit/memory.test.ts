@@ -5,6 +5,7 @@
 
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { after, test } from 'node:test';
 
@@ -18,7 +19,7 @@ import {
 import { prepare } from '../../src/run.js';
 import { carveOut, outsideOf, wallOptions, type WallOptions } from '../../src/wall.js';
 
-const scratch = realpathSync(mkdtempSync(join(process.cwd(), '.memory-unit-')));
+const scratch = realpathSync(mkdtempSync(join(tmpdir(), 'nexus-memory-test-')));
 after(() => { rmSync(scratch, { recursive: true, force: true }); });
 
 const kPath = { PATH: '/usr/bin:/bin' };

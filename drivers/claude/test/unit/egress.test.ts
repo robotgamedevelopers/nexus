@@ -224,3 +224,14 @@ void test('a connection opened for a client that has gone is closed', async () =
         assert.equal(upstream.destroyed, true, request.toString('latin1'));
     }
 });
+
+void test('SOCKS5 pre-handshake buffering exceeding kMaxHead destroys the client socket', async () => {
+    const egress = new Egress(() => Promise.resolve(['10.0.0.9']), () => kOwn, fakeAfter().after, 5000);
+    const c = fakeClient();
+    egress.accept(c.client);
+    // Start a SOCKS5 greeting declaring 255 methods, then flood > kMaxHead bytes before completing handshake.
+    c.send(Buffer.concat([Buffer.from([5, 255]), Buffer.alloc(kMaxHead + 1024, 0)]));
+    await settle();
+    await settle();
+    assert.equal(c.stream.destroyed, true, 'oversized SOCKS5 pre-handshake buffer must destroy the socket');
+});
