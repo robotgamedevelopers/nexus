@@ -97,7 +97,8 @@ const char* backend_name(BackendKind kind) noexcept;
 Status validate_geometry(const WindowGeometry& geom) noexcept;
 bool is_platform_rescue_chord(const WindowEvent& ev, const interface::RescueChord& custom = interface::RescueChord{},
                               bool intercept_platform = true) noexcept;
-void to_interface_input(const WindowEvent& src, interface::Input& dst) noexcept;
+// Transfers any owned paste payload into dst.
+void to_interface_input(WindowEvent& src, interface::Input& dst);
 std::uint32_t mac_keycode_for_ascii(char ch) noexcept;
 
 struct BackendHost;
