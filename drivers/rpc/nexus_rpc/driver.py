@@ -35,12 +35,11 @@ BUS_SENDER_LINE = ("\nUse nexus_bus_send to send or reply as yourself. Keep rout
 NO_SANDBOX_LINE = "\nThis nexus server has no packaged sandbox, so you have no project shell."
 MUSE_SHELL_LINE = ("\nMuse's own shell and file tools are off here by design: your shell is the"
                    " nexus MCP tool mcp__nexus__project_shell.")
-GROK_TOOLS_LINE = ("\nYour nexus tools are MCP tools of nexus_project: find with search_tool, call with"
-                   " use_tool (e.g. nexus_project__project_shell). Call no other tool (open_page): nexus"
-                   " refuses it and Grok ends that agent's turn, so tell each sub-agent. Direct sub-agents"
-                   " require subagent_type nexus-worker (depth 1: workers cannot spawn children); for"
-                   " batches of independent tasks use nexus_project__nexus_child_batch. Background"
-                   " sub-agents keep running after your reply ends.")
+GROK_TOOLS_LINE = ("\nFind nexus_project tools with search_tool. Only use_tool with listed names."
+                   " Board actions use nexus_project__nexus_bus_status. A refused call can cancel all children."
+                   " Tell workers too. Direct children need subagent_type nexus-worker (depth 1)."
+                   " For parallel independent work call nexus_project__nexus_child_batch once with action submit,"
+                   " tasks and the requested limit. Check status before refilling.")
 ANTIGRAVITY_WORKER_LINE = ("\nYou can start sub-agents with invoke_subagent, TypeName nexus-worker: each has"
                            " your nexus tools and no others.")
 NATIVE_BUS_LINE = "\nUse nexus_bus_send to contact another configured nexus AI."
@@ -1074,6 +1073,7 @@ class Turn:
                 max_subagents=getattr(self, "max_subagents", DEFAULT),
                 on_change=lambda: self.child_agents(),
             )
+            batch.state.set_native_running(getattr(self, "agent_count", 0))
             args.grok_batch = batch
         else:
             batch.state.set_max_subagents(getattr(self, "max_subagents", DEFAULT))
@@ -1095,7 +1095,6 @@ class Turn:
         labels += [""] * (self.agent_count - len(labels))
         batch = self.grok_batch()
         if batch is not None:
-            batch.state.set_native_running(self.agent_count)
             labels.extend(child_label(label) for label in batch.state.active_labels())
         # A stalled sub-agent (child_agents) is named so here: it runs, but showed no step for child_stall_ms.
         stalled = min(tracker.stalled_count(), self.agent_count) if (
@@ -1314,9 +1313,10 @@ class Turn:
         if count is not None:
             self.agent_count = count
         batch = getattr(getattr(self, "args", None), "grok_batch", None) if getattr(self, "harness", None) == "grok" else None
+        if batch is not None and count is not None:
+            # A native child may be the only worker that can free a slot for the queue.
+            batch.update_native_running(count)
         batch_active = batch.state.active_count() if batch is not None else 0
-        if batch is not None:
-            batch.state.set_native_running(self.agent_count)
         total = self.agent_count + batch_active + len(self.programs)
         tracker = getattr(self, "agents", None)
         # A sub-agent shown stalled (backends.AntigravityAgents.check_stalls; server_limits child_stall_ms) runs on but

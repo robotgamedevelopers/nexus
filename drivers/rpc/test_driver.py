@@ -1686,7 +1686,6 @@ class Protocol(unittest.TestCase):
             return {"method": method, "params": params}
 
         with self.driver("grok") as (p, home):
-            import threading
             deadline = threading.Timer(20, p.kill)
             deadline.start()
             try:

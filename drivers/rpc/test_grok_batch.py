@@ -134,6 +134,62 @@ class GrokBatchStateTests(unittest.TestCase):
 
 
 class GrokBatchRunnerTests(unittest.IsolatedAsyncioTestCase):
+    async def test_board_guidance_has_no_side_effect_and_only_appears_with_both_bindings(self):
+        for batch, bus in ((False, True), (True, False), (False, False)):
+            listed = project_tools.listed_tools(child_batch=batch, query_bus=bus)
+            self.assertNotIn("nexus_board", [t["name"] for t in listed])
+        from nexus_rpc import backends
+        from test_harness_tools import grok_use_tool
+        methods = backends.served_methods(SimpleNamespace(harness="grok", bus_status=True))
+        self.assertIn("nexus_board", methods)
+        request = grok_use_tool("root", "nexus_project__nexus_board")
+        self.assertEqual(project_tools.permission(request, "root", methods)["optionId"], "allow-once")
+        unknown = grok_use_tool("root", "nexus_project__unknown")
+        self.assertEqual(project_tools.permission(unknown, "root", methods)["optionId"], "reject-once")
+        query, submit = mock.AsyncMock(), mock.AsyncMock()
+        with tempfile.TemporaryDirectory() as tmp:
+            async with project_tools.project_tools(Path(tmp), None, [], query_bus=query, child_batch=submit) as (_, socket):
+                reader, writer = await asyncio.open_unix_connection(str(socket))
+                try:
+                    async def call(method, params):
+                        writer.write(json.dumps({"jsonrpc": "2.0", "id": 1, "method": method,
+                                                "params": params}).encode() + b"\n")
+                        await writer.drain()
+                        return json.loads(await asyncio.wait_for(reader.readline(), 3))["result"]
+
+                    tools = (await call("tools/list", {}))["tools"]
+                    self.assertIn("nexus_board", [t["name"] for t in tools])
+                    reply = await call("tools/call", {"name": "nexus_board", "arguments": {
+                        "action": "post", "body": "do not forward"}})
+                    self.assertTrue(reply["isError"])
+                    self.assertIn("nexus_project__nexus_bus_status", reply["content"][0]["text"])
+                    self.assertNotIn("do not forward", str(reply))
+                    query.assert_not_awaited()
+                    submit.assert_not_awaited()
+                finally:
+                    writer.close()
+                    await writer.wait_closed()
+
+    async def test_64_executors_run_together_and_refill_in_order(self):
+        entered, release = asyncio.Queue(), asyncio.Event()
+        async def execute(task):
+            entered.put_nowait(task.id)
+            await release.wait()
+            return task.id
+        runner = grok_batch.GrokBatchRunner(max_subagents=64, executor=execute, sweep=None)
+        self.addAsyncCleanup(runner.stop)
+        ids = [f"worker-{i}" for i in range(128)]
+        await runner.handle_tool({"action": "submit", "limit": 64,
+                                  "tasks": [{"id": key, "prompt": "fake work"} for key in ids]})
+        self.assertEqual([await asyncio.wait_for(entered.get(), 3) for _ in range(64)], ids[:64])
+        self.assertEqual(runner.state.active_count(), 64)
+        self.assertEqual(runner.state.counts()["queued"], 64)
+        release.set()
+        await runner.handle_tool({"action": "wait", "all": True, "timeoutSeconds": 5})
+        self.assertEqual([entered.get_nowait() for _ in range(64)], ids[64:])
+        self.assertTrue(entered.empty())
+        self.assertEqual(runner.state.counts()["finished"], 128)
+
     async def test_runner_64_tasks_with_limit_refill_wait_and_change_notifications(self):
         changes = []
         peak = 0
@@ -169,6 +225,76 @@ class GrokBatchRunnerTests(unittest.IsolatedAsyncioTestCase):
         results = await runner.handle_tool({"action": "results"})
         self.assertIn("64 finished", results["content"][0]["text"])
         self.assertIn("result-w64", results["content"][0]["text"])
+
+    async def test_native_children_release_slots_to_the_batch(self):
+        from collections import deque
+        from nexus_rpc import backends, driver
+
+        started = []
+        gates = {key: asyncio.Event() for key in ("a", "b", "c")}
+
+        async def execute(task):
+            started.append(task.id)
+            await gates[task.id].wait()
+            return task.id
+
+        runner = grok_batch.GrokBatchRunner(max_subagents=2, executor=execute, sweep=None)
+        self.addAsyncCleanup(runner.stop)
+        turn = driver.Turn(SimpleNamespace(harness="grok", grok_batch=runner, max_subagents=2), "", 1)
+        turn.sid = "root"
+        turn.agents = backends.GrokAgents(turn.sid)
+        turn.grok_batch()
+
+        def notice(kind, child):
+            return ("_x.ai/session_notification", {"sessionId": turn.sid, "update": {
+                "sessionUpdate": kind, "subagent_id": child, "description": child,
+            }})
+
+        def deliver(kind, child):
+            turn.child_agents(turn.agents.update(*notice(kind, child)))
+
+        class IdleRpc:
+            events = deque([
+                notice("subagent_finished", "native-1"),
+                ("_x.ai/queue/changed", {"sessionId": turn.sid, "runningPromptId": "next"}),
+            ])
+
+            async def event(self):
+                return self.events.popleft()
+
+        with mock.patch.object(driver, "emit") as emit:
+            deliver("subagent_spawned", "native-1")
+            deliver("subagent_spawned", "native-2")
+            await runner.handle_tool({"action": "submit", "limit": 1, "tasks": [
+                {"id": key, "label": key, "prompt": "fake work"} for key in gates
+            ]})
+            self.assertEqual(runner.state.counts()["queued"], 3)
+            self.assertEqual(started, [])
+
+            emit.reset_mock()
+            self.assertIn("native-1", await backends.grok_idle(IdleRpc(), turn))
+            await asyncio.sleep(0)
+            self.assertEqual(started, ["a"])
+            self.assertEqual(runner.state.counts()["queued"], 2)
+            emit.assert_called_once_with("child-agents", count=2, labels=["native-2", "a"])
+
+            deliver("subagent_finished", "native-1")  # duplicate
+            deliver("subagent_finished", "native-2")  # batch limit still holds
+            await asyncio.sleep(0)
+            self.assertEqual(started, ["a"])
+
+            gates["a"].set()
+            await runner.handle_tool({"action": "wait", "task_id": "a", "timeoutSeconds": 1})
+            await asyncio.sleep(0)
+            self.assertEqual(started, ["a", "b"])
+            self.assertEqual(runner.state.tasks["a"].result, "a")
+
+            await runner.stop()
+            deliver("subagent_spawned", "native-3")
+            deliver("subagent_finished", "native-3")
+            await asyncio.sleep(0)
+            self.assertEqual(started, ["a", "b"])
+            self.assertEqual(runner.state.tasks["c"].state, "cancelled")
 
     async def test_runner_cancel_and_reconcile_clear(self):
         gate = asyncio.Event()
@@ -356,6 +482,42 @@ class GrokBatchLedgerTests(unittest.IsolatedAsyncioTestCase):
         killed(first)
         await asyncio.sleep(0)
         return first
+
+    async def test_each_completion_and_its_refill_share_one_durable_snapshot(self):
+        gates = [asyncio.Event() for _ in range(3)]
+
+        async def execute(task):
+            index = int(task.id)
+            await gates[index].wait()
+            if index == 1:
+                raise RuntimeError("synthetic failure")
+            return "done"
+
+        snapshots = []
+
+        def changed():
+            record = grok_batch.load_ledger(self.home, "sess-1")
+            snapshots.append(tuple(task["state"] for task in record["tasks"]))
+
+        runner = grok_batch.GrokBatchRunner(
+            max_subagents=1, executor=execute, on_change=changed, sweep=None,
+        )
+        runner.attach_ledger(self.home, "sess-1")
+        await runner.handle_tool({"action": "submit", "tasks": [
+            {"id": str(index), "prompt": "synthetic"} for index in range(3)
+        ]})
+        self.assertEqual(snapshots, [(), ("working", "queued", "queued")])
+
+        for index, expected in enumerate([
+            ("finished", "working", "queued"),
+            ("finished", "refused", "working"),
+            ("finished", "refused", "finished"),
+        ]):
+            gates[index].set()
+            await runner.handle_tool({"action": "wait", "task_id": str(index), "timeoutSeconds": 1})
+            self.assertEqual(snapshots[-1], expected)
+        self.assertEqual(len(snapshots), 5)
+
 
     async def test_restart_round_trip_reports_lost_and_keeps_results(self):
         await self.first_driver()
