@@ -1,9 +1,18 @@
 #include "app/engine/engine.h"
 
+#include <atomic>
+#include <chrono>
+#include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <string>
 #include <vector>
+#if defined(_WIN32)
+#include <process.h>
+#else
+#include <unistd.h>
+#endif
 
 namespace {
 
@@ -21,13 +30,39 @@ int g_failed = 0;
         }                                                                         \
     } while (0)
 
-std::filesystem::path make_temp_dir(const char* name) {
-    auto p = std::filesystem::temp_directory_path() / name;
-    std::error_code ec;
-    std::filesystem::remove_all(p, ec);
-    std::filesystem::create_directories(p, ec);
-    return p;
-}
+struct ScopedUniqueTempDir {
+    std::filesystem::path path;
+    explicit ScopedUniqueTempDir(const char* prefix) {
+        std::error_code ec;
+        const std::filesystem::path base = std::filesystem::temp_directory_path(ec);
+#if !defined(_WIN32)
+        std::string tmpl = (base / (std::string(prefix) + "-XXXXXX")).string();
+        if (char* created = ::mkdtemp(tmpl.data())) {
+            path = created;
+            return;
+        }
+#endif
+        static std::atomic<std::uint64_t> seq{0};
+        const auto now = static_cast<std::uint64_t>(
+            std::chrono::steady_clock::now().time_since_epoch().count());
+#if defined(_WIN32)
+        const auto pid = static_cast<std::uint64_t>(::_getpid());
+#else
+        const auto pid = static_cast<std::uint64_t>(::getpid());
+#endif
+        path = base / (std::string(prefix) + "-" + std::to_string(pid) + "-" +
+                       std::to_string(now) + "-" + std::to_string(++seq));
+        std::filesystem::create_directories(path, ec);
+    }
+    ~ScopedUniqueTempDir() {
+        if (!path.empty()) {
+            std::error_code ec;
+            std::filesystem::remove_all(path, ec);
+        }
+    }
+    ScopedUniqueTempDir(const ScopedUniqueTempDir&) = delete;
+    ScopedUniqueTempDir& operator=(const ScopedUniqueTempDir&) = delete;
+};
 
 sync::SessionProjectionInput build_projection(const drivers::SessionSnapshot& snap,
                                               std::uint64_t sid_num,
@@ -102,7 +137,8 @@ void pump_all(engine::UnifiedServerEngine& eng,
 }
 
 void test_l3a_window_prompt_failure_and_no_replay() {
-    const auto dir = make_temp_dir("nexus_engine_window_sync_l3a_test");
+    const ScopedUniqueTempDir dir_guard("nexus_engine_window_sync_l3a_test");
+    const auto dir = dir_guard.path;
 
     bus::ManualClock manual_clock;
     drivers::MockProcessHost mock_host;
