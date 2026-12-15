@@ -3,8 +3,8 @@
 // v1's behaviour, as data: tests/fixtures/v1-parity/restart/cases.jsonl (README beside it cites the v1 source of each
 // case). /restart is the person's stop of the tab's AI, the very same blank slate /stop runs, then a fresh driver; it is
 // never refused and never asks; it answers in the session in one line what it did; the AI is told what of its old
-// driver's background work ended at its next prompt, and nothing else; another AI's message waiting for it is dropped,
-// its sender told DROPPED.
+// driver's background work ended at its next prompt, and nothing else; another AI's message stays held
+// behind the next person prompt (#2074).
 //
 // This program drives v2 through its own surfaces, offline: a UnifiedServerEngine on a temporary state directory, a
 // ManualClock (no real time) and a MockProcessHost (no processes, no sockets). The person's command goes in where v2
@@ -55,6 +55,9 @@ struct Actual {
     bool send_after = false;                  // any prompt went to a driver after the command
     std::vector<std::string> transcript;      // the tab's session transcript, every item's text
     std::string next_send;                    // the first prompt the fresh driver was given after the person's next one
+    bool person_then_peer = false;
+    std::string sent_at;
+    std::string delivery_later;
     std::string delivery;                     // nexus_bus_status delivery <id>, as the sender reads it
     std::vector<std::string> friend_notes;    // the sender's friend notes, ready after the restart
     std::string message_id;                   // the sender's message id, for {id} in the fixture
@@ -276,6 +279,28 @@ std::map<std::string, Scenario> scenarios() {
         if (d.session(sid)->queue.empty()) return false;
         const std::uint64_t turn = d.session(sid)->open_turn;
         restart_in(w, sid, in, a, [&] { w.done(turn, proto::Outcome::Stopped); });
+        const auto start = w.writes();
+        const std::string person = "resume at the bench";
+        std::uint64_t resumed = 0;
+        if (!d.submit_prompt(sid, person, &resumed, false, w.clock().now_ms()).is_ok() || !resumed) return false;
+        w.settle();
+        const auto boundary = w.writes();
+        w.done(resumed);
+        w.settle();
+        if (const auto* session = d.session(sid); session && session->open_turn != 0) {
+            w.done(session->open_turn);
+            w.settle();
+        }
+        std::vector<std::string> prompts;
+        for (auto i = start; i < w.writes(); ++i) {
+            std::string prompt;
+            if (!is_send(w.written()[i], &prompt)) continue;
+            if (i < boundary && !prompts.empty()) return false;
+            if (i >= boundary && prompts.empty()) return false;
+            prompts.push_back(prompt);
+        }
+        a.person_then_peer = prompts.size() == 2 && prompts[0].find(person) != std::string::npos &&
+                             prompts[0].find(peer) == std::string::npos && prompts[1].find(peer) != std::string::npos;
         return true;
     };
     s["two_sessions"] = [](World& w, const std::string& in, Actual& a) {
@@ -327,9 +352,12 @@ std::map<std::string, Scenario> scenarios() {
         if (!w.add_ai("wren") || !w.add_ai("ivy")) return false;
         const std::string sid = w.open("wren", true);
         if (sid.empty() || w.open("ivy", true).empty()) return false;
-        // wren at work, so ivy's message waits for its next turn.
+        // An open turn alone permits steering. Hold mail off duty until the restart
+        // so the message is still waiting when the stop takes effect.
         if (!w.eng().drivers().submit_prompt(sid, "long work", nullptr, false, w.clock().now_ms()).is_ok()) return false;
         w.settle();
+        if (!w.eng().bus().set_duty("wren", bus::Duty::Off).ok) return false;
+        a.sent_at = bus::utc_time(w.clock().now_ms());
         const std::string sent = w.eng().handle_rpc(
             "ivy", R"({"op":"bus.send","to":"wren","subject":"hello","body":"please look at the bench log"})");
         dr::JsonValue doc;
@@ -338,13 +366,19 @@ std::map<std::string, Scenario> scenarios() {
         w.settle();
         const std::uint64_t turn = w.eng().drivers().session(sid)->open_turn;
         restart_in(w, sid, in, a, [&] { w.done(turn, proto::Outcome::Stopped); });
-        const std::string status =
-            w.eng().handle_rpc("ivy", R"({"op":"bus.status","message_id":")" + a.message_id + R"("})");
-        dr::JsonValue sdoc;
-        if (dr::parse_json(status, sdoc).is_ok() && sdoc.get_str("delivery")) a.delivery = *sdoc.get_str("delivery");
-        // Friend notes are held and coalesced before they are ready: well past any hold.
+        if (!w.eng().bus().set_duty("wren", bus::Duty::On).ok) return false;
+        auto receipt = [&]() -> std::string {
+            const auto status = w.eng().handle_rpc("ivy", R"({"op":"bus.status","message_id":")" + a.message_id + R"("})");
+            dr::JsonValue doc;
+            if (!dr::parse_json(status, doc).is_ok()) return {};
+            return doc.get_str("delivery").value_or("");
+        };
+        a.delivery = receipt();
+        const auto start = w.writes();
         w.clock().advance(3'600'000);
         w.settle();
+        for (auto i = start; i < w.writes(); ++i) a.send_after |= is_send(w.written()[i]);
+        a.delivery_later = receipt();
         a.friend_notes = w.eng().bus().take_ready_friend_notes("ivy");
         return true;
     };
@@ -354,6 +388,8 @@ std::map<std::string, Scenario> scenarios() {
 std::string subst(std::string text, const Actual& a) {
     for (std::size_t at = text.find("{id}"); at != std::string::npos; at = text.find("{id}", at + a.message_id.size()))
         text.replace(at, 4, a.message_id);
+    const auto sent = text.find("{sent}");
+    if (sent != std::string::npos) text.replace(sent, 6, a.sent_at);
     return text;
 }
 
@@ -408,6 +444,13 @@ int compare(const std::string& id, const dr::JsonValue& expect, const Actual& a)
             if (a.next_send.rfind(want, 0) != 0) fail(key, want, a.next_send.empty() ? "(no prompt sent)" : a.next_send);
         } else if (key == "next_send_contains") {
             if (a.next_send.find(want) == std::string::npos) fail(key, want, a.next_send.empty() ? "(no prompt sent)" : a.next_send);
+        } else if (key == "person_then_peer") {
+            if (a.person_then_peer != v.as_bool().value_or(false))
+                fail(key, want, a.person_then_peer ? "true" : "false");
+        } else if (key == "delivery_later") {
+            if (a.delivery_later != want) fail(key, want, a.delivery_later);
+        } else if (key == "friend_note_not_contains") {
+            if (any_contains(a.friend_notes, want)) fail(key, "(absent) " + want, "(present)");
         } else if (key == "delivery") {
             if (a.delivery != want) fail(key, want, a.delivery);
         } else if (key == "friend_note_contains") {

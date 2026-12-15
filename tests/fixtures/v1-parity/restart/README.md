@@ -1,8 +1,7 @@
 # v1 parity fixture: /restart
 
 Card `restart`. Feature: `/restart` is the person's `/stop` of the tab's AI (the same code), then a fresh driver;
-never refused, never asks; it says in the session what it did; the AI is told what ended, and its friends are told
-what was dropped.
+never refused, never asks; it says in the session what it did; the AI is told what ended, and senders can see why their mail waits.
 
 `cases.jsonl`: one case per line, 38 cases, 14 driven by
 `tests/behaviour/v1-parity/restart/restart_parity_test.cpp`, 24 listed (fixture only). Fields:
@@ -36,9 +35,11 @@ Two references, and why:
   above carries it all, ported onto main with #1903's stop generation. Its user-visible behaviour is the parity
   target, so the cases cite it. Main's window-only `/restart` is recorded as case `window-own`, not as a target.
 
-One ruling on that branch changes a main behaviour `/stop` also has: another AI's message waiting for a stopped AI is
-dropped, its sender told DROPPED (`src/sync/stop_rule.h:31` `kStopHoldsPeerMail = false` on the branch; `true` on
-main, `src/sync/stop_rule.h:28`). The fixture follows the ruling.
+The peer-mail cases follow the later decision in #2074. Main keeps
+`kStopHoldsPeerMail = true`. A restart discards the person's queued work, preserves waiting
+peer mail and starts no turn on its own. The person's next prompt runs first.
+The driver case checks the two sends in order. The bus case checks the original receipt
+again after an hour on the manual clock. `{sent}` is the original send time in UTC.
 
 ## What the AI is told
 
@@ -49,8 +50,8 @@ main, `src/sync/stop_rule.h:28`). The fixture follows the ruling.
   kept, as `/stop` keeps it.
 - Nothing is sent to the fresh driver on its own: no "Please continue" for the turn the restart stopped
   (`answer-mid-turn`, `queue-cleared`: `no_send_after`).
-- Its friends: a sender whose message was dropped reads `DROPPED` in `nexus_bus_status delivery` and gets a delivery
-  note naming who restarted it (`peer-mail-dropped-delivery`, `friend-note-*`, `admin-friend-note`).
+- The sender sees `STOPPED` in the held delivery receipt. The message keeps its ID
+  and the sender receives no instruction to resend it.
 
 ## Listed, not driven: the v2 seams missing
 
