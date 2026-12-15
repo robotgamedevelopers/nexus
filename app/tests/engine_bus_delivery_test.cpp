@@ -279,19 +279,39 @@ void test_window_prompt_turn(bool recover_uncertain) {
     std::uint64_t refused = 0, accepted = 0;
     CHECK(window.submit_session_prompt("43", "other tab", &refused).is_ok());
     CHECK(window.submit_session_prompt("42", "window question", &accepted).is_ok());
+    // Lose both replies after the server has dispatched but before the window ticks.
+    server.pump_sync();
+    const auto* before_loss = server.drivers().session("42");
+    CHECK(before_loss && before_loss->open_turn != 0 && before_loss->queue.empty());
+    const auto executed = server.server_sync()->executed_cmds();
+    const auto deduped = server.server_sync()->deduped_cmds();
+    CHECK(executed == 2);
+    link.drop_channel_queues(sync::kChannelCmd);
+    CHECK(replica->pending_command_count() == 2);
+    replica->on_link_reconnected();
     pump();
+    CHECK(replica->pending_command_count() == 0);
+    CHECK(server.server_sync()->executed_cmds() == executed);
+    CHECK(server.server_sync()->deduped_cmds() == deduped + 2);
     const auto results = replica->take_command_results();
     CHECK(results.size() == 2);
-    for (const auto& result : results) {
-        CHECK((result.cmd_seq == refused && !result.accepted) || (result.cmd_seq == accepted && result.accepted));
-    }
+    CHECK(std::count_if(results.begin(), results.end(), [refused](const auto& r) {
+        return r.cmd_seq == refused && !r.accepted;
+    }) == 1);
+    CHECK(std::count_if(results.begin(), results.end(), [accepted](const auto& r) {
+        return r.cmd_seq == accepted && r.accepted;
+    }) == 1);
     const auto* other = server.drivers().session("43");
     CHECK(other && other->open_turn == 0 && other->transcript.empty());
     const auto* target = server.drivers().session("42");
-    CHECK(target && target->open_turn != 0 && transcript_contains(*target, "window question"));
+    CHECK(target && target->queue.empty() && target->open_turn == 1 && transcript_contains(*target, "window question"));
     if (target && target->open_turn) {
         drivers::proto::Text reply;
         reply.turn = target->open_turn;
+        reply.delta = "part one";
+        host.enqueue_stdout_all(drivers::proto::encode_driver_message(reply));
+        pump();
+        CHECK(server.drivers().append_mid_turn_notice("42", "mid-turn notice").is_ok());
         reply.delta = "window answer";
         drivers::proto::Done done;
         done.turn = reply.turn;
@@ -302,7 +322,11 @@ void test_window_prompt_turn(bool recover_uncertain) {
         std::uint64_t open_turn = 1;
         CHECK(sync::read_replicated_session_transcript(*replica, 42, open_turn, entries));
         CHECK(open_turn == 0);
-        for (const char* text : {"window question", "window answer"}) {
+        const auto resumed = std::find_if(entries.begin(), entries.end(), [](const auto& e) {
+            return e.kind == sync::SyncedTranscriptKind::Ai && e.text == "window answer";
+        });
+        CHECK(resumed != entries.end() && resumed->turn_id == reply.turn && resumed->sealed && resumed->continues);
+        for (const char* text : {"window question", "part one", "mid-turn notice", "window answer"}) {
             CHECK(std::count_if(entries.begin(), entries.end(), [text](const auto& e) { return e.text == text; }) == 1);
         }
         CHECK(replica->list(sync::kKindPromptOutbox).empty());

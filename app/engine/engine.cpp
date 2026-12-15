@@ -1606,6 +1606,9 @@ store::Status UnifiedServerEngine::project_driver(const drivers::SessionSnapshot
     }
     input.transcript_entries.reserve(snap.transcript.size());
     using Kind = drivers::SessionSnapshot::TranscriptItem::Kind;
+    // A sealed driver chunk has no continuation bit. Reconstruct it from
+    // the prior command notice, just as the streaming cursor does.
+    std::uint64_t notice_turn = 0;
     for (const auto& item : snap.transcript) {
         sync::SyncedTranscriptEntry entry;
         entry.entry_seq = input.transcript_entries.size() + 1;
@@ -1613,11 +1616,19 @@ store::Status UnifiedServerEngine::project_driver(const drivers::SessionSnapshot
         entry.text = item.text;
         switch (item.kind) {
         case Kind::UserPrompt: entry.kind = sync::SyncedTranscriptKind::Person; break;
-        case Kind::AiText: entry.kind = sync::SyncedTranscriptKind::Ai; break;
-        case Kind::Notice: entry.kind = sync::SyncedTranscriptKind::CommandNotice; break;
+        case Kind::AiText:
+            entry.kind = sync::SyncedTranscriptKind::Ai;
+            entry.continues = notice_turn != 0 && item.turn == notice_turn;
+            notice_turn = 0;
+            break;
+        case Kind::Notice:
+            entry.kind = sync::SyncedTranscriptKind::CommandNotice;
+            notice_turn = item.turn;
+            break;
         }
         input.transcript_entries.push_back(std::move(entry));
     }
+    if (notice_turn != 0 && notice_turn == snap.open_turn) input.growing_continuing = true;
     auto published = sync::publish_session_projection(*store_, input);
     if (!published.is_ok()) return published;
     if (!cursor_->is_open(sid)) {
