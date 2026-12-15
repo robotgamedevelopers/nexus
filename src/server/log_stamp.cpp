@@ -27,18 +27,17 @@ bool digit(char c) {
     return c >= '0' && c <= '9';
 }
 
-// Writes all of `bytes` to `fd`, retrying an interrupted or short write. False when the descriptor refuses.
+// One append request per ready line, even when a relay read returned a batch.
 bool writeAll(int fd, const char* bytes, std::size_t size) {
-    while (size > 0) {
-        const ssize_t n = ::write(fd, bytes, size);
-        if (n < 0) {
-            if (errno == EINTR) continue;
-            return false;
+    return appendLines(std::string_view(bytes, size), [fd](std::string_view line) {
+        while (!line.empty()) {
+            const ssize_t n = ::write(fd, line.data(), line.size());
+            if (n < 0 && errno == EINTR) continue;
+            if (n <= 0) return false;
+            line.remove_prefix(static_cast<std::size_t>(n));
         }
-        bytes += n;
-        size -= static_cast<std::size_t>(n);
-    }
-    return true;
+        return true;
+    });
 }
 
 // One of this process's own stdio streams, stamped, written to the file a whole line at a time (the stream is
@@ -51,7 +50,8 @@ struct Stream {
 };
 
 std::size_t writeStream(Stream* s, const char* bytes, std::size_t size) {
-    const std::string out = s->whole.take(s->stamper.feed(std::string_view(bytes, size), s->clock()));
+    const std::string_view input(bytes, size);
+    const std::string out = s->clock ? s->whole.take(s->stamper.feed(input, s->clock())) : s->whole.take(input);
     (void)writeAll(s->fd, out.data(), out.size());
     return size;
 }
@@ -77,7 +77,7 @@ ssize_t gnuWrite(void* cookie, const char* bytes, std::size_t size) {
 }
 #endif
 
-// A stdio stream that stamps what it is given and writes it to `fd`; null when stdio cannot make one. Kept for the
+// A stdio stream that gathers lines, stamping them unless the inherited relay will (empty clock). Kept for the
 // process's life, as stderr is.
 std::FILE* stampedStream(int fd, const WallClock& clock) {
     auto* s = new Stream{fd, LineStamper{}, WholeLines{}, clock};
@@ -146,6 +146,32 @@ pid_t startRelay(const std::vector<std::string>& command, int in, int out, std::
 }
 
 } // namespace
+
+void flushBeforeExec() {
+    std::fflush(stderr);
+    // The installed streams are unbuffered, but WholeLines holds fragments outside stdio.
+    writeHeld();
+}
+
+void useInheritedRelay() {
+    // exec replaces the stdio streams but keeps the pipe shared with adopted drivers. An unbuffered
+    // fprintf can split even a short retirement notice. Gather it here, before a driver can write
+    // between the fragments. A single write of at most PIPE_BUF bytes stays together on the pipe.
+    struct stat err{}, out{};
+    if (gStreams[0] != nullptr || ::fstat(2, &err) != 0 || !S_ISFIFO(err.st_mode)) return;
+    const bool outToo = ::fstat(1, &out) == 0 && S_ISFIFO(out.st_mode) &&
+        out.st_dev == err.st_dev && out.st_ino == err.st_ino;
+    if (std::FILE* stream = stampedStream(2, {})) {
+        std::fflush(stderr);
+        stderr = stream;
+    }
+    if (outToo) {
+        if (std::FILE* stream = stampedStream(1, {})) {
+            std::fflush(stdout);
+            stdout = stream;
+        }
+    }
+}
 
 std::int64_t systemWallMs() {
     return static_cast<std::int64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
