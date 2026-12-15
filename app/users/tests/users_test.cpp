@@ -621,8 +621,49 @@ int main() {
         ::chmod(troot.c_str(), 0755);
         ::chmod((troot + "/sub").c_str(), 0755);
         CHECK(real_fs->path_reachable_by(troot + "/sub", "nobody_nonexistent_xyz", {}));
+        // Trailing-slash symlink MUST NOT bypass O_NOFOLLOW/lstat in lstat_path, ensure_dir_0700, or secure_tree_0700!
+        const std::string target_dir = troot + "/real_target";
+        std::filesystem::create_directories(target_dir);
+        ::chmod(target_dir.c_str(), 0755);
+        const std::string sym_dir = troot + "/trailing_sym";
+        CHECK(::symlink(target_dir.c_str(), sym_dir.c_str()) == 0);
+        const FsStat lst_slash = real_fs->lstat_path(sym_dir + "/");
+        CHECK(lst_slash.exists && lst_slash.is_symlink);
+        const Status ens_slash = real_fs->ensure_dir_0700(sym_dir + "/", cur_u, cur_g, true, cur_u);
+        CHECK(!ens_slash.ok && ens_slash.code == "symlink_refused");
+        const Status sec_slash = real_fs->secure_tree_0700(sym_dir + "/", cur_u, cur_g, true, cur_u);
+        CHECK(!sec_slash.ok && sec_slash.code == "symlink_refused");
+        struct stat tgt_st {};
+        CHECK(::lstat(target_dir.c_str(), &tgt_st) == 0 && (tgt_st.st_mode & 0777) == 0755);
+
         std::filesystem::remove_all(troot);
 #endif
+
+        // Path-normalization bypasses (duplicate slashes and '.' segments) MUST NOT defeat home/overlap guards!
+        SeatSpec admin_s;
+        admin_s.ai_name = "rowan";
+        admin_s.owner_user = "glenn";
+        admin_s.owner_uid = 501;
+        admin_s.owner_home = "/Users/glenn";
+        admin_s.home_dir = "/Users/glenn";
+        admin_s.tmp_dir = "/tmp/glenn";
+        admin_s.os = wall::TargetOS::macos;
+
+        auto check_bad_home = [&](const std::string& h, const std::string& t) {
+            SeatSpec ai_s = admin_s;
+            ai_s.ai_name = "emma";
+            ai_s.unix_slug = "emma";
+            ai_s.home_dir = h;
+            ai_s.tmp_dir = t;
+            const auto rp = plan_roster({admin_s, ai_s});
+            CHECK(!rp.ok());
+        };
+        check_bad_home("/Users//glenn/ai", "/tmp/nexus-ais/emma");
+        check_bad_home("/Users/./glenn/ai", "/tmp/nexus-ais/emma");
+        check_bad_home("//Users", "/tmp/nexus-ais/emma");
+        check_bad_home("/etc/.", "/tmp/nexus-ais/emma");
+        check_bad_home("/Users/Shared/nexus-ais/emma", "/Users/Shared//nexus-ais/emma");
+        check_bad_home("/Users/Shared/nexus-ais/emma", "/Users/Shared/./nexus-ais/emma");
     }
     return wall_check::finish("app_users_test");
 }

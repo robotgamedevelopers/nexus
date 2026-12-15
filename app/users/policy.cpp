@@ -20,13 +20,55 @@ std::string trim_slashes(std::string p) {
     return p;
 }
 
+bool next_norm_segment(std::string_view s, std::size_t& pos, std::string_view& seg) noexcept {
+    while (pos < s.size()) {
+        while (pos < s.size() && s[pos] == '/') ++pos;
+        if (pos >= s.size()) break;
+        const std::size_t start = pos;
+        while (pos < s.size() && s[pos] != '/') ++pos;
+        seg = s.substr(start, pos - start);
+        if (seg == ".") continue;
+        return true;
+    }
+    return false;
+}
+
 bool under_dir_sv(std::string_view path, std::string_view dir) noexcept {
+    if (path.empty() || dir.empty()) return false;
     if (path.find('\0') != std::string_view::npos || dir.find('\0') != std::string_view::npos) return false;
-    const std::string_view p = trim_slashes_sv(path);
-    const std::string_view d = trim_slashes_sv(dir);
-    if (p.empty() || d.empty()) return false;
-    if (d == "/") return p[0] == '/';
-    return p == d || (p.size() > d.size() && p.compare(0, d.size(), d) == 0 && p[d.size()] == '/');
+    if ((path[0] == '/') != (dir[0] == '/')) return false;
+    std::size_t pi = 0;
+    std::size_t di = 0;
+    std::string_view pseg;
+    std::string_view dseg;
+    while (next_norm_segment(dir, di, dseg)) {
+        if (dseg == "..") return false;
+        if (!next_norm_segment(path, pi, pseg)) return false;
+        if (pseg == ".." || pseg != dseg) return false;
+    }
+    // Also reject trailing ".." in remaining path segments.
+    while (next_norm_segment(path, pi, pseg)) {
+        if (pseg == "..") return false;
+    }
+    return true;
+}
+
+bool normalize_abs_posix(std::string_view raw, std::string& out) {
+    out.clear();
+    if (raw.empty() || raw[0] != '/') return false;
+    for (char ch : raw) {
+        const auto c = static_cast<unsigned char>(ch);
+        if (c < 0x20 || c == 0x7f) return false;
+    }
+    std::size_t pos = 0;
+    std::string_view seg;
+    while (next_norm_segment(raw, pos, seg)) {
+        if (seg == "..") return false;
+        out.push_back('/');
+        out.append(seg.data(), seg.size());
+    }
+    if (out.empty()) out = "/";
+    return true;
 }
 
 bool under_dir(const std::string& path, const std::string& dir) {
@@ -58,8 +100,8 @@ bool has_dotdot_segment(std::string_view path) noexcept {
 
 bool is_forbidden_home_root(const std::string& raw, const std::string& owner_home) {
     if (has_bad_path_bytes(raw) || has_bad_path_bytes(owner_home)) return true;
-    const std::string_view d = trim_slashes_sv(raw);
-    if (d.empty() || d[0] != '/' || has_dotdot_segment(d)) return true;
+    std::string d;
+    if (!normalize_abs_posix(raw, d)) return true;
     static const char* const kRoots[] = {
         "/", "/Users", "/Users/Shared", "/Volumes", "/Library", "/System", "/home",
         "/var", "/var/lib", "/tmp", "/private", "/private/tmp", "/private/var",
@@ -68,7 +110,10 @@ bool is_forbidden_home_root(const std::string& raw, const std::string& owner_hom
     for (const char* r : kRoots) {
         if (d == r) return true;
     }
-    if (!owner_home.empty() && under_dir_sv(d, owner_home)) return true;
+    if (!owner_home.empty()) {
+        std::string norm_owner;
+        if (!normalize_abs_posix(owner_home, norm_owner) || under_dir_sv(d, norm_owner)) return true;
+    }
     return false;
 }
 
@@ -239,8 +284,8 @@ RosterPlan plan_roster(const std::vector<SeatSpec>& specs, const std::vector<std
 
     for (std::size_t i = 0; i < specs.size(); ++i) {
         const SeatSpec& s = specs[i];
-        if (s.ai_name.empty()) {
-            out.refusals.push_back({"empty_ai_name", "seat " + std::to_string(i) + " missing ai_name"});
+        if (s.ai_name.empty() || detail::has_bad_path_bytes(s.ai_name)) {
+            out.refusals.push_back({"empty_ai_name", "seat " + std::to_string(i) + " invalid or empty ai_name"});
             continue;
         }
         if (!seen_ai.insert(s.ai_name).second) {

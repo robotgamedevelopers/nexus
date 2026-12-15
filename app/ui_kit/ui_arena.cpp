@@ -66,6 +66,9 @@ bool read_json_string_view(std::string_view s, size_t& pos, std::string_view& ou
     while (pos < s.size()) {
         const char c = s[pos];
         if (c == '\\') {
+            if (pos + 1 >= s.size()) {
+                return false;
+            }
             pos += 2;
             continue;
         }
@@ -77,6 +80,87 @@ bool read_json_string_view(std::string_view s, size_t& pos, std::string_view& ou
         ++pos;
     }
     return false;
+}
+
+bool parse_hex4_ua(std::string_view s, size_t pos, uint32_t& out) noexcept {
+    if (pos + 4 > s.size()) return false;
+    uint32_t v = 0;
+    for (size_t i = 0; i < 4; ++i) {
+        const char ch = s[pos + i];
+        uint32_t d = 0;
+        if (ch >= '0' && ch <= '9') d = static_cast<uint32_t>(ch - '0');
+        else if (ch >= 'a' && ch <= 'f') d = 10u + static_cast<uint32_t>(ch - 'a');
+        else if (ch >= 'A' && ch <= 'F') d = 10u + static_cast<uint32_t>(ch - 'A');
+        else return false;
+        v = (v << 4) | d;
+    }
+    out = v;
+    return true;
+}
+
+void append_utf8_ua(std::string& out, uint32_t cp) {
+    if (cp <= 0x7Fu) {
+        out.push_back(static_cast<char>(cp));
+    } else if (cp <= 0x7FFu) {
+        out.push_back(static_cast<char>(0xC0u | (cp >> 6)));
+        out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+    } else if (cp <= 0xFFFFu) {
+        out.push_back(static_cast<char>(0xE0u | (cp >> 12)));
+        out.push_back(static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu)));
+        out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+    } else {
+        out.push_back(static_cast<char>(0xF0u | (cp >> 18)));
+        out.push_back(static_cast<char>(0x80u | ((cp >> 12) & 0x3Fu)));
+        out.push_back(static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu)));
+        out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+    }
+}
+
+bool decode_json_string_ua(std::string_view raw, std::string& out) {
+    out.clear();
+    out.reserve(raw.size());
+    for (size_t i = 0; i < raw.size();) {
+        const unsigned char uc = static_cast<unsigned char>(raw[i]);
+        if (uc < 0x20u) return false;
+        if (uc != '\\') {
+            out.push_back(static_cast<char>(uc));
+            ++i;
+            continue;
+        }
+        if (i + 1 >= raw.size()) return false;
+        const char esc = raw[i + 1];
+        i += 2;
+        switch (esc) {
+        case '"': out.push_back('"'); break;
+        case '\\': out.push_back('\\'); break;
+        case '/': out.push_back('/'); break;
+        case 'b': out.push_back('\b'); break;
+        case 'f': out.push_back('\f'); break;
+        case 'n': out.push_back('\n'); break;
+        case 'r': out.push_back('\r'); break;
+        case 't': out.push_back('\t'); break;
+        case 'u': {
+            uint32_t u1 = 0;
+            if (!parse_hex4_ua(raw, i, u1)) return false;
+            i += 4;
+            uint32_t cp = u1;
+            if (u1 >= 0xD800u && u1 <= 0xDBFFu) {
+                if (i + 6 > raw.size() || raw[i] != '\\' || raw[i + 1] != 'u') return false;
+                uint32_t u2 = 0;
+                if (!parse_hex4_ua(raw, i + 2, u2) || u2 < 0xDC00u || u2 > 0xDFFFu) return false;
+                i += 6;
+                cp = 0x10000u + (((u1 - 0xD800u) << 10) | (u2 - 0xDC00u));
+            } else if (u1 >= 0xDC00u && u1 <= 0xDFFFu) {
+                return false;
+            }
+            append_utf8_ua(out, cp);
+            break;
+        }
+        default:
+            return false;
+        }
+    }
+    return true;
 }
 
 bool skip_json_value(std::string_view s, size_t& pos) noexcept {
@@ -501,15 +585,18 @@ bool UiNodeArena::validate_policy(
         }
         ++pos;
         skip_ws(tj, pos);
-        while (pos < tj.size() && tj[pos] != '}') {
-            std::string_view key;
-            if (!read_json_string_view(tj, pos, key)) {
+        std::string decoded_key;
+        std::string decoded_val;
+        bool need_entry = false;
+        while (pos < tj.size() && (need_entry || tj[pos] != '}')) {
+            std::string_view raw_key;
+            if (!read_json_string_view(tj, pos, raw_key) || !decode_json_string_ua(raw_key, decoded_key)) {
                 out_violation = "locked_policy_violation: malformed tokens JSON key";
                 return false;
             }
-            if (policy.is_token_locked(key)) {
+            if (policy.is_token_locked(decoded_key)) {
                 out_violation = "locked_policy_violation: cannot override locked token '";
-                out_violation.append(key);
+                out_violation.append(decoded_key);
                 out_violation.push_back('\'');
                 return false;
             }
@@ -521,14 +608,14 @@ bool UiNodeArena::validate_policy(
             ++pos;
             skip_ws(tj, pos);
             if (pos < tj.size() && tj[pos] == '"') {
-                std::string_view sval;
-                if (!read_json_string_view(tj, pos, sval)) {
+                std::string_view raw_sval;
+                if (!read_json_string_view(tj, pos, raw_sval) || !decode_json_string_ua(raw_sval, decoded_val)) {
                     out_violation = "locked_policy_violation: malformed token string value";
                     return false;
                 }
-                if (is_color_token_key(key) && !is_valid_hex_color(sval)) {
+                if (is_color_token_key(decoded_key) && !is_valid_hex_color(decoded_val)) {
                     out_violation = "locked_policy_violation: invalid hex color for token '";
-                    out_violation.append(key);
+                    out_violation.append(decoded_key);
                     out_violation.push_back('\'');
                     return false;
                 }
@@ -542,9 +629,21 @@ bool UiNodeArena::validate_policy(
             if (pos < tj.size() && tj[pos] == ',') {
                 ++pos;
                 skip_ws(tj, pos);
+                need_entry = true;
             } else {
+                need_entry = false;
                 break;
             }
+        }
+        if (need_entry || pos >= tj.size() || tj[pos] != '}') {
+            out_violation = "locked_policy_violation: malformed tokens JSON object terminator";
+            return false;
+        }
+        ++pos;
+        skip_ws(tj, pos);
+        if (pos != tj.size()) {
+            out_violation = "locked_policy_violation: trailing bytes after tokens JSON object";
+            return false;
         }
     }
 

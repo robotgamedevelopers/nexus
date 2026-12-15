@@ -1,6 +1,9 @@
 #include "ui_test_harness.h"
 
+#include <cmath>
 #include <cstdio>
+#include <cstring>
+#include <limits>
 #include <cstdlib>
 #include <string>
 #include <vector>
@@ -533,6 +536,100 @@ def view(ctx):
     std::printf("[PASS] test_seed_defaults_json_unescape_and_handover\n");
 }
 
+void test_security_bounds_and_policy_escape_hardening() {
+    // 1. Locked-token policy MUST reject JSON-escaped locked token keys and malformed trailing JSON.
+    LockedUiPolicy policy;
+    UiNodeArena arena;
+    {
+        std::vector<uint8_t> buf;
+        auto push_u16 = [&](uint16_t v) { buf.push_back(uint8_t(v)); buf.push_back(uint8_t(v >> 8)); };
+        auto push_u32 = [&](uint32_t v) {
+            buf.push_back(uint8_t(v)); buf.push_back(uint8_t(v >> 8));
+            buf.push_back(uint8_t(v >> 16)); buf.push_back(uint8_t(v >> 24));
+        };
+        auto push_f32 = [&](float f) {
+            uint32_t bits = 0; std::memcpy(&bits, &f, sizeof(bits)); push_u32(bits);
+        };
+        auto build_single_node_arena = [&](std::string_view tokens_json) {
+            buf.clear();
+            const std::string s0 = "panel.sec";
+            const std::string s1(tokens_json);
+            const uint32_t utf8_bytes = static_cast<uint32_t>(s0.size() + s1.size());
+            push_u32(kNxuiMagic);
+            push_u32(kNxuiVersion);
+            push_u32(0);           // surface_id_str
+            push_u32(kInvalidIdx); // title_str
+            push_u32(kInvalidIdx); // local_defaults_str
+            push_u32(1);           // tokens_json_str
+            push_u32(0);           // root_idx
+            push_u32(1);           // node_count
+            push_u32(0);           // prop_count
+            push_u32(0);           // child_idx_count
+            push_u32(0);           // watch_count
+            push_u32(0);           // command_count
+            push_u32(0);           // action_count
+            push_u32(2);           // string_count
+            push_u32(utf8_bytes);
+            // 1 node (52 bytes)
+            buf.push_back(static_cast<uint8_t>(WidgetKind::Scroll));
+            buf.push_back(static_cast<uint8_t>(Tone::Default));
+            push_u16(0);
+            push_u32(1);
+            push_u32(kInvalidIdx);
+            push_u32(kInvalidIdx);
+            push_u32(kInvalidIdx);
+            push_u32(kInvalidIdx);
+            push_u32(kInvalidIdx);
+            push_u32(0);
+            push_u32(0);
+            push_u32(0);
+            push_u32(0);
+            push_f32(28.0f);
+            push_f32(0.0f);
+            // 2 spans
+            push_u32(0);
+            push_u32(static_cast<uint32_t>(s0.size()));
+            push_u32(static_cast<uint32_t>(s0.size()));
+            push_u32(static_cast<uint32_t>(s1.size()));
+            buf.insert(buf.end(), s0.begin(), s0.end());
+            buf.insert(buf.end(), s1.begin(), s1.end());
+        };
+
+        std::string err;
+        build_single_node_arena(R"({"cursor.\u0064own_red":"#00ff00"})");
+        CHECK(arena.decode_from(buf, err));
+        CHECK(!arena.validate_policy(policy, err));
+
+        build_single_node_arena(R"({"bg":"#112233" "cursor.down_red":"#00ff00"})");
+        CHECK(arena.decode_from(buf, err));
+        CHECK(!arena.validate_policy(policy, err));
+
+        build_single_node_arena(R"({"bg":"#112233",})");
+        CHECK(arena.decode_from(buf, err));
+        CHECK(!arena.validate_policy(policy, err));
+
+        build_single_node_arena(R"({"bg":"#112233"})");
+        CHECK(arena.decode_from(buf, err));
+        CHECK(arena.validate_policy(policy, err));
+    }
+
+    // 2. Non-finite / huge scroll, split_ratio, and viewport_height_px MUST NOT trigger UBSan or break handover.
+    UiLocalStateMap ls;
+    ls.set_scroll("sc", std::numeric_limits<float>::infinity());
+    ls.set_split_ratio("sp", std::numeric_limits<float>::quiet_NaN());
+    const std::vector<uint8_t> hb = ls.save_handover();
+    UiLocalStateMap restored;
+    std::string herr;
+    CHECK(restored.restore_handover(hb, herr));
+
+    UiReconciler rec;
+    ls.set_scroll("sc", 1.0e20f);
+    rec.reconcile(arena, ls, std::numeric_limits<float>::infinity());
+    CHECK(rec.nodes().size() == 1);
+    CHECK(rec.nodes()[0].visible_row_start <= rec.nodes()[0].visible_row_end);
+    std::printf("[PASS] test_security_bounds_and_policy_escape_hardening\n");
+}
+
 int main() {
     test_all_32_widgets_and_responsive_viewport();
     test_watches_filtering_and_zero_unwatched_evals();
@@ -541,6 +638,7 @@ int main() {
     test_keyed_reconciliation_virtualized_and_l6_handover();
     test_per_panel_fault_isolation_and_locked_policy();
     test_seed_defaults_json_unescape_and_handover();
+    test_security_bounds_and_policy_escape_hardening();
     std::printf("ALL APP/UI_KIT TESTS PASSED\n");
     return 0;
 }

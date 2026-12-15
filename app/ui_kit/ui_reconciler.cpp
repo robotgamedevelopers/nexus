@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <limits>
 
 namespace nexus::ui_kit {
 
@@ -296,7 +297,7 @@ void UiLocalStateMap::set_draft(
 void UiLocalStateMap::set_scroll(std::string_view key, float y) {
     if (key.empty()) return;
     KeyedWidgetState& st = get_or_create(key);
-    st.scroll_offset_y = std::max(0.0f, y);
+    st.scroll_offset_y = (std::isfinite(y) && y > 0.0f) ? y : 0.0f;
 }
 
 void UiLocalStateMap::set_split_ratio(
@@ -305,8 +306,11 @@ void UiLocalStateMap::set_split_ratio(
     float min_ratio,
     float max_ratio) {
     if (key.empty()) return;
+    const float lo = std::isfinite(min_ratio) ? min_ratio : 0.1f;
+    const float hi = (std::isfinite(max_ratio) && max_ratio >= lo) ? max_ratio : std::max(lo, 0.9f);
+    const float safe = std::isfinite(ratio) ? ratio : 0.5f;
     KeyedWidgetState& st = get_or_create(key);
-    st.split_ratio = std::clamp(ratio, min_ratio, max_ratio);
+    st.split_ratio = std::clamp(safe, lo, hi);
 }
 
 void UiLocalStateMap::set_sort(std::string_view key, std::string_view col, bool desc) {
@@ -599,8 +603,10 @@ void UiReconciler::reconcile(
 
         if (!dst.key.empty()) {
             if (const KeyedWidgetState* st = local_state.find(dst.key)) {
-                dst.scroll_offset_y = st->scroll_offset_y;
-                if (src.kind == WidgetKind::Split && st->split_ratio >= 0.0f) {
+                dst.scroll_offset_y = (std::isfinite(st->scroll_offset_y) && st->scroll_offset_y > 0.0f)
+                    ? st->scroll_offset_y
+                    : 0.0f;
+                if (src.kind == WidgetKind::Split && std::isfinite(st->split_ratio) && st->split_ratio >= 0.0f) {
                     dst.split_ratio = st->split_ratio;
                 }
                 if (st->has_draft &&
@@ -645,11 +651,24 @@ void UiReconciler::reconcile(
 
         // Virtualized row window calculation for 10,000+ row scroll / table containers.
         if (src.kind == WidgetKind::Scroll || src.kind == WidgetKind::DataTable) {
-            const float row_h = (src.metric_a > 1.0f) ? src.metric_a : 28.0f;
-            const uint32_t first_row = static_cast<uint32_t>(std::max(0.0f, dst.scroll_offset_y) / row_h);
-            const uint32_t visible_rows = static_cast<uint32_t>(std::ceil(std::max(row_h, viewport_height_px) / row_h)) + 2u;
+            const double row_h = (std::isfinite(src.metric_a) && src.metric_a > 1.0f)
+                ? static_cast<double>(src.metric_a)
+                : 28.0;
+            const double safe_scroll = (std::isfinite(dst.scroll_offset_y) && dst.scroll_offset_y > 0.0f)
+                ? static_cast<double>(dst.scroll_offset_y)
+                : 0.0;
+            const double safe_vh = (std::isfinite(viewport_height_px) && viewport_height_px > row_h)
+                ? static_cast<double>(viewport_height_px)
+                : row_h;
+            const double max_u32 = static_cast<double>(std::numeric_limits<uint32_t>::max());
+            const double first_d = std::clamp(std::floor(safe_scroll / row_h), 0.0, max_u32);
+            const double vis_d = std::clamp(std::ceil(safe_vh / row_h) + 2.0, 2.0, max_u32);
+            const uint32_t first_row = static_cast<uint32_t>(first_d);
+            const uint32_t visible_rows = static_cast<uint32_t>(vis_d);
             dst.visible_row_start = first_row;
-            dst.visible_row_end = first_row + visible_rows;
+            dst.visible_row_end = (visible_rows > std::numeric_limits<uint32_t>::max() - first_row)
+                ? std::numeric_limits<uint32_t>::max()
+                : first_row + visible_rows;
         }
     }
 }
