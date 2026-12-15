@@ -1,5 +1,6 @@
 # v1 parity, nexus_sandbox: the behaviour test against v2's MCP surface (app/broker), with the fixture of
-# tests/fixtures/v1-parity/sandbox. Added from app/CMakeLists.txt's NEXUS_APP_TESTS block (see the README there).
+# tests/fixtures/v1-parity/sandbox. Not wired into the build yet: add_subdirectory this directory beside app/ (its
+# nexus_app_broker target), as app/CMakeLists.txt's tests are.
 set(v1_parity_sandbox_cases "${CMAKE_CURRENT_LIST_DIR}/../../../fixtures/v1-parity/sandbox/cases.json")
 cmake_path(NORMAL_PATH v1_parity_sandbox_cases)
 add_executable(v1_parity_sandbox_test v1_parity_sandbox_test.cpp)

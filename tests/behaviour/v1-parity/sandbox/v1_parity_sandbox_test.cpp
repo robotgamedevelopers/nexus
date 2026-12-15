@@ -10,6 +10,7 @@
 // Expected to fail on v2 at e7a726da4: its nexus_sandbox takes action/args and runs `nova-sandbox <action> --as <ai>`
 // with no read/write/netDeny/netAllow/gpu/env/argv fields, no process wall, no work-directory default, no root rule and
 // no "Exit N" result. Usage: v1_parity_sandbox_test [cases.json] (default: the path CMake compiled in).
+// At e7a726da4 + this test (amd-2, 2026-12-15): 55 cases, 197 checks, 106 failed; every case fails at least one.
 #include "app/broker/json.h"
 #include "app/broker/mcp_server.h"
 #include "app/broker/policy.h"
