@@ -1,0 +1,1404 @@
+{
+ "feature": "nexus_reserve",
+ "v1_source": "main 01058c7a (v1.0.73): tools/reserve/main.go, tools/reserve/run.go, tools/capabilities/grants.go, drivers/claude/src/tool-helper.ts:86-91, drivers/rpc/nexus_rpc/tools.json:440",
+ "clock": {
+  "start_unix": 1767225600,
+  "about": "fake clock; a step's at is seconds after start (it carries over to later steps until changed); every scenario starts at 0"
+ },
+ "callers": {
+  "A": {
+   "ai": "alder",
+   "session": "101"
+  },
+  "B": {
+   "ai": "birch",
+   "session": "102"
+  },
+  "C": {
+   "ai": "cedar",
+   "session": "103"
+  }
+ },
+ "pool": "this nexus server's reservations, for nexus_reserve calls only; nova-reserve in a shell keeps the machine's separate pool (/var/tmp/nova-reserve) and the two do not exclude each other",
+ "placeholders": {
+  "{{pool}}": "the pool string above",
+  "{{t+N}}": "clock.start_unix + N, in decimal",
+  "{{lease:X}}": "32 lowercase hex digits; the first occurrence binds X, every later one (in text or in args) must be the same token",
+  "{{grants}}": "the absolute path of the server's tool-grants file (v1: <server dir>/tool-grants)"
+ },
+ "result": "An MCP tools/call result: isError and the one text item. A successful call's text is the helper's stdout (one JSON line ending in a newline); a refused call's is its error line, trimmed (no newline).",
+ "helper_exit": "v1's helper exit for the step: 0 answered, 1 refused, 75 no slot (sysexits EX_TEMPFAIL). The MCP result does not carry it; v1's server log line does (nexus-mcp: nexus-reserve <action> exit <code>).",
+ "process": "for run and sandbox: the command, and what it prints and exits with. ran says whether the command must have been started (false: it must never run).",
+ "grants": "lines of the server's tool-grants file (mode 0600) for the scenario; absent: no file",
+ "scenarios": [
+  {
+   "name": "status-empty-host",
+   "about": "a host with no capacity file has 1 slot; status answers the pool line and no your_lease",
+   "steps": [
+    {
+     "as": "A",
+     "args": {
+      "action": "status"
+     },
+     "expect": {
+      "isError": false,
+      "text": "{\"state\":\"status\",\"pool\":\"{{pool}}\",\"capacity\":1,\"available\":1}\n"
+     },
+     "helper_exit": 0,
+     "source": [
+      "tools/reserve/main.go:278",
+      "tools/reserve/main.go:93",
+      "tools/reserve/main.go:137",
+      "tools/reserve/main.go:141",
+      "tools/reserve/main.go:340"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "acquire-renew-release",
+   "about": "one slot: acquire, idempotent re-acquire, status for holder and non-holder, busy, renew, the three renew/release errors, no_lease, release",
+   "steps": [
+    {
+     "as": "A",
+     "at": 0,
+     "args": {
+      "action": "acquire"
+     },
+     "expect": {
+      "isError": false,
+      "text": "{\"state\":\"held\",\"pool\":\"{{pool}}\",\"capacity\":1,\"available\":0,\"your_lease\":{\"lease\":\"{{lease:A1}}\",\"expires_unix\":{{t+900}},\"exclusive\":false}}\n"
+     },
+     "helper_exit": 0,
+     "source": [
+      "tools/reserve/main.go:94",
+      "tools/reserve/main.go:160-172",
+      "tools/reserve/main.go:201-203"
+     ],
+     "note": "default 15 minutes: expires_unix = now + 900; slots omitted when 1 (omitempty)"
+    },
+    {
+     "as": "A",
+     "at": 60,
+     "args": {
+      "action": "acquire"
+     },
+     "expect": {
+      "isError": false,
+      "text": "{\"state\":\"held\",\"pool\":\"{{pool}}\",\"capacity\":1,\"available\":0,\"your_lease\":{\"lease\":\"{{lease:A1}}\",\"expires_unix\":{{t+900}},\"exclusive\":false}}\n"
+     },
+     "helper_exit": 0,
+     "source": [
+      "tools/reserve/main.go:144-154",
+      "tools/reserve/main.go:172"
+     ],
+     "note": "a second acquire by the holder answers the same lease unchanged; it does not extend it"
+    },
+    {
+     "as": "A",
+     "args": {
+      "action": "status"
+     },
+     "expect": {
+      "isError": false,
+      "text": "{\"state\":\"status\",\"pool\":\"{{pool}}\",\"capacity\":1,\"available\":0,\"your_lease\":{\"lease\":\"{{lease:A1}}\",\"expires_unix\":{{t+900}},\"exclusive\":false}}\n"
+     },
+     "helper_exit": 0,
+     "source": [
+      "tools/reserve/main.go:141",
+      "tools/reserve/main.go:201-203"
+     ]
+    },
+    {
+     "as": "B",
+     "args": {
+      "action": "status"
+     },
+     "expect": {
+      "isError": false,
+      "text": "{\"state\":\"status\",\"pool\":\"{{pool}}\",\"capacity\":1,\"available\":0}\n"
+     },
+     "helper_exit": 0,
+     "source": [
+      "tools/reserve/main.go:141",
+      "tools/reserve/main.go:201"
+     ]
+    },
+    {
+     "as": "B",
+     "args": {
+      "action": "acquire"
+     },
+     "expect": {
+      "isError": false,
+      "text": "{\"state\":\"busy\",\"pool\":\"{{pool}}\",\"capacity\":1,\"available\":0}\n"
+     },
+     "helper_exit": 0,
+     "source": [
+      "tools/reserve/main.go:156-159"
+     ],
+     "note": "busy is not an error: isError false, no your_lease"
+    },
+    {
+     "as": "A",
+     "args": {
+      "action": "renew",
+      "lease": "{{lease:A1}}",
+      "minutes": 30
+     },
+     "expect": {
+      "isError": false,
+      "text": "{\"state\":\"held\",\"pool\":\"{{pool}}\",\"capacity\":1,\"available\":0,\"your_lease\":{\"lease\":\"{{lease:A1}}\",\"expires_unix\":{{t+1860}},\"exclusive\":false}}\n"
+     },
+     "helper_exit": 0,
+     "source": [
+      "tools/reserve/main.go:193-196"
+     ],
+     "note": "renew sets expires_unix = now + minutes*60"
+    },
+    {
+     "as": "A",
+     "args": {
+      "action": "renew",
+      "lease": "00000000000000000000000000000000"
+     },
+     "expect": {
+      "isError": true,
+      "text": "the lease does not match the active reservation"
+     },
+     "helper_exit": 1,
+     "source": [
+      "tools/reserve/main.go:184-186"
+     ]
+    },
+    {
+     "as": "B",
+     "args": {
+      "action": "renew",
+      "lease": "{{lease:A1}}"
+     },
+     "expect": {
+      "isError": true,
+      "text": "no active reservation to renew"
+     },
+     "helper_exit": 1,
+     "source": [
+      "tools/reserve/main.go:177-183"
+     ]
+    },
+    {
+     "as": "B",
+     "args": {
+      "action": "release",
+      "lease": "{{lease:A1}}"
+     },
+     "expect": {
+      "isError": false,
+      "text": "{\"state\":\"no_lease\",\"pool\":\"{{pool}}\",\"capacity\":1,\"available\":0}\n"
+     },
+     "helper_exit": 0,
+     "source": [
+      "tools/reserve/main.go:177-181"
+     ],
+     "note": "another session's lease is never touched: B holds none, so no_lease"
+    },
+    {
+     "as": "A",
+     "args": {
+      "action": "release",
+      "lease": "{{lease:A1}}"
+     },
+     "expect": {
+      "isError": false,
+      "text": "{\"state\":\"released\",\"pool\":\"{{pool}}\",\"capacity\":1,\"available\":1}\n"
+     },
+     "helper_exit": 0,
+     "source": [
+      "tools/reserve/main.go:188-192"
+     ]
+    },
+    {
+     "as": "A",
+     "args": {
+      "action": "release",
+      "lease": "{{lease:A1}}"
+     },
+     "expect": {
+      "isError": false,
+      "text": "{\"state\":\"no_lease\",\"pool\":\"{{pool}}\",\"capacity\":1,\"available\":1}\n"
+     },
+     "helper_exit": 0,
+     "source": [
+      "tools/reserve/main.go:177-181"
+     ],
+     "note": "a retried release is harmless"
+    }
+   ]
+  },
+  {
+   "name": "expiry",
+   "about": "a lease expires when expires_unix <= now; the slot is then free and the old holder has nothing to renew",
+   "steps": [
+    {
+     "as": "A",
+     "at": 0,
+     "args": {
+      "action": "acquire",
+      "minutes": 1
+     },
+     "expect": {
+      "isError": false,
+      "text": "{\"state\":\"held\",\"pool\":\"{{pool}}\",\"capacity\":1,\"available\":0,\"your_lease\":{\"lease\":\"{{lease:A1}}\",\"expires_unix\":{{t+60}},\"exclusive\":false}}\n"
+     },
+     "helper_exit": 0,
+     "source": [
+      "tools/reserve/main.go:94-103",
+      "tools/reserve/main.go:164"
+     ]
+    },
+    {
+     "as": "B",
+     "at": 59,
+     "args": {
+      "action": "acquire"
+     },
+     "expect": {
+      "isError": false,
+      "text": "{\"state\":\"busy\",\"pool\":\"{{pool}}\",\"capacity\":1,\"available\":0}\n"
+     },
+     "helper_exit": 0,
+     "source": [
+      "tools/reserve/main.go:124-128",
+      "tools/reserve/main.go:156-159"
+     ]
+    },
+    {
+     "as": "B",
+     "at": 60,
+     "args": {
+      "action": "acquire"
+     },
+     "expect": {
+      "isError": false,
+      "text": "{\"state\":\"held\",\"pool\":\"{{pool}}\",\"capacity\":1,\"available\":0,\"your_lease\":{\"lease\":\"{{lease:B1}}\",\"expires_unix\":{{t+960}},\"exclusive\":false}}\n"
+     },
+     "helper_exit": 0,
+     "source": [
+      "tools/reserve/main.go:124-128"
+     ],
+     "note": "at exactly expires_unix the lease is gone"
+    },
+    {
+     "as": "A",
+     "args": {
+      "action": "status"
+     },
+     "expect": {
+      "isError": false,
+      "text": "{\"state\":\"status\",\"pool\":\"{{pool}}\",\"capacity\":1,\"available\":0}\n"
+     },
+     "helper_exit": 0,
+     "source": [
+      "tools/reserve/main.go:141"
+     ]
+    },
+    {
+     "as": "A",
+     "args": {
+      "action": "renew",
+      "lease": "{{lease:A1}}"
+     },
+     "expect": {
+      "isError": true,
+      "text": "no active reservation to renew"
+     },
+     "helper_exit": 1,
+     "source": [
+      "tools/reserve/main.go:182"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "argument-errors",
+   "about": "schema-valid argument combinations v1 refuses, each one line on isError",
+   "steps": [
+    {
+     "as": "A",
+     "args": {
+      "action": "status",
+      "minutes": 5
+     },
+     "expect": {
+      "isError": true,
+      "text": "minutes applies to acquire or renew"
+     },
+     "helper_exit": 1,
+     "source": [
+      "tools/reserve/main.go:95-99"
+     ]
+    },
+    {
+     "as": "A",
+     "args": {
+      "action": "status",
+      "exclusive": true
+     },
+     "expect": {
+      "isError": true,
+      "text": "exclusive applies to acquire"
+     },
+     "helper_exit": 1,
+     "source": [
+      "tools/reserve/main.go:104-106"
+     ]
+    },
+    {
+     "as": "A",
+     "args": {
+      "action": "renew",
+      "lease": "00000000000000000000000000000000",
+      "exclusive": false
+     },
+     "expect": {
+      "isError": true,
+      "text": "exclusive applies to acquire"
+     },
+     "helper_exit": 1,
+     "source": [
+      "tools/reserve/main.go:104-106"
+     ]
+    },
+    {
+     "as": "A",
+     "args": {
+      "action": "acquire",
+      "lease": "00000000000000000000000000000000"
+     },
+     "expect": {
+      "isError": true,
+      "text": "supply the lease only for renew or release"
+     },
+     "helper_exit": 1,
+     "source": [
+      "tools/reserve/main.go:107-109"
+     ]
+    },
+    {
+     "as": "A",
+     "args": {
+      "action": "release"
+     },
+     "expect": {
+      "isError": true,
+      "text": "supply the lease only for renew or release"
+     },
+     "helper_exit": 1,
+     "source": [
+      "tools/reserve/main.go:107-109"
+     ]
+    },
+    {
+     "as": "A",
+     "args": {
+      "action": "renew",
+      "lease": "00000000000000000000000000000000",
+      "slots": 1
+     },
+     "expect": {
+      "isError": true,
+      "text": "slots applies to set, acquire or run"
+     },
+     "helper_exit": 1,
+     "source": [
+      "tools/reserve/main.go:112-115"
+     ]
+    },
+    {
+     "as": "A",
+     "args": {
+      "action": "status",
+      "slots": 1
+     },
+     "expect": {
+      "isError": true,
+      "text": "slots applies to set, acquire or run"
+     },
+     "helper_exit": 1,
+     "source": [
+      "tools/reserve/main.go:112-115"
+     ]
+    },
+    {
+     "as": "A",
+     "args": {
+      "action": "acquire",
+      "slots": 2,
+      "exclusive": true
+     },
+     "expect": {
+      "isError": true,
+      "text": "exclusive takes every slot; give slots or exclusive, not both"
+     },
+     "helper_exit": 1,
+     "source": [
+      "tools/reserve/main.go:116-118"
+     ]
+    },
+    {
+     "as": "A",
+     "args": {
+      "action": "acquire",
+      "slots": 2
+     },
+     "expect": {
+      "isError": true,
+      "text": "slots is the number of slots to take, 1 to this host's capacity, 1; 2 asked"
+     },
+     "helper_exit": 1,
+     "source": [
+      "tools/reserve/main.go:119-122"
+     ]
+    },
+    {
+     "as": "A",
+     "args": {
+      "action": "status",
+      "argv": [
+       "true"
+      ]
+     },
+     "expect": {
+      "isError": true,
+      "text": "execution arguments apply only to a job"
+     },
+     "helper_exit": 1,
+     "source": [
+      "tools/reserve/main.go:257-259"
+     ]
+    },
+    {
+     "as": "A",
+     "args": {
+      "action": "acquire",
+      "waitSeconds": 5
+     },
+     "expect": {
+      "isError": true,
+      "text": "execution arguments apply only to a job"
+     },
+     "helper_exit": 1,
+     "source": [
+      "tools/reserve/main.go:257-259"
+     ]
+    },
+    {
+     "as": "A",
+     "args": {
+      "action": "status"
+     },
+     "expect": {
+      "isError": false,
+      "text": "{\"state\":\"status\",\"pool\":\"{{pool}}\",\"capacity\":1,\"available\":1}\n"
+     },
+     "helper_exit": 0,
+     "source": [
+      "tools/reserve/main.go:141"
+     ],
+     "note": "no refused call changed the ledger"
+    }
+   ]
+  },
+  {
+   "name": "set-refused-without-grant",
+   "about": "no tool-grants file: set is refused for every AI, before slots is read; capacity stays 1",
+   "steps": [
+    {
+     "as": "B",
+     "args": {
+      "action": "set",
+      "slots": 3
+     },
+     "expect": {
+      "isError": true,
+      "text": "requires the reserve.set capability, which birch does not hold; the person, or the AI marked admin in ais.json, grants it by adding the line \"birch reserve.set\" to {{grants}}; ask for it with nexus_bus_send to the admin AI, or ask the person in your tab, naming reserve.set and what you need it for"
+     },
+     "helper_exit": 1,
+     "source": [
+      "tools/reserve/main.go:304-312",
+      "tools/capabilities/grants.go:89-96",
+      "tools/capabilities/grants.go:102-105"
+     ]
+    },
+    {
+     "as": "A",
+     "args": {
+      "action": "set",
+      "slots": 3
+     },
+     "expect": {
+      "isError": true,
+      "text": "requires the reserve.set capability, which alder does not hold; the person, or the AI marked admin in ais.json, grants it by adding the line \"alder reserve.set\" to {{grants}}; ask for it with nexus_bus_send to the admin AI, or ask the person in your tab, naming reserve.set and what you need it for"
+     },
+     "helper_exit": 1,
+     "source": [
+      "tools/reserve/main.go:304-312",
+      "tools/capabilities/grants.go:19-55"
+     ]
+    },
+    {
+     "as": "B",
+     "args": {
+      "action": "set"
+     },
+     "expect": {
+      "isError": true,
+      "text": "requires the reserve.set capability, which birch does not hold; the person, or the AI marked admin in ais.json, grants it by adding the line \"birch reserve.set\" to {{grants}}; ask for it with nexus_bus_send to the admin AI, or ask the person in your tab, naming reserve.set and what you need it for"
+     },
+     "helper_exit": 1,
+     "source": [
+      "tools/reserve/main.go:304-313"
+     ],
+     "note": "the grant is checked before slots"
+    },
+    {
+     "as": "B",
+     "args": {
+      "action": "status"
+     },
+     "expect": {
+      "isError": false,
+      "text": "{\"state\":\"status\",\"pool\":\"{{pool}}\",\"capacity\":1,\"available\":1}\n"
+     },
+     "helper_exit": 0,
+     "source": [
+      "tools/reserve/main.go:141"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "set-with-grant",
+   "grants": [
+    "alder reserve.set"
+   ],
+   "about": "only the granted AI sets the capacity; another AI is still refused",
+   "steps": [
+    {
+     "as": "B",
+     "args": {
+      "action": "set",
+      "slots": 3
+     },
+     "expect": {
+      "isError": true,
+      "text": "requires the reserve.set capability, which birch does not hold; the person, or the AI marked admin in ais.json, grants it by adding the line \"birch reserve.set\" to {{grants}}; ask for it with nexus_bus_send to the admin AI, or ask the person in your tab, naming reserve.set and what you need it for"
+     },
+     "helper_exit": 1,
+     "source": [
+      "tools/reserve/main.go:304-312",
+      "tools/capabilities/grants.go:89-96"
+     ]
+    },
+    {
+     "as": "A",
+     "args": {
+      "action": "set"
+     },
+     "expect": {
+      "isError": true,
+      "text": "slots must be between 1 and 1024"
+     },
+     "helper_exit": 1,
+     "source": [
+      "tools/reserve/main.go:313-315"
+     ]
+    },
+    {
+     "as": "A",
+     "args": {
+      "action": "set",
+      "slots": 3
+     },
+     "expect": {
+      "isError": false,
+      "text": "{\"state\":\"configured\",\"pool\":\"{{pool}}\",\"capacity\":3,\"available\":3}\n"
+     },
+     "helper_exit": 0,
+     "source": [
+      "tools/reserve/main.go:316-318",
+      "tools/reserve/main.go:325-330"
+     ]
+    },
+    {
+     "as": "B",
+     "args": {
+      "action": "status"
+     },
+     "expect": {
+      "isError": false,
+      "text": "{\"state\":\"status\",\"pool\":\"{{pool}}\",\"capacity\":3,\"available\":3}\n"
+     },
+     "helper_exit": 0,
+     "source": [
+      "tools/reserve/main.go:278-287"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "slots-and-exclusive",
+   "grants": [
+    "alder reserve.set"
+   ],
+   "about": "capacity 3: multi-slot leases, exclusive, mode and slot changes refused while held, capacity cut below what is held",
+   "steps": [
+    {
+     "as": "A",
+     "args": {
+      "action": "set",
+      "slots": 3
+     },
+     "expect": {
+      "isError": false,
+      "text": "{\"state\":\"configured\",\"pool\":\"{{pool}}\",\"capacity\":3,\"available\":3}\n"
+     },
+     "helper_exit": 0,
+     "source": [
+      "tools/reserve/main.go:304-330"
+     ]
+    },
+    {
+     "as": "A",
+     "args": {
+      "action": "acquire",
+      "slots": 2
+     },
+     "expect": {
+      "isError": false,
+      "text": "{\"state\":\"held\",\"pool\":\"{{pool}}\",\"capacity\":3,\"available\":1,\"your_lease\":{\"lease\":\"{{lease:A1}}\",\"expires_unix\":{{t+900}},\"exclusive\":false,\"slots\":2}}\n"
+     },
+     "helper_exit": 0,
+     "source": [
+      "tools/reserve/main.go:160-170"
+     ],
+     "note": "slots appears in your_lease only when more than 1"
+    },
+    {
+     "as": "B",
+     "args": {
+      "action": "acquire",
+      "slots": 2
+     },
+     "expect": {
+      "isError": false,
+      "text": "{\"state\":\"busy\",\"pool\":\"{{pool}}\",\"capacity\":3,\"available\":1}\n"
+     },
+     "helper_exit": 0,
+     "source": [
+      "tools/reserve/main.go:156-159"
+     ]
+    },
+    {
+     "as": "B",
+     "args": {
+      "action": "acquire",
+      "exclusive": true
+     },
+     "expect": {
+      "isError": false,
+      "text": "{\"state\":\"busy\",\"pool\":\"{{pool}}\",\"capacity\":3,\"available\":1}\n"
+     },
+     "helper_exit": 0,
+     "source": [
+      "tools/reserve/main.go:156-159"
+     ]
+    },
+    {
+     "as": "B",
+     "args": {
+      "action": "acquire"
+     },
+     "expect": {
+      "isError": false,
+      "text": "{\"state\":\"held\",\"pool\":\"{{pool}}\",\"capacity\":3,\"available\":0,\"your_lease\":{\"lease\":\"{{lease:B1}}\",\"expires_unix\":{{t+900}},\"exclusive\":false}}\n"
+     },
+     "helper_exit": 0,
+     "source": [
+      "tools/reserve/main.go:160-172"
+     ]
+    },
+    {
+     "as": "A",
+     "args": {
+      "action": "acquire",
+      "slots": 1
+     },
+     "expect": {
+      "isError": true,
+      "text": "release your current reservation before changing its slots"
+     },
+     "helper_exit": 1,
+     "source": [
+      "tools/reserve/main.go:152-154"
+     ]
+    },
+    {
+     "as": "A",
+     "args": {
+      "action": "acquire",
+      "exclusive": true
+     },
+     "expect": {
+      "isError": true,
+      "text": "release your current reservation before changing its mode"
+     },
+     "helper_exit": 1,
+     "source": [
+      "tools/reserve/main.go:149-151"
+     ]
+    },
+    {
+     "as": "A",
+     "args": {
+      "action": "acquire",
+      "slots": 2
+     },
+     "expect": {
+      "isError": false,
+      "text": "{\"state\":\"held\",\"pool\":\"{{pool}}\",\"capacity\":3,\"available\":0,\"your_lease\":{\"lease\":\"{{lease:A1}}\",\"expires_unix\":{{t+900}},\"exclusive\":false,\"slots\":2}}\n"
+     },
+     "helper_exit": 0,
+     "source": [
+      "tools/reserve/main.go:144-154"
+     ]
+    },
+    {
+     "as": "A",
+     "args": {
+      "action": "set",
+      "slots": 2
+     },
+     "expect": {
+      "isError": false,
+      "text": "{\"state\":\"configured\",\"pool\":\"{{pool}}\",\"capacity\":2,\"available\":0,\"your_lease\":{\"lease\":\"{{lease:A1}}\",\"expires_unix\":{{t+900}},\"exclusive\":false,\"slots\":2}}\n"
+     },
+     "helper_exit": 0,
+     "source": [
+      "tools/reserve/main.go:130-137",
+      "tools/reserve/main.go:316-330",
+      "tools/reserve/main.go:201-203"
+     ],
+     "note": "live leases survive a capacity cut; available floors at 0; the setter's own lease is shown"
+    },
+    {
+     "as": "A",
+     "args": {
+      "action": "release",
+      "lease": "{{lease:A1}}"
+     },
+     "expect": {
+      "isError": false,
+      "text": "{\"state\":\"released\",\"pool\":\"{{pool}}\",\"capacity\":2,\"available\":1}\n"
+     },
+     "helper_exit": 0,
+     "source": [
+      "tools/reserve/main.go:188-192"
+     ]
+    },
+    {
+     "as": "B",
+     "args": {
+      "action": "release",
+      "lease": "{{lease:B1}}"
+     },
+     "expect": {
+      "isError": false,
+      "text": "{\"state\":\"released\",\"pool\":\"{{pool}}\",\"capacity\":2,\"available\":2}\n"
+     },
+     "helper_exit": 0,
+     "source": [
+      "tools/reserve/main.go:188-192"
+     ]
+    },
+    {
+     "as": "C",
+     "args": {
+      "action": "acquire",
+      "exclusive": true
+     },
+     "expect": {
+      "isError": false,
+      "text": "{\"state\":\"held\",\"pool\":\"{{pool}}\",\"capacity\":2,\"available\":0,\"your_lease\":{\"lease\":\"{{lease:C1}}\",\"expires_unix\":{{t+900}},\"exclusive\":true}}\n"
+     },
+     "helper_exit": 0,
+     "source": [
+      "tools/reserve/main.go:143",
+      "tools/reserve/main.go:156-170"
+     ],
+     "note": "an exclusive lease takes every slot and shows no slots field"
+    },
+    {
+     "as": "A",
+     "args": {
+      "action": "acquire"
+     },
+     "expect": {
+      "isError": false,
+      "text": "{\"state\":\"busy\",\"pool\":\"{{pool}}\",\"capacity\":2,\"available\":0}\n"
+     },
+     "helper_exit": 0,
+     "source": [
+      "tools/reserve/main.go:156-159"
+     ]
+    },
+    {
+     "as": "C",
+     "args": {
+      "action": "acquire"
+     },
+     "expect": {
+      "isError": false,
+      "text": "{\"state\":\"held\",\"pool\":\"{{pool}}\",\"capacity\":2,\"available\":0,\"your_lease\":{\"lease\":\"{{lease:C1}}\",\"expires_unix\":{{t+900}},\"exclusive\":true}}\n"
+     },
+     "helper_exit": 0,
+     "source": [
+      "tools/reserve/main.go:144-154"
+     ]
+    },
+    {
+     "as": "C",
+     "args": {
+      "action": "acquire",
+      "exclusive": false
+     },
+     "expect": {
+      "isError": true,
+      "text": "release your current reservation before changing its mode"
+     },
+     "helper_exit": 1,
+     "source": [
+      "tools/reserve/main.go:149-151"
+     ]
+    },
+    {
+     "as": "C",
+     "args": {
+      "action": "acquire",
+      "slots": 1
+     },
+     "expect": {
+      "isError": false,
+      "text": "{\"state\":\"held\",\"pool\":\"{{pool}}\",\"capacity\":2,\"available\":0,\"your_lease\":{\"lease\":\"{{lease:C1}}\",\"expires_unix\":{{t+900}},\"exclusive\":true}}\n"
+     },
+     "helper_exit": 0,
+     "source": [
+      "tools/reserve/main.go:152"
+     ],
+     "note": "v1 quirk kept: an exclusive holder asking slots 1 gets its exclusive lease back, not an error"
+    }
+   ]
+  },
+  {
+   "name": "run-and-sandbox",
+   "about": "run takes a slot for the command and gives it back; no slot within waitSeconds is the exit-75 line and the command never runs; sandbox needs no slot; the job argument errors",
+   "steps": [
+    {
+     "as": "A",
+     "args": {
+      "action": "run",
+      "argv": [
+       "/bin/sh",
+       "-c",
+       "printf 'made 3 files\\n'; exit 3"
+      ]
+     },
+     "expect": {
+      "isError": false,
+      "text": "{\"exit\":3,\"output\":\"made 3 files\\n\",\"state\":\"finished\",\"truncated\":false}\n"
+     },
+     "helper_exit": 0,
+     "process": {
+      "argv": [
+       "/bin/sh",
+       "-c",
+       "printf 'made 3 files\\n'; exit 3"
+      ],
+      "exit": 3,
+      "output": "made 3 files\n"
+     },
+     "ran": true,
+     "source": [
+      "tools/reserve/run.go:451-482",
+      "tools/reserve/run.go:545"
+     ],
+     "note": "the command's own exit (3) is in the answer; the call itself is not an error. Keys are sorted (a Go map)"
+    },
+    {
+     "as": "A",
+     "args": {
+      "action": "status"
+     },
+     "expect": {
+      "isError": false,
+      "text": "{\"state\":\"status\",\"pool\":\"{{pool}}\",\"capacity\":1,\"available\":1}\n"
+     },
+     "helper_exit": 0,
+     "source": [
+      "tools/reserve/run.go:482"
+     ],
+     "note": "the run's job lease was released"
+    },
+    {
+     "as": "B",
+     "args": {
+      "action": "acquire"
+     },
+     "expect": {
+      "isError": false,
+      "text": "{\"state\":\"held\",\"pool\":\"{{pool}}\",\"capacity\":1,\"available\":0,\"your_lease\":{\"lease\":\"{{lease:B1}}\",\"expires_unix\":{{t+900}},\"exclusive\":false}}\n"
+     },
+     "helper_exit": 0,
+     "source": [
+      "tools/reserve/main.go:160-172"
+     ]
+    },
+    {
+     "as": "A",
+     "args": {
+      "action": "run",
+      "argv": [
+       "/bin/sh",
+       "-c",
+       "printf 'made 3 files\\n'; exit 3"
+      ],
+      "waitSeconds": 0
+     },
+     "expect": {
+      "isError": true,
+      "text": "no slot: the run asked for 1 of this host's 1 slots, 0 were free after waiting 0 s; the command did not run. Try again later, or give waitSeconds to wait longer"
+     },
+     "helper_exit": 75,
+     "process": {
+      "argv": [
+       "/bin/sh",
+       "-c",
+       "printf 'made 3 files\\n'; exit 3"
+      ],
+      "exit": 3,
+      "output": "made 3 files\n"
+     },
+     "ran": false,
+     "source": [
+      "tools/reserve/run.go:470-479",
+      "tools/reserve/main.go:53-65",
+      "tools/reserve/main.go:348-354"
+     ]
+    },
+    {
+     "as": "A",
+     "args": {
+      "action": "sandbox",
+      "argv": [
+       "/bin/sh",
+       "-c",
+       "printf '<a&b>\\n'"
+      ]
+     },
+     "expect": {
+      "isError": false,
+      "text": "{\"exit\":0,\"output\":\"\\u003ca\\u0026b\\u003e\\n\",\"state\":\"finished\",\"truncated\":false}\n"
+     },
+     "helper_exit": 0,
+     "process": {
+      "argv": [
+       "/bin/sh",
+       "-c",
+       "printf '<a&b>\\n'"
+      ],
+      "exit": 0,
+      "output": "<a&b>\n"
+     },
+     "ran": true,
+     "source": [
+      "tools/reserve/run.go:451",
+      "tools/reserve/run.go:545"
+     ],
+     "note": "sandbox takes no slot; Go's encoder escapes < > & in the output as \\u003c \\u003e \\u0026"
+    },
+    {
+     "as": "B",
+     "args": {
+      "action": "run",
+      "argv": [
+       "/bin/sh",
+       "-c",
+       "printf 'made 3 files\\n'; exit 3"
+      ]
+     },
+     "expect": {
+      "isError": true,
+      "text": "no slot: the run asked for 1 of this host's 1 slots, 0 were free after waiting 0 s; the command did not run. Try again later, or give waitSeconds to wait longer"
+     },
+     "helper_exit": 75,
+     "process": {
+      "argv": [
+       "/bin/sh",
+       "-c",
+       "printf 'made 3 files\\n'; exit 3"
+      ],
+      "exit": 3,
+      "output": "made 3 files\n"
+     },
+     "ran": false,
+     "source": [
+      "tools/reserve/run.go:458",
+      "tools/reserve/main.go:144-147"
+     ],
+     "note": "v1 quirk kept: a session that holds its own lease cannot run; its job's acquire answers busy"
+    },
+    {
+     "as": "A",
+     "args": {
+      "action": "run"
+     },
+     "expect": {
+      "isError": true,
+      "text": "supply argv for a project job"
+     },
+     "helper_exit": 1,
+     "source": [
+      "tools/reserve/run.go:378-380"
+     ]
+    },
+    {
+     "as": "A",
+     "args": {
+      "action": "run",
+      "argv": [
+       "/bin/sh",
+       "-c",
+       "printf 'made 3 files\\n'; exit 3"
+      ],
+      "lease": "00000000000000000000000000000000"
+     },
+     "expect": {
+      "isError": true,
+      "text": "supply argv for a project job"
+     },
+     "helper_exit": 1,
+     "source": [
+      "tools/reserve/run.go:378-380"
+     ],
+     "note": "v1 wording for a lease or minutes on a job"
+    },
+    {
+     "as": "A",
+     "args": {
+      "action": "sandbox",
+      "argv": [
+       "/bin/sh",
+       "-c",
+       "printf 'made 3 files\\n'; exit 3"
+      ],
+      "slots": 1
+     },
+     "expect": {
+      "isError": true,
+      "text": "reservation options require run"
+     },
+     "helper_exit": 1,
+     "source": [
+      "tools/reserve/run.go:381-383"
+     ]
+    },
+    {
+     "as": "A",
+     "args": {
+      "action": "sandbox",
+      "argv": [
+       "/bin/sh",
+       "-c",
+       "printf 'made 3 files\\n'; exit 3"
+      ],
+      "waitSeconds": 5
+     },
+     "expect": {
+      "isError": true,
+      "text": "reservation options require run"
+     },
+     "helper_exit": 1,
+     "source": [
+      "tools/reserve/run.go:381-383"
+     ]
+    },
+    {
+     "as": "B",
+     "args": {
+      "action": "release",
+      "lease": "{{lease:B1}}"
+     },
+     "expect": {
+      "isError": false,
+      "text": "{\"state\":\"released\",\"pool\":\"{{pool}}\",\"capacity\":1,\"available\":1}\n"
+     },
+     "helper_exit": 0,
+     "source": [
+      "tools/reserve/main.go:188-192"
+     ]
+    },
+    {
+     "as": "A",
+     "args": {
+      "action": "run",
+      "argv": [
+       "/bin/sh",
+       "-c",
+       "printf 'made 3 files\\n'; exit 3"
+      ]
+     },
+     "expect": {
+      "isError": false,
+      "text": "{\"exit\":3,\"output\":\"made 3 files\\n\",\"state\":\"finished\",\"truncated\":false}\n"
+     },
+     "helper_exit": 0,
+     "process": {
+      "argv": [
+       "/bin/sh",
+       "-c",
+       "printf 'made 3 files\\n'; exit 3"
+      ],
+      "exit": 3,
+      "output": "made 3 files\n"
+     },
+     "ran": true,
+     "source": [
+      "tools/reserve/run.go:451-482",
+      "tools/reserve/run.go:545"
+     ]
+    },
+    {
+     "as": "A",
+     "args": {
+      "action": "status"
+     },
+     "expect": {
+      "isError": false,
+      "text": "{\"state\":\"status\",\"pool\":\"{{pool}}\",\"capacity\":1,\"available\":1}\n"
+     },
+     "helper_exit": 0,
+     "source": [
+      "tools/reserve/run.go:482"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "run-slots-and-exclusive",
+   "grants": [
+    "alder reserve.set"
+   ],
+   "about": "capacity 3: the no-slot line names the slots the run asked for (exclusive asks the whole host), the free slots and the wait",
+   "steps": [
+    {
+     "as": "A",
+     "args": {
+      "action": "set",
+      "slots": 3
+     },
+     "expect": {
+      "isError": false,
+      "text": "{\"state\":\"configured\",\"pool\":\"{{pool}}\",\"capacity\":3,\"available\":3}\n"
+     },
+     "helper_exit": 0,
+     "source": [
+      "tools/reserve/main.go:304-330"
+     ]
+    },
+    {
+     "as": "B",
+     "args": {
+      "action": "acquire",
+      "slots": 2
+     },
+     "expect": {
+      "isError": false,
+      "text": "{\"state\":\"held\",\"pool\":\"{{pool}}\",\"capacity\":3,\"available\":1,\"your_lease\":{\"lease\":\"{{lease:B1}}\",\"expires_unix\":{{t+900}},\"exclusive\":false,\"slots\":2}}\n"
+     },
+     "helper_exit": 0,
+     "source": [
+      "tools/reserve/main.go:160-170"
+     ]
+    },
+    {
+     "as": "A",
+     "args": {
+      "action": "run",
+      "argv": [
+       "/bin/sh",
+       "-c",
+       "printf 'made 3 files\\n'; exit 3"
+      ],
+      "exclusive": true
+     },
+     "expect": {
+      "isError": true,
+      "text": "no slot: the run asked for 3 of this host's 3 slots, 1 were free after waiting 0 s; the command did not run. Try again later, or give waitSeconds to wait longer"
+     },
+     "helper_exit": 75,
+     "process": {
+      "argv": [
+       "/bin/sh",
+       "-c",
+       "printf 'made 3 files\\n'; exit 3"
+      ],
+      "exit": 3,
+      "output": "made 3 files\n"
+     },
+     "ran": false,
+     "source": [
+      "tools/reserve/run.go:472-478"
+     ]
+    },
+    {
+     "as": "A",
+     "args": {
+      "action": "run",
+      "argv": [
+       "/bin/sh",
+       "-c",
+       "printf 'made 3 files\\n'; exit 3"
+      ],
+      "slots": 2,
+      "waitSeconds": 0
+     },
+     "expect": {
+      "isError": true,
+      "text": "no slot: the run asked for 2 of this host's 3 slots, 1 were free after waiting 0 s; the command did not run. Try again later, or give waitSeconds to wait longer"
+     },
+     "helper_exit": 75,
+     "process": {
+      "argv": [
+       "/bin/sh",
+       "-c",
+       "printf 'made 3 files\\n'; exit 3"
+      ],
+      "exit": 3,
+      "output": "made 3 files\n"
+     },
+     "ran": false,
+     "source": [
+      "tools/reserve/run.go:475-478"
+     ]
+    },
+    {
+     "as": "A",
+     "args": {
+      "action": "run",
+      "argv": [
+       "/bin/sh",
+       "-c",
+       "printf 'made 3 files\\n'; exit 3"
+      ],
+      "slots": 4
+     },
+     "expect": {
+      "isError": true,
+      "text": "slots is the number of slots to take, 1 to this host's capacity, 3; 4 asked"
+     },
+     "helper_exit": 1,
+     "process": {
+      "argv": [
+       "/bin/sh",
+       "-c",
+       "printf 'made 3 files\\n'; exit 3"
+      ],
+      "exit": 3,
+      "output": "made 3 files\n"
+     },
+     "ran": false,
+     "source": [
+      "tools/reserve/run.go:458-461",
+      "tools/reserve/main.go:119-122"
+     ]
+    },
+    {
+     "as": "A",
+     "args": {
+      "action": "run",
+      "argv": [
+       "/bin/sh",
+       "-c",
+       "printf 'made 3 files\\n'; exit 3"
+      ],
+      "slots": 1
+     },
+     "expect": {
+      "isError": false,
+      "text": "{\"exit\":3,\"output\":\"made 3 files\\n\",\"state\":\"finished\",\"truncated\":false}\n"
+     },
+     "helper_exit": 0,
+     "process": {
+      "argv": [
+       "/bin/sh",
+       "-c",
+       "printf 'made 3 files\\n'; exit 3"
+      ],
+      "exit": 3,
+      "output": "made 3 files\n"
+     },
+     "ran": true,
+     "source": [
+      "tools/reserve/run.go:451-482",
+      "tools/reserve/run.go:545"
+     ]
+    },
+    {
+     "as": "B",
+     "args": {
+      "action": "run",
+      "argv": [
+       "/bin/sh",
+       "-c",
+       "printf 'made 3 files\\n'; exit 3"
+      ]
+     },
+     "expect": {
+      "isError": true,
+      "text": "no slot: the run asked for 1 of this host's 3 slots, 1 were free after waiting 0 s; the command did not run. Try again later, or give waitSeconds to wait longer"
+     },
+     "helper_exit": 75,
+     "process": {
+      "argv": [
+       "/bin/sh",
+       "-c",
+       "printf 'made 3 files\\n'; exit 3"
+      ],
+      "exit": 3,
+      "output": "made 3 files\n"
+     },
+     "ran": false,
+     "source": [
+      "tools/reserve/run.go:458",
+      "tools/reserve/main.go:144-147"
+     ],
+     "note": "v1 quirk kept: B holds its own lease, so its run is busy even with a slot free"
+    },
+    {
+     "as": "A",
+     "args": {
+      "action": "status"
+     },
+     "expect": {
+      "isError": false,
+      "text": "{\"state\":\"status\",\"pool\":\"{{pool}}\",\"capacity\":3,\"available\":1}\n"
+     },
+     "helper_exit": 0,
+     "source": [
+      "tools/reserve/run.go:482"
+     ]
+    }
+   ]
+  }
+ ]
+}
