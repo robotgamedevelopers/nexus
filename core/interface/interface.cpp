@@ -381,11 +381,13 @@ Status encode_manifest(const Manifest& m, std::vector<std::uint8_t>& out) {
     return st;
 }
 
-Status decode_manifest(const void* data, std::size_t size, Manifest& out) {
+namespace internal {
+Status decode_manifest_bounded(const void* data, std::size_t size, std::size_t max_region_bytes, Manifest& out) {
     out = Manifest{}; if (data == nullptr || size == 0 || size > kMaxFrameBytes) return refuse(Code::invalid, "decode_manifest: bad size");
     const auto* bytes = static_cast<const std::uint8_t*>(data);
     const std::int64_t need = wire::ManifestLoadMeasure(bytes, static_cast<std::int64_t>(size));
     if (need <= 0) return refuse(Code::invalid, "decode_manifest: corrupt manifest");
+    if (static_cast<std::uint64_t>(need) > max_region_bytes) return refuse(Code::too_long, "decode_manifest: oversized manifest region");
     std::vector<std::uint8_t> region(static_cast<std::size_t>(need));
     wire::TableReport report;
     const wire::Manifest* m = wire::ManifestLoad(region.data(), need, bytes, static_cast<std::int64_t>(size), &report);
@@ -393,6 +395,11 @@ Status decode_manifest(const void* data, std::size_t size, Manifest& out) {
     Decoder dec;
     map_manifest(dec, out, *m);
     return dec.ok ? Status{} : refuse(Code::invalid, "decode_manifest: bad field");
+}
+}  // namespace internal
+
+Status decode_manifest(const void* data, std::size_t size, Manifest& out) {
+    return internal::decode_manifest_bounded(data, size, kMaxManifestRegionBytes, out);
 }
 
 Status encode_message(const Message& m, std::size_t max_frame_bytes, std::vector<std::uint8_t>& out) {

@@ -818,6 +818,26 @@ void torn_first_write_reset_and_ballast(const std::string& base) {
     CHECK(fs::file_size(full + "/ballast") == 0);
 }
 
+
+void decode_region_cap() {
+    record::CoreRecord rec;
+    rec.last_good = {"b1", "/opt/nexus/b1", 1, 0, 1, 1};
+    rec.good_ring = {rec.last_good};
+    std::string raw;
+    CHECK_OK(record::encode(rec, raw));
+    CHECK(!raw.empty());
+
+    record::CoreRecord ok_out;
+    CHECK_OK(record::decode(raw, ok_out));
+    CHECK(ok_out.last_good.id == "b1");
+
+    // Oversized decoded region relative to max_region_bytes is refused before allocation.
+    record::CoreRecord refused_out;
+    Status st = record::internal::decode_bounded(raw, 1u, refused_out);
+    CHECK(st.code == Code::too_long);
+    CHECK(st.what.find("decoded region exceeds limit") != std::string::npos);
+}
+
 int main() {
     const std::string root = fs::absolute("record-root").string();
     fs::remove_all(root);
@@ -836,5 +856,6 @@ int main() {
     good_ring_and_ping_pong_slots(root);
     slice1_corrupt_zero_legacy_and_locked_ballast(root);
     torn_first_write_reset_and_ballast(root);
+    decode_region_cap();
     return check::finish("core_record_test");
 }

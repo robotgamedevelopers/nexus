@@ -850,6 +850,28 @@ void func_slice1_aurora_hardening() {
     }
 }
 
+
+void unit_manifest_region_cap() {
+    Manifest m;
+    m.major = kInterfaceMajor;
+    m.minor = kInterfaceMinor;
+    m.min_minor = 0;
+    m.schema_build = schema_build();
+    std::vector<std::uint8_t> raw;
+    CHECK_OK(encode_manifest(m, raw));
+    CHECK(!raw.empty());
+
+    Manifest decoded;
+    CHECK_OK(decode_manifest(raw.data(), raw.size(), decoded));
+    CHECK(decoded.major == m.major && decoded.minor == m.minor);
+
+    // Oversized decoded region relative to max_region_bytes is refused before allocation.
+    Manifest refused;
+    Status st = internal::decode_manifest_bounded(raw.data(), raw.size(), 1u, refused);
+    CHECK(st.code == platform::Code::too_long);
+    CHECK(st.what.find("oversized manifest region") != std::string::npos);
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -865,6 +887,7 @@ int main(int argc, char** argv) {
         unit_codec_roundtrip();
         unit_codec_refusals_and_rescue();
         unit_slice1_aurora_hardening();
+        unit_manifest_region_cap();
     }
     if (run_func) {
         func_handshake_and_version_refusals();
