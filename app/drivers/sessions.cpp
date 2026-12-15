@@ -2090,7 +2090,25 @@ Status DriverSessionManager::submit_user_command(const std::string& session_id, 
     if (it == sessions_.end()) return Status::not_found("unknown session: " + session_id);
     Runtime& rt = it->second;
     std::string notice;
-    if (command_text == "/usage" || command_text.rfind("/usage ", 0) == 0) {
+    if (command_text == "/restart") {
+        // The AI's restart (restart.cpp): the stop path, then a fresh driver. Never refused, never asks.
+        Status rs = restart_driver(session_id);
+        if (rs.is_ok()) {
+            notice = rt.snap.sign_in_held ? "Restarted: stopped; the driver starts after sign-in."
+                                          : "Restarted: stopped, and a fresh driver started.";
+        } else {
+            notice = "Restart: stopped; the fresh driver failed to start: " + rs.message();
+        }
+        notice = scrub_text(notice);
+        Status as = append_mid_turn_notice(session_id, notice);
+        if (notice_out) *notice_out = notice;
+        if (!rs.is_ok()) return rs;
+        return as;
+    } else if (command_text.rfind("/restart ", 0) == 0) {
+        // Only the exact command restarts (v1's window rule: "/restart takes nothing after it"); /restart window is
+        // the window's own and never reaches an AI. Nothing is stopped or started here.
+        notice = "/restart takes nothing after it: it restarts this AI only. Nothing was restarted.";
+    } else if (command_text == "/usage" || command_text.rfind("/usage ", 0) == 0) {
         notice = usage_report(session_id);
     } else if (command_text == "/model" || command_text.rfind("/model ", 0) == 0) {
         if (command_text.size() > 7) {

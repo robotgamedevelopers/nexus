@@ -246,6 +246,15 @@ public:
     // Admin restart gate: checks 0% quota refusal unless fallback credits (`useG1Credits`), then lifts down state.
     Status admin_start(const std::string& session_id, bool requester_is_admin, std::uint64_t now_ms);
 
+    // The person's /restart of this one AI (v1 #2018, Glenn 2026-12-11/12; app/drivers/restart.cpp): the stop path
+    // (stop_open_turn, the same call /stop makes, never a copy), then the old driver ended and a fresh one started on
+    // the same vendor session, so only the context carries over. Never refused and never asks: a down driver, an open
+    // turn, a credits hold or no driver at all still restart. A sign-in hold stands (only a sign-in lifts it): the
+    // stop runs and no driver starts. A failed start is returned as that start's own status, after the stop is done.
+    // No other session is touched. preserve_fds and dial_fd are start_driver's, for the engine to pass the same ones.
+    Status restart_driver(const std::string& session_id, std::uint64_t now_ms = 0,
+                          std::vector<int> preserve_fds = {}, std::optional<int> dial_fd = std::nullopt);
+
     // Scans all sessions for expired `resetAt` holds and dispatches automatic wake turns.
     std::vector<std::string> check_reset_auto_wakes(std::uint64_t now_ms);
     // v1.0.43 (NeverOutWithCredits): clears OutOfCredits + driver_down + CreditsBook across ALL sibling sessions on `account` and dispatches pending wakes.
