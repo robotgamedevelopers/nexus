@@ -3,6 +3,7 @@
 #include "addressing.h"
 
 #include <algorithm>
+#include <limits>
 #include <set>
 
 namespace nexus::app::bus {
@@ -32,9 +33,14 @@ std::optional<std::uint64_t> parse_single_wake_time(std::string_view at, std::st
                                   "use <n><s|m|h|d>, e.g. 40m or 1h30m");
             return std::nullopt;
         }
+        if (*d > kMaxWakeAheadMs || now_ms > std::numeric_limits<std::uint64_t>::max() - *d) {
+            err = Status::Refused("schedule_out_of_range", "wake must be strictly in the future and within 30 days",
+                                  "choose a time between now+1s and now+30d");
+            return std::nullopt;
+        }
         due = now_ms + *d;
     }
-    if (due <= now_ms || due > now_ms + kMaxWakeAheadMs) {
+    if (due <= now_ms || due - now_ms > kMaxWakeAheadMs) {
         err = Status::Refused("schedule_out_of_range", "wake must be strictly in the future and within 30 days",
                               "choose a time between now+1s and now+30d");
         return std::nullopt;
@@ -104,6 +110,10 @@ Status parse_wake_schedule(std::string_view at, std::string_view in, std::string
                                "pass key=\"<slug>\"");
     }
     if (at.empty() && in.empty()) {
+        if (*period > std::numeric_limits<std::uint64_t>::max() - now_ms) {
+            return Status::Refused("schedule_out_of_range", "wake timestamp exceeds 64-bit millisecond range",
+                                   "choose an earlier timestamp or shorter repeat period");
+        }
         out.due_at_ms = now_ms + *period;
         out.every_ms = *period;
         return Status::Ok();
@@ -127,7 +137,8 @@ ScheduleReceipt schedule_wake(BusState& state, const ScheduleRequest& req, std::
     if (!author || author->removed) {
         return fail(Status::Refused("unknown_author", "author AI is unknown or removed", "use active AI"));
     }
-    if (!utf8_valid(req.subject) || !utf8_valid(req.body) || !bus_subject_one_line(req.subject)) {
+    if (!utf8_valid(req.subject) || !utf8_valid(req.body) || !bus_subject_one_line(req.subject) ||
+        req.body.find('\0') != std::string::npos) {
         return fail(Status::Refused("bad_text", "scheduled subject must be one line and text must be valid UTF-8",
                                     "remove control characters from subject and ensure valid UTF-8"));
     }
@@ -317,8 +328,9 @@ BoardPostReceipt post_board_note(BusState& state, const BoardPostRequest& req, s
         }
         target_ai = target->name;
     }
-    if (!utf8_valid(req.text) || req.text.empty()) {
-        return fail(Status::Refused("bad_text", "board note text must be non-empty UTF-8", "provide UTF-8 text"));
+    if (!utf8_valid(req.text) || req.text.empty() || req.text.find('\0') != std::string::npos) {
+        return fail(Status::Refused("bad_text", "board note text must be non-empty UTF-8 without NUL bytes",
+                                    "provide clean UTF-8 text"));
     }
     if (utf8_chars(req.text) > kMaxNoteChars) {
         return fail(Status::Refused("too_long", "board note exceeds 4000 UTF-8 characters", "shorten text to <= 4000 chars"));
@@ -332,6 +344,11 @@ BoardPostReceipt post_board_note(BusState& state, const BoardPostRequest& req, s
         if (!valid_attachment_name(f.name)) {
             return fail(Status::Refused("bad_attachment_name", "invalid attachment filename '" + f.name + "'",
                                         "use plain filenames without paths"));
+        }
+        if ((!f.content_id.empty() && !one_line(f.content_id, 256)) ||
+            (!f.sha256_hex.empty() && !one_line(f.sha256_hex, 128))) {
+            return fail(Status::Refused("bad_attachment_meta", "attachment metadata must be clean single-line UTF-8",
+                                        "remove control characters from attachment metadata"));
         }
         if (!seen_names.insert(ascii_lower(f.name)).second) {
             return fail(Status::Refused("duplicate_attachment", "duplicate attachment filename '" + f.name + "'",
@@ -433,7 +450,8 @@ void drop_old_taken_notes(BusState& state, std::uint64_t now_ms) {
     state.board.erase(
         std::remove_if(state.board.begin(), state.board.end(),
                        [&](const BoardNote& n) {
-                           return !n.taken_by.empty() && now_ms > n.taken_at_ms + kTakenKeptMs;
+                           return !n.taken_by.empty() && now_ms >= n.taken_at_ms &&
+                                  now_ms - n.taken_at_ms > kTakenKeptMs;
                        }),
         state.board.end());
 }

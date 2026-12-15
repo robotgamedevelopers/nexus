@@ -4,20 +4,24 @@
 
 #include <algorithm>
 #include <array>
+#include <limits>
 
 namespace nexus::app::bus {
 
 namespace {
 
 std::string back_text(std::uint64_t reset_at_s) {
-    return reset_at_s == 0 ? "no reset time known" : "back " + utc_time(reset_at_s * 1000ull);
+    if (reset_at_s == 0 || reset_at_s > std::numeric_limits<std::uint64_t>::max() / 1000ull) {
+        return "no reset time known";
+    }
+    return "back " + utc_time(reset_at_s * 1000ull);
 }
 
 bool held_ready(const FriendNotes::Held& held, std::uint64_t now_ms) {
     for (const auto& e : held.events) {
         if (e.immediate) return true;
     }
-    return now_ms >= held.first + kCoalesceMs;
+    return now_ms >= held.first && now_ms - held.first >= kCoalesceMs;
 }
 
 std::string flip_line(const FriendEvent& e) {
@@ -389,6 +393,10 @@ void FriendNotes::returned(std::uint64_t now_ms, const std::string& sender, cons
     ev.returned = 1;
     ev.immediate = true;
     ev.line = "1 message to " + to + " was returned after removal.";
+    if (h.events.size() >= kMaxHeldNotes) {
+        h.events.erase(h.events.begin());
+        ++h.dropped;
+    }
     h.events.push_back(std::move(ev));
 }
 

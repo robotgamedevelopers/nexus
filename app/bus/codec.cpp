@@ -335,16 +335,21 @@ std::optional<std::uint64_t> until_of(std::string_view text, std::uint64_t now_m
         if (r.ec != std::errc{} || r.ptr != sv.data() + sv.size() || n == 0) return std::nullopt;
         const std::uint64_t mult = (unit == 'm') ? 60'000ull : 3'600'000ull;
         if (n > (7ull * 24 * 3'600'000ull) / mult) return std::nullopt;
-        return now_ms + n * mult;
+        const std::uint64_t delta = n * mult;
+        if (now_ms > std::numeric_limits<std::uint64_t>::max() - delta) return std::nullopt;
+        return now_ms + delta;
     }
     const auto p = parse_utc(text);
-    if (!p || *p <= now_ms || *p > now_ms + kMaxWakeAheadMs) return std::nullopt;
+    if (!p || *p <= now_ms || *p - now_ms > kMaxWakeAheadMs) return std::nullopt;
     return p;
 }
 
 std::uint64_t next_due(std::uint64_t start_ms, std::uint64_t every_ms, std::uint64_t now_ms) {
     if (every_ms == 0 || now_ms < start_ms) return start_ms;
-    return start_ms + ((now_ms - start_ms) / every_ms + 1) * every_ms;
+    const std::uint64_t elapsed_steps = (now_ms - start_ms) / every_ms;
+    const std::uint64_t room = std::numeric_limits<std::uint64_t>::max() - start_ms;
+    if (elapsed_steps >= room / every_ms) return std::numeric_limits<std::uint64_t>::max();
+    return start_ms + (elapsed_steps + 1) * every_ms;
 }
 
 bool wake_key_valid(std::string_view key) {

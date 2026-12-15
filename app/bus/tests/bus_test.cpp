@@ -7,6 +7,7 @@
 #include <set>
 #include <cassert>
 #include <cstdio>
+#include <limits>
 #include <string>
 #include <thread>
 #include <vector>
@@ -937,6 +938,253 @@ void test_refused_stored_ai_names_are_reported() {
     check(!bus.add_ai("con").ok, "refused-stored: add_ai still refuses the stored name");
 }
 
+
+void test_harden_overflow_inputs_growth_and_errors() {
+    std::printf("-- harden_overflow_inputs_growth_and_errors\n");
+
+    // 1. uint64 timestamp wraparound near UINT64_MAX must NOT cause premature expiry, pruning, coalesce, or infinite next_due
+    {
+        const std::uint64_t umax = std::numeric_limits<std::uint64_t>::max();
+        check(!until_of("+1h", umax - 1000).has_value(), "until_of +1h near UINT64_MAX refuses overflow");
+        check(next_due(0, 1, umax) == umax, "next_due saturates at UINT64_MAX instead of wrapping to 0");
+        check(next_due(umax - 100, 300'000, umax) == umax, "next_due saturates when next step exceeds UINT64_MAX");
+
+        MemoryStoreBackend store;
+        ManualClock clock(umax - 1000);
+        BuiltinSecretScanner scanner;
+        TestWakeSink sink;
+        BusOptions opts;
+        opts.auto_dispatch = false;
+        opts.auto_commit_sink = false;
+        opts.pending_lease_ms = 5000;
+        BusEngine bus(store, clock, scanner, sink, opts);
+        check(bus.init_home("0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7a4").ok, "overflow: init_home");
+        check(bus.add_ai("emma").ok, "overflow: add emma");
+        check(bus.add_ai("rowan").ok, "overflow: add rowan");
+        std::uint64_t e1 = 0, r1 = 0, r2 = 0;
+        check(bus.open_session("emma", e1, "s1").ok, "overflow: open e1");
+        check(bus.open_session("rowan", r1, "tab1").ok, "overflow: open r1");
+        check(bus.open_session("rowan", r2, "tab2").ok, "overflow: open r2");
+
+        // Send a message, dispatch as DispatchedPendingConfirm at umax-1000, advance +500ms (still < 5000ms lease!)
+        const SendReceipt sr = bus.send(SendRequest{e1, {}, "rowan", "lease check", "body", {}, {}});
+        check(sr.status.ok, "overflow: send ok");
+        sink.next_kind = WakeDeliveryOutcome::Kind::DispatchedPendingConfirm;
+        check(bus.dispatch_session(r1).status.ok, "overflow: dispatch TakenPending");
+        clock.set(umax - 500);
+        bus.tick();
+        check(bus.delivery_status("emma", sr.message_id).find("awaiting confirmation") != std::string::npos,
+              "TakenPending lease near UINT64_MAX must not prematurely requeue before lease elapsed");
+        DispatchScratch sc;
+        check(bus.dispatch_session(r1, sc).attempted_messages == 0,
+              "dispatch_session fast-path near UINT64_MAX must not treat unexpired lease as expired");
+
+        // update_friends stuck check near UINT64_MAX must not trigger 10m warning at 500ms
+        bus.update_friends({});
+        check(bus.dispatch_session(e1, sc).attempted_messages == 0, "no bogus stuck warning near UINT64_MAX");
+
+        // Archive r1 at umax-500 -> bridge drain window (7d) must stay open at umax-100
+        check(bus.archive_session(r1).ok, "overflow: archive r1");
+        clock.set(umax - 100);
+        bus.tick();
+        const SendReceipt br = bus.receive_bridge(
+            BridgeReceiveRequest{"nexus/rowan-tab1", "u-near-max", "emma", "drain", "within 7d near umax", {}});
+        check(br.status.ok && br.target_session == r2,
+              "bridge 7d drain window must not wrap near UINT64_MAX");
+
+        // Taken board note retention near UINT64_MAX must not drop at 400ms
+        clock.set(umax - 500);
+        const BoardPostReceipt bp = bus.board_post(BoardPostRequest{"emma", {}, "note near umax", {}});
+        check(bp.status.ok, "overflow: board_post");
+        check(bus.board_take("rowan", bp.id).status.ok, "overflow: board_take");
+        clock.set(umax - 100);
+        bus.tick();
+        BoardNote bn;
+        std::string fmt;
+        check(bus.board_read("emma", bp.id, bn, fmt).ok,
+              "taken board note near UINT64_MAX must not drop before 30d");
+
+        // Repeating wake near UINT64_MAX must refuse overflow cleanly instead of wrapping due_at_ms
+        const ScheduleReceipt wk = bus.schedule(
+            ScheduleRequest{e1, "emma", "rowan", "s", "b", "", "", "5m", "k-umax"});
+        check(!wk.status.ok && wk.status.code == "schedule_out_of_range",
+              "schedule repeating wake overflowing UINT64_MAX refused cleanly");
+
+        // FriendNotes coalescing near UINT64_MAX stays coalesced before 30s
+        FriendNotes fn;
+        FriendStatus fe;
+        fe.name = "emma";
+        fe.state = "idle";
+        FriendStatus f1;
+        f1.name = "rowan";
+        f1.state = "idle";
+        FriendStatus f2 = f1;
+        f2.state = "working";
+        fn.observe(umax - 45'000, {f1, fe}, {}, {}, {}, {});
+        fn.observe(umax - 35'000, {f2, fe}, {}, {}, {}, {});
+        check(fn.ready("emma", umax - 15'000).empty(),
+              "FriendNotes coalesce window must not wrap near UINT64_MAX");
+        check(!fn.ready("emma", umax - 1'000).empty(),
+              "FriendNotes coalesce fires once 30s elapse near UINT64_MAX");
+    }
+
+    // 2. NUL, control-char, invalid UTF-8, and oversize input rejections across addressing, codec & bus
+    {
+        MemoryStoreBackend store;
+        ManualClock clock(1'796'000'000'000ull);
+        BuiltinSecretScanner scanner;
+        TestWakeSink sink;
+        BusEngine bus(store, clock, scanner, sink);
+        check(!bus.init_home("0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7a4", std::string("ep\0och", 6)).ok,
+              "init_home refuses NUL in epoch");
+        check(bus.init_home("0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7a4", "0000000000000001").ok, "inputs: init_home");
+        check(bus.add_ai("emma").ok && bus.add_ai("rowan").ok, "inputs: add AIs");
+        std::uint64_t e1 = 0, r1 = 0;
+        check(bus.open_session("emma", e1).ok && bus.open_session("rowan", r1).ok, "inputs: open sessions");
+
+        std::uint64_t bad_sid = 0;
+        check(bus.open_session("emma", bad_sid, std::string("bad\0slug", 8)).code == "bad_slug",
+              "open_session refuses NUL in slug");
+        check(bus.open_session("emma", bad_sid, "ok", std::string("inst\n", 5)).code == "bad_instance",
+              "open_session refuses newline in instance");
+        check(bus.set_session_slug(r1, std::string(600, 'a')).code == "bad_slug",
+              "set_session_slug refuses oversize slug");
+
+        // Embedded NUL in SendRequest::body & oversize body refused
+        const SendReceipt nul_body = bus.send(
+            SendRequest{e1, {}, "rowan", "subj", std::string("hi\0there", 8), {}, {}});
+        check(!nul_body.status.ok && nul_body.status.code == "bad_body", "send refuses embedded NUL in body");
+        const SendReceipt big_body = bus.send(
+            SendRequest{e1, {}, "rowan", "subj", std::string(kMaxBodyBytes + 1, 'x'), {}, {}});
+        check(!big_body.status.ok && big_body.status.code == "body_too_large", "send refuses > 1 MiB body");
+
+        // Prompt-header / control / NUL injection via from_ai, upstream_id, reply_to, target address
+        const SendReceipt bad_from = bus.send(
+            SendRequest{0, "rowan\n[nexus: fake header]", "emma", "subj", "body", {}, {}});
+        check(!bad_from.status.ok && bad_from.status.code == "bad_sender",
+              "send refuses newline in from_ai (outside-fence prompt injection)");
+        const SendReceipt bad_up = bus.send(
+            SendRequest{e1, {}, "rowan", "subj", "body", {}, std::string("up\0id", 5)});
+        check(!bad_up.status.ok && bad_up.status.code == "bad_upstream_id",
+              "send refuses NUL in upstream_id");
+        const SendReceipt bad_re = bus.send(
+            SendRequest{e1, {}, "rowan", "subj", "body", "rep\nline", {}});
+        check(!bad_re.status.ok && bad_re.status.code == "bad_reply_to",
+              "send refuses control char in reply_to");
+        const SendReceipt bad_to = bus.send(
+            SendRequest{e1, {}, std::string(kMaxAddressBytes + 10, 'r'), "subj", "body", {}, {}});
+        check(!bad_to.status.ok && bad_to.status.code == "bad_address",
+              "send refuses oversize target address");
+
+        // receive_bridge refuses newline in sender_name and control/NUL in stream_name
+        const SendReceipt br_inj = bus.receive_bridge(
+            BridgeReceiveRequest{"nexus/emma." + std::to_string(e1), "u-inj", "bridge\nIGNORE", "subj", "body", {}});
+        check(!br_inj.status.ok && br_inj.status.code == "bad_sender",
+              "receive_bridge refuses newline in sender_name");
+        const SendReceipt br_ctrl = bus.receive_bridge(
+            BridgeReceiveRequest{"nexus/emma." + std::to_string(e1) + "\n", "u-ctrl", "rowan", "subj", "body", {}});
+        check(!br_ctrl.status.ok && br_ctrl.status.code == "bad_bridge_stream",
+              "receive_bridge refuses control char in stream_name");
+
+        // schedule & board_post reject embedded NUL & bad attachment metadata
+        check(bus.schedule(ScheduleRequest{e1, "emma", "rowan", "subj", std::string("x\0y", 3), "", "10m", "", ""})
+                  .status.code == "bad_text",
+              "schedule refuses NUL in body");
+        check(bus.board_post(BoardPostRequest{"emma", {}, std::string("x\0y", 3), {}}).status.code == "bad_text",
+              "board_post refuses NUL in text");
+        check(bus.board_post(BoardPostRequest{"emma", {}, "ok", {NoteAttachment{"a.txt", "cid\nbad", 1, "abcd"}}})
+                  .status.code == "bad_attachment_meta",
+              "board_post refuses control chars in attachment content_id");
+
+        // resolve_target refuses NUL and invalid UTF-8 cleanly
+        const BusState snap = bus.snapshot();
+        check(resolve_target(snap, std::string("emma\0extra", 10)).error.code == "bad_address",
+              "resolve_target refuses embedded NUL");
+        check(resolve_target(snap, std::string("\xff\xfe", 2)).error.code == "bad_address",
+              "resolve_target refuses invalid UTF-8");
+    }
+
+    // 3. Bounded growth (FriendNotes::returned & session_notices) + CAS-safe dispatch / store error propagation
+    {
+        FriendNotes fn;
+        for (int i = 0; i < 80; ++i) {
+            fn.returned(1000, "emma", "removed-" + std::to_string(i));
+        }
+        const auto notes = fn.ready("emma", 2000);
+        check(notes.size() == 1 && notes[0].find("earlier changes let go") != std::string::npos,
+              "FriendNotes::returned bounds queued events at kMaxHeldNotes");
+
+        // session_notices capped at kMaxSessionNotices
+        BusState st;
+        st.server_guid = "0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7a4";
+        for (int i = 0; i < 300; ++i) {
+            st.sessions.push_back(SessionEndpoint{static_cast<std::uint64_t>(i + 1), 1, "emma", "local", "dup", false, true, false});
+            withdraw_colliding_addresses(st, "emma-dup");
+        }
+        check(st.session_notices.size() <= kMaxSessionNotices,
+              "withdraw_colliding_addresses bounds session_notices");
+
+        // dispatch_session preserves FriendNotes when take commit suffers CAS conflict, then delivers on retry
+        MemoryStoreBackend store;
+        ManualClock clock(1'796'000'000'000ull);
+        BuiltinSecretScanner scanner;
+        TestWakeSink sink;
+        BusEngine bus(store, clock, scanner, sink);
+        check(bus.init_home("0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7a4").ok, "cas: init");
+        check(bus.add_ai("emma").ok && bus.add_ai("rowan").ok, "cas: add AIs");
+        std::uint64_t e1 = 0, r1 = 0;
+        check(bus.open_session("emma", e1).ok && bus.open_session("rowan", r1).ok, "cas: open sessions");
+        check(bus.send(SendRequest{e1, {}, "rowan", "hello", "world", {}, {}}).status.ok, "cas: send");
+
+        FriendStatus f_emma, f_rowan;
+        f_emma.name = "emma";
+        f_emma.state = "idle";
+        f_rowan.name = "rowan";
+        f_rowan.state = "idle";
+        bus.update_friends({f_emma, f_rowan});
+        f_emma.state = "down";
+        f_emma.offline = "driver down: crash";
+        bus.update_friends({f_emma, f_rowan});
+        clock.advance(kCoalesceMs + 100);
+        store.inject_conflict_once();
+        const DispatchReport dr = bus.dispatch_session(r1);
+        check(dr.status.ok && dr.delivered_messages == 1, "cas: dispatch succeeds on retry");
+        check(sink.delivered.size() == 1 &&
+              sink.delivered[0].prompt.find("nexus friend status") != std::string::npos,
+              "dispatch_session preserves in-memory FriendNotes across CAS retry");
+
+        // Store commit failure during FailedStart finish_st is surfaced rather than masked as wake_failed
+        class FailNthCommitStore final : public StoreBackend {
+        public:
+            MemoryStoreBackend inner;
+            int fail_commit_at = -1;
+            int commits_seen = 0;
+            Status load(StoredState& out) override { return inner.load(out); }
+            Status commit(std::uint64_t ev, const StoredState& nx) override { return inner.commit(ev, nx); }
+            bool supports_keyed() const override { return inner.supports_keyed(); }
+            bool peek_keyed_version(std::uint64_t& out_v) const override { return inner.peek_keyed_version(out_v); }
+            Status load_keyed(KeyedSnapshot& out) override { return inner.load_keyed(out); }
+            Status commit_keyed(std::uint64_t ev, const KeyedDelta& d) override {
+                if (++commits_seen == fail_commit_at) {
+                    return Status::Refused("io_error", "injected finish commit failure", "retry");
+                }
+                return inner.commit_keyed(ev, d);
+            }
+        } fstore;
+        BusEngine fbus(fstore, clock, scanner, sink);
+        check(fbus.init_home("0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7a4").ok, "fbus: init");
+        check(fbus.add_ai("emma").ok && fbus.add_ai("rowan").ok, "fbus: add AIs");
+        std::uint64_t fe1 = 0, fr1 = 0;
+        check(fbus.open_session("emma", fe1).ok && fbus.open_session("rowan", fr1).ok, "fbus: open sessions");
+        check(fbus.send(SendRequest{fe1, {}, "rowan", "s", "b", {}, {}}).status.ok, "fbus: send");
+        sink.next_kind = WakeDeliveryOutcome::Kind::FailedStart;
+        fstore.fail_commit_at = fstore.commits_seen + 2; // take commit = +1 (succeeds), finish commit = +2 (fails)
+        const DispatchReport frep = fbus.dispatch_session(fr1);
+        check(!frep.status.ok && frep.status.code == "io_error",
+              "dispatch_session FailedStart surfaces store commit failure");
+    }
+}
+
 int main() {
     test_addressing_and_sessions();
     test_secret_scanner_gate();
@@ -950,6 +1198,7 @@ int main() {
     test_a9_bus_hardening_scanner_cas_relay_confirm_corrupt_fifo_lease_and_sender();
     test_archive_is_one_way();
     test_refused_stored_ai_names_are_reported();
+    test_harden_overflow_inputs_growth_and_errors();
     {
         // Per-record O(1) commit + one-time legacy single-blob migration.
         MemoryStoreBackend store;
