@@ -155,6 +155,51 @@ class Accounts(unittest.TestCase):
                 self.assertNotIn(json.dumps(f"{slash_tmp}/**"), profile)
                 self.assertIn(json.dumps(f"{var_tmp}/**") + '="none"', profile)
 
+    def test_git_dir_is_readonly_with_safe_write_allowlist(self):
+        # .git itself must be "read" with only safe commit/index subpaths "write", closing
+        # .git/worktrees/*/commondir, .git/config.worktree, and .git/modules/*/hooks|config bypasses.
+        with tempfile.TemporaryDirectory() as tmp, mock.patch("nexus_rpc.codex_account.SUPPORTS_LIMIT", True), \
+                mock.patch.dict(os.environ, {"HOME": tmp}):
+            cwd = Path(tmp).resolve() / "work"
+            git = cwd / ".git"
+            (git / "worktrees" / "w1").mkdir(parents=True)
+            (git / "worktrees" / "w1" / "commondir").write_text("../..\n")
+            (git / "worktrees" / "w1" / "config.worktree").write_text("[core]\n")
+            (git / "modules" / "m1" / "hooks").mkdir(parents=True)
+            (git / "modules" / "m1" / "config").write_text("[core]\n")
+            (git / "config.worktree").write_text("[core]\n")
+
+            command = chat_command("/codex", Path(tmp).resolve() / "acct", str(cwd), limited=True)
+            profile = next(c for c in command if c.startswith("permissions.nexus-chat.filesystem="))
+
+            # Parse filesystem={...} entries into a dict
+            body = profile[profile.index("{") + 1 : profile.rindex("}")]
+            entries = {}
+            for part in body.split(", "):
+                k_json, v_json = part.split("=", 1)
+                entries[json.loads(k_json)] = json.loads(v_json)
+
+            self.assertEqual(entries.get(str(git)), "read")
+            for denied in (
+                ".git/config",
+                ".git/config.worktree",
+                ".git/hooks",
+                ".git/commondir",
+                ".git/worktrees",
+                ".git/worktrees/w1/commondir",
+                ".git/worktrees/w1/config.worktree",
+                ".git/worktrees/w1/hooks",
+                ".git/modules",
+                ".git/modules/m1/hooks",
+                ".git/modules/m1/config",
+                ".mcp.json",
+                ".claude",
+            ):
+                self.assertEqual(entries.get(str(cwd / denied)), "read", f"expected read on {denied}")
+
+            for allowed in ("objects", "refs", "logs", "index", "index.lock", "HEAD", "HEAD.lock"):
+                self.assertEqual(entries.get(str(git / allowed)), "write", f"expected write on .git/{allowed}")
+
     def test_the_ais_temp_dir_is_made_inside_its_work_dir(self):
         from nexus_rpc.codex_account import work_temp_parent
         self.assertEqual(work_temp_parent(self.cwd), str(self.cwd))
