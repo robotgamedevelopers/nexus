@@ -130,6 +130,7 @@ void test_live_and_offline_bus_delivery() {
         done.turn = reply.turn;
         mock_host.enqueue_stdout_all(drivers::proto::encode_driver_message(reply));
         mock_host.enqueue_stdout_all(drivers::proto::encode_driver_message(done));
+        manual_clock.advance(60'000);
         (void)eng.tick_bus();
         const auto* finished = eng.drivers().session(bcfg.session_id);
         CHECK(finished != nullptr && finished->open_turn == 0);
@@ -141,6 +142,19 @@ void test_live_and_offline_bus_delivery() {
             CHECK(again != nullptr && again->open_turn == 0 && again->transcript.size() == count);
         }
     }
+
+    auto return_summary = [&] {
+        CHECK(eng.bus().set_duty("beta", bus::Duty::Off).ok);
+        std::string summary;
+        CHECK(eng.bus().set_duty("beta", bus::Duty::On, {}, {}, beta_sid, &summary).ok);
+        return summary;
+    };
+    manual_clock.advance(bus::kReturnGapMs);
+    (void)eng.tick_bus();
+    CHECK(return_summary().find("since your last turn") == std::string::npos);
+    manual_clock.advance(1);
+    (void)eng.tick_bus();
+    CHECK(return_summary().find("since your last turn") != std::string::npos);
 
     // 2. Offline AI (gamma): no live driver session -> must NOT be falsely marked Delivered.
     CHECK(eng.bus().add_ai("gamma").ok);
@@ -220,6 +234,53 @@ void test_live_and_offline_bus_delivery() {
     }
 
     eng.close();
+    std::error_code ec;
+    std::filesystem::remove_all(dir, ec);
+}
+
+void test_startup_credit_expiration() {
+    using namespace nexus::app;
+    const auto dir = make_temp_dir("nexus_engine_startup_credit_expiration");
+    bus::ManualClock manual_clock;
+    drivers::MockProcessHost host;
+    engine::EngineConfig cfg;
+    cfg.state_dir = dir.string();
+    cfg.server_guid = "0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7a4";
+    cfg.clock_override = &manual_clock;
+    cfg.driver_process_host_override = &host;
+    const auto now_s = manual_clock.now_ms() / 1000;
+    {
+        engine::UnifiedServerEngine engine(cfg);
+        const auto opened = engine.open();
+        CHECK(opened.ok());
+        if (!opened.ok()) return;
+        drivers::SessionConfig session;
+        session.ai_name = "beta";
+        session.harness = drivers::Harness::Mock;
+        session.binary = "/bin/mock";
+        session.project_dir = dir.string();
+        session.session_id = "42";
+        session.account = "expires";
+        CHECK(engine.drivers().create_or_update_session(session).is_ok());
+        session.session_id = "43";
+        session.account = "still-held";
+        CHECK(engine.drivers().create_or_update_session(session).is_ok());
+        CHECK(drivers::CreditsBook::record_out(engine.store(), "expires", now_s + 1).is_ok());
+        CHECK(drivers::CreditsBook::record_out(engine.store(), "still-held", now_s + 2).is_ok());
+        engine.close();
+    }
+    manual_clock.advance(1'000);
+    {
+        engine::UnifiedServerEngine recovered(cfg);
+        const auto opened = recovered.open(true);
+        CHECK(opened.ok());
+        if (!opened.ok()) return;
+        const auto* expired = recovered.drivers().session("42");
+        const auto* held = recovered.drivers().session("43");
+        CHECK(expired != nullptr && !expired->credits.out());
+        CHECK(held != nullptr && held->credits.out() && held->credits.reset_at() == now_s + 2);
+        recovered.close();
+    }
     std::error_code ec;
     std::filesystem::remove_all(dir, ec);
 }
@@ -640,6 +701,7 @@ void test_local_roster_window_policy(bool local_window) {
 
 int main() {
     test_live_and_offline_bus_delivery();
+    test_startup_credit_expiration();
     test_window_prompt_turn(true);
     test_window_prompt_turn(false);
     test_local_roster_window_policy(false);

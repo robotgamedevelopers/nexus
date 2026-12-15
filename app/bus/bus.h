@@ -90,6 +90,9 @@ public:
     // Bus-side only; the engine-side checker that calls this is wired separately.
     void set_health_unknown(std::string ai_name, bool unknown);
     void on_driver_state(std::uint64_t session_id, DriverSessionState st);
+    // Polls report a timestamp only when a turn changes. Retain bus delivery and
+    // restart history across other polls.
+    void on_driver_poll(std::uint64_t session_id, DriverSessionState st);
     void set_relies_on_fn(ReliesOnFn fn);
     void set_outside_relay_fn(OutsideRelayFn fn);
     void set_redactor(RedactorFn fn);

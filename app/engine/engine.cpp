@@ -1424,6 +1424,14 @@ Status UnifiedServerEngine::open(bool is_restart_recovery) {
                                                          nullptr, edges_redactor_.get());
     (void)plays_runner_->load();
 
+    if (cfg_.clock_override != nullptr) {
+        owned_clock_.reset();
+        bus_clock_ = cfg_.clock_override;
+    } else {
+        owned_clock_ = std::make_unique<bus::SystemClock>();
+        bus_clock_ = owned_clock_.get();
+    }
+
     // A8: Native Drivers Session Manager (persisted in A2 Store)
     if (cfg_.driver_process_host_override != nullptr) {
         owned_driver_proc_host_.reset();
@@ -1433,7 +1441,7 @@ Status UnifiedServerEngine::open(bool is_restart_recovery) {
         driver_proc_host_ = owned_driver_proc_host_.get();
     }
     const auto drv_st = drivers::DriverSessionManager::open(
-        *store_, *driver_proc_host_, cfg_.server_guid, cfg_.state_dir, drivers_);
+        *store_, *driver_proc_host_, cfg_.server_guid, cfg_.state_dir, drivers_, {}, bus_clock_->now_ms());
     if (!drv_st.is_ok()) {
         return Status{Code::os, 0, "A8 DriverSessionManager::open failed: " + drv_st.message()};
     }
@@ -1472,13 +1480,6 @@ Status UnifiedServerEngine::open(bool is_restart_recovery) {
 
     // A9: Durable Bus backed by A2 Store
     bus_backend_ = std::make_unique<A2StoreBusBackend>(*store_);
-    if (cfg_.clock_override != nullptr) {
-        owned_clock_.reset();
-        bus_clock_ = cfg_.clock_override;
-    } else {
-        owned_clock_ = std::make_unique<bus::SystemClock>();
-        bus_clock_ = owned_clock_.get();
-    }
     bus_scanner_ = std::make_unique<bus::BuiltinSecretScanner>();
     bus_wake_sink_ = std::make_unique<EngineBusWakeSink>(*drivers_, *bus_clock_);
     bus::BusOptions bus_opts;
@@ -2324,6 +2325,10 @@ std::size_t UnifiedServerEngine::tick_bus() {
             [this, now_ms, &local_routes](const std::string& sid_str) {
                 // Drain replies before publishing turn state. This tick also runs while
                 // the window is disconnected. Never wait on one driver for another.
+                const auto* before = drivers_->session(sid_str);
+                if (before == nullptr) return;
+                const auto prior_open_turn = before->open_turn;
+                const auto prior_next_turn = before->next_turn;
                 const auto poll = drivers_->poll_session(sid_str, 0, now_ms);
                 if (!poll.is_ok()) {
                     std::fprintf(stderr, "nexus engine: driver poll failed for %s\n", sid_str.c_str());
@@ -2339,10 +2344,11 @@ std::size_t UnifiedServerEngine::tick_bus() {
                 dstate.driver_running = snap->driver_alive && !snap->driver_down;
                 dstate.turn_open = snap->open_turn != 0;
                 dstate.active_children = snap->child_count;
-                dstate.last_turn_at_ms = now_ms;
-                dstate.restarted_since_last_turn = false;
+                if (prior_open_turn != snap->open_turn || prior_next_turn != snap->next_turn) {
+                    dstate.last_turn_at_ms = now_ms;
+                }
                 dstate.is_human_turn = snap->open_turn != 0 && !snap->open_turn_is_peer && !snap->open_turn_is_wake;
-                bus_->on_driver_state(bus_sid, dstate);
+                bus_->on_driver_poll(bus_sid, dstate);
                 if (!dstate.driver_running) {
                     (void)bus_->on_driver_exit(bus_sid);
                 }

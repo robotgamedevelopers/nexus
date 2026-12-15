@@ -1137,6 +1137,16 @@ void BusEngine::on_driver_state(std::uint64_t session_id, DriverSessionState st)
     drivers_[session_id] = st;
 }
 
+void BusEngine::on_driver_poll(std::uint64_t session_id, DriverSessionState st) {
+    std::lock_guard<std::mutex> lock(mu_);
+    auto& previous = drivers_[session_id];
+    if (st.last_turn_at_ms == 0) {
+        st.last_turn_at_ms = previous.last_turn_at_ms;
+        st.restarted_since_last_turn = previous.restarted_since_last_turn;
+    }
+    previous = st;
+}
+
 void BusEngine::set_health_unknown(std::string ai_name, bool unknown) {
     std::lock_guard<std::mutex> lock(mu_);
     avail_[ascii_lower(ai_name)].health_unknown = unknown;
