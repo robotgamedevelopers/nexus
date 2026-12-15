@@ -1,0 +1,2 @@
+setup: /merge during held-mail wait; dropped=[p], stopped=[S2] recorded in the store merge record; process killed; new hub on the same store
+expected: merge resume rebuilds stopped from the record; the record stays live; no prompt lost, none duplicated
