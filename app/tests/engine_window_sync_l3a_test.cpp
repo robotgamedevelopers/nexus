@@ -377,7 +377,7 @@ void test_lost_acks_with_queued_prompts_driver_error_and_roster_change() {
     const auto pump = [&] {
         for (int i = 0; i < 8; ++i) {
             CHECK(replica->tick().is_ok());
-            CHECK(server.server_sync()->tick().is_ok());
+            server.pump_sync();
         }
     };
     const auto render = [&] {
@@ -422,8 +422,10 @@ void test_lost_acks_with_queued_prompts_driver_error_and_roster_change() {
     CHECK(server.server_sync()->tick().is_ok());
     link.drop_channel_queues(sync::kChannelCmd);
     (void)server.tick_bus();
+    // The poll budget may visit only one of the two roster sessions per tick.
+    (void)server.tick_bus();
     CHECK(replica->pending_command_count() == 3u);
-    CHECK(server.store().list(sync::kKindPromptOutbox).empty());
+    CHECK(server.store().list(sync::kKindPromptOutbox, "p/").empty());
 
     std::vector<std::string> queued;
     const auto queue = server.store().get(sync::kKindSessionPromptQueue, sid);

@@ -398,6 +398,9 @@ void test_window_prompt_turn(bool recover_uncertain) {
     CHECK(next.shell().draft_for_session(43).text == "denied question");
     CHECK(next.window_sync()->pending_command_count() == 0);
     CHECK(replica->pending_command_count() == 0);
+    // Only the replacement owns the restored sequence after handover.
+    replica = next.window_sync();
+    pump();
     const auto* other = server.drivers().session("43");
     CHECK(other && other->open_turn == 0 && other->transcript.empty());
     const auto* target = server.drivers().session("42");
@@ -434,9 +437,9 @@ void test_window_prompt_turn(bool recover_uncertain) {
         CHECK(server.store().list(sync::kKindPromptOutbox, "p/").empty());
     }
     for (const char* text : {"/model selected high", "  /usage", "/select example", "/info extra"}) {
-        CHECK(window.submit_session_prompt("42", text).is_ok());
+        CHECK(next.submit_session_prompt("42", text).is_ok());
     }
-    CHECK(window.submit_session_prompt("43", "/model forbidden").is_ok());
+    CHECK(next.submit_session_prompt("43", "/model forbidden").is_ok());
     pump();
     CHECK(target && target->config.model == "selected" && target->config.effort == "high");
     CHECK(target && target->queue.empty() && target->open_turn == 0);
@@ -444,8 +447,8 @@ void test_window_prompt_turn(bool recover_uncertain) {
     CHECK(target && transcript_contains(*target, "Use /info"));
     CHECK(target && transcript_contains(*target, "**Usage**"));
     CHECK(other && other->config.model.empty() && other->config.effort.empty() && other->transcript.empty());
-    CHECK(window.submit_session_prompt("42", "/effort medium").is_ok());
-    CHECK(window.submit_session_prompt("42", "/review document").is_ok());
+    CHECK(next.submit_session_prompt("42", "/effort medium").is_ok());
+    CHECK(next.submit_session_prompt("42", "/review document").is_ok());
     pump();
     CHECK(target && target->config.model == "selected" && target->config.effort == "medium");
     CHECK(target && target->open_turn == 2 && transcript_contains(*target, "/review document"));
