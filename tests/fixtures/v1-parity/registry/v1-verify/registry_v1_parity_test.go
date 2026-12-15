@@ -22,10 +22,11 @@ import (
 )
 
 type parityCase struct {
-	Name, Tool, Caller, StubMode string
-	Arguments                    map[string]any
-	Grants                       *struct{ Text, Mode string }
-	Expect                       struct {
+	Name, Tool, Caller string
+	StubMode           string `json:"stub_mode"`
+	Arguments          map[string]any
+	Grants             *struct{ Text, Mode string }
+	Expect             struct {
 		IsError bool `json:"is_error"`
 		Text    string
 	}
