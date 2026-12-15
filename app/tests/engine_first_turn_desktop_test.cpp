@@ -194,7 +194,13 @@ void test_first_turn(const char* repo_root) {
         require(!launch.argv.empty() && launch.argv.front() == binary &&
                     launch.cwd == (state.path / "work/beta").string(),
                 "launch specification belongs to selected beta");
+        // A busy tick can exhaust its polling budget before reaching beta.
+        // Keep the completion off the wire until the window shows the prefix.
         const auto* stream = desktop.transcript(beta_id);
+        for (unsigned attempt = 0; attempt < 8 && (!stream || stream->streaming_text().empty()); ++attempt) {
+            desktop.pump();
+            stream = desktop.transcript(beta_id);
+        }
         require(stream && stream->streaming_text() == kPrefix, "beta displayed the partial answer before completion");
 
         host.enqueue_stdout_all(R"({"type":"stream_event","parent_tool_use_id":null,"event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"beta."}}})");
@@ -211,11 +217,15 @@ void test_first_turn(const char* repo_root) {
         engine::UnifiedServerEngine server(config);
         const auto opening = server.open();
         if (!opening.ok()) throw std::runtime_error("reopened server: " + opening.what);
-        Desktop desktop(server, config);
-        const auto beta = desktop.tab("beta");
-        require(beta.session_id == beta_id, "reopened roster retained beta's session identity");
-        require(desktop.selected_session() == beta_id, "reopened desktop restored the selected composer");
-        require_completed(desktop, beta_id);
+        {
+            Desktop desktop(server, config);
+            const auto beta = desktop.tab("beta");
+            require(beta.session_id == beta_id, "reopened roster retained beta's session identity");
+            require(desktop.selected_session() == beta_id, "reopened desktop restored the selected composer");
+            require_completed(desktop, beta_id);
+        }
+        require(!server.server_sync(), "disconnect released the window transport");
+        server.pump_sync();
         const auto* durable = server.drivers().session(std::to_string(beta_id));
         require(durable && durable->open_turn == 0 && durable->next_turn == 2 &&
                     durable->transcript.size() == 2 && durable->transcript[0].text == kPrompt &&

@@ -2293,7 +2293,7 @@ Status UnifiedServerEngine::start_sync_channel(sync::ChannelTransport& transport
         }));
     const auto st = server_sync_->start();
     if (!st.is_ok()) {
-        active_sync_conn_id_ = 0;
+        stop_sync_channel();
         return Status{Code::os, 0, "ServerSync::start failed: " + st.message};
     }
     return Status{};
@@ -2306,6 +2306,7 @@ void UnifiedServerEngine::stop_sync_channel() {
             active_sync_conn_id_ = 0;
         }
         server_sync_->stop();
+        server_sync_.reset();  // The caller may now destroy the borrowed transport.
     }
 }
 
