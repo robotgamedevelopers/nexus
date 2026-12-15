@@ -34,7 +34,8 @@
 # that finds its machine not primed for its pins builds nothing, sets its status to failure and fails, saying to run
 # cache-warm. Nothing is saved to or restored from GitHub's cache.
 #
-# Permissions come from the caller: ci.yml grants contents: read and statuses: write; cache-warm.yml and nightly.yml
+# Permissions come from the caller: ci.yml grants contents: read and statuses: write (the token goes only to the
+# steps that set a status, never to the build's or the tests' steps: .github/token-exposure-check.py); cache-warm.yml and nightly.yml
 # contents: read.
 
 name: tailscale
@@ -96,7 +97,6 @@ jobs:
     env:
       OS: macos
       SHA: ${{ inputs.sha || github.sha }}
-      GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -137,6 +137,7 @@ jobs:
         if: ${{ inputs.status && (inputs.prime || steps.caches.outputs.primed == 'true') }}
         shell: bash
         env:
+          GH_TOKEN: ${{ github.token }}
           STATE: pending
           DESCRIPTION: building and testing on ${{ runner.name }}
           TARGET: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
@@ -193,6 +194,7 @@ jobs:
         if: ${{ always() && inputs.status }}
         shell: bash
         env:
+          GH_TOKEN: ${{ github.token }}
           STATE: ${{ job.status == 'success' && 'success' || 'failure' }}
           DESCRIPTION: built and tested on ${{ runner.name }} (job ${{ job.status }})
           TARGET: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
@@ -212,7 +214,6 @@ jobs:
       CXX: clang++
       OS: linux
       SHA: ${{ inputs.sha || github.sha }}
-      GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -253,6 +254,7 @@ jobs:
         if: ${{ inputs.status && (inputs.prime || steps.caches.outputs.primed == 'true') }}
         shell: bash
         env:
+          GH_TOKEN: ${{ github.token }}
           STATE: pending
           DESCRIPTION: building and testing on ${{ runner.name }}
           TARGET: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
@@ -286,6 +288,7 @@ jobs:
         if: ${{ always() && inputs.status }}
         shell: bash
         env:
+          GH_TOKEN: ${{ github.token }}
           STATE: ${{ job.status == 'success' && 'success' || 'failure' }}
           DESCRIPTION: built and tested on ${{ runner.name }} (job ${{ job.status }})
           TARGET: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
