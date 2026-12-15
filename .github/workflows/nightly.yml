@@ -197,11 +197,11 @@ jobs:
                       -DCMAKE_OBJCXX_COMPILER_LAUNCHER=ccache)
           fi
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DNEXUS_LINK=OFF -DNEXUS_TLC_UNCAPPED=ON "${launcher[@]}"
-      - name: Build the label, account-picker and window-login trace programs
-        run: cmake --build build --parallel "$JOBS" --target label_walk account_picker_trace window_login_walk
-      - name: Check tab-label, account-picker and window-login traces
+      - name: Build the window trace programs
+        run: cmake --build build --parallel "$JOBS" --target label_walk account_picker_trace window_login_walk nexus_live_policy_tests
+      - name: Check tab-label, account-picker, window-login and live UI bundle traces
         run: |
-          for family in label_trace window_account_picker_trace window_login_trace; do
+          for family in label_trace window_account_picker_trace window_login_trace ui_bundle_live_trace; do
             bash .github/ctest.sh --test-dir build -L '^model$' -R "^tlc_${family}" -j "$TEST_JOBS" --output-on-failure || exit 1
           done
 
