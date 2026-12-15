@@ -123,6 +123,8 @@ void test_mcp_name_and_show_sessions() {
     // The tool advertises both actions.
     const std::string list = srv.handle_json(ada, R"({"jsonrpc":"2.0","id":1,"method":"tools/list"})");
     CHECK(has(list, "show sessions") && has(list, "\"after\""));
+    CHECK(has(list, "Last session ID seen with show sessions."));
+    CHECK(has(list, "a session /merge made is named \\\"merged\\\" until you name it."));
 
     // name: the caller's own session, cut and lowercased, answered as v1 answers it.
     std::string out = call(srv, ada, 2, R"({"action":"name","text":"  Port The SESSION Names\nmore"})", is_err);
@@ -142,7 +144,7 @@ void test_mcp_name_and_show_sessions() {
     out = call(srv, ada, 5, R"({"action":"show sessions","after":"2"})", is_err);
     CHECK(!is_err && has(out, "nexus-bo-4") && !has(out, "nexus-ada-2"));
     out = call(srv, ada, 6, R"({"action":"show sessions","name":"nobody"})", is_err);
-    CHECK(is_err && out == "No such Nexus AI.");
+    CHECK(!is_err && out == "No such Nexus AI.");  // the server's answer, never an error (v1 bus-sender.ts)
 
     // Never the host nova-bus: these two actions are the broker's own.
     CHECK(runner.specs.empty());
@@ -157,6 +159,7 @@ void test_mcp_name_and_show_sessions() {
         R"({"action":"name","text":"evil\u202ename"})",
         R"({"action":"name","text":"bell\u0007"})",
         std::string(R"({"action":"name","text":")") + std::string(1025, 'a') + "\"}",
+        [] { std::string t; for (int i = 0; i < 1025; ++i) t += "\u00e9"; return R"({"action":"name","text":")" + t + "\"}"; }(),
     };
     int id = 10;
     for (const auto& bad : bad_names) {
@@ -165,25 +168,44 @@ void test_mcp_name_and_show_sessions() {
     }
     CHECK(dir.named.size() == named_before);
     out = call(srv, ada, 30, R"({"action":"name","text":"Clear"})", is_err);
-    CHECK(out == "Give the name as some words.");
+    CHECK(!is_err && out == "Give the name as some words.");
+    // after belongs to show sessions alone, whatever the action (v1 bus-sender.ts:45).
+    out = call(srv, ada, 31, R"({"action":"who","after":"3"})", is_err);
+    CHECK(is_err && out == "Only show sessions takes after.");
+    out = call(srv, ada, 32, R"({"action":"name","text":"x","after":"3"})", is_err);
+    CHECK(is_err && out == "Only show sessions takes after.");
+    out = call(srv, ada, 33, R"({"action":"show sessions","after":"4a"})", is_err);
+    CHECK(is_err && out == "List tabs with an optional AI name and last session ID.");
+    // Twenty digits past 2^64-1: the server's own answer.
+    out = call(srv, ada, 34, R"({"action":"show sessions","after":"99999999999999999999"})", is_err);
+    CHECK(!is_err && out == "Invalid session ID.");
     for (const auto& bad : std::vector<std::string>{
              R"({"action":"show sessions","text":"x"})",
              R"({"action":"show sessions","name":"-bad"})",
              R"({"action":"show sessions","after":"x1"})",
              R"({"action":"show sessions","after":"123456789012345678901"})",
              R"({"action":"show sessions","after":-1})",
+             R"({"action":"show sessions","after":3})",
          }) {
         (void)call(srv, ada, ++id, bad, is_err);
         CHECK(is_err);
     }
-    // A tab inside the line reads as a space, as v1 listed it.
+    // A tab inside the line is kept, as v1 kept it; show sessions shows it as a space.
     out = call(srv, ada, 40, R"({"action":"name","text":"two\tparts"})", is_err);
-    CHECK(!is_err && dir.named.back().name == "two parts");
+    CHECK(!is_err && dir.named.back().name == "two\tparts");
+    CHECK(out == "This session is named \"two\tparts\": its AI's session menu shows it.");
+    out = call(srv, ada, 42, R"({"action":"show sessions","name":"ada"})", is_err);
+    CHECK(!is_err && has(out, "\tada\ttwo parts\tnexus-ada-2\t"));
+    // 1024 UTF-16 units is the most text taken, counted as v1's driver counted it, not in bytes.
+    std::string wide;
+    for (int i = 0; i < 1024; ++i) wide += "\u00e9";
+    out = call(srv, ada, 43, R"({"action":"name","text":")" + wide + "\"}", is_err);
+    CHECK(!is_err && has(out, "This session is named"));
 
     // The host failing to keep it is said.
     dir.refuse_next = true;
     out = call(srv, ada, 41, R"({"action":"name","text":"kept?"})", is_err);
-    CHECK(is_err && out == "The name was not kept: store busy");
+    CHECK(!is_err && out == "The name was not kept: store busy");
     CHECK(runner.specs.empty());
 }
 

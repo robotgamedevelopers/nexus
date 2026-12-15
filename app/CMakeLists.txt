@@ -74,6 +74,16 @@ target_include_directories(nexus_app_broker PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/.
 target_link_libraries(nexus_app_broker PUBLIC nexus_app_runtime nexus_core_platform)
 target_compile_options(nexus_app_broker PRIVATE ${app_warnings})
 
+# The v1-parity session-name fixture's seam (tests/behaviour/v1-parity/session-name/v2_session_seam.h): v2's MCP broker
+# with its session directory over the fixture's seeded sessions. Defined only where the fixture is in the tree, and
+# before tests/behaviour is added, so the fixture links it.
+if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/../tests/behaviour/v1-parity/session-name/v2_session_seam.h)
+    add_library(nexus_v1_parity_session_seam STATIC tests/v1_parity_session_seam.cpp)
+    target_link_libraries(nexus_v1_parity_session_seam PUBLIC nexus_app_broker)
+    target_include_directories(nexus_v1_parity_session_seam PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/..)
+    target_compile_options(nexus_v1_parity_session_seam PRIVATE ${app_warnings})
+endif()
+
 add_library(nexus_application SHARED runtime/application_entry.cpp)
 target_compile_definitions(nexus_application PRIVATE
     NEXUS_APP_MODULE_EXPORTS
