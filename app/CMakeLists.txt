@@ -369,7 +369,7 @@ if(NEXUS_UNIFIED_ENGINE)
                 multi_window_sync reconnect_midstream queued_turn_burst large_transcript
                 cursor_meter bus_peer_notice secret_redaction
                 model_effort_switch scheduled_wake slash_commands board_roundtrip
-                repeating_wake_cancel turn_interrupt)
+                repeating_wake_cancel turn_interrupt usage_meter)
             set(target app_engine_desktop_${scenario}_test)
             add_executable(${target} tests/engine_desktop_${scenario}_test.cpp)
             target_link_libraries(${target} PRIVATE nexus_app_engine)
