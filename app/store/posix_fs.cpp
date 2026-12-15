@@ -26,9 +26,20 @@ namespace {
 
 constexpr std::uint64_t kLockRetryMs = 20;
 
+[[maybe_unused]] inline std::string pick_errno_msg(int rc, const char* buf, int err) {
+    return rc == 0 ? std::string(buf) : ("errno " + std::to_string(err));
+}
+[[maybe_unused]] inline std::string pick_errno_msg(const char* msg, const char*, int err) {
+    return (msg != nullptr && msg[0] != '\0') ? std::string(msg) : ("errno " + std::to_string(err));
+}
+inline std::string safe_strerror(int err) {
+    char buf[128] = {};
+    return pick_errno_msg(::strerror_r(err, buf, sizeof(buf)), buf, err);
+}
+
 Status os_error(const char* what, const std::string& path) {
     const int e = errno;
-    const std::string msg = std::string(what) + " " + path + ": " + std::strerror(e);
+    const std::string msg = std::string(what) + " " + path + ": " + safe_strerror(e);
     if (e == ENOENT) {
         return Status::not_found(msg);
     }

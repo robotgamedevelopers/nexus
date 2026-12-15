@@ -24,6 +24,19 @@
 namespace nexus::app::users {
 namespace {
 
+#if !defined(_WIN32)
+[[maybe_unused]] inline std::string pick_errno_msg(int rc, const char* buf, int err) {
+    return rc == 0 ? std::string(buf) : ("errno " + std::to_string(err));
+}
+[[maybe_unused]] inline std::string pick_errno_msg(const char* msg, const char*, int err) {
+    return (msg != nullptr && msg[0] != '\0') ? std::string(msg) : ("errno " + std::to_string(err));
+}
+inline std::string safe_strerror(int err) {
+    char buf[128] = {};
+    return pick_errno_msg(::strerror_r(err, buf, sizeof(buf)), buf, err);
+}
+#endif
+
 class PosixFsOps final : public FsOps {
 public:
     FsStat lstat_path(const std::string& path) const override {
@@ -60,22 +73,22 @@ public:
             }
         } else if (errno == ENOENT) {
             if (::mkdir(path.c_str(), 0700) != 0 && errno != EEXIST) {
-                return {false, "mkdir_failed", "mkdir " + path + ": " + std::strerror(errno)};
+                return {false, "mkdir_failed", "mkdir " + path + ": " + safe_strerror(errno)};
             }
         } else {
-            return {false, "lstat_failed", "lstat " + path + ": " + std::strerror(errno)};
+            return {false, "lstat_failed", "lstat " + path + ": " + safe_strerror(errno)};
         }
 
         const int fd = ::open(path.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
         if (fd < 0) {
             return {false, "open_nofollow_failed",
-                    "open O_NOFOLLOW|O_DIRECTORY " + path + ": " + std::strerror(errno)};
+                    "open O_NOFOLLOW|O_DIRECTORY " + path + ": " + safe_strerror(errno)};
         }
         struct stat st {};
         if (::fstat(fd, &st) != 0 || !S_ISDIR(st.st_mode)) {
             const int err = errno;
             ::close(fd);
-            return {false, "fstat_failed", "fstat " + path + ": " + std::strerror(err)};
+            return {false, "fstat_failed", "fstat " + path + ": " + safe_strerror(err)};
         }
         const bool owner_ok = (static_cast<std::uint32_t>(st.st_uid) == uid) ||
                               (allow_chown_from_owner && static_cast<std::uint32_t>(st.st_uid) == owner_uid);
@@ -88,13 +101,13 @@ public:
             if (::fchown(fd, static_cast<uid_t>(uid), static_cast<gid_t>(gid)) != 0) {
                 const int err = errno;
                 ::close(fd);
-                return {false, "fchown_failed", "fchown " + path + ": " + std::strerror(err)};
+                return {false, "fchown_failed", "fchown " + path + ": " + safe_strerror(err)};
             }
         }
         if (::fchmod(fd, 0700) != 0) {
             const int err = errno;
             ::close(fd);
-            return {false, "fchmod_failed", "fchmod 0700 " + path + ": " + std::strerror(err)};
+            return {false, "fchmod_failed", "fchmod 0700 " + path + ": " + safe_strerror(err)};
         }
         struct stat after {};
         if (::fstat(fd, &after) != 0 || (after.st_mode & 077) != 0 ||
@@ -122,13 +135,13 @@ public:
             }
             const int dup_fd = ::dup(dirfd);
             if (dup_fd < 0) {
-                return {false, "dup_failed", "dup dirfd failed at " + rel_ctx + ": " + std::strerror(errno)};
+                return {false, "dup_failed", "dup dirfd failed at " + rel_ctx + ": " + safe_strerror(errno)};
             }
             DIR* dp = ::fdopendir(dup_fd);
             if (dp == nullptr) {
                 const int err = errno;
                 ::close(dup_fd);
-                return {false, "fdopendir_failed", "fdopendir failed at " + rel_ctx + ": " + std::strerror(err)};
+                return {false, "fdopendir_failed", "fdopendir failed at " + rel_ctx + ": " + safe_strerror(err)};
             }
             std::vector<std::string> names;
             while (struct dirent* de = ::readdir(dp)) {
@@ -141,7 +154,7 @@ public:
                 const std::string child_ctx = rel_ctx + "/" + name;
                 struct stat lst {};
                 if (::fstatat(dirfd, name.c_str(), &lst, AT_SYMLINK_NOFOLLOW) != 0) {
-                    return {false, "fstatat_failed", "fstatat " + child_ctx + ": " + std::strerror(errno)};
+                    return {false, "fstatat_failed", "fstatat " + child_ctx + ": " + safe_strerror(errno)};
                 }
                 if (S_ISLNK(lst.st_mode)) {
                     return {false, "symlink_refused",
@@ -157,7 +170,7 @@ public:
                     const int subfd = ::openat(dirfd, name.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
                     if (subfd < 0) {
                         return {false, "openat_nofollow_failed",
-                                "openat O_NOFOLLOW|O_DIRECTORY " + child_ctx + ": " + std::strerror(errno)};
+                                "openat O_NOFOLLOW|O_DIRECTORY " + child_ctx + ": " + safe_strerror(errno)};
                     }
                     struct stat dst {};
                     if (::fstat(subfd, &dst) != 0 || !S_ISDIR(dst.st_mode) ||
@@ -169,13 +182,13 @@ public:
                         if (::fchown(subfd, static_cast<uid_t>(uid), static_cast<gid_t>(gid)) != 0) {
                             const int err = errno;
                             ::close(subfd);
-                            return {false, "fchown_failed", "fchown " + child_ctx + ": " + std::strerror(err)};
+                            return {false, "fchown_failed", "fchown " + child_ctx + ": " + safe_strerror(err)};
                         }
                     }
                     if (::fchmod(subfd, 0700) != 0) {
                         const int err = errno;
                         ::close(subfd);
-                        return {false, "fchmod_failed", "fchmod 0700 " + child_ctx + ": " + std::strerror(err)};
+                        return {false, "fchmod_failed", "fchmod 0700 " + child_ctx + ": " + safe_strerror(err)};
                     }
                     Status ws = self(self, subfd, child_ctx, depth + 1);
                     ::close(subfd);
@@ -187,7 +200,7 @@ public:
                     const int ffd = ::openat(dirfd, name.c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
                     if (ffd < 0) {
                         return {false, "openat_file_failed",
-                                "openat O_NOFOLLOW " + child_ctx + ": " + std::strerror(errno)};
+                                "openat O_NOFOLLOW " + child_ctx + ": " + safe_strerror(errno)};
                     }
                     struct stat fst {};
                     if (::fstat(ffd, &fst) != 0 || !S_ISREG(fst.st_mode) ||
@@ -199,7 +212,7 @@ public:
                         if (::fchown(ffd, static_cast<uid_t>(uid), static_cast<gid_t>(gid)) != 0) {
                             const int err = errno;
                             ::close(ffd);
-                            return {false, "fchown_failed", "fchown " + child_ctx + ": " + std::strerror(err)};
+                            return {false, "fchown_failed", "fchown " + child_ctx + ": " + safe_strerror(err)};
                         }
                     }
                     const mode_t clean_mode = static_cast<mode_t>(fst.st_mode & 0700);
@@ -207,7 +220,7 @@ public:
                         if (::fchmod(ffd, clean_mode) != 0) {
                             const int err = errno;
                             ::close(ffd);
-                            return {false, "fchmod_failed", "fchmod go-rwx " + child_ctx + ": " + std::strerror(err)};
+                            return {false, "fchmod_failed", "fchmod go-rwx " + child_ctx + ": " + safe_strerror(err)};
                         }
                     }
                     ::close(ffd);
@@ -221,7 +234,7 @@ public:
         const int root_fd = ::open(path.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
         if (root_fd < 0) {
             return {false, "open_nofollow_failed",
-                    "open O_NOFOLLOW|O_DIRECTORY " + path + ": " + std::strerror(errno)};
+                    "open O_NOFOLLOW|O_DIRECTORY " + path + ": " + safe_strerror(errno)};
         }
         Status ws = walk_fd(walk_fd, root_fd, path, 0);
         ::close(root_fd);
@@ -377,7 +390,7 @@ public:
         const int rc = ::setgroups(raw.size(), raw.empty() ? nullptr : raw.data());
 #endif
         if (rc != 0) {
-            return {false, "setgroups_failed", std::string("setgroups: ") + std::strerror(errno)};
+            return {false, "setgroups_failed", std::string("setgroups: ") + safe_strerror(errno)};
         }
         return {true, {}, {}};
 #else
@@ -390,11 +403,11 @@ public:
 #if !defined(_WIN32)
 #if defined(__linux__)
         if (::setresgid(static_cast<gid_t>(gid), static_cast<gid_t>(gid), static_cast<gid_t>(gid)) != 0) {
-            return {false, "setresgid_failed", std::string("setresgid: ") + std::strerror(errno)};
+            return {false, "setresgid_failed", std::string("setresgid: ") + safe_strerror(errno)};
         }
 #else
         if (::setgid(static_cast<gid_t>(gid)) != 0) {
-            return {false, "setgid_failed", std::string("setgid: ") + std::strerror(errno)};
+            return {false, "setgid_failed", std::string("setgid: ") + safe_strerror(errno)};
         }
 #endif
         return {true, {}, {}};
@@ -408,11 +421,11 @@ public:
 #if !defined(_WIN32)
 #if defined(__linux__)
         if (::setresuid(static_cast<uid_t>(uid), static_cast<uid_t>(uid), static_cast<uid_t>(uid)) != 0) {
-            return {false, "setresuid_failed", std::string("setresuid: ") + std::strerror(errno)};
+            return {false, "setresuid_failed", std::string("setresuid: ") + safe_strerror(errno)};
         }
 #else
         if (::setuid(static_cast<uid_t>(uid)) != 0) {
-            return {false, "setuid_failed", std::string("setuid: ") + std::strerror(errno)};
+            return {false, "setuid_failed", std::string("setuid: ") + safe_strerror(errno)};
         }
 #endif
         return {true, {}, {}};

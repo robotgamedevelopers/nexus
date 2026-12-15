@@ -21,6 +21,17 @@
 namespace nexus::app::application {
 namespace {
 
+[[maybe_unused]] inline std::string pick_errno_msg(int rc, const char* buf, int err) {
+    return rc == 0 ? std::string(buf) : ("errno " + std::to_string(err));
+}
+[[maybe_unused]] inline std::string pick_errno_msg(const char* msg, const char*, int err) {
+    return (msg != nullptr && msg[0] != '\0') ? std::string(msg) : ("errno " + std::to_string(err));
+}
+inline std::string safe_strerror(int err) {
+    char buf[128] = {};
+    return pick_errno_msg(::strerror_r(err, buf, sizeof(buf)), buf, err);
+}
+
 constexpr std::uint32_t kPixelBgra32 = 0x42475241u;
 
 struct AppleMachReqRcv {
@@ -187,7 +198,7 @@ public:
         char tmpl[] = "/tmp/nexus_nxio_XXXXXX";
         const int fd = ::mkstemp(tmpl);
         if (fd < 0) {
-            out_error = std::string("mac surface: mkstemp failed: ") + std::strerror(errno);
+            out_error = std::string("mac surface: mkstemp failed: ") + safe_strerror(errno);
             return false;
         }
         ::unlink(tmpl);
