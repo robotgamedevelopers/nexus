@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <limits>
 #include <cstdio>
 #include <cstdlib>
 #include <memory>
@@ -1946,6 +1947,122 @@ void test_secret_dialog_ai_name_takes_the_shared_ai_name_rule() {
     }
 }
 
+void test_float_to_int_overflow_and_nan_hardening() {
+    // 1. WidgetRenderer: extreme/non-finite scroll_y, near-UINT32_MAX total_rows, and huge hit coords
+    //    must saturate cleanly with zero float-cast-overflow UB or uint32 wraparound.
+    {
+        WidgetTree tree;
+        WidgetNode root;
+        root.kind = WidgetKind::Column;
+        const std::uint32_t root_id = tree.add_node(std::move(root));
+
+        WidgetNode scroll_extreme;
+        scroll_extreme.kind = WidgetKind::Scroll;
+        scroll_extreme.row_height = 0.001f;
+        scroll_extreme.total_rows = 0xFFFFFFFFu;
+        scroll_extreme.scroll_y = 1.0e12f;
+        scroll_extreme.style.fixed_h = 200.0f;
+        const std::uint32_t s_ext = tree.add_node(std::move(scroll_extreme), root_id);
+
+        WidgetNode scroll_near_max;
+        scroll_near_max.kind = WidgetKind::Scroll;
+        scroll_near_max.row_height = 1.0f;
+        scroll_near_max.total_rows = 0xFFFFFFFCu;
+        scroll_near_max.scroll_y = 4294967290.0f;
+        scroll_near_max.style.fixed_h = 200.0f;
+        const std::uint32_t s_max = tree.add_node(std::move(scroll_near_max), root_id);
+
+        WidgetNode scroll_nan;
+        scroll_nan.kind = WidgetKind::Scroll;
+        scroll_nan.row_height = 10.0f;
+        scroll_nan.total_rows = 100u;
+        scroll_nan.scroll_y = std::numeric_limits<float>::quiet_NaN();
+        scroll_nan.style.fixed_h = 200.0f;
+        const std::uint32_t s_nan = tree.add_node(std::move(scroll_nan), root_id);
+
+        WidgetNode far_btn;
+        far_btn.kind = WidgetKind::Button;
+        far_btn.label = "far";
+        far_btn.action_id = "far_act";
+        far_btn.interactive = true;
+        far_btn.style.fixed_w = 1.0e20f;
+        far_btn.style.fixed_h = 1.0e20f;
+        (void)tree.add_node(std::move(far_btn), root_id);
+
+        WindowShell shell(ChromeConfig{}, PlatformAuthKind::LinuxPamPolkit, 600.0, false);
+        shell.set_panel_tree(0, std::move(tree));
+        const RenderedFrame rf = shell.render_active_frame(1);
+        CHECK(!rf.arena_overflow);
+        CHECK(rf.boxes[s_ext].first_virtual_row <= rf.boxes[s_ext].last_virtual_row);
+        CHECK(rf.boxes[s_ext].last_virtual_row <= 0xFFFFFFFFu);
+        CHECK(rf.boxes[s_max].first_virtual_row <= rf.boxes[s_max].last_virtual_row);
+        CHECK(rf.boxes[s_max].last_virtual_row == 0xFFFFFFFCu);
+        CHECK(rf.boxes[s_nan].first_virtual_row == 0u);
+        CHECK(rf.boxes[s_nan].last_virtual_row >= rf.boxes[s_nan].first_virtual_row);
+        CHECK(shell.renderer().hit_test(1.0e20f, -1.0e20f) == nullptr);
+        CHECK(shell.renderer().hit_test(std::numeric_limits<float>::quiet_NaN(),
+                                        std::numeric_limits<float>::quiet_NaN()) == nullptr);
+    }
+
+    // 2. pack_cue: out-of-range / Inf / NaN fields saturate or fail closed without llround UB.
+    {
+        CueSpec huge{};
+        huge.from_hz = 1.0e25f;
+        huge.to_hz = std::numeric_limits<float>::infinity();
+        huge.duration_ms = 1.0e25f;
+        huge.notes = 4u;
+        huge.synth = true;
+        huge.gain = 1.0e20f;
+        const CueSpec unpacked = unpack_cue(pack_cue(huge));
+        CHECK(unpacked.from_hz == 65535.0f);
+        CHECK(unpacked.to_hz == 65535.0f);
+        CHECK(unpacked.duration_ms == 8191.0f);
+        CHECK(unpacked.gain == 1.0f);
+
+        CueSpec nan_gain = huge;
+        nan_gain.gain = std::numeric_limits<float>::quiet_NaN();
+        CHECK(pack_cue(nan_gain).word == 0u);
+
+        CueSpec nan_hz{};
+        nan_hz.from_hz = std::numeric_limits<float>::quiet_NaN();
+        nan_hz.to_hz = 440.0f;
+        nan_hz.duration_ms = 100.0f;
+        nan_hz.gain = 0.5f;
+        const CueSpec u_nan = unpack_cue(pack_cue(nan_hz));
+        CHECK(u_nan.from_hz == 0.0f);
+        CHECK(u_nan.to_hz == 440.0f);
+
+        const SynthesizedCue extreme_sr =
+            synthesize_cue(CueSpec{440.0f, 440.0f, 4096.0f, 0.5f, 1, false, 0.0f}, 1048576000u);
+        CHECK(extreme_sr.sample_rate == 384000u);
+        CHECK(extreme_sr.samples.size() == 4096u * 384u);
+    }
+
+    // 3. encode_window_handover: extreme/NaN scroll_y saturates cleanly instead of overflowing lround/int.
+    {
+        WindowHandoverState st{};
+        TabState t_huge{};
+        t_huge.tab_id = 1u;
+        t_huge.session_id = 1u;
+        t_huge.group = TabGroup::Ai;
+        t_huge.title = "huge";
+        t_huge.scroll_y = 1.0e12f;
+        TabState t_nan{};
+        t_nan.tab_id = 2u;
+        t_nan.session_id = 2u;
+        t_nan.group = TabGroup::Ai;
+        t_nan.title = "nan";
+        t_nan.scroll_y = std::numeric_limits<float>::quiet_NaN();
+        st.tabs = {t_huge, t_nan};
+        const store_ns::Bytes blob = encode_window_handover(st);
+        WindowHandoverState decoded{};
+        CHECK(decode_window_handover(blob, decoded).is_ok());
+        CHECK(decoded.tabs.size() == 2u);
+        CHECK(decoded.tabs[0].scroll_y > 1.0e6f);
+        CHECK(decoded.tabs[1].scroll_y == 0.0f);
+    }
+}
+
 int main() {
     test_chrome_tabs_groups_drag_pips_undo_and_responsive();
     test_pending_dash_perimeter_snapping_all_64_steps();
@@ -1970,6 +2087,7 @@ int main() {
     test_v1043_hide_mode_zero_shuffle_and_cross_mode_backfill();
     test_handover_preserves_inflight_terminal_csi_osc();
     test_v1044_passive_waits_out_of_credits_and_agents_table();
+    test_float_to_int_overflow_and_nan_hardening();
     std::printf("app_window_tests: %d checks passed, 0 failed\n", g_checks.load());
     return 0;
 }

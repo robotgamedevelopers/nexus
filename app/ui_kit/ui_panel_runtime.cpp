@@ -1,6 +1,7 @@
 #include "ui_reconciler.h"
 
 #include <algorithm>
+#include <limits>
 
 namespace nexus::ui_kit {
 
@@ -24,7 +25,9 @@ bool extract_err_location(std::string_view text, std::string& mod, uint32_t& lin
         uint32_t v = 0;
         for (char ch : s) {
             if (ch < '0' || ch > '9') return false;
-            v = v * 10u + static_cast<uint32_t>(ch - '0');
+            const uint32_t d = static_cast<uint32_t>(ch - '0');
+            if (v > (std::numeric_limits<uint32_t>::max() - d) / 10u) return false;
+            v = v * 10u + d;
         }
         out = v;
         return true;

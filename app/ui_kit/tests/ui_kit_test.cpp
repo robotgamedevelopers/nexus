@@ -1,6 +1,8 @@
 #include "ui_test_harness.h"
 
+#include <cmath>
 #include <cstdio>
+#include <limits>
 #include <cstdlib>
 #include <string>
 #include <vector>
@@ -533,6 +535,64 @@ def view(ctx):
     std::printf("[PASS] test_seed_defaults_json_unescape_and_handover\n");
 }
 
+void test_scroll_and_err_u32_overflow_hardening() {
+    UiTestHarness h(NEXUS_UI_KIT_PRELUDE_DIR);
+    const std::string star = R"(
+load("ui.star", "ui")
+
+def view(ctx):
+    return ui.surface(
+        id = "ovf.panel",
+        root = ui.data_table(
+            columns = ["id"],
+            rows = [["1"]],
+            row_height = 28.0,
+            virtualized = True,
+            key = "tbl",
+        ),
+    )
+)";
+    CHECK(h.reload_modules({ModuleSource{"ovf.star", star}}));
+    CHECK(h.mount_panel("ovf", "ovf.star", "view"));
+
+    // Scroll near UINT32_MAX * row_height + extreme viewport height: must saturate, never wrap or trigger UB.
+    h.set_viewport(1280u, 0xFFFFFFFFu);
+    h.set_scroll("ovf", "tbl", 4294967290.0f * 28.0f);
+    const ReconciledNode* tbl = h.find_by_key("ovf", "tbl");
+    CHECK(tbl != nullptr);
+    CHECK(tbl->visible_row_start <= tbl->visible_row_end);
+    CHECK(tbl->visible_row_end == std::numeric_limits<uint32_t>::max());
+
+    // Extreme non-finite scroll_y and viewport_height_px on UiReconciler directly.
+    UiNodeArena arena;
+    arena.reserve_for_steady_state(8u, 8u, 8u, 8u, 256u);
+    UiLocalStateMap local;
+    local.set_scroll("s_inf", 1.0e18f);
+    UiReconciler rec;
+    // Exercise reconciler directly with huge/NaN viewport_height_px.
+    rec.reconcile(arena, local, std::numeric_limits<float>::infinity());
+    rec.reconcile(arena, local, std::numeric_limits<float>::quiet_NaN());
+    CHECK(rec.nodes().empty());
+
+    h.set_scroll("ovf", "tbl", std::numeric_limits<float>::infinity());
+    tbl = h.find_by_key("ovf", "tbl");
+    CHECK(tbl != nullptr && tbl->visible_row_start <= tbl->visible_row_end);
+
+    h.set_scroll("ovf", "tbl", std::numeric_limits<float>::quiet_NaN());
+    tbl = h.find_by_key("ovf", "tbl");
+    CHECK(tbl != nullptr && tbl->visible_row_start == 0u && tbl->visible_row_end >= tbl->visible_row_start);
+
+    UiPanelRuntime rt("ovf.panel", "ovf.star", "view");
+    rt.record_compile_failure("mod.star:42:7: syntax error", "", 0u, 0u);
+    CHECK(rt.banner().active && rt.banner().module == "mod.star" && rt.banner().line == 42u && rt.banner().col == 7u);
+    rt.record_compile_failure("mod.star:99999999999:1: overflow", "", 0u, 0u);
+    CHECK(rt.banner().active && rt.banner().module == "ovf.star" && rt.banner().line == 1u && rt.banner().col == 1u);
+    rt.record_compile_failure("mod.star:1:99999999999: overflow", "", 0u, 0u);
+    CHECK(rt.banner().active && rt.banner().module == "ovf.star" && rt.banner().line == 1u && rt.banner().col == 1u);
+
+    std::printf("[PASS] test_scroll_and_err_u32_overflow_hardening\n");
+}
+
 int main() {
     test_all_32_widgets_and_responsive_viewport();
     test_watches_filtering_and_zero_unwatched_evals();
@@ -541,6 +601,7 @@ int main() {
     test_keyed_reconciliation_virtualized_and_l6_handover();
     test_per_panel_fault_isolation_and_locked_policy();
     test_seed_defaults_json_unescape_and_handover();
+    test_scroll_and_err_u32_overflow_hardening();
     std::printf("ALL APP/UI_KIT TESTS PASSED\n");
     return 0;
 }

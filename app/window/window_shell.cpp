@@ -4,6 +4,7 @@
 #include <cstring>
 
 #include <algorithm>
+#include <limits>
 #include <utility>
 
 namespace nexus::app::window {
@@ -92,7 +93,13 @@ store::Bytes encode_window_handover(const WindowHandoverState& st) {
         w.u32(t.working_agents);
         w.u32(t.unread_count);
         w.u8(t.closable ? 1 : 0);
-        w.u32(static_cast<std::uint32_t>(std::max(0, static_cast<int>(std::lround(t.scroll_y * 100.0f)))));
+        const double max_u32_d = static_cast<double>(std::numeric_limits<std::uint32_t>::max());
+        const double scaled_scroll =
+            (std::isfinite(t.scroll_y) && t.scroll_y > 0.0f) ? (static_cast<double>(t.scroll_y) * 100.0) : 0.0;
+        const std::uint32_t scroll_centis =
+            (scaled_scroll >= max_u32_d) ? std::numeric_limits<std::uint32_t>::max()
+                                         : static_cast<std::uint32_t>(std::llround(scaled_scroll));
+        w.u32(scroll_centis);
         w.str(t.draft_text);
         w.u64(t.selection_start);
         w.u64(t.selection_end);

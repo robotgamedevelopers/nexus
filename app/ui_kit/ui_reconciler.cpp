@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <limits>
 
 namespace nexus::ui_kit {
 
@@ -645,11 +646,30 @@ void UiReconciler::reconcile(
 
         // Virtualized row window calculation for 10,000+ row scroll / table containers.
         if (src.kind == WidgetKind::Scroll || src.kind == WidgetKind::DataTable) {
-            const float row_h = (src.metric_a > 1.0f) ? src.metric_a : 28.0f;
-            const uint32_t first_row = static_cast<uint32_t>(std::max(0.0f, dst.scroll_offset_y) / row_h);
-            const uint32_t visible_rows = static_cast<uint32_t>(std::ceil(std::max(row_h, viewport_height_px) / row_h)) + 2u;
+            const float row_h = (std::isfinite(src.metric_a) && src.metric_a > 1.0f) ? src.metric_a : 28.0f;
+            const double max_u32_d = static_cast<double>(std::numeric_limits<uint32_t>::max());
+            const double row_h_d = static_cast<double>(row_h);
+            const double first_d =
+                (std::isfinite(dst.scroll_offset_y) && dst.scroll_offset_y > 0.0f)
+                    ? std::floor(static_cast<double>(dst.scroll_offset_y) / row_h_d)
+                    : 0.0;
+            const uint32_t first_row = (!std::isfinite(first_d) || first_d >= max_u32_d)
+                                           ? std::numeric_limits<uint32_t>::max()
+                                           : (first_d <= 0.0 ? 0u : static_cast<uint32_t>(first_d));
+            const double vp_h_d = (std::isfinite(viewport_height_px) && viewport_height_px > row_h)
+                                      ? static_cast<double>(viewport_height_px)
+                                      : row_h_d;
+            const double vis_d = std::ceil(vp_h_d / row_h_d);
+            const uint32_t base_vis = (!std::isfinite(vis_d) || vis_d >= max_u32_d)
+                                          ? std::numeric_limits<uint32_t>::max()
+                                          : (vis_d <= 0.0 ? 0u : static_cast<uint32_t>(vis_d));
+            const uint32_t visible_rows = (base_vis > std::numeric_limits<uint32_t>::max() - 2u)
+                                              ? std::numeric_limits<uint32_t>::max()
+                                              : (base_vis + 2u);
             dst.visible_row_start = first_row;
-            dst.visible_row_end = first_row + visible_rows;
+            dst.visible_row_end = (first_row > std::numeric_limits<uint32_t>::max() - visible_rows)
+                                      ? std::numeric_limits<uint32_t>::max()
+                                      : (first_row + visible_rows);
         }
     }
 }
