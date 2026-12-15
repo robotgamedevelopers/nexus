@@ -241,7 +241,7 @@ void serialize_value(std::string& dst, const JsonValue& v) {
         case JsonKind::null_v: dst += "null"; break;
         case JsonKind::bool_v: dst += (v.bool_val ? "true" : "false"); break;
         case JsonKind::int_v: dst += std::to_string(v.int_val); break;
-        case JsonKind::double_v: { char buf[64]; std::snprintf(buf, sizeof buf, "%.17g", v.double_val); dst += buf; break; }
+        case JsonKind::double_v: { if (!std::isfinite(v.double_val)) { dst += "null"; break; } char buf[64]; std::snprintf(buf, sizeof buf, "%.17g", v.double_val); dst += buf; break; }
         case JsonKind::string_v: append_escaped(dst, v.string_val); break;
         case JsonKind::array_v:
             dst.push_back('[');
