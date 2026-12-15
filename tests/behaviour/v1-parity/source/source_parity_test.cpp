@@ -203,7 +203,7 @@ void apply(const fs::path& root, const JsonValue* setup) {
         } else if (const JsonValue* m = op.find("many")) {
             const std::int64_t n = num(op.find("count"), 0);
             for (std::int64_t i = 0; i < n; ++i) {
-                char name[16];
+                char name[32];
                 std::snprintf(name, sizeof name, "f%03lld.txt", static_cast<long long>(i));
                 spit(root / m->string_val / name, str(op.find("text")));
             }
