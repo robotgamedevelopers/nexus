@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <fstream>
 #include <cstring>
 #include <random>
 #include <string>
@@ -46,17 +47,18 @@ inline std::string boolean(bool b) { return b ? "TRUE" : "FALSE"; }
 // start) for tlc.cmake.
 inline bool write(const std::string& path, const std::string& module, const std::vector<std::string>& records,
                   const std::string& definitions) {
-    std::FILE* f = std::fopen(path.c_str(), "wb");
-    if (f == nullptr) {
+    std::ofstream f(path, std::ios::binary);
+    if (!f) {
         std::fprintf(stderr, "cannot write %s\n", path.c_str());
         return false;
     }
-    std::fprintf(f, "---- MODULE %s ----\nEXTENDS Sequences, Integers\n%s\nTrace == <<\n", module.c_str(), definitions.c_str());
+    f << "---- MODULE " << module << " ----\nEXTENDS Sequences, Integers\n" << definitions << "\nTrace == <<\n";
     for (std::size_t i = 0; i < records.size(); ++i) {
-        std::fprintf(f, "  %s%s\n", records[i].c_str(), i + 1 < records.size() ? "," : "");
+        f << "  " << records[i] << (i + 1 < records.size() ? "," : "") << "\n";
     }
-    std::fprintf(f, ">>\n====\n");
-    bool ok = std::fclose(f) == 0;
+    f << ">>\n====\n";
+    f.close();
+    bool ok = static_cast<bool>(f);
     std::printf("records %zu\n", records.empty() ? 0 : records.size() - 1);
     return ok;
 }
