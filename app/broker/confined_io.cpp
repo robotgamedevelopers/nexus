@@ -324,6 +324,11 @@ void confined_io_force_walk_for_tests(bool on) { g_confined_io_force_walk.store(
 
 bool confined_stage_copy_to(const std::string& root, const std::string& rel, const std::string& staged_path,
                             std::string& why) {
+    if (root.empty() || root.find('\0') != std::string::npos || staged_path.empty() ||
+        staged_path.find('\0') != std::string::npos) {
+        why = "SSH REFUSED: invalid root or staging path for copy_to";
+        return false;
+    }
     std::vector<std::string> parts;
     if (!split_rel(rel, parts)) {
         why = "SSH REFUSED: copy_to source is not a plain path below its workspace root";
@@ -364,6 +369,11 @@ bool confined_stage_copy_to(const std::string& root, const std::string& rel, con
 
 bool confined_commit_copy_from(const std::string& staged_path, const std::string& root, const std::string& rel,
                                std::string& why) {
+    if (root.empty() || root.find('\0') != std::string::npos || staged_path.empty() ||
+        staged_path.find('\0') != std::string::npos) {
+        why = "SSH REFUSED: invalid root or staging path for copy_from";
+        return false;
+    }
     Fd sfd(::open(staged_path.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC));
     struct stat sst {};
     if (sfd.fd < 0 || ::fstat(sfd.fd, &sst) != 0 || !S_ISREG(sst.st_mode)) {
@@ -409,6 +419,11 @@ bool confined_commit_copy_from(const std::string& staged_path, const std::string
 
 bool confined_stage_copy_to(const std::string& root, const std::string& rel, const std::string& staged_path,
                             std::string& why) {
+    if (root.empty() || root.find('\0') != std::string::npos || staged_path.empty() ||
+        staged_path.find('\0') != std::string::npos) {
+        why = "SSH REFUSED: invalid root or staging path for copy_to";
+        return false;
+    }
     std::vector<std::string> parts;
     if (!split_rel(rel, parts)) {
         why = "SSH REFUSED: copy_to source is not a plain path below its workspace root";
@@ -439,6 +454,11 @@ bool confined_stage_copy_to(const std::string& root, const std::string& rel, con
 
 bool confined_commit_copy_from(const std::string& staged_path, const std::string& root, const std::string& rel,
                                std::string& why) {
+    if (root.empty() || root.find('\0') != std::string::npos || staged_path.empty() ||
+        staged_path.find('\0') != std::string::npos) {
+        why = "SSH REFUSED: invalid root or staging path for copy_from";
+        return false;
+    }
     Handle sh(CreateFileW(u8_to_w(staged_path).c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
                           FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
     if (!sh.ok()) {

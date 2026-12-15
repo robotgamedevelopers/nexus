@@ -855,6 +855,12 @@ bool validate_secrets_exec_target(const std::string& program, const std::string&
         why = "SEC REFUSED: invalid or traversal cwd '" + target_cwd + "'";
         return false;
     }
+    for (const unsigned char c : target_cwd) {
+        if (c < 0x20u || c == 0x7Fu) {
+            why = "SEC REFUSED: control character in nexus_secrets exec cwd";
+            return false;
+        }
+    }
 #if !defined(_WIN32)
     if (target_cwd.front() != '/') {
         why = "SEC REFUSED: nexus_secrets exec cwd must be an absolute path";
@@ -1294,6 +1300,11 @@ std::string github_security_floor(const std::vector<std::string>& args, std::str
     out_repo.clear();
     out_writes = false;
     if (args.empty()) return "SEC-02 REFUSED: provide gh subcommand arguments";
+    for (const std::string& arg : args) {
+        if (arg.find('\0') != std::string::npos) {
+            return "SEC-02 REFUSED: NUL byte in gh arguments is forbidden";
+        }
+    }
     if (!args[0].empty() && args[0][0] == '-') {
         return "SEC-02 REFUSED: leading flag before gh subcommand is not allowed";
     }
