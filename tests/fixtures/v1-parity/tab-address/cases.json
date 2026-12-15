@@ -1,0 +1,291 @@
+{
+  "card": "tab-address",
+  "v1": "main 01058c7a (src/ identical at e7a726da4)",
+  "feature": "nexus_bus_send addressing (bare name, nexus/<name>, nexus-<ai>-<id>, nexus-<ai>-*), reply_to, its refusals, and the receipt lines (DELIVERED, QUEUED, Scheduled), as an AI sees them through MCP",
+  "clock_ms": 1796000000000,
+  "world": {
+    "ais": ["ada", "bo", "cy"],
+    "roster": {"ada": ["outside"]},
+    "tabs": [
+      {"tab": 1, "ai": "ada"},
+      {"tab": 2, "ai": "ada"},
+      {"tab": 3, "ai": "bo"},
+      {"tab": 4, "ai": "bo"}
+    ],
+    "note": "Every AI on duty, signed in, idle, nothing queued by the person. cy has no open tab. outside is an AI of the fleet named in ada's message bus roster, not an AI of this nexus."
+  },
+  "placeholders": {
+    "{tab:N}": "the session id of world tab N (v1 numbered them 1..4 in this order)",
+    "{id:NAME}": "in expected text: a message id, nx-<sending session>-<32 lowercase hex>; captured as NAME",
+    "{wake:NAME}": "in expected text: a wake id, nw-<n> or nw-<16 hex epoch>-<n>; captured as NAME",
+    "${NAME}": "a value captured by an earlier step (args or expected text)"
+  },
+  "steps": [
+    {"id": "send-bare-name", "from_tab": 2, "tool": "nexus_bus_send",
+     "args": {"to": "bo", "subject": "Review", "body": "Please check."},
+     "expect": {"isError": false, "text": "{id:m1}\nQUEUED at 2026-11-30T00:53:20Z: given to bo's driver, for its next turn."},
+     "recipient": {"tab": 3, "prompt_has": ["Nexus message from ada (id ${m1})\nSent: 2026-11-30T00:53:20Z\nWhat ada wrote"], "prompt_lacks": ["Reply address:"]},
+     "source": ["src/sync/hub.cpp:1658-1768", "src/sync/hub.cpp:1800-1808", "src/sync/hub.cpp:2269-2316", "src/server/drivers.cpp:3253-3260", "drivers/claude/src/bus-sender.ts:155-156", "src/sync/bus_envelope.cpp:55-84"]},
+
+    {"id": "send-nexus-prefix", "from_tab": 2, "tool": "nexus_bus_send",
+     "args": {"to": "nexus/bo", "subject": "Prefixed", "body": "Same AI, prefixed."},
+     "expect": {"isError": false, "text": "{id:m2}\nQUEUED at 2026-11-30T00:53:20Z: given to bo's driver, for its next turn."},
+     "recipient": {"tab": 3, "prompt_has": ["Nexus message from ada (id ${m2})"]},
+     "source": ["src/sync/hub.cpp:1661-1663", "tests/store/durable_test.cpp:2591-2593"]},
+
+    {"id": "send-one-tab", "from_tab": 2, "tool": "nexus_bus_send",
+     "args": {"to": "nexus-bo-{tab:4}", "subject": "Owner?", "body": "Please identify this tab."},
+     "expect": {"isError": false, "text": "{id:m3}\nQUEUED at 2026-11-30T00:53:20Z: given to bo's driver, for its next turn."},
+     "recipient": {"tab": 4, "prompt_has": ["Nexus message from ada (id ${m3})\nSent: 2026-11-30T00:53:20Z\nReply address: nexus-ada-{tab:2}\n"]},
+     "source": ["src/sync/hub.cpp:1672-1700", "src/sync/hub.cpp:1762-1768", "tests/store/durable_test.cpp:916-918"]},
+
+    {"id": "send-all-tabs", "from_tab": 2, "tool": "nexus_bus_send",
+     "args": {"to": "nexus-bo-*", "subject": "All tabs", "body": "Who owns this?"},
+     "expect": {"isError": false, "text": "{id:m4}\nQUEUED at 2026-11-30T00:53:20Z: given to bo's driver, for its next turn."},
+     "recipient": {"tab": 3, "prompt_has": ["(id ${m4})", "Reply address: nexus-ada-{tab:2}"]},
+     "also_recipient": {"tab": 4, "prompt_has": ["(id ${m4})", "Reply address: nexus-ada-{tab:2}"]},
+     "source": ["src/sync/hub.cpp:1682-1690", "src/sync/hub.cpp:1767-1768", "src/sync/hub.cpp:2283-2286", "tests/store/durable_test.cpp:925-930"]},
+
+    {"id": "send-all-own-tabs-skips-sender", "from_tab": 2, "tool": "nexus_bus_send",
+     "args": {"to": "nexus-ada-*", "subject": "All my tabs", "body": "Status?"},
+     "expect": {"isError": false, "text": "{id:m5}\nQUEUED at 2026-11-30T00:53:20Z: given to ada's driver, for its next turn."},
+     "recipient": {"tab": 1, "prompt_has": ["(id ${m5})", "Reply address: nexus-ada-{tab:2}"]},
+     "not_recipient": {"tab": 2, "prompt_lacks": ["(id ${m5})"]},
+     "source": ["src/sync/hub.cpp:1683-1690", "tests/store/durable_test.cpp:932-944"]},
+
+    {"id": "send-sibling-tab", "from_tab": 2, "tool": "nexus_bus_send",
+     "args": {"to": "nexus-ada-{tab:1}", "subject": "Sibling", "body": "Please look."},
+     "expect": {"isError": false, "text": "{id:m6}\nQUEUED at 2026-11-30T00:53:20Z: given to ada's driver, for its next turn."},
+     "recipient": {"tab": 1, "prompt_has": ["(id ${m6})", "Reply address: nexus-ada-{tab:2}"]},
+     "source": ["src/sync/hub.cpp:1683-1690", "tests/store/durable_test.cpp:922"]},
+
+    {"id": "refuse-own-tab", "from_tab": 2, "tool": "nexus_bus_send",
+     "args": {"to": "nexus-ada-{tab:2}", "subject": "Self", "body": "To myself."},
+     "expect": {"isError": true, "text": "That address is this session; nothing is sent to yourself. Name another tab (nexus_bus_status show sessions lists them), or give at, in or every to set a timed message for yourself."},
+     "not_recipient": {"tab": 2, "prompt_lacks": ["To myself."]},
+     "source": ["src/sync/hub.cpp:1691-1695", "tests/store/durable_test.cpp:936-938"]},
+
+    {"id": "refuse-tab-of-another-ai", "from_tab": 2, "tool": "nexus_bus_send",
+     "args": {"to": "nexus-ada-{tab:4}", "subject": "Wrong owner", "body": "No fallback."},
+     "expect": {"isError": true, "text": "No open tab matches that address. List open tabs with nexus_bus_status show sessions."},
+     "source": ["src/sync/hub.cpp:1696-1699", "tests/store/durable_test.cpp:919"]},
+
+    {"id": "refuse-stale-tab", "from_tab": 2, "tool": "nexus_bus_send",
+     "args": {"to": "nexus-bo-999", "subject": "Gone", "body": "No fallback."},
+     "expect": {"isError": true, "text": "No open tab matches that address. List open tabs with nexus_bus_status show sessions."},
+     "source": ["src/sync/hub.cpp:1671", "src/sync/hub.cpp:1696-1699", "tests/store/durable_test.cpp:920"]},
+
+    {"id": "refuse-all-tabs-none-open", "from_tab": 2, "tool": "nexus_bus_send",
+     "args": {"to": "nexus-cy-*", "subject": "Anyone?", "body": "cy has no tab open."},
+     "expect": {"isError": true, "text": "No open tab matches that address. List open tabs with nexus_bus_status show sessions."},
+     "source": ["src/sync/hub.cpp:1683-1699"]},
+
+    {"id": "non-numeric-suffix-is-a-name", "from_tab": 2, "tool": "nexus_bus_send",
+     "args": {"to": "nexus-bo-abc", "subject": "Hello", "body": "Not a tab address."},
+     "expect": {"isError": true, "text": "nexus-bo-abc is not an AI of this nexus and not in your message bus roster, so nothing would read it. Check the name with nexus_bus_status who; an AI outside nexus is reachable once it is enabled in the fleet's nova-config."},
+     "source": ["src/sync/hub.cpp:1676-1681", "src/sync/hub.cpp:1719-1726"]},
+
+    {"id": "prefixed-tab-address-is-a-name", "from_tab": 2, "tool": "nexus_bus_send",
+     "args": {"to": "nexus/nexus-bo-{tab:3}", "subject": "Hello", "body": "Prefix turns off tab addressing."},
+     "expect": {"isError": true, "text": "No nexus AI here is named nexus-bo-{tab:3}. Check the name with nexus_bus_status who."},
+     "source": ["src/sync/hub.cpp:1662-1663", "src/sync/hub.cpp:1672", "src/sync/hub.cpp:1716-1718"]},
+
+    {"id": "refuse-self-by-name", "from_tab": 2, "tool": "nexus_bus_send",
+     "args": {"to": "ada", "subject": "Hello", "body": "Me."},
+     "expect": {"isError": true, "text": "Choose another AI as the recipient, or give at, in or every to set a timed message for yourself (a wake, or a timer)."},
+     "source": ["src/sync/hub.cpp:1708-1712", "tests/store/durable_test.cpp:2596-2597"]},
+
+    {"id": "refuse-self-by-prefixed-name", "from_tab": 2, "tool": "nexus_bus_send",
+     "args": {"to": "nexus/ada", "subject": "Hello", "body": "Me."},
+     "expect": {"isError": true, "text": "Choose another AI as the recipient, or give at, in or every to set a timed message for yourself (a wake, or a timer)."},
+     "source": ["src/sync/hub.cpp:1708-1712", "tests/store/durable_test.cpp:2596-2597"]},
+
+    {"id": "refuse-unknown-name", "from_tab": 2, "tool": "nexus_bus_send",
+     "args": {"to": "stranger", "subject": "Hello", "body": "Hi."},
+     "expect": {"isError": true, "text": "stranger is not an AI of this nexus and not in your message bus roster, so nothing would read it. Check the name with nexus_bus_status who; an AI outside nexus is reachable once it is enabled in the fleet's nova-config."},
+     "source": ["src/sync/hub.cpp:1719-1726", "tests/store/durable_test.cpp:2587-2589"]},
+
+    {"id": "refuse-prefixed-outside-name", "from_tab": 2, "tool": "nexus_bus_send",
+     "args": {"to": "nexus/outside", "subject": "Hello", "body": "Hi."},
+     "expect": {"isError": true, "text": "No nexus AI here is named outside. Check the name with nexus_bus_status who."},
+     "source": ["src/sync/hub.cpp:1714-1718", "tests/store/durable_test.cpp:2594-2595"]},
+
+    {"id": "refuse-outside-not-in-own-roster", "from_tab": 3, "tool": "nexus_bus_send",
+     "args": {"to": "outside", "subject": "Hello", "body": "Hi."},
+     "expect": {"isError": true, "text": "outside is not an AI of this nexus and not in your message bus roster, so nothing would read it. Check the name with nexus_bus_status who; an AI outside nexus is reachable once it is enabled in the fleet's nova-config."},
+     "source": ["src/sync/hub.cpp:1719-1726", "tests/store/durable_test.cpp:2602-2605"]},
+
+    {"id": "refuse-nexus-id-reply-to-outside", "from_tab": 2, "tool": "nexus_bus_send",
+     "args": {"to": "outside", "subject": "Re", "body": "Yes.", "reply_to": "${m1}"},
+     "expect": {"isError": true, "text": "Reply to an AI outside nexus with the message bus id of its message, or send without reply_to."},
+     "source": ["src/sync/hub.cpp:1727-1732", "tests/store/durable_test.cpp:2584-2585"]},
+
+    {"id": "reply-to-sender", "from_tab": 3, "tool": "nexus_bus_send",
+     "args": {"to": "ada", "subject": "Re", "body": "Finished.", "reply_to": "${m1}"},
+     "expect": {"isError": false, "text": "{id:p1}\nQUEUED at 2026-11-30T00:53:20Z: given to ada's driver, for its next turn."},
+     "recipient": {"tab": 2, "prompt_has": ["Nexus message from bo (id ${p1})\nSent: 2026-11-30T00:53:20Z\nIn reply to: ${m1}\n"]},
+     "not_recipient": {"tab": 1, "prompt_lacks": ["(id ${p1})"]},
+     "source": ["src/sync/hub.cpp:1740-1753", "src/sync/hub.cpp:1767", "src/sync/bus_envelope.cpp:72", "tests/store/durable_test.cpp:911-913"]},
+
+    {"id": "refuse-reply-to-third-ai", "from_tab": 3, "tool": "nexus_bus_send",
+     "args": {"to": "cy", "subject": "Re", "body": "Wrong AI.", "reply_to": "${m1}"},
+     "expect": {"isError": true, "text": "Address the reply to the AI that sent the message."},
+     "source": ["src/sync/hub.cpp:1748-1752"]},
+
+    {"id": "refuse-reply-to-self-name", "from_tab": 3, "tool": "nexus_bus_send",
+     "args": {"to": "bo", "subject": "Re", "body": "To my own name.", "reply_to": "${m1}"},
+     "expect": {"isError": true, "text": "Address the reply to the AI that sent the message."},
+     "source": ["src/sync/hub.cpp:1708", "src/sync/hub.cpp:1748-1752"]},
+
+    {"id": "refuse-reply-from-other-tab", "from_tab": 4, "tool": "nexus_bus_send",
+     "args": {"to": "ada", "subject": "Re", "body": "Wrong conversation", "reply_to": "${m1}"},
+     "expect": {"isError": true, "text": "Reply with the message ID received in this conversation."},
+     "source": ["src/sync/hub.cpp:1741-1746", "tests/store/durable_test.cpp:910"]},
+
+    {"id": "refuse-reply-never-sent", "from_tab": 3, "tool": "nexus_bus_send",
+     "args": {"to": "ada", "subject": "Re", "body": "Unknown id.", "reply_to": "nx-{tab:2}-00000000000000000000000000000000"},
+     "expect": {"isError": true, "text": "Reply with the message ID received in this conversation."},
+     "source": ["src/sync/hub.cpp:1741-1746"]},
+
+    {"id": "refuse-tab-and-reply-differ", "from_tab": 3, "tool": "nexus_bus_send",
+     "args": {"to": "nexus-ada-{tab:1}", "subject": "Re", "body": "Other tab.", "reply_to": "${m1}"},
+     "expect": {"isError": true, "text": "The tab address and the original sender of this reply differ."},
+     "source": ["src/sync/hub.cpp:1755-1758"]},
+
+    {"id": "reply-by-tab-address", "from_tab": 3, "tool": "nexus_bus_send",
+     "args": {"to": "nexus-ada-{tab:2}", "subject": "Re", "body": "This tab.", "reply_to": "${m1}"},
+     "expect": {"isError": false, "text": "{id:p2}\nQUEUED at 2026-11-30T00:53:20Z: given to ada's driver, for its next turn."},
+     "recipient": {"tab": 2, "prompt_has": ["Nexus message from bo (id ${p2})\nSent: 2026-11-30T00:53:20Z\nReply address: nexus-bo-{tab:3}\nIn reply to: ${m1}\n"]},
+     "source": ["src/sync/hub.cpp:1755-1768", "tests/store/durable_test.cpp:921"]},
+
+    {"id": "reply-between-own-tabs", "from_tab": 1, "tool": "nexus_bus_send",
+     "args": {"to": "ada", "subject": "Re", "body": "Fine here.", "reply_to": "${m5}"},
+     "expect": {"isError": false, "text": "{id:p3}\nQUEUED at 2026-11-30T00:53:20Z: given to ada's driver, for its next turn."},
+     "recipient": {"tab": 2, "prompt_has": ["(id ${p3})", "In reply to: ${m5}"]},
+     "source": ["src/sync/hub.cpp:1708", "src/sync/hub.cpp:1740-1768", "tests/store/durable_test.cpp:944-947"]},
+
+    {"id": "reply-to-bus-id-goes-native", "from_tab": 2, "tool": "nexus_bus_send",
+     "args": {"to": "bo", "subject": "Re", "body": "Seen it.", "reply_to": "1730800000000-0"},
+     "expect": {"isError": false, "text": "{id:p4}\nQUEUED at 2026-11-30T00:53:20Z: given to bo's driver, for its next turn."},
+     "recipient": {"tab": 3, "prompt_has": ["(id ${p4})", "In reply to message bus id 1730800000000-0\n\nSeen it."], "prompt_lacks": ["In reply to: 1730800000000-0"]},
+     "source": ["drivers/claude/src/bus-sender.ts:145-153"]},
+
+    {"id": "refuse-key-without-time", "from_tab": 2, "tool": "nexus_bus_send",
+     "args": {"to": "bo", "subject": "Keyed", "body": "No time.", "key": "ci-watch"},
+     "expect": {"isError": true, "text": "A key names a timed message; give at, in or every with it."},
+     "source": ["drivers/claude/src/bus-sender.ts:135-137", "src/server/drivers.cpp:3234-3238"]},
+
+    {"id": "refuse-every-without-key", "from_tab": 2, "tool": "nexus_bus_send",
+     "args": {"to": "ada", "subject": "Daily", "body": "No key.", "every": "1d"},
+     "expect": {"isError": true, "text": "A timer needs a key (a slug, such as daily-review), so that setting it again replaces it rather than stacking a second one."},
+     "source": ["drivers/claude/src/bus-sender.ts:138-140", "src/sync/notes.cpp:236-238"]},
+
+    {"id": "refuse-at-and-in", "from_tab": 2, "tool": "nexus_bus_send",
+     "args": {"to": "ada", "subject": "Both", "body": "Two times.", "at": "2026-11-30T02:00Z", "in": "1h"},
+     "expect": {"isError": true, "text": "Give at or in, not both."},
+     "source": ["drivers/claude/src/bus-sender.ts:141-142"]},
+
+    {"id": "refuse-timed-reply", "from_tab": 3, "tool": "nexus_bus_send",
+     "args": {"to": "ada", "subject": "Later", "body": "Timed reply.", "in": "1h", "reply_to": "${m1}"},
+     "expect": {"isError": true, "text": "A timed message is not a reply; send it without reply_to."},
+     "source": ["src/server/drivers.cpp:3222-3232", "src/server/drivers.cpp:3428"]},
+
+    {"id": "refuse-timed-to-tab", "from_tab": 2, "tool": "nexus_bus_send",
+     "args": {"to": "nexus-bo-{tab:3}", "subject": "Later", "body": "Timed to a tab.", "in": "1h"},
+     "expect": {"isError": true, "text": "A timed message goes to yourself or to one AI of this nexus; nexus-bo-{tab:3} is not one (nexus_bus_status who lists them)."},
+     "source": ["src/server/drivers.cpp:3427-3431"]},
+
+    {"id": "refuse-timed-to-all-tabs", "from_tab": 2, "tool": "nexus_bus_send",
+     "args": {"to": "nexus-ada-*", "subject": "Later", "body": "Timed to all tabs.", "in": "1h"},
+     "expect": {"isError": true, "text": "A timed message goes to yourself or to one AI of this nexus; nexus-ada-* is not one (nexus_bus_status who lists them)."},
+     "source": ["src/server/drivers.cpp:3427-3431"]},
+
+    {"id": "refuse-at-in-the-past", "from_tab": 2, "tool": "nexus_bus_send",
+     "args": {"to": "ada", "subject": "Past", "body": "Too late.", "at": "2026-11-29T00:00Z"},
+     "expect": {"isError": true, "text": "That time, 2026-11-29T00:00:00Z, has passed; it is 2026-11-30T00:53:20Z now."},
+     "source": ["src/sync/notes.cpp:205-208"]},
+
+    {"id": "refuse-in-beyond-30-days", "from_tab": 2, "tool": "nexus_bus_send",
+     "args": {"to": "ada", "subject": "Far", "body": "Too far.", "in": "31d"},
+     "expect": {"isError": true, "text": "A wake can be set at most 30 days ahead, so before 2026-12-30T00:53:20Z."},
+     "source": ["src/sync/notes.cpp:215-216"]},
+
+    {"id": "scheduled-wake-to-self", "from_tab": 2, "tool": "nexus_bus_send",
+     "args": {"to": "ada", "subject": "Check CI", "body": "Look at the run.", "in": "1h"},
+     "expect": {"isError": false, "text": "Scheduled {wake:w1} for 2026-11-30T01:53:20Z, to yourself. It arrives as a turn then (never inside one). nexus_bus_status scheduled lists it; cancel with id ${w1} takes it back."},
+     "source": ["src/server/drivers.cpp:3459-3461", "src/sync/notes.cpp:119-131"]},
+
+    {"id": "scheduled-wake-to-prefixed-ai", "from_tab": 2, "tool": "nexus_bus_send",
+     "args": {"to": "nexus/bo", "subject": "Ping", "body": "At the hour.", "at": "2026-11-30T01:53Z"},
+     "expect": {"isError": false, "text": "Scheduled {wake:w2} for 2026-11-30T01:53:00Z, to bo. It arrives as a turn then (never inside one). nexus_bus_status scheduled lists it; cancel with id ${w2} takes it back."},
+     "source": ["src/server/drivers.cpp:3409-3411", "src/server/drivers.cpp:3427", "src/server/drivers.cpp:3459-3461"]},
+
+    {"id": "scheduled-keyed-wake", "from_tab": 2, "tool": "nexus_bus_send",
+     "args": {"to": "ada", "subject": "Watch", "body": "CI.", "in": "2h", "key": "ci-watch"},
+     "expect": {"isError": false, "text": "Scheduled {wake:w3} for 2026-11-30T02:53:20Z, to yourself. It arrives as a turn then (never inside one). nexus_bus_status scheduled lists it; cancel with id ${w3} takes it back."},
+     "source": ["src/server/drivers.cpp:3459-3461"]},
+
+    {"id": "scheduled-keyed-wake-replaces", "from_tab": 2, "tool": "nexus_bus_send",
+     "args": {"to": "ada", "subject": "Watch", "body": "CI, later.", "in": "3h", "key": "ci-watch"},
+     "expect": {"isError": false, "text": "Scheduled {wake:w4} for 2026-11-30T03:53:20Z, to yourself, replacing ${w3} (key ci-watch). It arrives as a turn then (never inside one). nexus_bus_status scheduled lists it; cancel with id ${w4} takes it back."},
+     "source": ["src/server/drivers.cpp:3459-3461", "src/sync/notes.cpp:276-292"]},
+
+    {"id": "scheduled-timer", "from_tab": 2, "tool": "nexus_bus_send",
+     "args": {"to": "ada", "subject": "Standup", "body": "Daily.", "at": "2026-12-01T08:00Z", "every": "1d", "key": "standup"},
+     "expect": {"isError": false, "text": "Scheduled timer {wake:w5} first at 2026-12-01T08:00:00Z, then every 1d, to yourself (key standup). Each arrives as a turn (never inside one); times missed while busy or down come as one. nexus_bus_status scheduled lists it; cancel with id ${w5} stops it for good, and the same key again replaces it."},
+     "source": ["src/server/drivers.cpp:3453-3458", "src/sync/notes.cpp:180-189"]},
+
+    {"id": "scheduled-timer-replaces", "from_tab": 2, "tool": "nexus_bus_send",
+     "args": {"to": "ada", "subject": "Standup", "body": "Daily, later.", "at": "2026-12-01T09:00Z", "every": "1d", "key": "standup"},
+     "expect": {"isError": false, "text": "Scheduled timer {wake:w6} first at 2026-12-01T09:00:00Z, then every 1d, to yourself, replacing ${w5} (key standup). Each arrives as a turn (never inside one); times missed while busy or down come as one. nexus_bus_status scheduled lists it; cancel with id ${w6} stops it for good, and the same key again replaces it."},
+     "source": ["src/server/drivers.cpp:3453-3458"]},
+
+    {"id": "delivery-given", "from_tab": 2, "tool": "nexus_bus_status",
+     "args": {"action": "delivery", "id": "${m1}"},
+     "expect": {"isError": false, "text": "QUEUED at 2026-11-30T00:53:20Z: given to bo's driver, for its next turn."},
+     "source": ["src/sync/hub.cpp:1241-1244", "src/sync/hub.cpp:2314"]},
+
+    {"id": "event-turn-takes-m1", "event": {"clock_ms": 1796000060000, "turn_started": {"tab": 3}},
+     "note": "bo's tab 3 starts a turn that takes in what waits for it (v1: Hub::busWritten records delivered at the hub clock).",
+     "source": ["src/sync/hub.cpp:2156-2170"]},
+
+    {"id": "delivery-delivered", "from_tab": 2, "tool": "nexus_bus_status",
+     "args": {"action": "delivery", "id": "${m1}"},
+     "expect": {"isError": false, "text": "DELIVERED at 2026-11-30T00:54:20Z: bo was given it in a turn."},
+     "source": ["src/sync/hub.cpp:2301-2302", "src/sync/hub.cpp:2007-2010"]},
+
+    {"id": "delivery-from-other-tab-of-sender", "from_tab": 1, "tool": "nexus_bus_status",
+     "args": {"action": "delivery", "id": "${m1}"},
+     "expect": {"isError": false, "text": "DELIVERED at 2026-11-30T00:54:20Z: bo was given it in a turn."},
+     "source": ["src/sync/hub.cpp:2269-2286"]},
+
+    {"id": "delivery-asked-by-recipient", "from_tab": 3, "tool": "nexus_bus_status",
+     "args": {"action": "delivery", "id": "${m1}"},
+     "expect": {"isError": false, "text": "No message with that id was sent from this conversation's AI."},
+     "source": ["src/sync/hub.cpp:1241-1244", "src/sync/hub.cpp:2284-2285"]},
+
+    {"id": "delivery-unknown-id", "from_tab": 2, "tool": "nexus_bus_status",
+     "args": {"action": "delivery", "id": "nx-{tab:2}-eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"},
+     "expect": {"isError": false, "text": "No message with that id was sent from this conversation's AI."},
+     "source": ["src/sync/hub.cpp:1241-1244"]},
+
+    {"id": "delivery-malformed-id", "from_tab": 2, "tool": "nexus_bus_status",
+     "args": {"action": "delivery", "id": "1730800000000-0"},
+     "expect": {"isError": true, "text": "Give an id with the delivery action, and only with it."},
+     "source": ["drivers/claude/src/bus-sender.ts:16", "drivers/claude/src/bus-sender.ts:62-63"]},
+
+    {"id": "event-bo-off-duty", "event": {"duty": {"ai": "bo", "state": "off"}},
+     "note": "bo sets itself off duty (nexus_duty state off), no until, no note.",
+     "source": ["src/sync/ledger.cpp:10-17", "src/sync/ledger.cpp:211-217"]},
+
+    {"id": "send-held-off-duty", "from_tab": 2, "tool": "nexus_bus_send",
+     "args": {"to": "bo", "subject": "Later", "body": "When you are back."},
+     "expect": {"isError": false, "text": "{id:m7}\nQUEUED since 2026-11-30T00:54:20Z: nexus holds it. bo is off duty; nexus gives it to bo when bo is back on duty."},
+     "source": ["src/sync/hub.cpp:1812-1827", "src/sync/hub.cpp:2092-2095", "src/sync/hub.cpp:2303-2312"]},
+
+    {"id": "delivery-held", "from_tab": 2, "tool": "nexus_bus_status",
+     "args": {"action": "delivery", "id": "${m7}"},
+     "expect": {"isError": false, "text": "QUEUED since 2026-11-30T00:54:20Z: nexus holds it. bo is off duty; nexus gives it to bo when bo is back on duty."},
+     "source": ["src/sync/hub.cpp:1241-1244", "src/sync/hub.cpp:2303-2312"]}
+  ]
+}
