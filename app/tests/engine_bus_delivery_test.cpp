@@ -267,6 +267,23 @@ void test_startup_credit_expiration() {
         CHECK(engine.drivers().create_or_update_session(session).is_ok());
         CHECK(drivers::CreditsBook::record_out(engine.store(), "expires", now_s + 1).is_ok());
         CHECK(drivers::CreditsBook::record_out(engine.store(), "still-held", now_s + 2).is_ok());
+
+        // Persist an actual driver hold as well as the sibling-only entries.
+        vault::PqIdentity identity;
+        CHECK(engine.vault().create_seat_identity("beta", "beta", vault::Owner::glenn, identity, true, false).ok());
+        session.session_id = "44";
+        session.account = "reported";
+        CHECK(engine.drivers().create_or_update_session(session).is_ok());
+        std::uint64_t turn = 0;
+        CHECK(engine.drivers().submit_prompt("44", "work", &turn, false, manual_clock.now_ms()).is_ok());
+        drivers::proto::Error limit;
+        limit.turn = turn;
+        limit.code = drivers::proto::ErrorCode::UsageLimit;
+        limit.resets_at = now_s + 1;
+        host.enqueue_stdout_all(drivers::proto::encode_driver_message(limit));
+        CHECK(engine.drivers().poll_session("44", 0, manual_clock.now_ms()).is_ok());
+        const auto* reported = engine.drivers().session("44");
+        CHECK(reported != nullptr && reported->credits.out() && reported->wake_pending);
         engine.close();
     }
     manual_clock.advance(1'000);
@@ -279,6 +296,15 @@ void test_startup_credit_expiration() {
         const auto* held = recovered.drivers().session("43");
         CHECK(expired != nullptr && !expired->credits.out());
         CHECK(held != nullptr && held->credits.out() && held->credits.reset_at() == now_s + 2);
+        (void)recovered.tick_bus();
+        const auto* reported = recovered.drivers().session("44");
+        CHECK(reported != nullptr && !reported->credits.out() && reported->open_turn > 0);
+        if (reported != nullptr) {
+            const auto resumed_turn = reported->open_turn;
+            (void)recovered.tick_bus();
+            CHECK(reported->open_turn == resumed_turn);
+        }
+        CHECK(held != nullptr && held->credits.out());
         recovered.close();
     }
     std::error_code ec;

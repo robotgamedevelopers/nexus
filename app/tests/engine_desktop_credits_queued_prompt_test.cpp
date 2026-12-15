@@ -94,7 +94,7 @@ void test_desktop_credits_queued_prompt(const char* repo_root) {
     });
 
     bus::ManualClock clock;
-    clock.advance(1'700'000'000'000ULL);
+    clock.set(1'700'000'000'000ULL);
 
     engine::EngineConfig config;
     config.state_dir = state.path.string();

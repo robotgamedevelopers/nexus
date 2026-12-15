@@ -67,7 +67,7 @@ void test_desktop_credits_auto_reset(const char* repo_root) {
                 make_text_delta(kTurn2Partial),
             };
         }
-        if (line.find(R"("type":"user")") != std::string_view::npos) {
+        if (line.find("Credits have reset") != std::string_view::npos) {
             ++wake_sends;
             dispatch_order.emplace_back("wake");
             return {
@@ -131,24 +131,21 @@ void test_desktop_credits_auto_reset(const char* repo_root) {
                 "UsageLimit surfaced credits_out, resetsAt, driver_down, and visible banner");
         desktop.verify_render_clean();
 
-        // 2. Advance ManualClock +150s (before resetsAt) -> must stay held with zero premature wake.
-        clock.advance(150'000ULL);
-        const auto early_woke = server.drivers().check_reset_auto_wakes(clock.now_ms());
+        // Exercise the server poll at the last millisecond of the hold.
+        clock.set(resets_at_sec * 1000ULL - 1);
         (void)server.tick_bus();
         desktop.pump();
         const auto* mid_drv = server.drivers().session(alpha_sid);
         const auto* mid_st = desktop.shell().session_status_for(alpha_id);
-        require(early_woke.empty() && wake_sends == 0u && turn1_sends == 1u &&
+        require(wake_sends == 0u && turn1_sends == 1u &&
                     mid_drv && mid_drv->credits.out() && mid_drv->driver_down &&
                     mid_st && mid_st->credits_out && mid_st->driver_down,
                 "credits stayed held before resetsAt with zero premature wake");
         desktop.verify_render_clean();
 
-        // 3. Advance ManualClock past resetsAt (+155s more = +305s total) -> automatic clear + recovery wake!
-        clock.advance(155'000ULL);
-        const auto woke = server.drivers().check_reset_auto_wakes(clock.now_ms());
-        require(woke.size() == 1u && woke[0] == alpha_sid,
-                "check_reset_auto_wakes fired automatically once clock passed resetsAt");
+        clock.advance(1);
+        (void)server.tick_bus();
+        require(wake_sends == 1u, "engine dispatched one wake at the reset deadline");
         require(desktop.pump_until([&] {
                     (void)server.tick_bus();
                     const auto* v = desktop.transcript(alpha_id);
@@ -177,7 +174,8 @@ void test_desktop_credits_auto_reset(const char* repo_root) {
 
         // Subsequent reset-wake scans must NOT re-fire once cleared.
         clock.advance(60'000ULL);
-        require(server.drivers().check_reset_auto_wakes(clock.now_ms()).empty() && wake_sends == 1u,
+        (void)server.tick_bus();
+        require(wake_sends == 1u,
                 "subsequent reset scans did not re-fire wake");
 
         // 4. Submit human follow-up Turn 2 -> streams & settles cleanly.
@@ -217,8 +215,6 @@ void test_desktop_credits_auto_reset(const char* repo_root) {
         const auto opening = server.open();
         if (!opening.ok()) throw std::runtime_error("reopen server: " + opening.what);
         Desktop desktop(server, config);
-        require(server.drivers().check_reset_auto_wakes(clock.now_ms()).empty(),
-                "reopened server had no lingering reset auto-wake");
         (void)server.tick_bus();
         desktop.pump();
         desktop.verify_render_clean();

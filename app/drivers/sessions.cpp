@@ -2223,6 +2223,26 @@ Status DriverSessionManager::admin_start(const std::string& session_id, bool req
     return drain_queue_internal(rt, now_ms);
 }
 
+Status DriverSessionManager::check_session_credit_reset(const std::string& session_id,
+                                                        std::uint64_t now_ms, bool& woke) {
+    woke = false;
+    auto it = sessions_.find(session_id);
+    if (it == sessions_.end()) return Status::not_found("unknown session: " + session_id);
+    if (now_ms > 0) last_now_ms_ = now_ms;
+    Runtime& rt = it->second;
+    if (!rt.snap.credits.check_reset_auto_wake(now_ms, rt.snap.config.harness,
+                                              rt.snap.config.account_has_fallback)) {
+        return Status::ok();
+    }
+    if (!rt.snap.sign_in_held) rt.snap.driver_down = false;
+    woke = true;
+    if (rt.snap.wake_pending && rt.snap.open_turn == 0 && !rt.snap.sign_in_held) {
+        return open_turn_internal(rt, "Credits have reset; resuming queued/pending work.",
+                                  true, now_ms, nullptr);
+    }
+    return persist_session(rt.snap);
+}
+
 std::vector<std::string> DriverSessionManager::check_reset_auto_wakes(std::uint64_t now_ms) {
     if (now_ms > 0) last_now_ms_ = now_ms;
     std::vector<std::string> woke;
@@ -2231,17 +2251,10 @@ std::vector<std::string> DriverSessionManager::check_reset_auto_wakes(std::uint6
     (void)CreditsBook::expire(store_, now_s, &expired_accounts);
 
     for (auto& [sid, rt] : sessions_) {
-        if (rt.snap.credits.check_reset_auto_wake(now_ms, rt.snap.config.harness,
-                                                  rt.snap.config.account_has_fallback)) {
-            rt.snap.driver_down = false;
-            if (rt.snap.wake_pending && rt.snap.open_turn == 0 && !rt.snap.sign_in_held) {
-                Status ws = open_turn_internal(rt, "Credits have reset; resuming queued/pending work.",
-                                               true, now_ms, nullptr);
-                if (ws.is_ok()) woke.push_back(sid);
-            } else {
-                (void)persist_session(rt.snap);
-                woke.push_back(sid);
-            }
+        bool reset = false;
+        const Status status = check_session_credit_reset(sid, now_ms, reset);
+        if (reset) {
+            if (status.is_ok()) woke.push_back(sid);
         } else if (rt.snap.open_turn == 0 && !rt.snap.queue.empty()) {
             const std::uint64_t before_turn = rt.snap.open_turn;
             if (drain_queue_internal(rt, now_ms).is_ok() && rt.snap.open_turn != before_turn) {

@@ -207,8 +207,10 @@ void test_shared_account_sign_in_fanout_and_reopen(const char* repo_root) {
 
         // Phase 3: clear_account_sign_in_hold("acct-shared") fans out resume_after_sign_in to BOTH alpha & beta!
         const auto resumed = server.drivers().clear_account_sign_in_hold("acct-shared", clock.now_ms());
-        require(resumed.size() == 2u,
-                "clear_account_sign_in_hold(acct-shared) resumed BOTH alpha and beta");
+        require(resumed.size() == 2u &&
+                    ((resumed[0] == alpha_sid && resumed[1] == beta_sid) ||
+                     (resumed[0] == beta_sid && resumed[1] == alpha_sid)),
+                "only the two sessions on the shared account resumed");
         require(desktop.pump_until([&] {
                     (void)server.tick_bus();
                     const auto* ad = server.drivers().session(alpha_sid);

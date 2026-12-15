@@ -243,6 +243,8 @@ public:
     // Admin restart gate: checks 0% quota refusal unless fallback credits (`useG1Credits`), then lifts down state.
     Status admin_start(const std::string& session_id, bool requester_is_admin, std::uint64_t now_ms);
 
+    Status check_session_credit_reset(const std::string& session_id, std::uint64_t now_ms, bool& woke);
+
     // Scans all sessions for expired `resetAt` holds and dispatches automatic wake turns.
     std::vector<std::string> check_reset_auto_wakes(std::uint64_t now_ms);
     // v1.0.43 (NeverOutWithCredits): clears OutOfCredits + driver_down + CreditsBook across ALL sibling sessions on `account` and dispatches pending wakes.

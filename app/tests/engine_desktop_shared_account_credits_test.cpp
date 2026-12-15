@@ -154,7 +154,7 @@ void test_shared_account_credits_fanout_and_reopen(const char* repo_root) {
         }
 
         // Phase 1: alpha and beta (both on acct-shared) hit UsageLimit -> both held, CreditsBook records acct-shared.
-        const std::uint64_t reset_s = 3'600ULL;
+        const std::uint64_t reset_s = clock.now_ms() / 1000ULL + 3'600ULL;
         desktop.select(alpha);
         desktop.type_and_submit(alpha, kAlphaTurn1Prompt);
         require(wait_for_stream(desktop, alpha_id) != nullptr && alpha_t1_sends == 1u,
@@ -222,7 +222,11 @@ void test_shared_account_credits_fanout_and_reopen(const char* repo_root) {
         desktop.verify_render_clean();
 
         // Phase 3: Single clear_account_credits("acct-shared") fans out to recover BOTH alpha AND beta!
-        (void)server.drivers().clear_account_credits("acct-shared", clock.now_ms());
+        const auto woke = server.drivers().clear_account_credits("acct-shared", clock.now_ms());
+        require(woke.size() == 2u &&
+                    ((woke[0] == alpha_sid && woke[1] == beta_sid) ||
+                     (woke[0] == beta_sid && woke[1] == alpha_sid)),
+                "only the two sessions on the shared account resumed");
         require(drivers::CreditsBook::until(server.store(), "acct-shared", 0) == 0u,
                 "CreditsBook cleared acct-shared");
 
@@ -232,7 +236,8 @@ void test_shared_account_credits_fanout_and_reopen(const char* repo_root) {
                     const auto* bd = server.drivers().session(beta_sid);
                     const auto* as = desktop.shell().session_status_for(alpha_id);
                     const auto* bs = desktop.shell().session_status_for(beta_id);
-                    return ad && ad->open_turn == 0 && !ad->credits.out() && !ad->driver_down &&
+                    return alpha_wake_sends == 1u && beta_wake_sends == 1u &&
+                           ad && ad->open_turn == 0 && !ad->credits.out() && !ad->driver_down &&
                            bd && bd->open_turn == 0 && !bd->credits.out() && !bd->driver_down &&
                            as && !as->credits_out && !as->driver_down && !as->has_terminal_error &&
                            bs && !bs->credits_out && !bs->driver_down && !bs->has_terminal_error;

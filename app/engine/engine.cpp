@@ -2331,6 +2331,13 @@ std::size_t UnifiedServerEngine::tick_bus() {
                 if (before == nullptr) return;
                 const auto prior_open_turn = before->open_turn;
                 const auto prior_next_turn = before->next_turn;
+                // Keep credit checks within the existing per-tick polling budget.
+                if (before->credits.out()) {
+                    bool reset = false;
+                    if (!drivers_->check_session_credit_reset(sid_str, now_ms, reset).is_ok()) {
+                        std::fprintf(stderr, "nexus engine: credit reset failed for %s\n", sid_str.c_str());
+                    }
+                }
                 const auto poll = drivers_->poll_session(sid_str, 0, now_ms);
                 if (!poll.is_ok()) {
                     std::fprintf(stderr, "nexus engine: driver poll failed for %s\n", sid_str.c_str());

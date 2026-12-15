@@ -138,7 +138,7 @@ void test_two_account_credit_isolation_and_reopen(const char* repo_root) {
                 "alpha Turn 1 displayed streaming prefix");
         desktop.verify_render_clean();
 
-        const std::uint64_t reset_s = 3'600ULL;
+        const std::uint64_t reset_s = clock.now_ms() / 1000ULL + 3'600ULL;
         host.enqueue_stdout("alpha", make_mock_usage_limit(1, kUsageLimitCause, reset_s));
         require(desktop.pump_until([&] {
                     (void)server.tick_bus();
