@@ -390,6 +390,14 @@ public:
     static constexpr float kViewportLineHeight = 20.0f;
     TranscriptViewport viewport(const HideModeConfig& cfg, float width, float height) const;
     std::string_view viewport_line(std::size_t line) const noexcept;
+    // A usage card aligns balances without inserting spaces into copied text.
+    struct BalanceLayout {
+        std::size_t byte = std::string_view::npos;
+        std::size_t column = 0;
+        std::size_t padding = 0;
+    };
+    BalanceLayout viewport_balance(std::size_t line) const noexcept;
+    float viewport_cell_at(std::size_t line, std::size_t byte) const noexcept;
     TranscriptBlockKind viewport_line_kind(std::size_t line) const noexcept;
     // The find corpus and byte ranges share the viewport's visibility index.
     std::uint64_t viewport_revision() const noexcept { return viewport_revision_; }
@@ -443,6 +451,7 @@ private:
         std::size_t begin;
         std::size_t end;
         TranscriptBlockKind kind;
+        std::uint32_t balance_edge = 0;
     };
 
     struct ViewportProjection {

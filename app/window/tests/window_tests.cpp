@@ -1895,7 +1895,52 @@ void test_r244_antigravity_usage_reporting() {
     CHECK(cards.begin_viewport_selection(1, 0));
     cards.extend_viewport_selection(2, 480);
     CHECK(cards.copy_viewport_selection().plain_text == cards.viewport_entry(1).second);
+    // The shorter model name gets a visual gap only. Clicking the same
+    // column must reach the first digit in both rows.
+    for (std::size_t row : {1u, 2u}) {
+        CHECK(cards.begin_viewport_selection(row, 7 * SessionTranscript::kViewportCellWidth));
+        cards.extend_viewport_selection(row, 9 * SessionTranscript::kViewportCellWidth);
+        CHECK(cards.copy_viewport_selection().plain_text == (row == 1 ? "42" : "74"));
+        CHECK(cards.viewport_selection_cells(row) == std::make_pair(7.f, 9.f));
+    }
     srv.stop();
+}
+
+void test_usage_balance_columns() {
+    WindowShell shell(ChromeConfig{}, PlatformAuthKind::AppleLocalAuthentication, 600.0, false);
+    shell.set_viewport(FormFactor::Desktop, 700, 440);
+    TabState tab;
+    tab.tab_id = 1;
+    tab.session_id = 55;
+    tab.group = TabGroup::Ai;
+    tab.title = "Usage";
+    CHECK(shell.open_tab(tab).is_ok());
+    CHECK(shell.select_tab(tab.tab_id, 0).is_ok());
+    WidgetTree tree;
+    WidgetNode slot;
+    slot.kind = WidgetKind::Scroll;
+    slot.session_transcript = true;
+    (void)tree.add_node(std::move(slot));
+    shell.set_panel_tree(0u, std::move(tree));
+    auto& tx = shell.transcript_for_session(55);
+    tx.append_command_notice("**Usage**\nWeekly 9% used\nFable 100% used", true, "claude");
+    const auto frame = shell.render_active_frame();
+    float weekly = -1, fable = -1, nine = -1, hundred = -1;
+    for (std::size_t i = 0; i < frame.cmd_count; ++i) {
+        const auto& cmd = frame.cmds[i];
+        if (cmd.kind != DrawCmdKind::TranscriptLine) continue;
+        if (cmd.text == "Weekly") weekly = cmd.rect.x;
+        if (cmd.text == "Fable") fable = cmd.rect.x;
+        if (cmd.text == "9% used") nine = cmd.rect.x;
+        if (cmd.text == "100% used") hundred = cmd.rect.x;
+    }
+    CHECK(weekly >= 0 && weekly == fable);
+    CHECK(hundred > weekly && nine == hundred + 2 * SessionTranscript::kViewportCellWidth);
+    CHECK(tx.viewport_cell_at(0, 7) == 9);
+    CHECK(tx.viewport_cell_at(1, 6) == 7);
+    (void)tx.viewport(HideModeConfig{}, 80, 160);
+    CHECK(tx.viewport_balance(0).byte == std::string_view::npos);
+    CHECK(tx.viewport_entry(0).second == "Weekly 9% used\nFable 100% used");
 }
 
 void test_r246_knight_rider_two_thirds_cap_badge_above_and_clamp() {
@@ -3426,6 +3471,7 @@ int main() {
     test_window_drag_and_copy();
     test_transcript_find_input_navigation_and_highlights();
     test_r244_antigravity_usage_reporting();
+    test_usage_balance_columns();
     test_r246_knight_rider_two_thirds_cap_badge_above_and_clamp();
     test_focused_composer_edits_one_session();
     test_r248_menu_popup_picker_secret_dialog_suppress_prompt_caret_and_selection();

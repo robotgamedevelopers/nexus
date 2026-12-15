@@ -1442,6 +1442,26 @@ void SessionTranscript::jump_to_latest() noexcept {
     unread_tail_ = false;
 }
 
+namespace {
+std::size_t display_cells(std::string_view text) {
+    return static_cast<std::size_t>(std::count_if(text.begin(), text.end(), [](unsigned char byte) {
+        return (byte & 0xc0u) != 0x80u;
+    }));
+}
+
+std::size_t balance_start(std::string_view row) {
+    constexpr std::string_view suffix = "% used";
+    if (row.size() <= suffix.size() || row.substr(row.size() - suffix.size()) != suffix)
+        return std::string_view::npos;
+    const auto prefix = row.substr(0, row.size() - suffix.size());
+    const auto space = prefix.rfind(' ');
+    if (!space || space == std::string_view::npos || space + 1 == prefix.size() ||
+        prefix.find_first_not_of("0123456789", space + 1) != std::string_view::npos)
+        return std::string_view::npos;
+    return space + 1;
+}
+}  // namespace
+
 TranscriptViewport SessionTranscript::viewport(const HideModeConfig& cfg, float width, float height) const {
     if (!std::isfinite(width) || !std::isfinite(height) || width <= 0.0f || height <= 0.0f) {
         return {};
@@ -1507,8 +1527,25 @@ TranscriptViewport SessionTranscript::viewport(const HideModeConfig& cfg, float 
                 text.remove_prefix(marker.size());
                 start.projection = {viewport_text_.size(), 0, true};
             }
+            const auto first_row = viewport_lines_.size();
             index_lines(i, text, columns, entry.kind == TranscriptEntryKind::Ai && !entry.from_person,
                         start, nullptr);
+            if (start.projection.active && viewport_lines_.size() > first_row + 1) {
+                // Keep ordinary wrapping if the complete grid cannot fit.
+                std::size_t labels = 0, balances = 0;
+                bool valid = true;
+                for (auto r = first_row; r < viewport_lines_.size(); ++r) {
+                    const auto row = viewport_line(r);
+                    const auto split = balance_start(row);
+                    if (split == std::string_view::npos) { valid = false; break; }
+                    labels = std::max(labels, display_cells(row.substr(0, split)));
+                    balances = std::max(balances, row.size() - split);
+                }
+                if (valid && labels + balances <= columns) {
+                    for (auto r = first_row; r < viewport_lines_.size(); ++r)
+                        viewport_lines_[r].balance_edge = static_cast<std::uint32_t>(labels + balances);
+                }
+            }
         }
         indexed_entries_ = entries_.size();
         if (reset || entries_changed) {
@@ -1609,12 +1646,32 @@ void SessionTranscript::reveal_viewport_match(std::uint64_t entry_id, std::size_
     }
 }
 
+SessionTranscript::BalanceLayout SessionTranscript::viewport_balance(std::size_t line) const noexcept {
+    if (line >= viewport_lines_.size() || !viewport_lines_[line].balance_edge) return {};
+    const auto text = viewport_line(line);
+    const auto split = balance_start(text);
+    if (split == std::string_view::npos) return {};
+    const auto edge = viewport_lines_[line].balance_edge;
+    const auto width = display_cells(text);
+    if (width > edge) return {};
+    return {split, edge - (text.size() - split), edge - width};
+}
+
+float SessionTranscript::viewport_cell_at(std::size_t line, std::size_t byte) const noexcept {
+    const auto layout = viewport_balance(line);
+    return static_cast<float>(display_cells(viewport_line(line).substr(0, byte)) +
+                              (byte >= layout.byte ? layout.padding : 0));
+}
+
 std::optional<SessionTranscript::SelectionPoint> SessionTranscript::viewport_selection_point(
     std::size_t line, float x) const noexcept {
     if (line >= viewport_lines_.size() || std::isnan(x)) return std::nullopt;
     const auto& indexed = viewport_lines_[line];
     const std::string_view text = viewport_line(line);
     float cells = std::floor(std::max(0.0f, x) / kViewportCellWidth + 0.5f);
+    const auto layout = viewport_balance(line);
+    if (layout.padding && cells >= static_cast<float>(layout.column - layout.padding))
+        cells = std::max(cells, static_cast<float>(layout.column)) - static_cast<float>(layout.padding);
     std::size_t byte = 0;
     while (byte < text.size() && cells >= 1.0f) {
         ++byte;
@@ -1647,14 +1704,7 @@ std::pair<float, float> SessionTranscript::viewport_selection_cells(std::size_t 
     const auto from = std::max(first, SelectionPoint{row.entry_index, row.begin});
     const auto to = std::min(last, SelectionPoint{row.entry_index, row.end});
     if (from >= to) return {};
-    const auto prefix_cells = [](std::string_view text) {
-        return static_cast<float>(std::count_if(text.begin(), text.end(), [](unsigned char byte) {
-            return (byte & 0xc0u) != 0x80u;
-        }));
-    };
-    const auto text = viewport_line(line);
-    return {prefix_cells(text.substr(0, from.second - row.begin)),
-            prefix_cells(text.substr(0, to.second - row.begin))};
+    return {viewport_cell_at(line, from.second - row.begin), viewport_cell_at(line, to.second - row.begin)};
 }
 
 ClipboardBundle SessionTranscript::copy_viewport_selection() const {

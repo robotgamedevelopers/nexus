@@ -414,8 +414,9 @@ void WidgetRenderer::paint_transcript(const WidgetNode& node, std::uint32_t idx,
             for (; hit != hits.end() && hit->entry_id == range.entry_id && hit->offset + query_length > range.begin; ++hit) {
                 const auto first = std::max(range.begin, hit->offset) - range.begin;
                 const auto last = std::min(range.end, hit->offset + query_length) - range.begin;
-                const float x = content.x + static_cast<float>(bytes_to_cells(text.substr(0, first))) * cell;
-                const float width = static_cast<float>(bytes_to_cells(text.substr(first, last - first))) * cell;
+                const float start_cell = transcript.viewport_cell_at(line, first);
+                const float x = content.x + start_cell * cell;
+                const float width = (transcript.viewport_cell_at(line, last) - start_cell) * cell;
                 const float top = std::max(y, content.y);
                 const float bottom = std::min(y + line_h, content.y + content.h);
                 fill(Rect{x, top, width, bottom - top}, *hit == *current ? 0xc77a1affu : 0x5c4a12ffu);
@@ -436,7 +437,14 @@ void WidgetRenderer::paint_transcript(const WidgetNode& node, std::uint32_t idx,
                                  0, idx, 0, 0.0f, 0.0f, 0.0f, {}, TextAlign::Start});
             }
         }
-        label(Rect{content.x, y, content.w, line_h}, text, cell, kind == TranscriptBlockKind::Heading);
+        const auto balance = transcript.viewport_balance(line);
+        if (balance.byte != std::string_view::npos) {
+            const float offset = static_cast<float>(balance.column) * cell;
+            label(Rect{content.x, y, offset, line_h}, text.substr(0, balance.byte - 1), cell);
+            label(Rect{content.x + offset, y, content.w - offset, line_h}, text.substr(balance.byte), cell);
+        } else {
+            label(Rect{content.x, y, content.w, line_h}, text, cell, kind == TranscriptBlockKind::Heading);
+        }
     }
         if (!popup_active_in_frame_ && viewport.scroll_y < viewport.max_scroll_y &&
             content.w >= 140.0f && content.h >= 40.0f) {
