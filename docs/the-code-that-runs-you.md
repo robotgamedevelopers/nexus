@@ -153,8 +153,9 @@ Where they are put together, and under what name your harness shows them:
   answers it at once with `project_tools.permission`: allowed only for a served tool on `nexus_project`, on the turn's
   own session. agy 1.5.30 applies a deny rule before asking, so a deny of `mcp(*)` would refuse every nexus tool.
   agy set no timeout of its own on this request within the 900 s recorded: an unanswered one held the call and the
-  prompt open until the client cancelled, and the call never ran on silence. Recorded against agy 1.5.30 with no Google login in
-  `drivers/rpc/fixtures/antigravity-1.5.30-mcp-{allow,deny,unanswered}.json` (`drivers/rpc/agy_permission_recorder.py`),
+  prompt open until the client cancelled, and the call never ran on silence. Recorded against agy 1.5.30 with no Google
+  login (`drivers/rpc/agy_permission_recorder.py`) in `drivers/rpc/fixtures/antigravity-1.5.30-mcp-allow.json`,
+  `drivers/rpc/fixtures/antigravity-1.5.30-mcp-deny.json` and `drivers/rpc/fixtures/antigravity-1.5.30-mcp-unanswered.json`,
   replayed by `drivers/rpc/test_antigravity_mcp_permission.py`.
 
 How a call runs and where your arguments are checked. First the harness checks them against the schema the driver
