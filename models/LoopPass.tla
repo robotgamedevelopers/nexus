@@ -93,7 +93,9 @@ Numbers(n) == [i \in 1..n |-> i]
 NoPrompt == <<0, 0>>
 EntryP(p) == [k |-> "P", t |-> 0, p |-> p]
 EntryF(t) == [k |-> "F", t |-> t, p |-> NoPrompt]
-\* A stop writes no entry: the person stopped the AI and sees its cursor go idle; the server log says "turn stopped"
+\* Stop is the archive's single-session turn stop (sync::kArchiveClose). A person's plain stop clears every
+\* session of the AI (Hub::blankSlate, StopGrey.tla). This trace excludes crash prefixes of that multi-write operation.
+\* A turn stop writes no transcript entry; the server log says "turn stopped"
 \* (AGENTS.md "The server writes nothing of its own into a conversation"; src/server/supervisor.cpp shownInTranscript).
 \* EntryK names the kind the trace would carry if a stop were written again, so such a trace is refused.
 EntryK    == [k |-> "K", t |-> 0, p |-> NoPrompt]
