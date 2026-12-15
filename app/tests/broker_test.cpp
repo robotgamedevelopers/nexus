@@ -9,6 +9,7 @@
 #include "tests/check.h"
 
 #include <algorithm>
+#include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <functional>
@@ -189,8 +190,8 @@ void test_json_and_mcp_stringified_args_re_fc59146b() {
     caller.workspace_org = "mas-bandwidth";
     caller.session_id = "sess-1";
     caller.versions.schema_build = 12345;
-    caller.health.bus_status = "delivering";
-    caller.health.bus_waiting = 2;
+    caller.health.bus_kind = HealthSnapshot::BusKind::query;
+    caller.health.bus_text = "Waiting 2";
     caller.health.meter.context_used = 12000;
     caller.health.meter.context_window = 200000;
     caller.health.meter.has_tokens = true;
@@ -227,7 +228,7 @@ void test_json_and_mcp_stringified_args_re_fc59146b() {
     CHECK(health_txt.find("context 12k/200k (6%)") != std::string::npos);
 
     const std::string ver_txt = extract_text(call_tool_json(srv, caller, 5, "nexus_version", "{}"), is_err);
-    CHECK(!is_err && ver_txt.find("schema 12345") != std::string::npos);
+    CHECK(!is_err && ver_txt == "server: unknown (build none)\nclient: none connected\ncore: 1.0 (schema 12345)");
     CHECK(srv.default_audit().snapshot().size() == 5);
 }
 
@@ -2466,6 +2467,128 @@ void test_h9_no_tmp_defaults_for_github_and_ssh() {
 }
 
 
+// p-health: nexus_health and nexus_version answer in v1's words. The words are defined once, in
+// tests/driver/health_cases.json and tests/driver/slots_cases.json (every v1 driver answers them too); the version
+// cases are v1's tests/link/link_unit.cpp formatVersionReply checks.
+JsonValue load_driver_cases(const char* name) {
+    const std::filesystem::path p =
+        std::filesystem::path(__FILE__).parent_path().parent_path().parent_path() / "tests" / "driver" / name;
+    std::ifstream f(p, std::ios::binary);
+    const std::string text((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    JsonValue doc;
+    std::string why;
+    CHECK(!text.empty() && parse_json(text, doc, why));
+    return doc;
+}
+
+std::string str_of(const JsonValue* v) { return (v != nullptr && v->is_string()) ? v->string_val : std::string(); }
+double num_of(const JsonValue* v) {
+    if (v == nullptr) return 0.0;
+    return v->is_int() ? static_cast<double>(v->int_val) : v->double_val;
+}
+
+void test_p_health_v1_cases_and_version_reply() {
+    const JsonValue health = load_driver_cases("health_cases.json");
+    const JsonValue* cases = health.find("cases");
+    CHECK(cases != nullptr && cases->is_array() && cases->array_val.size() >= 15);
+    std::size_t answered = 0;
+    for (const JsonValue& c : cases ? cases->array_val : JsonValue::Array{}) {
+        HealthSnapshot snap;
+        for (const JsonValue& d : c.find("drops")->array_val) {
+            snap.drops.emplace_back(d.array_val.at(0).string_val, d.array_val.at(1).string_val);
+        }
+        const JsonValue* bus = c.find("bus");
+        const std::string kind = str_of(bus->find("kind"));
+        snap.bus_kind = kind == "query"    ? HealthSnapshot::BusKind::query
+                        : kind == "native" ? HealthSnapshot::BusKind::native
+                        : kind == "sender" ? HealthSnapshot::BusKind::sender
+                                           : HealthSnapshot::BusKind::none;
+        snap.bus_error = bus->find("error") != nullptr && bus->find("error")->bool_val;
+        snap.bus_text = str_of(bus->find("text"));
+        snap.capacity = str_of(c.find("capacity"));
+        if (const JsonValue* m = c.find("meter")) {
+            if (const JsonValue* v = m->find("context_used")) snap.meter.context_used = v->int_val;
+            if (const JsonValue* v = m->find("context_window")) snap.meter.context_window = v->int_val;
+            if (const JsonValue* t = m->find("tokens")) {
+                snap.meter.has_tokens = true;
+                snap.meter.tokens_in = static_cast<std::uint64_t>(t->find("input")->int_val);
+                snap.meter.tokens_out = static_cast<std::uint64_t>(t->find("output")->int_val);
+                if (const JsonValue* v = t->find("cached_read")) snap.meter.cached_read = static_cast<std::uint64_t>(v->int_val);
+                if (const JsonValue* v = t->find("cached_write")) snap.meter.cached_write = static_cast<std::uint64_t>(v->int_val);
+            }
+            if (const JsonValue* v = m->find("cost_usd")) snap.meter.cost_usd = num_of(v);
+            if (const JsonValue* q = m->find("quota")) {
+                for (const JsonValue& row : q->array_val) {
+                    snap.meter.quota.push_back({static_cast<int>(row.find("minutes")->int_val), str_of(row.find("model")),
+                                                num_of(row.find("used_percent"))});
+                }
+            }
+        }
+        const std::string want = str_of(c.find("answer"));
+        const std::string got = format_health_report(snap);
+        if (got != want) std::fprintf(stderr, "health case %s:\n got: %s\nwant: %s\n", str_of(c.find("name")).c_str(), got.c_str(), want.c_str());
+        CHECK(got == want);
+        ++answered;
+    }
+    CHECK(answered == (cases ? cases->array_val.size() : 0));
+
+    // The sub-agent readout of every harness but Muse (whose driver gives its own readout as capacity).
+    const JsonValue slots = load_driver_cases("slots_cases.json");
+    std::size_t readouts = 0;
+    for (const JsonValue& c : slots.find("cases")->array_val) {
+        const std::string harness = str_of(c.find("harness"));
+        if (harness == "muse") continue;
+        std::vector<std::string> labels;
+        for (const JsonValue& l : c.find("labels")->array_val) labels.push_back(l.string_val);
+        const JsonValue* lim = c.find("max_subagents");
+        const std::string got = running_readout(harness, labels, static_cast<std::size_t>(c.find("programs")->int_val),
+                                                lim != nullptr ? lim->int_val : -1);
+        if (got != str_of(c.find("readout"))) std::fprintf(stderr, "slots case %s:\n got: %s\n", str_of(c.find("name")).c_str(), got.c_str());
+        CHECK(got == str_of(c.find("readout")));
+        ++readouts;
+    }
+    CHECK(readouts >= 9);
+
+    // An empty capacity reads out the snapshot's own holders; a snapshot with nothing reported is v1's idle answer.
+    HealthSnapshot idle;
+    CHECK(format_health_report(idle) ==
+          "Tools: up (this call came over them).\nBus: none for this AI.\n"
+          "Sub-agents: none running; at most 1024 at once.\nMeter: no usage reported yet.");
+    HealthSnapshot held;
+    held.subagent_labels = {"Port the walk"};
+    held.subagent_limit = 5;
+    CHECK(format_health_report(held).find("\nSub-agents: 1 running; at most 5 at once.\nHeld by:\n- Port the walk\n") !=
+          std::string::npos);
+    CHECK(format_cost(0.002) == "$0.002" && format_cost(0.0099999) == "$0.01" && format_cost(0.00004) == "<$0.0001");
+
+    // nexus_version: v1's two lines, then v2's core.
+    VersionSnapshot v;
+    v.app_version = "1.0.27";
+    v.clients = {{"win-1", "1.0.27"}, {"legacy", ""}};
+    CHECK(format_version_report(v) ==
+          "server: 1.0.27 (build none)\nclient: 1.0.27 (win-1), unknown (before 1.0.27) (legacy)\ncore: 1.0 (schema 0)");
+    v.clients.clear();
+    v.build = "abc123";
+    v.commit = "deadbeef";
+    v.swapped_clients = {{"win-1", "1.0.26"}};
+    v.installed_client_version = "1.0.27";
+    v.schema_build = 73;
+    CHECK(format_version_report(v) ==
+          "server: 1.0.27 (build abc123, commit deadbeef)\n"
+          "client: none connected (last before swap: 1.0.26 (win-1)); installed Nexus.app 1.0.27\ncore: 1.0 (schema 73)");
+    VersionSnapshot bare;
+    bare.app_version = "1.0.27";
+    CHECK(format_version_report(bare) == "server: 1.0.27 (build none)\nclient: none connected\ncore: 1.0 (schema 0)");
+
+    // The tool's description is v1's.
+    bool described = false;
+    for (const auto& t : build_broker_tool_registry(false)) {
+        if (t.name == "nexus_version") described = t.description == "Show the running nexus server and connected client build versions.";
+    }
+    CHECK(described);
+    std::printf("  PASS test_p_health_v1_cases_and_version_reply\n");
+}
+
 }  // namespace
 
 int main() {
@@ -2489,5 +2612,6 @@ int main() {
     test_github_floor_h10_all_six_bypasses();
     test_h8_openssh_accepts_argv_and_blocks_server_user_keys();
     test_h9_no_tmp_defaults_for_github_and_ssh();
+    test_p_health_v1_cases_and_version_reply();
     return check::finish("app_broker_test");
 }

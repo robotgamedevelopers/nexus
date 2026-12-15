@@ -7,6 +7,7 @@
 #include <mutex>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "app/broker/json.h"
@@ -31,17 +32,39 @@ struct SessionMeterSnapshot {
     std::vector<QuotaRow> quota;
 };
 
+// What nexus_health reads (v1: drivers/claude/src/health.ts healthText; words in tests/driver/health_cases.json).
 struct HealthSnapshot {
-    std::vector<std::string> drop_causes;
-    std::string bus_status = "none", bus_detail;
-    std::size_t bus_waiting = 0, subagents_active = 0, subagents_limit = 3;
+    // Each time the AI's tools dropped and came back on this host: (cause, outcome), oldest first.
+    std::vector<std::pair<std::string, std::string>> drops;
+    // The bus: query = the server's answer to a pending query (bus_text, bus_error); native, sender or none when there
+    // is no query to ask (v1 HealthBus).
+    enum class BusKind { query, native, sender, none };
+    BusKind bus_kind = BusKind::none;
+    bool bus_error = false;
+    std::string bus_text;
+    // The sub-agent readout as the harness's driver gave it (tests/driver/slots_cases.json). Empty: running_readout
+    // over the fields below (every harness but Muse).
+    std::string capacity;
+    std::string harness = "claude";
+    std::vector<std::string> subagent_labels;
+    std::size_t background_programs = 0;
+    std::int64_t subagent_limit = 1024;  // max_subagents; < 0 for a harness with no setting for it (Antigravity)
     SessionMeterSnapshot meter;
 };
 
+// A window client as nexus_version names it: its link id and the version its Hello reported (empty: before 1.0.27).
+struct VersionClient {
+    std::string id, version;
+};
+
+// What nexus_version reads (v1: src/server/server.cpp formatVersionReply), plus v2's core and schema.
 struct VersionSnapshot {
     std::uint32_t core_major = 1, core_minor = 0;
     std::uint64_t schema_build = 0;
-    std::string app_version = "1.0.17", client_version = "nexus-app-2";
+    std::string app_version;       // the server's version; empty reads as unknown
+    std::string build, commit;     // the placed build's hash and its source commit; either may be empty
+    std::vector<VersionClient> clients, swapped_clients;
+    std::string installed_client_version;  // the installed Nexus.app's CFBundleShortVersionString, if any
 };
 
 // Server-minted connection endpoint identity. Never constructed or mutable from JSON tool arguments.
