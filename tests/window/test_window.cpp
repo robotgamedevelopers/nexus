@@ -58,6 +58,8 @@ void novaConfigIsTheLoginShellOrTheOverride() {
     CHECK(shell.shown == kShown);
     CHECK(novaConfigCommand(nullptr, nullptr, kArguments).program == "/bin/sh");
     CHECK(novaConfigCommand("", "", kArguments).program == "/bin/sh");
+    Command injected = novaConfigCommand(nullptr, "/bin/sh", {"service", "show", "a; $(id)", "--json"});
+    CHECK((injected.arguments == std::vector<std::string>{"-l", "-c", "exec nova-config service show 'a; $(id)' --json"}));
 #endif
     Command direct = novaConfigCommand("/opt/nova/nova-config", "/bin/zsh", kArguments);
     CHECK(direct.program == "/opt/nova/nova-config" && direct.arguments == kArguments);

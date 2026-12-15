@@ -313,6 +313,25 @@ int main() {
         const auto gh_vars = std::count_if(out.env.begin(), out.env.end(),
             [](const std::string& e) { return e.rfind("GH_", 0) == 0; });
         check(gh_vars == 2, "GH_CONFIG_DIR and GH_PROMPT_DISABLED only", std::to_string(gh_vars));
+        // Loader / shell-hook / askpass vars must be stripped from inherited env before GH_TOKEN runs.
+        {
+            std::vector<std::string> hostile = login;
+            hostile.push_back("LD_PRELOAD=/tmp/evil.so");
+            hostile.push_back("DYLD_INSERT_LIBRARIES=/tmp/evil.dylib");
+            hostile.push_back("BASH_FUNC_evil%%=() { echo pwned; }");
+            hostile.push_back("SSH_ASKPASS=/tmp/evil-askpass");
+            hostile.push_back("SSH_ASKPASS_REQUIRE=force");
+            hostile.push_back("ENV=/tmp/evil.sh");
+            hostile.push_back("BASH_ENV=/tmp/evil.sh");
+            nexus::server::GithubCommand hout;
+            check(nexus::server::ghCommand(source, "/var/call/7/gh", "/opt/homebrew/bin/gh", d, hostile, hout, why),
+                "hostile env command builds", why);
+            check(!anyStarts(hout.env, "LD_"), "no LD_* in tokenCommand env");
+            check(!anyStarts(hout.env, "DYLD_"), "no DYLD_* in tokenCommand env");
+            check(!anyStarts(hout.env, "BASH_FUNC_"), "no BASH_FUNC_* in tokenCommand env");
+            check(!anyStarts(hout.env, "SSH_ASKPASS"), "no SSH_ASKPASS* in tokenCommand env");
+            check(!anyStarts(hout.env, "ENV=") && !anyStarts(hout.env, "BASH_ENV="), "no ENV/BASH_ENV in tokenCommand env");
+        }
 
         // Named GH_TOKEN in the store: no bridge.
         source.key = "GH_TOKEN";

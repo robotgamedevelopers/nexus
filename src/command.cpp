@@ -55,9 +55,27 @@ void drain(PrProcess* process, PrProcessStream stream, std::string& into) {
 
 } // namespace
 Command novaConfigCommand(const char* override, const char* shell, const std::vector<std::string>& arguments) {
+    auto shell_safe_word = [](const std::string& a) -> std::string {
+        bool plain = !a.empty();
+        for (unsigned char c : a) {
+            if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+                  c == '.' || c == '_' || c == '-' || c == '/' || c == ':' || c == '@')) {
+                plain = false;
+                break;
+            }
+        }
+        if (plain) return a;
+        std::string q = "'";
+        for (char c : a) {
+            if (c == '\'') q += "'\\''";
+            else q.push_back(c);
+        }
+        q.push_back('\'');
+        return q;
+    };
     std::string joined;
     for (const std::string& a : arguments)
-        joined += (joined.empty() ? "" : " ") + a;
+        joined += (joined.empty() ? "" : " ") + shell_safe_word(a);
     if (override != nullptr && *override != 0)
         return Command{override, arguments, std::string(override) + " " + joined};
 #if defined(_WIN32)

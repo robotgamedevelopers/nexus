@@ -1,6 +1,7 @@
 #include "server/github_call.h"
 
 #include <algorithm>
+#include <cstring>
 #include <cctype>
 #include <memory>
 #include <string_view>
@@ -262,11 +263,34 @@ bool tokenCommand(const TokenSource& source, const std::string& configDir, const
         out.argv.insert(out.argv.end(), {"/bin/sh", "-c",
             "GH_TOKEN=\"$" + source.key + "\"; export GH_TOKEN; unset " + source.key + "; exec \"$@\"", "sh"});
     out.argv.insert(out.argv.end(), command.begin(), command.end());
+    auto ci_eq = [](const std::string& a, const char* b) -> bool {
+        const std::size_t blen = std::strlen(b);
+        if (a.size() != blen) return false;
+        for (std::size_t i = 0; i < blen; ++i) {
+            const char ca = (a[i] >= 'A' && a[i] <= 'Z') ? static_cast<char>(a[i] - 'A' + 'a') : a[i];
+            const char cb = (b[i] >= 'A' && b[i] <= 'Z') ? static_cast<char>(b[i] - 'A' + 'a') : b[i];
+            if (ca != cb) return false;
+        }
+        return true;
+    };
+    auto ci_pfx = [&](const std::string& a, const char* pfx) -> bool {
+        const std::size_t plen = std::strlen(pfx);
+        if (a.size() < plen) return false;
+        for (std::size_t i = 0; i < plen; ++i) {
+            const char ca = (a[i] >= 'A' && a[i] <= 'Z') ? static_cast<char>(a[i] - 'A' + 'a') : a[i];
+            const char cb = (pfx[i] >= 'A' && pfx[i] <= 'Z') ? static_cast<char>(pfx[i] - 'A' + 'a') : pfx[i];
+            if (ca != cb) return false;
+        }
+        return true;
+    };
     for (const auto& entry : inherited) {
         const std::string name = variableName(entry);
         if (entry.find('=') == std::string::npos || startsWith(name, "GH_") || startsWith(name, "GITHUB_") ||
             name == source.key || name == "GH_TOKEN" || name == "XDG_DATA_HOME" ||
-            name == "XDG_STATE_HOME" || name == "NO_COLOR")
+            name == "XDG_STATE_HOME" || name == "NO_COLOR" ||
+            ci_pfx(name, "LD_") || ci_pfx(name, "DYLD_") || ci_pfx(name, "BASH_FUNC_") ||
+            ci_eq(name, "SSH_ASKPASS") || ci_eq(name, "SSH_ASKPASS_REQUIRE") ||
+            ci_eq(name, "ENV") || ci_eq(name, "BASH_ENV"))
             continue;
         out.env.push_back(entry);
     }
