@@ -75,6 +75,13 @@ if(NOT NEXUS_V1_LEGACY)
         add_subdirectory(app)
         add_subdirectory(game)
 
+        # v1-parity behaviour tests (tests/behaviour/v1-parity/): red until each v1 feature is ported, so off by
+        # default and out of per-commit CI. ctest -L v1-parity runs them.
+        option(NEXUS_V1_PARITY_TESTS "Build the v1-parity behaviour tests (label v1-parity)" OFF)
+        if(NEXUS_V1_PARITY_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/behaviour/v1-parity/CMakeLists.txt")
+            add_subdirectory(tests/behaviour/v1-parity)
+        endif()
+
         if(MSVC)
             set(v2_e2e_warnings /W4 /WX /permissive- /utf-8)
         else()
