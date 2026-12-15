@@ -126,6 +126,10 @@ void the_servers_reports_are_mapped() {
     const std::vector<std::pair<std::string, std::string>> reports = {
         {"server", "ada's driver did not say hello within 10 s, so it was ended. Check that \"x\" is a nexus driver "
                    "(docs/driver-protocol.md)."},
+        {"slow", "ada's driver did not say hello within 60 s, so it was ended and another is started; nothing failed "
+                 "that nexus saw (a loaded machine is slow)."},
+        {"slow", "ada's driver did not end the stopped turn within 60 s, so it was ended; nothing failed that nexus "
+                 "saw."},
         {"server", "ada's driver speaks driver protocol version 2, and this nexus-server speaks 1, so it was ended."},
         {"server", "ada's driver names \"steer\" in its hello without \"settled\", which a driver that takes steers or "
                    "follow-ups must also name, so it was ended."},

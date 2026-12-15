@@ -6,7 +6,7 @@
 import { accessSync, constants, existsSync, fstatSync, openSync, closeSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
 
 import { isAccount, readAccount, type Account, type AccountRefusal } from './account.js';
-import { claudeArgumentRefusal, claudeToRun, claudeVersionRefusal, findClaudeHere, kClaudeDeadlineMs, runForCheck, runVersion, type VersionRun } from './claude.js';
+import { claudeArgumentRefusal, claudeToRun, claudeVersionRefusal, findClaudeHere, runForCheck, runVersion, type VersionRun } from './claude.js';
 import { kFeatures, parseArguments, type Arguments } from './driver.js';
 import { openMemoryDir, type MemoryFs } from './memory.js';
 import { encode, kProtocolVersion, type CheckFields, type CheckStep, type DriverMessage } from './protocol.js';
@@ -15,8 +15,11 @@ import { listedTools, toolProblems, type Listed } from './tool-check.js';
 
 export type { VersionRun } from './claude.js';
 
-/** How long the Claude --claude names may take to answer --version before it counts as hung. */
-export const kCheckDeadlineMs = kClaudeDeadlineMs;
+/** How long each step of the check that runs a program (the Claude's --version, the credential broker's read of its
+ * OAuth settings) may take. 60 s (Glenn, 2026-12-12: "Run out of time should be longer, like 30s or 60s"; it was 10 s,
+ * and the broker took 26 s on the Studio at a load average over 100). Past it the step says ETIMEDOUT, which the
+ * server reads as unknown, never not ready (src/server/ai_health.cpp judge). */
+export const kCheckDeadlineMs = 60_000;
 
 /** The file of a verified account's grant, in its directory (src/server/nexus-claude-auth STORE). */
 export const kVerifiedGrantFile = 'verified-claude.json';

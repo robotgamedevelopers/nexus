@@ -20,6 +20,9 @@ struct Rule {
 const std::vector<Rule>& rules() {
     static const std::vector<Rule> kRules = {
     {"session_fresh", {"session-fresh"}, {}},
+    // Slower than a deadline, no failure seen (ErrorCode::Slow; Glenn, 2026-12-12: "We should just be slower."): what
+    // a harness that does not answer in time is, never red; the server tries it again.
+    {"harness_unresponsive", {"slow"}, {}},
     // A toolbox refusal leaves the AI unable to start. Show the cause even if it quotes
     // a more general error such as an RPC failure or a permission problem.
     {"toolbox_failed", {"harness"}, {"could not load the nexus toolbox", "refused the nexus tool ",

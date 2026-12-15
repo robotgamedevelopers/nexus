@@ -22,8 +22,10 @@ import type { CheckFields } from './protocol.js';
 /** The Claude Code version the driver's walls and stream were measured on: the pinned SDK's claudeCodeVersion. */
 export const kMeasuredClaude = '2.1.322';
 
-/** How long `<claude> --version` may take before the Claude counts as hung. */
-export const kClaudeDeadlineMs = 10_000;
+/** How long `<claude> --version` may take at a start. Past it the version is unknown, never a refusal: a loaded machine
+ * is slower, not broken (Glenn, 2026-12-12: "We shouldn't be red because we are overloaded. We should just be slower."),
+ * so the start goes on (run.ts prepare). 60 s, the outer limit he set; it was 10 s. */
+export const kClaudeDeadlineMs = 60_000;
 
 /** How `<claude> --version` ended: it could not start (the errno's name), a signal, an exit status and what it printed, or the deadline. */
 export type VersionRun = { error: string } | { signal: number } | { status: number; out: string } | 'timeout';

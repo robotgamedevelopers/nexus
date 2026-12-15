@@ -253,8 +253,11 @@ struct Done {
 // kept; a transient failure, never a missing credential), an account its provider wants verified in a browser before
 // it serves it (AccountVerification: the account's state, like a sign-in, never retried by the server), or anything
 // else (also what a code this version does not know reads as).
+// Slow: the harness, or a step of the driver's, was slower than its deadline, and no failure was seen (Glenn,
+// 2026-12-12: "We shouldn't be red because we are overloaded. We should just be slower."): never red; the server owes
+// the turn a recovery, so the AI is shown at work and tried again (Supervisor::message, turnSlow_).
 enum class ErrorCode { Protocol, NoCredential, SessionNotFound, Harness, UsageLimit, ModelLimit, RateLimit, Unreachable,
-                       AccountVerification, Other };
+                       AccountVerification, Slow, Other };
 
 // Something went wrong: what, and what a person does about it. `turn` when it belongs to one. A driver started with
 // `--check` (docs/driver-protocol.md, "Checking that a driver can start") also says what failed: `check` (arguments,

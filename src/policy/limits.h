@@ -21,7 +21,10 @@ struct ServerLimits {
     // `nexus-server new`'s whole wait for a server to start and answer (server.cpp kNewLimitMs).
     std::uint64_t newLimitMs = 30000;
     // The longest an AI's check (a driver started with --check) may take, and how many run at once (ai_health.h).
-    std::uint64_t probeMs = 20000;
+    // 150 s: a check's steps each have 60 s (the drivers' check deadlines), and the probe outlasts them, so a slow step
+    // is said by name; a probe that runs out is unknown, never not ready (Glenn, 2026-12-12: "Run out of time should be
+    // longer, like 30s or 60s"; "We shouldn't be red because we are overloaded. We should just be slower.").
+    std::uint64_t probeMs = 150000;
     std::uint64_t probesAtOnce = 3;
     // How often an AI not ready, and one ready, is checked again (ai_readiness.h).
     std::uint64_t notReadyRecheckMs = 30000;
@@ -49,8 +52,10 @@ struct ServerLimits {
     std::uint64_t maxFailedStarts = 3;
     // A driver's steps (supervisor.h Timing): from its start to its hello, from a stop to its turn's done, from closing
     // its input to SIGTERM, and from SIGTERM to SIGKILL; and the wait for the line after a hello that lacks "limit".
-    std::uint64_t helloMs = 10000;
-    std::uint64_t stopMs = 10000;
+    // 60 s each, the outer limit for a slow step (Glenn, 2026-12-12); either passing is slowness, never a failure
+    // (Supervisor::endSlow).
+    std::uint64_t helloMs = 60000;
+    std::uint64_t stopMs = 60000;
     std::uint64_t endGraceMs = 2000;
     std::uint64_t termGraceMs = 2000;
     std::uint64_t limitRefusalGraceMs = 1000;

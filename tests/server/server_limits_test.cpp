@@ -52,7 +52,8 @@ int main() {
     CHECK(shipped.readyRecheckMs == nexus::server::kReadyRecheckMs);
     CHECK(shipped.notReadyRecheckMs == nexus::server::kNotReadyRecheckMs);
     CHECK(shipped.signInDeadlineMs == nexus::sync::kSignInDeadlineMs);
-    CHECK(shipped.maxRecoveries == 3 && shipped.recoveryWindowMs == 10 * 60'000 && shipped.probeMs == 20'000);
+    CHECK(shipped.maxRecoveries == 3 && shipped.recoveryWindowMs == 10 * 60'000 && shipped.probeMs == 150'000 &&
+          shipped.helloMs == 60'000 && shipped.stopMs == 60'000);
 
     // Refusals, each naming its key; nothing clamped.
     CHECK(refused("{\"probe_ms\": 999}", "probe_ms"));

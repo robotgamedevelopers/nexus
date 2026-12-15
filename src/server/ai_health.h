@@ -47,10 +47,11 @@ struct pollfd;
 
 namespace nexus::server::health {
 
-// The longest a driver started with --check may take to say ready or why not before it is ended and the AI shown not
-// ready. A judgement, not measured: a driver and the AI launcher start in a second or two, and the harness's own
-// no-model start (`--version`) has ten seconds inside the driver; past twenty, a person would be waiting on it.
-constexpr Millis kProbeMs = 20 * 1000;
+// The longest a driver started with --check may take to say ready or why not before it is ended and the AI shown
+// unknown (a timeout is no verdict: judge). Each step inside the driver has 60 s (the drivers' check deadlines, Glenn,
+// 2026-12-12: "Run out of time should be longer, like 30s or 60s"), so the probe outlasts its longest steps and a slow
+// one is said by name; on a loaded machine the check is slower, never red.
+constexpr Millis kProbeMs = 150 * 1000;
 // The most checks that run at once: each is one short process.
 constexpr std::size_t kProbesAtOnce = 3;
 // The most of a probe's output kept (its hello and one error are far smaller); the rest is read and dropped.

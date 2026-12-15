@@ -91,7 +91,8 @@ void test('a good start is ready, and the Claude --claude names is run with --ve
     assert.deepEqual(hello, { kind: 'hello', protocol: 1, harness: 'claude', features: ['limit', 'native-bus', 'steer', 'settled', 'check'] });
     assert.deepEqual(last, { kind: 'ready' });
     assert.deepEqual(sys.runs, [[kClaude, kCheckDeadlineMs]]);
-    assert.equal(kCheckDeadlineMs, 10_000);
+    // 60 s a step (Glenn, 2026-12-12: "like 30s or 60s"): slower under load, never failed for it.
+    assert.equal(kCheckDeadlineMs, 60_000);
 });
 
 void test('with no --claude the check fails the harness and runs nothing: there is no Claude of the driver\'s own', async () => {
