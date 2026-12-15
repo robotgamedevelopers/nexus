@@ -16,6 +16,10 @@
 // A normal start leaves other destinations alone (a terminal or a pipe a test reads).
 // An image swapped to inherits the relay as its standard error. It gathers its own stdio fragments before
 // writing to the shared pipe. Only the relay stamps those lines.
+// This protects the server's own short lines. Drivers still write independently. In particular,
+// driver/scripted.cpp sends diagnostics, input echoes and the stderr step through unbuffered
+// stderr. Those messages can be arbitrarily long, and neither stdio nor the shared pipe promises
+// one atomic write for them. The relay cannot separate fragments that already interleaved.
 
 #pragma once
 
@@ -61,6 +65,7 @@ public:
     static constexpr std::size_t kMaxHeld = 64 * 1024;
     std::string take(std::string_view bytes);
     std::string rest();
+    bool hasPartial() const { return !held_.empty(); }
 
 private:
     std::string held_;
@@ -82,7 +87,7 @@ bool appendLines(std::string_view ready, Append append) {
 // Called only after a swap. Keep ordinary terminal output and already installed file streams as they are.
 void useInheritedRelay();
 
-// A successful exec skips atexit. Drain partial lines from both installed streams before replacing this image.
+// A successful exec skips atexit. End each installed stream's partial line with a newline first.
 void flushBeforeExec();
 
 // What stampThisProcess did, for the process to log (a line, never a failed start).

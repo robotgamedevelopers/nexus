@@ -598,14 +598,14 @@ if(NEXUS_SERVER_PARTS)
     # Handover (src/server/handover.h, src/server/drain.h, docs/builds.md): durable, resumable handover state machine
     # under an OS lock, draining the old server and rolling back to previous when a target build fails to serve.
     add_library(nexus_handover STATIC src/server/drain.cpp src/server/supervise_state.cpp src/server/handover.cpp
-                src/server/launch_agent.cpp src/server/swap.cpp)
+                src/server/launch_agent.cpp src/server/swap.cpp src/server/log_stamp.cpp)
     target_include_directories(nexus_handover PUBLIC src)
     target_compile_options(nexus_handover PRIVATE ${NEXUS_WARNINGS})
     target_link_libraries(nexus_handover PUBLIC nexus_builds nexus_store nexus_supervisor PRIVATE prax::json nexus_launch_mode)
 
     # Supervision (src/server/supervision.h, docs/builds.md): keeps the current placed build serving across boots,
     # drain handovers (exit 75), intentional stops (exit 0), and post-start crashes, and generates OS unit files.
-    add_library(nexus_supervision STATIC src/server/supervision.cpp src/server/log_stamp.cpp)
+    add_library(nexus_supervision STATIC src/server/supervision.cpp)
     target_include_directories(nexus_supervision PUBLIC src)
     target_compile_options(nexus_supervision PRIVATE ${NEXUS_WARNINGS})
     target_link_libraries(nexus_supervision PUBLIC nexus_handover nexus_builds nexus_store)
