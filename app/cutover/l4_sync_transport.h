@@ -32,6 +32,12 @@ public:
     }
 
     nexus::app::sync::Status send(const std::string& channel, const void* data, std::size_t size) override {
+        if (channel.empty()) {
+            return nexus::app::sync::Status::make(nexus::app::sync::Code::Failed, "empty channel name");
+        }
+        if (data == nullptr && size > 0) {
+            return nexus::app::sync::Status::make(nexus::app::sync::Code::Failed, "null data with non-zero size");
+        }
         std::lock_guard<std::mutex> lock(mu_);
         core::link::ChannelId id = 0;
         core::link::Status os = ensure_channel_locked(channel, id);
@@ -42,15 +48,27 @@ public:
         if (!ws.ok()) {
             return nexus::app::sync::Status::make(nexus::app::sync::Code::Failed, ws.what);
         }
-        (void)session_.tick();
+        core::link::Status ts = session_.tick();
+        if (!ts.ok()) {
+            return nexus::app::sync::Status::make(nexus::app::sync::Code::Failed, ts.what);
+        }
         return nexus::app::sync::Status::ok();
     }
 
     nexus::app::sync::Status receive(const std::string& channel, void* data, std::size_t capacity,
                                      std::size_t& out_got) override {
-        std::lock_guard<std::mutex> lock(mu_);
         out_got = 0;
-        (void)session_.tick();
+        if (channel.empty()) {
+            return nexus::app::sync::Status::make(nexus::app::sync::Code::Failed, "empty channel name");
+        }
+        if (data == nullptr && capacity > 0) {
+            return nexus::app::sync::Status::make(nexus::app::sync::Code::Failed, "null buffer with non-zero capacity");
+        }
+        std::lock_guard<std::mutex> lock(mu_);
+        core::link::Status ts = session_.tick();
+        if (!ts.ok()) {
+            return nexus::app::sync::Status::make(nexus::app::sync::Code::Failed, ts.what);
+        }
         discover_channels_locked();
         auto it = by_name_.find(channel);
         if (it == by_name_.end()) {
@@ -65,15 +83,20 @@ public:
 
 private:
     void discover_channels_locked() {
+        std::map<std::string, core::link::ChannelId> fresh;
         for (core::link::ChannelId id : session_.channels()) {
             core::link::ChannelStatus st{};
             if (session_.channel_status(id, st) && !st.name.empty()) {
-                by_name_[st.name] = id;
+                fresh[st.name] = id;
             }
         }
+        by_name_.swap(fresh);
     }
 
     core::link::Status ensure_channel_locked(const std::string& name, core::link::ChannelId& out_id) {
+        if (name.empty()) {
+            return core::link::Status{core::link::Code::invalid, 0, "empty channel name"};
+        }
         discover_channels_locked();
         auto it = by_name_.find(name);
         if (it != by_name_.end()) {
