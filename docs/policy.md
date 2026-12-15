@@ -57,7 +57,10 @@ starts with the applied bundle.
 ### After deploying a build
 
 After placing and handing over a new server build, or installing a new client, apply each side again from the same
-commit's `policy/rules`, but only on a host that already has a `policy.bundle.json`:
+commit's `policy/rules`, but only on a host that already has a `policy.bundle.json`. The client side is applied on the
+server's machine: the server sends that bundle to every window linked to it, on any machine, which takes it live
+([ui-configuration.md](ui-configuration.md#the-ui-comes-from-the-server)), so a window elsewhere needs no apply of its
+own:
 
 ```sh
 test -f ~/.nexus/server/policy.bundle.json && build/nexus-policy apply server policy/rules
@@ -91,8 +94,10 @@ profile: the shipped `client/window.star` returns it as a number from 0 (clear) 
 ## Tab and account navigation
 
 The client window event supplies `active_tab` (zero-based) and `tab_count` in current strip order. Stock
-`client/window.star` binds Command-Left and Command-Right to the previous and next positions, stopping at each
-end by default. Set `tab_navigation_wrap` to `true` in client `config.json` to wrap around. Numbered shortcuts still select positions directly. In client `config.json`, `tab_navigation` maps chords
+`client/window.star` binds Command-Left and Command-Right to the previous and next positions, wrapping around the
+ends by default (Command-Left on the first tab selects the last, Command-Right on the last the first), with the session
+menu open too, and plain Left and Right on a focused tab step the same way. Set `tab_navigation_wrap` to `false` in
+client `config.json` to stop at each end. Numbered shortcuts still select positions directly. In client `config.json`, `tab_navigation` maps chords
 to signed offsets.
 
 On an AI tab, Command-Option-Up and Command-Option-Down scroll to the transcript edges; Command-Up and Command-Down open the session menu (AGENTS.md "Sessions"). Plain Up and Down are the prompt's and switch no account (Glenn, 2026-12-02: "I want to remove the fast up/down switching. It's too easy for a casual user to accidentally do it, unintended."): the shipped `account_switch_keys` map is empty. A person's own map (chord to -1 or 1) binds keys that cycle through signed-in accounts in roster order for the current session, on an empty prompt only: with any text in the draft they are not bound, whatever has the focus. Use `/login` to enroll a configured slot and `/logout` to log out of the active account.
@@ -148,7 +153,8 @@ style, never bigger; a long email is cut with "…", never wrapped.
 | `join_radius` | 10 | points: the concave fillet where the tab's edge meets the menu's edge; it shrinks, with the corner beside it, when the step between the edges is narrower than both |
 | `max_width_em` | 22 | the widest the menu grows, in the tab label's em |
 | `dialog_text_em` | 16 | the widest a row's text is in the signed-in accounts dialog and the `/account` card, in their text's em; longer is cut with "…" |
-| `tab_move_threshold` | 12 | points sideways from the press past which the press becomes the tab's move |
+| `tab_move_threshold` | 12 | distance in points on either axis before choosing between menu selection and tab movement (4–128) |
+| `tab_move_bias` | 1 | multiplier on vertical distance when deciding whether horizontal movement wins (0.25–4) |
 | `fill`, `ink` | `#2a2a2a`, `#ffffff` | the menu and its text |
 | `hover_fill`, `hover_opacity` | `#86c5ff`, 0.5 | the row under the finger |
 | `mark`, `mark_ink` | `✓`, `#86c5ff` | the current account's mark |
@@ -262,6 +268,13 @@ starts or stops being one, so typing plain text runs no Starlark and never waits
 about on every keystroke. The stock rules return it unless a `prompt_commands` entry does not start with `/`; a fork
 that reads more of the draft leaves it out, and every keystroke is asked about as before (`keystroke_rules_unit`).
 Enter, Command-Enter and Command-Shift-Enter are decided on the press by `app.prompt_key`, as ever.
+A slash command runs the same on all three (Glenn, 2026-12-08: "please make sure any slash command can do enter,
+cmd-enter, cmd-shift-enter"): a command is local, with no queue to send nor AI to interrupt for it, so the stock
+`prompt_key` treats Command-Enter and Command-Shift-Enter on one as Enter, once at its top (`_slash_command`: a Nexus
+command, a window command or a removed one), and a command added later gets all three with nothing more. The bindings a
+typed command makes (`/account`, `/model` and `/effort` alone) take the three chords (`ui_keys` `submit`, `queue` and
+`force_send`), and the window's own ops that needed Enter itself (`sign_out`, `close_session`) take any of the three
+(`policy_unit_slash_send_keys`). A `/` line that is no command is a prompt and keeps every row of the LOCKED table.
 The prompt handler receives `signed_out` and can return `clear_local` to clear the active
 AI's visible history and draft. The window can bind a key to `["replace_draft", text]`.
 The stock Tab binding derives its completions from `ui.catalog.models` and `ui.model`.
@@ -313,8 +326,8 @@ voice, `ui.voice` (`listening` and `speaking`, booleans). On a phone the stock `
   - not a list, or more than 8 rows;
   - a row that is not an object with exactly the two string fields `title` and `command`;
   - a `title` that is empty, longer than 128 bytes, or holds a control character (one line only);
-  - a `command` that is not a window command taking no argument: `open_terminal`, `close_terminal`, `close_tab`,
-    `invoke_service`, `clear_composer`, `stop`, `copy_message`, `hide_mode`, `reload_dashboard` or `help`.
+  - a `command` that is not a window command taking no argument: `open_terminal`, `reopen_terminal`, `close_terminal`,
+    `close_tab`, `invoke_service`, `clear_composer`, `stop`, `copy_message`, `hide_mode`, `reload_dashboard` or `help`.
 
   `open_terminal` is Command-T's command: on iOS it opens a terminal on the server (docs/terminals.md).
 
@@ -506,6 +519,25 @@ slot in the host's one ledger, counted with every other build on the machine, an
   only for the other AIs, whose own directories in it stay writable as their own entries; the temporary directories
   stay writable. A launcher reads an AI's standing instructions from the commit it checked, never the working tree.
 
+- An AI's configured directories (`ais.json` `writable_dirs` and `readable_dirs`, the driver's `--write-dir` and
+  `--read-dir`) are named by the server and opened by every layer under it as the file system resolves them, so a
+  link put in one's place would make the wall grant the link's target (`~/.ssh`, `~/Documents`, another AI's
+  directory). Each is granted only as an existing directory that is its own real path (no link in any component),
+  never the home directory or above it, never `~/.ssh`, `~/.nexus`, `~/.config/nova-bus` or a credential store (nor
+  one holding them), and never strictly inside a directory an AI writes, whose writer could rename it. The floor is
+  one list, `policy/wall_floor.txt`, which `policy/wall_floor_gen.py` writes into every layer (a test fails while a
+  copy differs). Who writes what is one list too, `NEXUS_AI_WRITERS`: the server names each AI's `ais.json` directory,
+  its instances' and the temporary directories, and the launcher adds the registry's homes and `writable_dirs` and
+  hands the whole on to the driver. `policy/ai_identity.py` refuses the driver's start on a bad registry directory;
+  the server starts a driver without a refused `ais.json` read directory (`policy::withoutRefusedDirs`) and says so in
+  the session; the Claude and RPC drivers check each one again before they grant it. On macOS a real path is taken in
+  its case on disk and the floor and the writers are compared in one case, so `~/.SSH` is `~/.ssh`. nexus-nova and
+  nova-sandbox hold a wall root that is a link, or has one in its path, to nothing, judge each grant as it resolves,
+  and never grant the floor; on Linux nova-sandbox opens a granted directory with `openat2(RESOLVE_NO_SYMLINKS)` where
+  the kernel has it. `models/ConfiguredDirs.tla` holds that a granted path is its own name, off the floor and inside
+  the wall's roots; its reversed witnesses (the name alone checked, the real path alone, which a swap between the
+  check and the open defeats, or the registry's writers alone) are caught.
+
 To widen it for your machine, add a directory to `process_wall.work_roots` (read and write) or `process_wall.reads`
 (read only) in your fork's `config.json` and apply the server side again. The floor above still holds.
 
@@ -556,7 +588,7 @@ the same keys once and, on a refusal, says so and uses the built-in values. Time
 | Key | Default | Range | What it is |
 |---|---|---|---|
 | `new_limit_ms` | 30000 | 1000 to 3600000 | `nexus-server new`'s last-resort wait for a server to start and answer |
-| `probe_ms` | 20000 | 1000 to 600000 | the longest an AI's health check (a driver started with `--check`) may take before the AI shows not ready |
+| `probe_ms` | 20000 | 1000 to 600000 | the longest an AI's health check (a driver started with `--check`) may take before it is stopped and the AI shows unknown (a timeout is no verdict) |
 | `probes_at_once` | 3 | 1 to 32 | how many health checks run at once |
 | `not_ready_recheck_ms` | 30000 | 1000 to 86400000 | how often an AI shown not ready is checked again |
 | `ready_recheck_ms` | 900000 | 1000 to 86400000 | how often an AI shown ready is checked again |
@@ -582,9 +614,10 @@ the same keys once and, on a refusal, says so and uses the built-in values. Time
 | `tool_head_bytes` | 8192 | 512 to 98304, at most `tool_answer_bytes` | the head of a larger answer shown in the turn |
 | `tool_spill_file_bytes` | 67108864 | 65536 to 1073741824 | the most of one answer a spill file holds (its start; the answer says when it was cut) |
 | `tool_spill_keep` | 32 | 1 to 1000 | spill files a driver keeps; it removes its oldest past this |
+| `child_stall_ms` | 900000 | 60000 to 86400000 | a sub-agent that shows no step for this long is shown stalled: left out of the child-agents count (no pip) and named stalled in `nexus_health`, never ended; a step brings it back (Antigravity's driver, the one whose harness reports a sub-agent running while it does nothing) |
 
-The four `tool_*` keys reach each driver as `NEXUS_TOOL_ANSWER` when it starts, so a change applies to drivers started
-after it.
+The four `tool_*` keys reach each driver as `NEXUS_TOOL_ANSWER`, and `child_stall_ms` as `NEXUS_CHILD_STALL_MS`, when it
+starts, so a change applies to drivers started after it.
 
 ### A tool answer too large for one turn
 
@@ -608,8 +641,8 @@ unit-test seams.
 Glenn, 2026-11-30: one central configuration chooses every key and login an AI's work runs on, a default for all
 AIs and an optional entry per AI; no driver or harness chooses one, and nothing falls back to the person's own gh
 login or ssh keys. The file is `nexus-config/credentials.json` in the server directory, read at every call of
-`nexus_github`, `nexus_ssh`, `git-connect`, `nexus_bsky`, `nexus_mail` and `nexus_discord`; an entry names a
-`nova-secrets` key, never a value:
+`nexus_github`, `nexus_ssh`, `git-connect` (whose hosts are a closed list: "Git hosts" below), `nexus_bsky`,
+`nexus_mail` and `nexus_discord`; an entry names a `nova-secrets` key, never a value:
 
 ```json
 {
@@ -643,13 +676,91 @@ a call that runs names its credential by names only (the key a nova-secrets key'
 logs the policy's one line, names only. `models/Credentials.tla` is the model; `tests/server/credentials_walk.cpp`
 binds it to this module through the server's own call.
 
+## Git hosts
+
+An AI's git reaches its repositories' remote through git-connect, and git-connect reaches only the hosts of a closed
+list: `github.com`, always (user `git`, port 22, its key known as `github.com`; it cannot be redefined), and the hosts
+the person names under `git_hosts`. With no `git_hosts` there is one host, github.com, reached exactly as it was
+before there was a list.
+
+```json
+{"git_hosts": {"git-mas.tailbd3740.ts.net": {"user": "git", "port": 22, "host_key": "git-mas.tailbd3740.ts.net",
+                                              "aliases": {"rowan": "git-mas-rowan"},
+                                              "repos": {"rowan": ["mas-bandwidth/ideas", "robotgamedevelopers/*"]}}}}
+```
+
+`user` is the login git's ssh uses on the host, `port` its ssh port, and `host_key` the name its key is pinned under
+in the known_hosts file: the key is never learned at a call (`StrictHostKeyChecking=yes`), and a host whose key is not
+there is not reached. `aliases` gives each AI its own ssh alias for the host, an entry of the server login's ssh
+configuration whose key is that AI's alone; no two AIs of a host may hold the same one. `repos` (optional) gives an AI
+repositories on the host beyond its home: a list of 1 to 256 entries, each `"owner/name"` (exactly that repository) or
+`"owner/*"` (every repository of that owner and no other). Owners and names are as a remote spells them (letters,
+digits, `.`, `_` and `-`; no `..`, no `%`, one `/`, no `.git` at the end, no entry twice), and matching is exact, case
+and all: `owner/*` never takes `owner-x/...` or `Owner/...`.
+
+The rules, each with a test and a model behind it (`models/Credentials.tla`):
+
+- **The list is closed.** A host that is not on it is refused, whoever asks, the admin too, and whatever asks for it
+  (`GitHostClosed`). Host names are lower case and exact: no patterns, no addresses in place of a name.
+- **The server names the host.** It is read from the remote the server holds for the repository (the AI's registry
+  row, `startup.repository`), spelled `git@host:owner/name.git`, `ssh://git@host/owner/name.git` or, for github.com,
+  `https://github.com/owner/name`, each with or without `.git`; a user or port in the remote must be the list's.
+  Nothing the walled side says adds a host: what it names is only matched against the hosts the server chose.
+- **The identity is the AI's own.** Toward a second host an AI's git runs on its own identity for that host and no
+  other: never a default, never the person's login, never another AI's, never one two entries share (`GitOwnOnly`); an
+  AI with none of its own is refused and told what to add. An identity for one host is never used toward another
+  (`GitIdentForHost`). The AI's session never sees a key.
+- **The same gate per repository.** `github_git` decides clone, fetch and push per repository on every host the same
+  way (a push writes), and the credential's `repos` grant is the one a GitHub call needs.
+- **An extra route reaches exactly its list.** An AI with an alias of its own and a `repos` list on a host gets one
+  more route there, beside its home's, whatever host its home is on; each connection's repository is decided by the
+  driver against the AI's routes before any ssh (`RouteListed` in `models/GitRoutes.tla`), on that AI's own alias
+  (`RouteOwnAlias`). A list for an AI with no alias of its own gives nothing (never another AI's alias), and a `repos`
+  that does not read refuses the whole list, the home's route with it (`RouteNeedsReadableList`). The home's route
+  is what it was: its one repository (`HomeUnchanged`).
+
+Two readers take the list, in the same form, and answer the same cases (`tests/policy/git_host_cases.json`):
+
+- **The drivers' grant, which carries every AI's git today.** The launcher (`policy/nexus_policy.py` `git_route`)
+  reads `git_hosts` from its profile's `config.json` (the directory the `drivers` file names after `ai-driver`, beside
+  `identities.json`). For an AI whose home is on a listed host and who has an alias of its own there, it gives the
+  driver one route (`--git-host`: the host's address, user, port and pinned key name, the alias, the repository);
+  then, for each listed host where the AI has an alias of its own and a `repos` list, one more `--git-host` with
+  `repositories` (the list) in place of `repository` (`git_host_flags`: the home's first, then the extra routes in
+  the order of the hosts' names). The driver runs `ssh -oHostname=<host> -oHostKeyAlias=<host_key> -p <port>
+  <user>@<alias>` outside the wall for Git's two services. An RPC driver's grant then takes over those hosts' ssh URLs
+  beside GitHub's, and refuses by name any repository there that no route takes; the Claude driver's takes over the
+  home's own URLs on its home socket and, for the extra routes, every ssh URL of their hosts on a third pair of
+  sockets, where the helper names the host and repository first (`@<host>/<owner>/<name>`) and the driver decides it
+  (`gitRouteRequest`). Either way a connection reaches the home or a listed repository and no other repository the
+  alias's key could read; the line the AI's side sends is only matched against the routes, never trusted. A home's
+  route on the same host keeps its own URLs, which are longer than the host's and so win git's longest match. Each
+  driver takes the routes whole or refuses to start: at most one home route, and the routes to one host agree on its
+  address, user, port, key name and alias. A refusal, or an ssh that ends before the host said
+  anything, is answered with one Git error packet (`ERR nexus: <why>`), so the AI's git says "remote error" and ends
+  rather than waiting. No alias, an unknown host or a list that does not read: no grant, one line in the server
+  log saying why (`nexus_policy: no git grant for <ai>'s home: ...`, `nexus_policy: no extra git route for <ai>:
+  ...`), and the AI's driver still starts. A home on github.com is granted as before (`github_ssh_alias`), flag for
+  flag, with any extra routes after it.
+- **The server rules, for git-connect inside nexus-server** (`src/server/ssh_call.h`; roadmap `t-fn-ssh-gh-mcp`). They
+  read `git_hosts` from the server policy's `config.json` (`policy/rules/server/git_hosts.star`; `aliases` and `repos`
+  are not theirs, and they read `repos` as strictly as the launcher, so one list is refused by both or by neither). `github_git` asked by `host` or by `remote` answers the target; `credentials` with op `git` resolves the
+  identity from `nexus-config/credentials.json`: toward github.com the first of the AI's own that is for it, else the
+  default's; toward any other host the AI's own alone, and one the default or another AI's entry also names is
+  refused. An identity is for a git host when its `hosts` match and its `user` is the host's. The plan
+  (`gitConnectPlan`) runs ssh with no ssh configuration, the one key loaded by name from nova-secrets into the call's
+  own agent, and `HostKeyAlias` the pinned name.
+
+The list is read strictly: an unknown field, a malformed name, port or `repos` entry, `github.com` named, or one alias
+given to two AIs refuses every configured host, naming the place; github.com still answers.
+
 ## Events available in the native hosts
 
 | Host and event | Context | Result |
 |---|---|---|
 | Client `text_zoom` | Integer `current` text scale step, signed key `delta`, inclusive `min` and `max` supported by the renderer | An integer in range. On an invalid answer the window keeps the current scale and reports the error. |
 | Server `account_after_limit` | `current` account name, `linked` names in configuration order, and `eligible` names of other signed-in linked subscriptions that have not exhausted this request | An eligible name, or `None` to stay. An invalid answer keeps the session on its current account and adds a notice. |
-| Server `credentials` | `op` (`github`, `ssh`, `bsky`, `mail`, `discord` or `show`), `file` (`credentials.json` parsed, or `None` when there is none); for a call `ai`, `admin`, `target` (owner/name, or a host) and `write`; for show `ais` (`{name: admin}`) | For a call `{outcome, line}` and, when it runs, `kind`, `name`, `account`, `secret` (a nova-secrets key's name), `from` (`ai` or `default`, always `ai` for `bsky`/`mail`/`discord`), plus service fields (`handle`/`pds`, `address`/`host`/`imap_port`/`smtp_port`/`tls`, `bot`/`api`), else `why` starting `CREDENTIALS REFUSED`; for show `{text}`. The server refuses any other answer (see "Credentials" above). |
+| Server `credentials` | `op` (`github`, `ssh`, `git`, `bsky`, `mail`, `discord` or `show`), `file` (`credentials.json` parsed, or `None` when there is none); for a call `ai`, `admin`, `target` (owner/name, or a host) and `write`, and for `git` also `host` (the git host); for show `ais` (`{name: admin}`) | For a call `{outcome, line}` and, when it runs, `kind`, `name`, `account`, `secret` (a nova-secrets key's name), `from` (`ai` or `default`, always `ai` for `bsky`/`mail`/`discord`), plus service fields (`handle`/`pds`, `address`/`host`/`imap_port`/`smtp_port`/`tls`, `bot`/`api`), else `why` starting `CREDENTIALS REFUSED`; for show `{text}`. A `git` call names an ssh identity (`kind` `ssh`), toward any host but github.com only `from` `ai`, and is `refused-host` toward a host that is not on the closed list (see "Git hosts" above). The server refuses any other answer (see "Credentials" above). |
 | Server `long_turn_seconds` | none | A whole number of seconds from 0 to 86400: a turn that ran at least this long marks its session "needs you" when it ends (`src/sync/attention.h`); 0 turns it off. Stock policy reads `attention.long_turn_seconds`, 120 by default. Any other answer reads 120. |
 | Server `credits_reuse_seconds` | none | A whole number of seconds from 0 to 86400: how long what the server knows of an account's credits is used again without asking, so that switching back to an account shows its state at once (`src/sync/credit_checks.h`, "Credits at a switch" below); 0 uses nothing again. It never makes a usage lookup more often than once per account per five minutes: that is the rule, not a setting. Stock policy reads `credits.reuse_seconds`, 300 by default. Any other answer reads 300. |
 | Server `harness_updates` | none | `{every_seconds, pins}`: how often, in whole seconds from 0 to 31622400 (366 days), the server checks each harness an AI uses for a newer version and installs it at a moment no AI on that harness works (0: never on a timer; a start refused for a version too old still checks once a version), and `pins`, a dictionary of harness name to version: a harness named there is never updated (`docs/harness-updates.md`). Stock policy reads `harness_updates`, a day and no pins by default. A failing or invalid answer checks and installs nothing until the policy answers, and is logged once. |
@@ -661,7 +772,7 @@ binds it to this module through the server's own call.
 | Server `server_limits` | none | An object of the keys of `config.json` `server_limits` (see "Server timers and limits" below), each a whole number in its range. A value outside its range, an unknown key or a value that is not a whole number refuses the whole answer: the limits in use stay, the refusal is logged once, and `nexus-server config reload` reports it as `refused:`. |
 | Server `github_call` | `args` (an AI's nexus_github arguments, without `gh`), `home` (the conversation has a home) | `{"refused": why}`, or `{args, operation, access, files}`: gh's arguments, the log's name for the call, each repository it reaches with whether it writes (`""` for an account-wide call), and a release's files for the server to copy out of the home. See "GitHub for an AI" above. |
 | Server `github_release` | `repository`, `version`, `commit` (its full hash), `files` (the release checkout's files) | `{"refused": why}`, or `{argv, operation, access}`: the repository's own release tool, run in that checkout; never a bare tag. |
-| Server `github_git` | `operation` (`clone`, `fetch` or `push`), `repository` | `{"refused": why}`, or `{operation, access}`: what git-connect checks the credential's grant against; a push writes. |
+| Server `github_git` | `operation` (`clone`, `fetch` or `push`), `repository`; or with `host` (a git host) beside them, or `remote` (the repository's configured remote) in place of both | `{"refused": why}`, or `{operation, access}`: what git-connect checks the credential's grant against; a push writes. Asked with neither `host` nor `remote` it is github.com's answer, as it always was. With one, the answer also names `host`, `repository` and `target` (`{host, address, user, port, host_key}`) from the closed list, and a host that is not on it is refused (see "Git hosts" above). |
 | Server `ssh_target` | `machines`, `tailnet`, `host` | Resolved target host/address policy for `nexus_ssh` (`policy/rules/server/fleet.star`). |
 | Server `fleet` | `verb` (`machines`, `host`, `tailnet`, `rented`), `machines`, `tailnet`, `rented` | Structured read-only fleet inventory answer (`policy/rules/server/fleet.star`). |
 | Server `housekeeping` | `home`, `ai_dirs`, `temp` and `config` | `{enabled, dry_run, every_hours, quiet_hours, clone_quiet_days, remove, roots, temps, jobs, keep, ...}` (`policy/rules/server/housekeeping.star`, `docs/housekeeping.md`). |
@@ -700,7 +811,8 @@ accepts 0–64 logical points before keyboard zoom. All fields are optional. Set
 to `false` to hide those transcript entries in the client. Their history stays available when you enable them
 again. `hidden_notice_fragments` hides only notices containing one of its case-sensitive strings (at most 32
 nonempty strings of at most 256 bytes). It never hides user messages, AI replies or tools. The shipped profile hides
-routine authentication and account-switch history, including expired sign-in attempts. Visible app responses use
+routine authentication and account-switch history, including expired sign-in attempts, and the delivery notices
+builds 1.0.54 and before wrote (docs/formats.md, "The removed delivery notice"). Visible app responses use
 left-aligned dark bubbles with white text and the shared Markdown renderer, including `/info`; `/help` opens its
 own full-window sheet.
 Other failures and command responses remain visible; `/help` remains available. Setting the list to `[]` restores the
@@ -762,14 +874,14 @@ reason. An answer to the person's own command shows whatever the profile says, a
 (`answer`, "The command table" below): `/info`, `/usage`, `/model` and `/effort` alone (their lists) and their refusals, `/goal`'s status,
 "Context compacted", and why a command or prompt of the person's was not taken.
 
-Peer talk shows nothing (docs/peer-talk.md; Glenn, 2026-12-01: "i'm totally OK with this."; 2026-12-02: "i don't
-need or want to see 3 messages with stella"): a turn another AI's bus message opened is peer talk, the message, the
-AI's text and its tool lines, and in hide mode it is no item at all: no count line, no Show control, no placeholder,
-no gap. A turn the person started is never peer talk, nor anything after the person writes into a peer turn, nor a
-notice; the AI's text that ends a peer turn with a question for the person shows as the AI's text once the turn is
-over. `transcript_style.hide_mode.peer_talk` is `"fold"` (stock: shown as nothing) or `"show"`, which draws peer
-talk as any entry of its kind (the AI's text shown, its bus messages and tool lines hidden by `kinds`); hide mode off
-shows every entry.
+Peer talk shows the AI's prose in stock hide mode while hiding bus and tool entries (docs/peer-talk.md; the owner,
+2026-12-06; Glenn, 2026-12-01: "i'm totally OK with this."; 2026-12-02: "i don't need or want to see 3 messages with
+stella"): a turn another AI's bus message opened is peer talk, the message, the AI's text and its tool lines.
+`transcript_style.hide_mode.peer_talk` is `"show"` (stock: drawn as any entry of its kind — the AI's text shown, its
+bus messages and tool lines hidden by `kinds`) or `"fold"`, where in hide mode peer talk is no item at all (no count
+line, no Show control, no placeholder, no gap) except the AI's text that ends a peer turn with a question once the turn
+is over. A turn the person started is never peer talk, nor anything after the person writes into a peer turn, nor a
+notice; hide mode off shows every entry.
 
 The working strip and the prompt stay. With it off, every entry shows as it always has, under `show_tools`,
 `show_notices` and `hidden_notice_fragments` above.
@@ -778,9 +890,12 @@ The working strip and the prompt stay. With it off, every entry shows as it alwa
   saved at once to `hide-mode.txt` in the window's home, `~/.nexus/client` ("nexus hide mode 1", then `hide` or
   `show`), and a launch starts in the mode last chosen. A file that cannot be read is named in a warning and leaves the
   mode on. `nexus --screenshot --state` draws every entry; with `--hide-mode` it draws hide mode on.
-- **One reply reads as one.** Where only hidden entries stand between two of the AI's texts, the second stands a
-  paragraph's gap under the first (the gap between paragraphs of one message, `ui_style.line_pitch`), not an entry's,
-  so the two read as one reply, with no empty box between them; the AI's text still growing follows on the same way.
+- **One reply reads as one.** Where nothing shown stands between two of the AI's texts (whether directly adjacent,
+  separated only by tools hidden in both modes by `hidden_tool_prefixes` or `show_tools`, or separated by entries hide
+  mode leaves out), the second stands a paragraph's gap under the first (the gap between paragraphs of one message,
+  `ui_style.line_pitch`), not an entry's, so the two read as one reply, with no empty box between them, and toggling
+  Command-H never shuffles the transcript when nothing hidden by hide mode stands between them; the AI's text still
+  growing follows on the same way.
   Where the second goes on the first's text block (the server cut the block where a message was taken into the turn,
   and marked the rest, `continues` in `docs/formats.md`), the two are one text, drawn as the AI wrote it: a link, a
   code span, bold or a code block the cut fell inside draws whole, in its paragraph. With hide mode off the message
@@ -797,8 +912,9 @@ The working strip and the prompt stay. With it off, every entry shows as it alwa
   src/key_forward.h). `/help` lists the key.
 
 The window tests check the kinds kept (`hideModeKeepsOnlyProseKinds`), the key, both modes' edges, quoting and the
-one-reply gap (`commandHTogglesHideMode`), the place kept (`hideModeKeepsTheTopEntryInPlace`), still frames drawn
-offscreen at the end and scrolled up (`hideModeChangesWithoutFlicker`), the saved file (`hideModeIsKeptAndDefaultsOn`)
+one-reply gap (`commandHTogglesHideMode`, `hideModeDoesNotShuffleWhenNothingVisibleChanges`), the place kept
+(`hideModeKeepsTheTopEntryInPlace`), still frames drawn offscreen at the end and scrolled up (`hideModeChangesWithoutFlicker`),
+the saved file (`hideModeIsKeptAndDefaultsOn`)
 and the key through AppKit (`window_functional_key_forward`). `nexus_input_tests --hide-shot DIR` draws one transcript
 in both modes to DIR/hide-off.png and DIR/hide-on.png.
 
@@ -860,7 +976,7 @@ echo '{"ai":"reviewer","intent":"send","text":"hello","model":"","queued":0,"bus
 | Event | State and return value |
 |---|---|
 | Client `window` | Receives the active tab kind, registered type ID, prompt availability and presence of link status. Returns the ordered panel list, keyboard shortcuts, and optional tab registrations and label. The window caches this description until its state changes or it observes an applied revision during a frame. |
-| Client `prompt_key` | Receives `key` (`Enter` or `Command+Enter`), `text`, `ai`, `model`, queue length `queued`, and displayed `busy` state. Returns a command list. |
+| Client `prompt_key` | Receives `key` (`Enter`, `Command+Enter` or `Command+Shift+Enter`; on a slash command the stock rules treat all three as `Enter`), `text`, `ai`, `model`, queue length `queued`, and displayed `busy` state. Returns a command list. |
 | Server `message` | Receives the same text and session fields with `intent` (`send` or `queue`) and server-side `busy` (an open turn). Returns a command list. |
 | Server `new_session` | Receives `ai`, driver `defaults`, an optional `source` session, and an optional `roster` with `linked`, `preferred`, `instances` and `can_auto_account`. Returns optional boolean `auto_account` (default false) and string fields `account`, `instance`, `model` and `effort`. The host validates these before creating the session. |
 
@@ -918,6 +1034,8 @@ A server profile can keep `identities.json` next to `policy.star`. The launcher 
 harness, model, pronouns, note, enabled state and `startup` object. Its `home` is the absolute checkout
 of the named `repository`, its `prefix` holds the opening instructions, and `files` lists home documents
 in reading order. Set them together with `nova-config friend set NAME --startup '<json>' --actor NAME`.
+Its optional `git_name` and `git_email` are the AI's own git identity, given to its driver as `GIT_AUTHOR_*` and
+`GIT_COMMITTER_*` (`docs/accounts.md`, "An AI's git identity").
 The profile only selects the registry command, for example:
 
 ```json
@@ -1068,7 +1186,7 @@ notice, "nexus never buys usage, changes a plan or turns extra usage on. Do that
 outside nexus.", and is never sent to the AI or its harness (`sync_unit`).
 
 A window row is never sent, in any state (Glenn, 2026-12-01: a typed account switch with an email went to the AI). The
-account command (`/account`) binds Enter and Command-Enter whenever the prompt is open
+account command (`/account`) binds Enter, Command-Enter and Command-Shift-Enter whenever the prompt is open
 and no picker is (the sign-in reminder's card up too). Words after a window command do the obvious thing where there
 is one, and otherwise get one short line saying what is wrong with them, the draft kept; no line ever says that the
 command was a command or was not sent (Glenn, 2026-12-01: "Please do not show me noise like this"). The line goes on
@@ -1083,9 +1201,12 @@ the person's next key, as every line under the transcript does. `/usage` and `/i
 | `/quiet on`, `/quiet off` | mutes, unmutes; any other word: one line |
 | `/loud <anything>` | one line: it takes nothing after it |
 | `/secrets <name>`, `/secrets set <name>` | the vault; anything else: one line with the forms |
-| `/stop <anything>` | stops |
+| `/stop all` | the blank slate: every turn of the AI ends, its queued prompts, self-wakes and declarations are dropped, its sub-agents and background programs stop, the pip goes grey (below) |
+| `/stop <anything else>` | stops |
 | `/load <anything>` | one line: it takes nothing after it |
-| `/close <anything>` | one line: type `/close` alone, it asks first |
+| `/new <name>` | makes a new session, as Command-N does, and names it `<name>`, as `/name <name>` does |
+| `/terminal <anything>` | one line: it takes nothing after it |
+| `/close <anything>` | one line: it takes nothing after it |
 | `/restart <anything>`, `/quit <anything>` | one line: it takes nothing after it |
 | `/select`, `/select <email>` | Retired. Shows "Use /account <email>." in the window. |
 | `/switch <anything>` | removed (Glenn, 2026-12-02: "Standardize on /select <account>", "remove switch"): one line, "Use /account <email>.", never sent |
@@ -1106,18 +1227,28 @@ the person's next key, as every line under the transcript does. `/usage` and `/i
 | `/name <words>`, `/name clear`, `/name` | server | no | names the session, clears its name, or answers with its name | names the session, clears its name, or answers with its name |
 | `/compact` | server | no | marks the next turn | marks the next turn |
 | `/clear` | server | no | clears | clears the window's own copy |
+| `/merge` | window, then server | no | merges every session of the AI into one (docs/merge.md) | merges (docs/merge.md) |
 | `/quiet`, `/quiet off`, `/loud` | window | no | sets | sets |
 | `/secrets` | window | no | opens the vault | opens the vault |
 | `/stop` | window | no | stops | stops |
 | `/load` | window | no | opens the Load modal, as Command-L does | opens the Load modal, as Command-L does |
-| `/close` | window | no | asks, then closes | asks, then closes |
+| `/new`, `/new <name>` | window | no | a new session, as Command-N | a new session, as Command-N |
+| `/terminal` | window | no | opens a terminal tab, as Command-T | opens a terminal tab, as Command-T |
+| `/close` | window | no | closes the session, or on the last clears it | closes the session, or on the last clears the window's own copy |
+| `/close all` | window, then server | no | archives every session of the AI, one fresh one left (docs/merge.md) | the same (docs/merge.md) |
 | `/restart` | window | no | restarts the window | restarts the window |
 | `/quit` | window | no | quits the window | quits the window |
+
+While a prompt uploads, bare queries (`/info`, `/usage`, `/name`, `/model`, `/effort`, `/agents`) can pass it.
+Changes such as `/clear`, `/compact` and `/model opus medium` wait in submission order for the upload to finish.
+Commands leave ready files for the next prompt. `/goal <text>` is itself a prompt and takes the ready files
+with it, after the verb. A slash line Nexus does not recognize also travels as a prompt with its attachments.
 
 A typed `/model` or `/effort` takes an alias (`opus`, `sonnet`, `haiku`, `fable`: the newest model of that family in
 the harness's list), a full id, and an optional effort as a second word. One that takes, a change or a no-op, prints
 nothing in the transcript (Glenn, 2026-11-30: "I don't want the model change stuff printing"); the server logs it
-("model: claude-opus-5-5, effort medium"), and mid-turn it applies from the next turn. Input it does not know is refused
+("model: claude-opus-5-5, effort medium"), and mid-turn it applies from the next turn. The session selectors
+and `/info` confirm the resolved choice immediately after the server applies it. Input it does not know is refused
 in one line that lists the choices, and nothing changes.
 
 `/compact` asks the model for nothing: it releases the provider session and starts the next turn from nexus's own
@@ -1133,11 +1264,11 @@ a row per model (its short name, "Opus 5.5"), most agents first and then by name
 level some agent runs at, low to high, each cell that model's agents at that level and blank for none; and a Total row,
 bold, its count highlighted (a table cell written `==...==` is drawn as a chip in the working blue,
 `ui_style.cursor_busy_bright_*`, its ink `ui_colors.table_highlight_ink`). What a harness does not report shows `—`: the
-AI's own turn is the session's model and effort; each sub-agent is as its driver reported it at its start (the
+AI's own turn is the session's effective model and effort; each sub-agent is as its driver reported it at its start (the
 `child-agents` line's `models` and `efforts`, docs/driver-protocol.md), which per harness is: Claude, the model its Agent
-call named (none named: `—`), no effort; Codex, model and effort (`subAgentActivity`'s `model` and `reasoningEffort`);
-Grok, the model (`subagent_spawned`), no effort; Muse and Antigravity, neither; a background program, neither. Nothing
-is looked up for it: only what the drivers already see (`server/conversation.star` `_agents_table`).
+call named (then its own first message's; none named: `—`), no effort; Codex, model and effort (`subAgentActivity`'s `model` and `reasoningEffort`);
+Grok, the model (`subagent_spawned`), no effort; Muse, model and effort from the item, its role definition (`general-purpose`/`spark`/`wonder`), or the parent session; Antigravity, model and effort resolved from `invoke_subagent` (`Model`/`TypeName`) and confirmed from the child's `transcript.jsonl`; a background program, neither. Nothing
+is looked up over the network for it: only what the drivers and local catalogs already see (`server/conversation.star` `_agents_table`).
 
 Every server answer is a notice marked `answer` (`Hub::applyMessage`, `Hub::set`: `/info`, `/usage`, the `/model` and
 `/effort` lists, a setting changed, `/goal`'s status, "Context compacted", a native service's reply, and the reason a
@@ -1155,7 +1286,105 @@ and model settings. Compaction releases the provider session and starts the next
 nexus's bounded transcript handoff. Compaction requires an idle conversation. Clearing stops the current turn, retires its driver, and discards prompts already waiting in that conversation.
 When signed out, the stock client clears its own visible messages on `/clear`.
 
-`/stop` in an AI prompt sends the same session stop action as Command–Escape. Enter and Command–Enter both execute it immediately.
+`/stop` in an AI prompt sends the same session stop action as Command–Escape. Enter and Command–Enter both execute it
+immediately. Plain `/stop` and Command–Escape are the blank slate (below), the same as `/stop all`: Glenn, 2026-12-10,
+live, ~05:05 ET: "stop clears queued prompts"; then "its a blank slate. tabula rasa." and "It means stop everything. The
+only thing not done is clearing the context." This supersedes "stop the session on screen only and keep its queue: the
+prompts queued go once the stopped turn is done" (models/TurnStop.tla `StopKeepsQueue`, now `StopClearsQueue`). Every
+stop also stops the AI until the person prompts it (stay stopped, below). In the window that issued the stop,
+a prompt still uploading and commands waiting behind it for that AI are cancelled. A late upload result can
+neither send a prompt nor restore a held bubble. An upload for a different AI continues.
+
+The blank slate (Glenn, 2026-12-09, 15:15 ET, "Yes fine" to the proposal; his words: "I want to get it back to a blank
+slate when I go /stop, when I go and close all sessions, or I go /stop all, I expect the same blank slate after all tabs
+are closed."). `/stop all`, and closing every session tab of an AI (Command-W or a confirmed `/close` on its last open
+session), run one server action, `Hub::blankSlate`: every turn of that AI ends at the harness; its queued prompts are
+dropped; its pending self-wakes, one-shot and repeating timers it set for itself, are cancelled (another AI's wake for
+it is kept); its ledger declarations are dropped; its sub-agents and background programs are stopped; the pip goes grey,
+and nothing re-arms a turn by itself. A message another AI already sent it is never lost: with `/stop all` it stays in
+its session, and when the last tab is closed it is carried to the fresh session that remains (models/StopGrey.tla
+`MailKept`); it is held there until the person prompts the AI, which supersedes #1223's "it goes as any new message
+would" (stay stopped, below). A remote `nexus_ssh` job's declaration is dropped, but nexus_ssh has no verb that stops a
+remote job, so the process keeps running on its machine. The window sends `/stop all` as one stop that says `all` to a
+server whose Hello names `blank-slate`, and as a plain stop of every session to one that does not. `/close all` stops
+each busy session with the blank slate's per-session stop (`Hub::blankSession`), its queue dropped (this supersedes
+#1293's "a plain stop, its queue kept"), and archives it at once (Glenn, 2026-12-10: "Make /close all do the same thing
+as /close. Close is a disruptive option."), but does not stop the AI (docs/merge.md). Tabula rasa (Glenn, 2026-12-10,
+live, ~05:05 ET: "stop clears queued prompts"; then "its a blank slate. tabula rasa." and "It means stop everything. The
+only thing not done is clearing the context."): plain `/stop`, Command-Escape and `nexus-server stop-turn` are the same
+blank slate, through the same `Hub::blankSlate`, which supersedes "Plain `/stop` and Command-Escape are unchanged: they
+stop only the session on screen and keep its queue (`StopKeepsQueue`)". The person's words written into the stopped turn
+that the harness never took in are dropped with the queue at its done (`Supervisor::giveBack`), so nothing of the
+person's runs after a stop until the person types again; the window's held (unsent) bubbles and drafts are untouched. A
+stop never clears, compacts or resets the conversation's context. Another AI's messages and wakes stay held, not dropped
+(`sync::keptByStop` and `kStopHoldsPeerMail` in `src/sync/stop_rule.h`, the one place that decides it). An archive's own
+stop (Command-W) says `archive` to a server whose Hello names `stop-blank` and stops that session's turn alone, so
+closing one tab of several still stops no AI. The harness's own tasks and timers go too (Glenn, 2026-12-10: "If the AI
+has any tasks or timers set in their own harness for the session being stopped, they are cleared on /stop"): what a
+harness keeps in its own process (Claude Code's session crons, `/loop` wakeups, background Bash and Monitor tasks and
+sub-agents; Codex's, Grok's, Muse's and Antigravity's own) ends with that process, so the stop ends the session's driver
+at its first idle point (`Supervisor::retire`, `endAfterStop_`: at once when idle, else at the stopped turn's done), its
+leftover process groups with it, and the next prompt starts a fresh one with `--resume` of the same harness session, so
+the context survives (`supervisor_unit_blank_slate_ends_the_harness`, `ais_functional_stop`; models/StopGrey.tla
+`htimer`, witness `WStopGreyHarnessTimerFires`). The restart keeps nexus's transcript and the harness's session id
+(`--resume`); whether each harness reloads its full history or a compacted one, and what happens when the id is lost (a
+new session, which the driver reports), is per harness and is checked only through fakes (Johnny's review of #1301).
+What would outlive the process is refused before it is made: Claude Code's durable crons (`CronCreate` with `durable:
+true`, kept in the project's `.claude/scheduled_tasks.json`) and `RemoteTrigger` (run on Anthropic's side), by the
+Claude driver's hook (`drivers/claude/src/later-work.ts`); a session cron or nexus's own timers do the same work and the
+stop clears them. A goal is stopped too (Glenn, 2026-12-10: "It means stop everything. The only thing not done is
+clearing the context."): it is standing work that keeps the AI going. Nexus shows no goal and sends no reminder, and a
+native one is cleared in the harness by its own `/goal clear` (Codex's marked as a goal command, Claude's and Grok's as
+the typed prompt), recorded by the stop and sent right before the person's next prompt, as its own command, once the AI
+is no longer stopped: never while it is stopped (no turn opens for it, and the pip goes grey), never ahead of another
+AI's message or a wake; what the harness says of it is no reply, and a restart keeps it pending (`kPendingGoalClear`;
+the coordinator, 2026-12-10). The transcript keeps the record that a goal was set; the person can set it again
+(`Hub::blankSlate`, `Supervisor::blankSlate`; `supervisor_unit_blank_slate_clears_the_goal`, `server_unit_notes`
+`stopClearsTheGoal`). Models: `BlankSlateEmpty` and `BlankSlateGoesGrey` in models/StopGrey.tla and `StopClearsQueue` in
+models/TurnStop.tla, with a reversed witness for each thing the blank slate clears and for the plain stop as it was.
+
+Stay stopped. Glenn, 2026-12-09 evening ET: "When I go /stop I want everything to end. No timers. Don't wake up unless I talk to
+you. Also, I don't want other AIs to wake up that AI on messaging. I want to be able to say -- stop this AI now." /
+"stay stopped." / "this way AIs aren't wasting tokens and time when there is nothing to do."
+
+An AI is *stopped* from the person's stop (Command-Escape, `/stop`, `/stop all`, its last session tab closed) until the
+person's own prompt to it (a prompt typed in its tab, a queued one, an empty Enter, a limit's choice, a new session's
+opening): nothing else ends it, not another AI, not a wake, not a restart (the server keeps it in its store,
+`nexus:stopped:<ai>`). Closing one session tab of several stops no AI. While an AI is stopped no turn of it opens but by
+the person: its own wakes and timers are cancelled by the stop (they were held, not fired, until tabula rasa superseded
+it, 2026-12-10); other AIs' messages and their wakes for it are held, never lost, and given in the turn the person's
+prompt opens or the ones after it, the person's words first; no goal reminder, recovery, limit's wake or harness's own
+wake opens a turn. Every stop cancels a wake kept through a credits hold and a limit's wake, and the person's next
+prompt opens the turn with their words alone (`Supervisor::blankSlate`; `supervisor_unit_stop_drops_wakes`): tabula rasa
+(Glenn, 2026-12-10) supersedes #1272's "A plain stop drops no wake". A "go on" the server owes for work a restart or
+failure cut while the AI was stopped is held too, and the person's prompt takes its place: the AI is never told to go on
+with work the person stopped (models/ResumeInterrupted.tla `PersonStopNotResumed`; before this, a restart after a
+person's stop told it to go on). The person's prompt supersedes them only once the stop has really ended; one that finds
+the AI still stopped still opens its turn, ahead of what is held, and drops nothing
+(`supervisor_unit_person_prompt_while_stopped`). The hub holds a stop, and its end, from the moment it is made, whether
+or not the store takes the record: a failed write is logged as an ERROR and written again on each pass (`sync_unit`
+`stop_holds_when_its_record_fails`). A sender is told: its send receipt and `nexus_bus_status delivery` say `QUEUED ...
+nexus holds it. STOPPED: the person stopped <ai>, ... once the person prompts <ai>. There is no need to send it again.`
+A message on the message bus stays in its inbox as for an AI off duty. The pip is grey unless something actually runs: a
+turn (the stopped one until its done), a sub-agent or background program its harness still reports, a file job (Glenn,
+2026-12-10, re-d52e8105: "if an AI is waiting on a process or some job actively, they should stay blue for the duration
+of that wait."); a held wake, message or ledger declaration does not keep it blue. The pip and the waking read one rule,
+in one place (`src/sync/stop_rule.h`: `opensByItself`, `pendingShowsWork`; `Hub::stopped`, `Hub::holdReason`,
+`Supervisor::Config::stopped`, `Supervisor::activity`, `Hub::refresh`; re-d8dd5c9e), which also keeps an AI out of
+credits from showing what is only pending as work: grey under the out-of-credits card (Glenn, 2026-12-10, re-5627d95c:
+"I always want to see the grey pip, even if out of credits."). The person's own queue, typed before the stop, and their
+words written into the stopped turn that the harness never took in are dropped by the stop (Glenn, 2026-12-10: "stop
+clears queued prompts"; models/TurnStop.tla `StopClearsQueue`, which supersedes the locked `StopKeepsQueue`, "still goes
+once the stopped turn is done"; `ais_functional_steer_into_turn`, `supervisor_unit_blank_slate_drops_given_back_steers`,
+`server_unit_notes` `stopDropsGivenBackSteers`). The empty Enter after a stop finds nothing to take: it ends the stop,
+opens no turn and sends nothing (`nudgeAfterStopTakesNothing`). Only what is positively the person's (typed or queued in
+their tab) counts: given back while stopped, it goes first, in its own order, and opens the next turn; another AI's
+message, a goal's command and anything else given back stays held behind it
+(`supervisor_unit_stop_gives_back_the_persons_only`; models/StopGrey.tla witness `WStopGreyPeerGivenBack`). Models:
+models/StopGrey.tla `NoTurnWhileStopped`, `StoppedGreyIffNotLive`, `BlankIsStopped`, `MailKept`, `HeldMailGiven`, with
+reversed witnesses for a self-wake firing, a peer's message opening a turn, a held declaration keeping the pip blue and
+an AI out of credits shown working; tests `server_unit_notes` `stopStaysStopped`, `stopKeepsLiveWorkBlue`,
+`closingOneTabOfSeveralStopsNoAI`, `closingEveryTabCarriesFriendsMail`.
 
 Any number of prompts may be queued for an AI, or wait for it while it works, of any total size: none is refused for
 how many there are or how large they are together, only a single prompt past the 32 KiB text limit. They go to the AI
@@ -1187,23 +1416,31 @@ is a client-only operation that may come before a delivery. Each is one press of
 key's repeats are dropped ("it should correspond to a press, not a hold of enter"). Command-Escape stays a full stop.
 Idle, the empty Enter releases held messages as before, and otherwise does nothing.
 
-`/close` closes the session an AI tab shows, after a confirm. The stock prompt handler answers `/close` with a
-`draft` of `/close confirm` and a notice that says what closing does; Enter on `/close confirm` returns the
-client-only operation `close_session`, and the window sends the server a `Close` action naming the session, then an
-ensure for the tab's AI. The server decides: it closes an idle session (none while the AI works in it or prompts wait
-in it, nor the primary conversation), keeps its transcript, never reuses its id, and frees its place under the limit
-on sessions; the ensure then makes the AI's new session when it has no other. Client `config.json`'s `close_session`
-rewords `confirm` (the draft that confirms) and `ask` (the notice).
+`/close` closes the session an AI tab shows at once, with no confirm (Glenn, 2026-12-08: "When done this way there is
+no confirm dialog. When you are on the last session for that AI tab, /close becomes /clear OK?"). The stock prompt
+handler answers `/close` with the client-only operation `close`. With two live sessions of the AI or more, the window
+plays the close cue and sends the server a `Close` action naming the session, then an ensure for the tab's AI; on the
+AI's last live session it does what `/clear` typed does instead. The server decides: it closes an idle session (none
+while the AI works in it or prompts wait in it, nor the primary conversation), keeps its transcript, never reuses its
+id, and frees its place under the limit on sessions. Enter on `/close confirm` (client `config.json`'s
+`close_session` `confirm` rewords it) returns the client-only operation `close_session`, the same close with no
+last-session rule.
+
+`/new` and `/terminal` are Command-N and Command-T typed (Glenn, 2026-12-08). The stock prompt handler answers
+`/new` with the client-only operation `new_session`, its `text` the words after it when there are any (at most 1024
+bytes), and `/terminal` with `open_terminal`; each must be the only operation. The window makes the session through
+Command-N's own code and, given a name, enters `/name <name>` on the new session's page, which goes once the server
+makes it; it opens the terminal through Command-T's.
 
 `/quit` is a client command, listed by `/help` beside the others. The stock prompt handler returns
-the client-only operation `quit` for it on Enter or Command+Enter. The window clears the draft and
+the client-only operation `quit` for it on Enter, Command+Enter or Command+Shift+Enter. The window clears the draft and
 stops its own loop, as Command-Q does: no message goes to the server or any AI, and the server, its
 drivers, sessions and services keep running. It works while signed out.
 
 ### Conversation commands and the activity indicator
 
 The server handles `/info` and `/model [model [effort]]` in the conversation Starlark module.
-A full model ID selects that exact model. A family name such as `astra` selects the highest numbered version in the active harness catalog. For example, `/model astra high` applies high effort to the latest available Astra. Catalog order breaks version ties.
+A full model ID selects that exact model, and so does the full ID a catalog entry resolves to (`claude-fable-5-2` selects the entry `fable` when no entry is named `claude-fable-5-2` itself). A family name such as `astra` selects the highest numbered version in the active harness catalog. For example, `/model astra high` applies high effort to the latest available Astra. Catalog order breaks version ties.
 A combined selection returns one `set_model` operation with `text` and an optional `effort`.
 Both settings share a durable commit. Submitting bare `/model` or `/effort` in the window
 opens the centered selector, as do Command-M and Command-E on an AI's open prompt (client `config.json`'s
@@ -1212,6 +1449,15 @@ typed: it stays in the prompt, and comes back after a choice is applied. With a 
 next choice, wrapping, and the other key changes to the other selector. Arrow keys move the highlight, Enter applies
 it and Escape restores the prompt. The catalog's `order` array preserves harness discovery order across JSON and Starlark.
 The first listed model is the startup choice when the session has no explicit model. Model identifiers remain the harness's own identifiers.
+A model identifier is letters, digits and `._:/-`, starting with a letter or digit, at most 128 characters; the
+window refuses any other. A harness value that is no such name never reaches a person: Claude Code lists Fable as
+`claude-fable-5-2[1m]`, its 1M-context variant, and the Claude driver names that row `fable`, the family of the id it
+resolves to (else its display name in lower case, else the family and context, `fable-1m`, whichever is free), keeps the
+value in the catalog's `values` map, and gives Claude that value for `--model` and on a switch
+(`drivers/claude/src/catalog.ts` `catalogKey`, `sdkModel`). A family's plain key is its largest context's, so `/model
+fable` runs Fable with 1M context. Only where two rows or more resolve to the same id and differ by context alone does
+the catalog's `labels` map name each with its context, `fable (1M)` and `fable (standard)`; the picker, `/model` and
+`/info` show a label in place of its name, and the name is still what `/model` takes.
 When the harness supplies a concrete target for a rolling alias, the model list and session info show it.
 The prompt's Tab binding completes effort against the model typed in the draft.
 The `/info` notice includes the selected AI, optional configured pronouns, account email and sign-in state, model,
@@ -1228,8 +1474,7 @@ The scanner reads the same height, aspect and corner radius. The prompt cursor s
 Return these settings in `prompt_style` from the Starlark `window` event, or set them in the client profile and apply it. Reduced motion keeps the cursor steady.
 
 The activity strip uses the tab selection color unless `transcript_style.scanner_ink` supplies another.
-Each segment uses the same dimensions as the prompt cursor. Each active agent gets one cell, including the AI during its own turn; a change of the count shows only once it has held for `scanner_count_hold` seconds (0–3, default 0.25), so a count that comes and goes inside it adds or removes no cell, and starting to work shows the count at once (Glenn, 2026-12-01: "phantom flashes of cells in the knight rider bar for a few frames"). A single cell pulses. Across multiple cells a narrow peak of light sweeps back and forth over a dim strip of the same color, holding briefly at each end. Long strips show
-the remaining count numerically. `scanner_gap` sets the space between cells in points before zoom. The strip starts on the AI’s left edge (“One left edge, one right edge”, below); it has no offset of its own.
+Each segment uses the same dimensions as the prompt cursor. Each active agent gets one cell, including the AI during its own turn; a change of the count shows only once it has held for `scanner_count_hold` seconds (0–3, default 0.25), so a count that comes and goes inside it adds or removes no cell, and starting to work shows the count at once (Glenn, 2026-12-01: "phantom flashes of cells in the knight rider bar for a few frames"). A single cell pulses. Across multiple cells a narrow peak of light sweeps back and forth over a dim strip of the same color, holding briefly at each end. The strip grows up to `ui_style.scanner_share_percent` (default `66.666667`, two thirds matching `transcript_style.reply_width`), clipping longer strips to show the remaining `+N` count in a grey pill inside that same two-thirds width, and placing right-aligned person bubbles on the lines above whenever the strip passes the space beside `ui_style.person_bubble_max_percent`. `scanner_gap` sets the space between cells in points before zoom. The strip starts on the AI’s left edge (“One left edge, one right edge”, below); it has no offset of its own.
 `highlight_seconds` sets the duration of a complete selection pulse (default 4 seconds). `flash_seconds` sets the selection flash’s exponential decay time (default 0.22 seconds). Idle settles to one cell in the prompt fill. Set `scanner_seconds`
 (0.4–10, default 1.5) for a full sweep, `scanner_peak` (1–8, default 3) for peak linear light,
 and `highlight_energy` (0–4, shipped setting 2.5) for the selection flash and pulse on tabs and in selectors. The empty Enter that
@@ -1252,7 +1497,6 @@ one thing:
 | Solid grey cell, in the prompt fill, steady | Idle | The AI is stopped and waiting for input: no turn open or starting, no prompt waiting, no sub-agent or harness work, no interrupted work held. Nothing else is ever drawn this way. |
 | Blue, pulsing (one cell per active agent) | Busy, Working | The AI is at work: a turn open or about to open, prompts waiting for it, sub-agents running, or its harness's own work. |
 | Solid red cell, steady | Down | Broken, or held for you: the driver crashed, will not start or has no login, the last turn ended in an error or a limit, or work is held behind a model limit for your choice (`modelLimitPending`, also after a server restart). |
-| Red, pulsing (a slow breathe from a dimmer red up to the down red) | CreditsCheck | Out of credits, and a turn runs to check whether they are back (below, "Out of credits"). When it ends still out, the cell is the steady red again. |
 | Hollow outline, the idle cell's size and place, a 1.5 pt stroke in the prompt fill, steady | Lost | nexus does not know right now: the server has not been heard for 6 s (`kQuietMs`), the link is down, or no state holds the session yet. What the window holds is stale, so it is drawn as neither grey nor blue. |
 
 A link quiet for less than 6 s (mosh's heartbeat is every 3 s) keeps the state last heard, so a working AI stays blue
@@ -1286,21 +1530,29 @@ take the work (the session is pinned, or Auto finds no other signed-in subscript
 - **Nothing more.** The bubble is the server's state, sent with the session, never a transcript entry, so it cannot
   stack. Nothing else about credits goes in the transcript: the limit's error is a failure the cursor tells, and the
   rotation's "no other signed-in account" goes to the server log.
-- **No cursor.** Glenn, 2026-11-30: "I don't need to see a red cursor when out of credits. No cursor is fine. Out of
-  credits bubble is the only status display i need to see what's happening." and "red prompt is just a convenient way
-  to signal ai is broken somehow". While out, the state cursor is not drawn, idle or while a prompt or a wake runs a
-  turn (that turn is the check). The server shows a session out of credits as idle or busy, never down for the
+- **Grey at rest; blue while trying.** Glenn, 2026-12-10 (re-5627d95c): "I always want to see the grey pip, even if out
+  of credits.", which supersedes 2026-11-30's "No cursor is fine." (its "I don't need to see a red cursor when out of
+  credits." and "red prompt is just a convenient way to signal ai is broken somehow" stand); the owner, 2026-12-06: as
+  soon as a prompt is sent to try again, the "Out of credits" bubble hides and the blue working strip pulses from the
+  press while the turn runs. At rest while out, the grey pip shows under the bubble, never the working strip for what
+  is only pending (stay stopped's one rule, `sync::pendingShowsWork`); while a prompt or a wake runs a turn, the bubble hides and the blue working cursor pulses, returning to
+  the bubble if the turn reaches the limit again. The server shows a session out of credits as idle or busy, never down for the
   credits; it is down, and red, only for a break besides them: no driver, the AI's place gone, a crash, starts that
-  keep failing, no login, a model limit waiting on a choice (`Supervisor::shownActivity`). This replaces his earlier
-  words of the same day for this state ("check that we're still otu of credits, if so, pulse the red cursor while you
-  are working, and stop. red.").
+  keep failing, no login, a model limit waiting on a choice (`Supervisor::shownActivity`, `sync::withCredits`, `sync::showsOutOfCredits`).
 - **Held until the reset time.** The owner, 2026-11-30: "I'd like to use use the account ethically, without attempting
   to circumvent any limits or try to put any additional load onto anthropic's services." While out with a reset time
   the harness gave that has not come, only the person's own prompt runs a turn on the account (it is the check). A
   wake is dropped (the driver gives its next turn what it held), a bus message is refused and stays in its inbox to
   be delivered again, a goal reminder is skipped, and a recovery waits; when `resetAt` arrives (`Supervisor::tick`, `limitWake_` and `heldWake_`, `models/OutOfCredits.tla` `LiftCreditHold`), held wakes, bus work and limit-interrupted turns resume automatically. A prompt the person queued is theirs and goes as before. With no reset time, a prompt or a wake is
   the check, as above (`Supervisor::creditsHeld`).
-- **Back.** A turn answered with no error brings the credits back: the bubble goes and the cursor is as ever.
+- **Progress is the answer.** A turn that makes progress while out brings the credits back at once, mid-turn: text,
+  a tool line, a child agent, or a nexus tool it calls from the turn (a bus send or query, `nexus_own`, the house),
+  which a harness that writes no tool lines (Antigravity) makes too, so `who` never says "out of credits" of an AI at
+  work (`Supervisor::progressed`; OutOfCredits.tla `ProgressWith`).
+- **Back across every session on the account.** A turn answered with no error, or a usage lookup reading Available,
+  brings the credits back across every session currently using that account: their bubbles and credit holds clear at
+  once, the credits book drops the account, and the cursor is as ever (`Supervisor::creditsAvailable`,
+  `Drivers::accountCreditsAvailable`, `Hub::clearAccountCredits`).
 - **Another account.** The credits that ran out were the account's. When the session's account changes (`/account
   <email>`, the account picker, or the rotation), the bubble, its reset time and its hold go, the limit's red goes,
   and a hold the limit put on starting lifts, so the prompts the person queued go on the new account. The person's
@@ -1315,7 +1567,7 @@ out, with its bubble and its reset time, and holds what the person did not ask f
 (`Config::outAtStart`). `nexus-server check-ais` and the window's readiness say "out of credits until <time>", not
 signed out (Studio, 2026-12-03: an Antigravity account out for days read as signed out after a restart whose first
 start found no network). Out with no reset time is held in memory, like the activity. `models/OutOfCredits.tla` states it (`OneBubble`, `NothingSaidWhileOut`, `BubbleOnlyWhileOut`,
-`NoCursorWhileOut`, `HeldOnlyWhileOut`, `NothingSentWhileHeld`, `ResetKept`, `HeldWhileAhead`,
+`GreyWhileOut`, `HeldOnlyWhileOut`, `NothingSentWhileHeld`, `ResetKept`, `HeldWhileAhead`,
 `AccountNamed`, `BlockedOnlyByItsAccount`), with a reversed witness for each of `OneBubble`, `NothingSaidWhileOut`,
 `BubbleOnlyWhileOut`, `NothingSentWhileHeld`, `ResetKept`, `HeldWhileAhead`, `AccountNamed` and
 `BlockedOnlyByItsAccount` (`WCreditsStack`, `WCreditsSaid`, `WCreditsStays`, `WCreditsSent`, `WCreditsResetLost`,
@@ -1418,7 +1670,7 @@ The window policy can return a `sounds` object with `select`, `tab` and `confirm
 
 The client profile's `clear_draft_keys` binds the `clear_composer` action, which clears the active AI's draft, all its locally staged bubbles and every attachment waiting above its prompt (images and files) in one press, with or without text in the draft. The defaults cover Command with either the Mac Delete key (Backspace) or forward Delete.
 
-Set `hold_on_enter` for client-side message staging. Enter holds the current draft in memory for that tab. Each additional Enter appends a line to the same bubble. Empty Enter sends the combined message. Command-Enter appends the current draft and sends the held message. If a message is still sending or unread, the same press asks the working AI to take the queue. An empty composer with nothing waiting gives only the sound and scanner flash. Messages reach the server only on release. Slash commands execute directly.
+Set `hold_on_enter` for client-side message staging. Enter holds the current draft in memory for that tab. Each additional Enter adds the draft to the same bubble as a paragraph of its own: a blank line goes between held messages, and each message keeps its own line breaks as typed. Empty Enter sends the combined message, exactly as the bubble shows it. Command-Enter adds the current draft last, after a blank line, and sends the held message. If a message is still sending or unread, the same press asks the working AI to take the queue. An empty composer with nothing waiting gives only the sound and scanner flash. Messages reach the server only on release. Slash commands execute directly.
 
 Pasting a file, clipboard image, or at least 4096 bytes of text into an AI prompt, or dropping files on the window lists each as an attachment in a strip above the prompt's text, loading at once while its bytes are read, converted and checked off the frame thread, then ready or failed; typing goes on below it meanwhile (`docs/ui-configuration.md`, the `attachment_*` words). The contents are held in client memory until send. Enter or Command-Enter sends the ready attachments with the text and leaves a loading or failed one above the prompt for the next message. Releasing the bubble uploads each attachment over SSH to the server helper `~/.local/bin/nexus-receive` (Python 3 and Git). The helper resolves the AI’s configured instance and stores the bytes under `incoming/<unique directory>/<original basename>` inside its working directory. The AI receives that relative path, one line per attachment ahead of the text, and an image sent shows in the person's message from the window's own copy, inset from the bubble's corner as its text is, one paragraph gap above the text, as wide as the bubble allows where its pixels do (never larger than it is). Clipboard images use `pasted-image.png` and text uses `pasted.txt`. The client accepts up to 32 MiB per attachment and 128 MiB staged across tabs. An interrupted upload keeps the bubble available to retry during the current run.
 
@@ -1435,6 +1687,16 @@ An AI's reply that holds a Markdown image of an absolute path, `![what](/dir/fil
 - when its bytes are a PNG, JPEG, GIF or WebP image (by its magic bytes, never its name), at most 8192 pixels a side and 32 million pixels. SVG is never shown: it can carry script and fetch other files.
 
 The window checks the bytes again when they arrive, shows at most eight images a reply and holds at most 64 MiB of them, letting go of the least recently drawn. An image that is not shown says why in its place, in one line: what the server refused and its reason, bytes that were no image, the server unreachable after three tries, or a server too old to send images. Only an AI's own reply shows images; a path in a person's message or another AI's bus message stays words. Nothing here shows the person what the AI could not already show: the AI can read every file under its working directory and could put its bytes in a reply as text. The window's record of the images is `src/reply_images.h`, modelled in `models/ReplyImages.tla`; the reading is `src/server/reply_image.h`.
+
+#### Quoting and copying an image
+
+A reply's image is quoted and copied as its text is (issue #1098), with the bytes the server sent, which are the file's own at its full size, never the smaller copy the window draws:
+
+- **Quote.** A double-click on the image (a double tap on a touch screen) attaches the image itself to the tab's draft, as a pasted image is: a stamp above the prompt, sent with the next message, so the AI receives the image. What is typed stays, the clipboard is not touched, the prompt takes the focus, and nothing in the transcript moves. A double-click on text quotes the text as it always did. (`ui_flags.image_quote`; iOS cannot attach files yet and says so.)
+- **Copy Image.** A right press (a two-finger click) on the image opens a menu of one row, Copy Image, at the pointer, in the session menu's look. A click on the row, a press slid onto it and lifted, or Enter with it lit copies the image; Escape, a press anywhere else or a scroll closes the menu with nothing done; while it shows it is modal for keys. On a touch screen a finger held still on the image for `ui_style.image_long_press_ms` (1000) copies it the same way; a finger that moves past the touch slop, or lifts sooner, scrolls or taps as ever. A copy plays the generic selection sound, the tab's bloop, once (`sounds.select`; Command-C's `sounds.copy` stays its own) and flashes the image white, subtly, inside its frame alone (`ui_style.image_copy_flash_ms`, `image_copy_flash_opacity`, `ui_colors.image_copy_flash`). (`ui_flags.image_copy`.) The gesture is `src/image_copy.h`, modelled in `models/ImageMenu.tla`.
+- **A selection across an image.** A selection dragged from text above an image through text below it takes the image whole; one copy writes HTML with the paragraphs and the image (its original bytes, a data URL) in reading order, and plain text with the image's words in its place (`ui_text.image_clip_text`). (`ui_flags.image_copy_rich`; off, the text alone.)
+
+What reaches the other app is each platform's clipboard as Prax writes it (`src/clip_write.h`): on macOS the original bytes under their own type (`public.png`, `public.jpeg`, ...), the full-size pixels as PNG and TIFF, HTML and text; on Windows the original bytes as the registered `PNG`, `JFIF` or `GIF` format, the full-size pixels as `CF_DIBV5`, `CF_HTML` and text; on iOS the full-size pixels as PNG, HTML and text; on Linux (Wayland, X11) HTML (the image a data URL) and text, since Prax's Linux backends offer no image type yet; on Android nothing yet, since Prax's Android backend has no clipboard. Plain text with the image's words is the floor everywhere a clipboard exists.
 
 The optional `sounds` entries `open`, `close`, `dialog`, `confirm`, `cancel`, `ready`, `session_close` and `session_new` use the same chirp fields, with `notes` (1 to 4, a whole number: that many struck notes stepping from `from_hz` to `to_hz` instead of one glide) and `synth` (a layered, bell-like timbre). `open` and `close` are the overlay showing and hiding. `session_close` is the close cue: a tab or an AI session closed (Command-W on a terminal's or another closable tab, a clean session archived without asking), requested once per close on the press, in place of a dialog's accept cue when the dialog's `own_cue` says so; Enter on the shipped "Archive <session name>?" plays `select` alone instead (its `accept_cue`), and a question backed out of plays `cancel` alone. It ships as two parts, high then low: a struck bell at 590 Hz for 50 ms, then a plain tone falling 300 Hz to 270 Hz for 60 ms. `cancel` is a thin flat 285 Hz tone of 60 ms that rises over 25 ms and dissolves, so backing out never sounds like something was done.
 
@@ -1453,7 +1715,7 @@ values for the `ui_*` groups are generated from the shipped JSON at build time, 
 not require maintaining a second list in C++.
 
 The server also handles `app.notice`: input `{kind, ...named_fields}` produces a JSON string for command acknowledgements.
-The shipped `client/window.star` gives the help sheet (`app.help`); `server/conversation.star` formats `/info`, `/usage` (last reported included usage by harness and subscription account), model/effort lists,
+The shipped `client/window.star` gives the help sheet (`app.help`); `server/conversation.star` formats `/info`, `/usage` (the locked usage card: "Usage x% used", Claude's "Weekly x% used" and its Fable line when supplied, nothing when unknown; AGENTS.md "The usage card"), model/effort lists,
 setting acknowledgements and goal status as Markdown. Native state changes and validation remain authoritative.
 
 The client window operation `["select_prompt", "start"|"end"]` extends the focused AI prompt selection to the corresponding document edge, retaining its anchor. It does nothing outside a focused AI prompt or during input-method composition.

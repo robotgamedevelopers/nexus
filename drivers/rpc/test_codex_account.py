@@ -80,6 +80,25 @@ class Accounts(unittest.TestCase):
             with self.assertRaises(ValueError):
                 chat_command("/codex", self.home, str(self.cwd), limited=True, read_dirs=[str(self.operator / ".ssh")])
 
+    def test_a_configured_directory_that_is_a_link_is_refused(self):
+        # The server checked each configured directory by its name; a link put in its place since (by whoever writes
+        # its parent) would make the profile grant the link's target: ~/.ssh, ~/Documents, another AI's directory.
+        with mock.patch("nexus_rpc.codex_account.SUPPORTS_LIMIT", True):
+            (self.operator / "Documents").mkdir()
+            other = self.root / "other"
+            (other / "sub").mkdir(parents=True)
+            links = self.root / "links"
+            links.mkdir()
+            (links / "docs").symlink_to(self.operator / "Documents")
+            (links / "other").symlink_to(other)
+            for bad in (links / "docs", links / "other", links / "other" / "sub"):
+                for key in ("write_dirs", "read_dirs"):
+                    with self.subTest(bad=bad, key=key), self.assertRaises(ValueError):
+                        chat_command("/codex", self.home, str(self.cwd), limited=True, **{key: [str(bad)]})
+            command = chat_command("/codex", self.home, str(self.cwd), limited=True, write_dirs=[str(other / "sub")])
+            profile = next(c for c in command if c.startswith("permissions.nexus-chat.filesystem="))
+            self.assertIn(json.dumps(str(other / "sub")) + '="write"', profile)
+
     def test_codex_git_runs_the_push_guard_the_launcher_gave(self):
         # nexus_policy push_guard gives the driver core.hooksPath; Codex's shell gets it after its own git settings,
         # and its profile reads the guard.
@@ -194,9 +213,9 @@ class Accounts(unittest.TestCase):
         listed = {tool["name"] for tool in listed_tools(
             health=True, shell=True, broker={"ai": "a"}, toolkit_path="/t", reserve=("/r",), fleet_config=("/c",), sprint=("/s",),
             vault=("/v",), cairn=("/c",), roadmap="/m", nova="/n", sandbox="/w", query_bus=object(),
-            native_send=object(), ask_secret=object(), source={"source": "/s"}, house=object())} | {tool["name"] for tool in listed_tools(sender="a")}
+            native_send=object(), ask_secret=object(), source={"source": "/s"}, house=object(), bsky=object())} | {tool["name"] for tool in listed_tools(sender="a")}
         listed.discard(SHELL["name"])
-        for name in ("nexus_sprint", "nexus_registry", "nexus_fleet", "nexus_github", "nexus_ssh", "nexus_ask_secret"):
+        for name in ("nexus_sprint", "nexus_registry", "nexus_fleet", "nexus_github", "nexus_ssh", "nexus_ask_secret", "nexus_bsky"):
             self.assertIn(name, listed)
         with tempfile.TemporaryDirectory() as tmp, mock.patch("nexus_rpc.codex_account.SUPPORTS_LIMIT", True), \
                 mock.patch.dict(os.environ, {"HOME": tmp}):

@@ -1,0 +1,1530 @@
+{
+  "feature": "nexus_sandbox",
+  "v1": "main 01058c7a",
+  "defaults": {
+    "ai": "fixture-ai",
+    "workDir": "/v1parity-fx/state/work/fixture-ai",
+    "packaged": true,
+    "env": [
+      "PATH=/usr/bin:/bin",
+      "HOME=/v1parity-fx/home",
+      "SSH_AUTH_SOCK=/v1parity-fx/agent.sock",
+      "NOVA_SECRETS_STORE=/v1parity-fx/secrets",
+      "FIXTURE_LEAK=must-not-pass",
+      "NEXUS_WALL_READ=/v1parity-fx/sys:/v1parity-fx/state/work/fixture-ai:/v1parity-fx/tmp",
+      "NEXUS_WALL_WRITE=/v1parity-fx/state/work/fixture-ai:/v1parity-fx/tmp"
+    ],
+    "timeoutSecondsDefault": 10800
+  },
+  "notes": [
+    "novaSandbox is what the stand-in nova-sandbox answers (stdout, stderr, exit; timedOut for a run the driver ended). Absent: the call must not run it.",
+    "expect.argv is nova-sandbox's argv after the program (v1 runs the packaged nexus-sandbox; v2 may name it nova-sandbox).",
+    "expect.env is the whole environment nova-sandbox gets, compared as a set; envAbsent names that must not appear.",
+    "expect.cwd absent: not checked (v1 runs check/probe/help in the helper's own directory).",
+    "expect.text absent: only refused (isError, not run) is checked; v1's wording there is the MCP harness's schema check.",
+    "context.bigArg appends one argument of count copies of char to arguments.argv.",
+    "layer: helper (tools/nova, checked by v1_fixture_test.go), driver (drivers/claude/src/nova.ts, read not run), schema (refused by the input schema first)."
+  ],
+  "cases": [
+    {
+      "name": "check-ok-hint-rewritten",
+      "layer": "helper",
+      "source": "tools/nova/args.go:114-123; tools/nova/main.go:241-245; tools/capabilities/hints.go:71-76; tools/sandbox/main.go:382; drivers/claude/src/nova.ts:121-123",
+      "arguments": {
+        "action": "check"
+      },
+      "novaSandbox": {
+        "stdout": "CHECK OK backend=landlock abi=6 net=enforceable note=fixture\nnext: nova-sandbox probe\n",
+        "stderr": "",
+        "exit": 0
+      },
+      "expect": {
+        "ran": true,
+        "argv": [
+          "check"
+        ],
+        "isError": false,
+        "text": "Exit 0\nCHECK OK backend=landlock abi=6 net=enforceable note=fixture\nnext: nexus_sandbox {\"action\":\"probe\"}\n",
+        "env": [
+          "PATH=/usr/bin:/bin",
+          "HOME=/v1parity-fx/home",
+          "NEXUS_WALL_READ=/v1parity-fx/sys:/v1parity-fx/state/work/fixture-ai:/v1parity-fx/tmp",
+          "NEXUS_WALL_WRITE=/v1parity-fx/state/work/fixture-ai:/v1parity-fx/tmp"
+        ],
+        "timeoutSeconds": 10800
+      }
+    },
+    {
+      "name": "check-failed-exit-1",
+      "layer": "helper",
+      "source": "tools/sandbox/main.go:375-376; drivers/claude/src/nova.ts:123",
+      "arguments": {
+        "action": "check"
+      },
+      "novaSandbox": {
+        "stdout": "CHECK FAILED backend=landlock abi=5 reason=landlock abi 6 or newer is needed\n",
+        "stderr": "",
+        "exit": 1
+      },
+      "expect": {
+        "ran": true,
+        "argv": [
+          "check"
+        ],
+        "isError": true,
+        "text": "Exit 1\nCHECK FAILED backend=landlock abi=5 reason=landlock abi 6 or newer is needed\n",
+        "env": [
+          "PATH=/usr/bin:/bin",
+          "HOME=/v1parity-fx/home",
+          "NEXUS_WALL_READ=/v1parity-fx/sys:/v1parity-fx/state/work/fixture-ai:/v1parity-fx/tmp",
+          "NEXUS_WALL_WRITE=/v1parity-fx/state/work/fixture-ai:/v1parity-fx/tmp"
+        ],
+        "timeoutSeconds": 10800
+      }
+    },
+    {
+      "name": "probe-ok",
+      "layer": "helper",
+      "source": "tools/nova/args.go:114-123; tools/sandbox/main.go:106-114",
+      "arguments": {
+        "action": "probe"
+      },
+      "novaSandbox": {
+        "stdout": "PROBE STEP name=read-granted expect=allow got=allow\nPROBE STEP name=read-outside expect=deny got=deny\nPROBE OK\n",
+        "stderr": "",
+        "exit": 0
+      },
+      "expect": {
+        "ran": true,
+        "argv": [
+          "probe"
+        ],
+        "isError": false,
+        "text": "Exit 0\nPROBE STEP name=read-granted expect=allow got=allow\nPROBE STEP name=read-outside expect=deny got=deny\nPROBE OK\n",
+        "env": [
+          "PATH=/usr/bin:/bin",
+          "HOME=/v1parity-fx/home",
+          "NEXUS_WALL_READ=/v1parity-fx/sys:/v1parity-fx/state/work/fixture-ai:/v1parity-fx/tmp",
+          "NEXUS_WALL_WRITE=/v1parity-fx/state/work/fixture-ai:/v1parity-fx/tmp"
+        ],
+        "timeoutSeconds": 10800
+      }
+    },
+    {
+      "name": "probe-last-line-no-newline",
+      "layer": "helper",
+      "source": "tools/nova/record.go:145-150 (flush passes a last line with no newline)",
+      "arguments": {
+        "action": "probe"
+      },
+      "novaSandbox": {
+        "stdout": "PROBE OK",
+        "stderr": "",
+        "exit": 0
+      },
+      "expect": {
+        "ran": true,
+        "argv": [
+          "probe"
+        ],
+        "isError": false,
+        "text": "Exit 0\nPROBE OK",
+        "env": [
+          "PATH=/usr/bin:/bin",
+          "HOME=/v1parity-fx/home",
+          "NEXUS_WALL_READ=/v1parity-fx/sys:/v1parity-fx/state/work/fixture-ai:/v1parity-fx/tmp",
+          "NEXUS_WALL_WRITE=/v1parity-fx/state/work/fixture-ai:/v1parity-fx/tmp"
+        ],
+        "timeoutSeconds": 10800
+      }
+    },
+    {
+      "name": "help-no-topic",
+      "layer": "helper",
+      "source": "tools/nova/args.go:114-123",
+      "arguments": {
+        "action": "help"
+      },
+      "novaSandbox": {
+        "stdout": "nova-sandbox: run one command inside a kernel-enforced wall.\n",
+        "stderr": "",
+        "exit": 0
+      },
+      "expect": {
+        "ran": true,
+        "argv": [
+          "help"
+        ],
+        "isError": false,
+        "text": "Exit 0\nnova-sandbox: run one command inside a kernel-enforced wall.\n",
+        "env": [
+          "PATH=/usr/bin:/bin",
+          "HOME=/v1parity-fx/home",
+          "NEXUS_WALL_READ=/v1parity-fx/sys:/v1parity-fx/state/work/fixture-ai:/v1parity-fx/tmp",
+          "NEXUS_WALL_WRITE=/v1parity-fx/state/work/fixture-ai:/v1parity-fx/tmp"
+        ],
+        "timeoutSeconds": 10800
+      }
+    },
+    {
+      "name": "help-topic-hint-not-mapped",
+      "layer": "helper",
+      "source": "tools/nova/args.go:118-122; tools/sandbox/main.go:95-104; tools/capabilities/hints.go:71-76 (only a bare verb maps)",
+      "arguments": {
+        "action": "help",
+        "topic": "check"
+      },
+      "novaSandbox": {
+        "stdout": "nova-sandbox check: say which backend this machine has and whether it works.\n\n  nova-sandbox check\n\nOn stdout: CHECK OK backend=<b> abi=<n> net=enforceable|unavailable note=<text> and a line\nnext: nova-sandbox probe, or CHECK FAILED backend=<b> abi=<n> reason=<text>. It applies nothing to a command.\n",
+        "stderr": "",
+        "exit": 0
+      },
+      "expect": {
+        "ran": true,
+        "argv": [
+          "help",
+          "check"
+        ],
+        "isError": false,
+        "text": "Exit 0\nnova-sandbox check: say which backend this machine has and whether it works.\n\n  nova-sandbox check\n\nOn stdout: CHECK OK backend=<b> abi=<n> net=enforceable|unavailable note=<text> and a line\nnext: nova-sandbox probe, or CHECK FAILED backend=<b> abi=<n> reason=<text>. It applies nothing to a command.\n",
+        "env": [
+          "PATH=/usr/bin:/bin",
+          "HOME=/v1parity-fx/home",
+          "NEXUS_WALL_READ=/v1parity-fx/sys:/v1parity-fx/state/work/fixture-ai:/v1parity-fx/tmp",
+          "NEXUS_WALL_WRITE=/v1parity-fx/state/work/fixture-ai:/v1parity-fx/tmp"
+        ],
+        "timeoutSeconds": 10800
+      }
+    },
+    {
+      "name": "check-empty-output",
+      "layer": "helper",
+      "source": "drivers/claude/src/nova.ts:123 (\"Exit N\\n\" then the output, even when empty)",
+      "arguments": {
+        "action": "check"
+      },
+      "novaSandbox": {
+        "stdout": "",
+        "stderr": "",
+        "exit": 0
+      },
+      "expect": {
+        "ran": true,
+        "argv": [
+          "check"
+        ],
+        "isError": false,
+        "text": "Exit 0\n",
+        "env": [
+          "PATH=/usr/bin:/bin",
+          "HOME=/v1parity-fx/home",
+          "NEXUS_WALL_READ=/v1parity-fx/sys:/v1parity-fx/state/work/fixture-ai:/v1parity-fx/tmp",
+          "NEXUS_WALL_WRITE=/v1parity-fx/state/work/fixture-ai:/v1parity-fx/tmp"
+        ],
+        "timeoutSeconds": 10800
+      }
+    },
+    {
+      "name": "run-cold-default-work-dir",
+      "layer": "helper",
+      "source": "tools/nova/main.go:193-201; drivers/claude/src/nova.ts:26-31",
+      "arguments": {
+        "action": "run",
+        "argv": [
+          "uname",
+          "-a"
+        ]
+      },
+      "novaSandbox": {
+        "stdout": "Linux fixture 6.12.0\n",
+        "stderr": "",
+        "exit": 0
+      },
+      "expect": {
+        "ran": true,
+        "argv": [
+          "--read",
+          "/v1parity-fx/state/work/fixture-ai",
+          "--",
+          "uname",
+          "-a"
+        ],
+        "isError": false,
+        "text": "Exit 0\nLinux fixture 6.12.0\n",
+        "cwd": "/v1parity-fx/state/work/fixture-ai",
+        "env": [
+          "PATH=/usr/bin:/bin",
+          "HOME=/v1parity-fx/home",
+          "NEXUS_WALL_READ=/v1parity-fx/sys:/v1parity-fx/state/work/fixture-ai:/v1parity-fx/tmp",
+          "NEXUS_WALL_WRITE=/v1parity-fx/state/work/fixture-ai:/v1parity-fx/tmp"
+        ],
+        "timeoutSeconds": 10800
+      }
+    },
+    {
+      "name": "run-cold-default-python",
+      "layer": "helper",
+      "source": "tools/nova/main.go:193-201",
+      "arguments": {
+        "action": "run",
+        "argv": [
+          "python3",
+          "-c",
+          "print(1)"
+        ]
+      },
+      "novaSandbox": {
+        "stdout": "1\n",
+        "stderr": "",
+        "exit": 0
+      },
+      "expect": {
+        "ran": true,
+        "argv": [
+          "--read",
+          "/v1parity-fx/state/work/fixture-ai",
+          "--",
+          "python3",
+          "-c",
+          "print(1)"
+        ],
+        "isError": false,
+        "text": "Exit 0\n1\n",
+        "cwd": "/v1parity-fx/state/work/fixture-ai",
+        "env": [
+          "PATH=/usr/bin:/bin",
+          "HOME=/v1parity-fx/home",
+          "NEXUS_WALL_READ=/v1parity-fx/sys:/v1parity-fx/state/work/fixture-ai:/v1parity-fx/tmp",
+          "NEXUS_WALL_WRITE=/v1parity-fx/state/work/fixture-ai:/v1parity-fx/tmp"
+        ],
+        "timeoutSeconds": 10800
+      }
+    },
+    {
+      "name": "run-every-flag-in-order",
+      "layer": "helper",
+      "source": "tools/nova/args.go:124-149; tools/nova/main.go:213",
+      "arguments": {
+        "action": "run",
+        "read": [
+          "/v1parity-fx/sys",
+          "/v1parity-fx/state/work/fixture-ai/src"
+        ],
+        "write": [
+          "/v1parity-fx/state/work/fixture-ai/out"
+        ],
+        "netDeny": true,
+        "netAllow": [
+          "localhost:5432"
+        ],
+        "gpu": true,
+        "env": [
+          "TMPDIR"
+        ],
+        "argv": [
+          "/usr/bin/make",
+          "-j4"
+        ]
+      },
+      "novaSandbox": {
+        "stdout": "make: Nothing to be done.\n",
+        "stderr": "",
+        "exit": 0
+      },
+      "expect": {
+        "ran": true,
+        "argv": [
+          "--read",
+          "/v1parity-fx/sys",
+          "--read",
+          "/v1parity-fx/state/work/fixture-ai/src",
+          "--write",
+          "/v1parity-fx/state/work/fixture-ai/out",
+          "--net-deny",
+          "--net-allow",
+          "localhost:5432",
+          "--gpu",
+          "--env",
+          "TMPDIR",
+          "--",
+          "/usr/bin/make",
+          "-j4"
+        ],
+        "isError": false,
+        "text": "Exit 0\nmake: Nothing to be done.\n",
+        "cwd": "/v1parity-fx/state/work/fixture-ai/out",
+        "env": [
+          "PATH=/usr/bin:/bin",
+          "HOME=/v1parity-fx/home",
+          "NEXUS_WALL_READ=/v1parity-fx/sys:/v1parity-fx/state/work/fixture-ai:/v1parity-fx/tmp",
+          "NEXUS_WALL_WRITE=/v1parity-fx/state/work/fixture-ai:/v1parity-fx/tmp"
+        ],
+        "timeoutSeconds": 10800
+      }
+    },
+    {
+      "name": "run-named-write-gets-no-default",
+      "layer": "helper",
+      "source": "tools/nova/main.go:196 (default only when no read and no write)",
+      "arguments": {
+        "action": "run",
+        "write": [
+          "/v1parity-fx/state/work/fixture-ai/out"
+        ],
+        "argv": [
+          "ls"
+        ]
+      },
+      "novaSandbox": {
+        "stdout": "",
+        "stderr": "",
+        "exit": 0
+      },
+      "expect": {
+        "ran": true,
+        "argv": [
+          "--write",
+          "/v1parity-fx/state/work/fixture-ai/out",
+          "--",
+          "ls"
+        ],
+        "isError": false,
+        "text": "Exit 0\n",
+        "cwd": "/v1parity-fx/state/work/fixture-ai/out",
+        "env": [
+          "PATH=/usr/bin:/bin",
+          "HOME=/v1parity-fx/home",
+          "NEXUS_WALL_READ=/v1parity-fx/sys:/v1parity-fx/state/work/fixture-ai:/v1parity-fx/tmp",
+          "NEXUS_WALL_WRITE=/v1parity-fx/state/work/fixture-ai:/v1parity-fx/tmp"
+        ],
+        "timeoutSeconds": 10800
+      }
+    },
+    {
+      "name": "run-runs-in-first-read-when-no-write",
+      "layer": "helper",
+      "source": "tools/nova/wall.go:179-194; tools/nova/main.go:213",
+      "arguments": {
+        "action": "run",
+        "read": [
+          "/v1parity-fx/sys",
+          "/v1parity-fx/state/work/fixture-ai"
+        ],
+        "argv": [
+          "/bin/true"
+        ]
+      },
+      "novaSandbox": {
+        "stdout": "",
+        "stderr": "",
+        "exit": 0
+      },
+      "expect": {
+        "ran": true,
+        "argv": [
+          "--read",
+          "/v1parity-fx/sys",
+          "--read",
+          "/v1parity-fx/state/work/fixture-ai",
+          "--",
+          "/bin/true"
+        ],
+        "isError": false,
+        "text": "Exit 0\n",
+        "cwd": "/v1parity-fx/sys",
+        "env": [
+          "PATH=/usr/bin:/bin",
+          "HOME=/v1parity-fx/home",
+          "NEXUS_WALL_READ=/v1parity-fx/sys:/v1parity-fx/state/work/fixture-ai:/v1parity-fx/tmp",
+          "NEXUS_WALL_WRITE=/v1parity-fx/state/work/fixture-ai:/v1parity-fx/tmp"
+        ],
+        "timeoutSeconds": 10800
+      }
+    },
+    {
+      "name": "run-grant-cleaned",
+      "layer": "helper",
+      "source": "tools/nova/wall.go:156-167 (resolvedGrants)",
+      "arguments": {
+        "action": "run",
+        "write": [
+          "/v1parity-fx/state/work/fixture-ai/./out/"
+        ],
+        "argv": [
+          "ls"
+        ]
+      },
+      "novaSandbox": {
+        "stdout": "",
+        "stderr": "",
+        "exit": 0
+      },
+      "expect": {
+        "ran": true,
+        "argv": [
+          "--write",
+          "/v1parity-fx/state/work/fixture-ai/out",
+          "--",
+          "ls"
+        ],
+        "isError": false,
+        "text": "Exit 0\n",
+        "cwd": "/v1parity-fx/state/work/fixture-ai/out",
+        "env": [
+          "PATH=/usr/bin:/bin",
+          "HOME=/v1parity-fx/home",
+          "NEXUS_WALL_READ=/v1parity-fx/sys:/v1parity-fx/state/work/fixture-ai:/v1parity-fx/tmp",
+          "NEXUS_WALL_WRITE=/v1parity-fx/state/work/fixture-ai:/v1parity-fx/tmp"
+        ],
+        "timeoutSeconds": 10800
+      }
+    },
+    {
+      "name": "run-net-deny-allow-with-default",
+      "layer": "helper",
+      "source": "tools/nova/args.go:137-143; tools/nova/main.go:200",
+      "arguments": {
+        "action": "run",
+        "netDeny": true,
+        "netAllow": [
+          "127.0.0.1:8080"
+        ],
+        "argv": [
+          "curl",
+          "http://127.0.0.1:8080/"
+        ]
+      },
+      "novaSandbox": {
+        "stdout": "ok\n",
+        "stderr": "",
+        "exit": 0
+      },
+      "expect": {
+        "ran": true,
+        "argv": [
+          "--read",
+          "/v1parity-fx/state/work/fixture-ai",
+          "--net-deny",
+          "--net-allow",
+          "127.0.0.1:8080",
+          "--",
+          "curl",
+          "http://127.0.0.1:8080/"
+        ],
+        "isError": false,
+        "text": "Exit 0\nok\n",
+        "cwd": "/v1parity-fx/state/work/fixture-ai",
+        "env": [
+          "PATH=/usr/bin:/bin",
+          "HOME=/v1parity-fx/home",
+          "NEXUS_WALL_READ=/v1parity-fx/sys:/v1parity-fx/state/work/fixture-ai:/v1parity-fx/tmp",
+          "NEXUS_WALL_WRITE=/v1parity-fx/state/work/fixture-ai:/v1parity-fx/tmp"
+        ],
+        "timeoutSeconds": 10800
+      }
+    },
+    {
+      "name": "run-env-names-only-agent-and-nova-dropped",
+      "layer": "helper",
+      "source": "tools/nova/args.go:146-148; tools/nova/main.go:26-73,239-248",
+      "arguments": {
+        "action": "run",
+        "env": [
+          "SSH_AUTH_SOCK",
+          "NOVA_SECRETS_STORE"
+        ],
+        "argv": [
+          "ls"
+        ]
+      },
+      "novaSandbox": {
+        "stdout": "",
+        "stderr": "",
+        "exit": 0
+      },
+      "expect": {
+        "ran": true,
+        "argv": [
+          "--read",
+          "/v1parity-fx/state/work/fixture-ai",
+          "--env",
+          "SSH_AUTH_SOCK",
+          "--env",
+          "NOVA_SECRETS_STORE",
+          "--",
+          "ls"
+        ],
+        "isError": false,
+        "text": "Exit 0\n",
+        "cwd": "/v1parity-fx/state/work/fixture-ai",
+        "env": [
+          "PATH=/usr/bin:/bin",
+          "HOME=/v1parity-fx/home",
+          "NEXUS_WALL_READ=/v1parity-fx/sys:/v1parity-fx/state/work/fixture-ai:/v1parity-fx/tmp",
+          "NEXUS_WALL_WRITE=/v1parity-fx/state/work/fixture-ai:/v1parity-fx/tmp"
+        ],
+        "timeoutSeconds": 10800,
+        "envAbsent": [
+          "SSH_AUTH_SOCK",
+          "NOVA_SECRETS_STORE",
+          "FIXTURE_LEAK",
+          "NOVA_AI"
+        ]
+      }
+    },
+    {
+      "name": "run-argv-after-dashes-verbatim",
+      "layer": "helper",
+      "source": "tools/nova/args.go:149 (argv after --, flags inside it untouched)",
+      "arguments": {
+        "action": "run",
+        "write": [
+          "/v1parity-fx/state/work/fixture-ai"
+        ],
+        "argv": [
+          "/bin/ls",
+          "--read",
+          "x"
+        ]
+      },
+      "novaSandbox": {
+        "stdout": "",
+        "stderr": "",
+        "exit": 0
+      },
+      "expect": {
+        "ran": true,
+        "argv": [
+          "--write",
+          "/v1parity-fx/state/work/fixture-ai",
+          "--",
+          "/bin/ls",
+          "--read",
+          "x"
+        ],
+        "isError": false,
+        "text": "Exit 0\n",
+        "cwd": "/v1parity-fx/state/work/fixture-ai",
+        "env": [
+          "PATH=/usr/bin:/bin",
+          "HOME=/v1parity-fx/home",
+          "NEXUS_WALL_READ=/v1parity-fx/sys:/v1parity-fx/state/work/fixture-ai:/v1parity-fx/tmp",
+          "NEXUS_WALL_WRITE=/v1parity-fx/state/work/fixture-ai:/v1parity-fx/tmp"
+        ],
+        "timeoutSeconds": 10800
+      }
+    },
+    {
+      "name": "run-keep-out-denied-inside-grant",
+      "layer": "helper",
+      "source": "tools/nova/wall.go:169-177; tools/nova/main_test.go:412-455",
+      "arguments": {
+        "action": "run",
+        "write": [
+          "/v1parity-fx/state/work/fixture-ai"
+        ],
+        "argv": [
+          "ls"
+        ]
+      },
+      "context": {
+        "env": [
+          "PATH=/usr/bin:/bin",
+          "HOME=/v1parity-fx/home",
+          "SSH_AUTH_SOCK=/v1parity-fx/agent.sock",
+          "NOVA_SECRETS_STORE=/v1parity-fx/secrets",
+          "FIXTURE_LEAK=must-not-pass",
+          "NEXUS_WALL_READ=/v1parity-fx/sys:/v1parity-fx/state/work/fixture-ai:/v1parity-fx/tmp",
+          "NEXUS_WALL_WRITE=/v1parity-fx/state/work/fixture-ai:/v1parity-fx/tmp",
+          "NEXUS_WALL_DENY=/v1parity-fx/state/work/fixture-ai/keep"
+        ]
+      },
+      "novaSandbox": {
+        "stdout": "",
+        "stderr": "",
+        "exit": 0
+      },
+      "expect": {
+        "ran": true,
+        "argv": [
+          "--deny",
+          "/v1parity-fx/state/work/fixture-ai/keep",
+          "--write",
+          "/v1parity-fx/state/work/fixture-ai",
+          "--",
+          "ls"
+        ],
+        "isError": false,
+        "text": "Exit 0\n",
+        "cwd": "/v1parity-fx/state/work/fixture-ai",
+        "env": [
+          "PATH=/usr/bin:/bin",
+          "HOME=/v1parity-fx/home",
+          "NEXUS_WALL_READ=/v1parity-fx/sys:/v1parity-fx/state/work/fixture-ai:/v1parity-fx/tmp",
+          "NEXUS_WALL_WRITE=/v1parity-fx/state/work/fixture-ai:/v1parity-fx/tmp"
+        ],
+        "timeoutSeconds": 10800
+      }
+    },
+    {
+      "name": "exit-125-wall-refused",
+      "layer": "helper",
+      "source": "tools/sandbox/main.go:271-298; tools/sandbox/spec.go:334-362; tools/nova/main_test.go:283-293",
+      "arguments": {
+        "action": "run",
+        "argv": [
+          "ls"
+        ]
+      },
+      "novaSandbox": {
+        "stdout": "",
+        "stderr": "WALL read=/v1parity-fx/state/work/fixture-ai net=open\nSANDBOX REFUSED reason=landlock: landlock abi 6 or newer is needed\n",
+        "exit": 125
+      },
+      "expect": {
+        "ran": true,
+        "argv": [
+          "--read",
+          "/v1parity-fx/state/work/fixture-ai",
+          "--",
+          "ls"
+        ],
+        "isError": true,
+        "text": "Exit 125\nWALL read=/v1parity-fx/state/work/fixture-ai net=open\nSANDBOX REFUSED reason=landlock: landlock abi 6 or newer is needed\n",
+        "cwd": "/v1parity-fx/state/work/fixture-ai",
+        "env": [
+          "PATH=/usr/bin:/bin",
+          "HOME=/v1parity-fx/home",
+          "NEXUS_WALL_READ=/v1parity-fx/sys:/v1parity-fx/state/work/fixture-ai:/v1parity-fx/tmp",
+          "NEXUS_WALL_WRITE=/v1parity-fx/state/work/fixture-ai:/v1parity-fx/tmp"
+        ],
+        "timeoutSeconds": 10800
+      }
+    },
+    {
+      "name": "exit-126-not-executable",
+      "layer": "helper",
+      "source": "tools/sandbox/main.go:285-295; tools/sandbox/spec.go:403",
+      "arguments": {
+        "action": "run",
+        "read": [
+          "/v1parity-fx/tmp"
+        ],
+        "argv": [
+          "/v1parity-fx/tmp/tool"
+        ]
+      },
+      "novaSandbox": {
+        "stdout": "",
+        "stderr": "SANDBOX REFUSED reason=not_executable: /v1parity-fx/tmp/tool is not an executable file\n",
+        "exit": 126
+      },
+      "expect": {
+        "ran": true,
+        "argv": [
+          "--read",
+          "/v1parity-fx/tmp",
+          "--",
+          "/v1parity-fx/tmp/tool"
+        ],
+        "isError": true,
+        "text": "Exit 126\nSANDBOX REFUSED reason=not_executable: /v1parity-fx/tmp/tool is not an executable file\n",
+        "cwd": "/v1parity-fx/tmp",
+        "env": [
+          "PATH=/usr/bin:/bin",
+          "HOME=/v1parity-fx/home",
+          "NEXUS_WALL_READ=/v1parity-fx/sys:/v1parity-fx/state/work/fixture-ai:/v1parity-fx/tmp",
+          "NEXUS_WALL_WRITE=/v1parity-fx/state/work/fixture-ai:/v1parity-fx/tmp"
+        ],
+        "timeoutSeconds": 10800
+      }
+    },
+    {
+      "name": "exit-127-not-found",
+      "layer": "helper",
+      "source": "tools/sandbox/main.go:285-297; tools/sandbox/spec.go:399",
+      "arguments": {
+        "action": "run",
+        "argv": [
+          "nosuchcmd"
+        ]
+      },
+      "novaSandbox": {
+        "stdout": "",
+        "stderr": "SANDBOX REFUSED reason=not_found: nosuchcmd is on no PATH entry or does not exist\n",
+        "exit": 127
+      },
+      "expect": {
+        "ran": true,
+        "argv": [
+          "--read",
+          "/v1parity-fx/state/work/fixture-ai",
+          "--",
+          "nosuchcmd"
+        ],
+        "isError": true,
+        "text": "Exit 127\nSANDBOX REFUSED reason=not_found: nosuchcmd is on no PATH entry or does not exist\n",
+        "cwd": "/v1parity-fx/state/work/fixture-ai",
+        "env": [
+          "PATH=/usr/bin:/bin",
+          "HOME=/v1parity-fx/home",
+          "NEXUS_WALL_READ=/v1parity-fx/sys:/v1parity-fx/state/work/fixture-ai:/v1parity-fx/tmp",
+          "NEXUS_WALL_WRITE=/v1parity-fx/state/work/fixture-ai:/v1parity-fx/tmp"
+        ],
+        "timeoutSeconds": 10800
+      }
+    },
+    {
+      "name": "exit-2-nova-sandbox-malformed",
+      "layer": "helper",
+      "source": "tools/sandbox/main.go:138-147,272-274; tools/sandbox/spec.go:460-475; tools/capabilities/hints.go:17,71-76 (v1 quirk: the 'run: nova-sandbox -h' hint becomes action -h)",
+      "arguments": {
+        "action": "run",
+        "env": [
+          "UNSET_NAME"
+        ],
+        "argv": [
+          "ls"
+        ]
+      },
+      "novaSandbox": {
+        "stdout": "",
+        "stderr": "nova-sandbox: bad_env: --env UNSET_NAME is not set; set it in the environment, the value is never an argument; run: nova-sandbox -h\n",
+        "exit": 2
+      },
+      "expect": {
+        "ran": true,
+        "argv": [
+          "--read",
+          "/v1parity-fx/state/work/fixture-ai",
+          "--env",
+          "UNSET_NAME",
+          "--",
+          "ls"
+        ],
+        "isError": true,
+        "text": "Exit 2\nnova-sandbox: bad_env: --env UNSET_NAME is not set; set it in the environment, the value is never an argument; run: nexus_sandbox {\"action\":\"-h\"}\n",
+        "cwd": "/v1parity-fx/state/work/fixture-ai",
+        "env": [
+          "PATH=/usr/bin:/bin",
+          "HOME=/v1parity-fx/home",
+          "NEXUS_WALL_READ=/v1parity-fx/sys:/v1parity-fx/state/work/fixture-ai:/v1parity-fx/tmp",
+          "NEXUS_WALL_WRITE=/v1parity-fx/state/work/fixture-ai:/v1parity-fx/tmp"
+        ],
+        "timeoutSeconds": 10800
+      }
+    },
+    {
+      "name": "exit-command-own-status",
+      "layer": "helper",
+      "source": "tools/nova/main.go:8-10,260-264",
+      "arguments": {
+        "action": "run",
+        "argv": [
+          "sh",
+          "-c",
+          "exit 3"
+        ]
+      },
+      "novaSandbox": {
+        "stdout": "partial\n",
+        "stderr": "",
+        "exit": 3
+      },
+      "expect": {
+        "ran": true,
+        "argv": [
+          "--read",
+          "/v1parity-fx/state/work/fixture-ai",
+          "--",
+          "sh",
+          "-c",
+          "exit 3"
+        ],
+        "isError": true,
+        "text": "Exit 3\npartial\n",
+        "cwd": "/v1parity-fx/state/work/fixture-ai",
+        "env": [
+          "PATH=/usr/bin:/bin",
+          "HOME=/v1parity-fx/home",
+          "NEXUS_WALL_READ=/v1parity-fx/sys:/v1parity-fx/state/work/fixture-ai:/v1parity-fx/tmp",
+          "NEXUS_WALL_WRITE=/v1parity-fx/state/work/fixture-ai:/v1parity-fx/tmp"
+        ],
+        "timeoutSeconds": 10800
+      }
+    },
+    {
+      "name": "exit-137-killed-by-signal",
+      "layer": "helper",
+      "source": "tools/sandbox/main.go:250-253",
+      "arguments": {
+        "action": "run",
+        "argv": [
+          "sleep",
+          "60"
+        ]
+      },
+      "novaSandbox": {
+        "stdout": "",
+        "stderr": "nova-sandbox: command killed by signal 9 (exit 137)\n",
+        "exit": 137
+      },
+      "expect": {
+        "ran": true,
+        "argv": [
+          "--read",
+          "/v1parity-fx/state/work/fixture-ai",
+          "--",
+          "sleep",
+          "60"
+        ],
+        "isError": true,
+        "text": "Exit 137\nnova-sandbox: command killed by signal 9 (exit 137)\n",
+        "cwd": "/v1parity-fx/state/work/fixture-ai",
+        "env": [
+          "PATH=/usr/bin:/bin",
+          "HOME=/v1parity-fx/home",
+          "NEXUS_WALL_READ=/v1parity-fx/sys:/v1parity-fx/state/work/fixture-ai:/v1parity-fx/tmp",
+          "NEXUS_WALL_WRITE=/v1parity-fx/state/work/fixture-ai:/v1parity-fx/tmp"
+        ],
+        "timeoutSeconds": 10800
+      }
+    },
+    {
+      "name": "refuse-run-without-argv",
+      "layer": "helper",
+      "source": "tools/nova/args.go:124-126; tools/nova/main.go:173-176",
+      "arguments": {
+        "action": "run"
+      },
+      "expect": {
+        "ran": false,
+        "isError": true,
+        "text": "Exit 2\nnexus-nova: sandbox: run needs argv: the command and its arguments\n"
+      }
+    },
+    {
+      "name": "refuse-check-with-argv",
+      "layer": "helper",
+      "source": "tools/nova/args.go:114-117",
+      "arguments": {
+        "action": "check",
+        "argv": [
+          "/bin/sh"
+        ]
+      },
+      "expect": {
+        "ran": false,
+        "isError": true,
+        "text": "Exit 2\nnexus-nova: sandbox: check takes no wall or argv (topic only with help)\n"
+      }
+    },
+    {
+      "name": "refuse-probe-with-read",
+      "layer": "helper",
+      "source": "tools/nova/args.go:114-117",
+      "arguments": {
+        "action": "probe",
+        "read": [
+          "/v1parity-fx/state/work/fixture-ai"
+        ]
+      },
+      "expect": {
+        "ran": false,
+        "isError": true,
+        "text": "Exit 2\nnexus-nova: sandbox: probe takes no wall or argv (topic only with help)\n"
+      }
+    },
+    {
+      "name": "refuse-check-with-topic",
+      "layer": "helper",
+      "source": "tools/nova/args.go:114-117",
+      "arguments": {
+        "action": "check",
+        "topic": "probe"
+      },
+      "expect": {
+        "ran": false,
+        "isError": true,
+        "text": "Exit 2\nnexus-nova: sandbox: check takes no wall or argv (topic only with help)\n"
+      }
+    },
+    {
+      "name": "refuse-help-with-net-deny",
+      "layer": "helper",
+      "source": "tools/nova/args.go:113-117",
+      "arguments": {
+        "action": "help",
+        "netDeny": true
+      },
+      "expect": {
+        "ran": false,
+        "isError": true,
+        "text": "Exit 2\nnexus-nova: sandbox: help takes no wall or argv (topic only with help)\n"
+      }
+    },
+    {
+      "name": "refuse-run-with-topic",
+      "layer": "helper",
+      "source": "tools/nova/args.go:127-129",
+      "arguments": {
+        "action": "run",
+        "topic": "check",
+        "argv": [
+          "ls"
+        ]
+      },
+      "expect": {
+        "ran": false,
+        "isError": true,
+        "text": "Exit 2\nnexus-nova: sandbox: topic is only for help\n"
+      }
+    },
+    {
+      "name": "refuse-nul-byte",
+      "layer": "helper",
+      "source": "tools/nova/args.go:33-40,107-109",
+      "arguments": {
+        "action": "run",
+        "argv": [
+          "ls",
+          "a\u0000b"
+        ]
+      },
+      "expect": {
+        "ran": false,
+        "isError": true,
+        "text": "Exit 2\nnexus-nova: sandbox: sandbox: a value holds a NUL byte or is longer than 64 KiB\n"
+      }
+    },
+    {
+      "name": "refuse-value-over-64-kib",
+      "layer": "helper",
+      "source": "tools/nova/args.go:33-40,107-109",
+      "arguments": {
+        "action": "run",
+        "argv": [
+          "echo"
+        ]
+      },
+      "context": {
+        "bigArg": {
+          "char": "a",
+          "count": 65537
+        }
+      },
+      "expect": {
+        "ran": false,
+        "isError": true,
+        "text": "Exit 2\nnexus-nova: sandbox: sandbox: a value holds a NUL byte or is longer than 64 KiB\n"
+      }
+    },
+    {
+      "name": "refuse-unknown-action",
+      "layer": "schema",
+      "source": "tools/nova/args.go:151; drivers/rpc/nexus_rpc/tools.json:887-895 (enum: the schema may refuse first, wording then the harness's)",
+      "arguments": {
+        "action": "delete"
+      },
+      "expect": {
+        "ran": false,
+        "isError": true
+      }
+    },
+    {
+      "name": "refuse-unknown-field",
+      "layer": "schema",
+      "source": "tools/nova/args.go:42-49; drivers/rpc/nexus_rpc/tools.json:889 (additionalProperties false)",
+      "arguments": {
+        "action": "check",
+        "args": [
+          "probe"
+        ]
+      },
+      "expect": {
+        "ran": false,
+        "isError": true
+      }
+    },
+    {
+      "name": "refuse-read-home-outside-wall",
+      "layer": "helper",
+      "source": "tools/nova/wall.go:246-249; tools/nova/main_test.go:292-330 (the 2026-11-30 incident)",
+      "arguments": {
+        "action": "run",
+        "read": [
+          "/v1parity-fx/home"
+        ],
+        "argv": [
+          "ls"
+        ]
+      },
+      "expect": {
+        "ran": false,
+        "isError": true,
+        "text": "Exit 2\nnexus-nova: sandbox: read /v1parity-fx/home is outside the process wall (docs/policy.md \"The process wall\"): give a read inside one of /v1parity-fx/sys /v1parity-fx/state/work/fixture-ai /v1parity-fx/tmp (a root that is a link, or has one in its path, holds nothing)\n"
+      }
+    },
+    {
+      "name": "refuse-read-root",
+      "layer": "helper",
+      "source": "tools/nova/wall.go:246-249",
+      "arguments": {
+        "action": "run",
+        "read": [
+          "/"
+        ],
+        "argv": [
+          "ls"
+        ]
+      },
+      "expect": {
+        "ran": false,
+        "isError": true,
+        "text": "Exit 2\nnexus-nova: sandbox: read / is outside the process wall (docs/policy.md \"The process wall\"): give a read inside one of /v1parity-fx/sys /v1parity-fx/state/work/fixture-ai /v1parity-fx/tmp (a root that is a link, or has one in its path, holds nothing)\n"
+      }
+    },
+    {
+      "name": "refuse-write-read-only-root",
+      "layer": "helper",
+      "source": "tools/nova/wall.go:246-249,269",
+      "arguments": {
+        "action": "run",
+        "write": [
+          "/v1parity-fx/sys"
+        ],
+        "argv": [
+          "ls"
+        ]
+      },
+      "expect": {
+        "ran": false,
+        "isError": true,
+        "text": "Exit 2\nnexus-nova: sandbox: write /v1parity-fx/sys is outside the process wall (docs/policy.md \"The process wall\"): give a write inside one of /v1parity-fx/state/work/fixture-ai /v1parity-fx/tmp (a root that is a link, or has one in its path, holds nothing)\n"
+      }
+    },
+    {
+      "name": "refuse-relative-grant",
+      "layer": "helper",
+      "source": "tools/nova/wall.go:232-234",
+      "arguments": {
+        "action": "run",
+        "read": [
+          "relative/dir"
+        ],
+        "argv": [
+          "ls"
+        ]
+      },
+      "expect": {
+        "ran": false,
+        "isError": true,
+        "text": "Exit 2\nnexus-nova: sandbox: read relative/dir is not an absolute path\n"
+      }
+    },
+    {
+      "name": "refuse-dotdot-escape",
+      "layer": "helper",
+      "source": "tools/nova/wall.go:235,246-249",
+      "arguments": {
+        "action": "run",
+        "read": [
+          "/v1parity-fx/state/work/fixture-ai/../.."
+        ],
+        "argv": [
+          "ls"
+        ]
+      },
+      "expect": {
+        "ran": false,
+        "isError": true,
+        "text": "Exit 2\nnexus-nova: sandbox: read /v1parity-fx/state/work/fixture-ai/../.. is outside the process wall (docs/policy.md \"The process wall\"): give a read inside one of /v1parity-fx/sys /v1parity-fx/state/work/fixture-ai /v1parity-fx/tmp (a root that is a link, or has one in its path, holds nothing)\n"
+      }
+    },
+    {
+      "name": "refuse-second-grant-checked",
+      "layer": "helper",
+      "source": "tools/nova/wall.go:266-269 (reads first, then writes; first failure named)",
+      "arguments": {
+        "action": "run",
+        "read": [
+          "/v1parity-fx/state/work/fixture-ai"
+        ],
+        "write": [
+          "/v1parity-fx/home"
+        ],
+        "argv": [
+          "ls"
+        ]
+      },
+      "expect": {
+        "ran": false,
+        "isError": true,
+        "text": "Exit 2\nnexus-nova: sandbox: write /v1parity-fx/home is outside the process wall (docs/policy.md \"The process wall\"): give a write inside one of /v1parity-fx/state/work/fixture-ai /v1parity-fx/tmp (a root that is a link, or has one in its path, holds nothing)\n"
+      }
+    },
+    {
+      "name": "refuse-keep-out",
+      "layer": "helper",
+      "source": "tools/nova/wall.go:236-240",
+      "arguments": {
+        "action": "run",
+        "read": [
+          "/v1parity-fx/state/work/fixture-ai/keep/in"
+        ],
+        "argv": [
+          "ls"
+        ]
+      },
+      "context": {
+        "env": [
+          "PATH=/usr/bin:/bin",
+          "HOME=/v1parity-fx/home",
+          "SSH_AUTH_SOCK=/v1parity-fx/agent.sock",
+          "NOVA_SECRETS_STORE=/v1parity-fx/secrets",
+          "FIXTURE_LEAK=must-not-pass",
+          "NEXUS_WALL_READ=/v1parity-fx/sys:/v1parity-fx/state/work/fixture-ai:/v1parity-fx/tmp",
+          "NEXUS_WALL_WRITE=/v1parity-fx/state/work/fixture-ai:/v1parity-fx/tmp",
+          "NEXUS_WALL_DENY=/v1parity-fx/state/work/fixture-ai/keep"
+        ]
+      },
+      "expect": {
+        "ran": false,
+        "isError": true,
+        "text": "Exit 2\nnexus-nova: sandbox: read /v1parity-fx/state/work/fixture-ai/keep/in is inside /v1parity-fx/state/work/fixture-ai/keep, a directory this AI is kept out of\n"
+      }
+    },
+    {
+      "name": "refuse-floor-ssh",
+      "layer": "helper",
+      "source": "tools/nova/wall.go:255-257; tools/nova/floor_gen.go",
+      "arguments": {
+        "action": "run",
+        "read": [
+          "/v1parity-fx/tmp/h/.ssh"
+        ],
+        "argv": [
+          "ls"
+        ]
+      },
+      "context": {
+        "env": [
+          "PATH=/usr/bin:/bin",
+          "HOME=/v1parity-fx/tmp/h",
+          "SSH_AUTH_SOCK=/v1parity-fx/agent.sock",
+          "NOVA_SECRETS_STORE=/v1parity-fx/secrets",
+          "FIXTURE_LEAK=must-not-pass",
+          "NEXUS_WALL_READ=/v1parity-fx/sys:/v1parity-fx/state/work/fixture-ai:/v1parity-fx/tmp",
+          "NEXUS_WALL_WRITE=/v1parity-fx/state/work/fixture-ai:/v1parity-fx/tmp"
+        ]
+      },
+      "expect": {
+        "ran": false,
+        "isError": true,
+        "text": "Exit 2\nnexus-nova: sandbox: read /v1parity-fx/tmp/h/.ssh is, holds or is inside ~/.ssh, ~/.nexus, ~/.config/nova-bus or a credential store, which no grant reaches\n"
+      }
+    },
+    {
+      "name": "refuse-no-wall-named",
+      "layer": "helper",
+      "source": "tools/nova/wall.go:211-219",
+      "arguments": {
+        "action": "run",
+        "read": [
+          "/v1parity-fx/state/work/fixture-ai"
+        ],
+        "argv": [
+          "ls"
+        ]
+      },
+      "context": {
+        "env": [
+          "PATH=/usr/bin:/bin",
+          "HOME=/v1parity-fx/home",
+          "SSH_AUTH_SOCK=/v1parity-fx/agent.sock",
+          "NOVA_SECRETS_STORE=/v1parity-fx/secrets",
+          "FIXTURE_LEAK=must-not-pass"
+        ]
+      },
+      "expect": {
+        "ran": false,
+        "isError": true,
+        "text": "Exit 2\nnexus-nova: sandbox: this server named no process wall (NEXUS_WALL_READ, NEXUS_WALL_WRITE), so nexus_sandbox grants no directory; run it with no read or write\n"
+      }
+    },
+    {
+      "name": "refuse-no-wall-cold-default",
+      "layer": "helper",
+      "source": "tools/nova/main.go:196-204; tools/nova/wall.go:211-219 (the default is a grant like any other)",
+      "arguments": {
+        "action": "run",
+        "argv": [
+          "uname"
+        ]
+      },
+      "context": {
+        "env": [
+          "PATH=/usr/bin:/bin",
+          "HOME=/v1parity-fx/home",
+          "SSH_AUTH_SOCK=/v1parity-fx/agent.sock",
+          "NOVA_SECRETS_STORE=/v1parity-fx/secrets",
+          "FIXTURE_LEAK=must-not-pass"
+        ]
+      },
+      "expect": {
+        "ran": false,
+        "isError": true,
+        "text": "Exit 2\nnexus-nova: sandbox: this server named no process wall (NEXUS_WALL_READ, NEXUS_WALL_WRITE), so nexus_sandbox grants no directory; run it with no read or write\n"
+      }
+    },
+    {
+      "name": "check-without-wall-runs",
+      "layer": "helper",
+      "source": "tools/nova/wall.go:212-214 (no grant: nothing to hold)",
+      "arguments": {
+        "action": "check"
+      },
+      "context": {
+        "env": [
+          "PATH=/usr/bin:/bin",
+          "HOME=/v1parity-fx/home",
+          "SSH_AUTH_SOCK=/v1parity-fx/agent.sock",
+          "NOVA_SECRETS_STORE=/v1parity-fx/secrets",
+          "FIXTURE_LEAK=must-not-pass"
+        ]
+      },
+      "novaSandbox": {
+        "stdout": "CHECK OK backend=landlock abi=6 net=enforceable note=fixture\n",
+        "stderr": "",
+        "exit": 0
+      },
+      "expect": {
+        "ran": true,
+        "argv": [
+          "check"
+        ],
+        "isError": false,
+        "text": "Exit 0\nCHECK OK backend=landlock abi=6 net=enforceable note=fixture\n",
+        "env": [
+          "PATH=/usr/bin:/bin",
+          "HOME=/v1parity-fx/home"
+        ],
+        "timeoutSeconds": 10800
+      }
+    },
+    {
+      "name": "refuse-no-work-dir",
+      "layer": "helper",
+      "source": "tools/nova/main.go:196-199; tools/nova/main_test.go:648-652",
+      "arguments": {
+        "action": "run",
+        "argv": [
+          "uname",
+          "-a"
+        ]
+      },
+      "context": {
+        "workDir": null
+      },
+      "expect": {
+        "ran": false,
+        "isError": true,
+        "text": "Exit 2\nnexus-nova: sandbox: run needs a directory to run in: give \"read\": [\"<a directory inside your wall, such as your work directory>\"]\n"
+      }
+    },
+    {
+      "name": "root-ls-slash",
+      "layer": "helper",
+      "source": "tools/nova/roots.go:185-235,238-255",
+      "arguments": {
+        "action": "run",
+        "argv": [
+          "ls",
+          "/"
+        ]
+      },
+      "expect": {
+        "ran": false,
+        "isError": true,
+        "text": "Exit 2\nnexus-nova: sandbox: nexus forbids any command that acts on the root directory, the home directory, /Users, /Volumes, /Library, /System or a directory above your own (find, ls, du, stat, cd, globs such as /*, and mdfind anywhere): such a walk reaches private folders and puts up macOS privacy prompts. Locate a program with `command -v <name>` or a known path, and search only inside your own directory or /tmp. (refused: / is /)\n"
+      }
+    },
+    {
+      "name": "root-shell-find-slash",
+      "layer": "helper",
+      "source": "tools/nova/roots.go:240-246",
+      "arguments": {
+        "action": "run",
+        "argv": [
+          "bash",
+          "-c",
+          "find / -name x"
+        ]
+      },
+      "expect": {
+        "ran": false,
+        "isError": true,
+        "text": "Exit 2\nnexus-nova: sandbox: nexus forbids any command that acts on the root directory, the home directory, /Users, /Volumes, /Library, /System or a directory above your own (find, ls, du, stat, cd, globs such as /*, and mdfind anywhere): such a walk reaches private folders and puts up macOS privacy prompts. Locate a program with `command -v <name>` or a known path, and search only inside your own directory or /tmp. (refused: / is /)\n"
+      }
+    },
+    {
+      "name": "root-dotdot-above-own",
+      "layer": "helper",
+      "source": "tools/nova/roots.go:180-184",
+      "arguments": {
+        "action": "run",
+        "argv": [
+          "ls",
+          ".."
+        ]
+      },
+      "expect": {
+        "ran": false,
+        "isError": true,
+        "text": "Exit 2\nnexus-nova: sandbox: nexus forbids any command that acts on the root directory, the home directory, /Users, /Volumes, /Library, /System or a directory above your own (find, ls, du, stat, cd, globs such as /*, and mdfind anywhere): such a walk reaches private folders and puts up macOS privacy prompts. Locate a program with `command -v <name>` or a known path, and search only inside your own directory or /tmp. (refused: .. is /v1parity-fx/state/work)\n"
+      }
+    },
+    {
+      "name": "root-tilde-home",
+      "layer": "helper",
+      "source": "tools/nova/roots.go:121-128,180",
+      "arguments": {
+        "action": "run",
+        "argv": [
+          "ls",
+          "~"
+        ]
+      },
+      "expect": {
+        "ran": false,
+        "isError": true,
+        "text": "Exit 2\nnexus-nova: sandbox: nexus forbids any command that acts on the root directory, the home directory, /Users, /Volumes, /Library, /System or a directory above your own (find, ls, du, stat, cd, globs such as /*, and mdfind anywhere): such a walk reaches private folders and puts up macOS privacy prompts. Locate a program with `command -v <name>` or a known path, and search only inside your own directory or /tmp. (refused: ~ is /v1parity-fx/home)\n"
+      }
+    },
+    {
+      "name": "root-mdfind-anywhere",
+      "layer": "helper",
+      "source": "tools/nova/roots.go:191-193",
+      "arguments": {
+        "action": "run",
+        "argv": [
+          "mdfind",
+          "x"
+        ]
+      },
+      "expect": {
+        "ran": false,
+        "isError": true,
+        "text": "Exit 2\nnexus-nova: sandbox: nexus forbids any command that acts on the root directory, the home directory, /Users, /Volumes, /Library, /System or a directory above your own (find, ls, du, stat, cd, globs such as /*, and mdfind anywhere): such a walk reaches private folders and puts up macOS privacy prompts. Locate a program with `command -v <name>` or a known path, and search only inside your own directory or /tmp. (refused: mdfind searches the whole machine)\n"
+      }
+    },
+    {
+      "name": "root-cd-slash",
+      "layer": "helper",
+      "source": "tools/nova/roots.go:194-207",
+      "arguments": {
+        "action": "run",
+        "argv": [
+          "sh",
+          "-c",
+          "cd / && ls"
+        ]
+      },
+      "expect": {
+        "ran": false,
+        "isError": true,
+        "text": "Exit 2\nnexus-nova: sandbox: nexus forbids any command that acts on the root directory, the home directory, /Users, /Volumes, /Library, /System or a directory above your own (find, ls, du, stat, cd, globs such as /*, and mdfind anywhere): such a walk reaches private folders and puts up macOS privacy prompts. Locate a program with `command -v <name>` or a known path, and search only inside your own directory or /tmp. (refused: cd / goes to /)\n"
+      }
+    },
+    {
+      "name": "timeout-given-and-said",
+      "layer": "driver",
+      "source": "drivers/claude/src/nova.ts:98-107,119-123; drivers/claude/src/served.ts:65-73",
+      "arguments": {
+        "action": "run",
+        "argv": [
+          "sleep",
+          "600"
+        ],
+        "timeoutSeconds": 5
+      },
+      "novaSandbox": {
+        "stdout": "",
+        "stderr": "WALL read=/v1parity-fx/state/work/fixture-ai net=open\n",
+        "exit": -1,
+        "timedOut": true
+      },
+      "expect": {
+        "ran": true,
+        "argv": [
+          "--read",
+          "/v1parity-fx/state/work/fixture-ai",
+          "--",
+          "sleep",
+          "600"
+        ],
+        "isError": true,
+        "text": "Exit timeout\nTimed out after 5 s (the limit), killed: nexus-nova sandbox was ended when its timeoutSeconds ran out. Run it again with a higher timeoutSeconds (any length; there is no upper limit).\nWALL read=/v1parity-fx/state/work/fixture-ai net=open\n",
+        "cwd": "/v1parity-fx/state/work/fixture-ai",
+        "env": [
+          "PATH=/usr/bin:/bin",
+          "HOME=/v1parity-fx/home",
+          "NEXUS_WALL_READ=/v1parity-fx/sys:/v1parity-fx/state/work/fixture-ai:/v1parity-fx/tmp",
+          "NEXUS_WALL_WRITE=/v1parity-fx/state/work/fixture-ai:/v1parity-fx/tmp"
+        ],
+        "timeoutSeconds": 5
+      }
+    },
+    {
+      "name": "timeout-not-whole-seconds",
+      "layer": "schema",
+      "source": "drivers/claude/src/nova.ts:101-107; drivers/claude/src/served.ts:65-73 (the schema may refuse first)",
+      "arguments": {
+        "action": "check",
+        "timeoutSeconds": 0
+      },
+      "expect": {
+        "ran": false,
+        "isError": true
+      }
+    },
+    {
+      "name": "request-over-1-mib",
+      "layer": "driver",
+      "source": "drivers/claude/src/nova.ts:109-111",
+      "arguments": {
+        "action": "run",
+        "argv": [
+          "echo"
+        ]
+      },
+      "context": {
+        "bigArg": {
+          "char": "a",
+          "count": 1100000
+        }
+      },
+      "expect": {
+        "ran": false,
+        "isError": true,
+        "text": "Tool request exceeds 1 MiB"
+      }
+    },
+    {
+      "name": "no-packaged-sandbox",
+      "layer": "driver",
+      "source": "drivers/claude/src/nova.ts:130-131; tools/nova/main.go:189-191",
+      "arguments": {
+        "action": "check"
+      },
+      "context": {
+        "packaged": false
+      },
+      "expect": {
+        "ran": false,
+        "isError": true,
+        "text": "This nexus server has no packaged nexus-sandbox"
+      }
+    }
+  ]
+}

@@ -1,0 +1,57 @@
+{
+ "about": "How v1 lists and refuses the two tools (main 01058c7a): tools/list entries and argument handling. See README.md.",
+ "listed": [
+  {
+   "name": "nexus_health",
+   "description": "Check before long work, in one short answer: tools status, bus delivery, sub-agent slots, and session meter (context, tokens, cost, quota).",
+   "inputSchema": {
+    "type": "object",
+    "properties": {},
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "nexus_version",
+   "description": "Show the running nexus server and connected client build versions.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {},
+    "additionalProperties": false
+   }
+  }
+ ],
+ "calls": [
+  {
+   "name": "nexus_health takes no arguments and ignores any it is given",
+   "tool": "nexus_health",
+   "arguments": {
+    "verbose": true
+   },
+   "isError": false,
+   "answer_of_health_case": "claude, the bus delivering, nothing waiting",
+   "source": "01058c7a:drivers/rpc/nexus_rpc/project_tools.py 1211-1212 (arguments never read)"
+  },
+  {
+   "name": "nexus_version refuses an unknown field by name",
+   "tool": "nexus_version",
+   "arguments": {
+    "verbose": true
+   },
+   "isError": true,
+   "text": "Unknown field \"verbose\".",
+   "source": "01058c7a:drivers/rpc/nexus_rpc/house_tool.py 287-290; drivers/claude/test/unit/house.test.ts 186"
+  },
+  {
+   "name": "nexus_version refuses naming another AI",
+   "tool": "nexus_version",
+   "arguments": {
+    "ai": "other"
+   },
+   "isError": true,
+   "text": null,
+   "v1_text": "Unknown field \"ai\".",
+   "note": "v1 says the house tool's words; v2 refuses identity fields at the MCP surface with its own words (app/broker/mcp_server.cpp has_caller_spoof_key). Parity is the refusal, not the wording.",
+   "source": "01058c7a:drivers/claude/test/unit/house.test.ts 186; drivers/rpc/test_house_tool.py 143"
+  }
+ ]
+}

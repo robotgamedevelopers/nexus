@@ -275,6 +275,9 @@ public:
     [[nodiscard]] std::string last_error() const;
 
 private:
+    // Caller holds reload_mu_ and has matched the current live bundle.
+    [[nodiscard]] ReloadResult unchanged_reload(bool* out_changed);
+
     // Caller must hold reload_mu_.
     [[nodiscard]] ReloadResult load_modules_locked(
         const std::vector<ModuleSource>& modules,

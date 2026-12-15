@@ -1,0 +1,147 @@
+# PORTS row 14 (v1.0.21, PR #1005): the server writes nothing of its own into a conversation; a fresh harness for a
+# moved or switched session is logged, not shown. v1 source: main 01058c7a. Synthetic data only (invented AI, dirs,
+# accounts, session ids). Format: one block per case, "key value" lines, "end" closes a block; '#' lines are comments.
+# A key may repeat (expect_log_contains: every one must be in the same log line).
+#
+# Keys the v2 test reads:
+#   case                  the case id
+#   driven                yes: tests/behaviour/v1-parity/row-14 drives it on v2; no: recorded for its v2 home's owner
+#   kind                  move | account | name | stop  (what the test does; see README)
+#   ai, from_dir, to_dir, from_account, to_account, command   inputs
+#   turns_before          turns completed (with a harness session reported) before the step
+#   expect_notice_rows    server-authored transcript rows (Notice) the step may add: always 0 in v1
+#   expect_transcript_delta   transcript rows of any kind the step may add
+#   expect_log_count      server log lines (stderr) containing the first expect_log_contains, during the step
+#   expect_log_contains   text v1's log line carries (v2 may prefix its own way; the words are v1's)
+#   expect_fresh          yes: the harness session is not resumed after the step (v1 state_.session cleared)
+#   v1_log_line           v1's exact stderr line for the step (reference; session id 1)
+#   source                v1 lines the case comes from
+
+case move_after_turn
+driven yes
+kind move
+ai ada
+from_dir /w
+to_dir /v
+turns_before 1
+expect_notice_rows 0
+expect_transcript_delta 0
+expect_log_count 1
+expect_log_contains starts afresh, given a summary of it with the next prompt.
+expect_log_contains ada now works in /v, and the conversation so far was held in /w, where it cannot be resumed from here:
+expect_fresh yes
+v1_log_line nexus-server: session 1: turn cut short: ada now works in /v, and the conversation so far was held in /w, where it cannot be resumed from here: ada starts afresh, given a summary of it with the next prompt. [session-fresh: the harness session cannot be resumed here]
+source src/server/supervisor.cpp:2164-2197 (startDriver; logOnly at 2195); src/server/drivers.cpp:2138-2152 (hiddenFailure, "turn cut short: " + text + cause); src/server/drivers.cpp:452-457 (Drivers::log); src/server/driver_messages.cpp:120 (session_fresh Quiet); tests/server/supervisor_test.cpp:1230-1271 (testPlace)
+end
+
+case account_switch_after_turn
+driven yes
+kind account
+ai ada
+from_dir /w
+to_dir /w
+from_account acct-one
+to_account acct-two
+turns_before 1
+expect_notice_rows 0
+expect_transcript_delta 0
+expect_log_count 1
+expect_log_contains starts afresh, given a summary of it with the next prompt.
+expect_log_contains The previous harness session belongs to a different account. ada starts afresh
+expect_fresh yes
+v1_log_line nexus-server: session 1: turn cut short: The previous harness session belongs to a different account. ada starts afresh, given a summary of it with the next prompt. [session-fresh: the harness session cannot be resumed here]
+source src/server/supervisor.cpp:2176-2197 (accountChanged branch); tests/server/supervisor_test.cpp:1273-1279 (setAccount "work": !resumes, summary carried once)
+end
+
+case move_before_any_turn
+driven yes
+kind move
+ai ada
+from_dir /w
+to_dir /v
+turns_before 0
+expect_notice_rows 0
+expect_transcript_delta 0
+expect_log_count 0
+expect_log_contains starts afresh
+expect_fresh yes
+v1_log_line (none: no harness session yet, so no notice, logged or shown)
+source src/server/supervisor.cpp:2179-2182 (notice only when !state_.session.empty() and nextTurn > 1)
+end
+
+case move_to_same_dir
+driven yes
+kind move
+ai ada
+from_dir /w
+to_dir /w
+turns_before 1
+expect_notice_rows 0
+expect_transcript_delta 0
+expect_log_count 0
+expect_log_contains starts afresh
+expect_fresh no
+v1_log_line (none: the same directory changes nothing)
+source tests/server/supervisor_test.cpp:1246-1248 (setPlace("/w") on /w: no commands, no effects)
+end
+
+case name_set_is_silent
+driven yes
+kind name
+ai ada
+command /name Physics
+turns_before 1
+expect_notice_rows 0
+expect_transcript_delta 0
+v1_log_line (none: /name commits the name; nothing written, nothing logged)
+source src/sync/hub.cpp:2570-2573,2588-2596 (Delivery::Name: no answer); tests/sync/sync_test.cpp:3303-3311 (session_names: transcript size unchanged after /name Physics)
+end
+
+# Not a case: a bare /name. #1005 made it silent too, but by 1.0.73 it answers "**Name**\n<name>" as an answer
+# bubble to the person's own ask (Glenn, 2026-12-05; tests/sync/sync_test.cpp:3313-3324), which is not a line of the
+# server's own. Owned by the session-name card (rowan/v2w-fix-session-name).
+
+case stop_writes_no_stopped_row
+driven yes
+kind stop
+ai ada
+turns_before 0
+expect_notice_rows 0
+expect_log_count 1
+expect_log_contains turn stopped
+v1_log_line nexus-server: session 1: turn stopped
+source src/server/supervisor.cpp:730-736 (shownInTranscript: What::Stopped never shown), 1541 (effect Stopped "Stopped."); src/server/drivers.cpp:2147 (log "turn stopped"); models/LoopPass.tla (a stop writes no transcript entry, c5f512338)
+end
+
+# Recorded, not driven: v1 lines #1005 moved to the log whose v2 home is not app/drivers/sessions.cpp or
+# app/sync/server_sync.cpp (hub-level session actions, goals, the roster). Each: no transcript row, one log line.
+case close_and_archive_are_logged
+driven no
+v1_log_line nexus-server: session 7 (ada): archived; the server keeps it, its transcript included
+v1_log_line_close nexus-server: session 7 (ada): closed; its transcript is kept on the server, its place free for a new session
+source src/sync/hub.cpp:741-742 (closeSession, logQuiet); 2856-2858 (logQuiet format); src/server/server.cpp quietLogWith -> "nexus-server: %s"
+end
+
+case compact_is_logged
+driven no
+v1_log_line nexus-server: session 7 (ada): compacted by the person's /compact
+source src/sync/hub.cpp:2680
+end
+
+case goal_refused_is_logged
+driven no
+v1_log_line nexus-server: session 7 (ada): goal command refused by the harness: <harness cause>
+source src/sync/hub.cpp:2913 (and owe(): the AI is told at its next turn)
+end
+
+case no_steer_is_logged
+driven no
+v1_log_line nexus-server: session 7: ada's driver does not take a message into a turn that runs (its hello names no "steer"), so this one waits for the next turn.
+source src/server/supervisor.cpp:1810-1813 (logOnly); src/server/drivers.cpp:2149
+end
+
+case background_work_ended_is_logged
+driven no
+v1_log_line nexus-server: session 7: driver <pid> ended: <what it ended>
+source src/server/drivers.cpp:501-520 (endTree: log line, noteEndedJobs; no bubble); tests/server/driver_jobs_test.cpp endsEverythingItStarted
+end

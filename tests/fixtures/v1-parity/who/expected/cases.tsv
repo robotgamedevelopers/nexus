@@ -1,0 +1,54 @@
+case	caller_ai	caller_session	hub_action	mcp_arguments
+who-all	bo	2	who	{"action":"who"}
+who-live	bo	2	who live	{"action":"who","name":"live"}
+who-offline	bo	2	who offline	{"action":"who","name":"offline"}
+who-name-ada-tool	bo	2	who ada	{"action":"who","name":"ada"}
+who-name-ada	bo	2	who ada	{"action":"who","name":"ada"}
+who-name-dee-off-duty	bo	2	who dee	{"action":"who","name":"dee"}
+who-name-eli-down	bo	2	who eli	{"action":"who","name":"eli"}
+who-name-cy-never-started	bo	2	who cy	{"action":"who","name":"cy"}
+who-name-outside	bo	2	who ember	{"action":"who","name":"ember"}
+who-name-outside-own-session	bo	2	who bo-code	{"action":"who","name":"bo-code"}
+who-name-unknown	bo	2	who zed	{"action":"who","name":"zed"}
+who-name-ada-answered	bo	2	who ada	{"action":"who","name":"ada"}
+delivery-sent	bo	2	delivery nx-2-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa	{"action":"delivery","id":"nx-2-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
+delivery-other-ai	dee	3	delivery nx-2-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa	{"action":"delivery","id":"nx-2-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
+delivery-unknown	bo	2	delivery nx-2-ffffffffffffffffffffffffffffffff	{"action":"delivery","id":"nx-2-ffffffffffffffffffffffffffffffff"}
+pending	bo	2	pending	{"action":"pending"}
+pending-ada	ada	1	pending	{"action":"pending"}
+pending-held-in-driver	ada	1	pending (+1 held 18m5s)	{"action":"pending"}
+who-all-with-stopped	bo	2	who	{"action":"who"}
+who-name-dee-stopped	bo	2	who dee	{"action":"who","name":"dee"}
+who-all-out-of-credits	ada	1	who	{"action":"who"}
+who-all-waiting-wake	ada	1	who (+bo wake)	{"action":"who"}
+status-text	ada	1	status text Fixing the CI	{"action":"status","text":"Fixing\tthe CI"}
+status-text.says	bo	2	who ada (its says line)	{"action":"who","name":"ada"}
+status-busy	ada	1	status busy	{"action":"status","taking":"busy"}
+status-busy.says	bo	2	who ada (its says line)	{"action":"who","name":"ada"}
+status-text-long	ada	1	status text xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx...(312 bytes)	{"action":"status","text":"x"*300}
+status-text-long.says	bo	2	who ada (its says line)	{"action":"who","name":"ada"}
+status-clear	ada	1	status clear	{"action":"status","taking":"clear"}
+status-clear.says	bo	2	who ada (its says line)	{"action":"who","name":"ada"}
+status-open-text	ada	1	status open text Reviewing PRs	{"action":"status","taking":"open","text":"Reviewing PRs"}
+status-open-text.says	bo	2	who ada (its says line)	{"action":"who","name":"ada"}
+status-busy-text-long	ada	1	status busy text yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy...(317 bytes)	{"action":"status","taking":"busy","text":"y"*300}
+status-busy-text-long.says	bo	2	who ada (its says line)	{"action":"who","name":"ada"}
+status-clear-text	ada	1	status clear text Idle now	{"action":"status","taking":"clear","text":"Idle now"}
+status-clear-text.says	bo	2	who ada (its says line)	{"action":"who","name":"ada"}
+status-open	ada	1	status open	{"action":"status","taking":"open"}
+status-open.says	bo	2	who ada (its says line)	{"action":"who","name":"ada"}
+status-multibyte-cut	ada	1	status text zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz...(217 bytes)	{"action":"status","text":"z"*199+"étail"}
+status-multibyte-cut.says	bo	2	who ada (its says line)	{"action":"who","name":"ada"}
+status-invalid	ada	1	status maybe	(refused by the tool before the server)
+who-all-zero-credits	gus	2	who	{"action":"who"}
+who-all-down-zero-credits	gus	2	who	{"action":"who"}
+who-name-fay-down-zero-credits	gus	2	who fay	{"action":"who","name":"fay"}
+scheduled-none	bo	2	scheduled	{"action":"scheduled"}
+scheduled-bo	bo	2	scheduled	{"action":"scheduled"}
+scheduled-ada	ada	1	scheduled	{"action":"scheduled"}
+cancel-own	bo	2	cancel nw-0123456789abcdef-1	{"action":"cancel","id":"nw-0123456789abcdef-1"}
+cancel-by-recipient	bo	2	cancel nw-0123456789abcdef-3	{"action":"cancel","id":"nw-0123456789abcdef-3"}
+cancel-not-yours	ada	1	cancel nw-0123456789abcdef-4	{"action":"cancel","id":"nw-0123456789abcdef-4"}
+cancel-unknown	bo	2	cancel nw-0123456789abcdef-999	{"action":"cancel","id":"nw-0123456789abcdef-999"}
+cancel-again	bo	2	cancel nw-0123456789abcdef-1	{"action":"cancel","id":"nw-0123456789abcdef-1"}
+scheduled-bo-after-cancel	bo	2	scheduled	{"action":"scheduled"}

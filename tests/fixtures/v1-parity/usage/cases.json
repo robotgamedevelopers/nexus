@@ -1,0 +1,329 @@
+{
+  "about": [
+    "v1 parity fixture for /usage, from main 01058c7a (v1.0.73). The usage card is LOCKED (AGENTS.md \"The usage card\";",
+    "owner, 2026-12-08: \"This usage dialog is *NOT SUBJECT TO CHANGE*\", \"never change this again.\"). Each case is a",
+    "session's harness, its account's usage readings (window minutes, model, used percent, as v1's hub holds them after",
+    "the lookup's parse or the driver's quota lines: sync::Hub quota_), optional session usage (context, tokens, cost),",
+    "the person's command, and the exact answer: `notice` is the one notice the command adds to the transcript, or null",
+    "when nothing at all is added (no percentage known). `card` is the notice without its `**Usage**` mark, which the",
+    "window never draws. No answer ever contains a `forbidden` text (no paid-usage notice, no meter, no retry line).",
+    "All names, accounts and numbers are invented. See README.md for the source line of every rule."
+  ],
+  "mark": "**Usage**",
+  "forbidden": [
+    "Using API Rate",
+    "Using G1 credits",
+    "extra usage",
+    "credits",
+    "% left",
+    "Meter:",
+    "context",
+    "tokens",
+    "cost",
+    "No usage reported",
+    "No subscription bound",
+    "Unavailable",
+    "Looking up",
+    "ask /usage again"
+  ],
+  "usage": [
+    {
+      "name": "claude-weekly-and-fable",
+      "v1_corpus": "claude-weekly-and-fable",
+      "harness": "claude",
+      "account": "acct-ada",
+      "fallback": false,
+      "readings": [
+        {"minutes": 10080, "model": "", "used_percent": 42},
+        {"minutes": 10080, "model": "Fable", "used_percent": 74},
+        {"minutes": 300, "model": "", "used_percent": 8}
+      ],
+      "command": "/usage",
+      "notice": "**Usage**\nWeekly 42% used\nFable 74% used",
+      "card": "Weekly 42% used\nFable 74% used"
+    },
+    {
+      "name": "claude-weekly-without-fable",
+      "v1_corpus": "claude-weekly-without-fable",
+      "harness": "claude",
+      "account": "acct-ada",
+      "fallback": false,
+      "readings": [
+        {"minutes": 10080, "model": "", "used_percent": 63},
+        {"minutes": 300, "model": "", "used_percent": 12}
+      ],
+      "command": "/usage",
+      "notice": "**Usage**\nWeekly 63% used",
+      "card": "Weekly 63% used"
+    },
+    {
+      "name": "claude-no-weekly",
+      "v1_corpus": "claude-no-weekly",
+      "harness": "claude",
+      "account": "acct-ada",
+      "fallback": false,
+      "readings": [
+        {"minutes": 300, "model": "", "used_percent": 5}
+      ],
+      "command": "/usage",
+      "notice": null,
+      "card": ""
+    },
+    {
+      "name": "claude-no-reading",
+      "v1_corpus": "claude-helper-refused",
+      "harness": "claude",
+      "account": "acct-ada",
+      "fallback": false,
+      "readings": [],
+      "command": "/usage",
+      "notice": null,
+      "card": ""
+    },
+    {
+      "name": "claude-fable-without-weekly",
+      "harness": "claude",
+      "account": "acct-ada",
+      "fallback": false,
+      "readings": [
+        {"minutes": 10080, "model": "Fable", "used_percent": 74}
+      ],
+      "command": "/usage",
+      "notice": null,
+      "card": ""
+    },
+    {
+      "name": "claude-five-hour-used-up-never-shown",
+      "harness": "claude",
+      "account": "acct-ada",
+      "fallback": false,
+      "readings": [
+        {"minutes": 300, "model": "", "used_percent": 100},
+        {"minutes": 10080, "model": "", "used_percent": 30}
+      ],
+      "command": "/usage",
+      "notice": "**Usage**\nWeekly 30% used",
+      "card": "Weekly 30% used"
+    },
+    {
+      "name": "claude-extra-usage-on-no-paid-notice",
+      "harness": "claude",
+      "account": "acct-ada",
+      "fallback": true,
+      "readings": [
+        {"minutes": 10080, "model": "", "used_percent": 100},
+        {"minutes": 300, "model": "", "used_percent": 100}
+      ],
+      "command": "/usage",
+      "notice": "**Usage**\nWeekly 100% used",
+      "card": "Weekly 100% used"
+    },
+    {
+      "name": "claude-session-meter-never-shown",
+      "harness": "claude",
+      "account": "acct-ada",
+      "fallback": false,
+      "readings": [
+        {"minutes": 10080, "model": "", "used_percent": 20}
+      ],
+      "session": {"context_used": 45000, "context_window": 1000000, "input": 15000, "output": 1100,
+                  "cache_read": 11500, "cost_usd": 0.42},
+      "command": "/usage",
+      "notice": "**Usage**\nWeekly 20% used",
+      "card": "Weekly 20% used"
+    },
+    {
+      "name": "usage-with-words-after",
+      "harness": "claude",
+      "account": "acct-ada",
+      "fallback": false,
+      "readings": [
+        {"minutes": 10080, "model": "", "used_percent": 42}
+      ],
+      "command": "/usage please",
+      "notice": "**Usage**\nWeekly 42% used",
+      "card": "Weekly 42% used"
+    },
+    {
+      "name": "codex",
+      "v1_corpus": "codex",
+      "harness": "codex",
+      "account": "acct-ben",
+      "fallback": false,
+      "readings": [
+        {"minutes": 10080, "model": "", "used_percent": 48},
+        {"minutes": 300, "model": "", "used_percent": 12}
+      ],
+      "command": "/usage",
+      "notice": "**Usage**\nUsage 48% used",
+      "card": "Usage 48% used"
+    },
+    {
+      "name": "codex-window-used-up",
+      "v1_corpus": "codex-window-used-up",
+      "harness": "codex",
+      "account": "acct-ben",
+      "fallback": false,
+      "readings": [
+        {"minutes": 10080, "model": "", "used_percent": 61},
+        {"minutes": 300, "model": "", "used_percent": 100}
+      ],
+      "command": "/usage",
+      "notice": "**Usage**\nUsage 100% used",
+      "card": "Usage 100% used"
+    },
+    {
+      "name": "codex-used-up-with-credits-no-paid-notice",
+      "harness": "codex",
+      "account": "acct-ben",
+      "fallback": true,
+      "readings": [
+        {"minutes": 10080, "model": "", "used_percent": 61},
+        {"minutes": 300, "model": "", "used_percent": 100}
+      ],
+      "command": "/usage",
+      "notice": "**Usage**\nUsage 100% used",
+      "card": "Usage 100% used"
+    },
+    {
+      "name": "codex-no-reading",
+      "v1_corpus": "codex-helper-failed",
+      "harness": "codex",
+      "account": "acct-ben",
+      "fallback": false,
+      "readings": [],
+      "command": "/usage",
+      "notice": null,
+      "card": ""
+    },
+    {
+      "name": "antigravity",
+      "v1_corpus": "antigravity",
+      "harness": "antigravity",
+      "account": "acct-cy",
+      "fallback": false,
+      "readings": [
+        {"minutes": 300, "model": "gemini-4-carbon", "used_percent": 41},
+        {"minutes": 300, "model": "claude-opus-5-5", "used_percent": 12}
+      ],
+      "command": "/usage",
+      "notice": "**Usage**\nUsage 41% used",
+      "card": "Usage 41% used"
+    },
+    {
+      "name": "antigravity-bucket-used-up-no-paid-notice",
+      "harness": "antigravity",
+      "account": "acct-cy",
+      "fallback": true,
+      "readings": [
+        {"minutes": 300, "model": "gemini-4-carbon", "used_percent": 100},
+        {"minutes": 300, "model": "claude-opus-5-5", "used_percent": 30}
+      ],
+      "command": "/usage",
+      "notice": "**Usage**\nUsage 100% used",
+      "card": "Usage 100% used"
+    },
+    {
+      "name": "antigravity-no-reading",
+      "v1_corpus": "antigravity-helper-failed",
+      "harness": "antigravity",
+      "account": "acct-cy",
+      "fallback": false,
+      "readings": [],
+      "command": "/usage",
+      "notice": null,
+      "card": ""
+    },
+    {
+      "name": "grok",
+      "v1_corpus": "grok",
+      "harness": "grok",
+      "account": "acct-dee",
+      "fallback": false,
+      "readings": [
+        {"minutes": 10080, "model": "", "used_percent": 37}
+      ],
+      "command": "/usage",
+      "notice": "**Usage**\nUsage 37% used",
+      "card": "Usage 37% used"
+    },
+    {
+      "name": "grok-over-100-capped",
+      "harness": "grok",
+      "account": "acct-dee",
+      "fallback": false,
+      "readings": [
+        {"minutes": 10080, "model": "", "used_percent": 120}
+      ],
+      "command": "/usage",
+      "notice": "**Usage**\nUsage 100% used",
+      "card": "Usage 100% used"
+    },
+    {
+      "name": "grok-no-reading",
+      "v1_corpus": "grok-no-reading",
+      "harness": "grok",
+      "account": "acct-dee",
+      "fallback": false,
+      "readings": [],
+      "command": "/usage",
+      "notice": null,
+      "card": ""
+    },
+    {
+      "name": "muse",
+      "v1_corpus": "muse",
+      "harness": "muse",
+      "account": "acct-eve",
+      "fallback": false,
+      "readings": [
+        {"minutes": 300, "model": "", "used_percent": 20},
+        {"minutes": 10080, "model": "", "used_percent": 55}
+      ],
+      "command": "/usage",
+      "notice": "**Usage**\nUsage 55% used",
+      "card": "Usage 55% used"
+    },
+    {
+      "name": "no-account-with-cached-quota",
+      "harness": "codex",
+      "account": "",
+      "fallback": false,
+      "readings": [{"minutes": 300, "model": "", "used_percent": 42}],
+      "command": "/usage",
+      "notice": null,
+      "card": ""
+    },
+    {
+      "name": "no-account-session-meter-only",
+      "harness": "codex",
+      "account": "",
+      "fallback": false,
+      "readings": [],
+      "session": {"context_used": 9000, "context_window": 200000, "input": 1200, "output": 300,
+                  "cache_read": 0, "cost_usd": 0.01},
+      "command": "/usage",
+      "notice": null,
+      "card": ""
+    }
+  ],
+  "purchase": {
+    "about": [
+      "A harness's own command that buys usage, changes a plan or turns paid extra usage on: answered by nexus with",
+      "this one notice, matched on the first word lowercased, and never handed to the AI or its harness."
+    ],
+    "notice": "nexus never buys usage, changes a plan or turns extra usage on. Do that in the provider's own settings, outside nexus.",
+    "commands": [
+      "/upgrade",
+      "/extra-usage",
+      "/buy",
+      "/billing",
+      "/subscribe",
+      "/purchase",
+      "/top-up",
+      "/topup",
+      "/Extra-Usage",
+      "/buy more credits"
+    ]
+  }
+}

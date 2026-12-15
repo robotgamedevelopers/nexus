@@ -1,0 +1,43 @@
+# The swapped image on the descriptor it shares with adopted drivers (v1 useInheritedRelay / flushBeforeExec,
+# src/server/log_stamp.cpp:150-174; test tests/server/log_stamp_test.cpp:123-157). One process per case; it ends
+# as an exec does (no atexit). Columns: case, op, bytes. Ops:
+#   share_stdout  descriptor 1 is the same pipe as descriptor 2 (set before gather)
+#   gather        the image swapped to takes the shared descriptor (v1 useInheritedRelay, main.cpp:323)
+#   stdio         stdio writes the bytes to stderr, then fflush     stdout  the same to stdout
+#   driver        an adopted driver's own write(2) of the bytes to descriptor 2, in one request
+#   drain         what is done before the swap's and the rollback's exec (v1 flushBeforeExec, server.cpp:1217, 3686)
+#   expect        every byte the shared pipe carried, after the image ended
+driver-mid-retirement-notice	gather	
+driver-mid-retirement-notice	stdio	nexus-server: session 7: driver 42 retired at idle: it runs build 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef, the server fedcba9876543210fedcba9876543210
+driver-mid-retirement-notice	driver	fake driver read: hello\n
+driver-mid-retirement-notice	stdio	fedcba9876543210fedcba9876543210\n
+driver-mid-retirement-notice	stdio	last partial line
+driver-mid-retirement-notice	drain	
+driver-mid-retirement-notice	drain	
+driver-mid-retirement-notice	expect	fake driver read: hello\nnexus-server: session 7: driver 42 retired at idle: it runs build 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef, the server fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210\nlast partial line
+stdout-on-same-pipe-gathered-too	share_stdout	
+stdout-on-same-pipe-gathered-too	gather	
+stdout-on-same-pipe-gathered-too	stdout	nexus-server: session 3: the driver says it is re
+stdout-on-same-pipe-gathered-too	driver	fake driver: tool call 5 done\n
+stdout-on-same-pipe-gathered-too	stdout	ady\n
+stdout-on-same-pipe-gathered-too	drain	
+stdout-on-same-pipe-gathered-too	expect	fake driver: tool call 5 done\nnexus-server: session 3: the driver says it is ready\n
+rollback-drains-going-back-tail	gather	
+rollback-drains-going-back-tail	stdio	nexus-server: going back to /opt/example/builds/older/nexus-server, which adopts it all again and drains\n
+rollback-drains-going-back-tail	stdio	nexus-server: session 9: held line without its e
+rollback-drains-going-back-tail	driver	fake driver: still running\n
+rollback-drains-going-back-tail	drain	
+rollback-drains-going-back-tail	expect	nexus-server: going back to /opt/example/builds/older/nexus-server, which adopts it all again and drains\nfake driver: still running\nnexus-server: session 9: held line without its e
+failed-exec-keeps-stream-in-service	gather	
+failed-exec-keeps-stream-in-service	stdio	nexus-server: swap to build 2 refus
+failed-exec-keeps-stream-in-service	drain	
+failed-exec-keeps-stream-in-service	driver	fake driver: between\n
+failed-exec-keeps-stream-in-service	stdio	ed: exec failed\n
+failed-exec-keeps-stream-in-service	drain	
+failed-exec-keeps-stream-in-service	expect	nexus-server: swap to build 2 refusfake driver: between\ned: exec failed\n
+batch-of-lines-then-driver	gather	
+batch-of-lines-then-driver	stdio	line one\nline two\npartial
+batch-of-lines-then-driver	driver	fake driver: x\n
+batch-of-lines-then-driver	stdio	 three\n
+batch-of-lines-then-driver	drain	
+batch-of-lines-then-driver	expect	line one\nline two\nfake driver: x\npartial three\n

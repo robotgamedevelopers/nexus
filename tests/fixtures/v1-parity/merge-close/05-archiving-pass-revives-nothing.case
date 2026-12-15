@@ -1,0 +1,2 @@
+setup: /merge complete: sources S1, S2 archived; pass session P open; then P archived, or P failed, or a reboot resumes the merge
+expected: sources stay archived; P's archive is not a merge failure; the merge ends fresh with no summary and nothing restored (v2 note: archiving is one-way by contract — any bring-back is its own named call, outside the merge)

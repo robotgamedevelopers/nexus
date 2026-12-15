@@ -1,0 +1,16 @@
+#!/bin/sh
+# Stub of the release's bundled fleet controller python (drivers/fleet/python/bin/python3.13) for the ws-tools
+# fixture: answers ansible-playbook --version and --list-tasks; the play seat fails.
+STUB_WATCH="PATH LANG ANSIBLE_CONFIG ANSIBLE_COLLECTIONS_PATH ANSIBLE_NOCOLOR NOVA_AI"
+. "$(dirname "$0")/stub-log.sh"
+stub_log "$@"
+case "$*" in
+"-IB -m ansible.cli.playbook --version")
+    printf 'ansible-playbook [core 2.18.1]\n' ;;
+"-IB -m ansible.cli.playbook --list-tasks -i "*"/plays/seat.yml")
+    printf 'ERROR! seat: boom\n'; exit 4 ;;
+"-IB -m ansible.cli.playbook --list-tasks -i "*)
+    play=$(basename "$7" .yml)
+    printf '\nplaybook: %s\n\n  play #1 (all): %s\tTAGS: []\n    tasks:\n      ping\tTAGS: []\n' "$play" "$play" ;;
+*) printf 'stub python3.13: unexpected call: %s\n' "$*"; exit 99 ;;
+esac

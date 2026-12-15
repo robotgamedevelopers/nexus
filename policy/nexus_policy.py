@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import re
+import resource
 import select
 import signal
 import stat
@@ -14,7 +15,8 @@ import sys
 import tempfile
 import time
 
-from ai_identity import HomeUnreadable, bus_grants, bus_roster, resolve
+from ai_identity import (WRITERS_VARIABLE, HomeUnreadable, bus_grants, bus_roster, directory_refusal, git_identity_env,
+                         resolve, write_grants)
 import nova_steer
 
 import starlark
@@ -33,9 +35,27 @@ MAX_STARTUP_CONTEXT = 256 * 1024
 STARTUP_MARGIN = 8 * 1024
 
 
+def raise_open_file_limit():
+    """Set the descriptor budget inherited by the driver and its tools, within the existing host limits."""
+    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    target = 256 * 1024
+    if soft == resource.RLIM_INFINITY or soft >= target:
+        return
+    if hard != resource.RLIM_INFINITY:
+        target = min(target, hard)
+    if sys.platform == "darwin":
+        # An unlimited hard rlimit on macOS still obeys kern.maxfilesperproc.
+        ceiling = subprocess.check_output(["/usr/sbin/sysctl", "-n", "kern.maxfilesperproc"], text=True)
+        target = min(target, int(ceiling))
+    if soft < target:
+        resource.setrlimit(resource.RLIMIT_NOFILE, (target, hard))
+
+
 def exec_with_context(program, arguments, flag, instructions):
     if any(arg.partition("=")[0] in ("--primary-context-fd", "--startup-context-fd") for arg in arguments):
         raise ValueError("the nexus launcher supplies the startup descriptor")
+    for var in ("SSH_AUTH_SOCK", "SSH_AGENT_PID"):
+        os.environ.pop(var, None)
     # Inside Nexus the nexus MCP tools replace the nova-* commands: the table in the instructions, the stand-ins on the PATH.
     nova_steer.steer_environment(os.environ)
     instructions = instructions.rstrip("\n") + "\n\n" + nova_steer.instructions()
@@ -94,6 +114,270 @@ def project_agents(project, room):
 # guarded person's address. Installed in one well-known place, a directory or a link to one holding git-hooks/, and given
 # to every AI's driver by this launcher, whatever its harness, so no AI is left without it.
 PUSH_GUARD = ".nexus/server/push-guard"
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# The git hosts an AI's git reaches through its driver's grant: a closed list (docs/policy.md, "Git hosts").
+#
+# github.com is always on it, as it was when it was the only one (the github_ssh_alias grant in main, unchanged). Every
+# other host is one the person names in this profile's config.json:
+#
+#   "git_hosts": {"git.example.net": {"user": "git", "port": 22, "host_key": "git.example.net",
+#                                     "aliases": {"<ai>": "<that AI's own ssh alias for this host>"},
+#                                     "repos": {"<ai>": ["<owner>/<name>", "<owner>/*"]}}}
+#
+# The launcher reads the host from the AI's own registry row (startup.repository, the remote the server holds for its
+# home), never from anything the walled side says, and gives the driver one route: the host's address, user, port and
+# the name its key is pinned under, the AI's own ssh alias for it, and the repository. An AI with no alias of its own
+# for the host gets no grant: nothing falls back to the person's login or to another AI's alias, and no two AIs share
+# one. `repos` gives an AI extra routes beside its home (git_extra_routes): on each host where it has an alias of its own
+# and a list of repositories, one more route that reaches exactly the repositories listed, an "<owner>/*" every
+# repository of that owner and no other; a `repos` that does not read refuses the whole list, as any other field does.
+# The same list, in the same form, is read by the server rules (policy/rules/server/git_hosts.star); the cases
+# both answer are tests/policy/git_host_cases.json. Pure functions: no files, no time, no network. A refusal is a
+# value, (None, why), never an exception: it costs the AI its git grant and is logged, and never stops its driver.
+
+
+GITHUB_HOST = "github.com"
+GIT_HOSTS_KEY = "git_hosts"
+
+_GIT_HOST = re.compile(r"[a-z0-9][a-z0-9.-]{0,252}")
+_GIT_USER = re.compile(r"[a-z_][a-z0-9_-]{0,31}")
+_GIT_AI = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
+_GIT_OWNER = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")
+_GIT_NAME = re.compile(r"[A-Za-z0-9._-]+")
+# The most repositories one AI's extra route on one host lists: each is a word of the driver's argument.
+GIT_REPOS_MAX = 256
+
+
+def is_git_repo_pattern(text):
+    """One entry of an extra route's list: "owner/name", exactly that repository, or "owner/*", every repository of
+    that owner and no other. The owner and the name as a remote spells them (no "..", no "%", no "/" but the one, no
+    ".git" at the end: the drivers take that off what is asked before matching); case is kept, and matching is exact."""
+    if not isinstance(text, str) or len(text) > 512:
+        return False
+    owner, slash, name = text.partition("/")
+    if slash != "/" or not _GIT_OWNER.fullmatch(owner):
+        return False
+    return name == "*" or (bool(_GIT_NAME.fullmatch(name)) and name != "." and ".." not in name
+                           and not name.endswith(".git"))
+
+
+def git_repo_matches(pattern, repository):
+    """Whether an extra route's entry takes `repository` (owner/name, as parse_repository gives it): the same text, or
+    for "owner/*" the same owner, compared exactly. Every reader matches this way (both drivers' grants)."""
+    owner, _, name = pattern.partition("/")
+    if name == "*":
+        return repository.partition("/")[0] == owner and repository.count("/") == 1
+    return repository == pattern
+
+
+def is_git_host(text):
+    """A host's name as the list and a remote spell it: lower case, never an option, never two spellings of one."""
+    return isinstance(text, str) and bool(_GIT_HOST.fullmatch(text)) and ".." not in text
+
+
+def _is_git_user(text):
+    return isinstance(text, str) and bool(_GIT_USER.fullmatch(text))
+
+
+def git_hosts(config):
+    """(the configured hosts, None), each {host, address, user, port, host_key, aliases}, or (None, the error naming
+    the place) when the list does not read. github.com is not among them: it is built in."""
+    listed = config.get(GIT_HOSTS_KEY, {}) if isinstance(config, dict) else {}
+    if not isinstance(listed, dict):
+        return None, (f"config.json: {GIT_HOSTS_KEY} must be an object of host names")
+    out = {}
+    for host, entry in listed.items():
+        place = f"config.json: {GIT_HOSTS_KEY}.{host}"
+        if not is_git_host(host):
+            return None, (f"config.json: {GIT_HOSTS_KEY}: {host!r} is not a host name (lower case letters, digits, '.' and '-')")
+        if host == GITHUB_HOST:
+            return None, (f"{place} is built in (user git, port 22, its key known as github.com) and cannot be redefined")
+        if not isinstance(entry, dict):
+            return None, (f"{place} must be an object of user, port, host_key and aliases")
+        for key in entry:
+            if key not in ("user", "port", "host_key", "aliases", "repos"):
+                return None, (f"{place}: unknown field {key!r} (it may hold user, port, host_key, aliases, repos)")
+        if not _is_git_user(entry.get("user")):
+            return None, (f"{place}.user must be the login git's ssh uses there (as \"git\")")
+        port = entry.get("port")
+        if type(port) is not int or not 1 <= port <= 65535:
+            return None, (f"{place}.port must be the host's ssh port, a whole number from 1 to 65535")
+        if not is_git_host(entry.get("host_key")):
+            return None, (f"{place}.host_key must be the name the host's key is pinned under in known_hosts")
+        aliases = entry.get("aliases", {})
+        if not isinstance(aliases, dict):
+            return None, (f"{place}.aliases must be an object of AI name: that AI's own ssh alias")
+        owner = {}
+        for ai, alias in aliases.items():
+            if not _GIT_AI.fullmatch(ai) or not is_git_host(alias):
+                return None, (f"{place}.aliases: {ai!r}: {alias!r} is not an AI's name and its ssh alias")
+            if alias in owner:
+                return None, (f"{place}.aliases gives {alias!r} to {owner[alias]} and {ai}: an AI's identity for a "
+                                 "git host is its own, never shared")
+            owner[alias] = ai
+        repos = entry.get("repos", {})
+        if not isinstance(repos, dict):
+            return None, (f"{place}.repos must be an object of AI name: a list of \"owner/name\" or \"owner/*\"")
+        for ai, patterns in repos.items():
+            if not _GIT_AI.fullmatch(ai):
+                return None, (f"{place}.repos: {ai!r} is not an AI's name")
+            if not isinstance(patterns, list) or not 1 <= len(patterns) <= GIT_REPOS_MAX:
+                return None, (f"{place}.repos.{ai} must be a list of 1 to {GIT_REPOS_MAX} repositories, each "
+                                 "\"owner/name\" or \"owner/*\"")
+            for pattern in patterns:
+                if not is_git_repo_pattern(pattern):
+                    return None, (f"{place}.repos.{ai}: {pattern!r} is not \"owner/name\" or \"owner/*\" (letters, "
+                                     "digits, '.', '_' and '-'; no '..', no .git at the end)")
+            if len(set(patterns)) != len(patterns):
+                return None, (f"{place}.repos.{ai} names one repository twice")
+        out[host] = {"host": host, "address": host, "user": entry["user"], "port": port,
+                     "host_key": entry["host_key"], "aliases": dict(aliases),
+                     "repos": {ai: list(patterns) for ai, patterns in repos.items()}}
+    return out, None
+
+
+def _git_repository(path):
+    """owner/name from a remote's path (owner/name or owner/name.git, one trailing '/'), or None."""
+    path = path.removesuffix("/").removesuffix(".git")
+    owner, slash, name = path.partition("/")
+    if (slash != "/" or not _GIT_OWNER.fullmatch(owner) or not _GIT_NAME.fullmatch(name) or name == "." or ".." in name
+            or len(path) > 512):
+        return None
+    return path
+
+
+def split_git_remote(remote):
+    """A repository's remote as git spells it, taken apart: {scheme, user, host, port, repository}, port 0 when the
+    remote names none; None when it is no spelling this reads. The spellings: scp-like ([user@]host:owner/name),
+    ssh:// (ssh://[user@]host[:port]/owner/name) and https:// (https://host/owner/name), each with or without .git."""
+    if not isinstance(remote, str) or len(remote) > 1024 or any(c <= " " or c in "\\\x7f" for c in remote):
+        return None
+    scheme, user, port = "scp", "", 0
+    if remote.startswith(("ssh://", "https://")):
+        scheme = "ssh" if remote.startswith("ssh://") else "https"
+        authority, slash, path = remote[len(scheme) + 3:].partition("/")
+        if slash != "/":
+            return None
+        if "@" in authority:
+            user, _, authority = authority.partition("@")
+            if scheme == "https" or not _is_git_user(user):
+                return None
+        host, colon, digits = authority.partition(":")
+        if colon:
+            if scheme == "https" or not re.fullmatch(r"[1-9][0-9]{0,4}", digits) or int(digits) > 65535:
+                return None
+            port = int(digits)
+    else:
+        if "://" in remote:
+            return None
+        authority, colon, path = remote.partition(":")
+        if colon != ":" or path.startswith("/"):
+            return None
+        host = authority
+        if "@" in authority:
+            user, _, host = authority.partition("@")
+            if not _is_git_user(user):
+                return None
+    repository = _git_repository(path)
+    if not is_git_host(host) or repository is None:
+        return None
+    return {"scheme": scheme, "user": user, "host": host, "port": port, "repository": repository}
+
+
+def git_remote(config, remote):
+    """Where a repository's configured remote is: ({host, repository, target}, None), the host on the closed list and
+    the remote's own user and port, when it names them, the list's; (None, why) otherwise."""
+    parts = split_git_remote(remote)
+    if parts is None:
+        return None, ("The remote is not one this reads: git@host:owner/name.git, ssh://git@host/owner/name.git or "
+                         "https://github.com/owner/name, with or without .git.")
+    host = parts["host"]
+    if host == GITHUB_HOST:
+        target = {"host": GITHUB_HOST, "address": GITHUB_HOST, "user": "git", "port": 22, "host_key": GITHUB_HOST}
+    else:
+        listed, why = git_hosts(config)
+        if why:
+            return None, why
+        if host not in listed:
+            return None, (f"{host} is not a git host this server reaches: the list is closed (github.com, and the "
+                             f"hosts of {GIT_HOSTS_KEY} in the server profile's config.json).")
+        target = {key: listed[host][key] for key in ("host", "address", "user", "port", "host_key")}
+    if parts["scheme"] == "https" and host != GITHUB_HOST:
+        return None, (f"{host} is reached by ssh: spell the remote {target['user']}@{host}:owner/name.git.")
+    if parts["scheme"] != "https":
+        if parts["user"] and parts["user"] != target["user"]:
+            return None, (f"{host} is reached as {target['user']}, not {parts['user']}.")
+        if parts["port"] and parts["port"] != target["port"]:
+            return None, (f"{host} is reached on port {target['port']}, not {parts['port']}.")
+    return {"host": host, "repository": parts["repository"], "target": target}, None
+
+
+def git_route(config, ai, remote):
+    """The route the launcher gives `ai`'s driver for its home's remote on a second git host: {host, user, port,
+    host_key, alias, repository}, as (route, None). (None, None) when the remote is nothing this takes over: no remote,
+    one this does not read, or github.com's (that grant is the launcher's own, as it always was). (None, why) when the
+    remote names a host that is not on the list, or one for which the AI has no ssh alias of its own: then there is no
+    grant, and never another's."""
+    parts = split_git_remote(remote)
+    if parts is None or parts["host"] == GITHUB_HOST:
+        return None, None
+    where, why = git_remote(config, remote)
+    if why:
+        return None, why
+    host = where["host"]
+    alias = git_hosts(config)[0][host]["aliases"].get(ai)
+    if not alias:
+        return None, (f"{ai} has no ssh alias of its own for {host}: add \"{ai}\": \"<alias>\" to {GIT_HOSTS_KEY}.{host}.aliases "
+                         "in the server profile's config.json (an alias whose key is that AI's alone; never the "
+                         "person's login, never another AI's)")
+    target = where["target"]
+    return {"host": host, "user": target["user"], "port": target["port"], "host_key": target["host_key"],
+            "alias": alias, "repository": where["repository"]}, None
+
+
+def git_extra_routes(config, ai):
+    """The extra routes the launcher gives `ai`'s driver beside its home's, as (routes, refusals): one route on each
+    listed host where `repos` names a list for `ai` and `aliases` an ssh alias of its own, {host, user, port, host_key,
+    alias, repositories}, in the order of the hosts' names; for each host where it has a list and no alias of its own,
+    a refusal saying what to add (never another AI's alias, never the person's login). A list that does not read gives
+    no route at all and that one refusal: nothing falls back to a broader route. The home's route is git_route's alone."""
+    listed, why = git_hosts(config)
+    if why:
+        return [], [why]
+    routes, refusals = [], []
+    for host in sorted(listed):
+        patterns = listed[host]["repos"].get(ai)
+        if not patterns:
+            continue
+        alias = listed[host]["aliases"].get(ai)
+        if not alias:
+            refusals.append(f"{ai} has no ssh alias of its own for {host}: add \"{ai}\": \"<alias>\" to "
+                            f"{GIT_HOSTS_KEY}.{host}.aliases in the server profile's config.json, or take {ai} out of "
+                            f"{GIT_HOSTS_KEY}.{host}.repos")
+            continue
+        entry = listed[host]
+        routes.append({"host": host, "user": entry["user"], "port": entry["port"], "host_key": entry["host_key"],
+                       "alias": alias, "repositories": list(patterns)})
+    return routes, refusals
+
+
+def git_host_flags(config, ai, remote):
+    """Every --git-host value the launcher gives a walled AI's driver, in order, and the lines it writes to the server
+    log for what it does not give: the home's route (git_route; none for a home on github.com, whose grant is its own)
+    and then the extra routes (git_extra_routes). Each value is the route as JSON, keys sorted, no spaces. The trace
+    walk of models/GitRoutes.tla (tests/policy/git_routes_walk.py) calls this, as the launcher does."""
+    values, said = [], []
+    route, refusal = git_route(config, ai, remote)
+    if refusal:
+        said.append(f"no git grant for {ai}'s home: {refusal}")
+    if route:
+        values.append(json.dumps(route, sort_keys=True, separators=(",", ":")))
+    routes, refusals = git_extra_routes(config, ai)
+    said += [f"no extra git route for {ai}: {why}" for why in refusals]
+    values += [json.dumps(each, sort_keys=True, separators=(",", ":")) for each in routes]
+    return values, said
 
 
 def push_guard(environ, home=None):
@@ -362,6 +646,13 @@ def cli():
     if args.command == "friend-driver":
         print(OLD_NAME_NOTICE + "the drivers file says `nexus_policy friend-driver`; it is `ai-driver` now", file=sys.stderr)
         args.command = "ai-driver"
+    if args.command in ("driver", "ai-driver", "primary-driver"):
+        try:
+            raise_open_file_limit()
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            print(f"nexus driver policy: could not raise the open-file limit: {exc}", file=sys.stderr)
+        os.environ.pop("SSH_AUTH_SOCK", None)
+        os.environ.pop("SSH_AGENT_PID", None)
     # A server's health check (docs/driver-protocol.md, "Checking that a driver can start"): the launcher does what a
     # start does and writes nothing, and its error says which step failed.
     checking = "--check" in getattr(args, "arguments", [])
@@ -373,6 +664,7 @@ def cli():
             if (args.harness in ("claude", "codex") and "--limit" not in args.arguments
                     and "--no-sandbox" not in args.arguments):
                 args.arguments.extend(["--limit", "cwd"])
+            push_guard(os.environ)
             exec_with_context(args.program, args.arguments, "--primary-context-fd", PRIMARY_CONTEXT)
         if args.command in ("identity", "ai-driver", "bus-grants", "bus-roster"):
             directory = os.open(args.profile, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
@@ -386,6 +678,14 @@ def cli():
                         routes = {}
                     if args.ai in routes:
                         os.environ["NEXUS_WORK_ROUTES"] = json.dumps(routes[args.ai])
+                # The closed list of git hosts beyond github.com (git_hosts.py): the profile's config.json, when it
+                # names any. Read here, outside every wall; a profile with no config.json names none.
+                git_config = {}
+                if args.command == "ai-driver":
+                    try:
+                        git_config = json.loads(read_profile_file(directory, "config.json"))
+                    except FileNotFoundError:
+                        git_config = {}
             finally:
                 os.close(directory)
             if args.command in ("bus-grants", "bus-roster"):
@@ -397,7 +697,19 @@ def cli():
                 for row in rows:
                     print("\t".join(row))
                 return 0
-            instructions, identity = resolve(config, args.ai, args.harness)
+            # The one list of directories an AI writes (ai_identity.write_grants): the server's (WRITERS_VARIABLE) with
+            # the registry's homes and writable_dirs, computed once here. Every configured directory is checked against
+            # it, and the driver is handed it, so each layer refuses a directory inside the same ones.
+            writers = None
+            if args.command == "ai-driver" and "--no-sandbox" not in args.arguments:
+                writers = write_grants(config)
+                for pos in range(len(args.arguments) - 1):
+                    if args.arguments[pos] in ("--read-dir", "--write-dir"):
+                        refused = directory_refusal(args.arguments[pos + 1], writers)
+                        if refused:
+                            raise ValueError(f"{args.ai}: {args.arguments[pos]} {args.arguments[pos + 1]} {refused}")
+                os.environ[WRITERS_VARIABLE] = ":".join(sorted(w for w in writers if ":" not in w))
+            instructions, identity = resolve(config, args.ai, args.harness, writers=writers)
             if args.command == "identity":
                 print(json.dumps(identity))
                 return 0
@@ -442,8 +754,8 @@ def cli():
             # one, the person's own GitHub login as ssh has it for github.com (Glenn, 2026-11-29: "Until I create it,
             # the github they can use is my own"; docs/security.md, "GitHub for an AI").
             repo = re.fullmatch(r"https://github[.]com/([A-Za-z0-9_-]+/[A-Za-z0-9_.-]+)", identity.get("repository") or "")
-            if not admin and repo and (args.harness != "claude" or option("--limit") == "cwd"
-                                                        or "--limit" in extra):
+            walled = not admin and (args.harness != "claude" or option("--limit") == "cwd" or "--limit" in extra)
+            if walled and repo:
                 alias = identity["github_ssh_alias"] or "github.com"
                 if not re.fullmatch(r"[a-z0-9][a-z0-9.-]*", alias) or ".." in alias:
                     raise ValueError("invalid GitHub SSH grant")
@@ -451,8 +763,25 @@ def cli():
                     extra.extend(["--git-remote", f"git@{alias}:{repo[1].removesuffix('.git')}.git"])
                 elif identity["github_ssh_alias"]:
                     extra.extend(["--git-alias", alias])
+            if walled:
+                # A home on a second git host (docs/policy.md "Git hosts"): the host is read here from the AI's own
+                # registry row and must be on the closed list; the driver is given the list's address, user, port and
+                # pinned key name and the AI's own ssh alias for that host. With no alias of its own the AI gets no
+                # grant, and the server's log says why: nothing falls back to the person's login or another AI's alias.
+                # A remote on github.com is never taken here: its grant is the one above. Then the extra routes,
+                # wherever the home is: one more --git-host per listed host where the AI has its own alias and a list
+                # of repositories, each reaching exactly the repositories listed; the home's route is unchanged by
+                # them (git_host_flags).
+                values, said = git_host_flags(git_config, args.ai, identity.get("repository") or "")
+                for line in said:
+                    print(f"nexus_policy: {line}", file=sys.stderr)
+                for value in values:
+                    extra.extend(["--git-host", value])
             # Every AI's git gets the push guard, whatever its harness (push_guard).
             push_guard(os.environ)
+            # And its own identity, author and committer, over the login's (ai_identity.git_identity): each driver
+            # gives the four variables to the AI's commands (tests/driver/git_identity_cases.json).
+            os.environ.update(git_identity_env(identity["git_name"], identity["git_email"]))
             if not checking:
                 publish_ai_info(identity, option("--cwd"), defaults.get("model", ""), defaults.get("effort", ""))
             # The project's AGENTS.md for every harness, once per session: it rides the startup context, which each

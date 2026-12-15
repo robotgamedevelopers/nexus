@@ -23,16 +23,18 @@
 #include <array>
 #include <cstddef>
 
+#include "ui_settings.h"
+
 namespace nexus {
 
 // A press that moves less than this is a tap (UIKit's touch slop is some 10 pt).
-constexpr double kSlopPixels = 10;
+constexpr double kSlopPixels = UiScroll{}.touch_slop;
 // UIScrollView's normal deceleration rate: the speed kept each millisecond.
 constexpr double kFlingDecayPerMs = 0.998;
 // Slower than this at release does not fling; slower than this in a fling is at rest (px/s).
-constexpr double kFlingMinSpeed = 50;
+constexpr double kFlingMinSpeed = UiScroll{}.fling_min_speed;
 // The finger's speed at release is measured over its last moves within this window (s).
-constexpr double kVelocityWindow = 0.1;
+constexpr double kVelocityWindow = UiScroll{}.velocity_window_seconds;
 
 enum class FingerPhase { Rest, Track, Drag, Fling, Spring };
 
@@ -40,6 +42,9 @@ const char* fingerPhaseName(FingerPhase phase);
 
 class FingerScroll {
 public:
+    // The policy's ui_scroll (view.cpp beginWindowFrame sets it each frame, as the board's GlideScroller::tuning): the
+    // rubber band, the spring back, and when a spring is at rest.
+    UiScroll tuning;
     // The range: how far the content can scroll (its height less the view's, at least 0), and the view's height (for
     // the rubber band). At rest a shorter range pulls the offset in at once.
     void setRange(double max, double height);

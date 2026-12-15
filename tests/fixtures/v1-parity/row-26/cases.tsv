@@ -1,0 +1,20 @@
+# PORTS row 26 (v1.0.22, PR #1012): a cut turn's message returned, at v1 main 01058c7a. Synthetic AIs ada (sender), bo (recipient), cy (bystander).
+# Columns: case<TAB>scenario<TAB>check<TAB>expected. "\n" in expected is a newline. Scenarios are described in README.md.
+# checks: status_exact / status_prefix / status_empty / status_contains: what nexus_bus_status delivery <id> answers the asker;
+#         note_line: one friend-note line the sender gets equals expected (block framing "- " allowed); note_none: no note line names bo;
+#         no_notice: no message from nexus is written to the sender's conversation; given_again_once / not_given_again / prompt_suffix: the recipient's driver input.
+R01	removed	status_exact	RETURNED: bo is no longer an AI of this nexus, and a restart of nexus cut the turn this message was given in, so it may never have been read. It will not be given again; send it to another AI if it is still wanted.
+R02	removed	note_line	bo was removed from this nexus. 2 of your messages to it were returned: a restart cut the turn they were given in, so bo may never have read them (nexus_bus_status delivery <id> says RETURNED for each).
+R03	removed	no_notice	
+R04	removed_restart_again	status_exact	RETURNED: bo is no longer an AI of this nexus, and a restart of nexus cut the turn this message was given in, so it may never have been read. It will not be given again; send it to another AI if it is still wanted.
+R05	removed_restart_again	note_none	
+R06	other_conversation	status_exact	RETURNED: bo is no longer an AI of this nexus, and a restart of nexus cut the turn this message was given in, so it may never have been read. It will not be given again; send it to another AI if it is still wanted.
+R07	other_conversation_bystander	status_empty	
+R08	recipient_closed	status_prefix	RETURNED: 
+R09	sender_gone	status_prefix	RETURNED: 
+R10	sender_gone	note_none	
+R11	removed_one	note_line	bo was removed from this nexus. 1 of your messages to it was returned: a restart cut the turn they were given in, so bo may never have read them (nexus_bus_status delivery <id> says RETURNED for each).
+R12	kept	status_contains	 A restart of nexus cut the turn it was written in, so bo may not have read it; nexus gives it again.
+R13	kept	given_again_once	
+R14	kept	prompt_suffix	\n\n(From nexus: this message is given to you again. A restart of nexus cut the turn it was first given in, so you may already have read it and acted on it. Check what you did before you act on it again, above all before anything that goes outside nexus.)
+R15	kept_then_done	not_given_again	

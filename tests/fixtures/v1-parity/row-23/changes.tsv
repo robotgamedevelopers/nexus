@@ -1,0 +1,16 @@
+# id	before(state|offline|off_duty|children)	after(state|offline|off_duty|children)	expected ("kind: line" per event, joined by \n; - for none)
+X01	idle|||	working|||x,y	working: ada started working.
+X02	working|||x,y	idle|||	turn-ended: ada finished its turn and is at rest.
+X03	idle|||	down|||	session-broke: Ada offline (driver down); zero children running.
+X04	down|||	idle|||	online: Ada is back online.
+X05	idle|||	idle|signed out of a@example.com||	session-broke: Ada offline (signed out of a@example.com); zero children running.
+X06	idle|signed out of a@example.com||	idle|||	online: Ada is back online.
+X07	idle|||	idle||1|	off-duty: Ada is off duty; zero children running.
+X08	idle||1|	idle|||	online: Ada is back online.
+X09	working|||x,y	down|||	session-broke: Ada offline (driver down); zero children running.
+X10	idle|||	stopped|||	stopped: ada is stopped: nexus holds what you send it until the person prompts it; do not wait on it.
+X11	working|||x,y	stopped|||	stopped: ada is stopped: nexus holds what you send it until the person prompts it; do not wait on it.
+X12	down|||	stopped|||	stopped: ada is stopped: nexus holds what you send it until the person prompts it; do not wait on it.
+X13	stopped|||	idle|||	stopped: ada was prompted again: its stop is over.
+X14	stopped|||	working|||x,y	stopped: ada was prompted again: its stop is over.\nworking: ada started working.
+X15	stopped|||	stopped|||	-

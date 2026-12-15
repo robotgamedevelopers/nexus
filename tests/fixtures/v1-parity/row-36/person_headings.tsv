@@ -1,0 +1,16 @@
+# v1 bubble headings (PR #1032): a person's message draws a heading's text as the prompt showed it (body size and weight).
+# Tab-separated, C escapes. speaker: person | ai. person_headings: as_prompt (stock) | headings. want_blocks / want_text: "-" is not checked.
+# want_heading: 1 when any drawn block is a heading (v1 PrKitTextRole_Title or _Heading), else 0.
+# id	speaker	person_headings	source	want_blocks	want_heading	want_text	from
+H01	person	as_prompt	x\n=	1	0	x	reading_test.cpp personHeadingsAsPrompt (8b56758dc)
+H02	person	as_prompt	x\n-	1	0	x	reading_test.cpp personHeadingsAsPrompt (8b56758dc)
+H03	person	as_prompt	x\n===	1	0	x	reading_test.cpp personHeadingsAsPrompt (8b56758dc)
+H04	person	as_prompt	x\n---	1	0	x	reading_test.cpp personHeadingsAsPrompt (8b56758dc)
+H05	person	as_prompt	# x	1	0	x	reading_test.cpp personHeadingsAsPrompt (8b56758dc)
+H06	person	as_prompt	## x	1	0	x	reading_test.cpp personHeadingsAsPrompt (8b56758dc)
+H07	person	as_prompt	### x	1	0	x	reading_test.cpp personHeadingsAsPrompt (8b56758dc)
+H08	person	as_prompt	# a **b** `c`	1	0	-	reading_test.cpp personHeadingsAsPrompt (8b56758dc): runs body "a b " then mono "c"
+H09	person	as_prompt	plain, **bold** and *italic*\nsecond line	-	0	-	reading_test.cpp personHeadingsAsPrompt (8b56758dc): no heading, unchanged
+H10	person	as_prompt	I'd like a new class of problem. Solve this problem, but do it in fixed point.\n=	1	0	I'd like a new class of problem. Solve this problem, but do it in fixed point.	reading_test.cpp personHeadingsAsPrompt (8b56758dc): the stray = Glenn typed
+H11	ai	as_prompt	x\n=	1	1	x	reading_test.cpp personHeadingsAsPrompt (8b56758dc): an AI reply keeps its heading
+H12	person	headings	x\n=	1	1	x	reading_test.cpp personHeadingsAsPrompt (8b56758dc): person_headings "headings"

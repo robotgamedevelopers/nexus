@@ -41,6 +41,97 @@ std::string str_of(const Bytes& b) {
     return std::string(b.begin(), b.end());
 }
 
+void test_retention_budget_after_reopen() {
+    MemFs mem;
+    OpenOptions opts;
+    opts.max_history_bytes = 10;
+    std::unique_ptr<Store> s;
+    CHECK(Store::open(mem, "retained", opts, s).is_ok());
+    CHECK(s->transact([](Transaction& tx) {
+        auto st = tx.put("k", "a", bytes_of("1"));
+        return st.is_ok() ? tx.put("k", "b", bytes_of("2")) : st;
+    }).is_ok());
+    CHECK(s->transact([](Transaction& tx) { return tx.put("k", "c", bytes_of("34")); }).is_ok());
+    CHECK(s->history().size() == 3); // 3 + 3 + 4 bytes, exactly at budget
+    CHECK(s->compact().is_ok());
+    CHECK(s->close().is_ok());
+    s.reset();
+    CHECK(Store::open(mem, "retained", opts, s).is_ok());
+    // An erase costs two bytes. Restore the byte tally and evict both entries of tx 1.
+    CHECK(s->transact([](Transaction& tx) { return tx.erase("k", "b"); }).is_ok());
+    CHECK(s->history_floor_seq() == 2 && s->history().size() == 2);
+    std::optional<Record> rec;
+    CHECK(s->get_at("k", "b", 2, rec).is_ok() && rec && rec->value == bytes_of("2"));
+    CHECK(s->get_at("k", "b", 3, rec).is_ok() && !rec);
+    CHECK(s->transact([](Transaction& tx) { return tx.put("k", "d", bytes_of("56")); }).is_ok());
+    CHECK(s->history().size() == 3); // 4 + 2 + 4 fits after removing the full split tx
+    CHECK(s->close().is_ok());
+}
+
+void test_list_ordered_overlay() {
+    MemFs mem;
+    std::unique_ptr<Store> s;
+    CHECK(Store::open(mem, "store", OpenOptions{}, s).is_ok());
+    auto seed = s->begin();
+    for (const char* key : {"p0", "p2", "p4", "p6", "q0"}) {
+        CHECK(seed->put("outbox", key, bytes_of("old")).is_ok());
+    }
+    CHECK(seed->commit().is_ok());
+
+    auto tx = s->begin();
+    CHECK(tx->list("outbox", "p").size() == 4);
+    CHECK(tx->put("before", "p1", {}).is_ok());
+    CHECK(tx->erase("outbox", "q0").is_ok());
+    CHECK(tx->put("zz", "p9", {}).is_ok());
+    CHECK(tx->list("outbox", "p").size() == 4);
+    CHECK(tx->put("outbox", "p1", bytes_of("added")).is_ok());
+    CHECK(tx->erase("outbox", "p2").is_ok());
+    CHECK(tx->erase("outbox", "p3").is_ok());
+    CHECK(tx->put("outbox", "p4", bytes_of("updated")).is_ok());
+    const auto rows = tx->list("outbox", "p");
+    CHECK(rows.size() == 4);
+    CHECK(rows[0].key == "p0" && rows[0].version == 1);
+    CHECK(rows[1].key == "p1" && rows[1].version == 2 && str_of(rows[1].value) == "added");
+    CHECK(rows[2].key == "p4" && rows[2].version == 2 && str_of(rows[2].value) == "updated");
+    CHECK(rows[3].key == "p6" && rows[3].version == 1);
+    CHECK(tx->list("outbox").size() == 4);
+    CHECK(tx->list("outbox", "q").empty());
+    CHECK(tx->list("outbox", "r").empty());
+    CHECK(tx->list("zz").size() == 1);
+    tx->rollback();
+    CHECK(tx->list("outbox").size() == 5);
+}
+
+void test_watch_cursor_transaction_boundaries() {
+    MemFs mem;
+    OpenOptions opts;
+    opts.max_history_entries = 9;
+    std::unique_ptr<Store> s;
+    CHECK(Store::open(mem, "delta", opts, s).is_ok());
+    for (int i = 1; i <= 6; ++i) {
+        CHECK(s->transact([&](Transaction& tx) {
+            CHECK(tx.put("tab", "a", bytes_of(std::to_string(i))).is_ok());
+            CHECK(tx.put("tab", "b", bytes_of("b")).is_ok());
+            return tx.put("tab", "c", bytes_of("c"));
+        }).is_ok());
+    }
+    CHECK(s->compact().is_ok());
+    CHECK(s->close().is_ok());
+    CHECK(Store::open(mem, "delta", opts, s).is_ok());
+    CHECK(s->history_floor_seq() == 4);
+    std::vector<WatchEvent> events;
+    CHECK(s->poll_watches(2, events).code() == Status::Code::NotFound);
+    CHECK(s->poll_watches(3, events).is_ok() && events.size() == 9);
+    CHECK(s->poll_watches(4, events).is_ok() && events.size() == 6);
+    CHECK(events[0].tx_seq == 5 && events[2].tx_seq == 5 && events[3].tx_seq == 6);
+    CHECK(s->poll_watches(5, events, WatchFilter{"tab", "a"}).is_ok());
+    CHECK(events.size() == 1 && events.front().tx_seq == 6 && str_of(events.front().value) == "6");
+    CHECK(s->poll_watches(6, events).is_ok() && events.empty());
+    CHECK(s->transact([](Transaction& tx) { return tx.erase("tab", "a"); }).is_ok());
+    CHECK(s->poll_watches(6, events).is_ok());
+    CHECK(events.size() == 1 && events.front().op == HistoryOp::Erase && events.front().tx_seq == 7);
+}
+
 void test_codec_and_crc32c() {
     // Standard Castagnoli CRC-32C check vector ("123456789" -> 0xE3069283).
     const std::string vec = "123456789";
@@ -63,6 +154,38 @@ void test_codec_and_crc32c() {
     CHECK(r.str() == "hello-a2");
     CHECK(r.ok());
     CHECK(r.done());
+
+    // Empty values still consume length prefixes. Preserve embedded zeros and the final field.
+    Writer fields;
+    fields.bytes({});
+    fields.str({});
+    fields.bytes(Bytes{0, 0xff, 0});
+    fields.str(std::string("a\0b", 3));
+    fields.bytes({});
+    fields.u16(0x1234);
+    const Bytes data = fields.take();
+    const Bytes expected{
+        0, 0, 0, 0, 0, 0, 0, 0,
+        3, 0, 0, 0, 0, 0xff, 0,
+        3, 0, 0, 0, 'a', 0, 'b',
+        0, 0, 0, 0, 0x34, 0x12};
+    CHECK(data == expected);
+    Reader values(data);
+    CHECK(values.bytes().empty());
+    CHECK(values.str().empty());
+    CHECK(values.bytes() == Bytes({0, 0xff, 0}));
+    CHECK(values.str() == std::string("a\0b", 3));
+    CHECK(values.span_bytes().empty());
+    CHECK(values.ok() && !values.done() && values.remaining() == 2);
+    CHECK(values.u16() == 0x1234);
+    CHECK(values.ok() && values.done());
+
+    // An incomplete payload differs from an encoded empty value. Failure stays latched.
+    Reader short_field(ByteSpan(data).subspan(8, 6));
+    CHECK(short_field.bytes().empty());
+    CHECK(!short_field.ok() && short_field.remaining() == 2);
+    CHECK(short_field.u16() == 0);
+    CHECK(!short_field.ok() && short_field.remaining() == 2);
 
     // Past-end read latches ok() = false cleanly.
     CHECK(r.u8() == 0);
@@ -126,6 +249,78 @@ void test_multi_record_atomic_transaction() {
     std::printf("  PASS test_multi_record_atomic_transaction\n");
 }
 
+void test_prefix_list_overlay() {
+    MemFs mem;
+    std::unique_ptr<Store> s;
+    OpenOptions opts;
+    CHECK(Store::open(mem, "store", opts, s).is_ok());
+    auto seed = s->begin();
+    CHECK(seed->put("cards", "p3", bytes_of("remove")).is_ok());
+    CHECK(seed->put("cards", "p2", bytes_of("old")).is_ok());
+    CHECK(seed->put("cards", "p", bytes_of("keep")).is_ok());
+    CHECK(seed->put("cards", "q", bytes_of("outside")).is_ok());
+    CHECK(seed->commit().is_ok());
+
+    auto tx = s->begin();
+    CHECK(tx->put("cards", "p3", bytes_of("temporary")).is_ok());
+    CHECK(tx->erase("cards", "p3").is_ok());
+    CHECK(tx->erase("cards", "p2").is_ok());
+    CHECK(tx->put("cards", "p2", bytes_of("new")).is_ok());
+    CHECK(tx->put("cards", "p10", bytes_of("insert")).is_ok());
+    CHECK(tx->put("audit", "p1", bytes_of("other kind")).is_ok());
+    CHECK(tx->put("cards", "ap", bytes_of("other prefix")).is_ok());
+
+    const auto check_overlay = [](const std::vector<Record>& rows) {
+        CHECK(rows.size() == 3);
+        CHECK(rows[0].key == "p" && rows[0].version == 1 && str_of(rows[0].value) == "keep");
+        CHECK(rows[1].key == "p10" && rows[1].version == 2 && str_of(rows[1].value) == "insert");
+        CHECK(rows[2].key == "p2" && rows[2].version == 2 && str_of(rows[2].value) == "new");
+    };
+    check_overlay(tx->list("cards", "p"));
+    const auto before = s->list("cards", "p");
+    CHECK(before.size() == 3 && before[1].key == "p2" && str_of(before[1].value) == "old");
+    CHECK(before[2].key == "p3");
+    CHECK(tx->commit().is_ok());
+    check_overlay(s->list("cards", "p"));
+    std::printf("  PASS test_prefix_list_overlay\n");
+}
+
+void test_transact_callback_refusal() {
+    MemFs mem;
+    std::unique_ptr<Store> s;
+    CHECK(Store::open(mem, "store", OpenOptions{}, s).is_ok());
+    CHECK(s->transact([](Transaction& tx) {
+        return tx.put("cards", "original", bytes_of("ready"));
+    }).is_ok());
+    const auto before = s->seq();
+    const auto bytes = s->log_bytes();
+    int notifications = 0;
+    const auto watcher = s->watch({}, [&](const WatchBatch&) { ++notifications; });
+    const auto status = s->transact([](Transaction& tx) {
+        CHECK(tx.erase("cards", "original").is_ok());
+        CHECK(tx.put("cards", "replacement", bytes_of("draft")).is_ok());
+        CHECK(!tx.get("cards", "original"));
+        CHECK(tx.get("cards", "replacement"));
+        return Status::refused("draft rejected");
+    });
+    CHECK(status.code() == Status::Code::Refused && status.message() == "draft rejected");
+    CHECK(notifications == 0);
+    s->unwatch(watcher);
+    const auto check_original = [&] {
+        CHECK(s->seq() == before && s->log_bytes() == bytes);
+        CHECK(s->history().size() == 1);
+        const auto original = s->get("cards", "original");
+        CHECK(original && original->value == bytes_of("ready"));
+        CHECK(!s->get("cards", "replacement"));
+    };
+    check_original();
+    CHECK(s->close().is_ok());
+    s.reset();
+    CHECK(Store::open(mem, "store", OpenOptions{}, s).is_ok());
+    check_original();
+    std::printf("  PASS test_transact_callback_refusal\n");
+}
+
 void test_optimistic_cas_and_rollback() {
     MemFs mem;
     std::unique_ptr<Store> s;
@@ -172,19 +367,47 @@ void test_optimistic_cas_and_rollback() {
     std::printf("  PASS test_optimistic_cas_and_rollback\n");
 }
 
-void test_torn_tail_crash_recovery() {
+void test_stale_cas_after_recreate() {
     MemFs mem;
+    std::unique_ptr<Store> s;
+    CHECK(Store::open(mem, "store", OpenOptions{}, s).is_ok());
+    const auto create = [](Transaction& tx) {
+        return tx.put_if_version("kv", "a", bytes_of("same"), 0);
+    };
+    CHECK(s->transact(create).is_ok());
+    const auto original = s->get("kv", "a");
+    CHECK(original.has_value());
     {
-        std::unique_ptr<Store> s;
-        CHECK(Store::open(mem, "store", OpenOptions{}, s).is_ok());
-        CHECK(s->transact([](Transaction& tx) {
-            CHECK(tx.put("t", "k1", bytes_of("one-a")).is_ok());
-            CHECK(tx.put("t", "k2", bytes_of("one-b")).is_ok());
-            return Status::ok();
+        auto pending = s->begin();
+        CHECK(pending->put_if_version("kv", "a", bytes_of("stale"), original->version).is_ok());
+        CHECK(pending->put("kv", "other", bytes_of("partial")).is_ok());
+        CHECK(s->transact([&](Transaction& tx) {
+            return tx.erase_if_version("kv", "a", original->version);
         }).is_ok());
-        CHECK(s->close().is_ok());
+        CHECK(s->transact(create).is_ok());
+        CHECK(pending->commit().code() == Status::Code::Conflict);
+        CHECK(!s->get("kv", "other").has_value());
+        CHECK(s->seq() == 3);
     }
 
+    CHECK(s->compact().is_ok());
+    CHECK(s->close().is_ok());
+    s.reset();
+    CHECK(Store::open(mem, "store", OpenOptions{}, s).is_ok());
+    CHECK(s->transact([&](Transaction& tx) {
+        return tx.erase_if_version("kv", "a", original->version);
+    }).code() == Status::Code::Conflict);
+    const auto current = s->get("kv", "a");
+    CHECK(current.has_value() && current->version == 3 && current->value == original->value);
+    CHECK(s->seq() == 3);
+    CHECK(s->transact([&](Transaction& tx) {
+        return tx.erase_if_version("kv", "a", current->version);
+    }).is_ok());
+    CHECK(!s->get("kv", "a").has_value());
+    std::printf("  PASS test_stale_cas_after_recreate\n");
+}
+
+void test_torn_tail_crash_recovery() {
     // Wrap MemFs to crash during uncommitted batch #2 append before sync, leaving torn bytes at tail.
     class TearFs : public Fs {
     public:
@@ -213,6 +436,7 @@ void test_torn_tail_crash_recovery() {
     private:
         struct TearAppend : AppendFile {
             TearAppend(TearFs& tf, std::unique_ptr<AppendFile> b) : tf_(tf), b_(std::move(b)) {}
+            Status size(std::uint64_t& bytes) const override { return b_->size(bytes); }
             Status append(ByteSpan d) override {
                 Status s = b_->append(d);
                 if (s.is_ok() && tf_.arm_) {
@@ -241,6 +465,18 @@ void test_torn_tail_crash_recovery() {
              {40u, MemFs::TailFate::KeepTornPrefix},   // complete header, truncated payload
              {200u, MemFs::TailFate::CorruptTornTail}, // full size reached, damaged tail byte
          }) {
+        MemFs mem;
+        {
+            std::unique_ptr<Store> s;
+            CHECK(Store::open(mem, "store", OpenOptions{}, s).is_ok());
+            CHECK(s->transact([](Transaction& tx) {
+                CHECK(tx.put("t", "k1", bytes_of("one-a")).is_ok());
+                CHECK(tx.put("t", "k2", bytes_of("one-b")).is_ok());
+                return Status::ok();
+            }).is_ok());
+            CHECK(s->close().is_ok());
+        }
+        const auto prefix_bytes = mem.durable_size("store/log");
         TearFs tfs(mem, keep, fate);
         std::unique_ptr<Store> s;
         CHECK(Store::open(tfs, "store", OpenOptions{}, s).is_ok());
@@ -253,23 +489,36 @@ void test_torn_tail_crash_recovery() {
         s->abandon_lock_for_test();
         s.reset();
 
+        const auto torn_bytes = mem.durable_size("store/log");
+        CHECK(torn_bytes > prefix_bytes);
         RecoveryReport rep;
         CHECK(Store::open(mem, "store", OpenOptions{}, s, &rep).is_ok());
         CHECK(rep.recovered_seq == 1);
-        CHECK(rep.truncated_tail_bytes > 0);
+        CHECK(rep.truncated_tail_bytes == torn_bytes - prefix_bytes);
+        CHECK(mem.durable_size("store/log") == prefix_bytes);
         CHECK(str_of(s->get("t", "k1")->value) == "one-a");
         CHECK(str_of(s->get("t", "k2")->value) == "one-b");
+
+        // Append on the handle that repaired the log. A fresh handle could mask a stale offset.
+        CHECK(s->transact([](Transaction& tx) {
+            CHECK(tx.put("t", "k2", bytes_of("replacement")).is_ok());
+            return tx.put("t", "k3", bytes_of("after-recovery"));
+        }).is_ok());
+        CHECK(s->seq() == 2);
+        s->abandon_lock_for_test();
+        s.reset();
+        mem.clean_reboot();
+
+        RecoveryReport replay;
+        CHECK(Store::open(mem, "store", OpenOptions{}, s, &replay).is_ok());
+        CHECK(replay.truncated_tail_bytes == 0);
+        CHECK(replay.recovered_seq == 2);
+        CHECK(replay.replayed_batches == 2);
+        CHECK(str_of(s->get("t", "k1")->value) == "one-a");
+        CHECK(str_of(s->get("t", "k2")->value) == "replacement");
+        CHECK(str_of(s->get("t", "k3")->value) == "after-recovery");
         CHECK(s->close().is_ok());
     }
-
-    // Store keeps accepting new multi-record transactions cleanly after torn tail truncation.
-    std::unique_ptr<Store> s;
-    CHECK(Store::open(mem, "store", OpenOptions{}, s).is_ok());
-    CHECK(s->transact([](Transaction& tx) {
-        return tx.put("t", "k3", bytes_of("after-recovery"));
-    }).is_ok());
-    CHECK(s->seq() == 2);
-    CHECK(str_of(s->get("t", "k3")->value) == "after-recovery");
     std::printf("  PASS test_torn_tail_crash_recovery\n");
 }
 
@@ -430,6 +679,298 @@ void test_mid_log_corruption_fails_loudly() {
     std::printf("  PASS test_mid_log_corruption_fails_loudly\n");
 }
 
+void test_legacy_floor_enrollment() {
+    MemFs mem;
+    OpenOptions opts;
+    opts.auto_compact_bytes = 0;
+    std::unique_ptr<Store> s;
+    CHECK(Store::open(mem, "legacy", opts, s).is_ok());
+    CHECK(s->transact([](Transaction& tx) {
+        return tx.put("cfg", "old", bytes_of("value"));
+    }).is_ok());
+    CHECK(s->close().is_ok());
+    CHECK(mem.remove("legacy/log.floor").is_ok());
+    CHECK(mem.sync_dir("legacy").is_ok());
+    mem.clean_reboot();
+    Bytes log, floor;
+    CHECK(mem.read_whole("legacy/log", log).is_ok());
+    opts.read_only = true;
+    CHECK(Store::open(mem, "legacy", opts, s).is_ok());
+    CHECK(s->close().is_ok());
+    CHECK(mem.read_whole("legacy/log.floor", floor).code() == Status::Code::NotFound);
+    opts.read_only = false;
+    CHECK(Store::open(mem, "legacy", opts, s).is_ok());
+    CHECK(s->close().is_ok());
+    mem.clean_reboot();
+    CHECK(mem.read_whole("legacy/log.floor", floor).is_ok());
+    CHECK(mem.truncate_and_sync("legacy/log", 0).is_ok());
+    CHECK(Store::open(mem, "legacy", opts, s).code() == Status::Code::Failed);
+    CHECK(mem.write_new("legacy/log", log).is_ok());
+    CHECK(mem.sync_dir("legacy").is_ok());
+    CHECK(Store::open(mem, "legacy", opts, s).is_ok());
+    CHECK(s->compact().is_ok());
+    CHECK(s->close().is_ok());
+    mem.clean_reboot();
+    CHECK(mem.read_whole("legacy/log.floor", floor).code() == Status::Code::NotFound);
+    CHECK(Store::open(mem, "legacy", opts, s).is_ok());
+    CHECK(s->seq() == 1 && s->get("cfg", "old"));
+    CHECK(s->close().is_ok());
+}
+
+void test_committed_log_floor_and_restore() {
+    MemFs mem;
+    OpenOptions opts;
+    opts.auto_compact_bytes = 0;
+    std::unique_ptr<Store> s;
+    const auto write = [&](const char* key) {
+        return s->transact([&](Transaction& tx) {
+            Status put = tx.put("fleet_machine", key, bytes_of("value"));
+            if (!put.is_ok()) return put;
+            return tx.put("fleet_history", key, bytes_of("changed"));
+        });
+    };
+    CHECK(Store::open(mem, "floor", opts, s).is_ok());
+    CHECK(write("one").is_ok());
+    CHECK(s->compact().is_ok());
+    CHECK(write("two").is_ok());
+    const auto boundary = mem.durable_size("floor/log");
+    CHECK(write("three").is_ok());
+
+    Bytes full, floor, snapshot, actual;
+    CHECK(mem.read_whole("floor/log", full).is_ok());
+    const Status read_floor = mem.read_whole("floor/log.floor", floor);
+    CHECK(mem.read_whole("floor/snapshot", snapshot).is_ok());
+    CHECK(mem.truncate_and_sync("floor/log", boundary).is_ok());
+    // A complete frame vanished, so inspecting its predecessor's CRC cannot detect this.
+    Status live = write("four");
+    CHECK(live.code() == Status::Code::Refused);
+    CHECK(live.message().find("missing committed log bytes") != std::string::npos);
+    CHECK(read_floor.is_ok());
+    CHECK(!s->compact().is_ok());
+    CHECK(s->seq() == 3 && !s->get("fleet_machine", "four") && !s->get("fleet_history", "four"));
+    CHECK(mem.read_whole("floor/log", actual).is_ok());
+    CHECK(actual == Bytes(full.begin(), full.begin() + static_cast<std::ptrdiff_t>(boundary)));
+    CHECK(mem.read_whole("floor/log.floor", actual).is_ok() && actual == floor);
+    CHECK(mem.read_whole("floor/snapshot", actual).is_ok() && actual == snapshot);
+
+    // A repair to the same file can be retried on the open Store.
+    std::unique_ptr<AppendFile> repair;
+    CHECK(mem.open_append("floor/log", repair).is_ok());
+    CHECK(repair->append(ByteSpan(full).subspan(boundary, full.size() - boundary)).is_ok());
+    CHECK(repair->sync().is_ok());
+    repair.reset();
+    CHECK(write("four").is_ok());
+    CHECK(mem.read_whole("floor/log", full).is_ok());
+    CHECK(mem.read_whole("floor/log.floor", floor).is_ok());
+    CHECK(s->close().is_ok());
+
+    const auto check_refusal = [&] {
+        Bytes damaged;
+        CHECK(mem.read_whole("floor/log", damaged).is_ok());
+        for (bool read_only : {true, false}) {
+            opts.read_only = read_only;
+            const Status st = Store::open(mem, "floor", opts, s);
+            CHECK(st.code() == Status::Code::Failed);
+            CHECK(st.message().find("committed") != std::string::npos);
+            CHECK(!s);
+            CHECK(mem.read_whole("floor/log", actual).is_ok() && actual == damaged);
+            CHECK(mem.read_whole("floor/log.floor", actual).is_ok() && actual == floor);
+            CHECK(mem.read_whole("floor/snapshot", actual).is_ok() && actual == snapshot);
+        }
+    };
+
+    for (const auto bytes : {std::size_t{0}, std::size_t{boundary}, full.size() - 1}) {
+        CHECK(mem.write_new("floor/log", ByteSpan(full).subspan(0, bytes)).is_ok());
+        CHECK(mem.sync_dir("floor").is_ok());
+        check_refusal();
+    }
+    CHECK(mem.remove("floor/log").is_ok());
+    CHECK(mem.sync_dir("floor").is_ok());
+    CHECK(Store::open(mem, "floor", opts, s).code() == Status::Code::Failed);
+    CHECK(mem.read_whole("floor/log", actual).code() == Status::Code::NotFound);
+
+    CHECK(mem.write_new("floor/log", full).is_ok());
+    CHECK(mem.sync_dir("floor").is_ok());
+    mem.corrupt_durable("floor/log", full.size() - 1);
+    check_refusal();
+    mem.corrupt_durable("floor/log", full.size() - 1);
+    CHECK(Store::open(mem, "floor", opts, s).is_ok());
+    CHECK(s->seq() == 4 && s->get("fleet_machine", "four") && s->get("fleet_history", "four"));
+    CHECK(s->compact().is_ok());
+    CHECK(s->close().is_ok());
+    mem.clean_reboot();
+    CHECK(Store::open(mem, "floor", opts, s).is_ok());
+    CHECK(mem.durable_size("floor/log") == 0);
+    CHECK(s->seq() == 4 && s->get("fleet_machine", "four") && s->get("fleet_history", "four"));
+
+    std::printf("  PASS test_committed_log_floor_and_restore\n");
+}
+
+void test_floor_publish_failures() {
+    class FloorFaultFs : public MemFs {
+    public:
+        enum class Stage { None, TempSync, Rename, DirectorySync };
+        Stage fault = Stage::None;
+
+        Status write_new(const std::string& path, ByteSpan data) override {
+            if (fault == Stage::TempSync && name_of(path) == "log.floor.tmp") {
+                fail_next_sync();
+            }
+            return MemFs::write_new(path, data);
+        }
+
+        Status rename(const std::string& from, const std::string& to) override {
+            if (fault == Stage::Rename && name_of(to) == "log.floor") {
+                return Status::failed("injected floor rename failure");
+            }
+            return MemFs::rename(from, to);
+        }
+
+        Status sync_dir(const std::string& dir) override {
+            if (fault == Stage::DirectorySync) {
+                return Status::failed("injected floor directory sync failure");
+            }
+            return MemFs::sync_dir(dir);
+        }
+    };
+
+    using Stage = FloorFaultFs::Stage;
+    for (const auto stage : {Stage::TempSync, Stage::Rename, Stage::DirectorySync}) {
+        for (bool keep_rename : {false, true}) {
+            FloorFaultFs fs;
+            std::unique_ptr<Store> s;
+            CHECK(Store::open(fs, "publish", OpenOptions{}, s).is_ok());
+            CHECK(s->transact([](Transaction& tx) { return tx.put("t", "a", bytes_of("first")); }).is_ok());
+            const auto first_size = fs.durable_size("publish/log");
+            int watches = 0;
+            s->watch(WatchFilter{}, [&](const WatchBatch&) { ++watches; });
+            fs.fault = stage;
+            std::uint64_t ack = 99;
+            const auto write = [](Transaction& tx) { return tx.put("t", "b", bytes_of("second")); };
+            const Status result = s->transact(write, &ack);
+            CHECK(result.code() == Status::Code::Failed);
+            CHECK(s->failed() && s->seq() == 1 && ack == 99 && watches == 0);
+            const bool uncertain = stage == Stage::DirectorySync;
+            CHECK((fs.durable_size("publish/log") > first_size) == uncertain);
+            CHECK(s->close().is_ok());
+
+            MemFs::CrashPlan crash;
+            if (keep_rename) crash.keep_dir_ops.assign(fs.pending_dir_op_count(), true);
+            fs.crash(crash);
+            fs.fault = Stage::None;
+            CHECK(Store::open(fs, "publish", OpenOptions{}, s).is_ok());
+            CHECK(s->seq() == (uncertain ? 2u : 1u));
+            CHECK(s->get("t", "b").has_value() == uncertain);
+            CHECK(s->transact(write, &ack).is_ok());
+            CHECK(ack == (uncertain ? 3u : 2u));
+            CHECK(s->close().is_ok());
+        }
+    }
+    std::printf("  PASS test_floor_publish_failures\n");
+}
+
+void test_sync_failure_ack_and_recovery() {
+    // If rollback itself fails, a full unacknowledged frame may survive.
+    for (bool fail_trim : {false, true}) {
+        for (bool keep_tail : {false, true}) {
+            MemFs mem;
+            std::unique_ptr<Store> s;
+            CHECK(Store::open(mem, "wal", OpenOptions{}, s).is_ok());
+            int watches = 0;
+            s->watch(WatchFilter{}, [&](const WatchBatch&) { ++watches; });
+            std::uint64_t ack = 0;
+            CHECK(s->transact([](Transaction& tx) {
+                return tx.put("t", "a", bytes_of("old"));
+            }, &ack).is_ok());
+            CHECK(ack == 1 && watches == 1);
+
+            mem.fail_next_sync();
+            mem.fail_next_truncate(fail_trim);
+            auto write = [](Transaction& tx) {
+                CHECK(tx.put("t", "a", bytes_of("new")).is_ok());
+                return tx.put("t", "b", bytes_of("second"));
+            };
+            ack = 99;
+            const Status result = s->transact(write, &ack);
+            CHECK(result.code() == Status::Code::Failed);
+            CHECK((result.message().find("failed to trim") != std::string::npos) == fail_trim);
+            CHECK(s->failed() && ack == 99 && watches == 1 && s->seq() == 1);
+            CHECK(s->transact(write, &ack).code() == Status::Code::Failed);
+            CHECK(ack == 99 && watches == 1 && !s->get("t", "b"));
+            CHECK(s->close().is_ok());
+            s.reset();
+
+            MemFs::CrashPlan plan;
+            if (keep_tail) {
+                plan.tail_fate = MemFs::TailFate::KeepTornPrefix;
+                plan.keep_unsynced_bytes = 4096;  // entire small batch
+            }
+            mem.crash(plan);
+            CHECK(Store::open(mem, "wal", OpenOptions{}, s).is_ok());
+            const bool survived = fail_trim && keep_tail;
+            CHECK(s->seq() == (survived ? 2u : 1u));
+            const auto a = s->get("t", "a");
+            const auto b = s->get("t", "b");
+            CHECK(a && str_of(a->value) == (survived ? "new" : "old"));
+            CHECK(b.has_value() == survived);
+            if (b) CHECK(str_of(b->value) == "second");
+            CHECK(s->transact(write, &ack).is_ok());
+            CHECK(ack == (survived ? 3u : 2u));
+            CHECK(s->close().is_ok());
+        }
+    }
+}
+
+void test_crash_after_parallel_floor_staging() {
+    class StagingFs : public MemFs {
+    public:
+        std::optional<MemFs> crash_image;
+
+        Status sync_with_new_file(AppendFile& append, const std::string& path, ByteSpan data) override {
+            Status staged = write_new(path, data);
+            if (!staged.is_ok()) return staged;
+            crash_image = static_cast<const MemFs&>(*this);
+            return append.sync();
+        }
+    };
+
+    StagingFs fs;
+    OpenOptions opts;
+    opts.auto_compact_bytes = 0;
+    std::unique_ptr<Store> writer;
+    CHECK(Store::open(fs, "stage", opts, writer).is_ok());
+    CHECK(writer->transact([](Transaction& tx) {
+        return tx.put("t", "old", bytes_of("committed"));
+    }).is_ok());
+    CHECK(writer->transact([](Transaction& tx) {
+        return tx.put("t", "new", bytes_of("commit in flight in the crash image"));
+    }).is_ok());
+    CHECK(fs.crash_image.has_value() && fs.crash_image->pending_dir_op_count() == 1);
+    CHECK(writer->close().is_ok());
+
+    for (bool keep_stage : {false, true}) {
+        for (const auto tail : {MemFs::TailFate::Revert, MemFs::TailFate::KeepTornPrefix}) {
+            MemFs image = *fs.crash_image;
+            MemFs::CrashPlan plan;
+            plan.keep_dir_ops = {keep_stage};
+            plan.tail_fate = tail;
+            plan.keep_unsynced_bytes = Journal::kBatchHeaderBytes + 1;
+            image.crash(plan);
+
+            std::unique_ptr<Store> recovered;
+            CHECK(Store::open(image, "stage", opts, recovered).is_ok());
+            CHECK(recovered->seq() == 1 && recovered->get("t", "old") && !recovered->get("t", "new"));
+            Bytes staged;
+            CHECK(image.read_whole("stage/log.floor.tmp", staged).code() == Status::Code::NotFound);
+            CHECK(recovered->transact([](Transaction& tx) {
+                return tx.put("t", "retry", bytes_of("next"));
+            }).is_ok());
+            CHECK(recovered->seq() == 2 && recovered->close().is_ok());
+        }
+    }
+    std::printf("  PASS test_crash_after_parallel_floor_staging\n");
+}
+
 void test_sync_and_write_io_failures() {
     MemFs mem;
     std::unique_ptr<Store> s;
@@ -462,6 +1003,35 @@ void test_sync_and_write_io_failures() {
     CHECK(reopened->seq() == 1);
     CHECK(str_of(reopened->get("t", "k1")->value) == "durable");
     std::printf("  PASS test_sync_and_write_io_failures\n");
+}
+
+void test_history_pages_keep_matching_transactions_whole() {
+    MemFs mem;
+    std::unique_ptr<Store> s;
+    CHECK(Store::open(mem, "pages", OpenOptions{}, s).is_ok());
+    CHECK(s->transact([](Transaction& tx) { return tx.put("a", "first", bytes_of("1")); }).is_ok());
+    CHECK(s->transact([](Transaction& tx) {
+        CHECK(tx.put("a", "x", bytes_of("2")).is_ok());
+        CHECK(tx.put("a", "y", bytes_of("3")).is_ok());
+        return tx.put("b", "x", bytes_of("4"));
+    }).is_ok());
+    CHECK(s->transact([](Transaction& tx) { return tx.erase("a", "x"); }).is_ok());
+
+    const auto all = s->history({}, {}, 0, 2);
+    CHECK(all.size() == 4 && all.back().tx_seq == 2);
+    const auto tail = s->history({}, {}, all.back().tx_seq, 2);
+    CHECK(tail.size() == 1 && tail.front().op == HistoryOp::Erase);
+    CHECK(s->history({}, {}, tail.back().tx_seq, 2).empty());
+    CHECK(s->history({}, {}, 0, 0).empty());
+
+    const auto kind = s->history("a", {}, 1, 1);
+    CHECK(kind.size() == 2 && kind[0].key == "x" && kind[1].key == "y");
+    const auto key = s->history({}, "x", 0, 1);
+    CHECK(key.size() == 2 && key[0].kind == "a" && key[1].kind == "b");
+    const auto next = s->history({}, "x", key.back().tx_seq, 1);
+    CHECK(next.size() == 1 && next.front().tx_seq == 3);
+    CHECK(s->history("a", "x", 0, 1).size() == 1);
+    std::printf("  PASS test_history_pages_keep_matching_transactions_whole\n");
 }
 
 void test_bounded_history_and_point_in_time() {
@@ -502,6 +1072,31 @@ void test_bounded_history_and_point_in_time() {
     CHECK(s2->history_floor_seq() == 3);
     CHECK(s2->history("cfg", "item").size() == 4);
     CHECK(s2->get_at("cfg", "item", 5, rec).is_ok() && rec.has_value() && str_of(rec->value) == "val-5");
+
+    // Reviving the same key must leave the interval between erase and revival empty.
+    auto advance = [](Transaction& tx) { return tx.put("cfg", "other", bytes_of("tick")); };
+    CHECK(s2->transact(advance).is_ok()); // seq 7
+    CHECK(s2->transact([](Transaction& tx) {
+        return tx.put("cfg", "item", bytes_of("revived"));
+    }).is_ok()); // seq 8
+    CHECK(s2->get_at("cfg", "item", 5, rec).is_ok() && rec && str_of(rec->value) == "val-5");
+    CHECK(s2->get_at("cfg", "item", 6, rec).is_ok() && !rec);
+    CHECK(s2->get_at("cfg", "item", 7, rec).is_ok() && !rec);
+    CHECK(s2->get_at("cfg", "item", 8, rec).is_ok() && rec && rec->version == 8);
+    CHECK(str_of(rec->value) == "revived");
+
+    // Fold the old value and erase into the snapshot base, retaining seq 7 through 10.
+    CHECK(s2->transact(advance).is_ok());
+    CHECK(s2->transact(advance).is_ok());
+    CHECK(s2->compact().is_ok());
+    CHECK(s2->close().is_ok());
+    std::unique_ptr<Store> s3;
+    CHECK(Store::open(mem, "store", opts, s3).is_ok());
+    CHECK(s3->history_floor_seq() == 7);
+    CHECK(s3->get_at("cfg", "item", 6, rec).code() == Status::Code::NotFound && !rec);
+    CHECK(s3->get_at("cfg", "item", 7, rec).is_ok() && !rec);
+    CHECK(s3->get_at("cfg", "item", 8, rec).is_ok() && rec && rec->version == 8);
+    CHECK(str_of(rec->value) == "revived");
     std::printf("  PASS test_bounded_history_and_point_in_time\n");
 }
 
@@ -524,22 +1119,59 @@ void test_snapshot_compaction_and_crashes() {
     CHECK(mem.durable_size("store/snapshot") > 0);
     CHECK(s->close().is_ok());
 
-    // Covered-by-snapshot crash recovery: corrupt old log inside records already held by snapshot,
-    // keeping snapshot's last batch intact at EOF -> recovers cleanly from snapshot without loss!
-    MemFs cov;
-    {
-        OpenOptions co;
-        co.auto_compact_bytes = 0;
-        std::unique_ptr<Store> cs;
-        CHECK(Store::open(cov, "c", co, cs).is_ok());
-        CHECK(cs->transact([](Transaction& tx) { return tx.put("k", "x", bytes_of("1")); }).is_ok());
-        CHECK(cs->transact([](Transaction& tx) { return tx.put("k", "x", bytes_of("2")); }).is_ok());
-        // Simulate crash AFTER snapshot rename before log.new replaced old log, with damage inside batch 1.
-        Bytes snap_bytes;
-        // Write snapshot at seq=2 cleanly via compact(), but keep old log by intercepting rename!
-        CHECK(cs->close().is_ok());
-    }
-    // Re-run with FS intercept dropping log.new rename so old log remains beside new snapshot.
+    // Replace an existing snapshot. Capture the filesystem just before each
+    // directory sync, while the temp creation and rename can still be lost.
+    MemFs original;
+    OpenOptions manual;
+    manual.auto_compact_bytes = 0;
+    std::unique_ptr<Store> writer;
+    CHECK(Store::open(original, "replace", manual, writer).is_ok());
+    CHECK(writer->transact([](Transaction& tx) { return tx.put("k", "x", bytes_of("1")); }).is_ok());
+    CHECK(writer->compact().is_ok());
+    CHECK(writer->transact([](Transaction& tx) { return tx.put("k", "x", bytes_of("2")); }).is_ok());
+    unsigned barriers = 0;
+    original.set_step_observer([&](const char* step, const std::string&) {
+        if (std::strcmp(step, "syncdir") != 0) {
+            return;
+        }
+        ++barriers;
+        // The second barrier also makes the superseded floor unlink durable.
+        const unsigned operations = barriers == 1 ? 2u : 3u;
+        CHECK(original.pending_dir_op_count() == operations);
+        for (unsigned mask = 0; mask < (1u << operations); ++mask) {
+            MemFs image = original;
+            image.set_step_observer({});
+            MemFs::CrashPlan plan;
+            for (unsigned bit = 0; bit < operations; ++bit)
+                plan.keep_dir_ops.push_back((mask & (1u << bit)) != 0);
+            image.crash(plan);
+            std::unique_ptr<Store> recovered;
+            CHECK(Store::open(image, "replace", manual, recovered).is_ok());
+            CHECK(recovered->seq() == 2);
+            CHECK(recovered->history("k", "x").size() == 2);
+            auto latest = recovered->get("k", "x");
+            CHECK(latest && latest->value == bytes_of("2"));
+            std::optional<Record> prior;
+            CHECK(recovered->get_at("k", "x", 1, prior).is_ok());
+            CHECK(prior && prior->value == bytes_of("1"));
+            CHECK(recovered->transact([](Transaction& tx) { return tx.put("k", "x", bytes_of("3")); }).is_ok());
+            CHECK(recovered->close().is_ok());
+            recovered.reset();
+            image.clean_reboot();
+            CHECK(Store::open(image, "replace", manual, recovered).is_ok());
+            CHECK(recovered->seq() == 3);
+            latest = recovered->get("k", "x");
+            CHECK(latest && latest->value == bytes_of("3"));
+            CHECK(recovered->compact().is_ok());
+            CHECK(recovered->close().is_ok());
+        }
+    });
+    CHECK(writer->compact().is_ok());
+    original.set_step_observer({});
+    CHECK(barriers == 2);
+    CHECK(writer->close().is_ok());
+
+    // Damage batch 1 while the old log is still beside the new snapshot.
     class HalfCompactFs : public Fs {
     public:
         explicit HalfCompactFs(MemFs& inner) : inner_(inner) {}
@@ -584,6 +1216,94 @@ void test_snapshot_compaction_and_crashes() {
     CHECK(recovered->seq() == 2);
     CHECK(str_of(recovered->get("k", "p")->value) == "v2");
     std::printf("  PASS test_snapshot_compaction_and_crashes\n");
+}
+
+void test_filtered_watch_after_history_refills() {
+    MemFs mem;
+    OpenOptions opts;
+    opts.auto_compact_bytes = 0;
+    opts.max_history_entries = 2;
+    std::unique_ptr<Store> s;
+    CHECK(Store::open(mem, "store", opts, s).is_ok());
+    const WatchFilter filter{"cards", "stream-"};
+    std::vector<WatchEvent> events;
+
+    // Tx 1 exceeds the whole-transaction window. A later refill cannot restore it.
+    CHECK(s->transact([](Transaction& tx) {
+        CHECK(tx.put("cards", "stream-a", bytes_of("a")).is_ok());
+        CHECK(tx.put("cards", "other", bytes_of("b")).is_ok());
+        return tx.put("fleet", "stream-a", bytes_of("c"));
+    }).is_ok());
+    CHECK(s->poll_watches(0, events, filter).code() == Status::Code::NotFound);
+    CHECK(s->transact([](Transaction& tx) {
+        CHECK(tx.erase("cards", "stream-a").is_ok());
+        return tx.put("fleet", "stream-a", bytes_of("d"));
+    }).is_ok());
+
+    auto check_replay = [&] {
+        CHECK(s->poll_watches(1, events, filter).is_ok());
+        CHECK(events.size() == 1 && events[0].tx_seq == 2);
+        CHECK(events[0].kind == "cards" && events[0].key == "stream-a");
+        CHECK(events[0].op == HistoryOp::Erase && events[0].version == 0 && events[0].value.empty());
+        CHECK(s->poll_watches(0, events, filter).code() == Status::Code::NotFound);
+        CHECK(events.empty());
+        CHECK(s->poll_watches(2, events, filter).is_ok() && events.empty());
+    };
+    check_replay();
+    CHECK(s->close().is_ok());
+    s.reset();
+    CHECK(Store::open(mem, "store", opts, s).is_ok());
+    check_replay();
+}
+
+void test_live_unwatch_and_failed_append() {
+    MemFs mem;
+    std::unique_ptr<Store> s;
+    CHECK(Store::open(mem, "watch", OpenOptions{}, s).is_ok());
+    const auto initial = mem.durable_size("watch/log");
+    int once = 0;
+    WatcherId self = 0;
+    self = s->watch({}, [&](const WatchBatch& b) {
+        CHECK(mem.durable_size("watch/log") > initial);
+        CHECK(b.tx_seq == 1 && s->seq() == b.tx_seq);
+        std::vector<WatchEvent> visible;
+        CHECK(s->poll_watches(0, visible).is_ok());
+        CHECK(visible.size() == 1 && visible.front().value == bytes_of("first"));
+        ++once;
+        s->unwatch(self);
+    });
+    int ongoing = 0;
+    const auto other = s->watch({}, [&](const WatchBatch&) { ++ongoing; });
+    auto write_value = [&](const char* value) {
+        return s->transact([&](Transaction& tx) {
+            return tx.put("cards", "stream", bytes_of(value));
+        });
+    };
+    CHECK(write_value("first").is_ok());
+    CHECK(once == 1 && ongoing == 1);
+    s->unwatch(self);
+    CHECK(write_value("second").is_ok());
+    CHECK(once == 1 && ongoing == 2);
+    s->unwatch(other);
+    CHECK(write_value("third").is_ok());
+    CHECK(once == 1 && ongoing == 2);
+
+    int unexpected = 0;
+    s->watch({}, [&](const WatchBatch&) { ++unexpected; });
+    {
+        auto tx = s->begin();
+        CHECK(tx->put("cards", "stream", bytes_of("discard")).is_ok());
+        tx->rollback();
+    }
+    CHECK(unexpected == 0 && s->seq() == 3);
+    mem.fail_next_write();
+    CHECK(write_value("lost").code() == Status::Code::Failed);
+    CHECK(unexpected == 0 && s->failed() && s->seq() == 3);
+    CHECK(s->close().is_ok());
+    CHECK(Store::open(mem, "watch", OpenOptions{}, s).is_ok());
+    std::vector<WatchEvent> replay;
+    CHECK(s->poll_watches(2, replay).is_ok());
+    CHECK(replay.size() == 1 && replay.front().value == bytes_of("third"));
 }
 
 void test_watches_only_after_durability() {
@@ -750,6 +1470,44 @@ void test_schema_additive_rollback_and_breaking_refusal() {
     std::printf("  PASS test_schema_additive_rollback_and_breaking_refusal\n");
 }
 
+void test_mixed_schema_reader_floor() {
+    for (bool compact : {false, true}) {
+        MemFs mem;
+        OpenOptions writer;
+        writer.manifest.store_major = 2;
+        writer.manifest.rollback_major = 2;
+        writer.manifest.kinds["cards"] = SchemaVersion{2, 0, 2};
+        std::unique_ptr<Store> store;
+        CHECK(Store::open(mem, "mixed", writer, store).is_ok());
+        CHECK(store->transact([](Transaction& tx) {
+            // Both records survive. Key order puts the less restrictive schema last.
+            Status first = tx.put("cards", "a", bytes_of("requires-v2"), SchemaVersion{2, 0, 2});
+            if (!first.is_ok()) return first;
+            return tx.put("cards", "z", bytes_of("additive"), SchemaVersion{2, 1, 1});
+        }).is_ok());
+        if (compact) CHECK(store->compact().is_ok());
+        CHECK(store->close().is_ok());
+
+        // Same store format, older kind reader. A batch header alone cannot decide this.
+        OpenOptions reader = writer;
+        reader.read_only = true;
+        reader.manifest.kinds["cards"] = SchemaVersion{1, 0, 1};
+        CHECK(Store::open(mem, "mixed", reader, store).code() == Status::Code::Refused);
+        CHECK(!store);
+        reader.manifest.store_major = 1;
+        reader.manifest.rollback_major = 1;
+        CHECK(Store::open(mem, "mixed", reader, store).code() == Status::Code::Refused);
+        CHECK(!store);
+
+        CHECK(Store::open(mem, "mixed", writer, store).is_ok());
+        auto a = store->get("cards", "a");
+        auto z = store->get("cards", "z");
+        CHECK(a && str_of(a->value) == "requires-v2");
+        CHECK(z && str_of(z->value) == "additive");
+        CHECK(store->close().is_ok());
+    }
+}
+
 void test_single_writer_memfs_and_dir_removed() {
     MemFs mem;
     std::unique_ptr<Store> s1;
@@ -850,7 +1608,28 @@ void test_os_real_flock_and_persistence() {
         CHECK(reader->transact([](Transaction& tx) {
             return tx.put("cards", "c2", bytes_of("nope"));
         }).code() == Status::Code::Refused);
+        CHECK(reader->compact().code() == Status::Code::Refused);
+
+        PosixFsOptions immediate;
+        immediate.reader_wait_ms = 0;
+        auto peer_fs = make_os_fs(immediate);
+        auto writer_fs = make_os_fs(immediate);
+        std::unique_ptr<Store> peer, writer;
+        CHECK(Store::open(*peer_fs, store_dir, ro, peer).is_ok());
+        CHECK(Store::open(*writer_fs, store_dir, OpenOptions{}, writer).code() == Status::Code::Busy);
+        CHECK(!writer);
         CHECK(reader->close().is_ok());
+        CHECK(reader->close().is_ok());
+        CHECK(Store::open(*writer_fs, store_dir, OpenOptions{}, writer).code() == Status::Code::Busy);
+        CHECK(!writer);
+        CHECK(str_of(peer->get("cards", "c1")->value) == "persisted");
+        CHECK(!peer->get("cards", "c2"));
+        peer.reset();
+        CHECK(Store::open(*writer_fs, store_dir, OpenOptions{}, writer).is_ok());
+        CHECK(Store::open(*peer_fs, store_dir, ro, peer).code() == Status::Code::Busy);
+        CHECK(!peer);
+        CHECK(writer->close().is_ok());
+        CHECK(Store::open(*peer_fs, store_dir, ro, peer).is_ok());
     }
 
     // 6. Real compaction + reopen persistence check.
@@ -872,6 +1651,68 @@ void test_os_real_flock_and_persistence() {
     fs::remove_all(base);
     std::printf("  PASS test_os_real_flock_and_persistence\n");
 }
+
+#if !defined(_WIN32)
+void test_os_log_floor_truncation_and_torn_tail() {
+    namespace fs = std::filesystem;
+    const fs::path base = fs::current_path() / "a2_floor_test";
+    fs::remove_all(base);
+    fs::create_directories(base);
+    const std::string store_dir = (base / "store").string();
+    const std::string log_path = store_dir + "/log";
+    auto os = make_os_fs();
+    OpenOptions opts;
+    opts.auto_compact_bytes = 0;
+    std::unique_ptr<Store> s;
+    const auto write = [&](const char* key) {
+        return s->transact([&](Transaction& tx) { return tx.put("t", key, bytes_of("value")); });
+    };
+    CHECK(Store::open(*os, store_dir, opts, s).is_ok());
+    CHECK(write("one").is_ok());
+    const auto boundary = fs::file_size(log_path);
+    CHECK(write("two").is_ok());
+    Bytes full;
+    CHECK(os->read_whole(log_path, full).is_ok());
+
+    // Removing a complete frame is detectable on the real open file handle.
+    CHECK(os->truncate_and_sync(log_path, boundary).is_ok());
+    CHECK(write("three").code() == Status::Code::Refused);
+    CHECK(fs::file_size(log_path) == boundary);
+    CHECK(s->seq() == 2 && !s->get("t", "three"));
+
+    std::unique_ptr<AppendFile> repair;
+    CHECK(os->open_append(log_path, repair).is_ok());
+    CHECK(repair->append(ByteSpan(full).subspan(boundary, full.size() - boundary)).is_ok());
+    CHECK(repair->sync().is_ok());
+    repair.reset();
+    CHECK(write("three").is_ok());
+    const auto committed_size = fs::file_size(log_path);
+    CHECK(s->close().is_ok());
+
+    // A write cut before publication can leave part of a frame past the floor.
+    CHECK(os->open_append(log_path, repair).is_ok());
+    CHECK(repair->append(ByteSpan(full).subspan(0, Journal::kBatchHeaderBytes - 1)).is_ok());
+    CHECK(repair->sync().is_ok());
+    repair.reset();
+    const auto torn_size = fs::file_size(log_path);
+    CHECK(torn_size > committed_size);
+    opts.read_only = true;
+    CHECK(Store::open(*os, store_dir, opts, s).is_ok());
+    CHECK(s->seq() == 3 && s->list("t").size() == 3);
+    CHECK(s->close().is_ok());
+    CHECK(fs::file_size(log_path) == torn_size);
+    opts.read_only = false;
+    CHECK(Store::open(*os, store_dir, opts, s).is_ok());
+    CHECK(fs::file_size(log_path) == committed_size && s->seq() == 3);
+    CHECK(write("four").is_ok());
+    CHECK(s->close().is_ok());
+    CHECK(Store::open(*os, store_dir, opts, s).is_ok());
+    CHECK(s->seq() == 4 && s->list("t").size() == 4);
+    CHECK(s->close().is_ok());
+    fs::remove_all(base);
+    std::printf("  PASS test_os_log_floor_truncation_and_torn_tail\n");
+}
+#endif
 
 void test_concurrent_threads_single_store() {
     MemFs mem;
@@ -1211,6 +2052,36 @@ void test_history_byte_cap_and_non_poisoning_compaction_h5() {
     std::printf("  PASS test_history_byte_cap_and_non_poisoning_compaction_h5\n");
 }
 
+void test_watch_after_history_refills() {
+    MemFs mem;
+    OpenOptions opts;
+    opts.max_history_bytes = 64;
+    opts.auto_compact_bytes = 0;
+    std::unique_ptr<Store> s;
+    CHECK(Store::open(mem, "refill", opts, s).is_ok());
+    const Bytes large(128, 1);
+    CHECK(s->transact([&](Transaction& tx) { return tx.put("k", "a", large); }).is_ok());
+    CHECK(s->history().empty());
+    CHECK(s->transact([](Transaction& tx) { return tx.put("k", "a", Bytes{2}); }).is_ok());
+
+    auto check_window = [&] {
+        std::optional<Record> rec;
+        CHECK(s->get_at("k", "a", 1, rec).is_ok() && rec && rec->value == large);
+        std::vector<WatchEvent> events;
+        CHECK(s->poll_watches(1, events).is_ok());
+        CHECK(events.size() == 1 && events.front().tx_seq == 2);
+        CHECK(s->poll_watches(0, events).code() == Status::Code::NotFound);
+        CHECK(events.empty());
+    };
+    check_window();
+    CHECK(s->compact().is_ok());
+    CHECK(s->close().is_ok());
+    s.reset();
+    CHECK(Store::open(mem, "refill", opts, s).is_ok());
+    check_window();
+    CHECK(s->close().is_ok());
+}
+
 int main(int argc, char** argv) {
     bool run_unit = true;
     bool run_func = true;
@@ -1223,18 +2094,34 @@ int main(int argc, char** argv) {
     }
 
     if (run_unit) {
+        test_watch_after_history_refills();
         std::printf("Running app_store unit tests:\n");
         test_codec_and_crc32c();
+        test_retention_budget_after_reopen();
+        test_list_ordered_overlay();
+        test_watch_cursor_transaction_boundaries();
+        test_transact_callback_refusal();
+        test_sync_failure_ack_and_recovery();
+        test_live_unwatch_and_failed_append();
         test_multi_record_atomic_transaction();
+        test_prefix_list_overlay();
         test_optimistic_cas_and_rollback();
+        test_stale_cas_after_recreate();
         test_torn_tail_crash_recovery();
         test_torn_tail_with_embedded_valid_frame_h4();
         test_mid_log_corruption_fails_loudly();
+        test_legacy_floor_enrollment();
+        test_committed_log_floor_and_restore();
+        test_floor_publish_failures();
+        test_crash_after_parallel_floor_staging();
         test_sync_and_write_io_failures();
+        test_history_pages_keep_matching_transactions_whole();
         test_bounded_history_and_point_in_time();
         test_snapshot_compaction_and_crashes();
         test_watches_only_after_durability();
+        test_filtered_watch_after_history_refills();
         test_schema_additive_rollback_and_breaking_refusal();
+        test_mixed_schema_reader_floor();
         test_single_writer_memfs_and_dir_removed();
         test_a2_hardening_atomic_decode_format_major_auto_compact_and_get_at_base();
         test_history_byte_cap_and_non_poisoning_compaction_h5();
@@ -1242,6 +2129,9 @@ int main(int argc, char** argv) {
     if (run_func) {
         std::printf("Running app_store functional tests:\n");
         test_os_real_flock_and_persistence();
+#if !defined(_WIN32)
+        test_os_log_floor_truncation_and_torn_tail();
+#endif
         test_concurrent_threads_single_store();
     }
 

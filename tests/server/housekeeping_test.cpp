@@ -14,7 +14,10 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include <algorithm>
+#include <cerrno>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -318,6 +321,30 @@ void schedule() {
     check(!look.lookDue(start + 10, s) && look.lookDue(start + s.pressureCheckSeconds, s), "then each check time");
     check(look.waitSeconds(start, s) == s.pressureCheckSeconds, "the poll waits for the next look",
         std::to_string(look.waitSeconds(start, s)));
+    // At most one run at a time, across swaps (2026-12-05: four runs at once on the Studio, one left by each swap of
+    // the day, three of them for aurora's low disk): the image swapped to adopts the run its image before started, as
+    // its status names it, rather than start a second beside it. While the adopted run goes nothing is due, however
+    // low the disk; after it, the pressure repeat and the timer count from its start. Plant: make Schedule::adopt do
+    // nothing; the swapped-to schedule starts a second pressure run at once.
+    const Running going{4242, start - 600, "pressure: /Volumes/nova has 8.0 GiB free of 1800.0 GiB"};
+    check(runningFrom(runningText(going, false)) == std::optional<Running>(going), "the status names the run going");
+    check(!runningFrom("housekeeping: running since 2026-12-05 14:35:16 UTC (timer)\n"),
+          "a run from before names no process: nothing to adopt");
+    check(!runningFrom(runningText(going, false).substr(0, 20)) && !runningFrom("housekeeping: last run ..."),
+          "an ended run's status, or garbage, names none");
+    Schedule swapped(start);                        // the image swapped to: a schedule of its own, from now
+    check(swapped.due(start, {full}, s).has_value(), "with nothing adopted a low disk starts a run at once");
+    swapped.adopt(going);
+    check(swapped.running() && !swapped.due(start, {full}, s) && !swapped.due(start + s.everySeconds, {full}, s),
+          "an adopted run: nothing is due while it goes");
+    swapped.ended();
+    check(!swapped.due(start + 60, {full}, s), "after it, no pressure run within the repeat of its start");
+    check(swapped.due(going.started + s.pressureRepeatSeconds, {full}, s).has_value(), "then again while it stays low");
+    Schedule timed(start);
+    timed.adopt({4243, start - 60, "timer"});
+    timed.ended();
+    check(!timed.due(start + s.firstSeconds, {roomy}, s), "an adopted timer run: the next timer counts from it");
+    check(timed.due(start - 60 + s.everySeconds, {roomy}, s) == std::optional<std::string>("timer"), "then the timer");
 }
 
 void args() {
@@ -379,9 +406,13 @@ void rootFloors() {
 // The real Fs, on files planted inside this test's working directory.
 void posix() {
     namespace fs = std::filesystem;
-    const fs::path base = fs::absolute("housekeeping-posix");
-    std::error_code ec;
-    fs::remove_all(base, ec);
+    char fixture[] = "housekeeping-posix-XXXXXX";
+    if (!::mkdtemp(fixture)) {
+        check(false, "create a private housekeeping fixture", std::strerror(errno));
+        return;
+    }
+    const fs::path base = fs::absolute(fixture);
+    std::ofstream(base / ".metadata_never_index");
     fs::create_directories(base / "root/ada/proj/build/sub");
     fs::create_directories(base / "root/ada/proj/src");
     fs::create_directories(base / "root/ada/busy/build");
@@ -414,7 +445,7 @@ void posix() {
     Settings s;
     s.home = "/nonexistent-home";
     s.roots = {root};
-    const auto real = makePosixFs({});
+    const auto real = makePosixFs({}, {root});
     Run run(*real, s, kNow, false, "test");
     while (run.step()) {}
     for (const auto& l : run.lines()) std::fprintf(stderr, "  %s\n", lineText(l, kNow).c_str());
@@ -423,6 +454,36 @@ void posix() {
     check(fs::exists(base / "root/ada/busy/build/big.o"), "a build tree with a file open in it stays");
     check(fs::exists(base / "root/ada/kept/build"), "a build tree holding the keep mark stays");
     check(!fs::exists(base / "root/ada/ro/build"), "a read-only tree is erased too");
+
+    // SEC-06: symlinks at the target or along intermediate workspace components are never traversed, chmod'd, or erased.
+    const fs::path victim = base / "victim";
+    fs::create_directories(victim);
+    write(victim / "secret.txt", "keep me");
+    ::chmod(victim.c_str(), 0555);
+    fs::create_directories(base / "root/ada/evil");
+    fs::create_directory_symlink(victim, base / "root/ada/evil/build");
+    fs::create_directory_symlink(victim, base / "root/ada/evil_dir");
+    const std::string evilBuild = root + "/ada/evil/build";
+    const std::string evilNested = root + "/ada/evil_dir/.nexus-housekeeping-aside-1";
+    const auto dirsListed = real->dirs(root + "/ada");
+    check(std::find(dirsListed.begin(), dirsListed.end(), "evil_dir") == dirsListed.end(),
+          "symlink directories are excluded from dirs()");
+    check(!real->facts(evilBuild, true, false).exists, "facts refuses a symlink leaf");
+    check(!real->facts(evilNested, true, false).exists, "facts refuses traversal through an intermediate symlink");
+    std::string why;
+    check(!real->setAside(evilBuild, root + "/ada/evil/aside", &why), "setAside refuses a symlink leaf");
+    check(!real->erase(evilBuild, &why), "erase refuses a symlink leaf");
+    check(!real->erase(evilNested, &why), "erase refuses traversal through an intermediate symlink");
+    check(fs::exists(victim / "secret.txt"), "victim outside managed root is untouched");
+    struct stat victimSt{};
+    check(::lstat(victim.c_str(), &victimSt) == 0 && (victimSt.st_mode & 0777) == 0555,
+          "victim permissions were not modified through symlink");
+    ::chmod(victim.c_str(), 0755);
+
+    // Even when makePosixFs is constructed without roots, unpinned symlinks at parent or target are still refused.
+    const auto unrooted = makePosixFs({});
+    check(!unrooted->facts(evilBuild, false, false).exists && !unrooted->erase(evilNested, &why),
+          "unrooted PosixFs also refuses symlink parent or leaf");
     // In use at the scan, it was never listed; the real Fs sees the open file, and the judgement says so.
     check(!lineOf(run.lines(), root + "/ada/busy/build"), "the busy one is not listed");
     const Facts busyFacts = real->facts(root + "/ada/busy/build", true, false);
@@ -442,7 +503,11 @@ void posix() {
         check(e.path().filename().string().rfind(std::string(kAsidePrefix), 0) != 0, "no leftover",
             e.path().string());
     ::close(held);
+    ::chmod((base / "root/ada/ro/build/mod").c_str(), 0755);
+    ::chmod((base / "root/ada/ro/build/mod/pkg").c_str(), 0755);
+    std::error_code ec;
     fs::remove_all(base, ec);
+    check(!ec, "remove the private housekeeping fixture", ec.message());
 }
 
 // The packaged server rules' answer (policy/rules/server/housekeeping.star), read into settings.

@@ -246,6 +246,9 @@ def grid(children = [], columns = 2, gap = 12, key = None):
 def scroll(child, row_height = 0, total_rows = 0, viewport_rows = 0, follow = False, key = None):
     return _node("scroll", {"row_height": row_height, "total_rows": total_rows, "viewport_rows": viewport_rows, "follow": bool(follow)}, [child] if child != None else [], key)
 
+def transcript_slot(key = None):
+    return _node("scroll", {"session_transcript": True}, [], key)
+
 def card(title = "", body = None, footer = None, tone = "neutral", outline = False, key = None):
     ch = []
     if body != None:
@@ -376,7 +379,7 @@ def resolve_composer_prompt_state(value = "", caret = 0, selection_anchor = 0, f
         "draft_focused": bool(focused),
         "menu_open": suppressed,
         "focused": active,
-        "show_caret": active,
+        "show_caret": active and not has_sel,
         "show_selection": has_sel,
         "caret": c_pos if active else None,
         "selection_range": sel_range,
@@ -600,7 +603,9 @@ def filter_transcript_entries(entries, hide_mode = True, peer_talk = "show", kin
 
 def layout_transcript_items(entries, hide_mode = True, peer_talk = "show", kinds = ["tool", "bus"], notice_fragments = [], busy = False, growing_peer = False, growing_text = "", line_pitch = 39.76, entry_gap = 44.8, column_width = 600.0, known_layout = None):
     """v1.0.43 (bf4c8464): keep adjacent AI reply paragraph spacing (line_pitch) identical in both hide modes and backfill single-entry cross-mode heights."""
-    vis = list(filter_transcript_entries(entries, hide_mode, peer_talk, kinds, notice_fragments, busy, growing_peer))
+    # Match the source indices used for cross-mode height lookup in v1.
+    indexed = [e if "id" in e else dict(e, id = i) for i, e in enumerate(entries)]
+    vis = list(filter_transcript_entries(indexed, hide_mode, peer_talk, kinds, notice_fragments, busy, growing_peer))
     folds = bool(hide_mode) and peer_talk == "fold"
     if growing_text and not (folds and growing_peer):
         vis.append({"id": "__growing__", "kind": "ai", "text": str(growing_text), "growing": True, "height": 0.0})
@@ -681,8 +686,11 @@ def anchor_scroll_for_hide_toggle(prev_layout, next_layout, scroll_y, viewport_h
     anchor_id = anchor.get("id")
     for ni in next_items:
         if ni.get("id") == anchor_id:
-            return max(0.0, min(next_max, float(ni["top"]) + into))
-    # Fallback when anchor entry was hidden in next mode: land at first shown item after it.
+            top = float(ni["top"])
+            height = float(ni["bottom"]) - top
+            offset = into if into < height else max(0.0, height - 1.0)
+            return max(0.0, min(next_max, top + offset))
+    # A hidden entry's offset does not transfer to a different entry.
     seen_ids = {}
     past_anchor = False
     for it in prev_items:
@@ -692,7 +700,7 @@ def anchor_scroll_for_hide_toggle(prev_layout, next_layout, scroll_y, viewport_h
             seen_ids[it.get("id")] = True
     for ni in next_items:
         if ni.get("id") in seen_ids:
-            return max(0.0, min(next_max, float(ni["top"]) + into))
+            return max(0.0, min(next_max, float(ni["top"])))
     return next_max
 
 def surface_matches_watch(surf, mutated_key):
@@ -712,7 +720,7 @@ ui = struct(
     short_agent_model_name = short_agent_model_name, format_agents_table = format_agents_table, filter_transcript_entries = filter_transcript_entries, layout_transcript_items = layout_transcript_items, anchor_scroll_for_hide_toggle = anchor_scroll_for_hide_toggle,
     resolve_composer_prompt_state = resolve_composer_prompt_state, suppress_prompt_for_overlay = suppress_prompt_for_overlay,
     validate_surface = validate_surface, ephemeral_keys = ephemeral_keys, surface_matches_watch = surface_matches_watch,
-    column = column, row = row, stack = stack, split = split, grid = grid, scroll = scroll,
+    column = column, row = row, stack = stack, split = split, grid = grid, scroll = scroll, transcript_slot = transcript_slot,
     card = card, section = section, collapsible = collapsible, tabs = tabs, modal = modal, toolbar = toolbar,
     text = text, badge = badge, markdown = markdown, code_diff = code_diff, kv_list = kv_list, data_table = data_table, empty_state = empty_state,
     cursor_pip = cursor_pip, knight_rider = knight_rider, meter = meter, sparkline = sparkline,
@@ -794,10 +802,10 @@ def test_knight_rider_r246_clamp_and_peer_talk():
 
 
 def test_composer_r248_menu_suppression_and_restore():
-    # Active composer with non-empty selection draws both caret and selection range.
+    # Active composer with a non-empty selection draws the selection range.
     comp = ui.composer("ship v2 parity", caret = 14, selection_anchor = 5, focused = True, menu_open = False, key = "chat.prompt")
-    if not comp["props"]["focused"] or not comp["props"]["show_caret"] or not comp["props"]["show_selection"]:
-        fail("expected active composer to show focus, caret, and selection: " + str(comp["props"]))
+    if not comp["props"]["focused"] or comp["props"]["show_caret"] or not comp["props"]["show_selection"]:
+        fail("expected active composer to show focus and selection: " + str(comp["props"]))
     if comp["props"]["selection_range"] != [5, 14] or comp["props"]["caret"] != 14:
         fail("expected selection_range=[5, 14] and caret=14, got " + str(comp["props"]))
 
@@ -815,7 +823,7 @@ def test_composer_r248_menu_suppression_and_restore():
 
     # Restoring after overlay dismissal brings back focus, caret=14, and selection_range=[5, 14].
     restored = ui.suppress_prompt_for_overlay(with_modal["root"]["children"][0], False)["props"]
-    if not restored["focused"] or not restored["show_caret"] or not restored["show_selection"] or restored["caret"] != 14 or restored["selection_range"] != [5, 14]:
+    if not restored["focused"] or restored["show_caret"] or not restored["show_selection"] or restored["caret"] != 14 or restored["selection_range"] != [5, 14]:
         fail("R248 failed to restore composer caret and selection on dismissal: " + str(restored))
 
     # Raw un-suppressed composer under an open modal must be rejected by validate_surface!
@@ -831,6 +839,20 @@ def test_composer_r248_menu_suppression_and_restore():
     if validate_surface(raw_bad)["ok"]:
         fail("expected validate_surface to reject composer showing caret/selection while modal is open")
 
+
+def test_cmd_h_backfill_uses_source_index_when_ids_are_absent():
+    entries = [
+        {"kind": "person", "text": "question", "height": 20.0},
+        {"kind": "bus", "text": "internal", "height": 15.0},
+        {"kind": "ai", "text": "answer", "height": 80.0},
+    ]
+    shown = layout_transcript_items(entries, hide_mode = False)
+    unmeasured = [dict(e, height = 0.0) for e in entries]
+    hidden = layout_transcript_items(unmeasured, hide_mode = True, known_layout = shown)
+    if len(hidden["items"]) != 2 or hidden["items"][1]["height"] != 80.0:
+        fail("hide toggle reused the bus row's height for the reply")
+    if hidden["items"][1]["id"] != 2 or "id" in entries[2]:
+        fail("hide toggle should preserve source indices without changing input entries")
 
 def test_v1043_cmd_h_adjacent_ai_spacing_and_height_backfill():
     for with_growing in [False, True]:

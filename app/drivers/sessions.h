@@ -92,6 +92,11 @@ struct SessionSnapshot {
     bool open_turn_is_wake = false;
     bool turn_errored = false;
     bool turn_answered = false;
+    // Last terminal turn outcome. The driver manager owns persistence and lifecycle.
+    // Only safe-to-replicate codes and redacted messages belong here.
+    bool last_turn_errored = false;
+    std::string last_error_code;
+    std::string last_error_message;
     bool mcp_wait_active = false;
     std::string mcp_wait_nonce;
     std::string mcp_wait_tool;
@@ -130,6 +135,10 @@ public:
     virtual ~TurnStreamRedactor() = default;
     virtual std::string feed(std::string_view chunk) = 0;
     virtual std::string finish() = 0;
+    // Record a cut only if some input is still buffered. After each feed or
+    // finish, take the resolved cuts as offsets into that call's output.
+    virtual bool mark_cut() = 0;
+    virtual std::vector<std::size_t> take_cuts() = 0;
 };
 
 using TurnRedactorFactory = std::function<std::unique_ptr<TurnStreamRedactor>()>;
@@ -188,6 +197,8 @@ public:
     const SessionSnapshot* session(const std::string& session_id) const;
     const HarnessAdapter* adapter(const std::string& session_id) const;
     std::vector<std::string> session_ids() const;
+    // Next in key order, wrapping to the beginning. Empty when there are no sessions.
+    std::string next_session_id(const std::string& after) const;
     const std::vector<CorruptSessionRecord>& corrupt_sessions() const { return corrupt_sessions_; }
 
     // Loads standing instructions strictly from HEAD^{commit} + safe MEMORY.md; configures Antigravity room if needed.
@@ -213,7 +224,10 @@ public:
     Status steer_open_turn(const std::string& session_id, std::string text, bool person = true,
                            std::string* yield_notice_out = nullptr, std::uint64_t now_ms = 0);
 
-    // Stops the open turn safely.
+    // A person's /stop also discards the session's waiting work.
+    Status stop_and_clear_queue(const std::string& session_id);
+
+    // Interrupt only, preserving the queue.
     Status stop_open_turn(const std::string& session_id);
 
     // Requests an automated wake (`resetAt` recovery or background subagent wake); blocked while held!
@@ -228,6 +242,8 @@ public:
 
     // Admin restart gate: checks 0% quota refusal unless fallback credits (`useG1Credits`), then lifts down state.
     Status admin_start(const std::string& session_id, bool requester_is_admin, std::uint64_t now_ms);
+
+    Status check_session_credit_reset(const std::string& session_id, std::uint64_t now_ms, bool& woke);
 
     // Scans all sessions for expired `resetAt` holds and dispatches automatic wake turns.
     std::vector<std::string> check_reset_auto_wakes(std::uint64_t now_ms);
@@ -250,6 +266,8 @@ public:
     // R243: Seals any non-empty streaming `growing` block before appending mid-turn user slash-command notices.
     Status seal_growing_text(const std::string& session_id);
     Status append_mid_turn_notice(const std::string& session_id, std::string notice_text);
+    Status apply_model_effort_command(const std::string& session_id, bool model_command,
+                                      std::string_view model, std::string_view effort);
     Status submit_user_command(const std::string& session_id, std::string command_text,
                                std::string* notice_out = nullptr);
 
@@ -273,13 +291,25 @@ private:
         std::unique_ptr<ProcessHandle> proc;
         std::unique_ptr<HarnessAdapter> adapter;
         std::unique_ptr<TurnStreamRedactor> turn_redactor;
+        struct NoticeCut {
+            std::size_t notice_index;
+            bool has_reply;
+            std::string tail;
+        };
+        std::deque<NoticeCut> notice_cuts;
         std::string startup_context;
+        enum class CodexBoot { Ready, Initialize, OpenThread };
+        CodexBoot codex_boot = CodexBoot::Ready;
+        std::uint64_t codex_boot_req_id = 0;
+        std::optional<std::uint64_t> codex_boot_started_ms;
+        bool codex_boot_reaping = false;
         std::uint64_t next_req_id = 1;
         std::uint64_t next_steer_id = 1;
-        // Driver stdout reached EOF before its exit was seen: the first poll's now_ms, and polls since. The
-        // driver is reaped on a later poll (exit seen, or the grace below spent), never by sleeping in one.
-        std::optional<std::uint64_t> eof_since_ms;
-        std::uint32_t eof_polls = 0;
+        std::uint64_t discard_steers_for_turn = 0;
+        // First observation of stdout EOF or process exit, and polls since. Keep draining until both arrive
+        // or the bounded grace expires. No outbound work while the handle is closing.
+        std::optional<std::uint64_t> closing_since_ms;
+        std::uint32_t closing_polls = 0;
         // The launch decision the running driver was started (or adopted) under; empty with no driver.
         std::string started_key;
     };
@@ -297,6 +327,9 @@ private:
     Status open_turn_internal(Runtime& rt, std::string prompt, bool is_wake, std::uint64_t now_ms,
                               std::uint64_t* turn_out, bool is_peer = false);
     Status drain_queue_internal(Runtime& rt, std::uint64_t now_ms, std::uint64_t* turn_out = nullptr);
+    bool reap_failed_codex_boot(Runtime& rt);
+    Status fail_codex_boot(Runtime& rt, std::string reason);
+    Status advance_codex_boot(Runtime& rt, std::string_view line, std::uint64_t now_ms);
     Status apply_driver_message(Runtime& rt, const proto::DriverMessage& msg, std::uint64_t now_ms);
     Status push_pending_steers(Runtime& rt, std::uint64_t now_ms);
     std::string turn_prompt(const Runtime& rt, std::string_view prompt) const;
@@ -311,6 +344,7 @@ private:
     std::unique_ptr<TurnStreamRedactor> make_turn_redactor() const;
     std::string scrub_text(std::string_view in) const;
     void flush_turn_redactor(Runtime& rt);
+    void append_redacted_text(Runtime& rt, std::string_view text);
     void seal_growing_internal(Runtime& rt, bool cut = false);
     void reset_dead_driver(Runtime& rt);
     // Everything the wall decision for a start depends on, admin from the authority included, as one string.

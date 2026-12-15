@@ -9,6 +9,8 @@
 #include "app/bus/bus.h"
 #include "app/drivers/sessions.h"
 #include "app/edges/edges.h"
+#include "app/engine/animation_clock.h"
+#include "app/engine/driver_polling.h"
 #include "app/engine/jobs_store.h"
 #include "app/jobs/jobs.h"
 #include "app/migration/handover.h"
@@ -30,18 +32,32 @@
 #include "core/platform/platform.h"
 
 #include <cstdint>
+#include <functional>
+#include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <set>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
+
+namespace nexus::core::window { struct TextCaret; }
+
+namespace nexus::app::store { class Reader; }
 
 namespace nexus::app::engine {
 
 struct EngineConfig {
     std::string state_dir;
     std::string repo_root;
+    // Optional config-driven game tree root (contains game/*.star); populated from NEXUS_GAME_DIR in
+    // run_unified_l6_side when empty, and falls back to repo_root if neither is set.
+    std::string game_dir;
+    [[nodiscard]] const std::string& game_root() const noexcept {
+        return game_dir.empty() ? repo_root : game_dir;
+    }
     std::string server_guid = "0193a2b4-7c8d-7000-8000-000000000001";
     std::string build_tag = "v2.0.0";
     // Day-1 Cutover Bridge: keep nova-tools & nova-sprint bridged to host CLIs/services
@@ -61,6 +77,11 @@ struct EngineConfig {
     std::uint32_t viewport_h = 720;
     // Optional deterministic clock for tests; nullptr uses real wall-clock bus::SystemClock.
     bus::Clock* clock_override = nullptr;
+    // Deterministic frame time for pixel comparisons across independent renderers.
+    AnimationClock::Clock::time_point (*frame_time_override)(std::uint64_t) = nullptr;
+    // (actor, grant) pairs written into A2 kind "engine_grant" after the store opens.
+    // Empty: no grants. Nothing is implied for any seat name.
+    std::vector<std::pair<std::string, std::string>> initial_grants;
     float scale = 1.0f;
     // This window's sync client_id: unique per window, so two windows on one server never share
     // a command-dedup lineage. Empty: WindowSync makes one unique to this window instance.
@@ -70,7 +91,33 @@ struct EngineConfig {
     // the same client_id and epoch into both windows, so the second one's seqs would be answered
     // with the first one's outcomes. Restore a handover once.
     std::string sync_client_id;
+    // Scoped to one local L6 installation and configured by the window runner.
+    std::string composer_checkpoint_path;
+    // Installed by the host for a trusted window. Never infer authority from a client id.
+    // Called inside the command transaction, so this policy must not access the store.
+    std::function<bool(const std::string&, const std::string&)> allow_window_prompt;
+    // The local L6 host enables roster-backed prompt routing for its paired window.
+    bool local_roster_window = false;
+    std::string roster_selection_path;
 };
+
+// AI roster and owner loaded from <state_dir>/nexus-config/{accounts,ais}.json.
+// Both files absent: files_present is false and the roster is empty.
+// One file missing, corrupt JSON, or a registry the v1 validators refuse: load fails closed.
+// A present roster with no seat marked "admin": true fails closed. The first seat is not admin.
+// workspace_org stays empty unless accounts.json or ais.json names one. No org is hard-coded.
+struct ConfiguredRoster {
+    bool files_present = false;
+    std::string owner;
+    std::string workspace_org;
+    std::vector<std::string> ais;
+    std::vector<bool> is_admin;
+    std::vector<std::string> accounts;
+    std::vector<std::string> account_providers;
+    std::string admin_name;
+};
+
+[[nodiscard]] core::platform::Status load_configured_roster(const std::string& state_dir, ConfiguredRoster& out);
 
 // Durable A9 BusEngine StoreBackend persisted atomically inside A2 Store ("bus_state" kind).
 class A2StoreBusBackend final : public bus::StoreBackend {
@@ -82,6 +129,8 @@ public:
     [[nodiscard]] bool supports_keyed() const override { return true; }
     [[nodiscard]] bus::Status load_keyed(bus::KeyedSnapshot& out) override;
     [[nodiscard]] bus::Status commit_keyed(std::uint64_t expected_meta_version, const bus::KeyedDelta& delta) override;
+    [[nodiscard]] bus::Status commit_keyed(std::uint64_t expected_meta_version, const bus::KeyedDelta& delta,
+                                          const std::function<store::Status(store::Transaction&)>& stage);
 
 private:
     store::Store& store_;
@@ -98,7 +147,8 @@ void rasterize_rendered_frame(
     const window::RenderedFrame& frame,
     std::uint32_t width_px,
     std::uint32_t height_px,
-    std::vector<std::uint8_t>& out_rgba);
+    std::vector<std::uint8_t>& out_rgba,
+    float scale = 1.0f);
 
 // Unified Server-Side Engine (A1-A10, A12, A13 + Game S1-S9).
 class UnifiedServerEngine {
@@ -148,27 +198,67 @@ public:
 
     // Attaches, pumps, or detaches an A10 ServerSync bound to a transport channel.
     // start_sync_channel allocates a connection id (binding on first hello); stop_sync_channel unbinds on disconnect.
-    [[nodiscard]] core::platform::Status start_sync_channel(sync::ChannelTransport& transport);
+    [[nodiscard]] core::platform::Status start_sync_channel(
+        sync::ChannelTransport& transport, sync::ServerOptions options = {});
     void stop_sync_channel();
     void pump_sync();
     sync::ServerSync* server_sync() noexcept { return server_sync_.get(); }
     std::size_t tick_bus();
+    DriverPollSlice last_driver_poll_slice() const noexcept { return driver_polling_.last_slice(); }
 
     // Dispatches unified Engine + A7 MCP + A13/Game S2/S4/S5/S7 JSON-RPC or verb calls.
     // Supports standard MCP JSON-RPC 2.0 ("tools/list", "tools/call") as well as direct
     // structured Engine/Game commands.
     [[nodiscard]] std::string handle_rpc(const std::string& caller_ai, std::string_view request_json);
 
+    // Fail-closed capability grants in A2 Store kind "engine_grant" (key "actor:grant").
+    // An empty actor, an empty grant, or a missing row is a deny. A stored "admin" grant
+    // covers any other grant for that same actor. No seat name is special.
+    [[nodiscard]] core::platform::Status grant_capability(const std::string& actor, const std::string& grant);
+    [[nodiscard]] core::platform::Status revoke_capability(const std::string& actor, const std::string& grant);
+    [[nodiscard]] bool has_grant(const std::string& actor, const std::string& grant) const;
+    [[nodiscard]] bool seat_is_admin(const std::string& ai_name) const;
+    [[nodiscard]] std::string seat_account(const std::string& ai_name) const;
+
+    // Window and SSP principal: the human owner bound at open. The SSP shared key
+    // authenticates the window, not an AI seat. Never the admin seat, and never a name
+    // taken from an RPC payload.
+    [[nodiscard]] const std::string& transport_caller() const noexcept { return roster_owner_; }
+    [[nodiscard]] const std::string& roster_owner() const noexcept { return roster_owner_; }
+    [[nodiscard]] const std::string& roster_org() const noexcept { return roster_org_; }
+
+    // Credential issued for one seat at driver spawn. Presenting it authenticates that
+    // seat. An unknown credential is nobody: it does not fall back to the owner or to admin.
+    [[nodiscard]] core::platform::Status issue_driver_credential(const std::string& seat, std::string& out_credential);
+    [[nodiscard]] std::string principal_for_driver_credential(std::string_view credential) const;
+    [[nodiscard]] std::string handle_driver_rpc(std::string_view credential, std::string_view request_json);
+
     // Saves/restores A10 cursor & engine handover across live L7 swaps.
     [[nodiscard]] core::platform::Status save_handover(std::vector<std::uint8_t>& out) const;
     [[nodiscard]] core::platform::Status restore_handover(const std::vector<std::uint8_t>& data);
 
 private:
+    bool window_session_allowed(const std::string& sid, const bus::BusState& local_routes) const;
+    bus::BusState window_prompt_routes(const store::Transaction* tx = nullptr) const;
+    store::Status record_prompt_result(const sync::PromptOutboxRecord& row,
+                                       const sync::PromptDispatchOutcome* result);
+    store::Status dispatch_window_prompts(std::uint64_t now_ms);
+    store::Status queue_session_create(const sync::SyncCommand& cmd, store::Transaction& tx, sync::CommandResult& res);
+    store::Status provision_window_sessions();
+    store::Status publish_roster_sessions();
+    const drivers::SessionConfig* roster_session_template(const std::string& ai, const std::string& sid) const;
+    store::Status finish_session_create(const store::Record& request, std::uint64_t sid,
+                                       const std::string& ai, const std::string& failure);
+    store::Status project_driver(const drivers::SessionSnapshot& snap, std::uint64_t sid);
+    bool recover_prompts_ = true;
+    std::map<std::uint64_t, sync::SessionActivityInputs> published_activity_;
     bool dispatch_starlark_capability(
         const std::string& cap,
         const std::string& args_json,
         std::string& out_json,
         bool& handled);
+
+    void close_components();
 
     EngineConfig cfg_;
     bool open_ = false;
@@ -209,6 +299,7 @@ private:
     std::unique_ptr<drivers::ProcessHost> owned_driver_proc_host_;
     drivers::ProcessHost* driver_proc_host_ = nullptr;
     std::unique_ptr<drivers::DriverSessionManager> drivers_;
+    DriverPolling driver_polling_;
 
     std::unique_ptr<A2StoreBusBackend> bus_backend_;
     std::unique_ptr<bus::Clock> owned_clock_;
@@ -229,7 +320,20 @@ private:
 
     mutable std::mutex game_mu_;
     std::map<std::string, std::string> active_reserves_;
+
+    std::string roster_owner_;
+    std::string roster_org_;
+    std::string roster_admin_;
+    std::map<std::string, std::string> driver_credentials_;
+    mutable std::mutex driver_cred_mu_;
+    std::vector<std::string> roster_ais_;
+    std::vector<bool> roster_is_admin_;
+    std::vector<std::string> roster_accounts_;
+    std::string rpc_caller_;
 };
+
+class ComposerCheckpoint;
+class RosterSelection;
 
 // Unified Window-Side Engine (A10 WindowSync + A13/ui_kit + S1/S3/S9 Views + A11 WindowShell).
 class UnifiedWindowEngine {
@@ -240,13 +344,23 @@ public:
     UnifiedWindowEngine(const UnifiedWindowEngine&) = delete;
     UnifiedWindowEngine& operator=(const UnifiedWindowEngine&) = delete;
 
-    [[nodiscard]] core::platform::Status open(sync::ChannelTransport* sync_transport = nullptr);
+    [[nodiscard]] core::platform::Status open(sync::ChannelTransport* sync_transport = nullptr,
+                                             bool await_handover = false);
     [[nodiscard]] std::string starlark_last_error() const;
     starlark::ReloadResult reload_starlark_if_changed(bool* out_changed = nullptr);
 
     window::WindowShell& shell() noexcept { return shell_; }
     const window::WindowShell& shell() const noexcept { return shell_; }
+    [[nodiscard]] bool active_draft_is_slash_command();
+    void submit_active_draft();
+    void apply_draft_submission_results();
+    [[nodiscard]] sync::Status submit_session_prompt(const std::string& sid, const std::string& prompt,
+                                                     std::uint64_t* out_cmd_seq = nullptr);
+    [[nodiscard]] sync::Status create_session_for_ai(const std::string& ai, std::uint64_t* out_cmd_seq = nullptr);
     sync::WindowSync* window_sync() noexcept { return win_sync_.get(); }
+
+    sync::Status tick_window_sync();
+    void route_input(const core::interface::Input& input);
 
     // Feeds replicated store records directly into Starlark view evaluation & renders RGBA frame.
     [[nodiscard]] core::platform::Status render_surface_rgba(
@@ -256,12 +370,22 @@ public:
         std::uint64_t frame_seq,
         std::uint32_t width_px,
         std::uint32_t height_px,
-        std::vector<std::uint8_t>& out_rgba);
+        std::vector<std::uint8_t>& out_rgba,
+        float frame_scale = 0.0f,
+        core::window::TextCaret* text_caret = nullptr,
+        bool follow_active_tab = false);
 
-    [[nodiscard]] core::platform::Status save_handover(std::vector<std::uint8_t>& out) const;
+    [[nodiscard]] core::platform::Status save_handover(std::vector<std::uint8_t>& out);
     [[nodiscard]] core::platform::Status restore_handover(const std::vector<std::uint8_t>& data);
 
 private:
+    void checkpoint_roster_selection();
+    void checkpoint_composers();
+    core::platform::Status flush_composer_checkpoint();
+    core::platform::Status save_command_recovery(sync::WindowSync& synchronizer, store::Bytes& out) const;
+    core::platform::Status restore_command_recovery(sync::WindowSync& synchronizer, store::Reader& reader);
+    bool handle_session_switch_key(const core::interface::Input& input, double now_sec);
+    void sync_roster_tabs();
     bool dispatch_view_capability(
         const std::string& cap,
         const std::string& args_json,
@@ -271,12 +395,31 @@ private:
     EngineConfig cfg_;
     bool open_ = false;
     window::WindowShell shell_;
+    AnimationClock animation_clock_;
+    std::unique_ptr<ComposerCheckpoint> composer_checkpoint_;
+    std::uint64_t checkpoint_revision_ = 0;
+    sync::CommandCheckpointRange checkpoint_commands_;
+    bool checkpoint_blocked_ = false;
+    bool awaiting_window_handover_ = false;
+    struct DraftSubmission {
+        std::uint64_t command_seq;
+        std::string text;
+        std::optional<std::size_t> slash_position;
+    };
+    std::map<std::uint64_t, DraftSubmission> draft_submissions_;
     std::unique_ptr<sync::WindowSync> win_sync_;
+    std::optional<std::pair<std::uint64_t, std::uint64_t>> roster_revision_;
+    std::size_t roster_visible_tab_count_ = 0;
+    std::unique_ptr<RosterSelection> roster_selection_;
+    bool restore_roster_selection_ = true;
+    bool roster_selection_ready_ = false;
+    bool reported_roster_selection_write_error_ = false;
     std::unique_ptr<starlark::CapabilityHost> starlark_caps_;
     std::unique_ptr<starlark::StarlarkHost> starlark_;
     mutable std::mutex starlark_state_mu_;
     std::string starlark_last_error_;
     std::unique_ptr<ui_kit::UiPanelRuntime> panel_rt_;
+    std::string unnamed_session_;
 };
 
 // Runs UnifiedServerEngine or UnifiedWindowEngine over a Core Layer 6 IPC socket/pipe handle.

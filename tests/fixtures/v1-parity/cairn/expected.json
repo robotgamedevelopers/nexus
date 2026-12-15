@@ -1,0 +1,447 @@
+{
+ "tool": "nexus_cairn",
+ "source": "main 01058c7a5 (release 1.0.73)",
+ "helper": "nexus-cairn mcp-call",
+ "scenarios": [
+  {
+   "name": "session-notes",
+   "results": [
+    {
+     "name": "index-empty",
+     "isError": false,
+     "exit": 0,
+     "text": "No notes yet."
+    },
+    {
+     "name": "search-empty-store",
+     "isError": false,
+     "exit": 0,
+     "text": "No matching notes."
+    },
+    {
+     "name": "open",
+     "isError": false,
+     "exit": 0,
+     "text": "Session notes open"
+    },
+    {
+     "name": "index-after-open",
+     "isError": false,
+     "exit": 0,
+     "text": "No notes yet."
+    },
+    {
+     "name": "append-new",
+     "isError": false,
+     "exit": 0,
+     "text": "Saved harbour-1"
+    },
+    {
+     "name": "append-same-again",
+     "isError": false,
+     "exit": 0,
+     "text": "Already saved harbour-1"
+    },
+    {
+     "name": "append-other-text",
+     "isError": true,
+     "exit": 1,
+     "text": "note ID already has a different record"
+    },
+    {
+     "name": "receipt-exact",
+     "isError": false,
+     "exit": 0,
+     "text": "Amber lantern by the north quay.\n"
+    },
+    {
+     "name": "receipt-unknown",
+     "isError": true,
+     "exit": 1,
+     "text": "cannot read this note ID"
+    },
+    {
+     "name": "append-second",
+     "isError": false,
+     "exit": 0,
+     "text": "Saved tide-2"
+    },
+    {
+     "name": "append-whitespace-unicode",
+     "isError": false,
+     "exit": 0,
+     "text": "Saved fog.3"
+    },
+    {
+     "name": "receipt-whitespace-unicode",
+     "isError": false,
+     "exit": 0,
+     "text": "  fog signal\nη\t\n"
+    },
+    {
+     "name": "index-all",
+     "isError": false,
+     "exit": 0,
+     "text": "harbour-1\ntide-2\nfog.3\n"
+    },
+    {
+     "name": "index-limit-2",
+     "isError": false,
+     "exit": 0,
+     "text": "tide-2\nfog.3\n"
+    },
+    {
+     "name": "search-hit",
+     "isError": false,
+     "exit": 0,
+     "text": "harbour-1\tAmber lantern by the north quay.\n"
+    },
+    {
+     "name": "search-limit-1",
+     "isError": false,
+     "exit": 0,
+     "text": "fog.3\tfog signal η\n"
+    },
+    {
+     "name": "search-miss",
+     "isError": false,
+     "exit": 0,
+     "text": "No matching notes."
+    },
+    {
+     "name": "import-session-store",
+     "isError": false,
+     "exit": 0,
+     "text": "Nothing to import: this AI keeps its notes in nexus's store (ais.json names no \"cairns\")."
+    },
+    {
+     "name": "append-max-text",
+     "isError": false,
+     "exit": 0,
+     "text": "Saved big-4"
+    },
+    {
+     "name": "append-text-too-long",
+     "isError": true,
+     "exit": 1,
+     "text": "note text must be between 1 and 65536 bytes"
+    },
+    {
+     "name": "append-empty-text",
+     "isError": true,
+     "exit": 1,
+     "text": "note text must be between 1 and 65536 bytes"
+    },
+    {
+     "name": "append-no-entry",
+     "isError": true,
+     "exit": 1,
+     "text": "provide a valid note ID"
+    },
+    {
+     "name": "append-dotdot-entry",
+     "isError": true,
+     "exit": 1,
+     "text": "provide a valid note ID"
+    },
+    {
+     "name": "append-space-entry",
+     "isError": true,
+     "exit": 1,
+     "text": "provide a valid note ID"
+    },
+    {
+     "name": "append-slash-entry",
+     "isError": true,
+     "exit": 1,
+     "text": "provide a valid note ID"
+    },
+    {
+     "name": "append-trailing-dot-entry",
+     "isError": true,
+     "exit": 1,
+     "text": "provide a valid note ID"
+    },
+    {
+     "name": "append-device-entry",
+     "isError": true,
+     "exit": 1,
+     "text": "provide a valid note ID"
+    },
+    {
+     "name": "append-long-entry",
+     "isError": true,
+     "exit": 1,
+     "text": "provide a valid note ID"
+    },
+    {
+     "name": "append-128-entry",
+     "isError": false,
+     "exit": 0,
+     "text": "Saved eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+    },
+    {
+     "name": "receipt-no-entry",
+     "isError": true,
+     "exit": 1,
+     "text": "provide a valid note ID"
+    },
+    {
+     "name": "search-no-query",
+     "isError": true,
+     "exit": 1,
+     "text": "provide search terms"
+    },
+    {
+     "name": "search-blank-query",
+     "isError": true,
+     "exit": 1,
+     "text": "provide search terms"
+    },
+    {
+     "name": "index-final",
+     "isError": false,
+     "exit": 0,
+     "text": "harbour-1\ntide-2\nfog.3\nbig-4\neeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee\n"
+    },
+    {
+     "name": "unknown-action",
+     "isError": true,
+     "exit": 1,
+     "text": "unknown note action \"list\": the actions are append and receipt (with entry), index (recent IDs), search (with query), open, stats, check, verify, document-search, self-talk and version"
+    },
+    {
+     "name": "unknown-field",
+     "isError": true,
+     "exit": 1,
+     "text": "invalid note arguments (json: unknown field \"args\"): nexus_cairn takes action, entry, text, query, limit, files, links, coverage, frontmatter, exclude and exempt"
+    },
+    {
+     "name": "limit-zero",
+     "isError": true,
+     "exit": 1,
+     "text": "limit must be between 1 and 100"
+    },
+    {
+     "name": "limit-101",
+     "isError": true,
+     "exit": 1,
+     "text": "limit must be between 1 and 100"
+    },
+    {
+     "name": "missing-action",
+     "isError": true,
+     "exit": 1,
+     "text": "unknown note action \"\": the actions are append and receipt (with entry), index (recent IDs), search (with query), open, stats, check, verify, document-search, self-talk and version"
+    }
+   ]
+  },
+  {
+   "name": "inspection",
+   "results": [
+    {
+     "name": "version",
+     "isError": false,
+     "exit": 0,
+     "text": "nova-cairn dev\n"
+    },
+    {
+     "name": "stats-files",
+     "isError": false,
+     "exit": 0,
+     "text": "STATS OK schema=nova-memory/2 files=2 entries=0 skipped=0 chunks=2 bytes=143 vocab=16 avg-terms=9.0 build=153.154µs\nSTATS OK class=notes chunks=2\n"
+    },
+    {
+     "name": "document-search-files",
+     "isError": false,
+     "exit": 0,
+     "text": "SEARCH OK hits=1 k=20 channels=bm25 files=2 entries=0 skipped=0 chunks=2: query=\"amber lantern\"\nSEARCH CAL score=- score-channel=- probe=unrelated-control\nSEARCH HIT rank=1 score=1.45 score-channel=bm25 class=notes name=- type=- root=<corpus>: notes/lantern.md:3 \"The amber lantern hangs over the workshop bench.\"\n"
+    },
+    {
+     "name": "document-search-no-query",
+     "isError": true,
+     "exit": 1,
+     "text": "provide search terms"
+    },
+    {
+     "name": "check-files",
+     "isError": false,
+     "exit": 0,
+     "text": "MEMORY OK candidates=1 source=- k=20 channels=bm25 files=2 entries=0 skipped=0 chunks=2\nMEMORY CAL score=- score-channel=- probe=unrelated-control\nMEMORY CAND n=1: \"The amber lantern hangs over the bench.\"\nMEMORY HIT cand=1 rank=1 score=2.90 score-channel=bm25 class=notes name=- type=- root=<corpus>: notes/lantern.md:3 \"The amber lantern hangs over the workshop bench.\"\n"
+    },
+    {
+     "name": "verify-files",
+     "isError": false,
+     "exit": 0,
+     "text": "VERIFY OK gating=0 info=0 shown=0 coverage=0 frontmatter=0 links=gate\n"
+    },
+    {
+     "name": "verify-broken-link",
+     "isError": true,
+     "exit": 1,
+     "text": "VERIFY FAIL wikilink [[missing]] resolves to no file (e.g. from a.md)\nVERIFY FAIL gating=1 shown=1 info=0 coverage=0 frontmatter=0 links=gate"
+    },
+    {
+     "name": "verify-broken-link-info",
+     "isError": true,
+     "exit": 1,
+     "text": "nova-cairn memory verify: no gating check requested (no --coverage, no --frontmatter, --links=info) — a run that cannot fail is not a verification; add --links gate, --coverage or --frontmatter; run: nova-cairn memory verify -h"
+    },
+    {
+     "name": "self-talk",
+     "isError": false,
+     "exit": 0,
+     "text": "SELFTALK OK files=1 claims=0 standing=0 installations=0 dated=0\nSELFTALK NOTE catches known SHAPES only: register, irony and quoted-specimen context are invisible to grammar, and a quoted verdict is a true positive on the grammar and a false one on the meaning. A green clears the known shapes, never the file.\n"
+    },
+    {
+     "name": "stats-dotdot-name",
+     "isError": true,
+     "exit": 1,
+     "text": "supply relative Markdown filenames"
+    },
+    {
+     "name": "stats-absolute-name",
+     "isError": true,
+     "exit": 1,
+     "text": "supply relative Markdown filenames"
+    },
+    {
+     "name": "stats-not-markdown",
+     "isError": true,
+     "exit": 1,
+     "text": "supply relative Markdown filenames"
+    },
+    {
+     "name": "stats-257-files",
+     "isError": true,
+     "exit": 1,
+     "text": "at most 256 Markdown documents per call"
+    },
+    {
+     "name": "bad-links-value",
+     "isError": true,
+     "exit": 1,
+     "text": "nova-cairn memory verify: --links must be gate or info (got \"other\"); refusing to guess; run: nova-cairn memory verify -h"
+    },
+    {
+     "name": "append-then-stats-store",
+     "isError": false,
+     "exit": 0,
+     "text": "Saved harbour-1"
+    },
+    {
+     "name": "stats-own-notes",
+     "isError": false,
+     "exit": 0,
+     "text": "STATS OK schema=nova-memory/2 files=0 entries=1 skipped=0 chunks=1 bytes=156 vocab=6 avg-terms=6.0 build=207.325µs\nSTATS OK class=entries chunks=1\n"
+    },
+    {
+     "name": "document-search-own-notes",
+     "isError": false,
+     "exit": 0,
+     "text": "SEARCH OK hits=1 k=20 channels=bm25 files=0 entries=1 skipped=0 chunks=1: query=\"amber lantern\"\nSEARCH CAL score=- score-channel=- probe=unrelated-control\nSEARCH HIT rank=1 score=0.58 score-channel=bm25 class=entries name=- type=- root=<corpus> store=<corpus> session=notes entry=harbour-1 stamp=2026-12-15T14:26:12.018907284Z: entries/notes/harbour-1.json:1 \"Amber lantern by the north quay.\"\n"
+    }
+   ]
+  },
+  {
+   "name": "own-store-with-previous",
+   "results": [
+    {
+     "name": "import-nothing-previous-empty",
+     "isError": false,
+     "exit": 0,
+     "text": "Nothing to import: this session's notes were never kept elsewhere."
+    },
+    {
+     "name": "seed-previous-1",
+     "isError": false,
+     "exit": 0,
+     "text": "Saved old-1"
+    },
+    {
+     "name": "seed-previous-2",
+     "isError": false,
+     "exit": 0,
+     "text": "Saved old-2"
+    },
+    {
+     "name": "seed-previous-clash",
+     "isError": false,
+     "exit": 0,
+     "text": "Saved clash-3"
+    },
+    {
+     "name": "own-index-shows-previous",
+     "isError": false,
+     "exit": 0,
+     "text": "clash-3\nold-2\nold-1\n"
+    },
+    {
+     "name": "own-receipt-falls-back-to-previous",
+     "isError": false,
+     "exit": 0,
+     "text": "Kept by nexus before: the old lantern."
+    },
+    {
+     "name": "own-append-clash",
+     "isError": false,
+     "exit": 0,
+     "text": "Saved clash-3"
+    },
+    {
+     "name": "own-append-same-as-previous",
+     "isError": false,
+     "exit": 0,
+     "text": "Saved old-2"
+    },
+    {
+     "name": "own-import",
+     "isError": false,
+     "exit": 0,
+     "text": "Copied 1 notes into <store> (session nexus-4103); 1 already there; left in nexus's store, their IDs already hold other text here: clash-3"
+    },
+    {
+     "name": "own-import-again",
+     "isError": false,
+     "exit": 0,
+     "text": "Copied 0 notes into <store> (session nexus-4103); 2 already there; left in nexus's store, their IDs already hold other text here: clash-3"
+    },
+    {
+     "name": "own-receipt-clash-keeps-own",
+     "isError": false,
+     "exit": 0,
+     "text": "Written in the own store: version B."
+    },
+    {
+     "name": "own-index-after-import",
+     "isError": false,
+     "exit": 0,
+     "text": "clash-3\nold-2\nold-1\n"
+    },
+    {
+     "name": "own-search",
+     "isError": false,
+     "exit": 0,
+     "text": "old-1\tKept by nexus before: the old lantern.\nold-1\tKept by nexus before: the old lantern.\nold-2\tKept by nexus before: the old tide.\nold-2\tKept by nexus before: the old tide.\n"
+    }
+   ]
+  },
+  {
+   "name": "own-store-no-previous",
+   "results": [
+    {
+     "name": "import-never-kept-elsewhere",
+     "isError": false,
+     "exit": 0,
+     "text": "Nothing to import: this session's notes were never kept elsewhere."
+    },
+    {
+     "name": "index-empty-own",
+     "isError": false,
+     "exit": 0,
+     "text": "No notes yet."
+    }
+   ]
+  }
+ ]
+}

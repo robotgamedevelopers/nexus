@@ -1,0 +1,1655 @@
+{
+ "format": "nexus-v1-parity-fixture",
+ "card": "child-batch",
+ "v1": {
+  "commit": "01058c7a5",
+  "release": "1.0.73",
+  "prs": [
+   2044,
+   2046,
+   2051,
+   2054
+  ]
+ },
+ "rig": {
+  "conversation": "conv-fixture-1",
+  "ceiling": 16,
+  "clock_start": 1000.0,
+  "harness": "grok"
+ },
+ "tool": {
+  "name": "nexus_child_batch",
+  "description": "Dispatch and track a flat batch of Grok nexus-worker child sessions (depth 1) with automatic refill, per-child status, preserved results, and cancel.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "action": {
+     "type": "string",
+     "enum": [
+      "submit",
+      "status",
+      "wait",
+      "results",
+      "cancel"
+     ]
+    },
+    "tasks": {
+     "type": "array",
+     "maxItems": 256,
+     "items": {
+      "type": "object",
+      "properties": {
+       "id": {
+        "type": "string",
+        "maxLength": 128
+       },
+       "label": {
+        "type": "string",
+        "maxLength": 120
+       },
+       "prompt": {
+        "type": "string",
+        "maxLength": 64000
+       },
+       "host": {
+        "type": "string",
+        "maxLength": 64
+       },
+       "model": {
+        "type": "string",
+        "maxLength": 80
+       }
+      },
+      "required": [
+       "prompt"
+      ],
+      "additionalProperties": false
+     }
+    },
+    "batch_id": {
+     "type": "string",
+     "maxLength": 64
+    },
+    "task_id": {
+     "type": "string",
+     "maxLength": 128
+    },
+    "limit": {
+     "type": "integer",
+     "minimum": 1,
+     "maximum": 1024
+    },
+    "timeoutSeconds": {
+     "type": "number",
+     "minimum": 1
+    },
+    "all": {
+     "type": "boolean"
+    },
+    "includeResults": {
+     "type": "boolean"
+    }
+   },
+   "required": [
+    "action"
+   ],
+   "additionalProperties": false
+  }
+ },
+ "constants": {
+  "LOST_RUNNING": "lost: the nexus driver restarted while it ran; its child process ended with the old driver",
+  "LOST_QUEUED": "lost: the nexus driver restarted before it started",
+  "LOST_NEXT": "resubmit with a new id if still needed",
+  "MAX_BATCH_TASKS": 256,
+  "MAX_RESULT_CHARS": 8000,
+  "SUPPORTED_DEPTH": 1
+ },
+ "end_reasons": [
+  {
+   "at": "turn_end",
+   "outcome": "ok",
+   "abandoned": false,
+   "kind": "clear",
+   "reason": "the Grok host ended at the turn's end"
+  },
+  {
+   "at": "turn_end",
+   "outcome": "ok",
+   "abandoned": true,
+   "kind": "stop",
+   "reason": "driver stopped"
+  },
+  {
+   "at": "turn_end",
+   "outcome": "error",
+   "abandoned": false,
+   "kind": "clear",
+   "reason": "the turn ended in an error; its Grok host ended with it"
+  },
+  {
+   "at": "turn_end",
+   "outcome": "error",
+   "abandoned": true,
+   "kind": "stop",
+   "reason": "driver stopped"
+  },
+  {
+   "at": "turn_end",
+   "outcome": "stopped",
+   "abandoned": false,
+   "kind": "stop",
+   "reason": "stopped by user"
+  },
+  {
+   "at": "turn_end",
+   "outcome": "stopped",
+   "abandoned": true,
+   "kind": "stop",
+   "reason": "stopped by user"
+  },
+  {
+   "at": "host_end",
+   "why": "its account was signed out",
+   "person": false,
+   "abandoned": false,
+   "kind": "clear",
+   "reason": "its Grok host ended: its account was signed out"
+  },
+  {
+   "at": "host_end",
+   "why": "idle grace",
+   "person": true,
+   "abandoned": false,
+   "kind": "stop",
+   "reason": "stopped by user"
+  },
+  {
+   "at": "host_end",
+   "why": "idle grace",
+   "person": false,
+   "abandoned": true,
+   "kind": "stop",
+   "reason": "driver stopped"
+  }
+ ],
+ "session_new": {
+  "source": [
+   "account_runtime.py:88-94",
+   "account_runtime.py:97-104",
+   "grok_batch.py:858-861",
+   "backends.py:2074-2075",
+   "test_acp_session_params.py"
+  ],
+  "cases": [
+   {
+    "name": "macos-nc",
+    "mcp": {
+     "command": "/usr/bin/nc",
+     "args": [
+      "-U",
+      "/tmp/nexus-fixture-project.sock"
+     ]
+    },
+    "params": {
+     "cwd": "/tmp/nexus-fixture-home/room",
+     "mcpServers": [
+      {
+       "name": "nexus_project",
+       "command": "/usr/bin/nc",
+       "args": [
+        "-U",
+        "/tmp/nexus-fixture-project.sock"
+       ],
+       "env": []
+      }
+     ]
+    }
+   },
+   {
+    "name": "linux-wall-dial",
+    "mcp": {
+     "command": "/opt/nexus-fixture/bin/nexus-sandbox",
+     "args": [
+      "dial"
+     ]
+    },
+    "params": {
+     "cwd": "/tmp/nexus-fixture-home/room",
+     "mcpServers": [
+      {
+       "name": "nexus_project",
+       "command": "/opt/nexus-fixture/bin/nexus-sandbox",
+       "args": [
+        "dial"
+       ],
+       "env": []
+      }
+     ]
+    }
+   },
+   {
+    "name": "no-project-tools",
+    "mcp": null,
+    "params": {
+     "cwd": "/tmp/nexus-fixture-home/room",
+     "mcpServers": []
+    }
+   }
+  ],
+  "refused_shape_2026_12_14": {
+   "cwd": "/tmp/nexus-fixture-home/room",
+   "mcpServers": [
+    {
+     "command": "/usr/bin/nc",
+     "args": [
+      "-U",
+      "/tmp/nexus-fixture-project.sock"
+     ]
+    }
+   ]
+  },
+  "stdio_mcp_server_keys": [
+   "args",
+   "command",
+   "env",
+   "name"
+  ],
+  "grok_refusal": {
+   "code": -32602,
+   "message_contains": "Invalid params",
+   "data_contains": "data did not match any variant of untagged enum McpServer"
+  }
+ },
+ "scenarios": [
+  {
+   "name": "invalid-and-malformed-calls",
+   "about": "Answers before any state: an unknown action, a submit with no tasks, too many, a bad limit.",
+   "source": [
+    "grok_batch.py:1109-1115",
+    "grok_batch.py:185-195",
+    "grok_batch.py:1120-1128"
+   ],
+   "steps": [
+    {
+     "op": "call",
+     "args": {
+      "action": "launch"
+     },
+     "isError": true,
+     "text": "Invalid action: expected submit, status, wait, results, or cancel."
+    },
+    {
+     "op": "call",
+     "args": {},
+     "isError": true,
+     "text": "Invalid action: expected submit, status, wait, results, or cancel."
+    },
+    {
+     "op": "call",
+     "args": {
+      "action": "submit",
+      "tasks": []
+     },
+     "isError": true,
+     "text": "submit requires a non-empty tasks list."
+    },
+    {
+     "op": "call",
+     "args": {
+      "action": "submit"
+     },
+     "isError": true,
+     "text": "submit requires a non-empty tasks list."
+    },
+    {
+     "op": "call",
+     "args": {
+      "action": "submit",
+      "tasks": [
+       {
+        "prompt": "p0"
+       },
+       {
+        "prompt": "p1"
+       },
+       {
+        "prompt": "p2"
+       },
+       {
+        "prompt": "p3"
+       },
+       {
+        "prompt": "p4"
+       },
+       {
+        "prompt": "p5"
+       },
+       {
+        "prompt": "p6"
+       },
+       {
+        "prompt": "p7"
+       },
+       {
+        "prompt": "p8"
+       },
+       {
+        "prompt": "p9"
+       },
+       {
+        "prompt": "p10"
+       },
+       {
+        "prompt": "p11"
+       },
+       {
+        "prompt": "p12"
+       },
+       {
+        "prompt": "p13"
+       },
+       {
+        "prompt": "p14"
+       },
+       {
+        "prompt": "p15"
+       },
+       {
+        "prompt": "p16"
+       },
+       {
+        "prompt": "p17"
+       },
+       {
+        "prompt": "p18"
+       },
+       {
+        "prompt": "p19"
+       },
+       {
+        "prompt": "p20"
+       },
+       {
+        "prompt": "p21"
+       },
+       {
+        "prompt": "p22"
+       },
+       {
+        "prompt": "p23"
+       },
+       {
+        "prompt": "p24"
+       },
+       {
+        "prompt": "p25"
+       },
+       {
+        "prompt": "p26"
+       },
+       {
+        "prompt": "p27"
+       },
+       {
+        "prompt": "p28"
+       },
+       {
+        "prompt": "p29"
+       },
+       {
+        "prompt": "p30"
+       },
+       {
+        "prompt": "p31"
+       },
+       {
+        "prompt": "p32"
+       },
+       {
+        "prompt": "p33"
+       },
+       {
+        "prompt": "p34"
+       },
+       {
+        "prompt": "p35"
+       },
+       {
+        "prompt": "p36"
+       },
+       {
+        "prompt": "p37"
+       },
+       {
+        "prompt": "p38"
+       },
+       {
+        "prompt": "p39"
+       },
+       {
+        "prompt": "p40"
+       },
+       {
+        "prompt": "p41"
+       },
+       {
+        "prompt": "p42"
+       },
+       {
+        "prompt": "p43"
+       },
+       {
+        "prompt": "p44"
+       },
+       {
+        "prompt": "p45"
+       },
+       {
+        "prompt": "p46"
+       },
+       {
+        "prompt": "p47"
+       },
+       {
+        "prompt": "p48"
+       },
+       {
+        "prompt": "p49"
+       },
+       {
+        "prompt": "p50"
+       },
+       {
+        "prompt": "p51"
+       },
+       {
+        "prompt": "p52"
+       },
+       {
+        "prompt": "p53"
+       },
+       {
+        "prompt": "p54"
+       },
+       {
+        "prompt": "p55"
+       },
+       {
+        "prompt": "p56"
+       },
+       {
+        "prompt": "p57"
+       },
+       {
+        "prompt": "p58"
+       },
+       {
+        "prompt": "p59"
+       },
+       {
+        "prompt": "p60"
+       },
+       {
+        "prompt": "p61"
+       },
+       {
+        "prompt": "p62"
+       },
+       {
+        "prompt": "p63"
+       },
+       {
+        "prompt": "p64"
+       },
+       {
+        "prompt": "p65"
+       },
+       {
+        "prompt": "p66"
+       },
+       {
+        "prompt": "p67"
+       },
+       {
+        "prompt": "p68"
+       },
+       {
+        "prompt": "p69"
+       },
+       {
+        "prompt": "p70"
+       },
+       {
+        "prompt": "p71"
+       },
+       {
+        "prompt": "p72"
+       },
+       {
+        "prompt": "p73"
+       },
+       {
+        "prompt": "p74"
+       },
+       {
+        "prompt": "p75"
+       },
+       {
+        "prompt": "p76"
+       },
+       {
+        "prompt": "p77"
+       },
+       {
+        "prompt": "p78"
+       },
+       {
+        "prompt": "p79"
+       },
+       {
+        "prompt": "p80"
+       },
+       {
+        "prompt": "p81"
+       },
+       {
+        "prompt": "p82"
+       },
+       {
+        "prompt": "p83"
+       },
+       {
+        "prompt": "p84"
+       },
+       {
+        "prompt": "p85"
+       },
+       {
+        "prompt": "p86"
+       },
+       {
+        "prompt": "p87"
+       },
+       {
+        "prompt": "p88"
+       },
+       {
+        "prompt": "p89"
+       },
+       {
+        "prompt": "p90"
+       },
+       {
+        "prompt": "p91"
+       },
+       {
+        "prompt": "p92"
+       },
+       {
+        "prompt": "p93"
+       },
+       {
+        "prompt": "p94"
+       },
+       {
+        "prompt": "p95"
+       },
+       {
+        "prompt": "p96"
+       },
+       {
+        "prompt": "p97"
+       },
+       {
+        "prompt": "p98"
+       },
+       {
+        "prompt": "p99"
+       },
+       {
+        "prompt": "p100"
+       },
+       {
+        "prompt": "p101"
+       },
+       {
+        "prompt": "p102"
+       },
+       {
+        "prompt": "p103"
+       },
+       {
+        "prompt": "p104"
+       },
+       {
+        "prompt": "p105"
+       },
+       {
+        "prompt": "p106"
+       },
+       {
+        "prompt": "p107"
+       },
+       {
+        "prompt": "p108"
+       },
+       {
+        "prompt": "p109"
+       },
+       {
+        "prompt": "p110"
+       },
+       {
+        "prompt": "p111"
+       },
+       {
+        "prompt": "p112"
+       },
+       {
+        "prompt": "p113"
+       },
+       {
+        "prompt": "p114"
+       },
+       {
+        "prompt": "p115"
+       },
+       {
+        "prompt": "p116"
+       },
+       {
+        "prompt": "p117"
+       },
+       {
+        "prompt": "p118"
+       },
+       {
+        "prompt": "p119"
+       },
+       {
+        "prompt": "p120"
+       },
+       {
+        "prompt": "p121"
+       },
+       {
+        "prompt": "p122"
+       },
+       {
+        "prompt": "p123"
+       },
+       {
+        "prompt": "p124"
+       },
+       {
+        "prompt": "p125"
+       },
+       {
+        "prompt": "p126"
+       },
+       {
+        "prompt": "p127"
+       },
+       {
+        "prompt": "p128"
+       },
+       {
+        "prompt": "p129"
+       },
+       {
+        "prompt": "p130"
+       },
+       {
+        "prompt": "p131"
+       },
+       {
+        "prompt": "p132"
+       },
+       {
+        "prompt": "p133"
+       },
+       {
+        "prompt": "p134"
+       },
+       {
+        "prompt": "p135"
+       },
+       {
+        "prompt": "p136"
+       },
+       {
+        "prompt": "p137"
+       },
+       {
+        "prompt": "p138"
+       },
+       {
+        "prompt": "p139"
+       },
+       {
+        "prompt": "p140"
+       },
+       {
+        "prompt": "p141"
+       },
+       {
+        "prompt": "p142"
+       },
+       {
+        "prompt": "p143"
+       },
+       {
+        "prompt": "p144"
+       },
+       {
+        "prompt": "p145"
+       },
+       {
+        "prompt": "p146"
+       },
+       {
+        "prompt": "p147"
+       },
+       {
+        "prompt": "p148"
+       },
+       {
+        "prompt": "p149"
+       },
+       {
+        "prompt": "p150"
+       },
+       {
+        "prompt": "p151"
+       },
+       {
+        "prompt": "p152"
+       },
+       {
+        "prompt": "p153"
+       },
+       {
+        "prompt": "p154"
+       },
+       {
+        "prompt": "p155"
+       },
+       {
+        "prompt": "p156"
+       },
+       {
+        "prompt": "p157"
+       },
+       {
+        "prompt": "p158"
+       },
+       {
+        "prompt": "p159"
+       },
+       {
+        "prompt": "p160"
+       },
+       {
+        "prompt": "p161"
+       },
+       {
+        "prompt": "p162"
+       },
+       {
+        "prompt": "p163"
+       },
+       {
+        "prompt": "p164"
+       },
+       {
+        "prompt": "p165"
+       },
+       {
+        "prompt": "p166"
+       },
+       {
+        "prompt": "p167"
+       },
+       {
+        "prompt": "p168"
+       },
+       {
+        "prompt": "p169"
+       },
+       {
+        "prompt": "p170"
+       },
+       {
+        "prompt": "p171"
+       },
+       {
+        "prompt": "p172"
+       },
+       {
+        "prompt": "p173"
+       },
+       {
+        "prompt": "p174"
+       },
+       {
+        "prompt": "p175"
+       },
+       {
+        "prompt": "p176"
+       },
+       {
+        "prompt": "p177"
+       },
+       {
+        "prompt": "p178"
+       },
+       {
+        "prompt": "p179"
+       },
+       {
+        "prompt": "p180"
+       },
+       {
+        "prompt": "p181"
+       },
+       {
+        "prompt": "p182"
+       },
+       {
+        "prompt": "p183"
+       },
+       {
+        "prompt": "p184"
+       },
+       {
+        "prompt": "p185"
+       },
+       {
+        "prompt": "p186"
+       },
+       {
+        "prompt": "p187"
+       },
+       {
+        "prompt": "p188"
+       },
+       {
+        "prompt": "p189"
+       },
+       {
+        "prompt": "p190"
+       },
+       {
+        "prompt": "p191"
+       },
+       {
+        "prompt": "p192"
+       },
+       {
+        "prompt": "p193"
+       },
+       {
+        "prompt": "p194"
+       },
+       {
+        "prompt": "p195"
+       },
+       {
+        "prompt": "p196"
+       },
+       {
+        "prompt": "p197"
+       },
+       {
+        "prompt": "p198"
+       },
+       {
+        "prompt": "p199"
+       },
+       {
+        "prompt": "p200"
+       },
+       {
+        "prompt": "p201"
+       },
+       {
+        "prompt": "p202"
+       },
+       {
+        "prompt": "p203"
+       },
+       {
+        "prompt": "p204"
+       },
+       {
+        "prompt": "p205"
+       },
+       {
+        "prompt": "p206"
+       },
+       {
+        "prompt": "p207"
+       },
+       {
+        "prompt": "p208"
+       },
+       {
+        "prompt": "p209"
+       },
+       {
+        "prompt": "p210"
+       },
+       {
+        "prompt": "p211"
+       },
+       {
+        "prompt": "p212"
+       },
+       {
+        "prompt": "p213"
+       },
+       {
+        "prompt": "p214"
+       },
+       {
+        "prompt": "p215"
+       },
+       {
+        "prompt": "p216"
+       },
+       {
+        "prompt": "p217"
+       },
+       {
+        "prompt": "p218"
+       },
+       {
+        "prompt": "p219"
+       },
+       {
+        "prompt": "p220"
+       },
+       {
+        "prompt": "p221"
+       },
+       {
+        "prompt": "p222"
+       },
+       {
+        "prompt": "p223"
+       },
+       {
+        "prompt": "p224"
+       },
+       {
+        "prompt": "p225"
+       },
+       {
+        "prompt": "p226"
+       },
+       {
+        "prompt": "p227"
+       },
+       {
+        "prompt": "p228"
+       },
+       {
+        "prompt": "p229"
+       },
+       {
+        "prompt": "p230"
+       },
+       {
+        "prompt": "p231"
+       },
+       {
+        "prompt": "p232"
+       },
+       {
+        "prompt": "p233"
+       },
+       {
+        "prompt": "p234"
+       },
+       {
+        "prompt": "p235"
+       },
+       {
+        "prompt": "p236"
+       },
+       {
+        "prompt": "p237"
+       },
+       {
+        "prompt": "p238"
+       },
+       {
+        "prompt": "p239"
+       },
+       {
+        "prompt": "p240"
+       },
+       {
+        "prompt": "p241"
+       },
+       {
+        "prompt": "p242"
+       },
+       {
+        "prompt": "p243"
+       },
+       {
+        "prompt": "p244"
+       },
+       {
+        "prompt": "p245"
+       },
+       {
+        "prompt": "p246"
+       },
+       {
+        "prompt": "p247"
+       },
+       {
+        "prompt": "p248"
+       },
+       {
+        "prompt": "p249"
+       },
+       {
+        "prompt": "p250"
+       },
+       {
+        "prompt": "p251"
+       },
+       {
+        "prompt": "p252"
+       },
+       {
+        "prompt": "p253"
+       },
+       {
+        "prompt": "p254"
+       },
+       {
+        "prompt": "p255"
+       },
+       {
+        "prompt": "p256"
+       }
+      ]
+     },
+     "isError": true,
+     "text": "submit accepts at most 256 tasks per batch (got 257)."
+    },
+    {
+     "op": "call",
+     "args": {
+      "action": "submit",
+      "limit": 0,
+      "tasks": [
+       {
+        "prompt": "p"
+       }
+      ]
+     },
+     "isError": true,
+     "text": "limit must be a positive integer."
+    },
+    {
+     "op": "call",
+     "args": {
+      "action": "submit",
+      "limit": true,
+      "tasks": [
+       {
+        "prompt": "p"
+       }
+      ]
+     },
+     "isError": true,
+     "text": "limit must be a positive integer."
+    },
+    {
+     "op": "call",
+     "args": {
+      "action": "status"
+     },
+     "isError": false,
+     "text": "Supported depth: 1 (flat batch dispatch; nexus-worker children cannot spawn children)\nEffective capacity: 0/16 batch active (configured ceiling 16, native 0, batch limit 16)\nCounts: queued=0 working=0 waiting=0 finished=0 refused=0 cancelled=0\nRemote shell jobs: 0 (tracked separately from child sessions)\nTasks: none"
+    },
+    {
+     "op": "call",
+     "args": {
+      "action": "results"
+     },
+     "isError": false,
+     "text": "Completed results: 0 finished, 0 still active/queued, 0 refused/cancelled\nRemote shell jobs: 0 (separate)"
+    },
+    {
+     "op": "call",
+     "args": {
+      "action": "cancel"
+     },
+     "isError": false,
+     "text": "Cancelled matching tasks (0 running stopped).\nSupported depth: 1 (flat batch dispatch; nexus-worker children cannot spawn children)\nEffective capacity: 0/16 batch active (configured ceiling 16, native 0, batch limit 16)\nCounts: queued=0 working=0 waiting=0 finished=0 refused=0 cancelled=0\nRemote shell jobs: 0 (tracked separately from child sessions)\nTasks: none"
+    },
+    {
+     "op": "health",
+     "text": "Grok batch: depth 1; batch 0/16 active (queued 0, finished 0, refused 0); remote shell jobs 0."
+    }
+   ]
+  },
+  {
+   "name": "refused-at-submit",
+   "about": "Each entry refused at the submit says why and what to do: a duplicate id (in the batch and across batches), an empty prompt, a blank id, an entry that is not an object; the good one starts.",
+   "source": [
+    "grok_batch.py:202-305",
+    "grok_batch.py:1132-1135",
+    "grok_batch.py:526-533"
+   ],
+   "steps": [
+    {
+     "op": "call",
+     "args": {
+      "action": "submit",
+      "tasks": [
+       {
+        "id": "alpha",
+        "label": "first job",
+        "prompt": "count the files"
+       },
+       {
+        "id": "alpha",
+        "prompt": "the same id again"
+       },
+       {
+        "id": "beta",
+        "prompt": "   "
+       },
+       {
+        "id": "  ",
+        "prompt": "a blank id"
+       },
+       "not an object"
+      ]
+     },
+     "isError": false,
+     "text": "Submitted batch b1: 1 accepted, 4 refused.\nSupported depth: 1 (flat batch dispatch; nexus-worker children cannot spawn children)\nEffective capacity: 1/16 batch active (configured ceiling 16, native 0, batch limit 16)\nCounts: queued=0 working=1 waiting=0 finished=0 refused=4 cancelled=0\nRemote shell jobs: 0 (tracked separately from child sessions)\n- alpha [working] batch=b1 placement=local label='first job'\n- alpha#dup-1-2 [refused] batch=b1 placement=local label='alpha' reason=duplicate task id 'alpha' already exists (state=queued) next=use a distinct id or inspect 'alpha' with action=status\n- beta [refused] batch=b1 placement=local label='beta' reason=missing or empty prompt next=provide a non-empty prompt for this task\n- b1-t4 [refused] batch=b1 placement=local label='b1-t4' reason=invalid task id next=omit id or pass a non-empty string id\n- b1-t5 [refused] batch=b1 placement=local label='b1-t5' reason=task entry is not an object next=pass an object with at least a non-empty prompt string"
+    },
+    {
+     "op": "call",
+     "args": {
+      "action": "submit",
+      "tasks": [
+       {
+        "id": "alpha",
+        "prompt": "once more"
+       }
+      ]
+     },
+     "isError": false,
+     "text": "Submitted batch b2: 0 accepted, 1 refused.\nSupported depth: 1 (flat batch dispatch; nexus-worker children cannot spawn children)\nEffective capacity: 0/16 batch active (configured ceiling 16, native 0, batch limit 16)\nCounts: queued=0 working=0 waiting=0 finished=0 refused=1 cancelled=0\nRemote shell jobs: 0 (tracked separately from child sessions)\n- alpha#dup-2-1 [refused] batch=b2 placement=local label='alpha' reason=duplicate task id 'alpha' already exists (state=working) next=use a distinct id or inspect 'alpha' with action=status"
+    },
+    {
+     "op": "call",
+     "args": {
+      "action": "status",
+      "batch_id": "b1"
+     },
+     "isError": false,
+     "text": "Supported depth: 1 (flat batch dispatch; nexus-worker children cannot spawn children)\nEffective capacity: 1/16 batch active (configured ceiling 16, native 0, batch limit 16)\nCounts: queued=0 working=1 waiting=0 finished=0 refused=4 cancelled=0\nRemote shell jobs: 0 (tracked separately from child sessions)\n- alpha [working] batch=b1 placement=local label='first job'\n- alpha#dup-1-2 [refused] batch=b1 placement=local label='alpha' reason=duplicate task id 'alpha' already exists (state=queued) next=use a distinct id or inspect 'alpha' with action=status\n- beta [refused] batch=b1 placement=local label='beta' reason=missing or empty prompt next=provide a non-empty prompt for this task\n- b1-t4 [refused] batch=b1 placement=local label='b1-t4' reason=invalid task id next=omit id or pass a non-empty string id\n- b1-t5 [refused] batch=b1 placement=local label='b1-t5' reason=task entry is not an object next=pass an object with at least a non-empty prompt string"
+    },
+    {
+     "op": "started",
+     "tasks": [
+      "alpha"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "lifecycle-refill-finished-and-refused-child",
+   "about": "A limit of 2 queues the third; a finished child keeps its result and its slot refills; a child whose worker fails (Grok refusing its session/new) is reported refused with the worker's words.",
+   "source": [
+    "grok_batch.py:310-337",
+    "grok_batch.py:355-377",
+    "grok_batch.py:1041-1077",
+    "grok_batch.py:490-561",
+    "grok_batch.py:563-576"
+   ],
+   "steps": [
+    {
+     "op": "call",
+     "args": {
+      "action": "submit",
+      "limit": 2,
+      "tasks": [
+       {
+        "id": "scan-1",
+        "label": "scan repo one",
+        "prompt": "list the modules",
+        "host": "bench-a"
+       },
+       {
+        "id": "scan-2",
+        "label": "scan repo two",
+        "prompt": "list the tests",
+        "model": "grok-fixture-fast"
+       },
+       {
+        "id": "scan-3",
+        "prompt": "list the docs"
+       }
+      ]
+     },
+     "isError": false,
+     "text": "Submitted batch b1: 3 accepted, 0 refused.\nSupported depth: 1 (flat batch dispatch; nexus-worker children cannot spawn children)\nEffective capacity: 2/2 batch active (configured ceiling 16, native 0, batch limit 2)\nCounts: queued=1 working=2 waiting=0 finished=0 refused=0 cancelled=0\nRemote shell jobs: 0 (tracked separately from child sessions)\n- scan-1 [working] batch=b1 placement=bench-a label='scan repo one'\n- scan-2 [working] batch=b1 placement=local label='scan repo two'\n- scan-3 [queued] batch=b1 placement=local label='scan-3' reason=at concurrency limit (2/2) next=queued for automatic refill as running children finish"
+    },
+    {
+     "op": "started",
+     "tasks": [
+      "scan-1",
+      "scan-2"
+     ]
+    },
+    {
+     "op": "tool_call",
+     "task": "scan-1",
+     "title": "project_shell"
+    },
+    {
+     "op": "call",
+     "args": {
+      "action": "status"
+     },
+     "isError": false,
+     "text": "Supported depth: 1 (flat batch dispatch; nexus-worker children cannot spawn children)\nEffective capacity: 2/2 batch active (configured ceiling 16, native 0, batch limit 2)\nCounts: queued=1 working=1 waiting=1 finished=0 refused=0 cancelled=0\nRemote shell jobs: 0 (tracked separately from child sessions)\n- scan-1 [waiting] batch=b1 placement=bench-a label='scan repo one' reason=running project_shell next=waiting for external response or tool call to finish\n- scan-2 [working] batch=b1 placement=local label='scan repo two'\n- scan-3 [queued] batch=b1 placement=local label='scan-3' reason=at concurrency limit (2/2) next=queued for automatic refill as running children finish"
+    },
+    {
+     "op": "advance",
+     "seconds": 2.5
+    },
+    {
+     "op": "finish",
+     "task": "scan-1",
+     "result": "modules: alpha, beta"
+    },
+    {
+     "op": "started",
+     "tasks": [
+      "scan-1",
+      "scan-2",
+      "scan-3"
+     ]
+    },
+    {
+     "op": "advance",
+     "seconds": 1.5
+    },
+    {
+     "op": "fail",
+     "task": "scan-2",
+     "error": "Invalid params: data did not match any variant of untagged enum McpServer"
+    },
+    {
+     "op": "call",
+     "args": {
+      "action": "status",
+      "includeResults": true
+     },
+     "isError": false,
+     "text": "Supported depth: 1 (flat batch dispatch; nexus-worker children cannot spawn children)\nEffective capacity: 1/2 batch active (configured ceiling 16, native 0, batch limit 2)\nCounts: queued=0 working=1 waiting=0 finished=1 refused=1 cancelled=0\nRemote shell jobs: 0 (tracked separately from child sessions)\nThroughput: 1 finished (15.0/min)\n- scan-1 [finished] batch=b1 placement=bench-a label='scan repo one' (2.5s)\n  result: modules: alpha, beta\n- scan-2 [refused] batch=b1 placement=local label='scan repo two' (4.0s) reason=worker failed: Invalid params: data did not match any variant of untagged enum McpServer next=inspect the error, check nexus_health, and resubmit with a new id if needed\n- scan-3 [working] batch=b1 placement=local label='scan-3'"
+    },
+    {
+     "op": "call",
+     "args": {
+      "action": "results"
+     },
+     "isError": false,
+     "text": "Completed results: 1 finished, 1 still active/queued, 1 refused/cancelled\nRemote shell jobs: 0 (separate)\n=== scan-1 (scan repo one) [placement=bench-a] ===\nmodules: alpha, beta\n=== scan-2 (scan repo two) [refused] reason=worker failed: Invalid params: data did not match any variant of untagged enum McpServer; next=inspect the error, check nexus_health, and resubmit with a new id if needed ==="
+    },
+    {
+     "op": "health",
+     "text": "Grok batch: depth 1; batch 1/2 active (queued 0, finished 1, refused 1); remote shell jobs 0."
+    },
+    {
+     "op": "advance",
+     "seconds": 1.0
+    },
+    {
+     "op": "finish",
+     "task": "scan-3",
+     "result": "docs: one, two"
+    },
+    {
+     "op": "call",
+     "args": {
+      "action": "wait",
+      "all": true,
+      "timeoutSeconds": 5
+     },
+     "isError": false,
+     "text": "Supported depth: 1 (flat batch dispatch; nexus-worker children cannot spawn children)\nEffective capacity: 0/2 batch active (configured ceiling 16, native 0, batch limit 2)\nCounts: queued=0 working=0 waiting=0 finished=2 refused=1 cancelled=0\nRemote shell jobs: 0 (tracked separately from child sessions)\nThroughput: 2 finished (24.0/min)\n- scan-1 [finished] batch=b1 placement=bench-a label='scan repo one' (2.5s)\n  result: modules: alpha, beta\n- scan-2 [refused] batch=b1 placement=local label='scan repo two' (4.0s) reason=worker failed: Invalid params: data did not match any variant of untagged enum McpServer next=inspect the error, check nexus_health, and resubmit with a new id if needed\n- scan-3 [finished] batch=b1 placement=local label='scan-3' (2.5s)\n  result: docs: one, two"
+    },
+    {
+     "op": "call",
+     "args": {
+      "action": "results",
+      "task_id": "scan-3"
+     },
+     "isError": false,
+     "text": "Completed results: 1 finished, 0 still active/queued, 0 refused/cancelled\nRemote shell jobs: 0 (separate)\n=== scan-3 (scan-3) [placement=local] ===\ndocs: one, two"
+    },
+    {
+     "op": "health",
+     "text": "Grok batch: depth 1; batch 0/2 active (queued 0, finished 2, refused 1); remote shell jobs 0."
+    }
+   ]
+  },
+  {
+   "name": "cancel-keeps-finished",
+   "about": "Cancel by task and by batch: a running child is stopped, a queued one is started by the refill, and a finished result is kept.",
+   "source": [
+    "grok_batch.py:379-399",
+    "grok_batch.py:1152-1161",
+    "grok_batch.py:1036-1039"
+   ],
+   "steps": [
+    {
+     "op": "call",
+     "args": {
+      "action": "submit",
+      "limit": 1,
+      "tasks": [
+       {
+        "id": "c-1",
+        "prompt": "first"
+       },
+       {
+        "id": "c-2",
+        "prompt": "second"
+       },
+       {
+        "id": "c-3",
+        "prompt": "third"
+       }
+      ]
+     },
+     "isError": false,
+     "text": "Submitted batch b1: 3 accepted, 0 refused.\nSupported depth: 1 (flat batch dispatch; nexus-worker children cannot spawn children)\nEffective capacity: 1/1 batch active (configured ceiling 16, native 0, batch limit 1)\nCounts: queued=2 working=1 waiting=0 finished=0 refused=0 cancelled=0\nRemote shell jobs: 0 (tracked separately from child sessions)\n- c-1 [working] batch=b1 placement=local label='c-1'\n- c-2 [queued] batch=b1 placement=local label='c-2' reason=at concurrency limit (1/1) next=queued for automatic refill as running children finish\n- c-3 [queued] batch=b1 placement=local label='c-3' reason=at concurrency limit (1/1) next=queued for automatic refill as running children finish"
+    },
+    {
+     "op": "advance",
+     "seconds": 2.0
+    },
+    {
+     "op": "finish",
+     "task": "c-1",
+     "result": "first done"
+    },
+    {
+     "op": "call",
+     "args": {
+      "action": "cancel",
+      "task_id": "c-2"
+     },
+     "isError": false,
+     "text": "Cancelled matching tasks (1 running stopped).\nSupported depth: 1 (flat batch dispatch; nexus-worker children cannot spawn children)\nEffective capacity: 1/1 batch active (configured ceiling 16, native 0, batch limit 1)\nCounts: queued=0 working=1 waiting=0 finished=1 refused=0 cancelled=1\nRemote shell jobs: 0 (tracked separately from child sessions)\nThroughput: 1 finished (30.0/min)\n- c-2 [cancelled] batch=b1 placement=local label='c-2' (0.0s) reason=cancelled by parent next=resubmit with a new id if still needed"
+    },
+    {
+     "op": "started",
+     "tasks": [
+      "c-1",
+      "c-2",
+      "c-3"
+     ]
+    },
+    {
+     "op": "call",
+     "args": {
+      "action": "cancel",
+      "batch_id": "b1"
+     },
+     "isError": false,
+     "text": "Cancelled matching tasks (1 running stopped).\nSupported depth: 1 (flat batch dispatch; nexus-worker children cannot spawn children)\nEffective capacity: 0/1 batch active (configured ceiling 16, native 0, batch limit 1)\nCounts: queued=0 working=0 waiting=0 finished=1 refused=0 cancelled=2\nRemote shell jobs: 0 (tracked separately from child sessions)\nThroughput: 1 finished (30.0/min)\n- c-1 [finished] batch=b1 placement=local label='c-1' (2.0s)\n- c-2 [cancelled] batch=b1 placement=local label='c-2' (0.0s) reason=cancelled by parent next=resubmit with a new id if still needed\n- c-3 [cancelled] batch=b1 placement=local label='c-3' (0.0s) reason=cancelled by parent next=resubmit with a new id if still needed"
+    },
+    {
+     "op": "call",
+     "args": {
+      "action": "results"
+     },
+     "isError": false,
+     "text": "Completed results: 1 finished, 0 still active/queued, 2 refused/cancelled\nRemote shell jobs: 0 (separate)\n=== c-1 (c-1) [placement=local] ===\nfirst done\n=== c-2 (c-2) [cancelled] reason=cancelled by parent; next=resubmit with a new id if still needed ===\n=== c-3 (c-3) [cancelled] reason=cancelled by parent; next=resubmit with a new id if still needed ==="
+    }
+   ]
+  },
+  {
+   "name": "driver-restart-finished-kept-running-lost",
+   "about": "The driver is killed and started again on the same conversation: finished and refused tasks keep their result and reason; queued and running ones are cancelled as lost, with the reason and the next step; the old driver's workers are looked for and ended; ids and batch numbers go on.",
+   "source": [
+    "grok_batch.py:59-62",
+    "grok_batch.py:436-475",
+    "grok_batch.py:963-991",
+    "grok_batch.py:578-582",
+    "grok_batch.py:572-573",
+    "test_grok_batch.py:360-402"
+   ],
+   "steps": [
+    {
+     "op": "call",
+     "args": {
+      "action": "submit",
+      "limit": 3,
+      "tasks": [
+       {
+        "id": "done-1",
+        "label": "quick one",
+        "prompt": "quick"
+       },
+       {
+        "id": "run-1",
+        "prompt": "long 1"
+       },
+       {
+        "id": "run-2",
+        "prompt": "long 2"
+       },
+       {
+        "id": "queued-1",
+        "prompt": "later"
+       },
+       {
+        "id": "empty-1",
+        "prompt": " "
+       }
+      ]
+     },
+     "isError": false,
+     "text": "Submitted batch b1: 4 accepted, 1 refused.\nSupported depth: 1 (flat batch dispatch; nexus-worker children cannot spawn children)\nEffective capacity: 3/3 batch active (configured ceiling 16, native 0, batch limit 3)\nCounts: queued=1 working=3 waiting=0 finished=0 refused=1 cancelled=0\nRemote shell jobs: 0 (tracked separately from child sessions)\n- done-1 [working] batch=b1 placement=local label='quick one'\n- run-1 [working] batch=b1 placement=local label='run-1'\n- run-2 [working] batch=b1 placement=local label='run-2'\n- queued-1 [queued] batch=b1 placement=local label='queued-1' reason=at concurrency limit (3/3) next=queued for automatic refill as running children finish\n- empty-1 [refused] batch=b1 placement=local label='empty-1' reason=missing or empty prompt next=provide a non-empty prompt for this task"
+    },
+    {
+     "op": "advance",
+     "seconds": 3.0
+    },
+    {
+     "op": "finish",
+     "task": "done-1",
+     "result": "done done-1"
+    },
+    {
+     "op": "tool_call",
+     "task": "run-2",
+     "title": "project_shell"
+    },
+    {
+     "op": "call",
+     "args": {
+      "action": "submit",
+      "tasks": [
+       {
+        "id": "queued-2",
+        "prompt": "after"
+       }
+      ]
+     },
+     "isError": false,
+     "text": "Submitted batch b2: 1 accepted, 0 refused.\nSupported depth: 1 (flat batch dispatch; nexus-worker children cannot spawn children)\nEffective capacity: 0/3 batch active (configured ceiling 16, native 0, batch limit 3)\nCounts: queued=1 working=0 waiting=0 finished=0 refused=0 cancelled=0\nRemote shell jobs: 0 (tracked separately from child sessions)\nThroughput: 0 finished (20.0/min)\n- queued-2 [queued] batch=b2 placement=local label='queued-2' reason=at concurrency limit (3/3) next=queued for automatic refill as running children finish"
+    },
+    {
+     "op": "advance",
+     "seconds": 10.0
+    },
+    {
+     "op": "restart",
+     "sweptOldWorkers": true
+    },
+    {
+     "op": "call",
+     "args": {
+      "action": "status"
+     },
+     "isError": false,
+     "text": "Supported depth: 1 (flat batch dispatch; nexus-worker children cannot spawn children)\nEffective capacity: 0/3 batch active (configured ceiling 16, native 0, batch limit 3)\nCounts: queued=0 working=0 waiting=0 finished=1 refused=1 cancelled=4\nRemote shell jobs: 0 (tracked separately from child sessions)\nThroughput: 1 finished (20.0/min)\nDriver restart: 6 tasks restored from the saved ledger; 4 of them were queued or running and are lost (cancelled, reason lost: ...)\n- done-1 [finished] batch=b1 placement=local label='quick one' (3.0s)\n- run-1 [cancelled] batch=b1 placement=local label='run-1' (3.0s) reason=lost: the nexus driver restarted while it ran; its child process ended with the old driver next=resubmit with a new id if still needed\n- run-2 [cancelled] batch=b1 placement=local label='run-2' (3.0s) reason=lost: the nexus driver restarted while it ran; its child process ended with the old driver next=resubmit with a new id if still needed\n- queued-1 [cancelled] batch=b1 placement=local label='queued-1' (0.0s) reason=lost: the nexus driver restarted while it ran; its child process ended with the old driver next=resubmit with a new id if still needed\n- empty-1 [refused] batch=b1 placement=local label='empty-1' reason=missing or empty prompt next=provide a non-empty prompt for this task\n- queued-2 [cancelled] batch=b2 placement=local label='queued-2' reason=lost: the nexus driver restarted before it started next=resubmit with a new id if still needed"
+    },
+    {
+     "op": "call",
+     "args": {
+      "action": "results"
+     },
+     "isError": false,
+     "text": "Completed results: 1 finished, 0 still active/queued, 5 refused/cancelled\nRemote shell jobs: 0 (separate)\nDriver restart: 6 tasks restored from the saved ledger; 4 of them were queued or running and are lost (cancelled, reason lost: ...)\n=== done-1 (quick one) [placement=local] ===\ndone done-1\n=== run-1 (run-1) [cancelled] reason=lost: the nexus driver restarted while it ran; its child process ended with the old driver; next=resubmit with a new id if still needed ===\n=== run-2 (run-2) [cancelled] reason=lost: the nexus driver restarted while it ran; its child process ended with the old driver; next=resubmit with a new id if still needed ===\n=== queued-1 (queued-1) [cancelled] reason=lost: the nexus driver restarted while it ran; its child process ended with the old driver; next=resubmit with a new id if still needed ===\n=== empty-1 (empty-1) [refused] reason=missing or empty prompt; next=provide a non-empty prompt for this task ===\n=== queued-2 (queued-2) [cancelled] reason=lost: the nexus driver restarted before it started; next=resubmit with a new id if still needed ==="
+    },
+    {
+     "op": "call",
+     "args": {
+      "action": "wait",
+      "all": true,
+      "timeoutSeconds": 1
+     },
+     "isError": false,
+     "text": "Supported depth: 1 (flat batch dispatch; nexus-worker children cannot spawn children)\nEffective capacity: 0/3 batch active (configured ceiling 16, native 0, batch limit 3)\nCounts: queued=0 working=0 waiting=0 finished=1 refused=1 cancelled=4\nRemote shell jobs: 0 (tracked separately from child sessions)\nThroughput: 1 finished (20.0/min)\nDriver restart: 6 tasks restored from the saved ledger; 4 of them were queued or running and are lost (cancelled, reason lost: ...)\n- done-1 [finished] batch=b1 placement=local label='quick one' (3.0s)\n  result: done done-1\n- run-1 [cancelled] batch=b1 placement=local label='run-1' (3.0s) reason=lost: the nexus driver restarted while it ran; its child process ended with the old driver next=resubmit with a new id if still needed\n- run-2 [cancelled] batch=b1 placement=local label='run-2' (3.0s) reason=lost: the nexus driver restarted while it ran; its child process ended with the old driver next=resubmit with a new id if still needed\n- queued-1 [cancelled] batch=b1 placement=local label='queued-1' (0.0s) reason=lost: the nexus driver restarted while it ran; its child process ended with the old driver next=resubmit with a new id if still needed\n- empty-1 [refused] batch=b1 placement=local label='empty-1' reason=missing or empty prompt next=provide a non-empty prompt for this task\n- queued-2 [cancelled] batch=b2 placement=local label='queued-2' reason=lost: the nexus driver restarted before it started next=resubmit with a new id if still needed"
+    },
+    {
+     "op": "health",
+     "text": "Grok batch: depth 1; batch 0/3 active (queued 0, finished 1, refused 1); remote shell jobs 0; restored after a driver restart (4 lost)."
+    },
+    {
+     "op": "call",
+     "args": {
+      "action": "submit",
+      "tasks": [
+       {
+        "id": "run-1",
+        "prompt": "again"
+       },
+       {
+        "prompt": "fresh"
+       }
+      ]
+     },
+     "isError": false,
+     "text": "Submitted batch b3: 1 accepted, 1 refused.\nSupported depth: 1 (flat batch dispatch; nexus-worker children cannot spawn children)\nEffective capacity: 1/3 batch active (configured ceiling 16, native 0, batch limit 3)\nCounts: queued=0 working=1 waiting=0 finished=0 refused=1 cancelled=0\nRemote shell jobs: 0 (tracked separately from child sessions)\nThroughput: 0 finished (20.0/min)\nDriver restart: 6 tasks restored from the saved ledger; 4 of them were queued or running and are lost (cancelled, reason lost: ...)\n- run-1#dup-3-1 [refused] batch=b3 placement=local label='run-1' reason=duplicate task id 'run-1' already exists (state=cancelled) next=use a distinct id or inspect 'run-1' with action=status\n- b3-t2 [working] batch=b3 placement=local label='b3-t2'"
+    },
+    {
+     "op": "restart",
+     "sweptOldWorkers": true
+    },
+    {
+     "op": "call",
+     "args": {
+      "action": "status",
+      "task_id": "done-1",
+      "includeResults": true
+     },
+     "isError": false,
+     "text": "Supported depth: 1 (flat batch dispatch; nexus-worker children cannot spawn children)\nEffective capacity: 0/3 batch active (configured ceiling 16, native 0, batch limit 3)\nCounts: queued=0 working=0 waiting=0 finished=1 refused=2 cancelled=5\nRemote shell jobs: 0 (tracked separately from child sessions)\nThroughput: 1 finished (20.0/min)\nDriver restart: 8 tasks restored from the saved ledger; 1 of them were queued or running and are lost (cancelled, reason lost: ...)\n- done-1 [finished] batch=b1 placement=local label='quick one' (3.0s)\n  result: done done-1"
+    }
+   ]
+  },
+  {
+   "name": "driver-restart-ledger-unread",
+   "about": "A ledger that is not the driver's own private file is not read, and the batch says so.",
+   "source": [
+    "grok_batch.py:477-481",
+    "grok_batch.py:678-708",
+    "test_grok_batch.py:423-458"
+   ],
+   "steps": [
+    {
+     "op": "call",
+     "args": {
+      "action": "submit",
+      "tasks": [
+       {
+        "id": "u-1",
+        "prompt": "p"
+       }
+      ]
+     },
+     "isError": false,
+     "text": "Submitted batch b1: 1 accepted, 0 refused.\nSupported depth: 1 (flat batch dispatch; nexus-worker children cannot spawn children)\nEffective capacity: 1/16 batch active (configured ceiling 16, native 0, batch limit 16)\nCounts: queued=0 working=1 waiting=0 finished=0 refused=0 cancelled=0\nRemote shell jobs: 0 (tracked separately from child sessions)\n- u-1 [working] batch=b1 placement=local label='u-1'"
+    },
+    {
+     "op": "spoil_ledger",
+     "how": "mode-0644"
+    },
+    {
+     "op": "restart",
+     "sweptOldWorkers": false
+    },
+    {
+     "op": "call",
+     "args": {
+      "action": "status"
+     },
+     "isError": false,
+     "text": "Supported depth: 1 (flat batch dispatch; nexus-worker children cannot spawn children)\nEffective capacity: 0/16 batch active (configured ceiling 16, native 0, batch limit 16)\nCounts: queued=0 working=0 waiting=0 finished=0 refused=0 cancelled=0\nRemote shell jobs: 0 (tracked separately from child sessions)\nDriver restart: the saved batch ledger was not read (its mode is 0644, not the driver's private 0600); tasks submitted before the restart are not known\nTasks: none"
+    },
+    {
+     "op": "health",
+     "text": "Grok batch: depth 1; batch 0/16 active (queued 0, finished 0, refused 0); remote shell jobs 0; saved ledger not read."
+    }
+   ]
+  },
+  {
+   "name": "driver-restart-ledger-not-json",
+   "about": "A ledger that is not JSON is not read, and the batch says so.",
+   "source": [
+    "grok_batch.py:704-707"
+   ],
+   "steps": [
+    {
+     "op": "call",
+     "args": {
+      "action": "submit",
+      "tasks": [
+       {
+        "id": "n-1",
+        "prompt": "p"
+       }
+      ]
+     },
+     "isError": false,
+     "text": "Submitted batch b1: 1 accepted, 0 refused.\nSupported depth: 1 (flat batch dispatch; nexus-worker children cannot spawn children)\nEffective capacity: 1/16 batch active (configured ceiling 16, native 0, batch limit 16)\nCounts: queued=0 working=1 waiting=0 finished=0 refused=0 cancelled=0\nRemote shell jobs: 0 (tracked separately from child sessions)\n- n-1 [working] batch=b1 placement=local label='n-1'"
+    },
+    {
+     "op": "spoil_ledger",
+     "how": "not-json"
+    },
+    {
+     "op": "restart",
+     "sweptOldWorkers": false
+    },
+    {
+     "op": "call",
+     "args": {
+      "action": "status"
+     },
+     "isError": false,
+     "text": "Supported depth: 1 (flat batch dispatch; nexus-worker children cannot spawn children)\nEffective capacity: 0/16 batch active (configured ceiling 16, native 0, batch limit 16)\nCounts: queued=0 working=0 waiting=0 finished=0 refused=0 cancelled=0\nRemote shell jobs: 0 (tracked separately from child sessions)\nDriver restart: the saved batch ledger was not read (not a batch ledger the driver wrote (not JSON)); tasks submitted before the restart are not known\nTasks: none"
+    }
+   ]
+  }
+ ]
+}

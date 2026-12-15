@@ -159,6 +159,7 @@ struct SyncCommand {
     std::uint64_t cmd_seq = 0;
     std::string name;
     store::Bytes payload;
+    std::uint64_t client_epoch = 0;
 };
 
 struct CommandResult {
@@ -220,6 +221,9 @@ struct ServerOptions {
     // reason. Keep it above the largest snapshot a window may need. 0 = no cap.
     std::size_t max_outbox_bytes = 256u * 1024u * 1024u;
     SyncObserver* observer = nullptr;
+    // If supplied, only these Store kinds are visible to the window. Sync internals
+    // stay private regardless of this filter.
+    std::function<bool(std::string_view)> expose_kind;
 };
 
 class ServerSync {
@@ -306,6 +310,7 @@ private:
     Status handle_watermark(store::ByteSpan body);
     void apply_watermark_unlocked(ClientSession& client, std::uint64_t watermark);
     Status handle_blob_request(store::ByteSpan body);
+    bool visible_kind(std::string_view kind) const;
     Status send_snapshot(ClientSession& client);
     Status send_delta_range(ClientSession& client, std::uint64_t after_seq);
     Status send_blob_payload(const std::string& blob_id, const store::Bytes& data);
@@ -366,6 +371,12 @@ struct WindowOptions {
     std::uint64_t client_epoch = 0; // 0 = auto-generate unique incarnation epoch per WindowSync
     SyncVersion version{kWireMajor, kWireMinor, kWindowMinServerMajor};
     SyncObserver* observer = nullptr;
+    bool durable_commands = false; // The window advances both limits after checkpoint persistence.
+};
+
+struct CommandCheckpointRange {
+    std::uint64_t last_sequence = 0;
+    std::uint64_t acked_through = 0;
 };
 
 class WindowSync {
@@ -398,11 +409,15 @@ public:
     store::WatcherId watch(store::WatchFilter filter, store::WatchCallback cb);
     void unwatch(store::WatcherId id);
 
+    std::optional<CommandResult> take_command_result(std::uint64_t cmd_seq);
     std::vector<CommandResult> take_command_results();
     std::size_t pending_command_count() const;
+    CommandCheckpointRange command_checkpoint_range() const;
+    void allow_checkpointed_commands(CommandCheckpointRange range);
 
-    [[nodiscard]] Status save_handover(store::Bytes& out) const;
-    [[nodiscard]] Status restore_handover(store::ByteSpan data);
+    // A shell that already saves rendered state can keep just the command lineage.
+    [[nodiscard]] Status save_handover(store::Bytes& out, bool include_replica = true) const;
+    [[nodiscard]] Status restore_handover(store::ByteSpan data, bool force_snapshot = false);
 
     std::uint64_t out_of_order_refusals() const;
     std::uint64_t snapshots_applied() const;
@@ -460,12 +475,14 @@ private:
     WindowOptions opts_;
     mutable std::mutex mu_;
     bool needs_hello_ = true;
+    bool force_snapshot_on_hello_ = false;
     bool ready_ = false;
     Status last_error_;
     std::uint64_t applied_seq_ = 0;
     std::uint64_t client_epoch_ = 0;
     std::uint64_t next_cmd_seq_ = 0;
     std::uint64_t reported_watermark_ = 0;
+    CommandCheckpointRange checkpointed_commands_;
     std::uint16_t server_major_ = 0;  // the server's wire major, from its frames on this link (0 = none yet)
     bool refused_ = false;            // the server is incompatible: nothing is sent until a new link
     bool resync_due_ = false;         // a ResyncRequest the link refused, sent again on the next tick
@@ -490,3 +507,4 @@ private:
 }  // namespace nexus::app::sync
 
 #include "session_cursor.h"
+#include "prompt_outbox.h"

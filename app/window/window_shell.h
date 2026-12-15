@@ -12,12 +12,37 @@
 #include "widget_renderer.h"
 
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
 namespace nexus::app::window {
+
+enum class SessionStatusSeverity : std::uint8_t {
+    Healthy = 0,
+    Warning = 1,
+    Error = 2,
+};
+
+struct SessionStatusBanner {
+    bool active = false;
+    SessionStatusSeverity severity = SessionStatusSeverity::Healthy;
+    std::uint64_t session_id = 0;
+    std::string code;
+    std::string summary;
+    std::string detail;
+
+    bool operator==(const SessionStatusBanner& o) const noexcept {
+        return active == o.active && severity == o.severity && session_id == o.session_id &&
+               code == o.code && summary == o.summary && detail == o.detail;
+    }
+    bool operator!=(const SessionStatusBanner& o) const noexcept { return !(*this == o); }
+};
+
+[[nodiscard]] SessionStatusBanner format_session_status_banner(const sync::SessionStatusRecord& status);
 
 enum class TabMenuKind : std::uint8_t {
     None,
@@ -26,6 +51,12 @@ enum class TabMenuKind : std::uint8_t {
     PhoneMenu,
     Picker,
     AccountServerDialog,
+};
+
+struct SessionArchiveTarget {
+    std::uint64_t session_id = 0;
+    std::string label;
+    bool dirty = false;
 };
 
 struct WindowHandoverState {
@@ -67,6 +98,13 @@ public:
                                                std::string brief);
     void on_ai_turn_finished(std::uint64_t session_id);
     [[nodiscard]] Status select_tab(std::uint64_t tab_id, double now_sec);
+    // The authoritative live sessions for one AI tab, in menu order. Empty means no active session.
+    [[nodiscard]] Status set_tab_sessions(std::uint64_t tab_id, std::vector<std::uint64_t> session_ids);
+    const std::vector<std::uint64_t>* tab_sessions(std::uint64_t tab_id) const noexcept;
+    [[nodiscard]] Status select_session(std::uint64_t tab_id, std::uint64_t session_id, double now_sec);
+    [[nodiscard]] Status step_session(std::uint64_t tab_id, int direction, double now_sec = 0.0, bool wrap = true);
+    std::uint64_t pending_session(std::uint64_t tab_id) const noexcept;
+    [[nodiscard]] Status commit_session_selection(std::uint64_t tab_id, double now_sec);
     [[nodiscard]] Status close_tab(std::uint64_t tab_id, double now_sec);
     [[nodiscard]] Status undo_close_tab(double now_sec, std::uint64_t* out_id = nullptr);
 
@@ -95,6 +133,13 @@ public:
     SecretDialogController& secret_dialog() noexcept { return secrets_; }
     const SecretDialogController& secret_dialog() const noexcept { return secrets_; }
 
+    // A zero session id asks for the lit or shown session. An explicit id revalidates
+    // the target after confirmation. The provider returns nullopt for ineligible sessions.
+    using ArchiveTargetFn = std::function<std::optional<SessionArchiveTarget>(std::uint64_t, std::uint64_t)>;
+    using ArchiveSubmitFn = std::function<bool(std::uint64_t, std::uint64_t)>;
+    void set_session_archive_handlers(ArchiveTargetFn target, ArchiveSubmitFn submit);
+    bool archive_question_open() const noexcept;
+
     // R248: Per-tab menus, pickers & popups suppress prompt caret/selection while open and restore on dismissal:
     [[nodiscard]] Status open_tab_menu(std::uint64_t tab_id, TabMenuKind kind);
     void close_tab_menu(std::uint64_t tab_id = 0) noexcept;
@@ -117,13 +162,40 @@ public:
                                   std::string detail);
     void clear_panel_starlark_error(std::uint32_t panel_id);
 
-    RenderedFrame render_active_frame(std::uint64_t anim_step = 0);
-    UiAction click(float px, float py, double now_sec);
+    RenderedFrame render_active_frame(std::uint64_t anim_step = 0,
+                                      const sync::WindowSync* session_replica = nullptr,
+                                      std::string_view unnamed_session = {}, bool show_native_tabs = false);
+    // A native press/release pair is optional for callers that already deliver complete clicks.
+    UiAction click(float px, float py, double now_sec, bool extend_selection = false,
+                   bool wait_for_session_release = false);
+    void move_session_menu_pointer(float px, float py);
+    void release_session_menu_pointer(float px, float py, double now_sec);
+    void cancel_session_menu_pointer() noexcept { pressed_menu_session_ = 0; }
+    void move_prompt_selection(float px, float py, double now_sec);
+    void cancel_prompt_selection() noexcept { prompt_drag_widget_ = kInvalidNode; }
+    bool update_transcript_drag(float px, float py, bool released, double now_sec);
+    void cancel_transcript_drag() noexcept;
+    bool transfer_transcript_selection(double now_sec, bool (*write_text)(std::string_view));
+    bool scroll_transcript_at(float x, float y, float delta_y, double now_sec);
+    // Zero means no editable composer owns keyboard focus.
+    std::uint64_t focused_composer_session() const noexcept;
+    bool insert_committed_text(std::string_view text, double now_sec);
+    bool transfer_prompt_selection(bool cut, double now_sec, bool (*write_text)(std::string_view));
+    void update_composing_text(std::string_view text, std::size_t offset, std::size_t caret);
+    void clear_composing_text() noexcept;
+    bool transcript_find_open() const noexcept;
+    bool insert_transcript_find_text(std::string_view text);
     UiAction key_press(const KeyEvent& ev, double now_sec);
+
+    // Composer editing and submission end recall while preserving the visible draft.
+    void end_prompt_history() noexcept;
+    std::size_t prompt_history_position(std::uint64_t session_id) const;
+    void remember_slash_submission(std::uint64_t session_id, std::size_t position, std::string text);
 
     // Core L7 Engine swap handover:
     [[nodiscard]] store::Bytes save_handover() const;
     [[nodiscard]] Status restore_handover(store::ByteSpan data);
+    void restore_handover_state(WindowHandoverState st);
 
     // Sub-object accessors:
     ChromeConfig& chrome_config() noexcept { return chrome_; }
@@ -157,11 +229,24 @@ public:
     TerminalTabView& terminal_for_tab(std::uint64_t tab_id, std::uint64_t held_id = 0);
     const TerminalTabView* find_terminal_for_tab(std::uint64_t tab_id) const noexcept;
     DraftState& draft_for_session(std::uint64_t session_id);
+    const std::map<std::uint64_t, DraftState>& composer_drafts() const noexcept { return drafts_; }
+    std::uint64_t composer_revision() const noexcept { return composer_revision_; }
+    void restore_composer_drafts(std::map<std::uint64_t, DraftState> drafts);
     TranscriptSelection& selection_for_session(std::uint64_t session_id);
+    // Session menus and /name share the label supplied by the server. The caller
+    // supplies its UI policy's unnamed label.
+    [[nodiscard]] std::string session_menu_label(const sync::WindowSync& win, std::uint64_t session_id,
+                                                  std::string_view unnamed) const;
+    void show_session_name_answer(std::uint64_t session_id, const sync::CommandResult& result,
+                                  std::string_view unnamed);
     SessionTranscript& transcript_for_session(std::uint64_t session_id);
     const SessionTranscript* find_transcript_for_session(std::uint64_t session_id) const noexcept;
     const sync::SessionMeter* meter_for_session(std::uint64_t session_id) const noexcept;
     const sync::SessionAgentsRecord* agents_for_session(std::uint64_t session_id) const noexcept;
+    const sync::SessionStatusRecord* session_status_for(std::uint64_t session_id) const noexcept;
+    [[nodiscard]] std::optional<SessionStatusBanner> session_status_banner_for(std::uint64_t session_id) const;
+    [[nodiscard]] std::optional<SessionStatusBanner> active_session_status_banner() const;
+    [[nodiscard]] bool tab_has_error(std::uint64_t tab_id) const noexcept;
     std::string format_usage_for_session(std::uint64_t session_id) const;
     std::string format_agents_for_session(std::uint64_t session_id,
                                           const std::map<std::string, std::string>& default_efforts = {},
@@ -176,6 +261,7 @@ public:
 private:
     ChromeConfig chrome_;
     FormFactor form_factor_ = FormFactor::Desktop;
+    std::uint64_t painted_transcript_session_ = 0;
     float viewport_w_ = 1000.0f;
     float viewport_h_ = 780.0f;
     SafeInsets safe_;
@@ -191,22 +277,100 @@ private:
     ReplyImageCache images_;
     UiAudioEngine audio_;
     WidgetRenderer renderer_;
+    std::uint64_t rendered_tab_id_ = 0;
+    std::uint64_t prompt_drag_tab_ = 0;
+    std::uint64_t prompt_drag_session_ = 0;
+    std::uint32_t prompt_drag_widget_ = kInvalidNode;
 
     std::map<std::uint64_t, KnightRiderBar> cursors_;
     std::map<std::uint64_t, TerminalTabView> terminals_;
     std::map<std::uint64_t, DraftState> drafts_;
+    std::uint64_t composer_revision_ = 0;
     std::map<std::uint64_t, TranscriptSelection> selections_;
     std::map<std::uint64_t, SessionTranscript> transcripts_;
+
+    struct TranscriptDrag {
+        std::uint64_t session_id;
+        Rect content;
+    };
+    std::optional<TranscriptDrag> transcript_drag_;
+    SessionTranscript* active_viewport_transcript() noexcept;
+    std::optional<TranscriptFindBar> transcript_find_;
+    std::uint64_t transcript_find_tab_ = 0;
+    std::uint64_t transcript_find_session_ = 0;
     std::map<std::uint64_t, TranscriptLayoutCache> layout_caches_;
     std::map<std::uint64_t, OutOfCreditsStatus> session_credits_;
     std::map<std::uint64_t, sync::SessionMeter> meters_;
     std::map<std::uint64_t, sync::SessionAgentsRecord> session_agents_;
+    struct SessionStatusSurface {
+        sync::SessionStatusRecord record;
+        SessionStatusBanner banner;
+    };
+    const SessionStatusBanner* status_banner_for_session(std::uint64_t session_id) const noexcept;
+    const SessionStatusBanner* status_banner_for_tab(std::uint64_t tab_id) const noexcept;
+    std::map<std::uint64_t, SessionStatusSurface> session_statuses_;
+    std::map<std::uint64_t, store::Bytes> last_synced_transcript_raw_;
 
+    UiAction request_session_archive(const TabState& tab, double now_sec);
+    UiAction submit_session_archive(std::uint64_t tab_id, std::uint64_t session_id,
+                                    CueSlot cue, double now_sec);
+    QuestionOverlay archive_question(const ResponsiveMetrics& metrics) const noexcept;
+
+    struct PendingArchive {
+        std::uint64_t tab_id = 0;
+        std::uint64_t session_id = 0;
+        std::string title;
+    };
+
+    ArchiveTargetFn archive_target_;
+    ArchiveSubmitFn archive_submit_;
+    std::optional<PendingArchive> pending_archive_;
+
+
+    struct PromptQueue {
+        store::Bytes raw;
+        std::vector<std::string> prompts;
+    };
+    struct SlashSubmission {
+        std::size_t position;
+        std::string text;
+    };
+    std::map<std::uint64_t, PromptQueue> prompt_queues_;
+    std::map<std::uint64_t, std::vector<SlashSubmission>> slash_submissions_;
+    std::vector<std::string> prompt_history(std::uint64_t session_id) const;
+
+    struct PromptRecall {
+        std::uint64_t tab_id;
+        std::uint64_t session_id;
+        std::vector<std::string> newest_first;
+        std::size_t index = 0;
+    };
+    std::optional<PromptRecall> prompt_recall_;
+    std::uint64_t composing_session_ = 0;
+    std::size_t composing_caret_ = 0;
+    std::string composing_text_;
+
+    bool route_prompt_history(const KeyEvent& ev);
     void refresh_secret_overlay();
     void restore_composer_focus();
     void sync_active_draft_to_tree(WidgetTree& tree) const;
 
+    void layout_session_menu(const ResponsiveMetrics& metrics, const sync::WindowSync* replica,
+                             std::string_view unnamed);
+    const SessionMenuRow* session_menu_row_at(float px, float py) const noexcept;
+    UiAction click_native_tab(float px, float py, double now_sec);
+
+    StripLayout rendered_tab_strip_;
+    bool native_tab_strip_drawn_ = false;
+
+    sync::LinkPhase session_menu_link_phase_ = sync::LinkPhase::Connected;
+    std::uint64_t session_menu_heard_ms_ago_ = 0;
+    SessionMenuOverlay session_menu_overlay_;
+    std::uint64_t rendered_menu_tab_ = 0;
+    std::uint64_t pressed_menu_session_ = 0;
     std::map<std::uint64_t, TabMenuKind> tab_menus_;
+    std::map<std::uint64_t, std::vector<std::uint64_t>> tab_sessions_;
+    std::map<std::uint64_t, std::uint64_t> pending_sessions_;
 
     WidgetTree live_tree_;
     WidgetTree overlay_tree_;

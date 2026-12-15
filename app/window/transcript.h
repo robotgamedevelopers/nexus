@@ -13,6 +13,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace nexus::app::window {
@@ -282,6 +283,8 @@ struct TranscriptHandoverState {
     std::string streaming_text;
     float scroll_y = 0.0f;
     std::vector<TranscriptEntry> entries;
+    bool following_latest = true;
+    bool unread_tail = false;
 };
 
 // R258 (v1.0.43 bf4c8464): Cross-mode transcript item spacing & height cache so toggling Cmd+H never shuffles
@@ -339,6 +342,20 @@ std::string format_agents_table(const sync::SessionAgentsRecord& rec,
                                 const std::map<std::string, std::string>& default_efforts = {},
                                 const std::vector<std::string>& catalog_order = {});
 
+struct TranscriptViewport {
+    std::size_t first_line = 0;
+    std::size_t end_line = 0;
+    std::size_t line_count = 0;
+    float scroll_y = 0.0f;
+    float max_scroll_y = 0.0f;
+};
+
+struct TranscriptLineRange {
+    std::uint64_t entry_id = 0;
+    std::size_t begin = 0;
+    std::size_t end = 0;
+};
+
 class SessionTranscript {
 public:
     void begin_ai_turn(std::uint64_t turn_id);
@@ -356,13 +373,48 @@ public:
     void finish_ai_turn(std::uint64_t turn_id);
     void clear();
 
-    void set_scroll_y(float y) noexcept { scroll_y_ = y < 0.0f ? 0.0f : y; }
+    void set_scroll_y(float y) noexcept;
+    void scroll_to(float y, float max_y) noexcept;
+    void jump_to_latest() noexcept;
+    bool has_unread_tail() const noexcept { return unread_tail_; }
     float scroll_y() const noexcept { return scroll_y_; }
 
     bool has_open_turn() const noexcept { return open_turn_id_ != 0; }
     std::uint64_t open_turn_id() const noexcept { return open_turn_id_; }
     const std::string& streaming_text() const noexcept { return streaming_text_; }
     const std::vector<TranscriptEntry>& committed_entries() const noexcept { return entries_; }
+
+    // The raster text fallback uses fixed cells. This index stores byte ranges and
+    // returns only the rows intersecting the viewport. Views borrow transcript text.
+    static constexpr float kViewportCellWidth = 8.0f;
+    static constexpr float kViewportLineHeight = 20.0f;
+    TranscriptViewport viewport(const HideModeConfig& cfg, float width, float height) const;
+    std::string_view viewport_line(std::size_t line) const noexcept;
+    // A usage card aligns balances without inserting spaces into copied text.
+    struct BalanceLayout {
+        std::size_t byte = std::string_view::npos;
+        std::size_t column = 0;
+        std::size_t padding = 0;
+    };
+    BalanceLayout viewport_balance(std::size_t line) const noexcept;
+    float viewport_cell_at(std::size_t line, std::size_t byte) const noexcept;
+    TranscriptBlockKind viewport_line_kind(std::size_t line) const noexcept;
+    // The find corpus and byte ranges share the viewport's visibility index.
+    std::uint64_t viewport_revision() const noexcept { return viewport_revision_; }
+    std::size_t viewport_entry_count() const noexcept { return entries_.size() + 1; }
+    std::pair<std::uint64_t, std::string_view> viewport_entry(std::size_t entry_index) const noexcept;
+    TranscriptLineRange viewport_line_range(std::size_t line) const noexcept;
+    void reveal_viewport_match(std::uint64_t entry_id, std::size_t offset,
+                               const TranscriptViewport& viewport, float height);
+
+    void adopt_synced_content(SessionTranscript&& next);
+
+    bool begin_viewport_selection(std::size_t line, float x) noexcept;
+    void extend_viewport_selection(std::size_t line, float x) noexcept;
+    void clear_viewport_selection() noexcept { viewport_selection_.reset(); }
+    bool has_viewport_selection() const noexcept;
+    std::pair<float, float> viewport_selection_cells(std::size_t line) const noexcept;
+    ClipboardBundle copy_viewport_selection() const;
 
     std::vector<TranscriptEntry> rendered_entries() const;
     std::vector<TranscriptEntry> visible_entries(const HideModeConfig& cfg,
@@ -388,14 +440,66 @@ public:
     void restore_handover(const TranscriptHandoverState& st);
 
 private:
+    // Ordered by entry index, then by byte offset within the entry. A row can
+    // move when the text reflows without moving either selection endpoint.
+    using SelectionPoint = std::pair<std::size_t, std::size_t>;
+    std::optional<SelectionPoint> viewport_selection_point(std::size_t line, float x) const noexcept;
+    mutable std::optional<std::pair<SelectionPoint, SelectionPoint>> viewport_selection_;
+
+    struct IndexedLine {
+        std::size_t entry_index;
+        std::size_t begin;
+        std::size_t end;
+        TranscriptBlockKind kind;
+        std::uint32_t balance_edge = 0;
+    };
+
+    struct ViewportProjection {
+        std::size_t begin = 0;
+        std::size_t size = 0;
+        bool active = false;
+    };
+
+    struct ScanProgress {
+        std::size_t source = 0;
+        std::size_t rows = 0;
+        std::size_t projected_bytes = 0;
+        std::size_t images = 0;
+        char fence_marker = 0;
+        std::size_t fence_length = 0;
+        ViewportProjection projection;
+        std::size_t join_cells = 0;
+        bool join_crlf = false;
+    };
+
     void commit_shown_streaming_chunk(bool cut = false);
+    void note_new_content() noexcept { unread_tail_ |= !following_latest_; }
+    void index_lines(std::size_t entry_index, std::string_view text, std::size_t columns,
+                     bool markdown, ScanProgress scan, ScanProgress* tail) const;
+    std::string_view viewport_entry_text(std::size_t index) const noexcept;
+
+    mutable std::vector<IndexedLine> viewport_lines_;
+    mutable std::vector<ViewportProjection> viewport_projections_;
+    mutable std::string viewport_text_;
+    mutable ScanProgress stream_tail_;
+    mutable std::uint64_t viewport_revision_ = 0;
+    mutable HideModeConfig viewport_config_;
+    mutable std::size_t viewport_columns_ = 0;
+    mutable std::size_t indexed_entries_ = 0;
+    mutable std::size_t committed_lines_ = 0;
+    mutable std::size_t committed_text_ = 0;
+    mutable std::size_t indexed_stream_size_ = 0;
+    mutable bool indexed_open_turn_ = false;
+    mutable bool stream_index_dirty_ = false;
 
     std::uint64_t next_id_ = 1;
     std::uint64_t open_turn_id_ = 0;
     std::uint64_t streaming_entry_id_ = 0;
     bool next_chunk_continues_ = false;
     std::string streaming_text_;
-    float scroll_y_ = 0.0f;
+    mutable float scroll_y_ = 0.0f;
+    bool following_latest_ = true;
+    bool unread_tail_ = false;
     std::vector<TranscriptEntry> entries_;
 };
 

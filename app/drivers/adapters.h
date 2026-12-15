@@ -91,6 +91,7 @@ public:
 
     // Encodes control / turn JSON lines sent to the child CLI's stdin.
     std::string encode_initialize(std::uint64_t req_id, std::string_view startup_context = {}) const;
+    std::string encode_initialized() const;
     std::string encode_session_open(std::uint64_t req_id, std::string_view cwd,
                                     std::string_view resume_id, bool include_mcp,
                                     std::string_view model = {}, std::string_view effort = {}) const;
@@ -167,6 +168,7 @@ public:
     void apply_catalog_for_agents(const HarnessCatalog& cat);
     void park_antigravity_turn(std::vector<proto::DriverMessage>* events_out = nullptr);
 
+    void bind_codex_thread(const std::string& id);
     std::string vendor_session_id() const { return vendor_sid_; }
     std::string effective_parent_model() const;
     std::string effective_parent_effort() const;
@@ -191,6 +193,8 @@ private:
                             std::string_view model = {}, std::string_view effort = {});
     bool record_child_end(const std::string& id);
     void clear_antigravity_turn_children(std::vector<proto::DriverMessage>* events_out);
+    void emit_codex_item(const JsonValue& item, std::uint64_t active_turn,
+                         std::vector<proto::DriverMessage>& events_out);
     void emit_codex_image(const JsonValue& item, std::uint64_t active_turn,
                           std::vector<proto::DriverMessage>& events_out);
 
@@ -207,9 +211,11 @@ private:
 
     Harness harness_;
     std::string vendor_sid_;
+    bool codex_thread_bound_ = false;
     std::map<std::string, std::string> active_children_; // call/session id -> sanitized label
     std::map<std::string, std::pair<std::string, std::string>> child_runs_; // id -> {model, effort}
     std::vector<std::string> child_order_;
+    std::map<std::string, std::string> grok_child_parents_; // active child -> reporting session
     std::map<std::string, std::string> claude_task_run_id_;  // active Claude task_id -> run_id
     std::map<std::string, std::string> claude_foreground_;   // foreground local_bash task_id -> run_id
     std::set<std::string> claude_background_;                // non-nested background Claude task_ids
@@ -235,6 +241,17 @@ private:
     std::map<std::string, std::string> default_efforts_;
     std::string brain_dir_;
     std::map<std::string, std::string> active_mcp_calls_;
+    std::uint64_t reply_turn_ = 0;
+    std::string claude_message_id_;
+    std::set<std::string> claude_reported_messages_;
+    std::string codex_turn_id_;
+    std::string codex_last_closed_id_;
+    std::string muse_turn_id_;
+    std::string muse_closed_turn_id_;
+    std::optional<std::uint64_t> muse_retry_status_;
+    std::set<std::string> muse_open_items_;
+    bool codex_quota_notice_ = false;
+    std::map<std::string, std::string> codex_text_;
     bool in_text_block_ = false;
     bool turn_active_ = false;
 

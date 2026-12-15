@@ -35,4 +35,6 @@ Matches ==
     /\ evalState = Trace[cursor].evalState
     /\ evalSteps = Trace[cursor].evalSteps
     /\ exposedSecret = Trace[cursor].exposedSecret
+    /\ hasError = Trace[cursor].hasError
+    /\ serverAlive = Trace[cursor].serverAlive
 =============================================================================

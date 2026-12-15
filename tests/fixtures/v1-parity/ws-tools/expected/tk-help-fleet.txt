@@ -1,0 +1,56 @@
+nova-fleet: the fleet's Ansible plays, in one binary
+
+  nova-fleet plays                  list the plays and what each does
+  nova-fleet show <play|file>       print a play (or an embedded file, e.g. tailscale-acl)
+  nova-fleet check [--runners URL]  what this control node lacks, and the line that fixes each
+  nova-fleet up [--check] --tools TAG|DIR [--runners URL] <name>=<address>...
+                                    from nothing to a fleet, in a fixed order
+  nova-fleet rented [--json]        the machines rented by the hour: age, cost, purpose, return-by
+  nova-fleet commit-guard [--rules FILE] [--repo DIR] <revision>... | --pre-push <remote>
+                                    refuse a commit an AI made under a guarded person's address
+  nova-fleet <play> [<argument>] [--inventory FILE|SCRIPT] [--check] [--diff] [-- ansible-playbook args]
+  nova-fleet help [plays|show|check|up|rented|commit-guard|<play>]
+
+A run extracts the plays to a private temporary directory, writes an inventory
+script there that execs nova-config inventory (found on PATH; --inventory names
+your own file or script instead) and runs ansible-playbook -i <inventory> <play>.yml
+with the arguments after --. A play that takes an argument (join <machine>) names
+the variable it sets in its help. Exit: 0 done; 1 the play failed (its ansible-playbook
+exit printed) or matched no host; 2 could not run. cmd/nova-fleet/README.md has each play's variables.
+
+In nexus:
+fleet (nova-fleet)
+  admin-login: nexus_fleet admin-login
+  ai-logins: nexus_fleet ai-logins
+  ai-users-macos: nexus_fleet ai-users-macos
+  audit: nexus_fleet audit
+  check: nexus_fleet check
+  ci-rules: nexus_fleet ci-rules
+  commit-guard: nexus_fleet commit-guard
+  github-runners: nexus_fleet github-runners
+  health: nexus_fleet health
+  help: nexus_fleet help
+  install: nexus_fleet install
+  join: nexus_fleet join
+  netwatch: nexus_fleet netwatch
+  nexus-bwrap-apparmor: nexus_fleet nexus-bwrap-apparmor
+  openssh: nexus_fleet openssh
+  plays: nexus_fleet plays
+  postgres: nexus_fleet postgres
+  prompt: nexus_fleet prompt
+  push-guard: nexus_fleet push-guard
+  redis: nexus_fleet redis
+  rented: nexus_fleet rented
+  runner-packages: nexus_fleet runner-packages
+  sdk-toolchain: nexus_fleet sdk-toolchain
+  seat: nexus_fleet seat
+  secrets-refresh: nexus_fleet secrets-refresh
+  services: nexus_fleet services
+  show: nexus_fleet show
+  ssh-names: nexus_fleet ssh-names
+  sshd: nexus_fleet sshd
+  tailscale: nexus_fleet tailscale
+  trial-assets: nexus_fleet trial-assets
+  trial-users: nexus_fleet trial-users
+  up: nexus_fleet up
+  windows-runners: nexus_fleet windows-runners

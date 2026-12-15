@@ -1,0 +1,125 @@
+{
+ "about": "v1 PraxBoard::documentCommitted (src/board.cpp 994-1015): a tab's look applies only to the main document whose address, without fragment, is the configured HTTP(S) address serialized without fragment, and, with origin set, only when origin equals the configured address's serialized origin. Otherwise the page shows as served.",
+ "cases": [
+  {
+   "id": "same-address",
+   "look": {
+    "style": "p{}",
+    "script": "globalThis.label='X';",
+    "fit_selector": "",
+    "origin": ""
+   },
+   "configured": "http://board.test:8080/",
+   "document": "http://board.test:8080/",
+   "applies": true
+  },
+  {
+   "id": "document-fragment-ignored",
+   "look": {
+    "style": "p{}",
+    "script": "globalThis.label='X';",
+    "fit_selector": "",
+    "origin": ""
+   },
+   "configured": "http://board.test:8080/",
+   "document": "http://board.test:8080/#top",
+   "applies": true
+  },
+  {
+   "id": "configured-fragment-ignored",
+   "look": {
+    "style": "p{}",
+    "script": "globalThis.label='X';",
+    "fit_selector": "",
+    "origin": ""
+   },
+   "configured": "http://board.test:8080/#x",
+   "document": "http://board.test:8080/",
+   "applies": true
+  },
+  {
+   "id": "configured-normalized",
+   "look": {
+    "style": "p{}",
+    "script": "globalThis.label='X';",
+    "fit_selector": "",
+    "origin": ""
+   },
+   "configured": "http://Board.Test:80/",
+   "document": "http://board.test/",
+   "applies": true
+  },
+  {
+   "id": "navigated-away",
+   "look": {
+    "style": "p{}",
+    "script": "globalThis.label='X';",
+    "fit_selector": "",
+    "origin": ""
+   },
+   "configured": "http://board.test:8080/",
+   "document": "http://board.test:8080/cards/7",
+   "applies": false
+  },
+  {
+   "id": "redirected-elsewhere",
+   "look": {
+    "style": "p{}",
+    "script": "globalThis.label='X';",
+    "fit_selector": "",
+    "origin": ""
+   },
+   "configured": "https://board.test/",
+   "document": "https://login.test/",
+   "applies": false
+  },
+  {
+   "id": "origin-pin-matches",
+   "look": {
+    "style": "p{}",
+    "script": "globalThis.label='X';",
+    "fit_selector": "",
+    "origin": "http://board.test:8080"
+   },
+   "configured": "http://board.test:8080/",
+   "document": "http://board.test:8080/",
+   "applies": true
+  },
+  {
+   "id": "origin-pin-mismatch",
+   "look": {
+    "style": "p{}",
+    "script": "globalThis.label='X';",
+    "fit_selector": "",
+    "origin": "https://other.test"
+   },
+   "configured": "http://board.test:8080/",
+   "document": "http://board.test:8080/",
+   "applies": false
+  },
+  {
+   "id": "origin-pin-default-port-omitted",
+   "look": {
+    "style": "p{}",
+    "script": "globalThis.label='X';",
+    "fit_selector": "",
+    "origin": "https://board.test"
+   },
+   "configured": "https://board.test:443/x",
+   "document": "https://board.test/x",
+   "applies": true
+  },
+  {
+   "id": "non-web-configured",
+   "look": {
+    "style": "p{}",
+    "script": "globalThis.label='X';",
+    "fit_selector": "",
+    "origin": ""
+   },
+   "configured": "file:///tmp/board.html",
+   "document": "file:///tmp/board.html",
+   "applies": false
+  }
+ ]
+}

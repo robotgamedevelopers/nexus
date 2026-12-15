@@ -9,6 +9,24 @@
 namespace nexus {
 namespace {
 
+// Inline math that is one symbol alone (an AI's "Frontier $\to$ Heavy") in `text` from `from`, as that symbol's character.
+void latexSymbols(std::string& text, size_t from) {
+    static constexpr std::pair<std::string_view, std::string_view> symbols[] = {
+        {"\\to", "→"}, {"\\rightarrow", "→"}, {"\\leftarrow", "←"}, {"\\gets", "←"}, {"\\leftrightarrow", "↔"},
+        {"\\Rightarrow", "⇒"}, {"\\times", "×"}, {"\\le", "≤"}, {"\\leq", "≤"}, {"\\ge", "≥"}, {"\\geq", "≥"},
+        {"\\ne", "≠"}, {"\\neq", "≠"}, {"\\approx", "≈"}, {"\\pm", "±"}, {"\\cdot", "·"}, {"\\infty", "∞"}};
+    for (size_t open = text.find('$', from), close; open != text.npos; open = close) {
+        if ((close = text.find('$', open + 1)) == text.npos) return;
+        const std::string_view math = std::string_view(text).substr(open + 1, close - open - 1);
+        for (const auto& [name, symbol] : symbols)
+            if (math == name) {
+                text.replace(open, close + 1 - open, symbol);
+                close = text.find('$', open + symbol.size());
+                break;
+            }
+    }
+}
+
 struct Writer {
     ChatMarkdown paragraphs;
     struct List { bool ordered; uint64_t next; size_t firstParagraph, columns; };
@@ -50,10 +68,14 @@ struct Writer {
             emphasis ? PrKitTextRole_BodyItalic : PrKitTextRole_Body;
         const bool emphasized = role == PrKitTextRole_Strong && emphasis > 0;
         auto& runs = inTable ? paragraphs.back().tableRows.back().back().runs : paragraphs.back().runs;
+        size_t from = 0;    // where a `$` of this text's may open: the run's last before it
         if (merge && !runs.empty() && !runs.back().decoration && runs.back().role == role && runs.back().href == href &&
-                runs.back().inlineCode == (code > 0) && runs.back().emphasized == emphasized)
+                runs.back().inlineCode == (code > 0) && runs.back().emphasized == emphasized) {
+            from = std::min(runs.back().text.rfind('$'), runs.back().text.size());
             runs.back().text.append(text);
-        else runs.push_back({std::string(text), static_cast<PrKitTextRole>(role), href, code > 0, false, emphasized});
+        } else runs.push_back({std::string(text), static_cast<PrKitTextRole>(role), href, code > 0, false, emphasized});
+        // Only in an AI's drawn runs: never code, and never the runs placed back in the source (chatSourceRuns, unmerged).
+        if (merge && !preserveBreaks && role != PrKitTextRole_Mono) latexSymbols(runs.back().text, from);
     }
 
     void visit(const PrMarkdownStep& s) {
@@ -118,6 +140,19 @@ struct Writer {
                 cell.markedStart = s.alignment == PrMarkdownAlignment_Left;
             }
             // A header cell keeps its runs' own looks (an italic name stays italic); the bubble draws the row heavier.
+            if (!enter) {
+                // A cell written whole between `==` is highlighted (ChatCell::highlight), its markers taken off.
+                auto& runs = paragraphs.back().tableRows.back().back().runs;
+                const bool marked = !runs.empty() && !runs.front().inlineCode && !runs.back().inlineCode &&
+                    runs.front().text.starts_with("==") && runs.back().text.ends_with("==") &&
+                    (runs.size() > 1 || runs.front().text.size() > 4);
+                if (marked) {
+                    runs.front().text.erase(0, 2);
+                    runs.back().text.erase(runs.back().text.size() - 2);
+                    std::erase_if(runs, [](const ChatRun& run) { return run.text.empty(); });
+                    paragraphs.back().tableRows.back().back().highlight = !runs.empty();
+                }
+            }
             break;
         case PrMarkdownNodeKind_SoftBreak:
             if (enter && link) heldBreak = preserveBreaks ? "\n" : " ";
@@ -135,8 +170,9 @@ struct Writer {
             break;
         }
         case PrMarkdownNodeKind_Image:
-            // A local file by its absolute path: its own paragraph, the image itself (the server reads it).
-            if (s.destination.size && s.destination.data[0] == '/' && (enter || inImage)) {
+            // A local file by its absolute path: its own paragraph, the image itself (the server reads it). Not in a
+            // table's cell, which holds runs only: there it is its text and " (path)", as any other image.
+            if (!inTable && s.destination.size && s.destination.data[0] == '/' && (enter || inImage)) {
                 if (enter) {
                     inImage = true;
                     alt.clear();
@@ -172,6 +208,30 @@ ChatMarkdown parseChatMarkdown(std::string_view source, bool preserveBreaks, boo
     prMarkdownWalk(doc.get(), 0, prMarkdownBlockCount(doc.get()),
         [](void* out, const PrMarkdownStep* step) { static_cast<Writer*>(out)->visit(*step); }, &writer);
     return std::move(writer.paragraphs);
+}
+
+std::optional<ChatMarkdown> chatAsPrompt(const ChatMarkdown& paragraphs) {
+    const auto heading = [](const ChatRun& run) {
+        return run.role == PrKitTextRole_Title || run.role == PrKitTextRole_Heading;
+    };
+    const auto any = [&](const std::vector<ChatRun>& runs) { return std::any_of(runs.begin(), runs.end(), heading); };
+    if (std::none_of(paragraphs.begin(), paragraphs.end(), [&](const ChatParagraph& p) { return any(p.runs); }))
+        return std::nullopt;
+    ChatMarkdown out = paragraphs;
+    for (auto& p : out) {
+        std::vector<ChatRun> runs;
+        for (auto& run : p.runs) {
+            if (heading(run)) run.role = PrKitTextRole_Body;
+            // A heading's text joins the body text beside it, as one run of one look.
+            if (!runs.empty() && !runs.back().decoration && !run.decoration && runs.back().role == run.role &&
+                    runs.back().href == run.href && runs.back().inlineCode == run.inlineCode &&
+                    runs.back().emphasized == run.emphasized)
+                runs.back().text += run.text;
+            else runs.push_back(std::move(run));
+        }
+        p.runs = std::move(runs);
+    }
+    return out;
 }
 
 std::vector<ChatSourceRun> chatSourceRuns(const ChatMarkdown& paragraphs, std::string_view source) {
@@ -366,7 +426,7 @@ std::string chatTableMarkdown(const ChatParagraph& table) {
             if (!run.href.empty() && run.href != run.text) words = "[" + words + "](" + run.href + ")";
             text += words;
         }
-        return text;
+        return cell.highlight ? "==" + text + "==" : text;
     };
     for (size_t r = 0; r < table.tableRows.size(); ++r) {
         if (r) out += "\n";

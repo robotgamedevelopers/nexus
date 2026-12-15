@@ -1,11 +1,14 @@
 #include "link/bootstrap.h"
 
+#include "sync/server_command.h"
+
 #include <arpa/inet.h>
 #include <netdb.h>
 #include <sys/socket.h>
 
 #include <algorithm>
 #include <cctype>
+#include <cstdio>
 #include <cstring>
 #include <sstream>
 
@@ -129,33 +132,30 @@ bool statesHello(const Bootstrap& b, sync::Hello* out) {
         return false;
     }
     *out = b.stateFormat == sync::kStateFormat ? sync::kWindowHello : sync::Hello{b.stateFormat, 1, 0};
+    if (b.uiBundle && b.stateFormat == sync::kStateFormat) {
+        out->capabilities += out->capabilities.empty() ? sync::kCapUiBundle : std::string(" ") + sync::kCapUiBundle;
+        out->uiBundle = *b.uiBundle;
+    }
     return true;
 }
 
 bool serverCommandWords(const std::string& text, std::vector<std::string>* words, std::string* why) {
-    words->clear();
-    std::size_t at = 0;
-    while (at < text.size()) {
-        const std::size_t start = text.find_first_not_of(" \t", at);
-        if (start == std::string::npos)
-            break;
-        const std::size_t end = std::min(text.find_first_of(" \t", start), text.size());
-        words->push_back(text.substr(start, end - start));
-        at = end;
-    }
-    if (words->empty()) {
-        *why = "the server command is empty: give the command to run in place of `nexus-server new`, as "
-            "`/usr/bin/env HOME=<home> <nexus-server> new --dir <dir>`";
-        return false;
-    }
-    return true;
+    return sync::splitServerCommandWords(text, words, why);
 }
 
-std::string remoteLine(const std::vector<std::string>& command) {
+namespace {
+std::string shellLine(const char* shell, const std::vector<std::string>& command) {
     std::string inner;
     for (const std::string& w : command)
         inner += (inner.empty() ? "" : " ") + quoted(w);
-    return "exec \"$SHELL\" -l -c " + quoted(inner);
+    return std::string("exec ") + shell + " -l -c " + quoted(inner);
+}
+} // namespace
+
+std::string remoteLine(const std::vector<std::string>& command) { return shellLine("\"$SHELL\"", command); }
+
+std::string localLine(const std::vector<std::string>& command) {
+    return shellLine("\"${SHELL:-/bin/sh}\"", command);
 }
 
 Command bootstrapCommand(const Bootstrap& b) {
@@ -182,7 +182,7 @@ Command bootstrapCommand(const Bootstrap& b) {
     if (!b.client.empty()) {
         command.insert(command.end(), {"--client", b.client, "--next", std::to_string(b.next)});
     }
-    const std::string line = remoteLine(command);
+    const std::string line = b.local ? localLine(command) : remoteLine(command);
     // What a message names: the server's command alone, never the environment it runs under (NEXUS_HELLO and the rest
     // are the window's to state, not the person's to read) nor the login shell's line around it.
     std::string words;
@@ -232,9 +232,20 @@ bool sshHostUsable(std::string_view host, std::string* why) {
     return true;
 }
 
-bool bootstrap(const Bootstrap& b, const CommandRunner& run, Connect* out, std::string* why) {
-    if (!b.local && !sshHostUsable(b.host, why))
+std::string bootstrapDiagnostic(const CommandResult& r) {
+    // Only local captions and numeric status. Even stderr may quote a command, address or key.
+    std::string text = "bootstrap " + ended(r);
+    if (!r.failureLine.empty()) text += ": " + r.failureLine;
+    else text += r.out.find("NEXUS CONNECT") == std::string::npos ? ": no CONNECT line" : ": invalid CONNECT line";
+    if (r.failureCode) text += " (handshake error " + std::to_string(*r.failureCode) + ")";
+    return text;
+}
+
+bool bootstrap(const Bootstrap& b, const CommandRunner& run, Connect* out, std::string* why, bool brief) {
+    if (!b.local && !sshHostUsable(b.host, why)) {
+        if (brief) *why = "Check the server address.";
         return false;
+    }
     const Command c = bootstrapCommand(b);
     const CommandResult r = run(c, b.timeoutSeconds);
     std::istringstream lines(r.out);
@@ -250,6 +261,17 @@ bool bootstrap(const Bootstrap& b, const CommandRunner& run, Connect* out, std::
     std::string err = lastLine(r.err);
     if (err.empty() && !malformed)
         err = lastLine(r.out);
+    // The desktop diagnostic includes the command, host and last output line. A phone needs the
+    // failing step instead. Only the protocol's update instruction passes through unchanged.
+    if (brief && sync::refusalIn(err).empty()) {
+        std::fprintf(stderr, "nexus: %s\n", bootstrapDiagnostic(r).c_str());
+        if (!r.failureLine.empty()) *why = r.failureLine;
+        else if (r.end == CommandResult::End::TimedOut) *why = "The server took too long to answer.";
+        else if (malformed) *why = "The server sent an invalid reply.";
+        else if (r.end == CommandResult::End::Exited && r.code == 127) *why = "The server command was not found.";
+        else *why = "The server did not start.";
+        return false;
+    }
     *why = "the server did not start: " + c.shown + " " + ended(r) +
         (malformed ? " with a CONNECT line that does not parse" : " without a CONNECT line") +
         (err.empty() ? "" : ": " + err);

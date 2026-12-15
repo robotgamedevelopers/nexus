@@ -9,7 +9,8 @@
 (* the code's state after it. Each step takes the action the record names; *)
 (* Matches requires the spec's state to be the code's. A "frame" is the    *)
 (* window asking its reporter with nothing changed: the spec stutters, so  *)
-(* a View the code sent then is a mismatch (no report loops).               *)
+(* a View the code sent then is a mismatch (no report loops). A "sync" is  *)
+(* the window stepping its AttentionNotifier on the server's state.        *)
 (***************************************************************************)
 EXTENDS Attention, AttentionTraceData, TLC
 
@@ -23,6 +24,7 @@ Step(r) ==
       [] r.op = "drop"    -> Drop(r.w)
       [] r.op = "relink"  -> Relink(r.w)
       [] r.op = "restart" -> Restart
+      [] r.op = "sync"    -> Sync(r.w)
       [] r.op = "frame"   -> UNCHANGED vars
       [] OTHER            -> FALSE
 
@@ -40,4 +42,7 @@ Matches == LET r == Trace[cursor] IN
     /\ asked = r.asked
     /\ inbox = r.inbox
     /\ linked = r.linked
+    /\ mseq = r.mseq
+    /\ wrun = r.wrun
+    /\ seen = r.seen
 =============================================================================

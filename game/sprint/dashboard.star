@@ -80,6 +80,7 @@ def _worker_pip_inputs(row, active_consumers):
             break
     return {
         "open_turn": bool(row.get("open_turn", False)) or has_work,
+        "child_agents": ui.clamp_child_agents(row.get("child_agents", 0)),
         "queued_prompts": bool(row.get("queued_prompts", False)),
         "queued_wakeable_bus": bool(row.get("queued_wakeable_bus", False)),
         "pending_self_wake": bool(row.get("pending_self_wake", False)),
@@ -145,7 +146,7 @@ def build_sprint_dashboard(state_filter = "all", search_query = "", selected_car
     for r in rows:
         p_inp = _worker_pip_inputs(r, consumers)
         pip = ui.cursor_pip(p_inp, label = r.get("name", ""), key = "sprint.pip." + r.get("name", ""))
-        lamps = 1 + ui.clamp_child_agents(r.get("child_agents", 0))
+        lamps = max(1, p_inp["child_agents"] + (1 if r.get("open_turn", False) else 0))
         kr = ui.knight_rider(lamps = lamps, active = pip["props"]["look"] == "pulse_blue", label = r.get("role", "none"), max_width_fraction = 2.0 / 3.0, row_width = presence_row_width, key = "sprint.kr." + r.get("name", ""))
         presence_nodes.append(ui.row([pip, kr, ui.badge(r.get("role", "none"), "accent" if r.get("role") == "coordinator" else "neutral")], gap = 6, key = "sprint.worker." + r.get("name", "")))
         if coord_name and r.get("name") == coord_name:
@@ -428,6 +429,16 @@ def test_sprint_dashboard_r246_knight_rider_and_clamp():
         fail("R246 expected 4 visible lamps and +17 overflow at row_width=200, got " + str(kr_wide))
     if kr_max["props"]["requested_lamps"] != 4097 or kr_max["props"]["lamps"] + kr_max["props"]["overflow_count"] != 4097:
         fail("Aurora 4096 child_agents clamp violated on dashboard: " + str(kr_max["props"]))
+
+def test_sprint_dashboard_child_only_activity():
+    store_reset()
+    store_cas_tx({}, {
+        KEY_ROW + "child_only": {"name": "child_only", "role": "worker", "online": True, "open_turn": False, "credits_out": True, "child_agents": 2, "hand": []},
+    })
+    row = build_sprint_dashboard()["root"]["children"][2]["children"][0]["children"][0]
+    pip, strip = row["children"][0]["props"], row["children"][1]["props"]
+    if pip["look"] != "pulse_blue" or not strip["active"] or strip["requested_lamps"] != 2:
+        fail("running children must keep the working strip active: " + str(row))
 
 def test_sprint_dashboard_v1043_out_of_credits_trying():
     store_reset()

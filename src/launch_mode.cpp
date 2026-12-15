@@ -6,7 +6,16 @@ namespace nexus {
 
 namespace {
 bool gHasWindow = false;
+UiLayerCall gUiLayer = nullptr;
 } // namespace
+
+UiLayerCall programUiLayer() {
+    return gUiLayer;
+}
+
+void setProgramUiLayer(UiLayerCall call) {
+    gUiLayer = call;
+}
 
 bool programHasWindow() {
     return gHasWindow;
@@ -49,9 +58,6 @@ Launch launchModeOf(std::string_view argv0, std::string_view argv1) {
     }
     if (argv1 == kServerModeWord) {
         return {LaunchMode::Server, 1};
-    }
-    if (argv1 == kUiModeWord) {
-        return {LaunchMode::Ui, 1};
     }
     return {LaunchMode::Client, 0};
 }

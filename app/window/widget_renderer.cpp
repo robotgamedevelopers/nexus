@@ -1,11 +1,28 @@
 #include "widget_renderer.h"
+#include "prompt_lines.h"
+#include "grapheme.h"
 #include "transcript.h"
+#include "draft_edit.h"
 
 #include <algorithm>
 #include <cmath>
 #include <new>
 
 namespace nexus::app::window {
+
+namespace {
+
+Rect composer_caret(Rect line, float insertion_x, float zoom, bool at_end) noexcept {
+    const float height = std::min(line.h, 28.0f * zoom);
+    const float desired_width = at_end ? height * 0.618034f : std::max(2.0f, 2.5f * zoom);
+    const float width = std::min(line.w, desired_width);
+    const float x = at_end ? insertion_x : insertion_x - width * 0.5f;
+    const float y = line.y + (line.h - height) * 0.5f + 2.0f * zoom;
+    return {std::clamp(x, line.x, line.x + (line.w - width)),
+            std::clamp(y, line.y, line.y + (line.h - height)), width, height};
+}
+
+} // namespace
 
 const char* widget_kind_name(WidgetKind kind) noexcept {
     switch (kind) {
@@ -86,6 +103,37 @@ void FrameArena::reset() noexcept {
 }
 
 WidgetRenderer::WidgetRenderer(std::size_t arena_bytes) : arena_(arena_bytes) {}
+
+std::optional<Rect> WidgetRenderer::transcript_viewport_at(
+    const WidgetTree& tree, float x, float y, std::uint32_t* widget) const noexcept {
+    if (boxes_ == nullptr || node_count_ != tree.nodes().size()) return std::nullopt;
+    for (std::size_t i = node_count_; i-- > 0;) {
+        const auto& node = tree.nodes()[i];
+        if (!boxes_[i].visible || !node.transcript || node.kind != WidgetKind::Scroll) continue;
+        const auto& rect = boxes_[i].rect;
+        const float pad = node.style.padding;
+        Rect content{rect.x + pad, rect.y + pad, std::max(0.0f, rect.w - 2.0f * pad),
+                     std::max(0.0f, rect.h - 2.0f * pad)};
+        if (node.transcript_find) {
+            const auto bar_height = std::min(SessionTranscript::kViewportLineHeight, content.h);
+            content.y += bar_height;
+            content.h -= bar_height;
+        }
+        if (!content.contains(x, y)) continue;
+        bool clipped = false;
+        for (auto parent = node.parent; parent != kInvalidNode; parent = tree.nodes()[parent].parent) {
+            if (tree.nodes()[parent].kind == WidgetKind::Scroll && !boxes_[parent].rect.contains(x, y)) {
+                clipped = true;
+                break;
+            }
+        }
+        if (!clipped) {
+            if (widget) *widget = static_cast<std::uint32_t>(i);
+            return content;
+        }
+    }
+    return std::nullopt;
+}
 
 void WidgetRenderer::push_cmd(const DrawCmd& cmd) noexcept {
     if (cmds_ == nullptr || cmd_count_ >= cmd_cap_) return;
@@ -270,6 +318,149 @@ void WidgetRenderer::solve_node(const WidgetTree& tree, std::uint32_t idx, Rect 
     }
 }
 
+void WidgetRenderer::paint_transcript(const WidgetNode& node, std::uint32_t idx, Rect r) {
+    const float pad = node.style.padding;
+    Rect content{r.x + pad, r.y + pad, std::max(0.0f, r.w - 2.0f * pad), std::max(0.0f, r.h - 2.0f * pad)};
+    auto& transcript = *node.transcript;
+    auto* bar = node.transcript_find;
+    const float line_h = SessionTranscript::kViewportLineHeight;
+    const float cell = SessionTranscript::kViewportCellWidth;
+    const auto fill = [&](Rect b, std::uint32_t rgba) {
+        push_cmd(DrawCmd{DrawCmdKind::FillRect, b, 0, 0, rgba, 0, idx, 0, 0, 0, 0, {}, TextAlign::Start});
+    };
+    const auto label = [&](Rect b, std::string_view text, float cell_width = 0, bool heading = false) {
+        const auto color = heading ? node.style.accent_rgba : node.style.text_rgba;
+        push_cmd(DrawCmd{cell_width > 0 ? DrawCmdKind::TranscriptLine : DrawCmdKind::TextRun, b, 0, 0, color, 0, idx, 0, cell_width,
+                         0, 0, text, TextAlign::Start});
+    };
+    const auto bytes_to_cells = [](std::string_view text) {
+        return std::count_if(text.begin(), text.end(), [](unsigned char c) { return (c & 0xc0u) != 0x80u; });
+    };
+    Rect field{};
+    if (bar != nullptr) {
+        field = {content.x, content.y, content.w * 0.4f, std::min(line_h, content.h)};
+        const float width = std::min(24.0f, content.w * 0.1f);
+        const Rect next{content.x + content.w - width, content.y, width, field.h};
+        const Rect previous{next.x - width, content.y, width, field.h};
+        for (const auto& entry : {std::pair{field, "transcript_find_field"}, std::pair{previous, "transcript_find_previous"},
+                                  std::pair{next, "transcript_find_next"}}) {
+            fill(entry.first, node.style.fill_rgba);
+            push_hit(HitEntry{entry.first, idx, static_cast<std::uint32_t>(hit_count_), HitRole::Widget, 0, entry.second});
+        }
+        label(previous, "<");
+        label(next, ">");
+        content.y += field.h;
+        content.h -= field.h;
+    }
+    auto viewport = transcript.viewport(*node.transcript_hide_mode, content.w, content.h);
+    std::optional<::nexus::window::TranscriptSearchHit> current;
+    if (bar != nullptr) {
+        bar->search.refresh(transcript.viewport_entry_count(), [&](std::size_t i) {
+            const auto [id, value] = transcript.viewport_entry(i);
+            return ::nexus::window::TranscriptSearchEntry{id, value};
+        }, transcript.viewport_revision());
+        current = bar->search.current();
+        if (current != bar->revealed && current && content.h > 0) {
+            transcript.reveal_viewport_match(current->entry_id, current->offset, viewport, content.h);
+            viewport = transcript.viewport(*node.transcript_hide_mode, content.w, content.h);
+            bar->revealed = current;
+        }
+        const auto& query = bar->search.query();
+        const auto caret_cells = bytes_to_cells(std::string_view(query).substr(0, bar->caret));
+        const auto field_cells = static_cast<std::ptrdiff_t>(std::max(0.0f, (field.w - 4.0f) / cell));
+        const auto first_cell = std::max<std::ptrdiff_t>(0, caret_cells - field_cells);
+        std::size_t first_byte = 0;
+        for (std::ptrdiff_t i = 0; i < first_cell; ++i) {
+            first_byte = draft_edit::next_boundary(query, first_byte);
+        }
+        push_cmd(DrawCmd{DrawCmdKind::ClipPush, field, 0, 0, 0, 0, idx, 0, 0, 0, 0, {}, TextAlign::Start});
+        if (bar->focused && field.h > 2) {
+            const auto anchor_cells = bytes_to_cells(std::string_view(query).substr(0, bar->selection_anchor));
+            const auto [lo, hi] = std::minmax(caret_cells, anchor_cells);
+            const float left = static_cast<float>(std::max(lo, first_cell) - first_cell) * cell;
+            const float right = static_cast<float>(hi - first_cell) * cell;
+            fill(Rect{field.x + left, field.y + 1,
+                      std::max(0.0f, std::min(field.w - left, std::max(1.0f, right - left))), field.h - 2},
+                 caret_cells == anchor_cells ? node.style.text_rgba : node.style.accent_rgba);
+        }
+        label(field, std::string_view(query).substr(first_byte), cell);
+        push_cmd(DrawCmd{DrawCmdKind::ClipPop, field, 0, 0, 0, 0, idx, 0, 0, 0, 0, {}, TextAlign::Start});
+        const auto total = bar->search.hits().size();
+        if (query.empty()) bar->count_text.clear();
+        else if (total == 0) bar->count_text = bar->search.pending() ? "Searching..." : "No matches";
+        else bar->count_text = std::to_string(bar->search.current_number()) + " of " + std::to_string(total) +
+                               (bar->search.capped() ? "+" : "") + (bar->search.pending() ? "..." : "");
+        label(Rect{field.x + field.w + 8, field.y, content.w * 0.4f - 8, field.h}, bar->count_text);
+    }
+    push_cmd(DrawCmd{DrawCmdKind::ClipPush, content, 0, 0, 0, 0, idx, 0, 0, 0, 0, {}, TextAlign::Start});
+    float y = content.y - std::fmod(viewport.scroll_y, line_h);
+    for (std::size_t line = viewport.first_line; line < viewport.end_line; ++line, y += line_h) {
+        const auto text = transcript.viewport_line(line);
+        const auto kind = transcript.viewport_line_kind(line);
+        if (kind == TranscriptBlockKind::CodeBlock) {
+            const auto top = std::max(content.y, y);
+            const auto bottom = std::min(content.y + content.h, y + line_h);
+            if (top < bottom) fill(Rect{content.x, top, content.w, bottom - top}, node.style.fill_rgba);
+        }
+        if (text.empty()) continue;
+        if (bar != nullptr && current) {
+            const auto range = transcript.viewport_line_range(line);
+            const auto& hits = bar->search.hits();
+            const auto query_length = bar->search.query().size();
+            auto hit = std::lower_bound(hits.begin(), hits.end(), range,
+                [](const auto& item, const TranscriptLineRange& row) {
+                    return item.entry_id > row.entry_id || (item.entry_id == row.entry_id && item.offset >= row.end);
+                });
+            for (; hit != hits.end() && hit->entry_id == range.entry_id && hit->offset + query_length > range.begin; ++hit) {
+                const auto first = std::max(range.begin, hit->offset) - range.begin;
+                const auto last = std::min(range.end, hit->offset + query_length) - range.begin;
+                const float start_cell = transcript.viewport_cell_at(line, first);
+                const float x = content.x + start_cell * cell;
+                const float width = (transcript.viewport_cell_at(line, last) - start_cell) * cell;
+                const float top = std::max(y, content.y);
+                const float bottom = std::min(y + line_h, content.y + content.h);
+                fill(Rect{x, top, width, bottom - top}, *hit == *current ? 0xc77a1affu : 0x5c4a12ffu);
+            }
+        }
+        if (!popup_active_in_frame_) {
+            const auto [from, to] = transcript.viewport_selection_cells(line);
+            const float select_left = content.x + from * cell;
+            const float select_right = std::min(content.x + to * cell, content.x + content.w);
+            const float select_top = std::max(content.y, y);
+            const float select_bottom = std::min(content.y + content.h, y + line_h);
+            if (select_left < select_right && select_top < select_bottom) {
+                const Rect selection{select_left, select_top, select_right - select_left,
+                                     select_bottom - select_top};
+                push_cmd(DrawCmd{DrawCmdKind::FillRect, selection, 0.0f, 0.0f,
+                                 (node.style.accent_rgba & 0xffffff00u) | 0x64u,
+                                 0, idx, 0, 0.0f, 0.0f, 0.0f, {}, TextAlign::Start});
+            }
+        }
+        const auto balance = transcript.viewport_balance(line);
+        if (balance.byte != std::string_view::npos) {
+            const float offset = static_cast<float>(balance.column) * cell;
+            label(Rect{content.x, y, offset, line_h}, text.substr(0, balance.byte - 1), cell);
+            label(Rect{content.x + offset, y, content.w - offset, line_h}, text.substr(balance.byte), cell);
+        } else {
+            label(Rect{content.x, y, content.w, line_h}, text, cell, kind == TranscriptBlockKind::Heading);
+        }
+    }
+        if (!popup_active_in_frame_ && viewport.scroll_y < viewport.max_scroll_y &&
+            content.w >= 140.0f && content.h >= 40.0f) {
+            const Rect button{content.x + content.w - 134.0f, content.y + content.h - 30.0f, 128.0f, 24.0f};
+            const bool unread = node.transcript->has_unread_tail();
+            const std::string_view caption = unread ? "New messages" : "Jump to latest";
+            const std::uint32_t border = unread ? node.style.accent_rgba : node.style.border_rgba;
+            push_cmd(DrawCmd{DrawCmdKind::RoundedRect, button, node.style.radius, 1.0f,
+                             node.style.fill_rgba, border, idx, 0, 0.0f, 0.0f, 0.0f, {}, TextAlign::Center});
+            push_cmd(DrawCmd{DrawCmdKind::TextRun, button, 0.0f, 0.0f,
+                             node.style.text_rgba, 0, idx, 0, 0.0f, 0.0f, 0.0f, caption, TextAlign::Center});
+            push_hit(HitEntry{button, idx, static_cast<std::uint32_t>(hit_count_), HitRole::TranscriptLatest,
+                              0, "transcript_jump_to_latest", node.session_id});
+        }
+    push_cmd(DrawCmd{DrawCmdKind::ClipPop, content, 0, 0, 0, 0, idx, 0, 0, 0, 0, {}, TextAlign::Start});
+}
+
 void WidgetRenderer::paint_node(const WidgetTree& tree,
                                 std::uint32_t idx,
                                 const DiagnosticBannerState* diagnostics,
@@ -291,7 +482,9 @@ void WidgetRenderer::paint_node(const WidgetTree& tree,
         break;
     case WidgetKind::Scroll:
         push_cmd(DrawCmd{DrawCmdKind::ClipPush, r, 0.0f, 0.0f, 0, 0, idx, 0, 0.0f, 0.0f, 0.0f, {}, TextAlign::Start});
-        if (node.row_height > 0.0f && boxes_[idx].last_virtual_row > boxes_[idx].first_virtual_row) {
+        if (node.transcript != nullptr && node.transcript_hide_mode != nullptr) {
+            paint_transcript(node, idx, r);
+        } else if (node.row_height > 0.0f && boxes_[idx].last_virtual_row > boxes_[idx].first_virtual_row) {
             for (std::uint32_t row = boxes_[idx].first_virtual_row; row < boxes_[idx].last_virtual_row; ++row) {
                 const float ry = r.y + node.style.padding + static_cast<float>(row) * node.row_height - node.scroll_y;
                 if (ry + node.row_height < r.y || ry > r.y + r.h) continue;
@@ -331,40 +524,51 @@ void WidgetRenderer::paint_node(const WidgetTree& tree,
         break;
     case WidgetKind::Composer: {
         // R248: Suppress prompt focus ring, caret, and selection highlight whenever any menu/popup/modal is open!
-        const bool prompt_active = focused && !popup_active_in_frame_;
+        const bool prompt_active = focused && node.enabled && !popup_active_in_frame_;
         push_cmd(DrawCmd{DrawCmdKind::RoundedRect, r, node.style.radius, node.style.border_width,
                          node.style.fill_rgba, prompt_active ? node.style.accent_rgba : node.style.border_rgba,
                          idx, 0, 0.0f, 0.0f, 0.0f, {}, node.style.text_align});
-        if (prompt_active) {
-            const std::size_t tlen = node.text.size();
-            const std::size_t anchor_pos = std::min(node.selection_anchor, tlen);
-            const std::size_t caret_pos = std::min(node.caret_offset, tlen);
-            const float char_advance = 7.5f * metrics.zoom_k;
-            const float text_x0 = r.x + node.style.padding;
-            const float line_y = r.y + node.style.padding;
-            const float line_h = std::max(16.0f * metrics.zoom_k, r.h - 2.0f * node.style.padding);
-            if (anchor_pos != caret_pos) {
-                const std::size_t sel_from = std::min(anchor_pos, caret_pos);
-                const std::size_t sel_to = std::max(anchor_pos, caret_pos);
-                const float sel_x = std::min(r.x + r.w, text_x0 + static_cast<float>(sel_from) * char_advance);
-                const float sel_w = std::max(2.0f, std::min(r.x + r.w - sel_x,
-                                                            static_cast<float>(sel_to - sel_from) * char_advance));
-                push_cmd(DrawCmd{DrawCmdKind::PromptSelection, Rect{sel_x, line_y, sel_w, line_h},
-                                 3.0f, 0.0f, 0x5CB4EF55u, 0, idx,
-                                 static_cast<std::uint32_t>(sel_from),
-                                 static_cast<float>(sel_to - sel_from), 0.0f, 0.0f,
-                                 std::string_view(node.text).substr(sel_from, sel_to - sel_from),
-                                 TextAlign::Start});
+        const PromptLayout layout(node, r, metrics.zoom_k);
+        if (layout.clip.w <= 0.0f || layout.clip.h <= 0.0f) break;
+
+        const std::size_t sel_from = std::min(layout.anchor, layout.caret);
+        const std::size_t sel_to = std::max(layout.anchor, layout.caret);
+        const float right = layout.clip.x + layout.clip.w;
+        for (std::size_t row = 0, start = layout.first; row < layout.visible_rows; ++row) {
+            const PromptLine line = layout.line_at(start);
+            const Rect rect = layout.row_rect(row);
+            if (prompt_active) {
+                const std::size_t from = std::max(sel_from, line.start);
+                const std::size_t to = std::min(sel_to, line.next);
+                if (from < to) {
+                    const float mark_w = std::min(2.0f * metrics.zoom_k, rect.w);
+                    const float x = std::min(layout.x_at(line, from), right - mark_w);
+                    const float end_x = layout.x_at(line, to) + (to > line.end ? mark_w : 0.0f);
+                    const float width = std::min(right - x, std::max(mark_w, end_x - x));
+                    push_cmd(DrawCmd{DrawCmdKind::PromptSelection, Rect{x, rect.y, width, rect.h},
+                                     3.0f, 0.0f, 0x5CB4EF55u, 0, idx,
+                                     static_cast<std::uint32_t>(from), static_cast<float>(to - from),
+                                     0.0f, 0.0f, layout.text.substr(from, to - from), TextAlign::Start});
+                }
+                if (sel_from == sel_to && layout.owns_caret(line)) {
+                    const bool at_end = layout.caret == node.text.size();
+                    const float gap = at_end && line.start != line.end ? 2.0f * metrics.zoom_k : 0.0f;
+                    const Rect caret = composer_caret(rect, layout.x_at(line, layout.caret) + gap,
+                                                     metrics.zoom_k, at_end);
+                    if (caret.w > 0.0f) {
+                        const float radius = std::min({3.36f * metrics.zoom_k, caret.w * 0.5f, caret.h * 0.5f});
+                        push_cmd(DrawCmd{DrawCmdKind::PromptCaret, caret, radius, 0.0f, 0xFF801FFFu, 0, idx,
+                                         static_cast<std::uint32_t>(layout.caret), 0.0f, 0.0f, 0.0f, {}, TextAlign::Start});
+                    }
+                }
             }
-            const float caret_x = std::min(std::max(text_x0, r.x + r.w - 2.0f),
-                                           text_x0 + static_cast<float>(caret_pos) * char_advance);
-            push_cmd(DrawCmd{DrawCmdKind::PromptCaret, Rect{caret_x, line_y, 2.0f * metrics.zoom_k, line_h},
-                             1.0f, 0.0f, node.style.text_rgba, 0, idx,
-                             static_cast<std::uint32_t>(caret_pos), 0.0f, 0.0f, 0.0f, {}, TextAlign::Start});
-        }
-        if (!node.text.empty() || !node.label.empty()) {
-            push_cmd(DrawCmd{DrawCmdKind::TextRun, r, 0.0f, 0.0f, node.style.text_rgba, 0, idx, 0, 0.0f, 0.0f, 0.0f,
-                             node.text.empty() ? std::string_view(node.label) : std::string_view(node.text), node.style.text_align});
+            if (line.start != line.end) {
+                push_cmd(DrawCmd{DrawCmdKind::PromptText, rect, 0.0f, 0.0f, node.style.text_rgba, 0, idx,
+                                 0, layout.advance, 0.0f, 0.0f,
+                                 layout.text.substr(line.start, line.end - line.start), TextAlign::Start});
+            }
+            if (line.last) break;
+            start = line.next;
         }
         break;
     }
@@ -515,14 +719,22 @@ RenderedFrame WidgetRenderer::render_frame(const WidgetTree& tree,
                                            std::size_t diagnostic_count,
                                            const ClientLock& lock,
                                            const ResponsiveMetrics& metrics,
-                                           std::uint64_t anim_step) {
+                                           std::uint64_t anim_step,
+                                           const QuestionOverlay* question,
+                                           const SessionMenuOverlay* session_menu,
+                                           const NativeTabStrip* tab_strip,
+                                           std::string_view session_status,
+                                           bool session_status_error) {
     arena_.reset();
+    composer_zoom_ = metrics.zoom_k;
     last_vp_w_ = std::max(1.0f, metrics.viewport_w);
     last_vp_h_ = std::max(1.0f, metrics.viewport_h);
 
     const std::size_t n = tree.nodes().size();
     node_count_ = n;
-    cmd_cap_ = std::clamp<std::size_t>(n * 8u + 64u, 256u, kMaxDrawCmds);
+    const std::size_t menu_commands = session_menu ? 1 + 4 * session_menu->rows.size() : 0;
+    const std::size_t strip_commands = tab_strip ? 2 + 4 * tab_strip->layout.tabs.size() : 0;
+    cmd_cap_ = std::clamp<std::size_t>(n * 8u + 64u + menu_commands + strip_commands, 256u, kMaxDrawCmds);
     hit_cap_ = std::clamp<std::size_t>(n * 2u + 16u, 64u, kMaxHits);
     link_cap_ = std::clamp<std::size_t>(hit_cap_ * 4u, 256u, kMaxGridLinks);
     focus_cap_ = std::max<std::size_t>(64u, n);
@@ -569,15 +781,25 @@ RenderedFrame WidgetRenderer::render_frame(const WidgetTree& tree,
         return out;
     }
 
-    popup_active_in_frame_ = has_open_menu_or_popup(tree);
+    popup_active_in_frame_ = question != nullptr || has_open_menu_or_popup(tree);
 
+    Rect content_bounds{
+        metrics.content_left,
+        metrics.content_top,
+        std::max(1.0f, metrics.content_right - metrics.content_left),
+        std::max(1.0f, metrics.content_bottom - metrics.content_top),
+    };
+    if (!session_status.empty()) {
+        const float height = std::min(36.0f, content_bounds.h);
+        const Rect banner{content_bounds.x, content_bounds.y, content_bounds.w, height};
+        push_cmd(DrawCmd{DrawCmdKind::DiagnosticOverlay, banner, 6.0f, 1.0f,
+                         session_status_error ? 0x831A18E0u : 0x614510E0u,
+                         session_status_error ? 0xEA3D38FFu : 0xE7A736FFu,
+                         kInvalidNode, 0, 0.0f, 0.0f, 0.0f, session_status, TextAlign::Start});
+        content_bounds.y += height;
+        content_bounds.h = std::max(0.0f, content_bounds.h - height);
+    }
     if (n > 0 && boxes_ != nullptr) {
-        const Rect content_bounds{
-            metrics.content_left,
-            metrics.content_top,
-            std::max(1.0f, metrics.content_right - metrics.content_left),
-            std::max(1.0f, metrics.content_bottom - metrics.content_top),
-        };
         solve_node(tree, 0, content_bounds, metrics);
 
         if (popup_active_in_frame_) {
@@ -600,6 +822,87 @@ RenderedFrame WidgetRenderer::render_frame(const WidgetTree& tree,
         paint_node(tree, 0, diagnostics, diagnostic_count, metrics, anim_step);
     }
 
+    if (tab_strip && tab_strip->layout.visible) {
+        const auto& strip = tab_strip->layout;
+        const auto& style = tab_strip->style;
+        const float left = metrics.safe.left;
+        const float right = last_vp_w_ - metrics.safe.right;
+        const Rect bar{left, metrics.safe.top, std::max(0.0f, right - left), strip.header_height};
+        push_cmd(DrawCmd{DrawCmdKind::FillRect, bar, 0, 0, style.bg_color,
+                         0, kInvalidNode, 0, 0, 0, 0, {}});
+        const Rect divider{left, strip.divider_y, bar.w, strip.divider_height};
+        push_cmd(DrawCmd{DrawCmdKind::FillRect, divider, 0, 0, style.divider_color,
+                         0, kInvalidNode, 0, 0, 0, 0, {}});
+        for (std::size_t i = 0; i < strip.tabs.size(); ++i) {
+            const auto& tab = strip.tabs[i];
+            if (tab.x >= right) break;
+            const float width = std::min(tab.w, right - tab.x);
+            if (tab.selected) {
+                push_cmd(DrawCmd{DrawCmdKind::RoundedRect, {tab.x, tab.y, width, tab.h},
+                                 style.selected_radius, 0, style.selected_fill,
+                                 0, kInvalidNode, 0, 0, 0, 0, {}});
+            }
+            const float padding = style.padding_x * metrics.zoom_k;
+            const float text_width = width - 2 * padding;
+            const float pip_space = tab.working || tab.unread ? 10.0f : 0.0f;
+            if (text_width > pip_space) {
+                const Rect title{tab.x + padding, tab.y, text_width - pip_space, tab.h};
+                push_cmd(DrawCmd{DrawCmdKind::TextRun, title, 0, 0,
+                                 tab.selected ? style.selected_ink : style.ink,
+                                 0, kInvalidNode, 0, 0, 0, 0, tab_strip->tabs.tabs()[i].title, TextAlign::Start, true});
+            }
+            if (pip_space != 0.0f && text_width >= 2 * pip_space) {
+                const Rect pip{tab.x + width - padding - 6.0f, tab.y + (tab.h - 6.0f) * 0.5f, 6.0f, 6.0f};
+                push_cmd(DrawCmd{DrawCmdKind::RoundedRect, pip, 3, 0, style.accent_color,
+                                 0, kInvalidNode, 0, 0, 0, 0, {}});
+            }
+        }
+    }
+
+    if (session_menu && !session_menu->rows.empty()) {
+        constexpr std::uint32_t blue = 0x86C5FFFFu;
+        constexpr std::uint32_t grey = 0x777777FFu;
+        constexpr std::uint32_t red = 0xEA3D38FFu;
+        const WidgetStyle defaults;
+        push_cmd(DrawCmd{DrawCmdKind::RoundedRect, session_menu->bounds, 10.0f, 0.0f,
+                         0x2A2A2AFFu, 0, kInvalidNode, 0, 0, 0, 0, {}});
+        for (const auto& row : session_menu->rows) {
+            const Rect r = row.rect;
+            if (row.highlighted) {
+                push_cmd(DrawCmd{DrawCmdKind::RoundedRect, r, defaults.radius, 0.0f,
+                                 0x86C5FF80u, 0, kInvalidNode, 0, 0, 0, 0, {}});
+            }
+            const auto pip_color = row.cursor == sync::CursorLook::Pulse ? blue :
+                                   row.cursor == sync::CursorLook::Red ? red : grey;
+            if (r.w >= 52.0f && r.h >= 8.0f) {
+                const Rect pip{r.x + 14.0f, r.y + (r.h - 8.0f) * 0.5f, 8.0f, 8.0f};
+                const auto pip_kind = row.cursor == sync::CursorLook::Outline ?
+                                      DrawCmdKind::StrokeRect : DrawCmdKind::RoundedRect;
+                push_cmd(DrawCmd{pip_kind, pip, 4.0f, 1.0f, pip_color, 0, kInvalidNode, 0, 0, 0, 0, {}});
+            }
+            const Rect label{r.x + 30.0f, r.y, std::max(0.0f, r.w - 60.0f), r.h};
+            if (!row.label.empty() && label.w > 0.0f && r.h >= 16.0f) {
+                push_cmd(DrawCmd{DrawCmdKind::TextRun, label, 0, 0, defaults.text_rgba,
+                                 0, kInvalidNode, 0, 0, 0, 0, row.label, TextAlign::Start, true});
+            }
+            if (row.selected && r.w >= 32.0f && r.h >= 16.0f) {
+                const Rect mark{r.x + r.w - 27.0f, r.y, 24.0f, r.h};
+                push_cmd(DrawCmd{DrawCmdKind::TextRun, mark, 0, 0, blue,
+                                 0, kInvalidNode, 0, 0, 0, 0, "✓", TextAlign::Start, true});
+            }
+        }
+    }
+
+    if (question != nullptr) {
+        const WidgetStyle style;
+        push_cmd(DrawCmd{DrawCmdKind::FillRect, Rect{0, 0, last_vp_w_, last_vp_h_}, 0, 0,
+                         0x00000080u, 0, kInvalidNode, 0, 0, 0, 0, {}, TextAlign::Start});
+        push_cmd(DrawCmd{DrawCmdKind::RoundedRect, question->card, style.radius, style.border_width,
+                         style.fill_rgba, style.border_rgba, kInvalidNode, 0, 0, 0, 0, {}, TextAlign::Center});
+        push_cmd(DrawCmd{DrawCmdKind::TextRun, question->card, 0, 0,
+                         style.text_rgba, 0, kInvalidNode, 0, 0, 0, 0, question->title, TextAlign::Center});
+    }
+
     out.locked = false;
     out.content_blanked = false;
     out.node_count = n;
@@ -620,7 +923,8 @@ const HitEntry* WidgetRenderer::hit_test(float px, float py) const noexcept {
     if (hits_ == nullptr || hit_count_ == 0 || grid_heads_ == nullptr || link_hit_idx_ == nullptr || link_next_ == nullptr) {
         return nullptr;
     }
-    if (px < 0.0f || py < 0.0f || px >= last_vp_w_ || py >= last_vp_h_) return nullptr;
+    if (!std::isfinite(px) || !std::isfinite(py) || px < 0.0f || py < 0.0f ||
+        px >= last_vp_w_ || py >= last_vp_h_) return nullptr;
     const float cell_w = std::max(1.0f, last_vp_w_ / static_cast<float>(kGridDim));
     const float cell_h = std::max(1.0f, last_vp_h_ / static_cast<float>(kGridDim));
     const std::size_t gx = static_cast<std::size_t>(std::clamp(static_cast<int>(px / cell_w), 0, static_cast<int>(kGridDim - 1)));
@@ -640,6 +944,15 @@ const HitEntry* WidgetRenderer::hit_test(float px, float py) const noexcept {
     return best;
 }
 
+std::optional<std::size_t> WidgetRenderer::composer_offset_at(const WidgetNode& node, float px, float py) const noexcept {
+    if (popup_active_in_frame_ || !boxes_ || node.id >= node_count_ || !boxes_[node.id].visible ||
+        node.kind != WidgetKind::Composer || !node.enabled || !std::isfinite(px) || !std::isfinite(py)) {
+        return std::nullopt;
+    }
+    const PromptLayout layout(node, boxes_[node.id].rect, composer_zoom_);
+    return draft_edit::grapheme::floor(node.text, layout.offset_at(px, py));
+}
+
 UiAction WidgetRenderer::handle_pointer_click(float px, float py, const ClientLock& lock) {
     if (!lock.draws_content()) {
         return UiAction{UiActionKind::PromptUnlock, kInvalidNode, "prompt_unlock", 0};
@@ -651,6 +964,9 @@ UiAction WidgetRenderer::handle_pointer_click(float px, float py, const ClientLo
     }
     if (hit->role == HitRole::LockUnlockPrompt) {
         return UiAction{UiActionKind::PromptUnlock, kInvalidNode, hit->action_id, 0};
+    }
+    if (hit->role == HitRole::TranscriptLatest) {
+        return UiAction{UiActionKind::JumpToTranscriptLatest, hit->widget_id, hit->action_id, 0, hit->session_id};
     }
     focused_widget_id_ = hit->widget_id;
     return UiAction{UiActionKind::ActivateWidget, hit->widget_id, hit->action_id, 0};
@@ -664,6 +980,10 @@ UiAction WidgetRenderer::route_key(const KeyEvent& ev,
         return UiAction{UiActionKind::BlockedWhileLocked, kInvalidNode, {}, 0};
     }
     const bool cmd = ev.mac_mode ? ev.super_or_cmd : (ev.ctrl || ev.alt);
+    if (cmd && ev.key == KeyCode::CharN && !ev.shift && !ev.repeated &&
+        (!ev.mac_mode || (!ev.ctrl && !ev.alt))) {
+        return UiAction{UiActionKind::ShortcutNewSession, kInvalidNode, "new_session", 0};
+    }
     if (cmd && ev.key == KeyCode::CharK) return UiAction{UiActionKind::ShortcutQuickSwitcher, kInvalidNode, "quick_switcher", 0};
     if (cmd && ev.key == KeyCode::CharT && ev.shift) return UiAction{UiActionKind::ShortcutUndoCloseTab, kInvalidNode, "undo_close_tab", 0};
     if (cmd && ev.key == KeyCode::CharT && !ev.shift) return UiAction{UiActionKind::ShortcutNewTerminal, kInvalidNode, "new_terminal", 0};

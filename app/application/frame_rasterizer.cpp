@@ -1,4 +1,6 @@
+#include "../window/prompt_lines.h"
 #include "frame_rasterizer.h"
+#include "app/window/transcript_glyph.h"
 
 #include <algorithm>
 #include <cmath>
@@ -140,14 +142,18 @@ void draw_text_clipped(
     const PixelRect& clip,
     std::string_view text,
     std::uint32_t rgba,
-    float alpha_mul) noexcept {
-    if (text.empty()) return;
-    int32_t cx = rect.x0 + 2;
-    const int32_t cy = rect.y0 + 2;
-    const int32_t max_chars = (std::min)(static_cast<int32_t>(text.size()), 64);
-    for (int32_t i = 0; i < max_chars; ++i) {
+    float alpha_mul,
+    float cell_advance = 0.0f) noexcept {
+    const bool prompt = cell_advance > 0.0f;
+    const int32_t cy = prompt ? rect.y0 + std::max(0, (rect.y1 - rect.y0 - 5) / 2) : rect.y0 + 2;
+    for (std::size_t col = 0; !text.empty() && (prompt || col < 64); ++col) {
+        const int32_t cx = prompt
+            ? rect.x0 + static_cast<int32_t>(std::lround(static_cast<float>(col) * cell_advance))
+            : rect.x0 + 2 + 4 * static_cast<int32_t>(col);
         if (cx + 3 > rect.x1) break;
-        const std::uint16_t bits = glyph_3x5(text[static_cast<std::size_t>(i)]);
+        const auto scalar = prompt ? window::take_prompt_bitmap_cell(text) : static_cast<unsigned char>(text.front());
+        if (!prompt) text.remove_prefix(1);
+        const std::uint16_t bits = glyph_3x5(scalar < 0x80u ? static_cast<char>(scalar) : '?');
         for (int row = 0; row < 5; ++row) {
             for (int col = 0; col < 3; ++col) {
                 const int bit = (4 - row) * 3 + (2 - col);
@@ -160,7 +166,38 @@ void draw_text_clipped(
                 }
             }
         }
-        cx += 4;
+    }
+}
+
+void draw_transcript_line(
+    std::uint8_t* dst,
+    std::uint32_t stride,
+    const PixelRect& rect,
+    const PixelRect& clip,
+    std::string_view text,
+    std::uint32_t rgba,
+    float alpha,
+    float scale) noexcept {
+    const auto baseline = rect.y0 + static_cast<int>(std::lround(2.0f * scale));
+    const auto font_width = NEXUS_RESCUE_FONT_WIDTH * scale;
+    const auto font_height = std::max(1, static_cast<int>(std::lround(NEXUS_RESCUE_FONT_HEIGHT * scale)));
+    const auto start_y = std::max(clip.y0, baseline);
+    const auto end_y = std::min({clip.y1, rect.y1, baseline + font_height});
+    const auto right = std::min(rect.x1, clip.x1);
+    for (std::size_t cell = 0; !text.empty(); ++cell) {
+        const auto left = rect.x0 + static_cast<int>(std::lround(cell * font_width));
+        if (left >= right) break;
+        const auto end = rect.x0 + static_cast<int>(std::lround((cell + 1) * font_width));
+        const auto glyph = window::transcript_glyph_8x16(window::take_glyph_scalar(text));
+        for (auto y = start_y; y < end_y; ++y) {
+            const auto mask = glyph[(y - baseline) * NEXUS_RESCUE_FONT_HEIGHT / font_height];
+            for (auto x = std::max(left, clip.x0); x < std::min(end, right); ++x) {
+                if (mask & (0x80u >> ((x - left) * NEXUS_RESCUE_FONT_WIDTH / (end - left)))) {
+                    blend_px(dst + static_cast<std::size_t>(y) * stride + static_cast<std::size_t>(x) * 4u,
+                             rgba, alpha);
+                }
+            }
+        }
     }
 }
 
@@ -171,7 +208,8 @@ PixelRect transform_rect(
     float cy,
     float zoom,
     int32_t max_w,
-    int32_t max_h) noexcept {
+    int32_t max_h,
+    bool clamp_origin = true) noexcept {
     const float sx = r.x * scale;
     const float sy = r.y * scale;
     const float sw = r.w * scale;
@@ -181,8 +219,12 @@ PixelRect transform_rect(
     const float zx1 = cx + ((sx + sw) - cx) * zoom;
     const float zy1 = cy + ((sy + sh) - cy) * zoom;
     PixelRect out{};
-    out.x0 = (std::max)(int32_t{0}, (std::min)(max_w, static_cast<int32_t>(std::floor(zx0))));
-    out.y0 = (std::max)(int32_t{0}, (std::min)(max_h, static_cast<int32_t>(std::floor(zy0))));
+    out.x0 = static_cast<int32_t>(std::floor(zx0));
+    out.y0 = static_cast<int32_t>(std::floor(zy0));
+    if (clamp_origin) {
+        out.x0 = std::clamp(out.x0, int32_t{0}, max_w);
+        out.y0 = std::clamp(out.y0, int32_t{0}, max_h);
+    }
     out.x1 = (std::max)(out.x0, (std::min)(max_w, static_cast<int32_t>(std::ceil(zx1))));
     out.y1 = (std::max)(out.y0, (std::min)(max_h, static_cast<int32_t>(std::ceil(zy1))));
     return out;
@@ -234,7 +276,8 @@ void rasterize_frame_bgra8(
         for (std::size_t i = 0; i < frame.cmd_count; ++i) {
             const window::DrawCmd& cmd = frame.cmds[i];
             const PixelRect& clip = clips.back();
-            const PixelRect pr = transform_rect(cmd.rect, eff_scale, cx, cy, zoom, iw, ih);
+            const PixelRect pr = transform_rect(cmd.rect, eff_scale, cx, cy, zoom, iw, ih,
+                                                cmd.kind != window::DrawCmdKind::TranscriptLine);
             switch (cmd.kind) {
             case window::DrawCmdKind::ClipPush:
                 clips.push_back(intersect_rect(clip, pr));
@@ -287,8 +330,15 @@ void rasterize_frame_bgra8(
                 fill_rect_clipped(dst_bgra, dst_stride_bytes, seg, clip, cmd.rgba, alpha);
                 break;
             }
+            case window::DrawCmdKind::PromptText:
+                draw_text_clipped(dst_bgra, dst_stride_bytes, pr, intersect_rect(clip, pr),
+                                  cmd.text, cmd.rgba, alpha, cmd.aux_f32 * eff_scale * zoom);
+                break;
             case window::DrawCmdKind::TextRun:
                 draw_text_clipped(dst_bgra, dst_stride_bytes, pr, clip, cmd.text, cmd.rgba, alpha);
+                break;
+            case window::DrawCmdKind::TranscriptLine:
+                draw_transcript_line(dst_bgra, dst_stride_bytes, pr, clip, cmd.text, cmd.rgba, alpha, eff_scale * zoom);
                 break;
             }
         }

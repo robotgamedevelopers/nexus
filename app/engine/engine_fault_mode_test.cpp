@@ -7,6 +7,52 @@
 #include <cstdio>
 #include <filesystem>
 #include <string>
+#include <atomic>
+#include <chrono>
+#include <cstdint>
+#include <cstdlib>
+#if defined(_WIN32)
+#include <process.h>
+#else
+#include <unistd.h>
+#endif
+
+namespace {
+struct ScopedUniqueTempDir {
+    std::filesystem::path path;
+    explicit ScopedUniqueTempDir(const char* prefix) {
+        std::error_code ec;
+        const std::filesystem::path base = std::filesystem::temp_directory_path(ec);
+#if !defined(_WIN32)
+        std::string tmpl = (base / (std::string(prefix) + "-XXXXXX")).string();
+        if (char* created = ::mkdtemp(tmpl.data())) {
+            path = created;
+            return;
+        }
+#endif
+        static std::atomic<std::uint64_t> seq{0};
+        const auto now = static_cast<std::uint64_t>(
+            std::chrono::steady_clock::now().time_since_epoch().count());
+#if defined(_WIN32)
+        const auto pid = static_cast<std::uint64_t>(::_getpid());
+#else
+        const auto pid = static_cast<std::uint64_t>(::getpid());
+#endif
+        path = base / (std::string(prefix) + "-" + std::to_string(pid) + "-" +
+                       std::to_string(now) + "-" + std::to_string(++seq));
+        std::filesystem::create_directories(path, ec);
+    }
+    ~ScopedUniqueTempDir() {
+        if (!path.empty()) {
+            std::error_code ec;
+            std::filesystem::remove_all(path, ec);
+        }
+    }
+    ScopedUniqueTempDir(const ScopedUniqueTempDir&) = delete;
+    ScopedUniqueTempDir& operator=(const ScopedUniqueTempDir&) = delete;
+};
+}  // namespace
+
 
 #if !defined(_WIN32)
 #include <unistd.h>
@@ -25,19 +71,16 @@ int main() {
         }
     };
 
-#if !defined(_WIN32)
-    const fs::path root = fs::temp_directory_path() / ("nexus-eng-fm-" + std::to_string(::getpid()));
-#else
-    const fs::path root = fs::temp_directory_path() / "nexus-eng-fm-win";
-#endif
-    fs::remove_all(root);
-    fs::create_directories(root);
+    const ScopedUniqueTempDir root_guard("nexus-eng-fm");
+    const fs::path root = root_guard.path;
 
     nexus::app::engine::EngineConfig cfg;
     cfg.state_dir = (root / "state").string();
     cfg.repo_root = NEXUS_TEST_REPO_ROOT;
     nexus::app::engine::UnifiedServerEngine eng(cfg);
     check(eng.open().ok(), "eng.open().ok()", __LINE__);
+    check(eng.grant_capability("rowan", "registry.machine.add").ok(),
+          "grant registry.machine.add", __LINE__);
 
     const std::string resp = eng.handle_rpc(
         "rowan",

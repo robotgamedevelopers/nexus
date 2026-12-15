@@ -61,6 +61,7 @@ struct StartedPair {
     std::string build_id;
     std::string app_dir;
     std::vector<std::uint8_t> handover;
+    std::vector<std::uint8_t> window_handover;
     bool alive = true;
     bool idle = false;
     int frame_ticks = 0;
@@ -72,6 +73,7 @@ public:
     std::vector<supervisor::PairId> stopped_history;
     std::vector<supervisor::AppEvent> inbox;
     std::vector<std::uint8_t> next_handover = {'d', 'r', 'a', 'f', 't', 1};
+    std::vector<std::uint8_t> next_window_handover;
     supervisor::PairId presented_pair = 0;
     std::uint64_t presented_surface = 0;
     int switch_count = 0;
@@ -85,6 +87,22 @@ public:
         sp.handover = handover;
         live[pair] = sp;
         return platform::Status{};
+    }
+
+    platform::Status start_pair_with_window_handover(
+        supervisor::PairId pair, const std::string& build_id, const std::string& app_dir,
+        const std::vector<std::uint8_t>& server, const std::vector<std::uint8_t>& window,
+        const platform::ResourceLimits&) override {
+        const auto st = start_pair(pair, build_id, app_dir, server);
+        if (st.ok()) live.at(pair).window_handover = window;
+        return st;
+    }
+
+    platform::Status request_pair_handover(supervisor::PairId pair, std::vector<std::uint8_t>& server,
+                                           std::vector<std::uint8_t>& window) override {
+        const auto st = request_handover(pair, server);
+        if (st.ok()) window = next_window_handover;
+        return st;
     }
 
     platform::Status stop_pair(supervisor::PairId pair) override {
@@ -517,12 +535,14 @@ void test_promotion_and_handover() {
     Env e("t_promote");
     const supervisor::PairId old_lg = e.sup.snapshot().last_good_pair;
     e.peer.next_handover = {'s', 'e', 's', 's', 42};
+    e.peer.next_window_handover = {'d', 'r', 'a', 'f', 't'};
 
     std::string b_good;
     CHECK_OK(e.sup.place(make_pkg("good_v1", {1, 1}), b_good));
     CHECK_OK(e.sup.swap(b_good));
     const supervisor::PairId cid = e.sup.snapshot().candidate_pair;
     CHECK(e.peer.live[cid].handover == e.peer.next_handover);
+    CHECK(e.peer.live[cid].window_handover == e.peer.next_window_handover);
 
     // Verify RecordStore wrote probation BEFORE completion.
     supervisor::SupervisorRecord mid;

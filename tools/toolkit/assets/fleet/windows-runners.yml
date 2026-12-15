@@ -8,7 +8,9 @@
 # naming windows_admin_runners ('<url>=<account>:<label>[+<label>],...') adds one runner per entry,
 # <machine>-win-<slug>-<account>, whose service runs as that local administrator account (its password in the
 # machine's seat). A plain Windows host (record os windows, reached over its OpenSSH) gets the ordinary runners without
-# interop, no admin runners, and no keepalive or page file step (it has no WSL).
+# interop, no admin runners, and no keepalive or page file step (it has no WSL). A run naming
+# nova_windows_appverif_images (-e, a JSON list) sets Application Verifier for those image names on a WSL machine, and
+# one naming nova_windows_vs_components (-e, a JSON list) adds those Visual Studio components where they are missing.
 # cmd/nova-fleet/README.md, "Windows runners of a WSL machine".
 #
 #   nova-fleet windows-runners --check -- -l <machine>
@@ -43,3 +45,15 @@
         name: github-runner
         tasks_from: wsl-windows.yml
       when: (nova_windows_runners | default([]) | length > 0) or (nova_windows_admin_runners | default([]) | length > 0)
+
+    - name: Application Verifier settings for the image names a run gives (-e nova_windows_appverif_images; none by default)
+      ansible.builtin.include_role:
+        name: github-runner
+        tasks_from: wsl-appverif.yml
+      when: (nova_os | default('') | lower) != 'windows' and nova_windows_appverif_images | default([]) | length > 0
+
+    - name: Visual Studio components a run gives (-e nova_windows_vs_components; none by default), added where missing
+      ansible.builtin.include_role:
+        name: github-runner
+        tasks_from: wsl-vscomponents.yml
+      when: (nova_os | default('') | lower) != 'windows' and nova_windows_vs_components | default([]) | length > 0

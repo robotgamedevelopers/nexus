@@ -1,6 +1,7 @@
 #include "journal.h"
 
 #include <algorithm>
+#include <array>
 
 namespace nexus::app::store {
 
@@ -8,6 +9,8 @@ namespace {
 
 constexpr std::uint32_t kBatchMagic = 0x32425854u;     // "TXB2"
 constexpr std::uint32_t kSnapshotMagic = 0x32414E53u;  // "SNA2"
+constexpr std::uint32_t kFloorMagic = 0x31464C4Au;     // "JLF1"
+constexpr std::size_t kFloorBytes = 24;
 
 bool has_name(const std::vector<std::string>& names, const char* target) {
     return std::find(names.begin(), names.end(), target) != names.end();
@@ -145,6 +148,21 @@ Status Journal::check_writable() const {
     return Status::ok();
 }
 
+Status Journal::check_log_size() const {
+    std::uint64_t actual = 0;
+    Status size = log_->size(actual);
+    if (!size.is_ok()) return size;
+    if (actual < durable_bytes_) {
+        return Status::refused("journal " + dir_ + ": missing committed log bytes (expected " +
+                               std::to_string(durable_bytes_) + ", got " + std::to_string(actual) +
+                               "); restore the log and retry");
+    }
+    if (actual > durable_bytes_) {
+        return Status::refused("journal " + dir_ + ": log grew while open; reopen store before writing");
+    }
+    return Status::ok();
+}
+
 Status Journal::fail_unsynced(Status cause) {
     failed_ = true;
     log_.reset();
@@ -173,7 +191,7 @@ Status Journal::open(std::uint16_t reader_major, bool read_only, Recovery& out) 
 
     if (!read_only_) {
         bool removed_tmp = false;
-        for (const char* tmp : {"snapshot.tmp", "log.new"}) {
+        for (const char* tmp : {"snapshot.tmp", "log.new", "log.floor.tmp"}) {
             if (has_name(names, tmp)) {
                 Status rm = fs_.remove(path(tmp));
                 if (!rm.is_ok()) {
@@ -224,6 +242,26 @@ Status Journal::open(std::uint16_t reader_major, bool read_only, Recovery& out) 
         out.snapshot_payload.assign(body.begin(), body.end());
     }
 
+    // A durable snapshot replaces all history through its sequence, even if
+    // compaction crashed before replacing the old log.
+    std::uint64_t floor_seq = 0;
+    std::uint64_t floor_bytes = 0;
+    has_floor_ = has_name(names, "log.floor");
+    if (has_floor_ && fault_ != Fault::IgnoreMidCorrupt) {
+        Bytes floor;
+        Status rf = fs_.read_whole(floor_path_, floor);
+        if (!rf.is_ok()) return rf;
+        if (floor.size() != kFloorBytes || get_u32(floor.data()) != kFloorMagic ||
+            get_u32(floor.data() + 20) != crc32c(ByteSpan(floor.data(), 20)) ||
+            get_u64(floor.data() + 4) == 0 || get_u64(floor.data() + 12) < kBatchHeaderBytes) {
+            return Status::failed("journal " + dir_ + ": corrupt committed log floor; restore from backup");
+        }
+        if (get_u64(floor.data() + 4) > out.snapshot_seq) {
+            floor_seq = get_u64(floor.data() + 4);
+            floor_bytes = get_u64(floor.data() + 12);
+        }
+    }
+
     // 2. Scan and verify TXB2 transaction batches in `log`.
     Bytes log;
     if (has_name(names, "log")) {
@@ -233,7 +271,14 @@ Status Journal::open(std::uint16_t reader_major, bool read_only, Recovery& out) 
         }
     }
 
+    if (log.size() < floor_bytes) {
+        return Status::failed("journal " + dir_ + ": missing committed log bytes (expected " +
+                              std::to_string(floor_bytes) + ", got " + std::to_string(log.size()) +
+                              "); restore from backup");
+    }
+
     std::size_t pos = 0;
+    bool verified_floor = floor_seq == 0;
     std::uint64_t expected_seq = 0;
     std::vector<Batch> parsed_batches;
     std::string break_reason;
@@ -286,15 +331,23 @@ Status Journal::open(std::uint16_t reader_major, bool read_only, Recovery& out) 
         b.payload.assign(body.begin(), body.end());
         parsed_batches.push_back(std::move(b));
         pos += kBatchHeaderBytes + bh.payload_bytes;
+        if (pos == floor_bytes && bh.seq == floor_seq) verified_floor = true;
     }
 
     const std::size_t cut = pos;
-    if (cut < log.size()) {
+    if (cut < log.size() || !verified_floor) {
         std::size_t whole_later = 0;
         std::uint64_t later_max = 0;
         if (!torn_tail_frame) {
             const std::size_t from = (scan_after_pos > cut) ? scan_after_pos : cut;
             scan_whole_after(log, from, expected_seq, whole_later, later_max);
+        }
+        if (!verified_floor) {
+            return Status::failed("journal " + dir_ + ": mid-log corruption or missing committed batch at byte offset " +
+                                  std::to_string(cut) + " before validating committed seq " +
+                                  std::to_string(floor_seq) + " (" + break_reason + "; " +
+                                  std::to_string(whole_later) + " intact batch(es) found later up to seq " +
+                                  std::to_string(later_max) + "); restore from backup");
         }
 
         // Check interrupted compaction recovery case first: snapshot already covers everything up to `snapshot_seq`
@@ -382,7 +435,39 @@ Status Journal::open(std::uint16_t reader_major, bool read_only, Recovery& out) 
         durable_bytes_ = log.size();
     }
 
+    needs_floor_ = !read_only_ && fault_ == Fault::None && !out.batches.empty() &&
+                   last_seq_ > floor_seq;
     open_ = true;
+    return Status::ok();
+}
+
+Status Journal::protect_recovered_log() {
+    if (!needs_floor_) return Status::ok();
+    Status size = check_log_size();
+    if (!size.is_ok()) return size;
+    return publish_floor(durable_seq_, durable_bytes_);
+}
+
+Status Journal::publish_floor(std::uint64_t seq, std::uint64_t bytes) {
+    // Flush both files before publishing the floor. If publication may
+    // have succeeded, keep the synced log so either floor is safe on reopen.
+    std::array<std::uint8_t, kFloorBytes> floor{};
+    put_u32(floor.data(), kFloorMagic);
+    put_u64(floor.data() + 4, seq);
+    put_u64(floor.data() + 12, bytes);
+    put_u32(floor.data() + 20, crc32c(ByteSpan(floor.data(), 20)));
+    Status wf = fs_.sync_with_new_file(*log_, floor_tmp_path_, floor);
+    if (!wf.is_ok()) return wf;
+    Status rf = fs_.rename(floor_tmp_path_, floor_path_);
+    if (!rf.is_ok()) return rf;
+    Status sd = fs_.sync_dir(dir_);
+    if (!sd.is_ok()) {
+        failed_ = true;
+        log_.reset();
+        return Status::failed(sd.message() + "; commit outcome uncertain, reopen store before writing");
+    }
+    has_floor_ = true;
+    needs_floor_ = false;
     return Status::ok();
 }
 
@@ -401,6 +486,9 @@ Status Journal::commit_batch(std::uint64_t seq, std::uint16_t min_reader_major, 
                                " bytes) exceeds limit (" + std::to_string(max_payload_) + ")");
     }
 
+    Status size = check_log_size();
+    if (!size.is_ok()) return size;
+
     encode_batch_into(seq, min_reader_major, op_count, payload, batch_scratch_);
     if (fault_ == Fault::SplitWrite) {
         // Test-only fault: write half and sync only if undamaged (models broken non-atomic multi-write).
@@ -417,10 +505,8 @@ Status Journal::commit_batch(std::uint64_t seq, std::uint16_t min_reader_major, 
     }
 
     if (fault_ != Fault::NoSync) {
-        Status sy = log_->sync();
-        if (!sy.is_ok()) {
-            return fail_unsynced(sy);
-        }
+        Status published = publish_floor(seq, log_bytes_ + batch_scratch_.size());
+        if (!published.is_ok()) return failed_ ? published : fail_unsynced(published);
     }
 
     last_seq_ = seq;
@@ -441,6 +527,12 @@ Status Journal::compact(std::uint64_t seq, std::uint16_t min_reader_major,
                                " bytes) exceeds limit (" + std::to_string(max_payload_) + ")");
     }
 
+    if (seq != durable_seq_) {
+        return Status::refused("journal " + dir_ + ": snapshot must match the durable sequence");
+    }
+    Status size = check_log_size();
+    if (!size.is_ok()) return size;
+
     const Bytes snap = encode_snapshot(seq, min_reader_major, payload);
     Status wn = fs_.write_new(path("snapshot.tmp"), snap);
     if (!wn.is_ok()) {
@@ -457,6 +549,13 @@ Status Journal::compact(std::uint64_t seq, std::uint16_t min_reader_major,
         return sd1;
     }
 
+    // Only the durable snapshot can supersede the old committed prefix.
+    // The directory sync after log replacement also persists this unlink.
+    if (has_floor_) {
+        Status removed = fs_.remove(floor_path_);
+        if (!removed.is_ok()) return removed;
+        has_floor_ = false;
+    }
     Status ln = fs_.write_new(path("log.new"), {});
     if (!ln.is_ok()) {
         (void)fs_.remove(path("log.new"));

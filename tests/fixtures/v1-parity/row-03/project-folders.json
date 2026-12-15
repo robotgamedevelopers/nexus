@@ -1,0 +1,192 @@
+{
+  "row": 3,
+  "about": "v1 1.0.72 (#1841): two distinct AIs that can use the same Claude account on the same machine (case-insensitive) may not have instance dirs that map to the same Claude project folder. DATA ONLY: the v2 home is the roster check (ais.json/accounts.json problems), which is parked for this push (no roster/identity work); no v2 test drives it here. Sources (main 01058c7a): src/accounts/registry.cpp:295-309 claudeProject, 451-457 and 541-557 the check; tests/accounts/accounts_test.cpp:369-395 claudeProjectFolders; drivers/claude/src/wall.ts:116-118 projectStateOf; docs/accounts.md:567-572.",
+  "folder_name_rule": "each UTF-16 code unit outside ASCII A-Z a-z 0-9 becomes '-': a code point above U+FFFF gives two dashes",
+  "folder_names": [
+    {
+      "dir": "/work/a.b",
+      "folder": "-work-a-b"
+    },
+    {
+      "dir": "/work/a-b",
+      "folder": "-work-a-b"
+    },
+    {
+      "dir": "/work/a/b",
+      "folder": "-work-a-b"
+    },
+    {
+      "dir": "/work/aéb",
+      "folder": "-work-a-b"
+    },
+    {
+      "dir": "/work/aé b",
+      "folder": "-work-a--b"
+    },
+    {
+      "dir": "/work/a🌟b",
+      "folder": "-work-a--b"
+    },
+    {
+      "dir": "/work/a--b",
+      "folder": "-work-a--b"
+    },
+    {
+      "dir": "/work/other",
+      "folder": "-work-other"
+    }
+  ],
+  "registry": {
+    "accounts": [
+      {
+        "name": "work",
+        "provider": "claude"
+      },
+      {
+        "name": "home",
+        "provider": "claude"
+      },
+      {
+        "name": "cx",
+        "provider": "codex"
+      }
+    ],
+    "ais": [
+      {
+        "name": "ada",
+        "accounts": [
+          "work",
+          "home",
+          "cx"
+        ],
+        "default": "work",
+        "instances": [
+          {
+            "name": "home",
+            "machine": "studio",
+            "dir": "/work/other"
+          },
+          {
+            "name": "code",
+            "machine": "Studio",
+            "dir": "/work/a.b"
+          }
+        ]
+      },
+      {
+        "name": "bo",
+        "accounts": [
+          "home"
+        ],
+        "default": null,
+        "instances": [
+          {
+            "name": "main",
+            "machine": "studio",
+            "dir": "/work/a-b"
+          }
+        ]
+      }
+    ],
+    "note": "v1 sample() (accounts_test.cpp:47-52) plus the instances of claudeProjectFolders; the shared Claude account is home, which is not ada's default"
+  },
+  "message_shape": "ais.json: the AI \"<ai>\"'s instance \"<instance>\" (<dir>) shares a Claude project folder with AI \"<first ai>\"'s instance \"<first instance>\" (<first dir>) on account \"<account>\" on <machine>. Rename the working directory for \"<ai>\" and update its dir so the paths differ by a letter or digit",
+  "message_note": "ais.json is walked in order, so the later AI's instance is the one named (bo's main) against the first owner (ada's code). The machine printed is the later instance's own spelling; machines compare lowercased (studio == Studio). quoted() is a JSON string.",
+  "cases": [
+    {
+      "id": "F1",
+      "edit": null,
+      "problems": 1,
+      "mentions": [
+        "Claude",
+        "home",
+        "ada",
+        "bo",
+        "/work/a.b",
+        "/work/a-b"
+      ],
+      "message": "ais.json: the AI \"bo\"'s instance \"main\" (/work/a-b) shares a Claude project folder with AI \"ada\"'s instance \"code\" (/work/a.b) on account \"home\" on studio. Rename the working directory for \"bo\" and update its dir so the paths differ by a letter or digit",
+      "message_derived": "from registry.cpp:551-555 applied to this registry; v1's test asserts only the mentions"
+    },
+    {
+      "id": "F2",
+      "edit": {
+        "ai": "bo",
+        "instance": "main",
+        "dir": "/work/a/b"
+      },
+      "refused": true
+    },
+    {
+      "id": "F3",
+      "edit": {
+        "ai": "bo",
+        "instance": "main",
+        "dir": "/work/aé b"
+      },
+      "refused": false
+    },
+    {
+      "id": "F4",
+      "edit": {
+        "ai": "bo",
+        "instance": "main",
+        "dir": "/work/aéb"
+      },
+      "refused": true
+    },
+    {
+      "id": "F5",
+      "edit": {
+        "ai": "bo",
+        "instance": "main",
+        "dir": "/work/a🌟b"
+      },
+      "refused": false
+    },
+    {
+      "id": "F6",
+      "edit": {
+        "ai": "ada",
+        "instance": "code",
+        "dir": "/work/a--b"
+      },
+      "after": "F5",
+      "refused": true
+    },
+    {
+      "id": "F7",
+      "edit": {
+        "ai": "bo",
+        "instance": "main",
+        "machine": "laptop"
+      },
+      "after": "F6",
+      "refused": false,
+      "why": "different machine"
+    },
+    {
+      "id": "F8",
+      "edit": {
+        "ai": "ada",
+        "accounts": [
+          "work",
+          "cx"
+        ]
+      },
+      "after": "F6 with bo back on studio",
+      "refused": false,
+      "why": "ada and bo no longer share a Claude account"
+    },
+    {
+      "id": "F9",
+      "edit": {
+        "ai": "bo",
+        "accounts_add": "cx"
+      },
+      "after": "F8",
+      "refused": false,
+      "why": "a shared non-Claude account (codex) never collides"
+    }
+  ]
+}

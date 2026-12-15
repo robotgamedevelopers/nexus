@@ -67,10 +67,11 @@ bool is_platform_rescue_chord(const WindowEvent& ev, const interface::RescueChor
     return (mods == mac_combo || mods == pc_combo) && (ev.key_sym == 'r' || ev.key_sym == 'R');
 }
 
-void to_interface_input(const WindowEvent& src, interface::Input& dst) noexcept {
+void to_interface_input(WindowEvent& src, interface::Input& dst) {
     dst.kind = src.kind; dst.modifiers = src.modifiers; dst.key_code = src.key_code; dst.key_sym = src.key_sym;
     dst.repeated = src.repeated; dst.composing = src.composing;
-    if (src.text_len > 0) dst.text.assign(src.text, std::min<std::size_t>(src.text_len, kInputTextMaxBytes));
+    if (!src.paste_text.empty()) dst.text = std::move(src.paste_text);
+    else if (src.text_len > 0) dst.text.assign(src.text, std::min<std::size_t>(src.text_len, kInputTextMaxBytes));
     else dst.text.clear();
     dst.x = src.x; dst.y = src.y; dst.dx = src.dx; dst.dy = src.dy;
     dst.button = src.button; dst.scroll_phase = src.scroll_phase; dst.focused = src.focused;
@@ -112,12 +113,15 @@ void Presenter::close() {
     release_stream(rescue_stream_);
     if (host_) { host_->close(); host_.reset(); }
     open_ = false;
+    events_ = {};
+    ev_head_ = ev_tail_ = ev_count_ = 0;
     active_owner_ = presented_owner_ = pending_owner_ = pre_rescue_owner_ = 0;
     rescue_active_ = swap_pending_ = stretched_ = pending_layout_present_ = false;
 }
 
 BackendKind Presenter::backend() const noexcept { return host_ ? host_->kind() : BackendKind::headless; }
 bool Presenter::has_native_display() const noexcept { return host_ && host_->has_native_display(); }
+bool Presenter::native_close_requested() const noexcept { return host_ && host_->native_close_requested(); }
 
 PresenterSnapshot Presenter::snapshot() const noexcept {
     return {active_owner_, presented_owner_, pending_owner_, presented_frame_, presented_w_, presented_h_,
@@ -412,7 +416,8 @@ Status Presenter::tick_frame(interface::FrameTick& out_tick) {
     if (!pst.ok()) return pst;
     if (validate_geometry(pg).ok()) {
         const bool layout_changed = layout_geometry_changed(pg, geom_);
-        if (layout_changed || pg.focused != geom_.focused) {
+        const bool focus_changed = pg.focused != geom_.focused;
+        if (layout_changed || focus_changed) {
             geom_ = pg;
             if (layout_changed) {
                 pending_layout_present_ = true;
@@ -420,9 +425,17 @@ Status Presenter::tick_frame(interface::FrameTick& out_tick) {
                 rev.width_px = geom_.width_px; rev.height_px = geom_.height_px; rev.scale = geom_.scale; rev.focused = geom_.focused;
                 enqueue_event(rev);
             }
+            // Cocoa reports its key-window state in the geometry sampled by poll_events.
+            // Other backends can supply focus events directly through poll_events.
+            if (focus_changed && backend() == BackendKind::apple_cocoa) {
+                WindowEvent focus{};
+                focus.kind = interface::InputKind::focus;
+                focus.focused = geom_.focused;
+                enqueue_event(focus);
+            }
         }
     }
-    for (std::size_t i = 0; i < n_polled; ++i) enqueue_event(polled[i]);
+    for (std::size_t i = 0; i < n_polled; ++i) enqueue_event(std::move(polled[i]));
 
     if (rescue_active_) {
         if (rescue_stream_.has_ready_surface || rescue_stream_.presented_idx >= 0) {
@@ -457,9 +470,9 @@ Status Presenter::tick_frame(interface::FrameTick& out_tick) {
     return Status{};
 }
 
-void Presenter::enqueue_event(const WindowEvent& ev) noexcept {
+void Presenter::enqueue_event(WindowEvent ev) noexcept {
     if (ev_count_ == kInputQueueCapacity) { ev_head_ = (ev_head_ + 1) % kInputQueueCapacity; --ev_count_; }
-    events_[ev_tail_] = ev; ev_tail_ = (ev_tail_ + 1) % kInputQueueCapacity; ++ev_count_;
+    events_[ev_tail_] = std::move(ev); ev_tail_ = (ev_tail_ + 1) % kInputQueueCapacity; ++ev_count_;
 }
 
 Status Presenter::inject_event(const WindowEvent& ev) {
@@ -471,9 +484,11 @@ Status Presenter::inject_event(const WindowEvent& ev) {
 bool Presenter::pop_input(interface::Message& scratch_msg, OwnerId& out_target, bool& out_is_rescue_toggle) {
     out_target = kRescueOwner; out_is_rescue_toggle = false;
     while (ev_count_ > 0) {
-        const WindowEvent ev = events_[ev_head_];
+        WindowEvent ev = std::exchange(events_[ev_head_], WindowEvent{});
         ev_head_ = (ev_head_ + 1) % kInputQueueCapacity;
         --ev_count_;
+        // The rescue terminal has no bracketed-paste handling for clipboard text.
+        if (!ev.paste_text.empty() && (rescue_active_ || active_owner_ == kRescueOwner)) continue;
         if (is_platform_rescue_chord(ev, opts_.interface_rescue, opts_.intercept_platform_rescue)) {
             if (fault_leak_rescue_) {
                 rescue_leaked_ = true; scratch_msg.kind = interface::MessageKind::input;

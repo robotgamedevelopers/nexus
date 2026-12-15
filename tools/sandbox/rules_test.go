@@ -49,7 +49,7 @@ func TestRulesetGrants(t *testing.T) {
 
 	r, ok = find(rs, "/dev/shm")
 	require.True(t, ok)
-	assert.Equal(t, rs.fs&^fsReadDir, r.mask, "/dev/shm is writable by name")
+	assert.Equal(t, rs.fs&^(fsReadDir|fsExecute), r.mask, "/dev/shm is writable by name without execute")
 	assert.Zero(t, r.mask&fsReadDir, "and never listed, so another process's objects cannot be found")
 	assert.False(t, r.must, "but skipped if absent")
 }
@@ -98,9 +98,11 @@ func TestRulesetOutsideTheSpecIsNotGranted(t *testing.T) {
 
 func TestRulesetResolverDirectory(t *testing.T) {
 	t.Parallel()
-	r, ok := find(buildRuleset(testWall(), 6, "/mnt/wsl"), "/mnt/wsl")
+	r, ok := find(buildRuleset(testWall(), 6, "/mnt/wsl/resolv.conf"), "/mnt/wsl/resolv.conf")
 	require.True(t, ok)
-	assert.EqualValues(t, readMask, r.mask)
+	assert.EqualValues(t, fsReadFile, r.mask)
+	_, hasDir := find(buildRuleset(testWall(), 6, "/mnt/wsl/resolv.conf"), "/mnt/wsl")
+	assert.False(t, hasDir)
 }
 
 func TestRulesetByABI(t *testing.T) {
@@ -129,4 +131,79 @@ func TestRulesetNetAllowPorts(t *testing.T) {
 	w.netDeny, w.netPorts = true, []uint16{11434}
 	assert.Equal(t, []uint16{11434}, buildRuleset(w, 6, "").connectPorts)
 	assert.Empty(t, buildRuleset(w, 3, "").connectPorts)
+}
+
+// TestRulesetExec: under --exec only the named files carry execute; every directory grant is read or written without.
+func TestRulesetExec(t *testing.T) {
+	t.Parallel()
+	w := testWall()
+	w.execs = []string{"/opt/grok/grok", "/usr/lib/ld-linux.so.2"}
+	rs := buildRuleset(w, 6, "")
+	for _, p := range []string{"/usr", "/etc", "/r/one", "/w/job", "/dev/shm"} {
+		r, ok := find(rs, p)
+		require.True(t, ok, p)
+		assert.Zero(t, r.mask&fsExecute, "%s is not run from", p)
+	}
+	r, _ := find(rs, "/w/job")
+	assert.Equal(t, rs.fs&^fsExecute, r.mask, "a write keeps every other right")
+	for _, f := range w.execs {
+		r, ok := find(rs, f)
+		require.True(t, ok, f)
+		assert.EqualValues(t, fsExecute|fsReadFile, r.mask)
+		assert.True(t, r.must)
+	}
+	r, _ = find(buildRuleset(testWall(), 6, ""), "/usr")
+	assert.NotZero(t, r.mask&fsExecute, "without --exec the roots run as before")
+}
+
+// TestRulesetNetTCP: --net-tcp handles TCP bind and connect and grants its ports to connect; ephemeral grants a bind to
+// port 0 and a connect to the host's range.
+func TestRulesetNetTCP(t *testing.T) {
+	t.Parallel()
+	w := testWall()
+	w.netTCP = []uint16{443}
+	rs := buildRuleset(w, 6, "")
+	assert.EqualValues(t, netBindTCP|netConnectTCP, rs.net)
+	assert.Equal(t, []uint16{443}, rs.connectPorts)
+	assert.Empty(t, rs.bindPorts, "no TCP bind")
+	w.netEphemeral, w.ephemeralLow, w.ephemeralHigh = true, 40000, 40002
+	rs = buildRuleset(w, 6, "")
+	assert.Equal(t, []uint16{443, 40000, 40001, 40002}, rs.connectPorts)
+	assert.Equal(t, []uint16{0}, rs.bindPorts)
+	assert.Zero(t, buildRuleset(w, 3, "").net, "below abi 4 there is no net right; planLinux refuses")
+	_, bad := planLinux(w, linuxHost{landlock: true, abi: 6, seccomp: true})
+	assert.Equal(t, []string{"net_unenforceable"}, reasons(bad), "ephemeral with no range read is refused")
+	p, bad := planLinux(w, linuxHost{landlock: true, abi: 6, seccomp: true, ephemeralLow: 50000, ephemeralHigh: 50001})
+	require.Empty(t, bad)
+	assert.Equal(t, []uint16{443, 50000, 50001}, p.rs.connectPorts, "the host's range, not the wall's")
+	_, bad = planLinux(&wall{netTCP: []uint16{443}}, linuxHost{landlock: true, abi: 6, seccomp: true})
+	assert.Empty(t, bad)
+}
+
+// TestRulesetShmNoExecute: /dev/shm must never receive fsExecute (in addition to no fsReadDir).
+func TestRulesetShmNoExecute(t *testing.T) {
+	t.Parallel()
+	rs := buildRuleset(testWall(), 6, "")
+	r, ok := find(rs, "/dev/shm")
+	require.True(t, ok)
+	assert.Equal(t, rs.fs&^(fsReadDir|fsExecute), r.mask, "/dev/shm must be non-executable and non-listable")
+	assert.Zero(t, r.mask&fsExecute, "/dev/shm must not grant fsExecute")
+}
+
+// TestRulesetResolverFileNarrowedAndNetDeny: a resolved /etc/resolv.conf path (e.g. /run/resolv.conf)
+// must grant fsReadFile on the file alone (never readMask on /run), and be omitted under --net-deny.
+func TestRulesetResolverFileNarrowedAndNetDeny(t *testing.T) {
+	t.Parallel()
+	rs := buildRuleset(testWall(), 6, "/run/resolv.conf")
+	_, hasRun := find(rs, "/run")
+	assert.False(t, hasRun, "must never grant parent directory /run")
+	r, ok := find(rs, "/run/resolv.conf")
+	require.True(t, ok)
+	assert.EqualValues(t, fsReadFile, r.mask, "resolver config must be fsReadFile only")
+
+	w := testWall()
+	w.netDeny = true
+	rsDenied := buildRuleset(w, 6, "/run/resolv.conf")
+	_, ok = find(rsDenied, "/run/resolv.conf")
+	assert.False(t, ok, "resolver config must be omitted under --net-deny")
 }

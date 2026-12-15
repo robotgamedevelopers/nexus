@@ -1,0 +1,25 @@
+# v1 paste into an AI tab's prompt (PRs #1039, #1048). Tab-separated; fields use C escapes \n \r \t \\ ; <x*N> is N x's.
+# caret / want_caret: a byte offset into the draft, or "end". kind: quote | plain_link | as_typed | attachment.
+# id	paste_as_quote	paste_link_plain	draft_before	caret	pasted	want_draft	want_caret	kind	from
+P01	1	1		end	First paragraph of words.	> First paragraph of words.\n\n	end	quote	test_input.cpp pasteQuotesAsADoubleClickDoes (d3400ba81), typed ""
+P02	1	1	Earlier words.	end	First paragraph of words.	Earlier words.\n\n> First paragraph of words.\n\n	end	quote	test_input.cpp pasteQuotesAsADoubleClickDoes (d3400ba81), typed "Earlier words."
+P03	1	1		end	one\ntwo\n\nthree\n	> one\n> two\n>\n> three\n\n	end	quote	test_input.cpp pasteQuotesAsADoubleClickDoes (d3400ba81), every line quoted
+P04	1	1		end	> First paragraph of words.\n\n	> First paragraph of words.\n\n	end	as_typed	test_input.cpp pasteQuotesAsADoubleClickDoes (d3400ba81), a quote goes back as it was
+P05	0	1		end	First paragraph of words.	First paragraph of words.	end	as_typed	test_input.cpp pasteQuotesAsADoubleClickDoes (d3400ba81), paste_as_quote off
+P06	1	1	one two three	end	 small	one two three\n\n>  small\n\n	end	quote	test_input.cpp typingDuringALoadKeepsTheDraft (d3400ba81), leading space kept
+P07	1	1		end	<x*4106>		end	attachment	test_input.cpp pasteQuotesAsADoubleClickDoes (d3400ba81), past pastePreviewBytes 4096 (frame_host.h:289)
+P08	1	1	Look: 	end	https://example.com/a?b=1	Look: https://example.com/a?b=1	end	plain_link	test_input.cpp pasteQuotesAsADoubleClickDoes (280c38405), link alone
+P09	1	1	Look: 	end	https://example.com/a?b=1\n	Look: https://example.com/a?b=1	end	plain_link	test_input.cpp pasteQuotesAsADoubleClickDoes (280c38405), with its line end
+P10	1	1	Look: 	end	  http://example.com/x  \r\n	Look: http://example.com/x	end	plain_link	test_input.cpp pasteQuotesAsADoubleClickDoes (280c38405), whitespace around left out
+P11	1	1		end	see https://example.com/a	> see https://example.com/a\n\n	end	quote	test_input.cpp pasteQuotesAsADoubleClickDoes (280c38405), words beside the link
+P12	1	1		end	https://example.com/a\nhttps://example.com/b\n	> https://example.com/a\n> https://example.com/b\n\n	end	quote	test_input.cpp pasteQuotesAsADoubleClickDoes (280c38405), two links on two lines
+P13	1	0		end	https://example.com/a	> https://example.com/a\n\n	end	quote	test_input.cpp pasteQuotesAsADoubleClickDoes (280c38405), paste_link_plain off
+P14	1	1	Earlier words.\n	end	Next.	Earlier words.\n\n> Next.\n\n	end	quote	chat_selection.cpp quoteForPrompt:21 (01058c7a), text ending in one line feed takes one more
+P15	1	1	Earlier words.\n\n	end	Next.	Earlier words.\n\n> Next.\n\n	end	quote	chat_selection.cpp quoteForPrompt:21 (01058c7a), text ending in a blank line takes none
+P16	1	1	ab	1	Mid.	a\n\n> Mid.\n\nb	11	quote	view.cpp quoteIntoPrompt:10339 + pasteAsQuote (01058c7a), at the caret, the rest after it
+P17	1	1		end	a\r\nb\r\n	> a\n> b\n\n	end	quote	chat_selection.cpp quoteForPrompt:15-27 (01058c7a), CR LF lines
+P18	1	1		end	\n\nfoo	> foo\n\n	end	quote	chat_selection.cpp quoteForPrompt:18 (01058c7a), leading line feeds dropped
+P19	1	1		end	\n> already	\n> already	end	as_typed	view.cpp pasteAsQuote:10384 (01058c7a), first line past line feeds starts with >
+P20	1	1		end	   	   	end	as_typed	view.cpp pasteAsQuote:10384 (01058c7a), blank: quoteForPrompt empty
+P21	1	1		end	ftp://example.com/x	> ftp://example.com/x\n\n	end	quote	chat_markdown.cpp chatLinks:294-299 (01058c7a), not an http(s)/www link
+P22	1	1	Look: 	end	www.example.com	Look: www.example.com	end	plain_link	chat_markdown.cpp chatLinks:295 (01058c7a), a www autolink is a link

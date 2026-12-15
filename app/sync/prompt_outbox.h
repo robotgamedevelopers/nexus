@@ -1,0 +1,236 @@
+// Engine Layer A10: Crash-Safe Window Prompt Outbox & Replicated Session Status (L3a).
+// Bridges WindowSync::send_command("session.submit_prompt") -> ServerSync atomic tx ->
+// durable outbox (Queued -> Dispatching -> erased) -> post-commit DriverSessionManager::submit_prompt,
+// and replicates terminal failure / uncertain-dispatch status in kKindSessionStatus ("session_status")
+// while keeping kKindSessionTranscript ("session_transcript") 100% v1-reader compatible.
+#pragma once
+
+#include "sync.h"
+#include "session_cursor.h"
+
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace nexus::app::sync {
+
+// Forward declaration for the include order `session_cursor.h -> sync.h -> prompt_outbox.h`,
+// where `session_cursor.h` has not yet reached `struct SyncedTranscriptEntry` when `sync.h`
+// pulls in `prompt_outbox.h`. `SessionProjectionInput::transcript_entries` relies on C++17
+// incomplete-type support in `std::vector` until `session_cursor.h` finishes defining it.
+struct SyncedTranscriptEntry;
+
+inline constexpr const char* kKindPromptOutbox = "__sync_prompt_outbox";
+inline constexpr const char* kKindSessionPromptQueue = "session_prompt_queue";
+inline constexpr const char* kKindSessionName = "session_name";
+inline constexpr const char* kKindSessionStatus = "session_status";
+inline constexpr const char* kCmdSessionSubmitPrompt = "session.submit_prompt";
+
+inline constexpr std::uint16_t kSubmitPromptFormatVersion = 1u;
+inline constexpr std::uint8_t kSessionStatusFormatVersion = 1u;
+inline constexpr std::uint8_t kPromptOutboxFormatVersion = 1u;
+
+inline constexpr std::size_t kMaxPromptSessionIdBytes = 128u;
+inline constexpr std::size_t kMaxPromptBytes = 256u * 1024u;
+inline constexpr std::size_t kMaxStatusCodeBytes = 64u;
+inline constexpr std::size_t kMaxStatusMessageBytes = 4096u;
+
+// Collision-free request_id derived from ServerSync's actual dedup identity
+// (client_id, client_epoch, cmd_seq): "<len(client_id)>:<client_id>:<16-hex epoch>:<16-hex seq>".
+// Returns true iff `sid` is a canonical positive decimal uint64 string ("1", "42", ...; no leading '0', sign, or whitespace).
+[[nodiscard]] bool parse_canonical_session_id(std::string_view sid, std::uint64_t& out_sid) noexcept;
+
+[[nodiscard]] std::string make_prompt_request_id(std::string_view client_id,
+                                                 std::uint64_t client_epoch,
+                                                 std::uint64_t cmd_seq);
+
+struct SubmitPromptRequest {
+    std::string session_id;
+    std::string prompt;
+};
+
+struct SubmitPromptAck {
+    std::string request_id;
+};
+
+struct PromptValidationLimits {
+    std::size_t max_session_id_bytes = kMaxPromptSessionIdBytes;
+    std::size_t max_prompt_bytes = kMaxPromptBytes;
+};
+
+[[nodiscard]] store::Bytes encode_submit_prompt_payload(const SubmitPromptRequest& req);
+[[nodiscard]] bool decode_submit_prompt_payload(store::ByteSpan data,
+                                                SubmitPromptRequest& out,
+                                                const PromptValidationLimits& limits = {});
+
+[[nodiscard]] store::Bytes encode_submit_prompt_ack(const SubmitPromptAck& ack);
+[[nodiscard]] bool decode_submit_prompt_ack(store::ByteSpan data, SubmitPromptAck& out);
+
+// A bare /name returns a distinct acknowledgement. An empty name selects the
+// same configured unnamed label as the session menu. Set and clear are silent.
+[[nodiscard]] std::optional<std::string> decode_session_name_answer(store::ByteSpan data);
+[[nodiscard]] std::string read_replicated_session_name(const WindowSync& win, std::uint64_t session_id);
+
+// Replicated per-session live/error status (separate kind "session_status" so v1 readers of
+// "session_transcript" remain 100% compatible). Key in A2 Store: session_id string (e.g. "1").
+struct SessionStatusRecord {
+    std::string session_id;
+    std::uint64_t open_turn_id = 0;
+    bool driver_alive = false;
+    bool driver_down = false;
+    bool sign_in_held = false;
+    bool credits_out = false;
+    bool has_terminal_error = false;
+    bool uncertain_dispatch = false;
+    std::optional<std::int32_t> last_exit_status;
+    std::string error_code;
+    std::string error_message;
+    std::string uncertain_request_id;
+
+    bool operator==(const SessionStatusRecord& o) const noexcept {
+        return session_id == o.session_id &&
+               open_turn_id == o.open_turn_id &&
+               driver_alive == o.driver_alive &&
+               driver_down == o.driver_down &&
+               sign_in_held == o.sign_in_held &&
+               credits_out == o.credits_out &&
+               has_terminal_error == o.has_terminal_error &&
+               uncertain_dispatch == o.uncertain_dispatch &&
+               last_exit_status == o.last_exit_status &&
+               error_code == o.error_code &&
+               error_message == o.error_message &&
+               uncertain_request_id == o.uncertain_request_id;
+    }
+    bool operator!=(const SessionStatusRecord& o) const noexcept { return !(*this == o); }
+};
+
+[[nodiscard]] store::Bytes encode_session_status_record(const SessionStatusRecord& rec);
+[[nodiscard]] bool decode_session_status_record(store::ByteSpan data, SessionStatusRecord& out);
+
+[[nodiscard]] std::optional<SessionStatusRecord> read_replicated_session_status(
+    const WindowSync& win, std::string_view session_id);
+[[nodiscard]] std::optional<SessionStatusRecord> read_replicated_session_status(
+    const WindowSync& win, std::uint64_t session_id);
+
+[[nodiscard]] store::Status write_session_status_record(store::Store& store,
+                                                        const SessionStatusRecord& rec);
+
+// Window-side helper to decode replicated kKindSessionTranscript ("session_transcript") verbatim.
+[[nodiscard]] bool read_replicated_session_transcript(const WindowSync& win,
+                                                      std::uint64_t session_id,
+                                                      std::uint64_t& out_open_turn_id,
+                                                      std::vector<SyncedTranscriptEntry>& out_entries);
+
+// Crash-safe prompt outbox state machine:
+//   1. CommandHandler (inside ServerSync's atomic A2 tx): writes state = Queued.
+//   2. Drain step A (A2 tx BEFORE external submit_prompt): transitions Queued -> Dispatching.
+//   3. External call (NO store tx held): DriverSessionManager::submit_prompt(...).
+//   4. Drain step B (A2 tx AFTER external call): erases Dispatching row & publishes outcome.
+//   5. Startup recovery (Engine::open() BEFORE drain): any Dispatching row is NEVER auto-replayed;
+//      it is erased and surfaced as visibly uncertain (uncertain_dispatch = true).
+enum class PromptOutboxState : std::uint8_t {
+    Queued = 0,
+    Dispatching = 1,
+};
+
+struct PromptOutboxRecord {
+    std::string store_key;  // A2 Store key in kKindPromptOutbox (not serialized inside value)
+    std::uint64_t enqueue_seq = 0;
+    PromptOutboxState state = PromptOutboxState::Queued;
+    std::string request_id;
+    std::string client_id;
+    std::uint64_t client_epoch = 0;
+    std::uint64_t cmd_seq = 0;
+    std::string session_id;
+    std::string prompt;
+};
+
+[[nodiscard]] store::Bytes encode_prompt_outbox_record(const PromptOutboxRecord& rec);
+[[nodiscard]] bool decode_prompt_outbox_record(store::ByteSpan data, PromptOutboxRecord& out);
+
+// Validates session existence + ownership/authorization inside the ServerSync command transaction.
+// Must return Status::ok() to allow enqueue; non-ok sets CommandResult{accepted=false, code=st.code, payload=st.message}.
+using PromptSessionValidator = std::function<Status(const SyncCommand&, const SubmitPromptRequest&, store::Transaction&)>;
+
+struct PromptDispatchOutcome {
+    bool ok = false;
+    std::uint64_t turn_id = 0;
+    std::string error_code;
+    std::string error_message;
+};
+
+using PromptDispatchFn = std::function<PromptDispatchOutcome(const PromptOutboxRecord&)>;
+using PromptOutcomeFn = std::function<store::Status(const PromptOutboxRecord&, const PromptDispatchOutcome&)>;
+using PromptUncertainFn = std::function<store::Status(const PromptOutboxRecord&)>;
+
+// Enqueues a validated SubmitPromptRequest as Queued inside `tx` (same tx as ServerSync dedup).
+[[nodiscard]] store::Status enqueue_prompt_in_tx(store::Transaction& tx,
+                                                 const SyncCommand& cmd,
+                                                 const SubmitPromptRequest& req,
+                                                 std::string& out_request_id);
+
+// Builds a ServerSync::CommandHandler for kCmdSessionSubmitPrompt.
+// Fails closed (Code::Refused) if `validator` is empty.
+// If `fallback` is provided, non-prompt commands are forwarded to it; otherwise refused.
+[[nodiscard]] ServerSync::CommandHandler make_submit_prompt_command_handler(
+    PromptSessionValidator validator,
+    PromptValidationLimits limits = {},
+    ServerSync::CommandHandler fallback = {});
+
+// Startup recovery: scans kKindPromptOutbox. Any row in Dispatching state is erased and reported
+// as visibly uncertain (never auto-replayed); Queued rows are left for drain_prompt_outbox().
+// Returns count of recovered uncertain rows.
+[[nodiscard]] store::Status recover_prompt_outbox(store::Store& store,
+                                                  const PromptUncertainFn& on_uncertain,
+                                                  std::size_t* out_uncertain_count = nullptr);
+
+// Low-level atomic two-phase steps (also useful for deterministic crash-injection tests):
+//   claim_next_queued_prompt: finds oldest Queued row and commits Queued -> Dispatching.
+//   complete_dispatching_prompt: erases a Dispatching row after the external call returns.
+[[nodiscard]] store::Status claim_next_queued_prompt(store::Store& store,
+                                                     std::optional<PromptOutboxRecord>& out_claimed);
+[[nodiscard]] store::Status complete_dispatching_prompt(store::Store& store,
+                                                        const std::string& store_key);
+
+// Post-commit drain: loops claim_next_queued_prompt -> dispatch_fn -> complete_dispatching_prompt -> on_outcome.
+// Returns count of drained rows in out_dispatched (if non-null).
+[[nodiscard]] store::Status drain_prompt_outbox(store::Store& store,
+                                                const PromptDispatchFn& dispatch_fn,
+                                                const PromptOutcomeFn& on_outcome = {},
+                                                std::size_t* out_dispatched = nullptr);
+
+// Standalone value input for projecting a driver session into kKindSessionTranscript (v1-compatible)
+// and kKindSessionStatus (terminal failure + uncertain dispatch), with zero dependency on app/drivers.
+// The engine supplies the driver snapshot and any pending prompt delivery error.
+struct SessionProjectionInput {
+    std::uint64_t session_id = 0;
+    std::string session_id_str;  // if empty, std::to_string(session_id) is used
+    std::uint64_t open_turn_id = 0;
+    std::vector<SyncedTranscriptEntry> transcript_entries;
+    std::vector<std::string> queued_person_prompts;
+    std::string growing_text;
+    bool growing_continuing = false;
+    bool driver_alive = false;
+    bool driver_down = false;
+    bool sign_in_held = false;
+    bool credits_out = false;
+    bool last_turn_errored = false;
+    std::string last_error_code;
+    std::string last_error_message;
+    std::optional<std::int32_t> last_exit_status;
+    bool uncertain_dispatch = false;
+    std::string uncertain_request_id;
+};
+
+[[nodiscard]] bool decode_session_prompt_queue(store::ByteSpan bytes, std::vector<std::string>& out);
+
+// Publish transcript, person prompt queue, and live status together. An unchanged projection is a no-op.
+[[nodiscard]] store::Status publish_session_projection(store::Store& store,
+                                                       const SessionProjectionInput& input,
+                                                       bool* out_changed = nullptr);
+
+}  // namespace nexus::app::sync

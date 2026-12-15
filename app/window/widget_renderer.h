@@ -7,10 +7,13 @@
 #include "client_lock.h"
 #include "status.h"
 #include "transcript.h"
+#include "transcript_search.h"
 
 #include <cstddef>
+#include <optional>
 #include <cstdint>
 #include <limits>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <type_traits>
@@ -101,6 +104,15 @@ struct WidgetStyle {
     std::uint32_t accent_rgba = 0x5CB4EFFF;
 };
 
+struct TranscriptFindBar {
+    ::nexus::window::TranscriptSearch search;
+    std::size_t selection_anchor = 0;
+    std::size_t caret = 0;
+    std::optional<::nexus::window::TranscriptSearchHit> revealed;
+    std::string count_text;
+    bool focused = true;
+};
+
 struct WidgetNode {
     std::uint32_t id = 0;
     std::uint32_t parent = kInvalidNode;
@@ -130,6 +142,10 @@ struct WidgetNode {
     float scroll_y = 0.0f;
     float row_height = 24.0f;
     std::uint32_t total_rows = 0;
+    bool session_transcript = false;
+    SessionTranscript* transcript = nullptr;
+    TranscriptFindBar* transcript_find = nullptr;
+    const HideModeConfig* transcript_hide_mode = nullptr;
     float meter_value = 0.0f;       // [0..1]
     std::uint32_t active_index = 0; // Tabs / Segmented / Select
     std::vector<float> series;      // Sparkline normalized [0..1] samples
@@ -229,6 +245,8 @@ enum class DrawCmdKind : std::uint8_t {
     PromptSelection,
     ClipPush,
     ClipPop,
+    PromptText, // One visual row. aux_f32 stores the bitmap cell advance.
+    TranscriptLine,
 };
 
 struct DrawCmd {
@@ -245,12 +263,14 @@ struct DrawCmd {
     float y2 = 0.0f;
     std::string_view text;
     TextAlign text_align = TextAlign::Start;
+    bool clip_text_to_rect = false;
 };
 
 enum class HitRole : std::uint8_t {
     Widget,
     DiagnosticSendToAi,
     LockUnlockPrompt,
+    TranscriptLatest,
 };
 
 struct HitEntry {
@@ -260,6 +280,7 @@ struct HitEntry {
     HitRole role = HitRole::Widget;
     std::uint32_t diag_index = 0;
     std::string_view action_id;
+    std::uint64_t session_id = 0;
 };
 
 struct LayoutBox {
@@ -296,11 +317,17 @@ enum class KeyCode : std::uint16_t {
     Right,
     Up,
     Down,
+    CharN,
     CharK,
     CharT,
     CharW,
     CharF,
+    CharG,
     CharH,
+    CharA,
+    ForwardDelete,
+    Home,
+    End,
 };
 
 struct KeyEvent {
@@ -310,6 +337,7 @@ struct KeyEvent {
     bool ctrl = false;
     bool alt = false;
     bool mac_mode = true;
+    bool repeated = false;
 };
 
 enum class UiActionKind : std::uint8_t {
@@ -326,6 +354,33 @@ enum class UiActionKind : std::uint8_t {
     ShortcutToggleHideMode,
     PromptUnlock,
     BlockedWhileLocked,
+    JumpToTranscriptLatest,
+    ShortcutNewSession,
+};
+
+struct QuestionOverlay {
+    std::string_view title;
+    Rect card;
+};
+
+struct NativeTabStrip {
+    const StripLayout& layout;
+    const TabStrip& tabs;
+    const TabStyleConfig& style;
+};
+
+struct SessionMenuRow {
+    std::uint64_t session_id = 0;
+    Rect rect;
+    std::string label;
+    sync::CursorLook cursor = sync::CursorLook::Grey;
+    bool selected = false;
+    bool highlighted = false;
+};
+
+struct SessionMenuOverlay {
+    Rect bounds;
+    std::vector<SessionMenuRow> rows;
 };
 
 struct UiAction {
@@ -333,6 +388,7 @@ struct UiAction {
     std::uint32_t widget_id = kInvalidNode;
     std::string_view action_id;
     std::uint32_t diag_index = 0;
+    std::uint64_t session_id = 0;
 };
 
 class WidgetRenderer {
@@ -350,10 +406,19 @@ public:
                                std::size_t diagnostic_count,
                                const ClientLock& lock,
                                const ResponsiveMetrics& metrics,
-                               std::uint64_t anim_step = 0);
+                               std::uint64_t anim_step = 0,
+                               const QuestionOverlay* question = nullptr,
+                               const SessionMenuOverlay* session_menu = nullptr,
+                               const NativeTabStrip* tab_strip = nullptr,
+                               std::string_view session_status = {},
+                               bool session_status_error = false);
 
     // O(1) spatial grid hit test over last rendered frame.
     const HitEntry* hit_test(float px, float py) const noexcept;
+    std::optional<std::size_t> composer_offset_at(const WidgetNode& node, float px, float py) const noexcept;
+    // Returns the painted transcript's interior in logical points.
+    std::optional<Rect> transcript_viewport_at(const WidgetTree& tree, float x, float y,
+                                              std::uint32_t* widget = nullptr) const noexcept;
     UiAction handle_pointer_click(float px, float py, const ClientLock& lock);
     UiAction route_key(const KeyEvent& ev,
                        const WidgetTree& tree,
@@ -380,11 +445,13 @@ private:
                     std::size_t diagnostic_count,
                     const ResponsiveMetrics& metrics,
                     std::uint64_t anim_step);
+    void paint_transcript(const WidgetNode& node, std::uint32_t idx, Rect bounds);
     void push_cmd(const DrawCmd& cmd) noexcept;
     void push_hit(const HitEntry& hit) noexcept;
     void push_focus(std::uint32_t wid) noexcept;
 
     FrameArena arena_;
+    float composer_zoom_ = 1.0f;
     float last_vp_w_ = 1000.0f;
     float last_vp_h_ = 780.0f;
 

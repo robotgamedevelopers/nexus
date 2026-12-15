@@ -34,6 +34,10 @@ class ProcessHandle {
 public:
     virtual ~ProcessHandle() = default;
 
+    // A zero-timeout read yields between slices when a driver keeps producing output.
+    static constexpr unsigned kReadChunksPerTick = 4;
+    virtual bool read_slice_full() const { return false; }
+
     virtual Status write_line(std::string_view line) = 0;
     virtual Status close_stdin() = 0;
     virtual Status read_lines(int timeout_ms, std::vector<std::string>& lines_out, bool& eof_out) = 0;

@@ -1,0 +1,124 @@
+#include "chrome.h"
+
+#include <cstdlib>
+#include <iostream>
+#include <utility>
+
+using namespace nexus::app::window;
+
+namespace {
+
+#define CHECK(condition)                                                    \
+    do {                                                                    \
+        if (!(condition)) {                                                 \
+            std::cerr << __LINE__ << ": " #condition "\n";                   \
+            std::abort();                                                   \
+        }                                                                   \
+    } while (false)
+
+TabState tab(std::uint64_t id, std::string title, TabGroup group = TabGroup::Ai) {
+    TabState result;
+    result.tab_id = id;
+    result.session_id = id + 100;
+    result.title = std::move(title);
+    result.group = group;
+    return result;
+}
+
+void reconcile_visible_tabs() {
+    TabStrip strip;
+    const auto alpha = tab(2, "Alpha");
+    auto beta = tab(3, "Beta");
+    CHECK(strip.reconcile_roster_tabs({alpha, beta}).is_ok());
+    CHECK(strip.active_tab_id() == 2);
+    CHECK(strip.add_tab(tab(1, "Dashboard", TabGroup::Dashboard)).is_ok());
+    CHECK(strip.add_tab(tab(9, "Terminal", TabGroup::Terminal)).is_ok());
+    CHECK(strip.open_ai_named_session(8, 108, "child", "").is_ok());
+    CHECK(strip.move_tab(3, 1).is_ok());
+    CHECK(strip.select_tab(3).is_ok());
+    strip.find_tab_mut(3)->session_id = 105;
+    CHECK(strip.set_tab_draft(3, "draft", 22, 1, 3).is_ok());
+    CHECK(strip.set_tab_activity(3, 2, 5).is_ok());
+    beta.title = "Beta Display";
+    CHECK(strip.reconcile_roster_tabs({alpha, beta, tab(4, "Gamma")}).is_ok());
+    const auto& tabs = strip.tabs();
+    CHECK(tabs.size() == 6);
+    CHECK(tabs[0].tab_id == 1 && tabs[1].tab_id == 3 && tabs[2].tab_id == 2);
+    CHECK(tabs[3].tab_id == 8 && tabs[4].tab_id == 4 && tabs[5].tab_id == 9);
+    CHECK(strip.active_tab_id() == 3 && tabs[1].title == "Beta Display");
+    CHECK(tabs[1].session_id == 105);
+    CHECK(tabs[1].draft_text == "draft" && tabs[1].scroll_y == 22);
+    CHECK(tabs[1].selection_start == 1 && tabs[1].selection_end == 3);
+    CHECK(tabs[1].working_agents == 2 && tabs[1].unread_count == 5);
+
+    ChromeConfig chrome;
+    strip.begin_drag(3, 180, chrome, 960, {});
+    CHECK(strip.drag_state().tab_id == 3);
+    CHECK(strip.reconcile_roster_tabs({beta, alpha, tab(4, "Gamma")}).is_ok());
+    CHECK(strip.drag_state().tab_id == 3);
+    CHECK(strip.reconcile_roster_tabs({alpha, tab(4, "Gamma")}).is_ok());
+    CHECK(strip.find_tab(3) == nullptr && strip.active_tab_id() == 2);
+    CHECK(strip.drag_state().tab_id == 0);
+}
+
+void reconcile_restored_tabs() {
+    TabStrip strip;
+    auto alpha = tab(2, "Alpha");
+    auto beta = tab(3, "Beta");
+    beta.draft_text = "survives restore";
+    strip.replace_all({alpha}, 2, {beta});
+    CHECK(strip.reconcile_roster_tabs({alpha, beta}).is_ok());
+    CHECK(strip.tabs().size() == 1 && strip.active_tab_id() == 2);
+    CHECK(strip.undo_close_tab().is_ok());
+    CHECK(strip.active_tab()->draft_text == "survives restore");
+    CHECK(strip.reconcile_roster_tabs({}).is_ok());
+    CHECK(strip.tabs().empty() && strip.active_tab_id() == 0);
+
+    strip.replace_all({}, 9, {});
+    CHECK(strip.reconcile_roster_tabs({alpha}).is_ok());
+    CHECK(strip.active_tab_id() == 2);
+}
+
+void reconcile_undo_and_invalid_updates() {
+    TabStrip strip;
+    const auto alpha = tab(2, "Alpha");
+    auto beta = tab(3, "Beta");
+    CHECK(strip.reconcile_roster_tabs({alpha, beta}).is_ok());
+    CHECK(strip.add_tab(tab(9, "Terminal", TabGroup::Terminal)).is_ok());
+    CHECK(strip.close_tab(9).is_ok());
+    CHECK(strip.close_tab(2).is_ok());
+    CHECK(strip.close_tab(3).is_ok());
+    beta.title = "Beta Display";
+    CHECK(strip.reconcile_roster_tabs({beta}).is_ok());
+    CHECK(strip.tabs().empty() && strip.active_tab_id() == 0);
+    CHECK(strip.undo_tabs().size() == 2 && strip.undo_tabs().back().title == "Beta Display");
+
+    CHECK(!strip.reconcile_roster_tabs({beta, beta}).is_ok());
+    CHECK(!strip.reconcile_roster_tabs({beta, tab(9, "Collision")}).is_ok());
+    auto duplicate_session = alpha;
+    duplicate_session.session_id = beta.session_id;
+    CHECK(!strip.reconcile_roster_tabs({beta, duplicate_session}).is_ok());
+    CHECK(!strip.reconcile_roster_tabs({alpha, tab(4, "")}).is_ok());
+    CHECK(strip.undo_tabs().size() == 2 && strip.tabs().empty());
+
+    CHECK(strip.undo_close_tab().is_ok());
+    CHECK(strip.active_tab_id() == 3 && strip.active_tab()->title == "Beta Display");
+    CHECK(strip.undo_close_tab().is_ok());
+    CHECK(strip.active_tab_id() == 9);
+    CHECK(!strip.undo_close_tab().is_ok());
+
+    CHECK(strip.reconcile_roster_tabs({}).is_ok());
+    CHECK(strip.tabs().size() == 1 && strip.active_tab_id() == 9);
+    CHECK(strip.find_tab(3) == nullptr);
+    CHECK(strip.reconcile_roster_tabs({alpha}).is_ok());
+    CHECK(strip.find_tab(2) != nullptr && strip.active_tab_id() == 9);
+}
+
+}  // namespace
+
+int main() {
+    reconcile_visible_tabs();
+    reconcile_restored_tabs();
+    reconcile_undo_and_invalid_updates();
+    std::cout << "PASS roster reconciliation\n";
+}

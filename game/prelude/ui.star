@@ -263,6 +263,9 @@ def scroll(children = [], row_height = 28.0, virtualized = True, key = None, ton
         children = children,
     )
 
+def transcript_slot(key = None, tone = "default"):
+    return scroll(key = key, tone = tone, props = {"session_transcript": True})
+
 def card(title = None, children = [], key = None, tone = "default", action = None, props = {}):
     return _node(
         "card",
@@ -597,6 +600,7 @@ ui = struct(
     split = split,
     grid = grid,
     scroll = scroll,
+    transcript_slot = transcript_slot,
     card = card,
     section = section,
     collapsible = collapsible,

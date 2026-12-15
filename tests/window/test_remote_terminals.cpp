@@ -196,6 +196,33 @@ void olderServerOffersNone() {
     CHECK(!t.available());
 }
 
+// Undo close is the desktop's only (terminal_undo.h): a terminal on the server is never kept for Command-Shift-T, so
+// the view's Command-W sends TerminalClose at once, and the slot it held (the server runs at most kMaxTerminals) is
+// free again once the state drops it. A kept one held the slot for terminal_undo_close_seconds, outlived the app, and
+// stayed in other windows.
+void aClosedTerminalEndsAtOnceAndFreesItsSlot() {
+    FakePort port;
+    Model model({});
+    RemoteTerminals t(nullptr, nullptr, "tok");
+    t.setLink(&port);
+    t.received(state({}, 1), true, model);
+    const std::size_t tab = model.add_terminal();
+    CHECK(t.open(tab));
+    const sync::TerminalId mine = idOf(kEpoch, 1);
+    std::vector<sync::TerminalRef> full{term(mine, "tok/" + std::to_string(tab), "vim")};
+    for (std::uint32_t i = 2; i <= sync::kMaxTerminals; ++i) full.push_back(term(idOf(kEpoch, i), "x/" + std::to_string(i)));
+    t.received(state(full, 2), true, model);
+    CHECK(!t.available() && !t.ended(tab) && t.problem(tab).empty());
+    CHECK(!t.reopenable(tab));          // so Command-W closes it now (view.cpp close_tab)
+    const std::size_t before = port.sent.size();
+    t.close(tab);
+    CHECK(port.sent.size() == before + 1 && port.sent.back().kind == sync::ActionKind::TerminalClose);
+    CHECK(port.sent.back().terminal == mine);
+    full.erase(full.begin());
+    t.received(state(full, 3), true, model);
+    CHECK(t.available());
+}
+
 // A key typed at time t, as the iOS hardware keyboard reports it: KeyDown with the key's text.
 PrAppEvent keyDown(PrAppKey key, const char* text, double t, PrAppModifierFlags modifiers = 0) {
     PrAppEvent e{};
@@ -281,6 +308,7 @@ int main() {
     endedStaysAndRestartSays();
     refusedAndOrphaned();
     olderServerOffersNone();
+    aClosedTerminalEndsAtOnceAndFreesItsSlot();
     keysKeepTheirOrder();
     controlSendsItsCharacter();
     if (failures != 0) {

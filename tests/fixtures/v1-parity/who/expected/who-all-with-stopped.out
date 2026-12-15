@@ -1,0 +1,13 @@
+As of 2026-11-30T00:54:32Z
+ada	working	pips 3	for 72s
+ada	child	Review the parser fix	in nexus-ada-1
+ada	child	Run the tests (2 running)	in nexus-ada-1
+ada	child	3 unlabelled: background programs, or sub-agents their harness gave no label	in nexus-ada-1
+ada	child	Draft the docs	in nexus-ada-5
+ada	child	unlabelled	in nexus-ada-5
+bo	idle	pips 0	for 72s
+dee	stopped	pips 0	for 7s	off duty until 2026-11-30T06:00:00Z ("at the dentist")
+cy	offline	never started	not online since this server started 2026-11-30T00:53:20Z
+eli	offline	driver down since 2026-11-30T00:53:20Z: its account acct-eli needs a sign-in, which only the person can give	last online 2026-11-30T00:53:20Z
+bo-code	outside nexus	bo's own session outside nexus
+ember	outside nexus

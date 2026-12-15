@@ -59,6 +59,8 @@ set(bridge_sources
     surface_bridge.h
     frame_rasterizer.h
     frame_rasterizer.cpp
+    kept_drafts.h
+    kept_drafts.cpp
     application_module.h
     application_module.cpp
 )
@@ -80,7 +82,8 @@ target_link_libraries(nexus_app_bridge PUBLIC
     nexus_ui_kit
     nexus_core_window
     nexus_core_interface
-    nexus_core_platform)
+    nexus_core_platform
+    PRIVATE nexus_core_rescue_font)
 if(APPLE)
     target_link_libraries(nexus_app_bridge PUBLIC
         "-framework IOSurface"
@@ -124,6 +127,12 @@ endif()
 
 if(APP_BRIDGE_TESTS)
     enable_testing()
+    add_executable(kept_drafts_test tests/kept_drafts_test.cpp)
+    target_link_libraries(kept_drafts_test PRIVATE nexus_app_bridge)
+    target_compile_options(kept_drafts_test PRIVATE ${bridge_warnings})
+    add_test(NAME kept_drafts_test COMMAND kept_drafts_test "${CMAKE_CURRENT_BINARY_DIR}")
+
+
     add_executable(application_bridge_test tests/application_bridge_test.cpp)
     add_dependencies(application_bridge_test nexus_application_bridge)
     target_include_directories(application_bridge_test PRIVATE

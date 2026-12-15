@@ -7,6 +7,7 @@
 
 #pragma once
 
+#include <string>
 #include <string_view>
 
 namespace nexus {
@@ -14,10 +15,6 @@ namespace nexus {
 // The word that puts the program in server mode: `nexus server serve --dir DIR`. The window takes no positional
 // argument (its options all start with `-`), so the word cannot be taken for one of them.
 inline constexpr std::string_view kServerModeWord = "server";
-// The word for the window's customization layer: `nexus ui show`, `nexus ui set <key> <value> ...` (src/ui_tool.cpp).
-// A verb of the one program, never a program of its own (Glenn, 2026-11-30: "The whole point is Nexus is single
-// executable").
-inline constexpr std::string_view kUiModeWord = "ui";
 // The compatibility name: a link of this name to the program runs it in server mode, so the launch agents, unit files,
 // ~/.local/bin/nexus-server and the scripts that call nexus-server keep working.
 inline constexpr std::string_view kServerName = "nexus-server";
@@ -28,11 +25,11 @@ inline constexpr std::string_view kLinkRelayName = "nexus-link-relay";
 inline constexpr const char* kBrowserNames[] = {"open", "xdg-open", "wslview", "sensible-browser", "www-browser",
                                                 "x-www-browser"};
 
-enum class LaunchMode { Client, Server, SigninOpen, LinkRelay, Ui };
+enum class LaunchMode { Client, Server, SigninOpen, LinkRelay };
 
 struct Launch {
     LaunchMode mode = LaunchMode::Client;
-    // How many arguments after argv[0] the mode does not see: 1 for the server or ui word, else 0.
+    // How many arguments after argv[0] the mode does not see: 1 for the server word, else 0.
     int skip = 0;
 };
 
@@ -41,13 +38,22 @@ struct Launch {
 bool programHasWindow();
 void setProgramHasWindow(bool has);
 
+// The window's customization layer (ui_layer.h uiLayerCall), which the server answers nexus_ui with
+// (server/ui_call.h): a program with the window gives it in main() (src/nexus_main.cpp); null in one without, whose
+// server then refuses nexus_ui saying there is no window here. There is no command for the layer: configuration is by
+// talking with your AI (Glenn, 2026-12-05: "Configuration is not done by UI, or by slash commands, but by talking with
+// your AI.").
+using UiLayerCall = std::string (*)(const std::string& dir, const std::string& request);
+UiLayerCall programUiLayer();
+void setProgramUiLayer(UiLayerCall call);
+
 // The last part of a path (after the last `/`, and `\` on Windows).
 std::string_view programName(std::string_view argv0);
 
 // The mode from argv[0] and argv[1] (empty when there is none). By name first: nexus-server is the server, whatever
 // follows; nexus-signin-open, or a browser's name (`open`, `xdg-open`, ...: the names in-app sign-in puts it on a PATH
 // under), is the sign-in helper; nexus-link-relay is the relay. Otherwise the server word as the first argument is the
-// server, the ui word the customization layer's verbs, and anything else (no argument, or the window's options, or what Finder adds) is the window.
+// server, and anything else (no argument, or the window's options, or what Finder adds) is the window.
 Launch launchModeOf(std::string_view argv0, std::string_view argv1);
 
 // argv as the mode takes it: without the `launch.skip` arguments after argv[0] (the server word), argv[0] first.

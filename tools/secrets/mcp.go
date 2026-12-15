@@ -17,6 +17,9 @@ import (
 	"nexus.local/capabilities"
 )
 
+// timeoutWords answers a timeoutSeconds that is no whole number of seconds from 1 up.
+const timeoutWords = "timeoutSeconds is a whole number of seconds, 1 or more (any length you want; there is no upper limit)"
+
 type vaultRequest struct {
 	Action    string
 	Name      string
@@ -27,7 +30,7 @@ type vaultRequest struct {
 	Only           []string
 	Command        []string
 	Cwd            string
-	TimeoutSeconds int
+	TimeoutSeconds *int // nil: the default; any whole number of seconds from 1 up, no ceiling
 	// registry: nova-config's arguments (registry.go)
 	Args []string
 }
@@ -35,44 +38,56 @@ type vaultRequest struct {
 // A model chooses an operator-installed job by name. Only the owner chooses its
 // binary, arguments and environment keys. The child inherits no provider login.
 type vaultJob struct {
-	Argv []string
-	Keys []string
+	Fleet bool // runs on the fleet member named by the caller
+	Argv  []string
+	Keys  []string
 }
 
-func runJob(t tool, root, ai, account, name string) error {
+func readJob(root, ai, account, name string) (vaultJob, error) {
+	var job vaultJob
 	if !slotName.MatchString(name) {
-		return errors.New("invalid job name")
+		return vaultJob{}, errors.New("invalid job name")
 	}
 	if !capabilities.Granted(root, ai, "secrets.exec."+name) {
-		return capabilities.Refusal(root, ai, "secrets.exec."+name)
+		return vaultJob{}, capabilities.Refusal(root, ai, "secrets.exec."+name)
 	}
 	dir := root
 	for _, component := range []string{"vault-jobs", ai, account} {
 		dir = filepath.Join(dir, component)
 		info, err := os.Lstat(dir)
 		if err != nil || !info.IsDir() || info.Mode().Perm()&0022 != 0 || info.Sys().(*syscall.Stat_t).Uid != uint32(os.Geteuid()) {
-			return errors.New("invalid job directory")
+			return vaultJob{}, errors.New("invalid job directory")
 		}
 	}
 	file := filepath.Join(dir, name+".json")
 	f, err := os.OpenFile(file, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
-		return errors.New("job unavailable")
+		return vaultJob{}, errors.New("job unavailable")
 	}
 	defer f.Close()
 	info, err := f.Stat()
 	if err != nil || !info.Mode().IsRegular() || info.Sys().(*syscall.Stat_t).Nlink != 1 || info.Mode().Perm()&0077 != 0 || info.Sys().(*syscall.Stat_t).Uid != uint32(os.Geteuid()) {
-		return errors.New("invalid job file")
+		return vaultJob{}, errors.New("invalid job file")
 	}
 	raw, err := io.ReadAll(io.LimitReader(f, 16*1024+1))
-	var job vaultJob
 	if err != nil || len(raw) > 16*1024 || json.Unmarshal(raw, &job) != nil || len(job.Argv) == 0 || !filepath.IsAbs(job.Argv[0]) || len(job.Keys) == 0 {
-		return errors.New("invalid job")
+		return vaultJob{}, errors.New("invalid job")
 	}
 	for _, key := range job.Keys {
 		if !envName.MatchString(key) {
-			return errors.New("invalid job key")
+			return vaultJob{}, errors.New("invalid job key")
 		}
+	}
+	return job, nil
+}
+
+func runJob(t tool, root, ai, account, name string) error {
+	job, err := readJob(root, ai, account, name)
+	if err != nil {
+		return err
+	}
+	if job.Fleet {
+		return errors.New("a fleet job runs through nexus_ssh")
 	}
 	lookup := t.lookPath
 	t.lookPath = func(s string) (string, error) {
@@ -183,8 +198,19 @@ func mcpVaultOn(machine func() (storeExecHost, error), args []string, in io.Read
 	}
 	d := json.NewDecoder(bytes.NewReader(raw))
 	d.DisallowUnknownFields()
-	if d.Decode(&q) != nil {
+	if err := d.Decode(&q); err != nil {
+		var typed *json.UnmarshalTypeError
+		if errors.As(err, &typed) && strings.EqualFold(typed.Field, "timeoutSeconds") {
+			return errors.New(timeoutWords)
+		}
 		return errors.New("invalid vault arguments")
+	}
+	seconds := 0 // storeExec's default
+	if q.TimeoutSeconds != nil {
+		if *q.TimeoutSeconds < 1 {
+			return errors.New(timeoutWords)
+		}
+		seconds = *q.TimeoutSeconds
 	}
 	var grant string
 	switch q.Action {
@@ -206,7 +232,7 @@ func mcpVaultOn(machine func() (storeExecHost, error), args []string, in io.Read
 		if err != nil {
 			return err
 		}
-		text, status := registry(host, c, ai, q.Args, project, q.TimeoutSeconds)
+		text, status := registry(host, c, ai, q.Args, project, seconds)
 		if status != 0 {
 			return errors.New(strings.TrimRight(text, "\n"))
 		}
@@ -215,14 +241,17 @@ func mcpVaultOn(machine func() (storeExecHost, error), args []string, in io.Read
 	case "exec":
 		if len(q.Command) > 0 || len(q.Only) > 0 {
 			// Checked before anything else, so an AI without it learns nothing about the store, not even a name.
-			if !adminAI(root, ai, account) && !capabilities.Granted(root, ai, execGrant) {
+			admin := adminAI(root, ai, account)
+			if !admin && !capabilities.Granted(root, ai, execGrant) {
 				return capabilities.Refusal(root, ai, execGrant)
 			}
 			host, err := machine()
 			if err != nil {
 				return err
 			}
-			text, status := storeExec(host, storeExecRequest{q.Only, q.Command, q.Cwd, q.TimeoutSeconds}, project)
+			// Every AI but the admin, whose driver runs unwalled by design, runs the command inside the wall
+			// (exec_wall.go): a grant hands it secrets, never the server login's files.
+			text, status := storeExec(host, storeExecRequest{q.Only, q.Command, q.Cwd, seconds, !admin, root}, project)
 			if status != 0 {
 				return errors.New(strings.TrimRight(text, "\n"))
 			}

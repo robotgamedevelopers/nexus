@@ -267,13 +267,13 @@ func TestSandboxArgumentMapping(t *testing.T) {
 		{`{"action":"check"}`, []string{"check"}},
 		{`{"action":"probe"}`, []string{"probe"}},
 		{`{"action":"help","topic":"check"}`, []string{"help", "check"}},
-		{`{"action":"run","argv":["/bin/echo","hi"]}`, []string{"--", "/bin/echo", "hi"}},
+		{`{"action":"run","argv":["/bin/echo","hi"]}`, []string{"--read", "/w", "--", "/bin/echo", "hi"}},
 		{`{"action":"run","read":["/r1","/r2"],"write":["/w"],"netDeny":true,"netAllow":["localhost:5432"],"gpu":true,"env":["TMPDIR"],"argv":["/usr/bin/make","-j4"]}`,
 			[]string{"--read", "/r1", "--read", "/r2", "--write", "/w", "--net-deny", "--net-allow", "localhost:5432", "--gpu", "--env", "TMPDIR", "--", "/usr/bin/make", "-j4"}},
 	} {
 		var got ran
 		env := []string{"NEXUS_WALL_READ=/r1:/r2:/w", "NEXUS_WALL_WRITE=/w"}
-		code, out := call(t, "sandbox", wall, c.raw, env, fake("WALL grants=none net=open\n", 0, &got))
+		code, out := call(t, "sandbox", []string{wall[0], "/w"}, c.raw, env, fake("WALL grants=none net=open\n", 0, &got))
 		if code != 0 || out != "WALL grants=none net=open\n" || got.path != wall[0] || !reflect.DeepEqual(got.args, c.args) {
 			t.Errorf("%s: ran %v %v, exit %d", c.raw, got.path, got.args, code)
 		}
@@ -281,7 +281,8 @@ func TestSandboxArgumentMapping(t *testing.T) {
 	// The wall refused to start, and the command's own status: both as nova-sandbox gave them.
 	for _, code := range []int{125, 126, 127, 137, 3} {
 		var got ran
-		got2, out := call(t, "sandbox", wall, `{"action":"run","argv":["/bin/x"]}`, nil, fake("SANDBOX REFUSED landlock\n", code, &got))
+		got2, out := call(t, "sandbox", wall, `{"action":"run","read":["/w"],"argv":["/bin/x"]}`,
+			[]string{"NEXUS_WALL_READ=/w", "NEXUS_WALL_WRITE=/w"}, fake("SANDBOX REFUSED landlock\n", code, &got))
 		if got2 != code || out != "SANDBOX REFUSED landlock\n" {
 			t.Errorf("exit %d became %d %q", code, got2, out)
 		}
@@ -293,15 +294,17 @@ func TestSandboxArgumentMapping(t *testing.T) {
 // nova-sandbox runs; inside it, the call runs as asked.
 func TestSandboxGrantsStayInsideTheWall(t *testing.T) {
 	wall := []string{"/srv/nexus/bin/nexus-sandbox"}
-	work := t.TempDir()
-	outside := t.TempDir()
+	// The server names each root by its real path (macOS: /tmp is /private/tmp, the temporary directory under /var is
+	// under /private/var): a root that is a link, or has one in its path, holds nothing.
+	work := realTemp(t)
+	outside := realTemp(t)
 	if err := os.Mkdir(filepath.Join(work, "sub"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Symlink(outside, filepath.Join(work, "link")); err != nil {
 		t.Fatal(err)
 	}
-	env := []string{"NEXUS_WALL_READ=/usr:/opt/homebrew:" + work + ":/tmp", "NEXUS_WALL_WRITE=" + work + ":/tmp"}
+	env := []string{"NEXUS_WALL_READ=/usr:/opt/homebrew:" + work + ":/tmp:/private/tmp", "NEXUS_WALL_WRITE=" + work + ":/tmp:/private/tmp"}
 	refused := func(raw string, env []string) {
 		t.Helper()
 		var got ran
@@ -330,7 +333,7 @@ func TestSandboxGrantsStayInsideTheWall(t *testing.T) {
 		`{"action":"run","read":["/usr/share","` + work + `/sub"],"write":["` + work + `","/tmp"],"argv":["/bin/ls"]}`,
 	} {
 		var got ran
-		code, _ := call(t, "sandbox", wall, raw, env, fake("", 0, &got))
+		code, _ := call(t, "sandbox", []string{wall[0], work}, raw, env, fake("", 0, &got))
 		if code != 0 || got.path != wall[0] {
 			t.Errorf("%s: exit %d, ran %q; want it run", raw, code, got.path)
 		}
@@ -341,7 +344,7 @@ func TestSandboxGrantsStayInsideTheWall(t *testing.T) {
 // nothing: it never makes every path, or every path under the home directory, a grant inside the wall.
 func TestAWallRootLinkedToTheRootOrHomeHoldsNothing(t *testing.T) {
 	wall := []string{"/srv/nexus/bin/nexus-sandbox"}
-	work, home := t.TempDir(), t.TempDir()
+	work, home := realTemp(t), realTemp(t)
 	for _, d := range []string{filepath.Join(home, ".ssh"), filepath.Join(work, "real")} {
 		if err := os.Mkdir(d, 0o700); err != nil {
 			t.Fatal(err)
@@ -365,7 +368,7 @@ func TestAWallRootLinkedToTheRootOrHomeHoldsNothing(t *testing.T) {
 	} {
 		var got ran
 		code, out := call(t, "sandbox", wall, raw, env, fake("", 0, &got))
-		if code != 2 || got.path != "" || !strings.Contains(out, "outside the process wall") {
+		if code != 2 || got.path != "" || !strings.HasPrefix(out, "nexus-nova: sandbox: ") {
 			t.Errorf("%s: exit %d, ran %q, output %q; want refused before running", raw, code, got.path, out)
 		}
 	}
@@ -466,6 +469,40 @@ func TestGoCacheCleanMapping(t *testing.T) {
 	if code != 0 || strings.Contains(strings.Join(got.env, " "), "DISK_CLEAN_DRY") || !slices.Contains(got.env, "DISK_CLEAN_CACHE="+cache) {
 		t.Errorf("exit %d %q: clean env %v", code, out, got.env)
 	}
+
+	// Process wall: NEXUS_WALL_WRITE / READ / DENY restrict go-cache-clean, including through symlinks.
+	work, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	outsideCache := goCacheDir(t)
+	linkCache := filepath.Join(work, "linked-cache")
+	if err := os.Symlink(outsideCache, linkCache); err != nil {
+		t.Fatal(err)
+	}
+	inWall := filepath.Join(work, "go-build")
+	if err := os.MkdirAll(inWall, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	readmeData, _ := os.ReadFile(filepath.Join(outsideCache, "README"))
+	if err := os.WriteFile(filepath.Join(inWall, "README"), readmeData, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	wallEnv := []string{"PATH=" + filepath.Dir(got.path), "HOME=/h", "NEXUS_WALL_READ=/usr:" + work, "NEXUS_WALL_WRITE=" + work}
+	if c, o := call(t, "go-cache-clean", nil, `{"action":"clean","cache":"`+inWall+`"}`, wallEnv, fake("OK\n", 0, &got)); c != 0 {
+		t.Fatalf("inside wall failed: %d %q", c, o)
+	}
+	for _, bad := range []string{outsideCache, linkCache} {
+		for _, act := range []string{"clean", "dry-run"} {
+			if c, o := call(t, "go-cache-clean", nil, `{"action":"`+act+`","cache":"`+bad+`"}`, wallEnv, fake("OK\n", 0, &got)); c != 2 || !strings.Contains(o, "outside the process wall") {
+				t.Errorf("%s %s outside wall: exit %d %q", act, bad, c, o)
+			}
+		}
+	}
+	denyEnv := append(slices.Clone(wallEnv), "NEXUS_WALL_DENY="+inWall)
+	if c, o := call(t, "go-cache-clean", nil, `{"action":"clean","cache":"`+inWall+`"}`, denyEnv, fake("OK\n", 0, &got)); c != 2 || !strings.Contains(o, "kept out of") {
+		t.Errorf("denied cache accepted: exit %d %q", c, o)
+	}
 }
 
 // The cleaner removes old files from the directory it is given, as the server's login: only a Go build cache (the
@@ -506,13 +543,18 @@ func TestTheCommandsPathHasNoStandIns(t *testing.T) {
 }
 
 func TestResolveSkipsTheStandInsAndPrefersThePinnedBuild(t *testing.T) {
-	standIns, real, pinned := bin(t, "nova-fleet"), bin(t, "nova-fleet"), bin(t, "nova-fleet")
+	standIns, real, pinned := bin(t, "nova-fleet"), bin(t, "nova-fleet"), bin(t, "nova-fleet", "nova-go-cache-clean")
 	env := []string{"PATH=" + standIns + ":" + real, "NEXUS_NOVA_STAND_INS=" + standIns, "HOME=/nonexistent"}
 	if p, err := resolve("nova-fleet", "", env); err != nil || p != filepath.Join(real, "nova-fleet") {
 		t.Errorf("resolved %q %v, not the real one past the stand-ins", p, err)
 	}
-	if p, err := resolve("nova-fleet", filepath.Join(pinned, "nexus-nova"), env); err != nil || p != filepath.Join(pinned, "nova-fleet") {
+	if p, err := resolve("nova-go-cache-clean", filepath.Join(pinned, "nexus-nova"), env); err != nil || p != filepath.Join(pinned, "nova-go-cache-clean") {
 		t.Errorf("resolved %q %v, not the pinned build beside nexus-nova", p, err)
+	}
+	// nova-fleet is the fleet's installed one, never a copy beside nexus-nova: a pinned build there lagged main and
+	// would have taken the runner sandbox off every runner (2026-12-04).
+	if p, err := resolve("nova-fleet", filepath.Join(pinned, "nexus-nova"), env); err != nil || p != filepath.Join(real, "nova-fleet") {
+		t.Errorf("resolved %q %v, not the installed nova-fleet past a copy beside nexus-nova", p, err)
 	}
 	home := t.TempDir()
 	os.MkdirAll(filepath.Join(home, ".local/bin"), 0o755)
@@ -569,13 +611,54 @@ func TestSandboxRunsInItsFirstGrantedDirectory(t *testing.T) {
 	for raw, want := range map[string]string{
 		`{"action":"run","read":["/r"],"write":["/w/sub"],"argv":["/usr/bin/make"]}`: "/w/sub",
 		`{"action":"run","read":["/r","/usr"],"argv":["/usr/bin/make"]}`:             "/r",
-		`{"action":"run","argv":["/usr/bin/true"]}`:                                  "",
+		`{"action":"run","argv":["/usr/bin/true"]}`:                                  "/w/ai",
 		`{"action":"check"}`: "",
 	} {
 		var got ran
-		if code, out := call(t, "sandbox", wall, raw, env, fake("", 0, &got)); code != 0 || got.dir != want {
+		if code, out := call(t, "sandbox", []string{wall[0], "/w/ai"}, raw, env, fake("", 0, &got)); code != 0 || got.dir != want {
 			t.Errorf("%s: exit %d %q, ran in %q, want %q", raw, code, out, got.dir, want)
 		}
+	}
+}
+
+// t-fa-sandbox-probe (Aurora): a run that names no directory runs cold, read only, in the AI's work directory, which
+// the driver gives as the helper's context; the wall is as before (the default is checked as any grant), and with no
+// work directory to default to the refusal is one line naming the fix.
+func TestSandboxRunsColdInTheWorkDirectory(t *testing.T) {
+	sandbox := "/srv/nexus/bin/nexus-sandbox"
+	env := []string{"NEXUS_WALL_READ=/usr:/w", "NEXUS_WALL_WRITE=/w"}
+	for _, argv := range []string{`["uname","-a"]`, `["ls"]`, `["python3","-c","print(1)"]`} {
+		var got ran
+		code, out := call(t, "sandbox", []string{sandbox, "/w/ai"}, `{"action":"run","argv":`+argv+`}`, env, fake("ok\n", 0, &got))
+		if code != 0 || out != "ok\n" || got.path != sandbox || got.dir != "/w/ai" ||
+			!reflect.DeepEqual(got.args[:3], []string{"--read", "/w/ai", "--"}) {
+			t.Errorf("%s: exit %d %q, ran %v in %q", argv, code, out, got.args, got.dir)
+		}
+	}
+	// A directory named is the run's own: no default beside it.
+	var got ran
+	if code, _ := call(t, "sandbox", []string{sandbox, "/w/ai"}, `{"action":"run","write":["/w/ai/out"],"argv":["ls"]}`, env, fake("", 0, &got)); code != 0 ||
+		!reflect.DeepEqual(got.args, []string{"--write", "/w/ai/out", "--", "ls"}) {
+		t.Errorf("a named write got a default beside it: %v", got.args)
+	}
+	never := func(context.Context, string, string, []string, []string, io.Writer) (int, error) {
+		t.Fatal("ran a refused sandbox call")
+		return 0, nil
+	}
+	// No work directory from the driver: refused in one line that names the fix.
+	code, out := call(t, "sandbox", []string{sandbox}, `{"action":"run","argv":["uname","-a"]}`, env, never)
+	if code != 2 || out != "nexus-nova: sandbox: run needs a directory to run in: give \"read\": [\"<a directory inside your wall, such as your work directory>\"]\n" {
+		t.Errorf("no work directory: exit %d %q", code, out)
+	}
+	// The default is a grant like any other: a work directory outside the wall is refused, the fix named.
+	code, out = call(t, "sandbox", []string{sandbox, "/elsewhere"}, `{"action":"run","argv":["ls"]}`, env, never)
+	if code != 2 || !strings.Contains(out, "read /elsewhere is outside the process wall") || !strings.Contains(out, "give a read inside one of /usr /w") ||
+		strings.Count(out, "\n") != 1 {
+		t.Errorf("work directory outside the wall: exit %d %q", code, out)
+	}
+	// A relative work directory is no context the driver gives.
+	if code, _ := call(t, "sandbox", []string{sandbox, "w/ai"}, `{"action":"run","argv":["ls"]}`, env, never); code != 2 {
+		t.Errorf("a relative work directory ran: exit %d", code)
 	}
 }
 
@@ -586,7 +669,7 @@ func TestSandboxEnvironmentHasNoAgentOrFleetSettings(t *testing.T) {
 	env := []string{"HOME=/h", "PATH=/usr/bin", "TMPDIR=/t", "SSH_AUTH_SOCK=/private/tmp/agent", "NOVA_SECRETS_STORE=/s",
 		"NOVA_BUS_REDIS=127.0.0.1:1", "NEXUS_WALL_READ=/w", "NEXUS_WALL_WRITE=/w"}
 	var got ran
-	if code, out := call(t, "sandbox", wall, `{"action":"run","env":["SSH_AUTH_SOCK","NOVA_SECRETS_STORE"],"argv":["/bin/ls"]}`, env, fake("", 0, &got)); code != 0 {
+	if code, out := call(t, "sandbox", []string{wall[0], "/w"}, `{"action":"run","env":["SSH_AUTH_SOCK","NOVA_SECRETS_STORE"],"argv":["/bin/ls"]}`, env, fake("", 0, &got)); code != 0 {
 		t.Fatalf("exit %d %q", code, out)
 	}
 	if want := []string{"HOME=/h", "PATH=/usr/bin", "TMPDIR=/t", "NEXUS_WALL_READ=/w", "NEXUS_WALL_WRITE=/w"}; !reflect.DeepEqual(got.env, want) {

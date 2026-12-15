@@ -1,0 +1,2 @@
+go-cache-clean clean — available — nexus_go_cache_clean clean — Every AI; runs the login's installed nova-go-cache-clean (macOS) — tools/nova/main_test.go
+go-cache-clean dry-run — available — nexus_go_cache_clean dry-run — Every AI; runs the login's installed nova-go-cache-clean (macOS) — tools/nova/main_test.go

@@ -1,0 +1,3 @@
+# name<TAB>path<TAB>free_bytes<TAB>total_bytes. low = free < max(total/100*10, 50 GiB) (housekeeping.cpp low())
+full	/Volumes/work	8589934592	1932735283200
+roomy	/Volumes/work	1073741824000	1932735283200

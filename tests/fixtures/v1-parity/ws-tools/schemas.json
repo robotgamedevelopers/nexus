@@ -1,0 +1,119 @@
+{
+ "source": "drivers/rpc/nexus_rpc/tools.json at 01058c7a",
+ "tools": {
+  "nexus_sprint": {
+   "type": "object",
+   "required": [
+    "action"
+   ],
+   "additionalProperties": false,
+   "properties": {
+    "action": {
+     "type": "string",
+     "pattern": "^[a-z][a-z-]{0,31}( [a-z][a-z-]{0,31}){0,2}$"
+    },
+    "args": {
+     "type": "array",
+     "maxItems": 256,
+     "items": {
+      "type": "string"
+     },
+     "description": "The verb's arguments and flags, as nova-sprint help <verb> shows them, without --as"
+    },
+    "stdin": {
+     "type": "string",
+     "description": "The bus message for wake"
+    },
+    "full": {
+     "type": "boolean",
+     "description": "show (no record) and queue: return nova-sprint's whole output; without it they return a summary of at most 16 KB"
+    }
+   }
+  },
+  "nexus_tools": {
+   "type": "object",
+   "required": [
+    "action"
+   ],
+   "additionalProperties": false,
+   "properties": {
+    "action": {
+     "type": "string",
+     "enum": [
+      "catalog",
+      "help",
+      "plays",
+      "show",
+      "schema",
+      "plan",
+      "check",
+      "probe"
+     ]
+    },
+    "tool": {
+     "type": "string",
+     "enum": [
+      "bus",
+      "cairn",
+      "config",
+      "fleet",
+      "go-cache-clean",
+      "reserve",
+      "roadmap",
+      "sandbox",
+      "secrets",
+      "sprint"
+     ],
+     "description": "A family (a nova-* command); left out with help, the whole catalog"
+    },
+    "name": {
+     "type": "string",
+     "description": "Exact verb, help topic or bundled fleet play name"
+    },
+    "full": {
+     "type": "boolean",
+     "description": "catalog with no tool: every row, not the per-family summary; show or schema: the whole file, not its first 16 KB"
+    }
+   }
+  },
+  "nexus_go_cache_clean": {
+   "type": "object",
+   "required": [
+    "action",
+    "cache"
+   ],
+   "additionalProperties": false,
+   "properties": {
+    "action": {
+     "type": "string",
+     "enum": [
+      "clean",
+      "dry-run"
+     ]
+    },
+    "cache": {
+     "type": "string",
+     "description": "the cache `go env GOCACHE` names"
+    },
+    "ageMinutes": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "pressedMinutes": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "warnPercent": {
+     "type": "integer",
+     "minimum": 0,
+     "maximum": 100
+    },
+    "timeoutSeconds": {
+     "type": "integer",
+     "minimum": 1,
+     "description": "How long the call may run before it is ended (default {default}; no upper limit)"
+    }
+   }
+  }
+ }
+}

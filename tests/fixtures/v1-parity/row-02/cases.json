@@ -1,0 +1,487 @@
+{
+ "permission_cases": [
+  {
+   "expect": {
+    "optionId": "allow",
+    "outcome": "selected"
+   },
+   "id": "served-tool-own-session",
+   "params": {
+    "options": [
+     {
+      "kind": "allow_once",
+      "name": "Allow",
+      "optionId": "allow"
+     },
+     {
+      "kind": "reject_once",
+      "name": "Deny",
+      "optionId": "deny"
+     }
+    ],
+    "sessionId": "sess-row02-a",
+    "toolCall": {
+     "args": {
+      "Arguments": {
+       "command": "hostname"
+      },
+      "ServerName": "nexus_project",
+      "ToolName": "project_shell"
+     },
+     "kind": "execute",
+     "name": "call_mcp_tool",
+     "rawInput": {
+      "Arguments": {
+       "command": "hostname"
+      },
+      "ServerName": "nexus_project",
+      "ToolName": "project_shell"
+     },
+     "sessionUpdate": "tool_call",
+     "status": "pending",
+     "title": "MCP Tool project_shell",
+     "toolCallId": "tc-row02-0001"
+    }
+   },
+   "session": "sess-row02-a",
+   "tools": [
+    "project_shell"
+   ]
+  },
+  {
+   "expect": {
+    "optionId": "deny",
+    "outcome": "selected"
+   },
+   "id": "renamed-second-server",
+   "params": {
+    "options": [
+     {
+      "kind": "allow_once",
+      "name": "Allow",
+      "optionId": "allow"
+     },
+     {
+      "kind": "reject_once",
+      "name": "Deny",
+      "optionId": "deny"
+     }
+    ],
+    "sessionId": "sess-row02-a",
+    "toolCall": {
+     "args": {
+      "Arguments": {
+       "command": "hostname"
+      },
+      "ServerName": "nexus_project_49fd85b9",
+      "ToolName": "project_shell"
+     },
+     "kind": "execute",
+     "name": "call_mcp_tool",
+     "rawInput": {
+      "Arguments": {
+       "command": "hostname"
+      },
+      "ServerName": "nexus_project_49fd85b9",
+      "ToolName": "project_shell"
+     },
+     "sessionUpdate": "tool_call",
+     "status": "pending",
+     "title": "MCP Tool project_shell",
+     "toolCallId": "tc-row02-0001"
+    }
+   },
+   "session": "sess-row02-a",
+   "tools": [
+    "project_shell"
+   ]
+  },
+  {
+   "expect": {
+    "optionId": "deny",
+    "outcome": "selected"
+   },
+   "id": "other-server",
+   "params": {
+    "options": [
+     {
+      "kind": "allow_once",
+      "name": "Allow",
+      "optionId": "allow"
+     },
+     {
+      "kind": "reject_once",
+      "name": "Deny",
+      "optionId": "deny"
+     }
+    ],
+    "sessionId": "sess-row02-a",
+    "toolCall": {
+     "args": {
+      "Arguments": {
+       "command": "hostname"
+      },
+      "ServerName": "some_other_server",
+      "ToolName": "project_shell"
+     },
+     "kind": "execute",
+     "name": "call_mcp_tool",
+     "rawInput": {
+      "Arguments": {
+       "command": "hostname"
+      },
+      "ServerName": "some_other_server",
+      "ToolName": "project_shell"
+     },
+     "sessionUpdate": "tool_call",
+     "status": "pending",
+     "title": "MCP Tool project_shell",
+     "toolCallId": "tc-row02-0001"
+    }
+   },
+   "session": "sess-row02-a",
+   "tools": [
+    "project_shell"
+   ]
+  },
+  {
+   "expect": {
+    "optionId": "deny",
+    "outcome": "selected"
+   },
+   "id": "tool-not-served",
+   "params": {
+    "options": [
+     {
+      "kind": "allow_once",
+      "name": "Allow",
+      "optionId": "allow"
+     },
+     {
+      "kind": "reject_once",
+      "name": "Deny",
+      "optionId": "deny"
+     }
+    ],
+    "sessionId": "sess-row02-a",
+    "toolCall": {
+     "args": {
+      "Arguments": {
+       "command": "hostname"
+      },
+      "ServerName": "nexus_project",
+      "ToolName": "project_unserved"
+     },
+     "kind": "execute",
+     "name": "call_mcp_tool",
+     "rawInput": {
+      "Arguments": {
+       "command": "hostname"
+      },
+      "ServerName": "nexus_project",
+      "ToolName": "project_unserved"
+     },
+     "sessionUpdate": "tool_call",
+     "status": "pending",
+     "title": "MCP Tool project_unserved",
+     "toolCallId": "tc-row02-0001"
+    }
+   },
+   "session": "sess-row02-a",
+   "tools": [
+    "project_shell"
+   ]
+  },
+  {
+   "expect": {
+    "optionId": "deny",
+    "outcome": "selected"
+   },
+   "id": "other-session",
+   "params": {
+    "options": [
+     {
+      "kind": "allow_once",
+      "name": "Allow",
+      "optionId": "allow"
+     },
+     {
+      "kind": "reject_once",
+      "name": "Deny",
+      "optionId": "deny"
+     }
+    ],
+    "sessionId": "sess-row02-b",
+    "toolCall": {
+     "args": {
+      "Arguments": {
+       "command": "hostname"
+      },
+      "ServerName": "nexus_project",
+      "ToolName": "project_shell"
+     },
+     "kind": "execute",
+     "name": "call_mcp_tool",
+     "rawInput": {
+      "Arguments": {
+       "command": "hostname"
+      },
+      "ServerName": "nexus_project",
+      "ToolName": "project_shell"
+     },
+     "sessionUpdate": "tool_call",
+     "status": "pending",
+     "title": "MCP Tool project_shell",
+     "toolCallId": "tc-row02-0001"
+    }
+   },
+   "session": "sess-row02-a",
+   "tools": [
+    "project_shell"
+   ]
+  },
+  {
+   "expect": {
+    "optionId": "deny",
+    "outcome": "selected"
+   },
+   "id": "no-session-yet",
+   "params": {
+    "options": [
+     {
+      "kind": "allow_once",
+      "name": "Allow",
+      "optionId": "allow"
+     },
+     {
+      "kind": "reject_once",
+      "name": "Deny",
+      "optionId": "deny"
+     }
+    ],
+    "sessionId": "sess-row02-a",
+    "toolCall": {
+     "args": {
+      "Arguments": {
+       "command": "hostname"
+      },
+      "ServerName": "nexus_project",
+      "ToolName": "project_shell"
+     },
+     "kind": "execute",
+     "name": "call_mcp_tool",
+     "rawInput": {
+      "Arguments": {
+       "command": "hostname"
+      },
+      "ServerName": "nexus_project",
+      "ToolName": "project_shell"
+     },
+     "sessionUpdate": "tool_call",
+     "status": "pending",
+     "title": "MCP Tool project_shell",
+     "toolCallId": "tc-row02-0001"
+    }
+   },
+   "session": "",
+   "tools": [
+    "project_shell"
+   ]
+  },
+  {
+   "expect": {
+    "optionId": "deny",
+    "outcome": "selected"
+   },
+   "id": "rawinput-differs-from-args",
+   "params": {
+    "options": [
+     {
+      "kind": "allow_once",
+      "name": "Allow",
+      "optionId": "allow"
+     },
+     {
+      "kind": "reject_once",
+      "name": "Deny",
+      "optionId": "deny"
+     }
+    ],
+    "sessionId": "sess-row02-a",
+    "toolCall": {
+     "args": {
+      "Arguments": {
+       "command": "hostname"
+      },
+      "ServerName": "nexus_project",
+      "ToolName": "project_shell"
+     },
+     "kind": "execute",
+     "name": "call_mcp_tool",
+     "rawInput": {
+      "Arguments": {
+       "command": "id"
+      },
+      "ServerName": "nexus_project",
+      "ToolName": "project_shell"
+     },
+     "sessionUpdate": "tool_call",
+     "status": "pending",
+     "title": "MCP Tool project_shell",
+     "toolCallId": "tc-row02-0001"
+    }
+   },
+   "session": "sess-row02-a",
+   "tools": [
+    "project_shell"
+   ]
+  },
+  {
+   "expect": {
+    "optionId": "allow",
+    "outcome": "selected"
+   },
+   "id": "resume-direct-name",
+   "params": {
+    "options": [
+     {
+      "kind": "allow_once",
+      "name": "Allow",
+      "optionId": "allow"
+     },
+     {
+      "kind": "reject_once",
+      "name": "Deny",
+      "optionId": "deny"
+     }
+    ],
+    "sessionId": "sess-row02-a",
+    "toolCall": {
+     "args": {
+      "Arguments": {
+       "command": "hostname"
+      },
+      "ServerName": "nexus_project",
+      "ToolName": "project_shell"
+     },
+     "kind": "execute",
+     "name": "mcp_nexus_project_project_shell",
+     "rawInput": {
+      "Arguments": {
+       "command": "hostname"
+      },
+      "ServerName": "nexus_project",
+      "ToolName": "project_shell"
+     },
+     "sessionUpdate": "tool_call",
+     "status": "pending",
+     "title": "MCP Tool project_shell",
+     "toolCallId": "tc-row02-0001"
+    }
+   },
+   "session": "sess-row02-a",
+   "tools": [
+    "project_shell"
+   ]
+  },
+  {
+   "expect": {
+    "outcome": "cancelled"
+   },
+   "id": "refused-without-reject-option",
+   "params": {
+    "options": [
+     {
+      "kind": "allow_once",
+      "name": "Allow",
+      "optionId": "allow"
+     }
+    ],
+    "sessionId": "sess-row02-a",
+    "toolCall": {
+     "args": {
+      "Arguments": {
+       "command": "hostname"
+      },
+      "ServerName": "nexus_project_49fd85b9",
+      "ToolName": "project_shell"
+     },
+     "kind": "execute",
+     "name": "call_mcp_tool",
+     "rawInput": {
+      "Arguments": {
+       "command": "hostname"
+      },
+      "ServerName": "nexus_project_49fd85b9",
+      "ToolName": "project_shell"
+     },
+     "sessionUpdate": "tool_call",
+     "status": "pending",
+     "title": "MCP Tool project_shell",
+     "toolCallId": "tc-row02-0001"
+    }
+   },
+   "session": "sess-row02-a",
+   "tools": [
+    "project_shell"
+   ]
+  }
+ ],
+ "rule_cases": [
+  {
+   "before_1773": "deny",
+   "expect": "ask",
+   "kind": "mcp",
+   "target": "nexus_project/project_shell"
+  },
+  {
+   "before_1773": "deny",
+   "expect": "ask",
+   "kind": "mcp",
+   "target": "nexus_project/project_unserved"
+  },
+  {
+   "before_1773": "deny",
+   "expect": "ask",
+   "kind": "mcp",
+   "target": "nexus_project_49fd85b9/project_shell"
+  },
+  {
+   "before_1773": "deny",
+   "expect": "ask",
+   "kind": "mcp",
+   "target": "some_other_server/anything"
+  },
+  {
+   "before_1773": "deny",
+   "expect": "deny",
+   "kind": "read_file",
+   "target": "/tmp/row02/example.txt"
+  },
+  {
+   "before_1773": "deny",
+   "expect": "deny",
+   "kind": "write_file",
+   "target": "/tmp/row02/example.txt"
+  },
+  {
+   "before_1773": "deny",
+   "expect": "deny",
+   "kind": "command",
+   "target": "hostname"
+  },
+  {
+   "before_1773": "deny",
+   "expect": "deny",
+   "kind": "read_url",
+   "target": "https://example.invalid/"
+  },
+  {
+   "before_1773": "deny",
+   "expect": "deny",
+   "kind": "execute_url",
+   "target": "https://example.invalid/"
+  }
+ ],
+ "source": "main 01058c7a; PR #1773 (aaaca3caf)"
+}

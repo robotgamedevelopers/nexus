@@ -34,8 +34,8 @@
 //        nexus-server handover [<hash>|resume|status|help] [--dir DIR]
 //                                         replaces the running server with a placed build under an OS lock, or
 //                                         resumes an interrupted handover (server/handover.h, docs/builds.md)
-//        nexus-server setup [--harness H] [--account NAME] [--workspace DIR] [--binary PATH] [--no-login-item]
-//                           [--dry-run] [--dir DIR]
+//        nexus-server setup [--harness H] [--account NAME] [--workspace DIR] [--binary PATH] [--sandboxed]
+//                           [--no-login-item] [--dry-run] [--dir DIR]
 //                                         the first install from a build tree: test, place, the drivers' Python, one
 //                                         AI's config, the login item, SERVING (server/setup.h, docs/setup.md)
 //        nexus-server supervise [--start|status|unit ...|help] [--dir DIR]
@@ -77,6 +77,9 @@
 #endif
 
 #include <fcntl.h>
+#if defined(__linux__)
+#include <sched.h>
+#endif
 
 #include <cerrno>
 #include <cstdint>
@@ -102,6 +105,7 @@
 #include "server/server.h"
 #include "server/service_process.h"
 #include "server/setup.h"
+#include "linux_hotkey.h"
 #include "server/supervision.h"
 #include "server/mock_signin.h"
 #include "driver/scripted.h"
@@ -118,7 +122,8 @@ int usage() {
                          "       nexus-server stop-turn <session|ai> [--dir DIR]   (stop that AI's current turn)\n"
                          "       nexus-server builds <verb> ... [--dir DIR]   (`nexus-server builds help`)\n"
                          "       nexus-server handover [<hash>|resume|status|help] [--dir DIR]\n"
-                         "       nexus-server setup [--harness H] [--account NAME] [--workspace DIR] [--no-login-item] [--dry-run]\n"
+                         "       nexus-server setup [--harness H] [--account NAME] [--workspace DIR] [--sandboxed] [--no-login-item]\n"
+                         "                          [--dry-run]\n"
                          "                          (the first install, from the build tree: `setup help`)\n"
                          "       nexus-server install <build-dir|hash> [--evidence <file>] [--dir DIR]   (`install help`)\n"
                          "       nexus-server supervise [--start|status|unit ...|help] [--dir DIR]\n"
@@ -242,7 +247,7 @@ int nexusServerMain(int argc, char** argv) {
             if (end == argv[i] || *end != 0 || client.next == 0)
                 return usage();
         } else if (command == "config" || command == "store" || command == "builds" || command == "handover" ||
-                   command == "install" || command == "setup" || command == "supervise" || command == "services" || command == "history-page" || command == "reply-image" ||
+                   command == "install" || command == "setup" || command == "supervise" || command == "services" || command == "history-page" || command == "archived-page" || command == "reply-image" ||
                    command == "vault-window" || command == "check-ais" || command == "stop-turn" ||
                    command == "edges" || command == "asked" || command == "home" ||
                    command == "housekeep" || command == "housekeeping" || command == "housekeep-run") {
@@ -272,6 +277,7 @@ int nexusServerMain(int argc, char** argv) {
     }
     if (command == "vault-window") return nexus::server::vaultWindow(paths, configArgs, selfPath());
     if (command == "history-page") return nexus::server::historyCommand(paths, configArgs);
+    if (command == "archived-page") return nexus::server::archivedCommand(paths, configArgs);
     if (command == "reply-image") return nexus::server::replyImageCommand(paths, configArgs);
     if (command == "services")
         return nexus::server::servicesCommand(paths, configArgs);
@@ -314,6 +320,7 @@ int nexusServerMain(int argc, char** argv) {
         return nexus::server::newSession(paths, start ? selfPath() : std::string(), client);
     }
     if (command == "serve") {
+        if (swapFd >= 0) nexus::server::logstamp::useInheritedRelay();
         // The sandbox's bwrap and socat that the build made beside this program on Linux (cmake/sandbox.cmake), for
         // the Claude driver to find (drivers/claude/src/tools.ts; on macOS it only keeps tools from writing there):
         // from this program's own path only, over any value it was started with (server/home.h sandboxBinOf).
@@ -421,7 +428,8 @@ int nexusServerMain(int argc, char** argv) {
         ctx.window = nexus::programHasWindow();
         char host[256] = {};
         if (gethostname(host, sizeof host - 1) == 0) ctx.hostName = host;
-        if (const char* desktop = std::getenv("XDG_CURRENT_DESKTOP")) ctx.desktop = desktop;
+        ctx.desktop = nexus::hotkeySession(std::getenv("XDG_CURRENT_DESKTOP"),
+                                           std::getenv("HYPRLAND_INSTANCE_SIGNATURE"), std::getenv("SWAYSOCK"));
 #if !defined(__APPLE__)
         // Inside WSL the window is the Windows build (setup.h, --window); with no systemd the server has no login item.
         ctx.wsl = std::getenv("WSL_DISTRO_NAME") != nullptr || ::access("/proc/sys/fs/binfmt_misc/WSLInterop", F_OK) == 0;
@@ -435,8 +443,12 @@ int nexusServerMain(int argc, char** argv) {
             if (const char* distro = std::getenv("WSL_DISTRO_NAME")) ctx.distro = distro;
         }
 #endif
-        const long cores = sysconf(_SC_NPROCESSORS_ONLN);
-        ctx.cores = cores > 0 ? static_cast<unsigned>(cores) : 4;
+        long allowed = 0;
+#if defined(__linux__)
+        cpu_set_t mask;
+        if (sched_getaffinity(0, sizeof mask, &mask) == 0) allowed = CPU_COUNT(&mask);
+#endif
+        ctx.cores = nexus::server::setup::testJobs(sysconf(_SC_NPROCESSORS_ONLN), allowed);
         nexus::server::setup::Result r;
         const int code = nexus::server::setup::command(ctx, configArgs, r);
         for (const std::string& line : r.out) {

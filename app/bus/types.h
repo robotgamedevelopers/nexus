@@ -119,6 +119,7 @@ struct RuntimeAvailability {
     bool machine_disconnected = false;
     std::size_t person_queued = 0;
     std::uint32_t kinds_off = 0; // bitmask of NoteKind
+    bool health_unknown = false; // last field on purpose (positional inits): health check timed out (#1919)
 };
 
 struct FriendStatus {
@@ -388,6 +389,9 @@ bool bus_subject_one_line(std::string_view subject);
 std::string format_bus_prompt(std::string_view head, std::string_view sender, std::string_view reply_to,
                               std::string_view subject, std::string_view text, std::string_view note = {},
                               std::uint64_t seed = 0);
+// Generated header, outside the author envelope. Survives queue persistence in
+// existing NXBUS 2 rows even after the one-shot schedule itself is consumed.
+inline constexpr std::string_view kOneShotHeader = "One-shot: ";
 std::string format_wake_prompt(const ScheduledWake& w, std::string_view from_label);
 std::string message_stage_name(MessageStage stage);
 std::string encode_state(const BusState& state);

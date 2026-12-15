@@ -51,10 +51,18 @@ Status ProcessPeer::start_pair(PairId pair, const std::string& build_id, const s
 Status ProcessPeer::start_pair_limited(PairId pair, const std::string& build_id, const std::string& app_dir,
                                        const std::vector<std::uint8_t>& handover,
                                        const platform::ResourceLimits& limits) {
+    return start_pair_with_window_handover(pair, build_id, app_dir, handover, handover, limits);
+}
+
+Status ProcessPeer::start_pair_with_window_handover(
+    PairId pair, const std::string& build_id, const std::string& app_dir,
+    const std::vector<std::uint8_t>& server_handover, const std::vector<std::uint8_t>& window_handover,
+    const platform::ResourceLimits& limits) {
     (void)app_dir;  // the child finds its build under the root by its id, and verifies it there
     Pair p;
     p.build_id = build_id;
     for (int r = 0; r < 2; ++r) {
+        const auto& handover = r == 0 ? server_handover : window_handover;
         if (Status s = start_side(pair, p, r, build_id, handover, limits); !s.ok()) {
             stop(p);
             return s;
@@ -178,7 +186,11 @@ void ProcessPeer::pump(PairId pair, Pair& p, std::int64_t now) {
             ended(pair, side, r, "", &status);
             continue;
         }
+        Side& sibling = p.sides[1 - r];
         for (int n = 0; n < 32 && side.session; ++n) {
+            // A side may send its first channel frame immediately after ready. Leave
+            // it in the socket until its sibling can receive it, preserving wire order.
+            if (side.ready && !sibling.ready && !sibling.ended) break;
             interface::Message m{};
             bool got = false;
             const Status ps = side.session->poll_recv(side.conn, m, got);
@@ -215,6 +227,12 @@ void ProcessPeer::pump(PairId pair, Pair& p, std::int64_t now) {
                     ev.surface_handle = m.surface.frame_number;
                     ev.frame_number = m.surface.frame_number;
                     events_.push_back(std::move(ev));
+                }
+            } else if (m.kind == interface::MessageKind::channel &&
+                       m.channel.name.rfind("app.pair.", 0) == 0 && side.ready &&
+                       sibling.ready && sibling.session) {
+                if (Status s = sibling.session->send(sibling.conn, m); !s.ok()) {
+                    ended(pair, sibling, 1 - r, s.what);
                 }
             } else if (m.kind == interface::MessageKind::process_request && r == 0 && held_ != nullptr) {
                 handle_process_request(pair, side, m.process_request);
@@ -257,7 +275,16 @@ Status ProcessPeer::stop_pair(PairId pair) {
 }
 
 Status ProcessPeer::request_handover(PairId pair, std::vector<std::uint8_t>& out) {
-    out.clear();
+    std::vector<std::uint8_t> window;
+    const auto st = request_pair_handover(pair, out, window);
+    if (st.ok() && out.empty()) out = std::move(window);
+    return st;
+}
+
+Status ProcessPeer::request_pair_handover(PairId pair, std::vector<std::uint8_t>& server,
+                                         std::vector<std::uint8_t>& window) {
+    server.clear();
+    window.clear();
     auto it = pairs_.find(pair);
     if (it == pairs_.end()) {
         return Status{};
@@ -283,8 +310,8 @@ Status ProcessPeer::request_handover(PairId pair, std::vector<std::uint8_t>& out
         pump(pair, p, clock_.now_ms());
         clock_.sleep_ms(2);
     }
-    // The server holds the application's state; the window's handover stands in only when the server has none.
-    out = !p.sides[0].handover.empty() ? std::move(p.sides[0].handover) : std::move(p.sides[1].handover);
+    server = std::move(p.sides[0].handover);
+    window = std::move(p.sides[1].handover);
     for (Side& side : p.sides) {
         side.handover.clear();
         side.handed_over = false;

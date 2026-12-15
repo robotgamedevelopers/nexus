@@ -1,0 +1,24 @@
+# PORTS row 45: step walks through one session (v1 supervisor_test.cpp testRecover at 01058c7a, st:2732-2850).
+# Each step replaces the whole session state (v2 SessionCursorEngine::set_session_state); flags as in states.tsv.
+# The engine's activity, its cursor look, and the window's replicated cursor look must all match, in every step.
+# walk	step	flags	activity	look	v1_source
+harness-fails-recovers	1	open_turn	Busy	pulse	st:2739 (turn open before the failure)
+harness-fails-recovers	2	turn_errored,recovery_owed	Down	red	st:2739-2741 (red in the step it broke)
+harness-fails-recovers	3	turn_errored,recovery_owed	Down	red	st:2743-2746 (a millisecond before the backoff: still red)
+harness-fails-recovers	4	queued_prompts	Busy	pulse	st:2749-2753 (recovery runs: the go-on prompt waits)
+harness-fails-recovers	5	driver_starting,queued_prompts	Busy	pulse	st:2754-2756 (fresh driver starts)
+harness-fails-recovers	6	open_turn	Busy	pulse	st:2757-2758 (hello, go-on turn open)
+harness-fails-recovers	7	-	Idle	grey	st:2760-2761 (it answers)
+crash-idle	1	-	Idle	grey	st:2803
+crash-idle	2	crashed,recovery_owed	Down	red	st:2804-2806
+crash-idle	3	-	Idle	grey	st:2807-2808 (recovery clears the red, nothing starts)
+no-login	1	open_turn	Busy	pulse	st:2829
+no-login	2	held,turn_errored,recovery_owed	Down	red	st:2829-2832
+no-login	3	turn_errored,recovery_owed	Down	red	st:2833-2835 (signed in: red through the backoff)
+no-login	4	driver_starting,queued_prompts	Busy	pulse	st:2836-2839 (recovery starts a driver)
+spent-then-prompt	1	turn_errored	Down	red	st:2781-2785 (recoveries spent: red, none owed)
+spent-then-prompt	2	open_turn	Busy	pulse	st:2786-2787 (the person's prompt)
+person-prompt-while-broken	1	crashed,recovery_owed	Down	red	st:2793-2794
+person-prompt-while-broken	2	crashed,recovery_owed,queued_prompts	Busy	pulse	sup:711,716; Supervisor.tla:1440 (boundary: a prompt a driver will take is work)
+person-prompt-while-broken	3	crashed,driver_starting	Busy	pulse	sup:712,716,1275 (boundary: starting, crashed until hello)
+person-prompt-while-broken	4	open_turn	Busy	pulse	st:2820-2824; sup:2441-2443 (a turn opens: what was owed is settled)

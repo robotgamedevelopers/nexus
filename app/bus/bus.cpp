@@ -1,12 +1,62 @@
 #include "bus.h"
 
 #include <algorithm>
+#include <optional>
+#include <set>
+#include <charconv>
 
 namespace nexus::app::bus {
 
 namespace {
 
 constexpr int kMaxCasRetries = 16;
+
+// Measure at dispatch, since a timely tick can still leave a wake queued for
+// hours. Use the occurrence ID's exact due millisecond, not the rounded UTC
+// display or the time tick() created the message. Do not rewrite the stored
+// prompt on retry. Legacy rows do not distinguish recurring and one-shot
+// occurrences, so leave their text alone.
+void append_delivery_prompt(std::string& out, const BusMessage& msg, std::uint64_t now_ms,
+                            bool lone_message = false) {
+    std::string_view prompt = msg.prompt;
+    if (msg.from_timer && prompt.substr(0, kOneShotHeader.size()) == kOneShotHeader) {
+        prompt.remove_prefix(kOneShotHeader.size());
+        const auto at = msg.id.rfind('@');
+        if (at != std::string::npos) {
+            std::uint64_t due = 0;
+            const auto end = msg.id.data() + msg.id.size();
+            const auto parsed = std::from_chars(msg.id.data() + at + 1, end, due);
+            constexpr std::uint64_t minute = 60'000;
+            if (parsed.ec == std::errc{} && parsed.ptr == end && now_ms >= due && now_ms - due >= minute) {
+                const auto late = (now_ms - due) / minute * minute;
+                // #1316: the line also says when the note was set. The posted time is carried in
+                // the wake envelope head ("(posted <time>; id ...)") the message was built with.
+                std::string set_text;
+                const std::string_view first_line = prompt.substr(0, prompt.find('\n'));
+                if (const auto pp = first_line.find("(posted "); pp != std::string_view::npos) {
+                    const auto semi = first_line.find(';', pp);
+                    if (semi != std::string_view::npos) {
+                        const std::string_view cand = first_line.substr(pp + 8, semi - (pp + 8));
+                        const bool stamp_like = !cand.empty() && cand.size() <= 32 &&
+                            cand.front() >= '0' && cand.front() <= '9' &&
+                            cand.find_first_not_of("0123456789TZ:.+-") == std::string_view::npos;
+                        if (stamp_like) set_text = std::string(cand);
+                    }
+                }
+                if (lone_message && !set_text.empty()) {
+                    out += "A timed message came due while you were away or busy. It is marked OVERDUE "
+                           "with the time it was due, how late it is and when it was set, then its "
+                           "subject and text as its author wrote them; weigh whether it is still "
+                           "wanted now.\n";
+                }
+                out += "OVERDUE: due " + utc_time(due) + " (" + duration_text(late) + " ago";
+                if (!set_text.empty()) out += "; set " + set_text;
+                out += ")\n";
+            }
+        }
+    }
+    out.append(prompt);
+}
 
 bool ascii_iequals_local(std::string_view a, std::string_view b) noexcept {
     if (a.size() != b.size()) return false;
@@ -133,7 +183,14 @@ Status decode_keyed_snapshot(const KeyedSnapshot& snap, BusState& out) {
         out.wakes.push_back(std::move(wk));
     }
     std::sort(out.wakes.begin(), out.wakes.end(), [](const ScheduledWake& a, const ScheduledWake& b) {
-        return a.posted_at_ms != b.posted_at_ms ? a.posted_at_ms < b.posted_at_ms : a.id < b.id;
+        if (a.posted_at_ms != b.posted_at_ms) return a.posted_at_ms < b.posted_at_ms;
+        // The final component is an unpadded decimal counter. Preserve posting
+        // order when a stable due-time sort encounters simultaneous timers.
+        const auto suffix = [](std::string_view id) { return id.substr(id.rfind('-') + 1); };
+        const auto x = suffix(a.id);
+        const auto y = suffix(b.id);
+        if (x.size() != y.size()) return x.size() < y.size();
+        return x != y ? x < y : a.id < b.id;
     });
     out.board.reserve(snap.board.size());
     for (const auto& kv : snap.board) {
@@ -142,7 +199,10 @@ Status decode_keyed_snapshot(const KeyedSnapshot& snap, BusState& out) {
         out.board.push_back(std::move(bn));
     }
     std::sort(out.board.begin(), out.board.end(), [](const BoardNote& a, const BoardNote& b) {
-        return a.posted_at_ms != b.posted_at_ms ? a.posted_at_ms < b.posted_at_ms : a.id < b.id;
+        if (a.posted_at_ms != b.posted_at_ms) return a.posted_at_ms < b.posted_at_ms;
+        // IDs share the board epoch and end with an unpadded decimal counter.
+        if (a.id.size() != b.id.size()) return a.id.size() < b.id.size();
+        return a.id < b.id;
     });
     return Status::Ok();
 }
@@ -235,7 +295,7 @@ Status BusEngine::migrate_legacy() {
     return Status::Refused("cas_exhausted", "legacy migration conflicted across retries", "retry operation");
 }
 
-Status BusEngine::mutate(const std::function<Status(BusState&)>& fn) {
+Status BusEngine::mutate(const std::function<Status(BusState&)>& fn, const KeyedCommit& commit) {
     if (store_.supports_keyed()) {
         for (int attempt = 0; attempt < kMaxCasRetries; ++attempt) {
             KeyedSnapshot snap;
@@ -248,12 +308,15 @@ Status BusEngine::mutate(const std::function<Status(BusState&)>& fn) {
             if (migrating && fault_ == BusFault::MigrateDrop && !st.messages.empty()) {
                 delta.msg_puts.erase(st.messages.back().id);
             }
-            const Status cs = store_.commit_keyed(snap.meta_version, delta);
+            const Status cs = commit ? commit(snap.meta_version, delta) :
+                                       store_.commit_keyed(snap.meta_version, delta);
             if (cs.ok) return Status::Ok();
             if (cs.code != "cas_conflict") return cs;
         }
         return Status::Refused("cas_exhausted", "store commit conflicted across retries", "retry operation");
     }
+    if (commit) return Status::Refused("no_keyed_store", "session commit needs a keyed backend",
+                                       "use a keyed backend");
     for (int attempt = 0; attempt < kMaxCasRetries; ++attempt) {
         StoredState raw;
         if (const Status ls = store_.load(raw); !ls.ok) return ls;
@@ -272,11 +335,11 @@ Status BusEngine::mutate(const std::function<Status(BusState&)>& fn) {
     return Status::Refused("cas_exhausted", "store commit conflicted across retries", "retry operation");
 }
 
-Status BusEngine::mutate_writable(const std::function<Status(BusState&)>& fn) {
+Status BusEngine::mutate_writable(const std::function<Status(BusState&)>& fn, const KeyedCommit& commit) {
     return mutate([&](BusState& st) {
         if (st.read_only) return Status::Refused("read_only", "read-only store refuses writes", "open writable store");
         return fn(st);
-    });
+    }, commit);
 }
 
 void BusEngine::notify_sent_and_bridge_withdraw(BusState& st, std::string_view reserved_lower) {
@@ -425,11 +488,19 @@ Status BusEngine::remove_ai(std::string name) {
 }
 
 Status BusEngine::open_session(std::string ai_name, std::uint64_t& session_id_out, std::string slug,
-                               std::string instance, bool authoritative_acceptance) {
+                               std::string instance, bool authoritative_acceptance,
+                               const SessionCommit& commit) {
     session_id_out = 0;
+    std::uint64_t allocated = 0;
+    KeyedCommit keyed_commit;
+    if (commit) {
+        keyed_commit = [&](std::uint64_t version, const KeyedDelta& delta) {
+            return commit(version, delta, allocated);
+        };
+    }
     const std::uint64_t now_ms = clock_.now_ms();
     std::lock_guard<std::mutex> lock(mu_);
-    return mutate_writable([&](BusState& st) {
+    const auto status = mutate_writable([&](BusState& st) {
         if (st.server_guid.empty()) {
             return Status::Refused("no_home", "home server GUID is not initialized", "call init_home first");
         }
@@ -461,9 +532,11 @@ Status BusEngine::open_session(std::string ai_name, std::uint64_t& session_id_ou
 
         claim_homeless_held(st, ai->name, cont, now_ms);
         release_held_if_ready_locked(st, now_ms);
-        session_id_out = sess.id;
+        allocated = sess.id;
         return Status::Ok();
-    });
+    }, keyed_commit);
+    if (status.ok) session_id_out = allocated;
+    return status;
 }
 
 Status BusEngine::set_session_slug(std::uint64_t session_id, std::string slug) {
@@ -486,10 +559,10 @@ Status BusEngine::set_session_slug(std::uint64_t session_id, std::string slug) {
             }
         }
         const std::string old_short = session_short_slug_address(*sess);
-        if (!old_short.empty()) {
+        sess->slug = std::move(slug);
+        if (!old_short.empty() && old_short != session_short_slug_address(*sess)) {
             retire_bridge_stream(st, "nexus/" + old_short, sess->id, sess->ai_name, now_ms);
         }
-        sess->slug = std::move(slug);
         return Status::Ok();
     });
 }
@@ -547,18 +620,6 @@ Status BusEngine::archive_session(std::uint64_t session_id) {
         release_held_if_ready_locked(st, now_ms);
         return Status::Ok();
     });
-}
-
-void BusEngine::requeue_expired_pending_locked(BusState& st, std::uint64_t now_ms) const {
-    if (opts_.pending_lease_ms == 0) return;
-    for (auto& m : st.messages) {
-        if (m.stage == MessageStage::TakenPending && m.given_at_ms > 0 &&
-            now_ms >= m.given_at_ms + opts_.pending_lease_ms) {
-            m.stage = MessageStage::Queued;
-            m.attempt = 0;
-            m.given_at_ms = 0;
-        }
-    }
 }
 
 void BusEngine::release_held_if_ready_locked(BusState& st, std::uint64_t now_ms) const {
@@ -676,14 +737,8 @@ SendReceipt BusEngine::send(const SendRequest& req) {
                 return Status::Refused("missing_sender", "sender session or from_ai is required", "identify sender");
             }
 
-            const ResolvedTarget target = resolve_target(st, req.to);
+            ResolvedTarget target = resolve_target(st, req.to);
             if (!target.error.ok) return target.error;
-
-            if (target.kind == ResolvedTarget::Kind::Session && req.from_session != 0 &&
-                target.session_id == req.from_session) {
-                return Status::Refused("self_send", "cannot send directly to your own current session",
-                                       "address another session or use schedule(at/in/every) for a self-wake");
-            }
 
             if (!req.reply_to.empty()) {
                 if (req.reply_to.size() > kMaxReplyToBytes) {
@@ -710,6 +765,27 @@ SendReceipt BusEngine::send(const SendRequest& req) {
                                            "reply_to target must match original sender AI '" + orig->from_ai + "'",
                                            "address the original sender by identity");
                 }
+                if (orig->from_session != 0) {
+                    // A bare AI confirms the peer. Resolve the original sender by
+                    // permanent identity so a rename cannot redirect the thread.
+                    const auto sender = resolve_target(st, orig->from_server + "." + std::to_string(orig->from_session));
+                    if (!sender.error.ok) return sender.error;
+                    const auto address = ascii_lower(req.to);
+                    const auto peer = ascii_lower(orig->from_ai);
+                    const bool named_peer = address == peer || address == "nexus/" + peer;
+                    if (ascii_lower(sender.ai_name) != peer ||
+                        (!named_peer && (target.kind != sender.kind || target.session_id != sender.session_id))) {
+                        return Status::Refused("reply_target_mismatch", "reply address differs from the original sender",
+                                               "address the original sender by AI name");
+                    }
+                    target = sender;
+                }
+            }
+
+            if (target.kind == ResolvedTarget::Kind::Session && req.from_session != 0 &&
+                target.session_id == req.from_session) {
+                return Status::Refused("self_send", "cannot send directly to your own current session",
+                                       "address another session or use schedule(at/in/every) for a self-wake");
             }
 
             if (target.kind == ResolvedTarget::Kind::OutsideBridge) {
@@ -933,9 +1009,24 @@ std::string BusEngine::who() const {
         for (const auto& ep : ai.outside_endpoints) {
             out += "\noutside\t" + ep + "\tof=" + ai.name;
         }
+        // Child lines (#1313): each labelled child by its label; an unlabelled background shell is
+        // never "unlabelled" — it says what it is ("background program: <name>" where a caller formed
+        // the label from its command via program_label, plain "background program" where none could).
+        for (const auto& f : friend_notes_.last()) {
+            if (ascii_lower(f.name) != ascii_lower(ai.name)) continue;
+            for (const auto& child_label : f.children) {
+                std::string label = child_label;
+                for (char& c : label) if (c == '\t' || c == '\n' || c == '\r') c = ' ';
+                const bool blank = label.find_first_not_of(' ') == std::string::npos;
+                out += "\n" + ai.name + "\tchild\t" + (blank ? program_label("") : label);
+            }
+        }
     }
     for (const auto& s : st.sessions) {
-        if (s.archived) continue;
+        if (s.archived) {
+            pips_.erase(s.id);
+            continue;
+        }
         const auto addrs = session_addresses(st, s);
         std::string addr_list;
         for (std::size_t i = 0; i < addrs.size(); ++i) {
@@ -949,6 +1040,38 @@ std::string BusEngine::who() const {
         const bool is_cont = (cont && *cont == s.id);
         out += "\nsession\t" + s.ai_name + "\t" + addr_list + "\t" + session_identity(st, s.id) + "\t" +
                (s.slug.empty() ? "-" : normalize_slug(s.slug)) + "\t" + (is_cont ? "continuing" : "-");
+        // Seventh field (#1919): this tab's pip — colour, since it last changed, and why. A timed-out
+        // health check (Unknown) never turns a tab red.
+        std::string colour = "grey";
+        std::string why = "waiting for the person";
+        const auto ait = avail_.find(ascii_lower(s.ai_name));
+        const RuntimeAvailability* av = ait != avail_.end() ? &ait->second : nullptr;
+        const auto dit = drivers_.find(s.id);
+        if (av && !av->driver_down_why.empty() && !av->health_unknown) {
+            colour = "red";
+            why = "its driver is down: " + av->driver_down_why;
+        } else if (dit != drivers_.end() && (dit->second.turn_open || dit->second.active_children > 0)) {
+            colour = "blue";
+            why = "a turn or its harness's work runs";
+        } else if (av && av->health_unknown) {
+            colour = "grey";
+            why = "the health check timed out, which says nothing of whether " + s.ai_name + " can start";
+        }
+        for (char& c : why) if (c == '\t' || c == '\n' || c == '\r') c = ' ';
+        if (why.size() > 300) {
+            std::size_t end = 300;
+            while (end > 0 && (static_cast<unsigned char>(why[end]) & 0xC0) == 0x80) --end;
+            why = why.substr(0, end) + "...";
+        }
+        PipState& pip = pips_[s.id];
+        if (pip.colour != colour) {
+            pip.colour = colour;
+            pip.since_ms = now_ms;
+        }
+        pip.why = why;
+        out += "\tpip " + colour;
+        if (pip.since_ms != 0) out += " since " + utc_time(pip.since_ms);
+        out += ": " + why;
     }
     return out;
 }
@@ -1038,6 +1161,21 @@ void BusEngine::on_driver_state(std::uint64_t session_id, DriverSessionState st)
     drivers_[session_id] = st;
 }
 
+void BusEngine::on_driver_poll(std::uint64_t session_id, DriverSessionState st) {
+    std::lock_guard<std::mutex> lock(mu_);
+    auto& previous = drivers_[session_id];
+    if (st.last_turn_at_ms == 0) {
+        st.last_turn_at_ms = previous.last_turn_at_ms;
+        st.restarted_since_last_turn = previous.restarted_since_last_turn;
+    }
+    previous = st;
+}
+
+void BusEngine::set_health_unknown(std::string ai_name, bool unknown) {
+    std::lock_guard<std::mutex> lock(mu_);
+    avail_[ascii_lower(ai_name)].health_unknown = unknown;
+}
+
 void BusEngine::set_relies_on_fn(ReliesOnFn fn) {
     std::lock_guard<std::mutex> lock(mu_);
     relies_on_fn_ = std::move(fn);
@@ -1123,7 +1261,19 @@ DispatchReport BusEngine::dispatch_session(std::uint64_t session_id, DispatchScr
     scratch.req.is_turn_open_steer = false;
     scratch.req.expected_attempt = 0;
     std::uint64_t attempt_id = 0;
+    // MSVC allocates a sentinel even for an empty set. Keep idle dispatch allocation-free.
+    std::optional<std::set<std::uint64_t>> included_unknown;
 
+    // Claim through the unlocked call and the completion transaction.
+    struct ActiveDelivery {
+        BusEngine& bus;
+        std::uint64_t id;
+        ~ActiveDelivery() {
+            if (!id) return;
+            std::lock_guard<std::mutex> guard(bus.mu_);
+            bus.active_deliveries_.erase(id);
+        }
+    } active{*this, 0};
     Status take_st;
     RedactorFn active_redactor;
     {
@@ -1181,9 +1331,7 @@ DispatchReport BusEngine::dispatch_session(std::uint64_t session_id, DispatchScr
             const auto dit_fast = drivers_.find(session_id);
             const bool fast_turn_open = (dit_fast != drivers_.end()) && dit_fast->second.turn_open;
             for (const auto& m : scratch.st.messages) {
-                if (m.stage == MessageStage::Held ||
-                    (m.stage == MessageStage::TakenPending && opts_.pending_lease_ms > 0 &&
-                     m.given_at_ms > 0 && now_ms >= m.given_at_ms + opts_.pending_lease_ms)) {
+                if (m.stage == MessageStage::Held) {
                     any_held = true;
                     break;
                 }
@@ -1211,8 +1359,12 @@ DispatchReport BusEngine::dispatch_session(std::uint64_t session_id, DispatchScr
             }
         }
         take_st = mutate([&](BusState& st) {
+            // A CAS retry must only retain notices reserved by the committed take.
+            included_unknown.reset();
+            // A CAS retry may find that another dispatcher claimed this batch.
+            // Never submit a request assembled from a previous, uncommitted snapshot.
+            scratch.req.message_ids.clear();
             if (st.read_only) return Status::Refused("read_only", "read-only store refuses dispatch", "open writable store");
-            requeue_expired_pending_locked(st, now_ms);
             release_held_if_ready_locked(st, now_ms);
             const auto* sess = find_session(st, session_id);
             if (!sess || sess->archived) {
@@ -1227,6 +1379,13 @@ DispatchReport BusEngine::dispatch_session(std::uint64_t session_id, DispatchScr
             }
             if (pres.duty == Duty::Available && drv.turn_open && fault_ != BusFault::MidTurnAvailable) {
                 return Status::Ok(); // available never injects mid-turn
+            }
+
+            // Keep each session's next batch behind its unconfirmed batch. Do this
+            // inside the CAS, without holding mu_ across deliver().
+            for (const auto& m : st.messages) {
+                if (m.to_session == session_id && m.stage == MessageStage::TakenPending)
+                    return Status::Ok();
             }
 
             // Hold checks (credits, sign-out, blocked, person queue, wake-from-others).
@@ -1276,14 +1435,17 @@ DispatchReport BusEngine::dispatch_session(std::uint64_t session_id, DispatchScr
 
             // Surface any one-time unknown notices cleanly on next prompt.
             for (auto& um : st.messages) {
+                if (drv.turn_open && um.from_timer) continue; // Notices include the original timed prompt.
                 if (um.to_session == session_id && um.stage == MessageStage::Unknown && !um.unknown_told_to_ai) {
+                    if (!included_unknown) included_unknown.emplace();
+                    included_unknown->insert(um.seq);
                     um.unknown_told_to_ai = true;
                     scratch.combined += "[nexus: earlier message ";
                     scratch.combined += um.id;
                     scratch.combined += " from ";
                     scratch.combined += um.from_ai;
                     scratch.combined += " has unknown status and may have been accepted before driver exit]\n";
-                    scratch.combined += um.prompt;
+                    append_delivery_prompt(scratch.combined, um, now_ms);
                     scratch.combined += "\n\n";
                 }
             }
@@ -1293,7 +1455,9 @@ DispatchReport BusEngine::dispatch_session(std::uint64_t session_id, DispatchScr
                 BusMessage* m = batch[i];
                 if (i > 0) scratch.combined += "\n\n";
                 if (m->own_moved) scratch.combined += "[nexus: your own message, moved]\n";
-                scratch.combined += m->prompt;
+                // A delayed acknowledgement can arrive after any timeout. Only a
+                // known refusal or negative reconciliation makes this retryable.
+                append_delivery_prompt(scratch.combined, *m, now_ms, batch.size() == 1);
                 m->stage = MessageStage::TakenPending;
                 m->origin_session = session_id;
                 m->attempt = attempt_id;
@@ -1324,6 +1488,10 @@ DispatchReport BusEngine::dispatch_session(std::uint64_t session_id, DispatchScr
             scratch.req.expected_attempt = attempt_id;
             return Status::Ok();
         });
+        if (take_st.ok && !scratch.req.message_ids.empty()) {
+            active_deliveries_.insert(attempt_id);
+            active.id = attempt_id;
+        }
     }
 
     if (!take_st.ok) {
@@ -1348,6 +1516,19 @@ DispatchReport BusEngine::dispatch_session(std::uint64_t session_id, DispatchScr
     std::lock_guard<std::mutex> lock(mu_);
     const std::uint64_t finish_ms = clock_.now_ms();
     const Status finish_st = mutate([&](BusState& st) {
+        // A conflict reruns this callback. Report only the committed pass.
+        rep.delivered_messages = 0;
+        rep.wake_failed_messages = 0;
+        // A refused steer or failed start never showed the recipient these notices.
+        // Keep the earlier messages Unknown, and restore only their warning flags.
+        if (included_unknown && (outcome.kind == WakeDeliveryOutcome::Kind::BusyRetryLater ||
+                                          outcome.kind == WakeDeliveryOutcome::Kind::FailedStart)) {
+            for (auto& m : st.messages) {
+                if (m.to_session == session_id && m.stage == MessageStage::Unknown && included_unknown->count(m.seq)) {
+                    m.unknown_told_to_ai = false;
+                }
+            }
+        }
         for (auto it = st.messages.begin(); it != st.messages.end();) {
             if (it->attempt != attempt_id || it->stage != MessageStage::TakenPending) {
                 ++it;
@@ -1386,6 +1567,14 @@ DispatchReport BusEngine::dispatch_session(std::uint64_t session_id, DispatchScr
         return Status::Ok();
     });
 
+    if (!finish_st.ok) {
+        // A failed final write leaves the take pending. Do not promise an immediate retry.
+        rep.delivered_messages = 0;
+        rep.wake_failed_messages = 0;
+        rep.failure_detail = outcome.detail;
+        rep.status = finish_st;
+        return rep;
+    }
     if (outcome.kind == WakeDeliveryOutcome::Kind::FailedStart) {
         rep.failure_detail = outcome.detail;
         rep.status = Status::Refused("wake_failed", outcome.detail.empty() ? "wake sink failed to start" : outcome.detail,
@@ -1401,6 +1590,14 @@ std::size_t BusEngine::dispatch_all() {
     {
         std::lock_guard<std::mutex> lock(mu_);
         const BusState st = load_unlocked();
+        // A quiet tick needs one snapshot, not a fresh decode for each live
+        // session. Preserve the normal path for retries and timed transitions.
+        if (fault_ == BusFault::None && std::none_of(st.messages.begin(), st.messages.end(), [](const BusMessage& m) {
+                return m.stage == MessageStage::Queued || m.stage == MessageStage::WakeFailed ||
+                       m.stage == MessageStage::Held || m.stage == MessageStage::TakenPending;
+            })) {
+            return 0;
+        }
         for (const auto& s : st.sessions) {
             if (!s.archived) ids.push_back(s.id);
         }
@@ -1448,6 +1645,11 @@ Status BusEngine::reconcile_state_locked(BusState& st, std::uint64_t session_id,
 
     for (auto& m : st.messages) {
         if (m.origin_session != session_id || m.stage != MessageStage::TakenPending) continue;
+        // A negative probe before the sink finishes cannot rule out later acceptance.
+        if (active_deliveries_.count(m.attempt)) {
+            return Status::Refused("delivery_in_progress", "the wake sink is still handling this attempt",
+                                   "retry after the current delivery returns");
+        }
         if (!authoritative) {
             m.stage = MessageStage::Unknown;
             continue;
@@ -1508,7 +1710,7 @@ Status BusEngine::simulate_restart_recovery() {
         drv.turn_open = false;
         drv.restarted_since_last_turn = true;
     }
-    return mutate([&](BusState& st) {
+    return mutate_writable([&](BusState& st) {
         for (const auto& s : st.sessions) {
             if (!s.archived) {
                 st.interrupted_turns[s.id] = 1;
@@ -1625,31 +1827,45 @@ std::size_t BusEngine::tick() {
     {
         std::lock_guard<std::mutex> lock(mu_);
         const Status mst = mutate([&](BusState& st) {
+            // Count only the committed attempt when a conflict retries this mutation.
+            fired_count = 0;
             if (st.read_only) return Status::Ok();
             drop_old_taken_notes(st, now_ms);
             prune_retired_bridges(st, now_ms);
-            requeue_expired_pending_locked(st, now_ms);
             release_held_if_ready_locked(st, now_ms);
 
             const auto due = collect_due_wakes(st, now_ms);
+            // Keep the original due times and stable firing order in the snapshot.
+            // Consume all occurrences in one compaction within this transaction.
+            if (!due.empty()) {
+                auto keep = st.wakes.begin();
+                for (auto it = st.wakes.begin(); it != st.wakes.end(); ++it) {
+                    if (it->due_at_ms <= now_ms) {
+                        if (it->every_ms == 0) continue;
+                        const auto* target = find_ai(st, it->target_ai);
+                        if (!target || target->removed) continue;
+                        it->due_at_ms = next_due(it->start_at_ms, it->every_ms, now_ms);
+                    }
+                    if (keep != it) *keep = std::move(*it);
+                    ++keep;
+                }
+                st.wakes.erase(keep, st.wakes.end());
+            }
             for (const auto& w : due) {
                 const std::string occ = w.id + "@" + std::to_string(w.due_at_ms);
                 const auto* target_ai = find_ai(st, w.target_ai);
 
-                // Consume timer occurrence atomically in ONE store transaction (#1016 §3.6).
-                if (w.every_ms > 0 && target_ai && !target_ai->removed) {
-                    for (auto& sw : st.wakes) {
-                        if (sw.id == w.id) {
-                            sw.due_at_ms = next_due(sw.start_at_ms, sw.every_ms, now_ms);
-                            break;
-                        }
-                    }
-                } else {
-                    st.wakes.erase(std::remove_if(st.wakes.begin(), st.wakes.end(),
-                                                  [&](const ScheduledWake& sw) { return sw.id == w.id; }),
-                                   st.wakes.end());
+                // A live scheduler can tick many times while the recipient is
+                // busy. Advance the original cadence above, but leave only one
+                // outstanding wake for this timer. Distinct keys remain independent.
+                if (w.every_ms > 0) {
+                    const std::string prefix = w.id + "@";
+                    if (std::any_of(st.messages.begin(), st.messages.end(), [&](const BusMessage& m) {
+                        return m.from_timer && m.id.compare(0, prefix.size(), prefix) == 0 &&
+                               (m.stage == MessageStage::Held || m.stage == MessageStage::Queued ||
+                                m.stage == MessageStage::WakeFailed || m.stage == MessageStage::TakenPending);
+                    })) continue;
                 }
-
                 if (!st.fired_occurrences.insert(occ).second) continue;
 
                 // Resolve recipient session (#1016 §3.6, §4.3, §4.4).
@@ -1697,7 +1913,17 @@ std::size_t BusEngine::tick() {
                 msg.body = sit != pre_scrubbed.end() ? sit->second.body : w.body;
                 msg.from_timer = true;
                 msg.prompt = sit != pre_scrubbed.end() ? sit->second.prompt : format_wake_prompt(w, w.author_ai);
-                if (forwarded) msg.prompt += "\n[nexus: forwarded from archived target to continuing session]";
+                if (forwarded) {
+                    msg.prompt += "\n[nexus: forwarded from archived target to continuing session]";
+                    msg.moved_to = dest_sid;
+                    msg.moved_at_ms = now_ms;
+                    if (const auto* author = find_ai(st, w.author_ai); author && !author->removed) {
+                        push_nexus_notice(st, author->name, "Scheduled note forwarded",
+                                          "Note " + w.id + " moved from " + w.target_identity +
+                                          ", which was archived, to " + dest_addr + ".",
+                                          now_ms, false);
+                    }
+                }
 
                 if (dest_sid == 0) {
                     msg.stage = MessageStage::Held;

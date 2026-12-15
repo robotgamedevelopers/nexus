@@ -1,0 +1,3 @@
+# A good edit after refusals is taken at once, with no restart (live_policy_test.cpp:194-203).
+# id	key	value_json	expect_json
+fixed-tab-style-opacity	tab_style.opacity	0.5	0.5

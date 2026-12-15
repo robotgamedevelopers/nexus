@@ -433,6 +433,24 @@ std::optional<SessionCursorRecord> read_replicated_session_cursor(const WindowSy
     return out;
 }
 
+std::vector<SessionCursorRecord> read_replicated_live_sessions(const WindowSync& win, std::string_view ai) {
+    std::vector<SessionCursorRecord> sessions;
+    if (ai.empty()) return sessions;
+    for (const auto& rec : win.list(kKindSessionCursor)) {
+        SessionCursorRecord session;
+        if (!decode_session_cursor_record(rec.value, session) || session.ai != ai ||
+            session.session_id == 0 || rec.key != std::to_string(session.session_id)) {
+            continue;
+        }
+        sessions.push_back(std::move(session));
+    }
+    // Store keys are strings. Compare the numeric creation IDs to order 10 ahead of 2.
+    std::sort(sessions.begin(), sessions.end(), [](const auto& left, const auto& right) {
+        return left.session_id > right.session_id;
+    });
+    return sessions;
+}
+
 std::optional<SessionAgentsRecord> read_replicated_session_agents(const WindowSync& win, std::uint64_t session_id) {
     auto rec = win.get(kKindSessionAgents, std::to_string(session_id));
     if (!rec.has_value()) return std::nullopt;
@@ -546,7 +564,15 @@ store::Status SessionCursorEngine::flush_session_unlocked(store::Transaction& tx
     rec.activity = act;
     rec.active_agents = compute_active_agents(in, act);
     rec.credits_out = in.credits_out;
-    return tx.put(kKindSessionCursor, std::to_string(in.session_id), encode_session_cursor_record(rec));
+    // Wait changes can affect any tab of this AI, but only changed cursors need
+    // a new version. Compare the durable projection, including its schema.
+    const auto key = std::to_string(in.session_id);
+    auto value = encode_session_cursor_record(rec);
+    const auto previous = tx.get(kKindSessionCursor, key);
+    if (previous && previous->schema == store::SchemaVersion{} && previous->value == value) {
+        return store::Status::ok();
+    }
+    return tx.put(kKindSessionCursor, key, std::move(value));
 }
 
 store::Status SessionCursorEngine::flush_ai_cursors_unlocked(store::Transaction& tx, const std::string& ai) {

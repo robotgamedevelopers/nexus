@@ -7,6 +7,7 @@
 #include "status.h"
 
 #include <cstdint>
+#include <deque>
 #include <functional>
 #include <map>
 #include <memory>
@@ -194,6 +195,8 @@ public:
                        std::uint64_t* out_version = nullptr) const;
     std::vector<Record> list(const std::string& kind, const std::string& key_prefix = {}) const;
 
+    // Zero returns no entries. A positive limit counts matches, then includes all
+    // remaining matches in the last transaction. Resume with the last tx_seq.
     std::vector<HistoryEntry> history(const std::string& kind = {}, const std::string& key = {},
                                       std::uint64_t after_tx_seq = 0, std::size_t limit = 1000) const;
     Status get_at(const std::string& kind, const std::string& key, std::uint64_t at_tx_seq,
@@ -232,6 +235,7 @@ private:
                              std::vector<WatchEvent>* out_events);
     Status decode_snapshot(ByteSpan payload);
     Bytes encode_snapshot() const;
+    void append_history_unlocked(HistoryEntry entry);
     void trim_history_unlocked();
     void dispatch_watches(std::vector<Watcher> watchers_copy, std::uint64_t tx_seq,
                           const std::vector<WatchEvent>& events);
@@ -252,7 +256,8 @@ private:
     std::map<std::string, SchemaVersion> disk_kinds_;
     std::map<RecordKey, Record, RecordKeyLess> records_;
     std::map<RecordKey, Record, RecordKeyLess> floor_records_;
-    std::vector<HistoryEntry> history_;
+    std::deque<HistoryEntry> history_;
+    std::size_t history_bytes_ = 0;
     Bytes batch_writer_scratch_;
 
     std::uint64_t next_watcher_id_ = 1;

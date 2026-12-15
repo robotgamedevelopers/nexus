@@ -3,7 +3,7 @@
 // windows and PC, all editing uses ALT instead of CTRL", "so it feels the same", "Make it on by default.").
 //
 // The setting is ui_flags.mac_mode (policy/rules/config.json, on by default; a person turns it off in their layer,
-// `nexus ui set ui_flags.mac_mode false`, live at the next frame). It changes nothing on macOS and iPad.
+// `nexus_ui` set `ui_flags.mac_mode` false, live at the next frame). It changes nothing on macOS and iPad.
 //
 // Prax's text area reads its keys as a Mac does on every platform (pr/text_edit_command.h prTextEditCommandFromKey):
 // Super is the Mac's Command (select all, copy, cut, paste, undo, Shift redo; arrows to the line's and the text's ends),

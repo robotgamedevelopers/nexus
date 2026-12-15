@@ -44,6 +44,8 @@ add_a13_tlc_test(a13_witness_drop_last_good AppStarlark witnesses/WAppStarlarkDr
 add_a13_tlc_test(a13_witness_unbounded_loop AppStarlark witnesses/WAppStarlarkUnboundedLoop.cfg invariant PROPERTY EvalBounded)
 add_a13_tlc_test(a13_witness_raw_secret AppStarlark witnesses/WAppStarlarkRawSecret.cfg invariant PROPERTY NoRawSecret)
 add_a13_tlc_test(a13_witness_torn_bundle AppStarlark witnesses/WAppStarlarkTornBundle.cfg invariant PROPERTY BundleAtomic)
+add_a13_tlc_test(a13_witness_brick_on_broken AppStarlark witnesses/WAppStarlarkBrickOnBroken.cfg invariant PROPERTY ServerNeverBricks)
+add_a13_tlc_test(a13_witness_swallow_error AppStarlark witnesses/WAppStarlarkSwallowError.cfg invariant PROPERTY ErrorSurfaced)
 
 foreach(seed IN ITEMS 1 2 3)
     add_a13_tlc_test(a13_trace_seed_${seed} AppStarlarkTrace AppStarlarkTrace.cfg pass
@@ -55,3 +57,6 @@ add_a13_tlc_test(a13_trace_faulty_activate_untested AppStarlarkTrace AppStarlark
 add_a13_tlc_test(a13_trace_faulty_drop_last_good AppStarlarkTrace AppStarlarkTrace.cfg invariant
     PROPERTY Matches NODEADLOCK ON
     WALK nexus_a13_walk DATA AppStarlarkTraceData SEED 2 STEPS 12 FAULTY droplastgood)
+add_a13_tlc_test(a13_trace_faulty_swallow_error AppStarlarkTrace AppStarlarkTrace.cfg invariant
+    PROPERTY Matches NODEADLOCK ON
+    WALK nexus_a13_walk DATA AppStarlarkTraceData SEED 3 STEPS 12 FAULTY swallowerror)

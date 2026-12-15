@@ -1,0 +1,10 @@
+# case	team	host_library_validation	file_at_recheck	verified_hash	mapped_hash	outcome	opens	activations	previous_module
+team-validation-off	yes	off	same	present	same	refused	0	0	stays
+team-no-verified-hash	yes	on	same	absent	same	refused	0	0	stays
+team-file-swapped-inode	yes	on	other-inode	present	same	refused	1	0	stays
+team-file-edited-ctime	yes	on	edited	present	same	refused	1	0	stays
+team-mapped-other-module	yes	on	same	present	different	refused	1	0	stays
+team-mapped-hash-unavailable	yes	on	same	present	absent	refused	1	0	stays
+team-all-checks-pass	yes	on	same	present	same	loaded	1	1	replaced
+local-no-team	no	off	same	absent	absent	loaded	1	1	replaced
+local-file-swapped-inode	no	off	other-inode	absent	absent	refused	1	0	stays

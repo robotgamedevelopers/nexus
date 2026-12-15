@@ -4,6 +4,8 @@
 
 #include <algorithm>
 #include <charconv>
+#include <iterator>
+#include <map>
 
 namespace nexus::app::bus {
 
@@ -110,6 +112,26 @@ SessionEndpoint* find_session_mut(BusState& state, std::uint64_t id) {
         if (s.id == id) return &s;
     }
     return nullptr;
+}
+
+SessionPage session_page(const BusState& state, std::string_view ai, std::uint64_t after) {
+    constexpr std::size_t limit = 32;
+    std::map<std::uint64_t, const SessionEndpoint*> page;
+    bool more = false;
+    for (const auto& s : state.sessions) {
+        if (s.archived || s.id <= after || (ai != "*" && s.ai_name != ai)) continue;
+        const auto* owner = find_ai(state, s.ai_name);
+        if (!owner || owner->removed || owner->ai_uid != s.ai_uid) continue;
+        page.emplace(s.id, &s);
+        if (page.size() > limit) {
+            page.erase(std::prev(page.end()));
+            more = true;
+        }
+    }
+    SessionPage out;
+    for (const auto& item : page) out.rows.push_back(*item.second);
+    if (more) out.next_after = out.rows.back().id;
+    return out;
 }
 
 std::string session_identity(const BusState& state, std::uint64_t session_id) {
@@ -324,6 +346,29 @@ ResolvedTarget resolve_target(const BusState& state, std::string_view raw_to) {
             res.ai_name = ai->name;
             res.canonical_address = ai->name;
             res.via_moved_identity = true;
+            return res;
+        }
+    }
+
+    // v1 tab addresses are local, immutable and exact. A configured AI whose
+    // entire name resembles a tab still owns its bare name. Split on the last
+    // dash so a name such as build-bot is preserved.
+    if (!prefixed && low.compare(0, 6, "nexus-") == 0 && !find_ai(state, low)) {
+        const auto dash = low.rfind('-');
+        const auto suffix = std::string_view(low).substr(dash + 1);
+        if (dash > 6 && !suffix.empty() && suffix.find_first_not_of("0123456789") == std::string_view::npos) {
+            const auto* ai = find_ai(state, std::string_view(low).substr(6, dash - 6));
+            std::uint64_t sid = 0;
+            const auto* tab = parse_u64_id(suffix, sid) ? find_session(state, sid) : nullptr;
+            if (!ai || ai->removed || !tab || tab->archived || tab->ai_uid != ai->ai_uid) {
+                res.error = Status::Refused("unknown_session", "no open tab matches '" + low + "'",
+                                            "choose an open tab of the named AI");
+                return res;
+            }
+            res.kind = ResolvedTarget::Kind::Session;
+            res.session_id = sid;
+            res.ai_name = ai->name;
+            res.canonical_address = session_identity(state, sid);
             return res;
         }
     }

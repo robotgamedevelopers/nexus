@@ -1,0 +1,49 @@
+# PORTS row 41 (v1 1.0.72, #1909): mouse reports go to a server terminal's program when it asks for them.
+# One terminal, id (7<<32)|1, server grid 80 columns x 24 rows. The window's copy may be larger; reports clamp to the server grid.
+# Steps run in order against ONE tab; state (the drag owner, the pressed button, the last point) carries between steps.
+# columns: step  op  modes  pointer  button  at  shift  taken  bytes  source
+#   op:      serve (state now carries `modes`; other columns -) | press | move | release | cancel | wheel_up | hide | disconnect | reconnect
+#   modes:   the program's mode string as TerminalView::modes carries it (only for serve)
+#   pointer: pointer id (wheel has none: -)
+#   button:  0 primary (v1 refuses press with button > 2)
+#   at:      c,r  a cell, 1-based column,row on the server grid
+#            gutter  left of the first cell (the command gutter), on row 1
+#            below   column 1, under the grid
+#            beyond  right of and under the grid
+#            -       no position (cancel, hide, disconnect)
+#   taken:   1 the window consumed the event for the program, 0 it is left to the view, - not an input event
+#   bytes:   the ONE TerminalInput action's bytes (\e = ESC 0x1b), or - for no action sent at all
+#   source:  T = v1 test tests/window/test_terminal_frames.cpp line; S = v1 source line (see README)
+1	serve	1002,1006	-	-	-	-	-	-	T211
+2	press	-	1	0	gutter	0	0	-	T253
+3	release	-	1	0	1,1	0	0	-	T254
+4	press	-	1	0	below	0	0	-	T255
+5	release	-	1	0	1,1	0	0	-	T256
+6	press	-	1	0	1,1	1	0	-	T257
+7	release	-	1	0	1,1	0	0	-	T258-259
+8	press	-	1	0	1,1	0	1	\e[<0;1;1M	T260-261
+9	move	-	1	0	beyond	0	1	\e[<32;80;24M	T263-264
+10	release	-	1	0	beyond	0	1	\e[<0;80;24m	T265-266
+11	press	-	1	0	80,24	0	1	\e[<0;80;24M	T267-268
+12	release	-	1	0	80,24	0	1	\e[<0;80;24m	T269-270
+13	wheel_up	-	-	-	1,1	0	1	\e[<64;1;1M	T271-277
+14	press	-	1	0	1,1	0	1	\e[<0;1;1M	T278-279
+15	hide	-	-	-	-	-	-	\e[<0;1;1m	T280-281
+16	release	-	1	0	1,1	0	0	-	T282-283
+17	serve	1003,1006	-	-	-	-	-	-	T284
+18	move	-	1	0	2,1	0	1	\e[<35;2;1M	T287-288
+19	press	-	1	0	1,1	0	1	\e[<0;1;1M	T289-290
+20	cancel	-	1	-	-	0	1	\e[<0;1;1m	T291-292
+21	press	-	1	0	1,1	0	1	\e[<0;1;1M	S20-23
+22	press	-	2	0	5,5	0	0	-	S20-21
+23	move	-	2	0	5,5	0	0	-	S25
+24	release	-	2	0	5,5	0	0	-	S26-31
+25	release	-	1	0	1,1	0	1	\e[<0;1;1m	S32-33
+26	press	-	1	3	1,1	0	0	-	S462
+27	press	-	1	0	3,2	0	1	\e[<0;3;2M	S260-261
+28	disconnect	-	-	-	-	-	-	-	S103,S502
+29	reconnect	-	-	-	-	-	-	-	S98-104
+30	release	-	1	0	3,2	0	0	-	S26-31
+31	serve	-	-	-	-	-	-	-	T293
+32	press	-	1	0	1,1	0	0	-	T296
+33	wheel_up	-	-	-	1,1	0	0	-	T297-298

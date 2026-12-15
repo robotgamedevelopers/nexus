@@ -1,0 +1,15 @@
+# docs/policy.md 1225-1226 (01058c7a): "A slash line Nexus does not recognize also travels as a prompt with its attachments."
+# frame_host.cpp deliver 602 (markers + text) and the take at 2279 (only a recognised command leaves the files).
+# Not in v1's own test: derived from the doc and deliver's text assembly.
+ai f1 17
+ai f2 18
+tab f1
+receiver ok
+stage notes.txt n
+load notes.txt
+enter-full /frobnicate now
+expect ready none
+expect upload-pending yes
+worker
+frame
+expect sent * 17 incoming/u1/notes.txt\n/frobnicate now

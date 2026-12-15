@@ -125,8 +125,8 @@ function(nexus_android_targets)
         src/link/inapp_ssh.cpp)
     target_include_directories(nexus_android_link PUBLIC src)
     target_compile_options(nexus_android_link PRIVATE ${NEXUS_WARNINGS})
-    target_link_libraries(nexus_android_link PUBLIC nexus_sync mosh_transport Threads::Threads PRIVATE nexus_libssh2
-        nexus_libcrypto)
+    target_link_libraries(nexus_android_link PUBLIC nexus_sync nexus_device_key mosh_transport Threads::Threads
+        PRIVATE nexus_libssh2 nexus_libcrypto)
 
     # What the app reads at launch, apart from the activity (src/android_launch.h): the intent's extras as arguments,
     # the arguments, and the app's directories. Pure, for its unit test.
@@ -134,6 +134,14 @@ function(nexus_android_targets)
     target_include_directories(nexus_android_launch PUBLIC src)
     target_compile_options(nexus_android_launch PRIVATE ${NEXUS_WARNINGS})
 
+    # The soft keyboard's edits as the window's events (src/android_ime.h), apart from the activity's input connection.
+    # Pure, for its unit test.
+    add_library(nexus_android_ime STATIC src/android_ime.cpp)
+    target_include_directories(nexus_android_ime PUBLIC src)
+    target_compile_options(nexus_android_ime PRIVATE ${NEXUS_WARNINGS})
+
+    # A finger's drag as the pan iOS makes of it (src/touch_pan.h), for a system that gives a finger only as pointer
+    # events: shared code, over finger_scroll.h's constants and Prax's event types alone (headers; nothing linked).
     if(NEXUS_ANDROID_WINDOW)
         nexus_android_window()
     endif()
@@ -151,7 +159,7 @@ function(nexus_android_window)
             -P ${PROJECT_SOURCE_DIR}/cmake/embed_file.cmake
         DEPENDS ${PROJECT_SOURCE_DIR}/docs/nexus-banner.png ${PROJECT_SOURCE_DIR}/cmake/embed_file.cmake
         COMMENT "Embedding the help sheet's banner" VERBATIM)
-    add_library(nexus_android_view STATIC src/view.cpp src/chat_markdown.cpp src/chat_selection.cpp src/window_app.cpp
+    add_library(nexus_android_view STATIC src/view.cpp src/clip_write.cpp src/chat_markdown.cpp src/chat_selection.cpp src/window_app.cpp
         src/native_tabs.cpp src/font_prefetch.cpp src/help_sheet.cpp src/ui_layer.cpp
         ${CMAKE_CURRENT_BINARY_DIR}/generated/help_banner.cpp)
     target_include_directories(nexus_android_view PUBLIC src "${CMAKE_CURRENT_BINARY_DIR}/generated")
@@ -173,8 +181,10 @@ function(nexus_android_window)
         prax::core_cpp)
 
     # What the window does around the view each frame (frame_host.h), with the board and without terminals or uploads
-    # (NEXUS_PROCESSES is 0 here), and its offscreen frame (offscreen.h).
-    add_library(nexus_android_frame STATIC src/frame_host.cpp src/url_opener.cpp src/offscreen.cpp src/state_window.cpp)
+    # (NEXUS_PROCESSES is 0 here), its offscreen frame (offscreen.h), and what it keeps in its home
+    # (client_home_keep.h).
+    add_library(nexus_android_frame STATIC src/frame_host.cpp src/client_home_keep.cpp src/url_opener.cpp
+        src/offscreen.cpp src/state_window.cpp)
     target_include_directories(nexus_android_frame PUBLIC src)
     target_compile_options(nexus_android_frame PRIVATE ${NEXUS_WARNINGS})
     target_link_libraries(nexus_android_frame PUBLIC nexus_android_view nexus_android_board nexus_sync nexus_hitch
@@ -188,9 +198,9 @@ function(nexus_android_window)
     add_library(nexus_android SHARED src/main_android.cpp src/ui_sounds.cpp src/ui_audio.cpp src/ui_audio_android.cpp)
     target_compile_options(nexus_android PRIVATE ${NEXUS_WARNINGS})
     target_link_libraries(nexus_android PRIVATE nexus_android_frame nexus_android_view nexus_android_link
-        nexus_android_launch nexus_sound_choices nexus_ui_audio_session nexus_ui_audio_cue nexus_ui_audio_aaudio
-        prax::studio_app prax::app_select prax::font_select prax::gpu_select prax::draw_select prax::image_select prax::compress_select
-        android aaudio log)
+        nexus_android_launch nexus_android_ime nexus_touch_pan nexus_sound_choices nexus_ui_audio_session
+        nexus_ui_audio_cue nexus_ui_audio_aaudio prax::studio_app prax::app_select prax::font_select prax::gpu_select
+        prax::draw_select prax::image_select prax::compress_select android aaudio log)
     if(TARGET prax::app_android)
         target_link_libraries(nexus_android PRIVATE prax::app_android)
     endif()

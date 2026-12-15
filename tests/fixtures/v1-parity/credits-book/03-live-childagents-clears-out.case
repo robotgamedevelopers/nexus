@@ -1,0 +1,4 @@
+setup: as 01
+stimulus: proto::ChildAgents{count>0} with open turn, !turn_errored
+expected: clear as 01 (arm checks new count > 0 only; no prev-count precondition in v1)
+negative: count==0 -> nothing happens (no clear, and no other mechanism in v1)

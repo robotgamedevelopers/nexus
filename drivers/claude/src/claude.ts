@@ -184,8 +184,14 @@ export function runVersionSync(path: string): VersionRun {
 
 /** Runs `<path> --version` for a check: the same, asynchronously, its process group killed at the deadline. */
 export function runVersion(path: string, deadlineMs: number): Promise<VersionRun> {
+    return runForCheck(path, ['--version'], deadlineMs);
+}
+
+/** Runs `<path> <args>` for a check: standard input closed, its error output dropped, the first 4 KiB of what it
+ * printed kept, its process group killed at the deadline. */
+export function runForCheck(path: string, args: readonly string[], deadlineMs: number): Promise<VersionRun> {
     return new Promise((resolve) => {
-        const child = spawn(path, ['--version'], { stdio: ['ignore', 'pipe', 'ignore'], detached: true });
+        const child = spawn(path, args, { stdio: ['ignore', 'pipe', 'ignore'], detached: true });
         let out = '';
         child.stdout.setEncoding('utf8');
         child.stdout.on('data', (d: string) => { if (out.length < kVersionOutput) out += d; });

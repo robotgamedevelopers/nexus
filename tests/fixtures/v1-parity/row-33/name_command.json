@@ -1,0 +1,200 @@
+{
+  "row": 33,
+  "what": "/name on the server: /name <words> names the session (silently), /name clear clears it, a bare /name changes nothing and answers with the name the session menu shows in a notice (Markdown-escaped; the fresh-session word when unnamed, and the opening prompt is no name). Answered by nexus in every state, never handed to the AI.",
+  "drive": {
+    "module": "game/policy/sessions.star",
+    "fn": "session_command",
+    "args": "[state {text, session_name}, config {ui_text}]",
+    "result": "list of ops, or null when the text is not nexus's command"
+  },
+  "cases": [
+    {
+      "id": "names",
+      "args": [
+        {
+          "text": "/name Tune the solver",
+          "session_name": ""
+        },
+        {
+          "ui_text": {
+            "session_new_prompt": "Let's begin",
+            "session_unnamed": "new session"
+          }
+        }
+      ],
+      "expect": [
+        {
+          "op": "name",
+          "text": "Tune the solver"
+        }
+      ],
+      "cite": "policy/rules/server/conversation.star:194-199; PR #942"
+    },
+    {
+      "id": "names-trimmed",
+      "args": [
+        {
+          "text": "/name   spaced words  ",
+          "session_name": ""
+        },
+        {
+          "ui_text": {
+            "session_new_prompt": "Let's begin",
+            "session_unnamed": "new session"
+          }
+        }
+      ],
+      "expect": [
+        {
+          "op": "name",
+          "text": "spaced words"
+        }
+      ],
+      "cite": "conversation.star:194 (strip after the command)"
+    },
+    {
+      "id": "clear",
+      "args": [
+        {
+          "text": "/name clear",
+          "session_name": "Tune the solver"
+        },
+        {
+          "ui_text": {
+            "session_new_prompt": "Let's begin",
+            "session_unnamed": "new session"
+          }
+        }
+      ],
+      "expect": [
+        {
+          "op": "name",
+          "text": ""
+        }
+      ],
+      "cite": "conversation.star:195-196; PR #1022"
+    },
+    {
+      "id": "bare-answers-name",
+      "args": [
+        {
+          "text": "/name",
+          "session_name": "Tune the solver"
+        },
+        {
+          "ui_text": {
+            "session_new_prompt": "Let's begin",
+            "session_unnamed": "new session"
+          }
+        }
+      ],
+      "expect": [
+        {
+          "op": "notice",
+          "text": "**Name**\nTune the solver"
+        }
+      ],
+      "cite": "conversation.star:200-205; PR #1022"
+    },
+    {
+      "id": "bare-unnamed",
+      "args": [
+        {
+          "text": "/name",
+          "session_name": ""
+        },
+        {
+          "ui_text": {
+            "session_new_prompt": "Let's begin",
+            "session_unnamed": "new session"
+          }
+        }
+      ],
+      "expect": [
+        {
+          "op": "notice",
+          "text": "**Name**\nnew session"
+        }
+      ],
+      "cite": "conversation.star:205"
+    },
+    {
+      "id": "bare-opening-is-no-name",
+      "args": [
+        {
+          "text": "/name",
+          "session_name": "Let's begin"
+        },
+        {
+          "ui_text": {
+            "session_new_prompt": "Let's begin",
+            "session_unnamed": "new session"
+          }
+        }
+      ],
+      "expect": [
+        {
+          "op": "notice",
+          "text": "**Name**\nnew session"
+        }
+      ],
+      "cite": "conversation.star:202-204"
+    },
+    {
+      "id": "bare-escapes-markdown",
+      "args": [
+        {
+          "text": "/name",
+          "session_name": "my_session*1 [x]"
+        },
+        {
+          "ui_text": {
+            "session_new_prompt": "Let's begin",
+            "session_unnamed": "new session"
+          }
+        }
+      ],
+      "expect": [
+        {
+          "op": "notice",
+          "text": "**Name**\nmy\\_session\\*1 \\[x\\]"
+        }
+      ],
+      "cite": "conversation.star:5-8 _text"
+    },
+    {
+      "id": "bare-default-words",
+      "args": [
+        {
+          "text": "/name",
+          "session_name": ""
+        },
+        {}
+      ],
+      "expect": [
+        {
+          "op": "notice",
+          "text": "**Name**\nnew session"
+        }
+      ],
+      "cite": "conversation.star:205 (session_unnamed default)"
+    },
+    {
+      "id": "case-sensitive-not-a-command",
+      "args": [
+        {
+          "text": "/Name x",
+          "session_name": ""
+        },
+        {
+          "ui_text": {
+            "session_new_prompt": "Let's begin",
+            "session_unnamed": "new session"
+          }
+        }
+      ],
+      "expect": null,
+      "cite": "conversation.star:158-159 (words[0] must be \"/name\"; otherwise None: it goes to the AI)"
+    }
+  ]
+}

@@ -1,0 +1,4 @@
+# build	identity	team	module_codesign_options	host_codesign_options	entitlements	eager_initializer_section
+team	synthetic-team-signer	ABCDE12345	runtime,library	runtime,library	none	refused
+local	synthetic-local-signer	-	none	none	none	warned
+adhoc	-	-	none	none	none	warned

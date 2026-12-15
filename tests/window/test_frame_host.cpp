@@ -181,6 +181,24 @@ void dashboardsAreTheServersList() {
     CHECK(w.host.dashboardUrl("Dashboard").empty());
 }
 
+void dashboardProfilesSurviveRenames() {
+    Window w("");
+    policy::Host profile("client");
+    w.view.windowApp.update(profile, "dashboard", "", false, false, 0, 2);
+    const auto look = [&](const std::string& label) {
+        return w.view.windowApp.surface.dashboardStyle(w.host.dashboardId(label));
+    };
+    w.link.dashboards({{"Dashboard", "https://board.test/", "sprint"}});
+    w.host.pollLink();
+    CHECK(look("Dashboard").style == "@sprint" && look("Dashboard").script == "@sprint");
+    w.link.dashboards({{"Work queue", "https://board.test/", "sprint"}, {"Dashboard", "https://other.test/"},
+        {"Copy", "https://copy.test/", "sprint"}});
+    w.host.pollLink();
+    CHECK(look("Work queue").style == "@sprint" && look("Work queue").script == "@sprint");
+    CHECK(w.host.dashboardId("Dashboard") == "Dashboard" && look("Dashboard") == DashboardStyle{});
+    CHECK(w.host.dashboardUrl("Copy").empty());
+}
+
 // A dashboard the window cannot show (a bad address), a name given twice, and one past the most a window shows get no
 // tab; the rest of the list does.
 void aDashboardTheWindowCannotShowHasNoTab() {
@@ -421,6 +439,79 @@ void logoutUsesTheConfirmedAccountAndReturnsToSignIn() {
     CHECK(!w.view.signOut() && w.link.sent.size() == 5);
 }
 
+// The sign-in and sign-out sentences the window says are the profile's (ui_text), never C++ near-copies of them: a
+// sign-out with no link to the server says connect_sign_out (from /logout and from the account card alike), and a
+// sign-in that only a window on the server's machine can open (a mock harness's private page, from a window off that
+// machine) says sign_in_server_machine, from the card's row and from Enter alike. Plant: "Reconnect to the nexus server
+// before signing out." and "Open nexus on the server machine to sign in to <account>." worded in C++.
+void signInSentencesAreThePolicys() {
+    {
+        Window w("chat");
+        w.view.windowApp.surface.words.connect_sign_out = "Sign-out needs the server (fixture).";
+        CHECK(!w.view.signOut() && w.view.problem == "Sign-out needs the server (fixture).");
+        w.view.problem.clear();
+        std::string account, shown, next;
+        CHECK(!w.view.logoutTarget(account, shown, next) && w.view.problem == "Sign-out needs the server (fixture).");
+    }
+    Window w("chat");
+    w.view.windowApp.surface.words.sign_in_server_machine = "Sign in from the server's machine (fixture).";
+    auto session = std::make_shared<sync::SessionView>();
+    session->id = 10;
+    session->info = {"chat", "mock", "personal", "", ""};
+    w.link.state.phase = sync::LinkPhase::Connected;
+    w.link.state.sessions = sync::Sessions({session});
+    w.link.state.sessions.setAIs({{"chat", {{"personal", "Personal", true}}}});
+    w.link.state.sessions.setNextAction(1);
+    w.link.changed = true;
+    w.host.pollLink();
+    const auto tab = w.model.tab(w.model.active()).id;
+    w.link.sent.clear();
+    w.view.accountAction("sign_in:personal");
+    CHECK(w.link.sent.empty() && w.view.signInFeedback(tab) == "Sign in from the server's machine (fixture).");
+    w.view.windowApp.surface.words.sign_in_server_machine = "Only on the server's machine (fixture).";
+    CHECK(w.view.activateSignIn() && w.link.sent.empty());
+    CHECK(w.view.signInFeedback(tab) == "Only on the server's machine (fixture).");
+}
+
+// Opening a page already claimed elsewhere must use the same profile words as reopening it.
+// Change the words between the card and Enter so stale feedback cannot satisfy the next check.
+void signInOwnerSentencesFollowTheProfile() {
+    Window w("chat");
+    auto session = std::make_shared<sync::SessionView>();
+    session->id = 10;
+    session->info = {"chat", "claude", "personal", "", ""};
+    w.link.state.phase = sync::LinkPhase::Connected;
+    w.link.state.sessions = sync::Sessions({session});
+    w.link.state.sessions.setAIs({{"chat", {{"personal", "Personal", true}}}});
+    w.link.state.sessions.setNextAction(1);
+    auto offer = sync::SignInOffer{.id = 41, .account = "personal", .provider = "claude", .opener = "elsewhere"};
+    w.link.state.sessions.setOffers({offer});
+    w.link.changed = true;
+    w.host.pollLink();
+    const auto tab = w.model.tab(w.model.active()).id;
+    auto& words = w.view.windowApp.surface.words;
+    CHECK(words.sign_in_other_window == "This sign-in is open in another nexus window.");
+    CHECK(words.sign_in_other_tab == "Continue this sign-in in the tab that started it.");
+    w.link.sent.clear();
+    words.sign_in_other_window = "Another window (card).";
+    w.view.accountAction("sign_in:personal");
+    CHECK(w.view.signInFeedback(tab) == "Another window (card).");
+    words.sign_in_other_window = "Another window (Enter).";
+    CHECK(w.view.activateSignIn());
+    CHECK(w.view.signInFeedback(tab) == "Another window (Enter).");
+    CHECK(w.link.sent.empty());
+
+    offer.opener = w.host.signIn.opener.token();
+    w.link.state.sessions.setOffers({offer});
+    w.link.changed = true;
+    w.host.pollLink();
+    w.host.signIn.claimSessions["personal"] = 11;
+    words.sign_in_other_tab = "Another tab (Enter).";
+    CHECK(w.view.activateSignIn());
+    CHECK(w.view.signInFeedback(tab) == "Another tab (Enter).");
+    CHECK(w.link.sent.empty());
+}
+
 void remoteSignInCardClaimsTheSelectedAccount() {
     for (const std::string harness : {"codex", "antigravity"}) {
         Window w("chat");
@@ -469,11 +560,11 @@ void signInFeedbackStaysInItsSession() {
     w.view.accountAction("sign_in:personal");
     w.view.accountAction("sign_in:personal");
     const auto owner = w.model.tab(w.tabOf("emma")).id;
-    CHECK(w.view.signInFeedback(owner).find("Signing in") != std::string_view::npos);
+    CHECK(w.view.signInFeedback(owner).empty());   // no "Signing in to …" caption (2026-12-04)
     CHECK(w.model.select_tab(w.tabOf("rowan")));
     w.round();
     CHECK(w.view.signInFeedback(w.model.tab(w.model.active()).id).empty() && w.view.problem.empty());
-    CHECK(w.view.signInFeedback(owner).find("Signing in") != std::string_view::npos);
+    CHECK(w.view.signInFeedback(owner).empty());   // no "Signing in to …" caption (2026-12-04)
 
     w.model.select_tab(w.tabOf("emma"));
     auto& state = w.link.state.sessions;
@@ -488,7 +579,7 @@ void signInFeedbackStaysInItsSession() {
     w.host.secrets.type("4/fixture-only");
     w.host.secrets.submit();
     w.host.pollBackground();
-    CHECK(w.view.signInFeedback(owner).find("Code submitted") != std::string_view::npos);
+    CHECK(w.view.signInFeedback(owner).find("Code submitted") == std::string_view::npos);   // no caption (2026-12-04)
     w.model.select_tab(w.tabOf("rowan"));
     state.setOffers({sync::SignInOffer{.id = 34, .account = "personal", .provider = "antigravity"}});
     w.link.changed = true;
@@ -538,7 +629,7 @@ void signInNoticeEndsOnTheNextKey() {
     const auto owner = w.model.tab(w.tabOf("chat")).id;
     w.view.selectAccount("second");
     CHECK(w.link.sent.back().kind == sync::ActionKind::SignInClaim && w.link.sent.back().account == "second");
-    CHECK(w.view.signInFeedback(owner).starts_with("Signing in to"));
+    CHECK(w.view.signInFeedback(owner).empty()   /* no "Signing in to …" caption (2026-12-04) */);
     publish();      // the server took the claim and opened no sign-in: it failed
     CHECK(w.view.signInFeedback(owner).find("did not finish") != std::string_view::npos);
     publish();      // frames go by: it is not a progress notice, so only an action ends it
@@ -584,7 +675,7 @@ void signInAsAnotherAccountSaysNothing() {
     const auto owner = w.model.tab(w.tabOf("chat")).id;
     w.view.selectAccount("second");
     CHECK(w.link.sent.back().kind == sync::ActionKind::SignInClaim && w.link.sent.back().account == "second");
-    CHECK(w.view.signInFeedback(owner).starts_with("Signing in to"));
+    CHECK(w.view.signInFeedback(owner).empty()   /* no "Signing in to …" caption (2026-12-04) */);
     // The server: second's sign-in ended, third is signed in, and the conversation is on third.
     chat->info.account = "third";
     thirdNeeds = false;
@@ -645,9 +736,9 @@ void claudeSignInAsksForTheAccount() {
     CHECK(w.host.signIn.browserUrl("claude", "second", url) == asked);
 }
 
-// A progress notice ends with what it describes, with no action: the account it was signing in to is unlinked from the
-// AI while its sign-in runs, the login is dropped, and "Signing in to ..." goes with it. Plant: drop the sweep in
-// FrameHost::pollBackground; the notice stays.
+// The account it was signing in to is unlinked from the AI while its sign-in runs: the login is dropped, and no caption
+// stands, before or after (no "Signing in to …" since 2026-12-04; the sweep of the progress notices that remain, a
+// reopened sign-in's, is sync/sign_in_notices.h's, walked by sign_in_notice_walk against models/SignInNotice.tla).
 void signInProgressEndsWithItsFlow() {
     Window w("chat");
     auto chat = std::make_shared<sync::SessionView>();
@@ -666,7 +757,7 @@ void signInProgressEndsWithItsFlow() {
     publish();
     const auto owner = w.model.tab(w.model.active()).id;
     w.view.selectAccount("second");
-    CHECK(w.view.signInFeedback(owner).starts_with("Signing in to"));
+    CHECK(w.view.signInFeedback(owner).empty()   /* no "Signing in to …" caption (2026-12-04) */);
     linked = false;
     publish();
     CHECK(w.view.signInFeedback(owner).empty());
@@ -697,7 +788,7 @@ void pickingAnotherAccountReplacesThePendingSignIn() {
     CHECK(w.link.sent.size() == sent + 1);
     CHECK(w.link.sent.back().kind == sync::ActionKind::SignInClaim && w.link.sent.back().account == "third");
     CHECK(w.view.signInFeedback(owner).find("Finish the pending") == std::string_view::npos);
-    CHECK(w.view.signInFeedback(owner).starts_with("Signing in to"));
+    CHECK(w.view.signInFeedback(owner).empty()   /* no "Signing in to …" caption (2026-12-04) */);
     // And back again: the first choice is not stuck as pending either.
     w.view.selectAccount("second");
     CHECK(w.link.sent.back().kind == sync::ActionKind::SignInClaim && w.link.sent.back().account == "second");
@@ -705,7 +796,7 @@ void pickingAnotherAccountReplacesThePendingSignIn() {
 
 // While a tab signs in to an account, the sign-in card highlights that account, never the one the session was on
 // (Glenn, 2026-12-01: "Signing in to glenn.fiedler@gmail.com…" under a highlighted rowan@mas-bandwidth.com). Both
-// ways in: Enter on the card (sign_in:) and /select. Plant: drop signingIn from FrameHost::previewAccounts; the
+// ways in: Enter on the card (sign_in:) and /account. Plant: drop signingIn from FrameHost::previewAccounts; the
 // highlight stays on "first".
 void signInCardHighlightsTheAccountBeingSignedIn() {
     Window w("chat");
@@ -749,7 +840,7 @@ void signInCardHighlightsTheAccountBeingSignedIn() {
 
 // A Codex conversation on a signed-out account, its sign-in card up, is taken back to a signed-in account of the same
 // AI from the card: its row, its Enter (the picker's confirm, with the shipped centered card and sign-in on select), and
-// the /select card's row (2026-12-04: stella on codex-main, signed out, with codex-space signed in; "via /select i
+// the /account card's row (2026-12-04: stella on codex-main, signed out, with codex-space signed in; "via /select i
 // couldn't get her back"). Each sends the switch, from the account the conversation is on. A signed-out other account
 // is signed in first and switched to once signed in. Plant: FrameHost::accountAction's "sign_in:" and chooseAccount
 // call startLogin(target) with no select, as before the fix: a signed-in row ends the sign-in notice and sends nothing.
@@ -793,11 +884,51 @@ void signInCardSwitchesToASignedInAccount() {
         w.view.pickerCommand("confirm");
         CHECK(switched(w));
     }
-    {   // The /select card's row, and /select <account>: the same.
+    {   // The /account card's row, and /account <account>: the same.
         Window w("stella");
         start(w);
         w.view.selectAccount("codex-space");
         CHECK(switched(w));
+    }
+    {   // The picker was open before the server discovered the target had lost its login.
+        Window w("stella");
+        start(w);
+        w.view.selectAccount("codex-space");
+        CHECK(switched(w));
+        auto publish = [&](bool needs, unsigned next) {
+            w.link.state.sessions.setAIs({{"stella", {{"codex-main", "", true}, {"codex-space", "", needs}}}});
+            w.link.state.sessions.setNextAction(next);
+            w.link.changed = true;
+            w.host.pollLink();
+        };
+        publish(true, 2);
+        CHECK(w.link.sent.size() == 2 && w.link.sent.back().kind == sync::ActionKind::SignInClaim &&
+              w.link.sent.back().account == "codex-space" && w.link.sent.back().session == 2);
+        publish(true, 2);
+        CHECK(w.link.sent.size() == 2);
+        publish(false, 3);
+        CHECK(w.link.sent.size() == 3 && w.link.sent.back().kind == sync::ActionKind::SetAccount &&
+              w.link.sent.back().text == "codex-space" && w.link.sent.back().account == "codex-main");
+    }
+    {   // A saved login switched immediately, then ChatGPT refused its first turn.
+        Window w("stella");
+        start(w);
+        w.view.selectAccount("codex-space");
+        auto session = std::make_shared<sync::SessionView>(*w.link.state.sessions.find(2));
+        session->info.account = "codex-space";
+        w.link.state.sessions = sync::Sessions({session});
+        auto publish = [&](bool refused) {
+            w.link.state.sessions.setAIs({{"stella", {{"codex-main", "", false}, {"codex-space", "", refused}}}});
+            w.link.state.sessions.setNextAction(2);
+            w.link.changed = true;
+            w.host.pollLink();
+        };
+        publish(false);
+        CHECK(w.link.sent.size() == 1);
+        publish(true);
+        publish(true);
+        CHECK(w.link.sent.size() == 2 && w.link.sent.back().kind == sync::ActionKind::SignInClaim &&
+              w.link.sent.back().account == "codex-space" && w.link.sent.back().session == 2);
     }
     {   // A signed-out other account: signed in first, and the conversation moves once it is.
         Window w("stella");
@@ -1165,7 +1296,7 @@ void cutActionsAreShown() {
     w.link.state = s;
     w.link.changed = true;
     w.host.pollLink();
-    CHECK(w.model.tab(i).held == "again\nhello across");
+    CHECK(w.model.tab(i).held == "again\n\nhello across");
     CHECK(w.view.problem.find("acknowledged 1 action from") != std::string::npos);
     CHECK(w.view.problem.find("The message is back in its tab") != std::string::npos);
 }
@@ -1265,6 +1396,63 @@ void attentionReportsViewsAndNotifies() {
     CHECK(views().back() == 0);
 }
 
+// A notification of another of an AI's sessions (Command-N, AGENTS.md "Sessions") than the one its tab shows: the click
+// makes the tab show that session (Mirror::show) and the window views it, so its mark clears; it never lands on the
+// AI's other session, whose View would leave the mark standing. Plant: drop the Mirror::show pass in showSession.
+void notificationClickShowsItsSession() {
+    Window w("ada");
+    w.host.attending = [] { return true; };
+    std::vector<FrameHost::Notice> posted;
+    w.host.notify = [&](const FrameHost::Notice& n) { posted.push_back(n); };
+    sync::AttentionMark secondMark;
+    sync::SessionId believed = 0;
+    auto publish = [&] {
+        auto first = std::make_shared<sync::SessionView>();
+        first->id = 11;
+        first->info.aiName = "ada";
+        auto bo = std::make_shared<sync::SessionView>();
+        bo->id = 12;
+        bo->info.aiName = "bo";
+        auto second = std::make_shared<sync::SessionView>();
+        second->id = 13;
+        second->info.aiName = "ada";
+        second->attention = secondMark;
+        w.link.state.phase = sync::LinkPhase::Connected;
+        w.link.state.sessions = sync::Sessions({first, bo, second});
+        w.link.state.sessions.setAIs({{"ada"}, {"bo"}});
+        w.link.state.sessions.setViewing(believed);
+        w.link.state.sessions.setNextAction(w.link.sent.size() + 1);
+        w.link.changed = true;
+        w.host.pollBackground();
+    };
+    const auto views = [&] {
+        std::vector<sync::SessionId> out;
+        for (const auto& a : w.link.sent) if (a.kind == sync::ActionKind::View) out.push_back(a.session);
+        return out;
+    };
+    publish();
+    w.host.stepAttention(1000);
+    believed = 11;
+    publish();
+    const std::size_t ada = w.tabOf("ada");
+    CHECK(w.host.mirror.session(w.model.tab(ada).id) == 11);
+    // ada's second session asks something, and the person is on bo's tab.
+    w.model.select_tab(w.tabOf("bo"));
+    w.host.stepAttention(1500);
+    believed = 12;
+    secondMark = {sync::AttentionLevel::NeedsYou, sync::AttentionReason::Question, 4, "Which branch?"};
+    publish();
+    CHECK(posted.size() == 1 && posted[0].session == 13);
+    // The click: ada's tab, showing the session that asked, and the window views that session.
+    CHECK(w.host.showSession(13));
+    CHECK(w.model.active() == ada);
+    CHECK(w.host.mirror.session(w.model.tab(ada).id) == 13);
+    w.host.stepAttention(2000);
+    CHECK(views().back() == 13);
+    // A session no tab of its AI can show is no click.
+    CHECK(!w.host.showSession(99));
+}
+
 // The notification's sound and whether it shows while nexus is active are the profile's (ui_flags notification_sound,
 // notification_when_active), carried with each post. Plant: drop either assignment in stepAttention.
 void notificationFlagsAreCarried() {
@@ -1312,6 +1500,7 @@ struct SoundWindow {
     std::vector<std::string> played;
     std::size_t persons = 0;
     std::vector<std::string> queue;
+    sync::Activity activity = sync::Activity::Working;
 
     SoundWindow() {
         auto& sounds = w.view.windowApp.surface;
@@ -1331,7 +1520,7 @@ struct SoundWindow {
         auto session = std::make_shared<sync::SessionView>();
         session->id = 7;
         session->info.aiName = "ada";
-        session->activity = sync::Activity::Working;
+        session->activity = activity;
         for (std::size_t i = 0; i < persons; ++i)
             session->entries.push_back(std::make_shared<const sync::SessionEntry>(
                 sync::SessionEntry{EntryKind::Person, "p" + std::to_string(i)}));
@@ -1430,9 +1619,39 @@ void queuedBubbleSentAtTheTurnsEndSoundsOneSend() {
     CHECK((s.played == std::vector<std::string>{"send"}));
 }
 
+// The person's stop drops the queue (Glenn, 2026-12-10, ~05:05 ET: "stop clears queued prompts"; "its a blank slate.
+// tabula rasa."): the window sends Command-Escape's stop as ever, and the server's state that follows has no queue. The
+// queued bubbles go in that one state and stay gone through every frame after it (no flicker back), nothing of them
+// reaches the transcript, and no sound plays: there is no cue for prompts a stop drops, and none is added.
+void stopEmptiesTheQueuedBubblesAtOnce() {
+    SoundWindow s;
+    s.persons = 1;
+    s.queue = {"q1", "q2"};
+    s.publish(s.applied());
+    const auto tab = [&]() -> const Tab& { return s.w.model.tab(s.w.model.active()); };
+    CHECK(tab().queue.size() == 2);
+    const std::size_t entries = tab().transcript.size();
+    s.played.clear();
+    s.w.view.stop();
+    CHECK(!s.w.link.sent.empty() && s.w.link.sent.back().kind == sync::ActionKind::Stop &&
+          s.w.link.sent.back().session == 7 && s.w.link.sent.back().text.empty());
+    // Before the server answers, the window changes nothing (a stop is the server's to decide).
+    CHECK(tab().queue.size() == 2);
+    // The server's answer, the blank slate: the queue gone, the turn stopped. Then later frames of the same state.
+    s.queue.clear();
+    s.activity = sync::Activity::Idle;
+    for (int frame = 0; frame < 4; ++frame) {
+        s.publish(s.applied());
+        CHECK(tab().queue.empty());
+        CHECK(tab().transcript.size() == entries);
+        for (const Entry& e : tab().transcript) CHECK(e.text != "q1" && e.text != "q2");
+    }
+    CHECK(s.played.empty());
+}
+
 // The account caption follows the press, not the server (Glenn, 2026-12-02: every visual change driven by input happens
-// on the input event): a switch, by the account menu or by /select <account>, shows the new account at once, in the
-// caption and as the /select card's current row; the server's refusal puts the old one back the moment it answers, and
+// on the input event): a switch, by the account menu or by /account <account>, shows the new account at once, in the
+// caption and as the /account card's current row; the server's refusal puts the old one back the moment it answers, and
 // its acceptance keeps the new one. Plant: read session->info.account in accountCaption (not shownAccount); the caption
 // waits for the server and the first check after the switch fails.
 void accountSwitchShowsOnThePress() {
@@ -1462,7 +1681,7 @@ void accountSwitchShowsOnThePress() {
     CHECK(currentRow() == "second");
     publish("first");                                           // the server answered and refused: back
     CHECK(w.view.accountCaption() == "Account · First" && currentRow() == "first");
-    w.view.selectAccount("second");                             // /select second: signed in, so a switch at once
+    w.view.selectAccount("second");                             // /account second: signed in, so a switch at once
     CHECK(w.link.sent.back().kind == sync::ActionKind::SetAccount);
     CHECK(w.view.accountCaption() == "Account · Second");
     publish("second");                                          // applied: it stays
@@ -1530,9 +1749,9 @@ void modelShowsOnThePress() {
     CHECK(!settingShown(chat->info.catalog, "sonnet", "/effort low"));
 }
 
-// The sign-in card's Enter shows that sign-in started on the press (a progress notice in the words /select's sign-in
-// uses), not when the server opens the flow; and like every notice it ends on the person's next action. Plant: end the
-// notice in activateSignIn instead of writing it; the first check after the press fails.
+// The sign-in card's Enter sends the claim on the press and shows no "Signing in to …" caption (the window's own
+// confirmations, 2026-12-04; Glenn, 2026-12-01: "Stop showing me status text in the popup"). Plant: write the progress
+// notice in activateSignIn again; the first check after the press fails.
 void signInShowsOnThePress() {
     Window w("chat");
     auto chat = std::make_shared<sync::SessionView>();
@@ -1550,7 +1769,7 @@ void signInShowsOnThePress() {
     w.link.sent.clear();
     CHECK(w.view.activateSignIn());
     CHECK(w.link.sent.size() == 1 && w.link.sent.back().kind == sync::ActionKind::SignInClaim);
-    CHECK(w.view.signInFeedback(owner) == "Signing in to Personal…");
+    CHECK(w.view.signInFeedback(owner).empty());   // no "Signing in to …" caption (2026-12-04)
     PrAppEvent e{};
     e.kind = PrAppEventKind_KeyDown;
     e.keyboard.key = PrAppKey('H');
@@ -1558,15 +1777,91 @@ void signInShowsOnThePress() {
     CHECK(w.view.signInFeedback(owner).empty());                // never sticks
 }
 
+// A quiet link draws no "No contact with <host>" caption: the Disconnected card says it a second later, and one
+// line saying it twice is chatter (2026-12-04). A failed link still says why, and a link coming up says so.
+void aQuietLinkDrawsNoCaption() {
+    Window w("Ada");
+    w.link.state.phase = sync::LinkPhase::Connected;
+    w.link.state.heardMsAgo = 12500;
+    w.link.changed = true;
+    w.host.pollLink();
+    CHECK(w.view.status.empty());
+    w.link.state.phase = sync::LinkPhase::Failed;
+    w.link.state.problem = "ssh failed";
+    w.link.changed = true;
+    w.host.pollLink();
+    CHECK(w.view.status == "studio: ssh failed");
+    w.link.state.phase = sync::LinkPhase::Connecting;
+    w.link.state.problem.clear();
+    w.link.changed = true;
+    w.host.pollLink();
+    CHECK(w.view.status == "Connecting to studio");
+}
+
+// Sending a prompt on an out-of-credits session turns the cursor blue and hides the "Out of credits" bubble on the
+// press itself, ahead of the server's round trip; if the turn ends still out of credits, the bubble returns at once.
+void outOfCreditsClearsAndTurnsBlueOnThePress() {
+    Window w("chat");
+    auto chat = std::make_shared<sync::SessionView>();
+    chat->id = 41;
+    chat->info = {"chat", "antigravity", "first", "", ""};
+    const auto publish = [&](sync::Activity activity, sync::Credits credits) {
+        auto current = std::make_shared<sync::SessionView>(*chat);
+        current->activity = activity;
+        current->credits = std::move(credits);
+        w.link.state.phase = sync::LinkPhase::Connected;
+        w.link.state.sessions = sync::Sessions({current});
+        w.link.state.sessions.setAIs({{"chat", {{"first", "First", false}}}});
+        w.link.state.sessions.setNextAction(w.link.sent.size() + 1);
+        w.link.changed = true;
+        w.host.pollLink();
+    };
+    const sync::Credits out{true, 1796090400, "person@example.test"};
+    publish(sync::Activity::Idle, out);
+    const std::size_t idx = w.tabOf("chat");
+    const std::size_t tabId = w.model.tab(idx).id;
+    // The grey pip under the bubble (Glenn, 2026-12-10, re-5627d95c: "I always want to see the grey pip, even if out
+    // of credits.").
+    CHECK(w.view.cursor(tabId) == CursorState::Idle);
+    CHECK((w.view.outOfCredits(tabId) == std::optional<CreditsShown>{CreditsShown{1796090400, "person@example.test"}}));
+    // Frame 1 on the press, before pollLink hears the server: blue working cursor, no "Out of credits" bubble.
+    w.model.set_draft(idx, "HI!");
+    w.view.submit(idx, false);
+    CHECK(w.link.sent.back().kind == sync::ActionKind::Send && w.link.sent.back().text == "HI!");
+    CHECK(w.view.cursor(tabId) == CursorState::Busy && cursorLook(w.view.cursor(tabId)) == CursorLook::Pulse);
+    CHECK(!w.view.outOfCredits(tabId).has_value());
+    // While the server runs the turn (cold trajectory load + tools): stays blue with no bubble.
+    publish(sync::Activity::Busy, {});
+    CHECK(w.view.cursor(tabId) == CursorState::Busy && !w.view.outOfCredits(tabId).has_value());
+    publish(sync::Activity::Working, {});
+    CHECK(w.view.cursor(tabId) == CursorState::Working && !w.view.outOfCredits(tabId).has_value());
+    // Still out of credits: the turn ends at the limit, and the bubble returns immediately.
+    publish(sync::Activity::Idle, out);
+    CHECK(w.view.cursor(tabId) == CursorState::Idle);
+    CHECK((w.view.outOfCredits(tabId) == std::optional<CreditsShown>{CreditsShown{1796090400, "person@example.test"}}));
+    // Try again -> answered: stays cleared and settles to Idle (grey).
+    w.model.set_draft(idx, "HI again!");
+    w.view.submit(idx, false);
+    CHECK(w.view.cursor(tabId) == CursorState::Busy && !w.view.outOfCredits(tabId).has_value());
+    publish(sync::Activity::Idle, {});
+    CHECK(w.view.cursor(tabId) == CursorState::Idle && cursorLook(w.view.cursor(tabId)) == CursorLook::Grey);
+    CHECK(!w.view.outOfCredits(tabId).has_value());
+}
+
 int main() {
+    signInSentencesAreThePolicys();
+    signInOwnerSentencesFollowTheProfile();
     accountSwitchShowsOnThePress();
     modelShowsOnThePress();
     signInShowsOnThePress();
+    aQuietLinkDrawsNoCaption();
     queuedBubbleSentByTheEmptyEnterSoundsOneSend();
     queuedBubbleSentAtTheTurnsEndSoundsOneSend();
+    stopEmptiesTheQueuedBubblesAtOnce();
     attentionReportsViewsAndNotifies();
     touchAttendingIsActiveAndUnlocked();
     notificationFlagsAreCarried();
+    notificationClickShowsItsSession();
     dismissedAIRemainsLocal();
     lockedHostDropsInput();
     cutActionsAreShown();
@@ -1594,10 +1889,12 @@ int main() {
     savedStateShowsTheSelectedEmailWithoutStartingSignIn();
     extensionTargetsItsConfiguredConversation();
     dashboardsAreTheServersList();
+    dashboardProfilesSurviveRenames();
     aDashboardTheWindowCannotShowHasNoTab();
     theFirstStateWithNoDashboardsLeavesNoTab();
     removedTabIsNoChoice();
     savedTabArrivingIsNoChoice();
+    outOfCreditsClearsAndTurnsBlueOnThePress();
     waitOutlastsOtherAIs();
     loggableEscapesAndCuts();
     if (failures != 0) {

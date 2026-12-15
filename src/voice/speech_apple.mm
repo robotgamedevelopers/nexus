@@ -16,19 +16,34 @@ using nexus::voice::SpeechEvent;
 using nexus::voice::SpeechInbox;
 
 @interface NexusSpeechVoice : NSObject <AVSpeechSynthesizerDelegate>
+@property(nonatomic, assign) dispatch_queue_t queue;
 @property(nonatomic, assign) SpeechInbox* inbox;
 @property(nonatomic, strong) AVSpeechSynthesizer* synthesizer;
 @property(nonatomic, strong) AVSpeechUtterance* current;
-@property(nonatomic, copy) void (^finished)(AVSpeechUtterance* utterance);   // on the delegate's thread
+@property(nonatomic, copy) void (^finished)(AVSpeechUtterance* utterance);   // on queue_
 @end
 
 @implementation NexusSpeechVoice
+- (void)complete:(AVSpeechUtterance*)utterance {
+    dispatch_queue_t queue = self.queue;
+    if (queue == nil) return;
+    dispatch_async(queue, ^{
+        // Only the utterance last asked for: one stopped (stopSpeaking) is the turn's own doing, and one replaced
+        // since must not end the next early.
+        if (self.inbox == nullptr || utterance != self.current) return;
+        self.inbox->post({SpeechEvent::Kind::Spoken, true});
+        if (self.finished) self.finished(utterance);
+    });
+}
+
 - (void)speechSynthesizer:(AVSpeechSynthesizer*)synthesizer didFinishSpeechUtterance:(AVSpeechUtterance*)utterance {
     (void)synthesizer;
-    // Only the utterance last asked for: one stopped (stopSpeaking) is the turn's own doing, and one replaced since
-    // must not end the next early.
-    if (utterance == self.current) self.inbox->post({SpeechEvent::Kind::Spoken, true});
-    if (self.finished) self.finished(utterance);
+    [self complete:utterance];
+}
+
+- (void)speechSynthesizer:(AVSpeechSynthesizer*)synthesizer didCancelSpeechUtterance:(AVSpeechUtterance*)utterance {
+    (void)synthesizer;
+    [self complete:utterance];
 }
 @end
 
@@ -81,33 +96,34 @@ public:
     AppleSpeech(SpeechInbox& inbox, std::string locale) : inbox_(inbox), locale_(std::move(locale)) {
         queue_ = dispatch_queue_create("nexus.speech", DISPATCH_QUEUE_SERIAL);
         voice_ = [[NexusSpeechVoice alloc] init];
+        voice_.queue = queue_;
         voice_.inbox = &inbox_;
         voice_.synthesizer = [[AVSpeechSynthesizer alloc] init];
         voice_.synthesizer.delegate = voice_;
         engine_ = [[AVAudioEngine alloc] init];
         // The utterance last asked for finished: the voice no longer speaks, and the session goes back to mixing
         // (audio_session.h), on the speech's queue as every change of the session is.
-        dispatch_queue_t queue = queue_;
         __weak NexusSpeechVoice* weakVoice = voice_;
         AppleSpeech* self_ = this;
         auto alive = alive_;
         voice_.finished = ^(AVSpeechUtterance* utterance) {
-            dispatch_async(queue, ^{
-                if (!*alive || weakVoice == nil || utterance != weakVoice.current) return;
-                weakVoice.current = nil;
-                self_->speaking_ = false;
-                self_->settle();
-            });
+            if (!alive->load() || weakVoice == nil || utterance != weakVoice.current) return;
+            weakVoice.current = nil;
+            self_->speaking_ = false;
+            self_->settle();
         };
     }
 
     // Every call runs on the speech's own serial queue, in order: starting the audio session and the engine takes the
     // OS hundreds of milliseconds, and no frame waits on audio (speech.h). The destructor waits for what is queued.
     ~AppleSpeech() override {
-        voice_.finished = nil;
         dispatch_sync(queue_, ^{
             stopAudio();
             [task_ cancel];
+            voice_.current = nil;
+            voice_.finished = nil;
+            voice_.inbox = nullptr;
+            voice_.synthesizer.delegate = nil;
             [voice_.synthesizer stopSpeakingAtBoundary:AVSpeechBoundaryImmediate];
             listening_ = speaking_ = false;
             settle();
@@ -129,7 +145,9 @@ private:
 
     void askNow() {
         SpeechInbox* inbox = &inbox_;
+        auto alive = alive_;
         [SFSpeechRecognizer requestAuthorization:^(SFSpeechRecognizerAuthorizationStatus status) {
+            if (!alive->load()) return;
             if (status != SFSpeechRecognizerAuthorizationStatusAuthorized) {
                 inbox->post({SpeechEvent::Kind::Permission, false,
                     status == SFSpeechRecognizerAuthorizationStatusRestricted
@@ -140,6 +158,7 @@ private:
                 return;
             }
             auto microphone = ^(BOOL granted) {
+                if (!alive->load()) return;
                 inbox->post({SpeechEvent::Kind::Permission, bool(granted), granted ? std::string() :
                     "The microphone is not allowed for nexus. Allow it in Settings > Privacy & Security > Microphone, "
                     "then tap the microphone again."});
@@ -211,7 +230,7 @@ private:
         // again, as a stop does.
         auto ended = ^{
             dispatch_async(queue, ^{
-                if (!*alive || current->load() != generation || !self_->listening_) return;
+                if (!alive->load() || current->load() != generation || !self_->listening_) return;
                 self_->stopAudio();
                 self_->listening_ = false;
                 self_->settle();
@@ -296,8 +315,8 @@ private:
     bool tapped_ = false;
     bool listening_ = false, speaking_ = false;     // the voice's state, on queue_ (audio_session.h)
     bool settleSaid_ = false;
-    // False once the destructor has run on queue_: a block queued after reaches nothing of this (only on queue_).
-    std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
+    // False once the destructor has run on queue_: a block queued after reaches nothing of this.
+    std::shared_ptr<std::atomic<bool>> alive_ = std::make_shared<std::atomic<bool>>(true);
     dispatch_queue_t queue_ = nil;
 };
 

@@ -6,6 +6,7 @@
 namespace nexus::server {
 
 inline constexpr std::size_t kBusInlineBytes = 4096;
+inline constexpr std::size_t kMaxSprintBodyBytes = 64 * 1024;
 
 struct BusBody {
     std::string displayBody; // synced to windows as the body of the sender's bubble
@@ -36,8 +37,9 @@ bool prepareBusBody(const std::string& workspace, const std::string& recipient, 
 bool prepareBusBody(const std::string& workspace, const std::string& recipient, const std::string& messageId,
                     const std::string& body, BusBody& result, std::string& why);
 
-// The whole body in memory: the message's own, or its staged file read back. Only for the sprint's mail, which the
-// server sorts line by line (server/bus_sprint.h) and which is the sprint's own few lines.
-bool loadBusBody(const BusMessage& message, std::string& body, std::string& why);
+// The whole body in memory: the message's own, or its staged file read back up to `maxBytes`. Only for the sprint's
+// mail, which the server sorts line by line (server/bus_sprint.h) and which is the sprint's own few lines.
+bool loadBusBody(const BusMessage& message, std::string& body, std::string& why,
+                 std::size_t maxBytes = static_cast<std::size_t>(-1));
 
 } // namespace nexus::server

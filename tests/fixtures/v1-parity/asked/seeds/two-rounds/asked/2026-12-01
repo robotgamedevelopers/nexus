@@ -1,0 +1,5 @@
+nexus-house-asked 1
+kind=round	id=2026-12-01	at=1796115600000	build=0f1e2d3c4b5a69788796a5b4c3d2e1f0aabbccdd	version=1.0.69	why=asked weekly
+kind=asked	ai=wren	at=1796115600000
+kind=asked	ai=moss	at=1796115600000
+kind=answer	ai=wren	harness=claude	at=1796121000000	good=Mostly.\nThe bus is good.	love=Not yet: \\the locks\\.

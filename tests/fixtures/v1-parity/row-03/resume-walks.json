@@ -1,0 +1,91 @@
+{
+  "row": 3,
+  "about": "v1 1.0.72 Claude driver: the --resume fallback (a missing conversation starts a new session and replays the prompt) holds only until the process that was started with --resume answers a turn. Synthetic data: AI ada, folder /work/ada, session ids kept and session-1.",
+  "session": {"ai": "ada", "cwd": "/work/ada", "binary": "/bin/claude"},
+  "missing_marker": "No conversation found with session ID",
+  "prelude": [
+    {"do": "prompt", "text": "zero"},
+    {"do": "vendor", "line": {"type": "system", "subtype": "init", "session_id": "kept"}},
+    {"do": "vendor", "line": {"type": "result", "subtype": "success", "is_error": false, "result": "ok", "session_id": "kept"}},
+    {"do": "crash"},
+    {"expect": {"spawns": 1, "turn_open": false, "vendor_session": "kept"}}
+  ],
+  "walks": [
+    {
+      "id": "W1-unanswered-resume-falls-back",
+      "v1": "drivers/claude/test/unit/driver.test.ts:1116 (a --resume id Claude finds unknown only when the turn starts); driver.ts:1383-1428 notFound, 1431-1437 resumeLost",
+      "steps": [
+        {"do": "prompt", "text": "go on"},
+        {"expect": {"spawns": 2, "last_resume": "kept", "prompts_to_last_spawn": ["go on"], "turn_open": true}},
+        {"do": "vendor", "line": {"type": "result", "subtype": "error_during_execution", "is_error": true, "errors": ["No conversation found with session ID: kept"], "session_id": "kept"}},
+        {"expect": {"spawns": 3, "last_resume": null, "prompts_to_last_spawn": ["go on"], "turn_open": true,
+                    "vendor_session_not": "kept",
+                    "notice_contains": "Claude does not know the session kept in /work/ada; the conversation goes on in a new session, without the earlier history"}},
+        {"do": "vendor", "line": {"type": "system", "subtype": "init", "session_id": "session-1"}},
+        {"do": "vendor", "line": {"type": "result", "subtype": "success", "is_error": false, "result": "ok", "session_id": "session-1"}},
+        {"expect": {"spawns": 3, "turn_open": false, "vendor_session": "session-1"}}
+      ]
+    },
+    {
+      "id": "W2-answered-resume-never-falls-back",
+      "v1": "drivers/claude/test/unit/driver.test.ts:1193 (a missing conversation after the resumed query answered never replaces the session or replays a prompt), source result; driver.ts:2416-2455 resultOf, 2562 finish retires args.resume",
+      "steps": [
+        {"do": "prompt", "text": "first"},
+        {"expect": {"spawns": 2, "last_resume": "kept"}},
+        {"do": "vendor", "line": {"type": "result", "subtype": "success", "is_error": false, "result": "ok", "session_id": "kept"}},
+        {"expect": {"turn_open": false}},
+        {"do": "prompt", "text": "second"},
+        {"do": "vendor", "line": {"type": "result", "subtype": "error_during_execution", "is_error": true, "errors": ["No conversation found with session ID: kept"], "session_id": "kept"}},
+        {"expect": {"spawns": 2, "prompts_to_last_spawn": ["first", "second"], "turn_open": false, "vendor_session": "kept",
+                    "notice_absent": "Claude does not know the session",
+                    "notice_contains": "Claude ended the turn with an error (error_during_execution): No conversation found with session ID: kept"}}
+      ]
+    },
+    {
+      "id": "W3-replacement-process-confirms-again",
+      "v1": "drivers/claude/test/unit/driver.test.ts:1165 (a replacement process has to confirm the resume again); driver.ts:1792-1794 relaunch sets args.resume = this.session",
+      "steps": [
+        {"do": "prompt", "text": "first"},
+        {"do": "vendor", "line": {"type": "result", "subtype": "success", "is_error": false, "result": "ok", "session_id": "kept"}},
+        {"do": "crash"},
+        {"do": "prompt", "text": "second"},
+        {"expect": {"spawns": 3, "last_resume": "kept", "prompts_to_last_spawn": ["second"]}},
+        {"do": "vendor", "line": {"type": "result", "subtype": "error_during_execution", "is_error": true, "errors": ["No conversation found with session ID: kept"], "session_id": "kept"}},
+        {"expect": {"spawns": 4, "last_resume": null, "prompts_to_last_spawn": ["second"], "turn_open": true,
+                    "notice_contains": "Claude does not know the session kept in /work/ada"}}
+      ]
+    },
+    {
+      "id": "W4-stopped-turn-missing-keeps-fallback",
+      "v1": "drivers/claude/test/unit/driver.test.ts:1142 (a stopped resume stays pending only if the result reports the session missing), missing=true; driver.ts:2417-2419 stop wins, finish(..., lost) keeps args.resume",
+      "steps": [
+        {"do": "prompt", "text": "first"},
+        {"do": "stop"},
+        {"do": "vendor", "line": {"type": "result", "subtype": "error_during_execution", "is_error": true, "errors": ["No conversation found with session ID: kept"], "session_id": "kept"}},
+        {"expect": {"spawns": 2, "turn_open": false}},
+        {"do": "prompt", "text": "second"},
+        {"do": "vendor", "line": {"type": "result", "subtype": "error_during_execution", "is_error": true, "errors": ["No conversation found with session ID: kept"], "session_id": "kept"}},
+        {"expect": {"spawns": 3, "last_resume": null, "prompts_to_last_spawn": ["second"], "turn_open": true,
+                    "notice_contains": "Claude does not know the session kept in /work/ada"}}
+      ]
+    },
+    {
+      "id": "W5-stopped-turn-interrupted-retires-fallback",
+      "v1": "drivers/claude/test/unit/driver.test.ts:1142, missing=false: a stopped turn's non-missing result confirms the resume; the next missing conversation is a plain harness error",
+      "steps": [
+        {"do": "prompt", "text": "first"},
+        {"do": "stop"},
+        {"do": "vendor", "line": {"type": "result", "subtype": "error_during_execution", "is_error": true, "errors": ["Interrupted"], "session_id": "kept"}},
+        {"expect": {"spawns": 2, "turn_open": false}},
+        {"do": "prompt", "text": "second"},
+        {"do": "vendor", "line": {"type": "result", "subtype": "error_during_execution", "is_error": true, "errors": ["No conversation found with session ID: kept"], "session_id": "kept"}},
+        {"expect": {"spawns": 2, "turn_open": false, "vendor_session": "kept",
+                    "notice_absent": "Claude does not know the session",
+                    "notice_contains": "Claude ended the turn with an error (error_during_execution): No conversation found with session ID: kept"}}
+      ]
+    }
+  ],
+  "v1_only_not_walked": [
+    "driver.test.ts:1193 source=stream: after an answer, a missing conversation that ends the SDK stream (not a result) gives a harness error for turn 2, no done line, and the v1 driver process exits 1. v2 has no separate driver process; the session-level equivalent is the result walk W2."
+  ]
+}

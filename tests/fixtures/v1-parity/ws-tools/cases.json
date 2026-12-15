@@ -1,0 +1,1574 @@
+{
+ "card": "ws-tools",
+ "v1": "main 01058c7a",
+ "callers": {
+  "quill": {
+   "admin": false
+  },
+  "marlow": {
+   "admin": true
+  }
+ },
+ "cases": [
+  {
+   "id": "tk-help-all",
+   "tool": "nexus_tools",
+   "caller": "quill",
+   "args": {
+    "action": "help"
+   },
+   "source": "tools/toolkit/help.go:105-112,33-82; drivers/claude/src/toolkit.ts:6-10; drivers/claude/src/tool-helper.ts:58-93 (ok: stdout; error: stderr trimmed)",
+   "expect": {
+    "is_error": false,
+    "text_file": "expected/tk-help-all.txt",
+    "calls": []
+   }
+  },
+  {
+   "id": "tk-help-sprint",
+   "tool": "nexus_tools",
+   "caller": "quill",
+   "args": {
+    "action": "help",
+    "tool": "sprint"
+   },
+   "source": "tools/toolkit/help.go:129-134 (no bundled manual: '' + In nexus + family + liveManual); drivers/claude/src/toolkit.ts:6-10; drivers/claude/src/tool-helper.ts:58-93 (ok: stdout; error: stderr trimmed)",
+   "expect": {
+    "is_error": false,
+    "text_file": "expected/tk-help-sprint.txt",
+    "calls": []
+   }
+  },
+  {
+   "id": "tk-help-go-cache-clean",
+   "tool": "nexus_tools",
+   "caller": "quill",
+   "args": {
+    "action": "help",
+    "tool": "go-cache-clean"
+   },
+   "source": "tools/toolkit/help.go:129-134 (no manual at all); drivers/claude/src/toolkit.ts:6-10; drivers/claude/src/tool-helper.ts:58-93 (ok: stdout; error: stderr trimmed)",
+   "expect": {
+    "is_error": false,
+    "text_file": "expected/tk-help-go-cache-clean.txt",
+    "calls": []
+   }
+  },
+  {
+   "id": "tk-help-fleet",
+   "tool": "nexus_tools",
+   "caller": "quill",
+   "args": {
+    "action": "help",
+    "tool": "fleet"
+   },
+   "source": "tools/toolkit/help.go:129-134 (bundled manual); drivers/claude/src/toolkit.ts:6-10; drivers/claude/src/tool-helper.ts:58-93 (ok: stdout; error: stderr trimmed)",
+   "expect": {
+    "is_error": false,
+    "text_file": "expected/tk-help-fleet.txt",
+    "calls": []
+   }
+  },
+  {
+   "id": "tk-help-fleet-rented",
+   "tool": "nexus_tools",
+   "caller": "quill",
+   "args": {
+    "action": "help",
+    "tool": "fleet",
+    "name": "rented"
+   },
+   "source": "tools/toolkit/help.go:136-138 (the verb's bundled manual, as is); drivers/claude/src/toolkit.ts:6-10; drivers/claude/src/tool-helper.ts:58-93 (ok: stdout; error: stderr trimmed)",
+   "expect": {
+    "is_error": false,
+    "text_file": "expected/tk-help-fleet-rented.txt",
+    "calls": []
+   }
+  },
+  {
+   "id": "tk-help-sprint-take",
+   "tool": "nexus_tools",
+   "caller": "quill",
+   "args": {
+    "action": "help",
+    "tool": "sprint",
+    "name": "take"
+   },
+   "source": "tools/toolkit/help.go:139-152 (catalog row + liveManual); drivers/claude/src/toolkit.ts:6-10; drivers/claude/src/tool-helper.ts:58-93 (ok: stdout; error: stderr trimmed)",
+   "expect": {
+    "is_error": false,
+    "text_file": "expected/tk-help-sprint-take.txt",
+    "calls": []
+   }
+  },
+  {
+   "id": "tk-help-name-check",
+   "tool": "nexus_tools",
+   "caller": "quill",
+   "args": {
+    "action": "help",
+    "name": "check"
+   },
+   "source": "tools/toolkit/help.go:114-124 (every family with that verb); drivers/claude/src/toolkit.ts:6-10; drivers/claude/src/tool-helper.ts:58-93 (ok: stdout; error: stderr trimmed)",
+   "expect": {
+    "is_error": false,
+    "text_file": "expected/tk-help-name-check.txt",
+    "calls": []
+   }
+  },
+  {
+   "id": "tk-help-unknown-verb-in-family",
+   "tool": "nexus_tools",
+   "caller": "quill",
+   "args": {
+    "action": "help",
+    "name": "zzz",
+    "tool": "sprint"
+   },
+   "source": "tools/toolkit/help.go:139-153; drivers/claude/src/toolkit.ts:6-10; drivers/claude/src/tool-helper.ts:58-93 (ok: stdout; error: stderr trimmed)",
+   "expect": {
+    "is_error": true,
+    "text": "unknown help topic sprint \"zzz\": sprint's topics are next, check, up, hook, wake, unhook, help, version, take, finish, read, report, release, beat, show, queue, stream add, stream set, stream remove, add, judge, land, hold, unhold, retire, priority, drop, relink, replace, policy set, policy activate, policy show, policy check, stop, start, stats reset, identity, backup, restore, clear, run, worker, dash",
+    "calls": []
+   }
+  },
+  {
+   "id": "tk-help-unknown-verb",
+   "tool": "nexus_tools",
+   "caller": "quill",
+   "args": {
+    "action": "help",
+    "name": "zzz"
+   },
+   "source": "tools/toolkit/help.go:114-123; drivers/claude/src/toolkit.ts:6-10; drivers/claude/src/tool-helper.ts:58-93 (ok: stdout; error: stderr trimmed)",
+   "expect": {
+    "is_error": true,
+    "text": "unknown help topic \"zzz\": no family has that verb; give tool (one of bus, cairn, config, fleet, go-cache-clean, reserve, roadmap, sandbox, secrets, sprint), or leave both out for the whole catalog",
+    "calls": []
+   }
+  },
+  {
+   "id": "tk-help-unknown-family",
+   "tool": "nexus_tools",
+   "caller": "quill",
+   "args": {
+    "action": "help",
+    "tool": "nope"
+   },
+   "source": "drivers/rpc/nexus_rpc/tools.json nexus_tools.inputSchema.tool.enum; helper text would be tools/toolkit/help.go:126-128",
+   "expect": {
+    "is_error": true,
+    "schema_level": true,
+    "calls": []
+   }
+  },
+  {
+   "id": "tk-catalog-summary",
+   "tool": "nexus_tools",
+   "caller": "quill",
+   "args": {
+    "action": "catalog"
+   },
+   "source": "tools/toolkit/main.go:38-49; tools/toolkit/answer.go:29-56; drivers/claude/src/toolkit.ts:6-10; drivers/claude/src/tool-helper.ts:58-93 (ok: stdout; error: stderr trimmed)",
+   "expect": {
+    "is_error": false,
+    "text_file": "expected/tk-catalog-summary.txt",
+    "calls": []
+   }
+  },
+  {
+   "id": "tk-catalog-go-cache-clean",
+   "tool": "nexus_tools",
+   "caller": "quill",
+   "args": {
+    "action": "catalog",
+    "tool": "go-cache-clean"
+   },
+   "source": "tools/toolkit/main.go:50-63 (rows: tool verb — status — nexus — scope — evidence); drivers/claude/src/toolkit.ts:6-10; drivers/claude/src/tool-helper.ts:58-93 (ok: stdout; error: stderr trimmed)",
+   "expect": {
+    "is_error": false,
+    "text_file": "expected/tk-catalog-go-cache-clean.txt",
+    "calls": []
+   }
+  },
+  {
+   "id": "tk-catalog-sprint-take",
+   "tool": "nexus_tools",
+   "caller": "quill",
+   "args": {
+    "action": "catalog",
+    "tool": "sprint",
+    "name": "take"
+   },
+   "source": "tools/toolkit/main.go:50-63; drivers/claude/src/toolkit.ts:6-10; drivers/claude/src/tool-helper.ts:58-93 (ok: stdout; error: stderr trimmed)",
+   "expect": {
+    "is_error": false,
+    "text_file": "expected/tk-catalog-sprint-take.txt",
+    "calls": []
+   }
+  },
+  {
+   "id": "tk-catalog-full",
+   "tool": "nexus_tools",
+   "caller": "quill",
+   "args": {
+    "action": "catalog",
+    "full": true
+   },
+   "source": "tools/toolkit/main.go:47-63 (every row); drivers/claude/src/toolkit.ts:6-10; drivers/claude/src/tool-helper.ts:58-93 (ok: stdout; error: stderr trimmed)",
+   "expect": {
+    "is_error": false,
+    "text_file": "expected/tk-catalog-full.txt",
+    "calls": []
+   }
+  },
+  {
+   "id": "tk-catalog-unknown",
+   "tool": "nexus_tools",
+   "caller": "quill",
+   "args": {
+    "action": "catalog",
+    "tool": "sprint",
+    "name": "zzz"
+   },
+   "source": "tools/toolkit/main.go:60-62; drivers/claude/src/toolkit.ts:6-10; drivers/claude/src/tool-helper.ts:58-93 (ok: stdout; error: stderr trimmed)",
+   "expect": {
+    "is_error": true,
+    "text": "unknown upstream tool or verb",
+    "calls": []
+   }
+  },
+  {
+   "id": "tk-plays",
+   "tool": "nexus_tools",
+   "caller": "quill",
+   "args": {
+    "action": "plays",
+    "tool": "fleet"
+   },
+   "source": "tools/toolkit/main.go:66-69; drivers/claude/src/toolkit.ts:6-10; drivers/claude/src/tool-helper.ts:58-93 (ok: stdout; error: stderr trimmed)",
+   "expect": {
+    "is_error": false,
+    "text_file": "expected/tk-plays.txt",
+    "calls": []
+   }
+  },
+  {
+   "id": "tk-plays-no-tool",
+   "tool": "nexus_tools",
+   "caller": "quill",
+   "args": {
+    "action": "plays"
+   },
+   "source": "tools/toolkit/main.go:110,113-117; drivers/claude/src/toolkit.ts:6-10; drivers/claude/src/tool-helper.ts:58-93 (ok: stdout; error: stderr trimmed)",
+   "expect": {
+    "is_error": true,
+    "text": "unsupported toolkit operation (action \"plays\", tool \"\", name \"\"): nexus_tools answers catalog [tool] [name] [full]; help [tool] [name]; plays with tool fleet; show with tool fleet and name (a play or file); schema with tool config; plan or check with tool fleet and name; check or probe with tool sandbox",
+    "calls": []
+   }
+  },
+  {
+   "id": "tk-show-health",
+   "tool": "nexus_tools",
+   "caller": "quill",
+   "args": {
+    "action": "show",
+    "tool": "fleet",
+    "name": "health"
+   },
+   "source": "tools/toolkit/main.go:70-84 (name is the file without its extension); tools/toolkit/answer.go:16-27 (under 16 KiB: whole); drivers/claude/src/toolkit.ts:6-10; drivers/claude/src/tool-helper.ts:58-93 (ok: stdout; error: stderr trimmed)",
+   "expect": {
+    "is_error": false,
+    "text_file": "expected/tk-show-health.txt",
+    "calls": []
+   }
+  },
+  {
+   "id": "tk-show-seat-head",
+   "tool": "nexus_tools",
+   "caller": "quill",
+   "args": {
+    "action": "show",
+    "tool": "fleet",
+    "name": "seat"
+   },
+   "source": "tools/toolkit/main.go:70-84; tools/toolkit/answer.go:16-27 (over 16 KiB: head + note); drivers/claude/src/toolkit.ts:6-10; drivers/claude/src/tool-helper.ts:58-93 (ok: stdout; error: stderr trimmed)",
+   "expect": {
+    "is_error": false,
+    "text_file": "expected/tk-show-seat-head.txt",
+    "calls": []
+   }
+  },
+  {
+   "id": "tk-show-seat-full",
+   "tool": "nexus_tools",
+   "caller": "quill",
+   "args": {
+    "action": "show",
+    "tool": "fleet",
+    "name": "seat",
+    "full": true
+   },
+   "source": "tools/toolkit/main.go:70-84; tools/toolkit/answer.go:18-21 (full: whole); drivers/claude/src/toolkit.ts:6-10; drivers/claude/src/tool-helper.ts:58-93 (ok: stdout; error: stderr trimmed)",
+   "expect": {
+    "is_error": false,
+    "text_file": "expected/tk-show-seat-full.txt",
+    "calls": []
+   }
+  },
+  {
+   "id": "tk-show-unknown",
+   "tool": "nexus_tools",
+   "caller": "quill",
+   "args": {
+    "action": "show",
+    "tool": "fleet",
+    "name": "nope"
+   },
+   "source": "tools/toolkit/main.go:83; drivers/claude/src/toolkit.ts:6-10; drivers/claude/src/tool-helper.ts:58-93 (ok: stdout; error: stderr trimmed)",
+   "expect": {
+    "is_error": true,
+    "text": "unknown bundled fleet play or file",
+    "calls": []
+   }
+  },
+  {
+   "id": "tk-show-no-name",
+   "tool": "nexus_tools",
+   "caller": "quill",
+   "args": {
+    "action": "show",
+    "tool": "fleet"
+   },
+   "source": "tools/toolkit/main.go:71,110; drivers/claude/src/toolkit.ts:6-10; drivers/claude/src/tool-helper.ts:58-93 (ok: stdout; error: stderr trimmed)",
+   "expect": {
+    "is_error": true,
+    "text": "unsupported toolkit operation (action \"show\", tool \"fleet\", name \"\"): nexus_tools answers catalog [tool] [name] [full]; help [tool] [name]; plays with tool fleet; show with tool fleet and name (a play or file); schema with tool config; plan or check with tool fleet and name; check or probe with tool sandbox",
+    "calls": []
+   }
+  },
+  {
+   "id": "tk-schema-config",
+   "tool": "nexus_tools",
+   "caller": "quill",
+   "args": {
+    "action": "schema",
+    "tool": "config"
+   },
+   "source": "tools/toolkit/main.go:85-89; drivers/claude/src/toolkit.ts:6-10; drivers/claude/src/tool-helper.ts:58-93 (ok: stdout; error: stderr trimmed)",
+   "expect": {
+    "is_error": false,
+    "text_file": "expected/tk-schema-config.txt",
+    "calls": []
+   }
+  },
+  {
+   "id": "tk-schema-no-tool",
+   "tool": "nexus_tools",
+   "caller": "quill",
+   "args": {
+    "action": "schema"
+   },
+   "source": "tools/toolkit/main.go:110,113-117 (Emma 2026-12-02: the refusal names every operation); drivers/claude/src/toolkit.ts:6-10; drivers/claude/src/tool-helper.ts:58-93 (ok: stdout; error: stderr trimmed)",
+   "expect": {
+    "is_error": true,
+    "text": "unsupported toolkit operation (action \"schema\", tool \"\", name \"\"): nexus_tools answers catalog [tool] [name] [full]; help [tool] [name]; plays with tool fleet; show with tool fleet and name (a play or file); schema with tool config; plan or check with tool fleet and name; check or probe with tool sandbox",
+    "calls": []
+   }
+  },
+  {
+   "id": "tk-plan-health",
+   "tool": "nexus_tools",
+   "caller": "quill",
+   "args": {
+    "action": "plan",
+    "tool": "fleet",
+    "name": "health"
+   },
+   "source": "tools/toolkit/fleet.go:15-57; tools/toolkit/main.go:90-93",
+   "expect": {
+    "is_error": false,
+    "text": "\nplaybook: health\n\n  play #1 (all): health\tTAGS: []\n    tasks:\n      ping\tTAGS: []\n",
+    "calls": [
+     {
+      "program": "python3.13",
+      "argv": [
+       "-IB",
+       "-m",
+       "ansible.cli.playbook",
+       "--list-tasks",
+       "-i",
+       "{fleet_root}/inventory.ini",
+       "{fleet_root}/plays/health.yml"
+      ],
+      "env": {
+       "PATH": "/usr/bin:/bin",
+       "LANG": "C.UTF-8",
+       "ANSIBLE_CONFIG": "{fleet_root}/ansible.cfg",
+       "ANSIBLE_COLLECTIONS_PATH": "{fleet_root}/collections",
+       "ANSIBLE_NOCOLOR": "1"
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "tk-plan-fails",
+   "tool": "nexus_tools",
+   "caller": "quill",
+   "args": {
+    "action": "plan",
+    "tool": "fleet",
+    "name": "seat"
+   },
+   "source": "tools/toolkit/fleet.go:52-55",
+   "expect": {
+    "is_error": true,
+    "text": "fleet controller: exit status 4 ERROR! seat: boom",
+    "calls": [
+     {
+      "program": "python3.13",
+      "argv": [
+       "-IB",
+       "-m",
+       "ansible.cli.playbook",
+       "--list-tasks",
+       "-i",
+       "{fleet_root}/inventory.ini",
+       "{fleet_root}/plays/seat.yml"
+      ],
+      "env": {
+       "PATH": "/usr/bin:/bin",
+       "LANG": "C.UTF-8",
+       "ANSIBLE_CONFIG": "{fleet_root}/ansible.cfg",
+       "ANSIBLE_COLLECTIONS_PATH": "{fleet_root}/collections",
+       "ANSIBLE_NOCOLOR": "1"
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "tk-plan-unknown-play",
+   "tool": "nexus_tools",
+   "caller": "quill",
+   "args": {
+    "action": "plan",
+    "tool": "fleet",
+    "name": "nope"
+   },
+   "source": "tools/toolkit/fleet.go:25-32,44-47; drivers/claude/src/toolkit.ts:6-10; drivers/claude/src/tool-helper.ts:58-93 (ok: stdout; error: stderr trimmed)",
+   "expect": {
+    "is_error": true,
+    "text": "unknown fleet operation or play",
+    "calls": []
+   }
+  },
+  {
+   "id": "tk-check-fleet",
+   "tool": "nexus_tools",
+   "caller": "quill",
+   "args": {
+    "action": "check",
+    "tool": "fleet"
+   },
+   "source": "tools/toolkit/fleet.go:40-43,51",
+   "expect": {
+    "is_error": false,
+    "text": "ansible-playbook [core 2.18.1]\n",
+    "calls": [
+     {
+      "program": "python3.13",
+      "argv": [
+       "-IB",
+       "-m",
+       "ansible.cli.playbook",
+       "--version"
+      ],
+      "env": {
+       "PATH": "/usr/bin:/bin",
+       "LANG": "C.UTF-8",
+       "ANSIBLE_CONFIG": "{fleet_root}/ansible.cfg",
+       "ANSIBLE_COLLECTIONS_PATH": "{fleet_root}/collections",
+       "ANSIBLE_NOCOLOR": "1"
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "tk-check-fleet-named",
+   "tool": "nexus_tools",
+   "caller": "quill",
+   "args": {
+    "action": "check",
+    "tool": "fleet",
+    "name": "health"
+   },
+   "source": "tools/toolkit/fleet.go:41-47 (check takes no name); drivers/claude/src/toolkit.ts:6-10; drivers/claude/src/tool-helper.ts:58-93 (ok: stdout; error: stderr trimmed)",
+   "expect": {
+    "is_error": true,
+    "text": "unknown fleet operation or play",
+    "calls": []
+   }
+  },
+  {
+   "id": "tk-check-sandbox",
+   "tool": "nexus_tools",
+   "caller": "quill",
+   "args": {
+    "action": "check",
+    "tool": "sandbox"
+   },
+   "source": "tools/toolkit/main.go:94-107",
+   "expect": {
+    "is_error": false,
+    "text": "sandbox backend: stub-wall ok\n",
+    "calls": [
+     {
+      "program": "nexus-sandbox",
+      "argv": [
+       "check"
+      ],
+      "env": {
+       "PATH": "/usr/bin:/bin",
+       "HOME": null
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "tk-probe-sandbox-fails",
+   "tool": "nexus_tools",
+   "caller": "quill",
+   "args": {
+    "action": "probe",
+    "tool": "sandbox"
+   },
+   "source": "tools/toolkit/main.go:103-106",
+   "expect": {
+    "is_error": true,
+    "text": "sandbox probe failed: probe: wall missing (exit status 3)",
+    "calls": [
+     {
+      "program": "nexus-sandbox",
+      "argv": [
+       "probe"
+      ],
+      "env": {
+       "PATH": "/usr/bin:/bin",
+       "HOME": null
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "tk-probe-fleet",
+   "tool": "nexus_tools",
+   "caller": "quill",
+   "args": {
+    "action": "probe",
+    "tool": "fleet"
+   },
+   "source": "tools/toolkit/main.go:91,110; drivers/claude/src/toolkit.ts:6-10; drivers/claude/src/tool-helper.ts:58-93 (ok: stdout; error: stderr trimmed)",
+   "expect": {
+    "is_error": true,
+    "text": "unsupported toolkit operation (action \"probe\", tool \"fleet\", name \"\"): nexus_tools answers catalog [tool] [name] [full]; help [tool] [name]; plays with tool fleet; show with tool fleet and name (a play or file); schema with tool config; plan or check with tool fleet and name; check or probe with tool sandbox",
+    "calls": []
+   }
+  },
+  {
+   "id": "tk-check-sandbox-named",
+   "tool": "nexus_tools",
+   "caller": "quill",
+   "args": {
+    "action": "check",
+    "tool": "sandbox",
+    "name": "x"
+   },
+   "source": "tools/toolkit/main.go:94,110; drivers/claude/src/toolkit.ts:6-10; drivers/claude/src/tool-helper.ts:58-93 (ok: stdout; error: stderr trimmed)",
+   "expect": {
+    "is_error": true,
+    "text": "unsupported toolkit operation (action \"check\", tool \"sandbox\", name \"x\"): nexus_tools answers catalog [tool] [name] [full]; help [tool] [name]; plays with tool fleet; show with tool fleet and name (a play or file); schema with tool config; plan or check with tool fleet and name; check or probe with tool sandbox",
+    "calls": []
+   }
+  },
+  {
+   "id": "tk-unknown-action",
+   "tool": "nexus_tools",
+   "caller": "quill",
+   "args": {
+    "action": "zap"
+   },
+   "source": "drivers/rpc/nexus_rpc/tools.json nexus_tools.inputSchema.action.enum",
+   "expect": {
+    "is_error": true,
+    "schema_level": true,
+    "calls": []
+   }
+  },
+  {
+   "id": "sp-take",
+   "tool": "nexus_sprint",
+   "caller": "quill",
+   "args": {
+    "action": "take",
+    "args": [
+     "c1@2"
+    ]
+   },
+   "source": "tools/sprint/main.go:115-123 (verb words, args, then --as <caller>); tools/sprint/unseen.go:31-48 + tools/capabilities/hints.go:20-71 (next: hint as the nexus_sprint call); drivers/claude/src/sprint.ts:21-29; drivers/claude/src/tool-helper.ts:58-93 (ok: stdout; error: stderr trimmed)",
+   "expect": {
+    "is_error": false,
+    "text": "TOOK c1@2 as quill\nnext: nexus_sprint {\"action\":\"finish\",\"args\":[\"c1@2\"]}\n",
+    "calls": [
+     {
+      "program": "nova-sprint",
+      "argv": [
+       "take",
+       "c1@2",
+       "--as",
+       "quill"
+      ],
+      "env": {
+       "NOVA_SPRINT_AS": "quill",
+       "NOVA_SPRINT_BUS_OWNER": "nexus-server"
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "sp-help-cold",
+   "tool": "nexus_sprint",
+   "caller": "quill",
+   "args": {
+    "action": "help"
+   },
+   "source": "tools/sprint/main.go:54,115-123,403-406 (help and version: no --as, no acting env); drivers/claude/src/sprint.ts:21-29; drivers/claude/src/tool-helper.ts:58-93 (ok: stdout; error: stderr trimmed)",
+   "expect": {
+    "is_error": false,
+    "text": "nova-sprint (stub): verbs take, land, hold, hook, next, wake, show, stream add, add, work next\n",
+    "calls": [
+     {
+      "program": "nova-sprint",
+      "argv": [
+       "help"
+      ],
+      "env": {
+       "NOVA_SPRINT_AS": null,
+       "NOVA_SPRINT_BUS_OWNER": null
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "sp-multiword-verb",
+   "tool": "nexus_sprint",
+   "caller": "quill",
+   "args": {
+    "action": "stream add",
+    "args": [
+     "s1"
+    ]
+   },
+   "source": "tools/sprint/main.go:117 (strings.Fields(verb)); drivers/claude/src/sprint.ts:21-29; drivers/claude/src/tool-helper.ts:58-93 (ok: stdout; error: stderr trimmed)",
+   "expect": {
+    "is_error": false,
+    "text": "STREAM s1 added\n",
+    "calls": [
+     {
+      "program": "nova-sprint",
+      "argv": [
+       "stream",
+       "add",
+       "s1",
+       "--as",
+       "quill"
+      ],
+      "env": {
+       "NOVA_SPRINT_AS": "quill",
+       "NOVA_SPRINT_BUS_OWNER": "nexus-server"
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "sp-wake-stdin",
+   "tool": "nexus_sprint",
+   "caller": "quill",
+   "args": {
+    "action": "wake",
+    "stdin": "bus message 1"
+   },
+   "source": "tools/sprint/main.go:148-150,396-401 (stdin only for wake); drivers/claude/src/sprint.ts:21-29; drivers/claude/src/tool-helper.ts:58-93 (ok: stdout; error: stderr trimmed)",
+   "expect": {
+    "is_error": false,
+    "text": "WOKE bus message 1\n",
+    "calls": [
+     {
+      "program": "nova-sprint",
+      "argv": [
+       "wake",
+       "--as",
+       "quill"
+      ],
+      "env": {
+       "NOVA_SPRINT_AS": "quill",
+       "NOVA_SPRINT_BUS_OWNER": "nexus-server"
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "sp-unseen-line",
+   "tool": "nexus_sprint",
+   "caller": "quill",
+   "args": {
+    "action": "next"
+   },
+   "source": "tools/sprint/unseen.go:18-48; drivers/claude/src/sprint.ts:21-29; drivers/claude/src/tool-helper.ts:58-93 (ok: stdout; error: stderr trimmed)",
+   "expect": {
+    "is_error": false,
+    "text": "UNSEEN 2 judgements open, oldest 3h: nexus keeps your bus hook and shows you each NEEDS YOU as a turn, so nothing is missing from your wake: these judgements wait for your answer. nexus_sprint next lists them; nexus_sprint judge <id> <choice> --reason <why> answers one\nj1 c7@1 needs a choice\nnext: nexus_sprint {\"action\":\"judge\",\"args\":[\"j1\",\"yes\",\"--reason\",\"ok\"]}\n",
+    "calls": [
+     {
+      "program": "nova-sprint",
+      "argv": [
+       "next",
+       "--as",
+       "quill"
+      ],
+      "env": {
+       "NOVA_SPRINT_AS": "quill",
+       "NOVA_SPRINT_BUS_OWNER": "nexus-server"
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "sp-hook-in-first-worker",
+   "tool": "nexus_sprint",
+   "caller": "quill",
+   "args": {
+    "action": "take",
+    "args": [
+     "c-hook@1"
+    ]
+   },
+   "source": "tools/sprint/main.go:414-436,441-448 (the refusal goes back with the hook call the AI makes itself; nexus runs no hook); drivers/claude/src/sprint.ts:21-29; drivers/claude/src/tool-helper.ts:58-93 (ok: stdout; error: stderr trimmed)",
+   "expect": {
+    "is_error": true,
+    "text": "SPRINT REFUSED take c-hook@1: hook in first: nova-sprint hook --as quill --role worker\nnexus: nexus did not hook you in: it never hooks you in, takes a seat or picks a role for you; it only keeps a hook you made when your bus hook starts again. nova-sprint take needs your sprint hook, and yours is not current (you unhooked, or your nexus bus hook started again and has not yet claimed your name, or keeping your hook was refused). If you mean to act in the sprint, hook in yourself, in the role you mean to hold (nova-sprint has worker for your row): nexus_sprint {\"action\":\"hook\",\"args\":[\"--role\",\"worker\"]}, then take again. show, queue, check and next need no hook.\n\nnova-sprint exited 1",
+    "calls": [
+     {
+      "program": "nova-sprint",
+      "argv": [
+       "take",
+       "c-hook@1",
+       "--as",
+       "quill"
+      ],
+      "env": {
+       "NOVA_SPRINT_AS": "quill",
+       "NOVA_SPRINT_BUS_OWNER": "nexus-server"
+      }
+     },
+     {
+      "program": "nova-sprint",
+      "argv": [
+       "help",
+       "take"
+      ],
+      "env": {
+       "NOVA_SPRINT_AS": null,
+       "NOVA_SPRINT_BUS_OWNER": null
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "sp-coordinator-verb-from-worker-row",
+   "tool": "nexus_sprint",
+   "caller": "quill",
+   "args": {
+    "action": "land",
+    "args": [
+     "c-hook@1"
+    ]
+   },
+   "source": "tools/sprint/main.go:429-435,572-588; drivers/claude/src/sprint.ts:21-29; drivers/claude/src/tool-helper.ts:58-93 (ok: stdout; error: stderr trimmed)",
+   "expect": {
+    "is_error": true,
+    "text": "SPRINT REFUSED land: land is the coordinator's verb (nova-sprint help land: who: coordinator) and your sprint row is a worker's, so hooking in as a worker would not let you run it. Ask the coordinator, or read the record with nexus_sprint show.\n\nnova-sprint exited 1",
+    "calls": [
+     {
+      "program": "nova-sprint",
+      "argv": [
+       "land",
+       "c-hook@1",
+       "--as",
+       "quill"
+      ],
+      "env": {
+       "NOVA_SPRINT_AS": "quill",
+       "NOVA_SPRINT_BUS_OWNER": "nexus-server"
+      }
+     },
+     {
+      "program": "nova-sprint",
+      "argv": [
+       "help",
+       "land"
+      ],
+      "env": {
+       "NOVA_SPRINT_AS": null,
+       "NOVA_SPRINT_BUS_OWNER": null
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "sp-hook-in-first-coordinator",
+   "tool": "nexus_sprint",
+   "caller": "quill",
+   "args": {
+    "action": "hold",
+    "args": [
+     "c-coord@1"
+    ]
+   },
+   "source": "tools/sprint/main.go:421-436 (role coordinator: no help lookup); drivers/claude/src/sprint.ts:21-29; drivers/claude/src/tool-helper.ts:58-93 (ok: stdout; error: stderr trimmed)",
+   "expect": {
+    "is_error": true,
+    "text": "SPRINT REFUSED hold c-coord@1: hook in first: nova-sprint hook --as quill --role coordinator\nnexus: nexus did not hook you in: it never hooks you in, takes a seat or picks a role for you; it only keeps a hook you made when your bus hook starts again. nova-sprint hold needs your sprint hook, and yours is not current (you unhooked, or your nexus bus hook started again and has not yet claimed your name, or keeping your hook was refused). If you mean to act in the sprint, hook in yourself, in the role you mean to hold (nova-sprint has coordinator for your row): nexus_sprint {\"action\":\"hook\",\"args\":[\"--role\",\"coordinator\"]}, then hold again. show, queue, check and next need no hook.\n\nnova-sprint exited 1",
+    "calls": [
+     {
+      "program": "nova-sprint",
+      "argv": [
+       "hold",
+       "c-coord@1",
+       "--as",
+       "quill"
+      ],
+      "env": {
+       "NOVA_SPRINT_AS": "quill",
+       "NOVA_SPRINT_BUS_OWNER": "nexus-server"
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "sp-work-board-no-fix",
+   "tool": "nexus_sprint",
+   "caller": "quill",
+   "args": {
+    "action": "work next"
+   },
+   "source": "tools/sprint/main.go:421-424,605-607 (work board: passed through as is); drivers/claude/src/sprint.ts:21-29; drivers/claude/src/tool-helper.ts:58-93 (ok: stdout; error: stderr trimmed)",
+   "expect": {
+    "is_error": true,
+    "text": "SPRINT REFUSED work next: hook in first: nova-sprint hook --as quill --role worker\n\nnova-sprint exited 1",
+    "calls": [
+     {
+      "program": "nova-sprint",
+      "argv": [
+       "work",
+       "next",
+       "--as",
+       "quill"
+      ],
+      "env": {
+       "NOVA_SPRINT_AS": "quill",
+       "NOVA_SPRINT_BUS_OWNER": "nexus-server"
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "sp-refusal-for-another-ai",
+   "tool": "nexus_sprint",
+   "caller": "quill",
+   "args": {
+    "action": "finish",
+    "args": [
+     "c-other@1"
+    ]
+   },
+   "source": "tools/sprint/main.go:367-375 (names wren, not the caller); drivers/claude/src/sprint.ts:21-29; drivers/claude/src/tool-helper.ts:58-93 (ok: stdout; error: stderr trimmed)",
+   "expect": {
+    "is_error": true,
+    "text": "SPRINT REFUSED finish c-other@1: hook in first: nova-sprint hook --as wren --role worker\n\nnova-sprint exited 1",
+    "calls": [
+     {
+      "program": "nova-sprint",
+      "argv": [
+       "finish",
+       "c-other@1",
+       "--as",
+       "quill"
+      ],
+      "env": {
+       "NOVA_SPRINT_AS": "quill",
+       "NOVA_SPRINT_BUS_OWNER": "nexus-server"
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "sp-hook-verb-no-fix",
+   "tool": "nexus_sprint",
+   "caller": "quill",
+   "args": {
+    "action": "hook",
+    "args": [
+     "--role",
+     "worker"
+    ]
+   },
+   "source": "tools/sprint/main.go:418-420 (hook and unhook: as is); drivers/claude/src/sprint.ts:21-29; drivers/claude/src/tool-helper.ts:58-93 (ok: stdout; error: stderr trimmed)",
+   "expect": {
+    "is_error": true,
+    "text": "HOOK REFUSED quill: hook in first: nova-sprint hook --as quill --role worker\n\nnova-sprint exited 1",
+    "calls": [
+     {
+      "program": "nova-sprint",
+      "argv": [
+       "hook",
+       "--role",
+       "worker",
+       "--as",
+       "quill"
+      ],
+      "env": {
+       "NOVA_SPRINT_AS": "quill",
+       "NOVA_SPRINT_BUS_OWNER": "nexus-server"
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "sp-exit-status-passes",
+   "tool": "nexus_sprint",
+   "caller": "quill",
+   "args": {
+    "action": "show",
+    "args": [
+     "zz"
+    ]
+   },
+   "source": "tools/sprint/main.go:528-532 (nova-sprint's status is the helper's); drivers/claude/src/sprint.ts:21-29; drivers/claude/src/tool-helper.ts:58-93 (ok: stdout; error: stderr trimmed)",
+   "expect": {
+    "is_error": true,
+    "text": "no record zz\n\nnova-sprint exited 3",
+    "calls": [
+     {
+      "program": "nova-sprint",
+      "argv": [
+       "show",
+       "zz",
+       "--as",
+       "quill"
+      ],
+      "env": {
+       "NOVA_SPRINT_AS": "quill",
+       "NOVA_SPRINT_BUS_OWNER": "nexus-server"
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "sp-brief-relative",
+   "tool": "nexus_sprint",
+   "caller": "quill",
+   "args": {
+    "action": "add",
+    "args": [
+     "--stream",
+     "s1",
+     "--brief-file",
+     "brief.md",
+     "--dry-run"
+    ]
+   },
+   "source": "tools/sprint/main.go:221-282,285-311 (a relative path is taken from the caller's directory); drivers/claude/src/sprint.ts:21-29; drivers/claude/src/tool-helper.ts:58-93 (ok: stdout; error: stderr trimmed)",
+   "expect": {
+    "is_error": false,
+    "text": "BRIEF OK {workdir}/brief.md\n",
+    "calls": [
+     {
+      "program": "nova-sprint",
+      "argv": [
+       "add",
+       "--stream",
+       "s1",
+       "--brief-file",
+       "{workdir}/brief.md",
+       "--dry-run",
+       "--as",
+       "quill"
+      ],
+      "env": {
+       "NOVA_SPRINT_AS": "quill",
+       "NOVA_SPRINT_BUS_OWNER": "nexus-server"
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "sp-brief-outside",
+   "tool": "nexus_sprint",
+   "caller": "quill",
+   "args": {
+    "action": "add",
+    "args": [
+     "--stream",
+     "s1",
+     "--brief-file",
+     "/etc/hosts",
+     "--dry-run"
+    ]
+   },
+   "source": "tools/sprint/main.go:304-306; drivers/claude/src/sprint.ts:21-29; drivers/claude/src/tool-helper.ts:58-93 (ok: stdout; error: stderr trimmed)",
+   "expect": {
+    "is_error": true,
+    "text": "/etc/hosts is outside your directory, {workdir}: nova-sprint reads and writes only files of yours",
+    "calls": []
+   }
+  },
+  {
+   "id": "sp-brief-tilde",
+   "tool": "nexus_sprint",
+   "caller": "quill",
+   "args": {
+    "action": "add",
+    "args": [
+     "--stream",
+     "s1",
+     "--brief-file",
+     "~/brief.md",
+     "--dry-run"
+    ]
+   },
+   "source": "tools/sprint/main.go:293-295; drivers/claude/src/sprint.ts:21-29; drivers/claude/src/tool-helper.ts:58-93 (ok: stdout; error: stderr trimmed)",
+   "expect": {
+    "is_error": true,
+    "text": "~/brief.md: give the path from your own directory, {workdir}, without ~",
+    "calls": []
+   }
+  },
+  {
+   "id": "sp-brief-admin-as-given",
+   "tool": "nexus_sprint",
+   "caller": "marlow",
+   "args": {
+    "action": "add",
+    "args": [
+     "--stream",
+     "s1",
+     "--brief-file",
+     "/etc/hosts",
+     "--dry-run"
+    ]
+   },
+   "source": "tools/sprint/main.go:221-224 (the admin's arguments go as given); drivers/claude/src/sprint.ts:21-29; drivers/claude/src/tool-helper.ts:58-93 (ok: stdout; error: stderr trimmed)",
+   "expect": {
+    "is_error": false,
+    "text": "BRIEF OK /etc/hosts\n",
+    "calls": [
+     {
+      "program": "nova-sprint",
+      "argv": [
+       "add",
+       "--stream",
+       "s1",
+       "--brief-file",
+       "/etc/hosts",
+       "--dry-run",
+       "--as",
+       "marlow"
+      ],
+      "env": {
+       "NOVA_SPRINT_AS": "marlow",
+       "NOVA_SPRINT_BUS_OWNER": "nexus-server"
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "sp-as-refused",
+   "tool": "nexus_sprint",
+   "caller": "quill",
+   "args": {
+    "action": "take",
+    "args": [
+     "c1@2",
+     "--as",
+     "wren"
+    ]
+   },
+   "source": "tools/sprint/main.go:51,135-137 (every spelling of --as); drivers/claude/src/sprint.ts:21-29; drivers/claude/src/tool-helper.ts:58-93 (ok: stdout; error: stderr trimmed)",
+   "expect": {
+    "is_error": true,
+    "text": "--as is the calling AI, set by nexus; leave it out",
+    "calls": []
+   }
+  },
+  {
+   "id": "sp-as-eq-refused",
+   "tool": "nexus_sprint",
+   "caller": "quill",
+   "args": {
+    "action": "take",
+    "args": [
+     "c1@2",
+     "--AS=wren"
+    ]
+   },
+   "source": "tools/sprint/main.go:51,135-137 (every spelling of --as); drivers/claude/src/sprint.ts:21-29; drivers/claude/src/tool-helper.ts:58-93 (ok: stdout; error: stderr trimmed)",
+   "expect": {
+    "is_error": true,
+    "text": "--as is the calling AI, set by nexus; leave it out",
+    "calls": []
+   }
+  },
+  {
+   "id": "sp-as-single-dash-refused",
+   "tool": "nexus_sprint",
+   "caller": "quill",
+   "args": {
+    "action": "take",
+    "args": [
+     "c1@2",
+     "-as",
+     "wren"
+    ]
+   },
+   "source": "tools/sprint/main.go:51,135-137 (every spelling of --as); drivers/claude/src/sprint.ts:21-29; drivers/claude/src/tool-helper.ts:58-93 (ok: stdout; error: stderr trimmed)",
+   "expect": {
+    "is_error": true,
+    "text": "--as is the calling AI, set by nexus; leave it out",
+    "calls": []
+   }
+  },
+  {
+   "id": "sp-double-dash-refused",
+   "tool": "nexus_sprint",
+   "caller": "quill",
+   "args": {
+    "action": "take",
+    "args": [
+     "--",
+     "c1@2"
+    ]
+   },
+   "source": "tools/sprint/main.go:138-139; drivers/claude/src/sprint.ts:21-29; drivers/claude/src/tool-helper.ts:58-93 (ok: stdout; error: stderr trimmed)",
+   "expect": {
+    "is_error": true,
+    "text": "-- is refused: nova-sprint's flags go anywhere in the arguments",
+    "calls": []
+   }
+  },
+  {
+   "id": "sp-internal-mode-refused",
+   "tool": "nexus_sprint",
+   "caller": "quill",
+   "args": {
+    "action": "take",
+    "args": [
+     "--internal-rehook"
+    ]
+   },
+   "source": "tools/sprint/main.go:141-142; drivers/claude/src/sprint.ts:21-29; drivers/claude/src/tool-helper.ts:58-93 (ok: stdout; error: stderr trimmed)",
+   "expect": {
+    "is_error": true,
+    "text": "--internal-rehook is nova-sprint's own internal mode, not a verb",
+    "calls": []
+   }
+  },
+  {
+   "id": "sp-stdin-not-wake",
+   "tool": "nexus_sprint",
+   "caller": "quill",
+   "args": {
+    "action": "take",
+    "args": [
+     "c1@2"
+    ],
+    "stdin": "x"
+   },
+   "source": "tools/sprint/main.go:148-150; drivers/claude/src/sprint.ts:21-29; drivers/claude/src/tool-helper.ts:58-93 (ok: stdout; error: stderr trimmed)",
+   "expect": {
+    "is_error": true,
+    "text": "stdin is only for wake (the bus message it reads), not take",
+    "calls": []
+   }
+  },
+  {
+   "id": "sp-service-verb-worker",
+   "tool": "nexus_sprint",
+   "caller": "quill",
+   "args": {
+    "action": "worker"
+   },
+   "source": "drivers/claude/src/sprint.ts:14,24-25 (before the helper); drivers/claude/src/sprint.ts:21-29; drivers/claude/src/tool-helper.ts:58-93 (ok: stdout; error: stderr trimmed)",
+   "expect": {
+    "is_error": true,
+    "text": "run, worker and dash are the server's services",
+    "calls": []
+   }
+  },
+  {
+   "id": "sp-service-verb-dash",
+   "tool": "nexus_sprint",
+   "caller": "quill",
+   "args": {
+    "action": "dash"
+   },
+   "source": "drivers/claude/src/sprint.ts:14,24-25 (before the helper); drivers/claude/src/sprint.ts:21-29; drivers/claude/src/tool-helper.ts:58-93 (ok: stdout; error: stderr trimmed)",
+   "expect": {
+    "is_error": true,
+    "text": "run, worker and dash are the server's services",
+    "calls": []
+   }
+  },
+  {
+   "id": "sp-service-verb-run-now",
+   "tool": "nexus_sprint",
+   "caller": "quill",
+   "args": {
+    "action": "run now"
+   },
+   "source": "drivers/claude/src/sprint.ts:14,24-25 (before the helper); drivers/claude/src/sprint.ts:21-29; drivers/claude/src/tool-helper.ts:58-93 (ok: stdout; error: stderr trimmed)",
+   "expect": {
+    "is_error": true,
+    "text": "run, worker and dash are the server's services",
+    "calls": []
+   }
+  },
+  {
+   "id": "sp-verb-pattern",
+   "tool": "nexus_sprint",
+   "caller": "quill",
+   "args": {
+    "action": "Take"
+   },
+   "source": "drivers/rpc/nexus_rpc/tools.json nexus_sprint.inputSchema.action.pattern; helper text would be tools/sprint/main.go:128-130; drivers/claude/src/sprint.ts:21-29; drivers/claude/src/tool-helper.ts:58-93 (ok: stdout; error: stderr trimmed)",
+   "expect": {
+    "is_error": true,
+    "schema_level": true,
+    "calls": []
+   }
+  },
+  {
+   "id": "gc-dry-run",
+   "tool": "nexus_go_cache_clean",
+   "caller": "quill",
+   "args": {
+    "action": "dry-run",
+    "cache": "{cache}"
+   },
+   "source": "tools/nova/args.go:199-238; tools/nova/main.go:235-240 (TZ=UTC: the stub's %z reads +0000); drivers/claude/src/nova.ts:97-123 (text: 'Exit N' newline then the output; error when N is not 0)",
+   "expect": {
+    "is_error": false,
+    "text": "Exit 0\n2026-12-15T09:30:00+0000 WOULD {cache} 3 files 12KiB unchanged 2880m\n2026-12-15T09:30:00+0000 WOULD-DONE bench-1 12KiB age=2880m\n",
+    "calls": [
+     {
+      "program": "nova-go-cache-clean",
+      "argv": [],
+      "env": {
+       "DISK_CLEAN_CACHE": "{cache}",
+       "DISK_CLEAN_DRY": "1",
+       "TZ": "UTC",
+       "DISK_CLEAN_AGE_MIN": null,
+       "DISK_CLEAN_PRESSED_MIN": null,
+       "DISK_WARN_PCT": null
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "gc-clean-settings",
+   "tool": "nexus_go_cache_clean",
+   "caller": "quill",
+   "args": {
+    "action": "clean",
+    "cache": "{cache}",
+    "ageMinutes": 60,
+    "pressedMinutes": 10,
+    "warnPercent": 90
+   },
+   "source": "tools/nova/args.go:217-230 (each setting is its environment variable); drivers/claude/src/nova.ts:97-123 (text: 'Exit N' newline then the output; error when N is not 0)",
+   "expect": {
+    "is_error": false,
+    "text": "Exit 0\n2026-12-15T09:30:00+0000 CLEAN {cache} 3 files 12KiB unchanged 60m\n2026-12-15T09:30:00+0000 CLEAN-DONE bench-1 12KiB age=60m\n",
+    "calls": [
+     {
+      "program": "nova-go-cache-clean",
+      "argv": [],
+      "env": {
+       "DISK_CLEAN_CACHE": "{cache}",
+       "DISK_CLEAN_DRY": null,
+       "TZ": "UTC",
+       "DISK_CLEAN_AGE_MIN": "60",
+       "DISK_CLEAN_PRESSED_MIN": "10",
+       "DISK_WARN_PCT": "90"
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "gc-age-zero",
+   "tool": "nexus_go_cache_clean",
+   "caller": "quill",
+   "args": {
+    "action": "clean",
+    "cache": "{cache}",
+    "ageMinutes": 0
+   },
+   "source": "tools/nova/args.go:221-230 (0 is given, not left out); drivers/claude/src/nova.ts:97-123 (text: 'Exit N' newline then the output; error when N is not 0)",
+   "expect": {
+    "is_error": false,
+    "text": "Exit 0\n2026-12-15T09:30:00+0000 CLEAN {cache} 3 files 12KiB unchanged 0m\n2026-12-15T09:30:00+0000 CLEAN-DONE bench-1 12KiB age=0m\n",
+    "calls": [
+     {
+      "program": "nova-go-cache-clean",
+      "argv": [],
+      "env": {
+       "DISK_CLEAN_CACHE": "{cache}",
+       "DISK_CLEAN_AGE_MIN": "0",
+       "DISK_CLEAN_DRY": null
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "gc-trailing-slash-cleaned",
+   "tool": "nexus_go_cache_clean",
+   "caller": "quill",
+   "args": {
+    "action": "dry-run",
+    "cache": "{cache}/"
+   },
+   "source": "tools/nova/args.go:165,187 (filepath.Clean); drivers/claude/src/nova.ts:97-123 (text: 'Exit N' newline then the output; error when N is not 0)",
+   "expect": {
+    "is_error": false,
+    "text": "Exit 0\n2026-12-15T09:30:00+0000 WOULD {cache} 3 files 12KiB unchanged 2880m\n2026-12-15T09:30:00+0000 WOULD-DONE bench-1 12KiB age=2880m\n",
+    "calls": [
+     {
+      "program": "nova-go-cache-clean",
+      "argv": [],
+      "env": {
+       "DISK_CLEAN_CACHE": "{cache}",
+       "DISK_CLEAN_DRY": "1"
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "gc-timeout-seconds-not-passed",
+   "tool": "nexus_go_cache_clean",
+   "caller": "quill",
+   "args": {
+    "action": "dry-run",
+    "cache": "{cache}",
+    "timeoutSeconds": 30
+   },
+   "source": "drivers/claude/src/nova.ts:99-108 (the helper never sees timeoutSeconds); drivers/claude/src/nova.ts:97-123 (text: 'Exit N' newline then the output; error when N is not 0)",
+   "expect": {
+    "is_error": false,
+    "text": "Exit 0\n2026-12-15T09:30:00+0000 WOULD {cache} 3 files 12KiB unchanged 2880m\n2026-12-15T09:30:00+0000 WOULD-DONE bench-1 12KiB age=2880m\n",
+    "calls": [
+     {
+      "program": "nova-go-cache-clean",
+      "argv": [],
+      "env": {
+       "DISK_CLEAN_CACHE": "{cache}",
+       "DISK_CLEAN_DRY": "1"
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "gc-relative-cache-refused",
+   "tool": "nexus_go_cache_clean",
+   "caller": "quill",
+   "args": {
+    "action": "dry-run",
+    "cache": "go-build"
+   },
+   "source": "tools/nova/args.go:159-163; tools/nova/main.go:173-176; drivers/claude/src/nova.ts:97-123 (text: 'Exit N' newline then the output; error when N is not 0)",
+   "expect": {
+    "is_error": true,
+    "text": "Exit 2\nnexus-nova: go-cache-clean: cache: \"go-build\" is not a Go build cache (an absolute path holding the README the go command writes there); give the directory `go env GOCACHE` prints\n",
+    "calls": []
+   }
+  },
+  {
+   "id": "gc-not-a-cache-refused",
+   "tool": "nexus_go_cache_clean",
+   "caller": "quill",
+   "args": {
+    "action": "clean",
+    "cache": "{notcache}"
+   },
+   "source": "tools/nova/args.go:166-187 (no README with the go command's mark); drivers/claude/src/nova.ts:97-123 (text: 'Exit N' newline then the output; error when N is not 0)",
+   "expect": {
+    "is_error": true,
+    "text": "Exit 2\nnexus-nova: go-cache-clean: cache: \"{notcache}\" is not a Go build cache (an absolute path holding the README the go command writes there); give the directory `go env GOCACHE` prints\n",
+    "calls": []
+   }
+  },
+  {
+   "id": "gc-command-fails",
+   "tool": "nexus_go_cache_clean",
+   "caller": "quill",
+   "args": {
+    "action": "dry-run",
+    "cache": "{cache}",
+    "warnPercent": 1
+   },
+   "source": "tools/nova/main.go:261-265 (the command's own exit); drivers/claude/src/nova.ts:97-123 (text: 'Exit N' newline then the output; error when N is not 0)",
+   "expect": {
+    "is_error": true,
+    "text": "Exit 1\nnova-go-cache-clean: df failed on {cache}\n",
+    "calls": [
+     {
+      "program": "nova-go-cache-clean",
+      "argv": [],
+      "env": {
+       "DISK_CLEAN_CACHE": "{cache}",
+       "DISK_WARN_PCT": "1"
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "gc-timed-out",
+   "tool": "nexus_go_cache_clean",
+   "caller": "quill",
+   "args": {
+    "action": "dry-run",
+    "cache": "{cache}",
+    "ageMinutes": 99999,
+    "timeoutSeconds": 1
+   },
+   "source": "drivers/claude/src/nova.ts:121-123 (a timeout says so, with its limit; never a failure); drivers/claude/src/nova.ts:97-123 (text: 'Exit N' newline then the output; error when N is not 0)",
+   "expect": {
+    "is_error": true,
+    "text": "Exit timeout\nTimed out after 1 s (the limit), killed: nexus-nova go-cache-clean was ended when its timeoutSeconds ran out. Run it again with a higher timeoutSeconds (any length; there is no upper limit).\n",
+    "calls": [
+     {
+      "program": "nova-go-cache-clean",
+      "argv": [],
+      "env": {
+       "DISK_CLEAN_CACHE": "{cache}",
+       "DISK_CLEAN_AGE_MIN": "99999"
+      }
+     }
+    ]
+   },
+   "real_time_seconds": 1
+  },
+  {
+   "id": "gc-action-enum",
+   "tool": "nexus_go_cache_clean",
+   "caller": "quill",
+   "args": {
+    "action": "zap",
+    "cache": "{cache}"
+   },
+   "source": "drivers/rpc/nexus_rpc/tools.json nexus_go_cache_clean.inputSchema action.enum; drivers/claude/src/nova.ts:97-123 (text: 'Exit N' newline then the output; error when N is not 0)",
+   "expect": {
+    "is_error": true,
+    "schema_level": true,
+    "calls": []
+   }
+  },
+  {
+   "id": "gc-cache-required",
+   "tool": "nexus_go_cache_clean",
+   "caller": "quill",
+   "args": {
+    "action": "dry-run"
+   },
+   "source": "drivers/rpc/nexus_rpc/tools.json nexus_go_cache_clean.inputSchema required; drivers/claude/src/nova.ts:97-123 (text: 'Exit N' newline then the output; error when N is not 0)",
+   "expect": {
+    "is_error": true,
+    "schema_level": true,
+    "calls": []
+   }
+  },
+  {
+   "id": "gc-age-negative",
+   "tool": "nexus_go_cache_clean",
+   "caller": "quill",
+   "args": {
+    "action": "clean",
+    "cache": "{cache}",
+    "ageMinutes": -1
+   },
+   "source": "drivers/rpc/nexus_rpc/tools.json nexus_go_cache_clean.inputSchema ageMinutes.minimum; drivers/claude/src/nova.ts:97-123 (text: 'Exit N' newline then the output; error when N is not 0)",
+   "expect": {
+    "is_error": true,
+    "schema_level": true,
+    "calls": []
+   }
+  },
+  {
+   "id": "gc-warn-over-100",
+   "tool": "nexus_go_cache_clean",
+   "caller": "quill",
+   "args": {
+    "action": "clean",
+    "cache": "{cache}",
+    "warnPercent": 101
+   },
+   "source": "drivers/rpc/nexus_rpc/tools.json nexus_go_cache_clean.inputSchema warnPercent.maximum; drivers/claude/src/nova.ts:97-123 (text: 'Exit N' newline then the output; error when N is not 0)",
+   "expect": {
+    "is_error": true,
+    "schema_level": true,
+    "calls": []
+   }
+  },
+  {
+   "id": "gc-unknown-key",
+   "tool": "nexus_go_cache_clean",
+   "caller": "quill",
+   "args": {
+    "action": "clean",
+    "cache": "{cache}",
+    "args": [
+     "x"
+    ]
+   },
+   "source": "drivers/rpc/nexus_rpc/tools.json nexus_go_cache_clean.inputSchema additionalProperties; drivers/claude/src/nova.ts:97-123 (text: 'Exit N' newline then the output; error when N is not 0)",
+   "expect": {
+    "is_error": true,
+    "schema_level": true,
+    "calls": []
+   }
+  }
+ ]
+}

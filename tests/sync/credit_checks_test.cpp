@@ -269,6 +269,10 @@ void a_lookups_line_reads_as_numbers_only() {
     CHECK(readUsage("101 200 -7 0 0") == (UsageReading{-1, -1, -1, false, 0}));     // out of range: not read
     CHECK(readUsage("40 -1 100 2 soon") == (UsageReading{40, -1, 100, false, 0}));  // not 1, not a number: defaults
     CHECK(readUsage("40 -1 100 0 -5") == (UsageReading{40, -1, 100, false, 0}));
+    CHECK(readUsage("-1 -1 -1 1 1796093600\nbucket 300 40 gemini-4-carbon\nbucket 300 100 claude-opus-5-5\n") ==
+          (UsageReading{-1, -1, -1, true, 1796093600,
+                        {{300, 40, "gemini-4-carbon"}, {300, 100, "claude-opus-5-5"}}}));
+    CHECK(!readUsage("-1 -1 -1 1 0\nnotabucket 300 40 gemini"));
     for (const char* bad : {"", "40", "40 50", "a b c", "40 50 x", "1 2 3 4 5 6", "sk-ant-oat01 2 3"}) {
         CHECK(!readUsage(bad));
     }
@@ -301,9 +305,11 @@ struct World {
     MemoryStore store;
     Hub hub{store};
     std::uint64_t now = kNow;
+    std::vector<std::string> logged;     // the hub's server log lines (Hub::quietLogWith)
 
     World() {
         hub.goalsWith([this] { return now; });
+        hub.quietLogWith([this](const std::string& line) { logged.push_back(line); });
         hub.probeSignInWith([](const accounts::Account&) { return true; });
         for (const char* ai : {"ada", "bea"}) {
             Action ensure;
@@ -346,7 +352,7 @@ void hub_switch_with_credits_is_ready() {
     CHECK(w.credits(1) == Credits{});
     // /usage shows what the lookup read, as before.
     CHECK(w.hub.apply(act(ActionKind::Send, 1, "/usage")));
-    CHECK(w.last(1).find("Weekly 60% left") != std::string::npos);
+    CHECK(w.last(1) == "**Usage**\nWeekly 40% used\nFable 100% used");
     CHECK(w.hub.takeUsageAsked().empty());      // looked up a moment ago: not again within five minutes
     // The reuse time is the shipped server policy's (config.json credits.reuse_seconds): 300 s.
     policy::Host server("server");
@@ -392,8 +398,8 @@ void hub_unknown_is_ready() {
     CHECK(w.to(1, "cx") && w.hub.takeUsageAsked() == Names{"cx"});
     CHECK(!w.hub.usageLooked("cx", UsageReading{100, -1, 100, true, kReset}) && w.credits(1) == Credits{});
     CHECK(w.hub.creditChecks().known("cx").verdict == CreditVerdict::Available);
-    // Grok, Muse, Antigravity, a Claude slot with no email and an API-billed account are never looked up at a switch.
-    for (const char* name : {"grok", "muse", "agy", "legacy", "api"}) {
+    // Grok, Muse, a Claude slot with no email and an API-billed account are never looked up at a switch.
+    for (const char* name : {"grok", "muse", "legacy", "api"}) {
         CHECK(w.to(1, name) && w.hub.takeUsageAsked().empty() && w.credits(1) == Credits{});
     }
     // What its own turns said is used: Grok reached its limit in another session, so ada's switch to it shows it,
@@ -413,13 +419,38 @@ void hub_unknown_is_ready() {
     w.now += kFive;
     CHECK(w.to(1, "one") && w.to(1, "muse") && w.credits(1) == Credits{});
     // /usage in a session on a Claude slot with no email is handed to the server as before, which answers at once
-    // (it has no lookup): nothing is claimed.
-    CHECK(w.to(1, "legacy") && w.hub.apply(act(ActionKind::Send, 1, "/usage")));
-    CHECK(w.hub.takeUsageAsked() == Names{"legacy"} && !w.hub.usageLooked("legacy", std::nullopt));
+    // (it has no lookup): nothing is claimed, and the /usage waiting on it is answered then, with nothing: no
+    // percentage is known (AGENTS.md "The usage card").
+    CHECK(w.to(1, "legacy"));
+    const std::size_t legacyBefore = w.store.find(1)->transcript.size();
+    CHECK(w.hub.apply(act(ActionKind::Send, 1, "/usage")));
+    CHECK(w.hub.takeUsageAsked() == Names{"legacy"});
+    w.hub.usageLooked("legacy", std::nullopt, {LookupEnd::NoLookup, 0, "no_verified_email"});
+    CHECK(w.store.find(1)->transcript.size() == legacyBefore);
     CHECK(w.credits(1) == Credits{});
     // An API-billed account has no included usage to run out of.
     w.hub.reportLimit("api", kReset);
     CHECK(w.to(1, "api") && w.credits(1) == Credits{});
+    // Antigravity is looked up via Cloud Code quota: all-exhausted without overage shows Out, overage credits
+    // (beyond=true) keep it Available and clear a prior Out bubble even while 5h buckets remain at 100%, and partial
+    // quota also clears back to ready.
+    const std::uint64_t agyReset = w.now / 1000 + 3600;
+    CHECK(w.to(1, "agy") && w.hub.takeUsageAsked() == Names{"agy"} && w.credits(1) == Credits{});
+    CHECK(w.hub.usageLooked("agy", UsageReading{-1, -1, -1, false, agyReset, {QuotaBucket{300, 100, "gemini-4-carbon"}}}) &&
+          w.credits(1) == (Credits{true, agyReset, "agy"}));
+    CHECK(w.hub.usageLooked("agy", UsageReading{-1, -1, -1, true, agyReset, {QuotaBucket{300, 100, "gemini-4-carbon"}}}) &&
+          w.credits(1) == Credits{});
+    CHECK(w.hub.creditChecks().known("agy").verdict == CreditVerdict::Available);
+    w.now += kFive;
+    CHECK(w.to(1, "api") && w.to(1, "agy") && w.hub.takeUsageAsked() == Names{"agy"} && w.credits(1) == Credits{});
+    CHECK(!w.hub.usageLooked("agy", UsageReading{-1, -1, -1, true, agyReset, {QuotaBucket{300, 100, "gemini-4-carbon"}}}) &&
+          w.credits(1) == Credits{});
+    CHECK(w.hub.creditChecks().known("agy").verdict == CreditVerdict::Available);
+    CHECK(w.hub.usageLooked("agy", UsageReading{-1, -1, -1, false, 0, {QuotaBucket{300, 100, "gemini-4-carbon"}}}) &&
+          w.credits(1) == (Credits{true, 0, "agy"}));
+    CHECK(w.hub.usageLooked("agy", UsageReading{-1, -1, -1, false, 0, {QuotaBucket{300, 20, "gemini-4-carbon"}}}) &&
+          w.credits(1) == Credits{});
+    CHECK(w.hub.creditChecks().known("agy").verdict == CreditVerdict::Available);
 }
 
 // Scrubbing one, two, one, two fast, with the results arriving late and out of order: every frame's bubble belongs to
@@ -488,11 +519,20 @@ void hub_turns_and_answers() {
     CHECK(!w.hub.usageLooked("two", UsageReading{20, -1, 100, false, kReset}) && w.credits(1) == Credits{});
     w.hub.setActivity(1, Activity::Idle, 0);
     CHECK(w.credits(1) == Credits{});
-    // bea switches to two: known out, shown at once. Her prompt runs (the check); answered, the bubble goes.
+    // bea switches to two: known out, shown at once. Her prompt runs (the check): hidden while trying, back if
+    // unanswered, and gone across every session on `two` once answered or once a lookup reads Available.
     CHECK(w.to(2, "two") && w.credits(2).out);
     w.hub.setActivity(2, Activity::Busy, 0);
-    CHECK(w.credits(2).out);                                        // it stays while the turn checks
-    CHECK(w.hub.reportAnswered(2, "two") && w.credits(2) == Credits{});
+    CHECK(!w.credits(2).out);                                       // hidden while the turn tries
+    w.hub.setActivity(2, Activity::Idle, 0);
+    CHECK(w.credits(2).out);                                        // back if stopped before answering
+    w.hub.setActivity(2, Activity::Busy, 0);
+    CHECK(!w.credits(2).out);
+    // Sibling session 1 on the same account `two` also hit the limit earlier: answering on session 2 clears both.
+    CHECK(w.to(1, "two") && w.hub.setCredits(1, Credits{true, kReset, "two"}) && w.credits(1).out);
+    CHECK(w.hub.reportAnswered(2, "two") && w.credits(2) == Credits{} && w.credits(1) == Credits{});
+    w.hub.setActivity(2, Activity::Idle, 0);
+    CHECK(w.credits(2) == Credits{} && w.credits(1) == Credits{});
     CHECK(w.hub.creditChecks().known("two").verdict == CreditVerdict::Available);
     // The session's own turn reaching the limit is the supervisor's bubble: one bubble, the same account.
     CHECK(w.to(1, "one") && w.to(1, "two") && w.credits(1) == Credits{});
@@ -542,16 +582,182 @@ void hub_rotation_skips_accounts_known_out() {
 void hub_usage_still_asks() {
     World w;
     CHECK(w.hub.apply(act(ActionKind::Send, 1, "/usage")));
-    CHECK(w.last(1).starts_with("**Usage**"));
     CHECK(w.hub.takeUsageAsked() == Names{"one"});
-    CHECK(w.hub.usageLooked("one", UsageReading{63, 82, 10, false, 0}) == false);
+    // No reading yet: answered when the lookup ends, with what it read (hub_usage_says_why has the rest).
+    CHECK(w.hub.usageLooked("one", UsageReading{63, 82, 10, false, 0}));
+    CHECK(w.last(1) == "**Usage**\nWeekly 63% used\nFable 82% used");
     CHECK(w.hub.apply(act(ActionKind::Send, 1, "/usage")));
-    CHECK(w.last(1).find("Weekly 37% left") != std::string::npos && w.last(1).find("Fable 18% left") != std::string::npos);
+    CHECK(w.last(1) == "**Usage**\nWeekly 63% used\nFable 82% used");
     CHECK(w.hub.takeUsageAsked().empty());
     w.now += kFive;
     CHECK(w.hub.apply(act(ActionKind::Send, 1, "/usage")) && w.hub.takeUsageAsked() == Names{"one"});
     // A lookup that says the account a session is on is out does not paint a session nobody switched there.
     CHECK(!w.hub.usageLooked("one", UsageReading{100, -1, 10, false, kReset}) && w.credits(1) == Credits{});
+}
+
+// /usage never answers with a wait (Glenn, 2026-12-07, of "Looking up usage now (up to 15 s); ask /usage again in a
+// moment": "that's also not OK"): asked while a lookup runs with no reading to show, it is answered when the lookup
+// ends, and nothing is drawn meanwhile. The usage card is locked (AGENTS.md "The usage card"; owner, 2026-12-08: "It
+// should show only "Usage x% used"" and "Nothing more."): a lookup that ends with no reading (failed, timed out, could
+// not run, unreadable, read nothing, not run) draws nothing at all, and the server log says so; one that read shows the
+// card. The five-minute rule is unchanged. The test plays the server's ends on the hub's clock; no helper runs and no
+// real time passes. Plant: give conversation.star's /usage a line for a failed lookup, and this goes red.
+void hub_usage_says_why() {
+    World w;
+    const auto entries = [&](SessionId id = 1) { return w.store.find(id)->transcript.size(); };
+    const auto usage = [&](SessionId id = 1) {
+        CHECK(w.hub.apply(act(ActionKind::Send, id, "/usage")));
+        return w.last(id);
+    };
+    const auto loggedNothingShown = [&] {
+        const bool said = !w.logged.empty() && w.logged.back().find("/usage: no usage percentage known, nothing shown") !=
+            std::string::npos;
+        w.logged.clear();
+        return said;
+    };
+    // No reading yet: the person's /usage starts the lookup, and its answer waits for it: nothing is drawn.
+    std::size_t before = entries();
+    CHECK(w.hub.apply(act(ActionKind::Send, 1, "/usage")));
+    CHECK(entries() == before);
+    CHECK(w.hub.takeUsageAsked() == Names{"one"});
+    // It blocks nothing (Glenn, 2026-12-07: "as long as it doesn't block me"): the person's prompt goes straight
+    // through meanwhile, and so does another command.
+    CHECK(w.hub.apply(act(ActionKind::Send, 1, "carry on")));
+    CHECK(entries() == before + 2 && w.store.find(1)->transcript[before]->text == "carry on");
+    CHECK(w.hub.apply(act(ActionKind::Send, 1, "/name")) && entries() == before + 3);
+    // Asked again while it runs: the same lookup, not another, and the answer waits too.
+    before = entries();
+    CHECK(w.hub.apply(act(ActionKind::Send, 1, "/usage")) && entries() == before);
+    CHECK(w.hub.takeUsageAsked().empty());
+    // It timed out: each /usage waiting is answered now, with nothing drawn, and the log says so.
+    w.logged.clear();
+    w.now += 15000;
+    w.hub.usageLooked("one", std::nullopt, {LookupEnd::TimedOut, 0, {}});
+    CHECK(entries() == before && loggedNothingShown());
+    // Asked within five minutes: no lookup, nothing drawn.
+    w.now += 120 * 1000;
+    CHECK(w.hub.apply(act(ActionKind::Send, 1, "/usage")) && entries() == before && loggedNothingShown());
+    CHECK(w.hub.takeUsageAsked().empty());      // the rule holds: nothing asked within five minutes
+    // Each other end, one lookup each, five minutes apart: answered when it ends, with nothing.
+    const auto endsWithNothing = [&](const UsageLookupEnd& end, std::optional<UsageReading> reading = std::nullopt) {
+        w.now += kFive;
+        const std::size_t asked = entries();
+        CHECK(w.hub.apply(act(ActionKind::Send, 1, "/usage")) && entries() == asked);
+        CHECK(w.hub.takeUsageAsked() == Names{"one"});
+        w.now += 3000;
+        w.logged.clear();
+        w.hub.usageLooked("one", reading, end);
+        return entries() == asked && loggedNothingShown();
+    };
+    CHECK(endsWithNothing({LookupEnd::Failed, 12, {}}));
+    CHECK(endsWithNothing({LookupEnd::Failed, 13, {}}));
+    CHECK(endsWithNothing({LookupEnd::Failed, 1, {}}));
+    CHECK(endsWithNothing({LookupEnd::CouldNotRun, 0, "not_found"}));
+    CHECK(endsWithNothing({LookupEnd::CouldNotRun, 9, "signal"}));
+    CHECK(endsWithNothing({LookupEnd::Unreadable, 0, {}}));
+    CHECK(endsWithNothing({LookupEnd::ReadNothing, 0, {}}, UsageReading{-1, -1, -1, false, 0}));
+    CHECK(endsWithNothing({LookupEnd::NoLookup, 0, "no_helper"}));
+    // A reading shows when the lookup that read it ends: the card alone.
+    w.now += kFive;
+    before = entries();
+    CHECK(w.hub.apply(act(ActionKind::Send, 1, "/usage")) && w.hub.takeUsageAsked() == Names{"one"});
+    w.now += 3000;
+    w.hub.usageLooked("one", UsageReading{40, -1, 12, false, 0}, {LookupEnd::Read, 0, {}});
+    CHECK(entries() == before + 1 && w.last(1) == "**Usage**\nWeekly 40% used");
+    // With a reading, /usage answers at once and waits for nothing, while the five-minute rule starts a fresh lookup;
+    // that lookup's end answers no one.
+    w.now += kFive;
+    before = entries();
+    CHECK(usage() == "**Usage**\nWeekly 40% used" && entries() == before + 1);
+    CHECK(w.hub.takeUsageAsked() == Names{"one"});
+    w.hub.usageLooked("one", UsageReading{50, -1, 12, false, 0}, {LookupEnd::Read, 0, {}});
+    CHECK(entries() == before + 1);
+    // A lookup that never says it ended: past its time limit and a margin, the waiting /usage is answered with nothing.
+    CHECK(w.to(1, "two") && w.hub.takeUsageAsked() == Names{"two"});
+    before = entries();
+    CHECK(w.hub.apply(act(ActionKind::Send, 1, "/usage")) && entries() == before);
+    w.now += 19999;
+    w.hub.creditsTick();
+    w.logged.clear();
+    w.now += 1;
+    w.hub.creditsTick();
+    CHECK(entries() == before && loggedNothingShown());
+    w.hub.usageLooked("two", std::nullopt, {LookupEnd::TimedOut, 0, {}});
+    CHECK(entries() == before && w.logged.empty());     // answered once
+    // Codex: its helper's exit 1 (the screen of 2026-12-08, on Emma's Antigravity) draws nothing.
+    CHECK(w.to(1, "cx") && w.hub.takeUsageAsked() == Names{"cx"});
+    before = entries();
+    CHECK(w.hub.apply(act(ActionKind::Send, 1, "/usage")) && entries() == before);
+    w.hub.usageLooked("cx", std::nullopt, {LookupEnd::Failed, 1, {}});
+    CHECK(entries() == before && loggedNothingShown());
+    // A Codex reading is its one line: the most used window.
+    w.now += kFive;
+    CHECK(w.hub.apply(act(ActionKind::Send, 1, "/usage")) && w.hub.takeUsageAsked() == Names{"cx"});
+    w.hub.usageLooked("cx", UsageReading{22, -1, 71, false, 0}, {LookupEnd::Read, 0, {}});
+    CHECK(entries() == before + 1 && w.last(1) == "**Usage**\nUsage 71% used");
+    // An account not signed in is not looked up, and shows nothing.
+    w.now += kFive;
+    CHECK(w.to(1, "two") && w.hub.takeUsageAsked() == Names{"two"});
+    w.hub.usageLooked("two", std::nullopt, {LookupEnd::NoLookup, 0, "account_changed"});
+    w.hub.reportSignedIn("two", false);
+    before = entries();
+    CHECK(w.hub.apply(act(ActionKind::Send, 1, "/usage")) && entries() == before && loggedNothingShown());
+    CHECK(w.hub.takeUsageAsked().empty());
+    // Grok, Muse and Antigravity with no reading: nothing.
+    CHECK(w.to(1, "grok"));
+    before = entries();
+    CHECK(w.hub.apply(act(ActionKind::Send, 1, "/usage")) && entries() == before && loggedNothingShown());
+}
+
+// How long until the five-minute rule lets a lookup through (what /usage says).
+void wait_before_lookup() {
+    CreditChecks c;
+    CHECK(c.waitBeforeLookup("a", kNow) == 0);                  // never looked up
+    CHECK(c.ask("a", kNow));
+    CHECK(c.waitBeforeLookup("a", kNow + 1000) == 0);           // in flight: it answers
+    c.takeAsked();
+    c.answered("a", CreditVerdict::Unknown, 0, kNow + 2000, true);
+    CHECK(c.waitBeforeLookup("a", kNow + 2000) == kFive - 2000);
+    CHECK(c.waitBeforeLookup("a", kNow + kFive - 1) == 1);
+    CHECK(c.waitBeforeLookup("a", kNow + kFive) == 0);
+    CHECK(!c.ask("a", kNow + kFive - 1) && c.ask("a", kNow + kFive));
+}
+
+// Passive session waits (Hub::setWaiting: one-shot self-wakes, unreleased ledger ownership, file jobs) show Working
+// while credits are available, never block /account switch lookups, yield at once to Idle + "Out of credits" when
+// out, hide the bubble while a real turn tries, and resume Working once credits are available again.
+void hub_waiting_yields_to_out_of_credits_and_allows_switch_lookup() {
+    World w;
+    CHECK(w.hub.setWaiting(1, true));
+    CHECK(w.hub.state().find(1)->activity == Activity::Working);
+    CHECK(w.credits(1) == Credits{});
+    // Switching accounts on a session with passive waiting still treats it as idle (no open turn) and asks for usage.
+    CHECK(w.to(1, "two") && w.hub.takeUsageAsked() == Names{"two"});
+    CHECK(w.hub.state().find(1)->activity == Activity::Working);
+    // Lookup reports Out: passive waiting yields at once to Idle + Out of credits.
+    CHECK(w.hub.usageLooked("two", UsageReading{100, -1, 20, false, kReset}));
+    CHECK(w.hub.state().find(1)->activity == Activity::Idle);
+    CHECK(w.credits(1) == (Credits{true, kReset, "two@example.test"}));
+    // Sending a prompt opens a real turn (Busy): hides Out of credits while trying, and returns to Idle + Out if
+    // the turn closes unanswered (e.g. usage-limit refusal).
+    CHECK(w.hub.setCredits(1, Credits{true, kReset, "two"}) || true);
+    w.hub.setActivity(1, Activity::Busy, 1);
+    CHECK(w.hub.state().find(1)->activity == Activity::Busy && w.credits(1) == Credits{});
+    w.hub.setActivity(1, Activity::Idle, 0);
+    CHECK(w.hub.state().find(1)->activity == Activity::Idle);
+    CHECK(w.credits(1) == (Credits{true, kReset, "two@example.test"}));
+    // Once a turn answers (or usage reads Available), Out of credits clears and passive waiting resumes Working.
+    w.hub.setActivity(1, Activity::Busy, 1);
+    CHECK(w.hub.reportAnswered(1, "two"));
+    w.hub.setActivity(1, Activity::Idle, 0);
+    CHECK(w.credits(1) == Credits{});
+    CHECK(w.hub.state().find(1)->activity == Activity::Working);
+    CHECK(w.hub.setWaiting(1, false));
+    CHECK(w.hub.state().find(1)->activity == Activity::Idle);
+    // Repeated Idle updates with a non-zero agent count (e.g. UsageLimit Error before Done closes openTurn) are safe no-ops.
+    CHECK(!w.hub.setActivity(1, Activity::Idle, 1));
+    CHECK(!w.hub.setActivity(1, Activity::Idle, 1));
+    CHECK(w.hub.state().find(1)->activity == Activity::Idle);
 }
 
 struct Case {
@@ -560,6 +766,8 @@ struct Case {
 };
 
 const Case kCases[] = {
+    {"hub_usage_says_why", hub_usage_says_why},
+    {"wait_before_lookup", wait_before_lookup},
     {"switch_to_an_account_with_credits_is_ready", switch_to_an_account_with_credits_is_ready},
     {"switch_to_an_account_that_is_out_shows_it", switch_to_an_account_that_is_out_shows_it},
     {"unknown_claims_nothing", unknown_claims_nothing},
@@ -576,6 +784,8 @@ const Case kCases[] = {
     {"hub_turns_and_answers", hub_turns_and_answers},
     {"hub_rotation_skips_accounts_known_out", hub_rotation_skips_accounts_known_out},
     {"hub_usage_still_asks", hub_usage_still_asks},
+    {"hub_waiting_yields_to_out_of_credits_and_allows_switch_lookup",
+     hub_waiting_yields_to_out_of_credits_and_allows_switch_lookup},
 };
 
 } // namespace

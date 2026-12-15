@@ -1,4 +1,7 @@
+#include "../window/composer_key_event.h"
+#include "../window/prompt_clipboard.h"
 #include "application_module.h"
+#include "app/window/prompt_clipboard.h"
 #include "frame_rasterizer.h"
 #include "handover_envelope.h"
 #include "overlay_controller.h"
@@ -21,6 +24,7 @@
 #include <memory>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <chrono>
 #include <thread>
 #include <utility>
@@ -156,7 +160,11 @@ def _badge(label = "", key = None, tone = "good", props = {}): return _mk("badge
 def _meter(value = 0, max_value = 100, label = "", key = None, tone = "accent"): return _mk("meter", key = key, tone = tone, label = label, props = {"value": value, "max_value": max_value})
 def _kr(active = 0, lamps = 5, key = None): return _mk("knight_rider", key = key, props = {"active": active, "lamps": lamps})
 
+def _transcript_slot(key = None):
+    return _mk("scroll", key = key, props = {"session_transcript": True})
+
 ui = struct(
+    transcript_slot = _transcript_slot,
     surface = _surface,
     column = _column,
     row = _row,
@@ -193,7 +201,7 @@ def view(ctx):
                 ui.text("filter=" + flt + " card=" + selected, key = "ws.meta"),
                 ui.meter(value = 82, max_value = 100, label = "Fleet", key = "ws.meter"),
             ]),
-        ], key = "ws.root"),
+        ] + ([ui.transcript_slot(key = "ws.transcript")] if ctx.get("ai_transcript", False) else []), key = "ws.root"),
     )
 )";
 
@@ -302,6 +310,12 @@ window::WidgetTree build_widget_tree_from_ui(
         const ui_kit::UiNode& src = arena.nodes()[i];
         window::WidgetNode dst{};
         dst.kind = to_window_widget_kind(src.kind);
+        if (dst.kind == window::WidgetKind::Scroll) {
+            if (const auto* slot = arena.find_prop(static_cast<std::uint32_t>(i), "session_transcript")) {
+                dst.session_transcript = slot->as_bool().value_or(false);
+                if (dst.session_transcript) dst.style.flex_grow = 1.0f;
+            }
+        }
         apply_tone_style(src.tone, accent_rgba, dst.style);
         dst.label = std::string(arena.str(src.label_str));
         dst.text = std::string(arena.str(src.value_str));
@@ -336,31 +350,206 @@ window::WidgetTree build_widget_tree_from_ui(
     return tree;
 }
 
-window::KeyEvent to_window_key_event(const core::interface::Input& in) noexcept {
-    window::KeyEvent ev{};
-    ev.shift = (in.modifiers & core::interface::mod::shift) != 0u;
-    ev.ctrl = (in.modifiers & core::interface::mod::control) != 0u;
-    ev.alt = (in.modifiers & core::interface::mod::alt) != 0u;
-    ev.super_or_cmd = (in.modifiers & core::interface::mod::super) != 0u;
-    switch (in.key_sym) {
-    case 27: ev.key = window::KeyCode::Escape; break;
-    case '\t': ev.key = window::KeyCode::Tab; break;
-    case '\n':
-    case '\r': ev.key = window::KeyCode::Enter; break;
-    case ' ': ev.key = window::KeyCode::Space; break;
-    case 8:
-    case 127: ev.key = window::KeyCode::Backspace; break;
-    case 'k':
-    case 'K': ev.key = window::KeyCode::CharK; break;
-    case 't':
-    case 'T': ev.key = window::KeyCode::CharT; break;
-    case 'w':
-    case 'W': ev.key = window::KeyCode::CharW; break;
-    case 'f':
-    case 'F': ev.key = window::KeyCode::CharF; break;
-    default: ev.key = window::KeyCode::None; break;
+// Display name for the AI session: admin seat from nexus-config/ais.json, else the first AI.
+// A missing file yields no name. A present file that is not the ais.json shape yields no name.
+struct RosterScan {
+    std::string_view s;
+    std::size_t i = 0;
+    bool ok = true;
+
+    void skip() {
+        while (i < s.size() && std::isspace(static_cast<unsigned char>(s[i]))) ++i;
     }
-    return ev;
+    bool peek(char c) {
+        skip();
+        return i < s.size() && s[i] == c;
+    }
+    bool eat(char c) {
+        skip();
+        if (i < s.size() && s[i] == c) {
+            ++i;
+            return true;
+        }
+        ok = false;
+        return false;
+    }
+    bool literal(std::string_view w) {
+        skip();
+        if (s.substr(i, w.size()) != w) {
+            ok = false;
+            return false;
+        }
+        i += w.size();
+        return true;
+    }
+    std::string parse_string() {
+        if (!eat('"')) return {};
+        std::string out;
+        while (ok && i < s.size()) {
+            const char c = s[i++];
+            if (c == '"') return out;
+            if (c == '\\') {
+                if (i >= s.size()) {
+                    ok = false;
+                    return {};
+                }
+                const char e = s[i++];
+                if (e == '"' || e == '\\' || e == '/') out.push_back(e);
+                else if (e == 'n') out.push_back('\n');
+                else if (e == 't') out.push_back('\t');
+                else {
+                    ok = false;
+                    return {};
+                }
+            } else if (static_cast<unsigned char>(c) < 0x20) {
+                ok = false;
+                return {};
+            } else {
+                out.push_back(c);
+            }
+        }
+        ok = false;
+        return {};
+    }
+    void skip_value();
+    void skip_object() {
+        if (!eat('{')) return;
+        if (peek('}')) {
+            eat('}');
+            return;
+        }
+        while (ok) {
+            (void)parse_string();
+            if (!eat(':')) return;
+            skip_value();
+            if (peek('}')) {
+                eat('}');
+                return;
+            }
+            if (!eat(',')) return;
+        }
+    }
+    void skip_array() {
+        if (!eat('[')) return;
+        if (peek(']')) {
+            eat(']');
+            return;
+        }
+        while (ok) {
+            skip_value();
+            if (peek(']')) {
+                eat(']');
+                return;
+            }
+            if (!eat(',')) return;
+        }
+    }
+};
+
+void RosterScan::skip_value() {
+    skip();
+    if (!ok || i >= s.size()) {
+        ok = false;
+        return;
+    }
+    const char c = s[i];
+    if (c == '{') skip_object();
+    else if (c == '[') skip_array();
+    else if (c == '"') (void)parse_string();
+    else if (c == 't') literal("true");
+    else if (c == 'f') literal("false");
+    else if (c == 'n') literal("null");
+    else if (c == '-' || (c >= '0' && c <= '9')) {
+        if (c == '-') ++i;
+        while (i < s.size() && ((s[i] >= '0' && s[i] <= '9') || s[i] == '.' || s[i] == 'e' || s[i] == 'E' || s[i] == '+' || s[i] == '-')) ++i;
+    } else {
+        ok = false;
+    }
+}
+
+std::string roster_display_name(std::string_view text) {
+    RosterScan scan{text, 0, true};
+    if (!scan.eat('{')) return {};
+    std::vector<std::string> names;
+    std::vector<int> admin;
+    bool saw_list = false;
+    if (scan.peek('}')) return {};
+    while (scan.ok) {
+        const std::string key = scan.parse_string();
+        if (!scan.eat(':')) return {};
+        if ((key == "ais" || key == "friends") && !saw_list && scan.peek('[')) {
+            saw_list = true;
+            if (!scan.eat('[')) return {};
+            if (!scan.peek(']')) {
+                while (scan.ok) {
+                    if (!scan.peek('{')) return {};
+                    if (!scan.eat('{')) return {};
+                    std::string name;
+                    int mark = -1;
+                    if (!scan.peek('}')) {
+                        while (scan.ok) {
+                            const std::string field = scan.parse_string();
+                            if (!scan.eat(':')) return {};
+                            if (field == "name" && scan.peek('"')) name = scan.parse_string();
+                            else if (field == "admin" && (scan.peek('t') || scan.peek('f'))) {
+                                const bool is_true = scan.peek('t');
+                                scan.skip_value();
+                                mark = is_true ? 1 : 0;
+                            } else {
+                                scan.skip_value();
+                            }
+                            if (scan.peek('}')) break;
+                            if (!scan.eat(',')) return {};
+                        }
+                    }
+                    if (!scan.eat('}')) return {};
+                    if (name.empty() || name.find('/') != std::string::npos || name.find("..") != std::string::npos) return {};
+                    names.push_back(std::move(name));
+                    admin.push_back(mark);
+                    if (scan.peek(']')) break;
+                    if (!scan.eat(',')) return {};
+                }
+            }
+            if (!scan.eat(']')) return {};
+        } else {
+            scan.skip_value();
+        }
+        if (scan.peek('}')) break;
+        if (!scan.eat(',')) return {};
+    }
+    if (!scan.eat('}') || !scan.ok || !saw_list) return {};
+    scan.skip();
+    if (scan.i != scan.s.size()) return {};
+    bool any = false;
+    for (int m : admin) if (m == 1) any = true;
+    if (any) {
+        for (std::size_t n = 0; n < names.size(); ++n) if (admin[n] == 1) return names[n];
+    }
+    if (!names.empty() && admin[0] != 0) return names[0];
+    if (!names.empty()) return names[0];
+    return {};
+}
+
+std::string configured_session_name(const EffectiveConfig& cfg) {
+    std::vector<std::string> roots;
+    const std::string engine_state = env_or_empty("NEXUS_ENGINE_STATE_DIR");
+    if (!engine_state.empty()) roots.push_back(engine_state);
+    const std::string app_root = env_or_empty("NEXUS_APP_ROOT");
+    if (!app_root.empty()) {
+        std::filesystem::path root(app_root);
+        if (root.filename() == "core") roots.push_back(root.parent_path().string());
+        else roots.push_back(app_root);
+    }
+    if (!cfg.app_dir.empty()) roots.push_back(cfg.app_dir);
+    for (const std::string& root : roots) {
+        const std::filesystem::path ais = std::filesystem::path(root) / "nexus-config" / "ais.json";
+        std::error_code ec;
+        if (!std::filesystem::is_regular_file(ais, ec)) continue;
+        std::string text;
+        if (!read_text_file(ais, text)) return {};
+        return roster_display_name(text);
+    }
+    return {};
 }
 
 class BridgeWindowSession final : public app::runtime::AppHandler {
@@ -386,7 +575,12 @@ public:
             window::FormFactor::Desktop,
             static_cast<float>(width_px_) / scale_,
             static_cast<float>(height_px_) / scale_);
-        (void)shell_.open_ai_named_session(1u, 1001u, "Emma", cfg_.build_tag);
+        const std::string ai_name = configured_session_name(cfg_);
+        if (!ai_name.empty()) {
+            if (shell_.open_ai_named_session(1u, 1001u, ai_name, cfg_.build_tag).is_ok()) {
+                (void)shell_.select_tab(1u, 0.0);
+            }
+        }
         handover_state_.hide_when_apps_open = {"com.blacktree.Quicksilver"};
         overlay_.set_hide_when_apps_open(handover_state_.hide_when_apps_open);
         load_starlark_bundle();
@@ -478,31 +672,81 @@ public:
             return render_and_submit(++frame_seq_);
         }
 
-        const bool menu_open = shell_.active_tab_menu() != window::TabMenuKind::None;
-        const OverlayInputAction act = overlay_.route_input(input, menu_open);
+        if (input.kind == core::interface::InputKind::key_down &&
+            window::window_key_event(input).key == window::KeyCode::Escape) {
+            shell_.end_prompt_history();
+        }
+        const bool archive_open = shell_.archive_question_open();
+        const bool menu_open = archive_open || shell_.active_tab_menu() != window::TabMenuKind::None;
+        const bool find_open = shell_.transcript_find_open();
+        const OverlayInputAction act = overlay_.route_input(input, menu_open || find_open);
+        if (act != OverlayInputAction::DeliverToUi || input.kind == core::interface::InputKind::pointer_cancel ||
+            (input.kind == core::interface::InputKind::focus && !input.focused)) {
+            shell_.cancel_session_menu_pointer();
+            shell_.cancel_prompt_selection();
+            shell_.cancel_transcript_drag();
+            shell_.clear_composing_text();
+        }
         switch (act) {
         case OverlayInputAction::PassToCoreRescue:
             return core::platform::Status{};
         case OverlayInputAction::DismissMenuOrModal:
-            shell_.close_tab_menu(0);
-            break;
-        case OverlayInputAction::ToggledShow:
-        case OverlayInputAction::HiddenByUser:
-        case OverlayInputAction::HiddenBySwitcherOrLauncher:
-            break;
-        case OverlayInputAction::DeliverToUi:
-            if (input.kind == core::interface::InputKind::pointer_down) {
-                (void)shell_.click(input.x, input.y, static_cast<double>(++frame_seq_) * 0.016);
-            } else if (input.kind == core::interface::InputKind::key_down) {
-                (void)shell_.key_press(
-                    to_window_key_event(input),
-                    static_cast<double>(++frame_seq_) * 0.016);
-            } else if (input.kind == core::interface::InputKind::text && !input.text.empty()) {
-                auto& draft = shell_.draft_for_session(1001u);
-                draft.text.append(input.text);
-                draft.caret = draft.text.size();
+            if (archive_open) {
+                auto ev = window::window_key_event(input);
+                ev.key = window::KeyCode::Escape;
+                (void)shell_.key_press(ev, static_cast<double>(++frame_seq_) * 0.016);
+            } else if (!menu_open && find_open) {
+                if (!input.composing && !input.repeated) {
+                    (void)shell_.key_press(window::KeyEvent{window::KeyCode::Escape}, static_cast<double>(++frame_seq_) * 0.016);
+                }
+            } else {
+                shell_.close_tab_menu(0);
             }
             break;
+        case OverlayInputAction::HiddenByUser:
+        case OverlayInputAction::HiddenBySwitcherOrLauncher:
+            shell_.cancel_transcript_drag();
+            break;
+        case OverlayInputAction::ToggledShow:
+            break;
+        case OverlayInputAction::DeliverToUi: {
+            using core::interface::InputKind;
+            if (input.kind == InputKind::scroll || input.kind == InputKind::pointer_down ||
+                input.kind == InputKind::pointer_move || input.kind == InputKind::pointer_up) {
+                if (!overlay_.visible()) break;
+                // Use the inverse of the rasterizer's centered overlay transform.
+                const float zoom = std::clamp(overlay_.zoom(), 0.5f, 1.5f);
+                const float cx = static_cast<float>(width_px_) / scale_ * 0.5f;
+                const float cy = static_cast<float>(height_px_) / scale_ * 0.5f;
+                const float px = cx + (input.x - cx) / zoom;
+                const float py = cy + (input.y - cy) / zoom;
+                const double now_sec = static_cast<double>(++frame_seq_) * 0.016;
+                if (input.kind == InputKind::scroll) {
+                    (void)shell_.scroll_transcript_at(px, py, input.dy / zoom, now_sec);
+                } else if (input.kind == InputKind::pointer_down && input.button == 0) {
+                    const bool extend = (input.modifiers & core::interface::mod::shift) != 0;
+                    (void)shell_.click(px, py, now_sec, extend, true);
+                } else if (input.kind == InputKind::pointer_move ||
+                           (input.kind == InputKind::pointer_up && input.button == 0)) {
+                    const bool released = input.kind == InputKind::pointer_up;
+                    if (released) shell_.release_session_menu_pointer(px, py, now_sec);
+                    else shell_.move_session_menu_pointer(px, py);
+                    if (!shell_.update_transcript_drag(px, py, released, now_sec)) {
+                        shell_.move_prompt_selection(px, py, now_sec);
+                    }
+                    if (released) shell_.cancel_prompt_selection();
+                }
+            } else if (input.kind == InputKind::key_down) {
+                const double now_sec = static_cast<double>(++frame_seq_) * 0.016;
+                if (!window::handle_window_clipboard_key(shell_, input, now_sec) && !input.composing) {
+                    (void)shell_.key_press(window::window_key_event(input), now_sec);
+                }
+            } else if (input.kind == core::interface::InputKind::text && !shell_.archive_question_open()) {
+                if (input.composing) shell_.update_composing_text(input.text, input.key_code, input.key_sym);
+                else (void)shell_.insert_committed_text(input.text, static_cast<double>(++frame_seq_) * 0.016);
+            }
+            break;
+        }
         }
         return render_and_submit(++frame_seq_);
     }
@@ -527,7 +771,7 @@ public:
                     if (!val.empty() && val[0] == ' ') val.erase(val.begin());
                     auto& d = shell_.draft_for_session(1001u);
                     d.text = val;
-                    d.caret = d.text.size();
+                    d.selection_anchor = d.caret = d.text.size();
                 }
             }
             panel_.local_state().set_filter("ws.filter", handover_state_.views_filter);
@@ -627,6 +871,8 @@ private:
         overlay_.step_curve(1.0 / 60.0);
         std::string view_badge = cfg_.build_tag;
         if (starlark_ready_) {
+            const auto& tabs = shell_.tab_strip();
+            const auto* active = tabs.find_tab(tabs.active_tab_id());
             std::ostringstream ctx;
             ctx << "{\"viewport\":{\"width\":" << (static_cast<float>(width_px_) / scale_)
                 << ",\"height\":" << (static_cast<float>(height_px_) / scale_) << "}"
@@ -634,6 +880,7 @@ private:
                 << ",\"selected_card\":\"" << json_escape(handover_state_.views_selected_card) << "\""
                 << ",\"filter\":\"" << json_escape(handover_state_.views_filter) << "\""
                 << ",\"overlay_visible\":" << (overlay_.visible() ? "true" : "false")
+                << ",\"ai_transcript\":" << (active && active->group == window::TabGroup::Ai ? "true" : "false")
                 << ",\"frame_seq\":" << seq << "}";
             (void)panel_.evaluate(starlark_host_, ctx.str(), ui_kit::LockedUiPolicy{}, static_cast<float>(height_px_) / scale_);
             if (has_views_workspace_) {

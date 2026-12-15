@@ -4,6 +4,7 @@
 #include <cctype>
 #include <cmath>
 #include <cstdio>
+#include <map>
 
 namespace nexus::app::drivers {
 
@@ -183,53 +184,45 @@ bool account_has_fallback_credits(Harness harness, bool account_has_fallback) {
     return harness == Harness::Antigravity || account_has_fallback;
 }
 
-std::string format_usage_report(Harness harness, const std::optional<SessionMeter>& meter, bool account_has_fallback,
-                                bool active) {
-    if (!active) return "**Usage**\nNo subscription bound";
-    std::vector<std::string> lines = {"**Usage**"};
-    std::vector<MeterQuota> rows;
-    if (meter.has_value()) {
-        for (const auto& q : meter->quota) {
-            if (std::isfinite(q.used_percent) && q.used_percent >= 0.0) {
-                rows.push_back(q);
+// Match v1 conversation.star. Show the most-used quota window. Claude
+// requires a weekly reading and may also supply per-model percentages.
+std::string format_usage_report(Harness harness, const std::optional<SessionMeter>& meter) {
+    if (!meter.has_value()) return {};
+    std::vector<MeterQuota> shown;
+    for (const auto& q : meter->quota) {
+        if (std::isfinite(q.used_percent) && q.used_percent >= 0.0) shown.push_back(q);
+    }
+    if (shown.empty()) return {};
+    const auto used = [](const MeterQuota& q) { return static_cast<int>(std::min(100.0, q.used_percent)); };
+    std::vector<std::string> lines;
+    if (harness == Harness::Claude) {
+        int weekly = -1;
+        std::map<std::string, int> models;
+        for (const auto& q : shown) {
+            if (q.model.empty()) {
+                if (q.minutes == 10080u) weekly = std::max(weekly, used(q));
+            } else {
+                auto [it, fresh] = models.emplace(q.model, used(q));
+                if (!fresh) it->second = std::max(it->second, used(q));
             }
         }
-    }
-    std::sort(rows.begin(), rows.end(), [](const MeterQuota& a, const MeterQuota& b) {
-        if (a.model != b.model) return a.model < b.model;
-        return a.minutes < b.minutes;
-    });
-    bool any_exhausted = false;
-    for (const auto& q : rows) {
-        const int pct_used = std::max(0, std::min(100, static_cast<int>(std::floor(q.used_percent + 0.5))));
-        if (pct_used >= 100) any_exhausted = true;
-        std::string label = q.model;
-        if (label.empty()) {
-            if (q.minutes == 300) label = "5-hour";
-            else if (q.minutes == 10080) label = "Weekly";
-            else if (q.minutes == 43200) label = "Monthly";
-            else if (q.minutes == 0) label = "Included";
-            else label = span_label(q.minutes);
+        if (weekly < 0) return {};
+        lines.push_back("Weekly " + std::to_string(weekly) + "% used");
+        for (const auto& [model, pct] : models) {
+            std::string label;
+            for (const char c : model) {
+                if (std::string_view(R"(\`*_[]<>)").find(c) != std::string_view::npos) label.push_back('\\');
+                label.push_back(c);
+            }
+            lines.push_back(label + " " + std::to_string(pct) + "% used");
         }
-        lines.push_back(label + " " + std::to_string(100 - pct_used) + "% left");
+    } else {
+        int most = 0;
+        for (const auto& q : shown) most = std::max(most, used(q));
+        lines.push_back("Usage " + std::to_string(most) + "% used");
     }
-    if (any_exhausted && account_has_fallback_credits(harness, account_has_fallback)) {
-        lines.push_back(harness == Harness::Antigravity ? "Using G1 credits" : "Using API Rate");
-    }
-    if (meter.has_value()) {
-        const std::string ml = meter_line(meter);
-        if (ml != "Meter: no usage reported yet.") {
-            lines.push_back(ml);
-        }
-    }
-    if (lines.size() == 1) {
-        lines.push_back("No usage reported yet.");
-    }
-    std::string out;
-    for (std::size_t i = 0; i < lines.size(); ++i) {
-        if (i > 0) out.push_back('\n');
-        out += lines[i];
-    }
+    std::string out = "**Usage**";
+    for (const auto& line : lines) out += "\n" + line;
     return out;
 }
 

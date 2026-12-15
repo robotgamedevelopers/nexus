@@ -67,6 +67,7 @@ struct FaultControl {
     bool fail_present = false;
     bool inject_geom = false;
     win::WindowGeometry next_geom{};
+    win::BackendKind backend_kind = win::BackendKind::headless;
     std::uint64_t present_attempts = 0;
     std::uint64_t present_calls = 0;
     win::WindowGeometry last_present_geom{};
@@ -76,7 +77,7 @@ class MockBackendHost final : public win::BackendHost {
 public:
     MockBackendHost(std::unique_ptr<win::BackendHost> inner, FaultControl* ctrl)
         : inner_(std::move(inner)), ctrl_(ctrl) {}
-    win::BackendKind kind() const noexcept override { return inner_->kind(); }
+    win::BackendKind kind() const noexcept override { return ctrl_ ? ctrl_->backend_kind : inner_->kind(); }
     bool has_native_display() const noexcept override { return inner_->has_native_display(); }
     win::Status open(const win::WindowOptions& opts, win::WindowGeometry& in_out_geom) override {
         return inner_->open(opts, in_out_geom);
@@ -397,6 +398,21 @@ void test_input_translation_and_rescue_chord() {
     CHECK(p.pop_input(msg, target, rescue_toggle));
     CHECK(target == 1 && !rescue_toggle && msg.input.kind == iface::InputKind::scroll && msg.input.dy == -3.0f);
 
+    win::WindowEvent paste{};
+    paste.kind = iface::InputKind::text;
+    paste.paste_text = std::string(96, 'x') + "\nemoji: \xF0\x9F\x8C\xB1";
+    CHECK_OK(p.inject_event(paste));
+    CHECK_OK(p.inject_event(k_ev));
+    CHECK(p.pop_input(msg, target, rescue_toggle));
+    CHECK(target == 1 && !rescue_toggle && msg.input.kind == iface::InputKind::text &&
+          msg.input.modifiers == 0 && msg.input.text == paste.paste_text);
+    CHECK_OK(iface::encode_message(msg, iface::kMaxFrameBytes, wire_bytes));
+    iface::Message decoded;
+    CHECK_OK(iface::decode_message(wire_bytes.data(), wire_bytes.size(), decoded));
+    CHECK(decoded.input.text == paste.paste_text);
+    CHECK(p.pop_input(msg, target, rescue_toggle));
+    CHECK(msg.input.text.empty());
+
     // Inject Cmd+Ctrl+Shift+R + trailing Text("R") + KeyUp('R'): ALL MUST BE INTERCEPTED & NEVER REACH APP!
     win::WindowEvent chord_down{};
     chord_down.kind = iface::InputKind::key_down;
@@ -416,6 +432,8 @@ void test_input_translation_and_rescue_chord() {
     CHECK_OK(p.inject_event(chord_up));
 
     // Also inject PC rescue chord Ctrl+Alt+Shift+R while rescue is active -> toggles back cleanly!
+    CHECK_OK(p.inject_event(paste));
+
     win::WindowEvent pc_down{};
     pc_down.kind = iface::InputKind::key_down;
     pc_down.modifiers = iface::mod::alt | iface::mod::control | iface::mod::shift;
@@ -435,7 +453,7 @@ void test_input_translation_and_rescue_chord() {
     CHECK_OK(p.readback_presented(rw, rh, rb));
     CHECK(rb == px_rescue);
 
-    // Trailing text('R') + key_up('R') swallowed transparently ahead of pc_down toggle!
+    // Trailing chord events and clipboard text stay out of the rescue terminal.
     CHECK(!p.pop_input(msg, target, rescue_toggle));
     CHECK(rescue_toggle && !p.snapshot().rescue_active && p.snapshot().presented_owner == 1);
     CHECK(!p.pop_input(msg, target, rescue_toggle));
@@ -732,6 +750,38 @@ void test_safe_area_insets_in_tick_frame() {
     CHECK(!p.pop_input(msg, tgt, tog));
 }
 
+void test_cocoa_focus_changes_in_tick_frame() {
+    phase("test_cocoa_focus_changes_in_tick_frame");
+    FaultControl ctrl;
+    ctrl.backend_kind = win::BackendKind::apple_cocoa;
+    win::Presenter p;
+    win::WindowOptions opts;
+    CHECK_OK(p.open_with_host(opts, std::make_unique<MockBackendHost>(win::make_headless_backend_host(), &ctrl)));
+    CHECK_OK(p.activate_initial(1));
+
+    iface::FrameTick tick{};
+    iface::Message msg{};
+    win::OwnerId target = 0;
+    bool rescue_toggle = false;
+    CHECK_OK(p.tick_frame(tick));
+    CHECK(!p.pop_input(msg, target, rescue_toggle));
+
+    for (const bool focused : {false, true}) {
+        ctrl.next_geom = p.geometry();
+        ctrl.next_geom.focused = focused;
+        ctrl.inject_geom = true;
+        CHECK_OK(p.tick_frame(tick));
+        CHECK(p.geometry().focused == focused);
+        CHECK(p.pop_input(msg, target, rescue_toggle));
+        CHECK(!rescue_toggle && target == 1 && msg.input.kind == iface::InputKind::focus &&
+              msg.input.focused == focused);
+        CHECK(!p.pop_input(msg, target, rescue_toggle));
+
+        CHECK_OK(p.tick_frame(tick));
+        CHECK(!p.pop_input(msg, target, rescue_toggle));
+    }
+}
+
 void test_inset_only_present_failure_retries_without_duplicate_resize() {
     phase("test_inset_only_present_failure_retries_without_duplicate_resize");
     FaultControl ctrl;
@@ -826,6 +876,7 @@ int main() {
     test_present_failure_atomicity();
     test_rescue_preserves_pre_rescue_owner_and_ignores_repeats();
     test_safe_area_insets_in_tick_frame();
+    test_cocoa_focus_changes_in_tick_frame();
     test_inset_only_present_failure_retries_without_duplicate_resize();
     test_zero_alloc_10000_frames_240hz();
     test_slice1_surface_bounds_and_last_frame_preservation();

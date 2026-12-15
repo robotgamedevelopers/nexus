@@ -1,4 +1,3 @@
-#include <fstream>
 // nexus application, layer A7: comprehensive security, MCP parity, PQ SSH/TLS, and audit verification tests.
 #include "app/broker/confined_io.h"
 #include "app/broker/json.h"
@@ -9,6 +8,8 @@
 #include "tests/check.h"
 
 #include <algorithm>
+#include <chrono>
+#include <cstdint>
 #include <cstdlib>
 #include <filesystem>
 #include <functional>
@@ -111,25 +112,53 @@ public:
     }
 };
 
+std::filesystem::path make_unique_temp_dir(const char* prefix) {
+    std::error_code ec;
+    const std::filesystem::path tmp_root =
+        std::filesystem::weakly_canonical(std::filesystem::temp_directory_path(ec), ec);
+#if !defined(_WIN32)
+    std::string tmpl = (tmp_root / (std::string(prefix) + "-XXXXXX")).string();
+    char* created = ::mkdtemp(tmpl.data());
+    if (created != nullptr) {
+        ::chmod(created, 0700);
+        return std::filesystem::path(created);
+    }
+#endif
+    static std::uint64_t seq = 0;
+    const auto now = static_cast<std::uint64_t>(
+        std::chrono::steady_clock::now().time_since_epoch().count());
+    const std::filesystem::path p =
+        tmp_root / (std::string(prefix) + "-" + std::to_string(now) + "-" + std::to_string(++seq));
+    std::filesystem::create_directories(p, ec);
+    return p;
+}
+
 BrokerDirectory sample_directory() {
     BrokerDirectory d;
     d.owner = "glenn";
     d.known_hosts_path = "/var/nexus/known_hosts";
     d.broker_agent_socket = "/var/nexus/agent.sock";
-    static const std::string gh_dir = []() {
-        std::error_code ec;
-        const std::filesystem::path tmp_root = std::filesystem::weakly_canonical(std::filesystem::temp_directory_path(ec), ec);
-        const std::filesystem::path parent = tmp_root / "nexus-broker-test-priv";
-        const std::filesystem::path p = parent / "gh-0700";
-        std::filesystem::remove_all(parent, ec);
-        std::filesystem::create_directories(p, ec);
+    struct ScopedGhDir {
+        std::filesystem::path parent;
+        std::string gh_dir;
+        ScopedGhDir() {
+            parent = make_unique_temp_dir("nexus-broker-test-priv");
+            const std::filesystem::path p = parent / "gh-0700";
+            std::error_code ec;
+            std::filesystem::create_directories(p, ec);
 #if !defined(_WIN32)
-        ::chmod(parent.c_str(), 0700);
-        ::chmod(p.c_str(), 0700);
+            ::chmod(parent.c_str(), 0700);
+            ::chmod(p.c_str(), 0700);
 #endif
-        return p.string();
-    }();
-    d.github_config_dir = gh_dir;
+            gh_dir = p.string();
+        }
+        ~ScopedGhDir() {
+            std::error_code ec;
+            std::filesystem::remove_all(parent, ec);
+        }
+    };
+    static const ScopedGhDir scoped_gh;
+    d.github_config_dir = scoped_gh.gh_dir;
     d.github_secret_name = "GH_CENTRAL_TOKEN";
     d.known_secret_names = {"API_KEY_DEMO", "BSKY_EMMA", "MOX_EMMA", "DISCORD_EMMA"};
     d.ssh_hosts["vision"] = {"vision", "100.64.0.10", "vision", "", AccessDomain::robotgamedevelopers};
@@ -336,14 +365,16 @@ void test_ssh_owner_domains_pq_flags_and_auto_ledger() {
     CHECK(r_ok.find("nexus_own declared: own-1") != std::string::npos);
     CHECK(runner.specs.size() == 1);
     std::string why;
-    CHECK(verify_pq_ssh_argv(runner.specs[0].argv, why));
-    bool saw_mas_key = false, saw_bad_agent = false, saw_good_agent = false;
-    for (const auto& e : runner.specs[0].env) {
-        if (e.find("ID_EMMA_MAS") != std::string::npos) saw_mas_key = true;
-        if (e.find("/Users/glenn/.ssh") != std::string::npos) saw_bad_agent = true;
-        if (e == "SSH_AUTH_SOCK=/var/nexus/agent.sock") saw_good_agent = true;
+    if (!runner.specs.empty()) {
+        CHECK(verify_pq_ssh_argv(runner.specs[0].argv, why));
+        bool saw_mas_key = false, saw_bad_agent = false, saw_good_agent = false;
+        for (const auto& e : runner.specs[0].env) {
+            if (e.find("ID_EMMA_MAS") != std::string::npos) saw_mas_key = true;
+            if (e.find("/Users/glenn/.ssh") != std::string::npos) saw_bad_agent = true;
+            if (e == "SSH_AUTH_SOCK=/var/nexus/agent.sock") saw_good_agent = true;
+        }
+        CHECK(!saw_mas_key && !saw_bad_agent && saw_good_agent);
     }
-    CHECK(!saw_mas_key && !saw_bad_agent && saw_good_agent);
 
     // Wait finishes job-77 -> automatically releases own-1!
     runner.next_output.stdout_text = "done\n";
@@ -415,8 +446,10 @@ void test_github_sec02_and_social_pq_tls_enforcement() {
     CHECK(gh_ok.find("ghp_1234567890secretTOKEN") == std::string::npos);
     CHECK(gh_ok.find("ghp_<REDACTED>") != std::string::npos);
     CHECK(runner.specs.size() == 1);
-    for (const auto& e : runner.specs[0].env) {
-        CHECK(e.find("should-be-stripped") == std::string::npos);
+    if (!runner.specs.empty()) {
+        for (const auto& e : runner.specs[0].env) {
+            CHECK(e.find("should-be-stripped") == std::string::npos);
+        }
     }
 
     // PQ-TLS enforcement: classical X25519 or 128-bit cipher REFUSES BEFORE any credential crosses HTTP/IMAP!
@@ -944,18 +977,20 @@ void test_f9_secrets_exec_env_scrub_cwd_floor_and_privesc_block() {
                                           "\",\"command\":[\"/bin/echo\",\"ok\"]}"),
                        is_err);
     CHECK(!is_err && runner.specs.size() == 1);
-    bool saw_only_secret = false;
-    for (const std::string& e : runner.specs[0].env) {
-        CHECK(e.find("LEAKED_HOST_GH_TOKEN") == std::string::npos);
-        CHECK(e.find("SSH_AUTH_SOCK") == std::string::npos);
-        CHECK(e.find("LD_PRELOAD") == std::string::npos);
-        CHECK(e.find("DYLD_INSERT_LIBRARIES") == std::string::npos);
-        CHECK(e.find("LEAKED_AWS_KEY") == std::string::npos);
-        CHECK(e.find("UNREQUESTED_SECRET") == std::string::npos);
-        if (e == "API_KEY_DEMO=top-secret-demo-val") saw_only_secret = true;
+    if (!runner.specs.empty()) {
+        bool saw_only_secret = false;
+        for (const std::string& e : runner.specs[0].env) {
+            CHECK(e.find("LEAKED_HOST_GH_TOKEN") == std::string::npos);
+            CHECK(e.find("SSH_AUTH_SOCK") == std::string::npos);
+            CHECK(e.find("LD_PRELOAD") == std::string::npos);
+            CHECK(e.find("DYLD_INSERT_LIBRARIES") == std::string::npos);
+            CHECK(e.find("LEAKED_AWS_KEY") == std::string::npos);
+            CHECK(e.find("UNREQUESTED_SECRET") == std::string::npos);
+            if (e == "API_KEY_DEMO=top-secret-demo-val") saw_only_secret = true;
+        }
+        CHECK(saw_only_secret);
+        CHECK(!runner.specs[0].cwd.empty());
     }
-    CHECK(saw_only_secret);
-    CHECK(!runner.specs[0].cwd.empty());
 
     ::unlink(link_escape.c_str());
     ::unlink(link_sudo.c_str());
@@ -2068,9 +2103,7 @@ void test_github_floor_h10_all_six_bypasses() {
     // 12. GH_CONFIG_DIR privacy (0700, non-symlink) + aliases.yml / extensions refusal!
     {
         std::error_code ec;
-        const std::filesystem::path tmp_base = std::filesystem::temp_directory_path(ec) / "nexus-broker-h10-cfg";
-        std::filesystem::remove_all(tmp_base, ec);
-        std::filesystem::create_directories(tmp_base, ec);
+        const std::filesystem::path tmp_base = make_unique_temp_dir("nexus-broker-h10-cfg");
 
         auto run_with_cfg = [&](const std::filesystem::path& cfg_path, RecordingProcessRunner& rr) -> std::string {
             BrokerConfig c;
@@ -2141,7 +2174,9 @@ void test_github_floor_h10_all_six_bypasses() {
                                       R"({"args":["pr","list","-R","robotgamedevelopers/nexus"]})"),
                        is_err);
     CHECK(!is_err && runner.specs.size() == 1);
-    CHECK(runner.specs[0].cwd == sample_directory().github_config_dir);
+    if (!runner.specs.empty()) {
+        CHECK(runner.specs[0].cwd == sample_directory().github_config_dir);
+    }
     (void)extract_text(call_tool_json(srv, non_admin, id++, "nexus_github",
                                       R"({"args":["pr","view","42","-R","robotgamedevelopers/nexus"]})"),
                        is_err);
@@ -2175,23 +2210,25 @@ void test_h8_openssh_accepts_argv_and_blocks_server_user_keys() {
     runner.next_output.exit_code = 0;
     runner.next_output.stdout_text = "ok\n";
 
-    const std::filesystem::path h8_root =
-        std::filesystem::temp_directory_path() / ("nexus-h8-ws-" + std::to_string(
-#if defined(_WIN32)
-            static_cast<unsigned long>(::GetCurrentProcessId())
-#else
-            static_cast<unsigned long>(::getpid())
-#endif
-        ));
     std::error_code h8_ec;
-    std::filesystem::create_directories(h8_root, h8_ec);
+#if defined(_WIN32)
+    // Service accounts can have TEMP under Windows, outside permitted workspace roots.
+    // Use a fresh directory in the test build tree, leaving the copy policy untouched.
+    const auto h8_root = std::filesystem::current_path() /
+        ("nexus-h8-ws-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    const bool created = std::filesystem::create_directory(h8_root, h8_ec);
+    CHECK(created);
+    if (!created) return;
+#else
+    const auto h8_root = make_unique_temp_dir("nexus-h8-ws");
+#endif
     const std::filesystem::path h8_file = h8_root / "fictional.txt";
     {
         std::ofstream ofs(h8_file, std::ios::binary);
         ofs << "ok\n";
     }
     const std::string h8_root_str = h8_root.string();
-    const std::string h8_file_str = h8_file.string();
+
 
     BrokerConfig cfg;
     cfg.directory = sample_directory();
@@ -2217,18 +2254,13 @@ void test_h8_openssh_accepts_argv_and_blocks_server_user_keys() {
                                       R"({"action":"run","host":"vision","command":"true"})"),
                        is_err);
     CHECK(!is_err);
-    std::string h8_file_json;
-    for (char ch : h8_file_str) {
-        if (ch == '\\' || ch == '"') h8_file_json.push_back('\\');
-        h8_file_json.push_back(ch);
-    }
-    (void)extract_text(call_tool_json(srv, caller, 2, "nexus_ssh",
-                                      std::string(R"({"action":"copy_to","host":"vision","path":")") + h8_file_json +
-                                          R"(","remote":"/tmp/out.txt"})"),
-                       is_err);
+    const auto copy_result = extract_text(call_tool_json(srv, caller, 2, "nexus_ssh",
+        R"({"action":"copy_to","host":"vision","path":"fictional.txt","remote":"/tmp/out.txt"})"), is_err);
     std::filesystem::remove_all(h8_root, h8_ec);
+    if (is_err) std::fprintf(stderr, "H8 fixture copy failed: %s\n", copy_result.c_str());
     CHECK(!is_err);
     CHECK(runner.specs.size() == 2);
+    if (runner.specs.size() != 2) return;
 
     // Both ssh and scp must scrub HOME to /nonexistent and pass IdentityFile=none + IdentitiesOnly=yes.
     for (std::size_t idx = 0; idx < 2; ++idx) {
@@ -2448,16 +2480,18 @@ void test_h9_no_tmp_defaults_for_github_and_ssh() {
         is_err);
     CHECK(!is_err);
     CHECK(r_good.specs.size() == 1);
-    CHECK(r_good.specs[0].cwd == good_dir);
-    bool saw_cfg = false, saw_nonexistent_home = false, saw_no_git_disc = false;
-    for (const auto& e : r_good.specs[0].env) {
-        if (e == "GH_CONFIG_DIR=" + good_dir) saw_cfg = true;
-        if (e == "HOME=/nonexistent") saw_nonexistent_home = true;
-        if (e == "GIT_DISCOVERY_ACROSS_FILESYSTEM=0") saw_no_git_disc = true;
-        CHECK(e != "HOME=/tmp");
-        CHECK(e.find("/tmp/nexus-gh-empty") == std::string::npos);
+    if (!r_good.specs.empty()) {
+        CHECK(r_good.specs[0].cwd == good_dir);
+        bool saw_cfg = false, saw_nonexistent_home = false, saw_no_git_disc = false;
+        for (const auto& e : r_good.specs[0].env) {
+            if (e == "GH_CONFIG_DIR=" + good_dir) saw_cfg = true;
+            if (e == "HOME=/nonexistent") saw_nonexistent_home = true;
+            if (e == "GIT_DISCOVERY_ACROSS_FILESYSTEM=0") saw_no_git_disc = true;
+            CHECK(e != "HOME=/tmp");
+            CHECK(e.find("/tmp/nexus-gh-empty") == std::string::npos);
+        }
+        CHECK(saw_cfg && saw_nonexistent_home && saw_no_git_disc);
     }
-    CHECK(saw_cfg && saw_nonexistent_home && saw_no_git_disc);
 
     ::rmdir(good_dir.c_str());
     ::rmdir(bad_dir.c_str());

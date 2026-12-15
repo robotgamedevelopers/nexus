@@ -56,62 +56,54 @@ public:
 
     Status write_line(std::string_view line) override {
         if (Status sig_st = ignore_sigpipe_once(); !sig_st.is_ok()) return sig_st;
-        if (in_fd_ < 0) return Status::failed("driver stdin closed");
+        if (in_fd_ < 0 || stdin_closing_) return Status::failed("driver stdin closed");
         if (line.size() > proto::kMaxWriteLineBytes) return Status::refused("line exceeds kMaxWriteLineBytes");
-        std::string framed(line);
-        framed.push_back('\n');
-        std::size_t off = 0;
-        while (off < framed.size()) {
-            const ssize_t n = ::write(in_fd_, framed.data() + off, framed.size() - off);
-            if (n < 0) {
-                const int err = errno;
-                if (err == EINTR) continue;
-                if (err == EPIPE) {
-                    ::close(in_fd_);
-                    in_fd_ = -1;
-                    return Status::failed("write to driver stdin failed: EPIPE (driver exited)");
-                }
-                if (err == EAGAIN || err == EWOULDBLOCK) {
-                    struct pollfd pfd{in_fd_, POLLOUT, 0};
-                    (void)::poll(&pfd, 1, 100);
-                    if (pfd.revents & (POLLERR | POLLHUP)) {
-                        ::close(in_fd_);
-                        in_fd_ = -1;
-                        return Status::failed("write to driver stdin failed: EPIPE (driver exited)");
-                    }
-                    continue;
-                }
-                return Status::failed("write to driver stdin failed: errno " + std::to_string(err));
-            }
-            off += static_cast<std::size_t>(n);
+        const std::size_t pending = pending_input_.size() - input_offset_;
+        constexpr std::size_t max_pending = 2 * (proto::kMaxWriteLineBytes + 1);
+        if (line.size() + 1 > max_pending - pending) return Status::refused("driver stdin queue full");
+        if (input_offset_ != 0 &&
+            (input_offset_ >= pending || line.size() + 1 > max_pending - pending_input_.size())) {
+            pending_input_.erase(0, input_offset_);
+            input_offset_ = 0;
         }
-        return Status::ok();
+        pending_input_.append(line);
+        pending_input_.push_back('\n');
+        return flush_stdin();
     }
 
     Status close_stdin() override {
-        if (in_fd_ >= 0) {
-            ::close(in_fd_);
-            in_fd_ = -1;
-        }
-        return Status::ok();
+        stdin_closing_ = true;
+        return flush_stdin();
     }
 
     Status read_lines(int timeout_ms, std::vector<std::string>& lines_out, bool& eof_out) override {
         lines_out.clear();
         eof_out = false;
+        read_slice_full_ = false;
+        if (!pending_input_.empty()) {
+            Status ws = flush_stdin();
+            if (!ws.is_ok()) return ws;
+        }
         if (out_fd_ < 0) {
             eof_out = true;
             return Status::ok();
         }
-        struct pollfd pfd{out_fd_, POLLIN, 0};
-        const int pr = ::poll(&pfd, 1, timeout_ms);
-        if (pr < 0) {
-            if (errno == EINTR) return Status::ok();
-            return Status::failed("poll driver stdout failed: errno " + std::to_string(errno));
+        if (timeout_ms != 0) {
+            struct pollfd pfd{out_fd_, POLLIN, 0};
+            const int pr = ::poll(&pfd, 1, timeout_ms);
+            if (pr < 0) {
+                if (errno == EINTR) return Status::ok();
+                return Status::failed("poll driver stdout failed: errno " + std::to_string(errno));
+            }
+            if (pr == 0) return Status::ok();
         }
-        if (pr == 0) return Status::ok();
         char buf[16384];
+        unsigned attempts = 0;
         for (;;) {
+            if (timeout_ms == 0 && attempts++ == kReadChunksPerTick) {
+                read_slice_full_ = true;
+                break;
+            }
             const ssize_t n = ::read(out_fd_, buf, sizeof(buf));
             if (n > 0) {
                 std::vector<std::string> chunk_lines;
@@ -136,6 +128,8 @@ public:
         }
         return Status::ok();
     }
+
+    bool read_slice_full() const override { return read_slice_full_; }
 
     ProcessExit poll_exit() override {
         if (pid_ <= 0) return {};
@@ -169,6 +163,7 @@ public:
 
     Status detach_for_handover(HandoverProcessState& out) override {
         if (pid_ <= 0 || reaped_) return Status::refused("cannot detach non-running POSIX driver");
+        if (!pending_input_.empty()) return Status::refused("cannot detach POSIX driver with pending stdin");
         out.pid = static_cast<std::int64_t>(pid_);
         out.stdin_fd = in_fd_;
         out.stdout_fd = out_fd_;
@@ -181,15 +176,54 @@ public:
     }
 
 private:
+    Status flush_stdin() {
+        if (!pending_input_.empty()) {
+            // One nonblocking write per call. An unfinished frame stays ahead of all later frames.
+            const ssize_t n = ::write(in_fd_, pending_input_.data() + input_offset_,
+                                      pending_input_.size() - input_offset_);
+            if (n < 0) {
+                const int err = errno;
+                if (err == EINTR || err == EAGAIN || err == EWOULDBLOCK) return Status::ok();
+                ::close(in_fd_);
+                in_fd_ = -1;
+                std::string().swap(pending_input_);
+                input_offset_ = 0;
+                if (err == EPIPE) return Status::failed("write to driver stdin failed: EPIPE (driver exited)");
+                return Status::failed("write to driver stdin failed: errno " + std::to_string(err));
+            }
+            input_offset_ += static_cast<std::size_t>(n);
+            if (input_offset_ < pending_input_.size()) return Status::ok();
+            std::string().swap(pending_input_);
+            input_offset_ = 0;
+        }
+        if (stdin_closing_ && in_fd_ >= 0) {
+            ::close(in_fd_);
+            in_fd_ = -1;
+        }
+        return Status::ok();
+    }
+
     pid_t pid_ = -1;
     int in_fd_ = -1;
     int out_fd_ = -1;
+    bool read_slice_full_ = false;
+    bool stdin_closing_ = false;
+    std::string pending_input_;
+    std::size_t input_offset_ = 0;
     bool reaped_ = false;
     std::optional<int> exit_status_;
     std::optional<int> exit_signal_;
     proto::LineReader reader_;
     std::size_t reported_dropped_ = 0;
 };
+
+Status set_nonblocking(int fd) {
+    const int flags = ::fcntl(fd, F_GETFL);
+    if (flags < 0 || ::fcntl(fd, F_SETFL, flags | O_NONBLOCK) < 0) {
+        return Status::failed("set driver pipe nonblocking failed: errno " + std::to_string(errno));
+    }
+    return Status::ok();
+}
 
 bool is_forbidden_child_env_var(std::string_view key) noexcept {
     auto ci_eq = [](std::string_view a, std::string_view b) {
@@ -244,6 +278,13 @@ public:
             ::close(in_pipe[0]); ::close(in_pipe[1]);
             return Status::failed("stdout pipe failed");
         }
+        Status nonblocking = set_nonblocking(in_pipe[1]);
+        if (nonblocking.is_ok()) nonblocking = set_nonblocking(out_pipe[0]);
+        if (!nonblocking.is_ok()) {
+            ::close(in_pipe[0]); ::close(in_pipe[1]);
+            ::close(out_pipe[0]); ::close(out_pipe[1]);
+            return nonblocking;
+        }
         const pid_t pid = ::fork();
         if (pid < 0) {
             ::close(in_pipe[0]); ::close(in_pipe[1]);
@@ -272,8 +313,6 @@ public:
         }
         ::close(in_pipe[0]);
         ::close(out_pipe[1]);
-        (void)::fcntl(in_pipe[1], F_SETFL, ::fcntl(in_pipe[1], F_GETFL) | O_NONBLOCK);
-        (void)::fcntl(out_pipe[0], F_SETFL, ::fcntl(out_pipe[0], F_GETFL) | O_NONBLOCK);
         (void)::fcntl(in_pipe[1], F_SETFD, FD_CLOEXEC);
         (void)::fcntl(out_pipe[0], F_SETFD, FD_CLOEXEC);
         out = std::make_unique<PosixHandle>(pid, in_pipe[1], out_pipe[0]);
@@ -288,11 +327,13 @@ public:
         if (::kill(static_cast<pid_t>(state.pid), 0) != 0 && errno == ESRCH) {
             return Status::not_found("held driver process no longer exists");
         }
+        Status nonblocking = set_nonblocking(state.stdout_fd);
+        if (!nonblocking.is_ok()) return nonblocking;
         if (state.stdin_fd >= 0) {
-            (void)::fcntl(state.stdin_fd, F_SETFL, ::fcntl(state.stdin_fd, F_GETFL) | O_NONBLOCK);
+            nonblocking = set_nonblocking(state.stdin_fd);
+            if (!nonblocking.is_ok()) return nonblocking;
             (void)::fcntl(state.stdin_fd, F_SETFD, FD_CLOEXEC);
         }
-        (void)::fcntl(state.stdout_fd, F_SETFL, ::fcntl(state.stdout_fd, F_GETFL) | O_NONBLOCK);
         (void)::fcntl(state.stdout_fd, F_SETFD, FD_CLOEXEC);
         out = std::make_unique<PosixHandle>(static_cast<pid_t>(state.pid), state.stdin_fd, state.stdout_fd);
         return Status::ok();

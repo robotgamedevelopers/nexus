@@ -11,6 +11,7 @@
 
 #include "nexus/vault/types.h"
 #include "common/pem_scan.h"
+#include "common/redaction_cuts.h"
 
 namespace nexus::app::vault {
 
@@ -68,7 +69,7 @@ private:
 
     std::shared_ptr<const NeedleTable> snapshot() const;
     void scrub_into_with(const NeedleTable& tbl, std::string_view input, RedactScratch& scratch,
-                         std::string& out) const;
+                         std::string& out, std::vector<std::size_t>* cuts = nullptr) const;
     std::size_t max_holdback_len_with(const NeedleTable& tbl, std::string_view tail) const;
 
     mutable std::mutex mu_;
@@ -85,10 +86,13 @@ public:
 
     std::string feed(std::string_view chunk);
     std::string finish();
+    bool mark_cut() { return cuts_.mark(buffer_.size()); }
+    std::vector<std::size_t> take_cuts() { return cuts_.take(); }
 
 private:
     const Redactor& redactor_;
     std::string buffer_;
+    StreamRedactionCuts cuts_;
     bool swallowing_secret_token_ = false;
     pem_scan::PemStreamState pem_;
 };

@@ -1,0 +1,4 @@
+setup: account A; session idle-out (credits.limit_reported(reset) + exhausted()); CreditsBook::record_out(A, reset); sibling session on A also out; open_turn != 0; !turn_errored
+stimulus: proto::Text{delta:"hi"}
+expected: mark_turn_answered fires; credits.answered(); CreditsBook::record_back(A); every A session answered(); driver_down=false; shows_out_of_credits=false; cursor Working/Pulse
+negative: empty delta, or turn_errored -> no clear

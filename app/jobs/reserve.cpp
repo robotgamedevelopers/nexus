@@ -155,12 +155,21 @@ Status ReservePool::execute(const ReserveRequest& req, ReserveReply& reply) {
         if (!req.has_slots || req.slots < 1 || req.slots > kMaxReserveCapacity) {
             return Status{Code::invalid, 0, "reserve set: capacity must be between 1 and 1024"};
         }
-        capacity_ = req.slots;
-        Status ss = store_->save(capacity_, leases_);
+        Status ss = store_->save(req.slots, leases_);
         if (!ss.ok()) return ss;
+        capacity_ = req.slots;
         reply.state = "configured";
         reply.capacity = capacity_;
         reply.available = free_slots();
+        // As in status, report an existing reservation to its owner even
+        // when the new capacity is smaller than the reservation.
+        for (const auto& lease : leases_) {
+            if (!req.owner.empty() && lease.owner == req.owner) {
+                reply.has_lease = true;
+                copy_lease_reusing_cap(reply.your_lease, lease);
+                break;
+            }
+        }
         return audit_.record(AuditKind::reserve_set, req.principal, "pool", "ok",
                              "capacity=" + std::to_string(capacity_));
     }
@@ -233,7 +242,10 @@ Status ReservePool::execute(const ReserveRequest& req, ReserveReply& reply) {
         created.job = req.job;
         leases_.push_back(created);
         Status ss = store_->save(capacity_, leases_);
-        if (!ss.ok()) return ss;
+        if (!ss.ok()) {
+            leases_.pop_back();
+            return ss;
+        }
         reply.state = "held";
         reply.available = free_slots();
         reply.has_lease = true;
@@ -258,11 +270,14 @@ Status ReservePool::execute(const ReserveRequest& req, ReserveReply& reply) {
         }
         if (req.action == "release") {
             const std::string tok = mine->token;
-            leases_.erase(std::remove_if(leases_.begin(), leases_.end(),
-                                         [&](const ReserveLease& l) { return l.owner == req.owner; }),
-                          leases_.end());
-            Status ss = store_->save(capacity_, leases_);
+            // A failed save must leave the active lease available for retry.
+            auto remaining = leases_;
+            remaining.erase(std::remove_if(remaining.begin(), remaining.end(),
+                                           [&](const ReserveLease& l) { return l.owner == req.owner; }),
+                            remaining.end());
+            Status ss = store_->save(capacity_, remaining);
             if (!ss.ok()) return ss;
+            leases_.swap(remaining);
             reply.state = "released";
             reply.available = free_slots();
             return audit_.record(AuditKind::reserve_release, req.owner, tok, "ok");
@@ -271,10 +286,14 @@ Status ReservePool::execute(const ReserveRequest& req, ReserveReply& reply) {
         if (now > std::numeric_limits<std::int64_t>::max() - ttl) {
             return Status{Code::invalid, 0, "reserve: timestamp overflow"};
         }
+        const auto old_expiry = mine->expires_unix;
         mine->expires_unix = now + ttl;
-        ReserveLease updated = *mine;
         Status ss = store_->save(capacity_, leases_);
-        if (!ss.ok()) return ss;
+        if (!ss.ok()) {
+            mine->expires_unix = old_expiry;
+            return ss;
+        }
+        const ReserveLease& updated = *mine;
         reply.state = "held";
         reply.has_lease = true;
         reply.your_lease = updated;

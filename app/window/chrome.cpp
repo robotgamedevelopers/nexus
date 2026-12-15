@@ -1,7 +1,10 @@
 #include "chrome.h"
 
 #include <algorithm>
+#include <iterator>
 #include <string_view>
+#include <unordered_map>
+#include <unordered_set>
 #include <cmath>
 #include <utility>
 
@@ -132,6 +135,90 @@ Status TabStrip::add_background_tab(TabState tab) {
     if (find_tab(tab.tab_id) != nullptr) return Status::refused("duplicate tab_id");
     const std::size_t idx = group_insert_index(tab.group);
     tabs_.insert(tabs_.begin() + static_cast<std::ptrdiff_t>(idx), std::move(tab));
+    return Status::ok();
+}
+
+std::uint64_t TabStrip::roster_tab_id(std::string_view ai) const noexcept {
+    const auto same_ai = [ai](const TabState& tab) {
+        return tab.group == TabGroup::Ai && !tab.ai_opened_secondary && tab.title == ai;
+    };
+    const auto visible = std::find_if(tabs_.begin(), tabs_.end(), same_ai);
+    if (visible != tabs_.end()) return visible->tab_id;
+    const auto closed = std::find_if(undo_stack_.rbegin(), undo_stack_.rend(),
+        [&](const ClosedEntry& entry) { return same_ai(entry.tab); });
+    return closed == undo_stack_.rend() ? 0 : closed->tab.tab_id;
+}
+
+Status TabStrip::reconcile_roster_tabs(const std::vector<TabState>& roster) {
+    const auto is_primary = [](const TabState& tab) {
+        return tab.group == TabGroup::Ai && !tab.ai_opened_secondary;
+    };
+    std::unordered_map<std::uint64_t, const TabState*> incoming;
+    std::unordered_set<std::uint64_t> sessions;
+    incoming.reserve(roster.size());
+    sessions.reserve(roster.size());
+    for (const TabState& tab : roster) {
+        if (!is_primary(tab) || tab.tab_id == 0 || tab.session_id == 0 ||
+            tab.title.empty() || tab.title.size() > 512) {
+            return Status::refused("roster tabs need primary AI identity and a title of 1-512 bytes");
+        }
+        if (!incoming.emplace(tab.tab_id, &tab).second || !sessions.insert(tab.session_id).second) {
+            return Status::conflict("duplicate roster tab or session ID");
+        }
+    }
+
+    // Reject identity conflicts before touching either the visible tabs or the undo stack.
+    const auto conflicts = [&](const TabState& tab) {
+        return incoming.count(tab.tab_id) != 0 && !is_primary(tab);
+    };
+    if (std::any_of(tabs_.begin(), tabs_.end(), conflicts) ||
+        std::any_of(undo_stack_.begin(), undo_stack_.end(),
+                    [&](const ClosedEntry& entry) { return conflicts(entry.tab); })) {
+        return Status::conflict("roster tab ID belongs to a non-roster tab");
+    }
+
+    const auto departed = [&](const TabState& tab) {
+        return is_primary(tab) && incoming.count(tab.tab_id) == 0;
+    };
+    const std::size_t old_size = tabs_.size();
+    const auto active = std::find_if(tabs_.begin(), tabs_.end(),
+                                     [&](const TabState& tab) { return tab.tab_id == active_tab_id_; });
+    const bool active_missing = active == tabs_.end();
+    const bool active_removed = !active_missing && departed(*active);
+    const std::size_t fallback_index = static_cast<std::size_t>(std::count_if(
+        tabs_.begin(), active, [&](const TabState& tab) { return !departed(tab); }));
+
+    // Detach departed tabs from close history so undo cannot reopen a removed AI.
+    tabs_.erase(std::remove_if(tabs_.begin(), tabs_.end(), departed), tabs_.end());
+    undo_stack_.erase(std::remove_if(undo_stack_.begin(), undo_stack_.end(),
+                                     [&](const ClosedEntry& entry) { return departed(entry.tab); }),
+                      undo_stack_.end());
+
+    const auto keep = [&](TabState& tab) {
+        const auto it = incoming.find(tab.tab_id);
+        if (it == incoming.end()) return;
+        tab.title = it->second->title;
+        incoming.erase(it);
+    };
+    for (TabState& tab : tabs_) keep(tab);
+    for (ClosedEntry& entry : undo_stack_) keep(entry.tab);
+
+    const bool order_changed = tabs_.size() != old_size || !incoming.empty();
+    if (!incoming.empty()) {
+        std::vector<TabState> added;
+        added.reserve(incoming.size());
+        for (const TabState& tab : roster) {
+            if (incoming.count(tab.tab_id) != 0) added.push_back(tab);
+        }
+        const auto index = static_cast<std::ptrdiff_t>(group_insert_index(TabGroup::Ai));
+        tabs_.insert(tabs_.begin() + index,
+                     std::make_move_iterator(added.begin()), std::make_move_iterator(added.end()));
+    }
+    if (order_changed) cancel_drag();
+    if (active_removed || active_missing) {
+        active_tab_id_ = tabs_.empty() ? 0 :
+            tabs_[active_removed ? std::min(fallback_index, tabs_.size() - 1) : 0].tab_id;
+    }
     return Status::ok();
 }
 

@@ -99,6 +99,9 @@ std::string formatProcesses(const Processes& p) {
     for (const auto& [id, pid] : p.retired) {
         out += "retired " + std::to_string(id) + " " + std::to_string(pid) + "\n";
     }
+    for (const std::uint64_t id : p.closed) {
+        out += "closed " + std::to_string(id) + "\n";
+    }
     return out + "OK\n";
 }
 
@@ -154,6 +157,12 @@ bool readProcesses(const std::string& text, Processes* out, std::string* why) {
             pid_t pid = 0;
             if (!readId(a, &id) || !readPid(b, &pid) || !out->retired.emplace(id, pid).second) {
                 *why = "a retired line that does not read: `" + line + "`";
+                return false;
+            }
+        } else if (key == "closed") {
+            std::uint64_t id = 0;
+            if (!readId(a, &id) || !b.empty() || !out->closed.insert(id).second) {
+                *why = "a closed line that does not read: `" + line + "`";
                 return false;
             }
         } else {
@@ -440,6 +449,7 @@ bool Engine::confirm(const std::string& target, const Job& job, std::vector<std:
         ok = false;
     }
     before_.retiredAtIdle.clear();
+    before_.closedDuring.clear();
     if (before_.serving && before_.pid == seen.pid && before_.known) {
         for (const auto& [id, pid] : before_.processes.drivers) {
             const auto it = after.drivers.find(id);
@@ -450,6 +460,13 @@ bool Engine::confirm(const std::string& target, const Job& job, std::vector<std:
                 const auto rt = after.retired.find(id);
                 if (options_.fault != Fault::RetiredLost && rt != after.retired.end() && rt->second == pid) {
                     before_.retiredAtIdle.push_back(id);
+                    continue;
+                }
+                // Its session archived (or closed) by the person during the install: the close ended the driver, as
+                // it asks, and nothing of the install cut it (Install.tla Confirm, witness archived-lost).
+                if (options_.fault != Fault::ArchivedLost && after.closed.contains(id) &&
+                    after.drivers.find(id) == after.drivers.end()) {
+                    before_.closedDuring.push_back(id);
                     continue;
                 }
                 problems->push_back("session " + std::to_string(id) + "'s driver (process " + std::to_string(pid) +
@@ -500,6 +517,14 @@ int Engine::run(const std::string& hash, Result& r) {
     if (options_.canary && options_.fault != Fault::NoCanary && before_.serving && !before_.build.empty() &&
         before_.build != hash) {
         before_.canaryRan = options_.canary(before_.build, &before_.ready, &before_.canaryWhy);
+        // An AI the build before could not be checked for counts as not ready before, so the target is not held to it:
+        // said, naming the build and why, never dropped from the comparison silently (the studio, 2026-12-08).
+        if (before_.canaryRan) {
+            for (const std::string& line : uncheckedLines(before_.ready, before_.build, "before")) r.err.push_back(line);
+            if (std::string line = nothingComparedLine(before_.ready, before_.build); !line.empty()) {
+                r.err.push_back(line);
+            }
+        }
     }
     if (before_.outside) {
         r.out.push_back("the server (process " + std::to_string(before_.pid) + ") runs outside " + job->name +
@@ -573,7 +598,9 @@ int Engine::run(const std::string& hash, Result& r) {
                         "), in the " + options_.session + " session");
         if (swapped) {
             const std::size_t retired = before_.retiredAtIdle.size();
-            std::string line = "swapped in place: " + std::to_string(before_.processes.drivers.size() - retired) +
+            const std::size_t closed = before_.closedDuring.size();
+            std::string line = "swapped in place: " +
+                               std::to_string(before_.processes.drivers.size() - retired - closed) +
                                " drivers and " + std::to_string(before_.processes.services.size()) +
                                " services went on, the same processes";
             if (retired > 0) {
@@ -586,7 +613,26 @@ int Engine::run(const std::string& hash, Result& r) {
                         "): nothing of " + (retired == 1 ? "its" : "their") + " work was cut, and " +
                         (retired == 1 ? "its" : "each one's") + " next prompt starts a driver of " + hash;
             }
+            if (closed > 0) {
+                std::string ids;
+                for (const std::uint64_t id : before_.closedDuring) ids += (ids.empty() ? "" : ", ") + std::to_string(id);
+                line += "; " + std::to_string(closed) + " driver" + (closed == 1 ? "" : "s") + " ended by the person's "
+                        "archive of " + (closed == 1 ? "its session" : "their sessions") + " during the install (session" +
+                        (closed == 1 ? " " : "s ") + ids + ")";
+            }
             r.out.push_back(line);
+        } else if (before_.serving &&
+                   std::find(r.out.begin(), r.out.end(), handover::kSwapEndedServer) != r.out.end()) {
+            // The swap ended the server (the handover's own line, above): the target serves now, started afresh by the
+            // job, but every driver of the server before ended with it, and their work was cut. A failed install,
+            // said so, never a quiet point (the studio, 2026-12-05).
+            r.err.push_back("FAILED: the swap ended the server (process " + std::to_string(before_.pid) + ") and its " +
+                            std::to_string(before_.processes.drivers.size()) + " drivers; " + hash +
+                            " serves now, started afresh by " + now->name + ", but any turn or background work those "
+                            "drivers ran was cut. See server.log for why the swap failed");
+            r.exit = kExitFailed;
+            emit("failed");
+            return r.exit;
         } else if (before_.serving) {
             // Said only when it is true: a handover whose --interrupt stopped running work said so (its own line,
             // above), and this line says the same, never "a quiet point" (Rowan, 2026-12-02: an scp cut at 73 of 104
@@ -633,8 +679,18 @@ bool Engine::canary(const std::string& target, bool swapped, std::vector<std::st
         lost.push_back("the canary could not check the target's drivers: " + why);
     } else {
         lost = lostReadiness(before_.ready, after);
+        for (const std::string& line : uncheckedLines(after, target, "after")) r.err.push_back(line);
     }
     if (lost.empty()) {
+        const bool compared =
+            std::any_of(before_.ready.begin(), before_.ready.end(), [](const AIReady& a) { return a.ready; });
+        if (!compared) {
+            // Nothing was ready before (nothingComparedLine said why): never claimed as "every AI ready before".
+            r.out.push_back("canary: 0 AIs compared on " + target + ": none was ready before (" +
+                            std::to_string(after.size()) + " checked, their drivers started from the build, no provider "
+                            "asked)");
+            return true;
+        }
         r.out.push_back("canary: every AI ready before is ready on " + target + " (" + std::to_string(after.size()) +
                         " checked, their drivers started from the build, no provider asked)");
         return true;
@@ -749,6 +805,32 @@ std::vector<std::string> lostReadiness(const std::vector<AIReady>& before, const
         }
     }
     return lost;
+}
+
+std::string nothingComparedLine(const std::vector<AIReady>& before, const std::string& build) {
+    if (before.empty()) return "canary: no AI is configured on " + build + ", so nothing was compared";
+    std::string why;
+    for (const AIReady& a : before) {
+        if (a.ready) return std::string();
+        why += (why.empty() ? "" : "; ") + a.name + ": " + (a.reason.empty() ? std::string("not ready") : a.reason);
+    }
+    return "canary: no AI was ready before on " + build + ", so nothing was compared: " + why;
+}
+
+std::vector<std::string> uncheckedLines(const std::vector<AIReady>& ais, const std::string& build, const std::string& when) {
+    std::vector<std::string> causes;                   // in the order first met
+    std::map<std::string, std::string> names;          // cause: the AIs, comma-separated
+    for (const AIReady& a : ais) {
+        if (a.unchecked.empty()) continue;
+        if (!names.contains(a.unchecked)) causes.push_back(a.unchecked);
+        std::string& list = names[a.unchecked];
+        list += (list.empty() ? "" : ", ") + a.name;
+    }
+    std::vector<std::string> lines;
+    for (const std::string& cause : causes) {
+        lines.push_back("canary: " + names[cause] + " not checked " + when + " on " + build + ": " + cause);
+    }
+    return lines;
 }
 
 // ---- the real ports ----

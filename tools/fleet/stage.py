@@ -9,19 +9,52 @@ import tarfile
 import tempfile
 import zipfile
 
-REV = "07c6fed583b731a8b2c285d771136d761da68002"
+# The nova-tools commit whose plays nexus packages: drivers/fleet here and tools/toolkit/assets/fleet, which
+# tools/fleet/check_pin.py holds to it (CI). Follow nova-tools main: a pin that lags it ships plays that would undo
+# the fleet (2026-12-04: the runner sandbox, gone from every runner unit on a run of the 11-27 pin).
+REV = "082ba5ca77892e7298dd001b6a1ca1bb1fccbfa5"
 COLLECTIONS_SHA = "a9d06a68d73a06eb4651ac7ea0c3b0ad18ddffbdb4feb745855dea70e8891e75"
 PREFIX = "cmd/nova-fleet/"
-# The uv that installs requirements.lock. A version uv reports of itself guards
-# against a drifted uv, not a hostile one; the packages it installs are held by
-# the lock's hashes (--require-hashes).
+# Digests come from the release profile for the build platform. Check versions
+# too, after verifying the staged bytes, to catch a pin for the wrong release.
 UV_VERSION = "0.13.10"
-# The CPython the controller ships. --python-root is an extracted tree, not the
-# distribution's archive, so there is no archive digest to check here, and a
-# per-platform digest of bin/python3.13 can only be read from each downloaded
-# distribution. The archive is checked where it is downloaded; here the
-# interpreter is checked by implementation and version, which it reports itself.
 PYTHON_VERSION = "CPython 3.13.18"
+
+
+def file_digest(path):
+    digest = hashlib.sha256()
+    with path.open("rb") as source:
+        for block in iter(lambda: source.read(1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def python_digest(root):
+    """Pin the extracted distribution, including libraries loaded before main."""
+    root = root.resolve(strict=True)
+    digest = hashlib.sha256()
+    # iterdir propagates a read error instead of silently omitting a subtree.
+    def entries(directory):
+        for child in sorted(directory.iterdir()):
+            yield child
+            if not child.is_symlink() and child.is_dir():
+                yield from entries(child)
+
+    for path in entries(root):
+        if path.is_symlink():
+            target = path.readlink()
+            if target.is_absolute() or not path.resolve().is_relative_to(root):
+                raise ValueError(f"Python link outside distribution: {path.relative_to(root)}")
+            entry = b"link " + bytes(target)
+        elif path.is_file():
+            entry = b"file " + file_digest(path).encode("ascii")
+        elif path.is_dir():
+            entry = b"dir"
+        else:
+            raise ValueError(f"unsupported Python entry: {path.relative_to(root)}")
+        digest.update(bytes(path.relative_to(root)) + b"\0" + entry + b"\0")
+    return digest.hexdigest()
+
 
 def replace_pinned(path, old, new):
     source = path.read_text()
@@ -71,17 +104,28 @@ def check_python(python):
 def stage(args):
     if hashlib.sha256(args.collections.read_bytes()).hexdigest() != COLLECTIONS_SHA:
         raise ValueError("expected the pinned ansible 14.6.0 wheel")
-    check_uv(args.uv)
     dest_dir = args.stage/"drivers"
     dest_dir.mkdir(exist_ok=True, parents=True)
     with tempfile.TemporaryDirectory(dir=args.stage) as temp:
-        base = Path(temp)/"fleet"
+        # Use the same private copy for verification, version and install.
+        uv_source = shutil.which(args.uv)
+        if uv_source is None:
+            raise ValueError("uv executable not found")
+        uv = Path(temp).resolve() / "uv"
+        shutil.copyfile(uv_source, uv)
+        if file_digest(uv) != args.uv_sha256:
+            raise ValueError("uv SHA-256 mismatch")
+        uv.chmod(0o700)
+        base = Path(temp).resolve() / "fleet"
         base.mkdir()
         python_root = base/"python"
         shutil.copytree(args.python_root.resolve(), python_root, symlinks=True)
+        if python_digest(python_root) != args.python_sha256:
+            raise ValueError("Python SHA-256 mismatch")
+        check_uv(uv)
         python = python_root/"bin/python3.13"
         check_python(python)
-        subprocess.run([args.uv,"pip","install","--no-config","--python",python,"--target",python_root/"lib/python3.13/site-packages","--only-binary",":all:","--require-hashes","--no-deps","-r",Path(__file__).with_name("requirements.lock")],check=True)
+        subprocess.run([uv,"pip","install","--no-config","--python",python,"--target",python_root/"lib/python3.13/site-packages","--only-binary",":all:","--require-hashes","--no-deps","-r",Path(__file__).with_name("requirements.lock")],check=True)
         with zipfile.ZipFile(args.collections) as archive:
             for member in archive.namelist():
                 if member.startswith(("ansible_collections/ansible/posix/","ansible_collections/ansible/windows/")):
@@ -107,6 +151,7 @@ def stage(args):
         for cache in base.rglob("__pycache__"):
             shutil.rmtree(cache)
         (base/"ansible.cfg").write_text("[defaults]\nretry_files_enabled=False\n")
+        (base/"nova-tools.rev").write_text(REV+"\n")
         (base/"inventory.ini").write_text("[bench]\npreview ansible_connection=local\n[runner]\npreview\n[services]\npreview\n[windows]\nwin-preview ansible_connection=local\n")
         base.rename(dest_dir/"fleet")
 
@@ -117,4 +162,6 @@ if __name__=="__main__":
     p.add_argument("--python-root",type=Path,required=True)
     p.add_argument("--collections",type=Path,required=True)
     p.add_argument("--uv",required=True)
+    p.add_argument("--uv-sha256", required=True, help="trusted SHA-256 of the unpacked uv executable")
+    p.add_argument("--python-sha256", required=True, help="trusted python_digest of the extracted distribution")
     stage(p.parse_args())

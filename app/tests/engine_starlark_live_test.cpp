@@ -7,6 +7,49 @@
 #include <filesystem>
 #include <string>
 #include <thread>
+#include <atomic>
+#if defined(_WIN32)
+#include <process.h>
+#else
+#include <unistd.h>
+#endif
+
+namespace {
+struct ScopedUniqueTempDir {
+    std::filesystem::path path;
+    explicit ScopedUniqueTempDir(const char* prefix) {
+        std::error_code ec;
+        const std::filesystem::path base = std::filesystem::temp_directory_path(ec);
+#if !defined(_WIN32)
+        std::string tmpl = (base / (std::string(prefix) + "-XXXXXX")).string();
+        if (char* created = ::mkdtemp(tmpl.data())) {
+            path = created;
+            return;
+        }
+#endif
+        static std::atomic<std::uint64_t> seq{0};
+        const auto now = static_cast<std::uint64_t>(
+            std::chrono::steady_clock::now().time_since_epoch().count());
+#if defined(_WIN32)
+        const auto pid = static_cast<std::uint64_t>(::_getpid());
+#else
+        const auto pid = static_cast<std::uint64_t>(::getpid());
+#endif
+        path = base / (std::string(prefix) + "-" + std::to_string(pid) + "-" +
+                       std::to_string(now) + "-" + std::to_string(++seq));
+        std::filesystem::create_directories(path, ec);
+    }
+    ~ScopedUniqueTempDir() {
+        if (!path.empty()) {
+            std::error_code ec;
+            std::filesystem::remove_all(path, ec);
+        }
+    }
+    ScopedUniqueTempDir(const ScopedUniqueTempDir&) = delete;
+    ScopedUniqueTempDir& operator=(const ScopedUniqueTempDir&) = delete;
+};
+}  // namespace
+
 
 #define CHECK(cond)                                                                         \
     do {                                                                                    \
@@ -18,10 +61,9 @@
 
 int main() {
     using namespace nexus::app::engine;
-    const auto tmp = std::filesystem::temp_directory_path() / "nexus_engine_starlark_live_test";
+    const ScopedUniqueTempDir tmp_guard("nexus_engine_starlark_live_test");
+    const auto tmp = tmp_guard.path;
     std::error_code ec;
-    std::filesystem::remove_all(tmp, ec);
-    std::filesystem::create_directories(tmp, ec);
 
     EngineConfig cfg;
     cfg.state_dir = tmp.string();
@@ -30,6 +72,8 @@ int main() {
     UnifiedServerEngine eng(cfg);
     const auto st = eng.open(false);
     CHECK(st.ok());
+    CHECK(eng.grant_capability("emma", "registry.machine.add").ok());
+    CHECK(eng.grant_capability("emma", "registry.machine.set").ok());
 
     // 1. Live api_read_verb("rented", {}) exercises host_clock_now through handle_rpc.
     {
@@ -100,9 +144,8 @@ int main() {
 
     // 5. Live production clock (default open(), no ManualClock) advances in real time for host_clock_now & jobs_now_ms.
     {
-        const auto tmp_clk = std::filesystem::temp_directory_path() / "nexus_engine_live_clock_test";
-        std::filesystem::remove_all(tmp_clk, ec);
-        std::filesystem::create_directories(tmp_clk, ec);
+        const ScopedUniqueTempDir tmp_clk_guard("nexus_engine_live_clock_test");
+        const auto tmp_clk = tmp_clk_guard.path;
 
         EngineConfig ccfg;
         ccfg.state_dir = tmp_clk.string();
@@ -143,9 +186,8 @@ int main() {
 
     // 6. Explicit ManualClock injection via EngineConfig::clock_override works for deterministic tests.
     {
-        const auto tmp2 = std::filesystem::temp_directory_path() / "nexus_engine_starlark_manual_clock_test";
-        std::filesystem::remove_all(tmp2, ec);
-        std::filesystem::create_directories(tmp2, ec);
+        const ScopedUniqueTempDir tmp2_guard("nexus_engine_starlark_manual_clock_test");
+        const auto tmp2 = tmp2_guard.path;
 
         nexus::app::bus::ManualClock mc(1800000001000ULL);
         EngineConfig mcfg;

@@ -14,6 +14,7 @@
 #include <filesystem>
 #include <fstream>
 #include <memory>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -154,6 +155,568 @@ std::string read_text_file(const fs::path& p) {
 void write_text_file(const fs::path& p, std::string_view text) {
     std::ofstream out(p, std::ios::binary | std::ios::trunc);
     out.write(text.data(), static_cast<std::streamsize>(text.size()));
+}
+
+bool claude_final_case(const char* name, bool stream, bool second_message) {
+    HarnessAdapter adapter(Harness::Claude);
+    std::vector<proto::DriverMessage> events;
+    std::string trace;
+    auto feed = [&](std::string_view line) {
+        if (!adapter.feed_vendor_line(line, 42, events, 1000).is_ok()) return false;
+        for (const auto& event : events) {
+            if (auto* text = std::get_if<proto::Text>(&event)) {
+                if (text->turn != 42) return false;
+                trace += text->delta;
+            } else if (auto* end = std::get_if<proto::TextEnd>(&event)) {
+                if (end->turn != 42) return false;
+                trace += '|';
+            } else if (auto* done = std::get_if<proto::Done>(&event)) {
+                if (done->turn != 42 || done->outcome != proto::Outcome::Ok) return false;
+                trace += '#';
+            }
+        }
+        return true;
+    };
+    if (stream) {
+        if (!feed(R"({"type":"stream_event","parent_tool_use_id":null,"event":{"type":"message_start","message":{"id":"m1"}}})") ||
+            !feed(R"({"type":"stream_event","parent_tool_use_id":null,"event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"hello"}}})") ||
+            !feed(R"({"type":"stream_event","parent_tool_use_id":null,"event":{"type":"content_block_stop","index":0}})") ||
+            !feed(R"({"type":"stream_event","parent_tool_use_id":null,"event":{"type":"message_stop"}})")) return false;
+    }
+    if (!feed(R"({"type":"assistant","parent_tool_use_id":null,"message":{"id":"m1","content":[{"type":"text","text":"hello"}]}})")) return false;
+    if (second_message && !feed(R"({"type":"assistant","parent_tool_use_id":null,"message":{"id":"m2","content":[{"type":"text","text":"hello"}]}})")) return false;
+    if (!feed(R"({"type":"result","subtype":"success","is_error":false,"result":"hello"})")) return false;
+    const std::string expected = second_message ? "hello|hello|#" : "hello|#";
+    std::printf("%s expected=%s actual=%s\n", name, expected.c_str(), trace.c_str());
+    return trace == expected;
+}
+
+void test_claude_streamed() { CHECK(claude_final_case("streamed", true, false)); }
+void test_claude_unstreamed() { CHECK(claude_final_case("unstreamed", false, false)); }
+void test_claude_distinct_ids() { CHECK(claude_final_case("distinct", true, true)); }
+
+void test_claude_fallback_identity() {
+    HarnessAdapter adapter(Harness::Claude);
+    std::vector<proto::DriverMessage> events;
+    std::string trace;
+    const auto feed = [&](std::string_view line, std::uint64_t turn = 42) {
+        CHECK(adapter.feed_vendor_line(line, turn, events).is_ok());
+        for (const auto& event : events) {
+            if (const auto* text = std::get_if<proto::Text>(&event)) {
+                CHECK(text->turn == turn);
+                trace += text->delta;
+            } else if (const auto* end = std::get_if<proto::TextEnd>(&event)) {
+                CHECK(end->turn == turn);
+                trace += '|';
+            }
+        }
+    };
+    const auto start = R"({"type":"stream_event","event":{"type":"message_start","message":{"id":"m1"}}})";
+    const auto delta = R"({"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"streamed"}}})";
+    const auto stop = R"({"type":"stream_event","event":{"type":"message_stop"}})";
+    const auto complete = R"({"type":"assistant","message":{"id":"m1","content":[{"type":"text","text":"complete"}]}})";
+
+    feed(start);
+    feed(delta);
+    feed(complete);
+    CHECK(trace == "streamed");
+
+    // A distinct assistant packet can arrive before the earlier stream's stop.
+    const auto fallback = R"({"type":"assistant","message":{"id":"m2","content":[{"type":"text","text":"first"},{"type":"text","text":"second"}]}})";
+    feed(fallback);
+    feed(stop);
+    feed(fallback);
+    CHECK(trace == "streamed|first|second|");
+
+    // A packet without an ID cannot borrow an unrelated streamed ID.
+    feed(R"({"type":"assistant","message":{"content":[{"type":"text","text":"unidentified"}]}})");
+    CHECK(trace == "streamed|first|second|unidentified|");
+
+    // A start without any text deltas still permits fallback. Reusing an ID
+    // in a new turn also must not inherit the preceding turn's dedup state.
+    feed(start, 43);
+    feed(stop, 43);
+    feed(complete, 43);
+    CHECK(trace == "streamed|first|second|unidentified|complete|");
+}
+
+void test_claude_boundaries() {
+// v1 drivers/claude/test/unit/driver.test.ts:1031: Claude can split a word across blocks.
+    {
+        HarnessAdapter stream(Harness::Claude);
+        std::vector<proto::DriverMessage> events;
+        const auto feed = [&](std::string_view line) {
+            CHECK(stream.feed_vendor_line(line, 7, events).is_ok());
+        };
+        const auto check_delta = [&](std::string_view expected) {
+            CHECK(events.size() == 1);
+            const auto* text = std::get_if<proto::Text>(&events.front());
+            CHECK(text && text->turn == 7 && text->delta == expected);
+        };
+        feed(R"({"type":"stream_event","event":{"type":"message_start","message":{"id":"m1"}}})");
+        CHECK(events.empty());
+        feed(R"({"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"sc"}}})");
+        check_delta("sc");
+        feed(R"({"type":"stream_event","event":{"type":"content_block_stop","index":0}})");
+        CHECK(events.empty());
+        feed(R"({"type":"stream_event","event":{"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"oring"}}})");
+        check_delta("oring");
+        feed(R"({"type":"stream_event","event":{"type":"message_stop"}})");
+        CHECK(events.size() == 1 && std::holds_alternative<proto::TextEnd>(events.front()));
+        CHECK(std::get<proto::TextEnd>(events.front()).turn == 7);
+        feed(R"({"type":"result","is_error":false,"result":"scoring"})");
+        CHECK(events.size() == 1 && std::holds_alternative<proto::Done>(events.front()));
+        CHECK(std::get<proto::Done>(events.front()).turn == 7);
+    }
+
+}
+
+void test_codex_will_retry() {
+    HarnessAdapter adapter(Harness::Codex);
+    std::vector<proto::DriverMessage> events;
+    auto feed = [&](std::string_view line) {
+        CHECK(adapter.feed_vendor_line(line, 17, events, 1234).is_ok());
+    };
+    feed(R"({"method":"turn/started","params":{"threadId":"thread-A","turn":{"id":"turn-A"}}})");
+    feed(R"({"method":"error","params":{"threadId":"thread-A","turnId":"turn-A","willRetry":true,"error":{"codexErrorInfo":"usageLimitExceeded"}}})");
+    for (const auto& ev : events) {
+        CHECK(!std::holds_alternative<proto::Error>(ev));
+        CHECK(!std::holds_alternative<proto::Done>(ev));
+    }
+    feed(R"({"method":"item/agentMessage/delta","params":{"threadId":"thread-A","turnId":"turn-A","delta":"recovered"}})");
+    CHECK(events.size() == 1);
+    const auto* text = events.empty() ? nullptr : std::get_if<proto::Text>(&events.front());
+    CHECK(text && text->turn == 17 && text->delta == "recovered");
+    feed(R"({"method":"turn/completed","params":{"threadId":"thread-A","turn":{"id":"turn-A","status":"completed"}}})");
+    CHECK(events.size() == 2);
+    const auto* end = events.empty() ? nullptr : std::get_if<proto::TextEnd>(&events.front());
+    const auto* done = events.empty() ? nullptr : std::get_if<proto::Done>(&events.back());
+    CHECK(end && end->turn == 17);
+    CHECK(done && done->turn == 17 && done->outcome == proto::Outcome::Ok);
+}
+
+void test_codex_no_retry_quota_fallback() {
+    HarnessAdapter adapter(Harness::Codex);
+    std::vector<proto::DriverMessage> events;
+    auto feed = [&](std::string_view line) {
+        CHECK(adapter.feed_vendor_line(line, 18, events, 1234).is_ok());
+    };
+    feed(R"({"method":"turn/started","params":{"threadId":"thread-A","turn":{"id":"turn-B"}}})");
+    feed(R"({"method":"error","params":{"threadId":"thread-A","turnId":"turn-B","willRetry":false,"error":{"codexErrorInfo":"usageLimitExceeded"}}})");
+    for (const auto& ev : events) CHECK(!std::holds_alternative<proto::Done>(ev));
+    feed(R"({"method":"turn/completed","params":{"threadId":"thread-A","turn":{"id":"turn-B","status":"failed"}}})");
+    // The manager treats an Error as terminal and may drain queued prompts immediately.
+    CHECK(events.size() == 1);
+    const auto* err = std::get_if<proto::Error>(&events.front());
+    CHECK(err && err->turn == 18 && err->code == proto::ErrorCode::UsageLimit);
+}
+
+void test_codex_interrupted_text_boundary() {
+    using namespace nexus::app::drivers;
+    HarnessAdapter adapter(Harness::Codex);
+    std::vector<proto::DriverMessage> events;
+    CHECK(adapter.feed_vendor_line(
+        R"({"method":"turn/started","params":{"threadId":"thr-a","turn":{"id":"vendor-17"}}})", 7, events).is_ok());
+    CHECK(adapter.turn_active());
+    CHECK(adapter.feed_vendor_line(
+        R"({"method":"item/agentMessage/delta","params":{"threadId":"thr-a","turnId":"vendor-17","delta":"partial"}})",
+        7, events).is_ok());
+    CHECK(events.size() == 1);
+    CHECK(std::get<proto::Text>(events.at(0)).turn == 7);
+    CHECK(std::get<proto::Text>(events.at(0)).delta == "partial");
+    CHECK(adapter.feed_vendor_line(
+        R"({"method":"turn/completed","params":{"threadId":"thr-a","turn":{"id":"vendor-17","status":"interrupted"}}})",
+        7, events).is_ok());
+    CHECK(events.size() == 2);
+    CHECK(std::get<proto::TextEnd>(events.at(0)).turn == 7);
+    CHECK(std::get<proto::Done>(events.at(1)).turn == 7);
+    CHECK(std::get<proto::Done>(events.at(1)).outcome == proto::Outcome::Stopped);
+    CHECK(!adapter.turn_active());
+    CHECK(adapter.feed_vendor_line(
+        R"({"method":"turn/started","params":{"threadId":"thr-a","turn":{"id":"vendor-18"}}})", 8, events).is_ok());
+    CHECK(adapter.feed_vendor_line(
+        R"({"method":"turn/completed","params":{"threadId":"thr-a","turn":{"id":"vendor-18","status":"completed"}}})",
+        8, events).is_ok());
+    CHECK(events.size() == 1);
+    CHECK(std::get<proto::Done>(events.at(0)).turn == 8);
+    CHECK(std::get<proto::Done>(events.at(0)).outcome == proto::Outcome::Ok);
+}
+
+void test_codex_stop_targets_vendor_turn() {
+    using namespace nexus::app::drivers;
+    HarnessAdapter adapter(Harness::Codex);
+    std::vector<proto::DriverMessage> events;
+    CHECK(adapter.feed_vendor_line(
+        R"({"method":"turn/started","params":{"threadId":"thr-a","turn":{"id":"vendor-17"}}})", 7, events).is_ok());
+    JsonValue stop;
+    CHECK(parse_json(adapter.encode_stop(93, 7, "thr-a"), stop).is_ok());
+    CHECK(stop.get_str("method").value_or("") == "turn/interrupt");
+    const auto* params = stop.get("params");
+    CHECK(params != nullptr);
+    CHECK(params->get_str("threadId").value_or("") == "thr-a");
+    CHECK(params->get_str("turnId").value_or("") == "vendor-17");
+}
+
+void test_codex_late_completion_preserves_new_turn() {
+    HarnessAdapter adapter(Harness::Codex);
+    std::vector<proto::DriverMessage> events;
+    auto feed = [&](std::uint64_t turn, std::string_view wire) {
+        CHECK(adapter.feed_vendor_line(wire, turn, events).is_ok());
+    };
+    constexpr auto old_done = R"({"method":"turn/completed","params":{"threadId":"th","turn":{"id":"a","status":"completed"}}})";
+    feed(41, R"({"method":"turn/started","params":{"threadId":"th","turn":{"id":"a"}}})");
+    feed(41, old_done);
+    CHECK(events.size() == 1 && std::holds_alternative<proto::Done>(events[0]) &&
+          std::get<proto::Done>(events[0]).turn == 41);
+    feed(42, R"({"method":"turn/started","params":{"threadId":"th","turn":{"id":"b"}}})");
+    feed(42, R"({"method":"item/agentMessage/delta","params":{"threadId":"th","turnId":"b","itemId":"msg","delta":"hello"}})");
+    CHECK(events.size() == 1 && std::holds_alternative<proto::Text>(events[0]) &&
+          std::get<proto::Text>(events[0]).turn == 42);
+    // Duplicate completion from A arrives while B is streaming. Only B can seal its text.
+    feed(42, old_done);
+    CHECK(events.empty());
+    feed(42, R"({"method":"turn/completed","params":{"threadId":"th","turn":{"id":"b","status":"completed"}}})");
+    CHECK(events.size() == 2 && std::holds_alternative<proto::TextEnd>(events[0]) &&
+          std::get<proto::TextEnd>(events[0]).turn == 42 && std::holds_alternative<proto::Done>(events[1]) &&
+          std::get<proto::Done>(events[1]).turn == 42 && std::get<proto::Done>(events[1]).outcome == proto::Outcome::Ok);
+}
+
+void test_codex_text_completion_once() {
+    // Full message can occur in item/completed, turn/completed, or both.
+    // Two equal deltas are legitimate fragments, not a retransmission.
+    for (const unsigned mask : {7u, 3u, 5u, 1u, 2u, 4u, 6u, 8u}) {
+        HarnessAdapter adapter(Harness::Codex);
+        std::string text;
+        unsigned ends = 0, done = 0;
+        const auto feed = [&](std::string_view line) {
+            std::vector<proto::DriverMessage> events;
+            CHECK(adapter.feed_vendor_line(line, 17, events).is_ok());
+            for (const auto& event : events) {
+                if (const auto* part = std::get_if<proto::Text>(&event)) {
+                    CHECK(part->turn == 17 && ends == 0 && done == 0);
+                    text += part->delta;
+                } else if (const auto* end = std::get_if<proto::TextEnd>(&event)) {
+                    CHECK(end->turn == 17 && done == 0);
+                    ++ends;
+                } else if (const auto* finish = std::get_if<proto::Done>(&event)) {
+                    CHECK(finish->turn == 17 && finish->outcome == proto::Outcome::Ok && ends == 1);
+                    ++done;
+                }
+            }
+        };
+        feed(R"({"method":"turn/started","params":{"turn":{"id":"t"}}})");
+        if (mask & 1u) {
+            for (int i = 0; i != 2; ++i)
+                feed(R"({"method":"item/agentMessage/delta","params":{"turnId":"t","itemId":"m","delta":"ha"}})");
+        }
+        if (mask & 2u)
+            feed(R"({"method":"item/completed","params":{"turnId":"t","item":{"id":"m","type":"agentMessage","text":"haha"}}})");
+        if (mask & 8u)
+            feed(R"({"method":"item/completed","params":{"threadId":"session","turnId":"t","item":{"type":"agentMessage","text":"Reply ✅"}}})");
+        if (mask & 4u)
+            feed(R"({"method":"turn/completed","params":{"turn":{"id":"t","status":"completed","items":[{"id":"m","type":"agentMessage","text":"haha"}]}}})");
+        else
+            feed(R"({"method":"turn/completed","params":{"turn":{"id":"t","status":"completed"}}})");
+        CHECK(text == (mask == 8u ? "Reply ✅" : "haha") && ends == 1 && done == 1);
+    }
+}
+
+void test_codex_token_usage_meter() {
+    HarnessAdapter adapter(Harness::Codex);
+    std::vector<proto::DriverMessage> events;
+    CHECK(adapter.feed_vendor_line(
+        R"({"method":"turn/started","params":{"threadId":"root","turn":{"id":"t"}}})",
+        7, events).is_ok());
+    events.clear();
+    // Last call determines context occupancy. Thread totals determine cumulative billing.
+    CHECK(adapter.feed_vendor_line(
+        R"({"method":"thread/tokenUsage/updated","params":{"threadId":"root","turnId":"t","tokenUsage":{)"
+        R"("last":{"inputTokens":20,"cachedInputTokens":4,"outputTokens":7,"totalTokens":27},)"
+        R"("total":{"inputTokens":100,"cachedInputTokens":30,"cacheWriteInputTokens":5,"outputTokens":19,"totalTokens":119},)"
+        R"("modelContextWindow":200000}}})", 7, events).is_ok());
+    unsigned updates = 0;
+    for (const auto& event : events) {
+        const auto* m = std::get_if<proto::MeterUpdate>(&event);
+        if (!m) continue;
+        ++updates;
+        CHECK(m->context_used == 27);
+        CHECK(m->context_window == 200000);
+        CHECK(!m->cost_usd.has_value());
+        CHECK(m->usage.has_value());
+        if (m->usage) {
+            CHECK(m->usage->input == 65);
+            CHECK(m->usage->output == 19);
+            CHECK(m->usage->cache_read == 30);
+            CHECK(m->usage->cache_write == 5);
+        }
+    }
+    CHECK(updates == 1);
+    events.clear();
+    // A compacted context may shrink even as the thread total increases.
+    CHECK(adapter.feed_vendor_line(
+        R"({"method":"thread/tokenUsage/updated","params":{"threadId":"root","turnId":"t","tokenUsage":{)"
+        R"("last":{"inputTokens":8,"outputTokens":3,"totalTokens":11},)"
+        R"("total":{"inputTokens":108,"outputTokens":22,"totalTokens":130},"modelContextWindow":200000}}})",
+        7, events).is_ok());
+    updates = 0;
+    for (const auto& event : events) {
+        if (const auto* m = std::get_if<proto::MeterUpdate>(&event)) {
+            ++updates;
+            CHECK(m->context_used == 11);
+            CHECK(m->context_window == 200000);
+        }
+    }
+    CHECK(updates == 1);
+}
+
+void test_claude_turn_zero() {
+    for (const auto harness : {Harness::Claude}) {
+        HarnessAdapter adapter(harness);
+        const bool claude = harness == Harness::Claude;
+        const auto delta = claude
+            ? R"({"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"sample"}}})"
+            : R"({"method":"item/agentMessage/delta","params":{"threadId":"fixture","turnId":"t1","delta":"sample"}})";
+        const auto done = claude
+            ? R"({"type":"result","subtype":"success","is_error":false})"
+            : R"({"method":"turn/completed","params":{"threadId":"fixture","turn":{"id":"t1","status":"completed"}}})";
+        std::vector<proto::DriverMessage> events;
+        auto trace = [&](std::uint64_t turn) {
+            std::string seen;
+            for (const char* line : {delta, done}) {
+                CHECK(adapter.feed_vendor_line(line, turn, events, 1000).is_ok());
+                for (const auto& event : events) {
+                    if (const auto* text = std::get_if<proto::Text>(&event)) {
+                        CHECK(text->turn == turn);
+                        seen += text->delta;
+                    } else if (const auto* end = std::get_if<proto::TextEnd>(&event)) {
+                        CHECK(end->turn == turn);
+                        seen += '|';
+                    }
+                }
+            }
+            return seen;
+        };
+        // Exercise a late delta after a real completion, then prove the next turn still works.
+        CHECK(trace(1) == "sample|");
+        const auto idle = trace(0);
+        std::printf("  %s turn 0 text and boundaries: [%s]\n", claude ? "Claude" : "Codex", idle.c_str());
+        CHECK(idle.empty());
+        CHECK(trace(2) == "sample|");
+    }
+}
+
+void test_codex_turn_zero() {
+    for (const auto harness : {Harness::Codex}) {
+        HarnessAdapter adapter(harness);
+        const bool claude = harness == Harness::Claude;
+        const auto delta = claude
+            ? R"({"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"sample"}}})"
+            : R"({"method":"item/agentMessage/delta","params":{"threadId":"fixture","turnId":"t1","delta":"sample"}})";
+        const auto done = claude
+            ? R"({"type":"result","subtype":"success","is_error":false})"
+            : R"({"method":"turn/completed","params":{"threadId":"fixture","turn":{"id":"t1","status":"completed"}}})";
+        std::vector<proto::DriverMessage> events;
+        auto trace = [&](std::uint64_t turn) {
+            std::string seen;
+            for (const char* line : {delta, done}) {
+                CHECK(adapter.feed_vendor_line(line, turn, events, 1000).is_ok());
+                for (const auto& event : events) {
+                    if (const auto* text = std::get_if<proto::Text>(&event)) {
+                        CHECK(text->turn == turn);
+                        seen += text->delta;
+                    } else if (const auto* end = std::get_if<proto::TextEnd>(&event)) {
+                        CHECK(end->turn == turn);
+                        seen += '|';
+                    }
+                }
+            }
+            return seen;
+        };
+        // Exercise a late delta after a real completion, then prove the next turn still works.
+        CHECK(trace(1) == "sample|");
+        const auto idle = trace(0);
+        std::printf("  %s turn 0 text and boundaries: [%s]\n", claude ? "Claude" : "Codex", idle.c_str());
+        CHECK(idle.empty());
+        CHECK(trace(2) == "sample|");
+    }
+}
+
+
+
+void test_grok_native_children_outlive_parent_reply() {
+    HarnessAdapter grok(Harness::Grok);
+    std::vector<proto::DriverMessage> events;
+    CHECK(grok.feed_vendor_line(R"({"id":1,"result":{"sessionId":"root"}})", 0, events).is_ok());
+    auto notify = [&](unsigned i, bool spawn, const std::string& parent) {
+        const std::string line = R"({"method":"_x.ai/session_notification","params":{"sessionId":")" +
+            parent + R"(","update":{"sessionUpdate":")" + (spawn ? "subagent_spawned" : "subagent_finished") +
+            R"(","subagent_id":"worker-)" + std::to_string(i) + R"(","description":"Shard","model":"grok-fake","will_wake":true}}})";
+        CHECK(grok.feed_vendor_line(line, spawn ? 1 : 0, events).is_ok());
+    };
+    notify(0, true, "elsewhere");
+    CHECK(grok.active_child_count() == 0);
+    for (unsigned i = 0; i < 64; ++i) notify(i, true, "root");
+    CHECK(grok.active_child_count() == 64);
+    CHECK(!events.empty() && std::holds_alternative<proto::ChildAgents>(events.front()));
+    const auto& roster = std::get<proto::ChildAgents>(events.front());
+    CHECK(roster.count == 64 && roster.labels.size() == 64 && roster.labels.front() == "Shard");
+    CHECK(roster.models.size() == 64 && roster.models.back() == "grok-fake");
+    CHECK(grok.feed_vendor_line(R"({"id":2,"result":{"stopReason":"end_turn"}})", 1, events).is_ok());
+    CHECK(!events.empty() && std::holds_alternative<proto::Done>(events.back()));
+    CHECK(grok.active_child_count() == 64);
+    for (unsigned i = 0; i < 64; ++i) {
+        notify(i, false, "root");
+        CHECK(grok.active_child_count() == 63u - i);
+        for (const auto& event : events) CHECK(!std::holds_alternative<proto::Wake>(event));
+    }
+    notify(63, false, "root");
+    CHECK(events.empty());
+
+    // A running grandchild still belongs to the family after its immediate parent finishes.
+    notify(64, true, "root");
+    notify(65, true, "worker-64");
+    CHECK(grok.active_child_count() == 2);
+    notify(64, false, "root");
+    CHECK(grok.active_child_count() == 1);
+    notify(65, false, "elsewhere");
+    CHECK(events.empty() && grok.active_child_count() == 1);
+    notify(65, false, "worker-64");
+    CHECK(grok.active_child_count() == 0);
+    CHECK(events.size() == 2 && std::holds_alternative<proto::ChildAgents>(events[0]) &&
+          std::get<proto::ChildAgents>(events[0]).count == 0 &&
+          std::holds_alternative<proto::Busy>(events[1]) && !std::get<proto::Busy>(events[1]).busy);
+    notify(65, false, "worker-64");
+    CHECK(events.empty());
+}
+
+void test_grok_idle_adapter_suppresses_reply_and_keeps_tool_notices() {
+    HarnessAdapter adapter(Harness::Grok);
+    const char* chunk = R"({"method":"session/update","params":{"sessionId":"root","update":{"sessionUpdate":"agent_message_chunk","content":{"text":"late text"}}}})";
+    const char* tool = R"({"method":"session/update","params":{"sessionId":"root","update":{"sessionUpdate":"tool_call","toolCallId":"bg","kind":"mcp","title":"nexus_status"}}})";
+    const char* end = R"({"method":"_x.ai/session_notification","params":{"sessionId":"root","sessionUpdate":"response_completed"}})";
+    std::vector<proto::DriverMessage> events;
+    CHECK(adapter.feed_vendor_line(chunk, 0, events).is_ok());
+    CHECK(events.empty());
+    CHECK(adapter.feed_vendor_line(tool, 0, events).is_ok());
+    CHECK(events.size() == 1 && std::holds_alternative<proto::Tool>(events.front()));
+    CHECK(std::get<proto::Tool>(events.front()).name == "nexus_status");
+    CHECK(!adapter.has_active_mcp_call());
+    CHECK(adapter.feed_vendor_line(end, 0, events).is_ok());
+    CHECK(events.empty());
+
+    CHECK(adapter.feed_vendor_line(chunk, 1, events).is_ok());
+    CHECK(events.size() == 1 && std::holds_alternative<proto::Text>(events.front()));
+    // A boundary arriving after the host drops an open turn cannot carry turn zero.
+    CHECK(adapter.feed_vendor_line(end, 0, events).is_ok());
+    CHECK(events.empty());
+    CHECK(adapter.feed_vendor_line(chunk, 2, events).is_ok());
+    CHECK(events.size() == 1 && std::holds_alternative<proto::Text>(events.front()));
+    CHECK(adapter.feed_vendor_line(end, 2, events).is_ok());
+    CHECK(events.size() == 1 && std::holds_alternative<proto::TextEnd>(events.front()));
+}
+
+void test_session_manager_ignores_unowned_text_and_preserves_background_activity() {
+    for (const auto harness : {Harness::Grok, Harness::Antigravity, Harness::Mock}) {
+        st::MemFs mem;
+        std::unique_ptr<st::Store> store;
+        CHECK(st::Store::open(mem, "idle-text", st::OpenOptions{}, store).is_ok());
+        MockProcessHost host;
+        std::unique_ptr<DriverSessionManager> mgr;
+        CHECK(open_test_mgr(*store, host, "idle-text", "/srv", mgr).is_ok());
+
+        SessionConfig cfg;
+        cfg.session_id = "idle";
+        cfg.ai_name = "test-ai";
+        cfg.harness = harness;
+        cfg.binary = "/bin/fixture";
+        cfg.account_home = "/srv/fixture-account";
+        cfg.include_project_tools = false;
+        CHECK(mgr->create_or_update_session(cfg).is_ok());
+
+        const char* chunk = R"({"method":"session/update","params":{"sessionId":"root","update":{"sessionUpdate":"agent_message_chunk","content":{"text":"reply"}}}})";
+        const char* done = R"({"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}})";
+        auto output = [&](const std::string& line) {
+            host.enqueue_stdout_all(line);
+            CHECK(mgr->poll_session("idle", 0, 1000).is_ok());
+        };
+
+        std::uint64_t first = 0;
+        CHECK(mgr->submit_prompt("idle", "first", &first, false).is_ok());
+        CHECK(first != 0);
+        output(harness == Harness::Mock ? proto::encode_driver_message(proto::Text{first, "reply"}) : chunk);
+        proto::Done mock_done;
+        mock_done.turn = first;
+        mock_done.outcome = proto::Outcome::Ok;
+        output(harness == Harness::Mock ? proto::encode_driver_message(mock_done) : done);
+
+        const auto* snap = mgr->session("idle");
+        CHECK(snap->open_turn == 0);
+        const auto transcript_size = snap->transcript.size();
+        CHECK(transcript_size > 0 && snap->transcript.back().text == "reply");
+
+        if (harness == Harness::Mock) {
+            // A syntactically valid old turn can still arrive over a driver pipe.
+            output(proto::encode_driver_message(proto::Text{first, "stale"}));
+            output(proto::encode_driver_message(proto::TextEnd{first}));
+        } else {
+            output(chunk);
+            output(R"({"method":"session/update","params":{"sessionId":"root","update":{"sessionUpdate":"tool_call","toolCallId":"bg","kind":"subagent","title":"background worker"}}})");
+            output(R"({"method":"session/update","params":{"sessionId":"root","update":{"sessionUpdate":"tool_call","toolCallId":"mcp-1","kind":"mcp","title":"nexus_status"}}})");
+            CHECK(snap->child_count == 1);
+        }
+        CHECK(snap->open_turn == 0);
+        CHECK(snap->growing_text.empty());
+        CHECK(snap->transcript.size() == transcript_size);
+        CHECK(!snap->mcp_wait_active);
+
+        CHECK(mgr->append_mid_turn_notice("idle", "Background tool finished.").is_ok());
+        CHECK(snap->transcript.size() == transcript_size + 1);
+        const auto& notice = snap->transcript.back();
+        CHECK(notice.kind == SessionSnapshot::TranscriptItem::Kind::Notice);
+        CHECK(notice.turn == 0 && notice.text == "Background tool finished.");
+
+        std::uint64_t second = 0;
+        CHECK(mgr->submit_prompt("idle", "second", &second, false).is_ok());
+        CHECK(second > first);
+        if (harness == Harness::Mock) {
+            output(proto::encode_driver_message(proto::Text{second, "next "}));
+            output(proto::encode_driver_message(proto::Text{first, "stale"}));
+            output(proto::encode_driver_message(proto::TextEnd{first}));
+            CHECK(snap->transcript.back().kind == SessionSnapshot::TranscriptItem::Kind::UserPrompt);
+            output(proto::encode_driver_message(proto::Text{second, "reply"}));
+            mock_done.turn = second;
+            output(proto::encode_driver_message(mock_done));
+        } else {
+            output(chunk);
+            output(R"({"jsonrpc":"2.0","id":4,"result":{"stopReason":"end_turn"}})");
+        }
+        CHECK(snap->open_turn == 0);
+        CHECK(snap->transcript.back().turn == second);
+        CHECK(snap->transcript.back().text == (harness == Harness::Mock ? "next reply" : "reply"));
+    }
+}
+
+void test_codex_idless_and_partial() {
+    HarnessAdapter adapter(Harness::Codex);
+    std::vector<proto::DriverMessage> events;
+    std::string text;
+    unsigned ends = 0;
+    const auto feed = [&](std::string_view line) {
+        CHECK(adapter.feed_vendor_line(line, 42, events).is_ok());
+        for (const auto& ev : events) {
+            if (auto* t = std::get_if<proto::Text>(&ev)) text += t->delta;
+            if (std::holds_alternative<proto::TextEnd>(ev)) ++ends;
+        }
+    };
+    feed(R"({"method":"turn/started","params":{"turn":{"id":"t"}}})");
+    feed(R"({"method":"item/completed","params":{"turnId":"t","item":{"type":"agentMessage","text":"Reply ✅"}}})");
+    CHECK(text == "Reply ✅" && ends == 1);
+    feed(R"({"method":"item/agentMessage/delta","params":{"turnId":"t","itemId":"m","delta":"part"}})");
+    feed(R"({"method":"item/completed","params":{"turnId":"t","item":{"id":"m","type":"agentMessage","text":"partial"}}})");
+    CHECK(text == "Reply ✅partial" && ends == 2);
+    feed(R"({"method":"turn/completed","params":{"turn":{"id":"t","status":"completed","items":[{"id":"m","type":"agentMessage","text":"partial"}]}}})");
+    CHECK(text == "Reply ✅partial" && ends == 2);
+    CHECK(events.size() == 1 && std::holds_alternative<proto::Done>(events.front()));
 }
 
 void test_json_parser_and_protocol() {
@@ -664,6 +1227,148 @@ void test_poll_session_reaps_eof_on_a_later_poll_without_sleeping() {
         CHECK(!mgr->session("eof-3")->driver_alive);
     }
     std::printf("  PASS test_poll_session_reaps_eof_on_a_later_poll_without_sleeping\n");
+}
+
+void test_exit_zero_reaps_after_final_stdout() {
+    struct Host final : ProcessHost {
+        bool keep_stdout_open = false;
+        struct Handle final : ProcessHandle {
+            explicit Handle(bool keep_open) : keep_stdout_open(keep_open) {}
+            bool keep_stdout_open;
+            bool exited = false;
+            int reads = 0;
+            Status write_line(std::string_view) override { return Status::ok(); }
+            Status close_stdin() override { return Status::ok(); }
+            Status read_lines(int timeout_ms, std::vector<std::string>& lines, bool& eof) override {
+                ++reads;
+                eof = reads >= 3 && !keep_stdout_open;
+                lines.clear();
+                if (reads > 1) CHECK(timeout_ms == 0);
+                if (reads == 2) lines.push_back(proto::encode_driver_message(proto::Text{1, "last reply"}));
+                if (reads == 3) {
+                    proto::Done done;
+                    done.turn = 1;
+                    lines.push_back(proto::encode_driver_message(done));
+                }
+                return Status::ok();
+            }
+            bool read_slice_full() const override { return keep_stdout_open || reads == 2; }
+            ProcessExit poll_exit() override {
+                exited = reads > 0;
+                return ProcessExit{exited, 0, std::nullopt};
+            }
+            Status terminate(bool) override { return Status::ok(); }
+            std::int64_t pid() const override { return 1234; }
+        };
+        Status spawn(const HarnessLaunchSpec&, const std::vector<int>&,
+                     std::unique_ptr<ProcessHandle>& out) override {
+            out = std::make_unique<Handle>(keep_stdout_open);
+            return Status::ok();
+        }
+    } host;
+    st::MemFs mem;
+    std::unique_ptr<st::Store> store;
+    std::unique_ptr<DriverSessionManager> mgr;
+    CHECK(st::Store::open(mem, "late", st::OpenOptions{}, store).is_ok());
+    CHECK(open_test_mgr(*store, host, "srv1", "/srv", mgr).is_ok());
+    SessionConfig cfg;
+    cfg.session_id = "exit-first";
+    cfg.ai_name = "fixture";
+    cfg.harness = Harness::Mock;
+    cfg.binary = "/bin/mock";
+    CHECK(mgr->create_or_update_session(cfg).is_ok());
+    CHECK(mgr->submit_prompt(cfg.session_id, "question").is_ok());
+    for (int i = 0; i < 3; ++i) CHECK(mgr->poll_session(cfg.session_id, 25, 1000).is_ok());
+    const auto* snap = mgr->session(cfg.session_id);
+    CHECK(snap && !snap->driver_alive && snap->last_exit_status == 0);
+    CHECK(std::count_if(snap->transcript.begin(), snap->transcript.end(), [](const auto& item) {
+        return item.kind == SessionSnapshot::TranscriptItem::Kind::AiText &&
+               item.turn == 1 && item.text == "last reply";
+    }) == 1);
+    CHECK(snap->open_turn == 0 && snap->return_owed == 0 && !snap->driver_down);
+
+    host.keep_stdout_open = true;
+    cfg.session_id = "exit-inherited-pipe";
+    CHECK(mgr->create_or_update_session(cfg).is_ok());
+    CHECK(mgr->submit_prompt(cfg.session_id, "question").is_ok());
+    CHECK(mgr->poll_session(cfg.session_id, 0, 1000).is_ok());
+    CHECK(mgr->poll_session(cfg.session_id, 0, 1100).is_ok());
+    CHECK(mgr->session(cfg.session_id)->driver_alive);
+    CHECK(mgr->poll_session(cfg.session_id, 0, 1000 + DriverSessionManager::kEofReapGraceMs).is_ok());
+    snap = mgr->session(cfg.session_id);
+    CHECK(snap && !snap->driver_alive && snap->last_exit_status == 0);
+    CHECK(snap->open_turn == 0 && snap->return_owed == 0);
+}
+
+void test_eof_final_done_keeps_queued_prompt_off_closing_driver() {
+    st::MemFs mem;
+    std::unique_ptr<st::Store> store;
+    std::unique_ptr<DriverSessionManager> mgr;
+    std::vector<std::string> writes;
+    MockProcessHost host([&](std::string_view line) {
+        writes.emplace_back(line);
+        return std::vector<std::string>{};
+    });
+    CHECK(st::Store::open(mem, "eof-final", st::OpenOptions{}, store).is_ok());
+    CHECK(open_test_mgr(*store, host, "srv1", "/srv", mgr).is_ok());
+    SessionConfig cfg;
+    cfg.session_id = "eof-final";
+    cfg.ai_name = "fixture";
+    cfg.harness = Harness::Mock;
+    cfg.binary = "/bin/mock";
+    CHECK(mgr->create_or_update_session(cfg).is_ok());
+    CHECK(mgr->submit_prompt(cfg.session_id, "first").is_ok());
+    CHECK(mgr->submit_prompt(cfg.session_id, "second").is_ok());
+    proto::Done done;
+    done.turn = 1;
+    host.enqueue_stdout_all(proto::encode_driver_message(done));
+    host.close_stdout_all();
+    CHECK(mgr->poll_session(cfg.session_id, 0, 1000).is_ok());
+    CHECK(writes.size() == 1);
+    CHECK(mgr->session(cfg.session_id)->open_turn == 0);
+    CHECK(mgr->session(cfg.session_id)->queue.size() == 1);
+    CHECK(mgr->submit_prompt(cfg.session_id, "third").is_ok());
+    CHECK(writes.size() == 1);
+    host.exit_all(0);
+    CHECK(mgr->poll_session(cfg.session_id, 0, 1001).is_ok());
+    CHECK(host.spawned_specs().size() == 2);
+    CHECK(writes.size() == 2 && writes.back().find("second") != std::string::npos);
+    const auto* snap = mgr->session(cfg.session_id);
+    CHECK(snap->open_turn == 2 && snap->return_owed == 0 && !snap->driver_down);
+    CHECK(snap->queue.size() == 1 && snap->queue.front().text == "third");
+}
+
+void test_exit_zero_only_owes_return_for_open_work() {
+    for (int work = 0; work < 3; ++work) {
+        st::MemFs mem;
+        std::unique_ptr<st::Store> store;
+        MockProcessHost host;
+        std::unique_ptr<DriverSessionManager> mgr;
+        CHECK(st::Store::open(mem, "exit-zero", st::OpenOptions{}, store).is_ok());
+        CHECK(open_test_mgr(*store, host, "srv1", "/srv", mgr).is_ok());
+        SessionConfig cfg;
+        cfg.session_id = "exit-zero";
+        cfg.ai_name = "fixture";
+        cfg.harness = Harness::Mock;
+        cfg.binary = "/bin/mock";
+        CHECK(mgr->create_or_update_session(cfg).is_ok());
+        CHECK(mgr->start_driver(cfg.session_id).is_ok());
+        if (work == 1) CHECK(mgr->submit_prompt(cfg.session_id, "active").is_ok());
+        if (work == 2) {
+            host.enqueue_stdout_all(proto::encode_driver_message(
+                proto::ChildAgents{1, {"background"}, false, {}, {}}));
+            CHECK(mgr->poll_session(cfg.session_id, 0, 900).is_ok());
+            CHECK(mgr->session(cfg.session_id)->open_turn == 0);
+            CHECK(mgr->session(cfg.session_id)->child_count == 1);
+        }
+        host.exit_all(0);
+        CHECK(mgr->poll_session(cfg.session_id, 0, 1000).is_ok());
+        CHECK(mgr->poll_session(cfg.session_id, 0, 1001).is_ok());
+        const auto* snap = mgr->session(cfg.session_id);
+        CHECK(snap->last_exit_status == 0 && !snap->driver_alive && snap->open_turn == 0 && snap->child_count == 0);
+        CHECK(snap->return_owed == (work == 0 ? 0U : 1U));
+        CHECK(snap->driver_down == (work != 0));
+    }
 }
 
 void test_one_turn_child_separation_and_ended_work_return() {
@@ -1248,7 +1953,7 @@ void test_claude_steer_emits_stream_json() {
     // Case B (second result without ack): a second result arriving while still awaiting ack for an
     // untaken steer must NOT suppress Done a second time; it closes turn 1 and immediately drains
     // the requeued steer as turn 2 in that same poll_session call.
-    {
+    for (bool stop : {false, true}) {
         st::MemFs mem;
         std::unique_ptr<st::Store> store;
         CHECK(st::Store::open(mem, "/srv/claude-steer-res2", st::OpenOptions{}, store).is_ok());
@@ -1277,14 +1982,21 @@ void test_claude_steer_emits_stream_json() {
         CHECK(mgr->poll_session("s-cl-r2", 0, 2000).is_ok());
         CHECK(mgr->session("s-cl-r2")->open_turn == 1);
 
-        // Result #2 with no matching user_message_uuid: closes turn 1 and drains steer as turn 2 immediately!
+        // Stop drops both the queued prompt and any steer handed back at completion.
+        // A new prompt submitted after the stop must still run.
+        if (stop) {
+            CHECK(mgr->submit_prompt("s-cl-r2", "discard before stop").is_ok());
+            CHECK(mgr->stop_and_clear_queue("s-cl-r2").is_ok());
+            CHECK(mgr->session("s-cl-r2")->queue.empty());
+            CHECK(mgr->submit_prompt("s-cl-r2", "fresh after stop").is_ok());
+        }
         host.enqueue_stdout_all(R"({"type":"result","subtype":"success","is_error":false,"result":"part2"})");
         CHECK(mgr->poll_session("s-cl-r2", 0, 2500).is_ok());
         const auto* snap = mgr->session("s-cl-r2");
         CHECK(snap->open_turn == 2);
         CHECK(snap->queue.empty());
         CHECK(sent.size() > sent_before_close);
-        CHECK(sent.back().find("untaken-second-result-steer") != std::string::npos);
+        CHECK(sent.back().find(stop ? "fresh after stop" : "untaken-second-result-steer") != std::string::npos);
     }
 
     std::printf("  PASS test_claude_steer_emits_stream_json\n");
@@ -1428,6 +2140,222 @@ std::vector<std::uint8_t> make_png(std::uint32_t w, std::uint32_t h) {
     push_be32(out, h);
     out.insert(out.end(), {8, 2, 0, 0, 0, 0, 0, 0, 0, 'I', 'E', 'N', 'D', 0xAE, 0x42, 0x60, 0x82});
     return out;
+}
+
+void test_codex_boot_waits_for_thread_before_first_prompt() {
+    const TempDir tmp("codex-boot-gates");
+    st::MemFs mem;
+    std::unique_ptr<st::Store> store;
+    CHECK(st::Store::open(mem, "boot", st::OpenOptions{}, store).is_ok());
+    std::vector<JsonValue> writes;
+    MockProcessHost host([&](std::string_view line) -> std::vector<std::string> {
+        JsonValue request;
+        CHECK(parse_json(line, request).is_ok());
+        writes.push_back(std::move(request));
+        return {};
+    });
+    std::unique_ptr<DriverSessionManager> mgr;
+    CHECK(open_test_mgr(*store, host, "g-boot", tmp.path.string(), mgr).is_ok());
+    SessionConfig cfg;
+    cfg.session_id = "42";
+    cfg.ai_name = "beta";
+    cfg.harness = Harness::Codex;
+    cfg.binary = "/bin/codex";
+    cfg.project_dir = tmp.path.string();
+    cfg.account_home = tmp.path.string();
+    cfg.include_project_tools = false;
+    CHECK(mgr->create_or_update_session(cfg).is_ok());
+    CHECK(mgr->submit_prompt("42", "first prompt", nullptr, false, 10).is_ok());
+    const auto pump = [&](std::uint64_t now) {
+        for (int i = 0; i < 4; ++i) CHECK(mgr->poll_session("42", 0, now).is_ok());
+    };
+    pump(11);
+    CHECK(writes.size() == 1);
+    CHECK(writes.front().get_str("method") == "initialize");
+    CHECK(mgr->session("42")->queue.size() == 1);
+    CHECK(mgr->session("42")->open_turn == 0);
+    CHECK(mgr->submit_prompt("42", "second prompt", nullptr, false, 11).is_ok());
+    const auto init_id = writes.front().get_u64("id");
+    CHECK(init_id.has_value());
+    host.enqueue_stdout_all(R"({"id":999,"result":{"thread":{"id":"wrong"}}})");
+    pump(11);
+    CHECK(writes.size() == 1);
+    CHECK(mgr->session("42")->vendor_session_id.empty());
+    host.enqueue_stdout_all("{\"id\":" + std::to_string(*init_id) + ",\"result\":{\"userAgent\":\"fixture\"}}");
+    pump(12);
+    CHECK(writes.size() == 3);
+    CHECK(writes[1].get_str("method") == "initialized");
+    CHECK(writes[1].get("id") == nullptr);
+    CHECK(writes[2].get_str("method") == "thread/start");
+    const auto start_id = writes[2].get_u64("id");
+    CHECK(start_id.has_value() && start_id != init_id);
+    host.enqueue_stdout_all(R"({"method":"thread/started","params":{"thread":{"id":"wrong"}}})");
+    host.enqueue_stdout_all("{\"id\":" + std::to_string(*init_id) + ",\"result\":{\"thread\":{\"id\":\"wrong\"}}}");
+    pump(12);
+    CHECK(writes.size() == 3);
+    CHECK(mgr->session("42")->queue.size() == 2);
+    CHECK(mgr->session("42")->open_turn == 0);
+    CHECK(mgr->session("42")->vendor_session_id.empty());
+    host.enqueue_stdout_all("{\"id\":" + std::to_string(*start_id) + ",\"result\":{\"thread\":{\"id\":\"th-42\"}}}");
+    host.enqueue_stdout_all(R"({"id":999,"result":{"thread":{"id":"stale"}}})");
+    pump(13);
+    CHECK(writes.size() == 4);
+    CHECK(writes[3].get_str("method") == "turn/start");
+    const auto* params = writes[3].get("params");
+    CHECK(params && params->get_str("threadId") == "th-42");
+    CHECK(mgr->session("42")->vendor_session_id == "th-42");
+    CHECK(mgr->session("42")->open_turn != 0);
+    CHECK(mgr->session("42")->queue.size() == 1);
+    CHECK(mgr->session("42")->queue.front().text == "second prompt");
+    const auto* input = params->get("input");
+    CHECK(input && input->as_array() && input->as_array()->size() == 1);
+    CHECK(input->as_array()->front().get_str("text") == "first prompt");
+    host.enqueue_stdout_all(
+        R"({"method":"turn/completed","params":{"threadId":"stale","turn":{"id":"wrong","status":"completed"}}})");
+    pump(13);
+    CHECK(writes.size() == 4);
+    CHECK(mgr->session("42")->open_turn != 0);
+    CHECK(mgr->handle_driver_crash("42", "fixture stopped").is_ok());
+    CHECK(mgr->admin_start("42", true, 14).is_ok());
+    CHECK(writes.size() == 5);
+    CHECK(writes.back().get_str("method") == "initialize");
+    const auto retry_init = writes.back().get_u64("id");
+    CHECK(retry_init && retry_init != init_id);
+    host.enqueue_stdout_all("{\"id\":" + std::to_string(*retry_init) + ",\"result\":{}}");
+    pump(15);
+    CHECK(writes.size() == 7);
+    CHECK(writes[5].get_str("method") == "initialized");
+    CHECK(writes[6].get_str("method") == "thread/resume");
+    CHECK(writes[6].get("params")->get_str("threadId") == "th-42");
+    const auto resume_id = writes[6].get_u64("id");
+    CHECK(resume_id);
+    host.enqueue_stdout_all("{\"id\":" + std::to_string(*resume_id) +
+                            R"(,"error":{"code":-1,"message":"synthetic failure"}})");
+    CHECK(!mgr->poll_session("42", 0, 16).is_ok());
+    CHECK(writes.size() == 7);
+    CHECK(mgr->session("42")->driver_down);
+    CHECK(mgr->session("42")->open_turn == 0);
+    CHECK(mgr->session("42")->last_error_code == "codex_startup");
+    CHECK(mgr->session("42")->vendor_session_id == "th-42");
+    CHECK(mgr->session("42")->queue.size() == 1);
+    CHECK(mgr->session("42")->queue.front().text == "second prompt");
+}
+
+void test_codex_boot_timeout_preserves_queued_prompt() {
+    class RecordingHost final : public ProcessHost {
+    public:
+        struct Handle final : ProcessHandle {
+            Handle(RecordingHost& host) : host(host) {}
+            ~Handle() override { ++host.destroyed; }
+            Status write_line(std::string_view line) override {
+                JsonValue request;
+                CHECK(parse_json(line, request).is_ok());
+                host.writes.push_back(std::move(request));
+                return Status::ok();
+            }
+            Status close_stdin() override { return Status::ok(); }
+            Status read_lines(int timeout_ms, std::vector<std::string>& lines, bool& eof) override {
+                host.read_timeouts.push_back(timeout_ms);
+                lines.swap(host.replies);
+                eof = false;
+                return Status::ok();
+            }
+            ProcessExit poll_exit() override { return ProcessExit{stopping && host.exit_ready, {}, {}}; }
+            Status terminate(bool) override {
+                stopping = true;
+                ++host.terminated;
+                return Status::ok();
+            }
+            std::int64_t pid() const override { return 123; }
+            RecordingHost& host;
+            bool stopping = false;
+        };
+        Status spawn(const HarnessLaunchSpec&, const std::vector<int>&, std::unique_ptr<ProcessHandle>& out) override {
+            out = std::make_unique<Handle>(*this);
+            return Status::ok();
+        }
+        void answer(std::string_view payload) {
+            const auto id = writes.back().get_u64("id");
+            CHECK(id);
+            replies.push_back("{\"id\":" + std::to_string(*id) + ",\"result\":" + std::string(payload) + "}");
+        }
+        std::vector<JsonValue> writes;
+        std::vector<std::string> replies;
+        std::vector<int> read_timeouts;
+        int terminated = 0;
+        int destroyed = 0;
+        bool exit_ready = false;
+    };
+
+    for (bool wait_for_thread : {false, true}) {
+        const TempDir tmp("codex-timeout");
+        st::MemFs fs;
+        std::unique_ptr<st::Store> store;
+        CHECK(st::Store::open(fs, "boot-deadline", st::OpenOptions{}, store).is_ok());
+        RecordingHost host;
+        std::unique_ptr<DriverSessionManager> mgr;
+        CHECK(open_test_mgr(*store, host, "g-boot-deadline", tmp.path.string(), mgr).is_ok());
+        SessionConfig cfg;
+        cfg.session_id = "42";
+        cfg.ai_name = "beta";
+        cfg.harness = Harness::Codex;
+        cfg.binary = "/bin/codex";
+        cfg.project_dir = tmp.path.string();
+        cfg.account_home = tmp.path.string();
+        cfg.include_project_tools = false;
+        CHECK(mgr->create_or_update_session(cfg).is_ok());
+
+        CHECK(mgr->submit_prompt("42", "exactly once", nullptr, false, 100).is_ok());
+        CHECK(mgr->poll_session("42", 5000, 100).is_ok());
+        std::uint64_t phase_start = 100;
+        if (wait_for_thread) {
+            host.answer(R"({"userAgent":"fixture"})");
+            phase_start += 29'999;
+            CHECK(mgr->poll_session("42", 5000, phase_start).is_ok());
+        }
+        CHECK(host.writes.size() == (wait_for_thread ? 3u : 1u));
+        CHECK(mgr->poll_session("42", 5000, phase_start + 29'999).is_ok());
+        CHECK(host.terminated == 0);
+        CHECK(!mgr->poll_session("42", 5000, phase_start + 30'000).is_ok());
+        CHECK(host.terminated == 1);
+        const auto* snap = mgr->session("42");
+        CHECK(snap->driver_down);
+        CHECK(snap->open_turn == 0);
+        CHECK(snap->vendor_session_id.empty());
+        CHECK(snap->queue.size() == 1);
+        CHECK(snap->queue.front().text == "exactly once");
+        CHECK(snap->last_error_message.find(wait_for_thread ? "thread open timed out" : "initialize timed out") !=
+              std::string::npos);
+
+        CHECK(host.destroyed == 0);
+        const auto reads_at_timeout = host.read_timeouts.size();
+        CHECK(mgr->poll_session("42", 5000, phase_start + 30'001).is_ok());
+        CHECK(host.read_timeouts.size() == reads_at_timeout);
+        CHECK(host.destroyed == 0);
+        host.exit_ready = true;
+        CHECK(mgr->poll_session("42", 5000, phase_start + 30'001).is_ok());
+        CHECK(host.destroyed == 1);
+        CHECK(mgr->admin_start("42", true, phase_start + 30'001).is_ok());
+        host.answer(R"({"userAgent":"fixture"})");
+        CHECK(mgr->poll_session("42", 5000, phase_start + 30'002).is_ok());
+        host.answer(R"({"thread":{"id":"retry-th"}})");
+        CHECK(mgr->poll_session("42", 5000, phase_start + 30'003).is_ok());
+        CHECK(snap->queue.empty());
+        CHECK(snap->open_turn == 1);
+        unsigned turns = 0;
+        for (const auto& request : host.writes) {
+            if (request.get_str("method") == "turn/start") {
+                ++turns;
+                const auto* params = request.get("params");
+                CHECK(params && params->get_str("threadId") == "retry-th");
+                const auto* input = params->get("input");
+                CHECK(input && input->as_array() && input->as_array()->size() == 1);
+                CHECK(input->as_array()->front().get_str("text") == "exactly once");
+            }
+        }
+        CHECK(turns == 1);
+        for (int timeout : host.read_timeouts) CHECK(timeout == 0);
+    }
 }
 
 void test_codex_generated_image_staging_and_adapter() {
@@ -1715,7 +2643,12 @@ void test_codex_generated_image_staging_and_adapter() {
     write_bytes_file(mgr_img, png_1x1);
 
     MockProcessHost mock_host([&](std::string_view line) -> std::vector<std::string> {
-        if (line.find("\"thread/start\"") != std::string_view::npos) {
+        JsonValue req;
+        CHECK(parse_json(line, req).is_ok());
+        if (req.get_str("method") == "initialize") {
+            return {R"({"id":1,"result":{"userAgent":"fixture"}})"};
+        }
+        if (req.get_str("method") == "thread/start") {
             return {R"({"id":2,"result":{"thread":{"id":"thr-mgr"}}})"};
         }
         if (line.find("\"turn/start\"") != std::string_view::npos) {
@@ -1754,7 +2687,7 @@ void test_codex_generated_image_staging_and_adapter() {
     sc.include_project_tools = false;
     CHECK(mgr->create_or_update_session(sc).is_ok());
     CHECK(mgr->submit_prompt("codex-1", "make a poster", nullptr, false).is_ok());
-    CHECK(mgr->poll_session("codex-1", 0, 1000).is_ok());
+    for (std::uint64_t i = 0; i < 3; ++i) CHECK(mgr->poll_session("codex-1", 0, 1000 + i).is_ok());
     CHECK(mgr->session("codex-1")->open_turn == 0);
     const fs::path expected_mgr_staged = fs::path(real_cwd) / "incoming" / "generated" / "mgr-exec.png";
     CHECK(fs::exists(expected_mgr_staged));
@@ -1890,12 +2823,7 @@ void test_r244_antigravity_quota_usage_update_and_usage_report() {
     CHECK(meter->tokens->cached_read.value_or(0) == 11500);
 
     const std::string report = mgr->usage_report("agy-u1");
-    CHECK(report.find("Antigravity does not report usage") == std::string::npos);
-    CHECK(report.find("gemini-3-pro 82% left") != std::string::npos);
-    CHECK(report.find("claude-sonnet-4-5 0% left") != std::string::npos);
-    CHECK(report.find("Using G1 credits") != std::string::npos);
-    CHECK(report.find("context 45k/1M") != std::string::npos);
-    CHECK(report.find("tokens 15k in (11.5k cached), 1.1k out") != std::string::npos);
+    CHECK(report == "**Usage**\nUsage 100% used");
     std::printf("  PASS test_r244_antigravity_quota_usage_update_and_usage_report\n");
 }
 
@@ -1928,8 +2856,13 @@ void test_r243_seal_growing_text_before_mid_turn_commands() {
     CHECK(mgr->session("agy-seal")->growing_text == "First half before command. ");
 
     // Mid-turn user slash command `/usage` MUST seal `growing_text` FIRST so notice renders chronologically below!
+    // (A reading is known, so the locked card has a line to show.)
+    CHECK(mgr->apply_antigravity_quota_json(
+                 "agy-seal", R"({"buckets":[{"modelId":"gemini-3-pro","remainingFraction":0.75}]})", 0)
+              .is_ok());
     std::string usage_out;
     CHECK(mgr->submit_user_command("agy-seal", "/usage", &usage_out).is_ok());
+    CHECK(usage_out == "**Usage**\nUsage 25% used");
     CHECK(mgr->session("agy-seal")->growing_text.empty());
 
     // Stream second chunk + end turn.
@@ -2669,6 +3602,98 @@ void test_v1_0_38_to_42_ports_and_slice2_inline_fixes() {
     std::printf("  PASS test_v1_0_38_to_42_ports_and_slice2_inline_fixes\n");
 }
 
+void test_empty_user_submit_never_opens_or_queues_a_turn() {
+    st::MemFs mem;
+    std::unique_ptr<st::Store> store;
+    CHECK(st::Store::open(mem, "empty-submit", st::OpenOptions{}, store).is_ok());
+    MockProcessHost host;
+    std::vector<proto::Send> sent;
+    host.set_reply_handler([&](std::string_view line) -> std::vector<std::string> {
+        proto::ServerMessage message;
+        CHECK(proto::decode_server_message(line, message).is_ok());
+        const auto* send = std::get_if<proto::Send>(&message);
+        CHECK(send != nullptr);
+        if (send) sent.push_back(*send);
+        return {};
+    });
+    std::unique_ptr<DriverSessionManager> mgr;
+    CHECK(open_test_mgr(*store, host, "g-empty", "/srv", mgr).is_ok());
+    SessionConfig cfg;
+    cfg.session_id = "s-empty";
+    cfg.ai_name = "fixture";
+    cfg.harness = Harness::Mock;
+    cfg.binary = "/bin/mock";
+    CHECK(mgr->create_or_update_session(cfg).is_ok());
+
+    const std::string kind(DriverSessionManager::kSessionKind);
+    const auto original = store->get(kind, cfg.session_id);
+    CHECK(original.has_value());
+    std::uint64_t turn = 99;
+    CHECK(mgr->submit_prompt(cfg.session_id, "", &turn).code() == st::Status::Code::Refused);
+    CHECK(turn == 99);
+    CHECK(sent.empty());
+    const auto* snap = mgr->session(cfg.session_id);
+    CHECK(!snap->driver_alive && snap->open_turn == 0 && snap->next_turn == 1);
+    CHECK(snap->queue.empty() && snap->transcript.empty());
+    CHECK(store->get(kind, cfg.session_id)->value == original->value);
+
+    CHECK(mgr->submit_prompt(cfg.session_id, "first", &turn).is_ok());
+    CHECK(turn == 1 && sent.size() == 1);
+    const auto active = store->get(kind, cfg.session_id);
+    CHECK(mgr->submit_prompt(cfg.session_id, "", &turn).code() == st::Status::Code::Refused);
+    CHECK(turn == 1 && sent.size() == 1 && snap->queue.empty());
+    CHECK(store->get(kind, cfg.session_id)->value == active->value);
+
+    // Attachment publication prepends a relative incoming path even when there is no typed text.
+    const std::string attachment = "incoming/0123456789abcdef01234567/file.txt\n";
+    CHECK(mgr->submit_prompt(cfg.session_id, attachment, &turn).is_ok());
+    CHECK(turn == 0 && snap->queue.size() == 1);
+    host.enqueue_stdout_all(proto::encode_driver_message(proto::Done{1, proto::Outcome::Ok, {}, {}}));
+    CHECK(mgr->poll_session(cfg.session_id, 0, 1000).is_ok());
+    CHECK(sent.size() == 2 && sent.back().prompt == attachment && snap->open_turn == 2);
+
+    host.enqueue_stdout_all(proto::encode_driver_message(proto::Done{2, proto::Outcome::Ok, {}, {}}));
+    CHECK(mgr->poll_session(cfg.session_id, 0, 1100).is_ok());
+    CHECK(mgr->send_automated_wake(cfg.session_id, "", 1200, &turn).is_ok());
+    CHECK(turn == 3 && sent.size() == 3 && sent.back().wake && sent.back().prompt.empty());
+    CHECK(snap->transcript.size() == 2);
+
+    host.enqueue_stdout_all(proto::encode_driver_message(proto::Done{3, proto::Outcome::Ok, {}, {}}));
+    CHECK(mgr->poll_session(cfg.session_id, 0, 1300).is_ok());
+    // The bus wake sink delivers through submit_prompt with peer origin.
+    CHECK(mgr->submit_prompt(cfg.session_id, "", &turn, /*is_peer=*/true).is_ok());
+    CHECK(turn == 4 && sent.size() == 4 && sent.back().peer && sent.back().prompt.empty());
+}
+
+void test_empty_user_queue_entry_is_removed_on_recovery() {
+    st::MemFs mem;
+    std::unique_ptr<st::Store> store;
+    CHECK(st::Store::open(mem, "empty-submit-recovery", st::OpenOptions{}, store).is_ok());
+    const std::string kind(DriverSessionManager::kSessionKind);
+    const std::string raw = R"({"session_id":"saved","ai_name":"fixture","harness":"mock","binary":"/bin/mock",
+        "queue":[{"text":"","is_peer":false,"is_wake":false},
+                 {"text":"first real prompt","is_peer":false,"is_wake":false},
+                 {"text":"","is_peer":true,"is_wake":true}]})";
+    CHECK(store->transact([&](st::Transaction& tx) {
+        return tx.put(kind, "saved", st::Bytes(raw.begin(), raw.end()), st::SchemaVersion{1, 0, 1});
+    }).is_ok());
+    MockProcessHost host;
+    for (int reopen = 0; reopen < 2; ++reopen) {
+        std::unique_ptr<DriverSessionManager> mgr;
+        CHECK(open_test_mgr(*store, host, "g-empty", "/srv", mgr).is_ok());
+        const auto* snap = mgr->session("saved");
+        CHECK(snap != nullptr && snap->queue.size() == 2);
+        CHECK(snap->queue.front().text == "first real prompt");
+        CHECK(snap->queue.back().is_wake && snap->queue.back().text.empty());
+        CHECK(snap->transcript.empty());
+        const auto saved = store->get(kind, "saved");
+        CHECK(saved.has_value());
+        JsonValue record;
+        CHECK(parse_json(std::string(saved->value.begin(), saved->value.end()), record).is_ok());
+        CHECK(record.get("queue")->as_array()->size() == 2);
+    }
+}
+
 void test_v1_0_44_max_subagents_child_models_and_swap_credits() {
     // 1. d25197c2: raise default per-session max_subagents from 32 to 1024, clamping Muse to 64 slots.
     {
@@ -3234,6 +4259,100 @@ void test_h2_person_prompt_wakes_down_driver_and_respects_holds() {
     std::printf("  PASS test_h2_person_prompt_wakes_down_driver_and_respects_holds\n");
 }
 
+
+void test_adapter_exception_closes_only_its_turn() {
+    st::MemFs mem;
+    std::unique_ptr<st::Store> store;
+    CHECK(st::Store::open(mem, "driver-exception", st::OpenOptions{}, store).is_ok());
+    MockProcessHost host;
+    std::vector<std::string> sent;
+    host.set_reply_handler([&](std::string_view line) -> std::vector<std::string> {
+        sent.emplace_back(line);
+        return {};
+    });
+    std::unique_ptr<DriverSessionManager> mgr;
+    CHECK(open_test_mgr(*store, host, "driver-exception", "/srv", mgr).is_ok());
+
+    SessionConfig cfg;
+    cfg.session_id = "driver-exception";
+    cfg.ai_name = "fixture";
+    cfg.harness = Harness::Grok;
+    cfg.binary = "/bin/mock";
+    cfg.account_home = "/srv/fixture-account";
+    CHECK(mgr->create_or_update_session(cfg).is_ok());
+    CHECK(mgr->submit_prompt(cfg.session_id, "first prompt").is_ok());
+    const auto after_first_send = sent.size();
+    JsonValue first_request;
+    CHECK(parse_json(sent.back(), first_request).is_ok());
+    const auto request_id = first_request.get_u64("id");
+    CHECK(request_id.has_value());
+
+    const std::string reason = "The driver failed the turn: RuntimeError: quota parser broke (at adapter.py:42)";
+    const std::string response = "{\"jsonrpc\":\"2.0\",\"id\":" + std::to_string(*request_id) +
+                                 ",\"error\":{\"code\":-32603,\"message\":\"" + reason + "\"}}";
+    host.enqueue_stdout_all(response);
+    CHECK(mgr->poll_session(cfg.session_id, 0, 1000).is_ok());
+    const auto* snap = mgr->session(cfg.session_id);
+    CHECK(snap != nullptr);
+    CHECK(snap->open_turn == 0);
+    CHECK(snap->transcript.back().kind == SessionSnapshot::TranscriptItem::Kind::Notice);
+    CHECK(snap->transcript.back().turn == 1);
+    CHECK(snap->transcript.back().text == reason);
+    CHECK(snap->driver_alive && !snap->credits.out());
+    CHECK(mgr->submit_prompt(cfg.session_id, "second prompt").is_ok());
+    CHECK(sent.size() == after_first_send + 1);
+    CHECK(mgr->session(cfg.session_id)->open_turn == 2);
+
+    // A duplicate terminal reply to the first request must leave the second turn alone.
+    host.enqueue_stdout_all(response);
+    CHECK(mgr->poll_session(cfg.session_id, 0, 2000).is_ok());
+    CHECK(mgr->session(cfg.session_id)->open_turn == 2);
+    host.enqueue_stdout_all(R"({"jsonrpc":"2.0","method":"turn/completed","params":{"status":"completed"}})");
+    CHECK(mgr->poll_session(cfg.session_id, 0, 3000).is_ok());
+    CHECK(mgr->session(cfg.session_id)->open_turn == 0);
+    CHECK(sent.size() == after_first_send + 1);
+    std::puts("  PASS test_adapter_exception_closes_only_its_turn");
+}
+
+void test_throwing_queued_write_consumes_the_turn() {
+    st::MemFs mem;
+    std::unique_ptr<st::Store> store;
+    CHECK(st::Store::open(mem, "uncertain-write", st::OpenOptions{}, store).is_ok());
+    MockProcessHost host;
+    std::size_t writes = 0;
+    host.set_reply_handler([&](std::string_view) -> std::vector<std::string> {
+        if (++writes == 2) throw std::runtime_error("failed after taking the frame");
+        return {};
+    });
+    std::unique_ptr<DriverSessionManager> mgr;
+    CHECK(open_test_mgr(*store, host, "uncertain-write", "/srv", mgr).is_ok());
+    SessionConfig cfg;
+    cfg.session_id = "uncertain-write";
+    cfg.ai_name = "fixture";
+    cfg.harness = Harness::Mock;
+    cfg.binary = "/bin/mock";
+    CHECK(mgr->create_or_update_session(cfg).is_ok());
+    CHECK(mgr->submit_prompt(cfg.session_id, "first").is_ok());
+    CHECK(mgr->submit_prompt(cfg.session_id, "could have reached the driver").is_ok());
+    proto::Done done;
+    done.turn = 1;
+    host.enqueue_stdout_all(proto::encode_driver_message(done));
+    CHECK(mgr->poll_session(cfg.session_id, 0, 1000).is_ok());
+    CHECK(writes == 2);
+    CHECK(mgr->session(cfg.session_id)->open_turn == 0);
+    CHECK(mgr->session(cfg.session_id)->queue.empty());
+    CHECK(mgr->session(cfg.session_id)->transcript.back().text.find("Delivery could not be confirmed") != std::string::npos);
+    mgr.reset();
+
+    CHECK(open_test_mgr(*store, host, "uncertain-write", "/srv", mgr).is_ok());
+    CHECK(mgr->session(cfg.session_id)->open_turn == 0);
+    CHECK(mgr->session(cfg.session_id)->queue.empty());
+    CHECK(mgr->session(cfg.session_id)->transcript.back().text.find("failed after taking the frame") != std::string::npos);
+    std::uint64_t turn = 0;
+    CHECK(mgr->submit_prompt(cfg.session_id, "next", &turn).is_ok());
+    CHECK(turn == 3 && writes == 3);
+    std::puts("  PASS test_throwing_queued_write_consumes_the_turn");
+}
 
 void test_h10_queue_drains_on_error_and_fifo_no_overtake() {
     // 1. Starvation on normal proto::Error: queued prompt B MUST drain immediately as turn 2.
@@ -4111,6 +5230,76 @@ struct Rig {
 // Cold read of c386af5b: a turn whose session record could never be stored is refused before its write (never
 // sent, then quarantined and sent again); a steer whose escaped line is over the cap is refused before it is
 // queued; a wake whose open fails waits in the queue, never lost.
+void test_terminal_projection_persists_until_next_turn() {
+    st::MemFs mem;
+    std::unique_ptr<st::Store> store;
+    CHECK(st::Store::open(mem, "terminal", st::OpenOptions{}, store).is_ok());
+    const std::string kind(DriverSessionManager::kSessionKind);
+    auto put = [&](const char* id, std::string_view json, st::SchemaVersion version) {
+        CHECK(store->transact([&](st::Transaction& tx) {
+            return tx.put(kind, id, st::Bytes(json.begin(), json.end()), version);
+        }).is_ok());
+    };
+    put("old", R"({"session_id":"old","ai_name":"test","harness":"mock"})", {1, 0, 1});
+    put("malformed", R"({"session_id":"malformed","ai_name":"test","harness":"mock",
+         "last_turn_errored":"yes","last_error_code":"stale","last_error_message":"stale",
+         "last_exit_status":9223372036854775807})", {1, 1, 1});
+    put("terminal", R"({"session_id":"terminal","ai_name":"test","harness":"mock","binary":"/bin/mock",
+         "next_turn":2,"durable_live":true,"last_turn_errored":true,"last_error_code":"driver_turn_failed",
+         "last_error_message":"Synthetic failure","last_exit_status":-9})", {1, 1, 1});
+    put("zero", R"({"session_id":"zero","ai_name":"test","harness":"mock",
+         "durable_live":true,"last_exit_status":0})", {1, 1, 1});
+
+    pr1280::ScriptedHost host;
+    std::unique_ptr<DriverSessionManager> mgr;
+    auto reopen = [&] {
+        mgr.reset();
+        store.reset();
+        CHECK(st::Store::open(mem, "terminal", st::OpenOptions{}, store).is_ok());
+        CHECK(open_test_mgr(*store, host, "terminal-server", "/terminal", mgr).is_ok());
+    };
+    auto check_failure = [&] {
+        const auto* snap = mgr->session("terminal");
+        CHECK(snap->last_turn_errored);
+        CHECK(snap->last_error_code == "driver_turn_failed");
+        CHECK(snap->last_error_message == "Synthetic failure");
+        CHECK(snap->last_exit_status == -9);
+    };
+    auto check_empty = [&](const char* id) {
+        const auto* snap = mgr->session(id);
+        CHECK(!snap->last_turn_errored);
+        CHECK(snap->last_error_code.empty());
+        CHECK(snap->last_error_message.empty());
+        CHECK(!snap->last_exit_status);
+    };
+
+    reopen(); // Cold recovery rewrites records that had a live driver.
+    check_failure();
+    check_empty("old");
+    check_empty("malformed");
+    CHECK(mgr->session("zero")->last_exit_status == 0);
+    CHECK(mgr->corrupt_sessions().empty());
+    reopen(); // Read what the new writer produced.
+    CHECK(mgr->session("zero")->last_exit_status == 0);
+    check_failure();
+
+    CHECK(mgr->start_driver("terminal").is_ok());
+    check_failure();
+    host.fail_writes = true;
+    CHECK(!mgr->submit_prompt("terminal", "fails before delivery").is_ok());
+    CHECK(mgr->session("terminal")->open_turn == 0);
+    check_failure();
+    reopen();
+    check_failure();
+
+    host.fail_writes = false;
+    CHECK(mgr->submit_prompt("terminal", "next turn").is_ok());
+    CHECK(mgr->session("terminal")->open_turn == 2);
+    check_empty("terminal");
+    reopen();
+    check_empty("terminal");
+}
+
 void test_pr1280_record_cap_steer_escape_and_wake() {
     using pr1280::Rig;
 
@@ -4610,7 +5799,10 @@ void test_posix_host_oversized_stdout_line_recovery() {
     std::vector<std::string> all_lines;
     std::size_t total_dropped = 0;
     bool eof = false;
-    for (int i = 0; i < 200 && !eof; ++i) {
+    // A short pipe read can return immediately. Keep the original 20 s budget
+    // even when the writer splits its 1.1 MiB across more than 200 polls.
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+    while (!eof && std::chrono::steady_clock::now() < deadline) {
         std::vector<std::string> chunk;
         const Status rs = proc->read_lines(100, chunk, eof);
         CHECK(rs.is_ok());
@@ -4625,6 +5817,60 @@ void test_posix_host_oversized_stdout_line_recovery() {
     }
     CHECK(saw_valid_after);
 #endif
+}
+
+void test_driver_terminal_outcomes_project_matching_turn() {
+    st::MemFs mem;
+    std::unique_ptr<st::Store> store;
+    CHECK(st::Store::open(mem, "driver-outcomes", st::OpenOptions{}, store).is_ok());
+    MockProcessHost host;
+    std::unique_ptr<DriverSessionManager> mgr;
+    CHECK(open_test_mgr(*store, host, "driver-outcomes-server", "/terminal", mgr).is_ok());
+    SessionConfig cfg;
+    cfg.ai_name = "test";
+    cfg.harness = Harness::Mock;
+    cfg.binary = "/bin/mock";
+
+    for (const auto outcome : {proto::Outcome::Error, proto::Outcome::Ok, proto::Outcome::Stopped}) {
+        cfg.session_id = "done-" + std::to_string(static_cast<int>(outcome));
+        CHECK(mgr->create_or_update_session(cfg).is_ok());
+        CHECK(mgr->submit_prompt(cfg.session_id, "work").is_ok());
+        proto::Done done;
+        done.turn = 2;
+        done.outcome = proto::Outcome::Error;
+        host.enqueue_stdout_all(proto::encode_driver_message(done));
+        CHECK(mgr->poll_session(cfg.session_id, 0, 1000).is_ok());
+        CHECK(mgr->session(cfg.session_id)->open_turn == 1);
+        CHECK(!mgr->session(cfg.session_id)->last_turn_errored);
+
+        done.turn = 1;
+        done.outcome = outcome;
+        host.enqueue_stdout_all(proto::encode_driver_message(done));
+        CHECK(mgr->poll_session(cfg.session_id, 0, 1001).is_ok());
+        const auto* snap = mgr->session(cfg.session_id);
+        CHECK(snap->open_turn == 0);
+        CHECK(snap->last_turn_errored == (outcome == proto::Outcome::Error));
+        CHECK(snap->last_error_code == (outcome == proto::Outcome::Error ? "driver_turn_failed" : ""));
+        CHECK(snap->last_error_message == (outcome == proto::Outcome::Error ? "Driver reported a failed turn." : ""));
+    }
+
+    for (const bool usage : {false, true}) {
+        cfg.session_id = usage ? "usage" : "rate";
+        CHECK(mgr->create_or_update_session(cfg).is_ok());
+        CHECK(mgr->submit_prompt(cfg.session_id, "work").is_ok());
+        proto::Error limit;
+        limit.turn = 1;
+        limit.code = usage ? proto::ErrorCode::UsageLimit : proto::ErrorCode::RateLimit;
+        limit.cause = "Synthetic upstream details";
+        limit.resets_at = 100;
+        host.enqueue_stdout_all(proto::encode_driver_message(limit));
+        CHECK(mgr->poll_session(cfg.session_id, 0, 1000).is_ok());
+        const auto* snap = mgr->session(cfg.session_id);
+        CHECK(snap->open_turn == 0);
+        CHECK(snap->last_turn_errored);
+        CHECK(snap->last_error_code == (usage ? "usage-limit" : "rate-limit"));
+        CHECK(snap->last_error_message == (usage ? "Provider usage limit reached." : "Provider rate limit reached."));
+    }
 }
 
 void test_h20_corrupt_session_quarantined_without_bricking_open() {
@@ -5347,6 +6593,155 @@ void test_no_credential_sign_in_hold_clears_and_resumes() {
 }
 
 
+void test_terminal_notice_order_and_no_prompt_replay() {
+    auto notices = [](const SessionSnapshot& snap, std::string_view needle) {
+        std::size_t n = 0;
+        for (const auto& item : snap.transcript) {
+            if (item.kind == SessionSnapshot::TranscriptItem::Kind::Notice &&
+                item.text.find(needle) != std::string::npos) {
+                ++n;
+            }
+        }
+        return n;
+    };
+    auto has_prompt = [](const SessionSnapshot& snap, std::string_view text) {
+        for (const auto& item : snap.transcript) {
+            if (item.kind == SessionSnapshot::TranscriptItem::Kind::UserPrompt && item.text == text) return true;
+        }
+        return false;
+    };
+
+    st::MemFs mem;
+    std::unique_ptr<st::Store> store;
+    CHECK(st::Store::open(mem, "l3b", st::OpenOptions{}, store).is_ok());
+    MockProcessHost host;
+    std::size_t writes = 0;
+    host.set_reply_handler([&](std::string_view) {
+        ++writes;
+        return std::vector<std::string>{};
+    });
+    std::unique_ptr<DriverSessionManager> mgr;
+    CHECK(open_test_mgr(*store, host, "g-l3b", "/srv", mgr).is_ok());
+
+    SessionConfig cfg;
+    cfg.session_id = "7";
+    cfg.ai_name = "emma";
+    cfg.harness = Harness::Mock;
+    cfg.binary = "/bin/mock";
+    CHECK(mgr->create_or_update_session(cfg).is_ok());
+    SessionConfig other = cfg;
+    other.session_id = "8";
+    other.ai_name = "other";
+    CHECK(mgr->create_or_update_session(other).is_ok());
+    CHECK(mgr->start_driver("7").is_ok());
+    CHECK(mgr->start_driver("8").is_ok());
+
+    std::uint64_t turn = 0;
+    CHECK(mgr->submit_prompt("7", "window-prompt-7", &turn, false).is_ok());
+    CHECK(turn != 0);
+    CHECK(mgr->session("7")->open_turn == turn);
+    CHECK(has_prompt(*mgr->session("7"), "window-prompt-7"));
+    CHECK(writes == 1);
+    CHECK(mgr->session("8")->transcript.empty());
+    CHECK(mgr->session("8")->open_turn == 0);
+
+    CHECK(mgr->poll_session("7", 0, 1000).is_ok());
+    CHECK(writes == 1);
+
+    proto::Text partial;
+    partial.turn = turn;
+    partial.delta = "Last text before the error.";
+    host.enqueue_stdout_all(proto::encode_driver_message(partial));
+    proto::Error er;
+    er.cause = "fixture-cli-died";
+    er.turn = turn;
+    er.code = proto::ErrorCode::Other;
+    host.enqueue_stdout_all(proto::encode_driver_message(er));
+    CHECK(mgr->poll_session("7", 0, 1100).is_ok());
+    {
+        const auto* snap = mgr->session("7");
+        CHECK(has_prompt(*snap, "window-prompt-7"));
+        CHECK(notices(*snap, "fixture-cli-died") == 1);
+        CHECK(snap->transcript.size() >= 3);
+        CHECK(snap->transcript[snap->transcript.size() - 2].text == "Last text before the error.");
+        CHECK(snap->transcript.back().text == "fixture-cli-died");
+        CHECK(snap->open_turn == 0);
+        CHECK(!snap->turn_errored);
+        CHECK(snap->last_turn_errored);
+        CHECK(snap->last_error_code == "other");
+        CHECK(snap->last_error_message.find("fixture-cli-died") != std::string::npos);
+        CHECK(writes == 1);
+    }
+    CHECK(mgr->poll_session("7", 0, 1200).is_ok());
+    CHECK(mgr->poll_session("7", 0, 1300).is_ok());
+    CHECK(writes == 1);
+    CHECK(notices(*mgr->session("7"), "fixture-cli-died") == 1);
+    // The same failure line again is not a second prompt and not a second notice.
+    host.enqueue_stdout_all(proto::encode_driver_message(er));
+    CHECK(mgr->poll_session("7", 0, 1400).is_ok());
+    CHECK(writes == 1);
+    CHECK(notices(*mgr->session("7"), "fixture-cli-died") == 1);
+    CHECK(mgr->session("8")->transcript.empty());
+    CHECK(!mgr->session("8")->last_turn_errored);
+    CHECK(mgr->session("8")->open_turn == 0);
+
+    (void)store->close();
+    std::unique_ptr<st::Store> store2;
+    CHECK(st::Store::open(mem, "l3b", st::OpenOptions{}, store2).is_ok());
+    MockProcessHost host2;
+    std::unique_ptr<DriverSessionManager> mgr2;
+    CHECK(open_test_mgr(*store2, host2, "g-l3b", "/srv", mgr2).is_ok());
+    {
+        const auto* snap = mgr2->session("7");
+        CHECK(snap != nullptr);
+        CHECK(snap->last_turn_errored);
+        CHECK(snap->last_error_code == "other");
+        CHECK(snap->last_error_message.find("fixture-cli-died") != std::string::npos);
+        CHECK(has_prompt(*snap, "window-prompt-7"));
+        CHECK(notices(*snap, "fixture-cli-died") == 1);
+    }
+    std::uint64_t next = 0;
+    CHECK(mgr2->submit_prompt("7", "next-prompt", &next, false).is_ok());
+    CHECK(next != 0);
+    CHECK(!mgr2->session("7")->last_turn_errored);
+    CHECK(mgr2->session("7")->last_error_code.empty());
+    CHECK(mgr2->session("7")->last_error_message.empty());
+    CHECK(!mgr2->session("7")->last_exit_status.has_value());
+    CHECK(has_prompt(*mgr2->session("7"), "next-prompt"));
+
+    // A nonzero exit is a terminal failure on that session, and a later poll does not write the prompt again.
+    {
+        st::MemFs emem;
+        std::unique_ptr<st::Store> estore;
+        CHECK(st::Store::open(emem, "l3b-exit", st::OpenOptions{}, estore).is_ok());
+        MockProcessHost ehost;
+        std::size_t ewrites = 0;
+        ehost.set_reply_handler([&](std::string_view) {
+            ++ewrites;
+            return std::vector<std::string>{};
+        });
+        std::unique_ptr<DriverSessionManager> emgr;
+        CHECK(open_test_mgr(*estore, ehost, "g-l3b", "/srv", emgr).is_ok());
+        SessionConfig ecfg;
+        ecfg.session_id = "ex";
+        ecfg.ai_name = "emma";
+        ecfg.harness = Harness::Mock;
+        ecfg.binary = "/bin/mock";
+        CHECK(emgr->create_or_update_session(ecfg).is_ok());
+        CHECK(emgr->start_driver("ex").is_ok());
+        CHECK(emgr->submit_prompt("ex", "exit-prompt", nullptr, false).is_ok());
+        const std::size_t before = ewrites;
+        ehost.exit_all(3);
+        CHECK(emgr->poll_session("ex", 0, 2000).is_ok());
+        CHECK(emgr->session("ex")->last_turn_errored);
+        CHECK(emgr->session("ex")->last_error_code == "driver_exit");
+        CHECK(emgr->session("ex")->last_exit_status.has_value());
+        CHECK(*emgr->session("ex")->last_exit_status == 3);
+        CHECK(emgr->poll_session("ex", 0, 2100).is_ok());
+        CHECK(ewrites == before);
+    }
+}
+
 int main(int argc, char** argv) {
     bool run_unit = true;
     bool run_func = true;
@@ -5370,6 +6765,24 @@ int main(int argc, char** argv) {
     if (run_unit) {
         std::printf("Running app_drivers unit tests:\n");
         test_json_parser_and_protocol();
+        test_claude_streamed();
+        test_claude_unstreamed();
+        test_claude_distinct_ids();
+        test_claude_fallback_identity();
+        test_claude_boundaries();
+        test_codex_will_retry();
+        test_codex_no_retry_quota_fallback();
+        test_codex_interrupted_text_boundary();
+        test_codex_stop_targets_vendor_turn();
+        test_codex_late_completion_preserves_new_turn();
+        test_codex_text_completion_once();
+        test_codex_token_usage_meter();
+        test_claude_turn_zero();
+        test_codex_turn_zero();
+        test_grok_native_children_outlive_parent_reply();
+        test_grok_idle_adapter_suppresses_reply_and_keeps_tool_notices();
+        test_session_manager_ignores_unowned_text_and_preserves_background_activity();
+        test_codex_idless_and_partial();
         test_pq_hybrid_ed25519_and_mldsa65();
         test_antigravity_settings_and_worker_eager_fix();
         test_all_five_harness_wall_and_launch_specs();
@@ -5377,9 +6790,14 @@ int main(int argc, char** argv) {
         test_session_meter_and_nexus_health();
         test_credits_reset_at_hold_and_auto_wake();
         test_poll_session_reaps_eof_on_a_later_poll_without_sleeping();
+        test_exit_zero_only_owes_return_for_open_work();
+        test_exit_zero_reaps_after_final_stdout();
+        test_eof_final_done_keeps_queued_prompt_off_closing_driver();
         test_one_turn_child_separation_and_ended_work_return();
         test_harness_updater_pq_verify_canary_and_rollback();
         test_committed_head_instructions_and_memory_md();
+        test_codex_boot_waits_for_thread_before_first_prompt();
+        test_codex_boot_timeout_preserves_queued_prompt();
         test_codex_generated_image_staging_and_adapter();
         test_person_steer_preempts_antigravity_mcp_without_cancel();
         test_r244_antigravity_quota_usage_update_and_usage_report();
@@ -5388,16 +6806,23 @@ int main(int argc, char** argv) {
         test_r250_antigravity_back_to_back_steer_fifo_no_midflight_cancel();
         test_r251_antigravity_agents_manage_subagents_kill_and_kill_all();
         test_zero_alloc_steady_state_line_scanner_and_adversarial();
+        test_empty_user_submit_never_opens_or_queues_a_turn();
+        test_empty_user_queue_entry_is_removed_on_recovery();
         test_v1_0_38_to_42_ports_and_slice2_inline_fixes();
         test_v1_0_44_max_subagents_child_models_and_swap_credits();
         test_h2_person_prompt_wakes_down_driver_and_respects_holds();
+        test_terminal_notice_order_and_no_prompt_replay();
+        test_adapter_exception_closes_only_its_turn();
+        test_throwing_queued_write_consumes_the_turn();
         test_h10_queue_drains_on_error_and_fifo_no_overtake();
         test_h10_ratelimit_drain_wake_preserve_and_peer_flag();
         test_dead_pipe_start_and_preempt_propagate_failed();
         test_stdout_framing_oversized_and_unparseable_preserves_done();
         test_h20_corrupt_session_quarantined_without_bricking_open();
+        test_driver_terminal_outcomes_project_matching_turn();
         test_pr1280_failed_open_keeps_queue_steers_and_no_phantom();
         test_pr1280_record_cap_steer_escape_and_wake();
+        test_terminal_projection_persists_until_next_turn();
         test_mock_harness_gate(true);
         test_fail_closed_without_a_wall();
         test_admin_from_authority_not_record();

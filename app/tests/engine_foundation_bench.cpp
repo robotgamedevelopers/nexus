@@ -199,10 +199,17 @@ void run_bench(const char* name, std::size_t iters, bool require_zero_alloc, Fn&
 class BenchMemAppendFile final : public store::AppendFile {
 public:
     store::Status append(store::ByteSpan data) override {
+        bytes_ += data.size();
         sink_ ^= data.empty() ? 0 : data[0];
         return store::Status::ok();
     }
     store::Status sync() override { return store::Status::ok(); }
+    store::Status size(std::uint64_t& bytes) const override {
+        bytes = bytes_;
+        return store::Status::ok();
+    }
+private:
+    std::uint64_t bytes_ = 0;
     volatile std::uint8_t sink_ = 0;
 };
 
@@ -277,7 +284,7 @@ int main(int argc, char** argv) {
     });
 
     NullBenchFs null_fs;
-    store::Journal j(null_fs, "/j");
+    store::Journal j(null_fs, "/benchmark/long_journal_directory_beyond_small_string_storage");
     store::Journal::Recovery jrec;
     BENCH_CHECK(j.open(1, false, jrec).is_ok(), "open journal");
     store::Bytes batch_payload(128, 0x55);

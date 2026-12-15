@@ -36,6 +36,7 @@ from .account_runtime import (
     process_env,
     read_pending,
     store_receipt,
+    walled,
     without_browser,
 )
 
@@ -249,7 +250,13 @@ def staging_directory(home, resume=None):
             shutil.rmtree(path)
 
 
+class GrantCheckAttempted(OSError):
+    """Another recovery attempt could mint a second Muse key."""
+
+
 def _retryable(error):
+    if isinstance(error, GrantCheckAttempted):
+        return False
     return error.errno in {
         errno.EAGAIN,
         errno.EBUSY,
@@ -305,10 +312,15 @@ def recover(home, provider, module, binary, *, promote=None, expected_pending=No
         # mint rotates its private auth file. Resume that check only inside the *same* staging directory.
         if not staged or current != record.prior or module.grant_stamp(stage) is None:
             return abandon()
-        if not module.check_grant(binary, stage):
-            return abandon()
-        approved = record._replace(stamp=module.grant_stamp(stage), phase="approved")
-        _publish(home, approved.encode(), replaces=encoded)
+        # Both prepare and Login.poll retry local I/O. Until the new phase is durable
+        # that retry would also repeat the provider call. Leave recovery to the next sign-in.
+        try:
+            if not module.check_grant(binary, stage):
+                return abandon()
+            approved = record._replace(stamp=module.grant_stamp(stage), phase="approved")
+            _publish(home, approved.encode(), replaces=encoded)
+        except OSError as error:
+            raise GrantCheckAttempted(error.errno, "Could not finish the Muse grant check") from error
         record, encoded = approved, approved.encode()
     if current != record.stamp:
         if (
@@ -875,6 +887,12 @@ def run(login):
         portal.timeout = 0.1
         deadline = time.monotonic() + 600
         page_sent = login.provider not in DEVICE_PAGE and not login.device
+        if not page_sent:
+            # A device flow's vendor page and code come from its CLI, which must run before any page is visited: a
+            # window off the server's machine opens the vendor's page and never this private one, so a CLI started
+            # only by its visit (Handler.do_GET) never printed the code, and the window waited for a page that never
+            # came (found on captain, 2026-12-04, with codex 0.174.0 --device-auth). start() is once only.
+            login.start()
         while time.monotonic() < deadline:
             portal.handle_request()
             login.poll()
@@ -928,6 +946,8 @@ def main():
             for binary in ("open", "xdg-open", "sensible-browser", "wslview"):
                 (Path(directory) / binary).symlink_to("/usr/bin/false")
             env.update(PATH=directory + ":" + os.defpath, BROWSER="/usr/bin/false")
+            # A login walled by nexus-sandbox on Linux (Grok, Antigravity) gets this env by name (--env).
+            command = walled(command, env)
             login = Login(
                 args.provider,
                 args.account,

@@ -17,7 +17,7 @@
 #   nova-fleet push-guard --check --diff -- -e @<vars file>
 #   nova-fleet push-guard -- -e @<vars file>
 - name: each seat login's git pre-push hook
-  hosts: bench:runner:services   # where install puts nova-fleet, which the hook runs; a seat-only machine has none
+  hosts: bench:runner:services   # where install puts nova-fleet, which the hook runs; a managed machine (group managed) has none
   gather_facts: true
   gather_subset: [min]
   become: false

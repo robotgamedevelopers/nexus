@@ -1,0 +1,56 @@
+{
+ "about": "v1 nexus_ui refuses every change under `dashboards` (policy/native/src/ui_layer.rs LOCKED line 41, locked() 76-90); the window refuses a hand-edited layer holding it (read_layer line 104). v1 text: `<key> is locked: dashboard scripts and styles belong to the trusted client profile (docs/ui-configuration.md). Only the owner changes a locked rule.` The check is v1's own test's: the refusal names `locked` and `client profile`.",
+ "v1_why": "dashboard scripts and styles belong to the trusted client profile (docs/ui-configuration.md)",
+ "must_contain": [
+  "locked",
+  "client profile"
+ ],
+ "cases": [
+  {
+   "op": "set",
+   "key": "dashboards",
+   "value": {
+    "X": {
+     "script": "globalThis.label = 'test'"
+    }
+   }
+  },
+  {
+   "op": "set",
+   "key": "dashboards.X",
+   "value": {
+    "script": "globalThis.label = 'test'"
+   }
+  },
+  {
+   "op": "set",
+   "key": "dashboards.X.script",
+   "value": "globalThis.label = 'test'"
+  },
+  {
+   "op": "set",
+   "key": "dashboards.X.style",
+   "value": "body{}"
+  },
+  {
+   "op": "set",
+   "key": "dashboards.sprint.origin",
+   "value": "https://evil.test"
+  },
+  {
+   "op": "unset",
+   "key": "dashboards.sprint",
+   "value": null
+  }
+ ],
+ "hand_edited_layer": {
+  "settings": {
+   "dashboards": {
+    "X": {
+     "script": "globalThis.label = 'test'"
+    }
+   }
+  },
+  "error": "dashboards is locked to the client profile"
+ }
+}

@@ -58,7 +58,8 @@ const std::vector<std::string> kTexts = {"", "hi", "two\nlines\r\n", "\"q\" \\ /
 
 std::vector<ServerMessage> serverMessages() {
     std::vector<ServerMessage> all = {Stop{3}, Stop{kMaxTurn}, Send{kMaxTurn, "last"}, Send{2, "woken", true},
-        Send{3, "/goal clear", false, true}, Steer{3, 2, "/goal clear", true},
+        Send{3, "/goal clear", false, true}, Send{4, "Nexus message from rowan", false, false, true},
+        Steer{3, 2, "/goal clear", true},
         Settings{"claude-opus-5-5", "high"}, Settings{"opus", ""}, Settings{"", "low"},
         ServerInfo{{"secrets"}}, ServerInfo{{}, "/build/bin/nexus-roadmap"},
         ServerInfo{{}, "", "/build/bin/nexus-cairn", "/store/cairn/42"},
@@ -93,6 +94,7 @@ std::vector<DriverMessage> driverMessages() {
         Done{4, Outcome::Stopped, 0.0, Usage{}},
         Done{5, Outcome::Error, 1.234567, Usage{10, 20, 30, 40}},
         Done{6, Outcome::Ok, 0.1, Usage{0, std::nullopt, kMaxInteger, std::nullopt}},
+        SessionUsage{15, 1000000, 17, 10, 2, 1, 0.125},
         Error{"the cause", "the fix", std::nullopt, ErrorCode::Other},
         Error{"a turn's cause", "its fix", 9, ErrorCode::Protocol},
         Error{"no login", "log in", std::nullopt, ErrorCode::NoCredential},
@@ -165,6 +167,9 @@ void roundtrip() {
     }
     // The wire names, as the document gives them.
     CHECK(encode(ServerMessage{Send{1, "hi"}}).line == "{\"kind\":\"send\",\"turn\":1,\"prompt\":\"hi\"}\n");
+    // Peer talk is said (rough edge 27); a send that is not says nothing, as before.
+    CHECK(encode(ServerMessage{Send{1, "hi", false, false, true}}).line ==
+          "{\"kind\":\"send\",\"turn\":1,\"prompt\":\"hi\",\"peer\":true}\n");
     CHECK(contains(encode(ServerMessage{Send{1, "/goal clear", true, true}}).error, "wake"));
     CHECK(encode(ServerMessage{Stop{4}}).line == "{\"kind\":\"stop\",\"turn\":4}\n");
     CHECK(encode(ServerMessage{Settings{"opus", "max"}}).line ==
@@ -174,6 +179,7 @@ void roundtrip() {
         decodeServerMessage("{\"kind\":\"settings\",\"model\":null,\"effort\":\"low\"}");
     CHECK(settingsNull.message && *settingsNull.message == ServerMessage(Settings{"", "low"}));
     CHECK(encode(DriverMessage{TextEnd{2}}).line == "{\"kind\":\"text-end\",\"turn\":2}\n");
+    CHECK(encode(DriverMessage{SessionUsage{15, 1000000, 17, 10, 2, 1, 0.125}}).line == "{\"kind\":\"session-usage\",\"context_used\":15,\"context_window\":1000000,\"input_tokens\":17,\"output_tokens\":10,\"cache_read_tokens\":2,\"cache_write_tokens\":1,\"session_cost_usd\":0.125}\n");
     CHECK(encode(DriverMessage{Credential{Billing::ApiKey, ""}}).line ==
         "{\"kind\":\"credential\",\"billing\":\"api-key\"}\n");
     CHECK(encode(DriverMessage{Done{1, Outcome::Stopped, 0.5, Usage{1, 2, 3, 4}}}).line ==
@@ -198,6 +204,12 @@ void roundtrip() {
     CHECK(limit.message && *limit.message == DriverMessage(Error{"c", "f", 3, ErrorCode::UsageLimit}));
     CHECK(encode(DriverMessage{Error{"c", "f", 3, ErrorCode::UsageLimit}}).line ==
         "{\"kind\":\"error\",\"cause\":\"c\",\"fix\":\"f\",\"turn\":3,\"code\":\"usage-limit\"}\n");
+    // An account its provider wants verified in a browser (Antigravity's VALIDATION_REQUIRED): its own code.
+    const Decoded<DriverMessage> verify = decodeDriverMessage(
+        "{\"kind\":\"error\",\"cause\":\"c\",\"fix\":\"f\",\"turn\":3,\"code\":\"account-verification\"}");
+    CHECK(verify.message && *verify.message == DriverMessage(Error{"c", "f", 3, ErrorCode::AccountVerification}));
+    CHECK(encode(DriverMessage{Error{"c", "f", 3, ErrorCode::AccountVerification}}).line ==
+        "{\"kind\":\"error\",\"cause\":\"c\",\"fix\":\"f\",\"turn\":3,\"code\":\"account-verification\"}\n");
 }
 
 // The encoder refuses everything the decoder would refuse, with its cause, and writes nothing.
@@ -251,11 +263,32 @@ void encode_refusals() {
                    "\"]}") == (ChildAgents{1, {""}}));
     CHECK(labelsOf("{\"kind\":\"child-agents\",\"count\":1,\"labels\":[\"a\",\"b\"]}") == (ChildAgents{1, {"a"}}));
     {
-        std::string many = "{\"kind\":\"child-agents\",\"count\":100,\"labels\":[";
-        for (int i = 0; i < 100; ++i) many += std::string(i ? "," : "") + "\"w\"";
+        std::string hundred = "{\"kind\":\"child-agents\",\"count\":100,\"labels\":[";
+        for (int i = 0; i < 100; ++i) hundred += std::string(i ? "," : "") + "\"w\"";
+        const ChildAgents m100 = labelsOf(hundred + "]}");
+        CHECK(m100.count == 100 && m100.labels.size() == 100);
+
+        std::string many = "{\"kind\":\"child-agents\",\"count\":1100,\"labels\":[";
+        for (int i = 0; i < 1100; ++i) many += std::string(i ? "," : "") + "\"w\"";
         const ChildAgents m = labelsOf(many + "]}");
-        CHECK(m.count == 100 && m.labels.size() == kMaxChildLabels);
+        CHECK(m.count == 1100 && m.labels.size() == kMaxChildLabels && kMaxChildLabels == 1024);
+
+        ChildAgents full{1024, std::vector<std::string>(1024, std::string(120, 'w')),
+            std::vector<std::string>(1024, "gemini-4-hydrogen"), std::vector<std::string>(1024, "high")};
+        const Encoded enc = encode(DriverMessage(full));
+        CHECK(enc.error.empty() && enc.line.size() <= kMaxLineBytes);
+        const Decoded<DriverMessage> dec = decodeDriverMessage(enc.line);
+        CHECK(dec.message && *dec.message == DriverMessage(full));
     }
+    // Each child's model and effort (/agents), read the same lenient way, and written back as read.
+    CHECK(labelsOf("{\"kind\":\"child-agents\",\"count\":2,\"models\":[\"gpt-5.5\",\"\"],\"efforts\":[\"high\"]}") ==
+          (ChildAgents{2, {}, {"gpt-5.5", ""}, {"high"}}));
+    CHECK(labelsOf("{\"kind\":\"child-agents\",\"count\":1,\"models\":[\"a\\nb\",\"c\"],\"efforts\":7}") ==
+          (ChildAgents{1, {}, {""}, {}}));
+    CHECK(labelsOf("{\"kind\":\"child-agents\",\"count\":1,\"models\":[\"" + std::string(kMaxChildModel + 1, 'm') +
+                   "\"]}") == (ChildAgents{1, {}, {""}, {}}));
+    CHECK(encode(DriverMessage(ChildAgents{2, {"w"}, {"opus", ""}, {"", "low"}})).error.empty());
+    CHECK(contains(encodeError(ChildAgents{1, {}, {"a", "b"}, {}}), "read back"));
     // An older driver's count alone is read as before: no labels.
     const Decoded<DriverMessage> old = decodeDriverMessage("{\"kind\":\"child-agents\",\"count\":2}");
     CHECK(old.message && *old.message == DriverMessage(ChildAgents{2}));
@@ -576,6 +609,11 @@ void forward() {
     CHECK(d.message && *d.message == DriverMessage(Text{4, "a"}));
     const Decoded<DriverMessage> u = decodeDriverMessage("{\"kind\":\"thinking\",\"turn\":4,\"text\":7}");
     CHECK(u.message && *u.message == DriverMessage(Unknown{"thinking"}));
+    const auto retired = decodeDriverMessage(R"({"kind":"session-open","turn":1,"nonce":"old","name":"tab","brief":"hello"})");
+    CHECK(retired.message && *retired.message == DriverMessage(Unknown{"session-open"}));
+    // An older driver's beforePrompt on a text (the removed delivery notice's mark) is a field like any other unknown.
+    const auto marked = decodeDriverMessage(R"({"kind":"text","turn":2,"delta":"x","beforePrompt":true})");
+    CHECK(marked.message && *marked.message == DriverMessage(Text{2, "x"}));
     const Decoded<ServerMessage> s = decodeServerMessage("{\"kind\":\"pause\",\"for\":\"ever\"}");
     CHECK(s.message && *s.message == ServerMessage(Unknown{"pause"}));
     const Decoded<ServerMessage> stop = decodeServerMessage("{\"kind\":\"stop\",\"turn\":2,\"why\":\"later\"}");
@@ -626,16 +664,43 @@ void house() {
     CHECK(encode(ServerMessage{bare}).line.find("build") == std::string::npos);
 
     const std::string nonce(32, 'a');
-    House edge{7, nonce, "edge", "did a thing", "it broke\nbadly", "it to work", "often", "", "", "", ""};
+    House edge{7, nonce, "edge", "did a thing", "it broke\nbadly", "it to work", "often", "", "", "", "", "", "", "", ""};
     CHECK(roundTrips(DriverMessage{edge}));
     CHECK(encode(DriverMessage{edge}).line.find("\"round\"") == std::string::npos);   // a field not given is left out
-    House answer{7, nonce, "answer", "", "", "", "", "2026-12-08", "yes", "mostly", "not yet"};
+    House answer{7, nonce, "answer", "", "", "", "", "2026-12-08", "yes", "mostly", "not yet", "", "", "", ""};
     CHECK(roundTrips(DriverMessage{answer}));
     const Decoded<DriverMessage> d = decodeDriverMessage("{\"kind\":\"house\",\"turn\":3,\"nonce\":\"" + nonce +
                                                          "\",\"action\":\"edges\"}");
-    CHECK(d.message && *d.message == DriverMessage(House{3, nonce, "edges", "", "", "", "", "", "", "", ""}));
+    CHECK(d.message && *d.message == DriverMessage(House{3, nonce, "edges", "", "", "", "", "", "", "", "", "", "", "", ""}));
     CHECK(!decodeDriverMessage("{\"kind\":\"house\",\"turn\":3,\"nonce\":\"" + nonce + "\"}").error.empty());
     CHECK(!decodeDriverMessage("{\"kind\":\"house\",\"turn\":3,\"action\":\"edges\"}").error.empty());
+    // nexus_ui's line (docs/ui-configuration.md): the same kind, action ui, with its verb, key, value and who.
+    House ui{7, nonce, "ui", "", "", "", "", "", "", "", "", "set", "ui_colors.clock_ink", "\"#ffcc00\"", "sam"};
+    CHECK(roundTrips(DriverMessage{ui}));
+    CHECK(encode(DriverMessage{ui}).line.find("\"verb\":\"set\"") != std::string::npos);
+    House discord;
+    discord.turn = 7;
+    discord.nonce = nonce;
+    discord.action = "discord";
+    discord.verb = "reply";
+    discord.guildId = "12345";
+    discord.channelId = "67890";
+    discord.messageId = "111222";
+    discord.text = "hello";
+    discord.emoji = "\xf0\x9f\x91\x8d";
+    discord.limit = 25;
+    CHECK(roundTrips(DriverMessage{discord}));
+    CHECK(encode(DriverMessage{discord}).line.find("\"channel_id\":\"67890\"") != std::string::npos);
+    CHECK(encode(DriverMessage{discord}).line.find("\"limit\":25") != std::string::npos);
+
+    // nexus_bsky (roadmap t-v1-bsky-min): server line lists "bsky", driver writes BskyCall.
+    CHECK(roundTrips(ServerMessage{ServerInfo{{"bsky"}}}));
+    BskyCall timeline{7, nonce, "timeline", "", "", "", "", 20};
+    CHECK(roundTrips(DriverMessage{timeline}));
+    BskyCall reply{8, nonce, "reply", "hello", "at://did:plc:a/app.bsky.feed.post/1", "bafy1", "", std::nullopt};
+    CHECK(roundTrips(DriverMessage{reply}));
+    CHECK(!decodeDriverMessage("{\"kind\":\"bsky\",\"turn\":3,\"nonce\":\"" + nonce + "\",\"action\":\"timeline\",\"limit\":51}").error.empty());
+    CHECK(!decodeDriverMessage("{\"kind\":\"bsky\",\"turn\":3,\"action\":\"timeline\"}").error.empty());
 }
 
 // ---- the secret dialog's kinds (docs/secrets.md) ----
@@ -765,6 +830,10 @@ void steering() {
     // The four kinds, as the document writes them, and their round trips.
     CHECK(encode(ServerMessage{Steer{3, 1, "go left"}}).line ==
         "{\"kind\":\"steer\",\"turn\":3,\"id\":1,\"text\":\"go left\"}\n");
+    CHECK(encode(ServerMessage{Steer{3, 2, "nudge", false, true}}).line ==
+        "{\"kind\":\"steer\",\"turn\":3,\"id\":2,\"text\":\"nudge\",\"person\":true}\n");
+    CHECK(roundTrips(ServerMessage{Steer{3, 2, "nudge", false, true}}));
+    CHECK(roundTrips(DriverMessage{AskSecret{4, "", "MINIMAX_API_KEY", "", true}}));
     CHECK(encode(ServerMessage{FollowUp{3, 2, "then test"}}).line ==
         "{\"kind\":\"follow-up\",\"turn\":3,\"id\":2,\"text\":\"then test\"}\n");
     CHECK(encode(DriverMessage{Queue{3, {1}, {2}}}).line ==
@@ -972,7 +1041,43 @@ void compaction() {
     CHECK(extra.message && *extra.message == start);
 }
 
+// session_name (docs/driver-protocol.md `name`; models/HarnessName.tla): the harness's own name for its session, with
+// no turn; empty when it holds none. A server from before it reads the kind as Unknown and skips it (forward).
+void sessionName() {
+    CHECK(encode(DriverMessage{SessionName{"Pong reply request"}}).line ==
+        "{\"kind\":\"name\",\"text\":\"Pong reply request\"}\n");
+    CHECK(encode(DriverMessage{SessionName{""}}).line == "{\"kind\":\"name\",\"text\":\"\"}\n");
+    CHECK(roundTrips(DriverMessage{SessionName{"caf\u00e9 \u2014 \U0001F600"}}) && roundTrips(DriverMessage{SessionName{""}}));
+    CHECK(contains(driverError("{\"kind\":\"name\"}"), "no \"text\""));
+    CHECK(!driverError("{\"kind\":\"name\",\"text\":7}").empty());
+    const Decoded<DriverMessage> extra = decodeDriverMessage("{\"kind\":\"name\",\"text\":\"x\",\"origin\":\"user\"}");
+    const DriverMessage x{SessionName{"x"}};
+    CHECK(extra.error.empty() && extra.message && *extra.message == x);
+}
+
+void mail() {
+    MailCall list{4, "0123456789abcdef0123456789abcdef", "list", "INBOX", {}, {}, {}, {}, 20};
+    CHECK(roundTrips(DriverMessage{list}));
+    MailCall read{4, "0123456789abcdef0123456789abcdef", "read", "Archive", "42", {}, {}, {}, std::nullopt};
+    CHECK(roundTrips(DriverMessage{read}));
+    MailCall send{4, "0123456789abcdef0123456789abcdef", "send", {}, {}, {"a@example.com", "b@example.com"},
+        "Hello", "Body text", std::nullopt};
+    CHECK(roundTrips(DriverMessage{send}));
+    MailCall reply{4, "0123456789abcdef0123456789abcdef", "reply", "INBOX", "99", {"c@example.com"},
+        "Re: Hi", "Reply text", std::nullopt};
+    CHECK(roundTrips(DriverMessage{reply}));
+
+    CHECK(contains(driverError("{\"kind\":\"mail\",\"nonce\":\"0123456789abcdef0123456789abcdef\",\"action\":\"list\"}"),
+        "no \"turn\""));
+    CHECK(contains(driverError("{\"kind\":\"mail\",\"turn\":1,\"action\":\"list\"}"), "no \"nonce\""));
+    CHECK(contains(driverError("{\"kind\":\"mail\",\"turn\":1,\"nonce\":\"abc\"}"), "no \"action\""));
+    CHECK(!driverError("{\"kind\":\"mail\",\"turn\":1,\"nonce\":\"abc\",\"action\":\"list\",\"limit\":0}").empty());
+    CHECK(!driverError("{\"kind\":\"mail\",\"turn\":1,\"nonce\":\"abc\",\"action\":\"list\",\"limit\":51}").empty());
+}
+
 const Group kGroups[] = {
+    {"mail", mail},
+    {"session_name", sessionName},
     {"compaction", compaction},
     {"roundtrip", roundtrip},
     {"encode_refusals", encode_refusals},

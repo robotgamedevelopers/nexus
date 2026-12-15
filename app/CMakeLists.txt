@@ -128,6 +128,8 @@ if(NEXUS_UNIFIED_ENGINE)
     add_library(nexus_app_engine STATIC
         engine/engine.h
         engine/engine.cpp
+        engine/composer_checkpoint.h
+        engine/roster_selection.h
         engine/wall_enforcer.h
         engine/wall_enforcer.cpp
         engine/jobs_store.h
@@ -149,6 +151,7 @@ if(NEXUS_UNIFIED_ENGINE)
         ${CMAKE_CURRENT_SOURCE_DIR}/ui_kit
         ${CMAKE_CURRENT_SOURCE_DIR}/migration)
     target_link_libraries(nexus_app_engine PUBLIC
+        nexus_app_bridge
         nexus_app_runtime
         nexus_app_broker
         nexus_app_store
@@ -206,6 +209,20 @@ if(NEXUS_UNIFIED_ENGINE)
         nexus_core_sign_program(nexus-engine)
 
         add_executable(nexus_unified_client_app MACOSX_BUNDLE engine/macos_client_main.mm)
+        set(unified_icon "${CMAKE_CURRENT_SOURCE_DIR}/../core/cmake/nexus.icns")
+        set_source_files_properties("${unified_icon}" PROPERTIES MACOSX_PACKAGE_LOCATION "Resources")
+        target_sources(nexus_unified_client_app PRIVATE "${unified_icon}")
+
+        # The Starlark loader expects game/<area>/<module>.star relative to its root.
+        set(unified_game_root "${CMAKE_CURRENT_SOURCE_DIR}/../game")
+        foreach(game_area IN ITEMS prelude policy tools fleet sprint views)
+            file(GLOB game_modules LIST_DIRECTORIES false CONFIGURE_DEPENDS "${unified_game_root}/${game_area}/*.star")
+            foreach(game_module IN LISTS game_modules)
+                set_source_files_properties("${game_module}" PROPERTIES
+                    MACOSX_PACKAGE_LOCATION "Resources/game/${game_area}")
+                target_sources(nexus_unified_client_app PRIVATE "${game_module}")
+            endforeach()
+        endforeach()
         target_link_libraries(nexus_unified_client_app PRIVATE
             nexus_app_engine
             "-framework AppKit"
@@ -231,13 +248,25 @@ if(NEXUS_UNIFIED_ENGINE)
         if(NEXUS_APP_TESTS)
             add_test(NAME macos_nexus_app_client_e2e
                 COMMAND $<TARGET_FILE:nexus_unified_client_app> --verify-client
-                    --dylib "$<TARGET_BUNDLE_CONTENT_DIR:nexus_unified_client_app>/MacOS/application.dylib"
-                    --repo-root "${CMAKE_CURRENT_SOURCE_DIR}/..")
+                    --dylib "$<TARGET_BUNDLE_CONTENT_DIR:nexus_unified_client_app>/MacOS/application.dylib")
             set_tests_properties(macos_nexus_app_client_e2e PROPERTIES LABELS "e2e;functional" TIMEOUT 120)
+            add_test(NAME macos_nexus_app_interactive_startup
+                COMMAND ${CMAKE_COMMAND}
+                    "-DNEXUS_APP=$<TARGET_FILE:nexus_unified_client_app>"
+                    -P "${CMAKE_CURRENT_SOURCE_DIR}/engine/macos_local_pair_test.cmake")
+            set_tests_properties(macos_nexus_app_interactive_startup PROPERTIES LABELS "functional" TIMEOUT 30)
         endif()
     endif()
 
     if(NEXUS_APP_TESTS)
+        if(UNIX)
+            add_executable(engine_composer_checkpoint_test engine/composer_checkpoint_test.cpp)
+            target_link_libraries(engine_composer_checkpoint_test PRIVATE nexus_app_engine)
+            target_compile_options(engine_composer_checkpoint_test PRIVATE ${app_warnings})
+            add_test(NAME engine_composer_checkpoint_test COMMAND engine_composer_checkpoint_test "${CMAKE_CURRENT_BINARY_DIR}")
+            set_tests_properties(engine_composer_checkpoint_test PROPERTIES LABELS "unit" TIMEOUT 15)
+        endif()
+
         # resolve_state_dir on strings, POSIX- and Windows-shaped: portable.
         add_executable(engine_state_dir_unit engine/state_dir_unit.cpp)
         target_link_libraries(engine_state_dir_unit PRIVATE nexus_app_engine)
@@ -285,15 +314,100 @@ if(NEXUS_UNIFIED_ENGINE)
         target_compile_options(app_engine_corrupt_session_test PRIVATE ${app_warnings})
         add_test(NAME app_engine_corrupt_session_test COMMAND app_engine_corrupt_session_test)
         set_tests_properties(app_engine_corrupt_session_test PROPERTIES LABELS "unit;functional" TIMEOUT 60)
+        add_executable(app_engine_surface_test engine/engine_surface_test.cpp)
+        target_link_libraries(app_engine_surface_test PRIVATE nexus_app_engine)
+        target_compile_options(app_engine_surface_test PRIVATE ${app_warnings})
+        add_test(NAME app_engine_surface_test COMMAND app_engine_surface_test "${CMAKE_CURRENT_SOURCE_DIR}/..")
+        set_tests_properties(app_engine_surface_test PROPERTIES LABELS "functional" TIMEOUT 30)
+
         add_executable(app_engine_bridge_test engine/engine_bridge_test.cpp)
         target_link_libraries(app_engine_bridge_test PRIVATE nexus_app_engine)
         target_compile_options(app_engine_bridge_test PRIVATE ${app_warnings})
         add_test(NAME app_engine_bridge_test COMMAND app_engine_bridge_test)
         set_tests_properties(app_engine_bridge_test PROPERTIES LABELS "unit;functional" TIMEOUT 30)
+        add_executable(app_engine_starlark_reload_test engine/engine_starlark_reload_test.cpp)
+        target_link_libraries(app_engine_starlark_reload_test PRIVATE nexus_app_engine)
+        target_compile_options(app_engine_starlark_reload_test PRIVATE ${app_warnings})
+        add_test(NAME app_engine_starlark_reload_test COMMAND app_engine_starlark_reload_test)
+        set_tests_properties(app_engine_starlark_reload_test PROPERTIES LABELS "unit;functional" TIMEOUT 60)
         add_executable(app_engine_bus_delivery_test tests/engine_bus_delivery_test.cpp)
         target_link_libraries(app_engine_bus_delivery_test PRIVATE nexus_app_engine)
+        target_compile_definitions(app_engine_bus_delivery_test PRIVATE
+            NEXUS_TEST_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/..")
         add_test(NAME app_engine_bus_delivery_test COMMAND app_engine_bus_delivery_test)
         set_tests_properties(app_engine_bus_delivery_test PROPERTIES LABELS unit TIMEOUT 60)
+        add_executable(app_engine_window_sync_l3a_test tests/engine_window_sync_l3a_test.cpp)
+        target_link_libraries(app_engine_window_sync_l3a_test PRIVATE nexus_app_engine)
+        target_compile_options(app_engine_window_sync_l3a_test PRIVATE ${app_warnings})
+        add_test(NAME app_engine_window_sync_l3a_test COMMAND app_engine_window_sync_l3a_test)
+        set_tests_properties(app_engine_window_sync_l3a_test PROPERTIES LABELS "unit;functional" TIMEOUT 60)
+        add_executable(app_engine_first_turn_desktop_test tests/engine_first_turn_desktop_test.cpp)
+        target_link_libraries(app_engine_first_turn_desktop_test PRIVATE nexus_app_engine)
+        target_compile_options(app_engine_first_turn_desktop_test PRIVATE ${app_warnings})
+        add_test(NAME app_engine_first_turn_desktop_test COMMAND app_engine_first_turn_desktop_test
+            "${CMAKE_CURRENT_SOURCE_DIR}/..")
+        set_tests_properties(app_engine_first_turn_desktop_test PROPERTIES LABELS "e2e;functional" TIMEOUT 60)
+        add_executable(app_engine_desktop_two_session_switch_test tests/engine_desktop_two_session_switch_test.cpp)
+        target_link_libraries(app_engine_desktop_two_session_switch_test PRIVATE nexus_app_engine)
+        target_compile_options(app_engine_desktop_two_session_switch_test PRIVATE ${app_warnings})
+        add_test(NAME app_engine_desktop_two_session_switch_test COMMAND app_engine_desktop_two_session_switch_test
+            "${CMAKE_CURRENT_SOURCE_DIR}/..")
+        set_tests_properties(app_engine_desktop_two_session_switch_test PROPERTIES LABELS "e2e;functional" TIMEOUT 60)
+        add_executable(app_engine_desktop_non_admin_first_turn_test tests/engine_desktop_non_admin_first_turn_test.cpp)
+        target_link_libraries(app_engine_desktop_non_admin_first_turn_test PRIVATE nexus_app_engine)
+        target_compile_options(app_engine_desktop_non_admin_first_turn_test PRIVATE ${app_warnings})
+        add_test(NAME app_engine_desktop_non_admin_first_turn_test COMMAND app_engine_desktop_non_admin_first_turn_test
+            "${CMAKE_CURRENT_SOURCE_DIR}/..")
+        set_tests_properties(app_engine_desktop_non_admin_first_turn_test PROPERTIES LABELS "e2e;functional" TIMEOUT 60)
+        add_executable(app_engine_desktop_error_recovery_test tests/engine_desktop_error_recovery_test.cpp)
+        target_link_libraries(app_engine_desktop_error_recovery_test PRIVATE nexus_app_engine)
+        target_compile_options(app_engine_desktop_error_recovery_test PRIVATE ${app_warnings})
+        add_test(NAME app_engine_desktop_error_recovery_test COMMAND app_engine_desktop_error_recovery_test
+            "${CMAKE_CURRENT_SOURCE_DIR}/..")
+        set_tests_properties(app_engine_desktop_error_recovery_test PROPERTIES LABELS "e2e;functional" TIMEOUT 60)
+        foreach(scenario IN ITEMS
+                multi_window_sync reconnect_midstream queued_turn_burst large_transcript
+                cursor_meter bus_peer_notice secret_redaction
+                model_effort_switch scheduled_wake slash_commands board_roundtrip
+                repeating_wake_cancel turn_interrupt
+                child_agents tool_call_lifecycle starlark_reload image_sync usage_meter
+                three_ai_concurrent window_handover resize_keyboard session_waits
+                secret_dialog multiline_composer transcript_scroll client_lock
+                prompt_validation reconnect_churn outbox_crash_recovery tab_focus_return
+                crash_loop_recovery fault_isolation error_codes bus_fanout
+                midturn_stop bus_reply_thread queued_stop_clear headless_attach
+                non_admin_peer_bus headless_streaming_attach rapid_tab_cycle empty_reply_turn
+                tool_call_crash two_windows_diff_tabs tool_call_stop multi_ai_config_isolation
+                multi_tool_calls two_windows_failover mid_tool_reconnect tool_call_redaction
+                tool_call_handover two_windows_roster wake_during_open_turn peer_during_tool_call
+                steer_stop steer_crash steer_reconnect steer_redaction
+                steer_handover multi_steer_turn two_windows_error_sync steer_queued_prompt
+                queued_prompt_crash two_windows_stop_sync steer_ack_vs_crash queued_prompt_reopen
+                sign_in_queued_prompt two_windows_model_sync credits_queued_prompt account_isolation
+                shared_account_credits two_windows_slash_sync credits_auto_reset shared_account_sign_in
+                credits_reset_queued two_windows_queued_burst credits_reset_reopen sign_in_reopen
+                peer_while_sign_in_held two_windows_tool_call wake_while_credits_out peer_while_credits_out
+                wake_while_sign_in_held repeating_wake_reopen wake_while_crashed two_windows_steer_sync
+                two_windows_credits_sync two_windows_sign_in_sync repeating_wake_replace_reopen starlark_reload_during_open_turn
+                board_non_admin_visibility two_windows_board_sync two_windows_image_sync two_windows_child_agents
+                two_windows_secret_dialog two_windows_usage_meter two_windows_wake_sync two_windows_peer_bus
+                two_windows_reconnect_churn two_windows_client_lock two_windows_interrupt_sync two_windows_starlark_reload
+                two_windows_handover_sync two_windows_resize_scroll two_windows_multiline_composer two_windows_crash_recovery
+                three_windows_concurrent_turns two_windows_prompt_validation two_windows_empty_reply_sync two_windows_headless_attach
+                two_windows_fault_isolation two_windows_rapid_tab_cycle two_windows_session_waits two_windows_bus_fanout
+                two_windows_multi_tool_calls two_windows_outbox_recovery two_windows_tool_call_crash two_windows_tool_call_stop
+                two_windows_steer_crash two_windows_steer_stop two_windows_steer_redaction two_windows_multi_steer
+                two_windows_steer_queued_prompt two_windows_queued_crash two_windows_queued_stop_clear two_windows_queued_reopen
+                two_windows_account_isolation two_windows_shared_account_credits two_windows_shared_account_sign_in two_windows_multi_ai_config
+                two_windows_tool_call_redaction two_windows_peer_during_tool_call two_windows_wake_during_open_turn two_windows_mid_tool_reconnect)
+            set(target app_engine_desktop_${scenario}_test)
+            add_executable(${target} tests/engine_desktop_${scenario}_test.cpp)
+            target_link_libraries(${target} PRIVATE nexus_app_engine)
+            target_compile_options(${target} PRIVATE ${app_warnings})
+            add_test(NAME ${target} COMMAND ${target} "${CMAKE_CURRENT_SOURCE_DIR}/..")
+            set_tests_properties(${target} PROPERTIES LABELS "e2e;functional" TIMEOUT 60)
+        endforeach()
+        unset(target)
         add_executable(app_engine_driver_signin_test tests/engine_driver_signin_test.cpp)
         target_link_libraries(app_engine_driver_signin_test PRIVATE nexus_app_engine)
         add_test(NAME app_engine_driver_signin_test COMMAND app_engine_driver_signin_test)
@@ -310,6 +424,61 @@ if(NEXUS_UNIFIED_ENGINE)
         add_test(NAME app_engine_link_key_test COMMAND app_engine_link_key_test
                  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_link_key_test)
         set_tests_properties(app_engine_link_key_test PROPERTIES LABELS unit TIMEOUT 60)
+
+        add_executable(app_engine_host_grant_test tests/engine_host_grant_test.cpp)
+        target_link_libraries(app_engine_host_grant_test PRIVATE nexus_app_engine)
+        target_include_directories(app_engine_host_grant_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../core)
+        target_compile_definitions(app_engine_host_grant_test PRIVATE NEXUS_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/..")
+        target_compile_options(app_engine_host_grant_test PRIVATE ${app_warnings})
+        if(MSVC)
+            target_compile_definitions(app_engine_host_grant_test PRIVATE _CRT_SECURE_NO_WARNINGS)
+        endif()
+        file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_host_grant_test)
+        add_test(NAME app_engine_host_grant_test COMMAND app_engine_host_grant_test
+                 WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_host_grant_test)
+        set_tests_properties(app_engine_host_grant_test PROPERTIES LABELS unit TIMEOUT 60)
+
+        add_executable(app_engine_grant_walk tests/engine_grant_walk.cpp)
+        target_link_libraries(app_engine_grant_walk PRIVATE nexus_app_engine)
+        target_include_directories(app_engine_grant_walk PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../core
+                                   ${CMAKE_CURRENT_SOURCE_DIR}/../core/tests)
+        target_compile_definitions(app_engine_grant_walk PRIVATE NEXUS_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/..")
+        target_compile_options(app_engine_grant_walk PRIVATE ${app_warnings})
+        if(MSVC)
+            target_compile_definitions(app_engine_grant_walk PRIVATE _CRT_SECURE_NO_WARNINGS)
+        endif()
+
+        option(NEXUS_ENGINE_MODELS "Run EngineGrant TLC model, reversed witnesses, and trace walk" OFF)
+        if(NEXUS_ENGINE_MODELS)
+            if("$ENV{TLA2TOOLS_JAR}" STREQUAL "" OR NOT EXISTS "$ENV{TLA2TOOLS_JAR}")
+                message(FATAL_ERROR "NEXUS_ENGINE_MODELS is ON but TLA2TOOLS_JAR is not set")
+            endif()
+            set(engine_tlc_script "${CMAKE_CURRENT_SOURCE_DIR}/../core/cmake/tlc.cmake")
+            function(engine_tlc name module cfg expect)
+                cmake_parse_arguments(T "NODEADLOCK" "PROPERTY;WALK;DATA;SEED;STEPS" "" ${ARGN})
+                set(defs -DWORK=${CMAKE_CURRENT_BINARY_DIR}/models/work/${name}
+                         -DMODELS=${CMAKE_CURRENT_SOURCE_DIR}/engine/models
+                         -DMODULE=${module} -DCFG=${cfg} -DEXPECT=${expect})
+                if(T_PROPERTY)
+                    list(APPEND defs -DPROPERTY=${T_PROPERTY})
+                endif()
+                if(T_NODEADLOCK)
+                    list(APPEND defs -DNODEADLOCK=ON)
+                endif()
+                if(T_WALK)
+                    list(APPEND defs -DWALK=$<TARGET_FILE:${T_WALK}> -DDATA=${T_DATA} -DSEED=${T_SEED} -DSTEPS=${T_STEPS})
+                endif()
+                add_test(NAME ${name} COMMAND ${CMAKE_COMMAND} ${defs} -P ${engine_tlc_script})
+                set_tests_properties(${name} PROPERTIES LABELS model TIMEOUT 120)
+            endfunction()
+
+            engine_tlc(app_engine_tlc_grant EngineGrant EngineGrant.cfg pass NODEADLOCK)
+            engine_tlc(app_engine_tlc_grant_spoof EngineGrant witnesses/WEngineGrantSpoof.cfg invariant PROPERTY NoSpoof NODEADLOCK)
+            engine_tlc(app_engine_tlc_grant_selfgrant EngineGrant witnesses/WEngineGrantSelfGrant.cfg invariant PROPERTY NoSelfGrant NODEADLOCK)
+            engine_tlc(app_engine_tlc_grant_trace EngineGrantTrace EngineGrantTrace.cfg pass
+                       WALK app_engine_grant_walk DATA EngineGrantTraceData SEED 1 STEPS 30)
+        endif()
+
         add_executable(app_engine_wall_test tests/engine_wall_test.cpp)
         target_link_libraries(app_engine_wall_test PRIVATE nexus_app_engine)
         target_include_directories(app_engine_wall_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../core)
@@ -351,6 +520,15 @@ if(NEXUS_UNIFIED_ENGINE)
         add_test(NAME app_engine_copy_roots_test COMMAND app_engine_copy_roots_test
                  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_copy_roots_test)
         set_tests_properties(app_engine_copy_roots_test PROPERTIES LABELS unit TIMEOUT 60)
+
+        add_executable(app_engine_roster_selection_test tests/engine_roster_selection_test.cpp)
+        target_link_libraries(app_engine_roster_selection_test PRIVATE nexus_app_engine)
+        target_include_directories(app_engine_roster_selection_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../core)
+        target_compile_options(app_engine_roster_selection_test PRIVATE ${app_warnings})
+        file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_roster_selection_test)
+        add_test(NAME app_engine_roster_selection_test COMMAND app_engine_roster_selection_test
+                 WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_roster_selection_test)
+        set_tests_properties(app_engine_roster_selection_test PROPERTIES LABELS unit TIMEOUT 60)
 
         add_executable(app_engine_jobs_persist_test tests/engine_jobs_persist_test.cpp)
         target_link_libraries(app_engine_jobs_persist_test PRIVATE nexus_app_engine)
@@ -420,6 +598,10 @@ endif()
 if(NEXUS_APP_TESTS)
     enable_testing()
     add_subdirectory(tests)
+    # Standalone app builds omit drivers and the top-level parity fixtures.
+    if(TARGET nexus_app_drivers)
+        add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../tests/behaviour/v1-parity/usage v1_parity_usage)
+    endif()
 endif()
 if(NEXUS_APP_MODELS)
     enable_testing()

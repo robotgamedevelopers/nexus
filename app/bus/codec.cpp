@@ -402,7 +402,9 @@ std::string format_bus_prompt(std::string_view head, std::string_view sender, st
 std::string format_wake_prompt(const ScheduledWake& w, std::string_view from_label) {
     const std::string head = "Note from " + std::string(from_label) + ", set for " + utc_time(w.due_at_ms) +
                              " (posted " + utc_time(w.posted_at_ms) + "; id " + w.id + ")";
-    return format_bus_prompt(head, from_label, {}, w.subject, w.body);
+    std::string prompt = format_bus_prompt(head, from_label, {}, w.subject, w.body);
+    if (w.every_ms == 0) prompt.insert(0, kOneShotHeader);
+    return prompt;
 }
 
 std::string message_stage_name(MessageStage stage) {

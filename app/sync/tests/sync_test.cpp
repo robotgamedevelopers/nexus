@@ -78,6 +78,56 @@ void pump(sync_ns::ServerSync& srv, sync_ns::WindowSync& win, int rounds = 6) {
     }
 }
 
+void test_kind_filter_snapshot_delta_and_resume() {
+    store_ns::MemFs fs;
+    std::unique_ptr<store_ns::Store> store;
+    CHECK(store_ns::Store::open(fs, "filtered", store_ns::OpenOptions{}, store).is_ok());
+    CHECK(store->transact([](store_ns::Transaction& tx) {
+        if (auto st = tx.put("private", "server-only", bytes_of("private")); !st.is_ok()) return st;
+        if (auto st = tx.put(sync_ns::kKindPromptOutbox, "internal", bytes_of("private")); !st.is_ok()) return st;
+        return tx.put("session_transcript", "42", bytes_of("visible"));
+    }).is_ok());
+
+    sync_ns::MemoryChannelPair channels;
+    sync_ns::ServerOptions options;
+    options.expose_kind = [](std::string_view kind) {
+        return kind == "session_transcript" || kind == sync_ns::kKindPromptOutbox;
+    };
+    sync_ns::ServerSync server(*store, channels.server_side(), options);
+    CHECK(server.start().is_ok());
+
+    sync_ns::WindowOptions window_options;
+    window_options.client_id = "filtered-window";
+    sync_ns::WindowSync win(channels.window_side(), window_options);
+    pump(server, win);
+    CHECK(win.ready());
+    CHECK(win.get("session_transcript", "42").has_value());
+    CHECK(win.kinds().count("private") == 0);
+    CHECK(win.kinds().count(sync_ns::kKindPromptOutbox) == 0);
+
+    const auto before = win.applied_seq();
+    CHECK(store->transact([](store_ns::Transaction& tx) {
+        return tx.put("private", "new", bytes_of("private update"));
+    }).is_ok());
+    pump(server, win);
+    CHECK(win.applied_seq() == before);
+    win.on_link_reconnected();
+    pump(server, win);
+    CHECK(win.ready());
+    CHECK(win.applied_seq() == before);
+    CHECK(win.kinds().count("private") == 0);
+
+    CHECK(store->transact([](store_ns::Transaction& tx) {
+        if (auto st = tx.put("private", "other", bytes_of("mixed")); !st.is_ok()) return st;
+        return tx.put("session_transcript", "42", bytes_of("visible delta"));
+    }).is_ok());
+    pump(server, win);
+    CHECK(win.applied_seq() == store->seq());
+    CHECK(str_of(win.get("session_transcript", "42")->value) == "visible delta");
+    CHECK(win.kinds().count("private") == 0);
+    CHECK(win.list("private").empty());
+}
+
 void test_initial_snapshot_chunking_and_live_deltas() {
     store_ns::MemFs fs;
     std::unique_ptr<store_ns::Store> store;
@@ -338,6 +388,48 @@ void test_handover_zero_resync_and_idempotent_commands() {
     pump(*srv, *win);
     CHECK(real_executions == 2);
     CHECK(srv->deduped_cmds() == 2);
+}
+
+void test_lost_ack_command_only_handover() {
+    store_ns::MemFs fs;
+    std::unique_ptr<store_ns::Store> store;
+    CHECK(store_ns::Store::open(fs, "lost-ack", store_ns::OpenOptions{}, store).is_ok());
+    sync_ns::MemoryChannelPair channels;
+    sync_ns::ServerSync server(*store, channels.server_side());
+    int executions = 0;
+    server.set_command_handler([&](const auto& cmd, auto& tx, auto& result) {
+        ++executions;
+        result.accepted = true;
+        return tx.put("turns", "prompt", cmd.payload);
+    });
+    CHECK(server.start().is_ok());
+    sync_ns::WindowSync prior(channels.window_side());
+    pump(server, prior);
+    std::uint64_t seq = 0;
+    CHECK(prior.send_command("submit", bytes_of("same prompt"), &seq).is_ok());
+    CHECK(server.tick().is_ok());
+    CHECK(executions == 1 && prior.pending_command_count() == 1);
+    channels.drop_channel_queues(sync_ns::kChannelCmd);
+
+    store_ns::Bytes handover;
+    CHECK(prior.save_handover(handover, false).is_ok());
+    FlakyTransport interrupted(channels.window_side());
+    sync_ns::WindowSync replacement(interrupted);
+    CHECK(replacement.restore_handover(handover, true).is_ok());
+    CHECK(replacement.pending_command_count() == 1);
+    CHECK(replacement.list("turns").empty());
+    const auto before = server.snapshots_sent();
+    interrupted.fail_next[sync_ns::kChannelState] = 1;
+    CHECK(replacement.tick().is_ok());
+    CHECK(replacement.pending_command_count() == 1);
+    pump(server, replacement);
+    CHECK(executions == 1 && server.deduped_cmds() == 1);
+    CHECK(server.snapshots_sent() == before + 1);
+    const auto result = replacement.take_command_result(seq);
+    CHECK(result && result->accepted);
+    CHECK(replacement.pending_command_count() == 0);
+    const auto row = replacement.get("turns", "prompt");
+    CHECK(row && str_of(row->value) == "same prompt");
 }
 
 void test_blobs_and_version_mismatch_refusals() {
@@ -606,6 +698,33 @@ void test_session_cursor_pending_waits() {
     }
 }
 
+void test_cursor_only_publishes_changed_sessions() {
+    store_ns::MemFs fs;
+    std::unique_ptr<store_ns::Store> store;
+    CHECK(store_ns::Store::open(fs, "cursor-deltas", store_ns::OpenOptions{}, store).is_ok());
+    sync_ns::SessionCursorEngine engine(*store);
+    CHECK(engine.open(false).is_ok());
+    constexpr std::uint64_t tabs = 32;
+    for (std::uint64_t sid = 1; sid <= tabs; ++sid) CHECK(engine.register_session("alpha", sid, sid == 1).is_ok());
+    const auto before = store->seq();
+    CHECK(engine.schedule_wake({"one", "alpha", "alpha", 7, 0, false, false}).is_ok());
+    const auto changes = store->history(sync_ns::kKindSessionCursor, {}, before);
+    CHECK(changes.size() == 1);
+    CHECK(changes[0].key == "7");
+    CHECK(engine.activity_for(7) == sync_ns::Activity::Working);
+    const auto after = store->seq();
+    CHECK(engine.declare_ownership({"two", "alpha", 7, "pending", false}).is_ok());
+    CHECK(engine.mark_wake_delivered("one").is_ok());
+    CHECK(store->history(sync_ns::kKindSessionCursor, {}, after).empty());
+    sync_ns::SessionCursorEngine reopened(*store);
+    CHECK(reopened.open(false).is_ok());
+    CHECK(reopened.activity_for(7) == sync_ns::Activity::Working);
+    CHECK(store->history(sync_ns::kKindSessionCursor, {}, after).empty());
+    CHECK(reopened.release_ownership("two").is_ok());
+    CHECK(reopened.activity_for(7) == sync_ns::Activity::Idle);
+    CHECK(store->history(sync_ns::kKindSessionCursor, {}, after).size() == 1);
+}
+
 void test_functional_session_cursor_restart_handover_and_sync() {
     auto dir = std::filesystem::current_path() / "a10_sync_func_cursor";
     std::filesystem::remove_all(dir);
@@ -625,6 +744,35 @@ void test_functional_session_cursor_restart_handover_and_sync() {
     CHECK(engine->eager_notes_loaded());
     CHECK(engine->register_session("stella", 1, true).is_ok());
     CHECK(engine->register_session("stella", 2, false).is_ok());
+    CHECK(engine->register_session("stella", 10, false).is_ok());
+    CHECK(engine->register_session("another-ai", 11, true).is_ok());
+
+    const auto stella_ids = [&] {
+        std::vector<std::uint64_t> ids;
+        for (const auto& row : sync_ns::read_replicated_live_sessions(*win, "stella")) {
+            CHECK(row.ai == "stella");
+            ids.push_back(row.session_id);
+        }
+        return ids;
+    };
+    const std::vector<std::uint64_t> creation_order{10, 2, 1};
+    pump(*srv, *win);
+    CHECK(stella_ids() == creation_order);
+    CHECK(sync_ns::read_replicated_live_sessions(*win, "missing").empty());
+    CHECK(store->transact([](store_ns::Transaction& tx) {
+        auto put = tx.put(sync_ns::kKindSessionCursor, "20", {1});
+        if (!put.is_ok()) return put;
+        return tx.put(sync_ns::kKindSessionCursor, "21",
+                      sync_ns::encode_session_cursor_record({22, "stella"}));
+    }).is_ok());
+    pump(*srv, *win);
+    CHECK(stella_ids() == creation_order);
+    CHECK(engine->close_session(2).is_ok());
+    pump(*srv, *win);
+    CHECK(stella_ids() == (std::vector<std::uint64_t>{10, 1}));
+    CHECK(engine->register_session("stella", 2, false).is_ok());
+    pump(*srv, *win);
+    CHECK(stella_ids() == creation_order);
 
     pump(*srv, *win);
     CHECK(sync_ns::cursor_look(sync_ns::replicated_cursor_of(*win, 1, sync_ns::LinkPhase::Connected, 0)) ==
@@ -635,6 +783,7 @@ void test_functional_session_cursor_restart_handover_and_sync() {
     pump(*srv, *win);
     CHECK(sync_ns::cursor_look(sync_ns::replicated_cursor_of(*win, 1, sync_ns::LinkPhase::Connected, 0)) ==
           sync_ns::CursorLook::Pulse);
+    CHECK(stella_ids() == creation_order);
     CHECK(engine->release_ownership("own-inky").is_ok());
     pump(*srv, *win);
     CHECK(sync_ns::cursor_look(sync_ns::replicated_cursor_of(*win, 1, sync_ns::LinkPhase::Connected, 0)) ==
@@ -696,6 +845,7 @@ void test_functional_session_cursor_restart_handover_and_sync() {
     CHECK(srv->start().is_ok());
     win->on_link_reconnected();
     pump(*srv, *win);
+    CHECK(stella_ids() == creation_order);
     CHECK(sync_ns::cursor_look(sync_ns::replicated_cursor_of(*win, 1, sync_ns::LinkPhase::Connected, 0)) ==
           sync_ns::CursorLook::Pulse);
 
@@ -2840,10 +2990,13 @@ int main(int argc, char** argv) {
     }
     if (do_unit) {
         test_initial_snapshot_chunking_and_live_deltas();
+        test_kind_filter_snapshot_delta_and_resume();
         test_outage_catchup_and_compaction_snapshot_fallback();
         test_handover_zero_resync_and_idempotent_commands();
+        test_lost_ack_command_only_handover();
         test_blobs_and_version_mismatch_refusals();
         test_session_cursor_pending_waits();
+        test_cursor_only_publishes_changed_sessions();
         test_close_primary_never_wakes_a_closed_session();
         test_late_state_update_never_reopens_a_closed_session();
         test_failed_close_keeps_memory_and_disk_agreeing();

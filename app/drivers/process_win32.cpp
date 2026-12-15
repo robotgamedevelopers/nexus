@@ -170,6 +170,8 @@ public:
     }
 
     Status read_lines(int timeout_ms, std::vector<std::string>& lines_out, bool& eof_out) override {
+        read_slice_full_ = false;
+        unsigned chunks = 0;
         lines_out.clear();
         eof_out = false;
         if (out_rd_ == INVALID_HANDLE_VALUE) {
@@ -215,6 +217,10 @@ public:
                                      fs.message().c_str());
                     }
                 }
+                if (timeout_ms == 0 && ++chunks == kReadChunksPerTick) {
+                    read_slice_full_ = true;
+                    break;
+                }
                 continue;
             }
             if (any_read || timeout_ms <= 0 || ::GetTickCount64() >= deadline) break;
@@ -222,6 +228,8 @@ public:
         }
         return Status::ok();
     }
+
+    bool read_slice_full() const override { return read_slice_full_; }
 
     ProcessExit poll_exit() override {
         if (proc_ == INVALID_HANDLE_VALUE) return {};
@@ -259,6 +267,7 @@ private:
     DWORD pid_ = 0;
     HANDLE in_wr_ = INVALID_HANDLE_VALUE;
     HANDLE out_rd_ = INVALID_HANDLE_VALUE;
+    bool read_slice_full_ = false;
     bool reaped_ = false;
     std::optional<int> exit_status_;
     proto::LineReader reader_;

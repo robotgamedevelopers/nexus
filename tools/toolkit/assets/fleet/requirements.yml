@@ -1,6 +1,7 @@
 ---
 # ansible-galaxy collection install -r cmd/nova-fleet/requirements.yml
-# ansible.posix: synchronize, the push of the secrets store (roles/secrets-refresh).
+# ansible.posix: synchronize, the push of the secrets store (roles/secrets-refresh); authorized_key, an AI's key taken
+# out of another login's authorized_keys (roles/ai-logins).
 collections:
   - name: ansible.posix
   # ansible.windows: win_command, win_copy and win_file, the windows-runners play on a plain Windows host (win_command's

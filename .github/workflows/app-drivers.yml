@@ -45,6 +45,7 @@ jobs:
             app/store
             app/common
             app/drivers
+            tests/driver
             .github
       - name: Build app/drivers (${{ matrix.name }})
         run: |
@@ -53,7 +54,9 @@ jobs:
           eval "$v2env"
           dir="$V2_BUILD"
           cmake -S app/drivers -B "$dir" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER="${{ matrix.cxx }}" -DAPP_DRIVERS_MODELS=OFF
-          cmake --build "$dir" --parallel "$JOBS"
+          # Persistent sparse checkouts can leave process_mock.o from a different
+          # driver interface. Rebuild through ccache to keep the objects consistent.
+          cmake --build "$dir" --clean-first --parallel "$JOBS"
           for made in libnexus_app_drivers.a app_drivers_probe; do
             if [ -z "$(find "$dir" -maxdepth 3 -name "$made" -print -quit)" ]; then
               echo "::error::app-drivers (${{ matrix.name }}): missing $made" >&2
@@ -75,6 +78,7 @@ jobs:
             app/store
             app/common
             app/drivers
+            tests/driver
             .github
       - name: Build app/drivers (macos)
         run: |
@@ -112,6 +116,7 @@ jobs:
             app/store
             app/common
             app/drivers
+            tests/driver
             .github
       - name: Build app/drivers (windows-${{ matrix.compiler }})
         env:

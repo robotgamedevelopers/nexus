@@ -116,12 +116,15 @@ BusAccept BusInbox::receive(sync::Hub& hub, const std::string& recipient, const 
     BusMessage sprintShown, sprintRead;
     SprintShown sprintSaid;
     if (admit == BusAdmit::Sprint) {
-        // The sprint's mail is sorted line by line, so a staged body is read back: the sprint's own few lines.
+        // The sprint's mail is sorted line by line, so a staged body is read back up to kMaxSprintBodyBytes.
+        if (message.bodySize() > kMaxSprintBodyBytes) {
+            return refuse(recipient, "sprint control message body exceeds 64 KiB limit");
+        }
         if (message.bodyFile) {
             sprintRead = message;
             sprintRead.bodyFile.reset();
             std::string why;
-            if (!loadBusBody(message, sprintRead.body, why)) return refuse(recipient, why);
+            if (!loadBusBody(message, sprintRead.body, why, kMaxSprintBodyBytes)) return refuse(recipient, why);
         }
         const BusMessage& sprintMail = message.bodyFile ? sprintRead : message;
         sprintShown = sprintMail;

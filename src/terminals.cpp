@@ -87,6 +87,8 @@ void PraxTerminals::closeAll() {
     problems_.clear();
     dirs_.clear();
     scales_.clear();
+    held_.clear();
+    dirNext_ = 0;
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -163,7 +165,7 @@ void PraxTerminals::run() {
 }
 
 PraxTerminals::Started PraxTerminals::start(const Start& s) {
-    Started done{s.id, nullptr, s.scale, s.dir, {}};
+    Started done{s.id, nullptr, s.scale, s.dir, {}, 0, s.fontFamily};
     std::string where = s.dir;
     if (kShellHost == ShellHost::Wsl2 && s.program.empty()) {
         // WSL2 is there, and the saved directory still a directory inside it (terminal_launch.h).
@@ -299,7 +301,7 @@ void PraxTerminals::attach(const Started& s) {
     terminals_[s.id] = s.terminal;
     labels_[s.id] = TabLabel();
     dirs_[s.id] = s.dir;
-    scales_[s.id] = s.scale;
+    scales_[s.id] = s.fontFamily == fontFamily_ ? s.scale : 0;
     if (const auto pid = s.shell > 0 ? s.shell : static_cast<int>(prTerminalProcessId(s.terminal)); pid > 0) {
         pids_[s.id] = pid;
         std::lock_guard lock(mutex_);
@@ -315,47 +317,21 @@ void PraxTerminals::attach(const Started& s) {
 void PraxTerminals::observe(double time) {
     // Publish launcher results once at frame start so all UI rounds see the same terminals.
     take();
-    struct Observed {
-        std::size_t id;
-        int group;
-        std::string remote;
-    };
-    std::vector<Observed> updates;
+    bool titleChanged = false;
     for (auto& [id, terminal] : terminals_) {
-        ForegroundSeen& seen = seen_[id];
-        // A new title: the label must see the foreground as of it, so the group is read now, and the arguments of a
-        // group not seen before.
         const std::string title = programTitle(id);
         auto last = titles_.find(id);
         if (last == titles_.end() || last->second != title) {
-            auto pid = pids_.find(id);
-            const int group = pid != pids_.end() ? foregroundGroup(pid->second) : -1;
-            std::string remote = foregroundNeedsArguments(seen, group, pid != pids_.end() ? pid->second : -1)
-                ? remoteLabel(sshDestination(processArguments(group)), machines)
-                : seen.remote;
-            updates.push_back(Observed{id, group, std::move(remote)});
             titles_[id] = title;
+            if (pids_.count(id) != 0) titleChanged = true;
         }
     }
-    if (!updates.empty()) {
-        bool recheck = false;
+    if (titleChanged) {
         {
             std::lock_guard<std::mutex> lock(mutex_);
-            for (Observed& u : updates) {
-                ForegroundSeen& seen = seen_[u.id];
-                if (shells_.count(u.id) != 0) {
-                    recheck = commitFrameForeground(watch_[u.id], seen, u.group, std::move(u.remote)) || recheck;
-                } else {
-                    seen = ForegroundSeen{seen.seq + 1, u.group, std::move(u.remote)};
-                }
-            }
-            if (recheck) {
-                recheck_ = true;
-            }
+            recheck_ = true;
         }
-        if (recheck) {
-            wake_.notify_one();
-        }
+        wake_.notify_one();
     }
     for (auto& [id, terminal] : terminals_) {
         labels_[id].observe(seen_[id].remote, titles_[id], time);
@@ -512,6 +488,39 @@ void PraxTerminals::close(std::size_t id) {
     terminals_.erase(it);
 }
 
+bool PraxTerminals::reopenable(std::size_t id) {
+    PrTerminal* terminal = find(id);
+    return terminal != nullptr && asked_.count(id) == 0 && awaitingSize_.count(id) == 0 && failed_.count(id) == 0 &&
+        problems_.count(id) == 0 && !ended(id);
+}
+
+// Every map keyed by the tab's id moves to the new id; the start thread's (the shells it watches) under its lock, so a
+// poll in flight for `from` commits nothing (it finds no such shell) and the next poll watches `to`.
+bool PraxTerminals::rekey(std::size_t from, std::size_t to) {
+    auto it = terminals_.find(from);
+    if (it == terminals_.end() || from == to || terminals_.count(to) != 0) return false;
+    auto move = [&](auto& map) {
+        if (auto found = map.find(from); found != map.end()) {
+            map.insert_or_assign(to, std::move(found->second));
+            map.erase(found);
+        }
+    };
+    move(terminals_);
+    move(labels_);
+    move(pids_);
+    move(seen_);
+    move(titles_);
+    move(dirs_);
+    move(scales_);
+    move(held_);
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        move(shells_);
+        move(watch_);
+    }
+    return true;
+}
+
 // Sets the screen's background colour to the window's if it is not, under the screen's lock. Returns true if it was
 // not: Prax set it from the kit's theme (the terminal's first frame, or a palette change).
 bool PraxTerminals::applyBackground(PrTerminal* terminal) const {
@@ -620,6 +629,7 @@ void PraxTerminals::setFontFamily(const std::string& family) {
     if (fontFamily_ == family) return;
     fontFamily_ = family;
     scales_.clear();
+    if (spare_) spare_->scale = 0;
 }
 
 void PraxTerminals::setTextScale(float k) {

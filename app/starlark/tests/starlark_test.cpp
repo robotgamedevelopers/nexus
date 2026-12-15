@@ -14,6 +14,49 @@
 #include <cstdint>
 #include <cstring>
 #include <vector>
+#include <cstdlib>
+#if defined(_WIN32)
+#include <process.h>
+#else
+#include <unistd.h>
+#endif
+
+namespace {
+struct ScopedUniqueTempDir {
+    std::filesystem::path path;
+    explicit ScopedUniqueTempDir(const char* prefix) {
+        std::error_code ec;
+        const std::filesystem::path base = std::filesystem::temp_directory_path(ec);
+#if !defined(_WIN32)
+        std::string tmpl = (base / (std::string(prefix) + "-XXXXXX")).string();
+        if (char* created = ::mkdtemp(tmpl.data())) {
+            path = created;
+            return;
+        }
+#endif
+        static std::atomic<std::uint64_t> seq{0};
+        const auto now = static_cast<std::uint64_t>(
+            std::chrono::steady_clock::now().time_since_epoch().count());
+#if defined(_WIN32)
+        const auto pid = static_cast<std::uint64_t>(::_getpid());
+#else
+        const auto pid = static_cast<std::uint64_t>(::getpid());
+#endif
+        path = base / (std::string(prefix) + "-" + std::to_string(pid) + "-" +
+                       std::to_string(now) + "-" + std::to_string(++seq));
+        std::filesystem::create_directories(path, ec);
+    }
+    ~ScopedUniqueTempDir() {
+        if (!path.empty()) {
+            std::error_code ec;
+            std::filesystem::remove_all(path, ec);
+        }
+    }
+    ScopedUniqueTempDir(const ScopedUniqueTempDir&) = delete;
+    ScopedUniqueTempDir& operator=(const ScopedUniqueTempDir&) = delete;
+};
+}  // namespace
+
 
 namespace {
 
@@ -710,7 +753,7 @@ void test_full_game_s1_s9_tree_and_ui_surfaces() {
         std::fprintf(stderr, "load_game_tree error: %s\n", rep.error.c_str());
     }
     CHECK(rep.ok);
-    CHECK(rep.module_count == 35u);
+    CHECK(rep.module_count == 36u);  // Includes game/views/session_labels.star.
     CHECK(rep.test_count >= 43u);
 
     std::vector<uint8_t> arena_bytes;
@@ -1411,9 +1454,9 @@ void test_c1_stack_overflow_guards() {
 
 void test_game_tree_dotfiles_and_live_reload_c3() {
     namespace fs = std::filesystem;
-    const fs::path tmp = fs::temp_directory_path() / "nexus_a13_c3_live_reload";
+    const ScopedUniqueTempDir tmp_guard("nexus_a13_c3_live_reload");
+    const fs::path tmp = tmp_guard.path;
     std::error_code ec;
-    fs::remove_all(tmp, ec);
     fs::create_directories(tmp / "game" / "tools", ec);
     {
         std::ofstream f(tmp / "game" / "tools" / "sample.star", std::ios::binary);
@@ -1461,6 +1504,47 @@ void test_game_tree_dotfiles_and_live_reload_c3() {
     const auto rep_bad_again = host.reload_game_tree_if_changed(tmp.string(), &changed);
     CHECK(!rep_bad_again.ok && !changed && rep_bad_again.generation == rep2.generation);
 
+    // Exact revert: no generation bump, no stale error. Check both reload APIs.
+    CHECK(!host.last_error().empty());
+    const auto sample = tmp / "game" / "tools" / "sample.star";
+    {
+        std::ofstream f(sample, std::ios::binary);
+        f << "def greet():\n    return \"v2-live\"\n";
+    }
+    changed = true;
+    const auto reverted = host.reload_game_tree_if_changed(tmp.string(), &changed);
+    CHECK(reverted.ok && !changed && reverted.generation == rep2.generation);
+    CHECK(reverted.error.empty() && host.last_error().empty());
+
+    // Losing the directory and finding it again exercises the cached stamp path.
+    fs::rename(tmp / "game", tmp / "away", ec);
+    CHECK(!ec && !host.reload_game_tree_if_changed(tmp.string()).ok);
+    CHECK(!host.last_error().empty());
+    fs::rename(tmp / "away", tmp / "game", ec);
+    CHECK(!ec);
+    const auto restored = host.reload_game_tree_if_changed(tmp.string(), &changed);
+    CHECK(restored.ok && !changed && restored.generation == rep2.generation);
+    CHECK(host.last_error().empty());
+
+    StarlarkHost directory_host(caps);
+    const auto tools = sample.parent_path().string();
+    const auto loaded = directory_host.load_from_directory(tools);
+    CHECK(loaded.ok);
+    {
+        std::ofstream f(sample, std::ios::binary);
+        f << "def greet(: broken\n";
+    }
+    CHECK(!directory_host.reload_if_changed(tools, {}).ok);
+    CHECK(!directory_host.last_error().empty());
+    {
+        std::ofstream f(sample, std::ios::binary);
+        f << "def greet():\n    return \"v2-live\"\n";
+    }
+    changed = true;
+    const auto same = directory_host.reload_if_changed(tools, {}, &changed);
+    CHECK(same.ok && !changed && same.generation == loaded.generation);
+    CHECK(directory_host.last_error().empty());
+
     // Fixing the script live recovers cleanly to v3!
     {
         std::ofstream f(tmp / "game" / "tools" / "sample.star", std::ios::binary);
@@ -1476,9 +1560,9 @@ void test_game_tree_dotfiles_and_live_reload_c3() {
 
 void test_c3_empty_dir_sentinel_and_concurrent_reload() {
     namespace fs = std::filesystem;
-    const fs::path tmp = fs::temp_directory_path() / "nexus_c3_empty_concurrent";
+    const ScopedUniqueTempDir tmp_guard("nexus_c3_empty_concurrent");
+    const fs::path tmp = tmp_guard.path;
     std::error_code ec;
-    fs::remove_all(tmp, ec);
     fs::create_directories(tmp / "game" / "tools", ec);
 
     // 1. Empty game directory MUST produce a real sentinel digest and short-circuit on second tick!

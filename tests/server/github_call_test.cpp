@@ -211,8 +211,21 @@ int main() {
              {"pr", "list", "--", "--repo", "o/r"}, {"repo", "view"}, {"repo", "view", "o"},
              {"issue", "transfer", "1", "--repo", "o/r"}, {"api", "repos/{owner}/{repo}/actions/runs/5/jobs"},
              {"api", "repos/o/r/pulls/%2e%2e/%2e%2e/%2e%2e/user/keys"}, {"api", "repos/o/r/pulls%2Fx"},
+             {"api", "repos/o/r/branches/main/%70rotection"}, {"api", "repos/o/r/pulls%5c"},
+             {"pr", "comment", "1", "--repo", "o/r", "--body", "hi", "--attach", "/etc/passwd"},
+             {"pr", "comment", "1", "--repo", "o/r", "--body", "hi", "--attach=/etc/passwd"},
+             {"pr", "view", "1", "-R", "evil.host/o/r"}, {"pr", "view", "1", "-Revil.host/o/r"},
+             {"search", "prs", "-R", "evil.host/o/r", "is:open"},
+             {"pr", "view", "--repo", "o/r", "https://github.com/other/repo/pull/1"},
+             {"issue", "view", "--repo", "o/r", "http://evil.example/issues/1"},
+             {"pr", "view", "--repo", "o/r", "--", "https://github.com/other/repo/pull/1"},
+             {"pr", "view", "1", "--repo", "o/r", "--web"}, {"pr", "view", "1", "--repo", "o/r", "-w"},
+             {"pr", "comment", "1", "--repo", "o/r", "--editor"}, {"pr", "comment", "1", "--repo", "o/r", "-e"},
+             {"run", "list", "--repo", "o/r", "-e", "push"}, {"run", "list", "--repo", "o/r", "-w", "ci"},
              {"pr", "list", "--repo", "../r"}})
         refused(bad, "one plain repository");
+    allowed({"pr", "create", "--repo", "o/r", "--title", "t", "-bhello-w-e"}, "short value flag containing w/e is not blocked");
+    allowed({"pr", "create", "--repo", "o/r", "--title", "t", "--body", "-w https://example.com"}, "long flag value starting with -w or URL is not blocked");
     // The same repository twice is one repository.
     reaches({"pr", "list", "--repo", "o/r", "-R", "o/r"}, "o/r", false, "the same repository twice");
 
@@ -290,7 +303,7 @@ int main() {
         const std::vector<std::string> login{"PATH=/usr/bin:/bin", "HOME=/Users/u", "GH_TOKEN=ghp_login",
             "GITHUB_TOKEN=ghp_login2", "GH_CONFIG_DIR=/Users/u/.config/gh", "GH_HOST=evil.example",
             "GH_REPO=x/y", "GITHUB_ENTERPRISE_TOKEN=e", "NEXUS_GITHUB_ROWAN=leaked", "XDG_DATA_HOME=/Users/u/.local/share",
-            "LANG=en_US.UTF-8"};
+            "BROWSER=/usr/bin/open", "EDITOR=vi", "LANG=en_US.UTF-8"};
         nexus::server::GithubCommand out;
         std::string why;
         check(nexus::server::ghCommand(source, "/var/call/7/gh", "/opt/homebrew/bin/gh", d, login, out, why),
@@ -304,6 +317,9 @@ int main() {
         check(has(out.env, "GH_CONFIG_DIR=/var/call/7/gh"), "GH_CONFIG_DIR is the call's empty directory");
         check(!has(out.env, "GH_CONFIG_DIR=/Users/u/.config/gh"), "never the login's gh config");
         check(has(out.env, "GH_PROMPT_DISABLED=1"), "prompts off");
+        check(has(out.env, "GH_BROWSER=false") && has(out.env, "BROWSER=/usr/bin/false"), "browser pinned off");
+        check(has(out.env, "GH_EDITOR=false") && has(out.env, "EDITOR=/usr/bin/false"), "editor pinned off");
+        check(!has(out.env, "BROWSER=/usr/bin/open") && !has(out.env, "EDITOR=vi"), "inherited browser/editor dropped");
         check(!anyStarts(out.env, "GH_TOKEN=") && !anyStarts(out.env, "GITHUB_"), "no inherited token");
         check(!anyStarts(out.env, "GH_HOST=") && !anyStarts(out.env, "GH_REPO="), "no inherited GH_ setting");
         check(!anyStarts(out.env, "NEXUS_GITHUB_ROWAN="), "the token's own name comes only from nova-secrets");
@@ -312,7 +328,7 @@ int main() {
         check(has(out.env, "PATH=/usr/bin:/bin") && has(out.env, "LANG=en_US.UTF-8"), "the rest is kept");
         const auto gh_vars = std::count_if(out.env.begin(), out.env.end(),
             [](const std::string& e) { return e.rfind("GH_", 0) == 0; });
-        check(gh_vars == 2, "GH_CONFIG_DIR and GH_PROMPT_DISABLED only", std::to_string(gh_vars));
+        check(gh_vars == 4, "GH_CONFIG_DIR, GH_PROMPT_DISABLED, GH_BROWSER and GH_EDITOR only", std::to_string(gh_vars));
 
         // Named GH_TOKEN in the store: no bridge.
         source.key = "GH_TOKEN";

@@ -186,6 +186,12 @@ bool askSwap(std::string* pendingTarget, std::string* pendingBinary, const std::
     return givenUp;
 }
 
+std::string drainRefusal(const std::string& pendingTarget) {
+    if (pendingTarget.empty()) return std::string();
+    return "ERROR a swap to build " + pendingTarget + " is pending: `drain` is refused until it ends (carried out, "
+           "or given up at its deadline, when this server drains by itself); `stop` ends the server now";
+}
+
 std::string swapPointRefusal(const SwapPoint& p) {
     if (p.stopping) return "the server is stopping";
     if (p.targetChecking) return "the build swapped to is still being read back against its manifest";

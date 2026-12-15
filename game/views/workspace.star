@@ -18,12 +18,94 @@ DEFAULT_WINDOW_COMMANDS = [
     ui.command("palette.open", "Open Command Palette", "Command+P", "window", "palette.open"),
     ui.command("tab.new_terminal", "New Terminal", "Command+T", "tabs", "open_terminal"),
     ui.command("tab.new_session", "New AI Session", "Command+N", "sessions", "new_session"),
+    ui.command("session.load", "Load Session", "Command+L", "sessions", "open_session_loader"),
     ui.command("tab.close", "Close Tab or Archive Session", "Command+W", "tabs", "close_tab"),
     ui.command("tab.prev", "Previous Tab", "Command+ArrowLeft", "tabs", "tab_prev"),
     ui.command("tab.next", "Next Tab", "Command+ArrowRight", "tabs", "tab_next"),
     ui.command("zoom.in", "Zoom In", "Command+=", "view", "zoom_in"),
     ui.command("zoom.out", "Zoom Out", "Command+-", "view", "zoom_out"),
 ]
+
+# These verbs belong to Nexus even when the current engine has no handler.
+# Unknown slash-leading input stays a prompt (for example, /tmp or /review).
+_SLASH_COMMANDS = {
+    "/info": ("info", 0),
+    "/usage": ("usage", 0),
+    "/model": ("model", 2),
+    "/effort": ("effort", 1),
+    "/stop": ("stop", 0),
+    "/account": ("unavailable", 1),
+    "/agents": ("unavailable", 0),
+    "/clear": ("unavailable", 0),
+    "/close": ("unavailable", 1),
+    "/compact": ("unavailable", 0),
+    "/goal": ("unavailable", -1),
+    "/help": ("unavailable", 0),
+    "/load": ("unavailable", 0),
+    "/logout": ("unavailable", 0),
+    "/loud": ("unavailable", 0),
+    "/merge": ("unavailable", 0),
+    "/name": ("unavailable", -1),
+    "/new": ("unavailable", -1),
+    "/quiet": ("unavailable", 0),
+    "/quit": ("unavailable", 0),
+    "/restart": ("unavailable", 0),
+    "/secrets": ("unavailable", 2),
+    "/terminal": ("unavailable", 0),
+    "/update": ("unavailable", 0),
+    "/login": ("account_hint", -1),
+    "/select": ("account_hint", -1),
+    "/switch": ("account_hint", -1),
+}
+
+# Keep these verbs and the notice in sync with DriverSessionManager::submit_user_command.
+_PURCHASE_COMMANDS = ["/upgrade", "/extra-usage", "/buy", "/billing", "/subscribe", "/purchase", "/top-up", "/topup"]
+_PURCHASE_NOTICE = "nexus never buys usage, changes a plan or turns extra usage on. Do that in the provider's own settings, outside nexus."
+
+def route_slash_command(text):
+    # Permit ordinary surrounding whitespace and normalize argument separators.
+    words = text.split()
+    if words and words[0].lower() in _PURCHASE_COMMANDS:
+        return {"op": "notice", "args": [_PURCHASE_NOTICE]}
+    if not words or words[0] not in _SLASH_COMMANDS:
+        return {"op": "prompt", "args": []}
+    verb = words[0]
+    op, max_args = _SLASH_COMMANDS[verb]
+    args = words[1:]
+    if op == "account_hint":
+        return {"op": "notice", "args": ["Use /account"]}
+    if op == "unavailable":
+        return {"op": "notice", "args": [verb + " is unavailable in this client"]}
+    if op == "usage":
+        return {"op": "usage", "args": []}
+    if len(args) > max_args:
+        usage = {"model": "/model [model [effort]]", "effort": "/effort [effort]"}
+        return {"op": "notice", "args": ["Use " + usage.get(op, verb)]}
+    return {"op": op, "args": args}
+
+def test_route_slash_command():
+    cases = [
+        ("  /model\tsonnet high\n", "model", ["sonnet", "high"]),
+        ("/model", "model", []),
+        ("/effort high", "effort", ["high"]),
+        ("/usage", "usage", []),
+        ("  /usage\tignored", "usage", []),
+        ("  /Extra-Usage\nmore", "notice", [_PURCHASE_NOTICE]),
+        ("/buyout", "prompt", []),
+        ("/stop", "stop", []),
+        ("/info", "info", []),
+        ("/info extra", "notice", ["Use /info"]),
+        ("/model a b c", "notice", ["Use /model [model [effort]]"]),
+        ("/select example", "notice", ["Use /account"]),
+        ("/help", "notice", ["/help is unavailable in this client"]),
+        ("/tmp/example", "prompt", []),
+        ("/model_card", "prompt", []),
+        ("note /stop", "prompt", []),
+        ("", "prompt", []),
+    ]
+    for text, op, args in cases:
+        if route_slash_command(text) != {"op": op, "args": args}:
+            fail("unexpected slash command route for " + repr(text))
 
 _REPEATABLE_INTENTS = {"tab_prev": True, "tab_next": True}
 
@@ -92,33 +174,155 @@ def build_command_palette(surfaces = [], filter_query = "", window_cmds = DEFAUL
             filtered.append(c)
     return sorted(filtered, key = lambda c: (c.get("category", "general"), c["title"], c["id"]))
 
-def dispatch_key(chord, active_tab_kind = "ai", mac_mode = True, repeat = False, custom_bindings = {}, surfaces = [], overlay_open = False):
+def _open_session_loader(active_tab_kind, primary_ai):
+    if active_tab_kind != "ai":
+        return {"handled": False, "reason": "session_load_scoped_to_ai"}
+    if primary_ai:
+        return {"handled": True, "command": "session.load", "intent": "show_notice", "args": {
+            "text": "The primary conversation is one session: it has no archived sessions.",
+        }}
+    return {"handled": True, "command": "session.load", "intent": "open_session_loader", "args": {}}
+
+def dispatch_composer_command(text, active_tab_kind = "ai", primary_ai = False):
+    words = text.split()
+    if not words or words[0] != "/load" or active_tab_kind != "ai":
+        return {"handled": False}
+    if len(words) != 1:
+        return {"handled": True, "command": "session.load", "intent": "show_notice", "args": {
+            "text": "Use /load to choose an archived session.",
+        }}
+    result = _open_session_loader(active_tab_kind, primary_ai)
+    if result["intent"] == "open_session_loader":
+        result["clear_draft_on_open"] = True
+    return result
+
+def _loader_index(loader, rows):
+    return max(0, min(len(rows) - 1, loader.get("index", 0)))
+
+def dispatch_session_loader_key(loader, chord, repeat = False):
+    """Route a key while the current tab's loader is visible. Rows arrive in server order."""
+    args = {"tab_id": loader["tab_id"]}
+    if repeat:
+        return {"handled": True, "command": "ui.noop_repeat", "intent": "noop", "args": {}}
+    if chord == "Escape":
+        return {"handled": True, "command": "session.load.dismiss", "intent": "dismiss_session_loader", "args": args}
+    rows = loader.get("rows", [])
+    if not rows:
+        return {"handled": True, "intent": "noop", "args": {}}
+    index = _loader_index(loader, rows)
+    if chord == "Enter":
+        args["session_id"] = rows[index]["id"]
+        return {"handled": True, "command": "session.load.pick", "intent": "restore_session", "args": args}
+    if chord in ["ArrowUp", "ArrowDown"]:
+        next_index = index + (1 if chord == "ArrowDown" else -1)
+        if loader.get("complete", False) and loader.get("wrap", True):
+            next_index = next_index % len(rows)
+        else:
+            next_index = max(0, min(len(rows) - 1, next_index))
+        if next_index != index:
+            args["index"] = next_index
+            return {"handled": True, "command": "session.load.step", "intent": "step_session_loader", "args": args}
+    return {"handled": True, "intent": "noop", "args": {}}
+
+def _render_session_loader(loader):
+    rows = loader.get("rows", [])
+    body = None
+    if rows:
+        index = _loader_index(loader, rows)
+        count = max(1, loader.get("visible_rows", 10))
+        first = min(max(0, loader.get("first_visible", 0)), max(0, len(rows) - count))
+        first = max(index - count + 1, min(first, index))
+        visible = [{"id": str(row["id"]), "label": row["label"]} for row in rows[first:first + count]]
+        body = ui.data_table(
+            [{"id": "label", "label": ""}],
+            visible,
+            selected_id = str(rows[index]["id"]),
+            on_select = ui.action("session.load.pick", {"tab_id": loader["tab_id"]}),
+            key = "ws.session_loader_rows",
+        )
+    elif loader.get("complete", False) and not loader.get("failed", False):
+        body = ui.text(loader.get("empty_text", "No archived sessions"), key = "ws.session_loader_empty")
+    return ui.modal(
+        loader.get("title", "Load Session"),
+        body,
+        dismiss_command = "session.load.dismiss",
+        key = "ws.session_loader",
+    )
+
+_SESSION_WINDOW_KEYS = {
+    "Command+ArrowUp": "previous_session",
+    "Command+ArrowDown": "next_session",
+}
+_SESSION_MENU_KEYS = {
+    "ArrowUp": "previous_session",
+    "ArrowDown": "next_session",
+    "Enter": "confirm_session",
+    "Command+Enter": "confirm_session",
+    "Escape": "dismiss_session_menu",
+    "Command+Escape": "dismiss_session_menu",
+}
+_SESSION_MENU_PASSES = [
+    "new_session", "close_tab", "archive_session", "select_tab", "tab_prev", "tab_next",
+]
+
+def _session_key_result(intent, repeat = False):
+    if repeat:
+        return {"handled": True, "command": "ui.noop_repeat", "intent": "noop", "args": {}}
+    return {"handled": True, "command": "session." + intent, "intent": intent, "args": {}}
+
+def dispatch_key(chord, active_tab_kind = "ai", mac_mode = True, repeat = False, custom_bindings = {}, surfaces = [], overlay_open = False, session_menu_open = False, session_menu_repeats = True, session_window_keys = _SESSION_WINDOW_KEYS, session_menu_keys = _SESSION_MENU_KEYS, primary_ai = False, session_loader = None):
     norm = _translate_chord(chord, mac_mode)
+    loader_open = session_loader != None and active_tab_kind == "ai" and not primary_ai
+    session_menu_open = session_menu_open and active_tab_kind == "ai" and not loader_open
+    if session_menu_open:
+        intent = session_menu_keys.get(norm, session_window_keys.get(norm))
+        if norm != "Command+Backquote" and intent != None:
+            step = intent in ["previous_session", "next_session"]
+            return _session_key_result(intent, repeat and (not step or not session_menu_repeats))
+
+    result = _dispatch_window_key(norm, active_tab_kind, repeat, custom_bindings, surfaces, overlay_open, session_window_keys, primary_ai, session_loader, loader_open)
+    if not session_menu_open or result.get("intent") == "window.rescue":
+        return result
+    if result.get("intent") in _SESSION_MENU_PASSES:
+        result["close_session_menu"] = True
+        return result
+    return _session_key_result("noop")
+
+def _dispatch_window_key(norm, active_tab_kind, repeat, custom_bindings, surfaces, overlay_open, session_window_keys, primary_ai, session_loader, loader_open):
     if not norm:
         return {"handled": False, "reason": "empty_chord"}
     if norm == "Command+Backquote":
         return {"handled": True, "command": "window.rescue", "intent": "window.rescue", "args": {}}
-    if overlay_open and norm == "Escape":
+    if overlay_open and not loader_open and norm == "Escape":
         return {"handled": True, "command": "ui.dismiss", "intent": "dismiss_overlay", "args": {}}
     # R165/R166: only tab_1..tab_10 and tab_prev/tab_next repeat while held.
-    if norm in ["Command+ArrowUp", "Command+ArrowDown"]:
+    if not loader_open and norm in session_window_keys:
         if active_tab_kind != "ai":
             return {"handled": False, "reason": "session_step_scoped_to_ai"}
-        if repeat:
-            return {"handled": True, "command": "ui.noop_repeat", "intent": "noop", "args": {}}
-        intent = "previous_session" if norm == "Command+ArrowUp" else "next_session"
-        return {"handled": True, "command": "session." + intent, "intent": intent, "args": {}}
+        if overlay_open:
+            return _session_key_result("noop", True)
+        return _session_key_result(session_window_keys[norm], repeat)
 
     # Tab numbers Command+1..9, 0
     for idx, digit in [(0, "1"), (1, "2"), (2, "3"), (3, "4"), (4, "5"), (5, "6"), (6, "7"), (7, "8"), (8, "9"), (9, "0")]:
         if norm == "Command+" + digit:
             return {"handled": True, "command": "tab.select", "intent": "select_tab", "args": {"index": idx}}
 
+    if loader_open:
+        return dispatch_session_loader_key(session_loader, norm, repeat)
+
     for cmd in build_command_palette(surfaces, ""):
         if cmd.get("shortcut") == norm:
-            is_rep = cmd.get("handler_intent") in _REPEATABLE_INTENTS
+            handler = cmd.get("handler_intent")
+            if handler == "new_session" and active_tab_kind != "ai":
+                return {"handled": False, "reason": "new_session_scoped_to_ai"}
+            if cmd["id"] == "session.load" and active_tab_kind != "ai":
+                return _open_session_loader(active_tab_kind, primary_ai)
+            is_rep = handler in _REPEATABLE_INTENTS
             if repeat and not is_rep:
                 return {"handled": True, "command": "ui.noop_repeat", "intent": "noop", "args": {}}
+            if cmd["id"] == "session.load":
+                return _open_session_loader(active_tab_kind, primary_ai)
             return {"handled": True, "command": cmd["id"], "intent": cmd["handler_intent"], "args": {}}
 
     if norm in custom_bindings:
@@ -128,6 +332,74 @@ def dispatch_key(chord, active_tab_kind = "ai", mac_mode = True, repeat = False,
         return {"handled": True, "command": b, "intent": b, "args": {}}
 
     return {"handled": False, "reason": "unbound"}
+
+def bridge_session_switch_intent(chord, repeat, session_menu_open, other_overlay_open):
+    """Return the session-only action for the native window input bridge."""
+    result = dispatch_key(
+        chord,
+        repeat = repeat,
+        overlay_open = other_overlay_open,
+        session_menu_open = session_menu_open,
+    )
+    intent = result.get("intent")
+    if intent in ["previous_session", "next_session", "confirm_session", "dismiss_session_menu", "noop"]:
+        return intent
+    return None
+
+def test_session_switch_keys():
+    if dispatch_key("Command+ArrowDown", overlay_open = True)["intent"] != "noop":
+        fail("session step cannot open over an existing modal")
+    for chord, intent in [
+        ("ArrowUp", "previous_session"),
+        ("ArrowDown", "next_session"),
+        ("Command+ArrowUp", "previous_session"),
+        ("Command+ArrowDown", "next_session"),
+        ("Enter", "confirm_session"),
+        ("Command+Enter", "confirm_session"),
+        ("Escape", "dismiss_session_menu"),
+        ("Command+Escape", "dismiss_session_menu"),
+    ]:
+        if dispatch_key(chord, session_menu_open = True)["intent"] != intent:
+            fail("open session menu routed " + chord + " incorrectly")
+        repeated = dispatch_key(chord, repeat = True, session_menu_open = True)
+        expected_repeat = intent if intent in ["previous_session", "next_session"] else "noop"
+        if repeated["intent"] != expected_repeat:
+            fail("open session menu repeated " + chord + " incorrectly")
+    if dispatch_key("ArrowUp", repeat = True, session_menu_open = True, session_menu_repeats = False)["intent"] != "noop":
+        fail("session menu repeat preference must be honored")
+    if dispatch_key("Command+ArrowUp", repeat = True)["intent"] != "noop":
+        fail("a repeat alone cannot open the session menu")
+    if dispatch_key("Alt+ArrowDown", "terminal")["handled"]:
+        fail("terminal must keep its Alt+Down")
+    if dispatch_key("ArrowUp")["handled"] or dispatch_key("Command+Enter")["handled"]:
+        fail("closed menu must leave prompt navigation and submit alone")
+    for chord, intent in [("Command+N", "new_session"), ("Command+W", "close_tab"), ("Command+2", "select_tab")]:
+        passed = dispatch_key(chord, session_menu_open = True)
+        if passed["intent"] != intent or not passed.get("close_session_menu"):
+            fail("session menu must pass " + chord + " to the workspace")
+    if dispatch_key("Command+T", session_menu_open = True)["intent"] != "noop":
+        fail("unrelated shortcuts must be consumed while the session menu is open")
+    if dispatch_key("Command+Backquote", session_menu_open = True)["intent"] != "window.rescue":
+        fail("global rescue must remain available")
+    rebound = dispatch_key("Command+K", session_window_keys = {"Command+K": "next_session"})
+    if rebound["intent"] != "next_session":
+        fail("session window bindings must accept fork overrides")
+    if bridge_session_switch_intent("Command+Enter", False, True, False) != "confirm_session":
+        fail("bridge must expose session confirmation")
+    if bridge_session_switch_intent("ArrowDown", False, False, False) != None:
+        fail("bridge must leave closed-menu plain arrows alone")
+
+def _session_transcript():
+    return ui.transcript_slot(key = "ws.session.transcript")
+
+def _session_body():
+    return ui.column([
+        _session_transcript(),
+        ui.composer(key = "ws.session.composer"),
+    ], key = "ws.session.body")
+
+def render_ai_session(_ctx = None):
+    return ui.surface("nexus.ai.session", "AI session", root = _session_body())
 
 def render_workspace(state, surfaces = [], palette_open = False, palette_query = "", theme_layer = {}):
     idiom = state.get("idiom", "desktop")
@@ -147,12 +419,25 @@ def render_workspace(state, surfaces = [], palette_open = False, palette_query =
     for s in surfaces:
         surf_map[s["id"]] = s
     active_surface = surf_map.get(active_tab.get("surface_id", ""), None)
-    main_pane = active_surface["root"] if active_surface != None else ui.empty_state("No active surface", "Open a tab or select an AI.")
+    if active_surface != None:
+        main_pane = active_surface["root"]
+    elif active_tab.get("kind") == "ai":
+        main_pane = _session_body()
+    else:
+        main_pane = ui.empty_state("No active surface", "Open a tab or select an AI.")
 
     tab_menus = state.get("tab_menus", {})
     active_tab_menu = str(tab_menus.get(active_id, "")) if type(tab_menus) == "dict" else ""
+    loader = state.get("session_loader")
+    if loader != None and (
+        active_tab["kind"] != "ai" or
+        loader.get("tab_id") != active_tab["id"] or
+        state.get("secret_dialog_open", False)
+    ):
+        loader = None
     overlay_open = bool(
         palette_open or
+        loader != None or
         active_tab_menu or
         state.get("menu_open", False) or
         state.get("picker_open", False) or
@@ -194,6 +479,8 @@ def render_workspace(state, surfaces = [], palette_open = False, palette_query =
             ),
         ], gap = 8, key = "ws.palette_col")
         children.append(ui.modal("Command Palette", pal_body, actions = [ui.action("palette.close")], open = True, key = "ws.palette_modal"))
+    elif loader != None:
+        children.append(_render_session_loader(loader))
     elif active_tab_menu:
         children.append(ui.modal(active_tab_menu, ui.text("Menu: " + active_tab_menu), actions = [ui.action("ui.dismiss")], open = True, key = "ws.tab_menu_modal"))
 
@@ -236,6 +523,13 @@ def test_workspace_routing_r142_and_responsive():
         fail("session step must stay scoped to AI tabs")
     if not dispatch_key("Command+ArrowUp", "ai", True)["handled"]:
         fail("session step must handle AI tabs")
+    if dispatch_key("Command+N", "ai", True, overlay_open = True)["intent"] != "new_session":
+        fail("a session shortcut must work while its menu is open")
+    if dispatch_key("Command+N", "ai", True, repeat = True)["intent"] != "noop":
+        fail("a held session shortcut must not create another session")
+    for kind in ["sprint", "terminal", "app"]:
+        if dispatch_key("Command+N", kind, True)["handled"]:
+            fail("new session must stay scoped to AI tabs")
     if dispatch_key("Command+T", "ai", True, repeat = True)["intent"] != "noop":
         fail("non-navigation shortcuts must not repeat")
     if dispatch_key("Command+ArrowRight", "ai", True, repeat = True)["intent"] != "tab_next":
@@ -270,8 +564,8 @@ def test_workspace_r248_overlay_prompt_suppression():
     }
     ws_normal = render_workspace(base_state, [ai_surf], palette_open = False)
     comp_normal = ws_normal["root"]["children"][1]["children"][1]["props"]
-    if not comp_normal["show_caret"] or not comp_normal["show_selection"] or comp_normal["selection_range"] != [0, 13]:
-        fail("expected normal workspace AI tab to show prompt caret and selection: " + str(comp_normal))
+    if comp_normal["show_caret"] or not comp_normal["show_selection"] or comp_normal["selection_range"] != [0, 13]:
+        fail("expected normal workspace AI tab to show the prompt selection: " + str(comp_normal))
 
     # Command palette, session_menu, account_menu, phone_menu, picker, and secret_dialog all suppress prompt caret & selection!
     ws_pal = render_workspace(base_state, [ai_surf], palette_open = True, palette_query = "")
@@ -294,8 +588,89 @@ def test_workspace_r248_overlay_prompt_suppression():
     st_other["tab_menus"] = {"stella": "session_menu"}
     ws_other = render_workspace(st_other, [ai_surf])
     comp_other = ws_other["root"]["children"][1]["children"][1]["props"]
-    if not comp_other["show_caret"] or not comp_other["show_selection"]:
+    if comp_other["show_caret"] or not comp_other["show_selection"]:
         fail("menu on inactive tab must not suppress active tab prompt")
 
     if dispatch_key("Escape", "ai", True, overlay_open = True)["intent"] != "dismiss_overlay":
         fail("Escape with overlay_open must return dismiss_overlay")
+
+def test_workspace_load_session_routing():
+    command_l = dispatch_key("Command+L", "ai")
+    slash_load = dispatch_composer_command(" /load ")
+    if command_l["intent"] != "open_session_loader" or slash_load["intent"] != command_l["intent"]:
+        fail("Command-L and /load must open the same loader")
+    if not slash_load.get("clear_draft_on_open", False):
+        fail("/load clears the draft when the loader opens")
+    if dispatch_key("Alt+L", "ai") != command_l:
+        fail("the existing positional chord translation must apply")
+    if dispatch_key("Command+L", "terminal")["handled"]:
+        fail("Command-L must stay scoped to AI tabs")
+    if dispatch_key("Command+L", "ai", repeat = True)["intent"] != "noop":
+        fail("holding Command-L must not open the loader twice")
+    if dispatch_key("Command+L", "ai", primary_ai = True) != dispatch_composer_command("/load", primary_ai = True):
+        fail("primary conversation must receive the same notice through either entry point")
+    invalid = dispatch_composer_command("/load extra words")
+    if invalid["intent"] != "show_notice" or invalid.get("clear_draft_on_open", False):
+        fail("invalid /load stays in the draft")
+    if dispatch_composer_command("/loader")["handled"]:
+        fail("unrelated slash commands must pass through")
+
+def test_workspace_load_session_picker():
+    loader = {
+        "tab_id": "ai-a",
+        "rows": [{"id": str(i), "label": "Session " + str(i)} for i in range(30, 14, -1)],
+    }
+    if dispatch_session_loader_key(loader, "Enter")["args"] != {"tab_id": "ai-a", "session_id": "30"}:
+        fail("opening the picker highlights the first server row")
+    loader["index"] = 15
+    if dispatch_session_loader_key(loader, "ArrowDown")["intent"] != "noop":
+        fail("the picker must not wrap before the server sends the last page")
+    loader["complete"] = True
+    if dispatch_session_loader_key(loader, "ArrowDown")["args"].get("index") != 0:
+        fail("the completed picker must wrap at the end")
+    if dispatch_session_loader_key(loader, "ArrowDown", repeat = True)["intent"] != "noop":
+        fail("selector navigation is press-only")
+    if dispatch_session_loader_key(loader, "Escape")["intent"] != "dismiss_session_loader":
+        fail("Escape dismisses the loader without a restore")
+    for chord in ["Command+L", "Command+W", "Command+ArrowDown", "x"]:
+        if dispatch_key(chord, "ai", session_loader = loader)["intent"] != "noop":
+            fail("keys outside the selector must not act on the obscured tab: " + chord)
+    if dispatch_key("Command+2", "ai", session_loader = loader)["intent"] != "select_tab":
+        fail("tab selection must remain available with the picker open")
+    state = {
+        "active_tab": "ai-a",
+        "tabs": [{"id": "ai-a", "kind": "ai", "surface_id": "a"}, {"id": "ai-b", "kind": "ai", "surface_id": "a"}],
+        "session_loader": loader,
+    }
+    ai = ui.surface("a", "AI", root = ui.composer("Draft", key = "ai.prompt"))
+    panel = render_workspace(state, [ai])["root"]["children"]
+    if panel[1]["props"]["show_caret"]:
+        fail("an open loader must suppress prompt focus")
+    picker = panel[-1]
+    table = picker["children"][0]["props"]
+    if picker["props"]["title"] != "Load Session" or len(table["rows"]) != 10:
+        fail("the loader renders at most ten rows and uses the stock title")
+    if table["rows"][0] != {"id": "24", "label": "Session 24"} or table["selected_id"] != "15":
+        fail("render only labels and scroll the viewport to keep the highlight visible")
+    if table["on_select"]["args"] != {"tab_id": "ai-a"}:
+        fail("pointer selection must identify which tab owns the picker")
+    state["active_tab"] = "ai-b"
+    if render_workspace(state, [ai])["root"]["children"][-1].get("key") == "ws.session_loader":
+        fail("a background tab's loader must never appear over another AI")
+    state["active_tab"] = "ai-a"
+    state["secret_dialog_open"] = True
+    if render_workspace(state, [ai])["root"]["children"][-1].get("key") == "ws.session_loader":
+        fail("an incoming secret dialog takes precedence over the loader")
+    empty = {"tab_id": "ai-a"}
+    if _render_session_loader(empty)["children"]:
+        fail("the empty message must wait for the last page")
+    empty["complete"] = True
+    if _render_session_loader(empty)["children"][0]["props"]["value"] != "No archived sessions":
+        fail("a completed empty result must show the empty message")
+    empty["failed"] = True
+    if _render_session_loader(empty)["children"] or dispatch_session_loader_key(empty, "Enter")["intent"] != "noop":
+        fail("a failed empty request must not suggest it succeeded or issue a restore")
+
+def test_ai_session_without_frame_context():
+    if render_ai_session()["id"] != "nexus.ai.session":
+        fail("the window requests the AI surface without a context argument")

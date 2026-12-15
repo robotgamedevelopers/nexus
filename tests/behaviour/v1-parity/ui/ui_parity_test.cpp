@@ -1,0 +1,311 @@
+// v1 parity, nexus_ui: drives v2's MCP surface (app/broker McpServer, JSON-RPC tools/list and tools/call) with v1's
+// recorded behaviour (tests/fixtures/v1-parity/ui/cases.json, README.md beside it) and compares what comes back: the
+// tool's listing, each call's text and isError, and the two files a change writes in the client home
+// ($HOME/.nexus/client/ui-layer.json and ui-layer-history.jsonl). v1 answered nexus_ui on the layer of the window on
+// the server's own machine (main src/server/ui_call.cpp, policy/native/src/lib.rs ui_call), so the test gives the
+// server a fresh HOME of its own and reads the files there.
+//
+// Placeholders in the fixture: {AI} is the caller the server binds (never an argument), {HOST} this machine's
+// gethostname(2), {DIR} $HOME/.nexus/client, {TIME} any UTC time YYYY-MM-DDTHH:MM:SSZ.
+//
+// No network, no clock read by the test, no secrets: synthetic names only (the AI "quill", the person "sam").
+// Expected to fail on v2 until nexus_ui is ported: v2's broker has no such tool today.
+#include "app/broker/json.h"
+#include "app/broker/mcp_server.h"
+
+#include <cctype>
+#include <cstdio>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <sstream>
+#include <string>
+#include <vector>
+#if !defined(_WIN32)
+#include <unistd.h>
+#endif
+
+#ifndef NEXUS_V1_PARITY_UI_FIXTURE
+#define NEXUS_V1_PARITY_UI_FIXTURE "tests/fixtures/v1-parity/ui/cases.json"
+#endif
+
+namespace {
+
+using nexus::app::broker::BrokerConfig;
+using nexus::app::broker::CallerContext;
+using nexus::app::broker::JsonValue;
+using nexus::app::broker::McpServer;
+using nexus::app::broker::dump_json;
+using nexus::app::broker::parse_json;
+namespace fs = std::filesystem;
+
+const char* const kAi = "quill";
+
+struct Places {
+    std::string host, dir;
+};
+
+std::string readFile(const fs::path& path, bool* exists = nullptr) {
+    std::ifstream in(path, std::ios::binary);
+    if (exists) *exists = bool(in);
+    std::stringstream text;
+    text << in.rdbuf();
+    return text.str();
+}
+
+void writeFile(const fs::path& path, const std::string& text) {
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    out << text;
+}
+
+std::string replaceAll(std::string text, const std::string& from, const std::string& to) {
+    for (std::size_t at = 0; (at = text.find(from, at)) != std::string::npos; at += to.size()) text.replace(at, from.size(), to);
+    return text;
+}
+
+std::string fill(const std::string& text, const Places& p) {
+    return replaceAll(replaceAll(replaceAll(text, "{AI}", kAi), "{HOST}", p.host), "{DIR}", p.dir);
+}
+
+bool isTime(const std::string& s, std::size_t at) {
+    static const char* const kShape = "dddd-dd-ddTdd:dd:ddZ";
+    if (at + 20 > s.size()) return false;
+    for (std::size_t i = 0; i < 20; ++i) {
+        const char want = kShape[i], got = s[at + i];
+        if (want == 'd' ? !std::isdigit(static_cast<unsigned char>(got)) : got != want) return false;
+    }
+    return true;
+}
+
+// Whether `actual` is `expected` with each {TIME} any UTC time; with `prefix`, whether it starts so.
+bool matches(const std::string& expected, const std::string& actual, bool prefix) {
+    std::size_t e = 0, a = 0;
+    while (true) {
+        const std::size_t next = expected.find("{TIME}", e);
+        const std::string piece = expected.substr(e, next == std::string::npos ? std::string::npos : next - e);
+        if (actual.compare(a, piece.size(), piece) != 0) return false;
+        a += piece.size();
+        if (next == std::string::npos) return prefix ? true : a == actual.size();
+        if (!isTime(actual, a)) return false;
+        a += 20;
+        e = next + 6;
+    }
+}
+
+bool sameNumber(const JsonValue& x, const JsonValue& y) {
+    if (x.is_int() && y.is_int()) return x.int_val == y.int_val;
+    return x.as_double() == y.as_double();
+}
+
+// Every member `want` names is in `got` and alike; arrays alike element by element, same length. With `exact`, objects
+// have no other members.
+bool alike(const JsonValue& want, const JsonValue& got, bool exact) {
+    if (want.is_number() && got.is_number()) return sameNumber(want, got);
+    if (want.kind != got.kind) return false;
+    switch (want.kind) {
+    case nexus::app::broker::JsonKind::null_v: return true;
+    case nexus::app::broker::JsonKind::int_v:
+    case nexus::app::broker::JsonKind::double_v: return sameNumber(want, got);
+    case nexus::app::broker::JsonKind::bool_v: return want.bool_val == got.bool_val;
+    case nexus::app::broker::JsonKind::string_v: return want.string_val == got.string_val;
+    case nexus::app::broker::JsonKind::array_v:
+        if (want.array_val.size() != got.array_val.size()) return false;
+        for (std::size_t i = 0; i < want.array_val.size(); ++i)
+            if (!alike(want.array_val[i], got.array_val[i], exact)) return false;
+        return true;
+    case nexus::app::broker::JsonKind::object_v:
+        if (exact && want.object_val.size() != got.object_val.size()) return false;
+        for (const auto& [key, value] : want.object_val) {
+            const JsonValue* member = got.find(key);
+            if (member == nullptr || !alike(value, *member, exact)) return false;
+        }
+        return true;
+    }
+    return false;
+}
+
+const JsonValue* at(const JsonValue& root, const JsonValue& path) {
+    const JsonValue* v = &root;
+    for (const auto& part : path.array_val) {
+        if (!v->is_object()) return nullptr;
+        v = v->find(part.string_val);
+        if (v == nullptr) return nullptr;
+    }
+    return v;
+}
+
+std::string shorten(const std::string& s) {
+    return s.size() <= 600 ? s : s.substr(0, 600) + "... (" + std::to_string(s.size()) + " bytes)";
+}
+
+struct Run {
+    McpServer& server;
+    CallerContext caller;
+    Places places;
+    long id = 0;
+    int pass = 0, fail = 0;
+
+    JsonValue rpc(const std::string& method, const JsonValue* params) {
+        JsonValue req = JsonValue::make_object();
+        req.set("jsonrpc", JsonValue::make_string("2.0"));
+        req.set("id", JsonValue::make_int(++id));
+        req.set("method", JsonValue::make_string(method));
+        if (params) req.set("params", *params);
+        JsonValue resp;
+        std::string why;
+        if (!parse_json(server.handle_json(caller, dump_json(req)), resp, why)) resp = JsonValue::make_null();
+        return resp;
+    }
+
+    void verdict(const std::string& id, bool ok, const std::string& why) {
+        if (ok) {
+            ++pass;
+            std::printf("PASS %s\n", id.c_str());
+        } else {
+            ++fail;
+            std::printf("FAIL %s\n%s\n", id.c_str(), why.c_str());
+        }
+    }
+
+    void toolsList(const JsonValue& c) {
+        const JsonValue& want = *c.find("tool");
+        const JsonValue resp = rpc("tools/list", nullptr);
+        const JsonValue* tools = resp.is_object() && resp.find("result") ? resp.find("result")->find("tools") : nullptr;
+        const JsonValue* got = nullptr;
+        if (tools && tools->is_array())
+            for (const auto& t : tools->array_val) {
+                std::string name;
+                if (t.get_string("name", name) && name == "nexus_ui") got = &t;
+            }
+        std::string id;
+        c.get_string("id", id);
+        if (got == nullptr) return verdict(id, false, "  tools/list has no nexus_ui");
+        std::string why;
+        if (!alike(*want.find("description"), *got->find("description"), true))
+            why += "  description differs:\n    want " + dump_json(*want.find("description")) + "\n    got  " +
+                   dump_json(*got->find("description")) + "\n";
+        const JsonValue* schema = got->find("inputSchema");
+        if (schema == nullptr || !alike(*want.find("inputSchema"), *schema, true))
+            why += "  inputSchema differs:\n    want " + dump_json(*want.find("inputSchema")) + "\n    got  " +
+                   (schema ? dump_json(*schema) : std::string("(none)")) + "\n";
+        verdict(id, why.empty(), why);
+    }
+
+    void step(const JsonValue& s) {
+        std::string id;
+        s.get_string("id", id);
+        const fs::path layer = fs::path(places.dir) / "ui-layer.json";
+        const fs::path history = fs::path(places.dir) / "ui-layer-history.jsonl";
+        if (const JsonValue* seed = s.find("seed")) {
+            for (const auto& [file, path] : {std::pair<const char*, fs::path>{"layer", layer}, {"history", history}}) {
+                const JsonValue* text = seed->find(file);
+                std::error_code ec;
+                if (text == nullptr || text->is_null()) fs::remove(path, ec);
+                else writeFile(path, text->string_val);
+            }
+        }
+        JsonValue params = JsonValue::make_object();
+        params.set("name", JsonValue::make_string("nexus_ui"));
+        params.set("arguments", *s.find("arguments"));
+        const JsonValue resp = rpc("tools/call", &params);
+
+        std::string why;
+        const JsonValue& expect = *s.find("expect");
+        bool wantError = false;
+        expect.get_bool("isError", wantError);
+        std::string mode, wantText;
+        expect.get_string("match", mode);
+        expect.get_string("text", wantText);
+        wantText = fill(wantText, places);
+
+        const JsonValue* result = resp.is_object() ? resp.find("result") : nullptr;
+        if (result == nullptr) {
+            why += "  no tool result; the server answered " + shorten(dump_json(resp)) + "\n";
+        } else {
+            bool isError = false;
+            result->get_bool("isError", isError);
+            std::string text;
+            const JsonValue* content = result->find("content");
+            if (content && content->is_array() && !content->array_val.empty()) content->array_val[0].get_string("text", text);
+            if (isError != wantError)
+                why += std::string("  isError ") + (isError ? "true" : "false") + ", v1 " + (wantError ? "true" : "false") + "\n";
+            bool ok = false;
+            if (mode == "exact" || mode == "prefix") {
+                ok = matches(wantText, text, mode == "prefix");
+            } else if (mode == "json-subset") {
+                JsonValue got;
+                std::string perr;
+                ok = text.compare(0, wantText.size(), wantText) == 0 &&
+                     parse_json(text.substr(wantText.size()), got, perr) && alike(*expect.find("json"), got, false);
+                if (ok)
+                    if (const JsonValue* absent = expect.find("absent"))
+                        for (const auto& path : absent->array_val)
+                            if (at(got, path) != nullptr) ok = false;
+            }
+            if (!ok)
+                why += "  text (" + mode + ") differs:\n    v1  " + shorten(mode == "json-subset" ? wantText +
+                       dump_json(*expect.find("json")) : wantText) + "\n    got " + shorten(text) + "\n";
+        }
+        if (const JsonValue* after = s.find("after")) {
+            for (const auto& [file, path] : {std::pair<const char*, fs::path>{"layer", layer}, {"history", history}}) {
+                const JsonValue* want = after->find(file);
+                bool exists = false;
+                const std::string got = readFile(path, &exists);
+                if (want == nullptr || want->is_null()) {
+                    if (exists) why += std::string("  ") + path.filename().string() + " exists; v1 wrote none:\n    " + shorten(got) + "\n";
+                } else if (!exists || !matches(fill(want->string_val, places), got, false)) {
+                    why += std::string("  ") + path.filename().string() + " differs:\n    v1  " + shorten(want->string_val) +
+                           "\n    got " + (exists ? shorten(got) : std::string("(no file)")) + "\n";
+                }
+            }
+        }
+        verdict(id, why.empty(), why);
+    }
+};
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    const std::string fixture = argc > 1 ? argv[1] : NEXUS_V1_PARITY_UI_FIXTURE;
+    bool exists = false;
+    const std::string text = readFile(fixture, &exists);
+    JsonValue cases;
+    std::string why;
+    if (!exists || !parse_json(text, cases, why, false, 16u * 1024u * 1024u) || !cases.is_object()) {
+        std::fprintf(stderr, "cannot read the fixture %s: %s\n", fixture.c_str(), exists ? why.c_str() : "no such file");
+        return 2;
+    }
+
+    // A fresh home for the server: v1 answers on $HOME/.nexus/client, the client home of the server's machine.
+    const fs::path home = fs::absolute("v1-parity-ui-home");
+    std::error_code ec;
+    fs::remove_all(home, ec);
+    const fs::path dir = home / ".nexus" / "client";
+    fs::create_directories(dir);
+#if !defined(_WIN32)
+    setenv("HOME", home.string().c_str(), 1);
+    char name[256] = {};
+    const std::string host = gethostname(name, sizeof name - 1) == 0 && name[0] ? name : "this server's machine";
+#else
+    _putenv_s("HOME", home.string().c_str());
+    const std::string host = "this server's machine";
+#endif
+
+    BrokerConfig config;
+    config.enforce_peer_uid = false;
+    McpServer server(std::move(config));
+    CallerContext caller;
+    caller.ai_name = kAi;
+    caller.owner = "sam";
+    caller.workspace_org = "example-org";
+    caller.session_id = "v1-parity-ui";
+
+    Run run{server, caller, Places{host, dir.string()}};
+    run.toolsList(*cases.find("tools_list"));
+    for (const auto& s : cases.find("steps")->array_val) run.step(s);
+    fs::remove_all(home, ec);
+
+    const int total = run.pass + run.fail;
+    std::printf("v1 parity nexus_ui: %d of %d v1 cases pass\n", run.pass, total);
+    return run.fail == 0 && total > 0 ? 0 : 1;
+}

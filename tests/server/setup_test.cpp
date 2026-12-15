@@ -5,7 +5,10 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <cerrno>
+#include <fcntl.h>
 #include <filesystem>
+#include <fstream>
 #include <map>
 #include <set>
 #include <string>
@@ -15,6 +18,8 @@
 #include "accounts/registry.h"
 #include "server/driver_table.h"
 #include "server/setup.h"
+#include "model.h"
+#include "sync/sessions.h"
 #include "wsl_version.h"
 
 using namespace nexus::server;
@@ -193,6 +198,13 @@ void ctest() {
     CHECK(testsPassed("No tests were found!!!\n", &why) == 0 && !why.empty());
     why.clear();
     CHECK(testsPassed("100% tests passed out of 0\n", &why) == 0 && has(why, "no test"));
+    // ctest's -j: the cores this process may use, never the machine's when a mask allows fewer.
+    CHECK(testJobs(64, 12) == 12);   // a container or `taskset -c 0-11` on a 64-core machine
+    CHECK(testJobs(8, 0) == 8);      // macOS: no mask
+    CHECK(testJobs(8, 8) == 8);
+    CHECK(testJobs(4, 16) == 4);     // a mask naming offline cores
+    CHECK(testJobs(-1, 6) == 6);
+    CHECK(testJobs(-1, 0) == 4);
 }
 
 void tree() {
@@ -214,7 +226,7 @@ void usage() {
     Result r;
     CHECK(command(ctx, {"--frobnicate"}, r) == kExitUsage && !r.err.empty());
     CHECK(command(ctx, {"help"}, r) == kExitOk && !r.out.empty());
-    CHECK(has(help(), "--dry-run") && has(help(), "--no-login-item"));
+    CHECK(has(help(), "--dry-run") && has(help(), "--no-login-item") && has(help(), "--sandboxed"));
     // --auto-sign-in is the Mock's alone: refused for a real provider before any step.
     CHECK(command(ctx, {"--auto-sign-in"}, r) == kExitUsage && has(joined(r.err), "--harness mock"));
     // The Mock provider is for testing nexus itself: the help an installing AI reads never offers it (Glenn, 2026-12-03:
@@ -227,6 +239,90 @@ void usage() {
     Ports none;
     Options o;
     CHECK(run(deep, o, none, r) == kExitUsage && has(joined(r.err), "longer than a Unix socket"));
+}
+
+// Admin or sandboxed (docs/setup.md): the installing AI is admin by default, its drivers file's `primary-admin` line,
+// so its primary conversation starts with no sandbox and unlimited; --sandboxed leaves the line out, and it is
+// sandboxed and limited to its workspace. An AI added later is sandboxed, whatever the primary's line. The choice is
+// the drivers file's alone: the accounts and AIs a server makes from it are the same either way, so it never writes
+// or rewrites ais.json, and an admin is never on an API-billed account.
+void admin() {
+    const DriverPaths p{"/h/v/bin/python", "/opt/homebrew/bin/node", "/h/main.js", "/usr/local/bin/claude"};
+    accounts::Registry registry;
+    registry.accounts.push_back({"main", "claude"});
+    const auto primaryOf = [](const DriverTable& t) {
+        return nexus::sync::SessionInfo{std::string(nexus::kPrimaryChat), t.primary->harness, t.primary->account, {}, {},
+                                        t.primary->instance()};
+    };
+
+    // The first AI: admin by default.
+    Options o;
+    CHECK(!o.sandboxed);
+    const std::string asAdmin = driversText(o, "/h/NexusWorkspaces/claude", p);
+    CHECK(has(asAdmin, "\nprimary-admin\n"));
+    const DriverTable a = parseDriverTable(asAdmin, "/h");
+    CHECK(a.errors.empty() && a.primary && a.primary->admin);
+    if (!a.primary) return;
+    CHECK(isAdmin(a, &registry, primaryOf(a)));
+    // Never on an API-billed account, an account the files do not hold, or with no files held (deny-leaning).
+    accounts::Registry api = registry;
+    api.accounts.front().billing = accounts::Billing::Api;
+    CHECK(!isAdmin(a, &api, primaryOf(a)));
+    const accounts::Registry empty;
+    CHECK(!isAdmin(a, &empty, primaryOf(a)));
+    CHECK(!isAdmin(a, nullptr, primaryOf(a)));
+    // A drivers file with an error, or another conversation's binding, is not the admin's.
+    const DriverTable broken = parseDriverTable(asAdmin + "nonsense\n", "/h");
+    CHECK(broken.primary && broken.primary->admin && !isAdmin(broken, &registry, primaryOf(a)));
+    auto elsewhere = primaryOf(a);
+    elsewhere.instance = "another";
+    CHECK(!isAdmin(a, &registry, elsewhere));
+    // A primary-admin line with words, or a second one, is an error, never read as admin.
+    CHECK(!parseDriverTable(asAdmin + "primary-admin\n", "/h").errors.empty());
+    CHECK(!parseDriverTable(asAdmin + "primary-admin yes\n", "/h").errors.empty());
+
+    // The first AI when the person chose sandboxed: no line, sandboxed.
+    o.sandboxed = true;
+    const std::string asSandboxed = driversText(o, "/h/NexusWorkspaces/claude", p);
+    CHECK(!has(asSandboxed, "primary-admin"));
+    const DriverTable sb = parseDriverTable(asSandboxed, "/h");
+    CHECK(sb.errors.empty() && sb.primary && !sb.primary->admin);
+    if (!sb.primary) return;
+    CHECK(sb.primary->instance() == a.primary->instance());   // the mark is not the conversation's identity
+    CHECK(!isAdmin(sb, &registry, primaryOf(sb)));
+    // The Mock's drivers file takes the same choice.
+    Options mock;
+    mock.harness = "mock";
+    mock.account = "mock";
+    CHECK(has(driversText(mock, "/h/w", p), "\nprimary-admin\n"));
+    mock.sandboxed = true;
+    CHECK(!has(driversText(mock, "/h/w", p), "primary-admin"));
+
+    // A later AI: added to ais.json with no fields of its own, it is sandboxed and limited, even beside an admin primary.
+    accounts::Registry later = registry;
+    accounts::AI ada;
+    ada.name = "ada";
+    ada.accounts = {"main"};
+    ada.preferred = "main";
+    later.ais.push_back(ada);
+    CHECK(accounts::problems(later).empty());
+    CHECK(accounts::limitedFor(&later, "ada", "main") && !accounts::adminFor(&later, "ada", "main"));
+    const nexus::sync::SessionInfo adaSession{"ada", "claude", "main", {}, {}, {}};
+    CHECK(!isAdmin(a, &later, adaSession));
+    // ais.json written back holds no admin for it.
+    CHECK(!has(accounts::aisText(later), "\"admin\""));
+
+    // ais.json is never written or rewritten by the choice: the accounts and AIs a server makes from the drivers file
+    // are the same with the line or without (no AI for the primary conversation), and an ais.json already held is
+    // read as it is, its AIs' marks untouched by the primary's.
+    CHECK(accountsFromDrivers(a, "studio") == accountsFromDrivers(sb, "studio"));
+    for (const auto& ai : accountsFromDrivers(a, "studio").ais) CHECK(!ai.admin);
+    CHECK(accountsFromDrivers(a, "studio").ais.empty());
+    const std::string held = accounts::aisText(later);
+    accounts::Registry reread = registry;
+    accounts::readAIs(held, "/h/ais.json", &reread);
+    CHECK(accounts::aisText(reread) == held);
+    CHECK(accounts::limitedFor(&reread, "ada", "main") && !accounts::adminFor(&reread, "ada", "main"));
 }
 
 // Windows needs WSL2 (src/wsl_version.h): WSL1's kernel release is told from WSL2's and a Linux machine's, and setup
@@ -310,11 +406,43 @@ void desktop() {
     o.loginItem = false;
     CHECK(run(ctx, o, ports, r) == kExitRefused && asked.empty() && !has(joined(r.err), "desktop session") &&
           has(joined(r.err), "CMakeCache.txt"));
-    // Linux: no such check.
-    o.loginItem = true;
+    // Linux: no desktop session check; the login item is a systemd user unit instead. A systemctl whose user manager
+    // does not answer (a container, su, a machine booted without systemd) is refused before anything is written,
+    // naming --no-login-item; --no-login-item asks nothing.
     ctx.macos = false;
     ctx.self = "/nowhere-h/build/nexus";
-    CHECK(run(ctx, o, ports, r) == kExitRefused && asked.empty() && !has(joined(r.err), "desktop session"));
+    o.loginItem = true;
+    ports.which = [](const std::string& program) {
+        return program == "systemctl" ? std::string("/usr/bin/systemctl") : std::string();
+    };
+    Run manager{1, "Failed to connect to bus: No medium found\n"};
+    ports.run = [&](const std::vector<std::string>& argv, const std::string&, bool) {
+        asked.push_back(argv);
+        return manager;
+    };
+    asked.clear();
+    CHECK(run(ctx, o, ports, r) == kExitRefused && r.out.empty() && !has(joined(r.err), "desktop session"));
+    CHECK(asked.size() == 1 && asked[0] == (std::vector<std::string>{"/usr/bin/systemctl", "--user", "show-environment"}));
+    CHECK(has(joined(r.err), "no systemd user manager") && has(joined(r.err), "No medium found") &&
+          has(joined(r.err), "--no-login-item"));
+    // A dry run is refused the same way: it would fail at the login item.
+    o.dryRun = true;
+    CHECK(run(ctx, o, ports, r) == kExitRefused && has(joined(r.err), "no systemd user manager"));
+    o.dryRun = false;
+    // A user manager that answers: past the check, to the next one (this is not a build tree).
+    manager = Run{0, "HOME=/nowhere-h\n"};
+    asked.clear();
+    CHECK(run(ctx, o, ports, r) == kExitRefused && asked.size() == 1 && !has(joined(r.err), "user manager") &&
+          has(joined(r.err), "CMakeCache.txt"));
+    // --no-login-item, and WSL with no systemd (no login item for the server there): nothing asked.
+    manager = Run{1, ""};
+    asked.clear();
+    o.loginItem = false;
+    CHECK(run(ctx, o, ports, r) == kExitRefused && asked.empty() && has(joined(r.err), "CMakeCache.txt"));
+    o.loginItem = true;
+    ctx.wsl = true;
+    ctx.systemd = false;
+    CHECK(run(ctx, o, ports, r) == kExitRefused && asked.empty() && has(joined(r.err), "CMakeCache.txt"));
 }
 
 // KDE Plasma's kglobalaccel, faked as the busctl calls setup makes of it: each action's key sequences, by its component
@@ -539,7 +667,100 @@ void kde() {
     fs::remove_all(home);
 }
 
+// The harnesses whose vendor program nexus fetches for itself (harness_fetch.py): Grok, Antigravity and Muse, by the
+// drivers' Python into the server directory's harness-binaries; Claude Code, Codex and the Mock are never fetched.
+void fetch() {
+    for (const char* h : {"grok", "antigravity", "muse"}) CHECK(fetchesHarness(h));
+    for (const char* h : {"claude", "codex", "mock", ""}) CHECK(!fetchesHarness(h));
+    CHECK((fetchCommand("/h/.nexus/server/venv/bin/python", "antigravity", "/h/.nexus/server") ==
+           std::vector<std::string>{"/h/.nexus/server/venv/bin/python", "-I", "-m", "nexus_rpc.harness_fetch",
+                                    "antigravity", "/h/.nexus/server/harness-binaries"}));
+}
+
 } // namespace
+
+// The confirm waits for SERVING, not draining, as handover's and install's do: a server still draining at the deadline
+// is not taken as serving (setup would print SERVING and exit 0 while it hands over or stops). Time is the fake clock.
+void confirm() {
+    std::uint64_t now = 0;
+    int polls = 0;
+    ServerSeen seen;
+    Ports ports;
+    ports.nowMs = [&] { return now; };
+    ports.sleepMs = [&](std::uint64_t ms) { now += ms; };
+    ports.status = [&] {
+        ++polls;
+        return seen;
+    };
+    ports.confirmMs = 1000;
+    ServerSeen last;
+
+    seen.serving = true;
+    seen.draining = true;
+    seen.build = "ab12";
+    CHECK(!confirmServing(ports, &last));
+    CHECK(last.serving && last.draining);
+    CHECK(now >= ports.confirmMs);
+
+    // Draining, then serving within the deadline: confirmed.
+    now = 0;
+    polls = 0;
+    ports.status = [&] {
+        ++polls;
+        ServerSeen s = seen;
+        s.draining = polls < 3;
+        return s;
+    };
+    CHECK(confirmServing(ports, &last));
+    CHECK(last.serving && !last.draining && last.build == "ab12" && polls == 3);
+
+    // Not serving at all: not confirmed.
+    now = 0;
+    ports.status = [] { return ServerSeen{}; };
+    CHECK(!confirmServing(ports, &last));
+    CHECK(!last.serving);
+}
+
+// writeFile: a file it cannot finish (fchmod or fsync fails, faked here) is closed and the file beside it removed,
+// as one it cannot write is; the file it was to replace stays as it was.
+int gFinishFd = -1;
+void writeFails() {
+    namespace fs = std::filesystem;
+    const std::string dir = fs::absolute("setup-write").string();
+    fs::remove_all(dir);
+    fs::create_directories(dir);
+    const std::string path = dir + "/config";
+    std::string why;
+    CHECK(writeFile(path, "first\n", 0600, &why));
+    for (const bool failFchmod : {true, false}) {
+        FinishCalls calls;
+        if (failFchmod) {
+            calls.fchmod = [](int fd, mode_t) {
+                gFinishFd = fd;
+                errno = EPERM;
+                return -1;
+            };
+        } else {
+            calls.fsync = [](int fd) {
+                gFinishFd = fd;
+                errno = EIO;
+                return -1;
+            };
+        }
+        gFinishFd = -1;
+        why.clear();
+        CHECK(!writeFile(path, "second\n", 0600, &why, calls));
+        CHECK(has(why, "cannot finish " + path + ".setup-tmp"));
+        CHECK(gFinishFd >= 0);
+        CHECK(::fcntl(gFinishFd, F_GETFD) == -1 && errno == EBADF);   // closed, not leaked
+        CHECK(!fs::exists(path + ".setup-tmp"));
+        std::string text;
+        std::ifstream in(path);
+        std::getline(in, text);
+        CHECK(text == "first");
+    }
+    fs::remove_all(dir);
+}
 
 int main(int argc, char** argv) {
     const std::string group = argc > 1 ? argv[1] : "";
@@ -553,8 +774,12 @@ int main(int argc, char** argv) {
     else if (group == "wsl1") wsl1();
     else if (group == "desktop") desktop();
     else if (group == "kde") kde();
+    else if (group == "fetch") fetch();
+    else if (group == "admin") admin();
+    else if (group == "confirm") confirm();
+    else if (group == "write") writeFails();
     else {
-        std::fprintf(stderr, "usage: setup_test record|drivers|claude|ctest|tree|usage|name|wsl1|desktop|kde\n");
+        std::fprintf(stderr, "usage: setup_test record|drivers|claude|ctest|tree|usage|name|wsl1|desktop|kde|fetch|admin|confirm|write\n");
         return 2;
     }
     if (failures) std::fprintf(stderr, "%d failure(s)\n", failures);

@@ -43,8 +43,9 @@ its C++ interfaces or its build configuration take effect on the next launch. In
 build with this support also takes one relaunch. A Developer ID build requires the replacement to
 meet its signing requirement. Local builds use ad-hoc signing by default.
 
-On a Mac with an active graphical login, `python3 tests/window/client_reload_mac.py build` exercises
-an isolated window and temporary app copies using a single-configuration Ninja build.
+On a Mac with an active graphical login that no person is using, `NEXUS_TEST_DISPLAY=1 python3
+tests/window/client_reload_mac.py build` exercises an isolated window and temporary app copies using a
+single-configuration Ninja build; without `NEXUS_TEST_DISPLAY=1` it refuses, as every test that opens a window does.
 
 The overlay is a see-through window over the whole screen, above other apps and their fullscreen
 Spaces, with no Dock icon.
@@ -53,7 +54,7 @@ Escape hides it too, and so does switching away: Command-Tab, a click on another
 
 Each AI the server holds (its `ais.json`, `docs/accounts.md`) has a tab, and an AI added or removed there
 gets or loses its tab as soon as the server applies the change (`nexus-server config reload`). The dashboards come
-first: one tab for each `dashboard <url> <name>` line in the server's config (`docs/accounts.md`), in its order,
+first: one tab for each `dashboard [id=<id>] <url> <name>` line in the server's config (`docs/accounts.md`), in its order,
 labelled with its name, and none when it has no such line. Cmd-1 to Cmd-0 select the first ten. Drag a tab to
 reorder the tabs; the order is kept across launches. The [shipped keyboard profile](policy.md#start-with-the-keyboard-driven-client) enables message staging. Enter holds ordinary text locally and an empty Enter releases the held text. With an empty composer and no local hold, Command-Enter gives feedback without interrupting a turn. For the other send and interrupt cases, see [prompt controls](ui-configuration.md#prompt-controls). Cmd-Escape is stop. Cmd-plus and Cmd-minus make all text larger and smaller,
 and the size is kept across launches.
@@ -99,8 +100,9 @@ the Keychain, the environment or another tool's directory (`~/.claude` included)
 ```
 ~/.nexus/client/                the window
     config                      its settings: `nova-config <path>`, `server <host>`
-    tab-order.txt, selected-tab.txt, text-scale.txt, terminals.txt
-                                its saved order, selection, text size and terminals
+    tab-order.txt, tab-layout.json, selected-tab.txt, text-scale.txt, hide-mode.txt, terminals.txt
+                                its saved order, layout, selection, text size, hide mode and terminals (every
+                                window, desktop, iOS and Android, keeps these through src/client_home_keep.h)
     kept-drafts.txt, kept-drafts.lock
                                 the drafts of AIs taken off a server, kept by server and name until they return,
                                 and the lock every window's change of them takes

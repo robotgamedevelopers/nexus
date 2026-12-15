@@ -74,6 +74,9 @@ public:
     Status create_seat_identity(std::string_view seat, std::string_view ai_name, Owner owner,
                                 PqIdentity& identity_out, bool is_admin = false, bool is_server = false);
 
+    // Updates a non-server seat's persisted is_admin flag in registry.nvmeta (e.g. promotion or demotion from ais.json).
+    Status set_seat_admin(std::string_view seat, bool is_admin);
+
     // Verifies a presented PQ identity matches the seat's registered PQ recipient, failing loudly on mismatch
     // with seat name, expected recipient, presented recipient, and exact fix.
     Status verify_seat_identity(std::string_view caller_ai, std::string_view target_seat,

@@ -21,6 +21,7 @@ struct BusOptions {
     SecretPolicy secret_policy = SecretPolicy::Refuse;
     bool auto_dispatch = false;
     bool auto_commit_sink = false;
+    // Retained for source compatibility. Elapsed time cannot establish non-acceptance.
     std::uint64_t pending_lease_ms = 600000;
 };
 
@@ -61,8 +62,12 @@ public:
                   std::vector<std::string> outside_endpoints = {});
     Status add_outside_endpoint(std::string ai_name, std::string endpoint_name);
     Status remove_ai(std::string name);
+    // A keyed backend may include an application record in the same commit as allocation.
+    // The committer receives the CAS version, bus delta, and allocated session ID.
+    using SessionCommit = std::function<Status(std::uint64_t, const KeyedDelta&, std::uint64_t)>;
     Status open_session(std::string ai_name, std::uint64_t& session_id_out, std::string slug = {},
-                        std::string instance = "local", bool authoritative_acceptance = false);
+                        std::string instance = "local", bool authoritative_acceptance = false,
+                        const SessionCommit& commit = {});
     Status set_session_slug(std::uint64_t session_id, std::string slug);
     Status mark_session_replied(std::uint64_t session_id);
     // Archiving is one way: no BusEngine call sets archived back to false. A restore, if one is ever
@@ -81,7 +86,13 @@ public:
                     std::string* return_summary_out = nullptr);
     Presence presence(std::string_view ai_name) const;
     void set_availability(std::string ai_name, RuntimeAvailability avail);
+    // #1919 producer: record that this AI's health check timed out (Unknown — never red in who).
+    // Bus-side only; the engine-side checker that calls this is wired separately.
+    void set_health_unknown(std::string ai_name, bool unknown);
     void on_driver_state(std::uint64_t session_id, DriverSessionState st);
+    // Polls report a timestamp only when a turn changes. Retain bus delivery and
+    // restart history across other polls.
+    void on_driver_poll(std::uint64_t session_id, DriverSessionState st);
     void set_relies_on_fn(ReliesOnFn fn);
     void set_outside_relay_fn(OutsideRelayFn fn);
     void set_redactor(RedactorFn fn);
@@ -122,11 +133,11 @@ public:
     void set_fault_for_test(BusFault fault);
 
 private:
-    Status mutate(const std::function<Status(BusState&)>& fn);
-    Status mutate_writable(const std::function<Status(BusState&)>& fn);
+    using KeyedCommit = std::function<Status(std::uint64_t, const KeyedDelta&)>;
+    Status mutate(const std::function<Status(BusState&)>& fn, const KeyedCommit& commit = {});
+    Status mutate_writable(const std::function<Status(BusState&)>& fn, const KeyedCommit& commit = {});
     BusState load_unlocked() const;
     Status load_checked_unlocked(BusState& out) const;
-    void requeue_expired_pending_locked(BusState& st, std::uint64_t now_ms) const;
     void refresh_held_locked(BusState& st, std::uint64_t now_ms) const;
     void release_held_if_ready_locked(BusState& st, std::uint64_t now_ms) const;
     Status reconcile_state_locked(BusState& st, std::uint64_t session_id, bool driver_exited, std::uint64_t now_ms);
@@ -142,7 +153,15 @@ private:
     mutable std::mutex mu_;
     std::map<std::string, RuntimeAvailability> avail_;
     std::map<std::uint64_t, DriverSessionState> drivers_;
+    // #1919: per-session pip (colour, since it last changed, why), observed in who().
+    struct PipState {
+        std::string colour;
+        std::uint64_t since_ms = 0;
+        std::string why;
+    };
+    mutable std::map<std::uint64_t, PipState> pips_;
     std::set<std::uint64_t> woke_from_off_;
+    std::set<std::uint64_t> active_deliveries_;
     FriendNotes friend_notes_;
     ReliesOnFn relies_on_fn_;
     OutsideRelayFn outside_relay_fn_;

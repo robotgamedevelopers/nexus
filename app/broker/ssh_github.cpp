@@ -219,6 +219,7 @@ std::vector<std::string> minimal_safe_env(const std::vector<std::string>& inheri
     return {"PATH=" + path, "HOME=" + home, "LANG=" + lang};
 }
 
+#if !defined(_WIN32)
 bool is_shared_tmp_root_or_direct_child(std::string_view p) {
     while (p.size() > 1 && p.back() == '/') p.remove_suffix(1);
     for (std::string_view root : {"/tmp", "/var/tmp", "/private/tmp"}) {
@@ -230,6 +231,7 @@ bool is_shared_tmp_root_or_direct_child(std::string_view p) {
     }
     return false;
 }
+#endif
 
 // H9: Never default broker security paths (GH_CONFIG_DIR, known_hosts, agent socket) to shared /tmp.
 // Require an explicit, absolute, non-traversing path; reject shared /tmp direct children and any

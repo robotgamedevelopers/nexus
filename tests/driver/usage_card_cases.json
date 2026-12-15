@@ -1,0 +1,136 @@
+{
+  "about": [
+    "The usage card, LOCKED (AGENTS.md \"The usage card\"; owner, 2026-12-08: \"This usage dialog is *NOT SUBJECT TO",
+    "CHANGE*\", \"never change this again.\"). One case per harness and shape, defined once and answered by every reader:",
+    "drivers/rpc/test_usage_card_cases.py turns each provider answer into what the harness's code gives the server (the",
+    "lookup helper's stdout, or the driver's quota lines); tests/server/usage_card_test.cpp (server_unit_usage_card_locked)",
+    "takes that through the server's real parse, the hub and the shipped policy to the card's text; tests/window",
+    "(window_functional_usage_card_locked) draws each card. card is the lines the window draws, empty when no percentage",
+    "is known (nothing is drawn, and the server log says so). The answers are made up in each provider's documented shape;",
+    "none reaches a network."
+  ],
+  "cases": [
+    {
+      "name": "claude-weekly-and-fable",
+      "harness": "claude",
+      "answer": {
+        "seven_day": {"utilization": 41.2, "resets_at": "2026-12-12T10:00:00+00:00"},
+        "five_hour": {"utilization": 8, "resets_at": 1796090400},
+        "limits": [{"kind": "weekly_scoped", "scope": {"model": {"display_name": "Fable"}}, "percent": 74}],
+        "extra_usage": {"is_enabled": false}
+      },
+      "lookup": "42 74 8 0 0",
+      "card": "Weekly 42% used\nFable 74% used"
+    },
+    {
+      "name": "claude-weekly-without-fable",
+      "harness": "claude",
+      "answer": {"seven_day": {"utilization": 63}, "five_hour": {"utilization": 12}},
+      "lookup": "63 -1 12 0 0",
+      "card": "Weekly 63% used"
+    },
+    {
+      "name": "claude-no-weekly",
+      "harness": "claude",
+      "answer": {"five_hour": {"utilization": 5}},
+      "lookup": "-1 -1 5 0 0",
+      "card": ""
+    },
+    {
+      "name": "claude-helper-refused",
+      "harness": "claude",
+      "exit": "13",
+      "card": ""
+    },
+    {
+      "name": "codex",
+      "harness": "codex",
+      "answer": {
+        "rateLimitsByLimitId": {
+          "codex": {
+            "limitId": "codex",
+            "primary": {"usedPercent": 12, "windowDurationMins": 300, "resetsAt": 1796090400},
+            "secondary": {"usedPercent": 48, "windowDurationMins": 10080, "resetsAt": 1796464801},
+            "credits": {"hasCredits": false, "unlimited": false}
+          }
+        }
+      },
+      "lookup": "48 -1 12 0 0",
+      "card": "Usage 48% used"
+    },
+    {
+      "name": "codex-window-used-up",
+      "harness": "codex",
+      "answer": {
+        "rateLimits": {
+          "primary": {"usedPercent": 100, "windowDurationMins": 300, "resetsAt": 1796090400},
+          "secondary": {"usedPercent": 61, "windowDurationMins": 10080, "resetsAt": 1796464801}
+        }
+      },
+      "lookup": "61 -1 100 0 1796090400",
+      "card": "Usage 100% used"
+    },
+    {
+      "name": "codex-helper-failed",
+      "harness": "codex",
+      "exit": "1",
+      "card": ""
+    },
+    {
+      "name": "antigravity",
+      "harness": "antigravity",
+      "answer": {
+        "load": {"cloudaicompanionProject": "projects/p", "currentTier": {"id": "g1-pro-tier"}},
+        "quota": {
+          "buckets": [
+            {"modelId": "gemini-4-carbon", "remainingFraction": 0.59, "resetTime": "2026-12-08T20:00:00Z"},
+            {"modelId": "claude-opus-5-5", "remainingFraction": 0.88, "resetTime": "2026-12-08T21:00:00Z"}
+          ]
+        }
+      },
+      "lookup": "-1 -1 -1 0 0\nbucket 300 41 gemini-4-carbon\nbucket 300 12 claude-opus-5-5",
+      "card": "Usage 41% used"
+    },
+    {
+      "name": "antigravity-helper-failed",
+      "harness": "antigravity",
+      "exit": "1",
+      "card": ""
+    },
+    {
+      "name": "grok",
+      "harness": "grok",
+      "answer": {
+        "config": {
+          "creditUsagePercent": 37,
+          "currentPeriod": {"start": "2026-12-01T00:00:00+00:00", "end": "2026-12-08T00:00:00+00:00"}
+        },
+        "on_demand_enabled": false,
+        "subscription_tier": "SuperGrok"
+      },
+      "quota": ["{\"kind\":\"quota\",\"minutes\":10080,\"used_percent\":37}"],
+      "card": "Usage 37% used"
+    },
+    {
+      "name": "grok-no-reading",
+      "harness": "grok",
+      "answer": {"subscription_tier": "SuperGrok"},
+      "quota": [],
+      "card": ""
+    },
+    {
+      "name": "muse",
+      "harness": "muse",
+      "answer": {
+        "window": {"usedPercent": 20, "windowDurationMins": 300, "resetsAtMs": 1796090400000},
+        "weekly": {"usedPercent": 55, "resetsAtMs": 1796464801000},
+        "tier": "pro"
+      },
+      "quota": [
+        "{\"kind\":\"quota\",\"minutes\":300,\"used_percent\":20}",
+        "{\"kind\":\"quota\",\"minutes\":10080,\"used_percent\":55}"
+      ],
+      "card": "Usage 55% used"
+    }
+  ]
+}
