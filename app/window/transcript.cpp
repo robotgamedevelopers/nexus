@@ -563,7 +563,7 @@ std::vector<TranscriptBlock> parse_transcript_markdown(std::uint64_t entry_id,
                 b.image_blob_id = path;
                 b.rendered_text = alt.empty() ? path : (alt + " (" + path + ")");
                 blocks.push_back(std::move(b));
-            } else if (trimmed.size() >= 4 && trimmed.rfind("$$", 0) == 0 &&
+            } else if (!from_person && trimmed.size() >= 4 && trimmed.rfind("$$", 0) == 0 &&
                        trimmed.substr(trimmed.size() - 2) == "$$") {
                 TranscriptBlock b;
                 b.entry_id = entry_id;

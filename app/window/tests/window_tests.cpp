@@ -198,6 +198,9 @@ void test_inline_math_symbol_anywhere_1206() {
     CHECK(drawn("Unknown $\\foo$ and $x$ stay.") == "Unknown $\\foo$ and $x$ stay.");
     auto person = parse_transcript_markdown(99, "a $\\to$ b", true, false);
     CHECK(person.size() == 1 && person.front().rendered_text == "a $\\to$ b");
+    auto person_display = parse_transcript_markdown(99, "$$ \\to $$", true, false);
+    CHECK(person_display.size() == 1 && person_display.front().kind != TranscriptBlockKind::MathDisplay &&
+          person_display.front().rendered_text == "$$ \\to $$");
     auto fenced = parse_transcript_markdown(99, "```\na $\\to$ b\n```", false, false);
     CHECK(fenced.size() == 1 && fenced.front().kind == TranscriptBlockKind::CodeBlock &&
           fenced.front().rendered_text == "a $\\to$ b");
@@ -210,8 +213,12 @@ void test_knight_rider_nonfinite_dt() {
     KnightRiderBar bar;
     bar.apply_sync_cursor(sync_ns::CursorState::Busy, 2);
     AnimationPolicy anim;
+    bar.tick(0.050, anim);
+    const float scan_before = bar.state().scan_pos;
     bar.tick(std::numeric_limits<double>::quiet_NaN(), anim);
     bar.tick(std::numeric_limits<double>::infinity(), anim);
+    CHECK(std::isfinite(bar.state().scan_pos));
+    CHECK(bar.state().scan_pos == scan_before); // non-finite steps are no-ops, phase not poisoned
     bar.tick(0.050, anim);
     CHECK(std::isfinite(bar.state().lit_level));
     for (float level : bar.state().lamp_levels) CHECK(std::isfinite(level));
