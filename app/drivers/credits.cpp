@@ -151,7 +151,7 @@ bool SessionCredits::check_reset_auto_wake(std::uint64_t now_ms, Harness harness
     if (!out_) return false;
     const bool fallback = app::drivers::account_has_fallback_credits(harness, account_has_fallback);
     if (!fallback) {
-        if (reset_at_ == 0 || (reset_at_ * 1000ULL) > now_ms) return false;
+        if (reset_at_ == 0 || reset_at_ > kMaxResetAtSeconds || (reset_at_ * 1000ULL) > now_ms) return false;
     }
     if (reset_at_ > 0 && reset_at_ <= last_woke_reset_at_ && !fallback) {
         return false;
@@ -163,12 +163,15 @@ bool SessionCredits::check_reset_auto_wake(std::uint64_t now_ms, Harness harness
 
 void SessionCredits::restore(bool out, std::uint64_t reset_at_s, std::string account,
                              std::uint64_t last_woke_reset_at) {
+    const std::uint64_t safe_reset = reset_at_s <= kMaxResetAtSeconds ? reset_at_s : 0;
+    const std::uint64_t safe_last_woke = last_woke_reset_at <= kMaxResetAtSeconds ? last_woke_reset_at : 0;
     out_ = out;
-    reset_at_ = reset_at_s;
+    reset_at_ = safe_reset;
     out_account_ = std::move(account);
-    reported_ = reset_at_s;
+    reported_ = safe_reset;
     reported_account_ = out_account_;
-    last_woke_reset_at_ = last_woke_reset_at;
+    wait_until_ = 0;
+    last_woke_reset_at_ = safe_last_woke;
 }
 
 Status can_admin_start(const AdminStartCheckInput& in) {
