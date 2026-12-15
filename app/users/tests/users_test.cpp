@@ -624,5 +624,29 @@ int main() {
         std::filesystem::remove_all(troot);
 #endif
     }
+    // Security audit regressions: sudoers_text metacharacter injection & drop_privileges_forever privileged sup_gids.
+    {
+        // sudoers_text must refuse root '/', spaces, commas, wildcards, backslashes, comments, and metacharacters.
+        CHECK(sudoers_text("glenn", "/", {"emma"}).empty());
+        CHECK(sudoers_text("glenn", "///", {"emma"}).empty());
+        CHECK(sudoers_text("glenn", "/opt/a, /bin/sh #", {"emma"}).empty());
+        CHECK(sudoers_text("glenn", "/opt/my app", {"emma"}).empty());
+        CHECK(sudoers_text("glenn", "/opt/nexus*", {"emma"}).empty());
+        CHECK(sudoers_text("glenn", "/opt/nexus?", {"emma"}).empty());
+        CHECK(sudoers_text("glenn", "/opt/nexus[0]", {"emma"}).empty());
+        CHECK(sudoers_text("glenn", "/opt/nexus\\esc", {"emma"}).empty());
+        CHECK(sudoers_text("glenn", "/opt/nexus:80", {"emma"}).empty());
+        CHECK(!sudoers_text("glenn", "/var/lib/nexus-glenn", {"emma"}).empty());
+
+        // drop_privileges_forever must refuse any privileged/system supplementary GID < kMinUnprivUid (not just 0).
+        RecordingPrivOps priv_sup;
+        for (std::uint32_t bad_gid : {0u, 4u, 6u, 20u, 27u, 42u, 80u, kMinUnprivUid - 1u}) {
+            const Status st = drop_privileges_forever(453, 453, {453, bad_gid}, priv_sup);
+            CHECK(!st.ok && st.code == "priv_sup_gid");
+            CHECK(priv_sup.calls.empty());
+        }
+        RecordingPrivOps priv_ok;
+        CHECK(drop_privileges_forever(453, 453, {453, kMinUnprivUid}, priv_ok).ok);
+    }
     return wall_check::finish("app_users_test");
 }

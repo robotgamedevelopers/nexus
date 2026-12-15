@@ -533,7 +533,9 @@ Status drop_privileges_forever(std::uint32_t target_uid, std::uint32_t target_gi
         return {false, "empty_sup_gids", "supplementary group list must be explicit non-privileged"};
     }
     for (std::uint32_t g : sup_gids) {
-        if (g == 0) return {false, "priv_sup_gid", "supplementary groups cannot contain root/wheel GID 0"};
+        if (g == 0 || g < kMinUnprivUid) {
+            return {false, "priv_sup_gid", "supplementary groups cannot contain root or privileged GIDs"};
+        }
     }
 
     // Strict POSIX irreversible sequence: setgroups -> setgid -> setuid -> verify setuid(0) fails.

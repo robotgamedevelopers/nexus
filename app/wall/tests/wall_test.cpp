@@ -1383,5 +1383,19 @@ int main(int argc, char** argv) {
     }
 #endif
 
+#if defined(__linux__)
+    // Security audit regression: apply_kernel_wall_in_child must fail closed on seccomp_program > 4096 instructions
+    // rather than silently truncating to unsigned short (or wrapping 65536 to 0).
+    {
+        WallPlan oversized;
+        oversized.os = TargetOS::linux_os;
+        oversized.unwalled = false;
+        oversized.linux_plan.abi = 1;
+        oversized.linux_plan.handled_fs = 1;
+        oversized.linux_plan.seccomp_required = true;
+        oversized.linux_plan.seccomp_program.resize(4097, BpfInsn{0x06, 0, 0, 0x7fff0000u});
+        CHECK(!detail::apply_kernel_wall_in_child(oversized, -1));
+    }
+#endif
     return wall_check::finish("app_wall_test");
 }
