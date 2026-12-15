@@ -569,7 +569,7 @@ std::string utc_of(std::int64_t secs) {
     const unsigned m = mp < 10 ? mp + 3 : mp - 9;
     const std::int64_t y = static_cast<std::int64_t>(yoe) + era * 400 + (m <= 2 ? 1 : 0);
     const std::int64_t in = secs % 86400;
-    char text[40];
+    char text[96];
     std::snprintf(text, sizeof text, "%04lld-%02u-%02uT%02lld:%02lld:%02lldZ", static_cast<long long>(y), m, d,
                   static_cast<long long>(in / 3600), static_cast<long long>(in / 60 % 60),
                   static_cast<long long>(in % 60));
