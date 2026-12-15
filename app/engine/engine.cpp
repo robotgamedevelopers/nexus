@@ -1327,12 +1327,15 @@ Status UnifiedServerEngine::open(bool is_restart_recovery) {
             return dispatch_starlark_capability(cap, args, out, handled);
         });
     starlark_ = std::make_unique<starlark::StarlarkHost>(*starlark_caps_);
-    const std::string& s_root = !cfg_.game_dir.empty() ? cfg_.game_dir : cfg_.repo_root;
+    const std::string& s_root = cfg_.game_root();
     if (!s_root.empty()) {
         const auto rep = starlark_->load_game_tree(s_root);
         if (!rep.ok) {
             {
                 std::lock_guard<std::mutex> sl(starlark_state_mu_);
+                // open() created a fresh host. A previous open's bundle is gone.
+                starlark_modules_ = 0;
+                starlark_tests_ = 0;
                 starlark_last_error_ = rep.error;
             }
             std::fprintf(stderr, "nexus server: A13 load_game_tree failed (keeping server alive): %s\n",
@@ -2216,7 +2219,7 @@ std::string UnifiedServerEngine::starlark_last_error() const {
 }
 
 starlark::ReloadResult UnifiedServerEngine::reload_starlark_if_changed(bool* out_changed) {
-    const std::string& s_root = !cfg_.game_dir.empty() ? cfg_.game_dir : cfg_.repo_root;
+    const std::string& s_root = cfg_.game_root();
     if (!starlark_ || s_root.empty()) {
         if (out_changed) *out_changed = false;
         return starlark::ReloadResult{};
@@ -2470,7 +2473,7 @@ std::string UnifiedServerEngine::handle_rpc_inner(const std::string& caller_ai, 
         const std::uint64_t sl_gen = starlark_ ? starlark_->live_generation() : 0;
         const bool sl_has_live = starlark_ && (starlark_->live_bundle() != nullptr);
         const bool sl_healthy = starlark_last_error().empty();
-        const std::string& sl_root = !cfg_.game_dir.empty() ? cfg_.game_dir : cfg_.repo_root;
+        const std::string& sl_root = cfg_.game_root();
         return std::string("{\"ok\":true,\"has_live\":") + (sl_has_live ? "true" : "false") +
                ",\"healthy\":" + (sl_healthy ? "true" : "false") +
                ",\"generation\":" + std::to_string(sl_gen) +
@@ -2646,7 +2649,7 @@ Status UnifiedWindowEngine::open(sync::ChannelTransport* sync_transport) {
             return dispatch_view_capability(cap, args, out, handled);
         });
     starlark_ = std::make_unique<starlark::StarlarkHost>(*starlark_caps_);
-    const std::string& w_root = !cfg_.game_dir.empty() ? cfg_.game_dir : cfg_.repo_root;
+    const std::string& w_root = cfg_.game_root();
     if (!w_root.empty()) {
         const auto rep = starlark_->load_game_tree(w_root);
         if (!rep.ok) {
@@ -2742,7 +2745,7 @@ std::string UnifiedWindowEngine::starlark_last_error() const {
 }
 
 starlark::ReloadResult UnifiedWindowEngine::reload_starlark_if_changed(bool* out_changed) {
-    const std::string& w_root = !cfg_.game_dir.empty() ? cfg_.game_dir : cfg_.repo_root;
+    const std::string& w_root = cfg_.game_root();
     if (!starlark_ || w_root.empty()) {
         if (out_changed) *out_changed = false;
         return starlark::ReloadResult{};
@@ -3122,7 +3125,7 @@ int run_unified_l6_side(
         return static_cast<int>(os.code);
     }
     L6WindowHandler handler(host, borrowed.handle, win_eng);
-    if (!cfg.repo_root.empty()) {
+    if (!cfg.game_root().empty()) {
         handler.set_default_surface("game/sprint/dashboard.star", "build_sprint_dashboard");
     }
     if (Status s = host.handshake(borrowed.handle); !s.ok()) {

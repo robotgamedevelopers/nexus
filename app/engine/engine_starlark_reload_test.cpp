@@ -58,7 +58,11 @@ int main() {
 
     nexus::app::engine::EngineConfig cfg;
     cfg.state_dir = state_dir.string();
+    if (!cfg.game_root().empty()) return 18;
     cfg.game_dir = game_root.string();
+    if (cfg.game_root() != game_root.string()) return 19;
+    cfg.repo_root = (tmp / "other_repo").string();
+    if (cfg.game_root() != game_root.string()) return 20;
     cfg.server_guid = "00000000-0000-4000-8000-00000000003c";
 
     nexus::app::engine::UnifiedServerEngine srv(cfg);
@@ -133,6 +137,19 @@ int main() {
     // 5. Window engine with broken game_dir at startup stays alive and recovers on fix.
     if (!write_file(star_file, "def ping(: broken window start\n")) {
         return 13;
+    }
+    // Reopening the same engine creates a new host. The previous bundle's
+    // counters must not survive a broken startup with no live generation.
+    if (srv.loaded_starlark_modules() == 0) return 21;
+    srv.close();
+    if (const auto reopen = srv.open(true); !reopen.ok()) {
+        std::fprintf(stderr, "L3c: reopening server failed: %s\n", reopen.what.c_str());
+        return 22;
+    }
+    if (srv.starlark_last_error().empty() || srv.loaded_starlark_modules() != 0 ||
+        srv.passed_starlark_tests() != 0) {
+        std::fprintf(stderr, "L3c: broken reopen retained previous bundle counts\n");
+        return 23;
     }
     nexus::app::engine::UnifiedWindowEngine win(cfg);
     if (const auto ws = win.open(nullptr); !ws.ok()) {

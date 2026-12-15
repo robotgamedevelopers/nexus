@@ -1461,6 +1461,47 @@ void test_game_tree_dotfiles_and_live_reload_c3() {
     const auto rep_bad_again = host.reload_game_tree_if_changed(tmp.string(), &changed);
     CHECK(!rep_bad_again.ok && !changed && rep_bad_again.generation == rep2.generation);
 
+    // Exact revert: no generation bump, no stale error. Check both reload APIs.
+    CHECK(!host.last_error().empty());
+    const auto sample = tmp / "game" / "tools" / "sample.star";
+    {
+        std::ofstream f(sample, std::ios::binary);
+        f << "def greet():\n    return \"v2-live\"\n";
+    }
+    changed = true;
+    const auto reverted = host.reload_game_tree_if_changed(tmp.string(), &changed);
+    CHECK(reverted.ok && !changed && reverted.generation == rep2.generation);
+    CHECK(reverted.error.empty() && host.last_error().empty());
+
+    // Losing the directory and finding it again exercises the cached stamp path.
+    fs::rename(tmp / "game", tmp / "away", ec);
+    CHECK(!ec && !host.reload_game_tree_if_changed(tmp.string()).ok);
+    CHECK(!host.last_error().empty());
+    fs::rename(tmp / "away", tmp / "game", ec);
+    CHECK(!ec);
+    const auto restored = host.reload_game_tree_if_changed(tmp.string(), &changed);
+    CHECK(restored.ok && !changed && restored.generation == rep2.generation);
+    CHECK(host.last_error().empty());
+
+    StarlarkHost directory_host(caps);
+    const auto tools = sample.parent_path().string();
+    const auto loaded = directory_host.load_from_directory(tools);
+    CHECK(loaded.ok);
+    {
+        std::ofstream f(sample, std::ios::binary);
+        f << "def greet(: broken\n";
+    }
+    CHECK(!directory_host.reload_if_changed(tools, {}).ok);
+    CHECK(!directory_host.last_error().empty());
+    {
+        std::ofstream f(sample, std::ios::binary);
+        f << "def greet():\n    return \"v2-live\"\n";
+    }
+    changed = true;
+    const auto same = directory_host.reload_if_changed(tools, {}, &changed);
+    CHECK(same.ok && !changed && same.generation == loaded.generation);
+    CHECK(directory_host.last_error().empty());
+
     // Fixing the script live recovers cleanly to v3!
     {
         std::ofstream f(tmp / "game" / "tools" / "sample.star", std::ios::binary);

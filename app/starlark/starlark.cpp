@@ -1198,6 +1198,19 @@ ReloadResult StarlarkHost::load_game_tree(
     return res;
 }
 
+ReloadResult StarlarkHost::unchanged_reload(bool* out_changed) {
+    // Restoring the exact last-good source resolves the prior error without compiling.
+    if (out_changed) *out_changed = false;
+    std::lock_guard<std::mutex> live_lock(live_mu_);
+    last_error_.clear();
+    ReloadResult out{};
+    out.ok = true;
+    out.generation = live_->generation();
+    out.module_count = live_->module_count();
+    out.test_count = live_->test_count();
+    return out;
+}
+
 ReloadResult StarlarkHost::reload_game_tree_if_changed(
     const std::string& repo_root,
     bool* out_changed,
@@ -1221,13 +1234,7 @@ ReloadResult StarlarkHost::reload_game_tree_if_changed(
 
     auto cur = live_bundle();
     if (cur && last_loaded_stat_stamp_.has_value() && stamp == *last_loaded_stat_stamp_) {
-        if (out_changed) *out_changed = false;
-        ReloadResult out{};
-        out.ok = true;
-        out.generation = cur->generation();
-        out.module_count = cur->module_count();
-        out.test_count = cur->test_count();
-        return out;
+        return unchanged_reload(out_changed);
     }
     if (last_attempted_stat_stamp_.has_value() && stamp == *last_attempted_stat_stamp_) {
         const std::string prev_err = last_error();
@@ -1259,13 +1266,7 @@ ReloadResult StarlarkHost::reload_game_tree_if_changed(
 
     if (cur && last_loaded_digest_.has_value() && digest == *last_loaded_digest_) {
         last_loaded_stat_stamp_ = std::move(stamp);
-        if (out_changed) *out_changed = false;
-        ReloadResult out{};
-        out.ok = true;
-        out.generation = cur->generation();
-        out.module_count = cur->module_count();
-        out.test_count = cur->test_count();
-        return out;
+        return unchanged_reload(out_changed);
     }
     if (last_attempted_digest_.has_value() && digest == *last_attempted_digest_) {
         const std::string prev_err = last_error();
@@ -1343,13 +1344,7 @@ ReloadResult StarlarkHost::reload_if_changed(
 
     auto cur = live_bundle();
     if (cur && last_loaded_digest_.has_value() && digest == *last_loaded_digest_) {
-        if (out_changed) *out_changed = false;
-        ReloadResult out{};
-        out.ok = true;
-        out.generation = cur->generation();
-        out.module_count = cur->module_count();
-        out.test_count = cur->test_count();
-        return out;
+        return unchanged_reload(out_changed);
     }
 
     if (out_changed) *out_changed = true;
