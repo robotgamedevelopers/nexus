@@ -1576,6 +1576,11 @@ void run_t2_live_swap_and_held_preservation(const std::string& self_exe) {
         "cutover-t2:"
         "101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f:"
         "505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f";
+    {
+        std::string tk_line;
+        CUTOVER_CHECK(nexus::core::crypto::format_trusted_key_from_seeds(seeds, tk_line).ok());
+        CUTOVER_CHECK(nexus::core::platform::durable_replace(root + "/trusted_keys", tk_line.data(), tk_line.size()).ok());
+    }
     auto place_signed_dso = [&](const std::string& dso_path) {
         auto r = run_cli_capture(
             {NEXUS_CUTOVER_CLI_BIN, "place-app", "--root", root, "--app", dso_path, "--sign-seeds", seeds},
@@ -1812,9 +1817,13 @@ void run_packaging_and_swap_e2e_test(const std::string& self_exe) {
 
     // 2. Fresh 2.0.0 `nexus-core install` -> `place-app` -> `service-config` pointing strictly at `<core_home>/boot`:
     {
+        std::string tk_line;
+        CUTOVER_CHECK(nexus::core::crypto::format_trusted_key_from_seeds(seeds, tk_line).ok());
+        const std::string tk_file = fake_home + "/trusted_keys.pub";
+        CUTOVER_CHECK(nexus::core::platform::durable_replace(tk_file, tk_line.data(), tk_line.size()).ok());
         auto r = run_cli_capture(
             {cli_bin, "install", "--root", core_home, "--executable", v200_exe,
-             "--install-boot", "--app", NEXUS_CUTOVER_APP_A_DSO, "--sign-seeds", seeds, "--write-service"},
+             "--install-boot", "--trusted-keys", tk_file, "--app", NEXUS_CUTOVER_APP_A_DSO, "--sign-seeds", seeds, "--write-service"},
             base_env, outside_cwd);
         CUTOVER_CHECK_MSG(!r.status.signaled && r.status.code == 0, r.err);
     }

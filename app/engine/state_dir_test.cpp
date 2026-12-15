@@ -7,6 +7,7 @@
 // the second. It also checks that a server start with no state dir at all is refused, not given a throwaway store.
 
 #include "core/interface/interface.h"
+#include "core/crypto/pq_sign.h"
 #include "core/platform/platform.h"
 
 #include <cstdio>
@@ -58,6 +59,10 @@ std::string read_all(cp::Handle& h) {
 std::string place_app(const std::string& home, const std::string& root) {
     cp::Handle out_r, out_w;
     SD_CHECK(cp::local_pair(out_r, out_w).ok());
+    std::string tk_line;
+    SD_CHECK(nexus::core::crypto::format_trusted_key_from_seeds(kSignSeeds, tk_line).ok());
+    SD_CHECK(cp::durable_make_directory(root).ok());
+    SD_CHECK(cp::durable_replace(root + "/trusted_keys", tk_line.data(), tk_line.size()).ok());
     cp::SpawnOptions sp;
     sp.argv = {NEXUS_SD_CORE_BIN, "place-app", "--root", root, "--app", NEXUS_SD_APP_LIB, "--sign-seeds", kSignSeeds,
                "--activate"};

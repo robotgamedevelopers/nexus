@@ -307,6 +307,30 @@ platform::Status load_trusted_keys(const std::string& root, std::vector<TrustedK
     return parse_trusted_keys(text, path, out);
 }
 
+platform::Status format_trusted_key_from_seeds(const std::string& spec, std::string& out_line) {
+    const std::size_t c1 = spec.find(':');
+    const std::size_t c2 = (c1 == std::string::npos) ? std::string::npos : spec.find(':', c1 + 1);
+    if (c1 == std::string::npos || c2 == std::string::npos || c1 == 0) {
+        return {Code::invalid, 0, "format_trusted_key_from_seeds expects KEY_ID:ED32_HEX:PQ32_HEX"};
+    }
+    Bytes ed_b, pq_b;
+    if (!hex_to_bytes(spec.substr(c1 + 1, c2 - c1 - 1), ed_b) || ed_b.size() != 32 ||
+        !hex_to_bytes(spec.substr(c2 + 1), pq_b) || pq_b.size() != 32) {
+        return {Code::invalid, 0, "format_trusted_key_from_seeds requires 32-byte hex seeds"};
+    }
+    std::array<std::uint8_t, 32> ed_seed{}, pq_seed{};
+    std::memcpy(ed_seed.data(), ed_b.data(), 32);
+    std::memcpy(pq_seed.data(), pq_b.data(), 32);
+    std::array<std::uint8_t, kEd25519PublicKeyBytes> ed_pk{};
+    std::array<std::uint8_t, kEd25519SecretKeyBytes> ed_sk{};
+    Bytes pq_pk, pq_sk;
+    ed25519_keypair_from_seed(ed_seed, ed_pk, ed_sk);
+    if (platform::Status s = mldsa65_keypair_from_seed(pq_seed, pq_pk, pq_sk); !s.ok()) return s;
+    out_line = spec.substr(0, c1) + " " + bytes_to_hex(ed_pk.data(), ed_pk.size()) + " " +
+               bytes_to_hex(pq_pk.data(), pq_pk.size()) + "\n";
+    return Status{};
+}
+
 Bytes build_app_signing_payload(std::string_view content_hash, std::uint32_t schema_major, std::uint32_t schema_minor,
                                 std::uint64_t min_epoch, std::uint64_t cur_epoch, const Bytes& server_sha256, const Bytes& window_sha256) {
     Bytes out;

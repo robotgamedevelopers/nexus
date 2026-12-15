@@ -250,7 +250,7 @@ if(NEXUS_UNIFIED_ENGINE)
         # which a native Windows build has (and app/ is built only on macOS and Linux today).
         if(NOT WIN32)
             add_executable(engine_state_dir_test engine/state_dir_test.cpp)
-            target_link_libraries(engine_state_dir_test PRIVATE nexus_app_runtime)
+            target_link_libraries(engine_state_dir_test PRIVATE nexus_app_runtime nexus_core_crypto)
             target_compile_options(engine_state_dir_test PRIVATE ${app_warnings})
             target_compile_definitions(engine_state_dir_test PRIVATE
                 NEXUS_SD_CORE_BIN="$<TARGET_FILE:nexus_core>"

@@ -10,6 +10,13 @@
 #include <cstdlib>
 #include <cstring>
 #include <thread>
+#if !defined(_WIN32)
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#else
+#include <io.h>
+#endif
 
 #include "boot/boot.h"
 #include "held/held.h"
@@ -268,17 +275,206 @@ Status sign_with_seeds(const std::string& root, const std::string& spec, AppPack
     crypto::Bytes pq_pk, pq_sk;
     crypto::ed25519_keypair_from_seed(ed_seed, ed_pk, ed_sk);
     if (Status s = crypto::mldsa65_keypair_from_seed(pq_seed, pq_pk, pq_sk); !s.ok()) return s;
+    (void)root;
     const std::string key_id = spec.substr(0, c1);
-    if (!file_present(root + "/trusted_keys")) {
-        const std::string tk = key_id + " " + crypto::bytes_to_hex(ed_pk.data(), ed_pk.size()) + " " + crypto::bytes_to_hex(pq_pk.data(), pq_pk.size()) + "\n";
-        if (Status s = platform::durable_make_directory(root); !s.ok()) return s;
-        if (Status s = platform::durable_replace(root + "/trusted_keys", tk.data(), tk.size());
-        !s.ok()) return s;
-    }
+    // Never trust-on-first-use: root/trusted_keys must be explicitly pinned via `core trust-key` or `core install --trusted-keys`.
     const std::string hash = hash_package(pkg);
     const auto sh = crypto::sha256(pkg.server_bytes);
     const auto payload = crypto::build_app_signing_payload(hash, pkg.schema.major, pkg.schema.minor, pkg.min_readable_state_epoch, pkg.current_state_epoch, sh, sh);
     return crypto::sign_app_signature(key_id, payload, ed_sk, pq_sk, pkg.signature);
+}
+
+std::string trim_ascii_cli(std::string v) {
+    while (!v.empty() && (v.back() == '\n' || v.back() == '\r' || v.back() == ' ' || v.back() == '\t')) v.pop_back();
+    std::size_t i = 0;
+    while (i < v.size() && (v[i] == '\n' || v[i] == '\r' || v[i] == ' ' || v[i] == '\t')) ++i;
+    return v.substr(i);
+}
+
+std::string sha256_hex_str(const std::string& data) {
+    const auto h = crypto::sha256(std::string_view(data));
+    return crypto::bytes_to_hex(h.data(), h.size());
+}
+
+bool is_symlink_path(const std::string& path) {
+#if !defined(_WIN32)
+    struct stat st{};
+    return ::lstat(path.c_str(), &st) == 0 && S_ISLNK(st.st_mode);
+#else
+    (void)path;
+    return false;
+#endif
+}
+
+Status require_trusted_keys_pinned(const std::string& root, const char* hint) {
+    const std::string dst = root + "/trusted_keys";
+    if (is_symlink_path(dst)) {
+        return {Code::invalid, 0, "refusing symlinked trusted_keys at " + dst};
+    }
+    if (!file_present(dst)) {
+        return {Code::not_found, 0, "trusted_keys missing at " + dst + "; " + hint};
+    }
+    return Status{};
+}
+
+Status append_audit_line_durable(const std::string& path, const std::string& line) {
+#if !defined(_WIN32)
+    int flags = O_WRONLY | O_CREAT | O_APPEND;
+#ifdef O_NOFOLLOW
+    flags |= O_NOFOLLOW;
+#endif
+#ifdef O_CLOEXEC
+    flags |= O_CLOEXEC;
+#endif
+    const int fd = ::open(path.c_str(), flags, 0600);
+    if (fd < 0) return {Code::os, errno, "open audit log " + path + ": " + std::strerror(errno)};
+    const char* p = line.data();
+    std::size_t rem = line.size();
+    while (rem > 0) {
+        const ssize_t n = ::write(fd, p, rem);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            const int e = errno;
+            (void)::close(fd);
+            return {Code::os, e, "write audit log " + path + ": " + std::strerror(e)};
+        }
+        p += static_cast<std::size_t>(n);
+        rem -= static_cast<std::size_t>(n);
+    }
+    if (::fsync(fd) != 0) {
+        const int e = errno;
+        (void)::close(fd);
+        return {Code::os, e, "fsync audit log " + path + ": " + std::strerror(e)};
+    }
+    if (::close(fd) != 0) return {Code::os, errno, "close audit log " + path + ": " + std::strerror(errno)};
+    return Status{};
+#else
+    std::FILE* f = std::fopen(path.c_str(), "ab");
+    if (!f) return {Code::os, errno, "open audit log " + path};
+    if (std::fwrite(line.data(), 1, line.size(), f) != line.size() || std::fflush(f) != 0 || _commit(_fileno(f)) != 0) {
+        const int e = errno;
+        std::fclose(f);
+        return {Code::os, e, "write audit log " + path};
+    }
+    std::fclose(f);
+    return Status{};
+#endif
+}
+
+Status write_key_file_safe(const std::string& path, const std::string& data, bool force, unsigned mode) {
+    if (force) {
+        if (Status s = platform::durable_replace(path, data.data(), data.size()); !s.ok()) return s;
+#if !defined(_WIN32)
+        if (::chmod(path.c_str(), static_cast<mode_t>(mode)) != 0) {
+            return {Code::os, errno, "chmod " + path + ": " + std::strerror(errno)};
+        }
+#else
+        (void)mode;
+#endif
+        return Status{};
+    }
+#if !defined(_WIN32)
+    int flags = O_WRONLY | O_CREAT | O_EXCL;
+#ifdef O_NOFOLLOW
+    flags |= O_NOFOLLOW;
+#endif
+#ifdef O_CLOEXEC
+    flags |= O_CLOEXEC;
+#endif
+    const int fd = ::open(path.c_str(), flags, static_cast<mode_t>(mode));
+    if (fd < 0) {
+        if (errno == EEXIST || errno == ELOOP) {
+            return {Code::exists, errno, "refusing to overwrite existing key file " + path + "; pass --force to overwrite"};
+        }
+        return {Code::os, errno, "create key file " + path + ": " + std::strerror(errno)};
+    }
+    const char* p = data.data();
+    std::size_t rem = data.size();
+    while (rem > 0) {
+        const ssize_t n = ::write(fd, p, rem);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            const int e = errno;
+            (void)::close(fd);
+            return {Code::os, e, "write key file " + path + ": " + std::strerror(e)};
+        }
+        p += static_cast<std::size_t>(n);
+        rem -= static_cast<std::size_t>(n);
+    }
+    if (::fsync(fd) != 0) {
+        const int e = errno;
+        (void)::close(fd);
+        return {Code::os, e, "fsync key file " + path + ": " + std::strerror(e)};
+    }
+    if (::close(fd) != 0) return {Code::os, errno, "close key file " + path + ": " + std::strerror(errno)};
+    return Status{};
+#else
+    (void)mode;
+    if (file_present(path)) {
+        return {Code::exists, 0, "refusing to overwrite existing key file " + path + "; pass --force to overwrite"};
+    }
+    return platform::durable_replace(path, data.data(), data.size());
+#endif
+}
+
+bool valid_key_id(const std::string& id) {
+    if (id.empty()) return false;
+    for (unsigned char c : id) {
+        if (c <= 0x20 || c >= 0x7f || c == ':') return false;
+    }
+    return true;
+}
+
+Status check_trusted_keys_file(const std::string& root, const std::string& key_file, bool allow_replace,
+                               std::string& out_text, std::string& out_old_text, bool& out_replacing) {
+    out_text.clear();
+    out_old_text.clear();
+    out_replacing = false;
+    if (root.empty() || key_file.empty()) return {Code::invalid, 0, "trusted_keys: root and key_file required"};
+    if (Status s = platform::read_file(key_file, crypto::kMaxTrustedKeysBytes, out_text); !s.ok()) return s;
+    std::vector<crypto::TrustedKey> parsed;
+    if (Status s = crypto::parse_trusted_keys(out_text, key_file, parsed); !s.ok()) return s;
+    const std::string dst = root + "/trusted_keys";
+    if (is_symlink_path(dst)) {
+        return {Code::invalid, 0, "refusing symlinked trusted_keys at " + dst};
+    }
+    if (file_present(dst)) {
+        if (Status s = platform::read_file(dst, crypto::kMaxTrustedKeysBytes, out_old_text); !s.ok()) return s;
+        if (out_old_text != out_text) {
+            if (!allow_replace) {
+                return {Code::exists, 0,
+                        "trusted_keys already pinned at " + dst + " (old_sha256=" + sha256_hex_str(out_old_text) +
+                            "); pass --replace to overwrite existing trust root"};
+            }
+            out_replacing = true;
+        }
+    }
+    return Status{};
+}
+
+Status install_trusted_keys_file(const std::string& root, const std::string& key_file, bool allow_replace,
+                                 std::FILE* out) {
+    std::string text, old_text;
+    bool replacing = false;
+    if (Status s = check_trusted_keys_file(root, key_file, allow_replace, text, old_text, replacing); !s.ok()) return s;
+    if (Status s = ensure_parent_dirs(root + "/x"); !s.ok()) return s;
+    if (Status s = platform::durable_make_directory(root); !s.ok()) return s;
+    if (replacing) {
+        const std::string old_fp = sha256_hex_str(old_text);
+        const std::string new_fp = sha256_hex_str(text);
+        const std::string log_line = "replace old_sha256=" + old_fp + " new_sha256=" + new_fp + "\n";
+        // Append & fsync audit log BEFORE replacing the trust root; fail closed if audit write fails.
+        if (Status s = append_audit_line_durable(root + "/trusted_keys.log", log_line); !s.ok()) {
+            return {s.code, s.os_error, "refusing --replace: failed to append trusted_keys.log: " + s.what};
+        }
+        if (Status s = platform::durable_replace(root + "/trusted_keys", text.data(), text.size()); !s.ok()) return s;
+        if (out) {
+            std::fprintf(out, "replaced trusted_keys: old_sha256=%s new_sha256=%s\n", old_fp.c_str(), new_fp.c_str());
+            std::fprintf(out, "warning: existing signed builds will stop verifying (and last-good recovery will fail) until re-signed with the new key\n");
+        }
+        return Status{};
+    }
+    return platform::durable_replace(root + "/trusted_keys", text.data(), text.size());
 }
 
 std::string resolve_home_dir() {
@@ -302,6 +498,9 @@ int place_app_impl(const std::string& root, const std::string& app_lib, const st
     !s.ok()) return cli_err(err, "nexus core place-app: read app", s);
     pkg.window_bytes = pkg.server_bytes;
     if (!sign_seeds.empty()) { if (Status s = sign_with_seeds(root, sign_seeds, pkg); !s.ok()) return cli_err(err, "nexus core place-app: sign app", s); }
+    if (Status s = require_trusted_keys_pinned(root, "refusing unsigned/unpinned builds"); !s.ok()) {
+        return cli_err(err, "nexus core place-app", s);
+    }
     FileRecordStore fs_store(root);
     if (Status s = fs_store.init_survival(); !s.ok()) return cli_err(err, "nexus core place-app: init_survival", s);
     if (Status s = place_application(root, fs_store, default_verifier(), pkg, out_id);
@@ -361,22 +560,44 @@ int cmd_install(const std::vector<std::string>& args, std::FILE* out, std::FILE*
         if (Status s = held::install(args[1], args[2], id, &table); !s.ok()) return cli_err(err, "nexus core install", s);
         std::fprintf(out, "installed %s as current; it starts at the launcher's next start\n", id.c_str()); return 0;
     }
-    std::string home = resolve_home_dir(), root, exe, app_lib, app_sig, sign_seeds, svc_kind, svc_path;
-    bool force_boot = false, write_svc = false;
+    std::string home = resolve_home_dir(), root, exe, app_lib, app_sig, app_sig_file, sign_seeds, trusted_keys_path, svc_kind, svc_path;
+    bool force_boot = false, write_svc = false, replace_keys = false;
     for (std::size_t i = 1; i < args.size(); ++i) {
         const std::string& a = args[i]; auto next = [&](std::string& dst) { if (i + 1 >= args.size()) return false; dst = args[++i]; return true; };
         if (a == "--root" && next(root)) {} else if (a == "--executable" && next(exe)) {} else if (a == "--app" && next(app_lib)) {}
-        else if (a == "--signature" && next(app_sig)) {} else if (a == "--sign-seeds" && next(sign_seeds)) {}
+        else if (a == "--signature" && next(app_sig)) {} else if (a == "--signature-file" && next(app_sig_file)) {}
+        else if (a == "--sign-seeds" && next(sign_seeds)) {} else if (a == "--trusted-keys" && next(trusted_keys_path)) {}
+        else if (a == "--replace") replace_keys = true;
         else if (a == "--install-boot") force_boot = true; else if (a == "--write-service") write_svc = true;
         else if (a == "--service" && i + 2 < args.size()) { svc_kind = args[++i]; svc_path = args[++i]; }
-        else { std::fprintf(err, "usage: core install [--root DIR] [--executable EXE] [--install-boot] [--app LIB] [--signature SIG|--sign-seeds ID:ED:PQ] [--service launchd|systemd PATH|--write-service]\n"); return 2; }
+        else { std::fprintf(err, "usage: core install [--root DIR] [--executable EXE] [--install-boot] [--trusted-keys FILE [--replace]] [--app LIB] [--signature SIG|--signature-file FILE|--sign-seeds ID:ED:PQ] [--service launchd|systemd PATH|--write-service]\n"); return 2; }
     }
     root = resolve_core_root(root, home);
     if (root.empty()) { std::fprintf(err, "nexus core install: cannot resolve root (set NEXUS_CORE_HOME or --root)\n"); return 1; }
     if (exe.empty()) { if (Status s = platform::self_path(exe); !s.ok()) return cli_err(err, "nexus core install: self_path", s); }
     RecordHeldTable table(root);
     if (Status s = held::check_live_install_origin(root, &table); !s.ok()) { std::fprintf(err, "nexus core install: %s\n", s.what.c_str()); return 1; }
+    if (!app_sig_file.empty()) {
+        std::string sig_text;
+        if (Status s = platform::read_file(app_sig_file, 65536, sig_text); !s.ok()) return cli_err(err, "nexus core install: read signature-file", s);
+        app_sig = trim_ascii_cli(std::move(sig_text));
+    }
+    // Pre-validate trusted_keys and check --replace BEFORE mutating root so a failed install leaves no half-written root.
+    if (!trusted_keys_path.empty()) {
+        std::string chk_new, chk_old;
+        bool chk_rep = false;
+        if (Status s = check_trusted_keys_file(root, trusted_keys_path, replace_keys, chk_new, chk_old, chk_rep); !s.ok()) {
+            return cli_err(err, "nexus core install: trusted-keys", s);
+        }
+    } else if (!app_lib.empty()) {
+        if (Status s = require_trusted_keys_pinned(root, "pass --trusted-keys FILE or run core trust-key first"); !s.ok()) {
+            return cli_err(err, "nexus core install", s);
+        }
+    }
     if (Status s = ensure_parent_dirs(root + "/x"); !s.ok()) return cli_err(err, "nexus core install: mkdir", s);
+    if (!trusted_keys_path.empty()) {
+        if (Status s = install_trusted_keys_file(root, trusted_keys_path, replace_keys, out); !s.ok()) return cli_err(err, "nexus core install: trusted-keys", s);
+    }
     if (force_boot || !file_present(boot_binary_path(root))) {
         if (Status s = boot::install_boot(root, exe); !s.ok()) return cli_err(err, "nexus core install: install_boot", s);
     }
@@ -392,16 +613,22 @@ int cmd_install(const std::vector<std::string>& args, std::FILE* out, std::FILE*
 }
 
 int cmd_place_app(const std::vector<std::string>& args, std::FILE* out, std::FILE* err) {
-    std::string home = resolve_home_dir(), root, app_lib, app_sig, sign_seeds;
+    std::string home = resolve_home_dir(), root, app_lib, app_sig, app_sig_file, sign_seeds;
     SchemaVersion schema{1, 0}; std::uint64_t min_ep = 0, cur_ep = 1; bool activate = false;
     for (std::size_t i = 1; i < args.size(); ++i) {
         const std::string& a = args[i]; auto next = [&](std::string& dst) { if (i + 1 >= args.size()) return false; dst = args[++i]; return true; };
         if (a == "--root" && next(root)) {} else if (a == "--app" && next(app_lib)) {}
-        else if (a == "--signature" && next(app_sig)) {} else if (a == "--sign-seeds" && next(sign_seeds)) {}
+        else if (a == "--signature" && next(app_sig)) {} else if (a == "--signature-file" && next(app_sig_file)) {}
+        else if (a == "--sign-seeds" && next(sign_seeds)) {}
         else if (a == "--activate") activate = true;
         else if (a == "--state-epoch" && i + 2 < args.size()) {
             if (!parse_u64_cli(args[++i], min_ep) || !parse_u64_cli(args[++i], cur_ep)) { std::fprintf(err, "nexus core place-app: bad --state-epoch\n"); return 2; }
-        } else { std::fprintf(err, "usage: core place-app [--root DIR] --app LIB [--signature SIG|--sign-seeds ID:ED:PQ] [--state-epoch MIN CUR] [--activate]\n"); return 2; }
+        } else { std::fprintf(err, "usage: core place-app [--root DIR] --app LIB [--signature SIG|--signature-file FILE|--sign-seeds ID:ED:PQ] [--state-epoch MIN CUR] [--activate]\n"); return 2; }
+    }
+    if (!app_sig_file.empty()) {
+        std::string sig_text;
+        if (Status s = platform::read_file(app_sig_file, 65536, sig_text); !s.ok()) return cli_err(err, "nexus core place-app: read signature-file", s);
+        app_sig = trim_ascii_cli(std::move(sig_text));
     }
     root = resolve_core_root(root, home);
     if (root.empty() || app_lib.empty()) { std::fprintf(err, "nexus core place-app: --app and root required\n"); return 2; }
@@ -410,6 +637,118 @@ int cmd_place_app(const std::vector<std::string>& args, std::FILE* out, std::FIL
     std::string app_id;
     if (int rc = place_app_impl(root, app_lib, app_sig, sign_seeds, schema, min_ep, cur_ep, activate, app_id, err); rc != 0) return rc;
     std::fprintf(out, "%s\n", app_id.c_str());
+    return 0;
+}
+
+int cmd_trust_key(const std::vector<std::string>& args, std::FILE* out, std::FILE* err) {
+    std::string home = resolve_home_dir(), root, key_file;
+    bool allow_replace = false;
+    for (std::size_t i = 1; i < args.size(); ++i) {
+        const std::string& a = args[i];
+        auto next = [&](std::string& dst) { if (i + 1 >= args.size()) return false; dst = args[++i]; return true; };
+        if (a == "--root" && next(root)) {}
+        else if (a == "--key-file" && next(key_file)) {}
+        else if (a == "--replace") allow_replace = true;
+        else { std::fprintf(err, "usage: core trust-key [--root DIR] --key-file PATH [--replace]\n"); return 2; }
+    }
+    root = resolve_core_root(root, home);
+    if (root.empty() || key_file.empty()) { std::fprintf(err, "nexus core trust-key: --key-file and root required\n"); return 2; }
+    RecordHeldTable table(root);
+    if (Status s = held::check_live_install_origin(root, &table); !s.ok()) { std::fprintf(err, "nexus core trust-key: %s\n", s.what.c_str()); return 1; }
+    if (Status s = install_trusted_keys_file(root, key_file, allow_replace, out); !s.ok()) return cli_err(err, "nexus core trust-key", s);
+    std::fprintf(out, "pinned trusted_keys at %s/trusted_keys\n", root.c_str());
+    return 0;
+}
+
+int cmd_keygen(const std::vector<std::string>& args, std::FILE* out, std::FILE* err) {
+    std::string key_id = "local-signer", out_key, out_pub;
+    bool force = false;
+    for (std::size_t i = 1; i < args.size(); ++i) {
+        const std::string& a = args[i];
+        auto next = [&](std::string& dst) { if (i + 1 >= args.size()) return false; dst = args[++i]; return true; };
+        if (a == "--id" && next(key_id)) {}
+        else if (a == "--out-key" && next(out_key)) {}
+        else if (a == "--out-pub" && next(out_pub)) {}
+        else if (a == "--force") force = true;
+        else { std::fprintf(err, "usage: core keygen [--id KEY_ID] --out-key PRIV_PATH --out-pub PUB_PATH [--force]\n"); return 2; }
+    }
+    if (out_key.empty() || out_pub.empty()) {
+        std::fprintf(err, "usage: core keygen [--id KEY_ID] --out-key PRIV_PATH --out-pub PUB_PATH [--force]\n");
+        return 2;
+    }
+    if (!valid_key_id(key_id)) {
+        std::fprintf(err, "nexus core keygen: invalid --id (must be non-empty printable ASCII without whitespace or ':')\n");
+        return 2;
+    }
+    if (out_key == out_pub) {
+        std::fprintf(err, "nexus core keygen: --out-key and --out-pub must be distinct paths\n");
+        return 2;
+    }
+    if (!force) {
+        if (file_present(out_key) || is_symlink_path(out_key)) {
+            return cli_err(err, "nexus core keygen", {Code::exists, 0, "refusing to overwrite existing key file " + out_key + "; pass --force to overwrite"});
+        }
+        if (file_present(out_pub) || is_symlink_path(out_pub)) {
+            return cli_err(err, "nexus core keygen", {Code::exists, 0, "refusing to overwrite existing key file " + out_pub + "; pass --force to overwrite"});
+        }
+    }
+    std::array<std::uint8_t, 64> rnd{};
+    if (Status s = platform::random_bytes(rnd.data(), rnd.size()); !s.ok()) return cli_err(err, "nexus core keygen: random_bytes", s);
+    const std::string spec = key_id + ":" + crypto::bytes_to_hex(rnd.data(), 32) + ":" + crypto::bytes_to_hex(rnd.data() + 32, 32);
+    std::string pub_line;
+    if (Status s = crypto::format_trusted_key_from_seeds(spec, pub_line); !s.ok()) return cli_err(err, "nexus core keygen", s);
+    const std::string priv_text = spec + "\n";
+    if (Status s = ensure_parent_dirs(out_key); !s.ok()) return cli_err(err, "nexus core keygen: mkdir key", s);
+    if (Status s = write_key_file_safe(out_key, priv_text, force, 0600); !s.ok()) return cli_err(err, "nexus core keygen: write key", s);
+    if (Status s = ensure_parent_dirs(out_pub); !s.ok()) return cli_err(err, "nexus core keygen: mkdir pub", s);
+    if (Status s = write_key_file_safe(out_pub, pub_line, force, 0644); !s.ok()) return cli_err(err, "nexus core keygen: write pub", s);
+    std::fprintf(out, "generated signing key '%s' (pub_sha256=%s)\n", key_id.c_str(), sha256_hex_str(pub_line).c_str());
+    return 0;
+}
+
+int cmd_sign_app(const std::vector<std::string>& args, std::FILE* out, std::FILE* err) {
+    std::string key_path, app_lib, out_sig;
+    SchemaVersion schema{1, 0}; std::uint64_t min_ep = 0, cur_ep = 1;
+    for (std::size_t i = 1; i < args.size(); ++i) {
+        const std::string& a = args[i];
+        auto next = [&](std::string& dst) { if (i + 1 >= args.size()) return false; dst = args[++i]; return true; };
+        if (a == "--key" && next(key_path)) {}
+        else if (a == "--app" && next(app_lib)) {}
+        else if (a == "--out" && next(out_sig)) {}
+        else if (a == "--state-epoch" && i + 2 < args.size()) {
+            if (!parse_u64_cli(args[++i], min_ep) || !parse_u64_cli(args[++i], cur_ep)) { std::fprintf(err, "nexus core sign-app: bad --state-epoch\n"); return 2; }
+        } else { std::fprintf(err, "usage: core sign-app --key PRIV_PATH --app LIB --out SIG_PATH [--state-epoch MIN CUR]\n"); return 2; }
+    }
+    if (key_path.empty() || app_lib.empty() || out_sig.empty()) {
+        std::fprintf(err, "usage: core sign-app --key PRIV_PATH --app LIB --out SIG_PATH [--state-epoch MIN CUR]\n");
+        return 2;
+    }
+#if !defined(_WIN32)
+    {
+        struct stat st{};
+        if (::lstat(key_path.c_str(), &st) != 0) {
+            return cli_err(err, "nexus core sign-app: stat key", {Code::os, errno, std::strerror(errno)});
+        }
+        if (S_ISLNK(st.st_mode)) {
+            return cli_err(err, "nexus core sign-app", {Code::invalid, 0, "refusing symlinked private key " + key_path});
+        }
+        if ((st.st_mode & 0077) != 0) {
+            return cli_err(err, "nexus core sign-app",
+                           {Code::invalid, 0, "refusing group/world-readable private key " + key_path + " (run chmod 0600)"});
+        }
+    }
+#endif
+    std::string spec_raw;
+    if (Status s = platform::read_file(key_path, 4096, spec_raw); !s.ok()) return cli_err(err, "nexus core sign-app: read key", s);
+    const std::string spec = trim_ascii_cli(std::move(spec_raw));
+    AppPackage pkg; pkg.schema = schema; pkg.min_readable_state_epoch = min_ep; pkg.current_state_epoch = cur_ep;
+    if (Status s = platform::read_file(app_lib, std::size_t(256) << 20, pkg.server_bytes); !s.ok()) return cli_err(err, "nexus core sign-app: read app", s);
+    pkg.window_bytes = pkg.server_bytes;
+    if (Status s = sign_with_seeds(std::string(), spec, pkg); !s.ok()) return cli_err(err, "nexus core sign-app: sign", s);
+    const std::string sig_text = pkg.signature + "\n";
+    if (Status s = ensure_parent_dirs(out_sig); !s.ok()) return cli_err(err, "nexus core sign-app: mkdir out", s);
+    if (Status s = platform::durable_replace(out_sig, sig_text.data(), sig_text.size()); !s.ok()) return cli_err(err, "nexus core sign-app: write sig", s);
+    std::fprintf(out, "signed %s -> %s\n", app_lib.c_str(), out_sig.c_str());
     return 0;
 }
 
@@ -439,9 +778,12 @@ int recovery_verb(const std::vector<std::string>& args, std::FILE* out, std::FIL
     if (word == "reset-record") return cmd_reset_record(args, out, err);
     if (word == "install") return cmd_install(args, out, err);
     if (word == "place-app") return cmd_place_app(args, out, err);
+    if (word == "trust-key") return cmd_trust_key(args, out, err);
+    if (word == "keygen") return cmd_keygen(args, out, err);
+    if (word == "sign-app") return cmd_sign_app(args, out, err);
     if (word == "service-config") return cmd_service_config(args, out, err);
     if (word == "boot" || word == "install-boot" || word == "mark-good" || word == "service") return boot::verb(args);
-    std::fprintf(err, "usage: core <status|logs|swap|reset-record|rollback|last-good|shun|boot|install|place-app|service-config|install-boot|mark-good|service> ...\n");
+    std::fprintf(err, "usage: core <status|logs|swap|reset-record|rollback|last-good|shun|boot|install|place-app|trust-key|keygen|sign-app|service-config|install-boot|mark-good|service> ...\n");
     return 2;
 }
 

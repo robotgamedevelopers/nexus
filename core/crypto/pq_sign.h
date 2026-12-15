@@ -50,6 +50,7 @@ bool mldsa65_verify(const std::uint8_t* msg, std::size_t msg_len, const std::uin
 
 platform::Status parse_trusted_keys(const std::string& text, const std::string& source, std::vector<TrustedKey>& out);
 platform::Status load_trusted_keys(const std::string& root, std::vector<TrustedKey>& out);
+platform::Status format_trusted_key_from_seeds(const std::string& spec, std::string& out_line);
 
 Bytes build_app_signing_payload(std::string_view content_hash, std::uint32_t schema_major, std::uint32_t schema_minor,
                                 std::uint64_t min_epoch, std::uint64_t cur_epoch,

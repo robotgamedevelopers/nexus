@@ -1,4 +1,4 @@
-# Stages a complete $NEXUS_CORE_HOME ({boot, current, cores/<id>/core, apps/<hash>/{application.dylib|so|dll, manifest.bin, placed}, trusted_keys})
+# Stages a complete $NEXUS_CORE_HOME ({boot, current, cores/<id>/core, apps/<hash>/{application.dylib|so|dll, manifest.bin, placed}, trusted_keys}); requires TRUSTED_KEYS_FILE or pre-pinned trusted_keys (no TOFU)
 # when NEXUS_STAGE_CORE_HOME is set at cmake --install time or invoked via `cmake -P install_cutover.cmake`.
 cmake_minimum_required(VERSION 3.20)
 
@@ -21,6 +21,9 @@ if(NOT DEFINED SIGN_SEEDS OR "${SIGN_SEEDS}" STREQUAL "")
 endif()
 
 set(cmd "${CORE_BIN}" install --root "${CORE_HOME}" --executable "${CORE_BIN}" --install-boot --app "${APP_LIB}" --sign-seeds "${SIGN_SEEDS}")
+if(DEFINED TRUSTED_KEYS_FILE AND NOT "${TRUSTED_KEYS_FILE}" STREQUAL "")
+    list(APPEND cmd --trusted-keys "${TRUSTED_KEYS_FILE}")
+endif()
 if(DEFINED SERVICE_KIND AND NOT "${SERVICE_KIND}" STREQUAL "" AND DEFINED SERVICE_PATH AND NOT "${SERVICE_PATH}" STREQUAL "")
     list(APPEND cmd --service "${SERVICE_KIND}" "${SERVICE_PATH}")
 endif()
