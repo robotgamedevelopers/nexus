@@ -159,6 +159,13 @@ void test_shared_account_credits_fanout_and_reopen(const char* repo_root) {
         desktop.type_and_submit(alpha, kAlphaTurn1Prompt);
         require(wait_for_stream(desktop, alpha_id) != nullptr && alpha_t1_sends == 1u,
                 "alpha Turn 1 streamed");
+        // A successful reply clears sibling holds. Start both streams before
+        // either limit so the explicit restoration has two held sessions.
+        desktop.select(beta);
+        desktop.type_and_submit(beta, kBetaTurn1Prompt);
+        require(wait_for_stream(desktop, beta_id) != nullptr && beta_t1_sends == 1u,
+                "beta Turn 1 streamed");
+        desktop.select(alpha);
         host.enqueue_stdout("alpha", make_mock_usage_limit(1, "acct-shared exhausted on alpha", reset_s));
         require(desktop.pump_until([&] {
                     (void)server.tick_bus();
@@ -175,9 +182,6 @@ void test_shared_account_credits_fanout_and_reopen(const char* repo_root) {
         desktop.verify_render_clean();
 
         desktop.select(beta);
-        desktop.type_and_submit(beta, kBetaTurn1Prompt);
-        require(wait_for_stream(desktop, beta_id) != nullptr && beta_t1_sends == 1u,
-                "beta Turn 1 streamed");
         host.enqueue_stdout("beta", make_mock_usage_limit(1, "acct-shared exhausted on beta", reset_s));
         require(desktop.pump_until([&] {
                     (void)server.tick_bus();
@@ -222,6 +226,10 @@ void test_shared_account_credits_fanout_and_reopen(const char* repo_root) {
         desktop.verify_render_clean();
 
         // Phase 3: Single clear_account_credits("acct-shared") fans out to recover BOTH alpha AND beta!
+        require(alpha_wake_sends == 0u && beta_wake_sends == 0u &&
+                    server.drivers().session(alpha_sid)->credits.out() &&
+                    server.drivers().session(beta_sid)->credits.out(),
+                "both sessions still held before explicit restoration");
         const auto woke = server.drivers().clear_account_credits("acct-shared", clock.now_ms());
         require(woke.size() == 2u &&
                     ((woke[0] == alpha_sid && woke[1] == beta_sid) ||

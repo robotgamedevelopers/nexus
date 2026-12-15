@@ -296,12 +296,13 @@ void test_startup_credit_expiration() {
         const auto* held = recovered.drivers().session("43");
         CHECK(expired != nullptr && !expired->credits.out());
         CHECK(held != nullptr && held->credits.out() && held->credits.reset_at() == now_s + 2);
-        (void)recovered.tick_bus();
+        // Each tick can yield after one session. Allow a full three-session rotation.
+        for (int i = 0; i < 3; ++i) (void)recovered.tick_bus();
         const auto* reported = recovered.drivers().session("44");
         CHECK(reported != nullptr && !reported->credits.out() && reported->open_turn > 0);
         if (reported != nullptr) {
             const auto resumed_turn = reported->open_turn;
-            (void)recovered.tick_bus();
+            for (int i = 0; i < 3; ++i) (void)recovered.tick_bus();
             CHECK(reported->open_turn == resumed_turn);
         }
         CHECK(held != nullptr && held->credits.out());
