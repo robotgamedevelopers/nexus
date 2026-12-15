@@ -777,7 +777,7 @@
     {
       "name": "exit-2-nova-sandbox-malformed",
       "layer": "helper",
-      "source": "tools/sandbox/main.go:138-147,272-274; tools/sandbox/spec.go:460-475",
+      "source": "tools/sandbox/main.go:138-147,272-274; tools/sandbox/spec.go:460-475; tools/capabilities/hints.go:17,71-76 (v1 quirk: the 'run: nova-sandbox -h' hint becomes action -h)",
       "arguments": {
         "action": "run",
         "env": [
@@ -803,7 +803,7 @@
           "ls"
         ],
         "isError": true,
-        "text": "Exit 2\nnova-sandbox: bad_env: --env UNSET_NAME is not set; set it in the environment, the value is never an argument; run: nova-sandbox -h\n",
+        "text": "Exit 2\nnova-sandbox: bad_env: --env UNSET_NAME is not set; set it in the environment, the value is never an argument; run: nexus_sandbox {\"action\":\"-h\"}\n",
         "cwd": "/v1parity-fx/state/work/fixture-ai",
         "env": [
           "PATH=/usr/bin:/bin",

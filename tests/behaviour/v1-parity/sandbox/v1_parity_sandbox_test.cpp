@@ -41,7 +41,7 @@ void expect(bool ok, const std::string& name, const std::string& what) {
     std::fprintf(stderr, "FAIL %s: %s\n", name.c_str(), what.c_str());
 }
 
-std::string quoted(const std::string& s) {
+std::string shown(const std::string& s) {
     std::string out = "\"";
     for (char c : s) {
         if (c == '\n') out += "\\n";
@@ -54,7 +54,7 @@ std::string quoted(const std::string& s) {
 
 std::string joined(const std::vector<std::string>& v) {
     std::string out = "[";
-    for (std::size_t i = 0; i < v.size(); ++i) out += (i ? ", " : "") + quoted(v[i]);
+    for (std::size_t i = 0; i < v.size(); ++i) out += (i ? ", " : "") + shown(v[i]);
     return out + "]";
 }
 
@@ -176,21 +176,21 @@ void run_case(const JsonValue& defaults, const JsonValue& c, const fs::path& scr
     want->get_bool("isError", want_error);
     const bool ran = !runner.specs.empty();
     expect(ran == want_ran, name, std::string("nova-sandbox ") + (ran ? "ran" : "did not run") + ", want " +
-           (want_ran ? "it run" : "refused before it runs") + " (layer " + layer + "; reply text " + quoted(text) + ")");
+           (want_ran ? "it run" : "refused before it runs") + " (layer " + layer + "; reply text " + shown(text) + ")");
     expect(is_error == want_error, name, std::string("isError ") + (is_error ? "true" : "false") + ", want " + (want_error ? "true" : "false"));
     std::string want_text;
-    if (want->get_string("text", want_text)) expect(text == want_text, name, "text\n    got  " + quoted(text) + "\n    want " + quoted(want_text));
+    if (want->get_string("text", want_text)) expect(text == want_text, name, "text\n    got  " + shown(text) + "\n    want " + shown(want_text));
     if (!ran || !want_ran) return;
 
     const CommandSpec& spec = runner.specs.front();
     expect(runner.specs.size() == 1, name, "nova-sandbox ran " + std::to_string(runner.specs.size()) + " times, want once");
     const std::string program = fs::path(spec.argv.empty() ? spec.program : spec.argv.front()).filename().string();
-    expect(program == "nova-sandbox" || program == "nexus-sandbox", name, "ran " + quoted(program) + ", want the packaged sandbox");
+    expect(program == "nova-sandbox" || program == "nexus-sandbox", name, "ran " + shown(program) + ", want the packaged sandbox");
     const std::vector<std::string> argv(spec.argv.empty() ? spec.argv.begin() : spec.argv.begin() + 1, spec.argv.end());
     const std::vector<std::string> want_argv = strings_of(want->find("argv"));
     expect(argv == want_argv, name, "argv\n    got  " + joined(argv) + "\n    want " + joined(want_argv));
     std::string want_cwd;
-    if (want->get_string("cwd", want_cwd)) expect(spec.cwd == want_cwd, name, "cwd " + quoted(spec.cwd) + ", want " + quoted(want_cwd));
+    if (want->get_string("cwd", want_cwd)) expect(spec.cwd == want_cwd, name, "cwd " + shown(spec.cwd) + ", want " + shown(want_cwd));
     if (const JsonValue* we = want->find("env")) {
         std::vector<std::string> got_env = spec.env, want_env = strings_of(we);
         std::sort(got_env.begin(), got_env.end());
@@ -214,7 +214,7 @@ int main(int argc, char** argv) {
     const std::string path = argc > 1 ? argv[1] : NEXUS_V1_PARITY_SANDBOX_CASES;
     std::ifstream in(path, std::ios::binary);
     if (path.empty() || !in) {
-        std::fprintf(stderr, "v1_parity_sandbox_test: cannot read cases.json at %s\n", quoted(path).c_str());
+        std::fprintf(stderr, "v1_parity_sandbox_test: cannot read cases.json at %s\n", shown(path).c_str());
         return 2;
     }
     std::stringstream buf;
