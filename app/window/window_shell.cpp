@@ -749,6 +749,12 @@ void WindowShell::sync_from_engine(sync::WindowSync& win,
                         last_synced_transcript_raw_[t.session_id] = tx_rec->value;
                     }
                 }
+            } else if (auto prev = last_synced_transcript_raw_.find(t.session_id);
+                       prev != last_synced_transcript_raw_.end()) {
+                last_synced_transcript_raw_.erase(prev);
+                if (auto it = transcripts_.find(t.session_id); it != transcripts_.end()) {
+                    it->second.clear();
+                }
             }
         }
     }
