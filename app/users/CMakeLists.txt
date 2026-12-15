@@ -51,6 +51,13 @@ if(NEXUS_USERS_TESTS)
     add_test(NAME app_users_test COMMAND users_test WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/users_test)
     set_tests_properties(app_users_test PROPERTIES TIMEOUT 120)
 
+    add_executable(app_users_adversarial_test tests/users_adversarial_test.cpp)
+    target_link_libraries(app_users_adversarial_test PRIVATE nexus_app_users)
+    target_include_directories(app_users_adversarial_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
+    target_compile_options(app_users_adversarial_test PRIVATE ${users_warnings})
+    add_test(NAME app_users_adversarial_test COMMAND app_users_adversarial_test)
+    set_tests_properties(app_users_adversarial_test PROPERTIES LABELS unit TIMEOUT 60)
+
     add_executable(users_walk tests/users_walk.cpp)
     target_link_libraries(users_walk PRIVATE nexus_app_users)
     target_include_directories(users_walk PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)

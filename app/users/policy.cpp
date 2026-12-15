@@ -197,7 +197,8 @@ bool is_valid_unix_slug(const std::string& slug, const std::vector<std::string>&
 }
 
 bool is_safe_unpriv_uid(std::uint32_t uid, std::uint32_t owner_uid) {
-    return uid != 0 && uid >= kMinUnprivUid && uid != owner_uid;
+    // Reject root, below unprivileged floor, owner_uid, nobody (65534 / -2), and POSIX (uid_t)-1 sentinel.
+    return uid != 0 && uid >= kMinUnprivUid && uid != owner_uid && uid != 65534u && uid < 0xFFFFFFFEu;
 }
 
 std::uint32_t canonical_ai_uid(const std::string& slug) {
@@ -421,6 +422,12 @@ std::string sudoers_text(const std::string& owner_user, const std::string& runti
         detail::has_bad_path_bytes(runtime) || detail::has_dotdot_segment(runtime) || users.empty()) {
         return {};
     }
+    for (char ch : runtime) {
+        const auto c = static_cast<unsigned char>(ch);
+        const bool ok_ch = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+                           c == '/' || c == '.' || c == '_' || c == '-';
+        if (!ok_ch) return {};
+    }
     for (const std::string& u : users) {
         if (!is_valid_unix_slug(u, {owner_user})) return {};
     }
@@ -443,6 +450,10 @@ std::vector<std::string> allowed_launch_env(const std::vector<std::string>& env,
     std::vector<std::string> out;
     const auto& allow = launch_env_allowlist();
     for (const std::string& entry : env) {
+        if (entry.find('\0') != std::string::npos) {
+            if (dropped != nullptr) dropped->push_back(entry.substr(0, entry.find('=')));
+            continue;
+        }
         const std::size_t eq = entry.find('=');
         if (eq == std::string::npos || eq == 0) continue;
         const std::string key = entry.substr(0, eq);
