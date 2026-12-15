@@ -242,6 +242,10 @@ private:
     std::set<std::string> claude_reported_messages_;
     std::string codex_turn_id_;
     std::string codex_last_closed_id_;
+    std::string muse_turn_id_;
+    std::string muse_closed_turn_id_;
+    std::optional<std::uint64_t> muse_retry_status_;
+    std::set<std::string> muse_open_items_;
     bool codex_quota_notice_ = false;
     std::map<std::string, std::string> codex_text_;
     bool in_text_block_ = false;

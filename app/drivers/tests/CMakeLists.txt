@@ -13,6 +13,12 @@ target_link_libraries(app_drivers_walk PRIVATE nexus_app_drivers_mock_on)
 target_compile_options(app_drivers_walk PRIVATE ${app_drivers_test_warnings})
 
 if(APP_DRIVERS_TESTS)
+    add_executable(muse_terminal_test muse_terminal_test.cpp)
+    target_link_libraries(muse_terminal_test PRIVATE nexus_app_drivers)
+    target_compile_options(muse_terminal_test PRIVATE ${app_drivers_test_warnings})
+    add_test(NAME muse_terminal_unit COMMAND muse_terminal_test)
+    set_tests_properties(muse_terminal_unit PROPERTIES LABELS unit TIMEOUT 60)
+
     add_executable(fake_vendor_cli fake_vendor_cli.cpp)
     target_link_libraries(fake_vendor_cli PRIVATE nexus_app_drivers)
     target_compile_options(fake_vendor_cli PRIVATE ${app_drivers_test_warnings})

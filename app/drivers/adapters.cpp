@@ -1656,6 +1656,9 @@ void HarnessAdapter::begin_turn_context(std::uint64_t p0_req_id, std::string_vie
                                         bool is_wake, bool is_peer, std::uint64_t now_ms) {
     turn_active_ = true;
     p0_req_id_ = p0_req_id;
+    muse_turn_id_.clear();
+    muse_retry_status_.reset();
+    muse_open_items_.clear();
     ahead_ = (harness_ == Harness::Antigravity);
     turn_is_wake_or_peer_ = is_wake || is_peer || is_wake_or_peer_prompt_envelope(prompt);
     tools_used_ = false;
@@ -2614,6 +2617,11 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
     }
 
     if (result && result->is_object()) {
+        if (harness_ == Harness::Muse && active_turn && p0_req_id_ &&
+            doc.get_u64("id") == p0_req_id_) {
+            if (const auto id = result->get_str("turnId"); id && *id != muse_closed_turn_id_)
+                muse_turn_id_ = *id;
+        }
         if (auto sid = result->get_str("sessionId"); sid && !sid->empty()) {
             vendor_sid_ = *sid;
             events_out.push_back(proto::Session{*sid});
@@ -2772,6 +2780,42 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
         if (method == "error" && params->get_bool("willRetry") == false) {
             const auto* notice = params->get("error");
             codex_quota_notice_ = notice && notice->get_str("codexErrorInfo") == "usageLimitExceeded";
+        }
+    }
+
+    if (harness_ == Harness::Muse && params) {
+        const auto session = params->get_str("sessionId");
+        const auto id = params->get_str("turnId");
+        const bool same_session = !session || vendor_sid_.empty() || *session == vendor_sid_;
+        const bool current_id = id && !id->empty() && *id != muse_closed_turn_id_ &&
+                                (muse_turn_id_.empty() || *id == muse_turn_id_);
+        if (method == "turn/started" || method == "turn/retryScheduled" || method == "turn/completed") {
+            if (!active_turn || !same_session || (id && !current_id)) return Status::ok();
+            if (id && (method == "turn/started" || method == "turn/retryScheduled"))
+                muse_turn_id_ = *id;
+            if (method == "turn/retryScheduled") {
+                if (current_id) muse_retry_status_ = params->get_u64("httpStatus");
+                return Status::ok();
+            }
+        }
+        // Progress on the same turn ends the retry sequence. A later failure may have a different cause.
+        if (active_turn && same_session && !muse_turn_id_.empty()) {
+            if (method == "session/tokenUsage" && id == muse_turn_id_) {
+                muse_retry_status_.reset();
+            } else if (method == "item/started" || method == "item/completed") {
+                const auto* item = params->get("item");
+                if (item && item->get_str("turnId") == muse_turn_id_) {
+                    muse_retry_status_.reset();
+                    if (const auto item_id = item->get_str("itemId")) {
+                        if (method == "item/started") muse_open_items_.insert(*item_id);
+                        else muse_open_items_.erase(*item_id);
+                    }
+                }
+            } else if (method == "item/delta" &&
+                       (id == muse_turn_id_ || (!id && muse_open_items_.count(
+                           params->get_str("itemId").value_or(""))))) {
+                muse_retry_status_.reset();
+            }
         }
     }
 
@@ -3269,9 +3313,40 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
         codex_images_.reset();
         proto::Done dn;
         dn.turn = active_turn;
-        const auto st = (turn_obj && turn_obj->is_object() && turn_obj->get_str("status"))
+        auto st = (turn_obj && turn_obj->is_object() && turn_obj->get_str("status"))
                             ? *turn_obj->get_str("status")
                             : params->get_str("status").value_or("completed");
+        if (harness_ == Harness::Muse) {
+            st = params->get_str("terminal").value_or(st);
+            muse_closed_turn_id_ = params->get_str("turnId").value_or(muse_turn_id_);
+            muse_turn_id_.clear();
+            const auto retry_status = muse_retry_status_;
+            muse_retry_status_.reset();
+            muse_open_items_.clear();
+            if (st == "failed") {
+                const auto* failure = params->get("error");
+                const auto* quota = failure ? failure->get("quota") : nullptr;
+                const bool tier_limit = quota && quota->get_str("limitKind") == "tierLimit";
+                const bool throttled = failure && failure->get_str("kind") == "modelError" &&
+                    (retry_status == 429 || retry_status == 503 || retry_status == 529);
+                if (tier_limit || throttled) {
+                    proto::Error error;
+                    error.turn = active_turn;
+                    if (tier_limit) {
+                        error.code = proto::ErrorCode::UsageLimit;
+                        error.cause = "Muse usage limit reached";
+                        if (const auto reset_ms = quota->get_u64("resetsAtMs"); reset_ms && *reset_ms >= 1000)
+                            error.resets_at = *reset_ms / 1000;
+                    } else {
+                        error.code = proto::ErrorCode::RateLimit;
+                        error.cause = "The Muse provider reported a rate limit or overload.";
+                    }
+                    events_out.push_back(std::move(error));
+                    return Status::ok();
+                }
+            }
+            if (st == "cancelled") st = "interrupted";
+        }
         if (harness_ == Harness::Codex && st == "failed") {
             const auto* failure = turn_obj ? turn_obj->get("error") : nullptr;
             const bool quota = failure && failure->is_object()
