@@ -129,6 +129,8 @@
 #if defined(__linux__)
 #include "hotkey_portal.h"
 #include "overlay_toggle.h"
+#include "wayland_session.h"
+#include <sys/stat.h>
 #endif
 #include "platform.h"
 #if NEXUS_MACOS
@@ -2352,8 +2354,20 @@ int nexusClientMain(int argc, char** argv) {
             .images = glyphImages.get(), .window = a.overlay ? nullptr : &window,
             .lastWindow = PrStudioAppLastWindow_Stop, .start = start, .event = appEvent, .shutdown = shutdown,
             .context = &a};
-        PrStatus status = prStudioAppRun(&desc);
-        if (status == PrStatus_NotSupported)
+        // With no Wayland session the backend cannot connect and the run says NotSupported, which reads as no GPU:
+        // on Linux the session is named instead, and nothing is run (wayland_session.h).
+        std::string noSession;
+#if defined(__linux__)
+        noSession = waylandMissing(std::getenv("WAYLAND_SOCKET"), std::getenv("WAYLAND_DISPLAY"),
+            std::getenv("XDG_RUNTIME_DIR"), [](const std::string& path) {
+                struct stat st{};
+                return ::stat(path.c_str(), &st) == 0 && S_ISSOCK(st.st_mode);
+            });
+#endif
+        PrStatus status = PrStatus_NotSupported;
+        if (!noSession.empty())
+            std::fprintf(stderr, "nexus: %s\n", noSession.c_str());
+        else if (status = prStudioAppRun(&desc); status == PrStatus_NotSupported)
             std::fprintf(stderr, "nexus: no GPU device to render with\n");
         else if (status != PrStatus_Ok)
             std::fprintf(stderr, "nexus: the window could not open or the run could not start (status %d)\n",

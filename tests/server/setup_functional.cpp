@@ -1016,6 +1016,9 @@ int window(const std::string& program, const std::string& root) {
         supervision::serviceUnitPaths(ctx.serverDir, home, home + "/.nexus/server").systemdUnitName + ".service",
         kWindowUnitName}));
     CHECK(read(unitFile) == windowUnit(ctx.serverDir + "/current/bin/nexus", home, ctx.path));
+    // The window on the PATH by its own name, beside nexus-server.
+    CHECK(fs::read_symlink(home + "/.local/bin/nexus").string() == ctx.serverDir + "/current/bin/nexus");
+    CHECK(fs::read_symlink(home + "/.local/bin/nexus-server").string() == ctx.serverDir + "/current/bin/nexus-server");
     CHECK(has(read(unitFile), "ConditionEnvironment=WAYLAND_DISPLAY") &&
           has(read(unitFile), "WantedBy=graphical-session.target"));
     const std::string keySchema = "org.gnome.settings-daemon.plugins.media-keys.custom-keybinding:"
