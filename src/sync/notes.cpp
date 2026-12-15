@@ -280,8 +280,8 @@ std::string postWake(Notes& notes, const std::string& author, const std::string&
     });
     const auto open = std::count_if(notes.wakes.begin(), notes.wakes.end(),
                                     [&](const Wake& w) { return w.author == author; }) - (same != notes.wakes.end());
-    if (static_cast<std::size_t>(open) >= kMaxOpenPerAuthor)
-        return refuse("You have " + std::to_string(kMaxOpenPerAuthor) + " timed messages pending, the most one AI may "
+    if (static_cast<std::size_t>(open) >= kMaxPendingWakesPerAuthor)
+        return refuse("You have " + std::to_string(kMaxPendingWakesPerAuthor) + " timed messages pending, the most one AI may "
                       "have; cancel one (nexus_bus_status scheduled lists them) or wait for one to be delivered.");
     Wake w{numbered(notes, "nw-"), author, to, now, due, subject, body, key, comesTo, every, every != 0 ? due : 0};
     if (same != notes.wakes.end()) {
@@ -505,11 +505,7 @@ std::string postNote(Notes& notes, const std::string& author, const std::string&
         total += f.size;
     }
     if (total > kMaxNoteBytes) return refuse("The files come to over 50 MB, the most one note may carry.");
-    const auto open = std::count_if(notes.board.begin(), notes.board.end(),
-                                    [&](const BoardNote& b) { return b.author == author && b.takenBy.empty(); });
-    if (static_cast<std::size_t>(open) >= kMaxOpenPerAuthor)
-        return refuse("You have " + std::to_string(kMaxOpenPerAuthor) + " notes on the board, the most one AI may "
-                      "have; take one off (board take <id>) first.");
+    // No cap on how many notes one AI has open: "There should be no limit to board size" (Glenn, 2026-12-12).
     BoardNote b{numbered(notes, "nb-"), author, to == author ? author : to, now, text, files, {}, 0};
     notes.board.push_back(b);
     return b.id;

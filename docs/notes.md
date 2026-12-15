@@ -192,7 +192,7 @@ Limits:
 
 | Limit | Value |
 |---|---|
-| Open notes per author | 50 |
+| Open notes per author | no limit |
 | Note length | 4000 characters |
 
 ## What persists, and where
