@@ -160,15 +160,42 @@ extern "C" void host_test_reset_trampoline(void* host_ctx) {
     }
 }
 
+constexpr size_t kMaxStarlarkFileBytes = 16u * 1024u * 1024u;
+
 bool read_file_exact(const std::filesystem::path& path, std::string& out, std::string& err) {
+    std::error_code ec;
+    if (std::filesystem::is_symlink(path, ec)) {
+        err = "refusing symlink Starlark file: " + path.string();
+        return false;
+    }
+    const auto fsz = std::filesystem::file_size(path, ec);
+    if (!ec && fsz > kMaxStarlarkFileBytes) {
+        err = "Starlark file exceeds 16 MiB limit: " + path.string();
+        return false;
+    }
     std::ifstream ifs(path, std::ios::binary);
     if (!ifs.is_open()) {
         err = "unable to open file: " + path.string();
         return false;
     }
-    std::ostringstream ss;
-    ss << ifs.rdbuf();
-    out = ss.str();
+    out.clear();
+    char buf[8192];
+    while (ifs.good()) {
+        ifs.read(buf, sizeof(buf));
+        const auto got = static_cast<size_t>(ifs.gcount());
+        if (got == 0u) break;
+        if (out.size() + got > kMaxStarlarkFileBytes) {
+            out.clear();
+            err = "Starlark file exceeds 16 MiB limit: " + path.string();
+            return false;
+        }
+        out.append(buf, got);
+    }
+    if (ifs.bad()) {
+        out.clear();
+        err = "failed reading file: " + path.string();
+        return false;
+    }
     return true;
 }
 
@@ -201,7 +228,7 @@ bool collect_modules_from_dirs(
                 err = "failed reading directory " + dir + ": " + ec.message();
                 return false;
             }
-            if (!entry.is_regular_file(ec)) {
+            if (entry.is_symlink(ec) || !entry.is_regular_file(ec)) {
                 continue;
             }
             std::filesystem::path p = entry.path();
@@ -961,8 +988,10 @@ ReloadResult StarlarkHost::load_modules_locked(
     std::vector<NexusA13ModuleInput> inputs;
     inputs.reserve(modules.size());
     for (const auto& m : modules) {
-        if (m.name.empty() || m.name.find('\0') != std::string::npos) {
-            const std::string err = "invalid module name (empty or embedded NUL)";
+        if (m.name.empty() || m.name.find('\0') != std::string::npos ||
+            m.name.find("..") != std::string::npos || m.name.find('\\') != std::string::npos ||
+            m.name[0] == '/') {
+            const std::string err = "invalid module name (empty, NUL, absolute, or path traversal)";
             {
                 std::lock_guard<std::mutex> live_lock(live_mu_);
                 last_error_ = err;
@@ -1094,10 +1123,10 @@ bool collect_game_tree_stat_stamp(
     out_files.clear();
     for (const char* sub : kSubdirs) {
         const fs::path d = game_dir / sub;
-        if (!fs::exists(d, ec) || !fs::is_directory(d, ec)) continue;
+        if (fs::is_symlink(d, ec) || !fs::exists(d, ec) || !fs::is_directory(d, ec)) continue;
         for (const auto& entry : fs::directory_iterator(d, ec)) {
             if (ec) break;
-            if (!entry.is_regular_file(ec)) continue;
+            if (entry.is_symlink(ec) || !entry.is_regular_file(ec)) continue;
             const std::string fname = entry.path().filename().string();
             if (fname.empty() || fname[0] == '.') continue;
             if (entry.path().extension() == ".star") {
@@ -1134,14 +1163,10 @@ bool read_game_tree_modules(
     out_modules.reserve(star_files.size());
     std::string digest_acc = "v1:";
     for (const auto& p : star_files) {
-        std::ifstream ifs(p, std::ios::binary);
-        if (!ifs) {
-            out_error = "failed to read Starlark file: " + p.string();
+        std::string content;
+        if (!read_file_exact(p, content, out_error)) {
             return false;
         }
-        std::string content(
-            (std::istreambuf_iterator<char>(ifs)),
-            std::istreambuf_iterator<char>());
         const fs::path rel = fs::relative(p, fs::path(repo_root), ec);
         const std::string rel_s = rel.generic_string();
         digest_acc += rel_s;
@@ -1380,33 +1405,37 @@ extern "C" void slice_result_trampoline(
     if (!sink) {
         return;
     }
-    sink->ok = (ok != 0);
-    if (sink->stats) {
-        sink->stats->steps = stats.steps;
-        sink->stats->duration_us = stats.duration_us;
-    }
-    if (ok != 0) {
-        if (sink->result_json) {
-            if (ptr && len > 0u) {
-                sink->result_json->assign(ptr, len);
-            } else {
+    try {
+        sink->ok = (ok != 0);
+        if (sink->stats) {
+            sink->stats->steps = stats.steps;
+            sink->stats->duration_us = stats.duration_us;
+        }
+        if (ok != 0) {
+            if (sink->result_json) {
+                if (ptr && len > 0u) {
+                    sink->result_json->assign(ptr, len);
+                } else {
+                    sink->result_json->clear();
+                }
+            }
+            if (sink->error) {
+                sink->error->clear();
+            }
+        } else {
+            if (sink->result_json) {
                 sink->result_json->clear();
             }
-        }
-        if (sink->error) {
-            sink->error->clear();
-        }
-    } else {
-        if (sink->result_json) {
-            sink->result_json->clear();
-        }
-        if (sink->error) {
-            if (ptr && len > 0u) {
-                sink->error->assign(ptr, len);
-            } else {
-                sink->error->assign("Starlark call failed");
+            if (sink->error) {
+                if (ptr && len > 0u) {
+                    sink->error->assign(ptr, len);
+                } else {
+                    sink->error->assign("Starlark call failed");
+                }
             }
         }
+    } catch (...) {
+        sink->ok = false;
     }
 }
 
@@ -1471,11 +1500,18 @@ CallResult StarlarkHost::call(
 
 namespace {
 
-void ui_bytes_sink_trampoline(void* sink_ctx, const uint8_t* ptr, size_t len) {
+extern "C" void ui_bytes_sink_trampoline(void* sink_ctx, const uint8_t* ptr, size_t len) {
     auto* dest = static_cast<std::vector<uint8_t>*>(sink_ctx);
-    if (ptr != nullptr && len > 0) {
-        dest->assign(ptr, ptr + len);
-    } else {
+    if (!dest) {
+        return;
+    }
+    try {
+        if (ptr != nullptr && len > 0) {
+            dest->assign(ptr, ptr + len);
+        } else {
+            dest->clear();
+        }
+    } catch (...) {
         dest->clear();
     }
 }
@@ -1488,6 +1524,16 @@ UiEvalResult StarlarkHost::eval_ui(
     const std::string& ctx_json,
     std::vector<uint8_t>& out_arena_bytes,
     std::optional<EvalLimits> limits) const {
+    if (module_name.find('\0') != std::string::npos ||
+        fn_name.find('\0') != std::string::npos ||
+        ctx_json.find('\0') != std::string::npos) {
+        UiEvalResult out{};
+        out.ok = false;
+        out.error = "embedded NUL byte in eval_ui argument";
+        out.err_line = 1;
+        out.err_col = 1;
+        return out;
+    }
     std::shared_ptr<const CompiledBundle> snap = live_bundle();
     if (!snap) {
         UiEvalResult out{};

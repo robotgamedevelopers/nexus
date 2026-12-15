@@ -1552,6 +1552,65 @@ void test_c3_empty_dir_sentinel_and_concurrent_reload() {
     std::printf("[PASS] test_c3_empty_dir_sentinel_and_concurrent_reload\n");
 }
 
+
+void test_hardening_symlink_escape_and_module_name_bounds() {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    const fs::path base = fs::temp_directory_path(ec) / ("nx_star_sec_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    const fs::path outside = base / "outside";
+    const fs::path repo = base / "repo";
+    const fs::path tools = repo / "game" / "tools";
+    fs::remove_all(base, ec);
+    fs::create_directories(outside, ec);
+    fs::create_directories(tools, ec);
+
+    // Plant an outside secret file and symlink it inside game/tools/ and a watched dir.
+    const fs::path secret_file = outside / "secret.star";
+    {
+        std::ofstream ofs(secret_file);
+        ofs << "def leaked():\n    return \"OUTSIDE_SECRET_VALUE\"\n";
+    }
+    {
+        std::ofstream ofs(tools / "ok.star");
+        ofs << "def ping():\n    return \"pong\"\n";
+    }
+    fs::create_symlink(secret_file, tools / "escape.star", ec);
+    CHECK(!ec);
+
+    CapabilityHost cap_host;
+    StarlarkHost host(cap_host);
+
+    // 1. Game-tree loader must skip symlinked .star files cleanly (never load escape.star).
+    const auto rep = host.load_game_tree(repo.string());
+    CHECK(rep.ok);
+    CHECK(rep.module_count == 1u);
+    CHECK(host.call("game/tools/ok.star", "ping", "[]").ok);
+    CHECK(!host.call("game/tools/escape.star", "leaked", "[]").ok);
+
+    // 2. Directory loader must also skip symlinked .star files cleanly.
+    const auto rep_dir = host.load_from_directory(tools.string());
+    CHECK(rep_dir.ok);
+    CHECK(rep_dir.module_count == 1u);
+    CHECK(!host.call("escape.star", "leaked", "[]").ok);
+
+    // 3. load_modules must reject path-traversal, backslash, and absolute module names, keeping live bundle intact!
+    const uint64_t live_gen = host.live_generation();
+    for (const char* bad_name : {"../escape.star", "a/../b.star", "/abs.star", "a\\b.star"}) {
+        const auto bad = host.load_modules({ModuleSource{bad_name, "def f():\n    return 1\n"}});
+        CHECK(!bad.ok);
+        CHECK(host.live_generation() == live_gen);
+    }
+
+    // 4. eval_ui rejects embedded NUL bytes cleanly.
+    std::vector<uint8_t> arena;
+    std::string nul_name("ok.star\0tail", 12);
+    const auto ui_res = host.eval_ui(nul_name, "ping", "{}", arena);
+    CHECK(!ui_res.ok);
+
+    fs::remove_all(base, ec);
+    std::printf("[PASS] test_hardening_symlink_escape_and_module_name_bounds\n");
+}
+
 } // namespace
 
 int main() {
@@ -1572,6 +1631,7 @@ int main() {
     test_c1_stack_overflow_guards();
     test_game_tree_dotfiles_and_live_reload_c3();
     test_c3_empty_dir_sentinel_and_concurrent_reload();
+    test_hardening_symlink_escape_and_module_name_bounds();
     std::printf("ALL A13+S1 STARLARK TESTS PASSED\n");
     return 0;
 }
