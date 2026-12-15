@@ -144,5 +144,26 @@ else()
     message(STATUS "SKIP (forbidden-symlink): OS denied unprivileged symlink creation (${_sym_rc})")
 endif()
 
+# 10. Planted File-SHA-256 path traversal outside the vendor directory
+set(_c9 "${_scratch}/c9")
+file(MAKE_DIRECTORY "${_c9}/fictional_trav")
+file(WRITE "${_c9}/outside_secret.txt" "outside payload\n")
+file(SHA256 "${_c9}/outside_secret.txt" _outside_h)
+file(WRITE "${_c9}/fictional_trav/VENDOR.txt"
+    "Upstream: FictionalLib 1.0 (https://example.invalid/lib)\n"
+    "License:  MIT\n"
+    "File-SHA-256: ${_outside_h} ../outside_secret.txt\n")
+_expect_fail("path-traversal-file-sha256" "${_c9}" "escapes vendor directory")
+
+# 11. Planted listed glob escaping the vendor directory
+set(_c10 "${_scratch}/c10")
+file(MAKE_DIRECTORY "${_c10}/fictional_glob_trav")
+file(WRITE "${_c10}/fictional_glob_trav/VENDOR.txt"
+    "Upstream: FictionalLib 1.0 (https://example.invalid/lib)\n"
+    "License:  MIT\n"
+    "SHA-256:  0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n"
+    "\nVendored files:\n  ../outside_secret.txt\n")
+_expect_fail("path-traversal-glob" "${_c10}" "escapes vendor directory")
+
 file(REMOVE_RECURSE "${_scratch}")
-message(STATUS "vendor_provenance_test: all 9 checks passed (1 real + 8 planted negative controls)")
+message(STATUS "vendor_provenance_test: all 11 checks passed (1 real + 10 planted negative controls)")

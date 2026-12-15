@@ -1241,6 +1241,11 @@ if(TARGET nexus AND NOT NEXUS_TEST_AUTHENTICATOR)
             -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/no_test_authenticator.cmake)
     set_tests_properties(nexus_no_test_authenticator_detects PROPERTIES LABELS unit TIMEOUT 30
         PASS_REGULAR_EXPRESSION "no_test_authenticator:FOUND")
+    add_test(NAME nexus_no_test_authenticator_detects_dir
+        COMMAND ${CMAKE_COMMAND} -DBINARY=${CMAKE_CURRENT_SOURCE_DIR}/cmake
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/no_test_authenticator.cmake)
+    set_tests_properties(nexus_no_test_authenticator_detects_dir PROPERTIES LABELS unit TIMEOUT 30
+        PASS_REGULAR_EXPRESSION "no_test_authenticator:FAIL")
 endif()
 # The shipped app plays the window's sounds: its voice over a real output (cmake/ui_audio_packaged.cmake), and the
 # check fails on a binary whose output is Prax's memory backend (tests/build/ui_audio_planted.txt). With the window only:
@@ -1253,6 +1258,11 @@ if(TARGET nexus AND NEXUS_WINDOW)
         COMMAND ${CMAKE_COMMAND} -DBINARY=${CMAKE_CURRENT_SOURCE_DIR}/tests/build/ui_audio_planted.txt
             -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/ui_audio_packaged.cmake)
     set_tests_properties(build_unit_ui_audio_packaged_detects PROPERTIES LABELS unit TIMEOUT 30
+        PASS_REGULAR_EXPRESSION "ui_audio_packaged:MISSING")
+    add_test(NAME build_unit_ui_audio_packaged_detects_dir
+        COMMAND ${CMAKE_COMMAND} -DBINARY=${CMAKE_CURRENT_SOURCE_DIR}/cmake
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/ui_audio_packaged.cmake)
+    set_tests_properties(build_unit_ui_audio_packaged_detects_dir PROPERTIES LABELS unit TIMEOUT 30
         PASS_REGULAR_EXPRESSION "ui_audio_packaged:MISSING")
 endif()
 # Where a private directory holding a Unix socket is made (src/socket_temp.h, cmake/socket_temp.cmake): both rules answer
@@ -1276,6 +1286,11 @@ if(TARGET nexus AND NEXUS_LINK)
             -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/no_test_seams.cmake)
     set_tests_properties(nexus_no_test_seams_detects PROPERTIES LABELS unit TIMEOUT 30
         PASS_REGULAR_EXPRESSION "no_test_seams:FOUND")
+    add_test(NAME nexus_no_test_seams_detects_dir
+        COMMAND ${CMAKE_COMMAND} -DBINARY=${CMAKE_CURRENT_SOURCE_DIR}/cmake
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/no_test_seams.cmake)
+    set_tests_properties(nexus_no_test_seams_detects_dir PROPERTIES LABELS unit TIMEOUT 30
+        PASS_REGULAR_EXPRESSION "no_test_seams:FAIL")
 endif()
 # Which mode a start of the one program is, and the arguments it takes (src/launch_mode.h). Pure logic.
 add_executable(launch_mode_test tests/build/launch_mode_test.cpp)
@@ -1310,7 +1325,7 @@ set_tests_properties(build_unit_doc_paths PROPERTIES LABELS unit TIMEOUT 30)
 add_test(NAME build_unit_doc_paths_detects COMMAND ${CMAKE_COMMAND} "-DROOT=${PROJECT_SOURCE_DIR}"
     -DDOC=tests/build/doc_paths_planted.md -P "${PROJECT_SOURCE_DIR}/tests/build/doc_paths_check.cmake")
 set_tests_properties(build_unit_doc_paths_detects PROPERTIES LABELS unit TIMEOUT 30
-    PASS_REGULAR_EXPRESSION "doc_paths:MISSING src/server/no_such_file\\.cpp\n")
+    PASS_REGULAR_EXPRESSION "doc_paths:MISSING src/server/no_such_file\\.cpp\ndoc_paths:MISSING core/no_such_v2_file\\.cpp\n")
 # The server deploy (tools/nexus-deploy-main) copies the claude driver's non-compiled files by the list in
 # drivers/claude/package.json and holds no list of its own (tests/build/deploy_driver_files_check.cmake). Reversed
 # cases: a package.json list naming a file that is not there (a rename left behind), and a fixed name in the script.

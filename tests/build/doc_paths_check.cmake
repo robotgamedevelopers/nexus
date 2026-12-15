@@ -8,7 +8,7 @@
 # Pure: reads ROOT, writes nothing, no time, no network. Its reversed case is build_unit_doc_paths_detects, which runs
 # it on doc_paths_planted.md (a missing path among real ones) and requires the failure.
 cmake_minimum_required(VERSION 3.28)
-set(top_folders src drivers docs models tools tests policy schema cmake macos watch \\.github)
+set(top_folders core app game src drivers docs models tools tests policy schema cmake macos watch \\.github)
 set(top_files AGENTS\\.md CMakeLists\\.txt README\\.md LICENSE)
 list(JOIN top_folders "|" folders)
 list(JOIN top_files "|" files)
