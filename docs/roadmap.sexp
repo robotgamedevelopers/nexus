@@ -1605,6 +1605,11 @@
    :note "2026-11-30, origin/main fd007082: driver.py:46-60. The fixes a check offers and its deadlines are data.")
   (:id "t-mn-10" :type :task :title "Server timers moved to policy" :state :todo
    :note "2026-11-30, origin/main fd007082: server.cpp:68 and 71; ai_health.h:53; signin_runner.cpp:33; sync/signin.h:42; bus_listener.cpp:39-42. Every timer value is policy; the C++ keeps the timer primitive.")
+  (:id "t-mn-11" :type :task :title "Tool timeouts from one source" :state :todo
+   :note "2026-11-30, origin/main fd007082: nova.ts:13, nova_tool.py:16, driver.ts:446. One value, one place, read by all three.")
+  (:id "t-mn-12" :type :task :title "Hide-mode classification in policy" :state :done
+   :note "2026-11-30: what hide mode hides is decided in policy. It hides only AI-to-AI talk, chatter and AI command-line activity; it never hides an answer to the person's commands."
+   :evidence ("policy/rules/config.json transcript_style.hide_mode and src/window_app.cpp readTranscriptStyle" "tests/window/stock_window_test.cpp stock_window_unit for shipped and custom classifications, tests/window/test_input.cpp commandAnswersShowInHideMode for answers in both modes"))
   (:id "t-mn-11" :type :task :title "Tool timeouts from one source" :state :done
    :note "Both drivers read tools.json. The three Nova tools share one default and margin. Calls can override the default. Claude keeps its separate SDK timer limit so each tool can answer first."
    :evidence ("drivers/rpc/test_served.py test_nova_tools_share_one_timeout_policy" "drivers/rpc/test_own_timeout.py" "drivers/claude/test/unit/nova.test.ts" "drivers/claude/test/unit/own-timeout.test.ts"))
