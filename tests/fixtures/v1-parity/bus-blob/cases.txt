@@ -1,0 +1,140 @@
+# v1 parity fixture: bounded bus storage (card bus-blob; v2 finding fable-whole.md H6, "Bus state is one blob that
+# only grows"). v1's retention behaviour as message volumes over time, each with the retained set and a size bound.
+# Synthetic data only: invented AI names (alpha, beta, gamma, zed), invented bodies, a manual clock. Sources: README.md.
+#
+# Grammar (one op per line; '#' starts a comment line; each `case` starts from an empty bus at a fixed clock):
+#   case <id> <title...>
+#   ai <name>                                   add an AI and open its one session
+#   duty <name> on|off
+#   clock <n><ms|s|m|h|d>                       advance the clock
+#   mark                                        size baseline for `expect growth-max`
+#   repeat <n> ... end                          the ops between, n times (not nested)
+#   send <from> <to> <count> <body-bytes> as <group>          each accepted
+#   send-refused <from> <to> <count> <body-bytes>             each refused
+#   deliver                                     the server's tick, then each session given its waiting messages in turns
+#   tick                                        the server's tick alone
+#   wake <author> <to> <count> in=<dur> <body-bytes> [key=<k> every=<dur>] as <group>   each accepted
+#   wake-refused <author> <to> in=<dur> <body-bytes> text <v1 refusal text...>
+#   post <author> <count> as <group>            shared board notes, each accepted
+#   post-refused <author> text <v1 refusal text...>
+#   take <ai> <group> <count> as <group>        the first <count> of <group> not yet taken
+#   expect inflight <n>       messages not yet given in a turn (held, queued, given and unconfirmed, wake failed)
+#   expect wakes <n>          wakes and timers pending
+#   expect board-records <n>  board records kept: open notes plus taken ones within 30 days
+#   expect board-all <ai> has|lacks <group>     `board all` as <ai> lists every / none of the group's ids
+#   expect status <group> <prefix...>           delivery status of every id in the group, asked by its sender, starts so
+#   expect growth-max <bytes>                   durable bus bytes now minus at `mark`, at most this
+#
+# Allowances in the size bounds (README "Size bound"): a message given in a turn keeps a receipt of at most 256 bytes and
+# never its body; a message in flight keeps its body, at most 2 x body + 1024 bytes; a board note at most 1024 bytes.
+
+case M1 delivered messages leave the bus working set: 1000 over 100 minutes, receipts only
+ai alpha
+ai beta
+mark
+repeat 10
+send alpha beta 10 2048 as m1
+clock 1m
+deliver
+end
+expect inflight 0
+expect status m1 DELIVERED
+# 100 x 256
+expect growth-max 25600
+repeat 40
+send alpha beta 10 2048 as m1
+clock 1m
+deliver
+end
+expect inflight 0
+# 500 x 256
+expect growth-max 128000
+repeat 50
+send alpha beta 10 2048 as m1
+clock 1m
+deliver
+end
+expect inflight 0
+expect status m1 DELIVERED
+# 1000 x 256; the bodies sent were 2 048 000 bytes
+expect growth-max 256000
+
+case M2 held messages are kept whole while held, then leave once given
+ai alpha
+ai gamma
+duty gamma off
+mark
+send alpha gamma 60 2048 as m2
+deliver
+expect inflight 60
+expect status m2 QUEUED since
+# 60 x (2 x 2048 + 1024): in flight, kept whole
+expect growth-max 307200
+duty gamma on
+deliver
+expect inflight 0
+expect status m2 DELIVERED
+# 60 x 256: given, receipts only
+expect growth-max 15360
+
+case M3 a refused send keeps nothing
+ai alpha
+ai beta
+mark
+send-refused alpha zed 500 2048
+expect inflight 0
+expect growth-max 0
+
+case W1 one-shot wakes: 50 pending per author, gone once delivered; 200 over 44 minutes
+ai alpha
+mark
+repeat 4
+wake alpha alpha 50 in=10m 1024 as w1
+wake-refused alpha alpha in=10m 1024 text You have 50 timed messages pending, the most one AI may have; cancel one (nexus_bus_status scheduled lists them) or wait for one to be delivered.
+expect wakes 50
+clock 11m
+deliver
+expect wakes 0
+end
+expect inflight 0
+# 200 x 256: each delivery a receipt
+expect growth-max 51200
+
+case W2 a timer stays one record across a day of deliveries (288 at every=5m)
+ai alpha
+wake alpha alpha 1 in=5m 1024 key=ci-watch every=5m as w2
+mark
+repeat 288
+clock 5m
+deliver
+end
+expect wakes 1
+expect inflight 0
+# 288 x 256: each delivery a receipt
+expect growth-max 73728
+
+case B1 board: 50 open notes per author; a taken note's record is kept 30 days, then dropped
+ai alpha
+ai beta
+mark
+post alpha 50 as b1
+post-refused alpha text You have 50 notes on the board, the most one AI may have; take one off (board take <id>) first.
+take beta b1 10 as b1t
+expect board-records 50
+clock 30d
+take beta b1 1 as b1u
+tick
+expect board-all beta has b1t
+expect board-records 50
+clock 1ms
+take beta b1 1 as b1v
+tick
+expect board-all beta lacks b1t
+expect board-all beta has b1u
+# 38 open + b1u + b1v
+expect board-records 40
+post alpha 12 as b1w
+post-refused alpha text You have 50 notes on the board, the most one AI may have; take one off (board take <id>) first.
+expect board-records 52
+# 52 x 1024
+expect growth-max 53248
