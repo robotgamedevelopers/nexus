@@ -10,6 +10,10 @@ namespace {
 
 constexpr std::size_t kRxScratchBytes = 64u * 1024u;
 
+bool is_internal_sync_kind(std::string_view kind) noexcept {
+    return kind == kSyncDedupKind || kind == kKindPromptOutbox;
+}
+
 std::string dedup_store_key(const std::string& client_id, std::uint64_t epoch) {
     return client_id + "#" + std::to_string(epoch);
 }
@@ -352,13 +356,13 @@ Status ServerSync::start() {
         std::lock_guard<std::mutex> kg(kinds_mu_);
         for (const auto& [k, v] : store_.disk_kinds()) {
             (void)v;
-            if (k != kSyncDedupKind) known_kinds_.insert(k);
+            if (!is_internal_sync_kind(k)) known_kinds_.insert(k);
         }
     }
     watcher_id_ = store_.watch(store::WatchFilter{}, [this](const store::WatchBatch& batch) {
         std::lock_guard<std::mutex> kg(kinds_mu_);
         for (const auto& ev : batch.events) {
-            if (ev.kind != kSyncDedupKind) known_kinds_.insert(ev.kind);
+            if (!is_internal_sync_kind(ev.kind)) known_kinds_.insert(ev.kind);
         }
     });
     load_durable_dedup_unlocked();
@@ -415,13 +419,13 @@ Status ServerSync::send_snapshot(ClientSession& client) {
             kinds_to_scan = known_kinds_;
         }
         for (const auto& [k, v] : store_.disk_kinds()) {
-            if (k == kSyncDedupKind) continue;
+            if (is_internal_sync_kind(k)) continue;
             kinds_to_scan.insert(k);
             snap_kinds[k] = v;
         }
         std::map<store::RecordKey, store::Record> assembled;
         for (const auto& kind : kinds_to_scan) {
-            if (kind == kSyncDedupKind) continue;
+            if (is_internal_sync_kind(kind)) continue;
             for (auto& rec : store_.list(kind)) {
                 snap_kinds[rec.kind] = rec.schema;
                 assembled.emplace(store::RecordKey{rec.kind, rec.key}, std::move(rec));
@@ -431,7 +435,7 @@ Status ServerSync::send_snapshot(ClientSession& client) {
         if (!store_.poll_watches(snap_seq, tail).is_ok()) continue;
         for (const auto& ev : tail) {
             snap_seq = std::max(snap_seq, ev.tx_seq);
-            if (ev.kind == kSyncDedupKind) continue;
+            if (is_internal_sync_kind(ev.kind)) continue;
             store::RecordKey rk{ev.kind, ev.key};
             if (ev.op == store::HistoryOp::Put) {
                 snap_kinds[ev.kind] = ev.schema;
@@ -534,7 +538,7 @@ Status ServerSync::send_delta_range(ClientSession& client, std::uint64_t after_s
 
         std::uint32_t vis_count = 0;
         for (std::size_t k = i; k < j; ++k) {
-            if (events[k].kind != kSyncDedupKind) ++vis_count;
+            if (!is_internal_sync_kind(events[k].kind)) ++vis_count;
         }
         if (vis_count == 0 && client.client_epoch != 0) {
             // Dedup-only internal transaction: a wire-2 window is never sent one (its batches may
@@ -552,7 +556,7 @@ Status ServerSync::send_delta_range(ClientSession& client, std::uint64_t after_s
         w.u32(vis_count);
         for (std::size_t k = i; k < j; ++k) {
             const auto& ev = events[k];
-            if (ev.kind == kSyncDedupKind) continue;
+            if (is_internal_sync_kind(ev.kind)) continue;
             {
                 std::lock_guard<std::mutex> kg(kinds_mu_);
                 known_kinds_.insert(ev.kind);
@@ -615,7 +619,7 @@ Status ServerSync::handle_hello(store::ByteSpan body) {
     std::uint64_t visible_head = head;
     if (!need_snap && applied_seq < head && client.client_epoch != 0 &&
         std::all_of(probe_events.begin(), probe_events.end(),
-                    [](const store::WatchEvent& ev) { return ev.kind == kSyncDedupKind; })) {
+                    [](const store::WatchEvent& ev) { return is_internal_sync_kind(ev.kind); })) {
         visible_head = applied_seq;
     }
     store::Writer ws;
@@ -766,6 +770,7 @@ Status ServerSync::handle_command(store::ByteSpan body, bool* stalled) {
 
     ClientSession& client = clients_[cmd.client_id];
     (void)enter_epoch_unlocked(client, cmd.client_id, client_epoch, std::nullopt);
+    cmd.client_epoch = client.client_epoch;
     CommandResult res;
     res.cmd_seq = cmd.cmd_seq;
 
