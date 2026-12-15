@@ -45,18 +45,18 @@ PrAppEvent TouchPan::scroll(PrAppScrollPhase phase, double delta, double time) c
 }
 
 double TouchPan::speedAt(double t) const {
-    // The finger's speed over its moves within kVelocityWindow of the lift, down the screen positive.
+    // The finger's speed over its moves within tuning.velocity_window_seconds of the lift, down the screen positive.
     const std::size_t n = std::min(samples_, times_.size());
     if (n < 2) return 0;
     const std::size_t last = (samples_ - 1) % times_.size();
     std::size_t first = last;
     for (std::size_t i = 1; i < n; ++i) {
         const std::size_t j = (samples_ - 1 - i) % times_.size();
-        if (t - times_[j] > kVelocityWindow) break;
+        if (t - times_[j] > tuning.velocity_window_seconds) break;
         first = j;
     }
     const double dt = times_[last] - times_[first];
-    if (first == last || dt <= 0 || t - times_[last] > kVelocityWindow) return 0;
+    if (first == last || dt <= 0 || t - times_[last] > tuning.velocity_window_seconds) return 0;
     return (ys_[last] - ys_[first]) / dt;
 }
 
@@ -98,7 +98,7 @@ void TouchPan::event(const PrAppEvent& e, bool pans, std::vector<PrAppEvent>& ou
     const double y = e.pointer.position.y;
     switch (phase_) {
         case TouchPanPhase::Track:
-            if (e.kind == PrAppEventKind_PointerMove && std::fabs(y - y0_) >= kSlopPixels) {
+            if (e.kind == PrAppEventKind_PointerMove && std::fabs(y - y0_) >= tuning.touch_slop) {
                 // Past the slop: the pointer is cancelled, and the drag pans from here, the slop's way included.
                 PrAppEvent cancel = e;
                 cancel.kind = PrAppEventKind_PointerCancel;
@@ -131,7 +131,7 @@ void TouchPan::event(const PrAppEvent& e, bool pans, std::vector<PrAppEvent>& ou
             // Lifted or cancelled: the drag ends, and a lift at speed coasts on.
             out.push_back(scroll(PrAppScrollPhase_End, 0, e.time));
             v0_ = e.kind == PrAppEventKind_PointerUp ? -speedAt(e.time) : 0;
-            if (std::fabs(v0_) >= kFlingMinSpeed) {
+            if (std::fabs(v0_) >= tuning.fling_min_speed) {
                 phase_ = TouchPanPhase::Coast;
                 start_ = e.time;
                 gone_ = 0;
@@ -150,9 +150,9 @@ void TouchPan::frame(double now, std::vector<PrAppEvent>& out) {
     if (phase_ != TouchPanPhase::Coast) return;
     const double t = std::max(0.0, now - start_);
     const double v = std::fabs(v0_) * std::exp(kDecay * t);
-    if (v < kFlingMinSpeed) {
+    if (v < tuning.fling_min_speed) {
         // At rest: the rest of the way to where it stops, then End.
-        const double end = std::log(kFlingMinSpeed / std::fabs(v0_)) / kDecay;
+        const double end = std::log(tuning.fling_min_speed / std::fabs(v0_)) / kDecay;
         const double delta = coasted(v0_, std::max(0.0, end)) - gone_;
         if (delta != 0) out.push_back(scroll(PrAppScrollPhase_Momentum, delta, now));
         out.push_back(scroll(PrAppScrollPhase_End, 0, now));
