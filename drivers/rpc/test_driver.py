@@ -2940,6 +2940,39 @@ class RpcLines(unittest.TestCase):
             return await driver.Rpc(proc).read()
         return asyncio.run(go())
 
+    def test_grok_child_call_does_not_erase_parent_refusal(self):
+        from test_harness_tools import grok_use_tool
+
+        async def exercise(child):
+            reader = asyncio.StreamReader()
+            rpc = driver.Rpc(SimpleNamespace(stdout=reader), harness="grok")
+            rpc.project_methods = {"nexus_health"}
+            rpc.project_session = "parent"
+            rpc.refusals = []
+            replies = []
+
+            async def record(msg):
+                replies.append(msg["result"]["outcome"]["optionId"])
+
+            rpc.write = record
+            first = grok_use_tool("parent", "nexus_project__missing")
+            second = grok_use_tool("parent", "nexus_project__nexus_health")
+            if child:
+                second["toolCall"]["_meta"]["x.ai/requestingSessionId"] = "worker-42"
+            for n, params in enumerate([first, second]):
+                reader.feed_data(json.dumps({"id": n, "method": "session/request_permission",
+                                             "params": params}).encode() + b"\n")
+            reader.feed_data(b'{"id":3,"result":{"stopReason":"cancelled"}}\n')
+            reader.feed_eof()
+            result = (await rpc.read())["result"]
+            self.assertEqual(replies, ["reject-once", "allow-once"])
+            turn = SimpleNamespace(harness="grok", number=1, refusals=rpc.refusals,
+                                   end=lambda: None, block=lambda text: None)
+            self.assertEqual(backends.grok_cancel_after_refusal(turn, result), child)
+
+        asyncio.run(exercise(True))
+        asyncio.run(exercise(False))
+
     def test_a_line_past_four_mebibytes_is_read(self):
         # A Codex notification or resume carrying a long turn's items: Stella's thread history passed 4 MiB, the old
         # limit, on 2026-11-30, and every turn after failed as "invalid or late".
