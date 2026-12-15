@@ -92,6 +92,11 @@ struct SessionSnapshot {
     bool open_turn_is_wake = false;
     bool turn_errored = false;
     bool turn_answered = false;
+    // Last terminal turn outcome. The driver manager owns persistence and lifecycle.
+    // Only safe-to-replicate codes and redacted messages belong here.
+    bool last_turn_errored = false;
+    std::string last_error_code;
+    std::string last_error_message;
     bool mcp_wait_active = false;
     std::string mcp_wait_nonce;
     std::string mcp_wait_tool;
@@ -192,6 +197,8 @@ public:
     const SessionSnapshot* session(const std::string& session_id) const;
     const HarnessAdapter* adapter(const std::string& session_id) const;
     std::vector<std::string> session_ids() const;
+    // Next in key order, wrapping to the beginning. Empty when there are no sessions.
+    std::string next_session_id(const std::string& after) const;
     const std::vector<CorruptSessionRecord>& corrupt_sessions() const { return corrupt_sessions_; }
 
     // Loads standing instructions strictly from HEAD^{commit} + safe MEMORY.md; configures Antigravity room if needed.
@@ -288,10 +295,10 @@ private:
         std::string startup_context;
         std::uint64_t next_req_id = 1;
         std::uint64_t next_steer_id = 1;
-        // Driver stdout reached EOF before its exit was seen: the first poll's now_ms, and polls since. The
-        // driver is reaped on a later poll (exit seen, or the grace below spent), never by sleeping in one.
-        std::optional<std::uint64_t> eof_since_ms;
-        std::uint32_t eof_polls = 0;
+        // First observation of stdout EOF or process exit, and polls since. Keep draining until both arrive
+        // or the bounded grace expires. No outbound work while the handle is closing.
+        std::optional<std::uint64_t> closing_since_ms;
+        std::uint32_t closing_polls = 0;
         // The launch decision the running driver was started (or adopted) under; empty with no driver.
         std::string started_key;
     };

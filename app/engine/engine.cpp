@@ -1536,6 +1536,7 @@ void UnifiedServerEngine::close() {
         bus_->set_redactor(nullptr);
     }
     bus_.reset();
+    driver_polling_ = {};
     bus_wake_sink_.reset();
     if (drivers_) {
         drivers_->set_wall_wrapper(nullptr);
@@ -1948,43 +1949,50 @@ store::Status UnifiedServerEngine::publish_roster_sessions() {
     });
 }
 
+static sync::SessionProjectionInput driver_projection(const drivers::SessionSnapshot& snap, std::uint64_t sid);
+static void apply_dispatch_status(sync::SessionProjectionInput& input, const sync::SessionStatusRecord& dispatch);
+
 store::Status UnifiedServerEngine::record_prompt_result(const sync::PromptOutboxRecord& row,
                                                         const sync::PromptDispatchOutcome* result) {
     sync::SessionStatusRecord status;
     status.session_id = row.session_id;
+    if (const auto old = store_->get(sync::kKindSessionStatus, row.session_id)) {
+        if (!sync::decode_session_status_record(old->value, status)) {
+            return store::Status::failed("invalid previous session status");
+        }
+    }
     if (!result || result->error_code == "dispatch_uncertain") {
         status.uncertain_dispatch = true;
         status.uncertain_request_id = row.request_id;
         status.error_code = "dispatch_uncertain";
         status.error_message = "Prompt delivery could not be confirmed. Check the transcript before retrying.";
-        status.has_terminal_error = true;
     } else if (!result->ok) {
-        status.has_terminal_error = true;
         status.error_code = "dispatch_failed";
         status.error_message = "The driver could not accept this prompt.";
+        if (status.uncertain_dispatch) status.error_message += " A prior delivery is still unconfirmed.";
     } else {
-        status.open_turn_id = result->turn_id;
-    }
-    // A later dispatch does not acknowledge an earlier uncertain delivery.
-    // Keep its request id on the session while subsequent turns progress.
-    if (result && result->error_code != "dispatch_uncertain") {
-        if (const auto prior = store_->get(sync::kKindSessionStatus, row.session_id)) {
-            sync::SessionStatusRecord previous;
-            if (!sync::decode_session_status_record(prior->value, previous))
-                return store::Status::failed("invalid previous session status");
-            if (previous.uncertain_dispatch) {
-                status.uncertain_dispatch = true;
-                status.uncertain_request_id = previous.uncertain_request_id;
-                status.has_terminal_error = true;
-                if (result->ok) {
-                    status.error_code = previous.error_code;
-                    status.error_message = previous.error_message;
-                } else {
-                    status.error_message += " A prior delivery is still unconfirmed.";
-                }
-            }
+        // The regular projection publishes a successful dispatch. Only a prior
+        // dispatch failure needs an immediate update before the outbox row is erased.
+        if (status.error_code != "dispatch_failed") return store::Status::ok();
+        if (status.uncertain_dispatch) {
+            status.error_code = "dispatch_uncertain";
+            status.error_message = "A prior prompt delivery could not be confirmed. Check the transcript before retrying.";
+        } else {
+            status.error_code.clear();
+            status.error_message.clear();
         }
     }
+    // Publish the actual transcript and status together. A status assembled from
+    // the dispatch result alone can briefly show the live driver as stopped, and
+    // its returned turn ID is zero when a prompt was queued behind an open turn.
+    if (window_session_allowed(row.session_id, window_prompt_routes())) {
+        const auto* snap = drivers_->session(row.session_id);
+        auto input = driver_projection(*snap, numeric_session_id(row.session_id));
+        apply_dispatch_status(input, status);
+        return sync::publish_session_projection(*store_, input);
+    }
+    // Recovery can encounter an outbox row whose session is no longer available.
+    status.has_terminal_error = status.uncertain_dispatch || status.error_code == "dispatch_failed";
     return sync::write_session_status_record(*store_, status);
 }
 
@@ -2019,7 +2027,7 @@ store::Status UnifiedServerEngine::dispatch_window_prompts(std::uint64_t now_ms)
     return drained;
 }
 
-store::Status UnifiedServerEngine::project_driver(const drivers::SessionSnapshot& snap, std::uint64_t sid) {
+static sync::SessionProjectionInput driver_projection(const drivers::SessionSnapshot& snap, std::uint64_t sid) {
     sync::SessionProjectionInput input;
     input.session_id = sid;
     input.session_id_str = snap.config.session_id;
@@ -2031,19 +2039,9 @@ store::Status UnifiedServerEngine::project_driver(const drivers::SessionSnapshot
     input.sign_in_held = snap.sign_in_held;
     input.credits_out = snap.credits.out();
     input.last_exit_status = snap.last_exit_status;
-    input.last_turn_errored = snap.turn_errored;
-    // Preserve delivery errors across idle ticks and restarts until another submission.
-    if (auto old = store_->get(sync::kKindSessionStatus, input.session_id_str)) {
-        sync::SessionStatusRecord prior;
-        if (!sync::decode_session_status_record(old->value, prior)) return store::Status::failed("invalid session status");
-        if (prior.uncertain_dispatch || prior.error_code == "dispatch_failed") {
-            input.uncertain_dispatch = prior.uncertain_dispatch;
-            input.uncertain_request_id = prior.uncertain_request_id;
-            input.last_turn_errored = true;
-            input.last_error_code = prior.error_code;
-            input.last_error_message = prior.error_message;
-        }
-    }
+    input.last_turn_errored = snap.last_turn_errored || snap.turn_errored;
+    input.last_error_code = snap.last_error_code;
+    input.last_error_message = snap.last_error_message;
     for (const auto& prompt : snap.queue) {
         if (!prompt.is_peer && !prompt.is_wake && !prompt.text.empty()) {
             input.queued_person_prompts.push_back(prompt.text);
@@ -2074,6 +2072,26 @@ store::Status UnifiedServerEngine::project_driver(const drivers::SessionSnapshot
         input.transcript_entries.push_back(std::move(entry));
     }
     if (notice_turn != 0 && notice_turn == snap.open_turn) input.growing_continuing = true;
+    return input;
+}
+
+static void apply_dispatch_status(sync::SessionProjectionInput& input, const sync::SessionStatusRecord& dispatch) {
+    if (!dispatch.uncertain_dispatch && dispatch.error_code != "dispatch_failed") return;
+    input.uncertain_dispatch = dispatch.uncertain_dispatch;
+    input.uncertain_request_id = dispatch.uncertain_request_id;
+    input.last_turn_errored = true;
+    input.last_error_code = dispatch.error_code;
+    input.last_error_message = dispatch.error_message;
+}
+
+store::Status UnifiedServerEngine::project_driver(const drivers::SessionSnapshot& snap, std::uint64_t sid) {
+    auto input = driver_projection(snap, sid);
+    // Dispatch failures survive idle ticks. An unconfirmed delivery also survives later submissions.
+    if (const auto old = store_->get(sync::kKindSessionStatus, input.session_id_str)) {
+        sync::SessionStatusRecord prior;
+        if (!sync::decode_session_status_record(old->value, prior)) return store::Status::failed("invalid session status");
+        apply_dispatch_status(input, prior);
+    }
     auto published = sync::publish_session_projection(*store_, input);
     if (!published.is_ok()) return published;
     if (!cursor_->is_open(sid)) {
@@ -2152,32 +2170,35 @@ std::size_t UnifiedServerEngine::tick_bus() {
             std::fprintf(stderr, "nexus engine: prompt delivery needs recovery\n");
         }
         const auto local_routes = window_prompt_routes();
-        for (const auto& sid_str : drivers_->session_ids()) {
-            // Drain replies before publishing turn state. This tick also runs while
-            // the window is disconnected. Never wait on one driver for another.
-            const auto poll = drivers_->poll_session(sid_str, 0, now_ms);
-            if (!poll.is_ok()) {
-                std::fprintf(stderr, "nexus engine: driver poll failed for %s\n", sid_str.c_str());
-            }
-            const drivers::SessionSnapshot* snap = drivers_->session(sid_str);
-            if (snap == nullptr) continue;
-            const auto bus_sid = numeric_session_id(sid_str);
-            if (bus_sid == 0) continue;
-            if (window_session_allowed(sid_str, local_routes) && !project_driver(*snap, bus_sid).is_ok()) {
-                std::fprintf(stderr, "nexus engine: session projection failed\n");
-            }
-            bus::DriverSessionState dstate;
-            dstate.driver_running = snap->driver_alive && !snap->driver_down;
-            dstate.turn_open = snap->open_turn != 0;
-            dstate.active_children = snap->child_count;
-            dstate.last_turn_at_ms = now_ms;
-            dstate.restarted_since_last_turn = false;
-            dstate.is_human_turn = snap->open_turn != 0 && !snap->open_turn_is_peer && !snap->open_turn_is_wake;
-            bus_->on_driver_state(bus_sid, dstate);
-            if (!dstate.driver_running) {
-                (void)bus_->on_driver_exit(bus_sid);
-            }
-        }
+        driver_polling_.tick(
+            [this](const std::string& after) { return drivers_->next_session_id(after); },
+            [this, now_ms, &local_routes](const std::string& sid_str) {
+                // Drain replies before publishing turn state. This tick also runs while
+                // the window is disconnected. Never wait on one driver for another.
+                const auto poll = drivers_->poll_session(sid_str, 0, now_ms);
+                if (!poll.is_ok()) {
+                    std::fprintf(stderr, "nexus engine: driver poll failed for %s\n", sid_str.c_str());
+                }
+                const drivers::SessionSnapshot* snap = drivers_->session(sid_str);
+                if (snap == nullptr) return;
+                const auto bus_sid = numeric_session_id(sid_str);
+                if (bus_sid == 0) return;
+                if (window_session_allowed(sid_str, local_routes) && !project_driver(*snap, bus_sid).is_ok()) {
+                    std::fprintf(stderr, "nexus engine: session projection failed\n");
+                }
+                bus::DriverSessionState dstate;
+                dstate.driver_running = snap->driver_alive && !snap->driver_down;
+                dstate.turn_open = snap->open_turn != 0;
+                dstate.active_children = snap->child_count;
+                dstate.last_turn_at_ms = now_ms;
+                dstate.restarted_since_last_turn = false;
+                dstate.is_human_turn = snap->open_turn != 0 && !snap->open_turn_is_peer && !snap->open_turn_is_wake;
+                bus_->on_driver_state(bus_sid, dstate);
+                if (!dstate.driver_running) {
+                    (void)bus_->on_driver_exit(bus_sid);
+                }
+            },
+            [] { return std::chrono::steady_clock::now(); });
     }
     std::size_t progressed = bus_->tick();
     progressed += bus_->dispatch_all();
@@ -2943,7 +2964,16 @@ std::string UnifiedServerEngine::handle_rpc_inner(const std::string& caller_ai, 
     if (op == "bus.status") {
         const std::string mid = (obj.count("message_id") && obj.at("message_id").as_string()) ? *obj.at("message_id").as_string() : "";
         const std::string st = bus_->delivery_status(caller_ai, mid);
-        return "{\"ok\":true,\"who\":" + scrub_escape(bus_->who()) +
+        std::string who = bus_->who();
+        if (drivers_) {
+            for (const auto& sid : drivers_->session_ids()) {
+                const auto* snap = drivers_->session(sid);
+                if (snap && snap->last_error_code == "driver_turn_failed") {
+                    who += "\ndriver\t" + snap->config.ai_name + "\t" + sid + "\tturn failed";
+                }
+            }
+        }
+        return "{\"ok\":true,\"who\":" + scrub_escape(who) +
                ",\"delivery\":" + scrub_escape(st) +
                ",\"starlark_retention\":" + format_starlark_retention() + "}";
     }

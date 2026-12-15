@@ -8,6 +8,8 @@
 #include "json.h"
 
 #include <algorithm>
+#include <exception>
+#include <limits>
 #include <utility>
 
 namespace nexus::app::drivers {
@@ -37,6 +39,12 @@ Bytes serialize_session(const SessionSnapshot& s) {
     o["vendor_session_id"] = s.vendor_session_id;
     o["durable_live"] = s.durable_live;
     o["driver_down"] = s.driver_down;
+    if (s.last_turn_errored) {
+        o["last_turn_errored"] = true;
+        o["last_error_code"] = s.last_error_code;
+        o["last_error_message"] = s.last_error_message;
+    }
+    if (s.last_exit_status) o["last_exit_status"] = JsonValue(*s.last_exit_status);
     o["sign_in_held"] = s.sign_in_held;
     o["wake_pending"] = s.wake_pending;
     o["return_owed"] = JsonValue(static_cast<std::uint64_t>(s.return_owed));
@@ -143,6 +151,16 @@ Status deserialize_session(ByteSpan raw, SessionSnapshot& out) {
     out.vendor_session_id = doc.get_str("vendor_session_id").value_or("");
     out.durable_live = doc.get_bool("durable_live").value_or(false);
     out.driver_down = doc.get_bool("driver_down").value_or(false);
+    out.last_turn_errored = doc.get_bool("last_turn_errored").value_or(false);
+    if (out.last_turn_errored) {
+        out.last_error_code = doc.get_str("last_error_code").value_or("");
+        out.last_error_message = doc.get_str("last_error_message").value_or("");
+    }
+    const auto exit_status = doc.get_i64("last_exit_status");
+    if (exit_status && *exit_status >= std::numeric_limits<int>::min() &&
+        *exit_status <= std::numeric_limits<int>::max()) {
+        out.last_exit_status = static_cast<int>(*exit_status);
+    }
     out.sign_in_held = doc.get_bool("sign_in_held").value_or(false);
     out.wake_pending = doc.get_bool("wake_pending").value_or(false);
     out.return_owed = static_cast<std::uint32_t>(doc.get_u64("return_owed").value_or(0));
@@ -326,6 +344,21 @@ CorruptSessionRecord decode_quarantined_record(const std::string& qkey, ByteSpan
     return rec;
 }
 
+const char* terminal_error_code(proto::ErrorCode code) {
+    switch (code) {
+        case proto::ErrorCode::Protocol: return "protocol";
+        case proto::ErrorCode::NoCredential: return "no_credential";
+        case proto::ErrorCode::SessionNotFound: return "session_not_found";
+        case proto::ErrorCode::Harness: return "driver_turn_failed";
+        case proto::ErrorCode::UsageLimit: return "usage-limit";
+        case proto::ErrorCode::ModelLimit: return "model_limit";
+        case proto::ErrorCode::RateLimit: return "rate-limit";
+        case proto::ErrorCode::Unreachable: return "unreachable";
+        case proto::ErrorCode::Other: return "other";
+    }
+    return "other";
+}
+
 } // namespace
 
 DriverSessionManager::~DriverSessionManager() {
@@ -428,7 +461,7 @@ Status DriverSessionManager::persist_session(const SessionSnapshot& snap) {
 
 Status DriverSessionManager::persist_record(const std::string& session_id, Bytes record) {
     return store_.transact([&](store::Transaction& tx) {
-        return tx.put(std::string(kSessionKind), session_id, std::move(record), store::SchemaVersion{1, 0, 1});
+        return tx.put(std::string(kSessionKind), session_id, std::move(record), store::SchemaVersion{1, 1, 1});
     });
 }
 
@@ -582,8 +615,8 @@ Status DriverSessionManager::reattach_held_driver(const std::string& session_id,
     }
     rt.started_key = state.launch_key;
     rt.proc = std::move(adopted);
-    rt.eof_since_ms.reset();
-    rt.eof_polls = 0;
+    rt.closing_since_ms.reset();
+    rt.closing_polls = 0;
     rt.snap.driver_alive = true;
     rt.snap.last_exit_status.reset();
     rt.snap.durable_live = true;
@@ -668,6 +701,12 @@ std::vector<std::string> DriverSessionManager::session_ids() const {
     out.reserve(sessions_.size());
     for (const auto& [id, _] : sessions_) out.push_back(id);
     return out;
+}
+
+std::string DriverSessionManager::next_session_id(const std::string& after) const {
+    if (sessions_.empty()) return {};
+    const auto next = sessions_.upper_bound(after);
+    return next == sessions_.end() ? sessions_.begin()->first : next->first;
 }
 
 Status DriverSessionManager::load_instructions_and_room(const std::string& session_id,
@@ -815,8 +854,8 @@ Status DriverSessionManager::start_driver(const std::string& session_id, std::ve
 
     rt.proc = std::move(proc);
     rt.started_key = launch_key(rt.snap.config);
-    rt.eof_since_ms.reset();
-    rt.eof_polls = 0;
+    rt.closing_since_ms.reset();
+    rt.closing_polls = 0;
     rt.snap.driver_alive = true;
     rt.snap.driver_down = false;
 
@@ -875,6 +914,7 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
         return Status::conflict("OneTurn invariant: session already has open turn " +
                                 std::to_string(rt.snap.open_turn));
     }
+    if (rt.closing_since_ms) return Status::refused("driver is closing; retry after it exits");
     if (rt.snap.driver_down || rt.snap.sign_in_held) {
         return Status::refused("cannot open turn while driver is down or held for sign-in");
     }
@@ -900,6 +940,8 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
     const bool prev_open_turn_is_peer = rt.snap.open_turn_is_peer;
     const bool prev_open_turn_is_wake = rt.snap.open_turn_is_wake;
     const bool prev_turn_errored = rt.snap.turn_errored;
+    const bool prev_last_turn_errored = rt.snap.last_turn_errored;
+    const auto prev_last_exit_status = rt.snap.last_exit_status;
     const bool prev_turn_answered = rt.snap.turn_answered;
     const bool prev_growing_continuing = rt.snap.growing_continuing;
     const bool prev_concurrent_steer_sent = rt.snap.concurrent_steer_sent;
@@ -916,6 +958,8 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
     std::vector<std::uint64_t> prev_in_flight_steers = std::move(rt.snap.in_flight_steers);
     std::vector<std::uint64_t> prev_delivered_steers = std::move(rt.snap.delivered_steers);
     std::vector<std::uint64_t> prev_refused_steers = std::move(rt.snap.refused_steers);
+    std::string prev_last_error_code = std::move(rt.snap.last_error_code);
+    std::string prev_last_error_message = std::move(rt.snap.last_error_message);
 
     auto restore_in_memory = [&]() {
         rt.snap.return_carried = prev_return_carried;
@@ -925,6 +969,10 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
         rt.snap.open_turn_is_peer = prev_open_turn_is_peer;
         rt.snap.open_turn_is_wake = prev_open_turn_is_wake;
         rt.snap.turn_errored = prev_turn_errored;
+        rt.snap.last_turn_errored = prev_last_turn_errored;
+        rt.snap.last_error_code = std::move(prev_last_error_code);
+        rt.snap.last_error_message = std::move(prev_last_error_message);
+        rt.snap.last_exit_status = prev_last_exit_status;
         rt.snap.turn_answered = prev_turn_answered;
         rt.snap.growing_continuing = prev_growing_continuing;
         rt.snap.concurrent_steer_sent = prev_concurrent_steer_sent;
@@ -951,6 +999,10 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
     rt.snap.open_turn_is_peer = is_peer;
     rt.snap.open_turn_is_wake = is_wake;
     rt.snap.turn_errored = false;
+    rt.snap.last_turn_errored = false;
+    rt.snap.last_error_code.clear();
+    rt.snap.last_error_message.clear();
+    rt.snap.last_exit_status.reset();
     rt.snap.turn_answered = false;
     flush_turn_redactor(rt);
     rt.turn_redactor = make_turn_redactor();
@@ -984,7 +1036,32 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
     // - If write_line fails, restore_in_memory() leaves the store untouched (zero phantom open turn on restart).
     // - If write_line succeeds and persist_session fails, retry once then terminate & quarantine the driver
     //   (start_driver() already durably committed durable_live=true for EndedWork recovery on restart).
-    Status ws = rt.proc->write_line(line);
+    Status ws = Status::ok();
+    std::string uncertain_write;
+    try {
+        ws = rt.proc->write_line(line);
+    } catch (const std::exception& error) {
+        uncertain_write = std::string("The driver threw while submitting this turn: ") + error.what();
+    } catch (...) {
+        uncertain_write = "The driver threw while submitting this turn.";
+    }
+    if (!uncertain_write.empty()) {
+        // The frame may have reached the process. Consume the turn and stop that process so
+        // it cannot answer this prompt after a new one has opened.
+        rt.snap.driver_down = true;
+        rt.snap.driver_alive = false;
+        (void)rt.proc->terminate(true);
+        rt.proc.reset();
+        rt.snap.durable_live = false;
+        proto::Error error;
+        error.code = proto::ErrorCode::Harness;
+        error.turn = turn;
+        error.cause = "Delivery could not be confirmed. Check the transcript before retrying. " + uncertain_write;
+        if (turn_out) *turn_out = turn;
+        Status failed = apply_driver_message(rt, error, now_ms);
+        if (!failed.is_ok()) failed = persist_session(rt.snap);
+        return failed;
+    }
     if (!ws.is_ok()) {
         restore_in_memory();
         return ws;
@@ -1019,7 +1096,8 @@ Status DriverSessionManager::drain_queue_internal(Runtime& rt, std::uint64_t now
     // tried again at the next event. A prompt whose line is over the cap can never be sent: it leaves the queue
     // with a notice the person sees, and the next one is tried, so it never holds up the prompts behind it.
     while (true) {
-        if (rt.snap.queue.empty() || rt.snap.open_turn != 0 || rt.snap.driver_down || rt.snap.sign_in_held) {
+        if (rt.closing_since_ms || rt.snap.queue.empty() || rt.snap.open_turn != 0 || rt.snap.driver_down ||
+            rt.snap.sign_in_held) {
             return Status::ok();
         }
         const SessionSnapshot::QueuedPrompt& front = rt.snap.queue.front();
@@ -1038,9 +1116,11 @@ Status DriverSessionManager::drain_queue_internal(Runtime& rt, std::uint64_t now
         // popped queue commit atomically (zero duplicate-send crash window); restore on failure.
         SessionSnapshot::QueuedPrompt next_p = std::move(rt.snap.queue.front());
         rt.snap.queue.pop_front();
+        const auto next_turn = rt.snap.next_turn;
         Status os =
             open_turn_internal(rt, next_p.text, next_p.is_wake, effective_now, turn_out, next_p.is_peer);
-        if (os.is_ok()) return os;
+        // A throw during the write consumes this turn even if its error cannot be stored.
+        if (os.is_ok() || rt.snap.next_turn != next_turn) return os;
         if (os.message() == kPromptLineTooLarge || os.message() == kSessionRecordTooLarge) {
             const std::string why =
                 os.message() == kPromptLineTooLarge
@@ -1071,7 +1151,7 @@ Status DriverSessionManager::submit_prompt(const std::string& session_id, std::s
 
     // With a turn open, the prompt goes behind the queue; one that could never be sent is refused now, before it
     // is queued. A failed persist takes it back out, so a prompt the caller is told failed is never sent later.
-    if (rt.snap.open_turn != 0 && !faults_.allow_overlapping_turns) {
+    if (rt.closing_since_ms || (rt.snap.open_turn != 0 && !faults_.allow_overlapping_turns)) {
         std::string scrubbed = scrub_text(prompt);
         if (!queued_prompt_fits(rt, scrubbed, is_peer)) return Status::refused(std::string(kPromptLineTooLarge));
         rt.snap.queue.push_back(SessionSnapshot::QueuedPrompt{std::move(scrubbed), is_peer, false});
@@ -1166,7 +1246,7 @@ void DriverSessionManager::sync_steer_tracking(Runtime& rt) {
 }
 
 Status DriverSessionManager::push_pending_steers(Runtime& rt, std::uint64_t now_ms) {
-    if (rt.snap.open_turn == 0 || !rt.proc) return Status::ok();
+    if (rt.snap.open_turn == 0 || !rt.proc || rt.closing_since_ms) return Status::ok();
     const bool mcp_busy = rt.snap.mcp_wait_active || rt.adapter->has_active_mcp_call();
     if (rt.adapter->queues_steers() && !faults_.unbounded_queue_steers && mcp_busy) {
         rt.adapter->set_has_pending_steers(!rt.snap.pending_steers.empty());
@@ -1231,6 +1311,7 @@ Status DriverSessionManager::steer_open_turn(const std::string& session_id, std:
     if (rt.snap.open_turn == 0 || !rt.proc) {
         return Status::refused("no open turn to steer");
     }
+    if (rt.closing_since_ms) return Status::refused("driver is closing; retry after it exits");
     if (text.size() > max_write_line_bytes(rt.snap.config.harness)) {
         return Status::refused(std::string(kSteerLineTooLarge));
     }
@@ -1312,7 +1393,7 @@ Status DriverSessionManager::stop_open_turn(const std::string& session_id) {
     auto it = sessions_.find(session_id);
     if (it == sessions_.end()) return Status::not_found("unknown session: " + session_id);
     Runtime& rt = it->second;
-    if (rt.snap.open_turn == 0 || !rt.proc) return Status::ok();
+    if (rt.snap.open_turn == 0 || !rt.proc || rt.closing_since_ms) return Status::ok();
     const std::string line = rt.adapter->encode_stop(rt.next_req_id++, rt.snap.open_turn, rt.snap.vendor_session_id);
     return rt.proc->write_line(line);
 }
@@ -1487,7 +1568,8 @@ Status DriverSessionManager::apply_driver_message(Runtime& rt, const proto::Driv
         return drain_queue_internal(rt, now_ms);
     }
     if (const auto* tx = std::get_if<proto::Text>(&msg)) {
-        if (rt.snap.open_turn != 0 && !tx->delta.empty() && !rt.snap.turn_errored) {
+        if (rt.snap.open_turn == 0 || tx->turn != rt.snap.open_turn) return Status::ok();
+        if (!tx->delta.empty() && !rt.snap.turn_errored) {
             mark_turn_answered(rt, now_ms);
         }
         if (!rt.turn_redactor) rt.turn_redactor = make_turn_redactor();
@@ -1495,12 +1577,13 @@ Status DriverSessionManager::apply_driver_message(Runtime& rt, const proto::Driv
         append_redacted_text(rt, scrubbed);
         return Status::ok();
     }
-    if (std::get_if<proto::TextEnd>(&msg) != nullptr) {
-        seal_growing_internal(rt);
+    if (const auto* end = std::get_if<proto::TextEnd>(&msg)) {
+        if (rt.snap.open_turn != 0 && end->turn == rt.snap.open_turn) seal_growing_internal(rt);
         return Status::ok();
     }
     if (const auto* tl = std::get_if<proto::Tool>(&msg)) {
-        if (rt.snap.open_turn != 0 && !rt.snap.turn_errored) {
+        if (rt.snap.open_turn == 0 || tl->turn != rt.snap.open_turn) return Status::ok();
+        if (!rt.snap.turn_errored) {
             mark_turn_answered(rt, now_ms);
         }
         if (harness_queues(rt.snap.config.harness) &&
@@ -1604,12 +1687,19 @@ Status DriverSessionManager::apply_driver_message(Runtime& rt, const proto::Driv
         return Status::ok();
     }
     if (const auto* er = std::get_if<proto::Error>(&msg)) {
+        if (er->turn && *er->turn != rt.snap.open_turn) return Status::ok();
+        const auto failed_turn = rt.snap.open_turn;
         rt.snap.turn_errored = true;
         rt.snap.turn_answered = false;
         if (er->code == proto::ErrorCode::NoCredential) {
             rt.snap.sign_in_held = true;
             rt.snap.driver_down = true;
         } else if (er->code == proto::ErrorCode::UsageLimit) {
+            if (failed_turn != 0) {
+                rt.snap.last_turn_errored = true;
+                rt.snap.last_error_code = "usage-limit";
+                rt.snap.last_error_message = "Provider usage limit reached.";
+            }
             const bool fallback = account_has_fallback_credits(rt.snap.config.harness,
                                                                rt.snap.config.account_has_fallback);
             rt.snap.wake_pending = true;
@@ -1623,6 +1713,11 @@ Status DriverSessionManager::apply_driver_message(Runtime& rt, const proto::Driv
             }
         } else if (er->code == proto::ErrorCode::RateLimit) {
             rt.snap.credits.throttled(er->resets_at);
+            if (failed_turn != 0) {
+                rt.snap.last_turn_errored = true;
+                rt.snap.last_error_code = "rate-limit";
+                rt.snap.last_error_message = "Provider rate limit reached.";
+            }
         }
         seal_growing_internal(rt, false);
         rt.adapter->set_turn_active(false);
@@ -1638,6 +1733,23 @@ Status DriverSessionManager::apply_driver_message(Runtime& rt, const proto::Driv
         rt.snap.mcp_wait_nonce.clear();
         rt.snap.mcp_wait_tool.clear();
         rt.snap.return_carried = false; // Turn did not confirm!
+        if (failed_turn != 0 && er->code != proto::ErrorCode::UsageLimit &&
+            er->code != proto::ErrorCode::RateLimit) {
+            rt.snap.last_turn_errored = true;
+            rt.snap.last_error_code = terminal_error_code(er->code);
+            rt.snap.last_error_message = scrub_text(er->cause.empty() ? "Driver reported a failed turn." : er->cause);
+            constexpr std::size_t max_error_bytes = 512;
+            if (rt.snap.last_error_message.size() > max_error_bytes) {
+                std::size_t end = max_error_bytes;
+                while ((static_cast<unsigned char>(rt.snap.last_error_message[end]) & 0xc0) == 0x80) --end;
+                rt.snap.last_error_message.resize(end);
+            }
+            for (char& c : rt.snap.last_error_message) {
+                if (c == '\n' || c == '\r' || c == '\t') c = ' ';
+            }
+            rt.snap.transcript.push_back(SessionSnapshot::TranscriptItem{
+                SessionSnapshot::TranscriptItem::Kind::Notice, failed_turn, rt.snap.last_error_message});
+        }
         Status ps = persist_session(rt.snap);
         if (!ps.is_ok()) return ps;
         if (er->code != proto::ErrorCode::NoCredential && er->code != proto::ErrorCode::RateLimit) {
@@ -1650,7 +1762,7 @@ Status DriverSessionManager::apply_driver_message(Runtime& rt, const proto::Driv
         // try, so it is sent at a later event; one that can never be sent is dropped by the drain with a notice.
         std::optional<Status> open_failed;
         if (rt.snap.credits.can_auto_send(now_ms, rt.snap.config.harness, rt.snap.config.account_has_fallback)) {
-            if (rt.snap.open_turn == 0 && !rt.snap.driver_down && rt.snap.queue.empty()) {
+            if (!rt.closing_since_ms && rt.snap.open_turn == 0 && !rt.snap.driver_down && rt.snap.queue.empty()) {
                 Status os = open_turn_internal(rt, wk->prompt, true, now_ms, nullptr);
                 if (os.is_ok()) return os;
                 open_failed = std::move(os);
@@ -1669,6 +1781,12 @@ Status DriverSessionManager::apply_driver_message(Runtime& rt, const proto::Driv
         return drain_queue_internal(rt, now_ms);
     }
     if (const auto* dn = std::get_if<proto::Done>(&msg)) {
+        if (rt.snap.open_turn == 0 || dn->turn != rt.snap.open_turn) return Status::ok();
+        if (dn->outcome == proto::Outcome::Error) {
+            rt.snap.last_turn_errored = true;
+            rt.snap.last_error_code = "driver_turn_failed";
+            rt.snap.last_error_message = "Driver reported a failed turn.";
+        }
         if (dn->usage || dn->session_cost_usd) {
             update_meter_from_usage(rt, dn->usage.value_or(proto::Usage{}), dn->session_cost_usd);
         }
@@ -1719,8 +1837,13 @@ Status DriverSessionManager::poll_session(const std::string& session_id, int tim
 
     std::vector<std::string> lines;
     bool eof = false;
-    Status rs = rt.proc->read_lines(timeout_ms, lines, eof);
+    Status rs = rt.proc->read_lines(rt.closing_since_ms ? 0 : std::max(0, timeout_ms), lines, eof);
     if (!rs.is_ok()) return rs;
+
+    // Observe closure before applying output: a final Done, Hello or Wake can otherwise send on this handle.
+    // Exit can follow an empty nonblocking read, with the last output still in the pipe.
+    const ProcessExit ex = rt.proc->poll_exit();
+    if ((eof || ex.exited) && !rt.closing_since_ms) rt.closing_since_ms = now_ms;
 
     for (const auto& ln : lines) {
         std::vector<proto::DriverMessage> evs;
@@ -1739,11 +1862,10 @@ Status DriverSessionManager::poll_session(const std::string& session_id, int tim
             if (!ps.is_ok()) return ps;
         }
     }
+    if (!rt.proc) return Status::ok();
     const std::size_t host_dropped = rt.proc->take_dropped_oversized_lines();
     if (host_dropped > 0 && rt.snap.open_turn != 0) {
         const std::string msg = "driver output line exceeded 1 MiB limit and was dropped";
-        rt.snap.transcript.push_back(
-            SessionSnapshot::TranscriptItem{SessionSnapshot::TranscriptItem::Kind::Notice, rt.snap.open_turn, msg});
         proto::Error err;
         err.cause = msg;
         err.turn = rt.snap.open_turn;
@@ -1751,7 +1873,7 @@ Status DriverSessionManager::poll_session(const std::string& session_id, int tim
         Status as = apply_driver_message(rt, err, now_ms);
         if (!as.is_ok()) return as;
     }
-    if (rt.snap.open_turn != 0) {
+    if (rt.snap.open_turn != 0 && !rt.closing_since_ms) {
         rt.adapter->advance_clock(now_ms);
         std::vector<proto::DriverMessage> timeout_evs;
         rt.adapter->check_claude_steer_timeout(rt.snap.open_turn, now_ms, timeout_evs);
@@ -1773,23 +1895,16 @@ Status DriverSessionManager::poll_session(const std::string& session_id, int tim
         }
     }
 
-    const ProcessExit ex = rt.proc->poll_exit();
-    if (eof && !ex.exited) {
-        // Stdout closed but waitpid has not seen the exit yet (the usual order for a driver that is exiting).
-        // Never sleep on the engine thread: come back on a later poll, which sees the exit and its status, and
-        // reset the driver anyway once the grace is spent (a driver that closed stdout but stays alive).
-        if (!rt.eof_since_ms) {
-            rt.eof_since_ms = now_ms;
-            rt.eof_polls = 0;
+    if (!rt.proc) return Status::ok();
+    if (rt.closing_since_ms) {
+        if (!ex.exited || !eof || rt.proc->read_slice_full()) {
+            // A capped read can leave output behind. Bound the wait even if a descendant
+            // keeps writing to the inherited pipe after the driver has exited.
+            ++rt.closing_polls;
+            const bool grace_spent = now_ms >= *rt.closing_since_ms + kEofReapGraceMs ||
+                                     rt.closing_polls >= kEofReapMaxPolls;
+            if (!grace_spent) return Status::ok();
         }
-        ++rt.eof_polls;
-        const bool grace_spent =
-            now_ms >= *rt.eof_since_ms + kEofReapGraceMs || rt.eof_polls >= kEofReapMaxPolls;
-        if (!grace_spent) return Status::ok();
-    }
-    if (ex.exited || eof) {
-        rt.eof_since_ms.reset();
-        rt.eof_polls = 0;
         if (ex.exited) rt.snap.last_exit_status = ex.status;
         const bool had_open = (rt.snap.open_turn != 0);
         const bool had_children = (rt.snap.child_count > 0);
@@ -1803,8 +1918,23 @@ Status DriverSessionManager::poll_session(const std::string& session_id, int tim
             rt.snap.return_owed = 0;
             rt.snap.driver_down = true;
         }
+        if (!rt.snap.last_turn_errored && (had_open || had_children || ex.signal ||
+                                             (ex.status && *ex.status != 0))) {
+            rt.snap.last_turn_errored = true;
+            rt.snap.last_error_code = "driver_exit";
+            if (ex.signal) {
+                rt.snap.last_error_message = "Driver stopped with signal " + std::to_string(*ex.signal) + ".";
+            } else if (ex.status && *ex.status != 0) {
+                rt.snap.last_error_message = "Driver exited with status " + std::to_string(*ex.status) + ".";
+            } else {
+                rt.snap.last_error_message = "Driver stopped while a turn or background work was open.";
+            }
+        }
         rt.snap.return_carried = false;
-        return persist_session(rt.snap);
+        Status ps = persist_session(rt.snap);
+        if (!ps.is_ok()) return ps;
+        // A finished turn can leave work waiting. It can now start on a fresh driver.
+        return drain_queue_internal(rt, now_ms);
     }
     return Status::ok();
 }
@@ -1858,6 +1988,8 @@ void DriverSessionManager::stop_for_wall_change(Runtime& rt) {
 }
 
 void DriverSessionManager::reset_dead_driver(Runtime& rt) {
+    rt.closing_since_ms.reset();
+    rt.closing_polls = 0;
     seal_growing_internal(rt, false);
     rt.snap.driver_alive = false;
     rt.snap.durable_live = false;
@@ -1896,6 +2028,11 @@ Status DriverSessionManager::handle_driver_crash(const std::string& session_id, 
         rt.snap.last_return_notice = scrub_text("RETURNED: " + reason + ".");
     } else if (faults_.drop_turn_return_on_crash) {
         rt.snap.return_owed = 0;
+    }
+    if (had_work && !rt.snap.last_turn_errored) {
+        rt.snap.last_turn_errored = true;
+        rt.snap.last_error_code = "driver_crash";
+        rt.snap.last_error_message = "Driver stopped unexpectedly.";
     }
     return persist_session(rt.snap);
 }
@@ -2132,8 +2269,6 @@ Status DriverSessionManager::feed_raw_chunk(const std::string& session_id, proto
     if (dropped_now > 0) {
         if (rt.snap.open_turn != 0) {
             const std::string msg = "driver output line exceeded 1 MiB limit and was dropped";
-            rt.snap.transcript.push_back(
-                SessionSnapshot::TranscriptItem{SessionSnapshot::TranscriptItem::Kind::Notice, rt.snap.open_turn, msg});
             proto::Error err;
             err.cause = msg;
             err.turn = rt.snap.open_turn;

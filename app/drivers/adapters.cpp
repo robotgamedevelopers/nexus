@@ -1806,7 +1806,7 @@ std::vector<std::pair<std::string, std::string>> HarnessAdapter::active_child_ru
 bool HarnessAdapter::seal_text_block(std::uint64_t active_turn, std::vector<proto::DriverMessage>& events_out) {
     if (!in_text_block_) return false;
     in_text_block_ = false;
-    events_out.push_back(proto::TextEnd{active_turn});
+    if (active_turn != 0) events_out.push_back(proto::TextEnd{active_turn});
     return true;
 }
 
@@ -2533,6 +2533,18 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
     const JsonValue* error_obj = doc.get("error");
 
     if (error_obj && error_obj->is_object()) {
+        const auto cause = error_obj->get_str("message").value_or("harness JSON-RPC error");
+        if (cause.rfind("The driver failed the turn: ", 0) == 0) {
+            // An exception's message may mention quota or rate limits. It is still a driver failure.
+            if (active_turn != 0 && doc.get_u64("id") == p0_req_id_) {
+                proto::Error error;
+                error.cause = cause;
+                error.turn = active_turn;
+                error.code = proto::ErrorCode::Harness;
+                events_out.push_back(std::move(error));
+            }
+            return Status::ok();
+        }
         if (harness_ == Harness::Antigravity) {
             if (const auto steer_id = extract_steer_id_from_doc(doc)) {
                 const bool silent_ok = is_silent_turn_error_obj(*error_obj) &&
@@ -2598,7 +2610,7 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
         }
 
         proto::Error err;
-        err.cause = error_obj->get_str("message").value_or("harness JSON-RPC error");
+        err.cause = cause;
         if (active_turn > 0) err.turn = active_turn;
         const auto code_num = error_obj->get_i64("code").value_or(0);
         if (const JsonValue* data = error_obj->get("data")) {
@@ -3095,7 +3107,7 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
             }
         }
 
-        if (harness_ == Harness::Antigravity && !handoff_pending()) {
+        if (active_turn != 0 && harness_ == Harness::Antigravity && !handoff_pending()) {
             if (kind == "tool_call" || kind == "tool_call_update") {
                 tools_used_ = true;
                 const auto tid = upd->get_str("toolCallId").value_or("");
@@ -3129,6 +3141,7 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
             if (any_refreshed) events_out.push_back(make_child_agents_msg());
         }
         if (kind == "agent_message_chunk") {
+            if (active_turn == 0) return Status::ok();
             if (const JsonValue* c = upd->get("content")) {
                 if (auto txt = c->get_str("text"); txt && !txt->empty()) {
                     in_text_block_ = true;
@@ -3153,7 +3166,7 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
             if (!handled_agy_subagent && call_kind == "subagent" && !tid.empty()) {
                 record_child_start(tid, title);
                 events_out.push_back(make_child_agents_msg());
-            } else if (!tid.empty() && tid.find(':') == std::string::npos &&
+            } else if (active_turn != 0 && !tid.empty() && tid.find(':') == std::string::npos &&
                        (call_kind == "mcp" || title.rfind("mcp_", 0) == 0 ||
                         title.rfind("nexus_", 0) == 0 || upd->get_bool("mcp").value_or(false))) {
                 active_mcp_calls_[tid] = safe_label_trunc(title);
@@ -3237,7 +3250,7 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
                 }
             }
         }
-    } else if (method == "item/agentMessage/delta" && params) {
+    } else if (method == "item/agentMessage/delta" && params && active_turn != 0) {
         if (auto delta = params->get_str("delta"); delta && !delta->empty()) {
             if (harness_ == Harness::Codex)
                 codex_text_[params->get_str("itemId").value_or("")] += *delta;
@@ -3300,10 +3313,7 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
                 }
             }
         }
-        if (in_text_block_) {
-            in_text_block_ = false;
-            events_out.push_back(proto::TextEnd{active_turn});
-        }
+        (void)seal_text_block(active_turn, events_out);
         turn_active_ = false;
         if (harness_ == Harness::Codex) {
             if (!codex_turn_id_.empty()) codex_last_closed_id_ = codex_turn_id_;

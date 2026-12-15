@@ -10,6 +10,7 @@
 #include "app/drivers/sessions.h"
 #include "app/edges/edges.h"
 #include "app/engine/animation_clock.h"
+#include "app/engine/driver_polling.h"
 #include "app/engine/jobs_store.h"
 #include "app/jobs/jobs.h"
 #include "app/migration/handover.h"
@@ -197,6 +198,7 @@ public:
     void pump_sync();
     sync::ServerSync* server_sync() noexcept { return server_sync_.get(); }
     std::size_t tick_bus();
+    DriverPollSlice last_driver_poll_slice() const noexcept { return driver_polling_.last_slice(); }
 
     // Dispatches unified Engine + A7 MCP + A13/Game S2/S4/S5/S7 JSON-RPC or verb calls.
     // Supports standard MCP JSON-RPC 2.0 ("tools/list", "tools/call") as well as direct
@@ -289,6 +291,7 @@ private:
     std::unique_ptr<drivers::ProcessHost> owned_driver_proc_host_;
     drivers::ProcessHost* driver_proc_host_ = nullptr;
     std::unique_ptr<drivers::DriverSessionManager> drivers_;
+    DriverPolling driver_polling_;
 
     std::unique_ptr<A2StoreBusBackend> bus_backend_;
     std::unique_ptr<bus::Clock> owned_clock_;

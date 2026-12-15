@@ -205,8 +205,7 @@ using PromptUncertainFn = std::function<store::Status(const PromptOutboxRecord&)
 
 // Standalone value input for projecting a driver session into kKindSessionTranscript (v1-compatible)
 // and kKindSessionStatus (terminal failure + uncertain dispatch), with zero dependency on app/drivers.
-// Stella's engine glue populates this directly from DriverSessionManager::SessionSnapshot (including
-// Johnny's 4 persisted fields: last_turn_errored, last_error_code, last_error_message, last_exit_status).
+// The engine supplies the driver snapshot and any pending prompt delivery error.
 struct SessionProjectionInput {
     std::uint64_t session_id = 0;
     std::string session_id_str;  // if empty, std::to_string(session_id) is used

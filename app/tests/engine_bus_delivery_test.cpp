@@ -324,8 +324,20 @@ void test_window_prompt_turn(bool recover_uncertain) {
     window.submit_active_draft();
     CHECK(draft.text == "window question");
     CHECK(replica->pending_command_count() == 2);
+    // Check every durable version, including transient states between dispatch and
+    // projection that a latest-state assertion would miss.
+    const auto before_dispatch = server.store().seq();
     // Lose both replies after the server has dispatched but before the window ticks.
     server.pump_sync();
+    const auto statuses = server.store().history(sync::kKindSessionStatus, "42", before_dispatch);
+    CHECK(statuses.size() == 1);
+    for (const auto& change : statuses) {
+        sync::SessionStatusRecord status;
+        CHECK(sync::decode_session_status_record(change.value, status));
+        CHECK(status.driver_alive && status.open_turn_id == 1 && !status.has_terminal_error);
+        const auto transcript = server.store().history(sync::kKindSessionTranscript, "42", before_dispatch);
+        CHECK(transcript.size() == 1 && transcript.front().tx_seq == change.tx_seq);
+    }
     const auto* before_loss = server.drivers().session("42");
     CHECK(before_loss && before_loss->open_turn != 0 && before_loss->queue.empty());
     const auto executed = server.server_sync()->executed_cmds();
@@ -405,6 +417,18 @@ void test_window_prompt_turn(bool recover_uncertain) {
     pump();
     CHECK(target && target->config.model == "selected" && target->config.effort == "medium");
     CHECK(target && target->open_turn == 2 && transcript_contains(*target, "/review document"));
+
+    // The production polling path must retain the actual process exit status.
+    host.exit_all(73);
+    pump();
+    const auto stopped = sync::read_replicated_session_status(*replica, std::uint64_t{42});
+    CHECK(stopped && !stopped->driver_alive && stopped->last_exit_status == 73);
+    CHECK(server.drivers().start_driver("42").is_ok());
+    pump();
+    const auto restarted = sync::read_replicated_session_status(*replica, std::uint64_t{42});
+    const auto* restarted_driver = server.drivers().session("42");
+    CHECK(restarted && restarted_driver && restarted->driver_alive &&
+          restarted->last_exit_status == restarted_driver->last_exit_status);
     server.close();
     std::error_code ec;
     std::filesystem::remove_all(dir, ec);
