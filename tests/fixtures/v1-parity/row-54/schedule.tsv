@@ -1,0 +1,32 @@
+# scenario<TAB>step<TAB>op<TAB>arg1<TAB>arg2<TAB>arg3<TAB>expect
+# One Schedule per scenario (src/server/housekeeping.cpp:404-439 at 01058c7a), v1 default settings (settings.tsv).
+# new <started> | due <now> <space> -> reason or "none" | adopt <pid> <started> <reason> | ended | running -> 1/0
+# | looked <now> | wait <now> -> seconds | busy <pid> -> houseStart refusal text (server.cpp:2017-2021). "-" = unused.
+fresh-no-adoption	1	new	1796482800	-	-	-
+fresh-no-adoption	2	due	1796482800	full	-	pressure: /Volumes/work has 8.0 GiB free of 1800.0 GiB
+fresh-no-adoption	3	due	1796483399	roomy	-	none
+fresh-no-adoption	4	due	1796483400	roomy	-	timer
+pressure-adopted	1	new	1796482800	-	-	-
+pressure-adopted	2	due	1796482800	full	-	pressure: /Volumes/work has 8.0 GiB free of 1800.0 GiB
+pressure-adopted	3	adopt	4242	1796482200	pressure: /Volumes/work has 8.0 GiB free of 1800.0 GiB	-
+pressure-adopted	4	running	-	-	-	1
+pressure-adopted	5	due	1796482800	full	-	none
+pressure-adopted	6	due	1796504400	full	-	none
+pressure-adopted	7	wait	1796482800	-	-	300
+pressure-adopted	8	busy	4242	-	-	a run is going now (process 4242); `nexus-server housekeeping` shows it
+pressure-adopted	9	ended	-	-	-	-
+pressure-adopted	10	running	-	-	-	0
+pressure-adopted	11	due	1796482860	full	-	none
+pressure-adopted	12	due	1796485799	full	-	none
+pressure-adopted	13	due	1796485800	full	-	pressure: /Volumes/work has 8.0 GiB free of 1800.0 GiB
+timer-adopted	1	new	1796482800	-	-	-
+timer-adopted	2	adopt	4243	1796482740	timer	-
+timer-adopted	3	running	-	-	-	1
+timer-adopted	4	due	1796482800	roomy	-	none
+timer-adopted	5	ended	-	-	-	-
+timer-adopted	6	due	1796483400	roomy	-	none
+timer-adopted	7	due	1796504339	roomy	-	none
+timer-adopted	8	due	1796504340	roomy	-	timer
+timer-adopted	9	due	1796482860	full	-	pressure: /Volumes/work has 8.0 GiB free of 1800.0 GiB
+timer-adopted	10	looked	1796482800	-	-	-
+timer-adopted	11	wait	1796482800	-	-	300

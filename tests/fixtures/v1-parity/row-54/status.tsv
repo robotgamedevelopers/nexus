@@ -1,0 +1,20 @@
+# case<TAB>op<TAB>pid<TAB>started<TAB>reason<TAB>dry_run<TAB>text<TAB>expect
+# op text: runningText(pid,started,reason,dry_run) must equal `text` (expect "text").
+# op parse: runningFrom(text): expect "some" (then pid/started/reason are the parse) or "none".
+# Escapes in text: \n newline, \t tab, \\ backslash. "-" is an empty field.
+status-pressure	text	4242	1796482200	pressure: /Volumes/work has 8.0 GiB free of 1800.0 GiB	0	housekeeping: running since 2026-12-05 14:50:00 UTC (pressure: /Volumes/work has 8.0 GiB free of 1800.0 GiB)\nprocess 4242 started 1796482200 reason pressure: /Volumes/work has 8.0 GiB free of 1800.0 GiB\n	text
+status-pressure-dry	text	4242	1796482200	pressure: /Volumes/work has 8.0 GiB free of 1800.0 GiB	1	housekeeping: running since 2026-12-05 14:50:00 UTC (pressure: /Volumes/work has 8.0 GiB free of 1800.0 GiB, dry run)\nprocess 4242 started 1796482200 reason pressure: /Volumes/work has 8.0 GiB free of 1800.0 GiB\n	text
+status-timer	text	4243	1796482740	timer	0	housekeeping: running since 2026-12-05 14:59:00 UTC (timer)\nprocess 4243 started 1796482740 reason timer\n	text
+parse-pressure	parse	4242	1796482200	pressure: /Volumes/work has 8.0 GiB free of 1800.0 GiB	-	housekeeping: running since 2026-12-05 14:50:00 UTC (pressure: /Volumes/work has 8.0 GiB free of 1800.0 GiB)\nprocess 4242 started 1796482200 reason pressure: /Volumes/work has 8.0 GiB free of 1800.0 GiB\n	some
+parse-dry-run-reason-plain	parse	4242	1796482200	pressure: /Volumes/work has 8.0 GiB free of 1800.0 GiB	-	housekeeping: running since 2026-12-05 14:50:00 UTC (pressure: /Volumes/work has 8.0 GiB free of 1800.0 GiB, dry run)\nprocess 4242 started 1796482200 reason pressure: /Volumes/work has 8.0 GiB free of 1800.0 GiB\n	some
+parse-timer	parse	4243	1796482740	timer	-	housekeeping: running since 2026-12-05 14:59:00 UTC (timer)\nprocess 4243 started 1796482740 reason timer\n	some
+parse-no-final-newline	parse	4243	1796482740	timer	-	housekeeping: running since 2026-12-05 14:59:00 UTC (timer)\nprocess 4243 started 1796482740 reason timer	some
+parse-older-run-names-no-process	parse	-	-	-	-	housekeeping: running since 2026-12-05 14:35:16 UTC (timer)\n	none
+parse-truncated	parse	-	-	-	-	housekeeping: runnin	none
+parse-ended-run	parse	-	-	-	-	housekeeping: last run ...	none
+parse-empty	parse	-	-	-	-	-	none
+parse-process-line-without-header	parse	-	-	-	-	process 4243 started 1796482740 reason timer\n	none
+parse-pid-zero	parse	-	-	-	-	housekeeping: running since 2026-12-05 14:59:00 UTC (timer)\nprocess 0 started 1796482740 reason timer\n	none
+parse-started-zero	parse	-	-	-	-	housekeeping: running since 2026-12-05 14:59:00 UTC (timer)\nprocess 4243 started 0 reason timer\n	none
+parse-wrong-keyword	parse	-	-	-	-	housekeeping: running since 2026-12-05 14:59:00 UTC (timer)\nprocess 4243 begun 1796482740 reason timer\n	none
+parse-pid-not-a-number	parse	-	-	-	-	housekeeping: running since 2026-12-05 14:59:00 UTC (timer)\nprocess abc started 1796482740 reason timer\n	none
