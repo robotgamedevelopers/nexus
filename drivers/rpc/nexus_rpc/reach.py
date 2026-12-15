@@ -20,6 +20,7 @@ import asyncio
 import os
 import re
 import socket
+import stat
 from collections import deque
 from pathlib import Path
 
@@ -77,11 +78,17 @@ class Tail:
         """(tail, fd): the write end `fd` goes to the harness as its stderr, and the caller closes its own copy once
         the harness has started."""
         read, write = os.pipe()
+        stream = None
         try:
             reader = asyncio.StreamReader(limit=65536)
+            stream = os.fdopen(read, "rb", 0)
             transport, _ = await asyncio.get_running_loop().connect_read_pipe(
-                lambda: asyncio.StreamReaderProtocol(reader), os.fdopen(read, "rb", 0))
+                lambda: asyncio.StreamReaderProtocol(reader), stream)
         except BaseException:
+            if stream is not None:
+                stream.close()
+            else:
+                os.close(read)
             os.close(write)
             raise
         tail = cls(reader)
@@ -121,10 +128,14 @@ def log_text(harness, home, since):
     try:
         for f in sorted(Path(home, folder).iterdir()):
             try:
-                st = f.stat()
-                if not f.is_file() or st.st_mtime < since:
-                    continue
-                with f.open("rb") as fh:
+                fd = os.open(f, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            except OSError:
+                continue
+            try:
+                with os.fdopen(fd, "rb") as fh:
+                    st = os.fstat(fh.fileno())
+                    if not stat.S_ISREG(st.st_mode) or st.st_mtime < since:
+                        continue
                     fh.seek(max(0, st.st_size - LOG_BYTES))
                     parts.append(fh.read().decode("utf-8", "replace"))
             except OSError:

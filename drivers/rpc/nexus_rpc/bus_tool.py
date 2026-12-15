@@ -191,7 +191,7 @@ def send(grant, args):
     if not isinstance(args, dict) or set(args) - SCHEMA["properties"].keys():
         raise ValueError("Invalid arguments")
     to, subject, body = (args.get(k) for k in ("to", "subject", "body"))
-    if not isinstance(to, str) or not re.fullmatch(NAME, to) or not isinstance(subject, str) or not 0 < len(subject) <= 4096 or not one_line(subject) or not isinstance(body, str) or len(body.encode()) > 1048576:
+    if not isinstance(to, str) or not re.fullmatch(NAME, to) or not isinstance(subject, str) or not 0 < len(subject.encode()) <= 4096 or not subject.strip() or not one_line(subject) or not isinstance(body, str) or len(body.encode()) > 1048576:
         raise ValueError("Invalid message")
     reply = args.get("reply_to")
     if reply is not None and (not isinstance(reply, str) or not re.fullmatch("[0-9]+-[0-9]+", reply)):
@@ -208,7 +208,8 @@ def send(grant, args):
 
 def respond(grant, msg):
     method = msg.get("method")
-    params = msg.get("params", {})
+    raw_params = msg.get("params")
+    params = raw_params if isinstance(raw_params, dict) else {}
     if method == "initialize":
         return {"protocolVersion": params["protocolVersion"], "capabilities": {"tools": {}}, "serverInfo": {"name": "nexus", "version": "1"}}
     if method == "ping":
@@ -223,16 +224,37 @@ def respond(grant, msg):
     raise ValueError("Unknown method")
 
 
+def _reject_constant(_):
+    raise ValueError("Invalid JSON number.")
+
+
+_MAX_RPC_LINE = 2 * 1024 * 1024
+
 if __name__ == "__main__":
     grant = sys.argv[1]
     validate(grant)
-    for line in sys.stdin:
-        msg = json.loads(line)
+    while True:
+        line = sys.stdin.readline(_MAX_RPC_LINE + 1)
+        if not line:
+            break
+        if len(line) > _MAX_RPC_LINE:
+            while line and not line.endswith("\n"):
+                line = sys.stdin.readline(_MAX_RPC_LINE + 1)
+            print(json.dumps({"id": None, "jsonrpc": "2.0", "error": {"code": -32600, "message": "Request line too large"}}), flush=True)
+            continue
+        try:
+            msg = json.loads(line, parse_constant=_reject_constant)
+        except (ValueError, UnicodeError):
+            print(json.dumps({"id": None, "jsonrpc": "2.0", "error": {"code": -32700, "message": "Parse error"}}), flush=True)
+            continue
+        if not isinstance(msg, dict):
+            print(json.dumps({"id": None, "jsonrpc": "2.0", "error": {"code": -32600, "message": "Invalid Request"}}), flush=True)
+            continue
         if "id" not in msg:
             continue
         response = {"id": msg["id"], "jsonrpc": "2.0"}
         try:
             response["result"] = respond(grant, msg)
-        except (KeyError, ValueError, TypeError):
+        except (KeyError, ValueError, TypeError, AttributeError):
             response["error"] = {"code": -32601, "message": "Unsupported request"}
         print(json.dumps(response), flush=True)
