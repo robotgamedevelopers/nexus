@@ -716,6 +716,7 @@ Status DriverSessionManager::start_driver(const std::string& session_id, std::ve
     lopts.include_project_tools = rt.snap.config.include_project_tools;
     lopts.max_subagents = rt.snap.config.max_subagents;
     lopts.wall.admin = admin;
+    lopts.wall.external_wall_wrapper = static_cast<bool>(wall_wrapper_);
     lopts.wall.limited = rt.snap.config.limited;
     lopts.wall.cwd = rt.snap.config.project_dir;
     lopts.wall.memory_dir = rt.snap.config.memory_dir;
