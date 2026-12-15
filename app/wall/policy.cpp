@@ -787,6 +787,7 @@ std::uint64_t handled_fs_for_abi(int abi) {
 // Classic BPF constants for seccomp.
 constexpr std::uint32_t kSecRetKill = 0x80000000u;
 constexpr std::uint32_t kSecRetErrnoEperm = 0x00050001u;
+constexpr std::uint32_t kSecRetErrnoEnosys = 0x00050000u | 38u;  // ENOSYS on x86_64 & arm64
 constexpr std::uint32_t kSecRetAllow = 0x7fff0000u;
 constexpr std::uint32_t kX32Bit = 0x40000000u;
 
@@ -816,19 +817,42 @@ constexpr std::uint32_t kIpprotoTcp = 6;
 constexpr std::uint32_t kSockDgram = 2;
 constexpr std::uint32_t kIpprotoUdp = 17;
 constexpr std::uint32_t kIpprotoMptcp = 262;
+// CLONE_NEWNS(0x20000) | CLONE_NEWCGROUP(0x2000000) | CLONE_NEWUTS(0x4000000) | CLONE_NEWIPC(0x8000000) |
+// CLONE_NEWUSER(0x10000000) | CLONE_NEWPID(0x20000000) | CLONE_NEWNET(0x40000000)
+constexpr std::uint32_t kCloneNewNsMask = 0x7e020000u;
 
 struct ArchNums {
     std::uint32_t audit;
     std::uint32_t socket, socketpair, ptrace;
     std::uint32_t uring_setup, uring_enter, uring_register;
     std::uint32_t sendto, sendmsg, sendmmsg, listen, accept, accept4;
+    std::uint32_t process_vm_readv, process_vm_writev;
+    std::uint32_t pidfd_open, pidfd_getfd;
+    std::uint32_t add_key, request_key, keyctl;
+    std::uint32_t shmget, shmat, shmctl;
+    std::uint32_t msgget, msgsnd, msgrcv, msgctl;
+    std::uint32_t semget, semop, semtimedop, semctl;
+    std::uint32_t unshare, setns, bpf, userfaultfd;
+    std::uint32_t clone, clone3;
 };
 
 ArchNums arch_nums_for(CpuArch arch) {
     if (arch == CpuArch::arm64) {
-        return {0xc00000b7u, 198, 199, 117, 425, 426, 427, 206, 211, 269, 201, 202, 242};
+        return {0xc00000b7u, 198, 199, 117, 425, 426, 427, 206, 211, 269, 201, 202, 242,
+                270, 271, 434, 438, 217, 218, 219,
+                194, 196, 195,
+                186, 189, 188, 187,
+                190, 193, 192, 191,
+                97, 268, 280, 282,
+                220, 435};
     }
-    return {0xc000003eu, 41, 53, 101, 425, 426, 427, 44, 46, 307, 50, 43, 288};
+    return {0xc000003eu, 41, 53, 101, 425, 426, 427, 44, 46, 307, 50, 43, 288,
+            310, 311, 434, 438, 248, 249, 250,
+            29, 30, 31,
+            68, 69, 70, 71,
+            64, 65, 220, 66,
+            272, 308, 321, 323,
+            56, 435};
 }
 
 struct SymInsn {
@@ -882,10 +906,19 @@ void build_seccomp(CpuArch arch, bool net_deny, bool has_ports, bool allow_udp, 
 
     p.push_back({"", kBpfJeqK, a.socket, "socket", ""});
     p.push_back({"", kBpfJeqK, a.socketpair, "pair", ""});
-    for (std::uint32_t nr : {a.ptrace, a.uring_setup, a.uring_enter, a.uring_register}) {
+    p.push_back({"", kBpfJeqK, a.clone3, "enosys", ""});
+    p.push_back({"", kBpfJeqK, a.clone, "clone", ""});
+    for (std::uint32_t nr : {a.ptrace, a.uring_setup, a.uring_enter, a.uring_register,
+                             a.process_vm_readv, a.process_vm_writev, a.pidfd_open, a.pidfd_getfd,
+                             a.add_key, a.request_key, a.keyctl,
+                             a.shmget, a.shmat, a.shmctl,
+                             a.msgget, a.msgsnd, a.msgrcv, a.msgctl,
+                             a.semget, a.semop, a.semtimedop, a.semctl,
+                             a.unshare, a.setns, a.bpf, a.userfaultfd}) {
         p.push_back({"", kBpfJeqK, nr, "eperm", ""});
     }
-    dst.seccomp_descriptions.push_back("eperm: ptrace and io_uring");
+    dst.seccomp_descriptions.push_back(
+        "enosys: clone3; eperm: clone(CLONE_NEW*), ptrace, io_uring, process_vm_rw, pidfd_open/getfd, keyring, sysv ipc, unshare, setns, bpf, userfaultfd");
 
     if (mode == NetSecMode::open && tfo_no_ssh) {
         p.push_back({"", kBpfJeqK, a.sendto, "flags3", ""});
@@ -965,8 +998,13 @@ void build_seccomp(CpuArch arch, bool net_deny, bool has_ports, bool allow_udp, 
     p.push_back({"", kBpfAndK, kSockTypeMask, "", ""});
     p.push_back({"", kBpfJeqK, kSockStream, "allow", "eperm"});
 
+    p.push_back({"clone", kBpfLdWAbs, kOffArg0, "", ""});
+    p.push_back({"", kBpfAndK, kCloneNewNsMask, "", ""});
+    p.push_back({"", kBpfJeqK, 0, "allow", "eperm"});
+
     p.push_back({"allow", kBpfRetK, kSecRetAllow, "", ""});
     p.push_back({"eperm", kBpfRetK, kSecRetErrnoEperm, "", ""});
+    p.push_back({"enosys", kBpfRetK, kSecRetErrnoEnosys, "", ""});
     p.push_back({"kill", kBpfRetK, kSecRetKill, "", ""});
 
     assemble_bpf(p, dst.seccomp_program);
@@ -1865,8 +1903,13 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
                << "(deny file-read-data process-exec* "
                   "(literal \"/usr/bin/ssh\") (literal \"/usr/bin/scp\") (literal \"/usr/bin/sftp\") "
                   "(literal \"/usr/bin/slogin\") (literal \"/usr/bin/ssh-add\") (literal \"/usr/bin/ssh-agent\") "
-                  "(literal \"/usr/bin/ssh-keygen\") (literal \"/usr/bin/ssh-keyscan\"))\n"
-               << "(deny file-read-data (regex #\"/ID_[^/.]*$\"))\n";
+                  "(literal \"/usr/bin/ssh-keygen\") (literal \"/usr/bin/ssh-keyscan\") "
+                  "(literal \"/opt/homebrew/bin/ssh\") (literal \"/opt/homebrew/bin/scp\") "
+                  "(literal \"/opt/homebrew/bin/sftp\") (literal \"/opt/homebrew/bin/slogin\") "
+                  "(literal \"/opt/homebrew/bin/ssh-add\") (literal \"/opt/homebrew/bin/ssh-agent\") "
+                  "(literal \"/opt/homebrew/bin/ssh-keygen\") (literal \"/opt/homebrew/bin/ssh-keyscan\"))\n"
+               << "(deny process-exec (regex #\"/(ssh|scp|sftp|slogin|ssh-add|ssh-agent|ssh-keygen|ssh-keyscan)$\"))\n"
+               << "(deny file-read-data (regex #\"/[iI][dD]_[^/.]*$\"))\n";
         }
         if (spec.allow_gpu) {
             sb << "(allow iokit-open (iokit-user-client-class \"AGXDeviceUserClient\" \"IOSurfaceRootUserClient\"))\n"
@@ -1880,8 +1923,13 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
             plan.darwin.params.clear();
         }
     } else if (!plan.unwalled && host.os == TargetOS::linux_os) {
+        constexpr int kMinLandlockAbi = 6;
         if (!host.landlock_available || host.landlock_abi < 1) {
             plan.refusals.push_back({"no_sandbox", "kernel has no Landlock LSM; cannot enforce wall"});
+        } else if (host.landlock_abi < kMinLandlockAbi) {
+            plan.refusals.push_back(
+                {"abi_too_old", "Landlock ABI " + std::to_string(host.landlock_abi) +
+                                    " is below 6 (kernel 6.12); cannot scope signals or abstract unix sockets"});
         }
         if (!plan.deny_write.empty()) {
             // Landlock only adds access, so a read-only hole in a write grant would need the grant split by
