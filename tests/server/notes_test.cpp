@@ -13,6 +13,7 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <iostream>
 #include <map>
 #include <memory>
 #include <set>
@@ -3264,7 +3265,42 @@ void outOfCreditsReturnsFromBlueDespiteWaitingWakesAndLedger() {
     fs::remove_all(root);
 }
 
-int main() {
+// The RPC bridge in throttle_roundtrip.py forwards this supervisor's actual send to a driver with a
+// scripted vendor. Feed its reply lines through the normal driver pipe. A recovery due (even a deferred
+// one), an additional send or the "session broken" log would contradict the provider's rate limit.
+int throttleRoundTrip() {
+    store::MemFs shared;
+    std::uint64_t num = 1;
+    Rig g(shared, fs::current_path(), num);
+    g.prompt("ada", "Example?");
+    if (count(g.toDriver("ada"), "\"kind\":\"send\"") != 1) return 1;
+    std::istringstream writes(g.toDriver("ada"));
+    std::string line;
+    while (std::getline(writes, line)) {
+        if (has(line, "\"kind\":\"send\"")) std::cout << line << std::endl;
+    }
+    auto* proc = g.proc("ada");
+    if (!proc || g.turnOf("ada") == 0) return 1;
+    while (std::getline(std::cin, line)) proc->fromDriver += line + "\n";
+    g.serve();
+    const auto* sup = g.drivers->supervisor(g.ids["ada"]);
+    CHECK(sup && !sup->owed() && !sup->recoveryDue() && sup->turnErrored());
+    CHECK(g.turnOf("ada") == 0);
+    bool changed = false;
+    CHECK(g.drivers->serve(kNow + 600'000, &changed));
+    CHECK(count(g.toDriver("ada"), "\"kind\":\"send\"") == 1);
+    CHECK(g.proc("ada") == proc);
+    int reported = 0;
+    for (const auto& record : g.logged) {
+        CHECK(!has(record, "failure (session broken)"));
+        if (has(record, "rate limit") && has(record, "no automatic retry")) ++reported;
+    }
+    CHECK(reported == 1);
+    return failures == 0 ? 0 : 1;
+}
+
+int main(int argc, char** argv) {
+    if (argc == 2 && std::strcmp(argv[1], "throttle") == 0) return throttleRoundTrip();
     times();
     wakes();
     wakeKeys();

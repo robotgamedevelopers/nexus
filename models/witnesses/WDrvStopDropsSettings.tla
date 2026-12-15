@@ -14,7 +14,7 @@ DroppingStop ==
     /\ asking' = 0
     /\ carry' = NoChanges
     /\ own' = "none"
-    /\ UNCHANGED <<phase, resume, intFor, pending, inUse, last, secrets, asks, sent, want, turnWant, woke>>
+    /\ UNCHANGED <<phase, resume, intFor, pending, inUse, last, secrets, asks, sent, answered, want, turnWant, woke>>
 
 BrokenStop(n) == StopWith(n, DroppingStop, StopRunning(n))
 
