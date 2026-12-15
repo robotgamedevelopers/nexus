@@ -623,12 +623,8 @@ TranscriptBlock parse_transcript_line(std::string_view trimmed, bool from_person
         b.rendered_text = draw_text(trim_copy(std::string_view(trimmed).substr(h)));
     } else if (trimmed[0] == '>') {
         b.kind = TranscriptBlockKind::Quote;
-        std::string qtext = trim_copy(std::string_view(trimmed).substr(1));
-        while (!qtext.empty() && qtext.front() == '>') {
-            qtext.erase(0, 1);
-            if (!qtext.empty() && qtext.front() == ' ') qtext.erase(0, 1);
-        }
-        b.rendered_text = draw_text(qtext);
+        const auto body = trimmed.find_first_not_of("> \t");
+        b.rendered_text = body == std::string_view::npos ? std::string{} : draw_text(trim_copy(trimmed.substr(body)));
     } else if (trimmed.rfind("- ", 0) == 0 || trimmed.rfind("* ", 0) == 0) {
         b.kind = TranscriptBlockKind::ListItem;
         b.rendered_text = draw_text(trim_copy(std::string_view(trimmed).substr(2)));
@@ -650,39 +646,33 @@ std::vector<TranscriptBlock> parse_transcript_markdown(std::uint64_t entry_id,
                                                        bool queued_or_held) {
     std::vector<TranscriptBlock> blocks;
     std::size_t start = 0;
-    std::size_t bidx = 0;
     MarkdownFence fence;
     std::size_t fence_lines = 0;
     std::string fence_buf;
     std::size_t image_count = 0;
-    // Soft-break join (AI only, ui-spec 4.4): consecutive plain/quote lines accumulate and
-    // flush on a blank line, any other block, or end of input. Person text keeps line feeds.
-    std::optional<TranscriptBlock> pending_para, pending_quote;
-    const auto flush_pending = [&]() {
-        if (pending_para) { blocks.push_back(std::move(*pending_para)); pending_para.reset(); }
-        if (pending_quote) { blocks.push_back(std::move(*pending_quote)); pending_quote.reset(); }
-    };
+    // Only adjacent AI paragraphs or quotes of the same kind share a block.
+    bool join_next = false;
 
     while (start <= markdown.size()) {
         const std::size_t nl = markdown.find('\n', start);
         const std::string_view line = (nl == std::string_view::npos) ? markdown.substr(start) : markdown.substr(start, nl - start);
         const std::string trimmed = trim_copy(line);
 
-        if (trimmed.empty() && fence.length == 0) flush_pending();
+        if (trimmed.empty()) join_next = false;
         if (advance_markdown_fence(trimmed, fence)) {
+            join_next = false;
             if (fence.length != 0) {
                 fence_lines = 0;
                 fence_buf.clear();
             } else {
                 TranscriptBlock b;
                 b.entry_id = entry_id;
-                b.block_index = bidx++;
+                b.block_index = blocks.size();
                 b.kind = TranscriptBlockKind::CodeBlock;
                 b.from_person = from_person;
                 b.queued_or_held = queued_or_held;
                 b.raw_markdown = fence_buf;
                 b.rendered_text = fence_buf;
-                flush_pending();
                 blocks.push_back(std::move(b));
             }
         } else if (fence.length != 0) {
@@ -692,7 +682,7 @@ std::vector<TranscriptBlock> parse_transcript_markdown(std::uint64_t entry_id,
             TranscriptBlock block = parse_transcript_line(trimmed, from_person,
                 image_count < ReplyImageCache::kMaxPerReply);
             block.entry_id = entry_id;
-            block.block_index = bidx++;
+            block.block_index = blocks.size();
             block.from_person = from_person;
             block.queued_or_held = queued_or_held;
             block.raw_markdown = block.kind == TranscriptBlockKind::ImagePoster ||
@@ -702,25 +692,19 @@ std::vector<TranscriptBlock> parse_transcript_markdown(std::uint64_t entry_id,
                 block.image_key = std::to_string(entry_id) + ":" + block.image_path;
                 block.image_blob_id = block.image_path;
             }
-            std::optional<TranscriptBlock>* pending = nullptr;
-            if (!from_person && block.kind == TranscriptBlockKind::Paragraph) pending = &pending_para;
-            if (!from_person && block.kind == TranscriptBlockKind::Quote) pending = &pending_quote;
-            if (pending != nullptr && *pending) {
-                (*pending)->rendered_text += " " + block.rendered_text;
-                (*pending)->raw_markdown += "\n" + block.raw_markdown;
-                bidx = (*pending)->block_index + 1;
-            } else if (pending != nullptr) {
-                flush_pending();
-                *pending = std::move(block);
+            const bool joinable = !from_person && (block.kind == TranscriptBlockKind::Paragraph ||
+                                                  block.kind == TranscriptBlockKind::Quote);
+            if (join_next && joinable && blocks.back().kind == block.kind) {
+                blocks.back().rendered_text += " " + block.rendered_text;
+                blocks.back().raw_markdown += "\n" + block.raw_markdown;
             } else {
-                flush_pending();
                 blocks.push_back(std::move(block));
             }
+            join_next = joinable;
         }
         if (nl == std::string_view::npos) break;
         start = nl + 1;
     }
-    flush_pending();
     return blocks;
 }
 
@@ -1336,14 +1320,15 @@ void SessionTranscript::index_lines(std::size_t entry_index, std::string_view te
         auto kind = state.length != 0 ? TranscriptBlockKind::CodeBlock : TranscriptBlockKind::Paragraph;
         std::string rendered;
         bool transformed = false;
+        const auto marker = markdown && !fence && state.length == 0 ? ordered_list_marker_len(content) : 0;
         if (markdown && state.length == 0 && !fence && !content.empty() &&
-            (content[0] == '#' || content[0] == '>' || content.rfind("- ", 0) == 0 ||
+            (marker != 0 || content[0] == '#' || content[0] == '>' || content.rfind("- ", 0) == 0 ||
              content.rfind("* ", 0) == 0 || content.rfind("![", 0) == 0 ||
              content.find_first_of("$`") != std::string_view::npos)) {
             auto block = parse_transcript_line(content, false, scan.images < ReplyImageCache::kMaxPerReply);
             kind = block.kind;
             if (kind == TranscriptBlockKind::ImagePoster) ++scan.images;
-            if (kind == TranscriptBlockKind::ListItem) rendered = "• ";
+            if (kind == TranscriptBlockKind::ListItem) rendered = marker ? content.substr(0, marker) : "• ";
             if (kind == TranscriptBlockKind::Quote) rendered = "│ ";
             const auto& block_text = block.rendered_text;
             if (kind == TranscriptBlockKind::ImagePoster || kind == TranscriptBlockKind::MathDisplay) {

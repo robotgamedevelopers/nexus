@@ -389,6 +389,22 @@ void test_knight_rider_nonfinite_dt_desktop_port() {
     for (float level : bar.state().lamp_levels) CHECK(std::isfinite(level));
 }
 
+void test_ordered_list_viewport() {
+    SessionTranscript transcript;
+    HideModeConfig filter;
+    transcript.append_streaming_ai(13, "1. first\n12) `twelfth`\n15. $\\to$\n2026.5");
+    (void)transcript.viewport(filter, 480, 160);
+    CHECK(transcript.viewport_line_kind(0) == TranscriptBlockKind::ListItem);
+    CHECK(transcript.viewport_line(0) == "1. first");
+    CHECK(transcript.viewport_line(1) == "12) twelfth");
+    CHECK(transcript.viewport_line(2) == "15. →");
+    CHECK(transcript.viewport_line_kind(3) == TranscriptBlockKind::Paragraph);
+    transcript.finish_ai_turn(13);
+    (void)transcript.viewport(filter, 480, 160);
+    CHECK(transcript.viewport_line(1) == "12) twelfth");
+    CHECK(transcript.viewport_line(2) == "15. →");
+}
+
 void test_transcript_slot_rich_display_and_search_offsets() {
     SessionTranscript transcript;
     HideModeConfig filter;
@@ -3315,6 +3331,7 @@ int main() {
     test_inline_math_symbol_anywhere_1206();
     test_transcript_parse_blocks_desktop_port();
     test_knight_rider_nonfinite_dt_desktop_port();
+    test_ordered_list_viewport();
     test_transcript_slot_rich_display_and_search_offsets();
     test_r239_knight_rider_cursor_and_a10_sync();
     test_terminal_kinetic_scroll_and_audio_cues();
