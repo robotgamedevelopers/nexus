@@ -3013,6 +3013,20 @@ void test_clean() {
         CHECK(archived != nullptr && archived->info.closed && !archived->info.clean);
         CHECK(raw && raw->session(1)->info.clean && !raw->session(2)->info.clean && !raw->session(2)->info.closed);
     }
+    // SessionLife seed 4, records 36-37. Both loads clear the flag. The window can still tell an empty
+    // history from one containing the person's work when it decides whether Command-W needs confirmation.
+    {
+        server::DurableStore ds;
+        CHECK(openOn(fs, ds, options));
+        Hub hub(ds);
+        CHECK(hub.apply(act(7, ActionKind::Load, 3), nullptr, "w"));
+        const auto* empty = hub.state().find(3);
+        CHECK(empty && !empty->info.clean && archivesWithoutAsking(*empty));
+        CHECK(hub.apply(act(8, ActionKind::Close, 2, std::string(kArchiveClose)), nullptr, "w"));
+        CHECK(hub.apply(act(9, ActionKind::Load, 2), nullptr, "w"));
+        const auto* worked = hub.state().find(2);
+        CHECK(worked && !worked->info.clean && !archivesWithoutAsking(*worked));
+    }
 }
 
 // A close in a batch is told only after its flush; a crash before the flush loses it whole, and the session is open,

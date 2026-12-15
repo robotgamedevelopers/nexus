@@ -105,6 +105,7 @@
 #include "server/server.h"
 #include "server/service_process.h"
 #include "server/setup.h"
+#include "linux_hotkey.h"
 #include "server/supervision.h"
 #include "server/mock_signin.h"
 #include "driver/scripted.h"
@@ -319,6 +320,7 @@ int nexusServerMain(int argc, char** argv) {
         return nexus::server::newSession(paths, start ? selfPath() : std::string(), client);
     }
     if (command == "serve") {
+        if (swapFd >= 0) nexus::server::logstamp::useInheritedRelay();
         // The sandbox's bwrap and socat that the build made beside this program on Linux (cmake/sandbox.cmake), for
         // the Claude driver to find (drivers/claude/src/tools.ts; on macOS it only keeps tools from writing there):
         // from this program's own path only, over any value it was started with (server/home.h sandboxBinOf).
@@ -426,7 +428,8 @@ int nexusServerMain(int argc, char** argv) {
         ctx.window = nexus::programHasWindow();
         char host[256] = {};
         if (gethostname(host, sizeof host - 1) == 0) ctx.hostName = host;
-        if (const char* desktop = std::getenv("XDG_CURRENT_DESKTOP")) ctx.desktop = desktop;
+        ctx.desktop = nexus::hotkeySession(std::getenv("XDG_CURRENT_DESKTOP"),
+                                           std::getenv("HYPRLAND_INSTANCE_SIGNATURE"), std::getenv("SWAYSOCK"));
 #if !defined(__APPLE__)
         // Inside WSL the window is the Windows build (setup.h, --window); with no systemd the server has no login item.
         ctx.wsl = std::getenv("WSL_DISTRO_NAME") != nullptr || ::access("/proc/sys/fs/binfmt_misc/WSLInterop", F_OK) == 0;
