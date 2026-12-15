@@ -1497,8 +1497,18 @@ TranscriptViewport SessionTranscript::viewport(const HideModeConfig& cfg, float 
             } else if (cfg.hides_entry(entry)) {
                 continue;
             }
-            index_lines(i, entry.text, columns, entry.kind == TranscriptEntryKind::Ai && !entry.from_person,
-                        {}, nullptr);
+            // The usage title is a wire marker. Copy and Find must see the
+            // same rows as the viewport, while the saved notice stays intact.
+            constexpr std::string_view marker = "**Usage**\n";
+            std::string_view text = entry.text;
+            ScanProgress start{};
+            if (entry.kind == TranscriptEntryKind::Notice && text.rfind(marker, 0) == 0 &&
+                text.size() > marker.size() && text.substr(text.size() - 6) == "% used") {
+                text.remove_prefix(marker.size());
+                start.projection = {viewport_text_.size(), 0, true};
+            }
+            index_lines(i, text, columns, entry.kind == TranscriptEntryKind::Ai && !entry.from_person,
+                        start, nullptr);
         }
         indexed_entries_ = entries_.size();
         if (reset || entries_changed) {

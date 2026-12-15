@@ -1,11 +1,13 @@
 # v1 parity fixture: /usage
 
 v1's expected behaviour for `/usage`, taken offline from main `01058c7a` (v1.0.73), as data in `cases.json`:
-21 `/usage` cases and 10 purchase-command cases (31 in all). The test that drives v2 with it is
+22 `/usage` cases and 10 purchase-command cases (32 in all). The test that drives v2 with it is
 `tests/behaviour/v1-parity/usage/`.
 
 The usage card is locked by the owner (AGENTS.md "The usage card", 2026-12-08). These cases restate it; they do not
 change it.
+
+The unbound session with cached quota checks the account prerequisite in `Hub::usageState`.
 
 ## Shape of a case
 

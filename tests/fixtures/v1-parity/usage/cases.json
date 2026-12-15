@@ -285,6 +285,16 @@
       "card": "Usage 55% used"
     },
     {
+      "name": "no-account-with-cached-quota",
+      "harness": "codex",
+      "account": "",
+      "fallback": false,
+      "readings": [{"minutes": 300, "model": "", "used_percent": 42}],
+      "command": "/usage",
+      "notice": null,
+      "card": ""
+    },
+    {
       "name": "no-account-session-meter-only",
       "harness": "codex",
       "account": "",

@@ -2252,6 +2252,7 @@ std::string DriverSessionManager::usage_report(const std::string& session_id) co
     auto it = sessions_.find(session_id);
     if (it == sessions_.end()) return {};
     const auto& s = it->second.snap;
+    if (s.config.account.empty()) return {};
     return format_usage_report(s.config.harness, s.meter);
 }
 

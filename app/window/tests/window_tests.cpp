@@ -1883,6 +1883,18 @@ void test_r244_antigravity_usage_reporting() {
     CHECK(ents.size() == 1);
     CHECK(ents[0].text.find("Antigravity does not report usage") == std::string::npos);
     CHECK(ents[0].text == rep);
+    auto& cards = shell.transcript_for_session(55);
+    cards.append_command_notice("**Usage**\nWeekly 42% used\nFable 74% used", true, "claude");
+    cards.append_person_message("**Usage**\nUsage 50% used");
+    CHECK(cards.viewport(HideModeConfig{}, 480, 160).line_count == 5);
+    CHECK(cards.viewport_line(0) == "Usage 38% used");
+    CHECK(cards.viewport_line(1) == "Weekly 42% used");
+    CHECK(cards.viewport_line(2) == "Fable 74% used");
+    CHECK(cards.viewport_line(3) == "**Usage**");
+    CHECK(cards.viewport_entry(1).second == "Weekly 42% used\nFable 74% used");
+    CHECK(cards.begin_viewport_selection(1, 0));
+    cards.extend_viewport_selection(2, 480);
+    CHECK(cards.copy_viewport_selection().plain_text == cards.viewport_entry(1).second);
     srv.stop();
 }
 
