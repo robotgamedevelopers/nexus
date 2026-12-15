@@ -1237,19 +1237,19 @@ void test_p_ws_tools_passthrough_parity() {
         const std::string out = extract_text(call_tool_json(srv, emma, id++, "nexus_sprint", R"({"action":"take","args":["c1@2"]})"), is_err);
         CHECK(!is_err && out == "TOOK c1@2\n");
         CHECK(r.calls.size() == 1);
-        CHECK((r.calls[0].spec.argv == std::vector<std::string>{sprint_bin, "take", "c1@2", "--as", "emma"}));
-        CHECK(has_env(r.calls[0].spec, "NOVA_SPRINT_AS=emma") && has_env(r.calls[0].spec, "NOVA_SPRINT_BUS_OWNER=nexus-server"));
-        CHECK(!has_env_key(r.calls[0].spec, "LEAKED_HOST_SECRET"));
+        CHECK(!r.calls.empty() && (r.calls[0].spec.argv == std::vector<std::string>{sprint_bin, "take", "c1@2", "--as", "emma"}));
+        CHECK(!r.calls.empty() && has_env(r.calls[0].spec, "NOVA_SPRINT_AS=emma") && has_env(r.calls[0].spec, "NOVA_SPRINT_BUS_OWNER=nexus-server"));
+        CHECK(!r.calls.empty() && !has_env_key(r.calls[0].spec, "LEAKED_HOST_SECRET"));
 
         r.calls.clear(); r.answers.clear();
         (void)extract_text(call_tool_json(srv, emma, id++, "nexus_sprint", R"({"action":"help","args":["take"]})"), is_err);
         CHECK(!is_err && r.calls.size() == 1);
-        CHECK((r.calls[0].spec.argv == std::vector<std::string>{sprint_bin, "help", "take"}));
-        CHECK(!has_env_key(r.calls[0].spec, "NOVA_SPRINT_AS"));
+        CHECK(!r.calls.empty() && (r.calls[0].spec.argv == std::vector<std::string>{sprint_bin, "help", "take"}));
+        CHECK(!r.calls.empty() && !has_env_key(r.calls[0].spec, "NOVA_SPRINT_AS"));
 
         r.calls.clear();
         (void)extract_text(call_tool_json(srv, emma, id++, "nexus_sprint", R"({"action":"stream add","args":["s1"]})"), is_err);
-        CHECK(!is_err && (r.calls[0].spec.argv == std::vector<std::string>{sprint_bin, "stream", "add", "s1", "--as", "emma"}));
+        CHECK(!is_err && !r.calls.empty() && (r.calls[0].spec.argv == std::vector<std::string>{sprint_bin, "stream", "add", "s1", "--as", "emma"}));
 
         // Refusals before any run, in v1's words.
         r.calls.clear();
@@ -1287,7 +1287,7 @@ void test_p_ws_tools_passthrough_parity() {
         (void)extract_text(call_tool_json(srv, emma, id++, "nexus_sprint", R"({"action":"card add","args":["--brief-file","brief.md","--reason","/not/a/path"]})"), is_err);
         CHECK(!is_err && r.calls.size() == 1);
         const std::string emma_real = fs::canonical(emma_dir).string();
-        CHECK((r.calls[0].spec.argv == std::vector<std::string>{sprint_bin, "card", "add", "--brief-file", emma_real + "/brief.md",
+        CHECK(!r.calls.empty() && (r.calls[0].spec.argv == std::vector<std::string>{sprint_bin, "card", "add", "--brief-file", emma_real + "/brief.md",
                                                                 "--reason", "/not/a/path", "--as", "emma"}));
         // The admin's arguments go as given.
         CallerContext admin = emma;
@@ -1307,7 +1307,7 @@ void test_p_ws_tools_passthrough_parity() {
         CHECK(is_err);
         // No hook is run for the AI: the verb, then only nova-sprint's own help for who runs it (tools/sprint whoRuns).
         CHECK(r.calls.size() == 2);
-        CHECK((r.calls[1].spec.argv == std::vector<std::string>{sprint_bin, "help", "take"}));
+        CHECK(r.calls.size() > 1 && (r.calls[1].spec.argv == std::vector<std::string>{sprint_bin, "help", "take"}));
         CHECK(t.find("nexus did not hook you in") != std::string::npos);
         CHECK(t.find(R"(nexus_sprint {"action":"hook","args":["--role","worker"]}, then take again)") != std::string::npos);
         CHECK(t.find("nova-sprint exited 1") != std::string::npos);
@@ -1318,7 +1318,7 @@ void test_p_ws_tools_passthrough_parity() {
                      sprint_said("nova-sprint land <card>\nwho: coordinator\n")};
         const std::string land = extract_text(call_tool_json(srv, emma, id++, "nexus_sprint", R"({"action":"land","args":["c1"]})"), is_err);
         CHECK(is_err && r.calls.size() == 2);
-        CHECK((r.calls[1].spec.argv == std::vector<std::string>{sprint_bin, "help", "land"}));
+        CHECK(r.calls.size() > 1 && (r.calls[1].spec.argv == std::vector<std::string>{sprint_bin, "help", "land"}));
         CHECK(land.find("SPRINT REFUSED land: land is the coordinator's verb") != std::string::npos);
         CHECK(land.find("\"hook\"") == std::string::npos);
 
@@ -1440,8 +1440,8 @@ void test_p_ws_tools_passthrough_parity() {
         r.answers[0].exit_code = 0;
         (void)extract_text(call_tool_json(srv, emma, id++, "nexus_go_cache_clean", R"({"action":"clean","cache":"/c/go-build"})"), is_err);
         CHECK(!is_err && r.calls.size() == 1 && r.calls[0].timeout == 10800);
-        CHECK((r.calls[0].spec.argv == std::vector<std::string>{bin.string() + "/nexus-nova", "mcp-call", "go-cache-clean"}));
-        CHECK(r.calls[0].spec.env.empty());
+        CHECK(!r.calls.empty() && (r.calls[0].spec.argv == std::vector<std::string>{bin.string() + "/nexus-nova", "mcp-call", "go-cache-clean"}));
+        CHECK(!r.calls.empty() && r.calls[0].spec.env.empty());
         const std::string t = extract_text(
             call_tool_json(srv, emma, id++, "nexus_go_cache_clean", R"({"action":"clean","cache":"/c/go-build","timeoutSeconds":86400})"), is_err);
         CHECK(is_err && r.calls.size() == 2 && r.calls[1].timeout == 86400);
