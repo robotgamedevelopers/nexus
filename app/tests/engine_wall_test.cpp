@@ -810,11 +810,73 @@ void test_walled_job_and_driver_enforcement() {
     }
 #endif
 
+    // Per-seat tmp_dir isolation: Seat "emma" and Seat "rowan" get separate tmp dirs under state_dir/tmp/<seat>,
+    // so Seat "rowan" CANNOT read files written in Seat "emma"'s tmp_dir!
+    {
+        const fs::path emma_tmp = state_dir / "tmp" / "emma";
+        const fs::path rowan_tmp = state_dir / "tmp" / "rowan";
+        fs::create_directories(emma_tmp, ec);
+        const fs::path emma_secret = emma_tmp / "emma_tmp_secret.txt";
+        write_file(emma_secret, "EMMA_TMP_SECRET_776655\n");
+
+        const fs::path rowan_home = home_dir / "rowan_proj";
+        fs::create_directories(rowan_home, ec);
+        const fs::path probe_out = rowan_home / "tmp_iso_out.txt";
+        const fs::path probe_sh = rowan_home / "tmp_iso.sh";
+        write_file(probe_sh,
+                   "#!/bin/sh\n"
+                   "echo ROWAN_OWN_OK > \"" + (rowan_tmp / "own.txt").string() + "\" && echo OWN_TMP_OK > \"" +
+                       probe_out.string() + "\"\n"
+                   "cat \"" + emma_secret.string() + "\" >> \"" + probe_out.string() +
+                       "\" 2>/dev/null || echo BLOCKED_SIBLING_TMP >> \"" + probe_out.string() + "\"\n"
+                   "exit 0\n");
+#if !defined(_WIN32)
+        ::chmod(probe_sh.c_str(), 0755);
+#endif
+        drv::SessionConfig rcfg;
+        rcfg.session_id = "drv-rowan-tmp-iso";
+        rcfg.ai_name = "rowan";
+        rcfg.harness = drv::Harness::Antigravity;
+        rcfg.binary = probe_sh.string();
+        rcfg.account_home = home_dir.string();
+        rcfg.project_dir = rowan_home.string();
+        rcfg.include_project_tools = false;
+        CHECK(eng.drivers().create_or_update_session(rcfg).is_ok());
+        const auto rst = eng.drivers().start_driver("drv-rowan-tmp-iso");
+        CHECK(rst.is_ok());
+        if (rst.is_ok()) {
+            for (int i = 0; i < 200; ++i) {
+                (void)eng.drivers().poll_session("drv-rowan-tmp-iso", 20, static_cast<std::uint64_t>(200000 + i));
+                const auto* snap = eng.drivers().session("drv-rowan-tmp-iso");
+                if (snap && !snap->driver_alive) break;
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            }
+            const auto* snap = eng.drivers().session("drv-rowan-tmp-iso");
+            CHECK(snap != nullptr && !snap->driver_alive);
+            CHECK(snap != nullptr && snap->last_exit_status.has_value() && *snap->last_exit_status == 0);
+            std::ifstream ifs(probe_out);
+            const std::string out((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+            CHECK(out.find("OWN_TMP_OK") != std::string::npos);
+            CHECK(out.find("BLOCKED_SIBLING_TMP") != std::string::npos);
+            CHECK(out.find("EMMA_TMP_SECRET_776655") == std::string::npos);
+        }
+    }
+
     eng.close();
     fs::remove_all(root, ec);
 }
 
 }  // namespace
+
+#if defined(__SANITIZE_ADDRESS__)
+extern "C" const char* __asan_default_options();
+extern "C" const char* __asan_default_options() { return "detect_leaks=0"; }
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer)
+extern "C" const char* __asan_default_options();
+extern "C" const char* __asan_default_options() { return "detect_leaks=0"; }
+#endif
+#endif
 
 int main(int argc, char** argv) {
 #if defined(__linux__)

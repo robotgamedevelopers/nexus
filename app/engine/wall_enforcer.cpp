@@ -4,12 +4,14 @@
 #include <filesystem>
 #include <system_error>
 
+#if !defined(_WIN32)
+#include <sys/stat.h>
+#endif
 #if defined(__linux__)
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
 #include <sys/mman.h>
-#include <sys/stat.h>
 #include <unistd.h>
 #endif
 
@@ -386,7 +388,15 @@ Status PlatformWallEnforcer::wrap(const jobs::WallSpec& spec, core::held::SpawnR
     pspec.ai_home = !spec.rw_paths.empty()
                         ? spec.rw_paths[0]
                         : (!request.directory.empty() ? request.directory : (state_dir_ + "/work"));
-    pspec.tmp_dir = state_dir_ + "/tmp";
+    {
+        const fs::path seat_tmp = fs::path(state_dir_) / "tmp" / pspec.seat_name;
+        std::error_code tec;
+        fs::create_directories(seat_tmp, tec);
+#if !defined(_WIN32)
+        (void)::chmod(seat_tmp.c_str(), 0700);
+#endif
+        pspec.tmp_dir = seat_tmp.string();
+    }
     pspec.cwd = !request.directory.empty() ? request.directory : pspec.ai_home;
     pspec.extra_read_dirs = spec.ro_paths;
     for (const std::string& rw : spec.rw_paths) {
@@ -418,7 +428,15 @@ drivers::Status PlatformWallEnforcer::wrap_driver(const drivers::SessionConfig& 
         fs::create_directories(work_ai, ec);
         pspec.ai_home = work_ai.string();
     }
-    pspec.tmp_dir = state_dir_ + "/tmp";
+    {
+        const fs::path seat_tmp = fs::path(state_dir_) / "tmp" / pspec.seat_name;
+        std::error_code tec;
+        fs::create_directories(seat_tmp, tec);
+#if !defined(_WIN32)
+        (void)::chmod(seat_tmp.c_str(), 0700);
+#endif
+        pspec.tmp_dir = seat_tmp.string();
+    }
     pspec.cwd = !scfg.project_dir.empty() ? scfg.project_dir : pspec.ai_home;
     pspec.extra_read_dirs = scfg.read_dirs;
     if (!scfg.memory_dir.empty() && scfg.memory_dir != pspec.ai_home) {
