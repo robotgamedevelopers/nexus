@@ -20,6 +20,7 @@
 //      window-b with zero driver spawns/replay.
 #include "desktop_test_harness.h"
 
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <iostream>
@@ -353,14 +354,16 @@ void run_two_windows_resize_scroll_test(const char* repo_root) {
 
         win_b.type_and_enter(alpha_b, p3);
         check(pump_until([&]() {
+            const auto* ta = win_a.transcript(alpha_sid);
             const auto* tb = win_b.transcript(alpha_sid);
-            return sends == 3u && tb && test::is_visible_stream_prefix(tb->streaming_text(), r3_part);
-        }), "compact Window B observed Turn 3 live stream");
+            return sends == 3u && ta && tb &&
+                   test::is_visible_stream_prefix(ta->streaming_text(), r3_part) &&
+                   test::is_visible_stream_prefix(tb->streaming_text(), r3_part);
+        }), "both windows received the live stream before checking scroll position");
         check(win_b.draft(alpha_sid).text.empty(), "Window B draft cleared after Turn 3 submit");
 
         // Window A must preserve its unpinned scroll_y while Turn 3 streams!
-        check(win_a.transcript(alpha_sid)->scroll_y() >= 0.0f &&
-                  win_a.transcript(alpha_sid)->scroll_y() <= unpinned_scroll_y + 1.0f,
+        check(std::abs(win_a.transcript(alpha_sid)->scroll_y() - unpinned_scroll_y) <= 1.0f,
               "Window A preserved unpinned scroll position during Window B Turn 3 streaming");
         win_a.verify_render_clean();
         win_b.verify_render_clean();
@@ -373,8 +376,7 @@ void run_two_windows_resize_scroll_test(const char* repo_root) {
                    tb && tb->streaming_text().empty() && tb->committed_entries().size() == 6u;
         }), "both windows settled Turn 3 (6 entries)");
 
-        check(win_a.transcript(alpha_sid)->scroll_y() >= 0.0f &&
-                  win_a.transcript(alpha_sid)->scroll_y() <= unpinned_scroll_y + 1.0f,
+        check(std::abs(win_a.transcript(alpha_sid)->scroll_y() - unpinned_scroll_y) <= 1.0f,
               "Window A preserved unpinned scroll position after Turn 3 settled");
         verify_turns(win_a.transcript(alpha_sid), {p1, p2, p3}, {r1_full, r2_full, r3_full});
         verify_turns(win_b.transcript(alpha_sid), {p1, p2, p3}, {r1_full, r2_full, r3_full});

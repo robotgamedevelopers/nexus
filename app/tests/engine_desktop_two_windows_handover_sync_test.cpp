@@ -363,6 +363,8 @@ void run_two_windows_handover_sync_test(const char* repo_root) {
                               const auto* tb = win_b2.transcript(alpha_id);
                               return ta && ta->streaming_text().empty() && ta->committed_entries().size() == 2 &&
                                      tb && tb->streaming_text().empty() && tb->committed_entries().size() == 2 &&
+                                     ta->committed_entries()[0].text == kTurn1Prompt &&
+                                     tb->committed_entries()[0].text == kTurn1Prompt &&
                                      ta->committed_entries()[1].text == kTurn1Full &&
                                      tb->committed_entries()[1].text == kTurn1Full;
                           }),
