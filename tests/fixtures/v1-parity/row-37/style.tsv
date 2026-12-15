@@ -1,0 +1,5 @@
+# key	value	(the switch bubble look; a fallback line uses exactly this)
+switch_fill	#1479b0
+switch_outline	#5cb4ef
+switch_ink	#ffffff
+switch_ink_min_weight	600
