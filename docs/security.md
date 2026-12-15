@@ -106,3 +106,8 @@ the AI starts as before and the server log says, once at the server's start, tha
 it goes; a guard another user owns or could change refuses the start. Placing it is an operator step: neither
 `nexus-server install` nor `tools/nexus-deploy-main` creates `~/.nexus/server/push-guard`, and the fleet's `push-guard`
 play writes the hooks for each seat login's own git (`~/.config/nova-fleet`, `core.hooksPath`), not this directory.
+
+The guard refuses a commit after it is made; an AI's own identity keeps one from being made under a person's address
+at all. The launcher gives every AI's driver the AI's own `GIT_AUTHOR_*` and `GIT_COMMITTER_*`, which beat the login's
+`~/.gitconfig`, and refuses an AI's start when that address is a `person` line of the guard's rules, another AI's, or
+malformed (`docs/accounts.md`, "An AI's git identity").

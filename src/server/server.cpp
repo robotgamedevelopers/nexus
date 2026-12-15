@@ -65,6 +65,7 @@
 #include "launch_mode.h"
 #include "server/housekeeping_posix.h"
 #include "server/pass.h"
+#include "server/log_stamp.h"
 #include "server/login_life.h"
 #include "server/secret_files.h"
 #include "server/secret_lines.h"
@@ -72,9 +73,11 @@
 #include "server/service_process.h"
 #include "server/sha256.h"
 #include "server/signin_runner.h"
+#include "server/signin_wait.h"
 #include "server/start_order.h"
 #include "server/supervise_state.h"
 #include "server/swap.h"
+#include "server/swap_control.h"
 #include "server/install.h"
 #include "server/swap_record.h"
 #include "server/test_seams.h"
@@ -1078,6 +1081,14 @@ bool Server::restoreAll(std::string* why) {
             registry.accounts.size() == 1 ? "" : "s", registry.ais.size(), registry.ais.size() == 1 ? "" : "s",
             config_->dir().c_str());
     }
+#if defined(__APPLE__)
+    // Seeding and upgrading the registry can both queue a config push. A background session
+    // must reach the first wait() without launching gh or ssh against a locked login keychain.
+    if (config_->pushWanted() && config_->deferStartupPush(install::thisSession())) {
+        std::fprintf(stderr, "nexus-server: config push: startup outside the login session; the upgrade is "
+                             "committed locally and the next config commit will push it too\n");
+    }
+#endif
     // In-app sign-in, once the accounts are held: each claude account with no login is offered for a browser sign-in.
     openSignIn(host);
     pushLimits();
@@ -1203,7 +1214,7 @@ void Server::swapNow() {
     std::string why;
     const int fd = writeSwapFile(paths_.dir, encodeSwapRecord(record), &why);
     if (fd >= 0 && closeOnExec(record.descriptors(), false, &why) && closeOnExec({fd}, false, &why)) {
-        std::fflush(stderr);
+        logstamp::flushBeforeExec();
         execSwap(swapArgv(binary, paths_.dir, fd, false), &why);
     }
     // The exec failed: everything it would have carried is this image's again, as it was. Each descriptor is made
@@ -1591,35 +1602,9 @@ void Server::control(int fd) {
     // point. Refused, the server drains, as `drain` would have it. Accepted, it swaps: not draining, until a swap point
     // or the deadline, when the swap is given up and it drains instead (Handover.tla DrainStep, SrvSwap).
     if (request.rfind("swap ", 0) == 0) {
-        const std::string hash = request.substr(5);
-        std::string binary;
-        std::string why;
-        // Answered from the target's manifest at once; its read-back runs off the loop (SwapCheck), and the swap point
-        // waits for it whole.
-        if (!swapTargetAsked(paths_.dir, paths_.build, hash, &binary, &why,
-                             swapRecordVersion(drivers_->swapSessions()))) {
-            const std::string before = swapTarget_;
-            swapCheck_.clear();
-            if (askSwap(&swapTarget_, &swapBinary_, hash, std::string())) {
-                std::fprintf(stderr, "nexus-server: the swap to build %s asked before is given up\n", before.c_str());
-            }
-            drain_.request(static_cast<std::uint64_t>(nowMs()));
-            std::fprintf(stderr, "nexus-server: swap refused: %s; draining instead\n", why.c_str());
-            writeAll(fd, "ERROR " + why + "; draining instead\n");
-            return;
-        }
-        askSwap(&swapTarget_, &swapBinary_, hash, binary);
-        swapCheck_.start(hash, [dir = paths_.dir, hash] { return swapReadBack(dir, hash); });
-        swapDeadline_ = static_cast<std::uint64_t>(nowMs()) + drain_.limit();
-        // A drain asked before (by a supervisor, or a handover before this one) is set aside: the swap replaces it, and
-        // a swap given up at its deadline drains again (drain_.renew below).
-        if (drain_.draining()) {
-            std::fprintf(stderr, "nexus-server: the drain asked before is set aside for the swap\n");
-            drain_.setAside();
-        }
-        std::fprintf(stderr, "nexus-server: swap to build %s asked: at the next swap point this server execs it in "
-            "place, and every driver and service goes on\n", hash.c_str());
-        writeAll(fd, "OK\n");
+        SwapControl swap{swapTarget_, swapBinary_, swapCheck_, swapDeadline_, drain_};
+        writeAll(fd, swap.request(paths_.dir, paths_.build, request.substr(5), swapRecordVersion(drivers_->swapSessions()),
+                                  [] { return static_cast<std::uint64_t>(nowMs()); }));
         return;
     }
     // A start's (and `new`'s) question: answered only from this loop, so SERVING is true when said. Once `stop` is
@@ -3697,7 +3682,10 @@ int goBackFromSwap(const Paths& p, const std::string& why) {
     std::fprintf(stderr, "nexus-server: going back to %s, which adopts it all again and drains\n", binary.c_str());
     std::fflush(stderr);
     std::string execWhy;
-    if (closeOnExec({p.swap}, false, &execWhy)) execSwap(swapArgv(binary, p.dir, p.swap, true), &execWhy);
+    if (closeOnExec({p.swap}, false, &execWhy)) {
+        logstamp::flushBeforeExec();
+        execSwap(swapArgv(binary, p.dir, p.swap, true), &execWhy);
+    }
     std::fprintf(stderr, "nexus-server: %s: this image ends, and its drivers end with it as at a crash\n",
         execWhy.c_str());
     return kFailedExit;
@@ -3772,10 +3760,9 @@ int config(const Paths& p, const std::vector<std::string>& args) {
     if (verb == "sign-in" && args.size() == 2) {
         // Asks the running server once a second until the account is signed in or cannot be: one line out, `signed
         // in` or `refused: <why>`, and nothing of the sign-in itself. An AI asks this; the person signs in in the
-        // browser from nexus's window. It gives up a minute past a sign-in's deadline.
+        // browser from nexus's window. Its budget starts when a window claims the sign-in.
         const std::uint64_t signInMs = commandLimits(p).signInDeadlineMs;
-        const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(signInMs) +
-            std::chrono::minutes(1);
+        SignInWait wait;
         for (;;) {
             const int fd = connectControl(p.socket);
             if (fd < 0) {
@@ -3797,7 +3784,11 @@ int config(const Paths& p, const std::vector<std::string>& args) {
                 std::printf("refused: %s\n", line.rfind("ERROR ", 0) == 0 ? line.c_str() + 6 : line.c_str());
                 return 1;
             }
-            if (std::chrono::steady_clock::now() >= until) {
+            const auto poll = wait.poll(std::string_view(line).substr(3), nowMs(), signInMs + 60000);
+            if (poll == SignInWait::Poll::WaitingForWindow) {
+                std::fprintf(stderr, "Waiting for the nexus window. Show it after login to sign in.\n");
+            }
+            if (poll == SignInWait::Poll::TimedOut) {
                 std::printf("refused: %s was not signed in within %llu minutes\n", args[1].c_str(),
                     static_cast<unsigned long long>(signInMs / 60000 + 1));
                 return 1;
