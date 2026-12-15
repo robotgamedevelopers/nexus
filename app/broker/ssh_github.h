@@ -76,6 +76,10 @@ BrokerInfraResult handle_secrets(const CallerContext& caller, const JsonValue& a
 BrokerInfraResult handle_session_open(const CallerContext& caller, const JsonValue& args,
                                       const PolicyEvaluator& policy, SessionManagerHost* session_host);
 
+// The bridge's scrubbed environment for a nova-* command run for caller, and the directory the nova-* commands are in.
+std::vector<std::string> nova_bridge_env(const std::vector<std::string>& inherited, const CallerContext& caller);
+std::string nova_bridge_bin_dir(const BrokerDirectory& dir, const std::vector<std::string>& inherited);
+
 // Day-1 Cutover Host Bridge (`HostNovaBridge`): maps nexus_sprint, nexus_bus_*, nexus_cairn, nexus_config,
 // nexus_registry, nexus_fleet, nexus_reserve, nexus_sandbox, nexus_roadmap, nexus_go_cache_clean, and nexus_tools
 // to host nova-* binaries with server-pinned `--as <caller.ai_name>`.

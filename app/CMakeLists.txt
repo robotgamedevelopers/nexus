@@ -62,6 +62,8 @@ add_library(nexus_app_broker STATIC
     broker/confined_io.cpp
     broker/ssh_github.h
     broker/ssh_github.cpp
+    broker/passthrough_tools.h
+    broker/passthrough_tools.cpp
     broker/social_services.h
     broker/social_services.cpp
     broker/status_tools.h

@@ -3,6 +3,7 @@
 #include "app/broker/confined_io.h"
 #include "app/broker/json.h"
 #include "app/broker/mcp_server.h"
+#include "app/broker/passthrough_tools.h"
 #include "app/broker/policy.h"
 #include "app/broker/status_tools.h"
 #include "core/platform/platform.h"
@@ -1101,7 +1102,8 @@ void test_spot5_host_nova_bridge_real_mock_executables() {
     const std::string sp_out = extract_text(
         call_tool_json(srv, emma, id++, "nexus_sprint", R"({"action":"take","args":["c1@2"]})"), is_err);
     CHECK(!is_err);
-    CHECK(sp_out.find("BIN=nova-sprint AI=emma LEAK= ARGS=take --as emma c1@2") != std::string::npos);
+    // v1's argv: the verb, its arguments, then the caller's --as (tools/sprint launcher.argv).
+    CHECK(sp_out.find("BIN=nova-sprint AI=emma LEAK= ARGS=take c1@2 --as emma") != std::string::npos);
 
     // Spoofing `--as` or calling daemon `worker` on nexus_sprint MUST fail closed!
     (void)extract_text(
@@ -1147,9 +1149,7 @@ void test_spot5_host_nova_bridge_real_mock_executables() {
         call_tool_json(srv, emma, id++, "nexus_roadmap", R"({"action":"check"})"), is_err);
     CHECK(!is_err && rm_out.find("BIN=nova-roadmap AI=emma LEAK= ARGS=check --as emma") != std::string::npos);
 
-    const std::string gc_out = extract_text(
-        call_tool_json(srv, emma, id++, "nexus_go_cache_clean", R"({"action":"dry-run"})"), is_err);
-    CHECK(!is_err && gc_out.find("BIN=nova-go-cache-clean AI=emma LEAK= ARGS=--dry-run --as emma") != std::string::npos);
+    // nexus_go_cache_clean runs v1's nexus-nova helper: test_p_ws_tools_passthrough_parity.
 
     CallerContext admin_emma = emma;
     admin_emma.is_admin = true;
@@ -1160,6 +1160,303 @@ void test_spot5_host_nova_bridge_real_mock_executables() {
 
     for (const auto& b : binaries) ::unlink((bin_dir + "/" + b).c_str());
     ::rmdir(bin_dir.c_str());
+#endif
+}
+
+
+// Card p-ws-tools: nexus_sprint, nexus_tools and nexus_go_cache_clean at parity with v1 (main): tools/sprint,
+// tools/toolkit and tools/nova, driven through drivers/claude/src/sprint.ts, toolkit.ts and nova.ts.
+class ScriptedProcessRunner final : public ProcessRunner {
+public:
+    struct Call {
+        CommandSpec spec;
+        int timeout = 0;
+        std::string stdin_data;
+    };
+    std::vector<Call> calls;
+    std::vector<CommandOutput> answers;  // one per run, in order; past the end, exit 0 with no output
+
+    CommandOutput run(const CommandSpec& spec, int timeout_seconds, std::string_view stdin_data) override {
+        calls.push_back({spec, timeout_seconds, std::string(stdin_data)});
+        if (calls.size() <= answers.size()) return answers[calls.size() - 1];
+        CommandOutput ok;
+        ok.exit_code = 0;
+        return ok;
+    }
+};
+
+CommandOutput sprint_said(std::string text, int code = 0) {
+    CommandOutput o;
+    o.stdout_text = std::move(text);
+    o.exit_code = code;
+    return o;
+}
+
+bool has_env(const CommandSpec& spec, const std::string& entry) {
+    return std::find(spec.env.begin(), spec.env.end(), entry) != spec.env.end();
+}
+
+bool has_env_key(const CommandSpec& spec, const std::string& key) {
+    for (const auto& e : spec.env) if (e.rfind(key + "=", 0) == 0) return true;
+    return false;
+}
+
+void test_p_ws_tools_passthrough_parity() {
+#if !defined(_WIN32)
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    const fs::path base = fs::weakly_canonical(fs::temp_directory_path(ec), ec) / ("nexus-pws-" + std::to_string(::getpid()));
+    fs::remove_all(base, ec);
+    const fs::path work = base / "work";
+    const fs::path emma_dir = work / "emma";
+    const fs::path bin = base / "bin";
+    fs::create_directories(emma_dir, ec);
+    fs::create_directories(bin, ec);
+    const std::string sprint_bin = (bin / "nova-sprint").string();
+
+    auto make_srv = [&](ProcessRunner& runner) {
+        BrokerConfig cfg;
+        cfg.directory = sample_directory();
+        cfg.directory.nova_bin_dir = bin.string();
+        cfg.directory.ai_work_root_base = work.string();
+        cfg.directory.enable_host_nova_bridge = true;
+        cfg.process_runner = &runner;
+        cfg.inherited_env = {"PATH=/usr/bin:/bin", "HOME=/tmp", "LEAKED_HOST_SECRET=MUST_NEVER_PASS",
+                             "NEXUS_HELPER_DIR=" + bin.string()};
+        return McpServer(std::move(cfg));
+    };
+    CallerContext emma{"emma", "glenn", "mas-bandwidth", false, "sess-pws", false, {}, {}, ""};
+    bool is_err = false;
+    int id = 1;
+
+    // ---- nexus_sprint: argv as the caller, --as last; cold verbs take none; the acting environment.
+    {
+        ScriptedProcessRunner r;
+        McpServer srv = make_srv(r);
+        r.answers = {sprint_said("TOOK c1@2\n")};
+        const std::string out = extract_text(call_tool_json(srv, emma, id++, "nexus_sprint", R"({"action":"take","args":["c1@2"]})"), is_err);
+        CHECK(!is_err && out == "TOOK c1@2\n");
+        CHECK(r.calls.size() == 1);
+        CHECK((r.calls[0].spec.argv == std::vector<std::string>{sprint_bin, "take", "c1@2", "--as", "emma"}));
+        CHECK(has_env(r.calls[0].spec, "NOVA_SPRINT_AS=emma") && has_env(r.calls[0].spec, "NOVA_SPRINT_BUS_OWNER=nexus-server"));
+        CHECK(!has_env_key(r.calls[0].spec, "LEAKED_HOST_SECRET"));
+
+        r.calls.clear(); r.answers.clear();
+        (void)extract_text(call_tool_json(srv, emma, id++, "nexus_sprint", R"({"action":"help","args":["take"]})"), is_err);
+        CHECK(!is_err && r.calls.size() == 1);
+        CHECK((r.calls[0].spec.argv == std::vector<std::string>{sprint_bin, "help", "take"}));
+        CHECK(!has_env_key(r.calls[0].spec, "NOVA_SPRINT_AS"));
+
+        r.calls.clear();
+        (void)extract_text(call_tool_json(srv, emma, id++, "nexus_sprint", R"({"action":"stream add","args":["s1"]})"), is_err);
+        CHECK(!is_err && (r.calls[0].spec.argv == std::vector<std::string>{sprint_bin, "stream", "add", "s1", "--as", "emma"}));
+
+        // Refusals before any run, in v1's words.
+        r.calls.clear();
+        const struct { const char* body; const char* says; } refused[] = {
+            {R"({"action":"take","args":["--AS=rowan","c1"]})", "--as is the calling AI, set by nexus; leave it out"},
+            {R"({"action":"take","args":["-as"]})", "--as is the calling AI, set by nexus; leave it out"},
+            {R"({"action":"take","args":["--","c1"]})", "-- is refused: nova-sprint's flags go anywhere in the arguments"},
+            {R"({"action":"take","args":["--internal-apply"]})", "--internal-apply is nova-sprint's own internal mode, not a verb"},
+            {R"({"action":"take","stdin":"x"})", "stdin is only for wake (the bus message it reads), not take"},
+            {R"({"action":"run"})", "run, worker and dash are the server's services"},
+            {R"({"action":"worker x"})", "run, worker and dash are the server's services"},
+            {R"({"action":"Take"})", "\"Take\" is not a nova-sprint verb"},
+            {R"({"action":"a b c d"})", "is not a nova-sprint verb"},
+            {R"({"action":"show","verbose":true})", "the request does not read: json: unknown field \"verbose\""},
+            {R"({"action":"take","args":["--brief-file","/etc/passwd"]})", "/etc/passwd is outside your directory"},
+            {R"({"action":"take","args":["--out=~/x"]})", "give the path from your own directory"},
+            {R"({"action":"take","args":["../other/x.md","--brief-file","../escape.md"]})", "is outside your directory"},
+        };
+        for (const auto& c : refused) {
+            const std::string t = extract_text(call_tool_json(srv, emma, id++, "nexus_sprint", c.body), is_err);
+            CHECK(is_err);
+            CHECK(t.find(c.says) != std::string::npos);
+        }
+        CHECK(r.calls.empty());
+
+        // stdin goes to wake.
+        (void)extract_text(call_tool_json(srv, emma, id++, "nexus_sprint", R"({"action":"wake","stdin":"NEEDS YOU j1"})"), is_err);
+        CHECK(!is_err && r.calls.size() == 1 && r.calls[0].stdin_data == "NEEDS YOU j1");
+
+        // A path argument is taken from the caller's own directory, resolved.
+        r.calls.clear();
+        (void)extract_text(call_tool_json(srv, emma, id++, "nexus_sprint", R"({"action":"work add","args":["--brief-file","/etc/passwd"]})"), is_err);
+        CHECK(!is_err && r.calls.size() == 1);  // the work board takes no file: its arguments go as given
+        r.calls.clear();
+        (void)extract_text(call_tool_json(srv, emma, id++, "nexus_sprint", R"({"action":"card add","args":["--brief-file","brief.md","--reason","/not/a/path"]})"), is_err);
+        CHECK(!is_err && r.calls.size() == 1);
+        const std::string emma_real = fs::canonical(emma_dir).string();
+        CHECK((r.calls[0].spec.argv == std::vector<std::string>{sprint_bin, "card", "add", "--brief-file", emma_real + "/brief.md",
+                                                                "--reason", "/not/a/path", "--as", "emma"}));
+        // The admin's arguments go as given.
+        CallerContext admin = emma;
+        admin.is_admin = true;
+        admin.session_id = "sess-pws-admin";
+        r.calls.clear();
+        (void)extract_text(call_tool_json(srv, admin, 1, "nexus_sprint", R"({"action":"restore","args":["/srv/backup"]})"), is_err);
+        CHECK(!is_err && r.calls.size() == 1 && r.calls[0].spec.argv[2] == "/srv/backup");
+    }
+
+    // ---- nexus_sprint: the hook check. Nexus never hooks the AI in; the refusal carries the call the AI makes.
+    {
+        ScriptedProcessRunner r;
+        McpServer srv = make_srv(r);
+        r.answers = {sprint_said("SPRINT REFUSED take: hook in first: nova-sprint hook --as emma --role worker\n", 1)};
+        const std::string t = extract_text(call_tool_json(srv, emma, id++, "nexus_sprint", R"({"action":"take","args":["c1"]})"), is_err);
+        CHECK(is_err);
+        CHECK(r.calls.size() == 1);  // no hook run for the AI
+        CHECK(t.find("nexus did not hook you in") != std::string::npos);
+        CHECK(t.find(R"(nexus_sprint {"action":"hook","args":["--role","worker"]}, then take again)") != std::string::npos);
+        CHECK(t.find("nova-sprint exited 1") != std::string::npos);
+
+        // A coordinator's verb from a worker's row names no worker's hook.
+        r.calls.clear();
+        r.answers = {sprint_said("SPRINT REFUSED land: hook in first: nova-sprint hook --as emma --role worker\n", 1),
+                     sprint_said("nova-sprint land <card>\nwho: coordinator\n")};
+        const std::string land = extract_text(call_tool_json(srv, emma, id++, "nexus_sprint", R"({"action":"land","args":["c1"]})"), is_err);
+        CHECK(is_err && r.calls.size() == 2);
+        CHECK((r.calls[1].spec.argv == std::vector<std::string>{sprint_bin, "help", "land"}));
+        CHECK(land.find("SPRINT REFUSED land: land is the coordinator's verb") != std::string::npos);
+        CHECK(land.find("\"hook\"") == std::string::npos);
+
+        // identity with no flags is read from show's snapshot, with no hook.
+        r.calls.clear();
+        r.answers = {sprint_said("SPRINT REFUSED identity: hook in first: nova-sprint hook --as emma --role worker\n", 1),
+                     sprint_said("{\n  \"Epoch\": 3,\n  \"Identity\": {\"name\": \"sprint-bot\", \"email\": \"bot@example.invalid\"}\n}\n")};
+        const std::string ident = extract_text(call_tool_json(srv, emma, id++, "nexus_sprint", R"({"action":"identity"})"), is_err);
+        CHECK(!is_err && ident == "IDENTITY sprint-bot <bot@example.invalid>\n");
+        CHECK(r.calls.size() == 2 && (r.calls[1].spec.argv == std::vector<std::string>{sprint_bin, "show", "--as", "emma"}));
+
+        // The work board never asks for a hook; hook's own refusal goes back as it is.
+        for (const char* body : {R"({"action":"work next"})", R"({"action":"hook","args":["--role","worker"]})"}) {
+            r.calls.clear();
+            r.answers = {sprint_said("SPRINT REFUSED x: hook in first: nova-sprint hook --as emma --role worker\n", 1)};
+            const std::string wt = extract_text(call_tool_json(srv, emma, id++, "nexus_sprint", body), is_err);
+            CHECK(is_err && r.calls.size() == 1 && wt.find("nexus did not hook you in") == std::string::npos);
+        }
+    }
+
+    // ---- nexus_sprint: show and queue as a summary unless full; hints as nexus_* calls; UNSEEN's fix for Nexus.
+    {
+        ScriptedProcessRunner r;
+        McpServer srv = make_srv(r);
+        std::string queue;
+        for (int i = 0; i < 50; ++i) {
+            queue += "c" + std::to_string(i) + " stream=" + (i % 2 ? "schema" : "nexus") + " state=ready priority=normal\n";
+        }
+        queue += "next: nova-sprint show <card> --as emma\n";
+        r.answers = {sprint_said(queue)};
+        const std::string q = extract_text(call_tool_json(srv, emma, id++, "nexus_sprint", R"({"action":"queue"})"), is_err);
+        CHECK(!is_err);
+        CHECK(q.find("queue: 50 producers not yet final") != std::string::npos);
+        CHECK(q.find("by stream: nexus=25 schema=25") != std::string::npos);
+        CHECK(q.find("c39 stream=") != std::string::npos && q.find("c40 stream=") == std::string::npos);
+        CHECK(q.find(R"(next: nexus_sprint {"action":"show","args":["<card>"]})") != std::string::npos);
+        r.answers = {sprint_said(queue)};
+        r.calls.clear();
+        const std::string qf = extract_text(call_tool_json(srv, emma, id++, "nexus_sprint", R"({"action":"queue","full":true})"), is_err);
+        CHECK(!is_err && qf.find("c49 stream=schema") != std::string::npos);
+
+        const std::string snap =
+            "UNSEEN 2 judgements open, oldest 3m: your pushes are not waking you: run your bus hook under your harness's "
+            "wake tool (nova-sprint help playbook coordinator)\n"
+            "{\n  \"Seq\": 912,\n  \"Epoch\": 3,\n  \"Policy\": 2,\n  \"Stopped\": false,\n"
+            "  \"Identity\": {\"name\": \"sprint-bot\", \"email\": \"bot@example.invalid\"},\n"
+            "  \"Streams\": {\"nexus\": {\"pos\": 1}, \"schema\": {\"pos\": 0, \"held\": true}},\n"
+            "  \"Rows\": {\"stella\": {\"state\": \"up\", \"role\": \"worker\"}, \"emma\": {\"state\": \"up\", \"role\": \"coordinator\"}},\n"
+            "  \"Cards\": {\"c1\": {\"state\": \"ready\"}, \"c2\": {\"state\": \"ready\"}, \"c1.r\": {\"of\": \"c1\", \"state\": \"done\"}},\n"
+            "  \"Judgements\": {\"j1\": {\"state\": \"open\"}}\n}\nnext: nova-sprint next --as emma\n";
+        r.answers = {sprint_said(snap)};
+        const std::string sh = extract_text(call_tool_json(srv, emma, id++, "nexus_sprint", R"({"action":"show"})"), is_err);
+        CHECK(!is_err);
+        CHECK(sh.find("sprint epoch=3 seq=912 policy=2 stopped=false (a summary of show") != std::string::npos);
+        CHECK(sh.find("identity: sprint-bot <bot@example.invalid>") != std::string::npos);
+        CHECK(sh.find("streams (2): schema(held) nexus") != std::string::npos);
+        CHECK(sh.find("rows (2): emma:coordinator/up stella:worker/up") != std::string::npos);
+        CHECK(sh.find("cards (3): producers ready=2; consumers done=1") != std::string::npos);
+        CHECK(sh.find("judgements (1): open=1") != std::string::npos);
+        CHECK(sh.find("nexus keeps your bus hook and shows you each NEEDS YOU as a turn") != std::string::npos);
+        CHECK(sh.find(R"(next: nexus_sprint {"action":"next"})") != std::string::npos);
+    }
+
+    // Pure parts: v1's hint rewrite (tools/capabilities hints_test.go cases).
+    CHECK(passthrough::nexus_hints("next: nova-sprint take c1 --as emma") == R"(next: nexus_sprint {"action":"take","args":["c1"]})");
+    CHECK(passthrough::nexus_hints("ok (run: nova-sandbox probe") == R"js(ok (run: nexus_sandbox {"action":"probe"})js");
+    CHECK(passthrough::nexus_hints("next: nova-config machine list") == R"(next: nexus_registry {"args":["machine","list"]})");
+    CHECK(passthrough::nexus_hints("next: nova-sprint show | head") == "next: nova-sprint show | head");
+    CHECK(passthrough::nexus_hints("xnext: nova-sprint show") == "xnext: nova-sprint show");
+
+    // ---- nexus_tools and nexus_go_cache_clean: v1's helpers themselves, as stub binaries, the request on stdin.
+    {
+        const std::string tools_stub =
+            "#!/bin/sh\n"
+            "IFS= read -r body || true\n"
+            "[ \"$1\" = mcp-call ] || exit 2\n"
+            "case \"$body\" in *'\"probe\"'*) printf 'unsupported toolkit operation (action \"probe\")\\n' >&2; exit 1;; esac\n"
+            "printf 'TOOLS %s LEAK=%s BODY=%s\\n' \"$*\" \"$LEAKED_HOST_SECRET\" \"$body\"\n";
+        const std::string nova_stub =
+            "#!/bin/sh\n"
+            "IFS= read -r body || true\n"
+            "printf 'NOVA %s LEAK=%s BODY=%s\\n' \"$*\" \"$LEAKED_HOST_SECRET\" \"$body\"\n"
+            "case \"$body\" in *'\"wipe\"'*) printf 'nexus-nova: go-cache-clean: action: clean, or dry-run\\n'; exit 2;; esac\n"
+            "exit 0\n";
+        CHECK_OK(nexus::core::platform::durable_replace((bin / "nexus-tools").string(), tools_stub.data(), tools_stub.size(), true));
+        CHECK_OK(nexus::core::platform::durable_replace((bin / "nexus-nova").string(), nova_stub.data(), nova_stub.size(), true));
+        HostProcessRunner real;
+        McpServer srv = make_srv(real);
+
+        const std::string cat = extract_text(
+            call_tool_json(srv, emma, id++, "nexus_tools", R"({"action":"catalog","tool":"sprint","full":true})"), is_err);
+        CHECK(!is_err);
+        CHECK(cat == "TOOLS mcp-call LEAK= BODY={\"action\":\"catalog\",\"tool\":\"sprint\",\"full\":true}\n");
+        const std::string probe = extract_text(
+            call_tool_json(srv, emma, id++, "nexus_tools", R"({"action":"probe","tool":"fleet"})"), is_err);
+        CHECK(is_err && probe == "unsupported toolkit operation (action \"probe\")");
+
+        const std::string dry = extract_text(
+            call_tool_json(srv, emma, id++, "nexus_go_cache_clean",
+                           R"({"action":"dry-run","cache":"/c/go-build","ageMinutes":60,"timeoutSeconds":30})"), is_err);
+        CHECK(!is_err);
+        CHECK(dry == "Exit 0\nNOVA mcp-call go-cache-clean LEAK= BODY={\"action\":\"dry-run\",\"cache\":\"/c/go-build\",\"ageMinutes\":60}\n");
+        const std::string wipe = extract_text(
+            call_tool_json(srv, emma, id++, "nexus_go_cache_clean", R"({"action":"wipe","cache":"/c/go-build"})"), is_err);
+        CHECK(is_err && wipe.rfind("Exit 2\n", 0) == 0 && wipe.find("action: clean, or dry-run") != std::string::npos);
+        const std::string bad = extract_text(
+            call_tool_json(srv, emma, id++, "nexus_go_cache_clean", R"({"action":"clean","cache":"/c","timeoutSeconds":0})"), is_err);
+        CHECK(is_err && bad.find("timeoutSeconds is a whole number of seconds, 1 or more") != std::string::npos);
+    }
+    {
+        // The default limit is nexus_fleet's (10800 s, no ceiling); one that runs out says so, with the limit.
+        ScriptedProcessRunner r;
+        McpServer srv = make_srv(r);
+        CommandOutput late;
+        late.timed_out = true;
+        late.stdout_text = "trimming\n";
+        r.answers = {CommandOutput{}, late};
+        r.answers[0].exit_code = 0;
+        (void)extract_text(call_tool_json(srv, emma, id++, "nexus_go_cache_clean", R"({"action":"clean","cache":"/c/go-build"})"), is_err);
+        CHECK(!is_err && r.calls.size() == 1 && r.calls[0].timeout == 10800);
+        CHECK((r.calls[0].spec.argv == std::vector<std::string>{bin.string() + "/nexus-nova", "mcp-call", "go-cache-clean"}));
+        CHECK(r.calls[0].spec.env.empty());
+        const std::string t = extract_text(
+            call_tool_json(srv, emma, id++, "nexus_go_cache_clean", R"({"action":"clean","cache":"/c/go-build","timeoutSeconds":86400})"), is_err);
+        CHECK(is_err && r.calls.size() == 2 && r.calls[1].timeout == 86400);
+        CHECK(t.rfind("Exit timeout\nTimed out after 86400 s (the limit), killed: nexus-nova go-cache-clean", 0) == 0);
+    }
+
+    // The tools' schemas are v1's (tools.json).
+    for (const auto& spec : build_broker_tool_registry(true)) {
+        const std::string schema = dump_json(spec.input_schema);
+        if (spec.name == "nexus_go_cache_clean") {
+            CHECK(schema.find("\"ageMinutes\"") != std::string::npos && schema.find("\"cache\"") != std::string::npos);
+        } else if (spec.name == "nexus_sprint") {
+            CHECK(schema.find("\"stdin\"") != std::string::npos && schema.find("\"full\"") != std::string::npos);
+        } else if (spec.name == "nexus_tools") {
+            CHECK(schema.find("\"probe\"") != std::string::npos && schema.find("\"go-cache-clean\"") != std::string::npos);
+        }
+    }
+    fs::remove_all(base, ec);
 #endif
 }
 
@@ -2482,6 +2779,7 @@ int main() {
     test_f9_secrets_exec_env_scrub_cwd_floor_and_privesc_block();
     test_f10_f11_live_pq_tls_toctou_imap_quoting_and_smtp_dot_stuffing();
     test_spot5_host_nova_bridge_real_mock_executables();
+    test_p_ws_tools_passthrough_parity();
     test_h7_ssh_copy_local_path_confinement();
     test_h7_ssh_copy_middle_component_symlink_race();
     test_h7_ssh_copy_per_ai_root_and_deny_floor();

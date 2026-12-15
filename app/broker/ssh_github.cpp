@@ -2,6 +2,7 @@
 #include "app/broker/ssh_github.h"
 #include "core/platform/platform.h"
 #include "app/broker/confined_io.h"
+#include "app/broker/passthrough_tools.h"
 
 #include <algorithm>
 #include <atomic>
@@ -1126,9 +1127,21 @@ BrokerInfraResult handle_session_open(const CallerContext& caller, const JsonVal
                    "Opened secondary session '" + name + "' (" + res.session_id + ") for " + caller.ai_name);
 }
 
+std::vector<std::string> nova_bridge_env(const std::vector<std::string>& inherited, const CallerContext& caller) {
+    return clean_nova_bridge_env(inherited, caller);
+}
+
+std::string nova_bridge_bin_dir(const BrokerDirectory& dir, const std::vector<std::string>& inherited) {
+    return resolve_nova_bin_dir(dir, inherited);
+}
+
 BrokerInfraResult handle_nova_bridge(const CallerContext& caller, std::string_view tool_name, const JsonValue& args,
                                      const PolicyEvaluator& policy, const BrokerDirectory& dir, ProcessRunner& runner,
                                      const std::vector<std::string>& inherited_env) {
+    // nexus_sprint, nexus_tools and nexus_go_cache_clean: v1's behaviour (passthrough_tools.h).
+    if (is_passthrough_tool(tool_name)) {
+        return handle_passthrough(caller, tool_name, args, policy, dir, runner, inherited_env);
+    }
     static const std::set<std::string_view> allowed = {
         "action", "args", "to", "subject", "body", "re", "id", "tool", "name", "full",
         "query", "text", "waitSeconds", "timeoutSeconds",
@@ -1182,15 +1195,7 @@ BrokerInfraResult handle_nova_bridge(const CallerContext& caller, std::string_vi
     std::vector<std::string> cli_argv;
     bool writes = false;
 
-    if (tool_name == "nexus_tools") {
-        PolicyQuery pq{caller, "nexus_tools", action.empty() ? "help" : action, "nova-tools", false, args};
-        const PolicyDecision dec = policy.evaluate(pq);
-        if (!dec.allowed) return make_refusal(action, "nova-tools", dec.capability, dec.domain, {}, dec.reason);
-        return make_ok(action.empty() ? "help" : action, "nova-tools", dec.capability, dec.domain, {},
-                       "HostNovaBridge active: nova-bus, nova-cairn, nova-config, nova-fleet, nova-go-cache-clean, "
-                       "nova-reserve, nova-roadmap, nova-sandbox, nova-secrets, nova-sprint (server-pinned --as " +
-                       caller.ai_name + ")");
-    } else if (tool_name == "nexus_bus_send") {
+    if (tool_name == "nexus_bus_send") {
         bin_name = "nova-bus";
         writes = true;
         std::vector<std::string> recipients;
@@ -1250,24 +1255,6 @@ BrokerInfraResult handle_nova_bridge(const CallerContext& caller, std::string_vi
             cli_argv.push_back(msg_id);
         }
         cli_argv.insert(cli_argv.end(), extra_args.begin(), extra_args.end());
-    } else if (tool_name == "nexus_sprint") {
-        bin_name = "nova-sprint";
-        if (action.empty() && !extra_args.empty()) {
-            action = extra_args.front();
-            extra_args.erase(extra_args.begin());
-        }
-        if (action.empty()) action = "help";
-        split_ws_words(action, cli_argv);
-        if (!cli_argv.empty() && (cli_argv[0] == "run" || cli_argv[0] == "worker" || cli_argv[0] == "dash")) {
-            return make_refusal(action, bin_name, "bridge.nexus_sprint", caller.access_domain(), {},
-                                "SEC REFUSED: nova-sprint " + cli_argv[0] + " is a server service, never an AI call");
-        }
-        writes = (action != "help" && action != "version" && action != "show" && action != "queue" && action != "read");
-        if (action != "help" && action != "version") {
-            cli_argv.emplace_back("--as");
-            cli_argv.push_back(caller.ai_name);
-        }
-        cli_argv.insert(cli_argv.end(), extra_args.begin(), extra_args.end());
     } else if (tool_name == "nexus_cairn") {
         bin_name = "nova-cairn";
         if (action.empty() && !extra_args.empty()) {
@@ -1314,14 +1301,6 @@ BrokerInfraResult handle_nova_bridge(const CallerContext& caller, std::string_vi
         bin_name = "nova-roadmap"; split_ws_words(action.empty() ? "check" : action, cli_argv);
         cli_argv.insert(cli_argv.end(), {"--as", caller.ai_name}); cli_argv.insert(cli_argv.end(), extra_args.begin(), extra_args.end());
         writes = (action == "render");
-    } else if (tool_name == "nexus_go_cache_clean") {
-        bin_name = "nova-go-cache-clean";
-        if (action == "dry-run") cli_argv.emplace_back("--dry-run");
-        else if (!action.empty() && action != "clean") split_ws_words(action, cli_argv);
-        cli_argv.emplace_back("--as");
-        cli_argv.push_back(caller.ai_name);
-        cli_argv.insert(cli_argv.end(), extra_args.begin(), extra_args.end());
-        writes = (action != "dry-run");
     } else {
         return make_refusal(action, "", "bridge.unknown", caller.access_domain(), {},
                             "POLICY REFUSED: unknown bridged tool '" + std::string(tool_name) + "'");
