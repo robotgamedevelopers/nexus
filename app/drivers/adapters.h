@@ -91,6 +91,7 @@ public:
 
     // Encodes control / turn JSON lines sent to the child CLI's stdin.
     std::string encode_initialize(std::uint64_t req_id, std::string_view startup_context = {}) const;
+    std::string encode_initialized() const;
     std::string encode_session_open(std::uint64_t req_id, std::string_view cwd,
                                     std::string_view resume_id, bool include_mcp,
                                     std::string_view model = {}, std::string_view effort = {}) const;
@@ -167,6 +168,7 @@ public:
     void apply_catalog_for_agents(const HarnessCatalog& cat);
     void park_antigravity_turn(std::vector<proto::DriverMessage>* events_out = nullptr);
 
+    void bind_codex_thread(const std::string& id);
     std::string vendor_session_id() const { return vendor_sid_; }
     std::string effective_parent_model() const;
     std::string effective_parent_effort() const;
@@ -209,6 +211,7 @@ private:
 
     Harness harness_;
     std::string vendor_sid_;
+    bool codex_thread_bound_ = false;
     std::map<std::string, std::string> active_children_; // call/session id -> sanitized label
     std::map<std::string, std::pair<std::string, std::string>> child_runs_; // id -> {model, effort}
     std::vector<std::string> child_order_;

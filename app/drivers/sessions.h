@@ -293,6 +293,11 @@ private:
         };
         std::deque<NoticeCut> notice_cuts;
         std::string startup_context;
+        enum class CodexBoot { Ready, Initialize, OpenThread };
+        CodexBoot codex_boot = CodexBoot::Ready;
+        std::uint64_t codex_boot_req_id = 0;
+        std::optional<std::uint64_t> codex_boot_started_ms;
+        bool codex_boot_reaping = false;
         std::uint64_t next_req_id = 1;
         std::uint64_t next_steer_id = 1;
         // First observation of stdout EOF or process exit, and polls since. Keep draining until both arrive
@@ -316,6 +321,9 @@ private:
     Status open_turn_internal(Runtime& rt, std::string prompt, bool is_wake, std::uint64_t now_ms,
                               std::uint64_t* turn_out, bool is_peer = false);
     Status drain_queue_internal(Runtime& rt, std::uint64_t now_ms, std::uint64_t* turn_out = nullptr);
+    bool reap_failed_codex_boot(Runtime& rt);
+    Status fail_codex_boot(Runtime& rt, std::string reason);
+    Status advance_codex_boot(Runtime& rt, std::string_view line, std::uint64_t now_ms);
     Status apply_driver_message(Runtime& rt, const proto::DriverMessage& msg, std::uint64_t now_ms);
     Status push_pending_steers(Runtime& rt, std::uint64_t now_ms);
     std::string turn_prompt(const Runtime& rt, std::string_view prompt) const;

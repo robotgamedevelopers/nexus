@@ -16,6 +16,8 @@ namespace nexus::app::drivers {
 
 namespace {
 
+constexpr std::uint64_t kCodexBootStepTimeoutMs = 30'000;
+
 Bytes serialize_session(const SessionSnapshot& s) {
     JsonValue::Object o;
     o["global_id"] = s.global_id;
@@ -467,6 +469,8 @@ Status DriverSessionManager::persist_record(const std::string& session_id, Bytes
 
 void DriverSessionManager::configure_adapter_context(Runtime& rt) {
     if (!rt.adapter) return;
+    if (rt.snap.config.harness == Harness::Codex && !rt.snap.vendor_session_id.empty())
+        rt.adapter->bind_codex_thread(rt.snap.vendor_session_id);
     rt.adapter->set_image_scope(
         CodexImageScope{rt.snap.config.project_dir, rt.snap.config.account_home, rt.snap.config.keep_out});
     rt.adapter->set_ignore_manage_subagents_kill(faults_.ignore_manage_subagents_kill);
@@ -597,6 +601,8 @@ Status DriverSessionManager::detach_session_for_handover(const std::string& sess
     if (it == sessions_.end()) return Status::not_found("unknown session: " + session_id);
     Runtime& rt = it->second;
     if (!rt.proc || !rt.snap.driver_alive) return Status::refused("session driver is not running");
+    if (rt.codex_boot != Runtime::CodexBoot::Ready)
+        return Status::refused("Codex driver is starting; retry handover after its thread is ready");
     Status ds = rt.proc->detach_for_handover(out);
     if (!ds.is_ok()) return ds;
     out.launch_key = rt.started_key;
@@ -766,6 +772,7 @@ Status DriverSessionManager::start_driver(const std::string& session_id, std::ve
     auto it = sessions_.find(session_id);
     if (it == sessions_.end()) return Status::not_found("unknown session: " + session_id);
     Runtime& rt = it->second;
+    if (!reap_failed_codex_boot(rt)) return Status::refused("Codex driver is still stopping. Retry after it exits.");
     const bool admin = seat_is_admin(rt.snap.config.ai_name);
     if (rt.snap.driver_alive && rt.proc != nullptr) {
         if (launch_key(rt.snap.config) == rt.started_key) return Status::ok();
@@ -865,6 +872,15 @@ Status DriverSessionManager::start_driver(const std::string& session_id, std::ve
     rt.snap.driver_alive = true;
     rt.snap.driver_down = false;
 
+    rt.codex_boot = Runtime::CodexBoot::Ready;
+    if (rt.snap.config.harness == Harness::Codex) {
+        rt.codex_boot = Runtime::CodexBoot::Initialize;
+        rt.codex_boot_started_ms.reset();
+        rt.codex_boot_req_id = rt.next_req_id++;
+        Status ws = rt.proc->write_line(rt.adapter->encode_initialize(rt.codex_boot_req_id, rt.startup_context));
+        if (!ws.is_ok()) return fail_codex_boot(rt, "Could not send Codex initialize. Restart the driver to retry.");
+        return Status::ok();
+    }
     if (rt.snap.config.harness != Harness::Mock) {
         const std::string init_msg = rt.adapter->encode_initialize(rt.next_req_id++, rt.startup_context);
         if (!init_msg.empty()) {
@@ -879,6 +895,71 @@ Status DriverSessionManager::start_driver(const std::string& session_id, std::ve
             if (!ws.is_ok()) return ws;
         }
     }
+    return Status::ok();
+}
+
+bool DriverSessionManager::reap_failed_codex_boot(Runtime& rt) {
+    if (!rt.codex_boot_reaping) return true;
+    if (rt.proc && !rt.proc->poll_exit().exited) return false;
+    rt.proc.reset();
+    rt.codex_boot_reaping = false;
+    return true;
+}
+
+Status DriverSessionManager::fail_codex_boot(Runtime& rt, std::string reason) {
+    if (rt.proc) (void)rt.proc->terminate(true);
+    reset_dead_driver(rt);
+    // The POSIX handle destructor waits if a child has not been reaped. Keep that wait off the poll path.
+    rt.codex_boot_reaping = rt.proc != nullptr;
+    (void)reap_failed_codex_boot(rt);
+    rt.snap.driver_down = true;
+    rt.snap.last_turn_errored = true;
+    rt.snap.last_error_code = "codex_startup";
+    rt.snap.last_error_message = reason;
+    Status ps = persist_session(rt.snap);
+    return ps.is_ok() ? Status::failed(std::move(reason)) : ps;
+}
+
+Status DriverSessionManager::advance_codex_boot(Runtime& rt, std::string_view line, std::uint64_t now_ms) {
+    if (rt.closing_since_ms) return Status::ok();
+    JsonValue doc;
+    if (!parse_json(line, doc, 64u << 20).is_ok() || doc.get("method") ||
+        doc.get_u64("id") != rt.codex_boot_req_id) {
+        return Status::ok();
+    }
+    const auto* result = doc.get("result");
+    const bool initializing = rt.codex_boot == Runtime::CodexBoot::Initialize;
+    if (doc.get("error") || !result || !result->is_object()) {
+        return fail_codex_boot(rt, initializing
+            ? "Codex initialize failed. Restart the driver to retry."
+            : "Codex thread open failed. Restart the driver to retry.");
+    }
+    if (initializing) {
+        Status ws = rt.proc->write_line(rt.adapter->encode_initialized());
+        if (!ws.is_ok()) return fail_codex_boot(rt, "Could not send Codex initialized. Restart the driver to retry.");
+        rt.codex_boot = Runtime::CodexBoot::OpenThread;
+        rt.codex_boot_started_ms = now_ms;
+        rt.codex_boot_req_id = rt.next_req_id++;
+        ws = rt.proc->write_line(rt.adapter->encode_session_open(
+            rt.codex_boot_req_id, rt.snap.config.project_dir, rt.snap.vendor_session_id,
+            rt.snap.config.include_project_tools, rt.snap.config.model, rt.snap.config.effort));
+        if (!ws.is_ok()) return fail_codex_boot(rt, "Could not open a Codex thread. Restart the driver to retry.");
+        return Status::ok();
+    }
+    const auto* thread = result->get("thread");
+    const auto id = thread ? thread->get_str("id").value_or("") : "";
+    if (id.empty() || (!rt.snap.vendor_session_id.empty() && id != rt.snap.vendor_session_id)) {
+        return fail_codex_boot(rt, "Codex returned an invalid thread ID. Restart the driver to retry.");
+    }
+    auto previous_id = std::exchange(rt.snap.vendor_session_id, id);
+    Status ps = persist_session(rt.snap);
+    if (!ps.is_ok()) {
+        rt.snap.vendor_session_id = std::move(previous_id);
+        (void)fail_codex_boot(rt, "Could not save the Codex thread. Restart the driver to retry.");
+        return ps;
+    }
+    rt.adapter->bind_codex_thread(rt.snap.vendor_session_id);
+    rt.codex_boot = Runtime::CodexBoot::Ready;
     return Status::ok();
 }
 
@@ -928,6 +1009,16 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
     if (!rt.snap.driver_alive || rt.proc == nullptr || launch_key(rt.snap.config) != rt.started_key) {
         Status ss = start_driver(rt.snap.config.session_id);
         if (!ss.is_ok()) return ss;
+    }
+
+    if (rt.codex_boot != Runtime::CodexBoot::Ready) {
+        std::string scrubbed = scrub_text(prompt);
+        if (!queued_prompt_fits(rt, scrubbed, is_peer)) return Status::refused(std::string(kPromptLineTooLarge));
+        rt.snap.queue.push_back(SessionSnapshot::QueuedPrompt{std::move(scrubbed), is_peer, is_wake});
+        if (turn_out) *turn_out = 0;
+        Status ps = persist_session(rt.snap);
+        if (!ps.is_ok()) rt.snap.queue.pop_back();
+        return ps;
     }
 
     const std::string full_prompt = turn_prompt(rt, prompt);
@@ -1117,6 +1208,11 @@ Status DriverSessionManager::drain_queue_internal(Runtime& rt, std::uint64_t now
             !rt.snap.credits.can_auto_send(effective_now, rt.snap.config.harness,
                                            rt.snap.config.account_has_fallback)) {
             return Status::ok();
+        }
+        if (rt.snap.config.harness == Harness::Codex) {
+            Status ss = start_driver(rt.snap.config.session_id);
+            if (!ss.is_ok()) return ss;
+            if (rt.codex_boot != Runtime::CodexBoot::Ready) return Status::ok();
         }
         // Pop in memory BEFORE open_turn_internal's single persist_session() so open_turn and the
         // popped queue commit atomically (zero duplicate-send crash window); restore on failure.
@@ -1840,11 +1936,18 @@ Status DriverSessionManager::poll_session(const std::string& session_id, int tim
     auto it = sessions_.find(session_id);
     if (it == sessions_.end()) return Status::not_found("unknown session: " + session_id);
     Runtime& rt = it->second;
+    if (rt.codex_boot_reaping) {
+        (void)reap_failed_codex_boot(rt);
+        return Status::ok();
+    }
     if (!rt.proc) return Status::ok();
 
     std::vector<std::string> lines;
     bool eof = false;
-    Status rs = rt.proc->read_lines(rt.closing_since_ms ? 0 : std::max(0, timeout_ms), lines, eof);
+    const bool booting = rt.codex_boot != Runtime::CodexBoot::Ready;
+    // Explicit start_driver callers have no clock value. Begin the initialize budget at the first poll.
+    if (booting && !rt.codex_boot_started_ms) rt.codex_boot_started_ms = now_ms;
+    Status rs = rt.proc->read_lines(booting || rt.closing_since_ms ? 0 : std::max(0, timeout_ms), lines, eof);
     if (!rs.is_ok()) return rs;
 
     // Observe closure before applying output: a final Done, Hello or Wake can otherwise send on this handle.
@@ -1853,6 +1956,11 @@ Status DriverSessionManager::poll_session(const std::string& session_id, int tim
     if ((eof || ex.exited) && !rt.closing_since_ms) rt.closing_since_ms = now_ms;
 
     for (const auto& ln : lines) {
+        if (rt.codex_boot != Runtime::CodexBoot::Ready) {
+            Status bs = advance_codex_boot(rt, ln, now_ms);
+            if (!bs.is_ok()) return bs;
+            continue;
+        }
         std::vector<proto::DriverMessage> evs;
         Status fs = rt.adapter->feed_vendor_line(ln, rt.snap.open_turn, evs, now_ms);
         if (!fs.is_ok()) {
@@ -1870,6 +1978,13 @@ Status DriverSessionManager::poll_session(const std::string& session_id, int tim
         }
     }
     if (!rt.proc) return Status::ok();
+    if (!rt.closing_since_ms && rt.codex_boot != Runtime::CodexBoot::Ready &&
+        rt.codex_boot_started_ms && now_ms >= *rt.codex_boot_started_ms &&
+        now_ms - *rt.codex_boot_started_ms >= kCodexBootStepTimeoutMs) {
+        return fail_codex_boot(rt, rt.codex_boot == Runtime::CodexBoot::Initialize
+            ? "Codex initialize timed out. Restart the driver to retry."
+            : "Codex thread open timed out. Restart the driver to retry.");
+    }
     const std::size_t host_dropped = rt.proc->take_dropped_oversized_lines();
     if (host_dropped > 0 && rt.snap.open_turn != 0) {
         const std::string msg = "driver output line exceeded 1 MiB limit and was dropped";
@@ -1913,6 +2028,9 @@ Status DriverSessionManager::poll_session(const std::string& session_id, int tim
             if (!grace_spent) return Status::ok();
         }
         if (ex.exited) rt.snap.last_exit_status = ex.status;
+        if (rt.codex_boot != Runtime::CodexBoot::Ready) {
+            return fail_codex_boot(rt, "Codex exited before its thread was ready. Restart the driver to retry.");
+        }
         const bool had_open = (rt.snap.open_turn != 0);
         const bool had_children = (rt.snap.child_count > 0);
         rt.proc.reset();
@@ -1997,6 +2115,8 @@ void DriverSessionManager::stop_for_wall_change(Runtime& rt) {
 void DriverSessionManager::reset_dead_driver(Runtime& rt) {
     rt.closing_since_ms.reset();
     rt.closing_polls = 0;
+    rt.codex_boot = Runtime::CodexBoot::Ready;
+    rt.codex_boot_reaping = false;
     seal_growing_internal(rt, false);
     rt.snap.driver_alive = false;
     rt.snap.durable_live = false;
@@ -2238,11 +2358,19 @@ Status DriverSessionManager::feed_raw_chunk(const std::string& session_id, proto
     auto it = sessions_.find(session_id);
     if (it == sessions_.end()) return Status::not_found("unknown session: " + session_id);
     Runtime& rt = it->second;
+    if (rt.codex_boot_reaping) return Status::ok();
     std::vector<proto::DriverMessage> evs;
     evs.reserve(4);
     const std::size_t dropped_before = reader.dropped_oversized_lines();
     Status cb_err = Status::ok();
     Status scan_st = reader.scan(chunk, [&](std::string_view line) {
+        if (rt.codex_boot != Runtime::CodexBoot::Ready) {
+            Status bs = advance_codex_boot(rt, line, now_ms);
+            if (bs.is_ok() && rt.codex_boot == Runtime::CodexBoot::Ready)
+                bs = drain_queue_internal(rt, now_ms);
+            if (!bs.is_ok()) cb_err = bs;
+            return bs;
+        }
         evs.clear();
         Status fs = rt.adapter->feed_vendor_line(line, rt.snap.open_turn, evs, now_ms);
         if (!fs.is_ok()) {

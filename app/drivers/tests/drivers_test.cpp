@@ -2089,6 +2089,222 @@ std::vector<std::uint8_t> make_png(std::uint32_t w, std::uint32_t h) {
     return out;
 }
 
+void test_codex_boot_waits_for_thread_before_first_prompt() {
+    const TempDir tmp("codex-boot-gates");
+    st::MemFs mem;
+    std::unique_ptr<st::Store> store;
+    CHECK(st::Store::open(mem, "boot", st::OpenOptions{}, store).is_ok());
+    std::vector<JsonValue> writes;
+    MockProcessHost host([&](std::string_view line) -> std::vector<std::string> {
+        JsonValue request;
+        CHECK(parse_json(line, request).is_ok());
+        writes.push_back(std::move(request));
+        return {};
+    });
+    std::unique_ptr<DriverSessionManager> mgr;
+    CHECK(open_test_mgr(*store, host, "g-boot", tmp.path.string(), mgr).is_ok());
+    SessionConfig cfg;
+    cfg.session_id = "42";
+    cfg.ai_name = "beta";
+    cfg.harness = Harness::Codex;
+    cfg.binary = "/bin/codex";
+    cfg.project_dir = tmp.path.string();
+    cfg.account_home = tmp.path.string();
+    cfg.include_project_tools = false;
+    CHECK(mgr->create_or_update_session(cfg).is_ok());
+    CHECK(mgr->submit_prompt("42", "first prompt", nullptr, false, 10).is_ok());
+    const auto pump = [&](std::uint64_t now) {
+        for (int i = 0; i < 4; ++i) CHECK(mgr->poll_session("42", 0, now).is_ok());
+    };
+    pump(11);
+    CHECK(writes.size() == 1);
+    CHECK(writes.front().get_str("method") == "initialize");
+    CHECK(mgr->session("42")->queue.size() == 1);
+    CHECK(mgr->session("42")->open_turn == 0);
+    CHECK(mgr->submit_prompt("42", "second prompt", nullptr, false, 11).is_ok());
+    const auto init_id = writes.front().get_u64("id");
+    CHECK(init_id.has_value());
+    host.enqueue_stdout_all(R"({"id":999,"result":{"thread":{"id":"wrong"}}})");
+    pump(11);
+    CHECK(writes.size() == 1);
+    CHECK(mgr->session("42")->vendor_session_id.empty());
+    host.enqueue_stdout_all("{\"id\":" + std::to_string(*init_id) + ",\"result\":{\"userAgent\":\"fixture\"}}");
+    pump(12);
+    CHECK(writes.size() == 3);
+    CHECK(writes[1].get_str("method") == "initialized");
+    CHECK(writes[1].get("id") == nullptr);
+    CHECK(writes[2].get_str("method") == "thread/start");
+    const auto start_id = writes[2].get_u64("id");
+    CHECK(start_id.has_value() && start_id != init_id);
+    host.enqueue_stdout_all(R"({"method":"thread/started","params":{"thread":{"id":"wrong"}}})");
+    host.enqueue_stdout_all("{\"id\":" + std::to_string(*init_id) + ",\"result\":{\"thread\":{\"id\":\"wrong\"}}}");
+    pump(12);
+    CHECK(writes.size() == 3);
+    CHECK(mgr->session("42")->queue.size() == 2);
+    CHECK(mgr->session("42")->open_turn == 0);
+    CHECK(mgr->session("42")->vendor_session_id.empty());
+    host.enqueue_stdout_all("{\"id\":" + std::to_string(*start_id) + ",\"result\":{\"thread\":{\"id\":\"th-42\"}}}");
+    host.enqueue_stdout_all(R"({"id":999,"result":{"thread":{"id":"stale"}}})");
+    pump(13);
+    CHECK(writes.size() == 4);
+    CHECK(writes[3].get_str("method") == "turn/start");
+    const auto* params = writes[3].get("params");
+    CHECK(params && params->get_str("threadId") == "th-42");
+    CHECK(mgr->session("42")->vendor_session_id == "th-42");
+    CHECK(mgr->session("42")->open_turn != 0);
+    CHECK(mgr->session("42")->queue.size() == 1);
+    CHECK(mgr->session("42")->queue.front().text == "second prompt");
+    const auto* input = params->get("input");
+    CHECK(input && input->as_array() && input->as_array()->size() == 1);
+    CHECK(input->as_array()->front().get_str("text") == "first prompt");
+    host.enqueue_stdout_all(
+        R"({"method":"turn/completed","params":{"threadId":"stale","turn":{"id":"wrong","status":"completed"}}})");
+    pump(13);
+    CHECK(writes.size() == 4);
+    CHECK(mgr->session("42")->open_turn != 0);
+    CHECK(mgr->handle_driver_crash("42", "fixture stopped").is_ok());
+    CHECK(mgr->admin_start("42", true, 14).is_ok());
+    CHECK(writes.size() == 5);
+    CHECK(writes.back().get_str("method") == "initialize");
+    const auto retry_init = writes.back().get_u64("id");
+    CHECK(retry_init && retry_init != init_id);
+    host.enqueue_stdout_all("{\"id\":" + std::to_string(*retry_init) + ",\"result\":{}}");
+    pump(15);
+    CHECK(writes.size() == 7);
+    CHECK(writes[5].get_str("method") == "initialized");
+    CHECK(writes[6].get_str("method") == "thread/resume");
+    CHECK(writes[6].get("params")->get_str("threadId") == "th-42");
+    const auto resume_id = writes[6].get_u64("id");
+    CHECK(resume_id);
+    host.enqueue_stdout_all("{\"id\":" + std::to_string(*resume_id) +
+                            R"(,"error":{"code":-1,"message":"synthetic failure"}})");
+    CHECK(!mgr->poll_session("42", 0, 16).is_ok());
+    CHECK(writes.size() == 7);
+    CHECK(mgr->session("42")->driver_down);
+    CHECK(mgr->session("42")->open_turn == 0);
+    CHECK(mgr->session("42")->last_error_code == "codex_startup");
+    CHECK(mgr->session("42")->vendor_session_id == "th-42");
+    CHECK(mgr->session("42")->queue.size() == 1);
+    CHECK(mgr->session("42")->queue.front().text == "second prompt");
+}
+
+void test_codex_boot_timeout_preserves_queued_prompt() {
+    class RecordingHost final : public ProcessHost {
+    public:
+        struct Handle final : ProcessHandle {
+            Handle(RecordingHost& host) : host(host) {}
+            ~Handle() override { ++host.destroyed; }
+            Status write_line(std::string_view line) override {
+                JsonValue request;
+                CHECK(parse_json(line, request).is_ok());
+                host.writes.push_back(std::move(request));
+                return Status::ok();
+            }
+            Status close_stdin() override { return Status::ok(); }
+            Status read_lines(int timeout_ms, std::vector<std::string>& lines, bool& eof) override {
+                host.read_timeouts.push_back(timeout_ms);
+                lines.swap(host.replies);
+                eof = false;
+                return Status::ok();
+            }
+            ProcessExit poll_exit() override { return ProcessExit{stopping && host.exit_ready, {}, {}}; }
+            Status terminate(bool) override {
+                stopping = true;
+                ++host.terminated;
+                return Status::ok();
+            }
+            std::int64_t pid() const override { return 123; }
+            RecordingHost& host;
+            bool stopping = false;
+        };
+        Status spawn(const HarnessLaunchSpec&, const std::vector<int>&, std::unique_ptr<ProcessHandle>& out) override {
+            out = std::make_unique<Handle>(*this);
+            return Status::ok();
+        }
+        void answer(std::string_view payload) {
+            const auto id = writes.back().get_u64("id");
+            CHECK(id);
+            replies.push_back("{\"id\":" + std::to_string(*id) + ",\"result\":" + std::string(payload) + "}");
+        }
+        std::vector<JsonValue> writes;
+        std::vector<std::string> replies;
+        std::vector<int> read_timeouts;
+        int terminated = 0;
+        int destroyed = 0;
+        bool exit_ready = false;
+    };
+
+    for (bool wait_for_thread : {false, true}) {
+        const TempDir tmp("codex-timeout");
+        st::MemFs fs;
+        std::unique_ptr<st::Store> store;
+        CHECK(st::Store::open(fs, "boot-deadline", st::OpenOptions{}, store).is_ok());
+        RecordingHost host;
+        std::unique_ptr<DriverSessionManager> mgr;
+        CHECK(open_test_mgr(*store, host, "g-boot-deadline", tmp.path.string(), mgr).is_ok());
+        SessionConfig cfg;
+        cfg.session_id = "42";
+        cfg.ai_name = "beta";
+        cfg.harness = Harness::Codex;
+        cfg.binary = "/bin/codex";
+        cfg.project_dir = tmp.path.string();
+        cfg.account_home = tmp.path.string();
+        cfg.include_project_tools = false;
+        CHECK(mgr->create_or_update_session(cfg).is_ok());
+
+        CHECK(mgr->submit_prompt("42", "exactly once", nullptr, false, 100).is_ok());
+        CHECK(mgr->poll_session("42", 5000, 100).is_ok());
+        std::uint64_t phase_start = 100;
+        if (wait_for_thread) {
+            host.answer(R"({"userAgent":"fixture"})");
+            phase_start += 29'999;
+            CHECK(mgr->poll_session("42", 5000, phase_start).is_ok());
+        }
+        CHECK(host.writes.size() == (wait_for_thread ? 3u : 1u));
+        CHECK(mgr->poll_session("42", 5000, phase_start + 29'999).is_ok());
+        CHECK(host.terminated == 0);
+        CHECK(!mgr->poll_session("42", 5000, phase_start + 30'000).is_ok());
+        CHECK(host.terminated == 1);
+        const auto* snap = mgr->session("42");
+        CHECK(snap->driver_down);
+        CHECK(snap->open_turn == 0);
+        CHECK(snap->vendor_session_id.empty());
+        CHECK(snap->queue.size() == 1);
+        CHECK(snap->queue.front().text == "exactly once");
+        CHECK(snap->last_error_message.find(wait_for_thread ? "thread open timed out" : "initialize timed out") !=
+              std::string::npos);
+
+        CHECK(host.destroyed == 0);
+        const auto reads_at_timeout = host.read_timeouts.size();
+        CHECK(mgr->poll_session("42", 5000, phase_start + 30'001).is_ok());
+        CHECK(host.read_timeouts.size() == reads_at_timeout);
+        CHECK(host.destroyed == 0);
+        host.exit_ready = true;
+        CHECK(mgr->poll_session("42", 5000, phase_start + 30'001).is_ok());
+        CHECK(host.destroyed == 1);
+        CHECK(mgr->admin_start("42", true, phase_start + 30'001).is_ok());
+        host.answer(R"({"userAgent":"fixture"})");
+        CHECK(mgr->poll_session("42", 5000, phase_start + 30'002).is_ok());
+        host.answer(R"({"thread":{"id":"retry-th"}})");
+        CHECK(mgr->poll_session("42", 5000, phase_start + 30'003).is_ok());
+        CHECK(snap->queue.empty());
+        CHECK(snap->open_turn == 1);
+        unsigned turns = 0;
+        for (const auto& request : host.writes) {
+            if (request.get_str("method") == "turn/start") {
+                ++turns;
+                const auto* params = request.get("params");
+                CHECK(params && params->get_str("threadId") == "retry-th");
+                const auto* input = params->get("input");
+                CHECK(input && input->as_array() && input->as_array()->size() == 1);
+                CHECK(input->as_array()->front().get_str("text") == "exactly once");
+            }
+        }
+        CHECK(turns == 1);
+        for (int timeout : host.read_timeouts) CHECK(timeout == 0);
+    }
+}
+
 void test_codex_generated_image_staging_and_adapter() {
     TempDir tmp("codeximg");
     const std::vector<std::uint8_t> png_1x1 = make_png(1, 1);
@@ -2374,7 +2590,12 @@ void test_codex_generated_image_staging_and_adapter() {
     write_bytes_file(mgr_img, png_1x1);
 
     MockProcessHost mock_host([&](std::string_view line) -> std::vector<std::string> {
-        if (line.find("\"thread/start\"") != std::string_view::npos) {
+        JsonValue req;
+        CHECK(parse_json(line, req).is_ok());
+        if (req.get_str("method") == "initialize") {
+            return {R"({"id":1,"result":{"userAgent":"fixture"}})"};
+        }
+        if (req.get_str("method") == "thread/start") {
             return {R"({"id":2,"result":{"thread":{"id":"thr-mgr"}}})"};
         }
         if (line.find("\"turn/start\"") != std::string_view::npos) {
@@ -2413,7 +2634,7 @@ void test_codex_generated_image_staging_and_adapter() {
     sc.include_project_tools = false;
     CHECK(mgr->create_or_update_session(sc).is_ok());
     CHECK(mgr->submit_prompt("codex-1", "make a poster", nullptr, false).is_ok());
-    CHECK(mgr->poll_session("codex-1", 0, 1000).is_ok());
+    for (std::uint64_t i = 0; i < 3; ++i) CHECK(mgr->poll_session("codex-1", 0, 1000 + i).is_ok());
     CHECK(mgr->session("codex-1")->open_turn == 0);
     const fs::path expected_mgr_staged = fs::path(real_cwd) / "incoming" / "generated" / "mgr-exec.png";
     CHECK(fs::exists(expected_mgr_staged));
@@ -6518,6 +6739,8 @@ int main(int argc, char** argv) {
         test_one_turn_child_separation_and_ended_work_return();
         test_harness_updater_pq_verify_canary_and_rollback();
         test_committed_head_instructions_and_memory_md();
+        test_codex_boot_waits_for_thread_before_first_prompt();
+        test_codex_boot_timeout_preserves_queued_prompt();
         test_codex_generated_image_staging_and_adapter();
         test_person_steer_preempts_antigravity_mcp_without_cancel();
         test_r244_antigravity_quota_usage_update_and_usage_report();

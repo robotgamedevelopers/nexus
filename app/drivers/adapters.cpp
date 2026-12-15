@@ -1875,6 +1875,16 @@ std::string HarnessAdapter::encode_initialize(std::uint64_t req_id, std::string_
     return "{}";
 }
 
+void HarnessAdapter::bind_codex_thread(const std::string& id) {
+    vendor_sid_ = id;
+    goal_.thread_id = id;
+    codex_thread_bound_ = true;
+}
+
+std::string HarnessAdapter::encode_initialized() const {
+    return R"({"jsonrpc":"2.0","method":"initialized","params":{}})";
+}
+
 std::string HarnessAdapter::encode_session_open(std::uint64_t req_id, std::string_view cwd,
                                                 std::string_view resume_id, bool include_mcp,
                                                 std::string_view model, std::string_view effort) const {
@@ -2638,11 +2648,11 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
             if (const auto id = result->get_str("turnId"); id && *id != muse_closed_turn_id_)
                 muse_turn_id_ = *id;
         }
-        if (auto sid = result->get_str("sessionId"); sid && !sid->empty()) {
+        if (auto sid = result->get_str("sessionId"); !codex_thread_bound_ && sid && !sid->empty()) {
             vendor_sid_ = *sid;
             events_out.push_back(proto::Session{*sid});
         } else if (const JsonValue* thr = result->get("thread")) {
-            if (auto tid = thr->get_str("id"); tid && !tid->empty()) {
+            if (auto tid = thr->get_str("id"); !codex_thread_bound_ && tid && !tid->empty()) {
                 vendor_sid_ = *tid;
                 goal_.thread_id = *tid;
                 events_out.push_back(proto::Session{*tid});
