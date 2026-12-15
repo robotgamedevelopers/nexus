@@ -77,9 +77,12 @@ private:
 class A6OwnedWorkHost final : public broker::OwnedWorkHost {
 public:
     using Belongs = std::function<bool(const std::string& session_id, const std::string& ai_name)>;
+    // presence(ai): how the AI's presence reads ("off duty until ..."); empty or unset: "on duty".
+    using Presence = std::function<std::string(const std::string& ai_name)>;
     A6OwnedWorkHost(jobs::OwnedLedger& ledger, jobs::EndedWorkTracker* ended, Belongs belongs,
-                    std::mutex* mu = nullptr)
-        : ledger_(ledger), ended_(ended), belongs_(std::move(belongs)), mu_(mu != nullptr ? mu : &own_mu_) {}
+                    std::mutex* mu = nullptr, Presence presence = {})
+        : ledger_(ledger), ended_(ended), belongs_(std::move(belongs)), presence_(std::move(presence)),
+          mu_(mu != nullptr ? mu : &own_mu_) {}
 
     bool declare(const std::string& ai_name, const std::string& what, const std::string& until,
                  const std::string& how_to_stop, broker::OwnedWorkItem& out, std::string& why) override;
@@ -89,11 +92,13 @@ public:
     std::vector<broker::EndedWorkNotice> ended_work(const std::string& ai_name) override;
     std::vector<broker::EndedWorkNotice> release_ended_work(const std::string& ai_name, std::uint64_t notice_id,
                                                             std::string& why) override;
+    std::string presence_line(const std::string& ai_name) override;
 
 private:
     jobs::OwnedLedger& ledger_;
     jobs::EndedWorkTracker* ended_;
     Belongs belongs_;
+    Presence presence_;
     std::mutex own_mu_;
     std::mutex* mu_;
 };

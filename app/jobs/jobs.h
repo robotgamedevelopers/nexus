@@ -199,6 +199,9 @@ struct EndedWorkLine {
     std::int64_t verified_at_unix = 0;
     bool is_update = false;
     std::string detail;
+    // The line as its producer worded it ("sub-agent or task \"lint sweep\" of your harness: ..."), for what has no
+    // outcome above (v1's sub-agent lines); when set it is the line, and only the update mark is added.
+    std::string text{};
 };
 
 struct EndedSessionState {
@@ -209,6 +212,8 @@ struct EndedSessionState {
     std::uint64_t carried_notice_id = 0;
     bool arrived = false;
     bool repeated = false;
+    // Why it may be repeated: its driver ended before it was confirmed (true), or nexus restarted (false).
+    bool repeated_by_driver_end = false;
     std::vector<EndedWorkLine> pending_lines;
     std::vector<EndedWorkLine> updates;
     std::vector<EndedWorkLine> later_updates;
@@ -511,6 +516,9 @@ struct OwnedEntry {
     std::string ssh_host;
     std::string ssh_job;
     bool past_until = false;
+    // Released: kept, as v1 keeps it (its store has no removal), so the id is never given again and a second release
+    // answers "released already"; never listed, never counted against the 32.
+    bool released = false;
 };
 
 class OwnedStore {
@@ -543,6 +551,7 @@ public:
     Status load();
     [[nodiscard]] Status declare(const std::string& owner, const std::string& what, const std::string& until_spec,
                    const std::string& how_to_stop, OwnedEntry& out);
+    // Code::exists: it was released already. Ids are each owner's own, own-1 up, never given twice (v1).
     [[nodiscard]] Status release(const std::string& owner, const std::string& id);
     std::vector<OwnedEntry> list(const std::string& owner) const;
     // Automatic hooks for nexus_ssh in-flight jobs (docs/coming-back.md "Jobs on other machines").

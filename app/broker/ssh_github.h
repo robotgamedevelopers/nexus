@@ -28,6 +28,8 @@ struct OwnedWorkItem {
     std::int64_t declared_unix = 0;  // 0: not known (the in-memory ledger keeps no clock)
     std::int64_t until_unix = 0;     // 0: no until, or not known
     bool past_until = false;
+    // release: it was released already (v1 answers so, not as an error); in the in-memory ledger, a released one.
+    bool was_released = false;
 };
 
 // A notice of ended work not yet confirmed received by a driver of the AI's (v1 Hub::ledgerAsk "list"): its id, the
@@ -45,7 +47,7 @@ struct EndedWorkNotice {
 class OwnedWorkHost {
 public:
     virtual ~OwnedWorkHost() = default;
-    // why: the AI's words for a refusal (v1 Hub::ledgerAsk texts).
+    // why: the AI's words for a refusal (v1 Hub::ledgerAsk texts). Ids are each AI's own, own-1 up, never reused.
     virtual bool declare(const std::string& ai_name, const std::string& what, const std::string& until,
                          const std::string& how_to_stop, OwnedWorkItem& out, std::string& why) = 0;
     virtual bool release(const std::string& ai_name, const std::string& id, OwnedWorkItem& released,
@@ -55,6 +57,11 @@ public:
     // Each notice ended-work-<notice_id> of the AI's that waits, released, with the lines it carried; empty: none.
     virtual std::vector<EndedWorkNotice> release_ended_work(const std::string& ai_name, std::uint64_t notice_id,
                                                             std::string& why) = 0;
+    // How the AI's presence reads, for list's last line ("on duty"; nexus_duty's, where the engine has it).
+    virtual std::string presence_line(const std::string& ai_name) {
+        (void)ai_name;
+        return "on duty";
+    }
 };
 
 class OwnedWorkLedger {
@@ -73,6 +80,7 @@ public:
     std::vector<EndedWorkNotice> ended_work(const std::string& ai_name) const;
     std::vector<EndedWorkNotice> release_ended_work(const std::string& ai_name, std::uint64_t notice_id,
                                                     std::string& why);
+    std::string presence_line(const std::string& ai_name) const;
 
     void link_ssh_job(const std::string& ai_name, const std::string& host, const std::string& job_id,
                       const std::string& own_id);
@@ -82,7 +90,6 @@ public:
 private:
     OwnedWorkHost* host_ = nullptr;
     mutable std::mutex mu_;
-    std::uint64_t next_id_ = 0;
     std::vector<OwnedWorkItem> items_;
     std::map<std::string, std::string> ssh_jobs_;
 };

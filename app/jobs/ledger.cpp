@@ -136,8 +136,16 @@ Status OwnedLedger::declare(const std::string& owner, const std::string& what, c
         return Status{Code::invalid, 0, "nexus_own declare: invalid how_to_stop (1 line, <=400 bytes)"};
     }
     std::size_t count = 0;
+    std::uint64_t highest = 0;
     for (const OwnedEntry& e : entries_) {
-        if (e.owner == owner) ++count;
+        if (e.owner != owner) continue;
+        if (!e.released) ++count;
+        if (e.id.rfind("own-", 0) == 0) {
+            std::uint64_t n = 0;
+            const char* b = e.id.data() + 4;
+            const char* end = e.id.data() + e.id.size();
+            if (std::from_chars(b, end, n).ptr == end) highest = std::max(highest, n);
+        }
     }
     if (count >= kMaxOwnedDeclarations) {
         return Status{Code::busy, 0, "nexus_own declare: maximum 32 active declarations reached"};
@@ -152,9 +160,9 @@ Status OwnedLedger::declare(const std::string& owner, const std::string& what, c
         return Status{Code::invalid, 0, "until: more than 7 days ahead"};
     }
 
-    const std::string id = "own-" + std::to_string(next_id_++);
-    Status ss = store_->save_meta(next_id_);
-    if (!ss.ok()) return ss;
+    // Each owner numbers its own from own-1, counting what it released (v1 Hub::ledgerAsk): never given twice.
+    const std::string id = "own-" + std::to_string(highest + 1);
+    Status ss;
 
     OwnedEntry entry;
     entry.id = id;
@@ -171,11 +179,14 @@ Status OwnedLedger::declare(const std::string& owner, const std::string& what, c
 }
 
 Status OwnedLedger::release(const std::string& owner, const std::string& id) {
-    for (auto it = entries_.begin(); it != entries_.end(); ++it) {
-        if (it->owner == owner && it->id == id) {
-            Status ss = store_->remove(owner, id);
+    for (OwnedEntry& e : entries_) {
+        if (e.owner == owner && e.id == id) {
+            if (e.released) return Status{Code::exists, 0, "nexus_own release: " + id + " was released already"};
+            OwnedEntry next = e;
+            next.released = true;
+            Status ss = store_->upsert(next);
             if (!ss.ok()) return ss;
-            entries_.erase(it);
+            e = next;
             return audit_.record(AuditKind::own_release, owner, id, "ok");
         }
     }
@@ -186,7 +197,7 @@ std::vector<OwnedEntry> OwnedLedger::list(const std::string& owner) const {
     const std::int64_t now = clock_.now_seconds();
     std::vector<OwnedEntry> out;
     for (OwnedEntry e : entries_) {
-        if (e.owner == owner) {
+        if (e.owner == owner && !e.released) {
             e.past_until = (e.until_unix > 0 && now >= e.until_unix);
             out.push_back(std::move(e));
         }
@@ -200,7 +211,7 @@ Status OwnedLedger::note_ssh_job_started(const std::string& owner, const std::st
         return Status{Code::invalid, 0, "ssh job hook: host and job_id are required"};
     }
     for (const OwnedEntry& existing : entries_) {
-        if (existing.owner == owner && existing.ssh_host == host && existing.ssh_job == job_id) {
+        if (existing.owner == owner && !existing.released && existing.ssh_host == host && existing.ssh_job == job_id) {
             out = existing;
             out.past_until = (out.until_unix > 0 && clock_.now_seconds() >= out.until_unix);
             return Status{};
@@ -231,7 +242,8 @@ Status OwnedLedger::note_ssh_job_started(const std::string& owner, const std::st
 
 Status OwnedLedger::note_ssh_job_finished(const std::string& owner, const std::string& host, const std::string& job_id) {
     for (std::size_t i = 0; i < entries_.size(); ++i) {
-        if (entries_[i].owner == owner && entries_[i].ssh_host == host && entries_[i].ssh_job == job_id) {
+        if (entries_[i].owner == owner && !entries_[i].released && entries_[i].ssh_host == host &&
+            entries_[i].ssh_job == job_id) {
             return release(owner, entries_[i].id);
         }
     }

@@ -268,33 +268,89 @@ void promote_later(EndedSessionState& st) {
     st.later_updates.clear();
 }
 
+// A Unix time as v1 words it (sync::utcOf): "2026-12-01T18:00:00Z".
+std::string utc_of(std::int64_t secs) {
+    if (secs <= 0) return "a time not known";
+    const std::int64_t z = secs / 86400 + 719468;
+    const std::int64_t era = (z >= 0 ? z : z - 146096) / 146097;
+    const auto doe = static_cast<unsigned>(z - era * 146097);
+    const unsigned yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    const unsigned doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    const unsigned mp = (5 * doy + 2) / 153;
+    const unsigned d = doy - (153 * mp + 2) / 5 + 1;
+    const unsigned m = mp < 10 ? mp + 3 : mp - 9;
+    const std::int64_t y = static_cast<std::int64_t>(yoe) + era * 400 + (m <= 2 ? 1 : 0);
+    const std::int64_t in = secs % 86400;
+    char text[96];
+    std::snprintf(text, sizeof text, "%04lld-%02u-%02uT%02lld:%02lld:%02lldZ", static_cast<long long>(y), m, d,
+                  static_cast<long long>(in / 3600), static_cast<long long>(in / 60 % 60),
+                  static_cast<long long>(in % 60));
+    return text;
+}
+
+// One line of a notice, without its bullet, in v1's words (src/server/driver_jobs.cpp endedWorkLines,
+// src/server/drivers.cpp, src/server/supervisor.cpp): "<label> (pid <n>): <what became of it>".
 std::string format_line(const EndedWorkLine& l) {
     std::ostringstream o;
-    o << "- " << l.label;
-    if (l.pid > 0) o << " (pid " << l.pid << ")";
-    o << ": ";
-    switch (l.outcome) {
-        case EndedOutcome::ended:
-            o << "nexus asked it to stop at " << l.at_unix << ", and it was gone";
-            if (l.verified_at_unix > 0) o << " at " << l.verified_at_unix;
-            break;
-        case EndedOutcome::finished_on_own:
-            o << "finished on its own before " << l.at_unix;
-            break;
-        case EndedOutcome::asked_unknown:
-            o << "nexus asked it to stop at " << l.at_unix << "; outcome unknown";
-            break;
-        case EndedOutcome::left_running:
-            o << "still running at " << l.at_unix << ", left running by nexus";
-            break;
-        case EndedOutcome::driver_unknown:
-            o << "your previous driver, and the background programs and sub-agents it ran: unknown";
-            break;
+    if (!l.text.empty()) {
+        o << l.text;
+    } else if (l.outcome == EndedOutcome::driver_unknown) {
+        o << "your previous driver, and the background programs and sub-agents it ran: unknown. nexus did not see "
+             "that driver end (the server ended without ending it: a crash, a kill, a power loss or a failed swap), so "
+             "it cannot say whether any of it still runs, or how it ended; check before starting anything again";
+    } else {
+        o << (l.label.empty() ? std::string("?") : l.label);
+        if (l.pid > 0) o << " (pid " << l.pid << ")";
+        o << ": ";
+        switch (l.outcome) {
+            case EndedOutcome::ended:
+                o << "ended: nexus asked it to stop at " << utc_of(l.at_unix) << ", and it was gone at "
+                  << utc_of(l.verified_at_unix > 0 ? l.verified_at_unix : l.at_unix);
+                break;
+            case EndedOutcome::finished_on_own:
+                o << "finished on its own before " << utc_of(l.at_unix);
+                break;
+            case EndedOutcome::asked_unknown:
+                o << "nexus asked it to stop at " << utc_of(l.at_unix) << " ("
+                  << (l.detail.empty() ? std::string("SIGTERM") : l.detail) << "); outcome unknown";
+                break;
+            case EndedOutcome::left_running:
+                o << "unknown: still running at " << utc_of(l.at_unix)
+                  << ", left running by nexus (it left its job's group, or is nexus's own); check it before starting "
+                     "it again";
+                break;
+            case EndedOutcome::driver_unknown:
+                break;
+        }
+        if (!l.detail.empty() && l.outcome != EndedOutcome::asked_unknown) o << " (" << l.detail << ")";
     }
-    if (!l.detail.empty()) o << " (" << l.detail << ")";
     if (l.is_update) o << " (an update: newer evidence than an earlier notice gave)";
     return o.str();
 }
+
+// The process a line is about ("zsh (pid 102)"): what comes before its first ": ".
+std::string line_key(const std::string& line) {
+    const auto at = line.find(": ");
+    return at == std::string::npos ? line : line.substr(0, at);
+}
+
+// The notice's lines as nexus_own list and release give them: each without the notice block's "- " bullet.
+std::vector<std::string> notice_lines(const EndedSessionState& st) {
+    std::vector<std::string> all;
+    for (const EndedWorkLine& l : st.pending_lines) all.push_back(format_line(l));
+    for (const EndedWorkLine& u : st.updates) all.push_back(format_line(u));
+    // v1 (Supervisor::noteEndedWork): at most 16 lines, the oldest counted in a first one.
+    std::size_t more = st.overflow_count;
+    if (more > 0 || all.size() > kMaxEndedWorkLines) {
+        const std::size_t keep = kMaxEndedWorkLines - 1;
+        const std::size_t drop = all.size() > keep ? all.size() - keep : 0;
+        more += drop;
+        all.erase(all.begin(), all.begin() + static_cast<std::ptrdiff_t>(drop));
+        all.insert(all.begin(), std::to_string(more) + " more, earlier: in nexus-server's log");
+    }
+    return all;
+}
+
 
 }  // namespace
 
@@ -313,6 +369,7 @@ Status EndedWorkTracker::note_session_ended(const std::string& session_id, const
     for (const EndedWorkLine& l : lines) push_capped(st.pending_lines, st.overflow_count, l);
     if (st.carried_notice_id != 0) {
         st.repeated = true;
+        st.repeated_by_driver_end = true;
         st.carried_notice_id = 0;
     }
     st.arrived = false;
@@ -347,6 +404,7 @@ Status EndedWorkTracker::adopt_across_swap(const std::set<std::string>& adopted_
         }
         if (st.carried_notice_id != 0) {
             st.repeated = true;
+            st.repeated_by_driver_end = false;
             st.carried_notice_id = 0;
             changed = true;
         }
@@ -393,16 +451,15 @@ Status EndedWorkTracker::write_notice(const std::string& session_id, std::uint64
     out_has_notice = true;
 
     std::ostringstream oss;
-    oss << "[nexus: notice ended-work-" << out_notice_id
-        << ", what became of your previous driver's background work. nexus started none of it again for you, and "
-           "reading this starts nothing";
-    if (st->repeated) oss << "; possibly repeated (nexus restarted before it was confirmed)";
-    oss << "]\n";
-    for (const EndedWorkLine& l : st->pending_lines) oss << format_line(l) << "\n";
-    for (const EndedWorkLine& u : st->updates) oss << format_line(u) << "\n";
-    if (st->overflow_count > 0) {
-        oss << "(" << st->overflow_count << " older ended-work lines omitted; see server audit log)\n";
+    oss << "[nexus: notice ended-work-" << out_notice_id << ", what became of your previous driver's background work";
+    if (st->repeated) {
+        oss << (st->repeated_by_driver_end ? "; possibly repeated (its driver ended before it was confirmed)"
+                                           : "; possibly repeated (nexus restarted before it was confirmed)");
     }
+    oss << ". nexus started none of it again for you, and reading this starts nothing; start again only what you still "
+           "need, after checking that it is not still running:";
+    for (const std::string& line : notice_lines(*st)) oss << "\n- " << line;
+    oss << "]\n\n";
     out_block = oss.str();
 
     Status s = persist(*st);
@@ -434,31 +491,13 @@ Status EndedWorkTracker::confirm_notice(const std::string& session_id, std::uint
     st->active_notice_id = 0;
     st->arrived = false;
     st->repeated = false;
+    st->repeated_by_driver_end = false;
     promote_later(*st);
     Status s = persist(*st);
     if (!s.ok()) return s;
     return audit_.record(AuditKind::ended_notice, session_id, "ended-work-" + std::to_string(notice_id), "confirmed");
 }
 
-namespace {
-
-// The notice's lines as nexus_own list and release give them: each without the notice block's "- " bullet.
-std::vector<std::string> notice_lines(const EndedSessionState& st) {
-    std::vector<std::string> out;
-    const auto add = [&out](const EndedWorkLine& l) {
-        std::string line = format_line(l);
-        if (line.rfind("- ", 0) == 0) line.erase(0, 2);
-        out.push_back(std::move(line));
-    };
-    for (const EndedWorkLine& l : st.pending_lines) add(l);
-    for (const EndedWorkLine& u : st.updates) add(u);
-    if (st.overflow_count > 0) {
-        out.push_back("(" + std::to_string(st.overflow_count) + " older ended-work lines omitted; see server audit log)");
-    }
-    return out;
-}
-
-}  // namespace
 
 Status EndedWorkTracker::pending_notice(const std::string& session_id, std::uint64_t& out_notice_id,
                                         std::vector<std::string>& out_lines, bool& out_has) {
@@ -482,11 +521,15 @@ Status EndedWorkTracker::pending_notice(const std::string& session_id, std::uint
         out_notice_id = st->active_notice_id;
     }
     out_lines = notice_lines(*st);
-    // Shown as the AI will be sent it next (v1): newer evidence that came while it was carried, after it.
+    // Shown as the AI will be sent it next (v1 supersedeEndedWork): newer evidence that came while it was carried
+    // over the line about the same process, or after the lines.
     for (const EndedWorkLine& l : st->later_updates) {
         std::string line = format_line(l);
-        if (line.rfind("- ", 0) == 0) line.erase(0, 2);
-        out_lines.push_back(std::move(line));
+        const std::string key = line_key(line);
+        auto same = std::find_if(out_lines.begin(), out_lines.end(),
+                                 [&](const std::string& x) { return line_key(x) == key; });
+        if (same != out_lines.end()) *same = std::move(line);
+        else out_lines.push_back(std::move(line));
     }
     out_has = true;
     return Status{};
@@ -508,6 +551,7 @@ Status EndedWorkTracker::release_notice(const std::string& session_id, std::uint
     st->active_notice_id = 0;
     st->arrived = false;
     st->repeated = false;
+    st->repeated_by_driver_end = false;
     promote_later(*st);
     Status s = persist(*st);
     if (!s.ok()) {

@@ -603,14 +603,19 @@ bool OwnedWorkLedger::declare_item(const std::string& ai_name, const std::string
     if (host_ != nullptr) return host_->declare(ai_name, what, until, how_to_stop, out, why);
     if (!valid_until(until)) { why = std::string(kUntilWhy); return false; }
     std::lock_guard<std::mutex> lock(mu_);
-    std::size_t held = 0;
-    for (const auto& item : items_) held += item.ai_name == ai_name;
+    std::size_t held = 0, all = 0;
+    for (const auto& item : items_) {
+        if (item.ai_name != ai_name) continue;
+        ++all;
+        held += !item.was_released;
+    }
     if (held >= kMaxOwnedPerAI) {
         why = "You hold " + std::to_string(held) + " declarations, the most there may be; release one first "
               "(nexus_own list shows them).";
         return false;
     }
-    out = OwnedWorkItem{"own-" + std::to_string(++next_id_), ai_name, what, until, how_to_stop};
+    // Each AI's own numbers, counting what it released (v1): never given twice.
+    out = OwnedWorkItem{"own-" + std::to_string(all + 1), ai_name, what, until, how_to_stop};
     items_.push_back(out);
     return true;
 }
@@ -631,7 +636,7 @@ bool OwnedWorkLedger::release_item(const std::string& ai_name, const std::string
         // Another AI's declaration is no declaration of this AI's (v1 keys each AI's ledger apart).
         if (it->id == id && it->ai_name == ai_name) {
             released = *it;
-            items_.erase(it);
+            it->was_released = true;
             return true;
         }
     }
@@ -643,8 +648,12 @@ std::vector<OwnedWorkItem> OwnedWorkLedger::list(const std::string& ai_name) con
     if (host_ != nullptr) return host_->list(ai_name);
     std::lock_guard<std::mutex> lock(mu_);
     std::vector<OwnedWorkItem> out;
-    for (const auto& item : items_) if (item.ai_name == ai_name) out.push_back(item);
+    for (const auto& item : items_) if (item.ai_name == ai_name && !item.was_released) out.push_back(item);
     return out;
+}
+
+std::string OwnedWorkLedger::presence_line(const std::string& ai_name) const {
+    return host_ != nullptr ? host_->presence_line(ai_name) : std::string("on duty");
 }
 
 std::vector<EndedWorkNotice> OwnedWorkLedger::ended_work(const std::string& ai_name) const {
@@ -733,6 +742,7 @@ BrokerInfraResult handle_own(const CallerContext& caller, const JsonValue& args,
         if (!ledger.release_item(caller.ai_name, id, own, why)) {
             return make_refusal(action, id, "own.release", caller.access_domain(), {}, why);
         }
+        if (own.was_released) return make_ok(action, id, "own.release", caller.access_domain(), {}, id + " was released already.");
         return make_ok(action, id, "own.release", caller.access_domain(), {}, "Released " + own.id + ": " + own.what + ".");
     }
     if (action == "list") {
@@ -760,6 +770,7 @@ BrokerInfraResult handle_own(const CallerContext& caller, const JsonValue& args,
             }
         }
         if (notices.empty() && items.empty()) txt += "\nNothing is in flight.";
+        txt += "\nYour presence: " + ledger.presence_line(caller.ai_name) + ".";
         return make_ok(action, "", "own.list", caller.access_domain(), {}, std::move(txt));
     }
     return make_refusal(action, "", "own", caller.access_domain(), {}, "The action is declare, release or list (nexus_own).");

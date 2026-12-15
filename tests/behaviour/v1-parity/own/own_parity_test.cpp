@@ -15,7 +15,10 @@
 
 #include "app/broker/json.h"
 #include "app/broker/mcp_server.h"
+#include "app/engine/jobs_store.h"
 #include "jobs/jobs.h"
+
+#include <map>
 
 #include <cstdio>
 #include <fstream>
@@ -84,35 +87,93 @@ struct Answer {
     std::string text;
 };
 
-// The v2 server under test, with the fixture's wall clock.
+// The v2 server under test, with the fixture's wall clock: the broker bound to the engine's A6 ledger and ended-work
+// tracker (app/engine/jobs_store.h A6OwnedWorkHost), as the engine binds them, over stores that outlive a restart.
+struct FixtureClock final : nexus::app::jobs::Clock {
+    const std::uint64_t* ms = nullptr;
+    std::int64_t now_seconds() override { return static_cast<std::int64_t>(*ms / 1000); }
+};
+
 struct Harness {
     std::uint64_t now_ms = 0;
+    FixtureClock clock;
+    nexus::app::jobs::MemoryAuditSink sink;
+    std::unique_ptr<nexus::app::jobs::AuditLog> audit;
+    nexus::app::jobs::MemoryOwnedStore owned_store;          // the durable state a restart keeps
+    nexus::app::jobs::MemoryEndedWorkStore ended_store;
+    std::unique_ptr<nexus::app::jobs::OwnedLedger> ledger;
+    std::unique_ptr<nexus::app::jobs::EndedWorkTracker> ended;
+    std::unique_ptr<nexus::app::engine::A6OwnedWorkHost> host;
+    std::map<std::string, std::string> conversation_ai;    // each conversation's AI
     std::unique_ptr<McpServer> server;
     std::int64_t next_id = 1;
 
-    Harness() { make(); }
+    Harness() {
+        clock.ms = &now_ms;
+        make(false);
+    }
 
-    void make() {
+    void make(bool restarted) {
+        namespace jobs = nexus::app::jobs;
+        server.reset();
+        host.reset();
+        audit = std::make_unique<jobs::AuditLog>(clock, &sink);
+        ledger = std::make_unique<jobs::OwnedLedger>(clock, *audit, &owned_store);
+        ended = std::make_unique<jobs::EndedWorkTracker>(clock, *audit, &ended_store);
+        if (!ledger->load().ok() || !ended->load().ok()) std::printf("harness: load failed\n");
+        if (restarted && !ended->restore_after_restart().ok()) std::printf("harness: restore failed\n");
+        host = std::make_unique<nexus::app::engine::A6OwnedWorkHost>(
+            *ledger, ended.get(), [this](const std::string& sid, const std::string& ai) {
+                const auto it = conversation_ai.find(sid);
+                return it != conversation_ai.end() && it->second == ai;
+            });
         BrokerConfig cfg;
         cfg.directory.owner = "person";
         cfg.clock_ms = [this] { return now_ms; };
+        cfg.owned_work = host.get();
         server = std::make_unique<McpServer>(std::move(cfg));
     }
 
-    // ADAPTER: a restart of the server over the same durable state. A port that keeps the ledger in a store passes
-    // the same store to the new server here.
-    void restart() { make(); }
+    // ADAPTER: a restart of the server over the same durable state: the same stores, loaded again, and the
+    // ended-work tracker restored as the engine's start restores it.
+    void restart() { make(true); }
 
-    // ADAPTER: put a notice of ended work, as v1's driver end leaves it, on conversation `session` of AI `ai`: its
-    // id `notice`, its lines as sent, newer evidence seen while it was in flight (`later`), and the conversation's
-    // next turn (the id of the notice that evidence becomes). v2's MCP surface reaches no ended-work state today.
+    // ADAPTER: a notice of ended work as v1's driver end leaves it, in the durable state the server loads: lines as
+    // sent (EndedWorkLine::text), v1's id, newer evidence seen while it was in flight (carried, so it waits as the
+    // next notice's), and the next id. Loaded as the server loads its state (no restart: nothing was in flight then).
     bool plant_ended_work(const std::string& ai, const std::string& session, std::uint64_t notice,
                           const std::vector<std::string>& lines, const std::vector<std::string>& later,
                           std::uint64_t next_turn, std::string& why) {
-        (void)ai, (void)session, (void)notice, (void)lines, (void)later, (void)next_turn;
-        why = "v2 has no way to put an ended-work notice where nexus_own reaches it (McpServer holds no ended-work "
-              "state; app/jobs EndedWorkTracker is not given to the broker)";
-        return false;
+        namespace jobs = nexus::app::jobs;
+        std::vector<jobs::EndedSessionState> all;
+        if (!ended_store.load_all(all).ok()) {
+            why = "the ended-work store did not load";
+            return false;
+        }
+        jobs::EndedSessionState st;
+        st.session_id = session;
+        st.live = false;
+        st.active_notice_id = notice;
+        st.carried_notice_id = later.empty() ? 0 : notice;
+        st.next_notice_seq = next_turn != 0 ? next_turn : notice + 1;
+        for (const auto& line : lines) {
+            jobs::EndedWorkLine l;
+            l.text = line;
+            st.pending_lines.push_back(l);
+        }
+        for (const auto& line : later) {
+            jobs::EndedWorkLine l;
+            l.text = line;
+            l.is_update = true;
+            st.later_updates.push_back(l);
+        }
+        if (!ended_store.upsert(st).ok()) {
+            why = "the ended-work store did not keep it";
+            return false;
+        }
+        conversation_ai[session] = ai;
+        make(false);
+        return true;
     }
 
     static CallerContext caller(const std::string& ai, const std::string& session) {

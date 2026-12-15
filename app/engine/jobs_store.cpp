@@ -105,6 +105,7 @@ jl::JsonValue encode_ended_line(const jobs::EndedWorkLine& l) {
     o["verified_at_unix"] = jl::JsonValue(l.verified_at_unix);
     o["is_update"] = jl::JsonValue(l.is_update);
     o["detail"] = jl::JsonValue(l.detail);
+    if (!l.text.empty()) o["text"] = jl::JsonValue(l.text);
     return jl::JsonValue(std::move(o));
 }
 
@@ -119,6 +120,7 @@ bool decode_ended_line(const jl::JsonValue& v, jobs::EndedWorkLine& out) {
     out.verified_at_unix = get_i64(*o, "verified_at_unix");
     out.is_update = get_bool(*o, "is_update");
     out.detail = get_str(*o, "detail");
+    out.text = get_str(*o, "text");
     return true;
 }
 
@@ -172,6 +174,7 @@ Status A2EndedWorkStore::load_all(std::vector<jobs::EndedSessionState>& out) {
         st.carried_notice_id = get_u64(o, "carried_notice_id", 0);
         st.arrived = get_bool(o, "arrived");
         st.repeated = get_bool(o, "repeated");
+        st.repeated_by_driver_end = get_bool(o, "repeated_by_driver_end");
         st.pending_lines = decode_ended_lines(o, "pending_lines");
         st.updates = decode_ended_lines(o, "updates");
         st.later_updates = decode_ended_lines(o, "later_updates");
@@ -190,6 +193,7 @@ Status A2EndedWorkStore::upsert(const jobs::EndedSessionState& st) {
     o["carried_notice_id"] = jl::JsonValue(static_cast<std::int64_t>(st.carried_notice_id));
     o["arrived"] = jl::JsonValue(st.arrived);
     o["repeated"] = jl::JsonValue(st.repeated);
+    o["repeated_by_driver_end"] = jl::JsonValue(st.repeated_by_driver_end);
     o["pending_lines"] = jl::JsonValue(encode_ended_lines(st.pending_lines));
     o["updates"] = jl::JsonValue(encode_ended_lines(st.updates));
     o["later_updates"] = jl::JsonValue(encode_ended_lines(st.later_updates));
@@ -344,6 +348,7 @@ Status A2OwnedStore::load(std::uint64_t& next_id, std::vector<jobs::OwnedEntry>&
         e.ssh_host = get_str(o, "ssh_host");
         e.ssh_job = get_str(o, "ssh_job");
         e.past_until = get_bool(o, "past_until");
+        e.released = get_bool(o, "released");
         entries.push_back(std::move(e));
     }
     return Status{};
@@ -364,6 +369,7 @@ Status A2OwnedStore::upsert(const jobs::OwnedEntry& e) {
     o["ssh_host"] = jl::JsonValue(e.ssh_host);
     o["ssh_job"] = jl::JsonValue(e.ssh_job);
     o["past_until"] = jl::JsonValue(e.past_until);
+    o["released"] = jl::JsonValue(e.released);
     return store_put(store_, kKindOwned, "e/" + e.owner + "/" + e.id, jl::json_dump(jl::JsonValue(std::move(o))));
 }
 
@@ -465,18 +471,34 @@ bool A6OwnedWorkHost::declare(const std::string& ai_name, const std::string& wha
 bool A6OwnedWorkHost::release(const std::string& ai_name, const std::string& id, broker::OwnedWorkItem& released,
                               std::string& why) {
     std::lock_guard<std::mutex> g(*mu_);
+    broker::OwnedWorkItem held;
     for (const auto& e : ledger_.list(ai_name)) {
-        if (e.id != id) continue;
-        const Status st = ledger_.release(ai_name, id);
-        if (!st.ok()) {
-            why = "It was not released: " + st.what;
-            return false;
-        }
-        released = item_of(e);
+        if (e.id == id) held = item_of(e);
+    }
+    const Status st = ledger_.release(ai_name, id);
+    if (st.ok()) {
+        released = held;
         return true;
     }
-    why = "No declaration " + id + " of yours. nexus_own list shows what you hold.";
+    if (st.code == Code::exists) {     // v1: an answer, not an error
+        released.id = id;
+        released.was_released = true;
+        return true;
+    }
+    if (st.code == Code::not_found) {
+        why = "No declaration " + id + " of yours. nexus_own list shows what you hold.";
+    } else {
+        why = "It was not released: " + st.what;
+    }
     return false;
+}
+
+std::string A6OwnedWorkHost::presence_line(const std::string& ai_name) {
+    if (presence_) {
+        std::string line = presence_(ai_name);
+        if (!line.empty()) return line;
+    }
+    return "on duty";
 }
 
 std::vector<broker::OwnedWorkItem> A6OwnedWorkHost::list(const std::string& ai_name) {
