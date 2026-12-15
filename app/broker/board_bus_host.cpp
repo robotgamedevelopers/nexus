@@ -1,6 +1,7 @@
 // nexus application: BusBoardHost, the board's notes in the A9 bus and their files in the A2 store.
 #include "app/broker/board_bus_host.h"
 
+#include <algorithm>
 #include <cctype>
 
 #include "app/bus/addressing.h"
@@ -60,6 +61,24 @@ bool BusBoardHost::visible(const std::string& ai, std::vector<BoardNoteInfo>& ou
     }
     for (const bus::BoardNote& n : st.board)
         if (bus::board_can_see(n, ai)) out.push_back(info_of(n));
+    // Posting order. The bus orders by time, then by id as text, so of notes posted in one millisecond nb-...-10 came
+    // before nb-...-2; here the id's epoch and then its number, as numbers, break the tie.
+    std::stable_sort(out.begin(), out.end(), [](const BoardNoteInfo& a, const BoardNoteInfo& b) {
+        if (a.posted_ms != b.posted_ms) return a.posted_ms < b.posted_ms;
+        const auto split = [](const std::string& id, std::string& epoch, std::uint64_t& n) {
+            const std::size_t dash = id.rfind('-');
+            epoch = dash == std::string::npos ? std::string() : id.substr(0, dash);
+            n = 0;
+            if (dash != std::string::npos)
+                for (std::size_t i = dash + 1; i < id.size() && std::isdigit(static_cast<unsigned char>(id[i])); ++i)
+                    n = n * 10 + static_cast<std::uint64_t>(id[i] - '0');
+        };
+        std::string ea, eb;
+        std::uint64_t na = 0, nb = 0;
+        split(a.id, ea, na);
+        split(b.id, eb, nb);
+        return ea != eb ? ea < eb : na < nb;
+    });
     return true;
 }
 

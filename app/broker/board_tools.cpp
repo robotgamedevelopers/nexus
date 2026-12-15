@@ -13,6 +13,7 @@
 //    kept and the taker may still board save them; they are dropped once all are copied.
 #include "app/broker/board_tools.h"
 
+#include <algorithm>
 #include <cctype>
 #include <cstdio>
 #include <set>
@@ -86,13 +87,6 @@ bool plain_name(const std::string& name) {
     if (name.empty() || name == "." || name == ".." || name.size() > 255) return false;
     for (const unsigned char c : name)
         if (c < 32 || c == 127 || c == '/' || c == '\\') return false;
-    return true;
-}
-
-bool plain_id(const std::string& id) {
-    if (id.empty() || id.size() > 128) return false;
-    for (const unsigned char c : id)
-        if (!(std::isalnum(c) || c == '-' || c == '_' || c == '.')) return false;
     return true;
 }
 
@@ -196,43 +190,69 @@ std::string copied_text(const std::vector<std::string>& copied, const std::strin
         " (" + std::to_string(copied.size()) + " file(s) copied into " + work + ")";
 }
 
-// Which arguments each verb takes (v1 drivers/rpc/nexus_rpc/bus_tool.py): an id for read, save and take; text, and to
-// and attach if given, for post; a name if given for save.
+// v1's argument rules and words (drivers/claude/src/bus-sender.ts notesArgs; drivers/rpc/nexus_rpc/bus_tool.py).
+bool notes_id(const std::string& id) {
+    // ^n[wb]-(?:[0-9a-f]{16}-)?[1-9]\d{0,18}$
+    if (id.size() < 4 || id[0] != 'n' || (id[1] != 'w' && id[1] != 'b') || id[2] != '-') return false;
+    std::size_t at = 3;
+    if (id.size() > at + 17 && id[at + 16] == '-') {
+        for (std::size_t i = at; i < at + 16; ++i)
+            if (!std::isdigit(static_cast<unsigned char>(id[i])) && !(id[i] >= 'a' && id[i] <= 'f')) return false;
+        at += 17;
+    }
+    const std::string n = id.substr(at);
+    if (n.empty() || n.size() > 19 || n[0] == '0') return false;
+    for (const char c : n)
+        if (!std::isdigit(static_cast<unsigned char>(c))) return false;
+    return true;
+}
+
 bool args_fit(const std::string& action, const JsonValue& args, std::string& why) {
-    std::set<std::string> allowed = {"action"};
-    if (action == "board read" || action == "board take" || action == "board save") allowed.insert("id");
-    if (action == "board save") allowed.insert("name");
-    if (action == "board post") allowed.insert({"text", "to", "attach"});
-    if (args.is_object()) {
-        for (const auto& kv : args.object_val) {
-            if (!allowed.count(kv.first)) {
-                why = action + " does not take " + kv.first + ".";
-                return false;
-            }
-            if (kv.first == "attach") {
-                if (!kv.second.is_array()) {
-                    why = "attach is a list of file paths.";
-                    return false;
-                }
-                for (const JsonValue& v : kv.second.array_val) {
-                    if (!v.is_string()) {
-                        why = "attach is a list of file paths.";
-                        return false;
-                    }
-                }
-            } else if (!kv.second.is_string()) {
-                why = kv.first + " is text.";
-                return false;
-            }
+    const auto given = [&](const char* k) { return args.find(k) != nullptr; };
+    if (given("taking") || given("on") || given("off")) return why = action + " takes no taking, on or off.", false;
+    const bool needs_id = action == "board read" || action == "board save" || action == "board take";
+    if (needs_id != given("id")) return why = needs_id ? "Give the id with " + action + "." : action + " takes no id.", false;
+    std::string id;
+    if (needs_id && (!args.get_string("id", id) || !notes_id(id)))
+        return why = "Give an id as scheduled or board lists it (nw-\xE2\x80\xA6 or nb-\xE2\x80\xA6).", false;
+    if ((action == "board post") != given("text"))
+        return why = action == "board post" ? "Give the note's text." : action + " takes no text.", false;
+    if (action != "board post" && (given("to") || given("attach"))) return why = "Only board post takes to and attach.", false;
+    if (action != "board save" && given("name")) return why = "Only board save takes name.", false;
+    for (const auto& kv : args.object_val) {
+        static const std::set<std::string> known = {"action", "id", "text", "to", "attach", "name"};
+        if (!known.count(kv.first)) return why = action + " takes no " + kv.first + ".", false;
+        if (kv.first == "attach") {
+            bool ok = kv.second.is_array();
+            for (const JsonValue& v : kv.second.array_val) ok = ok && v.is_string();
+            if (!ok) return why = "attach is a list of file paths.", false;
+        } else if (kv.first != "action" && !kv.second.is_string()) {
+            return why = kv.first + " is text.", false;
         }
     }
-    const bool needs_id = allowed.count("id") != 0;
-    std::string id;
-    if (needs_id && (!args.get_string("id", id) || !plain_id(id))) {
-        why = action + " takes the id board lists (nb-...).";
-        return false;
-    }
     return true;
+}
+
+// v1 plainPath: the path as written made absolute (relative ones under base), with no '.', '..' or empty part and no
+// control character; empty if not.
+std::string plain_path(const std::string& given, const std::string& base) {
+    if (given.empty() || given.size() > 4096) return {};
+    const std::string p = given[0] == '/' ? given : base.empty() ? std::string() : base + "/" + given;
+    if (p.empty() || p[0] != '/') return {};
+    for (const unsigned char c : p)
+        if (c < 32 || c == 127) return {};
+    for (std::size_t at = 1; at <= p.size();) {
+        const std::size_t end = std::min(p.find('/', at), p.size());
+        const std::string part = p.substr(at, end - at);
+        if (part == "." || part == ".." || part.empty()) return {};
+        at = end + 1;
+    }
+    return p;
+}
+
+std::string trimmed(std::string dir) {
+    while (dir.size() > 1 && dir.back() == '/') dir.pop_back();
+    return dir;
 }
 
 }  // namespace
@@ -347,29 +367,54 @@ BrokerInfraResult handle_board(const CallerContext& caller, const std::string& a
                                                 " files.");
             const std::vector<SshCopyRoot> roots = source_roots(dir, caller, *host);
             const SshCopyFence fence = ssh_copy_fence_for(dir, caller);
+            if (roots.empty() || !roots.front().write)
+                return board_no(caller, action, "Your work directory is not known, so no file is attached.");
+            const std::string base = trimmed(roots.front().path);
             std::set<std::string> names;
             for (const JsonValue& v : av->array_val) {
                 const std::string& given = v.string_val;
+                const std::string outside = given + " is outside your work directory and your own temporary directory; "
+                                                    "attach only files from those (nexus's file rule).";
+                // First by the text alone (v1 note_store check): nothing outside is ever opened.
+                const std::string p = plain_path(given, base);
+                if (p.empty()) return board_no(caller, action, outside);
+                std::string root, rel;
+                for (const SshCopyRoot& r : roots) {
+                    if (!r.read) continue;
+                    const std::string rt = trimmed(r.path);
+                    if (p.size() > rt.size() + 1 && p.compare(0, rt.size(), rt) == 0 && p[rt.size()] == '/') {
+                        root = rt;
+                        rel = p.substr(rt.size() + 1);
+                        break;
+                    }
+                }
+                if (root.empty()) return board_no(caller, action, outside);
+                // Then the file itself, reached below its root without following a link.
+                BoardUpload up;
+                up.name = last_part(rel);
+                bool too_large = false;
+                std::string code;
+                if (!confined_read_bytes(root, rel, kBoardMaxFileBytes, up.bytes, too_large, code)) {
+                    if (too_large)
+                        return board_no(caller, action, given + " is over 10 MB, the most one attached file may be.");
+                    if (code == "no such file") return board_no(caller, action, given + ": no such file.");
+                    if (code == "goes through a symbolic link")
+                        return board_no(caller, action, given + " goes through a symbolic link; attach the file by its "
+                                                        "own path.");
+                    if (code == "is not a regular file") return board_no(caller, action, given + " is not a regular file.");
+                    if (code == "has other hard links")
+                        return board_no(caller, action, given + " has other hard links, which may be outside your work "
+                                                        "directory; attach a copy.");
+                    return board_no(caller, action, given + " cannot be read.");
+                }
+                // And the fences every file path in nexus keeps (protected trees, credential directories).
                 SshCopyLocalTarget t;
                 std::string vwhy;
-                if (roots.empty())
-                    return board_no(caller, action, "Your work directory is not known, so no file is attached.");
-                if (!validate_ssh_copy_local_path(given, true, roots, t, vwhy, fence))
-                    return board_no(caller, action, given + " is outside your work directory and your own temporary "
-                                                    "directory; attach only files from those (nexus's file rule).");
-                BoardUpload up;
-                up.name = last_part(t.rel);
+                if (!validate_ssh_copy_local_path(p, true, roots, t, vwhy, fence)) return board_no(caller, action, outside);
                 if (!plain_name(up.name)) return board_no(caller, action, given + " cannot be read.");
                 if (!names.insert(up.name).second)
                     return board_no(caller, action, "Two files are named " + up.name +
                                                     "; a note's files have one name each.");
-                bool too_large = false;
-                std::string rwhy;
-                if (!confined_read_bytes(t.root, t.rel, kBoardMaxFileBytes, up.bytes, too_large, rwhy)) {
-                    if (too_large)
-                        return board_no(caller, action, given + " is over 10 MB, the most one attached file may be.");
-                    return board_no(caller, action, given + ": " + rwhy + "; attach a plain file by its own path.");
-                }
                 files.push_back(std::move(up));
             }
         }

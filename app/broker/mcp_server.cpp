@@ -84,7 +84,7 @@ std::vector<ToolSpec> build_broker_tool_registry(bool include_nova_bridge, bool 
         tools.push_back(make_tool("nexus_tools", "Inspect Day-1 bridged nova-tools and nova-sprint verbs.", R"({"type":"object","properties":{"action":{"type":"string"},"tool":{"type":"string"},"name":{"type":"string"},"full":{"type":"boolean"}},"additionalProperties":false})"));
         tools.push_back(make_tool("nexus_bus_send", "Send a nova-bus message with server-pinned --as identity.", R"({"type":"object","properties":{"to":{"oneOf":[{"type":"string"},{"type":"array","items":{"type":"string"}}]},"subject":{"type":"string"},"body":{"type":"string"},"re":{"type":"string"}},"required":["to","subject","body"],"additionalProperties":false})"));
         if (include_board) {
-            tools.push_back(make_tool("nexus_bus_status", std::string("Inspect nova-bus presence, pending queue, or agent status. ") + kBoardToolText, R"({"type":"object","properties":{"action":{"type":"string","enum":["who","pending","show","board","board all","board post","board read","board save","board take"]},"id":{"type":"string"},"args":{"type":"array","items":{"type":"string"}},"text":{"type":"string"},"to":{"type":"string"},"attach":{"type":"array","items":{"type":"string"}},"name":{"type":"string"}},"additionalProperties":false})"));
+            tools.push_back(make_tool("nexus_bus_status", std::string("Inspect nova-bus presence, pending queue, or agent status. ") + kBoardToolText, R"({"type":"object","properties":{"action":{"type":"string","enum":["who","pending","show","board","board all","board post","board read","board save","board take"]},"id":{"type":"string"},"args":{"type":"array","items":{"type":"string"}},"text":{"type":"string"},"to":{"type":"string"},"attach":{"type":"array","items":{"type":"string"},"maxItems":20},"name":{"type":"string"}},"additionalProperties":false})"));
         } else {
             tools.push_back(make_tool("nexus_bus_status", "Inspect nova-bus presence, pending queue, or agent status.", R"({"type":"object","properties":{"action":{"type":"string","enum":["who","pending","show"]},"id":{"type":"string"},"args":{"type":"array","items":{"type":"string"}}},"additionalProperties":false})"));
         }
@@ -98,7 +98,7 @@ std::vector<ToolSpec> build_broker_tool_registry(bool include_nova_bridge, bool 
         tools.push_back(make_tool("nexus_roadmap", "Check or render ROADMAP.md tables via nova-roadmap.", kBridgeSchema));
         tools.push_back(make_tool("nexus_go_cache_clean", "Clean or dry-run Go build caches via nova-go-cache-clean.", kBridgeSchema));
     } else if (include_board) {
-        tools.push_back(make_tool("nexus_bus_status", kBoardToolText, R"({"type":"object","properties":{"action":{"type":"string","enum":["board","board all","board post","board read","board save","board take"]},"id":{"type":"string"},"text":{"type":"string"},"to":{"type":"string"},"attach":{"type":"array","items":{"type":"string"}},"name":{"type":"string"}},"required":["action"],"additionalProperties":false})"));
+        tools.push_back(make_tool("nexus_bus_status", kBoardToolText, R"({"type":"object","properties":{"action":{"type":"string","enum":["board","board all","board post","board read","board save","board take"]},"id":{"type":"string"},"text":{"type":"string"},"to":{"type":"string"},"attach":{"type":"array","items":{"type":"string"},"maxItems":20},"name":{"type":"string"}},"required":["action"],"additionalProperties":false})"));
     }
     return tools;
 }

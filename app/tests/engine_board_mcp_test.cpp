@@ -324,6 +324,42 @@ void test_newest_twenty_across_sections() {
     CHECK(count_of(all.text, "\nnb-") == 26);
 }
 
+// Notes posted in one millisecond list in posting order, newest first: nb-...-12 above nb-...-2 (the bus alone orders
+// them by id as text).
+void test_same_millisecond_order() {
+    World w(fs::current_path() / "samems", true);
+    std::vector<std::string> ids;
+    for (int i = 1; i <= 12; ++i) {
+        const Answer a = w.call("emma", R"({"action":"board post","text":"same ms )" + std::to_string(i) + R"("})");
+        ids.push_back(posted_id(a.text));
+    }
+    const std::string b = w.call("rowan", R"({"action":"board"})").text;
+    std::size_t last = 0;
+    bool ordered = true;
+    for (auto it = ids.rbegin(); it != ids.rend(); ++it) {
+        const std::size_t at = b.find("\n" + *it + "  ");
+        if (at == std::string::npos || at < last) ordered = false;
+        last = at;
+    }
+    check(ordered, "newest first within one millisecond", __LINE__, b);
+}
+
+void test_v1_argument_words() {
+    World w(fs::current_path() / "argwords", true);
+    CHECK_IN(w.call("emma", R"({"action":"board read"})").text, "Give the id with board read.");
+    CHECK_IN(w.call("emma", R"({"action":"board","id":"nb-1"})").text, "board takes no id.");
+    CHECK_IN(w.call("emma", R"({"action":"board take","id":"nb-x1"})").text, "Give an id as scheduled or board lists it");
+    CHECK_IN(w.call("emma", R"({"action":"board post"})").text, "Give the note's text.");
+    CHECK_IN(w.call("emma", R"({"action":"board all","text":"x"})").text, "board all takes no text.");
+    CHECK_IN(w.call("emma", R"({"action":"board","to":"rowan"})").text, "Only board post takes to and attach.");
+    CHECK_IN(w.call("emma", R"({"action":"board take","id":"nb-1","name":"x"})").text, "Only board save takes name.");
+    CHECK_IN(w.call("emma", R"({"action":"board","taking":"open"})").text, "board takes no taking, on or off.");
+    CHECK_IN(w.call("emma", R"({"action":"board post","text":"t","attach":["./x.txt"]})").text,
+             "./x.txt is outside your work directory");
+    CHECK_IN(w.call("emma", R"({"action":"board post","text":"t","attach":["missing.txt"]})").text,
+             "missing.txt: no such file.");
+}
+
 void test_files_stay_inside_and_small() {
     World w(fs::current_path() / "files", true);
     write_file(w.root / "outside" / "secret.txt", "not yours");
@@ -450,6 +486,8 @@ int main() {
     test_tool_listed();
     test_post_read_list_save_take();
     test_newest_twenty_across_sections();
+    test_same_millisecond_order();
+    test_v1_argument_words();
     test_files_stay_inside_and_small();
     test_identity_is_bound();
     test_exactly_one_taker();
