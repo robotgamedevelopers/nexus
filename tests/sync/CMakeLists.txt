@@ -318,6 +318,12 @@ tlc_test(tlc_ui_bundle_witness_no_check WUiBundleNoCheck witnesses/WUiBundleNoCh
          PROPERTY NeverAdoptInvalid)
 tlc_test(tlc_ui_bundle_witness_no_base WUiBundleNoBase witnesses/WUiBundleNoBase.cfg action
          PROPERTY WritesOnlyOverBase)
+# Local applies in an overlay, including the interval before the first frame.
+tlc_test(tlc_ui_bundle_live UiBundleLive UiBundleLive.cfg pass)
+tlc_test(tlc_ui_bundle_live_frame_only WUiBundleFrameOnly witnesses/WUiBundleFrameOnly.cfg invariant
+         PROPERTY NeverAdoptInvalidLocal)
+tlc_test(tlc_ui_bundle_live_sample_only WUiBundleSampleOnly witnesses/WUiBundleSampleOnly.cfg invariant
+         PROPERTY OneVerdictPerGeneration)
 foreach(seed 1 2 3 4)
     tlc_test(tlc_ui_bundle_trace_seed_${seed} UiBundleTrace UiBundleTrace.cfg pass
              SIMPLEWALK ui_bundle_walk DATA UiBundleTraceData SEED ${seed} STEPS 400)
