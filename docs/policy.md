@@ -1290,7 +1290,8 @@ The first two list choices or accept a value from the session's harness catalog.
 models resets the effort to the new model's default. Clearing retains the AI, account
 and model settings. Compaction releases the provider session and starts the next turn with
 nexus's bounded transcript handoff. Compaction requires an idle conversation. Clearing stops the current turn, retires its driver, and discards prompts already waiting in that conversation.
-When signed out, the stock client clears its own visible messages on `/clear`.
+Close, clear and stop run even while signed out or out of credits. The server clears the conversation across windows.
+Held messages stay with an archive until it is loaded. A permanent close moves them to the next session of the same AI.
 
 `/stop` in an AI prompt sends the same session stop action as Command–Escape. Enter and Command–Enter both execute it
 immediately. Plain `/stop` and Command–Escape are the blank slate (below), the same as `/stop all`: Glenn, 2026-12-10,

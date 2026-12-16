@@ -1992,6 +1992,12 @@ void test_native_bus_held() {
         driver.credits = true;
         CHECK(!hub.deliverHeld() && driver.given.empty());
         CHECK(has(hub.busDelivery(1, first), "out of credits until its reset time"));
+        // Command-W must work at the credit limit with two messages waiting. Reloading keeps both.
+        CHECK(hub.apply(create(1, "bo", bo), &why, "controls"));
+        CHECK(hub.apply(act(2, ActionKind::Close, bo, "archive"), &why, "controls"));
+        CHECK(!hub.state().find(bo) && !hub.deliverHeld());
+        CHECK(hub.apply(act(3, ActionKind::Load, bo), &why, "controls"));
+        CHECK(!hub.deliverHeld() && driver.given.empty());
         driver.credits = false;
         clock += 1000;
         // It can take them now: both go, oldest first, each once.
@@ -2753,7 +2759,7 @@ Action closeOf(std::uint64_t num, SessionId id) {
 // Closing a session (models/SessionLife.tla): it leaves the state and frees its place under the limit; the store keeps
 // it and its transcript, across a restart and a compaction, with nothing of the server's own written into it (the close
 // is told in the server log: AGENTS.md "The server writes nothing of its own into a conversation"); its id is never minted
-// again; it takes no action after; and a session the AI works in, or with prompts waiting, is not closed.
+// again; it takes no action after, even with prompts waiting when it closed.
 void test_close() {
     store::MemFs fs;
     store::StoreOptions options;
@@ -2773,12 +2779,10 @@ void test_close() {
         CHECK(!hub.apply(create(3, "bo", 0), &why, "w"));
         CHECK(why.find("its limit") != std::string::npos && ds.size() == 2);
         CHECK(hub.apply(act(4, ActionKind::Send, 1, "hello"), &why, "w"));
-        // A queued prompt waits in session 2: it is not closed, and says why in its transcript.
-        CHECK(hub.apply(act(5, ActionKind::Queue, 2, "later"), &why, "w"));
-        CHECK(!hub.apply(closeOf(6, 2), &why, "w"));
-        CHECK(why.find("was not closed") != std::string::npos);
-        CHECK(ds.size() == 2 && !ds.closed(2) && hub.state().find(2) != nullptr);
-        // Session 1 is idle: it closes, leaves the state, and its place is free.
+        // Both queued work and an open turn yield to close.
+        CHECK(hub.apply(act(5, ActionKind::Queue, 1, "later"), &why, "w"));
+        CHECK(hub.setActivity(1, Activity::Working));
+        CHECK(hub.apply(act(6, ActionKind::Queue, 1, "more"), &why, "w"));
         CHECK(hub.apply(closeOf(7, 1), &why, "w"));
         CHECK(ds.size() == 1 && ds.closed(1) && ds.find(1) == nullptr);
         CHECK((logged == std::vector<std::string>{
@@ -3061,8 +3065,7 @@ void test_close_batch() {
 }
 
 // Several sessions of one AI (AGENTS.md "Sessions"): messages go to the AI's first session, and the second is told so;
-// a wake an AI sets for itself comes back to the session it was set in while that is open; a session holding messages
-// is not closed (they would have nowhere to go), and is once they went.
+// a wake an AI sets for itself comes back to the session it was set in while that is open; a final close moves held messages to the next inbox.
 void test_several_sessions() {
     class Driver final : public Responder {
     public:
@@ -3104,24 +3107,25 @@ void test_several_sessions() {
     CHECK(hub.wakeSession("bo", 0) == 2);
     CHECK(hub.wakeSession("bo", 1) == 2);
     CHECK(hub.wakeSession("bo", 99) == 2);
-    // A message held for bo's first session (bo off duty) keeps it from being closed; bo's second closes.
+    // Held mail survives an archive and reload, then follows a final close to the remaining inbox.
     Hub::LedgerAsk off;
     off.action = "duty";
     off.state = "off";
     CHECK(!hub.ledgerAsk(2, off, why).empty() && why.empty());
     const auto held = hub.sendBus(1, std::string(32, 'a'), "bo", "Review", "Please review.", {}, why);
     CHECK(!held.empty() && why.empty() && driver.given.empty());
-    CHECK(!hub.apply(closeOf(4, 2), &why, "w") && has(why, "held for it"));
-    CHECK(hub.state().find(2) != nullptr);
-    CHECK(hub.apply(closeOf(5, 3), &why, "w") && hub.state().find(3) == nullptr);
-    // Back on duty, the message goes to session 2, and then it closes.
+    CHECK(hub.apply(act(4, ActionKind::Close, 2, "archive"), &why, "w"));
+    CHECK(!hub.state().find(2) && !hub.deliverHeld());
+    CHECK(hub.apply(act(5, ActionKind::Load, 2), &why, "w"));
+    CHECK(hub.apply(closeOf(6, 2), &why, "w") && !hub.state().find(2));
     Hub::LedgerAsk on;
     on.action = "duty";
     on.state = "on";
-    CHECK(!hub.ledgerAsk(2, on, why).empty());
+    CHECK(!hub.ledgerAsk(3, on, why).empty());
     CHECK(hub.deliverHeld());
-    CHECK(driver.given.size() == 1 && driver.given[0].first == 2 && has(driver.given[0].second, "Please review."));
-    CHECK(hub.apply(closeOf(6, 2), &why, "w"));
+    CHECK(driver.given.size() == 1 && driver.given[0].first == 3 && has(driver.given[0].second, "Please review."));
+    CHECK(!hub.deliverHeld());
+    CHECK(hub.apply(closeOf(7, 3), &why, "w"));
     // A closed session is no wake's target.
     CHECK(hub.wakeSession("bo", 3) == 0);
 }

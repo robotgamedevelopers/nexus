@@ -6406,7 +6406,7 @@ struct Builder {
             return;
         }
         if (plan.delivery == policy::Delivery::CloseSession) {
-            // The server decides whether the session closes (it refuses one the AI works in, and says why).
+            // The server ends any running turn when it closes the session.
             if (model.tab(active).kind == TabKind::AI && view.closeSession) {
                 model.set_draft(active, {});
                 view.closeSession();

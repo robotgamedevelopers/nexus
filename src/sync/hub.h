@@ -449,8 +449,8 @@ public:
     // for it); a create or an ensure past the limit on sessions, with an AI name empty or too long, or carrying
     // text; a create copying a session the store does not hold; a stop carrying text; a close of a session closed
     // already, of the primary conversation, or carrying text. Refused with a notice in the session's transcript: a
-    // prompt empty or past the limits, a setting too long or not printable, a close while the AI works in the session
-    // or prompts wait in it. A close takes the session out of the state, its transcript kept in the store (nothing
+    // prompt empty or past the limits, a setting too long or not printable. Even during a turn or with queued work,
+    // a close takes the session out of the state, its transcript kept in the store (nothing
     // written into it: the server log says it was closed or archived), and tells the responder (Responder::closed). Either way, with
     // `client` given, the store's counter for it becomes action.num in the same step, and `why` says why. Returns
     // false when refused, or when the store did not take the step (failed() then says whether it can take any more).
@@ -1233,9 +1233,7 @@ private:
     std::string mergeToCloseAll(SessionId made);
     // The person started session `id`'s conversation fresh now (conversationStart).
     void markFresh(SessionId id);
-    // Whether session `id` is a merge's new session, under way or with its opening waiting for it to be loaded back:
-    // archived like any tab, the messages moved to it kept with it.
-    bool mergeKeeps(SessionId id) const;
+    bool moveHeld(SessionId id, SessionId to, std::string* why);
     // A merge's new session loaded back: an opening that waited for it goes now, and what was held for it.
     void mergeOpenWaiting(SessionId made);
     void mergeNoteLoaded(SessionId id);
