@@ -384,40 +384,49 @@ def git_host_flags(config, ai, remote):
 # profile's config.json, beside git_hosts.
 #
 #   "ssh_logins": {"web": {"host": "web.example.ts.net", "host_key": "web.example.ts.net", "user": "web-deploy",
-#                          "port": 22, "enabled": true, "aliases": {"<ai>": "<an ssh alias of that AI's, ending -<ai>>"}}}
+#                          "port": 22, "enabled": true, "ais": ["<ai>"]}}
 #
 # Each entry is a forced-command account on the far side: its authorized_keys runs a gate that takes only its own
 # verbs, so the one command line the AI sends is all that runs. The launcher reads the list here, outside every wall, and
-# gives an AI's driver one --ssh-login per enabled entry that names an alias for that AI, tagged with the AI's name as
-# the server started it (args.ai), never with anything the walled side says. The identity is bound four ways, each
-# checked again by the driver: the route names its AI, the alias ends in -<ai>, the key ssh resolves for the alias is a
-# file named <ai>, and a call is answered only from the routes of the AI that makes it. root, nova and the server's own
-# login are never a deploy login. The list is read strictly, as git_hosts is: an unknown field, a malformed value or one
-# alias given twice refuses every entry, with the place named in the server's log. Pure: no files, no time, no network.
+# gives an AI's driver one --ssh-login per enabled entry that lists that AI, tagged with the AI's name as the server
+# started it (args.ai), never with anything the walled side says. The route names the AI's key and the known_hosts
+# file, both derived from the AI's name and the server login's home alone (login_files), never from configuration: the
+# person's ssh config takes no part (the driver runs ssh -F /dev/null). The driver derives them again and refuses a
+# route that differs. root, nova and the server's own login are never a deploy login. The list is read strictly, as
+# git_hosts is: an unknown field or a malformed value refuses every entry, with the place named in the server's log.
+# Pure: no files, no time, no network.
 SSH_LOGINS_KEY = "ssh_logins"
 # Logins no entry may name: the machines' superuser, the fleet's admin login and (added by the caller) the login the
 # server runs as, whose keys are the person's own.
 RESERVED_LOGINS = frozenset({"root", "nova"})
 _LOGIN_NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,62}")
-_LOGIN_ALIAS = re.compile(r"[a-z0-9][a-z0-9.-]{0,252}")
-_LOGIN_FIELDS = frozenset({"host", "host_key", "user", "port", "enabled", "aliases"})
+_LOGIN_FIELDS = frozenset({"host", "host_key", "user", "port", "enabled", "ais"})
+# An AI's own key for its deploy logins, and the known_hosts its hosts are pinned in, under the server login's home
+# (drivers/rpc/nexus_rpc/broker_tools.py login_files derives the same).
+LOGIN_KEY_DIR = (".ssh", "nexus-git-mas")
+LOGIN_KNOWN_HOSTS = (".ssh", "known_hosts")
+
+
+def login_files(ai, home):
+    """(key, known_hosts) of `ai`'s deploy logins under `home`, the server login's home as the kernel names it."""
+    return str(Path(home).joinpath(*LOGIN_KEY_DIR, ai)), str(Path(home).joinpath(*LOGIN_KNOWN_HOSTS))
 
 
 def ssh_logins(config, server_login):
-    """(the entries, None), each {name, host, host_key, user, port, enabled, aliases}, or (None, the error naming the
+    """(the entries, None), each {name, host, host_key, user, port, enabled, ais}, or (None, the error naming the
     place). `server_login` is the login nexus-server runs as: never a deploy login."""
     listed = config.get(SSH_LOGINS_KEY, {}) if isinstance(config, dict) else {}
     if not isinstance(listed, dict):
         return None, f"config.json: {SSH_LOGINS_KEY} must be an object of login names"
     reserved = RESERVED_LOGINS | ({server_login} if server_login else set())
-    out, owner = {}, {}
+    out = {}
     for name in sorted(listed):
         entry = listed[name]
         place = f"config.json: {SSH_LOGINS_KEY}.{name}"
         if not isinstance(name, str) or not _LOGIN_NAME.fullmatch(name):
             return None, f"config.json: {SSH_LOGINS_KEY}: {name!r} is not a name (lower case letters, digits and '-')"
         if not isinstance(entry, dict):
-            return None, f"{place} must be an object of host, host_key, user, port, enabled and aliases"
+            return None, f"{place} must be an object of host, host_key, user, port, enabled and ais"
         for key in entry:
             if key not in _LOGIN_FIELDS:
                 return None, f"{place}: unknown field {key!r} (it may hold {', '.join(sorted(_LOGIN_FIELDS))})"
@@ -437,45 +446,30 @@ def ssh_logins(config, server_login):
         enabled = entry.get("enabled", False)
         if type(enabled) is not bool:
             return None, f"{place}.enabled must be true or false"
-        aliases = entry.get("aliases", {})
-        if not isinstance(aliases, dict):
-            return None, f"{place}.aliases must be an object of AI name: that AI's own ssh alias"
-        for ai, alias in aliases.items():
-            if (not isinstance(ai, str) or not _GIT_AI.fullmatch(ai) or not isinstance(alias, str)
-                    or not _LOGIN_ALIAS.fullmatch(alias) or ".." in alias):
-                return None, f"{place}.aliases: {ai!r}: {alias!r} is not an AI's name and its ssh alias"
-            if not alias.endswith("-" + ai) or alias == "-" + ai:
-                return None, (f"{place}.aliases.{ai}: {alias!r} must end in \"-{ai}\": an alias names the AI whose "
-                              "key it holds")
-            if alias in owner:
-                return None, (f"{place}.aliases gives {alias!r} again ({owner[alias]} has it): an AI's alias is its "
-                              "own and names one login")
-            owner[alias] = f"{name}.{ai}"
+        ais = entry.get("ais", [])
+        if (not isinstance(ais, list) or len(set(map(str, ais))) != len(ais)
+                or not all(isinstance(ai, str) and _GIT_AI.fullmatch(ai) and ".." not in ai for ai in ais)):
+            return None, f"{place}.ais must be a list of AI names, each once"
         out[name] = {"name": name, "host": entry["host"], "host_key": entry["host_key"], "user": user, "port": port,
-                     "enabled": enabled, "aliases": dict(aliases)}
-    hosts = {e["host"] for e in out.values()} | {e["host_key"] for e in out.values()} | set(out)
-    for alias, where in owner.items():
-        if alias in hosts:
-            return None, (f"config.json: {SSH_LOGINS_KEY}.{where}: {alias!r} is a login's name or host, not an alias "
-                          "of the AI's own")
+                     "enabled": enabled, "ais": list(ais)}
     return out, None
 
 
-def ssh_login_flags(config, ai, server_login):
+def ssh_login_flags(config, ai, server_login, home):
     """Every --ssh-login value the launcher gives `ai`'s driver, and the lines it writes to the server's log for what
-    it does not give. One route per enabled entry of ssh_logins that names an alias for `ai`, never another AI's; each
-    value is {ai, alias, host, host_key, name, port, user} as JSON, keys sorted, no spaces."""
+    it does not give. One route per enabled entry of ssh_logins that lists `ai`; each value is {ai, host, host_key,
+    key, known_hosts, name, port, user} as JSON, keys sorted, no spaces, its key and known_hosts login_files'."""
     listed, why = ssh_logins(config, server_login)
     if why:
         return [], [f"no deploy login for {ai}: {why}"]
     values = []
+    key, known_hosts = login_files(ai, home)
     for name in sorted(listed):
         entry = listed[name]
-        alias = entry["aliases"].get(ai)
-        if not alias or not entry["enabled"]:
+        if ai not in entry["ais"] or not entry["enabled"]:
             continue
-        route = {"ai": ai, "alias": alias, "host": entry["host"], "host_key": entry["host_key"], "name": name,
-                 "port": entry["port"], "user": entry["user"]}
+        route = {"ai": ai, "host": entry["host"], "host_key": entry["host_key"], "key": key,
+                 "known_hosts": known_hosts, "name": name, "port": entry["port"], "user": entry["user"]}
         values.append(json.dumps(route, sort_keys=True, separators=(",", ":")))
     return values, []
 
@@ -487,6 +481,22 @@ def server_login():
         return pwd.getpwuid(os.getuid()).pw_name
     except KeyError:
         return ""
+
+
+def server_home():
+    """The server login's home as the kernel names it, from its uid (never HOME)."""
+    import pwd
+    return os.path.realpath(pwd.getpwuid(os.getuid()).pw_dir)
+
+
+def names_ssh_login(arguments):
+    """True if any argument is, or could be read by the rpc driver's parser as, --ssh-login: the flag, its
+    "--ssh-login=..." form, or any abbreviation argparse would take for it (--ssh-l, --ssh...)."""
+    for argument in arguments:
+        flag = argument.split("=", 1)[0]
+        if flag.startswith("--") and len(flag) > 2 and "--ssh-login".startswith(flag):
+            return True
+    return False
 
 
 def push_guard(environ, home=None):
@@ -888,10 +898,10 @@ def cli():
                     extra.extend(["--git-host", value])
             # Deploy logins (ssh_login_flags; nexus_ssh action login): only this launcher gives --ssh-login, from the
             # profile's list and for the AI the server named (args.ai), so one already on the command line is refused.
-            if "--ssh-login" in args.arguments:
-                raise ValueError("--ssh-login is the launcher's own: the drivers file never names it")
+            if names_ssh_login(args.arguments):
+                raise ValueError("--ssh-login is the launcher's own: the drivers file never names it, in any spelling")
             if walled:
-                values, said = ssh_login_flags(git_config, args.ai, server_login())
+                values, said = ssh_login_flags(git_config, args.ai, server_login(), server_home())
                 for line in said:
                     print(f"nexus_policy: {line}", file=sys.stderr)
                 for value in values:

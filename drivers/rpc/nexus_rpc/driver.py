@@ -2388,6 +2388,10 @@ def refuse_arguments(message):
 
 
 def main():
+    # nexus_github and nexus_ssh make each call's folder under the server login's own 0700 folder, never in a place an
+    # AI writes (broker_tools.workdir; a cold review of the deploy logins, 2026-12-16).
+    from . import broker_tools
+    broker_tools.use_private_root()
     harness = sys.argv[1] if len(sys.argv) > 1 and sys.argv[1] in BACKENDS else "unknown"
     provider = importlib.import_module(f".{harness}_account", __package__) if harness in BACKENDS else None
     supports_limit = getattr(provider, "SUPPORTS_LIMIT", False)

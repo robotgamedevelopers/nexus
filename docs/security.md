@@ -90,13 +90,15 @@ never reaches another owner, a look-alike or another case), and a list that does
 A deploy login is the one other place `nexus_ssh` reaches: `action login` sends one command line to a forced-command
 account (a gate on the far side runs only its own verbs, as `web-deploy` and `vg-deploy` do), on the AI's own key
 (`docs/policy.md`, "Deploy logins"). The list is the person's, under `ssh_logins` in the server profile's
-`config.json`, and the launcher gives a driver only the routes of the AI the server started it for, each tagged with
-that AI's name. The driver answers a call only from the calling AI's own routes, checks with `ssh -G` that the alias
-offers only key files named for that AI (never ssh's default keys, which are the person's), and runs ssh with no
-agent, proxy, shared connection or forwarding, the host's key pinned by name. The line is plain words, with no
-newline, control character, quote or shell syntax, and is sent as written: no job script, so the gate sees exactly
-it. root, nova and the server's own login are never a deploy login; a deploy alias is no fleet machine, so `run` and
-the copies refuse it.
+`config.json`, and names AIs, never keys: the launcher gives a driver only the routes of the AI the server started it
+for, each with that AI's key path derived from its name (`~/.ssh/nexus-git-mas/<ai>` under the server login's home),
+and the driver derives it again and refuses a route that differs. ssh runs with no configuration file
+(`-F /dev/null`), that key alone, no agent, proxy, shared connection, forwarding or sent environment, the host's key
+pinned by name; the key must be there (ssh would otherwise try the person's default keys). The line is plain words,
+none an option, with no newline, control character, quote or shell syntax, and is sent as written: no job script.
+Its standard input, when the AI names a file, is the descriptor that was checked, never the path opened again, and
+every broker call's own folder is under the server login's `~/.nexus/server/broker-tmp`, never where the AI writes, so
+nothing scp sends can be swapped for a link. root, nova and the server's own login are never a deploy login.
 
 ### The push guard
 

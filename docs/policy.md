@@ -772,42 +772,52 @@ server profile's `config.json`, beside `git_hosts`:
 ```json
 "ssh_logins": {
   "web": {"host": "web.example.ts.net", "host_key": "web.example.ts.net", "user": "web-deploy", "port": 22,
-          "enabled": true, "aliases": {"stella": "web-deploy-stella"}}
+          "enabled": true, "ais": ["stella"]}
 }
 ```
 
 | Field | Meaning |
 |---|---|
 | name (the key) | What the AI calls the login's `host`: lower case letters, digits and `-` |
-| `host` | The machine's ssh name, given to ssh as `-oHostname` |
-| `host_key` | The name its host key is pinned under in `known_hosts` (`-oHostKeyAlias`, `StrictHostKeyChecking=yes`) |
+| `host` | The machine's ssh name, connected to as it is (no ssh config is read) |
+| `host_key` | The name its host key is pinned under in the server login's `~/.ssh/known_hosts` (`StrictHostKeyChecking=yes`) |
 | `user` | The deploy login; never `root`, `nova` or the login nexus-server runs as |
 | `port` | Its ssh port, 22 when not given |
 | `enabled` | `true` to give the routes; off when not given |
-| `aliases` | AI name: that AI's own ssh alias, which must end in `-<ai>` and names one login only |
+| `ais` | The AIs that may use it, each once |
+
+The key is never configuration's. An AI's key for its deploy logins is `~/.ssh/nexus-git-mas/<ai>` under the server
+login's home (taken from its uid, never `HOME`), the per-AI key nexus already keeps; the far side's `authorized_keys`
+holds its public half.
 
 How a call is made, and what is refused:
 
 - **The identity comes from the launcher.** `policy/nexus_policy.py` `ssh_login_flags` reads the list outside every
-  wall and gives a walled AI's driver one `--ssh-login` per enabled entry that names an alias for that AI, tagged
-  with the AI's name as the server started it. The admin, unwalled, gets none. A `--ssh-login` on the drivers file's
-  line is refused: only the launcher gives one.
+  wall and gives a walled AI's driver one `--ssh-login` per enabled entry that lists that AI, tagged with the AI's
+  name as the server started it, with its key and known_hosts path derived from that name. The admin, unwalled, gets
+  none. A `--ssh-login` on the drivers file's line is refused in every spelling the driver's parser would take
+  (`--ssh-login=...`, `--ssh-log ...`).
 - **A driver keeps only its own AI's routes** (`broker_tools.own_logins`; a route for another AI is dropped and
-  logged), and each call is answered only from the calling AI's routes (`login_route`): `host` is the login's name (or
-  its `host`) and `login` its `user`. Anything else is refused, naming the AI's own logins.
-- **The key is the AI's own.** Before any connection the driver runs `ssh -G` with the call's own options and refuses
-  the call unless every key file ssh would offer for the alias is named after the AI (as
-  `~/.ssh/nexus-git-mas/<ai>`): another AI's key, no key, or ssh's default keys (the person's) are refused. The ssh
-  that runs has no agent, no PKCS#11 provider, no proxy, no shared connection, no forwarding and no local command
-  (`LOGIN_SSH_OPTIONS`); the person's ssh config gives the alias its key, `IdentitiesOnly yes` among it.
-- **One line, as written.** `command` is words of letters, digits and `._:/@=+,-` one space apart, at most 1024
-  characters: no newline, control or non-ASCII character, quote or shell syntax. No job script wraps it. `path`, when
-  given, is a file in the AI's work directory or tmp, copied first, and sent as the command's standard input.
-  `timeoutSeconds` is 600 when not given, of any length.
-- **The list is read strictly.** An unknown field, a malformed value, a reserved user, an alias that does not end in
-  `-<ai>`, one alias given twice or an alias that is a login's name or host refuses every entry, and the server's log
-  says why (`nexus_policy: no deploy login for <ai>: ...`); the AI's driver still starts.
-- A deploy alias is no fleet machine, so `nexus_ssh` `run` and the copies refuse it, and a `run` or copy that names
+  logged), refuses a route whose key or known_hosts is not exactly the derivation for its AI (`parse_logins`), and
+  answers each call only from the calling AI's routes (`login_route`): `host` is the login's name (or its `host`) and
+  `login` its `user`. Anything else is refused, naming the AI's own logins.
+- **No ssh configuration takes part.** ssh runs as `ssh -F /dev/null -i <key>` with no agent, PKCS#11 provider, proxy,
+  shared connection, forwarding, sent environment, canonicalisation or local command, the known hosts the server
+  login's alone (`LOGIN_SSH_OPTIONS`). Before it runs, the key and known_hosts must be regular files of the server
+  login's own with no link anywhere in their paths, the key readable by it alone (`check_files`): ssh given a key
+  that is not there would fall back to its default keys, the person's own. A host that is this machine is refused.
+- **One line, as written.** `command` is words of letters, digits and `._:/@=+,-` one space apart, none starting with
+  `-` or `=`, no `..` path segment, at most 1024 characters: no newline, control or non-ASCII character, quote or
+  shell syntax. No job script wraps it.
+- **Standard input from the file that was checked.** `path`, when given, is a file in the AI's work directory or tmp,
+  opened by walking from the place's own descriptor with no link, `.` or `..` (`open_in_places`), and that open
+  descriptor is the command's standard input: the path is never opened again. Every broker call's own folder (a
+  copy scp sends or receives, a login's working directory) is under the server login's `~/.nexus/server/broker-tmp`
+  (0700), and a call is refused if it would be in any place the AI writes.
+- **The list is read strictly.** An unknown field (a `key` or `aliases` among them), a malformed value or a reserved
+  user refuses every entry, and the server's log says why (`nexus_policy: no deploy login for <ai>: ...`); the AI's
+  driver still starts.
+- A deploy login is no fleet machine, so `nexus_ssh` `run` and the copies refuse it, and a `run` or copy that names
   `login` is refused.
 
 The call is one `nexus broker:` line in the server log (`command=login`, the target `<user>@<name>`), never the

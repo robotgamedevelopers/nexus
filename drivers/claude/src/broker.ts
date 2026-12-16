@@ -19,24 +19,31 @@ import {kDriverDir} from './wall.js';
 export interface BrokerContext {ai: string; home: string; registry?: string[]; tmp?: string[]; logins?: string[]}
 
 /** The fields of a --ssh-login route, as the launcher writes it (policy/nexus_policy.py ssh_login_flags). */
-const kLoginFields = ['ai', 'alias', 'host', 'host_key', 'name', 'port', 'user'];
+const kLoginFields = ['ai', 'host', 'host_key', 'key', 'known_hosts', 'name', 'port', 'user'];
 const kLoginName = /^(?!.*\.\.)[a-z0-9][a-z0-9.-]{0,252}$/;
+/** An absolute path with no '.' or '..' part and no control character (broker_tools.parse_logins checks it is
+ * exactly login_files' for its AI). */
+const kLoginPath = /^(?:\/(?!\.\.?(?:\/|$))[^/]+)+$/;
+const isLoginPath = (text: unknown): boolean => typeof text === 'string' && kLoginPath.test(text)
+    && !Array.from(text).some(c => c.charCodeAt(0) < 32 || c.charCodeAt(0) === 127);
 
 /** The launcher's --ssh-login values, read whole, as broker_tools.parse_logins reads them again at each call: exactly
- * kLoginFields, names that read, a port, an alias ending in -<ai>; throws on anything else. */
+ * kLoginFields, names that read, a port, and a key and known_hosts that are absolute paths, the key named for its AI;
+ * throws on anything else. */
 export function sshLogins(values: readonly string[]): Record<string, unknown>[] {
     return values.map(text => {
         const route = JSON.parse(text) as unknown;
         if (typeof route !== 'object' || route === null || Array.isArray(route)) throw new Error('not an object');
         const r = route as Record<string, unknown>;
         if (Object.keys(r).sort().join(',') !== kLoginFields.join(',')) throw new Error('not the route\'s fields');
-        const {ai, alias, host, host_key: key, name, port, user} = r;
+        const {ai, host, host_key: hostKey, key, known_hosts: knownHosts, name, port, user} = r;
         if (typeof ai !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(ai) || ai.includes('..')) throw new Error('ai');
-        for (const each of [alias, host, key]) if (typeof each !== 'string' || !kLoginName.test(each)) throw new Error('name');
+        for (const each of [host, hostKey]) if (typeof each !== 'string' || !kLoginName.test(each)) throw new Error('name');
         if (typeof name !== 'string' || !/^[a-z0-9][a-z0-9-]{0,62}$/.test(name)) throw new Error('name');
         if (typeof user !== 'string' || !/^[a-z_][a-z0-9_-]{0,31}$/.test(user)) throw new Error('user');
         if (typeof port !== 'number' || !Number.isInteger(port) || port < 1 || port > 65535) throw new Error('port');
-        if (!(alias as string).endsWith('-' + ai)) throw new Error('alias');
+        for (const each of [key, knownHosts]) if (!isLoginPath(each)) throw new Error('path');
+        if (!(key as string).endsWith('/' + ai)) throw new Error('key');
         return r;
     });
 }

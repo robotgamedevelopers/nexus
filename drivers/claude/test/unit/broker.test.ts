@@ -221,7 +221,8 @@ void test('unfinished nexus_ssh jobs are declared on the ledger and released whe
 });
 
 const kWeb = 'web.tailbd3740.ts.net';
-const kLogin = {ai: 'stella', alias: 'web-deploy-stella', host: kWeb, host_key: kWeb, name: 'web', port: 22, user: 'web-deploy'};
+const kLogin = {ai: 'stella', host: kWeb, host_key: kWeb, key: '/home/person/.ssh/nexus-git-mas/stella',
+    known_hosts: '/home/person/.ssh/known_hosts', name: 'web', port: 22, user: 'web-deploy'};
 
 void test('--ssh-login is a workspace grant from the launcher, read whole, and rides the broker binding to mcp-call', async () => {
     // nexus_ssh action login (broker_tools.py login_route): the launcher's routes, given once each, with the wall only.
@@ -231,7 +232,9 @@ void test('--ssh-login is a workspace grant from the launcher, read whole, and r
     assert.deepEqual(walledArgs.sshLogins, [JSON.stringify(kLogin)]);
     assert.ok('error' in parseArguments([...base, '--ssh-login', JSON.stringify(kLogin)]), 'never without the wall');
     assert.ok('error' in parseArguments([...base, '--no-sandbox', '--ssh-login', JSON.stringify(kLogin)]), 'never for the admin');
-    for (const bad of ['{', '[]', JSON.stringify({...kLogin, alias: 'web-deploy-emma'}), JSON.stringify({...kLogin, port: '22'}),
+    for (const bad of ['{', '[]', JSON.stringify({...kLogin, key: '/home/person/.ssh/nexus-git-mas/emma'}),
+        JSON.stringify({...kLogin, key: '.ssh/nexus-git-mas/stella'}), JSON.stringify({...kLogin, key: '/home/person/../x/stella'}),
+        JSON.stringify({...kLogin, known_hosts: '/home/person/.ssh/kh\n'}), JSON.stringify({...kLogin, alias: 'web-deploy-stella'}), JSON.stringify({...kLogin, port: '22'}),
         JSON.stringify({...kLogin, command: 'sh'}), JSON.stringify({...kLogin, host: '-oProxyCommand=x'}),
         JSON.stringify({...kLogin, host: 'a..b'}), JSON.stringify({...kLogin, user: 'Web Deploy'})]) {
         assert.ok('error' in parseArguments([...base, '--limit', 'cwd', '--ssh-login', bad]), bad);
