@@ -380,6 +380,115 @@ def git_host_flags(config, ai, remote):
     return values, said
 
 
+# Deploy logins an AI reaches with nexus_ssh action login (docs/policy.md "Deploy logins"): a closed list in the server
+# profile's config.json, beside git_hosts.
+#
+#   "ssh_logins": {"web": {"host": "web.example.ts.net", "host_key": "web.example.ts.net", "user": "web-deploy",
+#                          "port": 22, "enabled": true, "aliases": {"<ai>": "<an ssh alias of that AI's, ending -<ai>>"}}}
+#
+# Each entry is a forced-command account on the far side: its authorized_keys runs a gate that takes only its own
+# verbs, so the one command line the AI sends is all that runs. The launcher reads the list here, outside every wall, and
+# gives an AI's driver one --ssh-login per enabled entry that names an alias for that AI, tagged with the AI's name as
+# the server started it (args.ai), never with anything the walled side says. The identity is bound four ways, each
+# checked again by the driver: the route names its AI, the alias ends in -<ai>, the key ssh resolves for the alias is a
+# file named <ai>, and a call is answered only from the routes of the AI that makes it. root, nova and the server's own
+# login are never a deploy login. The list is read strictly, as git_hosts is: an unknown field, a malformed value or one
+# alias given twice refuses every entry, with the place named in the server's log. Pure: no files, no time, no network.
+SSH_LOGINS_KEY = "ssh_logins"
+# Logins no entry may name: the machines' superuser, the fleet's admin login and (added by the caller) the login the
+# server runs as, whose keys are the person's own.
+RESERVED_LOGINS = frozenset({"root", "nova"})
+_LOGIN_NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,62}")
+_LOGIN_ALIAS = re.compile(r"[a-z0-9][a-z0-9.-]{0,252}")
+_LOGIN_FIELDS = frozenset({"host", "host_key", "user", "port", "enabled", "aliases"})
+
+
+def ssh_logins(config, server_login):
+    """(the entries, None), each {name, host, host_key, user, port, enabled, aliases}, or (None, the error naming the
+    place). `server_login` is the login nexus-server runs as: never a deploy login."""
+    listed = config.get(SSH_LOGINS_KEY, {}) if isinstance(config, dict) else {}
+    if not isinstance(listed, dict):
+        return None, f"config.json: {SSH_LOGINS_KEY} must be an object of login names"
+    reserved = RESERVED_LOGINS | ({server_login} if server_login else set())
+    out, owner = {}, {}
+    for name in sorted(listed):
+        entry = listed[name]
+        place = f"config.json: {SSH_LOGINS_KEY}.{name}"
+        if not isinstance(name, str) or not _LOGIN_NAME.fullmatch(name):
+            return None, f"config.json: {SSH_LOGINS_KEY}: {name!r} is not a name (lower case letters, digits and '-')"
+        if not isinstance(entry, dict):
+            return None, f"{place} must be an object of host, host_key, user, port, enabled and aliases"
+        for key in entry:
+            if key not in _LOGIN_FIELDS:
+                return None, f"{place}: unknown field {key!r} (it may hold {', '.join(sorted(_LOGIN_FIELDS))})"
+        if not is_git_host(entry.get("host")):
+            return None, f"{place}.host must be the machine's ssh name (lower case letters, digits, '.' and '-')"
+        if not is_git_host(entry.get("host_key")):
+            return None, f"{place}.host_key must be the name the machine's key is pinned under in known_hosts"
+        user = entry.get("user")
+        if not _is_git_user(user):
+            return None, f"{place}.user must be the deploy login there (as \"web-deploy\")"
+        if user in reserved:
+            return None, (f"{place}.user {user!r} is never a deploy login: root, nova and the server's own login are "
+                          "not reached this way")
+        port = entry.get("port", 22)
+        if type(port) is not int or not 1 <= port <= 65535:
+            return None, f"{place}.port must be the machine's ssh port, a whole number from 1 to 65535"
+        enabled = entry.get("enabled", False)
+        if type(enabled) is not bool:
+            return None, f"{place}.enabled must be true or false"
+        aliases = entry.get("aliases", {})
+        if not isinstance(aliases, dict):
+            return None, f"{place}.aliases must be an object of AI name: that AI's own ssh alias"
+        for ai, alias in aliases.items():
+            if (not isinstance(ai, str) or not _GIT_AI.fullmatch(ai) or not isinstance(alias, str)
+                    or not _LOGIN_ALIAS.fullmatch(alias) or ".." in alias):
+                return None, f"{place}.aliases: {ai!r}: {alias!r} is not an AI's name and its ssh alias"
+            if not alias.endswith("-" + ai) or alias == "-" + ai:
+                return None, (f"{place}.aliases.{ai}: {alias!r} must end in \"-{ai}\": an alias names the AI whose "
+                              "key it holds")
+            if alias in owner:
+                return None, (f"{place}.aliases gives {alias!r} again ({owner[alias]} has it): an AI's alias is its "
+                              "own and names one login")
+            owner[alias] = f"{name}.{ai}"
+        out[name] = {"name": name, "host": entry["host"], "host_key": entry["host_key"], "user": user, "port": port,
+                     "enabled": enabled, "aliases": dict(aliases)}
+    hosts = {e["host"] for e in out.values()} | {e["host_key"] for e in out.values()} | set(out)
+    for alias, where in owner.items():
+        if alias in hosts:
+            return None, (f"config.json: {SSH_LOGINS_KEY}.{where}: {alias!r} is a login's name or host, not an alias "
+                          "of the AI's own")
+    return out, None
+
+
+def ssh_login_flags(config, ai, server_login):
+    """Every --ssh-login value the launcher gives `ai`'s driver, and the lines it writes to the server's log for what
+    it does not give. One route per enabled entry of ssh_logins that names an alias for `ai`, never another AI's; each
+    value is {ai, alias, host, host_key, name, port, user} as JSON, keys sorted, no spaces."""
+    listed, why = ssh_logins(config, server_login)
+    if why:
+        return [], [f"no deploy login for {ai}: {why}"]
+    values = []
+    for name in sorted(listed):
+        entry = listed[name]
+        alias = entry["aliases"].get(ai)
+        if not alias or not entry["enabled"]:
+            continue
+        route = {"ai": ai, "alias": alias, "host": entry["host"], "host_key": entry["host_key"], "name": name,
+                 "port": entry["port"], "user": entry["user"]}
+        values.append(json.dumps(route, sort_keys=True, separators=(",", ":")))
+    return values, []
+
+
+def server_login():
+    """The login this launcher (and so nexus-server) runs as, by its uid: never a deploy login."""
+    import pwd
+    try:
+        return pwd.getpwuid(os.getuid()).pw_name
+    except KeyError:
+        return ""
+
+
 def push_guard(environ, home=None):
     """Add core.hooksPath = the push guard's git-hooks to `environ`, after the git settings it already carries
     (GIT_CONFIG_COUNT and its pairs), as with-push-guard did for Claude alone. Returns the hooks directory, or None,
@@ -777,6 +886,16 @@ def cli():
                     print(f"nexus_policy: {line}", file=sys.stderr)
                 for value in values:
                     extra.extend(["--git-host", value])
+            # Deploy logins (ssh_login_flags; nexus_ssh action login): only this launcher gives --ssh-login, from the
+            # profile's list and for the AI the server named (args.ai), so one already on the command line is refused.
+            if "--ssh-login" in args.arguments:
+                raise ValueError("--ssh-login is the launcher's own: the drivers file never names it")
+            if walled:
+                values, said = ssh_login_flags(git_config, args.ai, server_login())
+                for line in said:
+                    print(f"nexus_policy: {line}", file=sys.stderr)
+                for value in values:
+                    extra.extend(["--ssh-login", value])
             # Every AI's git gets the push guard, whatever its harness (push_guard).
             push_guard(os.environ)
             # And its own identity, author and committer, over the login's (ai_identity.git_identity): each driver

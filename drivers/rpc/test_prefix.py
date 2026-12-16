@@ -14,8 +14,10 @@ import prefix_table
 # (t-v1-mail-min), and ~176 tokens for nexus_discord (t-v1-discord-min); measured 7934 (codex) / 8146 (others) + ~3%.
 # Budgets include the secret-setting guidance and exclude the retired session-opening tool.
 # Grok tools rose 244 tokens on 2026-12-14 for nexus_child_batch (roadmap t-fn-grok-child-batches; Grok only).
-BUDGET = {"codex": {"startup": 565, "tools": 8250}, "grok": {"startup": 820, "tools": 8715},
-          "antigravity": {"startup": 740, "tools": 8470}, "muse": {"startup": 925, "tools": 8470}}
+# Tools rose ~59 tokens on 2026-12-15 for nexus_ssh action login (a deploy login routed for the AI, docs/policy.md
+# "Deploy logins"), its words trimmed first: measured 8297 (codex), 8766 (grok), 8509 (antigravity, muse).
+BUDGET = {"codex": {"startup": 565, "tools": 8310}, "grok": {"startup": 820, "tools": 8780},
+          "antigravity": {"startup": 740, "tools": 8525}, "muse": {"startup": 925, "tools": 8525}}
 
 
 class Prefix(unittest.TestCase):

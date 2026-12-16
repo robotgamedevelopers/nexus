@@ -502,8 +502,8 @@ class _PreemptHandle:
 TURN_ARGS = frozenset({
     # The command line (main's parser): the harness, its account, the workspace and its walls, the AI's settings.
     "harness", "binary", "account", "cwd", "project_root", "limit", "write_dir", "read_dir", "keep_out", "no_memory",
-    "account_capacity", "max_subagents", "no_sandbox", "bus_sender", "git_alias", "git_host", "memory_dir", "resume",
-    "model", "effort",
+    "account_capacity", "max_subagents", "no_sandbox", "bus_sender", "git_alias", "git_host", "ssh_login", "memory_dir",
+    "resume", "model", "effort",
     # What main makes of it before serving: the account's provider module and home, the work routes, the instructions.
     "provider", "account_home", "work_routes", "instructions",
     # serve's: the server's ask-secret broker (secret_tool.served, Turn.run opens it).
@@ -1535,7 +1535,8 @@ class Turn:
             reserve = getattr(self, "reserve", None)
             toolkit = getattr(self, "toolkit", None)
             # GitHub and ssh as tools on the person's logins (broker_tools), for every AI with tools of its own.
-            broker = broker_binding(self.harness, project, ai_name(self), self.cwd, vault)
+            broker = broker_binding(self.harness, project, ai_name(self), self.cwd, vault,
+                                    getattr(self, "ssh_login", None))
             # The AI's automatic nexus_ssh declarations whose jobs have finished are released, now and after the
             # turn's done (broker_tools.JobSweeper; docs/coming-back.md "Jobs on other machines").
             self.kick_job_sweep(broker)
@@ -1905,10 +1906,18 @@ def extra_dirs_line(write_dirs, read_dirs):
     return "\nBeyond your assigned project you may " + " and ".join(parts) + "."
 
 
-def broker_binding(harness, project, ai, cwd, vault):
+def broker_binding(harness, project, ai, cwd, vault, logins=None):
     """nexus_github and nexus_ssh's binding (broker_tools.call), or None: Codex, and every harness with project tools.
-    Whichever has it reads the fleet for ssh through the conversation's registry binding (the vault)."""
-    return {"ai": ai, "home": cwd, "registry": vault} if harness == "codex" or project else None
+    Whichever has it reads the fleet for ssh through the conversation's registry binding (the vault), and reaches the
+    deploy logins the launcher routed for this AI (--ssh-login; broker_tools.own_logins keeps only the routes that name
+    `ai`, the AI this driver serves: a route for any other AI is dropped and logged)."""
+    if not (harness == "codex" or project):
+        return None
+    binding = {"ai": ai, "home": cwd, "registry": vault}
+    if logins:
+        from .broker_tools import own_logins
+        binding["logins"] = own_logins(logins, ai)
+    return binding
 
 
 def project_enabled(harness, limit, cwd, project_root):
@@ -2416,6 +2425,10 @@ def main():
                         help="A route to a second git host of the server's closed list, as the launcher read it: a "
                         "JSON object of host, user, port, host_key, alias and repository (the AI's home) or "
                         "repositories (an extra route's list); given once per route")
+    parser.add_argument("--ssh-login", action="append", default=[],
+                        help="A deploy login the AI reaches with nexus_ssh action login, as the launcher read it from "
+                        "the server profile's ssh_logins: a JSON object of ai, alias, host, host_key, name, port and "
+                        "user; given once per route, never by anything but the launcher")
     # The AI's own memory directory (src/server/home.h addMemoryDir; memory.py): its shell writes it.
     parser.add_argument("--memory-dir")
     parser.add_argument("--resume")
@@ -2454,6 +2467,10 @@ def main():
         if args.git_host:
             from .git_grant import parse_routes
             parse_routes(args.git_host)
+        if args.ssh_login:
+            # Read whole at the start, as the git routes are: one that does not read stops the driver with the cause.
+            from .broker_tools import parse_logins
+            parse_logins(args.ssh_login)
         if args.keep_out and not args.limit:
             raise ValueError("Additional kept-out directories require a workspace limit.")
         if args.memory_dir and args.no_memory:

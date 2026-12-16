@@ -66,7 +66,7 @@
     }
   },
   "nexus_ssh": {
-    "description": "Run a command on a fleet machine by its ssh name (run), or copy a file to one (copy_to) or from one (copy_from). A run is a job on the machine that outlives the call: the call waits up to timeoutSeconds (default 150) and returns the command's exit code and the end of its output; if the command is still running then, it returns its job id and the command goes on, never stopped. wait, with the host and that job, waits again (timeoutSeconds 0 only looks) and returns the exit code once it has one. timeoutSeconds is any length you want (there is no upper limit) and a call that ran out says so, with the limit it had. A harness may end one tool call sooner on its own; the job goes on. The local file of a copy is in your work directory or your tmp (TMPDIR or /tmp); a relative path is taken from your work directory. copy_to makes the remote folder if it is missing and copy_from the local one; copy_to keeps the file's mode.",
+    "description": "Run a command on a fleet machine by its ssh name (run), or copy a file to one (copy_to) or from one (copy_from). A run is a job on the machine that outlives the call: the call waits up to timeoutSeconds (default 150) and returns the command's exit code and the end of its output; if the command is still running then, it returns its job id and the command goes on, never stopped. wait, with the host and that job, waits again (timeoutSeconds 0 only looks) and returns the exit code once it has one. timeoutSeconds is any length you want (there is no upper limit) and a call that ran out says so, with the limit it had. A harness may end one tool call sooner on its own; the job goes on. The local file of a copy is in your work directory or your tmp (TMPDIR or /tmp); a relative path is taken from your work directory. copy_to makes the remote folder if it is missing and copy_from the local one; copy_to keeps the file's mode. login sends command as written to a deploy login routed for you (host, login) and waits.",
     "timeoutArg": {
       "default": 150,
       "margin": 60
@@ -88,7 +88,8 @@
             "run",
             "wait",
             "copy_to",
-            "copy_from"
+            "copy_from",
+            "login"
           ]
         },
         "host": {
@@ -96,7 +97,7 @@
         },
         "command": {
           "type": "string",
-          "description": "For run: the shell command on the machine"
+          "description": "For run: the shell command on the machine. For login: the gate's verb and arguments"
         },
         "vaultJob": {
           "type": "string",
@@ -110,14 +111,18 @@
           "type": "string",
           "description": "For wait: the job id a run returned"
         },
+        "login": {
+          "type": "string",
+          "description": "For login: its user"
+        },
         "timeoutSeconds": {
           "type": "integer",
           "minimum": 0,
-          "description": "For run and wait: how long the call waits for the exit code (default 150; no upper limit); the command keeps running past it. For copy_to and copy_from: how long the copy may take before it is stopped (default 600)"
+          "description": "For run and wait: how long the call waits for the exit code (default 150; no upper limit); the command keeps running past it. For copy_to, copy_from and login: how long it may take before it is stopped (default 600)"
         },
         "path": {
           "type": "string",
-          "description": "For copy_to: the file to send. For copy_from: where it lands, a file or a folder (ending in / or existing) that keeps the remote name"
+          "description": "For copy_to: the file to send. For copy_from: where it lands, a file or a folder (ending in / or existing) that keeps the remote name. For login: its stdin"
         },
         "remote": {
           "type": "string",

@@ -759,6 +759,182 @@ def no_folder(output):
 SSH_OPTIONS = ["-oBatchMode=yes", "-oConnectTimeout=15", "-oClearAllForwardings=yes", "-oForwardAgent=no"]
 
 
+# action login (docs/policy.md "Deploy logins"): one command line, sent as the AI wrote it, to a forced-command deploy
+# login (a gate on the far side runs only its own verbs), on the AI's own ssh alias, with the address, port and pinned
+# host key name the server's list gives. The routes come only from the launcher (--ssh-login, nexus_policy
+# ssh_login_flags), each naming the AI it is for. The identity is bound four ways, all checked here before ssh runs:
+#   1. a route is used only by the AI it names (own_logins at the binding, login_argv again at each call);
+#   2. its alias ends in -<ai> (parse_logins);
+#   3. every key ssh resolves for the alias is a file named <ai> (login_identity, from `ssh -G` with the call's own
+#      options), so a person's ssh config that points the alias at another AI's key, or at none (ssh's defaults, the
+#      person's own), is refused before any connection;
+#   4. ssh offers only those files: no agent, no PKCS#11 provider, no proxy, no shared connection, no forwarding.
+# No job script: the gate gets the line exactly, and the call waits for its answer. The line is printable ASCII words
+# with no shell syntax, so even a far side that ran it in a shell would run one command. A user the server's list never
+# gives (root, nova, the server's own login) is refused here too. `path`, when given, is a file in the AI's home or tmp,
+# copied first (copy_out_of_home), and sent as the command's standard input (vg-deploy's release archive).
+LOGIN_FIELDS = ("ai", "alias", "host", "host_key", "name", "port", "user")
+LOGIN_ARGUMENTS = frozenset({"action", "host", "login", "command", "path", "timeoutSeconds"})
+LOGIN_COMMAND_MOST = 1024
+LOGIN_WORD = re.compile(r"[A-Za-z0-9._:/@=+,-]+")
+LOGIN_NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,62}")
+LOGIN_ALIAS = re.compile(r"[a-z0-9][a-z0-9.-]{0,252}")
+LOGIN_HOST = re.compile(r"[a-z0-9][a-z0-9.-]{0,252}")
+LOGIN_USER = re.compile(r"[a-z_][a-z0-9_-]{0,31}")
+LOGIN_AI = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
+RESERVED_LOGINS = frozenset({"root", "nova"})
+LOGIN_SECONDS = 600
+LOGIN_SSH_OPTIONS = ["-T", *SSH_OPTIONS, "-oForwardX11=no", "-oStrictHostKeyChecking=yes", "-oUpdateHostKeys=no",
+                     "-oIdentitiesOnly=yes", "-oIdentityAgent=none", "-oPKCS11Provider=none", "-oProxyCommand=none",
+                     "-oProxyJump=none", "-oControlMaster=no", "-oControlPath=none", "-oPermitLocalCommand=no",
+                     "-oLogLevel=ERROR"]
+
+
+def server_login():
+    """The login this driver (and so the server) runs as: its keys are the person's, so it is never a deploy login."""
+    import pwd
+    try:
+        return pwd.getpwuid(os.getuid()).pw_name
+    except KeyError:
+        return ""
+
+
+def _is_name(text, pattern):
+    return isinstance(text, str) and bool(pattern.fullmatch(text)) and ".." not in text
+
+
+def parse_logins(texts, *, login=None):
+    """The --ssh-login values the launcher gave, as a tuple of dicts, or ValueError: each exactly LOGIN_FIELDS, its
+    alias ending in -<ai>, its user never root, nova or the server's own login (`login`, this process's by default),
+    and no alias or name given twice."""
+    reserved = RESERVED_LOGINS | {login if login is not None else server_login()}
+    out, aliases, names = [], set(), set()
+    for text in texts or ():
+        try:
+            route = json.loads(text) if isinstance(text, str) else None
+        except ValueError:
+            route = None
+        if (not isinstance(route, dict) or sorted(route) != sorted(LOGIN_FIELDS)
+                or not _is_name(route["ai"], LOGIN_AI) or not _is_name(route["alias"], LOGIN_ALIAS)
+                or not _is_name(route["host"], LOGIN_HOST) or not _is_name(route["host_key"], LOGIN_HOST)
+                or not _is_name(route["name"], LOGIN_NAME) or not _is_name(route["user"], LOGIN_USER)
+                or type(route["port"]) is not int or not 1 <= route["port"] <= 65535):
+            raise ValueError("An --ssh-login route does not read: a JSON object of exactly "
+                             f"{', '.join(LOGIN_FIELDS)}.")
+        if not route["alias"].endswith("-" + route["ai"]) or route["alias"] in (route["host"], route["host_key"]):
+            raise ValueError(f"The --ssh-login route {route['name']}'s alias does not name its AI.")
+        if route["user"] in reserved:
+            raise ValueError(f"The --ssh-login route {route['name']} names {route['user']}, which is never a deploy "
+                             "login.")
+        if route["alias"] in aliases or (route["ai"], route["name"]) in names:
+            raise ValueError("Two --ssh-login routes give one alias or one login.")
+        aliases.add(route["alias"])
+        names.add((route["ai"], route["name"]))
+        out.append(route)
+    return tuple(out)
+
+
+def own_logins(texts, ai):
+    """The routes of `texts` (parse_logins) that are `ai`'s, the AI this driver serves; any other AI's is dropped, and
+    the server's log says so. An AI with no name has none."""
+    routes = parse_logins(texts)
+    mine = tuple(route for route in routes if ai and route["ai"] == ai)
+    for route in routes:
+        if route not in mine:
+            print(f"nexus broker: ai={ai or '-'} tool={SSH} target={route['name']} command=login result=dropped: the "
+                  "route is another AI's", file=sys.stderr, flush=True)
+    return mine
+
+
+def login_route(arguments, logins, ai):
+    """The route a login call names, or ValueError: host is the login's name (or its host), login its user, and the
+    route is the calling AI's own."""
+    extra = sorted(set(arguments) - LOGIN_ARGUMENTS)
+    if extra:
+        raise ValueError(f"action login takes host, login, command, path and timeoutSeconds; not {', '.join(extra)}.")
+    host, login = arguments.get("host"), arguments.get("login")
+    mine = [r for r in logins if ai and r["ai"] == ai]
+    route = next((r for r in mine if host in (r["name"], r["host"]) and login == r["user"]), None)
+    if route is None:
+        names = ", ".join(f"login {r['user']} on host {r['name']}" for r in mine) or "none"
+        raise ValueError(f"No deploy login {login}@{host} is routed for you. Yours: {names}. The server's list "
+                         "(ssh_logins in the server profile's config.json) gives each AI its own.")
+    return route
+
+
+def login_command(command):
+    """The one command line, or ValueError: printable ASCII words (letters, digits and ._:/@=+,-) one space apart,
+    at most LOGIN_COMMAND_MOST bytes; no newline, no control character, no shell syntax, no quoting."""
+    if not isinstance(command, str) or not command:
+        raise ValueError("Give command: the deploy gate's verb and its arguments, as one line (as \"sites\").")
+    if len(command) > LOGIN_COMMAND_MOST:
+        raise ValueError(f"The command is {len(command)} characters; a deploy command is at most {LOGIN_COMMAND_MOST}.")
+    if not all(LOGIN_WORD.fullmatch(word) for word in command.split(" ")):
+        raise ValueError("The command is words of letters, digits and ._:/@=+,- one space apart: no newline, no "
+                         "control or non-ASCII character, no quotes and no shell syntax. The gate takes only its own "
+                         "verbs.")
+    return command
+
+
+def login_argv(route, command, *, settings=False):
+    """ssh's argv for a login call, or, with `settings`, the same options for `ssh -G` (login_identity)."""
+    head = ["/usr/bin/ssh", *(["-G"] if settings else []), *LOGIN_SSH_OPTIONS, "-oHostname=" + route["host"],
+            "-oHostKeyAlias=" + route["host_key"], "-p", str(route["port"]), "--", route["user"] + "@" + route["alias"]]
+    return head if settings else [*head, command]
+
+
+def login_identity(route, shown):
+    """None when ssh's settings for the route (`ssh -G` output, `shown`) offer the AI's own key and nothing else, else
+    why not: every identity file is named <ai>, there is at least one, no agent, no PKCS#11 provider, and the user,
+    address and key name are the route's."""
+    seen = {}
+    for line in shown.splitlines():
+        key, _, value = line.strip().partition(" ")
+        seen.setdefault(key.lower(), []).append(value.strip())
+    files = seen.get("identityfile", [])
+    if not files:
+        return f"ssh names no key for {route['alias']}"
+    for path in files:
+        if posixpath.basename(path) != route["ai"]:
+            return (f"ssh's key for {route['alias']} is {posixpath.basename(path)}, not a file named {route['ai']}: "
+                    f"the alias must name {route['ai']}'s own key (and IdentitiesOnly), never the person's or another "
+                    "AI's")
+    expected = {"user": route["user"], "hostname": route["host"], "hostkeyalias": route["host_key"],
+                "identityagent": "none", "identitiesonly": "yes", "port": str(route["port"])}
+    for key, value in expected.items():
+        if seen.get(key, [value])[0] != value:
+            return f"ssh's {key} for {route['alias']} is {seen[key][0]}, not {value}"
+    if seen.get("pkcs11provider", ["none"])[0] not in ("none", ""):
+        return f"ssh offers a PKCS#11 provider for {route['alias']}"
+    return None
+
+
+def ssh_settings(argv):
+    """`ssh -G`'s output for argv (login_argv with settings), or ValueError. It reads the person's ssh config and
+    connects nowhere."""
+    try:
+        done = subprocess.run(argv, capture_output=True, text=True, timeout=15, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.TimeoutExpired):
+        raise ValueError("ssh could not read its settings for the deploy login.") from None
+    if done.returncode:
+        raise ValueError(f"ssh could not read its settings for the deploy login: {done.stderr.strip()[:200]}")
+    return done.stdout
+
+
+def login_plan(arguments, logins, ai, home, cwd, tmp=(), *, settings=ssh_settings):
+    """(argv, the file for its standard input or None, the route) of a login call, or ValueError. Off the event loop:
+    it runs `ssh -G` (settings) and copies the input file."""
+    route = login_route(arguments, logins, ai)
+    command = login_command(arguments.get("command"))
+    why = login_identity(route, settings(login_argv(route, command, settings=True)))
+    if why:
+        raise ValueError(f"The deploy login {route['user']}@{route['name']} is not set up for you: {why}.")
+    feed = None
+    if arguments.get("path") is not None:
+        feed = copy_out_of_home(home, arguments.get("path"), cwd, tmp)
+    return login_argv(route, command), feed, route
+
+
 def ssh_argv(arguments, home, cwd, *, machines=(), local=this_machine, tmp=()):
     """ssh's or scp's argv for an AI's call and what to do once it succeeds (or None), or ValueError. The host must be
     a fleet machine in `machines` and never this machine (`local`). A copy reads from or lands in the AI's home or one
@@ -1197,9 +1373,10 @@ async def sweep_ssh_jobs(ledger, ended):
     return held
 
 
-async def job_ended(host, job, *, ai, home, registry=None, tmp=(), runner=run, ssh=ssh_checked):
+async def job_ended(host, job, *, ai, home, registry=None, tmp=(), runner=run, ssh=ssh_checked, logins=()):
     """Whether nexus_ssh job `job` on `host` has exited: True; False while it runs or the machine does not know it;
-    None when the machine was not reached. A wait of no seconds, through the same path as the AI's own."""
+    None when the machine was not reached. A wait of no seconds, through the same path as the AI's own (a deploy
+    login, `logins`, has no jobs)."""
     meta = {}
     try:
         await _call(SSH, {"action": "wait", "host": host, "job": job, "timeoutSeconds": 0}, ai=ai, home=home,
@@ -1257,11 +1434,46 @@ async def _run_preemptable(runner_coro, preempt):
             await asyncio.gather(waiter, return_exceptions=True)
 
 
+async def _login(arguments, *, ai, home, tmp, runner, logins, preempt, settings):
+    """nexus_ssh action login (login_plan): one command on one of the AI's own deploy logins, waited for."""
+    target = "-"
+    with tempfile.TemporaryDirectory(prefix="nexus-broker-") as cwd:
+        try:
+            if not home:
+                raise ValueError("This conversation has no home for nexus_ssh.")
+            seconds = limit_seconds(arguments, LOGIN_SECONDS)
+            argv, feed, route = await asyncio.to_thread(login_plan, arguments, logins, ai, home, cwd, tmp,
+                                                        settings=settings)
+            target = f"{route['user']}@{route['name']}"
+        except (ValueError, OSError) as error:
+            log(ai, SSH, target, "login", "refused")
+            return refused(str(error))
+        if preempt is not None and preempt.pending():
+            log(ai, SSH, target, "login", "interrupted")
+            return {"content": [{"type": "text", "text": INTERRUPTED_TEXT}], "isError": False}
+        try:
+            with open(feed, "rb") if feed else open(os.devnull, "rb") as stdin:
+                outcome, preempted = await _run_preemptable(runner(argv, cwd, timeout=seconds, stdin=stdin), preempt)
+        except (OSError, TimeoutError) as error:
+            log(ai, SSH, target, "login", f"failed: {type(error).__name__}")
+            return refused(f"The call did not finish: {error}")
+    if preempted:
+        log(ai, SSH, target, "login", "interrupted")
+        return {"content": [{"type": "text", "text": INTERRUPTED_TEXT}], "isError": False}
+    code, output, truncated = outcome
+    if code is None:
+        log(ai, SSH, target, "login", "timeout")
+        return refused(timed_out_words(f"{SSH} login", seconds))
+    log(ai, SSH, target, "login", f"exit {code}")
+    return text(code, output[:LIMIT], truncated or len(output) > LIMIT)
+
+
 async def _call(name, arguments, *, ai, home, registry=None, tmp=(), runner=run, ssh=ssh_checked, job=new_job,
-                ledger=None, ssh_jobs=None, meta_out=None, preempt=None):
+                ledger=None, ssh_jobs=None, meta_out=None, preempt=None, logins=(), settings=ssh_settings):
     """One tool call: the result for the AI, and one line in the server log. `registry` is the vault binding the
     fleet's machine list is read through (registry_tool); `tmp` the AI's temporary directories, which a copy may read
-    from or land in besides its home. `job` names a new run's job (tests give a fixed one)."""
+    from or land in besides its home. `job` names a new run's job (tests give a fixed one). `logins` are the deploy
+    logins the launcher routed for this AI (own_logins), and `settings` reads ssh's settings for one (tests fake it)."""
     arguments = arguments if isinstance(arguments, dict) else {}
     unknown = sorted(set(arguments) - set(SCHEMAS[name]["properties"]))
     if unknown:
@@ -1269,6 +1481,12 @@ async def _call(name, arguments, *, ai, home, registry=None, tmp=(), runner=run,
         # 2026-12-02: localPath and remotePath for path and remote got a bare refusal).
         log(ai, name, "-", "-", "refused")
         return refused(f"{name} takes {', '.join(SCHEMAS[name]['properties'])}; not {', '.join(unknown)}.")
+    if name == SSH and arguments.get("action") == "login":
+        return await _login(arguments, ai=ai, home=home, tmp=tmp, runner=runner, logins=logins, preempt=preempt,
+                            settings=settings)
+    if name == SSH and "login" in arguments:
+        log(ai, name, "-", "-", "refused")
+        return refused("login is for action login only: run, wait, copy_to and copy_from reach fleet machines.")
     private = name == SSH and ("secret" in arguments or "vaultJob" in arguments)
     if private:
         secret, record = arguments.get("secret"), arguments.get("vaultJob")
@@ -1367,14 +1585,15 @@ async def _call(name, arguments, *, ai, home, registry=None, tmp=(), runner=run,
 
 
 async def call(name, arguments, *, ai, home, registry=None, tmp=(), runner=run, ssh=ssh_checked, job=new_job,
-               ledger=None, ssh_jobs=None, preempt=None):
+               ledger=None, ssh_jobs=None, preempt=None, logins=(), settings=ssh_settings):
     return await _call(name, arguments, ai=ai, home=home, registry=registry, tmp=tmp, runner=runner, ssh=ssh, job=job,
-                       ledger=ledger, ssh_jobs=ssh_jobs, preempt=preempt)
+                       ledger=ledger, ssh_jobs=ssh_jobs, preempt=preempt, logins=logins, settings=settings)
 
 
 # The Claude driver's way in (drivers/claude/src/broker.ts): one call, as a JSON object on standard input
-# ({"name", "arguments", "ai", "home", "registry": [helper, store, project] or null}), its result as a JSON object on
-# standard output, and the call's one line for the server log on standard error, which the driver passes on.
+# ({"name", "arguments", "ai", "home", "registry": [helper, store, project] or null, "logins": the --ssh-login values the
+# launcher gave the driver, optional}), its result as a JSON object on standard output, and the call's one line for the
+# server log on standard error, which the driver passes on.
 CALL_LIMIT = 1024 * 1024
 
 
@@ -1388,6 +1607,7 @@ def mcp_call(stdin=None, stdout=None, *, call_tool=None):
         if not isinstance(request, dict) or request.get("name") not in NAMES:
             raise ValueError("Name nexus_github or nexus_ssh.")
         ai, home, registry, tmp = request.get("ai"), request.get("home"), request.get("registry"), request.get("tmp")
+        logins = request.get("logins")
         if not isinstance(ai, str) or not isinstance(home, str) or not (home == "" or os.path.isabs(home)):
             raise ValueError("The call's AI and home are invalid.")
         if registry is not None and (not isinstance(registry, list) or not registry
@@ -1396,6 +1616,9 @@ def mcp_call(stdin=None, stdout=None, *, call_tool=None):
         if tmp is not None and (not isinstance(tmp, list)
                                 or not all(isinstance(p, str) and os.path.isabs(p) for p in tmp)):
             raise ValueError("The call's tmp directories are invalid.")
+        if logins is not None and (not isinstance(logins, list) or not all(isinstance(t, str) for t in logins)):
+            raise ValueError("The call's deploy logins are invalid.")
+        logins = own_logins(logins or (), ai)
     except ValueError as error:
         result = refused(str(error))
     else:
@@ -1403,6 +1626,8 @@ def mcp_call(stdin=None, stdout=None, *, call_tool=None):
         kwargs = {"ai": ai, "home": home or None, "registry": tuple(registry) if registry else None}
         if tmp is not None:
             kwargs["tmp"] = tuple(tmp)
+        if logins:
+            kwargs["logins"] = logins
         if call_tool is None:
             result = asyncio.run(_call(request["name"], request.get("arguments"), **kwargs, meta_out=meta))
             if "job_completed" in meta:

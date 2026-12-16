@@ -762,6 +762,57 @@ Two readers take the list, in the same form, and answer the same cases (`tests/p
 The list is read strictly: an unknown field, a malformed name, port or `repos` entry, `github.com` named, or one alias
 given to two AIs refuses every configured host, naming the place; github.com still answers.
 
+## Deploy logins
+
+`nexus_ssh` `action login` reaches a deploy login: an account whose `authorized_keys` forces a gate
+(`command="<gate>",restrict`) that runs only its own verbs. The AI sends one command line, which reaches the gate
+exactly as written, on the AI's own key, and the call waits for the gate's answer. The logins are a closed list in the
+server profile's `config.json`, beside `git_hosts`:
+
+```json
+"ssh_logins": {
+  "web": {"host": "web.example.ts.net", "host_key": "web.example.ts.net", "user": "web-deploy", "port": 22,
+          "enabled": true, "aliases": {"stella": "web-deploy-stella"}}
+}
+```
+
+| Field | Meaning |
+|---|---|
+| name (the key) | What the AI calls the login's `host`: lower case letters, digits and `-` |
+| `host` | The machine's ssh name, given to ssh as `-oHostname` |
+| `host_key` | The name its host key is pinned under in `known_hosts` (`-oHostKeyAlias`, `StrictHostKeyChecking=yes`) |
+| `user` | The deploy login; never `root`, `nova` or the login nexus-server runs as |
+| `port` | Its ssh port, 22 when not given |
+| `enabled` | `true` to give the routes; off when not given |
+| `aliases` | AI name: that AI's own ssh alias, which must end in `-<ai>` and names one login only |
+
+How a call is made, and what is refused:
+
+- **The identity comes from the launcher.** `policy/nexus_policy.py` `ssh_login_flags` reads the list outside every
+  wall and gives a walled AI's driver one `--ssh-login` per enabled entry that names an alias for that AI, tagged
+  with the AI's name as the server started it. The admin, unwalled, gets none. A `--ssh-login` on the drivers file's
+  line is refused: only the launcher gives one.
+- **A driver keeps only its own AI's routes** (`broker_tools.own_logins`; a route for another AI is dropped and
+  logged), and each call is answered only from the calling AI's routes (`login_route`): `host` is the login's name (or
+  its `host`) and `login` its `user`. Anything else is refused, naming the AI's own logins.
+- **The key is the AI's own.** Before any connection the driver runs `ssh -G` with the call's own options and refuses
+  the call unless every key file ssh would offer for the alias is named after the AI (as
+  `~/.ssh/nexus-git-mas/<ai>`): another AI's key, no key, or ssh's default keys (the person's) are refused. The ssh
+  that runs has no agent, no PKCS#11 provider, no proxy, no shared connection, no forwarding and no local command
+  (`LOGIN_SSH_OPTIONS`); the person's ssh config gives the alias its key, `IdentitiesOnly yes` among it.
+- **One line, as written.** `command` is words of letters, digits and `._:/@=+,-` one space apart, at most 1024
+  characters: no newline, control or non-ASCII character, quote or shell syntax. No job script wraps it. `path`, when
+  given, is a file in the AI's work directory or tmp, copied first, and sent as the command's standard input.
+  `timeoutSeconds` is 600 when not given, of any length.
+- **The list is read strictly.** An unknown field, a malformed value, a reserved user, an alias that does not end in
+  `-<ai>`, one alias given twice or an alias that is a login's name or host refuses every entry, and the server's log
+  says why (`nexus_policy: no deploy login for <ai>: ...`); the AI's driver still starts.
+- A deploy alias is no fleet machine, so `nexus_ssh` `run` and the copies refuse it, and a `run` or copy that names
+  `login` is refused.
+
+The call is one `nexus broker:` line in the server log (`command=login`, the target `<user>@<name>`), never the
+command's text. Example: `{"action": "login", "host": "web", "login": "web-deploy", "command": "sites"}`.
+
 ## Events available in the native hosts
 
 | Host and event | Context | Result |

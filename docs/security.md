@@ -87,6 +87,17 @@ the driver decides each connection's repository against the list before any ssh,
 never reaches another owner, a look-alike or another case), and a list that does not read refuses the whole of
 `git_hosts`; nothing falls back to a broader route (`models/GitRoutes.tla`, bound by its trace walk).
 
+A deploy login is the one other place `nexus_ssh` reaches: `action login` sends one command line to a forced-command
+account (a gate on the far side runs only its own verbs, as `web-deploy` and `vg-deploy` do), on the AI's own key
+(`docs/policy.md`, "Deploy logins"). The list is the person's, under `ssh_logins` in the server profile's
+`config.json`, and the launcher gives a driver only the routes of the AI the server started it for, each tagged with
+that AI's name. The driver answers a call only from the calling AI's own routes, checks with `ssh -G` that the alias
+offers only key files named for that AI (never ssh's default keys, which are the person's), and runs ssh with no
+agent, proxy, shared connection or forwarding, the host's key pinned by name. The line is plain words, with no
+newline, control character, quote or shell syntax, and is sent as written: no job script, so the gate sees exactly
+it. root, nova and the server's own login are never a deploy login; a deploy alias is no fleet machine, so `run` and
+the copies refuse it.
+
 ### The push guard
 
 The push guard is a set of git hooks (`push-guard.yml` installs them, `tools/toolkit/assets/fleet`): its `pre-push`
