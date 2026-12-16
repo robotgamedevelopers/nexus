@@ -24,7 +24,9 @@ const read = (name: string): string => readFileSync(new URL(`../../src/${name}`,
 // 2026-12-06: tools 7680 to 8040 for nexus_bsky (roadmap t-v1-bsky-min), +nexus_mail (t-v1-mail-min),
 // +nexus_discord (t-v1-discord-min); measured 8184 tokens with all 3 enabled plus ~3 percent slack.
 // The budget includes the secret-setting guidance and excludes the retired session-opening tool.
-const kBudget = { startup: 420, tools: 8500 };
+// 2026-12-15: tools 8500 to 8560 for nexus_ssh action login (a deploy login routed for the AI, docs/policy.md
+// "Deploy logins"), its words trimmed first; measured 8547.
+const kBudget = { startup: 420, tools: 8560 };
 
 void test('the estimate is a fourth of the bytes, rounded up', () => {
     assert.deepEqual(['', 'a', 'abcd', 'abcde', 'é'].map(tokens), [0, 1, 1, 2, 1]);

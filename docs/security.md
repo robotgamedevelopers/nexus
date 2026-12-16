@@ -87,6 +87,21 @@ the driver decides each connection's repository against the list before any ssh,
 never reaches another owner, a look-alike or another case), and a list that does not read refuses the whole of
 `git_hosts`; nothing falls back to a broader route (`models/GitRoutes.tla`, bound by its trace walk).
 
+A deploy login is the one other place `nexus_ssh` reaches: `action login` sends one command line to a forced-command
+account (a gate on the far side runs only its own verbs, as `web-deploy` and `vg-deploy` do), on the AI's own key
+(`docs/policy.md`, "Deploy logins"). That an AI gets no shell there rests on that forced command, on the far side: the list
+must name only logins whose every key line forces a gate. The list is the person's, under `ssh_logins` in the server profile's
+`config.json`, and names AIs, never keys: the launcher gives a driver only the routes of the AI the server started it
+for, each with that AI's key path derived from its name (`~/.ssh/nexus-git-mas/<ai>` under the server login's home),
+and the driver derives it again and refuses a route that differs. ssh runs with no configuration file
+(`-F /dev/null`), that key alone, no agent, proxy, shared connection, forwarding or sent environment, the host's key
+pinned by name; the key must be there (ssh would otherwise try the person's default keys). The line is plain words,
+none a short option or an absolute path, with no newline, control character, quote or shell syntax, and is sent as written: no job script.
+Its standard input, when the AI names a file (512 MiB at most), is what the descriptor that was checked held, piped,
+never the path opened again, and
+every broker call's own folder is under the server login's `~/.nexus/server/broker-tmp`, never where the AI writes, so
+nothing scp sends can be swapped for a link. root, nova and the server's own login are never a deploy login.
+
 ### The push guard
 
 The push guard is a set of git hooks (`push-guard.yml` installs them, `tools/toolkit/assets/fleet`): its `pre-push`

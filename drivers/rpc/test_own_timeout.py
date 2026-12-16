@@ -50,6 +50,7 @@ class Conformance(unittest.TestCase):
             self.assertIn("no upper limit", str(said.exception), bad)
         self.assertEqual(served.deadline(YEAR), YEAR)
         self.assertEqual(served.deadline(HUGE), served.FOREVER)
+        self.assertIsNone(served.deadline(None), "no default deadline (nexus_ssh login) is none, never an error")
         float(served.FOREVER)  # a deadline the clock can hold
 
     def test_every_harness_is_shown_the_argument_with_no_maximum_and_says_it_in_words(self):

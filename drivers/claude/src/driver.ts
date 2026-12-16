@@ -54,7 +54,7 @@ import { reserveTool, type ReserveContext } from './reserve.js';
 import type { SessionToolContext } from './tool-helper.js';
 import { toolkitTool } from './toolkit.js';
 import { novaTools, type NovaContext } from './nova.js';
-import { brokerTools, JobSweeper, jobEnded, sweepSshJobs, type BrokerContext } from './broker.js';
+import { brokerTools, JobSweeper, jobEnded, sshLogins, sweepSshJobs, type BrokerContext } from './broker.js';
 import { roadmapTool } from './roadmap.js';
 import { capped, type Spill, spillFor } from './result-cap.js';
 import { sprintTool, type SprintContext } from './sprint.js';
@@ -228,6 +228,8 @@ export interface Arguments {
     /** Routes to second git hosts of the server's closed list, as the launcher gave them, once each: the home's and any
      * extra routes (git-grant.ts gitRoutes). */
     gitHosts?: string[];
+    /** Deploy logins the launcher routed for this AI (nexus_ssh action login; broker.ts sshLogins), once each. */
+    sshLogins?: string[];
     busListener?: string;
     busSender?: string;
     noSandbox?: boolean;
@@ -258,7 +260,7 @@ export function parseArguments(argv: readonly string[]): Arguments | { error: st
             continue;
         }
         const value = argv[i + 1];
-        if (value === undefined || !['--account', '--cwd', '--resume', '--limit', '--write-dir', '--git-remote', '--git-host', '--bus-listener', '--bus-sender', '--read-dir', '--keep-out', '--model', '--effort', '--setting-sources', '--claude', '--startup-context-fd', '--primary-context-fd', '--account-email', '--verified-helper', '--auth-claude', '--memory-dir', '--max-subagents'].includes(name ?? '')) {
+        if (value === undefined || !['--account', '--cwd', '--resume', '--limit', '--write-dir', '--git-remote', '--git-host', '--ssh-login', '--bus-listener', '--bus-sender', '--read-dir', '--keep-out', '--model', '--effort', '--setting-sources', '--claude', '--startup-context-fd', '--primary-context-fd', '--account-email', '--verified-helper', '--auth-claude', '--memory-dir', '--max-subagents'].includes(name ?? '')) {
             return { error: `unknown or incomplete argument ${name ?? ''}; ${kUsage}` };
         }
         i++;
@@ -316,6 +318,7 @@ export function parseArguments(argv: readonly string[]): Arguments | { error: st
             case '--bus-listener': a.busListener = value; break;
             case '--git-remote': a.gitRemote = value; break;
             case '--git-host': (a.gitHosts ??= []).push(value); break;
+            case '--ssh-login': (a.sshLogins ??= []).push(value); break;
             case '--read-dir':
             case '--write-dir':
                 if (!isAbsolute(value) || value === '/' || Array.from(value).some(c => c.charCodeAt(0) < 32 || '*?[]'.includes(c))) {
@@ -358,13 +361,17 @@ export function parseArguments(argv: readonly string[]): Arguments | { error: st
     if (a.account === undefined || a.account === '') {
         return { error: `--account <name> is required: the account's login is ~/.nexus/server/accounts/<name>; ${kUsage}` };
     }
-    if (a.noSandbox && (a.limit || a.keepsOut.length || a.gitRemote || a.gitHosts?.length || a.writeDirs?.length || a.readDirs?.length))
+    if (a.noSandbox && (a.limit || a.keepsOut.length || a.gitRemote || a.gitHosts?.length || a.sshLogins?.length || a.writeDirs?.length || a.readDirs?.length))
         return {error: '--no-sandbox conflicts with workspace restrictions'};
-    if ((a.gitRemote || a.gitHosts?.length || a.busListener || (a.busSender && !a.noSandbox) || a.readDirs?.length) && a.limit !== 'cwd') return {error: 'workspace grants require --limit cwd'};
+    if ((a.gitRemote || a.gitHosts?.length || a.sshLogins?.length || a.busListener || (a.busSender && !a.noSandbox) || a.readDirs?.length) && a.limit !== 'cwd') return {error: 'workspace grants require --limit cwd'};
     if (a.gitHosts?.length) {
         // Read whole here, as the harness's start reads them again: a route that does not read stops the driver with
         // the cause, never a grant broader than the launcher gave (git-grant.ts gitRoutes).
         try { gitRoutes(a.gitHosts); } catch { return {error: '--git-host is not a route the launcher gives (git-grant.ts gitRoutes)'}; }
+    }
+    if (a.sshLogins?.length) {
+        // Read whole here, as the git routes are: one that does not read stops the driver with the cause.
+        try { sshLogins(a.sshLogins); } catch { return {error: '--ssh-login is not a route the launcher gives (broker.ts sshLogins)'}; }
     }
     if (a.writeDirs?.length && a.limit !== 'cwd') return { error: '--write-dir requires --limit cwd' };
     if (a.keepsOut.length > 0 && a.limit !== 'cwd') {
@@ -1245,6 +1252,7 @@ export class Driver {
         // GitHub and ssh on the person's logins for every walled AI, as the RPC drivers give theirs (broker.ts); the
         // admin, unwalled, has gh and ssh themselves. Logged as the AI's bus name, else the server's tool principal.
         else start.broker = () => ({ai: busName(this.args.busSender) ?? this.toolPrincipal ?? '', home: this.args.cwd,
+            ...(this.args.sshLogins?.length ? {logins: this.args.sshLogins} : {}),
             ...(this.vault ? {registry: [this.vault.helper, this.vault.store, ...(this.vault.project ? [this.vault.project] : [])]} : {})});
         this.sweepLedger = start.ledger;
         this.sweepBroker = start.broker;

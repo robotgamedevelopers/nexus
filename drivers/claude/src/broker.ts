@@ -13,15 +13,53 @@ import {later, served, servedWait} from './served.js';
 import {kDriverDir} from './wall.js';
 
 /** The call's binding, from the server and never the AI: who it is logged as, its home, and the fleet's registry
- * (the vault binding: helper, store, project), through which nexus_ssh reads the fleet's machines, plus tmp dirs. */
-export interface BrokerContext {ai: string; home: string; registry?: string[]; tmp?: string[]}
+ * (the vault binding: helper, store, project), through which nexus_ssh reads the fleet's machines, plus tmp dirs, and
+ * the deploy logins the launcher routed for this AI (--ssh-login, as given: broker_tools.own_logins keeps the ones
+ * that name `ai` and reads each whole). */
+export interface BrokerContext {ai: string; home: string; registry?: string[]; tmp?: string[]; logins?: string[]}
+
+/** The fields of a --ssh-login route, as the launcher writes it (policy/nexus_policy.py ssh_login_flags). */
+const kLoginFields = ['ai', 'host', 'host_key', 'key', 'known_hosts', 'name', 'port', 'user'];
+const kLoginName = /^(?!.*\.\.)[a-z0-9][a-z0-9.-]{0,252}$/;
+/** An absolute path with no '.' or '..' part and no control character (broker_tools.parse_logins checks it is
+ * exactly login_files' for its AI). */
+const kLoginPath = /^(?:\/(?!\.\.?(?:\/|$))[^/]+)+$/;
+const isLoginPath = (text: unknown): boolean => typeof text === 'string' && kLoginPath.test(text)
+    && !Array.from(text).some(c => c.charCodeAt(0) < 32 || c.charCodeAt(0) === 127);
+
+/** The launcher's --ssh-login values, read whole, as broker_tools.parse_logins reads them again at each call: exactly
+ * kLoginFields, names that read, a port, and a key and known_hosts that are absolute paths, the key named for its AI;
+ * throws on anything else. */
+export function sshLogins(values: readonly string[]): Record<string, unknown>[] {
+    return values.map(text => {
+        const route = JSON.parse(text) as unknown;
+        if (typeof route !== 'object' || route === null || Array.isArray(route)) throw new Error('not an object');
+        const r = route as Record<string, unknown>;
+        if (Object.keys(r).sort().join(',') !== kLoginFields.join(',')) throw new Error('not the route\'s fields');
+        const {ai, host, host_key: hostKey, key, known_hosts: knownHosts, name, port, user} = r;
+        if (typeof ai !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(ai) || ai.includes('..')) throw new Error('ai');
+        for (const each of [host, hostKey]) if (typeof each !== 'string' || !kLoginName.test(each)) throw new Error('name');
+        if (typeof name !== 'string' || !/^[a-z0-9][a-z0-9-]{0,62}$/.test(name)) throw new Error('name');
+        if (typeof user !== 'string' || !/^[a-z_][a-z0-9_-]{0,31}$/.test(user)) throw new Error('user');
+        if (typeof port !== 'number' || !Number.isInteger(port) || port < 1 || port > 65535) throw new Error('port');
+        for (const each of [key, knownHosts]) if (!isLoginPath(each)) throw new Error('path');
+        if (!(key as string).endsWith('/' + ai)) throw new Error('key');
+        return r;
+    });
+}
 
 /** The build's RPC runtime (docs/builds.md: drivers/rpc beside drivers/claude). */
 export const kBrokerPython = resolve(kDriverDir, '../rpc/bin/python');
 /** The broker's own bound on a call (ms): the call's own timeoutSeconds, of any length (no ceiling, roadmap
  * t-fh-own-timeout), or its default, with tools.json's margin (servedWait) and a minute more, so broker_tools' own
- * deadline, and its "Timed out" words, always answer first. This one only ends a call that outlives both. */
+ * deadline, and its "Timed out" words, always answer first. This one only ends a call that outlives both; a login
+ * with no timeoutSeconds has none (Infinity: `later` sets its timer again for ever). */
 export function brokerTimeoutMs(name: string, args: unknown): number {
+    // nexus_ssh login has no default deadline (Glenn, 2026-12-16: "I have no time limit for a deploy."): with no
+    // timeoutSeconds of the AI's own it runs until the gate answers (broker_tools.LOGIN_SECONDS), and so does its broker.
+    const given = (args ?? {}) as {action?: unknown; timeoutSeconds?: unknown};
+    if (name === 'nexus_ssh' && given.action === 'login' && (given.timeoutSeconds === undefined || given.timeoutSeconds === null))
+        return Number.POSITIVE_INFINITY;
     return (servedWait(name, args) + 60) * 1000;
 }
 export const kResultLimit = 4 * 1024 * 1024;
@@ -183,7 +221,8 @@ export async function callBroker(context: BrokerContext | undefined, name: strin
     const refused = (text: string): Result => ({isError: true, content: [{type: 'text', text}]});
     if (!context) return refused(`${name} needs a walled AI session`);
     const r = await run(JSON.stringify({name, arguments: args, ai: context.ai, home: context.home,
-        registry: context.registry ?? null, ...(context.tmp === undefined ? {} : {tmp: context.tmp})}),
+        registry: context.registry ?? null, ...(context.tmp === undefined ? {} : {tmp: context.tmp}),
+        ...(context.logins?.length ? {logins: context.logins} : {})}),
         brokerTimeoutMs(name, args));
     // broker_tools writes the call's one line for the server log ("nexus broker: ..."); never an argument's value.
     for (const line of r.stderr.split('\n')) if (line.startsWith('nexus broker: ')) log(line + '\n');

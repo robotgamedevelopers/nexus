@@ -6,6 +6,7 @@ a wait of no seconds on each job, and a release of each the machine says exited.
 does not know, and one on a machine that cannot be reached stay held: nothing is guessed. models/StopGrey.tla
 FinishedReleased. No real time or network: the ledger, the job's state, ssh, the runner and the sleep are seams."""
 import asyncio
+import tempfile
 import unittest
 from unittest import mock
 
@@ -111,8 +112,9 @@ class JobState(unittest.TestCase):
         async def runner(argv, cwd, timeout=None):
             return answer
 
-        with mock.patch("sys.stderr"):
-            state = asyncio.run(broker_tools.job_ended("space", J1, ai="emma", home="/tmp", ssh=ssh, runner=runner))
+        # A home of its own: the call's folder is never made inside a place the AI writes (broker_tools.workdir).
+        with mock.patch("sys.stderr"), tempfile.TemporaryDirectory() as home:
+            state = asyncio.run(broker_tools.job_ended("space", J1, ai="emma", home=home, ssh=ssh, runner=runner))
         return state, seen
 
     def test_exited_is_true_and_the_wait_takes_no_seconds(self):
@@ -312,8 +314,9 @@ class WrapperGone(unittest.TestCase):
         async def runner(argv, cwd, timeout=None):
             return 0, f"nexus-job-exit {J1} killed 8\npartial\n".encode(), False
 
-        with mock.patch("sys.stderr"):
-            state = asyncio.run(broker_tools.job_ended("space", J1, ai="johnny", home="/tmp", ssh=ssh, runner=runner))
+        # A home of its own: the call's folder is never made inside a place the AI writes (broker_tools.workdir).
+        with mock.patch("sys.stderr"), tempfile.TemporaryDirectory() as home:
+            state = asyncio.run(broker_tools.job_ended("space", J1, ai="johnny", home=home, ssh=ssh, runner=runner))
         self.assertIs(state, True)
 
 

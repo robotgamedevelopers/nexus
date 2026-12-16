@@ -627,8 +627,16 @@ class Protocol(unittest.TestCase):
                 self.assertFalse((account / "sent").exists())
 
     def test_no_sandbox_refuses_every_restriction(self):
+        # A deploy login (--ssh-login) is a walled AI's, as the Claude driver has it: never the admin's.
+        from nexus_rpc import broker_tools
+        key, known_hosts = broker_tools.login_files("stella")
+        login = json.dumps({"ai": "stella", "host": "web.example", "host_key": "web.example", "key": key,
+                            "known_hosts": known_hosts, "name": "web", "port": 22, "user": "web-deploy"})
+        with self.driver("codex", "--ssh-login", login) as (p, account):
+            self.assertEqual(self.reply(p, 1)[-1]["outcome"], "ok")
         for extra in (["--no-sandbox", "--limit", "cwd"], ["--no-sandbox", "--keep-out", "/data"],
-                      ["--no-sandbox", "--write-dir", "/tmp"], ["--no-sandbox", "--read-dir", "/tmp"]):
+                      ["--no-sandbox", "--write-dir", "/tmp"], ["--no-sandbox", "--read-dir", "/tmp"],
+                      ["--no-sandbox", "--ssh-login", login]):
             with self.subTest(extra=extra), self.driver("codex", *extra) as (p, account):
                 self.assertEqual(self.read(p)["code"], "other")
                 self.assertEqual(p.wait(timeout=3), 1)
