@@ -52,8 +52,14 @@ export function sshLogins(values: readonly string[]): Record<string, unknown>[] 
 export const kBrokerPython = resolve(kDriverDir, '../rpc/bin/python');
 /** The broker's own bound on a call (ms): the call's own timeoutSeconds, of any length (no ceiling, roadmap
  * t-fh-own-timeout), or its default, with tools.json's margin (servedWait) and a minute more, so broker_tools' own
- * deadline, and its "Timed out" words, always answer first. This one only ends a call that outlives both. */
+ * deadline, and its "Timed out" words, always answer first. This one only ends a call that outlives both; a login
+ * with no timeoutSeconds has none (Infinity: `later` sets its timer again for ever). */
 export function brokerTimeoutMs(name: string, args: unknown): number {
+    // nexus_ssh login has no default deadline (Glenn, 2026-12-16: "I have no time limit for a deploy."): with no
+    // timeoutSeconds of the AI's own it runs until the gate answers (broker_tools.LOGIN_SECONDS), and so does its broker.
+    const given = (args ?? {}) as {action?: unknown; timeoutSeconds?: unknown};
+    if (name === 'nexus_ssh' && given.action === 'login' && (given.timeoutSeconds === undefined || given.timeoutSeconds === null))
+        return Number.POSITIVE_INFINITY;
     return (servedWait(name, args) + 60) * 1000;
 }
 export const kResultLimit = 4 * 1024 * 1024;

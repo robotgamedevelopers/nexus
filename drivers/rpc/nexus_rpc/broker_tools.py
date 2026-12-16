@@ -909,7 +909,9 @@ RESERVED_LOGINS = frozenset({"root", "nova"})
 # Where an AI's own key is: the per-AI key nexus already keeps for each AI (its git-mas identity).
 LOGIN_KEY_DIR = (".ssh", "nexus-git-mas")
 LOGIN_KNOWN_HOSTS = (".ssh", "known_hosts")
-LOGIN_SECONDS = 600
+# A login runs until the gate answers: no default deadline (Glenn, 2026-12-16: "I have no time limit for a deploy. Why
+# would there be one."). It stops early only when the AI gives its own timeoutSeconds.
+LOGIN_SECONDS = None
 LOGIN_SSH_OPTIONS = ["-oBatchMode=yes", "-oConnectTimeout=15", "-oClearAllForwardings=yes", "-oForwardAgent=no",
                      "-oForwardX11=no", "-oStrictHostKeyChecking=yes", "-oUpdateHostKeys=no", "-oIdentitiesOnly=yes",
                      "-oIdentityAgent=none", "-oPKCS11Provider=none", "-oSecurityKeyProvider=internal",
@@ -1248,7 +1250,8 @@ def new_job():
 
 
 def limit_seconds(arguments, default, lowest=1):
-    """The call's own timeoutSeconds, of any length, `default` when it names none, or ValueError saying what it takes."""
+    """The call's own timeoutSeconds, of any length, `default` when it names none (None: no deadline), or ValueError
+    saying what it takes."""
     return served.seconds(arguments.get("timeoutSeconds"), default, lowest)
 
 

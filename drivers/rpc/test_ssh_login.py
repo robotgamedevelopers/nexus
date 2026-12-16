@@ -461,7 +461,9 @@ class LoginCall(Hermetic):
         [run] = fake.runs
         self.assertEqual(run["argv"], broker_tools.login_argv(self.logins[0], f"deploy virtualgo.net {COMMIT}"))
         self.assertNotIn("nexus-job", " ".join(run["argv"]))
-        self.assertEqual(run["timeout"], broker_tools.LOGIN_SECONDS)
+        # No deadline of nexus's own: a login runs until the gate answers (Glenn, 2026-12-16: no time limit for a deploy).
+        self.assertIsNone(broker_tools.LOGIN_SECONDS)
+        self.assertIsNone(run["timeout"])
         self.assertEqual(run["stdin"], b"")
         # The call's folder is the server login's own, never the AI's home or tmp.
         cwd = Path(run["cwd"])

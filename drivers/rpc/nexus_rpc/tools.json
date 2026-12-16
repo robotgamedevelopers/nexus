@@ -118,7 +118,7 @@
         "timeoutSeconds": {
           "type": "integer",
           "minimum": 0,
-          "description": "For run and wait: how long the call waits for the exit code (default 150; no upper limit); the command keeps running past it. For copy_to, copy_from and login: how long it may take before it is stopped (default 600)"
+          "description": "For run and wait: how long the call waits for the exit code (default 150; no upper limit); the command keeps running past it. For copy_to and copy_from: how long the copy may take before it is stopped (default 600). For login: how long it may take before it is stopped (default none: it waits for the answer)"
         },
         "path": {
           "type": "string",

@@ -819,8 +819,8 @@ How a call is made, and what is refused:
   opened by walking from the place's own descriptor with no link, `.` or `..` (`open_in_places`), and that open
   descriptor is the command's standard input, through a pipe the driver fills with at most the size the file had when
   it was checked, from its start (`feed_stdin`): the path is never opened again, and a file that grows sends no
-  more. A file over 512 MiB is refused unread (`LOGIN_STDIN_MOST`). `timeoutSeconds` is the AI's own, of any length
-  (600 when not given), as for every nexus tool. Every broker call's own folder (a
+  more. A file over 512 MiB is refused unread (`LOGIN_STDIN_MOST`). `timeoutSeconds` is the AI's own, of any length.
+  With none given there is no deadline: a login runs until the gate answers (a deploy has no time limit). Every broker call's own folder (a
   copy scp sends or receives, a login's working directory) is under the server login's `~/.nexus/server/broker-tmp`
   (0700), and a call is refused if it would be in any place the AI writes.
 - **The list is read strictly.** An unknown field (a `key` or `aliases` among them), a malformed value or a reserved
