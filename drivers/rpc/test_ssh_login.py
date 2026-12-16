@@ -3,7 +3,7 @@ the launcher gives (broker_tools parse_logins, own_logins, login_route, login_co
 login_plan; docs/policy.md "Deploy logins"). Unit tests: no connection is made, no socket, no network, no real time.
 The runner is a fake; the one real program is `ssh -G`, which reads settings and connects nowhere."""
 import asyncio
-import inspect
+import ast
 import io
 import json
 import os
@@ -70,7 +70,19 @@ def nowhere(host):
     return False
 
 
-class ParseLogins(unittest.TestCase):
+class Hermetic(unittest.TestCase):
+    """Each test sees none of the environment's wall (NEXUS_WALL_*), which in_places and workdir read, whatever runs
+    the tests, and changes no environment beyond itself."""
+
+    def setUp(self):
+        patcher = mock.patch.dict(os.environ)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        for name in [n for n in os.environ if n.startswith("NEXUS_WALL_")]:
+            del os.environ[name]
+
+
+class ParseLogins(Hermetic):
     def test_the_launchers_routes_read_whole(self):
         logins = (route(), route(name="virtualgo", user="vg-deploy", host=VG))
         self.assertEqual(broker_tools.parse_logins([value(r) for r in logins], login="person"), logins)
@@ -136,7 +148,7 @@ class ParseLogins(unittest.TestCase):
             self.assertEqual(len(broker_tools.parse_logins([value(route())])), 1)
 
 
-class OwnLogins(unittest.TestCase):
+class OwnLogins(Hermetic):
     def test_a_driver_keeps_only_the_routes_of_the_ai_it_serves(self):
         logins = (route(), route(name="virtualgo", user="vg-deploy", host=VG), route(ai="emma"))
         texts = [value(r) for r in logins]
@@ -162,10 +174,12 @@ class OwnLogins(unittest.TestCase):
         self.assertIsNone(broker_binding("grok", False, "emma", "/w", vault, texts))
 
 
-class LoginCommand(unittest.TestCase):
+class LoginCommand(Hermetic):
     def test_the_gates_verbs_read(self):
         for command in ("sites", f"check virtualgo.net {COMMIT}", f"deploy virtualgo.net {COMMIT}", "status",
-                        "rollback v1.2.3", "deploy site=a,b:c/d@e+f", "deploy a/b...c x"):
+                        "rollback v1.2.3", "deploy site=a,b:c/d@e+f", "deploy a/b...c x",
+                        # vg-deploy-gate's grammar: a verb, then --staging, then the archive's sha256.
+                        "status --staging", f"deploy --staging {'f' * 64}", "rollback --staging"):
             self.assertEqual(broker_tools.login_command(command), command)
 
     def test_anything_but_one_line_of_plain_words_is_refused(self):
@@ -182,8 +196,12 @@ class LoginCommand(unittest.TestCase):
             "a glob": "deploy * x", "a home": "deploy ~ x", "a backslash": "deploy x\\ y",
             "a comment": "sites #x", "braces": "deploy {a,b} x", "a subshell": "(sh)", "a percent": "deploy %x y",
             # LOW 6 of the review: nothing a gate or a program could read as an option, and no path outside.
-            "an option": "deploy -oProxyCommand=x y", "a long option": "deploy --force x", "a bare dash": "deploy - x",
-            "a leading =": "deploy =x y", "a first word as an option": "-h", "a .. segment": "deploy ../x y",
+            "an option": "deploy -oProxyCommand=x y", "a short flag": "status -s", "a bare dash": "deploy - x",
+            "a long flag with a value": "deploy --staging=yes x", "a bare --": "deploy -- x",
+            "a long flag in capitals": "deploy --Staging x", "three dashes": "deploy ---staging x",
+            "a leading =": "deploy =x y", "a leading @": "deploy @x y", "a leading +": "deploy +x y",
+            "an absolute path": "deploy /etc/passwd y", "a root": "deploy / y", "a leading dot": "deploy .x y",
+            "a leading colon": "deploy :x y", "a first word as an option": "-h", "a .. segment": "deploy ../x y",
             "a .. inside": "deploy a/../b y", "a bare ..": "deploy .. y", "a trailing ..": "deploy a/.. y",
             "over-long": "deploy " + "a" * broker_tools.LOGIN_COMMAND_MOST,
         }
@@ -195,7 +213,7 @@ class LoginCommand(unittest.TestCase):
         self.assertEqual(broker_tools.login_command(most), most)
 
 
-class LoginRoute(unittest.TestCase):
+class LoginRoute(Hermetic):
     def test_a_call_names_one_of_its_own_routes(self):
         logins = (route(), route(name="virtualgo", user="vg-deploy", host=VG), route(ai="emma"))
         call = {"action": "login", "host": "web", "login": "web-deploy", "command": "sites"}
@@ -224,7 +242,7 @@ class LoginRoute(unittest.TestCase):
             self.assertIn(f"not {extra}", str(said.exception))
 
 
-class CheckFiles(unittest.TestCase):
+class CheckFiles(Hermetic):
     def test_the_key_and_known_hosts_are_this_logins_own_files_with_no_link(self):
         home = server_home(self)
         good = route(home=str(home))
@@ -264,14 +282,15 @@ class CheckFiles(unittest.TestCase):
         self.assertTrue(key.exists())
 
 
-class LoginArgv(unittest.TestCase):
+class LoginArgv(Hermetic):
     def test_the_argv_takes_nothing_from_any_ssh_config(self):
         r = route(home="/srv/h")
         self.assertEqual(broker_tools.login_argv(r, f"deploy virtualgo.net {COMMIT}"), [
             "/usr/bin/ssh", "-F", "/dev/null", "-T", "-i", "/srv/h/.ssh/nexus-git-mas/stella",
             "-oBatchMode=yes", "-oConnectTimeout=15", "-oClearAllForwardings=yes", "-oForwardAgent=no",
             "-oForwardX11=no", "-oStrictHostKeyChecking=yes", "-oUpdateHostKeys=no", "-oIdentitiesOnly=yes",
-            "-oIdentityAgent=none", "-oPKCS11Provider=none", "-oKnownHostsCommand=none", "-oCanonicalizeHostname=no",
+            "-oIdentityAgent=none", "-oPKCS11Provider=none", "-oSecurityKeyProvider=internal",
+            "-oKnownHostsCommand=none", "-oCanonicalizeHostname=no",
             "-oSendEnv=-*", "-oProxyCommand=none", "-oProxyJump=none", "-oControlMaster=no", "-oControlPath=none",
             "-oPermitLocalCommand=no", "-oPasswordAuthentication=no", "-oKbdInteractiveAuthentication=no",
             "-oHostbasedAuthentication=no", "-oLogLevel=ERROR", "-oGlobalKnownHostsFile=/dev/null",
@@ -288,7 +307,7 @@ class LoginArgv(unittest.TestCase):
         hostile.write_text("Host *\n  IdentityFile /tmp/evil-key\n  User root\n  Hostname evil.example\n  Port 2222\n"
                            "  ProxyCommand /bin/nc evil.example 22\n  IdentityAgent /tmp/evil-agent\n"
                            "  SendEnv SECRET_TOKEN\n  UserKnownHostsFile /tmp/evil-known\n  HostKeyAlias evil.example\n"
-                           "  IdentitiesOnly no\n  PKCS11Provider /tmp/evil.so\n")
+                           "  IdentitiesOnly no\n  PKCS11Provider /tmp/evil.so\n  SecurityKeyProvider /tmp/evil-sk.so\n")
 
         def shown(argv):
             done = subprocess.run(argv, capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL)
@@ -326,6 +345,7 @@ class LoginArgv(unittest.TestCase):
                 self.assertEqual(seen["globalknownhostsfile"], ["/dev/null"])
                 self.assertEqual(seen["identityagent"], ["none"])
                 self.assertEqual(seen["identitiesonly"], ["yes"])
+                self.assertEqual(seen["securitykeyprovider"], ["internal"])
                 self.assertNotIn("proxycommand", seen)
                 self.assertNotIn("sendenv", seen)
                 self.assertNotIn("evil", json.dumps(seen))
@@ -339,7 +359,7 @@ class LoginArgv(unittest.TestCase):
                                           home, machines=fleet, local=lambda h: False)
 
 
-class ReachesHere(unittest.TestCase):
+class ReachesHere(Hermetic):
     def test_this_machines_names_and_addresses(self):
         class Probe:
             local = ("100.64.0.1",)
@@ -376,7 +396,7 @@ class ReachesHere(unittest.TestCase):
                 self.assertFalse(broker_tools.reaches_here(host), host)
 
 
-class Places(unittest.TestCase):
+class Places(Hermetic):
     """open_in_places (LOW 7 of the review): walked from the place's descriptor with O_NOFOLLOW, one error for every
     refusal."""
 
@@ -410,8 +430,9 @@ class Places(unittest.TestCase):
         self.assertEqual(len(said), 1, said)
 
 
-class LoginCall(unittest.TestCase):
+class LoginCall(Hermetic):
     def setUp(self):
+        super().setUp()
         self.home = tmpdir(self)
         self.tmp = tmpdir(self)
         self.server = server_home(self)
@@ -616,13 +637,105 @@ class LoginCall(unittest.TestCase):
                 self.assertTrue(json.loads(out.getvalue())["isError"], bad)
 
     def test_every_production_entry_makes_its_folders_the_servers_own(self):
+        # Read from the syntax, not the text: the rpc driver's main and broker_tools' mcp-call entry each call
+        # use_private_root() before anything else runs a call.
         from nexus_rpc import driver
-        self.assertIn("broker_tools.use_private_root()", inspect.getsource(driver.main))
-        source = Path(broker_tools.__file__).read_text()
-        self.assertIn("    use_private_root()\n    sys.exit(mcp_call())", source)
+
+        def calls(body):
+            return [node.func for statement in body for node in ast.walk(statement) if isinstance(node, ast.Call)]
+
+        def names(funcs):
+            return [f.attr if isinstance(f, ast.Attribute) else getattr(f, "id", None) for f in funcs]
+
+        main = next(n for n in ast.parse(Path(driver.__file__).read_text()).body
+                    if isinstance(n, ast.FunctionDef) and n.name == "main")
+        self.assertIn("use_private_root", names(calls(main.body[:4])))
+        entry = next(n for n in ast.parse(Path(broker_tools.__file__).read_text()).body
+                     if isinstance(n, ast.If) and "__main__" in ast.unparse(n.test))
+        order = names(calls(entry.body))
+        self.assertIn("use_private_root", order)
+        self.assertLess(order.index("use_private_root"), order.index("mcp_call"))
         broker_tools.use_private_root()
         self.assertEqual(broker_tools.PRIVATE_ROOT,
                          Path(broker_tools.server_home()) / ".nexus" / "server" / "broker-tmp")
+
+    def login_with(self, name, content=None, fake=None, **more):
+        if content is not None:
+            (self.home / name).write_bytes(content)
+        fake = fake or Fake()
+        result = self.call({"action": "login", "host": "virtualgo", "login": "vg-deploy", "command": "deploy v1",
+                            "path": name, **more}, fake)
+        return result, fake
+
+    def test_a_fifo_is_never_stdin_and_never_blocks(self):
+        os.mkfifo(self.home / "pipe")
+        result, fake = self.login_with("pipe")
+        self.assertTrue(result["isError"])
+        self.assertIn("is not a file you can send", result["content"][0]["text"])
+        self.assertEqual(fake.runs, [])
+
+    def test_stdin_over_the_limit_is_refused_unread_sparse_or_not(self):
+        big = self.home / "big"
+        with open(big, "wb") as f:
+            f.truncate(broker_tools.LOGIN_STDIN_MOST + 1)       # sparse: no data blocks, nothing read
+        result, fake = self.login_with("big")
+        self.assertTrue(result["isError"])
+        self.assertIn("over 512 MiB", result["content"][0]["text"])
+        self.assertEqual(fake.runs, [])
+        # At the limit reads; one byte past it does not (a smaller limit, so nothing large is sent).
+        with mock.patch.object(broker_tools, "LOGIN_STDIN_MOST", 8):
+            result, fake = self.login_with("eight", b"12345678")
+            self.assertFalse(result["isError"], result)
+            self.assertEqual(fake.runs[0]["stdin"], b"12345678")
+            result, fake = self.login_with("nine", b"123456789")
+            self.assertTrue(result["isError"])
+            self.assertEqual(fake.runs, [])
+
+    def test_stdin_is_what_was_checked_even_if_the_file_grows(self):
+        def grow(argv, cwd):
+            with open(self.home / "grows", "ab") as f:
+                f.write(b" and then a key")
+        result, fake = self.login_with("grows", b"release", fake=Fake(during=grow))
+        self.assertFalse(result["isError"], result)
+        self.assertEqual(fake.runs[0]["stdin"], b"release")
+
+    def test_a_command_that_reads_no_stdin_ends_the_copy(self):
+        class Unread(Fake):
+            async def runner(self, argv, cwd, timeout=None, stdin=None):
+                self.runs.append({"argv": argv})
+                return self.answer
+        # Far more than a pipe holds: the copy stops when ssh is gone, and the call returns.
+        result, fake = self.login_with("large", b"x" * (4 * 1024 * 1024), fake=Unread())
+        self.assertFalse(result["isError"], result)
+        self.assertEqual(len(fake.runs), 1)
+
+    def test_a_wall_directory_holding_the_root_and_the_ais_own_nexus_are_refused(self):
+        call = {"action": "login", "host": "web", "login": "web-deploy", "command": "sites"}
+        with mock.patch.object(broker_tools, "server_home", lambda: str(self.server)):
+            broker_tools.use_private_root()
+            # A directory the AI's wall writes that is the root or holds it (a memory dir, writable_dirs).
+            for written in (self.server, self.server / ".nexus", self.server / ".nexus/server/broker-tmp"):
+                with self.subTest(written=str(written)), \
+                        mock.patch.dict(os.environ, {"NEXUS_WALL_WRITE": str(written)}):
+                    fake = Fake()
+                    result = self.call(call, fake)
+                    self.assertTrue(result["isError"], result)
+                    self.assertIn("where the AI writes", result["content"][0]["text"])
+                    self.assertEqual(fake.runs, [])
+            # A wall directory beside it (a memory dir under ~/.nexus/server/ais) is not the root's.
+            beside = self.server / ".nexus/server/ais/stella/memory"
+            beside.mkdir(parents=True)
+            with mock.patch.dict(os.environ, {"NEXUS_WALL_WRITE": str(beside)}):
+                fake = Fake()
+                self.assertFalse(self.call(call, fake)["isError"])
+            # An AI whose own place is ~/.nexus itself, or inside it, gets no exemption.
+            for place in (self.server / ".nexus", self.server / ".nexus/server"):
+                with self.subTest(place=str(place)):
+                    fake = Fake()
+                    result = asyncio.run(broker_tools.call("nexus_ssh", call, ai="stella", home=str(place),
+                                                           runner=fake.runner, logins=self.logins, here=nowhere))
+                    self.assertTrue(result["isError"], result)
+                    self.assertEqual(fake.runs, [])
 
 
 if __name__ == "__main__":

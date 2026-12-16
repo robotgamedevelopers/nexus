@@ -2454,7 +2454,7 @@ def main():
         args = parser.parse_args()
         args.provider = provider
         args.work_routes = work_routes if args.harness == "antigravity" else None
-        if args.no_sandbox and (args.limit or args.keep_out or args.write_dir or args.read_dir):
+        if args.no_sandbox and (args.limit or args.keep_out or args.write_dir or args.read_dir or args.ssh_login):
             raise Failure("--no-sandbox conflicts with workspace restrictions.", "other")
         step = "limit"
         if args.limit and not supports_limit:

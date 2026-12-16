@@ -659,17 +659,24 @@ def workdir(home, tmp=()):
         if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) & 0o077):
             raise ValueError(f"The broker's folder {root} is not a folder of this login's own (0700, no link).")
     real = Path(os.path.realpath(root if root is not None else tempfile.gettempdir()))
-    writable = _wall_paths("NEXUS_WALL_WRITE")
     try:
-        writable += places(home, tmp) if home else [Path(os.path.realpath(folder)) for folder in tmp]
+        mine = places(home, tmp) if home else [Path(os.path.realpath(folder)) for folder in tmp]
     except OSError:
-        pass
-    # The server's own ~/.nexus is kept out of every AI's wall (AGENTS.md; drivers/claude wall tests "a walled AI
-    # writes nothing in ~/.nexus, even working in HOME"), so a root there is the server's even for an AI whose home holds
-    # it; anywhere else, a root inside a place the AI writes is refused.
-    own = Path(server_home()) / ".nexus"
-    if not real.is_relative_to(own) and any(real == folder or real.is_relative_to(folder) for folder in writable):
-        raise ValueError(f"The broker's folder {real} is where the AI writes; it must be the server's own.")
+        mine = []
+    # A root inside a directory the AI's wall writes (NEXUS_WALL_WRITE: writable_dirs, a memory dir, ...) is refused
+    # outright: such a directory that is the root or holds it is the AI's to change. A root inside one of the AI's own
+    # places (its home or tmp) is refused too, with one exception: the server's own ~/.nexus/server when that place
+    # is a home holding all of ~/.nexus (an AI working in HOME). The walls keep an AI out of ~/.nexus but for what they
+    # name (AGENTS.md; drivers/claude "a walled AI writes nothing in ~/.nexus, even working in HOME"); what they do
+    # name there, as a memory directory under ~/.nexus/server/ais, is in NEXUS_WALL_WRITE and refused above.
+    server = Path(server_home()) / ".nexus" / "server"
+    for folder in _wall_paths("NEXUS_WALL_WRITE"):
+        if real == folder or real.is_relative_to(folder):
+            raise ValueError(f"The broker's folder {real} is where the AI writes; it must be the server's own.")
+    for folder in mine:
+        if real == folder or real.is_relative_to(folder):
+            if not (real.is_relative_to(server) and server.parent.is_relative_to(folder) and server.parent != folder):
+                raise ValueError(f"The broker's folder {real} is where the AI writes; it must be the server's own.")
     with tempfile.TemporaryDirectory(prefix="nexus-broker-", dir=real) as cwd:
         yield cwd
 
@@ -880,14 +887,20 @@ SSH_OPTIONS = ["-oBatchMode=yes", "-oConnectTimeout=15", "-oClearAllForwardings=
 #   2. its key and known_hosts are exactly login_files' for that AI (parse_logins), and at the call each is a regular
 #      file of this login's own, no link anywhere in its path, the key readable by this login alone (check_files);
 #   3. its host is never this machine (login_plan, by `here`).
-# No job script: the gate gets the line exactly, and the call waits for its answer. The line is plain words, with no
-# shell syntax and nothing ssh or a gate could read as an option, so even a far side that ran it in a shell would run
-# one command. root, nova and the server's own login are never a deploy login. `path`, when given, is a file in the
-# AI's home or tmp, sent as standard input from the descriptor open_in_places checked, never opened again by name.
+# No job script: the gate gets the line exactly, and the call waits for its answer. The line is plain words (LOGIN_WORD):
+# no shell syntax, no short option, no flag with a value and no absolute path. That the AI gets no shell rests on the far
+# side: the login's every key line forces its gate (command="...",restrict), and the list must name only such logins.
+# root, nova and the server's own login are never a deploy login. `path`, when given, is a file in the AI's home or
+# tmp, at most LOGIN_STDIN_MOST bytes; what its checked descriptor held is piped to ssh (feed_stdin), never reopened.
 LOGIN_FIELDS = ("ai", "host", "host_key", "key", "known_hosts", "name", "port", "user")
 LOGIN_ARGUMENTS = frozenset({"action", "host", "login", "command", "path", "timeoutSeconds"})
 LOGIN_COMMAND_MOST = 1024
-LOGIN_WORD = re.compile(r"[A-Za-z0-9._:/@+,][A-Za-z0-9._:/@=+,-]*")
+# A word: a bare long flag (--staging: vg-deploy-gate's grammar), or letters and digits first, then letters, digits and
+# ._:/@=+,- . Never a short option, a flag with a value, an absolute path, or a word starting with @, +, =, . or /.
+LOGIN_WORD = re.compile(r"--[a-z][a-z0-9-]*|[A-Za-z0-9][A-Za-z0-9._:/@=+,-]*")
+# The most a login's standard input may be (vg-deploy's release archive is far smaller), and the size of each read.
+LOGIN_STDIN_MOST = 512 * 1024 * 1024
+LOGIN_STDIN_CHUNK = 1024 * 1024
 LOGIN_NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,62}")
 LOGIN_HOST = re.compile(r"[a-z0-9][a-z0-9.-]{0,252}")
 LOGIN_USER = re.compile(r"[a-z_][a-z0-9_-]{0,31}")
@@ -899,7 +912,8 @@ LOGIN_KNOWN_HOSTS = (".ssh", "known_hosts")
 LOGIN_SECONDS = 600
 LOGIN_SSH_OPTIONS = ["-oBatchMode=yes", "-oConnectTimeout=15", "-oClearAllForwardings=yes", "-oForwardAgent=no",
                      "-oForwardX11=no", "-oStrictHostKeyChecking=yes", "-oUpdateHostKeys=no", "-oIdentitiesOnly=yes",
-                     "-oIdentityAgent=none", "-oPKCS11Provider=none", "-oKnownHostsCommand=none",
+                     "-oIdentityAgent=none", "-oPKCS11Provider=none", "-oSecurityKeyProvider=internal",
+                     "-oKnownHostsCommand=none",
                      "-oCanonicalizeHostname=no", "-oSendEnv=-*", "-oProxyCommand=none", "-oProxyJump=none",
                      "-oControlMaster=no", "-oControlPath=none", "-oPermitLocalCommand=no",
                      "-oPasswordAuthentication=no", "-oKbdInteractiveAuthentication=no",
@@ -985,18 +999,20 @@ def login_route(arguments, logins, ai):
 
 
 def login_command(command):
-    """The one command line, or ValueError: printable ASCII words one space apart, at most LOGIN_COMMAND_MOST
-    characters, each of letters, digits and ._:/@=+,- and never starting with '-' or '='; no '..' path segment; no
-    newline, control character, quoting or shell syntax."""
+    """The one command line, or ValueError: words one space apart, at most LOGIN_COMMAND_MOST characters in all; each
+    word a bare long flag (--staging) or a letter or digit followed by letters, digits and ._:/@=+,- (LOGIN_WORD); no
+    '..' path segment. So no newline, control or non-ASCII character, quoting, shell syntax, short option, flag
+    with a value, or absolute path."""
     if not isinstance(command, str) or not command:
         raise ValueError("Give command: the deploy gate's verb and its arguments, as one line (as \"sites\").")
     if len(command) > LOGIN_COMMAND_MOST:
         raise ValueError(f"The command is {len(command)} characters; a deploy command is at most {LOGIN_COMMAND_MOST}.")
     words = command.split(" ")
     if not all(LOGIN_WORD.fullmatch(word) for word in words):
-        raise ValueError("The command is words of letters, digits and ._:/@=+,- one space apart, none starting with "
-                         "'-' or '=': no newline, no control or non-ASCII character, no quotes and no shell syntax. "
-                         "The gate takes only its own verbs.")
+        raise ValueError("The command is words one space apart, each a bare long flag (as --staging) or a letter or "
+                         "digit followed by letters, digits and ._:/@=+,- : no newline, no control or non-ASCII "
+                         "character, no quotes, no shell syntax, no short option, no flag with a value and no absolute "
+                         "path. The gate takes only its own verbs.")
     if any(".." in word.split("/") for word in words):
         raise ValueError("The command has a '..' path segment; a deploy command names no path outside its own.")
     return command
@@ -1038,7 +1054,31 @@ def login_plan(arguments, logins, ai, home, tmp=(), *, here):
         raise ValueError(f"The deploy login {route['user']}@{route['name']} is on this machine: a deploy login is "
                          "always another machine's.")
     feed = open_in_places(home, arguments.get("path"), tmp) if arguments.get("path") is not None else None
+    if feed is not None and os.fstat(feed).st_size > LOGIN_STDIN_MOST:
+        os.close(feed)
+        raise ValueError(f"The file for standard input is over {LOGIN_STDIN_MOST // (1024 * 1024)} MiB, the most a "
+                         "deploy login takes.")
     return login_argv(route, command), feed, route
+
+
+def feed_stdin(fd, size, sink):
+    """Write at most `size` bytes of `fd` (from its start, by offset: never the descriptor's own position) to `sink`,
+    a pipe's write end, then close it. A file that grew after it was checked sends only what it had; a reader that
+    went away (ssh ended) ends the copy."""
+    try:
+        offset = 0
+        while offset < size:
+            chunk = os.pread(fd, min(LOGIN_STDIN_CHUNK, size - offset), offset)
+            if not chunk:
+                break
+            view = memoryview(chunk)
+            while view:
+                view = view[os.write(sink, view):]
+            offset += len(chunk)
+    except OSError:
+        pass
+    finally:
+        os.close(sink)
 
 
 def ssh_argv(arguments, home, cwd, *, machines=(), local=this_machine, tmp=()):
@@ -1558,15 +1598,27 @@ async def _login(arguments, *, ai, home, tmp, runner, logins, preempt, here):
             if preempt is not None and preempt.pending():
                 log(ai, SSH, target, "login", "interrupted")
                 return {"content": [{"type": "text", "text": INTERRUPTED_TEXT}], "isError": False}
+            writer = None
             try:
                 if feed is not None:
-                    os.lseek(feed, 0, os.SEEK_SET)
-                with (open(feed, "rb", closefd=False) if feed is not None else open(os.devnull, "rb")) as stdin:
+                    # ssh reads a pipe the driver fills with at most the checked size, never the file itself: what
+                    # was checked is all that is sent (feed_stdin). Submitted to a thread now, not when the loop next
+                    # runs, so a reader that blocks before yielding still gets its bytes.
+                    reader, sink = os.pipe()
+                    writer = asyncio.get_running_loop().run_in_executor(None, feed_stdin, feed, os.fstat(feed).st_size,
+                                                                        sink)
+                    stdin = open(reader, "rb")
+                else:
+                    stdin = open(os.devnull, "rb")
+                with stdin:
                     outcome, preempted = await _run_preemptable(runner(argv, cwd, timeout=seconds, stdin=stdin),
                                                                 preempt)
             except (OSError, TimeoutError) as error:
                 log(ai, SSH, target, "login", f"failed: {type(error).__name__}")
                 return refused(f"The call did not finish: {error}")
+            finally:
+                if writer is not None:
+                    await writer
     except (ValueError, OSError) as error:
         log(ai, SSH, target, "login", "refused")
         return refused(str(error))

@@ -766,7 +766,11 @@ given to two AIs refuses every configured host, naming the place; github.com sti
 
 `nexus_ssh` `action login` reaches a deploy login: an account whose `authorized_keys` forces a gate
 (`command="<gate>",restrict`) that runs only its own verbs. The AI sends one command line, which reaches the gate
-exactly as written, on the AI's own key, and the call waits for the gate's answer. The logins are a closed list in the
+exactly as written, on the AI's own key, and the call waits for the gate's answer.
+
+**Name only forced-command logins here.** That no AI gets a shell there is the far side's doing, not nexus's: the
+login's every key line must force the gate (`command="...",restrict`). nexus narrows what it sends (below), but an
+entry for a login whose `authorized_keys` runs what it is sent gives each AI listed a command on that machine. The logins are a closed list in the
 server profile's `config.json`, beside `git_hosts`:
 
 ```json
@@ -806,12 +810,17 @@ How a call is made, and what is refused:
   login's alone (`LOGIN_SSH_OPTIONS`). Before it runs, the key and known_hosts must be regular files of the server
   login's own with no link anywhere in their paths, the key readable by it alone (`check_files`): ssh given a key
   that is not there would fall back to its default keys, the person's own. A host that is this machine is refused.
-- **One line, as written.** `command` is words of letters, digits and `._:/@=+,-` one space apart, none starting with
-  `-` or `=`, no `..` path segment, at most 1024 characters: no newline, control or non-ASCII character, quote or
-  shell syntax. No job script wraps it.
+- **One line, as written.** `command` is at most 1024 characters of words one space apart. Each word is either a bare
+  long flag, `--` then a lower case letter and lower case letters, digits and `-` (as `--staging`, in vg-deploy's
+  grammar), or a letter or digit followed by letters, digits and `._:/@=+,-`; and no word has a `..` path segment
+  (`LOGIN_WORD`, `login_command`). So no newline, control or non-ASCII character, quote, shell syntax, short
+  option, flag with a value, or word starting with `/`, `@`, `+`, `=` or `.`. No job script wraps it.
 - **Standard input from the file that was checked.** `path`, when given, is a file in the AI's work directory or tmp,
   opened by walking from the place's own descriptor with no link, `.` or `..` (`open_in_places`), and that open
-  descriptor is the command's standard input: the path is never opened again. Every broker call's own folder (a
+  descriptor is the command's standard input, through a pipe the driver fills with at most the size the file had when
+  it was checked, from its start (`feed_stdin`): the path is never opened again, and a file that grows sends no
+  more. A file over 512 MiB is refused unread (`LOGIN_STDIN_MOST`). `timeoutSeconds` is the AI's own, of any length
+  (600 when not given), as for every nexus tool. Every broker call's own folder (a
   copy scp sends or receives, a login's working directory) is under the server login's `~/.nexus/server/broker-tmp`
   (0700), and a call is refused if it would be in any place the AI writes.
 - **The list is read strictly.** An unknown field (a `key` or `aliases` among them), a malformed value or a reserved

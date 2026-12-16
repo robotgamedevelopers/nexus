@@ -777,6 +777,11 @@ def cli():
     checking = "--check" in getattr(args, "arguments", [])
     step = "arguments" if args.command == "primary-driver" else "definition"
     try:
+        # Deploy logins (ssh_login_flags; nexus_ssh action login): only this launcher gives --ssh-login, and only to an
+        # ai-driver, from the profile's list and for the AI the server named (args.ai). One on any driver's own command
+        # line, in any spelling the rpc driver's parser would take, is refused: driver, ai-driver and primary-driver.
+        if args.command in ("driver", "ai-driver", "primary-driver") and names_ssh_login(args.arguments):
+            raise ValueError("--ssh-login is the launcher's own: the drivers file never names it, in any spelling")
         if args.command == "primary-driver":
             if not os.path.isabs(args.program):
                 raise ValueError("the primary driver program must have an absolute path")
@@ -896,10 +901,8 @@ def cli():
                     print(f"nexus_policy: {line}", file=sys.stderr)
                 for value in values:
                     extra.extend(["--git-host", value])
-            # Deploy logins (ssh_login_flags; nexus_ssh action login): only this launcher gives --ssh-login, from the
-            # profile's list and for the AI the server named (args.ai), so one already on the command line is refused.
-            if names_ssh_login(args.arguments):
-                raise ValueError("--ssh-login is the launcher's own: the drivers file never names it, in any spelling")
+            # Deploy logins for the AI the server named (args.ai), from the profile's list (ssh_login_flags); one on the
+            # drivers file's line was refused above.
             if walled:
                 values, said = ssh_login_flags(git_config, args.ai, server_login(), server_home())
                 for line in said:

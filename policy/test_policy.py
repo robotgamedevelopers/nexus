@@ -317,6 +317,29 @@ class PersonalPolicy(unittest.TestCase):
                 # The driver never ran: what came out is the launcher's stand-in hello and its error.
                 self.assertEqual([json.loads(line)["kind"] for line in run.stdout.splitlines()], ["hello", "error"])
 
+    def test_no_driver_command_takes_an_ssh_login_in_any_spelling(self):
+        # The launcher alone gives --ssh-login, to an ai-driver: on any driver command's own line (driver, ai-driver,
+        # primary-driver) it is refused before anything runs, in every spelling the rpc driver's parser would take.
+        capture = self.profile.parent / "never.py"
+        capture.write_text("import sys\nprint('the driver ran')\n")
+        commands = {
+            "primary-driver": [*self.command, "primary-driver", "codex", sys.executable, str(capture)],
+            "driver": [*self.command, "driver", str(self.profile), "review", sys.executable, str(capture)],
+            "ai-driver": [*self.command, "ai-driver", str(self.profile), "review", "codex", sys.executable,
+                          str(capture)],
+        }
+        route = '{"ai":"review"}'
+        for name, command in commands.items():
+            for spelled in (["--ssh-login", route], ["--ssh-login=" + route], ["--ssh-l", route], ["--ssh=" + route]):
+                with self.subTest(command=name, spelled=spelled[0][:12]):
+                    run = subprocess.run([*command, "--cwd", str(self.profile.parent), *spelled],
+                                         capture_output=True, text=True)
+                    self.assertEqual(run.returncode, 1, run.stdout + run.stderr)
+                    self.assertNotIn("the driver ran", run.stdout)
+                    self.assertIn("--ssh-login is the launcher's own", run.stdout)
+                    self.assertEqual([json.loads(line)["kind"] for line in run.stdout.splitlines()],
+                                     ["hello", "error"])
+
     def test_every_ai_driver_gets_the_push_guard(self):
         # The launcher gives every AI's driver the push guard installed at ~/.nexus/server/push-guard, whatever its
         # harness, after the git settings its environment already carries (as with-push-guard did for Claude alone).
