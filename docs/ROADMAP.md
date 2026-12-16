@@ -71,6 +71,7 @@ possible in Starlark.
 | (b) deny_write that hostile names and symlink swaps cannot fool: a safe Linux design replacing the refusal at start that #1270 added (merged into v2, 2026-12-10), and the macOS rename-an-ancestor gap v1 shares closed or documented (A5) (#1270) | ❌ |
 | (d) 1.0 store and schema migration through v1.0.35 (A1, A2, A10): read 1.0 stores cleanly including tags 0xA9-0xAE, Nexus.schema kSchemaBuild (0x39584af31757bb13), credits book, and ui-layer.json | ❌ |
 | (d) Quote displayed reply images by double-click, copy images at original resolution across remote windows (Copy Image over A10 sync.blob), and copy paragraph-image-paragraph selections cleanly to rich and plain clipboard targets (GitHub #1098, #1075, #1076; A10, A11, S3 — exact behaviour follows v1 #1298, which adds a 1 s long press to copy on touch screens and a copy that plays the tab bloop and flashes the image white) (v1 #1298) | ❌ |
+| (d) Show workspace-relative images in AI replies and give a visible explanation when an image is unavailable (re-642f6839) | ❌ |
 | (d) v1.0.52 parity: only the person creates sessions; retire nexus_session_open from the broker, drivers and window (A7, A8, A11; UI R267) | ❌ |
 | (d) v1.0.45 parity: nexus_ssh runs an operator-approved process with one named vault secret on any registered fleet member (A3, A7) | ❌ |
 | (d) v1.0.46 and v1.0.49 parity: Antigravity account sentences are a usage limit, and Codex's revoked network permission is its own cause (A8) | ❌ |
