@@ -1201,8 +1201,6 @@ void everyCommandRunsOutOfCreditsAndSignedOut() {
             case Does::Server:
                 ok = ok && sent.size() == 1 && sent[0].kind == sync::ActionKind::Send && sent[0].text == text &&
                      draft.empty();
-                if (signedOut && std::string(row.text) == "/clear")   // signed out, /clear clears the window's own copy
-                    ok = !claim && !sendsText && draft.empty();
                 break;
             case Does::Help: ok = ok && !sendsText && w.view.help.open && draft.empty(); break;
             case Does::Picker: ok = ok && !sendsText && w.view.choiceKind == std::string(row.text).substr(1); break;
@@ -1226,9 +1224,9 @@ void everyCommandRunsOutOfCreditsAndSignedOut() {
             }
             case Does::Terminal: ok = ok && !sendsText && draft.empty() && sent.empty(); break;
             case Does::Close:
-                // The last session: /clear, as typed; signed out, the window's own copy cleared.
-                ok = ok && draft.empty() && (signedOut ? !sendsText : sent.size() == 1 &&
-                     sent[0].kind == sync::ActionKind::Send && sent[0].text == "/clear");
+                // The last session: /clear, as typed, including when signed out.
+                ok = ok && draft.empty() && sent.size() == 1 &&
+                     sent[0].kind == sync::ActionKind::Send && sent[0].text == "/clear";
                 break;
             case Does::Restart: ok = ok && !sendsText && draft.empty() && restarts == 1; break;
             case Does::Quit: ok = ok && !sendsText && draft.empty() && quits == 1; break;

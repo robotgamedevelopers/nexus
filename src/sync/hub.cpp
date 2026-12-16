@@ -531,12 +531,18 @@ bool Hub::apply(const Action& action, std::string* why, const std::string& clien
         // slate to the session that remains, when this is the AI's last.
         std::vector<CarriedMail> carried;
         if (closing != nullptr) {
-            for (const std::string& prompt : closing->driver.waiting) {
-                if (!busPrompt(prompt)) continue;
+            const auto carry = [&](const std::string& prompt) {
                 std::string display = prompt.substr(0, prompt.find('\n'));
                 for (const auto& [index, kept] : closing->busPrompts)
                     if (kept == prompt && index < closing->transcript.size()) display = closing->transcript[index]->text;
                 carried.push_back(CarriedMail{prompt, std::move(display)});
+            };
+            for (const auto& prompt : closing->driver.waiting)
+                if (busPrompt(prompt)) carry(prompt);
+            if (action.text.empty()) {
+                readHeld();
+                for (const auto& mail : held_)
+                    if (mail.session == action.session) carry(mail.prompt);
             }
         }
         if (!closeSession(action, why, client)) return false;
@@ -672,9 +678,7 @@ bool Hub::createSession(const Action& action, std::string* why, const std::strin
     return make(action, info, why, client);
 }
 
-// A close: the session leaves the state and its place under the limit is free; the store keeps it, its transcript with
-// the notice that says it was closed, and never writes it again (models/SessionLife.tla). The server decides against
-// what it holds now: a session the AI works in, or with prompts waiting, is not closed, and says why.
+// Both forms of close end the driver, including during a turn. Only an archive can be loaded again.
 bool Hub::closeSession(const Action& action, std::string* why, const std::string& client) {
     const SessionId id = action.session;
     // An archive (Command-W, confirmed in the window): the same close, carried out while the AI works in the session
@@ -690,49 +694,19 @@ bool Hub::closeSession(const Action& action, std::string* why, const std::string
         return counted(action, "no session " + std::to_string(id) + " to close", why, client);
     if (isPrimary(id) || session->info.aiName == kPrimaryChat)
         return counted(action, "The primary conversation cannot be closed.", why, client);
-    const auto activity = activity_.find(id);
-    const bool working = activity != activity_.end() &&
-        (activity->second.first == Activity::Busy || activity->second.first == Activity::Working);
-    const auto& driver = session->driver;
-    // Messages held for it (its AI off duty, signed out, out of credits: holdReason) would have no session to go to
-    // once it is closed: a session with several of its AI's open (AGENTS.md "Sessions") is closed once they went.
-    readHeld();
-    // A merge's new session is archived like any tab, the messages moved there with it: they wait in it, and go when
-    // it is loaded back (docs/merge.md).
-    const bool holding = !mergeKeeps(id) &&
-        std::any_of(held_.begin(), held_.end(), [&](const HeldMail& h) { return h.session == id; });
-    if (holding) {
-        const std::string refused = "This session was not closed: messages to " + session->info.aiName +
-            " are held for it until it can take them. Close it once they arrive.";
-        std::string failed;
-        if (!storeCommit(id, {{entry(EntryKind::Notice, refused), {}}}, client, action.num, &failed)) {
-            if (why != nullptr) *why = "session " + std::to_string(id) + " not closed: " + failed;
-            return false;
+    const std::string ai = session->info.aiName;
+    // An archive keeps held mail with its conversation. A final close hands it to the next inbox.
+    // If this was the last session, apply carries it through the blank slate instead.
+    if (!archive) {
+        for (const auto other : store_.ids()) {
+            if (other == id || mergePass(other) || store_.find(other)->info.aiName != ai) continue;
+            if (!moveHeld(id, other, why)) return false;
+            break;
         }
-        refresh(id);
-        if (why != nullptr) *why = refused;
-        return false;
-    }
-    if (!archive && (working || driver.openTurn != 0 || !driver.waiting.empty() || !driver.continuationPrompt.empty() ||
-            driver.modelLimitPending || !session->queue.empty())) {
-        // Named by its command, not a key: the server does not know the keyboard the line is read on (a Mac's ⌘ esc is
-        // Alt+Esc on a PC).
-        const std::string refused = "This session was not closed: " + session->info.aiName +
-            " is working in it, or prompts are waiting in it. Stop it (/stop), let it finish, and close it "
-            "again.";
-        std::string failed;
-        if (!storeCommit(id, {{entry(EntryKind::Notice, refused), {}}}, client, action.num, &failed)) {
-            if (why != nullptr) *why = "session " + std::to_string(id) + " not closed: " + failed;
-            return false;
-        }
-        refresh(id);
-        if (why != nullptr) *why = refused;
-        return false;
     }
     std::string failed;
     // Nothing is written into the conversation: the server log says it (Glenn, 2026-12-04: "remove arll these, log
     // only."; AGENTS.md "The server writes nothing of its own into a conversation").
-    const std::string ai = session->info.aiName;
     // An archive may be undone (Command-L: loadSession); a /close is final (models/SessionLife.tla ClosedStays).
     if (!storeCommit(id, {archive ? archiveChange(goalClock_()) : closeChange()}, client, action.num, &failed)) {
         if (why != nullptr) *why = "session " + std::to_string(id) + " not closed: " + failed;
@@ -740,6 +714,7 @@ bool Hub::closeSession(const Action& action, std::string* why, const std::string
     }
     logQuiet(id, ai, archive ? "archived; the server keeps it, its transcript included" :
                                "closed; its transcript is kept on the server, its place free for a new session");
+    std::erase_if(held_, [id](const HeldMail& h) { return h.session == id; });
     open_.erase(id);
     sessionUsage_.erase(id);
     activity_.erase(id);

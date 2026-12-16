@@ -201,7 +201,7 @@ _COMMANDS = {
     # The conversation's own settings. /model and /effort alone open the window's picker, whose choice the server sets.
     # /goal <text> stores the goal (a setting), and its text then goes as the person's own prompt, as any prompt does.
     # /compact only marks the next turn to start from Nexus's own transcript handoff (compact_context): it asks the
-    # model for nothing. /clear signed out clears the window's own copy (clear_local).
+    # model for nothing. /clear reaches the server even when signed out.
     "/model": ("server", False),
     "/effort": ("server", False),
     "/goal": ("server", False),
@@ -1405,8 +1405,6 @@ def handle(event, state, config):
         close = _close_words(config)
         if state["key"] == "Enter" and state["text"].strip() == close["confirm"]:
             return [{"op": "close_session"}]
-        if state["key"] == "Enter" and state.get("signed_out") and state["text"].strip() == "/clear":
-            return [{"op": "clear_local"}]
         if state["text"] == "/logout":
             if state["key"] == "Enter":
                 return [{"op": "sign_out"}]
