@@ -18,6 +18,11 @@ import time
 from ai_identity import (WRITERS_VARIABLE, HomeUnreadable, bus_grants, bus_roster, directory_refusal, git_identity_env,
                          resolve, write_grants)
 import nova_steer
+from ai_login import AI_LOGINS_NEVER, AI_LOGINS_SUDO_ONLY, ai_shell_login_refusal
+
+# The broker refuses a non-admin shell on these (drivers/rpc/nexus_rpc/broker_tools.py). Bound here so
+# `python -m nexus_policy` exposes the same rule the driver loads from ai_login.py.
+AI_SHELL_LOGINS = (AI_LOGINS_NEVER, AI_LOGINS_SUDO_ONLY, ai_shell_login_refusal)
 
 import starlark
 

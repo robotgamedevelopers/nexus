@@ -785,8 +785,9 @@ def write_target(home, path, remote, source, tmp=()):
         os.close(folder)
 
 
-def fleet_machines(registry):
-    """The fleet's machines, (name, address), from the registry (nova-config machine list), or ValueError."""
+def fleet_rows(registry):
+    """The fleet's machines, (name, address, os), from the registry (nova-config machine list), or ValueError.
+    `os` is empty when the record does not name one."""
     if not registry:
         raise ValueError("No fleet registry is bound to this conversation, so no machine can be named as the fleet's.")
     try:
@@ -797,20 +798,21 @@ def fleet_machines(registry):
         if result.get("isError"):
             raise ValueError
         items = json.loads(result["content"][0]["text"])["items"]
-        return [(str(i["fields"]["name"]), str(i["fields"].get("address") or "")) for i in items]
+        return [(str(i["fields"]["name"]), str(i["fields"].get("address") or ""),
+                 str(i["fields"].get("os") or "")) for i in items]
     except (ValueError, KeyError, IndexError, TypeError):
         raise ValueError("The fleet's registry could not be read: "
                          f"{result.get('content', [{}])[0].get('text', '')[:200]}") from None
 
 
+def fleet_machines(registry):
+    """The fleet's machines, (name, address), from the registry (nova-config machine list), or ValueError."""
+    return [(name, address) for name, address, _os in fleet_rows(registry)]
+
+
 def is_fleet_machine(host, machines):
     """True if `host` names a fleet machine: its name, `<name>.<tailnet>.ts.net`, or its address (as remote.h)."""
-    host = host.lower().rstrip(".")
-    for name, address in machines:
-        name = name.lower().rstrip(".")
-        if host in (name, address.lower().rstrip(".")) or re.fullmatch(re.escape(name) + r"\.[^.]+\.ts\.net", host):
-            return True
-    return False
+    return fleet_endpoint(host, machines) is not None
 
 
 def this_machine(host):
@@ -862,10 +864,19 @@ def remote_folder(remote):
     return None if folder in ("", ".", "/", "~") else folder
 
 
-def mkdir_argv(host, remote):
-    """ssh's argv that makes a copy_to's remote folder, or None."""
+def mkdir_argv(host, remote, *, ai=None, admin=False, key_home=None, address=None):
+    """ssh's argv that makes a copy_to's remote folder, or None.
+
+    A non-admin AI uses the same post-quantum options as the copy (pq_ssh_options). `address` is the fleet record's
+    HostName, when the copy's argv has one."""
     folder = remote_folder(remote)
-    return None if folder is None else ["/usr/bin/ssh", *SSH_OPTIONS, "--", host, f"mkdir -p -- {shlex.quote(folder)}"]
+    if folder is None:
+        return None
+    if admin or ai is None:
+        options = SSH_OPTIONS
+    else:
+        options = pq_ssh_options(ai, key_home, address=address or "", for_scp=False)
+    return ["/usr/bin/ssh", *options, "--", host, f"mkdir -p -- {shlex.quote(folder)}"]
 
 
 def no_folder(output):
@@ -874,6 +885,83 @@ def no_folder(output):
 
 
 SSH_OPTIONS = ["-oBatchMode=yes", "-oConnectTimeout=15", "-oClearAllForwardings=yes", "-oForwardAgent=no"]
+
+_AI_LOGIN_MOD = None
+
+
+def _ai_login():
+    """policy/ai_login.py, loaded by path so the driver does not import starlark."""
+    global _AI_LOGIN_MOD
+    if _AI_LOGIN_MOD is None:
+        import importlib.util
+        path = Path(__file__).resolve().parents[3] / "policy" / "ai_login.py"
+        spec = importlib.util.spec_from_file_location("_nexus_ai_login", path)
+        if spec is None or spec.loader is None:
+            raise RuntimeError("policy/ai_login.py is not in this tree.")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        _AI_LOGIN_MOD = mod
+    return _AI_LOGIN_MOD
+
+
+def fleet_endpoint(host, machines):
+    """(name, address) of the fleet machine `host` names, or None. `address` is empty when the record has none.
+    The same match as its name, `<name>.<tailnet>.ts.net`, or its address."""
+    host_l = host.lower().rstrip(".")
+    for name, address in machines:
+        nl = name.lower().rstrip(".")
+        al = address.lower().rstrip(".") if address else ""
+        if host_l == nl or (al and host_l == al) or re.fullmatch(re.escape(nl) + r"\.[^.]+\.ts\.net", host_l):
+            return name, address or ""
+    return None
+
+
+def pq_ssh_options(ai, key_home, *, address, for_scp):
+    """Options that name `ai`'s post-quantum key and nothing from the person's ssh config.
+
+    The key path is only a string: this never opens it. scp's `-l` is a bandwidth limit, so a copy sets the user
+    with `-o User=`. `-F /dev/null` is required: IdentitiesOnly still offers IdentityFile lines from ssh config."""
+    rules = _ai_login()
+    rules.require_ai_login_name(ai)
+    if address and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]*", address) is None:
+        raise ValueError("The fleet machine's address is not a host name.")
+    home = key_home if key_home is not None else str(Path.home())
+    flags = ["-F", "/dev/null", "-i", rules.pq_key_path(ai, home)]
+    if not for_scp:
+        flags += ["-l", ai]
+    flags += [*SSH_OPTIONS, "-oIdentitiesOnly=yes", "-oIdentityAgent=none", "-oPKCS11Provider=none",
+              "-oStrictHostKeyChecking=yes", "-oUpdateHostKeys=no",
+              "-oUserKnownHostsFile=" + rules.fleet_known_hosts(home), "-oGlobalKnownHostsFile=/dev/null",
+              "-oPort=22"]
+    if for_scp:
+        flags.append("-oUser=" + ai)
+    if address:
+        flags.append("-oHostName=" + address)
+    return flags
+
+
+def _pq_options_for(host, machines, *, ai, admin, key_home, os_by_name, for_scp):
+    """SSH_OPTIONS for the admin (its own config), or the non-admin post-quantum options. ValueError when this AI
+    has no shell login on `host`."""
+    if admin or ai is None:
+        return list(SSH_OPTIONS)
+    found = fleet_endpoint(host, machines)
+    if found is None:
+        raise ValueError(f"{host} is not a fleet machine: name one from the registry (nova-config machine list).")
+    name, address = found
+    why = _ai_login().ai_shell_login_refusal(name, (os_by_name or {}).get(name.lower(), ""))
+    if why:
+        raise ValueError(why)
+    return pq_ssh_options(ai, key_home, address=address, for_scp=for_scp)
+
+
+def _ssh_option(argv, name):
+    """The value of `-oName=` in `argv`, or ""."""
+    prefix = "-o" + name + "="
+    for item in argv:
+        if isinstance(item, str) and item.startswith(prefix):
+            return item[len(prefix):]
+    return ""
 
 
 # action login (docs/policy.md "Deploy logins"): one command line, sent as the AI wrote it, to a forced-command deploy
@@ -1083,11 +1171,15 @@ def feed_stdin(fd, size, sink):
         os.close(sink)
 
 
-def ssh_argv(arguments, home, cwd, *, machines=(), local=this_machine, tmp=()):
+def ssh_argv(arguments, home, cwd, *, machines=(), local=this_machine, tmp=(), ai=None, admin=False,
+              key_home=None, os_by_name=None):
     """ssh's or scp's argv for an AI's call and what to do once it succeeds (or None), or ValueError. The host must be
     a fleet machine in `machines` and never this machine (`local`). A copy reads from or lands in the AI's home or one
     of its temporary directories (`tmp`), and goes through `cwd`, the call's own folder, so scp never names a path the
-    AI can change."""
+    AI can change.
+
+    A non-admin AI (`ai` set, `admin` false) uses its post-quantum key, outside the sandbox, and never the person's
+    ssh config (pq_ssh_options). The admin keeps the config path: no `-i`, no `-l`. The key file is not opened."""
     action, host = arguments.get("action"), arguments.get("host")
     if not isinstance(host, str) or not HOST.fullmatch(host):
         raise ValueError("Name a fleet machine by its ssh name.")
@@ -1095,16 +1187,19 @@ def ssh_argv(arguments, home, cwd, *, machines=(), local=this_machine, tmp=()):
         raise ValueError(f"{host} is not a fleet machine: name one from the registry (nova-config machine list).")
     if local(host):
         raise ValueError(f"{host} is this machine: nexus_ssh reaches only the fleet's other machines.")
-    options = SSH_OPTIONS
     if action in ("run", "wait"):
         verb, job, seconds, command = job_call(arguments)
         private = "secret" in arguments
+        options = _pq_options_for(host, machines, ai=ai, admin=admin, key_home=key_home, os_by_name=os_by_name,
+                                  for_scp=False)
         if private:
             options = [*options, "-T", "-oStrictHostKeyChecking=yes", "-oLogLevel=ERROR", "-oControlPath=none"]
         return ["/usr/bin/ssh", *options, "--", host, job_command(verb, job, seconds, command, private=private)], None
     remote = arguments.get("remote")
     if not isinstance(remote, str) or not remote or remote.startswith("-") or "\n" in remote:
         raise ValueError("Give remote, the path on the machine (and path, the file in your work directory or tmp).")
+    options = _pq_options_for(host, machines, ai=ai, admin=admin, key_home=key_home, os_by_name=os_by_name,
+                              for_scp=True)
     if action == "copy_to":
         return ["/usr/bin/scp", "-q", *options, "--", str(copy_out_of_home(home, arguments.get("path"), cwd, tmp)),
                 f"{host}:{remote}"], None
@@ -1115,7 +1210,6 @@ def ssh_argv(arguments, home, cwd, *, machines=(), local=this_machine, tmp=()):
         return (["/usr/bin/scp", "-q", *options, "--", f"{host}:{remote}", str(incoming)],
                 lambda: write_target(home, path, remote, incoming, tmp))
     raise ValueError("The action is run, wait, copy_to or copy_from.")
-
 
 # A run on a fleet machine is a job there (models/SshJob.tla): the command runs detached from the ssh connection, under
 # nohup in a session of its own (setsid, or perl's on a Mac), its output and then its exit code written into
@@ -1394,9 +1488,14 @@ async def run_private(argv, cwd, timeout, registry, ai, arguments, runner):
                 await proc.wait()
 
 
-async def ssh_checked(arguments, home, cwd, registry, tmp=()):
-    """ssh_argv with the fleet read from the registry and this machine's addresses, off the event loop."""
-    machines = await asyncio.to_thread(fleet_machines, registry)
+async def ssh_checked(arguments, home, cwd, registry, tmp=(), *, ai=None, admin=False, key_home=None):
+    """ssh_argv with the fleet read from the registry and this machine's addresses, off the event loop.
+
+    `ai` and `admin` select the post-quantum key (ssh_argv). The key's home is the server login's (`key_home`,
+    else this process's), never the AI's work directory."""
+    rows = await asyncio.to_thread(fleet_rows, registry)
+    machines = [(name, address) for name, address, _os in rows]
+    os_by_name = {name.lower(): os_name for name, _address, os_name in rows}
     host = arguments.get("host")
     # The registered server machine can run an approved fleet process itself.
     # A general shell still uses the active session's normal local wall.
@@ -1411,7 +1510,9 @@ async def ssh_checked(arguments, home, cwd, registry, tmp=()):
             verb, job, seconds, command = job_call(arguments)
             script = job_command(verb, job, seconds, command, private=verb == "run", local_base=base)
             return ["/bin/sh", "-c", script], None
-    return await asyncio.to_thread(ssh_argv, arguments, home, cwd, machines=machines, local=this_machine, tmp=tmp)
+    return await asyncio.to_thread(
+        ssh_argv, arguments, home, cwd, machines=machines, local=this_machine, tmp=tmp,
+        ai=ai, admin=admin, key_home=key_home, os_by_name=os_by_name)
 
 
 def _clean_preview(text):
@@ -1522,14 +1623,16 @@ async def sweep_ssh_jobs(ledger, ended):
     return held
 
 
-async def job_ended(host, job, *, ai, home, registry=None, tmp=(), runner=run, ssh=ssh_checked, logins=()):
+async def job_ended(host, job, *, ai, home, registry=None, tmp=(), runner=run, ssh=ssh_checked, logins=(),
+                    admin=False, key_home=None):
     """Whether nexus_ssh job `job` on `host` has exited: True; False while it runs or the machine does not know it;
     None when the machine was not reached. A wait of no seconds, through the same path as the AI's own (a deploy
     login, `logins`, has no jobs)."""
     meta = {}
     try:
         await _call(SSH, {"action": "wait", "host": host, "job": job, "timeoutSeconds": 0}, ai=ai, home=home,
-                    registry=registry, tmp=tmp, runner=runner, ssh=ssh, meta_out=meta)
+                    registry=registry, tmp=tmp, runner=runner, ssh=ssh, meta_out=meta, admin=admin,
+                    key_home=key_home)
     except Exception:
         return None
     state = meta.get("job_state")
@@ -1640,7 +1743,8 @@ async def _login(arguments, *, ai, home, tmp, runner, logins, preempt, here):
 
 
 async def _call(name, arguments, *, ai, home, registry=None, tmp=(), runner=run, ssh=ssh_checked, job=new_job,
-                ledger=None, ssh_jobs=None, meta_out=None, preempt=None, logins=(), here=reaches_here):
+                ledger=None, ssh_jobs=None, meta_out=None, preempt=None, logins=(), here=reaches_here,
+                admin=False, key_home=None):
     """One tool call: the result for the AI, and one line in the server log. `registry` is the vault binding the
     fleet's machine list is read through (registry_tool); `tmp` the AI's temporary directories, which a copy may read
     from or land in besides its home. `job` names a new run's job (tests give a fixed one). `logins` are the deploy
@@ -1685,7 +1789,11 @@ async def _call(name, arguments, *, ai, home, registry=None, tmp=(), runner=run,
             else:
                 if not home:
                     raise ValueError("This conversation has no home for ssh copies.")
-                argv, finish = await ssh(arguments, home, cwd, registry, tmp)
+                if ssh is ssh_checked:
+                    argv, finish = await ssh(arguments, home, cwd, registry, tmp, ai=ai, admin=admin,
+                                             key_home=key_home)
+                else:
+                    argv, finish = await ssh(arguments, home, cwd, registry, tmp)
                 target, command = arguments["host"], arguments["action"]
         except (ValueError, OSError) as error:
             # The log names the operation, never an argument, a body or a command's text (they stay in the transcript).
@@ -1728,7 +1836,14 @@ async def _call(name, arguments, *, ai, home, registry=None, tmp=(), runner=run,
                 log(ai, name, target, command, "interrupted")
                 return {"content": [{"type": "text", "text": INTERRUPTED_TEXT}], "isError": False}
             code, output, truncated = outcome
-            mkdir = mkdir_argv(target, arguments["remote"]) if name == SSH and command == "copy_to" else None
+            if name == SSH and command == "copy_to":
+                if ssh is ssh_checked and not admin:
+                    mkdir = mkdir_argv(target, arguments["remote"], ai=ai, key_home=key_home,
+                                       address=_ssh_option(argv, "HostName"))
+                else:
+                    mkdir = mkdir_argv(target, arguments["remote"])
+            else:
+                mkdir = None
             if code and mkdir and no_folder(output):
                 # The remote folder is not there yet: make it, then copy once more.
                 outcome2, preempted = await _run_preemptable(runner(mkdir, cwd, timeout=seconds), preempt)
@@ -1762,9 +1877,10 @@ async def _call(name, arguments, *, ai, home, registry=None, tmp=(), runner=run,
 
 
 async def call(name, arguments, *, ai, home, registry=None, tmp=(), runner=run, ssh=ssh_checked, job=new_job,
-               ledger=None, ssh_jobs=None, preempt=None, logins=(), here=reaches_here):
+               ledger=None, ssh_jobs=None, preempt=None, logins=(), here=reaches_here, admin=False, key_home=None):
     return await _call(name, arguments, ai=ai, home=home, registry=registry, tmp=tmp, runner=runner, ssh=ssh, job=job,
-                       ledger=ledger, ssh_jobs=ssh_jobs, preempt=preempt, logins=logins, here=here)
+                       ledger=ledger, ssh_jobs=ssh_jobs, preempt=preempt, logins=logins, here=here, admin=admin,
+                       key_home=key_home)
 
 
 # The Claude driver's way in (drivers/claude/src/broker.ts): one call, as a JSON object on standard input
@@ -1785,6 +1901,7 @@ def mcp_call(stdin=None, stdout=None, *, call_tool=None):
             raise ValueError("Name nexus_github or nexus_ssh.")
         ai, home, registry, tmp = request.get("ai"), request.get("home"), request.get("registry"), request.get("tmp")
         logins = request.get("logins")
+        admin = request.get("admin", False)
         if not isinstance(ai, str) or not isinstance(home, str) or not (home == "" or os.path.isabs(home)):
             raise ValueError("The call's AI and home are invalid.")
         if registry is not None and (not isinstance(registry, list) or not registry
@@ -1795,12 +1912,16 @@ def mcp_call(stdin=None, stdout=None, *, call_tool=None):
             raise ValueError("The call's tmp directories are invalid.")
         if logins is not None and (not isinstance(logins, list) or not all(isinstance(t, str) for t in logins)):
             raise ValueError("The call's deploy logins are invalid.")
+        if type(admin) is not bool:
+            raise ValueError("The call's admin flag is invalid.")
         logins = own_logins(logins or (), ai)
     except ValueError as error:
         result = refused(str(error))
     else:
         meta = {}
         kwargs = {"ai": ai, "home": home or None, "registry": tuple(registry) if registry else None}
+        if admin:
+            kwargs["admin"] = True
         if tmp is not None:
             kwargs["tmp"] = tuple(tmp)
         if logins:

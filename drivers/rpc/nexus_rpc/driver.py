@@ -1536,7 +1536,7 @@ class Turn:
             toolkit = getattr(self, "toolkit", None)
             # GitHub and ssh as tools on the person's logins (broker_tools), for every AI with tools of its own.
             broker = broker_binding(self.harness, project, ai_name(self), self.cwd, vault,
-                                    getattr(self, "ssh_login", None))
+                                    getattr(self, "ssh_login", None), admin=admin)
             # The AI's automatic nexus_ssh declarations whose jobs have finished are released, now and after the
             # turn's done (broker_tools.JobSweeper; docs/coming-back.md "Jobs on other machines").
             self.kick_job_sweep(broker)
@@ -1906,14 +1906,17 @@ def extra_dirs_line(write_dirs, read_dirs):
     return "\nBeyond your assigned project you may " + " and ".join(parts) + "."
 
 
-def broker_binding(harness, project, ai, cwd, vault, logins=None):
+def broker_binding(harness, project, ai, cwd, vault, logins=None, admin=False):
     """nexus_github and nexus_ssh's binding (broker_tools.call), or None: Codex, and every harness with project tools.
     Whichever has it reads the fleet for ssh through the conversation's registry binding (the vault), and reaches the
     deploy logins the launcher routed for this AI (--ssh-login; broker_tools.own_logins keeps only the routes that name
-    `ai`, the AI this driver serves: a route for any other AI is dropped and logged)."""
+    `ai`, the AI this driver serves: a route for any other AI is dropped and logged). admin true keeps the person's
+    ssh config for fleet ssh; otherwise the AI's post-quantum key is used (broker_tools.ssh_argv)."""
     if not (harness == "codex" or project):
         return None
     binding = {"ai": ai, "home": cwd, "registry": vault}
+    if admin:
+        binding["admin"] = True
     if logins:
         from .broker_tools import own_logins
         binding["logins"] = own_logins(logins, ai)
