@@ -510,11 +510,7 @@ jobs:
       # The fast unit tests and each feature's happy path that builds here (tests/tiers.txt), the link's too
       # (link_e2e_loopback, link_e2e_signin).
       - name: The tier_pr tests
-        shell: bash
-        run: |
-          set -euo pipefail
-          bash .github/ctest.sh --test-dir "$NEXUS_BUILD" -L '^tier_pr$' -j "$TEST_JOBS" --output-on-failure |
-            awk '!/ +Start [0-9]+:/ && !/ +Passed +[0-9.]+ sec$/'
+        run: bash .github/ctest.sh --test-dir "$NEXUS_BUILD" -L '^tier_pr$' -j "$TEST_JOBS" --output-on-failure
       - name: Stop this job's sshd
         if: always()
         run: bash .github/ssh-localhost.sh --stop "$RUNNER_TEMP/ssh-localhost"

@@ -187,7 +187,7 @@ func TestProviderRecovery(t *testing.T) {
 				var rows string
 				switch q.Get("page") {
 				case "1":
-					rows = `{"id":9,"workflow_id":"nightly.yml","event":"push"},{"id":8,"workflow_id":"nightly.yml","event":"pull_request"},{"id":7,"workflow_id":"nightly.yml","event":"workflow_dispatch","title":"manual"},{"id":6,"workflow_id":"nightly.yml","event":"workflow_dispatch","title":"nexus-nightly abc","status":"running","created":"2026-12-16T00:00:00Z"}`
+					rows = `{"id":9,"workflow_id":"nightly.yml","event":"push"},{"id":8,"workflow_id":"nightly.yml","event":"pull_request"},{"id":7,"workflow_id":"nightly.yml","event":"workflow_dispatch","title":"nexus-nightly manual"},{"id":6,"workflow_id":"nightly.yml","event":"workflow_dispatch","title":"nexus-nightly 1797487200-0-0123456789abcdef","status":"running","created":"2026-12-16T00:00:00Z"}`
 				case "2":
 					rows = `{"id":5,"workflow_id":"nightly.yml","event":"schedule","status":"cancelled","created":"2026-12-15T00:00:00Z"},{"id":4,"workflow_id":"nightly.yml","event":"schedule","status":"waiting","created":"2026-12-14T00:00:00Z"}`
 				default:
@@ -199,7 +199,7 @@ func TestProviderRecovery(t *testing.T) {
 				return []byte(`{"total_count":6,"workflow_runs":[` + rows + `]}`), nil
 			}}
 			got, err := a.Runs(context.Background(), p, Workflow{File: "nightly.yml"}, time.Time{})
-			if err != nil || len(got) != 3 || got[0].ID != 6 || got[0].Title != "nexus-nightly abc" || got[0].Status != "active" || got[1].Status != "completed" || got[1].Conclusion != "cancelled" || got[2].ID != 4 || got[2].Status != "active" {
+			if err != nil || len(got) != 3 || got[0].ID != 6 || got[0].Title != "nexus-nightly 1797487200-0-0123456789abcdef" || got[0].Status != "active" || got[1].Status != "completed" || got[1].Conclusion != "cancelled" || got[2].ID != 4 || got[2].Status != "active" {
 				t.Fatal(got, err)
 			}
 			got, err = a.Runs(context.Background(), p, Workflow{File: "nightly.yml"}, time.Date(2026, 12, 16, 0, 0, 0, 0, time.UTC))

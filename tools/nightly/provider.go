@@ -139,6 +139,9 @@ func (a *Actions) Activity(ctx context.Context, p Project, since, until time.Tim
 	return len(commits) > 0, nil
 }
 
+// Match the fleet hook's full marker. A human's dispatch with a similar
+// title is never a target for the cutoff sweep.
+var nightlyTitle = regexp.MustCompile(`^nexus-nightly [0-9]+-[0-9]+-[a-f0-9]{16}$`)
 var nightlyJob = regexp.MustCompile(`^  [A-Za-z_][A-Za-z0-9_-]*:$`)
 var nightlyRunner = regexp.MustCompile(`^    runs-on: *\[([A-Za-z0-9_,. -]+)\]$`)
 
@@ -389,7 +392,7 @@ func (a *Actions) Runs(ctx context.Context, p Project, w Workflow, since time.Ti
 					continue
 				}
 			}
-			if r.Event != "schedule" && !(r.Event == "workflow_dispatch" && strings.HasPrefix(r.Title, "nexus-nightly ") && len(r.Title) > len("nexus-nightly ")) {
+			if !managed(r) {
 				continue
 			}
 			if r.Created.IsZero() || row.Status == "" {

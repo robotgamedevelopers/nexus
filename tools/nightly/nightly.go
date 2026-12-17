@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"math/rand"
 	"sort"
-	"strings"
 	"time"
 	_ "time/tzdata"
 )
@@ -229,8 +228,7 @@ func (st *state) result(key, result string) {
 }
 
 func managed(r Run) bool {
-	return r.Event == "schedule" || (r.Event == "workflow_dispatch" &&
-		strings.HasPrefix(r.Title, "nexus-nightly ") && len(r.Title) > len("nexus-nightly "))
+	return r.Event == "schedule" || r.Event == "workflow_dispatch" && nightlyTitle.MatchString(r.Title)
 }
 
 // Adopt strays from a previous process or the old cron. Ordinary PR, push

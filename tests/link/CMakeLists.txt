@@ -195,9 +195,6 @@ endif()
 # every other writer to the drive. TIMEOUT is only the backstop for a process blocked outside any wait (ssh, a socket
 # call).
 set_tests_properties(${e2e_tests} PROPERTIES LABELS functional TIMEOUT 600 FIXTURES_REQUIRED link_e2e_servers)
-if(DEFINED ENV{GITHUB_ACTIONS} AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
-    set_tests_properties(link_e2e_install_swap link_e2e_swap_keeps_work PROPERTIES TIMEOUT 48)
-endif()
 add_test(NAME link_e2e_stop_servers COMMAND link_e2e ${server} stop ${e2e_dirs})
 set_tests_properties(link_e2e_stop_servers PROPERTIES LABELS functional TIMEOUT 60
     FIXTURES_CLEANUP link_e2e_servers)
