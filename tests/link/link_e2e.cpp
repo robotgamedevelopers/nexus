@@ -2995,9 +2995,15 @@ int installSwap(const std::string& binary, const std::string& dir, const std::st
         rc = server::install::installPlaced(dir, dir + "/home", hashB, job, result, options);
         installed = true;
     });
-    while (!installed) {
-        pump();
-        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    // A fallback to drain would wait for the very turn this test holds until
+    // install returns. Report the stall before CI kills the job, then let
+    // the fake driver finish so the installer can return its diagnostics.
+    if (!waitFor([&] { pump(); return installed.load(); }, kStallSeconds)) {
+        CHECK(installed.load());
+        const auto log = readFile(dir + "/server.log");
+        std::fprintf(stderr, "stalled install, test server log tail:\n%s\n",
+                     log.substr(log.size() > 2048 ? log.size() - 2048 : 0).c_str());
+        CHECK(writeFile(goOn, "go on\n"));
     }
     installer.join();
     mark("install ended");
@@ -3542,9 +3548,15 @@ int swapKeepsWork(const std::string& binary, const std::string& dir, const std::
         rc = server::install::installPlaced(dir, dir + "/home", hashB, job, result, options);
         installed = true;
     });
-    while (!installed) {
-        pump();
-        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    // A fallback to drain would wait for the very turn this test holds until
+    // install returns. Report the stall before CI kills the job, then let
+    // the fake driver finish so the installer can return its diagnostics.
+    if (!waitFor([&] { pump(); return installed.load(); }, kStallSeconds)) {
+        CHECK(installed.load());
+        const auto log = readFile(dir + "/server.log");
+        std::fprintf(stderr, "stalled install, test server log tail:\n%s\n",
+                     log.substr(log.size() > 2048 ? log.size() - 2048 : 0).c_str());
+        CHECK(writeFile(goOn, "go on\n"));
     }
     installer.join();
     mark("install ended");
