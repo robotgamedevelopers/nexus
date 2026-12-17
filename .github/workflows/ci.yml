@@ -513,17 +513,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          (
-            sleep 24
-            for log in "$TMPDIR"/nexus-e2e-*-{install,swap-keeps-work}/server.log; do
-              if [ -f "$log" ]; then
-                tail -c 1500 "$log" | while IFS= read -r line; do printf '::warning::fixture %s\n' "$line"; done
-              fi
-            done
-          ) &
-          diagnostic=$!
-          trap 'kill "$diagnostic" 2>/dev/null || true' EXIT
-          bash .github/ctest.sh --test-dir "$NEXUS_BUILD" -L '^tier_pr$' -j "$TEST_JOBS" --output-on-failure
+          bash .github/ctest.sh --test-dir "$NEXUS_BUILD" -L '^tier_pr$' -j "$TEST_JOBS" --output-on-failure |
+            awk '!/ +Start [0-9]+:/ && !/ +Passed +[0-9.]+ sec$/'
       - name: Stop this job's sshd
         if: always()
         run: bash .github/ssh-localhost.sh --stop "$RUNNER_TEMP/ssh-localhost"
