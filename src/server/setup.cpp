@@ -51,7 +51,7 @@ const std::vector<std::pair<std::string, std::string>> kHelpers = {
     {"nexus-tools", "toolkit"},   {"nexus-sandbox", "sandbox"}, {"nexus-secrets", "secrets"},
     {"nexus-config", "config"},   {"nexus-sprint", "sprint"},   {"nexus-nova", ""},
     {"nexus-sops", ""},           {"nexus-age-keygen", ""},     {"nexus-policy", ""},
-    {"nexus-claude-auth", ""},
+    {"nexus-claude-auth", ""},    {"nexus-nightly", "nightly"},
 };
 
 const std::vector<std::string> kHarnesses = {"claude", "codex", "antigravity", "grok", "muse", "mock"};

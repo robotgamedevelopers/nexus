@@ -118,6 +118,13 @@ jobs:
           curl -fsSL --retry 3 https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar -o "$jar"
           echo "$(cut -d' ' -f1 .github/tla2tools.sha256)  $jar" | sha256sum -c -
           echo "TLA2TOOLS_JAR=$jar" >> "$GITHUB_ENV"
+      - name: Check the nightly scheduler's Go decisions, queue and cutoff witnesses
+        shell: bash
+        run: |
+          set -euo pipefail
+          go=$(command -v go || echo "$HOME/sdk/bin/go")
+          (cd tools/nightly && GOTOOLCHAIN=local "$go" test -count=1 -run '^TestNightlyTrace$' .)
+          bash tools/nightly/model/check.sh "$TLA2TOOLS_JAR"
       - name: Prax's download cache, one per runner
         shell: bash
         run: |
