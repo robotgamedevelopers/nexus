@@ -196,6 +196,36 @@ func TestCutoffAndDaytimeIsolation(t *testing.T) {
 	}
 }
 
+// A provider can enqueue an old cron hours after its scheduled time.
+// A morning restart has no dispatch claim for it. Only that run and
+// the scheduler's late dispatch should be touched on the same workflow.
+func TestMorningRestartWithLateProviderQueue(t *testing.T) {
+	f, s, c := setup("one")
+	f.now = at(10, 50)
+	f.runs["org/one"] = []Run{
+		{ID: 1, Event: "schedule", Status: "queued", Created: f.now},
+		{ID: 2, Event: "workflow_dispatch", Title: "nexus-nightly 1797487200-4-abcdef9876543210", Status: "in_progress", Created: f.now},
+		{ID: 3, Event: "workflow_dispatch", Title: "nexus-nightly manual", Status: "queued", Created: f.now},
+		{ID: 4, Event: "push", Status: "in_progress", Created: f.now},
+		{ID: 5, Event: "pull_request", Status: "queued", Created: f.now},
+	}
+	var st state
+	for i := 0; i < 2; i++ {
+		if err := s.tick(context.Background(), c, &st); err != nil {
+			t.Fatal(err)
+		}
+		f.now = f.now.Add(5 * time.Second)
+	}
+	if len(f.sent) != 0 || len(st.Active) != 0 {
+		t.Fatal(f.sent, st.Active)
+	}
+	for _, r := range f.runs["org/one"] {
+		if (r.Conclusion == "cancelled") != (r.ID <= 2) {
+			t.Fatalf("incorrect cutoff decision for %+v", r)
+		}
+	}
+}
+
 func TestOutageAndDelayedDispatch(t *testing.T) {
 	f, s, c := setup("one")
 	var st state
