@@ -902,7 +902,7 @@ if(NEXUS_LINK)
         VERBATIM)
     add_custom_target(nexus_reserve_tool DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/nexus-reserve)
 
-    foreach(helper IN ITEMS tools sandbox secrets config sprint nova)
+    foreach(helper IN ITEMS tools sandbox secrets config sprint nova nightly)
         if(helper STREQUAL "tools")
             set(helper_src ${CMAKE_CURRENT_SOURCE_DIR}/tools/toolkit)
         else()
@@ -1140,12 +1140,12 @@ if(TARGET nexus)
         target_compile_definitions(nexus PRIVATE NEXUS_HAS_CLIENT=0)
     endif()
     if(NEXUS_LINK)
-        # The server, in-app sign-in's helper and the relay are modes of this program. The helpers it starts on demand
-        # (the Go tools, nexus-claude-auth, and the sandbox's bwrap and socat on Linux) are built beside it.
+        # The server, in-app sign-in's helper and the relay are modes of this program. Build the helpers beside it.
+        # Nexus supervises the optional nightly service. It has no driver binding.
         target_compile_definitions(nexus PRIVATE NEXUS_HAS_SERVER=1 NEXUS_HAS_RELAY=1)
         target_link_libraries(nexus PRIVATE nexus_server_main nexus_signin_open nexus_link_relay_main)
         add_dependencies(nexus nexus_roadmap_tool nexus_cairn_tool nexus_reserve_tool nexus_tools_tool nexus_sandbox_tool
-            nexus_secrets_tool nexus_config_tool nexus_sprint_tool nexus_nova_tool)
+            nexus_secrets_tool nexus_config_tool nexus_sprint_tool nexus_nova_tool nexus_nightly_tool)
         if(NEXUS_SANDBOX_TOOLS)
             add_dependencies(nexus nexus_sandbox_tools)
         endif()
