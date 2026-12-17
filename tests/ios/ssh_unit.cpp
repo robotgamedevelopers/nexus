@@ -1,19 +1,23 @@
 // Unit tests of the in-app ssh (src/link/inapp_ssh.h): reading the link's ssh commands, the device key's public line
 // (against one OpenSSH's ssh-keygen wrote), the known-hosts decision, the device key kept in a directory, the device
-// key moved from that file into a store (a fake Keychain) the same key, with real throwaway keys, the key
-// exchange offered (post-quantum alone, and in this build's libssh2), the handshake's failure line, and the runner's
-// answers that need no connection. No sockets and no network: the one address resolved is numeric, which getaddrinfo
-// answers without asking anyone. Run on a simulator device; its one argument is a directory of its own, under the build
-// tree, that the test empties and uses.
+// key moved from that file into a store (a fake Keychain) the same key, with real throwaway keys, the post-quantum
+// device key's wire blob and signature (also throwaway keys, no connection), the key exchange offered (post-quantum
+// alone, and in this build's libssh2), the handshake's failure line, and the runner's answers that need no connection.
+// No sockets and no network: the one address resolved is numeric, which getaddrinfo answers without asking anyone. Run
+// on a simulator device; its one argument is a directory of its own, under the build tree, that the test empties and uses.
 //
 // Usage: ios_ssh_unit DIR
 
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
+#include <fstream>
 #include <optional>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -238,6 +242,128 @@ void handshake_failure_names_the_step_that_failed() {
         CHECK(line.size() <= 120 && line.find('\n') == std::string::npos);
 }
 
+std::string slurp(const std::string& path) {
+    std::ifstream in(path, std::ios::binary);
+    std::ostringstream s;
+    s << in.rdbuf();
+    return s.str();
+}
+
+// ssh-mldsa44-ed25519 is one combined key string, not two. The sizes are the wire format's, not a named constant's.
+void mldsa_ed25519_blob_is_one_combined_key() {
+    std::vector<std::uint8_t> mldsa(1312), ed(32);
+    for (std::size_t i = 0; i < mldsa.size(); ++i) mldsa[i] = std::uint8_t(i);
+    for (std::size_t i = 0; i < ed.size(); ++i) ed[i] = std::uint8_t(0xA0 + i);
+    const auto blob = mldsaEd25519PublicBlob(mldsa.data(), mldsa.size(), ed.data(), ed.size());
+    CHECK(blob.size() == 1371);
+    if (blob.size() != 1371) return;
+    CHECK(blob[0] == 0 && blob[1] == 0 && blob[2] == 0 && blob[3] == 19);
+    CHECK(std::string(reinterpret_cast<const char*>(blob.data() + 4), 19) == "ssh-mldsa44-ed25519");
+    CHECK(blob[23] == 0 && blob[24] == 0 && blob[25] == 0x05 && blob[26] == 0x40);   // 1344
+    CHECK(std::equal(mldsa.begin(), mldsa.end(), blob.begin() + 27));
+    CHECK(std::equal(ed.begin(), ed.end(), blob.begin() + 27 + 1312));
+    CHECK(mldsaEd25519PublicBlob(mldsa.data(), 1311, ed.data(), 32).empty());
+    CHECK(mldsaEd25519PublicBlob(mldsa.data(), 1312, ed.data(), 31).empty());
+    CHECK(mldsaEd25519PublicBlob(nullptr, 1312, ed.data(), 32).empty());
+    CHECK(mldsaEd25519PublicBlob(mldsa.data(), 1312, nullptr, 32).empty());
+    const std::string line = mldsaEd25519PublicLine(blob, "vector");
+    CHECK(line.rfind("ssh-mldsa44-ed25519 ", 0) == 0);
+    CHECK(line.size() > 10 && line.substr(line.size() - 7) == " vector");
+    CHECK(mldsaEd25519PublicLine(std::vector<std::uint8_t>(blob.begin(), blob.end() - 1), "vector").empty());
+}
+
+// The post-quantum key is made once, in its own files, and signs the libssh2 callback's raw 2484 bytes. The ECDSA
+// device key is a different pair of files in the same directory. No connection.
+void post_quantum_key_signs_beside_the_ecdsa_key(const std::string& dir) {
+    const std::string pq = dir + "/pq";
+    mkdir(pq.c_str(), 0700);
+    PqDeviceKey first;
+    std::string why;
+    CHECK(pqDeviceKey(pq, "nexus-ios", &first, &why));
+    if (first.publicBlob.size() != 1371) std::fprintf(stderr, "pq: %s\n", why.c_str());
+    CHECK(first.publicBlob.size() == 1371);
+    if (first.publicBlob.size() != 1371) return;
+    CHECK(first.publicLine == mldsaEd25519PublicLine(first.publicBlob, "nexus-ios"));
+    CHECK(first.publicLine.rfind("ssh-mldsa44-ed25519 ", 0) == 0);
+    CHECK(first.publicLine.size() > 10 && first.publicLine.substr(first.publicLine.size() - 10) == " nexus-ios");
+    CHECK(mldsaEd25519PublicBlob(first.publicBlob.data() + 27, 1312, first.publicBlob.data() + 27 + 1312, 32) ==
+          first.publicBlob);
+    struct stat s{};
+    CHECK(stat((pq + "/" + kPqMldsaFile).c_str(), &s) == 0 && (s.st_mode & 0777) == 0600);
+    CHECK(stat((pq + "/" + kPqEd25519File).c_str(), &s) == 0 && (s.st_mode & 0777) == 0600);
+    CHECK(stat((pq + "/" + kPqPublicFile).c_str(), &s) == 0 && (s.st_mode & 0777) == 0644);
+    CHECK(slurp(pq + "/" + kPqPublicFile) == first.publicLine + "\n");
+    CHECK(!exists(pq + "/ssh-key") && !exists(pq + "/ssh-key.pub"));
+
+    PqDeviceKey again;
+    CHECK(pqDeviceKey(pq, "nexus-ios", &again, &why));
+    CHECK(again.mldsaPem == first.mldsaPem && again.ed25519Pem == first.ed25519Pem);
+    CHECK(again.publicBlob == first.publicBlob && again.publicLine == first.publicLine);
+
+    const std::uint8_t msg[] = {'n', 'e', 'x', 'u', 's'};
+    const auto a = pqSign(first, msg, sizeof msg, &why);
+    const auto b = pqSign(first, msg, sizeof msg, &why);
+    CHECK(a.size() == 2484 && b.size() == 2484);
+    if (a.size() != 2484 || b.size() != 2484) return;
+    CHECK(std::memcmp(a.data() + 2420, b.data() + 2420, 64) == 0);
+    CHECK(pqSignatureVerifies(first, msg, sizeof msg, a.data(), a.size(), nullptr, 0));
+    CHECK(pqSignatureVerifies(first, msg, sizeof msg, b.data(), b.size(), nullptr, 0));
+    const char context[] = "nexus";
+    CHECK(!pqSignatureVerifies(first, msg, sizeof msg, a.data(), a.size(),
+                               reinterpret_cast<const std::uint8_t*>(context), sizeof context - 1));
+    auto flipped = a;
+    flipped[0] ^= 0x01;
+    CHECK(!pqSignatureVerifies(first, msg, sizeof msg, flipped.data(), flipped.size(), nullptr, 0));
+    flipped = a;
+    flipped[2420] ^= 0x01;
+    CHECK(!pqSignatureVerifies(first, msg, sizeof msg, flipped.data(), flipped.size(), nullptr, 0));
+    const std::uint8_t other[] = {'n', 'e', 'x', 'u', 'S'};
+    CHECK(!pqSignatureVerifies(first, other, sizeof other, a.data(), a.size(), nullptr, 0));
+
+    unsigned char* mem = nullptr;
+    std::size_t n = 0;
+    CHECK(pqSignAlloc(first, msg, sizeof msg, &mem, &n, &why));
+    CHECK(mem != nullptr && n == 2484);
+    if (mem == nullptr || n != 2484) {
+        std::free(mem);
+        return;
+    }
+    CHECK(std::memcmp(mem + 2420, a.data() + 2420, 64) == 0);
+    CHECK(pqSignatureVerifies(first, msg, sizeof msg, mem, n, nullptr, 0));
+    std::free(mem);
+
+    DeviceKey ec;
+    CHECK(deviceKey(pq, "nexus-ios", &ec, &why));
+    CHECK(ec.privatePem.find("BEGIN EC PRIVATE KEY") != std::string::npos);
+    CHECK(ec.publicLine.rfind("ecdsa-sha2-nistp256 ", 0) == 0);
+    CHECK(exists(pq + "/ssh-key"));
+    PqDeviceKey still;
+    CHECK(pqDeviceKey(pq, "nexus-ios", &still, &why));
+    CHECK(still.mldsaPem == first.mldsaPem && still.publicBlob == first.publicBlob);
+
+    InAppSshOptions off;
+    CHECK(!off.postQuantum);
+
+    const std::string half = dir + "/pq-half";
+    mkdir(half.c_str(), 0700);
+    PqDeviceKey made;
+    CHECK(pqDeviceKey(half, "nexus-ios", &made, &why));
+    unlink((half + "/" + kPqMldsaFile).c_str());
+    CHECK(!pqDeviceKey(half, "nexus-ios", &made, &why));
+    CHECK(why.find("incomplete") != std::string::npos);
+    CHECK(exists(half + "/" + kPqEd25519File));
+    CHECK(!exists(half + "/ssh-key"));
+
+    FILE* broken = std::fopen((pq + "/" + kPqMldsaFile).c_str(), "w");
+    if (broken != nullptr) {
+        std::fputs("not a key\n", broken);
+        std::fclose(broken);
+    }
+    CHECK(!pqDeviceKey(pq, "nexus-ios", &still, &why));
+    CHECK(why.find("does not read") != std::string::npos);
+    CHECK(slurp(pq + "/" + kPqEd25519File) == first.ed25519Pem);
+}
+
 void runner_answers_without_a_connection(const std::string& dir) {
     InAppSshOptions o;
     o.dir = dir;
@@ -278,6 +404,8 @@ int main(int argc, char** argv) {
     known_hosts_trust_on_first_use();
     device_key_is_made_once_and_kept(dir);
     device_key_moves_into_the_store(dir);
+    mldsa_ed25519_blob_is_one_combined_key();
+    post_quantum_key_signs_beside_the_ecdsa_key(dir);
     offers_post_quantum_key_exchange_only();
     handshake_failure_names_the_step_that_failed();
     runner_answers_without_a_connection(dir);
