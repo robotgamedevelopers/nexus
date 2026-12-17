@@ -35,7 +35,10 @@ Provider cancellation is asynchronous. A sleeping server, network outage or
 provider failure can delay termination. Keep the supervisor up and check
 `status` and the service log after cutoff. Use dedicated owned nightly runners
 separate from daytime CI so even a stalled remote cancellation cannot hold a
-daytime runner. Do not share concurrency groups with daytime workflows.
+daytime runner. Enrollment refuses workflow and job concurrency groups,
+which can block a daytime job even if it uses a different runner. Use
+dispatch-only workflows and install the fleet's 07:00 cutoff hook before
+activation. Keep resources such as build directories and locks separate.
 
 ## Enroll a workflow
 

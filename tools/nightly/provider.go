@@ -163,6 +163,18 @@ func reviewedWorkflow(raw []byte, w Workflow) error {
 			return invalid
 		}
 		indent := len(line) - len(strings.TrimLeft(line, " "))
+		// A concurrency key shared with a push or PR can block it at the
+		// provider, even on entirely separate machines. Reserve scheduling
+		// for this queue alone, at both workflow and job level.
+		if indent == 0 || inJobs && indent == 4 {
+			key, _, _ := strings.Cut(strings.TrimSpace(line), ":")
+			if strings.EqualFold(strings.Trim(strings.TrimSpace(key), "'\""), "concurrency") {
+				return errors.New("nightly workflows cannot use concurrency groups")
+			}
+		}
+		if indent == 2 && stack[0] == "on:" && line != "  workflow_dispatch:" {
+			return errors.New("nightly workflows must be dispatch-only")
+		}
 		if indent <= 8 && indent%2 == 0 {
 			stack[indent/2] = strings.TrimSpace(line)
 			if stack == [5]string{"on:", "workflow_dispatch:", "inputs:", "nexus_nightly:", "type: string"} {
