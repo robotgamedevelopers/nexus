@@ -328,6 +328,23 @@ foreach(fault no-persist silent-refuse clear-reason no-sweep malformed cancel-un
              PROPERTY TraceMatches PYWALK PYSCRIPT grok_batch_walk.py DATA GrokChildBatchTraceData SEED 1 STEPS 600
              FAULTY ${fault})
 endforeach()
+# The same batch on the REAL grok binary (drivers/rpc/grok_real_acceptance.py), labels functional and grok_real: the
+# real rpc driver and its parent Grok submit 8 project_shell tasks and every one must finish with its file written, and
+# workers whose served tools omit project_shell must each be refused with "nexus refused", never finished (Johnny,
+# 2026-12-17: two days of workers that did nothing while every fixture test passed; PR #2084). Real model calls on a
+# copy of a signed-in Grok account's login, so never in CI (where no test may skip, .github/ctest.sh): only in a build
+# configured with -DNEXUS_GROK_REAL=ON, on a machine with a grok binary and a signed-in account (exit 77, skipped,
+# without them). About a minute on the Studio.
+option(NEXUS_GROK_REAL "Register grok_real_acceptance: Grok child workers on the real grok binary (real model calls)"
+       OFF)
+if(NEXUS_GROK_REAL AND NOT WIN32)
+    find_program(NEXUS_PYTHON3 python3 REQUIRED)
+    add_test(NAME driver_functional_grok_real_child_batch
+        COMMAND "${NEXUS_PYTHON3}" "${PROJECT_SOURCE_DIR}/drivers/rpc/grok_real_acceptance.py"
+        WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}/drivers/rpc")
+    set_tests_properties(driver_functional_grok_real_child_batch PROPERTIES LABELS "functional;grok_real"
+        TIMEOUT 2100 SKIP_RETURN_CODE 77 RUN_SERIAL TRUE)
+endif()
 # A Codex AI's background programs (models/CodexPrograms.tla, backends.codex_programs, Turn.program): a command counts
 # only once its exec_command call returned with it running, never one that ends within its call (Glenn, 2026-12-01:
 # "phantom flashes of cells in the knight rider bar for a few frames"). The spec per commit, two threads and two
