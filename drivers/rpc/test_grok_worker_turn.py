@@ -170,6 +170,23 @@ class WorkerTurn(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(grok_batch.refused_tool(unserved, project_tools.permission(unserved, "child-1", {"project_shell"})),
                          "nexus_project__nexus_board")
 
+    async def test_a_served_tools_bare_name_is_let_through_and_grok_or_other_server_tools_are_refused(self):
+        # 2026-12-17: 64 of Johnny's 182 workers were cancelled for use_tool "project_shell" (no nexus_project__ prefix).
+        # Grok fails a bare name itself ("not a valid MCP tool name") and the turn goes on; refusing it ended the turn.
+        bare = ask("project_shell")["params"]
+        self.assertIsNone(grok_batch.refused_tool(bare, project_tools.permission(bare, "child-1", {"project_shell"})))
+        # Any other bare name may be one of Grok's own tools (open_page, bash): refused, as is another server's tool.
+        for name in ("bash", "search_tool", "open_page", "tasks__list", "other__project_shell"):
+            foreign = ask(name)["params"]
+            self.assertEqual(grok_batch.refused_tool(foreign, project_tools.permission(foreign, "child-1", {"project_shell"})),
+                             name)
+        served = ask("nexus_project__project_shell")["params"]
+        self.assertIsNone(grok_batch.refused_tool(served, project_tools.permission(served, "child-1", {"project_shell"})))
+        # No tools served (no project): nothing is let through, bare or not.
+        self.assertEqual(grok_batch.refused_tool(ask("project_shell")["params"],
+                                                 project_tools.permission(ask("project_shell")["params"], "child-1", set())),
+                         "project_shell")
+
     async def test_the_runner_refuses_a_stopped_worker_with_its_reason(self):
         async def stopped(task):
             raise RuntimeError(grok_batch.stopped_reason("cancelled", 0, ["nexus_project__project_shell"],

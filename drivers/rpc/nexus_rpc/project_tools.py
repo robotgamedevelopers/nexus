@@ -45,8 +45,16 @@ def permission(params, session, tools):
     raw = call.get("rawInput")
     meta = call.get("_meta")
     if name is None and isinstance(raw, dict) and raw.get("variant") == "UseTool" and isinstance(meta, dict):
+        tool_name = raw.get("tool_name")
+        # A served tool's bare name (use_tool "project_shell", without the nexus_project__ prefix) is let through:
+        # Grok has no tool of that name and fails the call itself ("'project_shell' is not a valid MCP tool name"),
+        # a result the model reads and goes on from. Refused here instead, Grok cancels the whole turn: on 2026-12-17
+        # 64 of Johnny's 182 child workers were cancelled so (probe: allowed, the call fails and the turn ends
+        # end_turn). Any other bare name stays refused: use_tool also reaches Grok's own tools by name (open_page,
+        # 2026-12-05), and so does another server's tool.
+        bare = isinstance(tool_name, str) and tool_name in tools
         registered = (isinstance(meta.get("x.ai/tool"), dict) and meta["x.ai/tool"].get("name") == "use_tool"
-                      and raw.get("tool_name") in {f"nexus_project__{tool}" for tool in tools})
+                      and bool(tools) and (tool_name in {f"nexus_project__{tool}" for tool in tools} or bare))
     # Grok asks before its task tool starts a sub-agent, on the parent's session; the sub-agent's own calls come on
     # the parent's session too (the child named in _meta x.ai/requestingSessionId), so they pass the check below.
     # Only the worker type has the parent's tools and no others (grok_account.WORKER); Grok's general-purpose type,
