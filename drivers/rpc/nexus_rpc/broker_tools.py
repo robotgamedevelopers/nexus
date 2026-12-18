@@ -23,7 +23,6 @@ import stat
 import subprocess
 import sys
 import tempfile
-import time
 import unicodedata
 from pathlib import Path, PurePosixPath
 
@@ -1602,8 +1601,7 @@ async def _record_ssh_ledger(ledger, ssh_jobs, command, host, job_id, raw_comman
 # The sweep of the AI's automatic nexus_ssh declarations (docs/coming-back.md "Jobs on other machines": released when
 # the job completes, whether or not the AI waits on it; models/StopGrey.tla FinishedReleased). The driver runs it at
 # each turn's start and after each turn's done, and again while any stays held: SWEEP_EVERY seconds after a sweep that
-# released one, twice as long after each that released none, up to SWEEP_LONGEST; a kick within SWEEP_GAP of the last
-# sweep's start waits out the gap. Bounded: at most SWEEP_MOST jobs a sweep (the ledger holds 32 at most), a wait of no
+# released one, twice as long after each that released none, up to SWEEP_LONGEST. Bounded: at most SWEEP_MOST jobs a sweep (the ledger holds 32 at most), a wait of no
 # seconds on each, and one try a machine a sweep: a machine that does not answer keeps its jobs held, unasked, until
 # the next sweep. Released: a job the machine says exited, and one it has no record of (it was collected over a day
 # ago, or it ran as another login than the AI reaches the machine as now): asked again, it would be refused the same
@@ -1611,7 +1609,6 @@ async def _record_ssh_ledger(ledger, ssh_jobs, command, host, job_id, raw_comman
 # to 19:03Z, 2,579 refused waits). A job still running, and one on a machine not reached, stay held.
 SWEEP_EVERY = 600
 SWEEP_LONGEST = 4 * 3600
-SWEEP_GAP = 60
 SWEEP_MOST = 32
 SWEEP_LISTED = re.compile(
     r"^-\s+(own-[0-9]+):\s+nexus_ssh job ([0-9a-f]{16}) on ([A-Za-z0-9][A-Za-z0-9._-]*)(?::|\s|$)", re.M)
@@ -1738,19 +1735,13 @@ async def reconcile_summary(prompt, ledger, state_of):
 
 
 class JobSweeper:
-    """The driver's sweep loop: kick() starts a sweep, in place of any loop waiting: now, or once SWEEP_GAP has passed
-    since the last sweep began; it sweeps again while any declaration stays held, SWEEP_EVERY after a sweep that
-    released one and twice the last wait after one that released none, up to SWEEP_LONGEST; and stops when none is held
-    or the ledger could not be read. `clock` is monotonic seconds."""
+    """The driver's sweep loop: kick() starts a sweep now, in place of any loop waiting; it sweeps again while any
+    declaration stays held, SWEEP_EVERY after a sweep that released one and twice the last wait after one that released
+    none, up to SWEEP_LONGEST; and stops when none is held or the ledger could not be read."""
 
-    def __init__(self, sweep, *, sleep=asyncio.sleep, every=None, longest=None, gap=None, clock=time.monotonic):
-        self.sweep, self.sleep, self.clock = sweep, sleep, clock
-        # Read when made, so a test may set the module's own.
-        self.every = SWEEP_EVERY if every is None else every
-        self.longest = SWEEP_LONGEST if longest is None else longest
-        self.gap = SWEEP_GAP if gap is None else gap
+    def __init__(self, sweep, *, sleep=asyncio.sleep, every=SWEEP_EVERY, longest=SWEEP_LONGEST):
+        self.sweep, self.sleep, self.every, self.longest = sweep, sleep, every, longest
         self.task = None
-        self.last = None    # when the last sweep began
 
     def kick(self):
         self.close()
@@ -1761,11 +1752,8 @@ class JobSweeper:
             self.task.cancel()
 
     async def _run(self):
-        if self.last is not None and (gap := self.last + self.gap - self.clock()) > 0:
-            await self.sleep(gap)
         before, wait = None, self.every
         while True:
-            self.last = self.clock()
             try:
                 held = await self.sweep()
             except asyncio.CancelledError:

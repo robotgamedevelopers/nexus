@@ -299,8 +299,7 @@ a job on that machine. When the server keeps a ledger, nexus automatically decla
 session's cursor pulsing blue while the job runs, and releases it once the job has finished: when your own
 `nexus_ssh action wait` sees it, or when your driver's sweep does. The sweep runs at each turn's start and after each
 turn ends (a stopped turn included), and again while any such declaration is held: 10 minutes after a sweep that
-released one, twice the last wait after each that released none, up to 4 hours; a sweep asked for within a minute of
-the last one waits out that minute. Each sweep is a wait of no seconds on each job, at most 32 a sweep, one try a
+released one, twice the last wait after each that released none, up to 4 hours. Each sweep is a wait of no seconds on each job, at most 32 a sweep, one try a
 machine a sweep. A job the machine has no record of (it was collected more than a day ago, or it ran as another login
 than the AI reaches the machine as now) is released too: asked again, it would be refused the same way for ever
 (2026-12-18: 18 jobs run as one login and asked as another every sweep for 16 hours, 2,579 refused waits). A job

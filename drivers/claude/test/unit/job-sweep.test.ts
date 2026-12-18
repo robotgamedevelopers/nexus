@@ -85,8 +85,7 @@ void test('the loop sweeps again every kSweepEveryMs while any is held, and stop
 void test('a kick replaces a loop that waits', async () => {
     let sweeps = 0;
     const wakes: (() => void)[] = [];
-    const s = new JobSweeper(() => { sweeps++; return Promise.resolve(1); }, () => new Promise<void>(r => { wakes.push(r); }),
-        () => 0, 0);
+    const s = new JobSweeper(() => { sweeps++; return Promise.resolve(1); }, () => new Promise<void>(r => { wakes.push(r); }));
     s.kick();
     await new Promise(r => setImmediate(r));
     const first = s.running;
@@ -101,10 +100,10 @@ void test('a kick replaces a loop that waits', async () => {
 
 void test('the loop backs off while nothing is released, and comes back to kSweepEveryMs on a release', async () => {
     const run = async (rounds: number[]): Promise<number[]> => {
-        let sweeps = 0, now = 0;
+        let sweeps = 0;
         const sleeps: number[] = [];
         const s = new JobSweeper(() => Promise.resolve(rounds[Math.min(sweeps++, rounds.length - 1)] ?? 0),
-            (ms) => { sleeps.push(ms); now += ms; return Promise.resolve(); }, () => now);
+            (ms) => { sleeps.push(ms); return Promise.resolve(); });
         s.kick();
         await s.running;
         return sleeps;
@@ -113,19 +112,4 @@ void test('the loop backs off while nothing is released, and comes back to kSwee
     assert.deepEqual(await run([18, 18, 18, 18, 18, 18, 18, 0]),
         [e, 2 * e, 4 * e, 8 * e, 16 * e, kSweepLongestMs, kSweepLongestMs].map(ms => Math.min(ms, kSweepLongestMs)));
     assert.deepEqual(await run([5, 5, 4, 4, 0]), [e, 2 * e, e, 2 * e]);
-});
-
-void test('a kick within the gap waits it out; one after it sweeps at once', async () => {
-    let now = 0, sweeps = 0;
-    const sleeps: number[] = [];
-    const s = new JobSweeper(() => { sweeps++; return Promise.resolve(0); },
-        (ms) => { sleeps.push(ms); now += ms; return Promise.resolve(); }, () => now, 60_000);
-    s.kick(); await s.running;
-    now += 10_000;
-    s.kick(); await s.running;
-    assert.deepEqual(sleeps, [50_000]);
-    now += 61_000;
-    s.kick(); await s.running;
-    assert.deepEqual(sleeps, [50_000]);
-    assert.equal(sweeps, 3);
 });

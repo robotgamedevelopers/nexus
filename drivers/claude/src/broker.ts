@@ -260,14 +260,12 @@ export function brokerTools(getContext: () => BrokerContext | undefined, run: Br
 // the job completes, whether or not the AI waits on it; models/StopGrey.tla FinishedReleased), as the rpc driver's
 // (drivers/rpc/nexus_rpc/broker_tools.py sweep_ssh_jobs): at each turn's start and after each turn's done, and again
 // again while any stays held: kSweepEveryMs after a sweep that released one, twice the last wait after each that
-// released none, up to kSweepLongestMs; a kick within kSweepGapMs of the last sweep's start waits out the gap. Bounded:
-// at most kSweepMost jobs a sweep, a wait of no seconds on each, one try a machine a sweep. Released: a job the machine
+// released none, up to kSweepLongestMs. Bounded: at most kSweepMost jobs a sweep, a wait of no seconds on each, one try a machine a sweep. Released: a job the machine
 // says exited (a wrapper gone without an exit is one), and one it has no record of (collected over a day ago, or run as
 // another login than the AI reaches it as now), which asked again is refused the same way for ever (2026-12-18: 18
 // jobs run as nova, asked as stella every sweep for 16 hours, 2,579 refused waits). Running or unreached: held.
 export const kSweepEveryMs = 600_000;
 export const kSweepLongestMs = 4 * 3_600_000;
-export const kSweepGapMs = 60_000;
 export const kSweepMost = 32;
 const kSweepListed = /^-\s+(own-[0-9]+):\s+nexus_ssh job ([0-9a-f]{16}) on ([A-Za-z0-9][A-Za-z0-9._-]*)(?::|\s|$)/gm;
 
@@ -307,19 +305,15 @@ export async function jobEnded(context: BrokerContext | undefined, host: string,
     } catch { return null; }
 }
 
-/** The driver's sweep loop: kick() sweeps, in place of any loop waiting: now, or once kSweepGapMs has passed since the
- *  last sweep began; again while any declaration stays held, kSweepEveryMs after a sweep that released one and twice
- *  the last wait after one that released none, up to kSweepLongestMs; it stops when none is held, or the ledger could
- *  not be read. `clock` is monotonic milliseconds. */
+/** The driver's sweep loop: kick() sweeps now, in place of any loop waiting; again while any declaration stays held,
+ *  kSweepEveryMs after a sweep that released one and twice the last wait after one that released none, up to
+ *  kSweepLongestMs; it stops when none is held, or the ledger could not be read. */
 export class JobSweeper {
     running: Promise<void> = Promise.resolve();
     private generation = 0;
-    private last: number | undefined;     // when the last sweep began
     constructor(private readonly sweep: () => Promise<number | null>,
         private readonly sleep: (ms: number) => Promise<void> =
-            ms => new Promise(r => { setTimeout(r, ms).unref(); }),
-        private readonly clock: () => number = () => performance.now(),
-        private readonly gapMs = kSweepGapMs) {}
+            ms => new Promise(r => { setTimeout(r, ms).unref(); })) {}
 
     kick(): void {
         const generation = ++this.generation;
@@ -329,16 +323,8 @@ export class JobSweeper {
     close(): void { ++this.generation; }
 
     private async loop(generation: number): Promise<void> {
-        if (this.last !== undefined) {
-            const gap = this.last + this.gapMs - this.clock();
-            if (gap > 0) {
-                await this.sleep(gap);
-                if (generation !== this.generation) return;
-            }
-        }
         let before: number | undefined, wait = kSweepEveryMs;
         for (;;) {
-            this.last = this.clock();
             let held: number | null;
             try { held = await this.sweep(); } catch { return; }
             if (!held || generation !== this.generation) return;
