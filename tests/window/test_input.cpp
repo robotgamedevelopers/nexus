@@ -13855,30 +13855,34 @@ void plainArrowsOnTheFocusedTabWrap() {
 }
 
 // Plain Left and Right held on the focused tab move one tab, not one per repeat (Glenn, 2026-12-17: "please change
-// left/right and cmd-left/right on tabs so they are one press per change"): the kit's tab strip steps on every repeat
-// of a held arrow (kit_choice.cpp prKitTabStrip, prUiKeyPressed), so the window undoes a step a repeat made, and the
-// round's edge step (plainArrowsOnTheFocusedTabWrap) runs on the press only. Each held key: its press, a dozen
-// repeats, each in a frame of its own, and its release; the window then stands still. Plants: drop the repeat check
-// before select() in the tab strip (view.cpp) and a held arrow walks the strip; give repeating_keys its old default
-// and the edge step repeats.
+// left/right and cmd-left/right on tabs so they are one press per change"). Three dashboards share a strip and have no
+// prompt, so the focus stays on the tab a press selects and each repeat reaches the strip: the kit steps on every
+// repeat of a held arrow (kit_choice.cpp prKitTabStrip, prUiKeyPressed), and the window undoes a step a repeat made.
+// Held Right on the first moves to the second, held Left on the third to the second, each with one tab cue, and the
+// focus on the selected tab, so the next press steps from there. Each held key: its press, a dozen repeats, each in
+// a frame of its own, and its release; the window then stands still. Plant: drop the prUiKeyRepeated check before
+// select() in the tab strip (view.cpp) and a held arrow walks the strip.
 void plainArrowsHeldOnTheFocusedTabStepOnce() {
-    for (const bool right : {false, true}) {
-        Harness h(std::vector<AIInfo>{{"alex", "m"}, {"emma", "m"}, {"f3", "m"}}, true, true);
+    for (const bool right : {true, false}) {
+        Harness h(std::vector<AIInfo>{{"alex", "m"}, {"emma", "m"}}, true, true);
+        h.model.sync_dashboards({"Dashboard", "Second", "Third"});
+        h.frame();
+        h.frame();
         int tabCues = 0;
         h.view.playChirp = [&](const Chirp& cue) { tabCues += &cue == &h.view.windowApp.surface.tabChirp; };
-        CHECK(h.active().kind == TabKind::Dashboard);
-        const PrVec2 at = h.centre(h.tabs()[0]);
+        const std::size_t from = right ? 0 : 2, want = 1;
+        CHECK(h.model.tab(from).kind == TabKind::Dashboard && h.model.tab(want).kind == TabKind::Dashboard);
+        const PrVec2 at = h.centre(h.tabs()[from]);
         h.pointer(PrAppEventKind_PointerDown, at);
         h.pointer(PrAppEventKind_PointerUp, at);
-        CHECK(h.active().kind == TabKind::Dashboard && prUiFocus(h.ui) == h.tabs()[0]);
+        CHECK(h.model.active() == from && prUiFocus(h.ui) == h.tabs()[from]);
+        tabCues = 0;
         const auto key = right ? PrAppKey_Right : PrAppKey_Left;
         const auto code = right ? PrAppKeyCode_ArrowRight : PrAppKeyCode_ArrowLeft;
         h.push(keyEvent(PrAppEventKind_KeyDown, key, code, 0));
         h.frame();
+        CHECK(h.model.active() == want && prUiFocus(h.ui) == h.tabs()[want]);
         for (int i = 0; i < 12; ++i) {
-            // Each repeat lands on the selected tab, as on a tab that keeps the focus (an AI's prompt takes it from
-            // alex's tab here): the kit then steps on from it, alex to emma, unless the window undoes the repeat.
-            if (h.model.active() < h.tabs().size()) prUiSetFocus(h.ui, h.tabs()[h.model.active()]);
             PrAppEvent repeat = keyEvent(PrAppEventKind_KeyDown, key, code, 0);
             repeat.keyboard.repeat = true;
             h.push(repeat);
@@ -13886,11 +13890,16 @@ void plainArrowsHeldOnTheFocusedTabStepOnce() {
         }
         h.push(keyEvent(PrAppEventKind_KeyUp, key, code, 0));
         for (int i = 0; i < 10; ++i) h.frame();
-        const std::size_t want = right ? 1 : h.model.tab_count() - 1;
         if (h.model.active() != want || tabCues != 1)
-            std::fprintf(stderr, "%s held on the focused sprint tab: tab %zu and %d cues, not tab %zu and one\n",
+            std::fprintf(stderr, "%s held on a focused dashboard tab: tab %zu and %d cues, not tab %zu and one\n",
                          right ? "Right" : "Left", h.model.active(), tabCues, want);
-        CHECK(h.model.active() == want && tabCues == 1);
+        CHECK(h.model.active() == want && tabCues == 1 && prUiFocus(h.ui) == h.tabs()[want]);
+        // A second press is a press: one more step.
+        h.push(keyEvent(PrAppEventKind_KeyDown, key, code, 0));
+        h.frame();
+        h.push(keyEvent(PrAppEventKind_KeyUp, key, code, 0));
+        h.frame();
+        CHECK(h.model.active() == (right ? 2u : 0u) && tabCues == 2);
     }
 }
 
