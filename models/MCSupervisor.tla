@@ -60,6 +60,15 @@ BothKinds == BOOLEAN
 YesAdminStarts == TRUE
 AnyHold(x) == TRUE
 
+\* For the instance that takes the stall watch (`StallWatch <- YesStallWatch`: MCSupervisorStall.cfg,
+\* WSupStallWithoutMessages.cfg), and for its witness, a detector that marks a quiet turn stalled on its silence alone,
+\* with no message delivered into it (`StallOf <- QuietOnly`).
+YesStallWatch == TRUE
+QuietOnly(x) == x.open # 0 /\ x.quiet
+\* Must fail on MCSupervisorStall's instance (WSupStallReached.cfg): a turn is shown stalled in some behaviour, so
+\* StallTruthful there is no vacuous truth.
+NeverStalled == ~s.stalled
+
 \* SettlesFor reads prompt fate and operational state. Safety and trace runs retain RecordOutput.
 OmitOutput(history, event) == history
 =============================================================================

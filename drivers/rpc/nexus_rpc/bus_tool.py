@@ -75,7 +75,7 @@ def native_args(args):
 STATUS = "nexus_bus_status"
 NOTES_ACTIONS = ["scheduled", "cancel", "board", "board all", "board post", "board read", "board save", "board take"]
 ACTIONS = ["show sessions", "who", "pending", "show agents", "show codex-agents", "show codex-wake", "delivery", "status",
-           "notify", "start", "name"] + NOTES_ACTIONS
+           "notify", "start", "restart", "name"] + NOTES_ACTIONS
 KINDS = r"[a-z-]+(?:,[a-z-]+)*"
 NATIVE_ID = r"nx-[1-9][0-9]*-[a-f0-9]{32}"
 NOTES_ID = r"n[wb]-(?:[0-9a-f]{16}-)?[1-9][0-9]{0,18}"
@@ -146,10 +146,10 @@ def status_line(args):
         (key, value), = ((k, v) for k, v in args.items() if k != "action")
         ok = key in ("on", "off") and isinstance(value, str) and len(value) <= 256 and re.fullmatch(KINDS, value)
         return f"notify {key} {value}" if ok else None
-    if args["action"] in ("who", "start") and set(args) == {"action", "name"}:
+    if args["action"] in ("who", "start", "restart") and set(args) == {"action", "name"}:
         ok = isinstance(args["name"], str) and re.fullmatch(NAME, args["name"])
         return args["action"] + " " + args["name"] if ok else None
-    if args["action"] == "start":
+    if args["action"] in ("start", "restart"):
         return None
     return args["action"] if set(args) == {"action"} else None
 

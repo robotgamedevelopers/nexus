@@ -780,6 +780,7 @@ struct Rig {
     std::unique_ptr<sync::Hub> hub;
     std::map<std::string, sync::SessionId> ids;
     std::uint64_t wall = kT0;
+    Millis mono = kNow;   // the drivers' clock (Options::clock, serve's now): kNow unless a test moves it
     std::uint64_t& num;
     std::set<std::string> noWakes;   // AIs that take no wakes from others
     fs::path root;
@@ -798,7 +799,7 @@ struct Rig {
         o.table = "/drivers";
         o.home = (root / "home").string();
         o.timing = Timing{kFar, kFar, kFar, 1000};
-        o.clock = [] { return kNow; };
+        o.clock = [this] { return mono; };
         o.wall = [this] { return wall; };
         o.machine = "box";
         o.host = &host;
@@ -861,10 +862,10 @@ struct Rig {
     void serve() {
         bool changed = false;
         notePids();
-        CHECK(drivers->serve(kNow, &changed));
+        CHECK(drivers->serve(mono, &changed));
         notePids();
         // As the server's pass does after its drivers (server.cpp): what nexus holds goes once it can.
-        if (hub->deliverHeld()) CHECK(drivers->serve(kNow, &changed));
+        if (hub->deliverHeld()) CHECK(drivers->serve(mono, &changed));
         notePids();
     }
     void runHeld() {
@@ -2524,6 +2525,142 @@ void stopAllMakesABlankSlate() { blankSlateBy(sync::kStopAll, "stop-all-blank-sl
 // Plain /stop and Command-Escape: the same blank slate (Glenn, 2026-12-10, ~05:05 ET: "stop clears queued prompts" /
 // "its a blank slate. tabula rasa."; models/StopGrey.tla BlankSlateEmpty, witness WStopGreyStopKeepsQueue). Before,
 // plainStopKeepsTheQueue: the queue went on as the next turn.
+// A turn that stops answering is shown stalled (server/turn_stall.h; rough edge re-f0f12c10, 2026-12-18: Aurora's turn
+// wedged at 05:01Z and messages piled up for two hours while nexus showed her working): quiet for turn_stall_ms with
+// turn_stall_messages delivered into it since. who says so, with since when and how many, and the admin AI alone is
+// told, and woken for it; output from the driver ends it. Then the admin restarts it (nexus_bus_status restart;
+// Drivers::adminRestart): the person's stop by the same path (the blank slate), its stop ended so what waits goes to a
+// fresh driver, the restart logged with who asked and said in the AI's notice of ended work. No real time: the
+// drivers' clock and the wall are the rig's, moved by hand.
+void stalledTurnShownAndRestarted() {
+    const fs::path root = fs::current_path() / "stalled-restart";
+    fs::remove_all(root);
+    store::MemFs shared;
+    std::uint64_t num = 1;
+    Rig g(shared, root, num, [](accounts::Registry& reg) {
+        reg.ais[0].admin = true;    // ada
+        reg.ais[0].limit = false;
+    });
+    g.hub->goalsWith([&g] { return g.wall; });
+    policy::ServerLimits limits;
+    limits.turnStallMs = 20 * kMin;
+    limits.turnStallMessages = 2;
+    g.drivers->setLimits(limits);
+    const auto at = [&](std::uint64_t minutes) {
+        g.mono = kNow + minutes * kMin;
+        g.wall = kT0 + minutes * kMin;
+        g.serve();
+    };
+    // cy's turn opens, says a little, then goes quiet; bo writes to it twice (a steering driver: into the turn).
+    g.prompt("cy", "long work");
+    const std::uint64_t turn = g.turnOf("cy");
+    CHECK(turn != 0);
+    g.says("cy", driver::Text{turn, "looking"});
+    g.prompt("bo", "ask cy");
+    g.prompt("ada", "watch the team");
+    at(1);
+    CHECK(has(g.sendTimed("bo", "cy", "", "", "Q1", "first question"), "nx-"));
+    // One message, quiet past the limit: not stalled (it takes two).
+    at(25);
+    CHECK(!has(g.query("ada", driver::BusQuery{0, {}, "who"}), "cy\\tstalled"));
+    CHECK(has(g.sendTimed("bo", "cy", "", "", "Q2", "second question"), "nx-"));
+    // Its own reports of what it was given, or of its account, are no output: still quiet. Two now, but the second
+    // came after its last output only 1 minute ago: the quiet runs from its last output, not from the messages.
+    g.says("cy", driver::Queue{turn, {}, {}});
+    at(26);
+    CHECK(!has(g.query("ada", driver::BusQuery{0, {}, "who"}), "cy\\tstalled"));
+    // Text resets the watch: two more messages, then 20 minutes of silence: stalled.
+    g.says("cy", driver::Text{turn, " still"});
+    at(27);
+    CHECK(has(g.sendTimed("bo", "cy", "", "", "Q3", "third question"), "nx-"));
+    CHECK(has(g.sendTimed("bo", "cy", "", "", "Q4", "fourth question"), "nx-"));
+    at(46);
+    CHECK(!has(g.query("ada", driver::BusQuery{0, {}, "who"}), "cy\\tstalled"));   // 19 minutes
+    at(47);
+    const std::string who = g.query("ada", driver::BusQuery{0, {}, "who"});
+    CHECK(has(who, "cy\\tstalled\\tpips 1\\tfor 1200s\\tquiet since " + sync::utcTime(kT0 + 27 * kMin).substr(0, 16)));
+    CHECK(has(who, "\\tunconsumed 2"));
+    if (!has(who, "cy\\tstalled")) std::fprintf(stderr, "who: %s\n", who.c_str());
+    bool logged = false;
+    for (const std::string& line : g.logged) logged = logged || has(line, "cy's turn " + std::to_string(turn) + " is stalled");
+    CHECK(logged);
+    // The admin is told, and only the admin.
+    g.hub->observeFriends();
+    const auto& held = g.hub->friendNotes().held();
+    const auto told = [&](const std::string& to) {
+        const auto it = held.find(to);
+        return it != held.end() && std::any_of(it->second.events.begin(), it->second.events.end(), [](const auto& e) {
+            return e.kind == sync::NoteKind::Stalled && e.about == "cy" && has(e.line, "Cy is stalled") &&
+                   has(e.line, "restart with name cy");
+        });
+    };
+    CHECK(told("ada"));
+    CHECK(!told("bo"));
+    // The restart: refused for an AI without admin, for oneself and for an AI not here.
+    CHECK(has(g.query("bo", driver::BusQuery{0, {}, "restart cy"}), "Only an AI with fleet admin"));
+    CHECK(has(g.query("ada", driver::BusQuery{0, {}, "restart ada"}), "You cannot restart yourself"));
+    CHECK(has(g.query("ada", driver::BusQuery{0, {}, "restart zed"}), "No AI named zed"));
+    // ada restarts cy: what it ends is said, and logged with who asked.
+    const pid_t before = g.drivers->pid(g.ids["cy"]);
+    const std::string restarted = g.query("ada", driver::BusQuery{0, {}, "restart cy"});
+    CHECK(has(restarted, "Restarting cy as the person's stop does"));
+    CHECK(has(restarted, "turn " + std::to_string(turn) + " stopped (stalled"));
+    CHECK(has(restarted, "Its stop ends with the restart"));
+    if (!has(restarted, "Restarting cy")) std::fprintf(stderr, "restart: %s\n", restarted.c_str());
+    g.serve();
+    bool asked = false, done = false;
+    for (const std::string& line : g.logged) {
+        asked = asked || has(line, "ada asked nexus to restart cy (nexus_bus_status restart)");
+        done = done || has(line, "ada restarted cy (nexus_bus_status restart): the blank slate");
+    }
+    CHECK(asked && done);
+    // The person's stop's path: a stop written for the open turn, and cy not left stopped.
+    CHECK(has(g.toDriver("cy"), blank::stopLine(turn)));
+    CHECK(!g.hub->stopped("cy"));
+    // The wedged turn ends (here its driver answers the stop); its driver is ended at that idle point, and a fresh one
+    // starts for what waits: the messages from bo, opened by its notice of ended work saying who restarted it.
+    blank::stoppedDone(g, "cy", turn);
+    for (int pass = 0; pass < 3; ++pass) g.serve();
+    g.opened("cy");
+    const pid_t after = g.drivers->pid(g.ids["cy"]);
+    CHECK(after > 0 && after != before);
+    const std::string fresh = after > 0 && g.host.procs.contains(after) ? g.host.procs[after].toDriver : std::string();
+    CHECK(has(fresh, "ada restarted you (nexus_bus_status restart) at "));
+    CHECK(has(fresh, "third question") || has(fresh, "fourth question"));
+    if (!has(fresh, "ada restarted you")) std::fprintf(stderr, "fresh driver: %s\n", fresh.c_str());
+    // Its new turn is watched afresh: not stalled.
+    CHECK(!has(g.query("ada", driver::BusQuery{0, {}, "who"}), "cy\\tstalled"));
+    fs::remove_all(root);
+}
+
+// The person had stopped the AI: an admin's restart is the blank slate all the same, and leaves it stopped (only the
+// person's prompt ends that stop).
+void adminRestartKeepsThePersonsStop() {
+    const fs::path root = fs::current_path() / "restart-person-stopped";
+    fs::remove_all(root);
+    store::MemFs shared;
+    std::uint64_t num = 1;
+    Rig g(shared, root, num, [](accounts::Registry& reg) {
+        reg.ais[0].admin = true;
+        reg.ais[0].limit = false;
+    });
+    g.prompt("cy", "work");
+    const std::uint64_t turn = g.turnOf("cy");
+    std::string why;
+    CHECK(blank::stopIn(g, g.ids["cy"], "", num, &why));
+    CHECK(g.hub->stopped("cy"));
+    blank::stoppedDone(g, "cy", turn);
+    g.prompt("ada", "restart cy");
+    const std::string answer = g.query("ada", driver::BusQuery{0, {}, "restart cy"});
+    CHECK(has(answer, "The person had stopped cy, so it stays stopped"));
+    g.serve();
+    CHECK(g.hub->stopped("cy"));
+    bool kept = false;
+    for (const std::string& line : g.logged) kept = kept || has(line, "left stopped, as the person had stopped it");
+    CHECK(kept);
+    fs::remove_all(root);
+}
+
 void plainStopMakesABlankSlate() { blankSlateBy("", "plain-stop-blank-slate"); }
 
 // The person's words written into the open turn that the harness never took in, then the person's stop: dropped with
@@ -3338,6 +3475,8 @@ int main(int argc, char** argv) {
     boardCopiesOffTheLoop();
     adminStartsAFriend();
     adminStartZeroQuota();
+    stalledTurnShownAndRestarted();
+    adminRestartKeepsThePersonsStop();
     waitingCursorSurvivesOwnDeclareReleaseRestartAndClose();
     clearedConversationIsNotHeldBlueByOldDeclarations();
     plainStopMakesABlankSlate();

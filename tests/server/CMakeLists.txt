@@ -216,6 +216,12 @@ add_executable(server_limits_test server_limits_test.cpp)
 target_link_libraries(server_limits_test PRIVATE nexus_ai_health nexus_sync nexus_policy)
 target_compile_options(server_limits_test PRIVATE ${warnings})
 add_test(NAME policy_unit_server_limits COMMAND server_limits_test)
+
+# The stall watch of a session's turn (src/server/turn_stall.h; rough edge re-f0f12c10): pure, the time an argument.
+add_executable(turn_stall_test turn_stall_test.cpp)
+target_link_libraries(turn_stall_test PRIVATE nexus_policy)
+target_compile_options(turn_stall_test PRIVATE ${warnings})
+add_test(NAME server_unit_turn_stall COMMAND turn_stall_test)
 set_tests_properties(policy_unit_server_limits PROPERTIES LABELS unit TIMEOUT 30)
 add_executable(ai_health_functional ai_health_functional.cpp)
 target_link_libraries(ai_health_functional PRIVATE nexus_ai_health nexus_sync)
@@ -454,6 +460,15 @@ tlc_test(tlc_supervisor_signin MCSupervisor MCSupervisorSignIn.cfg pass WORKERS 
 tlc_test(tlc_supervisor_admin_start MCSupervisor MCSupervisorAdminStart.cfg pass)
 tlc_test(tlc_supervisor_witness_admin_past_signin MCSupervisor witnesses/WSupAdminPastSignIn.cfg action
          PROPERTY AdminNeverPastSignIn)
+# A turn shown stalled (Supervisor.tla StallWatch, StallTruthful, StallShown; src/server/turn_stall.h; rough edge
+# re-f0f12c10): per commit (101,858 distinct states, 6 s on six workers of amd-2), with its reversed witnesses: a
+# detector that marks a quiet turn stalled on its silence alone, and the instance reaching a real stall (so
+# StallTruthful is no vacuous truth).
+tlc_test(tlc_supervisor_stall MCSupervisor MCSupervisorStall.cfg pass)
+tlc_test(tlc_supervisor_witness_stall_without_messages MCSupervisor witnesses/WSupStallWithoutMessages.cfg invariant
+         PROPERTY StallTruthful)
+tlc_test(tlc_supervisor_witness_stall_reached MCSupervisor witnesses/WSupStallReached.cfg invariant
+         PROPERTY NeverStalled)
 # The limit's per-commit instance runs in the supervisor-rest shard on two workers, like the witnesses beside it:
 # 4,497 states, 4 s on an idle machine, so the 60 s cap leaves fifteen times that for a loaded runner. Its two-prompt
 # instance (69 s on two workers) and the wide one run nightly.

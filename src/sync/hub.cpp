@@ -726,6 +726,7 @@ bool Hub::closeSession(const Action& action, std::string* why, const std::string
     pipWhy_.erase(id);
     toolSince_.erase(id);
     children_.erase(id);
+    stalled_.erase(id);
     childCounts_.erase(id);
     childRuns_.erase(id);
     driverEnds_.erase(id);
@@ -1097,6 +1098,9 @@ std::string Hub::busStatus(SessionId from, const std::string& action,
                     ? "last online " + busSentLine(*f.lastOnlineMs).substr(6)
                     : "not online since this server started " + busSentLine(startedMs_).substr(6));
             }
+            if (f.state == "stalled" && f.stalledSinceMs)
+                head += "\tquiet since " + busSentLine(*f.stalledSinceMs).substr(6) + "\tunconsumed " +
+                        std::to_string(f.unconsumed);
             if (!f.offline.empty() && f.state == "stopped") head += "\tstopped";
             if (f.blocked) head += "\tblocked on prompt";
             // Its presence, when it said one (docs/coming-back.md).
@@ -1314,6 +1318,11 @@ std::vector<Hub::FriendStatus> Hub::friends(bool withPrimary) const {
             }
             if (const auto r2 = restarts_.find(s->id); r2 != restarts_.end() && r2->second.first == today)
                 f.restartsToday += r2->second.second;
+            // A stalled turn of any of its sessions (setStalled): the oldest quiet, the most unanswered.
+            if (const auto st = stalled_.find(s->id); st != stalled_.end() && r == 3) {
+                f.stalledSinceMs = std::min(f.stalledSinceMs.value_or(st->second.first), st->second.first);
+                f.unconsumed = std::max(f.unconsumed, st->second.second);
+            }
             if (r >= shownRank) { shown = s.get(); shownRank = r; }   // the busiest session, the newest among equals
         }
         if (!shown) f.offline = "never started";
@@ -1324,6 +1333,15 @@ std::vector<Hub::FriendStatus> Hub::friends(bool withPrimary) const {
                     it->second.second != 0 && now >= it->second.second) {
                 since = it->second.second;
                 f.forMs = now - since;
+            }
+            // Working, its turn stalled: for as long as it has been quiet.
+            if (f.state == "working" && f.unconsumed != 0 && f.stalledSinceMs) {
+                f.state = "stalled";
+                f.forMs.reset();
+                if (now >= *f.stalledSinceMs) f.forMs = now - *f.stalledSinceMs;
+            } else {
+                f.stalledSinceMs.reset();
+                f.unconsumed = 0;
             }
             f.goal = cut(shown->info.goal, 200);
             f.model = shown->info.model;
@@ -5367,6 +5385,21 @@ bool Hub::setWaiting(SessionId id, bool waiting, bool running) {
     friendsChanged();   // what friends read of an AI may have changed (serveFriendNotes)
     (void)friends();    // who was online is online until now (lastOnline_), before this changes it
     refresh(id);
+    return true;
+}
+
+bool Hub::setStalled(SessionId id, std::uint64_t quietSinceMs, std::uint32_t unconsumed) {
+    if (store_.find(id) == nullptr) return false;
+    const auto it = stalled_.find(id);
+    if (unconsumed == 0) {
+        if (it == stalled_.end()) return false;
+        stalled_.erase(it);
+    } else {
+        const std::pair<std::uint64_t, std::uint32_t> now{quietSinceMs, unconsumed};
+        if (it != stalled_.end() && it->second == now) return false;
+        stalled_[id] = now;
+    }
+    friendsChanged();   // what friends read of an AI changed (serveFriendNotes)
     return true;
 }
 

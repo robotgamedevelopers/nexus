@@ -2065,6 +2065,23 @@ void test('nexus_bus_status start takes the name of the AI to start again (rough
     assert.ok(status.description.includes('Action start'));
 });
 
+void test('nexus_bus_status restart takes the name of the AI to restart (rough edge re-f0f12c10)', async () => {
+    const asked: string[] = [];
+    const status = nativeBusStatus(q => {
+        asked.push(q.action);
+        return Promise.resolve({receipt: 'ok', error: ''});
+    });
+    const none = {id: undefined, name: undefined, text: undefined, taking: undefined, on: undefined, off: undefined, to: undefined, attach: undefined};
+    assert.ok(!(await status.handler({...none, action: 'restart', name: 'aurora'}, {})).isError);
+    assert.deepEqual(asked, ['restart aurora']);
+    for (const bad of [{...none, action: 'restart'}, {...none, action: 'restart', name: 'a b'},
+        {...none, action: 'restart', name: 'aurora', text: 'x'}, {...none, action: 'restart', id: 'nx-3-' + 'a'.repeat(32)}] as const)
+        assert.ok((await status.handler(bad, {})).isError, JSON.stringify(bad));
+    assert.equal(asked.length, 1);
+    assert.ok(status.description.includes('Action restart'));
+    assert.ok(status.description.includes('stalled'));
+});
+
 void test('nexus_bus_status notify shows the kinds friends push, and turns them on or off', async () => {
     const asked: string[] = [];
     const status = nativeBusStatus(q => {

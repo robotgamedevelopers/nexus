@@ -1710,7 +1710,7 @@ void test_friend_notes_hub() {
         CHECK(has(hub.busStatus(bo, "notify off human"),
                   "No kind named \"human\". The kinds: working, turn-ended, session-broke, off-duty, stopped, credits, "
                   "credits-low, online, account, model, goal, compaction, ai-added, ai-removed, restart, delivery, "
-                  "wake-from-others, blocked."));
+                  "wake-from-others, blocked, stalled."));
     }
     {
         server::DurableStore ds;

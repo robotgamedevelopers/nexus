@@ -558,6 +558,11 @@ public:
     // Whether session `id`'s turn is open right now (openTurn != 0 or harness-driven turn; separates mid-turn from
     // idle background children).
     void setTurnOpen(SessionId id, bool open);
+    // Session `id`'s turn is stalled (server/turn_stall.h; rough edge re-f0f12c10): quiet since `quietSinceMs` (the
+    // hub's clock) with `unconsumed` messages delivered into it since; or no longer (`unconsumed` 0). In memory only.
+    // friends() shows its AI `stalled` while it works, and each admin AI is told (FriendNotes, kind stalled). Whether
+    // it changed.
+    bool setStalled(SessionId id, std::uint64_t quietSinceMs, std::uint32_t unconsumed);
     // Session `id` started or restarted a driver process: marks the session so its returnSummary restores relevant
     // collaborator availability on resume.
     void noteDriverRestart(SessionId id);
@@ -1318,6 +1323,7 @@ private:
     std::uint64_t startedMs_ = 0;                              // when this hub first took its AIs (useAccounts)
     std::map<SessionId, std::pair<EntryRef, std::uint64_t>> toolSince_;
     std::map<SessionId, std::vector<std::string>> children_; // each session's child agents' labels ("": none)
+    std::map<SessionId, std::pair<std::uint64_t, std::uint32_t>> stalled_;  // setStalled: quiet since, unconsumed
     std::map<SessionId, std::uint32_t> childCounts_;         // each session's reported child agent count
     // Each session's child agents' model and effort, in children_'s order ("": not reported; /agents).
     std::map<SessionId, std::vector<std::pair<std::string, std::string>>> childRuns_;
