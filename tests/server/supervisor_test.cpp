@@ -2650,18 +2650,25 @@ void testServerStops() {
     }
 }
 
-// A recovery wrote the prompt to go on and ended the idle driver, and the server stopped before the driver exited,
-// with child agents still running, so the working mark was kept: the next server tells the AI to go on once, not twice
-// (Supervisor.tla OneResumeAtATime).
+// A recovery wrote the prompt to go on, and the server stopped before the AI answered it, the working mark kept: the
+// next server tells the AI to go on once, not twice (Supervisor.tla OneResumeAtATime). With child agents still running
+// the recovery keeps the driver and writes the prompt to it (testRecoverKeepsHost); with none it ends the idle driver,
+// and a server that stops before that driver exits holds the prompt waiting.
 void testRecoverThenRestart() {
     Supervisor s = recovering();
     s.message(ChildAgents{1}, kStart + 2);
     harnessFails(s, kStart + 3);
     s.tick(kStart + 13);
-    CHECK(s.phase() == Phase::Ending && s.state().working);
-    CHECK(s.state().waiting == std::vector<std::string>{kInterruptedPrompt});
+    CHECK(s.phase() == Phase::Working && s.state().working && s.state().openTurn == 2);
     Supervisor r = make(committed(s));
     CHECK(r.state().waiting == std::vector<std::string>{kInterruptedPrompt} && !r.state().working);
+
+    Supervisor e = recovering();
+    harnessFails(e, kStart + 3);
+    e.tick(kStart + 13);
+    CHECK(e.phase() == Phase::Ending && e.state().waiting == std::vector<std::string>{kInterruptedPrompt});
+    Supervisor f = make(committed(e));
+    CHECK(f.state().waiting == std::vector<std::string>{kInterruptedPrompt} && !f.state().working);
 }
 
 // The policy's limits (policy/limits.h server_limits) adopted by a running supervisor: the next failure's recovery is at

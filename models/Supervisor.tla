@@ -118,7 +118,9 @@
 (* shown is cleared; working, the AI is also told to go on (the server's   *)
 (* prompt, first among the waiting prompts, as a system prompt)           *)
 (* and an idle driver is ended quietly, so that a fresh one resumes the    *)
-(* harness session. A turn that opens settles what is owed.                *)
+(* harness session, unless it keeps its harness's host (agents or busy):   *)
+(* then the prompt goes to it, and what runs there runs on (KeepsWork).    *)
+(* A turn that opens settles what is owed.                                 *)
 (* ForgetRecoveries is the window passing with the AI well: rec goes back  *)
 (* to 0. rcs counts the recoveries of a behaviour (MaxRecovered bounds     *)
 (* them, for TLC); their prompt ids are Recovers. In memory only: a        *)
@@ -893,13 +895,17 @@ AddBack == AddBackA(Advance)
 \* the server running, the instance here, the AI in ais.json and a driver configured. The failure shown is cleared.
 \* Working, the AI is also told to go on: the server's prompt for this recovery first among the waiting prompts (unless
 \* the server's prompt is there already), a system prompt that shows nothing, and an idle driver ended quietly, never counted
-\* as a failed start, so that a fresh one resumes the harness session.
+\* as a failed start, so that a fresh one resumes the harness session. An idle driver that keeps its harness's host
+\* (it counts child agents or says busy: the harness refused that one turn and is up, drivers/rpc Failure.turn_only) is
+\* kept, and the prompt is written to it (Advance): ending it would end every sub-agent and background program on that
+\* host (Stella, 2026-12-18; models/RpcWake.tla RecoverWith, its witness WWakeRecoverEnds).
+KeepsWork(y) == y.agents \/ y.busy
 Recovered(x, w) ==
     IF w
     THEN LET r == RecoverOf(x.rcs)
              y == IF x.waiting # <<>> /\ Head(x.waiting) \in ServerPrompts THEN x
                   ELSE PutFirst(x, r)
-         IN IF y.phase = "idle" THEN [QuietEnd(y) EXCEPT !.retiring = TRUE] ELSE y
+         IN IF y.phase = "idle" /\ ~KeepsWork(y) THEN [QuietEnd(y) EXCEPT !.retiring = TRUE] ELSE y
     ELSE x
 Recover ==
     /\ s.owe

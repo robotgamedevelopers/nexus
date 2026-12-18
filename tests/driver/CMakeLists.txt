@@ -497,12 +497,15 @@ tlc_test(tlc_rpc_spawn_slots_trace_faulty_kept_rejected SpawnSlotsTrace SpawnSlo
 # instance nightly, a reversed witness each for the driver before #214 (reapatend), the driver of #217, which dropped
 # the result of an agent that ended inside the turn (runningonly), a server that opens a turn for every wake
 # (intoturn), one that skips them (nevertaken), the driver before the busy line, which showed a kept host grey
-# (grey), and the server whose wake's turn with friend notes named the wake's results again (repeated); and the
-# binding, the driver's own walk (drivers/rpc/wake_walk.py) over Codex's app server, with each fault shown rejected.
+# (grey), the server whose wake's turn with friend notes named the wake's results again (repeated), the driver that
+# reaped its host at a turn the harness refused alone (refusalreaps) and the server whose recovery of that turn ended
+# the driver keeping the host (recoverends), both before 2026-12-18; and the binding, the driver's own walk
+# (drivers/rpc/wake_walk.py) over Codex's app server, with each fault shown rejected.
 tlc_test(tlc_rpc_wake RpcWake RpcWake.cfg pass NIGHTLY)
 tlc_test(tlc_rpc_wake_wide RpcWake RpcWakeWide.cfg pass WORKERS 4 NIGHTLY)
 foreach(witness ReapAtEnd:invariant:ResultsKept RunningOnly:invariant:ResultsKept IntoTurn:invariant:OneTurn
-                NeverTaken:liveness: Grey:invariant:GreyMeansStopped)
+                NeverTaken:liveness: Grey:invariant:GreyMeansStopped RefusalReaps:invariant:ResultsKept
+                RecoverEnds:invariant:ResultsKept)
     string(REPLACE ":" ";" parts "${witness}")
     list(GET parts 0 fault)
     list(GET parts 1 expect)
@@ -518,13 +521,13 @@ tlc_test(tlc_rpc_wake_witness_repeated WWakeRepeated WWakeRepeated.cfg invariant
 foreach(seed 1 2 3 4)
     tlc_test(tlc_rpc_wake_trace_seed_${seed} RpcWakeTrace RpcWakeTrace.cfg pass PYWALK SEED ${seed} STEPS 600)
 endforeach()
-foreach(fault running-only reap no-busy)
+foreach(fault running-only reap no-busy refusal-reaps recover-ends)
     tlc_test(tlc_rpc_wake_trace_faulty_${fault}_rejected RpcWakeTrace RpcWakeTrace.cfg invariant PROPERTY TraceMatches
              PYWALK SEED 1 STEPS 600 FAULTY ${fault})
 endforeach()
-# Seed 3: seed 1 takes no wake with friend notes ready while the driver holds results.
+# Seed 5: seed 1 takes no wake with friend notes ready while the driver holds results.
 tlc_test(tlc_rpc_wake_trace_faulty_repeat-notes_rejected RpcWakeTrace RpcWakeTrace.cfg invariant PROPERTY TraceMatches
-         PYWALK SEED 3 STEPS 600 FAULTY repeat-notes NIGHTLY)
+         PYWALK SEED 5 STEPS 600 FAULTY repeat-notes NIGHTLY)
 # nexus_ask_secret for every rpc harness (models/RpcAskSecret.tla, drivers/rpc/nexus_rpc/secret_tool.py Asker): one
 # ask open, only in an open turn and only once the server said "secrets", numbers minted once, an answer resolving
 # only its own ask, the open ask dropped at a turn's end. The spec per commit and a reversed witness each: a driver

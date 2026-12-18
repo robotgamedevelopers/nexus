@@ -695,8 +695,9 @@ endforeach()
 
 # With the driver's reports among the steps: child agents and the harness's own work (activity, the working mark they
 # keep, a stop with no turn open that ends them), and usage and model limits that hand the work on as a continuation.
-# Seed 3 stops agents with no turn open and sends a continuation; 12 and 13 send continuations.
-foreach(seed 3 12 13)
+# Seed 3 stops agents with no turn open and sends a continuation; 12 and 13 send continuations; 27 recovers a turn's
+# error on an idle driver that counts agents, so the go-on prompt is written to it, never ending it (KeepsWork).
+foreach(seed 3 12 13 27)
     tlc_test(tlc_supervisor_trace_reports_seed_${seed} SupervisorTrace SupervisorTrace.cfg pass SUPWALK REPORTS
              SEED ${seed} STEPS 1000)
 endforeach()
