@@ -34,12 +34,18 @@ WAKE = json.loads(Path(__file__).with_name("wake.json").read_text(encoding="utf-
 
 
 class Failure(Exception):
-    def __init__(self, message, code="harness", *, revoked=False, resets_at=None, fix=None):
+    def __init__(self, message, code="harness", *, revoked=False, resets_at=None, fix=None, turn_only=False):
         super().__init__(message)
         self.code = code
         self.fix = fix
         self.revoked = revoked
         self.resets_at = resets_at  # a usage limit's reset, Unix seconds, when the provider's failure said it
+        # The harness ended this one turn badly and is itself still up (Codex's turn/completed with a status other than
+        # completed: a provider's refusal of the turn, such as OpenAI's cyber_policy). The driver ends the turn with
+        # the error and keeps the host, with the sub-agents and background programs it runs, as a turn that ends well
+        # keeps it (driver.Turn.run's keep; models/RpcWake.tla TurnRefused). Stella, 2026-12-18: each refused turn
+        # reaped her Codex app server and ~60 workers with it.
+        self.turn_only = turn_only
 
 
 def usage_limit(resets_at=None):
@@ -1912,7 +1918,8 @@ async def codex_turn(rpc, turn, tid):
             failure_notice = params.get("error")
         if method == "turn/completed" and params["turn"]["id"] == tid:
             await turn.steered_end(rpc)
-            # Turn.run reaps the app server, and its agents with it, then reports zero.
+            # A turn Codex did not complete leaves its app server up: Turn.run keeps it, with its agents and programs,
+            # when any runs (Failure.turn_only); any other failure reaps it, and its agents with it, and reports zero.
             completed = params["turn"]
             if completed["status"] == "failed":
                 error = completed.get("error") or failure_notice
@@ -1991,7 +1998,7 @@ def codex_incomplete(completed, notice, last):
         parts.append("interrupted by Codex, not by nexus")
     parts.append(f"its last event before the end: {last}" if last else "no event of the turn came before its end")
     return Failure("Codex did not complete the turn: " + "; ".join(parts) + ".",
-                   fix=CYBER_POLICY_FIX if codex_cyber_policy(code) else None)
+                   fix=CYBER_POLICY_FIX if codex_cyber_policy(code) else None, turn_only=True)
 
 
 def codex_compaction(turn, method, params):

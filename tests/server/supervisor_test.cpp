@@ -2650,18 +2650,25 @@ void testServerStops() {
     }
 }
 
-// A recovery wrote the prompt to go on and ended the idle driver, and the server stopped before the driver exited,
-// with child agents still running, so the working mark was kept: the next server tells the AI to go on once, not twice
-// (Supervisor.tla OneResumeAtATime).
+// A recovery wrote the prompt to go on, and the server stopped before the AI answered it, the working mark kept: the
+// next server tells the AI to go on once, not twice (Supervisor.tla OneResumeAtATime). With child agents still running
+// the recovery keeps the driver and writes the prompt to it (testRecoverKeepsHost); with none it ends the idle driver,
+// and a server that stops before that driver exits holds the prompt waiting.
 void testRecoverThenRestart() {
     Supervisor s = recovering();
     s.message(ChildAgents{1}, kStart + 2);
     harnessFails(s, kStart + 3);
     s.tick(kStart + 13);
-    CHECK(s.phase() == Phase::Ending && s.state().working);
-    CHECK(s.state().waiting == std::vector<std::string>{kInterruptedPrompt});
+    CHECK(s.phase() == Phase::Working && s.state().working && s.state().openTurn == 2);
     Supervisor r = make(committed(s));
     CHECK(r.state().waiting == std::vector<std::string>{kInterruptedPrompt} && !r.state().working);
+
+    Supervisor e = recovering();
+    harnessFails(e, kStart + 3);
+    e.tick(kStart + 13);
+    CHECK(e.phase() == Phase::Ending && e.state().waiting == std::vector<std::string>{kInterruptedPrompt});
+    Supervisor f = make(committed(e));
+    CHECK(f.state().waiting == std::vector<std::string>{kInterruptedPrompt} && !f.state().working);
 }
 
 // The policy's limits (policy/limits.h server_limits) adopted by a running supervisor: the next failure's recovery is at
@@ -2675,6 +2682,46 @@ void testRecoverLimitsAdopted() {
     off.adopt(Timing{}, kMaxFailedStarts, 0, 1000, {50});
     harnessFails(off, kStart + 2);
     CHECK(!off.owed() && !off.recoveryDue());
+}
+
+// A turn its harness refused alone (Stella, 2026-12-18: OpenAI's cyber_policy refusing a Codex turn, 7 times in a
+// day), its driver keeping the harness's host with the sub-agents and background programs on it (busy before the done,
+// drivers/rpc Failure.turn_only): the recovery tells the AI to go on through that same driver, never ending it, so
+// nothing the AI started ends (models/RpcWake.tla RecoverWith, witness WWakeRecoverEnds). A driver that keeps nothing
+// is ended to recover as before (testRecover).
+void testRecoverKeepsHost() {
+    std::vector<std::string> told;
+    Config c = config();
+    c.maxRecoveries = 2;
+    c.interrupted = [&told](const std::string& why) { told.push_back(why); };
+    Output o;
+    Supervisor s(c, {}, kStart, &o);
+    s.prompt("build it", kStart);
+    s.message(Hello{1, "h"}, kStart + 1);
+    s.message(Session{"h-1"}, kStart + 1);
+    s.message(ChildAgents{60}, kStart + 2);
+    s.message(Error{"Codex did not complete the turn: status failed; OpenAI's cybersecurity check refused it.", "", 1,
+        ErrorCode::Harness}, kStart + 3);
+    s.message(Busy{true}, kStart + 3);
+    o = s.message(Done{1, Outcome::Error, std::nullopt, std::nullopt}, kStart + 3);
+    CHECK(s.phase() == Phase::Idle && s.turnErrored() && s.owed() && s.owedWork());
+    CHECK(o.commands.empty());
+    CHECK(s.recoveryDue() == kStart + 13);
+    // At its time: the go-on prompt is written to the driver that is up, as turn 2; nothing is closed or started.
+    o = s.tick(kStart + 13);
+    CHECK(sends(o, 2, kInterruptedPrompt));
+    CHECK(kinds(o) == std::vector<Kind>{Kind::Write});
+    CHECK(s.phase() == Phase::Working && !s.retiring() && !s.owed() && s.recoveries() == 1);
+    CHECK(told.size() == 1 && contains(told[0], "did not complete the turn") &&
+          contains(told[0], "nexus ended none of them") && !contains(told[0], "started your driver again"));
+    o = s.message(Done{2, Outcome::Ok, std::nullopt, std::nullopt}, kStart + 14);
+    CHECK(o.commands.empty() && s.phase() == Phase::Idle && !s.turnErrored());
+
+    // The same refusal on a driver that kept nothing (no agents, not busy): ended to recover, as testRecover says.
+    Supervisor r = recovering();
+    harnessFails(r, kStart + 2);
+    o = r.tick(kStart + 12);
+    CHECK(kinds(o) == std::vector<Kind>{Kind::CloseInput} && r.phase() == Phase::Ending && r.retiring());
 }
 
 // Why the AI is told to go on (rough edge 9, 2026-12-08: after a 401 auth expiry and after a driver's failure the next
@@ -5358,6 +5405,7 @@ const Group kGroups[] = {
     {"interrupted", testInterrupted},
     {"recover", testRecover},
     {"recover_says_why", testRecoverSaysWhy},
+    {"recover_keeps_host", testRecoverKeepsHost},
     {"recover_limits", testRecoverLimitsAdopted},
     {"recover_ending_restart", testRecoverThenRestart},
     {"system_prompts", testSystemPrompts},

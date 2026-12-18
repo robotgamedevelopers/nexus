@@ -194,7 +194,7 @@ add_dependencies(model_checks resume_walk)
 
 foreach(group start turns waiting waiting_unbounded bus_backlog coming_back protocol deadlines text failed_starts credential stop stop_hammered ai_removed
               hub_ai_removed queue take_queue take_queue_keeps_agents steer_place peer_talk shutdown restart continuation settings account place limit activity
-              holds_work wake busy interrupted recover recover_says_why recover_limits recover_restart recover_ending_restart throttle_not_recovered account_verification_not_recovered red_clears_on_answer throttle_held system_prompts server_stops signin steering out_of_credits credits_held credits_progressed_by_call credits_at_start unreachable fable_only_limit
+              holds_work wake busy interrupted recover recover_says_why recover_keeps_host recover_limits recover_restart recover_ending_restart throttle_not_recovered account_verification_not_recovered red_clears_on_answer throttle_held system_prompts server_stops signin steering out_of_credits credits_held credits_progressed_by_call credits_at_start unreachable fable_only_limit
               credits_kept credits_switch account_switched credits_cursor stop_drops_wakes person_prompt_while_stopped stop_gives_back_the_persons_only
               blank_slate_drops_given_back_steers blank_slate_keeps_peer_messages_whole person_leads_after_stop blank_slate_ends_the_harness blank_slate_clears_the_goal person_prompt_while_stopped_with_goal_clear stale_build stale_kept compaction admin_start outside_signal)
     add_test(NAME supervisor_unit_${group} COMMAND supervisor_test ${group})
@@ -695,8 +695,9 @@ endforeach()
 
 # With the driver's reports among the steps: child agents and the harness's own work (activity, the working mark they
 # keep, a stop with no turn open that ends them), and usage and model limits that hand the work on as a continuation.
-# Seed 3 stops agents with no turn open and sends a continuation; 12 and 13 send continuations.
-foreach(seed 3 12 13)
+# Seed 3 stops agents with no turn open and sends a continuation; 12 and 13 send continuations; 27 recovers a turn's
+# error on an idle driver that counts agents, so the go-on prompt is written to it, never ending it (KeepsWork).
+foreach(seed 3 12 13 27)
     tlc_test(tlc_supervisor_trace_reports_seed_${seed} SupervisorTrace SupervisorTrace.cfg pass SUPWALK REPORTS
              SEED ${seed} STEPS 1000)
 endforeach()

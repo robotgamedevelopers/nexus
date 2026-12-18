@@ -2672,14 +2672,18 @@ void Supervisor::dropOwed() {
 // The recovery owed, at its time (models/Supervisor.tla Recover): the failure shown is cleared. Working, the AI is
 // also told to go on, by a system prompt first among the waiting prompts (unless the server's prompt is there
 // already), and an idle driver is ended, never counted as a failed start, so that a fresh one resumes the harness
-// session for it.
+// session for it. One that keeps its harness's host after the failed turn (it says busy, or counts child agents: the
+// harness refused that one turn and is up, drivers/rpc Failure.turn_only) is kept, and the prompt is written to it:
+// ending it would end every sub-agent and background program the AI started (Stella, 2026-12-18: ~60 at each of 7
+// recoveries), and its harness's session is the one a fresh driver would resume (models/RpcWake.tla RecoverWith).
 void Supervisor::recover(Millis now) {
     if (recoveries_ == 0) {
         forgetAt_ = now + config_.recoveryWindow;
     }
     ++recoveries_;
     owed_ = false;
-    const std::string why = owedWork_ ? recoveredWhy() : std::string();     // before the error's marks are cleared
+    const bool keepsWork = phase_ == Phase::Idle && (harnessBusy_ || childAgents_ != 0);
+    const std::string why = owedWork_ ? recoveredWhy(keepsWork) : std::string();     // before the marks are cleared
     crashed_ = false;
     turnErrored_ = false;
     if (std::exchange(owedWork_, false)) {
@@ -2688,7 +2692,7 @@ void Supervisor::recover(Millis now) {
             putFirst(kInterruptedPrompt);
             tellInterrupted(why);
         }
-        if (phase_ == Phase::Idle) {
+        if (phase_ == Phase::Idle && !keepsWork) {
             retiring_ = true;
             ending_ = "ended at idle to recover the session";
             endQuietly(now);
@@ -2707,7 +2711,7 @@ std::string saidLine(const std::string& text) {
 }
 } // namespace
 
-std::string Supervisor::recoveredWhy() const {
+std::string Supervisor::recoveredWhy(bool keptWork) const {
     std::string why;
     if (turnErrored_)
         why = "Your last turn ended in an error its driver reported: " +
@@ -2717,6 +2721,9 @@ std::string Supervisor::recoveredWhy() const {
               (lastFailure_.empty() ? std::string("no cause recorded") : saidLine(lastFailure_)) + ".";
     else
         why = "Your last turn did not finish.";
+    if (keptWork)
+        return why + " Your harness is still up, and the sub-agents and background work it runs went on: nexus "
+                     "ended none of them.";
     return why + " nexus started your driver again (your harness resumes its saved conversation) and restarted none of "
                  "your background work: what it knows of each piece is said just above this, when any ran.";
 }

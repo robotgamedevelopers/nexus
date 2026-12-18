@@ -714,9 +714,11 @@ class Protocol(unittest.TestCase):
             self.assertLess(kinds.index("compaction"), kinds.index("done"))
             self.assertEqual(events[-1]["outcome"], "ok", events)
 
-    def test_codex_reports_zero_when_a_turn_with_agents_fails(self):
-        # The turn fails with an agent still counted: the driver reaps the app server and reports zero all the same,
-        # where it once left the count standing until the driver exited.
+    def test_codex_turn_it_did_not_complete_keeps_its_agents(self):
+        # The turn fails (Codex's turn/completed with status failed: a provider's refusal of that one turn) with an
+        # agent still counted: the app server is up, so the driver keeps it, and the agent with it, said busy before
+        # the done, and the next turn runs on it (Stella, 2026-12-18: each cyber_policy refusal reaped ~60 workers;
+        # models/RpcWake.tla TurnRefused). It once reaped the app server and reported zero.
         script = [{"method": "item/completed", "params": {"threadId": "provider-session", "turnId": "t", "item": {
                       "type": "subAgentActivity", "id": "call-a", "kind": "started", "agentThreadId": "a",
                       "agentPath": "/root/a"}}},
@@ -725,10 +727,14 @@ class Protocol(unittest.TestCase):
         with self.driver("codex") as (p, home):
             (home / "codex-events.json").write_text(json.dumps(script))
             events = self.reply(p, 1)
-            self.assertEqual([e["count"] for e in events if e["kind"] == "child-agents"], [1, 0])
+            self.assertEqual([e["count"] for e in events if e["kind"] == "child-agents"], [1])
             self.assertEqual(events[-1]["outcome"], "error", events)
-            kinds = [e["kind"] for e in events]
-            self.assertLess(kinds.index("child-agents", kinds.index("child-agents") + 1), kinds.index("done"))
+            self.assertEqual(events[-2], {"kind": "busy", "busy": True})
+            (home / "codex-events.json").unlink()
+            events = self.reply(p, 2)
+            self.assertEqual(events[-1]["outcome"], "ok", events)
+            methods = (home / "methods.log").read_text().split()
+            self.assertEqual((methods.count("initialize"), methods.count("turn/start")), (1, 2))
 
     def test_codex_recorded_agents_follow_the_app_server(self):
         # Codex 0.167.2's own notifications, recorded from its app server against a scripted Responses API

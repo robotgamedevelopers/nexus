@@ -4,19 +4,19 @@
 (* (drivers/rpc/nexus_rpc: serve, Turn.run, Turn.idle, Turn.release, and   *)
 (* Codex's backend) is a behaviour of RpcWake.tla. The trace is written by *)
 (* drivers/rpc/wake_walk.py (a seeded random walk over Codex's app server, *)
-(* the server's rules for a wake and a stop, the person, and the driver's  *)
-(* crash) as RpcWakeTraceData.tla beside this module. Each record names    *)
-(* the step, with its agent, and the driver's state, running agents, held  *)
-(* results, count, busy line, unread lines, and the server's unread      *)
-(* lines with the results each send's prompt names, after it; a server   *)
-(* read says whether friend notes were ready. TraceMatches requires the  *)
-(* spec's to equal the code's; a step the spec cannot take is a deadlock.  *)
-(* The model's invariants are checked on the trace.                        *)
+(* the server's rules for a wake, a stop and a recovery, the person, and   *)
+(* the driver's crash) as RpcWakeTraceData.tla beside this module. Each    *)
+(* record names the step, with its agent, and the driver's state, running  *)
+(* agents, held results, count, busy line, unread lines, and the server's  *)
+(* unread lines with the results each send's prompt names, after it; a     *)
+(* server read says whether friend notes were ready. TraceMatches requires *)
+(* the spec's to equal the code's; a step the spec cannot take is a        *)
+(* deadlock. The model's invariants are checked on the trace.              *)
 (***************************************************************************)
 EXTENDS Naturals, Sequences, TLC, RpcWakeTraceData
 
 VARIABLES d, up, run, pend, gave, cut, lost, spawned, children, dq, sq, sOpen, sCount, busy, sBusy, prompts, waiting,
-          stops, i
+          stops, owe, i
 
 W == INSTANCE RpcWake WITH Agents <- TraceAgents, MaxPrompt <- TraceMaxPrompt, MaxStop <- TraceMaxStop
 
@@ -28,7 +28,8 @@ Step(r) ==
       [] r.op = "interrupt"   -> W!Interrupted(r.a)
       [] r.op = "taken"       -> W!Taken
       [] r.op = "turn-end"    -> W!TurnEndWith("fixed", "fixed")
-      [] r.op = "turn-fail"   -> W!TurnFail("fixed")
+      [] r.op = "turn-refused" -> W!TurnRefused("keep", "fixed")
+      [] r.op = "recover"     -> W!RecoverWith("keep")
       [] r.op = "wake"        -> W!Wake
       [] r.op = "timeout"     -> W!Timeout("fixed")
       [] r.op = "host-closes" -> W!HostCloses("fixed")
@@ -44,11 +45,11 @@ Step(r) ==
 \* The code's state after record i - 1 (none before the first).
 TraceMatches ==
     i > 1 => LET r == Trace[i - 1] IN
-             /\ d = r.d /\ run = r.run /\ pend = r.pend /\ children = r.children /\ busy = r.busy /\ dq = r.dq
+             /\ d = r.d /\ up = r.up /\ run = r.run /\ pend = r.pend /\ children = r.children /\ busy = r.busy /\ dq = r.dq
              /\ sq = r.sq
 
 traceVars == <<d, up, run, pend, gave, cut, lost, spawned, children, dq, sq, sOpen, sCount, busy, sBusy, prompts, waiting,
-               stops, i>>
+               stops, owe, i>>
 
 TraceInit == W!Init /\ i = 1
 

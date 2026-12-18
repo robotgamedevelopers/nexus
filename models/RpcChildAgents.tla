@@ -221,6 +221,17 @@ FailWith(zero) ==
     /\ open' = FALSE /\ ReapWith(zero, <<DoneLine>>)
     /\ UNCHANGED <<turns, work, spawned, sOpen, sCount, sBusy, up, falseRestart, fresh, falseNotice>>
 
+\* The harness refuses the open turn alone and stays up (Codex's turn/completed with status failed or interrupted, a
+\* provider's refusal such as OpenAI's cyber_policy: backends.codex_incomplete, Failure.turn_only): the turn ends in its
+\* error and the host is kept as at a good end (busy, then done; the count stays), its agents with it, for the next turn
+\* (Stella, 2026-12-18: each refusal reaped ~60 workers; models/RpcWake.tla TurnRefused). Only a harness that keeps a
+\* host; FailWith is every other failure, and a refusal with nothing to keep.
+Refuse ==
+    /\ up /\ open /\ host /\ Keeps /\ ~Parks
+    /\ open' = FALSE /\ busy' = TRUE /\ dq' = dq \o BusyLines(TRUE) \o <<DoneLine>>
+    /\ UNCHANGED <<turns, work, host, running, spawned, hq, known, reported, sOpen, sCount, sBusy, up, falseRestart,
+                   fresh, falseNotice, toldEnded, stalled>>
+
 \* A kept host ends with no turn open (Turn.release): the person's stop, the harness closing, or the grace passing
 \* with nothing on it; a parked one when it does work of its own or closes (Turn.parked_idle). Zero, then busy false;
 \* no done, since no turn is open.
@@ -279,7 +290,7 @@ NextNote(see, zero, park, note) ==
     \/ \E S \in SUBSET known : Stall(S)
     \/ \E S \in SUBSET stalled : Revive(S)
     \/ \E keep \in BOOLEAN : ReadWithP(see, zero, keep, park)
-    \/ FailWith(zero)
+    \/ FailWith(zero) \/ Refuse
 
 NextAll(see, zero, park) == NextNote(see, zero, park, TRUE)
 
