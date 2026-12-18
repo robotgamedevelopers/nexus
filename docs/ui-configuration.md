@@ -329,11 +329,12 @@ Prax's ordinary text-editing keys and OS-reserved shortcuts remain platform beha
 
 Every binding runs once for each press of its key: the repeats of a held key run nothing, on every platform (Prax's
 key repeat flag: macOS `isARepeat`, Windows' previous-state bit, Android's repeat count, the Linux backends' repeat).
-Holding Command-H hides once; holding Enter sends once; holding Command-Up moves the session menu's light one row. The exception is tab
-switching: the chords in `repeating_keys` run again at each repeat. By default it is every chord bound to `select_tab`
-(`tab_navigation` and the `tab_1` to `tab_10` keys of `window_keys`), whatever chord a person binds there; a client `config.json` that sets
-`repeating_keys` (a list of chords) replaces the list, and `[]` makes tab switching press-only too. Typing and editing
-inside a text field are the field's, not bindings, and repeat as the platform does.
+Holding Command-H hides once; holding Enter sends once; holding Command-Up moves the session menu's light one row.
+Tab switching is press-only too: holding Command-Left/Right, Command-1 to Command-0, or Left/Right on a focused tab
+moves one tab (Glenn, 2026-12-17: "one press per change"; it had raced at the key's repeat rate). A client
+`config.json` that sets `repeating_keys` (a list of chords) makes those chords' bindings run again at each repeat; by
+default it is `[]`. Typing and editing inside a text field are the field's, not bindings, and repeat as the platform
+does.
 
 While the session menu is open it takes every key, with the window actions in `session_menu_passes` the exception:
 their bindings still run, and the menu closes. By default they are `new_session` (Command-N: a new session of the AI
