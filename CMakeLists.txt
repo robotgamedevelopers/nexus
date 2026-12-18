@@ -1393,11 +1393,14 @@ endif()
 set(NEXUS_POLICY_TOOL_TESTS OFF)
 if(TARGET nexus_policy AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
     set(NEXUS_POLICY_TOOL_TESTS ON)
+    # CHECK is a program of this build, so a cross build (Android's) runs it through its emulator (qemu-aarch64): the
+    # kernel's binfmt registration is not there on every runner (amd-3, 2026-12-18), and without it the shell reads the
+    # program as a script. EMULATOR is empty in a native build.
     add_executable(policy_reload_test tests/policy/reload.cpp)
     target_link_libraries(policy_reload_test PRIVATE nexus_policy)
     target_compile_options(policy_reload_test PRIVATE ${NEXUS_WARNINGS})
     add_test(NAME policy_functional_reload COMMAND ${CMAKE_COMMAND}
-        "-DTOOL=${policy_tool}" "-DCHECK=$<TARGET_FILE:policy_reload_test>"
+        "-DTOOL=${policy_tool}" "-DCHECK=$<TARGET_FILE:policy_reload_test>" "-DEMULATOR=${CMAKE_CROSSCOMPILING_EMULATOR}"
         "-DROOT=${CMAKE_CURRENT_BINARY_DIR}/policy-reload-test" -P "${PROJECT_SOURCE_DIR}/tests/policy/reload.cmake")
     set_tests_properties(policy_functional_reload PROPERTIES LABELS functional TIMEOUT 30)
     add_test(NAME policy_functional_old_names COMMAND ${CMAKE_COMMAND} "-DTOOL=${policy_tool}"
@@ -1412,7 +1415,7 @@ if(TARGET nexus_policy AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
     add_test(NAME policy_unit_stale_bundle COMMAND policy_stale_bundle_test
         WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/policy-stale-bundle-test")
     add_test(NAME policy_unit_stale_bundle_applied COMMAND ${CMAKE_COMMAND}
-        "-DTOOL=${policy_tool}" "-DCHECK=$<TARGET_FILE:policy_stale_bundle_test>" "-DRULES=${PROJECT_SOURCE_DIR}/policy/rules"
+        "-DTOOL=${policy_tool}" "-DCHECK=$<TARGET_FILE:policy_stale_bundle_test>" "-DEMULATOR=${CMAKE_CROSSCOMPILING_EMULATOR}" "-DRULES=${PROJECT_SOURCE_DIR}/policy/rules"
         "-DROOT=${CMAKE_CURRENT_BINARY_DIR}/policy-stale-bundle-applied" -P "${PROJECT_SOURCE_DIR}/tests/policy/stale_bundle_apply.cmake")
     set_tests_properties(policy_unit_stale_bundle policy_unit_stale_bundle_applied PROPERTIES LABELS unit TIMEOUT 30)
     add_executable(policy_wall_test tests/policy/wall.cpp)

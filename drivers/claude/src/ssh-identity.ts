@@ -94,13 +94,13 @@ function optionOf(text: string): [string, string] {
 /** Why a key file is not one an AI may offer, or undefined. */
 function keyRefusal(raw: string, sh: Shell, home: string, allow: readonly string[], realpath: (p: string) => string):
     string | undefined {
-    if (/\$/.test(raw.replace(/^(\$HOME|\$\{HOME\})(?=\/|$)/, ''))) {
+    if (raw.replace(/^(\$HOME|\$\{HOME\})(?=\/|$)/, '').includes('$')) {
         return `its key ${raw} is a variable the command does not set, so which key it offers cannot be proven`;
     }
     const spelled = landing(raw, sh.here, home, (p) => p);
     const real = landing(raw, sh.here, home, realpath);
     for (const at of [spelled, real]) {
-        if (/^id_/.test(posix.basename(at))) return `${raw} is one of the person's own keys (id_*)`;
+        if (posix.basename(at).startsWith('id_')) return `${raw} is one of the person's own keys (id_*)`;
     }
     const dirs = [posix.join(home, '.ssh')];
     try { dirs.push(posix.join(realpath(home), '.ssh')); } catch { /* not on disk */ }
@@ -257,7 +257,7 @@ function splitCommand(words: readonly string[]): { assigns: [string, string][]; 
         const name = posix.basename(w);
         if (kPrefixes.test(name)) {
             i++;
-            while (i < words.length && /^-/.test(words[i] ?? '')) {
+            while (i < words.length && (words[i] ?? '').startsWith('-')) {
                 if (kPrefixValued.has(words[i] ?? '')) i++;
                 i++;
             }
@@ -265,7 +265,7 @@ function splitCommand(words: readonly string[]): { assigns: [string, string][]; 
         }
         if (name === 'timeout' || name === 'gtimeout') {
             i++;
-            while (i < words.length && /^-/.test(words[i] ?? '')) i++;
+            while (i < words.length && (words[i] ?? '').startsWith('-')) i++;
             i++;
             continue;
         }
