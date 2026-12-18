@@ -2573,6 +2573,22 @@ class ChildModels(unittest.TestCase):
             "efforts": ["medium", "low", "high"],
         })
 
+    def test_antigravity_guesses_pro_as_helium_and_flash_as_hydrogen(self):
+        # Emma's children, 2026-12-18 (agy 1.6.0, the children's transcript.jsonl): Model pro ran
+        # gemini-helium-tiered-xhigh, Model flash gemini-4-hydrogen-tiered-high.
+        offered = ["gemini-4-neon", "gemini-4-carbon", "gemini-helium", "gemini-4-hydrogen"]
+        levels = ["low", "medium", "high", "xhigh"]
+        agy = backends.AntigravityAgents(
+            "root", model="gemini-4-neon", effort="medium", offered=offered,
+            efforts={"gemini-4-neon": levels, "gemini-4-carbon": levels[:3], "gemini-helium": levels,
+                     "gemini-4-hydrogen": levels},
+            default_efforts={"gemini-helium": "high", "gemini-4-hydrogen": "high"}, brain_dir=None)
+        self.assertEqual(agy._resolve_spawn("pro", "nexus-worker"), ("gemini-helium", "xhigh"))
+        self.assertEqual(agy._resolve_spawn("flash", "nexus-worker"), ("gemini-4-hydrogen", "high"))
+        self.assertEqual(agy._resolve_spawn(None, "nexus-worker"), ("gemini-4-neon", "medium"))
+        self.assertEqual(backends._split_antigravity_model_id("gemini-helium-tiered-xhigh", offered),
+                         ("gemini-helium", "xhigh"))
+
     def test_antigravity_resolves_tiers_transcripts_and_preserves_across_resume_and_list(self):
         with tempfile.TemporaryDirectory() as tmp:
             brain = Path(tmp) / "brain"

@@ -6,7 +6,8 @@ the account offers and one per effort it offers that model at, written from the 
 (catalog.account_path), never from a hand list:
 
 - worker_types: <prefix><model> at medium (else the model's default effort, else its first) and <prefix><model>-<effort>
-  for each effort; Muse's room agents (muse_account) use it, and Antigravity's worker types (PR 2098) name the same.
+  for each effort; Muse's room agents (muse_account) use it. Antigravity has none: agy 1.6.0 takes
+  only tier names (inherit, flash_lite, flash, pro) as a definition's model, and drops a definition that names a model id.
 - effort_types: <base> at medium and <base>-<effort> for each effort of one model; Grok's (grok_account) use it, for
   Grok has one model (Grok 4.7, which xAI only versions: the owner, 2026-12-18).
 
