@@ -127,6 +127,20 @@ IDENTIFIER = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}")
 CAIRN_SESSION = re.compile(r"[A-Za-z0-9._-]{1,128}")  # a session name in the AI's own Cairn store (nexus-<id>)
 # The JSON-RPC id prefix of the approval/decide commands the driver sends Muse; their answers are not a call's.
 DECIDE = "nexus-decide-"
+# The JSON-RPC id prefix of the approval/listPending reads the driver sends Muse (Rpc.sweep); their answers are not a
+# call's either.
+PENDING = "nexus-pending-"
+# Muse 1.4.25 leaves some approvals unasked: under a burst of concurrent tool calls the last approval/request of the
+# burst never reaches the client, though the approval opened (its Requested record is in the session log) and its
+# tool call waits on a decision for good. Aurora, 2026-12-18: 18 approvals in one host's life, each the tail of a burst
+# (04:48:40.970, 04:50:01.756 the root turn's own nexus_bus_send), held 17 sub-agents and the turn itself for hours
+# (fixtures/muse-1.4.25-approval-burst-unasked.json). So the driver also decides from the approval/requested view
+# event, which carries the same params, and reads the session's pending approvals (approval/listPending, the pull dual
+# Muse defines) when Muse has been quiet this long, and at least this often while it is busy.
+APPROVAL_QUIET_SECONDS = 20
+APPROVAL_SWEEP_SECONDS = 120
+# The approvals decided and not yet resolved that an Rpc keeps (decided once each, whichever way it learned of them).
+MAX_DECIDED = 4096
 # The harnesses whose limited conversations get the project tools (project_shell in the assigned directory) by
 # default: every AI the server adds must run and work. Codex has its own sandboxed shell.
 PROJECT_HARNESSES = {"antigravity", "grok", "muse"}
@@ -263,6 +277,13 @@ class Rpc:
         self.project_session = None
         self.seq = 0
         self.decisions = 0
+        # Muse approvals: approvalId -> the requirement decided (each decided once, from whichever of approval/request,
+        # approval/requested or approval/listPending told of it first); each decide's id -> (approvalId, tool).
+        self.decided = {}
+        self.deciding = {}
+        self.sweeps = 0
+        self.clock = time.monotonic
+        self.last_sweep = None
         self.interrupt = None
         self.events = deque()
         self.goal = None
@@ -280,11 +301,74 @@ class Rpc:
     async def notify(self, method, params):
         await self.write({"method": method, "params": params})
 
+    def sweeping(self):
+        """Whether this connection reads Muse's pending approvals itself (APPROVAL_QUIET_SECONDS): a Muse session the
+        driver serves tools to."""
+        return self.harness == "muse" and bool(self.project_session)
+
+    async def sweep(self):
+        """Asks Muse for the session's pending approvals (approval/listPending); the answer is read in the stream like
+        any other (read), and each pending approval this driver has not decided is decided then."""
+        self.sweeps += 1
+        self.last_sweep = self.clock()
+        await self.write({"id": f"{PENDING}{self.sweeps}", "method": "approval/listPending",
+                          "params": {"sessionId": self.project_session}})
+
+    async def readline(self):
+        """The harness's next line. On a Muse session the driver serves, a quiet stream, or a busy one not swept for
+        APPROVAL_SWEEP_SECONDS, first reads the pending approvals (sweep): a tool call waiting on an approval Muse
+        never asked for is decided, never left to hold its run for good. StreamReader.readline keeps what it has read
+        when its wait is cancelled, so a quiet timeout loses no line."""
+        if not self.sweeping():
+            return await self.proc.stdout.readline()
+        while True:
+            if self.last_sweep is None:
+                self.last_sweep = self.clock()
+            elif self.clock() - self.last_sweep >= APPROVAL_SWEEP_SECONDS:
+                await self.sweep()
+            try:
+                return await asyncio.wait_for(self.proc.stdout.readline(), APPROVAL_QUIET_SECONDS)
+            except TimeoutError:
+                await self.sweep()
+
+    def decide(self, params, source):
+        """The approval/decide for one pending Muse approval (project_tools.muse_choice: allow once a tool this driver
+        serves the session, else reject), or None when there is nothing to send: no choice, or this approval's current
+        requirement already decided. source says how the driver learned of it; any but approval/request is logged,
+        the receipt that Muse left it unasked."""
+        from .project_tools import muse_choice
+        approval = params.get("approvalId")
+        if not isinstance(approval, str):
+            return None
+        requirement = params.get("currentRequirementId")
+        key = json.dumps(requirement, sort_keys=True)
+        if self.decided.get(approval) == key:
+            return None
+        choice = muse_choice(params, self.project_session, self.project_methods)
+        if not choice:
+            return None
+        from .backends import uuid7
+        while len(self.decided) >= MAX_DECIDED:
+            self.decided.pop(next(iter(self.decided)))
+        self.decided[approval] = key
+        self.decisions += 1
+        ident = f"{DECIDE}{self.decisions}"
+        while len(self.deciding) >= MAX_DECIDED:
+            self.deciding.pop(next(iter(self.deciding)))
+        tool = params.get("toolName") if isinstance(params.get("toolName"), str) else "?"
+        self.deciding[ident] = (approval, tool)
+        if source != "approval/request":
+            print(f"muse: approval {approval} for {tool} came with no approval/request from the harness; "
+                  f"decided {choice} from {source}", file=sys.stderr, flush=True)
+        return {"id": ident, "method": "approval/decide", "params": {
+            "sessionId": params.get("sessionId"), "approvalId": approval, "choiceId": choice,
+            "commandId": uuid7(), "requirementId": requirement}}
+
     async def read(self, answered=None):
         # answered: returns {} once it holds, after a steer's answer is routed (Turn.steered_end, which waits for them).
         while True:
             try:
-                line = await self.proc.stdout.readline()
+                line = await self.readline()
             except ValueError as err:   # asyncio's LimitOverrunError, as readline raises it
                 raise Failure(f"The harness sent an RPC line longer than the {RPC_LINE_LIMIT} bytes nexus reads.") from err
             if not line:
@@ -309,17 +393,8 @@ class Rpc:
                             self.refusals.append(name)
                 elif msg["method"] == "approval/request" and isinstance(msg.get("params"), dict):
                     # Muse asks, takes a receipt, and waits for approval/decide naming one of its own choices.
-                    from .project_tools import muse_choice
-                    params = msg["params"]
-                    choice = muse_choice(params, self.project_session, self.project_methods)
                     reply = {"result": {}}
-                    if choice and isinstance(params.get("approvalId"), str):
-                        from .backends import uuid7
-                        self.decisions += 1
-                        decide = {"id": f"{DECIDE}{self.decisions}", "method": "approval/decide", "params": {
-                            "sessionId": params.get("sessionId"), "approvalId": params["approvalId"],
-                            "choiceId": choice, "commandId": uuid7(),
-                            "requirementId": params.get("currentRequirementId")}}
+                    decide = self.decide(msg["params"], "approval/request")
                 else:
                     reply = {"error": {"code": -32601, "message": "Client capability unavailable"}}
                 await self.write({"id": msg["id"], **reply})
@@ -327,7 +402,32 @@ class Rpc:
                     await self.write(decide)
                 continue
             if "method" not in msg and isinstance(msg.get("id"), str) and msg["id"].startswith(DECIDE):
-                continue    # the answer to one of our approval/decide commands: the outcome comes as events
+                # The answer to one of our approval/decide commands: the outcome comes as events. A refusal leaves the
+                # approval pending: it is said, and forgotten so the next sweep decides it again.
+                approval, tool = self.deciding.pop(msg["id"], (None, "?"))
+                if "error" in msg:
+                    if approval is not None:
+                        self.decided.pop(approval, None)
+                    print(f"muse: the harness refused approval/decide for approval {approval} ({tool}): "
+                          f"{refused('approval/decide', msg['error'])}", file=sys.stderr, flush=True)
+                continue
+            if "method" not in msg and isinstance(msg.get("id"), str) and msg["id"].startswith(PENDING):
+                # The answer to a sweep: each pending approval not yet decided is decided now.
+                result = msg.get("result") if isinstance(msg.get("result"), dict) else {}
+                rows = result.get("approvals") if isinstance(result.get("approvals"), list) else []
+                if "error" in msg:
+                    print(f"muse: {refused('approval/listPending', msg['error'])}", file=sys.stderr, flush=True)
+                for row in rows:
+                    if isinstance(row, dict) and (decide := self.decide(row, "approval/listPending")):
+                        await self.write(decide)
+                continue
+            if msg.get("method") == "approval/requested" and "id" not in msg and isinstance(msg.get("params"), dict):
+                # The view event of an approval that opened, with the request's own params: decided here when its
+                # approval/request never came (decide keeps each to one decision); then read on like any event.
+                if decide := self.decide(msg["params"], "approval/requested"):
+                    await self.write(decide)
+            if msg.get("method") == "approval/resolved" and "id" not in msg and isinstance(msg.get("params"), dict):
+                self.decided.pop(msg["params"].get("approvalId"), None)
             # Codex can report this before thread/start answers. Do not queue it behind a call
             # that may never return. Once the root thread is known, ignore its children's failures.
             if (self.harness == "codex" and msg.get("method") == "mcpServer/startupStatus/updated"
