@@ -5,7 +5,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { JobSweeper, jobEnded, kSweepEveryMs, kSweepMost, sweepSshJobs, type BrokerRun } from '../../src/broker.js';
+import { JobSweeper, jobEnded, kSweepEveryMs, kSweepLongestMs, kSweepMost, sweepSshJobs, type BrokerRun } from '../../src/broker.js';
 import type { LedgerArgs, LedgerAsk } from '../../src/bus-sender.js';
 
 const J1 = '1111111111111111', J2 = '2222222222222222', J3 = '3333333333333333', J4 = '4444444444444444';
@@ -64,7 +64,8 @@ void test('a job\'s state is read from a wait of no seconds', async () => {
     const context = {ai: 'rowan', home: '/w'};
     assert.equal(await jobEnded(context, 'space', J1, said('exit')), true);         // killed: exit too (JOB_SCRIPT gone)
     assert.equal(await jobEnded(context, 'space', J1, said('running')), false);
-    assert.equal(await jobEnded(context, 'space', J1, said('unknown', true)), false);
+    // Unknown to the machine: done with, released (asked again, refused the same way for ever; 2026-12-18).
+    assert.equal(await jobEnded(context, 'space', J1, said('unknown', true)), true);
     assert.equal(await jobEnded(context, 'space', J1, said(undefined, true)), null);   // ssh did not reach it
     assert.equal(await jobEnded(context, 'space', J1, said('refused', true)), null);
     assert.equal(await jobEnded(undefined, 'space', J1, said('exit')), null);
@@ -84,7 +85,8 @@ void test('the loop sweeps again every kSweepEveryMs while any is held, and stop
 void test('a kick replaces a loop that waits', async () => {
     let sweeps = 0;
     const wakes: (() => void)[] = [];
-    const s = new JobSweeper(() => { sweeps++; return Promise.resolve(1); }, () => new Promise<void>(r => { wakes.push(r); }));
+    const s = new JobSweeper(() => { sweeps++; return Promise.resolve(1); }, () => new Promise<void>(r => { wakes.push(r); }),
+        () => 0, 0);
     s.kick();
     await new Promise(r => setImmediate(r));
     const first = s.running;
@@ -95,4 +97,35 @@ void test('a kick replaces a loop that waits', async () => {
     for (const wake of wakes) wake();
     await Promise.all([first, second]);
     assert.equal(sweeps, 2);        // one sweep a kick; the replaced loop and the closed one sweep no more
+});
+
+void test('the loop backs off while nothing is released, and comes back to kSweepEveryMs on a release', async () => {
+    const run = async (rounds: number[]): Promise<number[]> => {
+        let sweeps = 0, now = 0;
+        const sleeps: number[] = [];
+        const s = new JobSweeper(() => Promise.resolve(rounds[Math.min(sweeps++, rounds.length - 1)] ?? 0),
+            (ms) => { sleeps.push(ms); now += ms; return Promise.resolve(); }, () => now);
+        s.kick();
+        await s.running;
+        return sleeps;
+    };
+    const e = kSweepEveryMs;
+    assert.deepEqual(await run([18, 18, 18, 18, 18, 18, 18, 0]),
+        [e, 2 * e, 4 * e, 8 * e, 16 * e, kSweepLongestMs, kSweepLongestMs].map(ms => Math.min(ms, kSweepLongestMs)));
+    assert.deepEqual(await run([5, 5, 4, 4, 0]), [e, 2 * e, e, 2 * e]);
+});
+
+void test('a kick within the gap waits it out; one after it sweeps at once', async () => {
+    let now = 0, sweeps = 0;
+    const sleeps: number[] = [];
+    const s = new JobSweeper(() => { sweeps++; return Promise.resolve(0); },
+        (ms) => { sleeps.push(ms); now += ms; return Promise.resolve(); }, () => now, 60_000);
+    s.kick(); await s.running;
+    now += 10_000;
+    s.kick(); await s.running;
+    assert.deepEqual(sleeps, [50_000]);
+    now += 61_000;
+    s.kick(); await s.running;
+    assert.deepEqual(sleeps, [50_000]);
+    assert.equal(sweeps, 3);
 });

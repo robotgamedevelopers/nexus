@@ -23,6 +23,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 import unicodedata
 from pathlib import Path, PurePosixPath
 
@@ -1600,19 +1601,25 @@ async def _record_ssh_ledger(ledger, ssh_jobs, command, host, job_id, raw_comman
 
 # The sweep of the AI's automatic nexus_ssh declarations (docs/coming-back.md "Jobs on other machines": released when
 # the job completes, whether or not the AI waits on it; models/StopGrey.tla FinishedReleased). The driver runs it at
-# each turn's start and after each turn's done, and again every SWEEP_EVERY seconds while any stays held. Bounded: at
-# most SWEEP_MOST jobs a sweep (the ledger holds 32 at most), a wait of no seconds on each, and one try a machine a
-# sweep: a machine that does not answer keeps its jobs held, unasked, until the next sweep. Nothing is guessed: only
-# a job the machine says exited is released.
+# each turn's start and after each turn's done, and again while any stays held: SWEEP_EVERY seconds after a sweep that
+# released one, twice as long after each that released none, up to SWEEP_LONGEST; a kick within SWEEP_GAP of the last
+# sweep's start waits out the gap. Bounded: at most SWEEP_MOST jobs a sweep (the ledger holds 32 at most), a wait of no
+# seconds on each, and one try a machine a sweep: a machine that does not answer keeps its jobs held, unasked, until
+# the next sweep. Released: a job the machine says exited, and one it has no record of (it was collected over a day
+# ago, or it ran as another login than the AI reaches the machine as now): asked again, it would be refused the same
+# way for ever (Stella, 2026-12-18: 18 jobs run as nova on intel and vision, asked as stella every sweep from 02:33Z
+# to 19:03Z, 2,579 refused waits). A job still running, and one on a machine not reached, stay held.
 SWEEP_EVERY = 600
+SWEEP_LONGEST = 4 * 3600
+SWEEP_GAP = 60
 SWEEP_MOST = 32
 SWEEP_LISTED = re.compile(
     r"^-\s+(own-[0-9]+):\s+nexus_ssh job ([0-9a-f]{16}) on ([A-Za-z0-9][A-Za-z0-9._-]*)(?::|\s|$)", re.M)
 
 
 async def sweep_ssh_jobs(ledger, ended):
-    """Releases each automatic nexus_ssh declaration whose job `ended(host, job)` says exited (True; False: running or
-    unknown; None: the machine was not reached). The count still held, or None when the ledger could not be read."""
+    """Releases each automatic nexus_ssh declaration whose job `ended(host, job)` says is done with (True: exited, or
+    unknown to the machine; False: running; None: the machine was not reached). The count still held, or None when the ledger could not be read."""
     listed = await ledger(bus_tool.OWN, {"action": "list"})
     if not isinstance(listed, dict) or listed.get("isError"):
         return None
@@ -1655,10 +1662,11 @@ async def job_state(host, job, *, ai, home, registry=None, tmp=(), runner=run, s
 
 
 async def job_ended(host, job, **binding):
-    """Whether nexus_ssh job `job` on `host` has exited: True; False while it runs or the machine does not know it;
-    None when the machine was not reached (job_state)."""
+    """Whether nexus_ssh job `job` on `host` is done with: True when it exited or the machine has no record of it
+    (SWEEP_EVERY: asked again, it would be refused the same way for ever); False while it runs; None when the
+    machine was not reached (job_state)."""
     state = await job_state(host, job, **binding)
-    return None if state is None else state[0] == "exit"
+    return None if state is None else state[0] in ("exit", "unknown")
 
 
 # The return summary's line for a declaration whose state nexus could not see (src/sync/ledger.cpp), and an automatic
@@ -1714,21 +1722,35 @@ async def reconcile_summary(prompt, ledger, state_of):
                 f"Its state now, asked of {host} as this turn began: still running there. Wait for it with {how}; "
                 "do not start it again")
         else:
+            # As the sweep does (SWEEP_EVERY): asked again, it would be refused the same way for ever.
+            try:
+                answer = await ledger(bus_tool.OWN, {"action": "release", "id": own_id})
+                released = isinstance(answer, dict) and not answer.get("isError")
+            except Exception:
+                released = False
             said[match.group(0)] = line + (
-                f"Its state now, asked of {host} as this turn began: {host} has no record of it (it never started "
-                "there, or it finished more than a day ago); check before starting it again")
+                f"Its state now, asked of {host} as this turn began: {host} has no record of it (it was collected "
+                "more than a day ago, or it ran as another login than you reach the machine as now)"
+                + (f"; nexus released {own_id}" if released else "") + "; check before starting it again")
     for old, new in said.items():
         prompt = prompt.replace(old, new, 1)
     return prompt
 
 
 class JobSweeper:
-    """The driver's sweep loop: kick() starts a sweep now, in place of any loop waiting; it sweeps again every
-    SWEEP_EVERY while any declaration stays held, and stops when none does or the ledger could not be read."""
+    """The driver's sweep loop: kick() starts a sweep, in place of any loop waiting: now, or once SWEEP_GAP has passed
+    since the last sweep began; it sweeps again while any declaration stays held, SWEEP_EVERY after a sweep that
+    released one and twice the last wait after one that released none, up to SWEEP_LONGEST; and stops when none is held
+    or the ledger could not be read. `clock` is monotonic seconds."""
 
-    def __init__(self, sweep, *, sleep=asyncio.sleep, every=SWEEP_EVERY):
-        self.sweep, self.sleep, self.every = sweep, sleep, every
+    def __init__(self, sweep, *, sleep=asyncio.sleep, every=None, longest=None, gap=None, clock=time.monotonic):
+        self.sweep, self.sleep, self.clock = sweep, sleep, clock
+        # Read when made, so a test may set the module's own.
+        self.every = SWEEP_EVERY if every is None else every
+        self.longest = SWEEP_LONGEST if longest is None else longest
+        self.gap = SWEEP_GAP if gap is None else gap
         self.task = None
+        self.last = None    # when the last sweep began
 
     def kick(self):
         self.close()
@@ -1739,7 +1761,11 @@ class JobSweeper:
             self.task.cancel()
 
     async def _run(self):
+        if self.last is not None and (gap := self.last + self.gap - self.clock()) > 0:
+            await self.sleep(gap)
+        before, wait = None, self.every
         while True:
+            self.last = self.clock()
             try:
                 held = await self.sweep()
             except asyncio.CancelledError:
@@ -1748,7 +1774,9 @@ class JobSweeper:
                 return
             if not held:
                 return
-            await self.sleep(self.every)
+            wait = self.every if before is None or held < before else min(wait * 2, self.longest)
+            before = held
+            await self.sleep(wait)
 
 
 async def _run_preemptable(runner_coro, preempt):

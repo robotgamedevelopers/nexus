@@ -207,6 +207,7 @@ class InterruptedDuringAFleetJob(unittest.TestCase):
         other = "c0ffee00c0ffee00"
         machine.run(JOB, "sleep")
         ledger.declare(OWN, f"nexus_ssh job {JOB} on {HOST}: sleep")
+        ledger.declare("own-2", f"nexus_ssh job {other} on {HOST}: ls")
         lines = [ledger.summary_line(OWN),
                  f"- own-2: nexus_ssh job {other} on {HOST}: ls (declared 2026-12-18T13:00:00Z). To stop: x. "
                  + broker_tools.UNSEEN,
@@ -216,10 +217,12 @@ class InterruptedDuringAFleetJob(unittest.TestCase):
                  + broker_tools.UNSEEN]
         told = asyncio.run(broker_tools.reconcile_summary("\n".join(lines), ledger, machine.state_of)).split("\n")
         self.assertIn("still running there. Wait for it with nexus_ssh action wait", told[0])
-        self.assertIn(f"{HOST} has no record of it", told[1])
+        # Unknown to the machine: released, as the sweep releases it (asked again it is refused the same way for ever).
+        self.assertIn(f"{HOST} has no record of it (it was collected more than a day ago, or it ran as another login "
+                      "than you reach the machine as now); nexus released own-2; check before starting it again", told[1])
         self.assertIn(broker_tools.UNSEEN + " (vision did not answer when nexus asked as this turn began)", told[2])
         self.assertIn(broker_tools.UNSEEN + " (vision did not answer when nexus asked as this turn began)", told[3])
-        self.assertEqual(ledger.released, [])
+        self.assertEqual(ledger.released, ["own-2"])
         self.assertEqual(machine.starts, [JOB])
         # vision was asked once: its second job was not asked of a machine that did not answer.
         self.assertEqual([w for w in machine.waits if w[0] == "vision"], [("vision", other)])

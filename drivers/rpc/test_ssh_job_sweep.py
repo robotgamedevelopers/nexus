@@ -124,9 +124,13 @@ class JobState(unittest.TestCase):
         self.assertEqual(seen[0]["timeoutSeconds"], 0)
         self.assertEqual(seen[0]["job"], J1)
 
-    def test_running_and_unknown_are_false(self):
+    def test_running_is_false(self):
         self.assertIs(self.ended((0, f"nexus-job-running {J1} 40\n".encode(), False))[0], False)
-        self.assertIs(self.ended((0, f"nexus-job-unknown {J1}\n".encode(), False))[0], False)
+
+    def test_unknown_to_the_machine_is_done_with(self):
+        # Stella, 2026-12-18: 18 jobs run as nova on intel and vision, asked as stella from 02:33Z: every wait refused
+        # as unknown, every sweep, for 16 hours. Asked again it is refused the same way: released, never held.
+        self.assertIs(self.ended((0, f"nexus-job-unknown {J1}\n".encode(), False))[0], True)
 
     def test_not_reached_is_none(self):
         self.assertIsNone(self.ended((255, b"ssh: connect to host space port 22: Operation timed out\n", False))[0])
@@ -166,7 +170,7 @@ class Sweeper(unittest.TestCase):
             raise AssertionError("no wait after a ledger not read")
 
         async def main():
-            s = broker_tools.JobSweeper(sweep, sleep=sleep)
+            s = broker_tools.JobSweeper(sweep, sleep=sleep, gap=0)
             s.kick()
             await s.task
             s.kick()
@@ -188,7 +192,7 @@ class Sweeper(unittest.TestCase):
                 parked.set()
                 await asyncio.Event().wait()     # never wakes: only a kick moves it on
 
-            s = broker_tools.JobSweeper(sweep, sleep=sleep)
+            s = broker_tools.JobSweeper(sweep, sleep=sleep, gap=0)
             s.kick()
             await parked.wait()
             first = s.task
@@ -199,6 +203,59 @@ class Sweeper(unittest.TestCase):
             self.assertEqual(len(started), 2)
             s.close()
         asyncio.run(main())
+
+
+class Backoff(unittest.TestCase):
+    """The loop backs off while nothing it asks is released, and a kick soon after a sweep waits out SWEEP_GAP (Stella,
+    2026-12-18: 18 refused waits at every turn's start and done and every ten minutes, 2,579 in all). No real time: the
+    clock and the sleep are the test's."""
+
+    def run_loop(self, rounds, kicks=1, gap=60, between=0.0):
+        now = [1000.0]
+        sweeps, sleeps = [], []
+
+        async def sweep():
+            sweeps.append(now[0])
+            return rounds[min(len(sweeps), len(rounds)) - 1]
+
+        async def sleep(seconds):
+            sleeps.append(seconds)
+            now[0] += seconds
+
+        async def main():
+            s = broker_tools.JobSweeper(sweep, sleep=sleep, every=600, longest=4800, gap=gap, clock=lambda: now[0])
+            for _ in range(kicks):
+                s.kick()
+                await s.task
+                now[0] += between
+        asyncio.run(main())
+        return sweeps, sleeps
+
+    def test_waits_double_while_nothing_is_released_up_to_the_longest(self):
+        _, sleeps = self.run_loop([18, 18, 18, 18, 18, 0])
+        self.assertEqual(sleeps, [600, 1200, 2400, 4800, 4800])
+
+    def test_a_release_brings_the_wait_back(self):
+        _, sleeps = self.run_loop([5, 5, 4, 4, 0])
+        self.assertEqual(sleeps, [600, 1200, 600, 1200])
+
+    def test_a_kick_within_the_gap_waits_it_out_and_one_after_it_does_not(self):
+        sweeps, sleeps = self.run_loop([0], kicks=3, between=10)
+        self.assertEqual(sleeps, [50, 50])          # each kick 10 s after a sweep began: the rest of the 60 s
+        self.assertEqual(sweeps, [1000.0, 1060.0, 1120.0])
+        sweeps, sleeps = self.run_loop([0], kicks=2, between=61)
+        self.assertEqual((sleeps, sweeps), ([], [1000.0, 1061.0]))
+
+    def test_an_unknown_job_is_released_once_and_never_asked_again(self):
+        ledger = FakeLedger(f"- own-1: nexus_ssh job {J1} on intel: x (declared y).\n")
+        asked = []
+
+        async def ended(host, job):
+            asked.append(job)
+            return True     # job_ended: unknown to the machine
+
+        self.assertEqual(asyncio.run(broker_tools.sweep_ssh_jobs(ledger, ended)), 0)
+        self.assertEqual((ledger.released, asked), (["own-1"], [J1]))
 
 
 class DriverKick(unittest.TestCase):
@@ -228,7 +285,7 @@ class DriverKick(unittest.TestCase):
             return True
 
         async def main():
-            with mock.patch.object(broker_tools, "job_ended", ended):
+            with mock.patch.object(broker_tools, "job_ended", ended), mock.patch.object(broker_tools, "SWEEP_GAP", 0):
                 self.turn(args, 7, ledger).kick_job_sweep({"ai": "emma", "home": "/w", "registry": None})
                 first = args.job_sweeper
                 await first.task
