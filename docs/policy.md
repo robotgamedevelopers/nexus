@@ -598,6 +598,33 @@ When a driver is ended by a signal nexus did not send (nexus signals a driver on
 so: the failure line reads `<ai>'s driver was ended by signal 15 (Terminated: 15), a signal nexus did not send: a
 process outside nexus ended it (...)`, and `nexus_bus_status who` gives that as the why, never "by itself".
 
+## An AI never offers the person's own SSH keys
+
+AI sessions on the person's Mac run as the person's login, whose `~/.ssh` holds the person's own keys (`id_*`).
+2026-12-18: a rule in a brief said never to use them, and an admin AI's `ssh -v -F /dev/null root@138.199.242.142` (no
+`-i`, no IdentitiesOnly) offered every `~/.ssh/id_*` to a new host all the same. So the Claude driver's PreToolUse hook
+(`ssh-identity.ts`) refuses a shell command that runs ssh, scp, sftp, rsync to `host:path`, or a git push, fetch, pull,
+clone, ls-remote, `archive --remote`, `remote update` or `submodule update` that is not plainly local or https, unless
+every ssh it starts says `-F /dev/null`, `-i <key>` (or `-o IdentityFile=`) and `-o IdentitiesOnly=yes`, and each key is
+an allowed one. `-F /dev/null` is required because IdentitiesOnly still offers every IdentityFile a matching Host block
+of `~/.ssh/config` names, beside `-i` (the person's config names `~/.ssh/id_ed25519` under `Host *.tailbd3740.ts.net`).
+A key named `id_*` is refused wherever it is and whatever the list says; under `~/.ssh` only the keys on the allow list
+go: `rowan-pq`, `rowan`, `fleet-recovery`, `nova-localhost` and the per-AI keys nexus issues (`nexus-ai-login/*`,
+`nexus-git-mas/*`, `nexus-git-robot/*`), or, when the server has it, `~/.nexus/server/ssh-identities.json`
+(`{"allow": [...]}`, paths under `~/.ssh`, `*` within one segment), which replaces that list; a file that does not read
+refuses every ssh. Agent forwarding (`-A`, ForwardAgent other than no) and jumps (`-J`, ProxyJump) are refused outright.
+
+git's ssh comes from `GIT_SSH_COMMAND` (a prefix, `env`, or an `export` earlier in the line) or
+`git -c core.sshCommand=...`, and must be such an ssh. A remote given by name (`git fetch origin`, a bare `git push`)
+is refused without one: its URL, and so whether it is ssh and which `~/.ssh/config` alias it goes through, is not in the
+command. Fetch with the URL itself (`git@github.com:org/repo.git`), since `-F /dev/null` drops the config's aliases.
+rsync's ssh comes from `-e`/`--rsh` or `RSYNC_RSH`. Variables and zsh arrays the line sets (`S=(ssh -F /dev/null ...)`,
+`"${S[@]}" host`) are read; an ssh whose program or options are a variable the line does not set is refused, saying so.
+
+The hook is the unwalled AI's (`rootHooks`: the admin mark, `--no-sandbox`), whose shell reads `~/.ssh`. A walled AI's
+shell cannot read `~/.ssh` at all (the wall's floor), and its git and bench ssh go through nexus's own routes, so the
+hook is not on it. It reads text, as the kill and root rules do: what a script file or a here-document runs is not seen.
+
 ## Server timers and limits
 
 Glenn, 2026-11-30: "Ideally we make Nexus.app as small as possible, with everything in starlark and data". The server
