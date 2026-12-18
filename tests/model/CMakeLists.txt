@@ -1232,6 +1232,17 @@ tlc_test(tlc_secrets_witness_malformed_stored WSecMalformedStored WSecMalformedS
          PROPERTY NoMalformedStored)
 tlc_test(tlc_secrets_witness_held_never_retried WSecHeldNeverRetried WSecHeldNeverRetried.cfg liveness)
 tlc_test(tlc_secrets_witness_retire_silent WSecRetireSilent WSecRetireSilent.cfg action PROPERTY RetiredIsSaid)
+# Where nexus_secrets exec takes each value (tools/secrets/store_exec.go): the server login's store, then the calling
+# AI's own vault for a name the store lacks, never another AI's; every handed value redacted. SecretsExecSource.tla on
+# two AIs and two names (416 states, under a second), its reversed witnesses, and the positive one (a vault value is
+# handed). Bound to the code by tools/secrets/store_exec_vault_test.go.
+tlc_test(tlc_secrets_exec_source SecretsExecSource SecretsExecSource.cfg pass)
+tlc_test(tlc_secrets_exec_witness_any_vault  WSecExecAnyVault  witnesses/WSecExecAnyVault.cfg  invariant PROPERTY OwnVaultOnly)
+tlc_test(tlc_secrets_exec_witness_vault_first WSecExecVaultFirst witnesses/WSecExecVaultFirst.cfg invariant PROPERTY StoreFirst)
+tlc_test(tlc_secrets_exec_witness_unredacted WSecExecVaultUnredacted witnesses/WSecExecVaultUnredacted.cfg invariant
+         PROPERTY NoValueReturned)
+tlc_test(tlc_secrets_exec_witness_ask_all    WSecExecAskAll    witnesses/WSecExecAskAll.cfg    invariant PROPERTY VaultAskedOnlyForLacked)
+tlc_test(tlc_secrets_exec_witness_reached    WSecExecVaultReached witnesses/WSecExecVaultReached.cfg invariant PROPERTY VaultNeverHanded)
 
 # The Tailscale shim's node lifecycle (src/tailscale/lifecycle, models/Tailscale.tla): the spec on its small instance,
 # every property (its environment comes to rest once every node is closed, hence NODEADLOCK); each reversed witness

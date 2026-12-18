@@ -26,7 +26,7 @@ type vaultRequest struct {
 	Seat      string
 	PublicKey string
 	Names     []string
-	// exec: nova-secrets exec of the server login's store (store_exec.go)
+	// exec: nova-secrets exec of the server login's store, then this AI's own vault (store_exec.go)
 	Only           []string
 	Command        []string
 	Cwd            string
@@ -166,7 +166,7 @@ func emptyNames(ai, account string) string {
 	return fmt.Sprintf("None. The vault this session reads, AI %s on account %s (vault/%s/%s in the server directory), "+
 		"holds no secret. The owner stores one with /secrets set NAME in this AI's tab on this account; a vault is the AI's "+
 		"on one account, so a value stored for this AI on another account is in that account's vault. nexus_secrets exec "+
-		"reads the server login's own store, not this vault.", ai, account, ai, account)
+		"reads the server login's own store, then this vault for a name the store lacks.", ai, account, ai, account)
 }
 
 func mcpVault(args []string, in io.Reader, out io.Writer) error {
@@ -251,7 +251,10 @@ func mcpVaultOn(machine func() (storeExecHost, error), args []string, in io.Read
 			}
 			// Every AI but the admin, whose driver runs unwalled by design, runs the command inside the wall
 			// (exec_wall.go): a grant hands it secrets, never the server login's files.
-			text, status := storeExec(host, storeExecRequest{q.Only, q.Command, q.Cwd, seconds, !admin, root}, project)
+			// A name the store lacks comes from this AI's own vault on this account: the slot the server bound this
+			// session to (args[0]), never another AI's or account's.
+			vault := func(names []string) (map[string]string, error) { return host.vault(root, ai, account, names) }
+			text, status := storeExec(host, storeExecRequest{q.Only, q.Command, q.Cwd, seconds, !admin, root, vault}, project)
 			if status != 0 {
 				return errors.New(strings.TrimRight(text, "\n"))
 			}
