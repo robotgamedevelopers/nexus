@@ -169,6 +169,10 @@ type tool struct {
 	lookPath func(name string) (string, error)
 	// rename puts a re-sealed copy in its file's place (rekey).
 	rename func(oldpath, newpath string) error
+	// more answers exec for the names the seat's files lack, from a second source: inside nexus, the calling AI's own
+	// vault (store_exec.go). It is asked only for those names, after the store, so the store's value always wins; nil
+	// (the command line) asks nowhere else. It returns the values it holds of the names asked, and nothing else.
+	more func(names []string) (map[string]string, error)
 }
 
 func main() {
@@ -193,7 +197,7 @@ func main() {
 		}
 		return
 	}
-	t := tool{os.Stdin, os.Stdout, os.Stderr, os.Environ(), runProgram, become, exec.LookPath, renameSynced}
+	t := tool{os.Stdin, os.Stdout, os.Stderr, os.Environ(), runProgram, become, exec.LookPath, renameSynced, nil}
 	os.Exit(t.main(os.Args[1:]))
 }
 
@@ -441,6 +445,27 @@ func (t tool) exec(args []string) error {
 	if err != nil {
 		return err
 	}
+	elsewhere := ""
+	if t.more != nil {
+		var lacked []string
+		for _, n := range strings.Split(o.only, ",") {
+			if _, ok := values[strings.TrimSpace(n)]; !ok && strings.TrimSpace(n) != "" && !slices.Contains(lacked, strings.TrimSpace(n)) {
+				lacked = append(lacked, strings.TrimSpace(n))
+			}
+		}
+		if len(lacked) > 0 {
+			more, err := t.more(lacked)
+			if err != nil {
+				return refuse("%v", err)
+			}
+			for _, n := range lacked {
+				if v, ok := more[n]; ok {
+					values[n] = v
+				}
+			}
+		}
+		elsewhere = ", nor does the calling AI's own vault"
+	}
 	var pick, missing, empty []string
 	for _, n := range strings.Split(o.only, ",") {
 		if n = strings.TrimSpace(n); n == "" || slices.Contains(pick, n) {
@@ -454,7 +479,7 @@ func (t tool) exec(args []string) error {
 		pick = append(pick, n)
 	}
 	if len(missing) > 0 {
-		return deny("no-name", "unknown secret name(s) %s: %s holds no such name; run: nova-secrets names --store %s --as %s", strings.Join(missing, ", "), o.file(o.as), o.store, o.as)
+		return deny("no-name", "unknown secret name(s) %s: %s holds no such name%s; run: nova-secrets names --store %s --as %s", strings.Join(missing, ", "), o.file(o.as), elsewhere, o.store, o.as)
 	}
 	if len(empty) > 0 {
 		return refuse("%s is empty (null or \"\") in %s's files, and a command is never handed an empty secret; set it: run: nova-secrets set %s --store %s --key %s --as %s",

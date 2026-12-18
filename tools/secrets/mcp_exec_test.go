@@ -18,6 +18,9 @@ type execServer struct {
 	root string
 	h    *harness
 	runs []ran
+	// vaults are the fake vaults, by "<ai>/<account>"; asked records each vault read as "<root> <ai>/<account> NAMES".
+	vaults map[string]map[string]string
+	asked  []string
 }
 
 func newExecServer(t *testing.T) *execServer {
@@ -45,7 +48,20 @@ func (s *execServer) call(t *testing.T, ai, account string, request map[string]a
 	raw, err := json.Marshal(request)
 	require.NoError(t, err)
 	var out bytes.Buffer
-	machine := func() (storeExecHost, error) { return execHost(s.h, "token=sk-sealed-two\n", 0, &s.runs), nil }
+	machine := func() (storeExecHost, error) {
+		host := execHost(s.h, "token=sk-sealed-two\n", 0, &s.runs)
+		host.vault = func(root, ai, account string, names []string) (map[string]string, error) {
+			s.asked = append(s.asked, root+" "+ai+"/"+account+" "+strings.Join(names, ","))
+			got := map[string]string{}
+			for _, n := range names {
+				if v, ok := s.vaults[ai+"/"+account][n]; ok {
+					got[n] = v
+				}
+			}
+			return got, nil
+		}
+		return host, nil
+	}
 	err = mcpVaultOn(machine, []string{filepath.Join(s.root, "vault", ai, account), t.TempDir()}, bytes.NewReader(raw), &out)
 	return out.String(), err
 }
