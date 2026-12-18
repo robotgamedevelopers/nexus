@@ -1428,6 +1428,14 @@ class AntigravityAgents:
         return self.parent_effort or self._default_effort_for(self.parent_model)
 
     def _tier_model(self, spec):
+        # A guess until the child's transcript names its model (_refresh_transcript_run): Google resolves the tiers. On
+        # 2026-12-18 pro ran gemini-helium-tiered-xhigh and flash gemini-4-hydrogen-tiered-high (Emma's children).
+        if spec == "pro":
+            if not self.offered or "gemini-helium" in self.offered:
+                return "gemini-helium"
+            for candidate in self.offered:
+                if "helium" in candidate:
+                    return candidate
         if not self.offered or "gemini-4-hydrogen" in self.offered:
             return "gemini-4-hydrogen"
         for candidate in self.offered:
@@ -1450,7 +1458,8 @@ class AntigravityAgents:
         if levels == []:
             return ""
         preferred = ("low" if spec == "flash_lite"
-                     else "xhigh" if spec == "pro" and "hydrogen" in model and (not levels or "xhigh" in levels)
+                     else "xhigh" if spec == "pro" and ("helium" in model or "hydrogen" in model)
+                     and (not levels or "xhigh" in levels)
                      else "high")
         if levels:
             if preferred in levels:

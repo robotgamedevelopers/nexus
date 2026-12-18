@@ -39,7 +39,7 @@ class SharedTypes(unittest.TestCase):
         self.assertEqual(types["muse-wonder-1-0"], ("muse-wonder-1.0", "medium"))     # medium over its default max
         self.assertNotIn("muse-spark-1-2-max", types)
         self.assertEqual(len(types), 6 * 5 + 5 + 6)
-        # Antigravity's naming (PR 2098): the same, with its prefix.
+        # With a prefix, as a harness that names its worker types so would use it.
         self.assertEqual(worker_types.worker_types(MUSE, "nexus-worker-")["nexus-worker-muse-spark-1-3-low"],
                          ("muse-spark-1.3", "low"))
 

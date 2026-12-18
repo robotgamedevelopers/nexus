@@ -649,7 +649,7 @@ every harness, and a line on how its harness does it); each harness gets the def
 | Codex | `spawn_agent`'s `model` and `reasoning_effort` | `-c agents.default_subagent_reasoning_effort="medium"` (Codex 0.167.2 and 0.177.1) |
 | Grok | `subagent_type` `nexus-worker-<effort>`, for each effort the account's catalog offers its one model (Grok 4.7), and a `nexus_child_batch` task's `effort` | `nexus-worker`'s definition says `effort: medium` |
 | Muse | an agent type per model and effort the account's catalog offers: `<model>` and `<model>-<effort>`, the model's dots as hyphens (`muse-ember-1-1-high`) | `<model>` runs at medium; `general-purpose`, `spark` and `wonder` stay at medium too |
-| Antigravity | PR 2098: `nexus-worker-<model>[-<effort>]` | the same, from the shared types (`nexus_rpc/worker_types.py`) |
+| Antigravity | only agy's tiers: `invoke_subagent`'s `Model` `inherit` (its own model), `flash_lite`, `flash` or `pro`, which Google resolves (on 2026-12-18, `pro` ran `gemini-helium` at xhigh and `flash` `gemini-4-hydrogen` at high). agy 1.6.0 takes no model id there, and a definition whose `model` names one is dropped from its sub-agent list, so no type per model can be written | agy's own: the tier's effort, or the AI's own with `inherit` |
 
 The generated types are written from the account's cached catalog (`catalogs/accounts/<account>/<harness>.json`) at
 each host's start, and those of a model or effort no longer offered are removed; with no catalog read yet, those
