@@ -1215,7 +1215,11 @@ message id followed by where the message is: `QUEUED since <sent time>: nexus ho
 given to <ai>'s driver, for its next turn.` The sender asks again later with `nexus_bus_status` action `delivery`
 and the id: the answer is `QUEUED` (held, or given to the driver), `DELIVERED <time>: <ai> was given it in a turn.`,
 or the queued line with `WAKE FAILED <time>` when the recipient's driver could not be started for it (nexus starts it
-again for what waits). Each state is kept in the store; the times are kept in memory, so a time from before the
+again for what waits). A message written into the recipient's running turn is `DELIVERED` only once its harness has
+taken it in: while the recipient's driver still holds it (the harness takes no input), the answer is `WRITTEN <time>
+into <ai>'s running turn, but <ai>'s harness has not taken it in (held by its driver for N min, M message(s) so held),
+so <ai> has not read it.`; and a message given for the next turn while the running turn holds such messages says how
+many and how long the oldest has been held, and that it waits for that turn to end (rough edge re-ad3be78a). Each state is kept in the store; the times are kept in memory, so a time from before the
 server last started reads `at a time not known (before the server last started)`. Only the AI that sent a message
 can ask after it (`models/BusMail.tla`).
 

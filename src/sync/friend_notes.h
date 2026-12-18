@@ -30,6 +30,8 @@ struct FriendStatus {
     std::string state = "configured";
     std::optional<std::uint64_t> stalledSinceMs;   // stalled: its turn's last output (hub's clock, ms)
     std::uint32_t unconsumed = 0;                  // stalled: the messages delivered into it since
+    bool stalledHeld = false;                      // stalled: its harness takes in nothing written into its turn,
+                                                   // its driver still talking (rough edge re-ad3be78a)
     std::uint32_t pips = 0;                // cells of the working strip the window draws: the AI's turn and each child
     std::vector<std::string> children;     // one per child agent or background program: its harness's label, or ""
     std::vector<std::uint64_t> childSessions;  // in children's order: the session of the AI that started each one

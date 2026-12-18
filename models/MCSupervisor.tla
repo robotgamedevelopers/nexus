@@ -68,6 +68,12 @@ QuietOnly(x) == x.open # 0 /\ x.quiet
 \* Must fail on MCSupervisorStall's instance (WSupStallReached.cfg): a turn is shown stalled in some behaviour, so
 \* StallTruthful there is no vacuous truth.
 NeverStalled == ~s.stalled
+\* For the witness of the detector before rough edge re-ad3be78a (`StallOf <- SilenceOnly`: WSupStallIgnoresHeld.cfg):
+\* silence alone, so a turn whose driver talks on while its harness takes in nothing delivered into it is never shown.
+SilenceOnly(x) == x.open # 0 /\ x.quiet /\ x.unans >= StallMessages
+\* Must fail on MCSupervisorStall's instance (WSupStallHeldReached.cfg): a turn is shown stalled for what its harness has
+\* not taken in, its driver having spoken since, in some behaviour, so the held half is no vacuous truth.
+NeverStalledHeld == ~(s.stalled /\ ~s.quiet)
 
 \* SettlesFor reads prompt fate and operational state. Safety and trace runs retain RecordOutput.
 OmitOutput(history, event) == history

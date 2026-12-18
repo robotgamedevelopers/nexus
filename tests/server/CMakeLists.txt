@@ -463,7 +463,7 @@ tlc_test(tlc_supervisor_admin_start MCSupervisor MCSupervisorAdminStart.cfg pass
 tlc_test(tlc_supervisor_witness_admin_past_signin MCSupervisor witnesses/WSupAdminPastSignIn.cfg action
          PROPERTY AdminNeverPastSignIn)
 # A turn shown stalled (Supervisor.tla StallWatch, StallTruthful, StallShown; src/server/turn_stall.h; rough edge
-# re-f0f12c10): per commit (101,858 distinct states; 32 s under ctest on amd-2), with its reversed witnesses: a
+# re-f0f12c10, re-ad3be78a): per commit (108,094 distinct states; 36 s on the Studio), with its reversed witnesses: a
 # detector that marks a quiet turn stalled on its silence alone, and the instance reaching a real stall (so
 # StallTruthful is no vacuous truth).
 tlc_test(tlc_supervisor_stall MCSupervisor MCSupervisorStall.cfg pass)
@@ -471,6 +471,12 @@ tlc_test(tlc_supervisor_witness_stall_without_messages MCSupervisor witnesses/WS
          PROPERTY StallTruthful)
 tlc_test(tlc_supervisor_witness_stall_reached MCSupervisor witnesses/WSupStallReached.cfg invariant
          PROPERTY NeverStalled)
+# The held half (rough edge re-ad3be78a): the detector before it, silence alone, never shows a turn whose driver talks
+# on while its harness takes in nothing delivered into it (StallShown); and a held stall is reached at all.
+tlc_test(tlc_supervisor_witness_stall_ignores_held MCSupervisor witnesses/WSupStallIgnoresHeld.cfg invariant
+         PROPERTY StallShown)
+tlc_test(tlc_supervisor_witness_stall_held_reached MCSupervisor witnesses/WSupStallHeldReached.cfg invariant
+         PROPERTY NeverStalledHeld)
 # The limit's per-commit instance runs in the supervisor-rest shard on two workers, like the witnesses beside it:
 # 4,497 states, 4 s on an idle machine, so the 60 s cap leaves fifteen times that for a loaded runner. Its two-prompt
 # instance (69 s on two workers) and the wide one run nightly.

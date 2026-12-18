@@ -262,7 +262,8 @@ public:
     Drivers(const Drivers&) = delete;
     Drivers& operator=(const Drivers&) = delete;
 
-    void attach(sync::Hub& hub) { hub_ = &hub; }
+    // The hub, which reads of each session what its driver holds untaken of its open turn (Hub::setHeldOf).
+    void attach(sync::Hub& hub);
     // Each account out of credits with a reset time still ahead (the credits book; Unix seconds), for the health check
     // (health::World::outUntil): an AI on one is out of credits until then, not signed out.
     std::map<std::string, std::uint64_t> outUntil() const;
@@ -478,6 +479,7 @@ private:
         // open turn since. In memory only: a server that starts again watches afresh.
         TurnStall stall;
         bool stalledShown = false;    // told to the hub (and logged) as stalled
+        bool stalledHeld = false;     // and stalled for messages its harness does not take in (TurnStall::Seen::held)
         std::uint64_t stalledSince = 0;   // the wall's time it went quiet, as told to the hub (0: not stalled)
         Millis stalledQuiet = 0;          // the watch's quietSince that time is of
         mutable std::string booked;   // the account this session put in the credits book as out (keepBook), or ""

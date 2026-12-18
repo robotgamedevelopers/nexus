@@ -1099,8 +1099,8 @@ std::string Hub::busStatus(SessionId from, const std::string& action,
                     : "not online since this server started " + busSentLine(startedMs_).substr(6));
             }
             if (f.state == "stalled" && f.stalledSinceMs)
-                head += "\tquiet since " + busSentLine(*f.stalledSinceMs).substr(6) + "\tunconsumed " +
-                        std::to_string(f.unconsumed);
+                head += (f.stalledHeld ? "\tnot taken in since " : "\tquiet since ") +
+                        busSentLine(*f.stalledSinceMs).substr(6) + "\tunconsumed " + std::to_string(f.unconsumed);
             if (!f.offline.empty() && f.state == "stopped") head += "\tstopped";
             if (f.blocked) head += "\tblocked on prompt";
             // Its presence, when it said one (docs/coming-back.md).
@@ -1320,8 +1320,9 @@ std::vector<Hub::FriendStatus> Hub::friends(bool withPrimary) const {
                 f.restartsToday += r2->second.second;
             // A stalled turn of any of its sessions (setStalled): the oldest quiet, the most unanswered.
             if (const auto st = stalled_.find(s->id); st != stalled_.end() && r == 3) {
-                f.stalledSinceMs = std::min(f.stalledSinceMs.value_or(st->second.first), st->second.first);
-                f.unconsumed = std::max(f.unconsumed, st->second.second);
+                f.stalledSinceMs = std::min(f.stalledSinceMs.value_or(st->second.since), st->second.since);
+                f.unconsumed = std::max(f.unconsumed, st->second.unconsumed);
+                f.stalledHeld = f.stalledHeld || st->second.held;
             }
             if (r >= shownRank) { shown = s.get(); shownRank = r; }   // the busiest session, the newest among equals
         }
@@ -1342,6 +1343,7 @@ std::vector<Hub::FriendStatus> Hub::friends(bool withPrimary) const {
             } else {
                 f.stalledSinceMs.reset();
                 f.unconsumed = 0;
+                f.stalledHeld = false;
             }
             f.goal = cut(shown->info.goal, 200);
             f.model = shown->info.model;
@@ -2291,6 +2293,29 @@ std::string Hub::busDelivery(SessionId from, const std::string& id) const {
             }
         const auto times = mailTimes_.find(std::to_string(session) + ":" + id);
         const MailTimes at = times == mailTimes_.end() ? MailTimes{} : times->second;
+        // What the recipient's driver holds of its open turn, its harness not having taken it in (Supervisor::held).
+        std::size_t heldCount = 0;
+        std::optional<std::uint64_t> heldOldest, heldThis;
+        bool heldHere = false;
+        if (heldOf_ && s != nullptr)
+            for (const auto& [text, age] : heldOf_(session)) {
+                ++heldCount;
+                if (age && (!heldOldest || *age > *heldOldest)) heldOldest = age;
+                if (busHeaderId(text) == id) {
+                    heldHere = true;
+                    heldThis = age;
+                }
+            }
+        const auto minutes = [](std::optional<std::uint64_t> ms) {
+            if (!ms) return std::string("for a time not known");
+            const auto m = *ms / 60'000;
+            return m == 0 ? std::string("for under a minute") : "for " + std::to_string(m) + " min";
+        };
+        if (mailDelivered(session, id) && heldHere)
+            return "WRITTEN " + timeOf(at.delivered) + " into " + name + "'s running turn, but " + name + "'s harness "
+                   "has not taken it in (held by its driver " + minutes(heldThis) + ", " + std::to_string(heldCount) +
+                   " message(s) so held), so " + name + " has not read it. It goes in when the harness takes input "
+                   "again, or first in " + name + "'s next turn. There is no need to send it again.";
         if (mailDelivered(session, id))
             return "DELIVERED " + timeOf(at.delivered) + ": " + name + " was given it in a turn.";
         if (!given) {
@@ -2305,6 +2330,10 @@ std::string Hub::busDelivery(SessionId from, const std::string& id) const {
                    (reason.empty() ? "It goes to " + name + " now." : reason);
         }
         std::string line = "QUEUED " + timeOf(at.given) + ": given to " + name + "'s driver, for its next turn.";
+        if (heldCount != 0)
+            line += " " + name + "'s running turn holds " + std::to_string(heldCount) + " message(s) its harness has "
+                    "not taken in (the oldest held " + minutes(heldOldest) + "), so this one waits for that turn to "
+                    "end, however long its work runs.";
         if (s != nullptr && !opensByItself(stopped(name)))
             line += " STOPPED: the person stopped " + name + ", so that turn opens only once the person prompts " +
                     name + ". There is no need to send it again.";
@@ -5388,14 +5417,14 @@ bool Hub::setWaiting(SessionId id, bool waiting, bool running) {
     return true;
 }
 
-bool Hub::setStalled(SessionId id, std::uint64_t quietSinceMs, std::uint32_t unconsumed) {
+bool Hub::setStalled(SessionId id, std::uint64_t quietSinceMs, std::uint32_t unconsumed, bool held) {
     if (store_.find(id) == nullptr) return false;
     const auto it = stalled_.find(id);
     if (unconsumed == 0) {
         if (it == stalled_.end()) return false;
         stalled_.erase(it);
     } else {
-        const std::pair<std::uint64_t, std::uint32_t> now{quietSinceMs, unconsumed};
+        const Stall now{quietSinceMs, unconsumed, held};
         if (it != stalled_.end() && it->second == now) return false;
         stalled_[id] = now;
     }

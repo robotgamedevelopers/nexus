@@ -457,7 +457,18 @@ void Drivers::log(sync::SessionId id, const std::string& what) const {
     }
 }
 
+void Drivers::attach(sync::Hub& hub) {
+    hub_ = &hub;
+    // A delivery's receipt says DELIVERED only for what the harness took in (Hub::busDelivery; rough edge re-ad3be78a).
+    hub.setHeldOf([this](sync::SessionId id) -> std::vector<std::pair<std::string, std::optional<std::uint64_t>>> {
+        const auto slot = slots_.find(id);
+        if (slot == slots_.end()) return {};
+        return slot->second.sup.held(options_.clock());
+    });
+}
+
 Drivers::~Drivers() {
+    if (hub_ != nullptr) hub_->setHeldOf({});
     for (auto& [id, t] : slots_) {
         if (!t.proc) {
             continue;
@@ -3122,10 +3133,23 @@ bool Drivers::serveRestarts(Millis now, bool* changed) {
 
 void Drivers::watchStall(sync::SessionId id, Slot& t, Millis now, bool* changed) {
     t.stall.turn(t.sup.state().openTurn, now);
-    const auto seen = t.stall.stalled(now, options_.stall);
-    if (seen.has_value() != t.stalledShown) {
+    // What its harness has not taken in of what was written into the turn (rough edge re-ad3be78a): its driver may
+    // talk on while the harness takes in nothing more.
+    TurnStall::Held held;
+    for (const auto& [text, age] : t.sup.held(now)) {
+        (void)text;
+        ++held.count;
+        if (age && (!held.oldestAge || *age > *held.oldestAge)) held.oldestAge = age;
+    }
+    const auto seen = t.stall.stalled(now, options_.stall, held);
+    if (seen.has_value() != t.stalledShown || (seen && seen->held != t.stalledHeld)) {
         t.stalledShown = seen.has_value();
-        if (seen)
+        t.stalledHeld = seen && seen->held;
+        if (seen && seen->held)
+            log(id, aiOf(id) + "'s turn " + std::to_string(t.stall.open()) + " is stalled: its harness has not taken "
+                "in " + std::to_string(seen->unconsumed) + " message(s) written into it, the oldest " +
+                std::to_string((now - seen->quietSince) / 60'000) + " min ago, though its driver still works");
+        else if (seen)
             log(id, aiOf(id) + "'s turn " + std::to_string(t.stall.open()) + " is stalled: no output from its driver "
                 "for " + std::to_string((now - seen->quietSince) / 60'000) + " min, with " +
                 std::to_string(seen->unconsumed) + " message(s) delivered into it since and none answered");
@@ -3143,7 +3167,8 @@ void Drivers::watchStall(sync::SessionId id, Slot& t, Millis now, bool* changed)
         t.stalledSince = since;
         t.stalledQuiet = seen->quietSince;
     }
-    if (hub_->setStalled(id, t.stalledSince, seen ? seen->unconsumed : 0) && changed != nullptr) *changed = true;
+    if (hub_->setStalled(id, t.stalledSince, seen ? seen->unconsumed : 0, seen && seen->held) && changed != nullptr)
+        *changed = true;
 }
 
 // The driver's exit, if it has exited: what it wrote before, then the exit.
