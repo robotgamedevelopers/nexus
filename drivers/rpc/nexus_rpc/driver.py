@@ -1583,6 +1583,11 @@ class Turn:
                 self.room = room
                 self.project_socket = socket
                 self.mcp_spec = mcp_spec(socket, dial_wall)
+                # Set before the child batch is bound: its served_tools (backends.served_methods) reads it, and read
+                # unset it is False, so every child worker's project_shell, nexus_github and nexus_ssh call was refused
+                # and Grok ended the worker's turn after its first message (Johnny, 2026-12-17 19:26 ET: 56 of 66
+                # workers "finished" in 20-45 s, each turn_completed stop_reason cancelled, PermissionRejected).
+                self.project_enabled = bool(project)
                 if dial_wall:
                     from .dial import dial_link
                     self.dial_fd = await resources.enter_async_context(dial_link(socket))
@@ -1602,12 +1607,14 @@ class Turn:
                         home=home,
                         cwd=self.cwd,
                         project_socket=socket,
-                        served_tools=backends.served_methods(self) - {"nexus_child_batch"},
+                        # Read as each worker starts, so it is the tools this host serves then (2026-12-17: a set
+                        # read here, before project_enabled was set, held no project_shell, and every worker's first
+                        # call was refused).
+                        served_tools=lambda: backends.served_methods(self) - {"nexus_child_batch"},
                         model=getattr(self, "model", None),
                         mcp=self.mcp_spec,
                         dial_fd=options.get("dial_fd"),
                     )
-                self.project_enabled = bool(project)
                 options["project_socket"] = socket
                 if project:
                     self.instructions += project_line(Path(self.cwd).resolve())
