@@ -40,7 +40,10 @@ SUPPORTED_DEPTH = 1
 MAX_BATCH_TASKS = 256
 MAX_RESULT_CHARS = 8000
 DEFAULT_WAIT_SECONDS = 30.0
-DEFAULT_TASK_TIMEOUT_SECONDS = 900.0
+# A worker runs until its turn ends: no deadline (Glenn: timeouts are never failures, and frontier work has no time
+# limit). The 900 s default this replaced cut 24 of Johnny's 40 workers off mid-work on 2026-12-17 and reported each as
+# "worker failed: " with nothing after it (asyncio's TimeoutError has no text).
+DEFAULT_TASK_TIMEOUT_SECONDS: float | None = None
 # A worker's turn is its task's result only when Grok ended it itself (stopReason end_turn). Any other stop (Grok
 # cancels a worker's whole turn over one refused call) refuses the task with WORKER_STOPPED and what ended it
 # (models/GrokChildBatch.tla ChildEnd; Johnny, 2026-12-17: 56 of 66 tasks "finished" in 20-45 s with only "First I'll
@@ -796,7 +799,7 @@ async def _run_grok_worker_acp(
     project_socket: str | None,
     served_tools: set[str],
     model: str | None,
-    timeout_seconds: float,
+    timeout_seconds: float | None,
     on_waiting: Callable[[str, str], None] | None = None,
     mcp: dict[str, Any] | None = None,
     dial_fd: int | None = None,
@@ -988,7 +991,7 @@ class GrokBatchRunner:
         project_socket: str | None,
         served_tools: set[str] | Callable[[], set[str]],
         model: str | None = None,
-        timeout_seconds: float = DEFAULT_TASK_TIMEOUT_SECONDS,
+        timeout_seconds: float | None = DEFAULT_TASK_TIMEOUT_SECONDS,
         mcp: dict[str, Any] | None = None,
         dial_fd: int | None = None,
     ) -> None:
@@ -1121,9 +1124,13 @@ class GrokBatchRunner:
                 self.state.cancel(task_id=task.id, reason="cancelled")
                 self._launch_unstarted()
         except Exception as exc:
+            limit = (self._context or {}).get("timeout_seconds") if self._executor is None else None
+            timed_out = isinstance(exc, (asyncio.TimeoutError, TimeoutError))
+            why = (f"worker timed out after {limit:g} s (the limit set for each worker), not a failure of its work"
+                   if timed_out and limit else f"worker failed: {str(exc) or type(exc).__name__}")
             next_up = self.state.refuse(
                 task.id,
-                f"worker failed: {exc}",
+                why,
                 "inspect the error, check nexus_health, and resubmit with a new id if needed",
             )
             self._launch_promoted(next_up, notify=False)
