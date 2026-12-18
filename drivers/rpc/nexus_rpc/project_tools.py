@@ -21,7 +21,7 @@ from . import result_cap
 from .account_runtime import cache_env, mcp_spec, nova_reserve_dir, nova_stand_ins
 from .tool_link import with_note
 from .antigravity_account import write_project_agents
-from .git_grant import SOCKET_ROOT, git_identity_env, push_guard, with_push_guard
+from .git_grant import SOCKET_ROOT, git_identity_env, no_keychain_env, push_guard, with_push_guard
 from .grok_account import WORKER as GROK_WORKER
 
 COMMAND = "project_shell"
@@ -352,15 +352,18 @@ def extra_dirs(dirs, keep_out=(), account=None):
 def guarded(setup, environ=os.environ):
     """The shell's setup with the push guard the launcher gave this driver (nexus_policy push_guard): its hooks as the
     git's core.hooksPath, after the GitHub grant's settings, and its directory (the hooks and what they run) read in
-    the wall (docs/security.md, "The push guard"); and with the AI's own git identity the launcher gave it."""
+    the wall (docs/security.md, "The push guard"); with the AI's own git identity the launcher gave it; and with no
+    credential helper and no prompt (docs/security.md, "No keychain for an AI's git")."""
     # And the AI's own git identity (git_grant.git_identity_env), which the wall's shell would otherwise not have.
     setup = {**setup, "env": {**setup["env"], **git_identity_env(environ)}}
     hooks = push_guard(environ)
-    if not hooks:
-        return setup
-    root = Path(hooks).parent
-    return {**setup, "env": with_push_guard(setup["env"], hooks),
-            "reads": [*setup["reads"], *([] if root in setup["reads"] else [root])]}
+    if hooks:
+        root = Path(hooks).parent
+        setup = {**setup, "env": with_push_guard(setup["env"], hooks),
+                 "reads": [*setup["reads"], *([] if root in setup["reads"] else [root])]}
+    # Always: no keychain dialog and no prompt from the shell's git (git_grant.no_keychain_env), after every setting
+    # above.
+    return {**setup, "env": no_keychain_env(setup["env"])}
 
 
 def room_setup(keep_out=(), account=None, routes=None, path=None, reserve=nova_reserve_dir, write_dirs=(),
@@ -538,7 +541,8 @@ def shell_command(wall, root, scratch, command, setup=None, platform=sys.platfor
     setup = setup or {"path": SYSTEM_PATH, "reads": [], "env": {}}
     if wall is None:
         # ais.json's admin (--no-sandbox): no wall, the login's own HOME and environment.
-        env = {**os.environ, "PATH": setup["path"], "TMPDIR": str(scratch), "TMPPREFIX": str(scratch) + "/zsh"}
+        # With no keychain dialog and no prompt from its git (git_grant.no_keychain_env), as every AI's.
+        env = no_keychain_env({**os.environ, "PATH": setup["path"], "TMPDIR": str(scratch), "TMPPREFIX": str(scratch) + "/zsh"})
         return ["/bin/sh", "-c", command], env
     # TMPDIR, zsh's TMPPREFIX (a here-document, /tmp/zsh unless set) and the tools' caches (python3's bytecode, Go's,
     # npm's, XDG_CACHE_HOME): the scratch directory, which the wall writes (account_runtime.cache_env).

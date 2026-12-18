@@ -11,7 +11,7 @@ from pathlib import Path
 
 from . import served, wall_dirs
 from .account_runtime import EnrollmentRefused, cache_env, nova_stand_ins
-from .git_grant import git_config_env, git_identity_env, push_guard, with_push_guard
+from .git_grant import git_config_env, git_identity_env, no_keychain_env, push_guard, with_push_guard
 
 PERSONAL_PAID_PLANS = frozenset({"go", "plus", "pro", "prolite", "promax"})
 PROFILE = "nexus-chat"
@@ -293,6 +293,9 @@ def permission_settings(home, cwd, *, keep_out=(), limited=False, write_dirs=(),
         shell_env.update(git_grant.env)
     if hooks:
         shell_env = with_push_guard(shell_env, hooks)
+    # No keychain dialog and no prompt (git_grant.no_keychain_env), named whole for the shell: Codex drops the inherited
+    # GIT_CONFIG_KEY_n of the harness's own environment (account_runtime.process_env), so every pair is set here.
+    shell_env = no_keychain_env(shell_env)
     # The AI's own git identity (git_grant.git_identity_env), named for its shell as the git settings are.
     shell_env.update(git_identity_env(os.environ if environ is None else environ))
     return workspace, [
@@ -326,7 +329,10 @@ def chat_command(binary, home, cwd, *, keep_out=(), limited=False, write_dirs=()
         # an inherited variable whose name holds KEY by default (GIT_CONFIG_KEY_0), leaving a count with no pair, so the
         # launcher's git settings are named again, whole, for its shell.
         # The AI's own git identity is named the same way, beside them (git_grant.git_identity_env).
-        shell_env = {**(git_config_env(os.environ) if push_guard(os.environ) else {}), **git_identity_env(os.environ)}
+        # And no keychain dialog and no prompt (git_grant.no_keychain_env), over the launcher's settings, always: the
+        # harness's own environment carries the pair (account_runtime.process_env), whose KEY the shell would drop.
+        shell_env = {**no_keychain_env(git_config_env(os.environ) if push_guard(os.environ) else {}),
+                     **git_identity_env(os.environ)}
         if shell_env:
             settings.append("shell_environment_policy.set={" + ", ".join(
                 f"{name}={json.dumps(value, ensure_ascii=False)}" for name, value in shell_env.items()) + "}")

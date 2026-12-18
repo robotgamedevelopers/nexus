@@ -504,6 +504,31 @@ def names_ssh_login(arguments):
     return False
 
 
+# No credential helper and no prompt for any AI's git (docs/security.md, "No keychain for an AI's git"): the person's
+# global config on a Mac names credential.helper=osxkeychain, and an AI's git asking it for a credential put a keychain
+# dialog on his screen (Glenn, 2026-12-17). Rules in briefs did not stop it; this does, for every driver and all it runs.
+# The same as the rpc driver's git_grant.no_keychain_env and the Claude driver's env.ts noKeychainGitEnv.
+NO_CREDENTIAL_HELPER = ("credential.helper", "")
+NO_PROMPT_ENV = {"GIT_TERMINAL_PROMPT": "0", "GIT_ASKPASS": "/usr/bin/false", "SSH_ASKPASS": "/usr/bin/false"}
+
+
+def no_keychain(environ):
+    """Add an empty credential.helper to `environ` after the git settings it already carries (GIT_CONFIG_COUNT and its
+    pairs), resetting every helper a config file names, and git's and ssh's no-prompt variables (NO_PROMPT_ENV). Once:
+    when the last credential.helper among the pairs is already the empty one, no pair is added."""
+    count = environ.get("GIT_CONFIG_COUNT", "0")
+    if not re.fullmatch(r"[0-9]{1,4}", count):
+        raise ValueError(f"GIT_CONFIG_COUNT is not a number: {count[:40]}")
+    i = int(count)
+    environ.update(NO_PROMPT_ENV)
+    helpers = [environ.get(f"GIT_CONFIG_VALUE_{n}") for n in range(i)
+               if environ.get(f"GIT_CONFIG_KEY_{n}") == NO_CREDENTIAL_HELPER[0]]
+    if helpers and helpers[-1] == NO_CREDENTIAL_HELPER[1]:
+        return
+    environ[f"GIT_CONFIG_KEY_{i}"], environ[f"GIT_CONFIG_VALUE_{i}"] = NO_CREDENTIAL_HELPER
+    environ["GIT_CONFIG_COUNT"] = str(i + 1)
+
+
 def push_guard(environ, home=None):
     """Add core.hooksPath = the push guard's git-hooks to `environ`, after the git settings it already carries
     (GIT_CONFIG_COUNT and its pairs), as with-push-guard did for Claude alone. Returns the hooks directory, or None,
@@ -793,6 +818,7 @@ def cli():
             if (args.harness in ("claude", "codex") and "--limit" not in args.arguments
                     and "--no-sandbox" not in args.arguments):
                 args.arguments.extend(["--limit", "cwd"])
+            no_keychain(os.environ)
             push_guard(os.environ)
             exec_with_context(args.program, args.arguments, "--primary-context-fd", PRIMARY_CONTEXT)
         if args.command in ("identity", "ai-driver", "bus-grants", "bus-roster"):
@@ -914,7 +940,9 @@ def cli():
                     print(f"nexus_policy: {line}", file=sys.stderr)
                 for value in values:
                     extra.extend(["--ssh-login", value])
-            # Every AI's git gets the push guard, whatever its harness (push_guard).
+            # Every AI's git gets no credential helper and no prompt (no_keychain), and the push guard, whatever its
+            # harness (push_guard).
+            no_keychain(os.environ)
             push_guard(os.environ)
             # And its own identity, author and committer, over the login's (ai_identity.git_identity): each driver
             # gives the four variables to the AI's commands (tests/driver/git_identity_cases.json).
@@ -939,6 +967,7 @@ def cli():
         answer = decision(args.profile.absolute(), context)
         defaults = [item for key, value in answer.items() if "--" + key not in flags
                     for item in ("--" + key, value)]
+        no_keychain(os.environ)
         os.execv(args.node, [args.node, args.entry, *defaults, *args.arguments])
     except (OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired) as error:
         cause = "nexus driver policy: " + " ".join(str(error).splitlines())[:500]

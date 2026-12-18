@@ -11,6 +11,7 @@ from unittest import mock
 
 import test_driver
 from nexus_rpc.codex_account import chat_command
+from nexus_rpc.git_grant import no_keychain_env
 from nexus_rpc.project_tools import guarded, shell_command
 
 CORPUS = json.loads((Path(__file__).resolve().parents[2] / "tests" / "driver" / "push_guard_cases.json").read_text())
@@ -67,19 +68,22 @@ class PushGuardCases(unittest.TestCase):
             with self.subTest(harness=harness), mock.patch.dict(os.environ, LAUNCHER):
                 if harness == "codex":
                     env = codex_shell_env(chat_command("/codex", Path("/h"), "/w", admin=True))
-                    # Every pair of the launcher, in order, so the count names pairs that are all there.
-                    self.assertEqual(pairs(env), pairs(LAUNCHER))
+                    # Every pair of the launcher, in order, so the count names pairs that are all there; then the
+                    # empty credential helper (git_grant.no_keychain_env).
+                    self.assertEqual(pairs(env), [*pairs(LAUNCHER), ("credential.helper", "")])
                 else:
                     _, env = shell_command(None, "/root", "/scratch", "git push",
                                            {"path": "/usr/bin", "reads": [], "env": {}})
                 self.assertIn(("core.hooksPath", HOOKS), pairs(env))
 
-    def test_with_no_guard_given_nothing_is_added(self):
+    def test_with_no_guard_given_no_guard_is_added(self):
+        # Only the empty credential helper and the no-prompt variables, which every AI's git gets
+        # (git_grant.no_keychain_env; drivers/rpc/test_no_keychain_cases.py).
         with mock.patch.dict(os.environ, {}, clear=True):
-            command = chat_command("/codex", Path("/h"), "/w", admin=True)
-        self.assertFalse(any(c.startswith("shell_environment_policy") for c in command))
+            env = codex_shell_env(chat_command("/codex", Path("/h"), "/w", admin=True))
+        self.assertEqual(env, no_keychain_env({}))
         setup = {"path": "/usr/bin", "reads": [], "env": {}}
-        self.assertEqual(guarded(setup, {}), setup)
+        self.assertEqual(guarded(setup, {}), {**setup, "env": no_keychain_env({})})
 
 
 if __name__ == "__main__":

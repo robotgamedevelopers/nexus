@@ -354,6 +354,8 @@ class PersonalPolicy(unittest.TestCase):
         capture = root / "driver.py"
         capture.write_text("import json,os\nprint(json.dumps({k: v for k, v in os.environ.items() "
                            "if k.startswith('GIT_CONFIG')}))\n")
+        # Every driver also gets no credential helper (no_keychain), after the inherited settings, before the guard.
+        no_keychain = {"GIT_CONFIG_COUNT": "2", "GIT_CONFIG_KEY_1": "credential.helper", "GIT_CONFIG_VALUE_1": ""}
         (self.profile / "identities.json").write_text(json.dumps({"nova_config": [str(registry)]}))
         home = root / "login"
         installed = root / "installed-guard"
@@ -380,7 +382,7 @@ class PersonalPolicy(unittest.TestCase):
             with self.subTest(harness=harness, guard="absent"):
                 run = launch(harness)
                 self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
-                self.assertEqual(json.loads(run.stdout.splitlines()[-1]), inherited)
+                self.assertEqual(json.loads(run.stdout.splitlines()[-1]), {**inherited, **no_keychain})
                 # The server says it once at its start (pushGuardNotice); the launcher runs per AI start and is silent.
                 self.assertNotIn("push guard", run.stderr)
         (home / ".nexus/server").mkdir(parents=True, exist_ok=True)
@@ -390,8 +392,8 @@ class PersonalPolicy(unittest.TestCase):
                 run = launch(harness)
                 self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
                 self.assertEqual(json.loads(run.stdout.splitlines()[-1]), {
-                    **inherited, "GIT_CONFIG_COUNT": "2", "GIT_CONFIG_KEY_1": "core.hooksPath",
-                    "GIT_CONFIG_VALUE_1": str((installed / "git-hooks").resolve())})
+                    **inherited, **no_keychain, "GIT_CONFIG_COUNT": "3", "GIT_CONFIG_KEY_2": "core.hooksPath",
+                    "GIT_CONFIG_VALUE_2": str((installed / "git-hooks").resolve())})
                 self.assertNotIn("push guard", run.stderr)
         with self.subTest("a count that is not a number"):
             from nexus_policy import push_guard
@@ -418,9 +420,13 @@ class PersonalPolicy(unittest.TestCase):
                 got_env = json.loads(run.stdout.splitlines()[-1])
                 self.assertNotIn("SSH_AUTH_SOCK", got_env)
                 self.assertNotIn("SSH_AGENT_PID", got_env)
-                self.assertEqual(got_env["GIT_CONFIG_COUNT"], "2")
-                self.assertEqual(got_env["GIT_CONFIG_KEY_1"], "core.hooksPath")
-                self.assertEqual(got_env["GIT_CONFIG_VALUE_1"], str((installed / "git-hooks").resolve()))
+                self.assertEqual(got_env["GIT_CONFIG_COUNT"], "3")
+                self.assertEqual((got_env["GIT_CONFIG_KEY_1"], got_env["GIT_CONFIG_VALUE_1"]), ("credential.helper", ""))
+                self.assertEqual(got_env["GIT_CONFIG_KEY_2"], "core.hooksPath")
+                self.assertEqual(got_env["GIT_CONFIG_VALUE_2"], str((installed / "git-hooks").resolve()))
+                for name, value in (("GIT_TERMINAL_PROMPT", "0"), ("GIT_ASKPASS", "/usr/bin/false"),
+                                    ("SSH_ASKPASS", "/usr/bin/false")):
+                    self.assertEqual(got_env[name], value)
 
     def test_ai_identity_reaches_the_selected_driver(self):
         root = self.profile.parent
