@@ -3,6 +3,7 @@
 // since; any output, and a new turn, start it again. Pure: the time is an argument, moved by hand; no clock, files,
 // sockets or processes.
 #include <cstdio>
+#include <optional>
 
 #include "server/turn_stall.h"
 
@@ -90,6 +91,46 @@ void clockBackNeverStalls() {
     w.delivered(4, kT);
     CHECK(!w.stalled(kT - 1, kLimits));
 }
+// Its harness takes in nothing written into the turn though its driver talks on (rough edge re-ad3be78a, 2026-12-18:
+// Emma's Antigravity took a session/prompt at 20:44:00Z and never ran it; she kept working and sending, every message
+// after it stayed with her driver, and nexus showed her working). Output does not clear it: only the harness taking
+// them in does. The limits are the same two: the oldest held 20 minutes, two held.
+void heldStallsWhileTalking() {
+    using Held = TurnStall::Held;
+    TurnStall w;
+    w.turn(76, kT);
+    // Her driver talks every minute: the silence watch never fires.
+    for (std::uint64_t m = 1; m <= 90; ++m) w.output(kT + m * kMin);
+    CHECK(!w.stalled(kT + 90 * kMin, kLimits));
+    // Two held, the oldest written 19 minutes ago: not yet.
+    CHECK(!w.stalled(kT + 90 * kMin, kLimits, Held{2, 19 * kMin}));
+    // One held, however old: not stalled (one message a harness has not reached yet is a busy turn, not a stall).
+    CHECK(!w.stalled(kT + 90 * kMin, kLimits, Held{1, 60 * kMin}));
+    // No time known for any: never stalled for it.
+    CHECK(!w.stalled(kT + 90 * kMin, kLimits, Held{5, std::nullopt}));
+    // Two held, the oldest written 20 minutes ago exactly: stalled, held, since it was written.
+    const auto seen = w.stalled(kT + 90 * kMin, kLimits, Held{2, 20 * kMin});
+    CHECK(seen && seen->held && seen->quietSince == kT + 70 * kMin && seen->unconsumed == 2);
+    // Emma at 21:33:40Z: 64 held, the oldest 49 minutes; more output changes nothing.
+    w.output(kT + 91 * kMin);
+    const auto emma = w.stalled(kT + 91 * kMin, kLimits, Held{64, 49 * kMin});
+    CHECK(emma && emma->held && emma->unconsumed == 64 && emma->quietSince == kT + 42 * kMin);
+    // The harness takes them in: nothing held, not stalled.
+    CHECK(!w.stalled(kT + 92 * kMin, kLimits, Held{}));
+    // No turn open: never, whatever is held.
+    w.turn(0, kT + 93 * kMin);
+    CHECK(!w.stalled(kT + 93 * kMin, kLimits, Held{64, 49 * kMin}));
+}
+
+// Quiet and held at once: the silence is what is said (its driver has said nothing), not held.
+void quietWinsOverHeld() {
+    TurnStall w;
+    w.turn(9, kT);
+    w.delivered(9, kT);
+    w.delivered(9, kT);
+    const auto seen = w.stalled(kT + 30 * kMin, kLimits, TurnStall::Held{2, 30 * kMin});
+    CHECK(seen && !seen->held && seen->quietSince == kT && seen->unconsumed == 2);
+}
 }  // namespace
 
 int main() {
@@ -98,6 +139,8 @@ int main() {
     outputEndsIt();
     newTurnStartsAgain();
     clockBackNeverStalls();
+    heldStallsWhileTalking();
+    quietWinsOverHeld();
     if (failures != 0) std::fprintf(stderr, "turn_stall_test: %d check(s) failed\n", failures);
     return failures == 0 ? 0 : 1;
 }

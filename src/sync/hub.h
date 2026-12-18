@@ -560,9 +560,10 @@ public:
     void setTurnOpen(SessionId id, bool open);
     // Session `id`'s turn is stalled (server/turn_stall.h; rough edge re-f0f12c10): quiet since `quietSinceMs` (the
     // hub's clock) with `unconsumed` messages delivered into it since; or no longer (`unconsumed` 0). In memory only.
-    // friends() shows its AI `stalled` while it works, and each admin AI is told (FriendNotes, kind stalled). Whether
-    // it changed.
-    bool setStalled(SessionId id, std::uint64_t quietSinceMs, std::uint32_t unconsumed);
+    // friends() shows its AI `stalled` while it works, and each admin AI is told (FriendNotes, kind stalled). `held`:
+    // stalled instead for `unconsumed` messages written into the turn that its harness has not taken in, the oldest
+    // written at `quietSinceMs`, its driver still talking (rough edge re-ad3be78a). Whether it changed.
+    bool setStalled(SessionId id, std::uint64_t quietSinceMs, std::uint32_t unconsumed, bool held = false);
     // Session `id` started or restarted a driver process: marks the session so its returnSummary restores relevant
     // collaborator availability on resume.
     void noteDriverRestart(SessionId id);
@@ -696,7 +697,15 @@ public:
     // with "WAKE FAILED ..." when its driver could not be started for it, each with its time. The state is the store's;
     // the time of each change is this server's, and one from before it last started is said to be not known. Empty
     // for an id the AI did not send.
+    // A message written into the recipient's open turn is DELIVERED only once its harness has taken it in: one its
+    // driver still holds (heldOf: the supervisor's held, its text and age) is WRITTEN, not read yet; and one given for
+    // the next turn while the open turn holds messages its harness has not taken in says so, with how many and how old
+    // (rough edge re-ad3be78a: 64 such said DELIVERED while Emma's harness had taken in none of them).
     std::string busDelivery(SessionId from, const std::string& id) const;
+    // What session `id`'s driver holds of what was written into its open turn and its harness has not taken in: each
+    // prompt, and how many milliseconds ago it was written when known (Supervisor::held). Set by the drivers.
+    using HeldOf = std::function<std::vector<std::pair<std::string, std::optional<std::uint64_t>>>(SessionId)>;
+    void setHeldOf(HeldOf heldOf) { heldOf_ = std::move(heldOf); }
     // Whether message `id` given to session `session` was returned.
     bool returned(SessionId session, const std::string& id) const;
     // The session message `id` was returned from, when the AI `sender` sent it (its mark says so); nullopt otherwise.
@@ -1323,7 +1332,14 @@ private:
     std::uint64_t startedMs_ = 0;                              // when this hub first took its AIs (useAccounts)
     std::map<SessionId, std::pair<EntryRef, std::uint64_t>> toolSince_;
     std::map<SessionId, std::vector<std::string>> children_; // each session's child agents' labels ("": none)
-    std::map<SessionId, std::pair<std::uint64_t, std::uint32_t>> stalled_;  // setStalled: quiet since, unconsumed
+    struct Stall {
+        std::uint64_t since = 0;        // quiet since; held: the oldest message not taken in was written
+        std::uint32_t unconsumed = 0;
+        bool held = false;
+        bool operator==(const Stall&) const = default;
+    };
+    std::map<SessionId, Stall> stalled_;  // setStalled
+    HeldOf heldOf_;                       // setHeldOf: what a session's driver holds untaken (busDelivery)
     std::map<SessionId, std::uint32_t> childCounts_;         // each session's reported child agent count
     // Each session's child agents' model and effort, in children_'s order ("": not reported; /agents).
     std::map<SessionId, std::vector<std::pair<std::string, std::string>>> childRuns_;

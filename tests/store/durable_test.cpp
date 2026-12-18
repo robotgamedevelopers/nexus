@@ -2006,6 +2006,16 @@ void test_native_bus_held() {
               has(driver.given[1], "(id " + second + ")"));
         CHECK(!hub.deliverHeld() && driver.given.size() == 2);
         CHECK(hub.busDelivery(1, first) == "QUEUED at 2025-12-01T12:03:09Z: given to bo's driver, for its next turn.");
+        // Given for the next turn while bo's running turn holds what its harness has not taken in (rough edge
+        // re-ad3be78a: Emma's turn held 64, so the rest waited for a turn her sub-agents kept from ending): said so.
+        hub.setHeldOf([](SessionId) {
+            return std::vector<std::pair<std::string, std::optional<std::uint64_t>>>{
+                {"Nexus message from cy (id nx-9-" + std::string(32, 'e') + ")\nolder", 49 * 60'000ull}};
+        });
+        CHECK(hub.busDelivery(1, first) == "QUEUED at 2025-12-01T12:03:09Z: given to bo's driver, for its next turn. "
+              "bo's running turn holds 1 message(s) its harness has not taken in (the oldest held for 49 min), so this "
+              "one waits for that turn to end, however long its work runs.");
+        hub.setHeldOf({});
         clock += 1000;
         hub.busWakeFailed(bo, {driver.given[0]});
         CHECK(hub.busDelivery(1, first) == "QUEUED at 2025-12-01T12:03:09Z: given to bo's driver, for its next turn. "
@@ -2015,6 +2025,28 @@ void test_native_bus_held() {
         CHECK(hub.busWritten(bo, {first, second}));
         CHECK(hub.busDelivery(1, first) == "DELIVERED at 2025-12-01T12:03:11Z: bo was given it in a turn.");
         CHECK(hub.busDelivery(1, second) == "DELIVERED at 2025-12-01T12:03:11Z: bo was given it in a turn.");
+        // Written into bo's running turn, but its driver still holds it, the harness not having taken it in (rough
+        // edge re-ad3be78a: Emma's harness took in nothing after 20:44:00Z while 64 receipts said DELIVERED): WRITTEN,
+        // not read yet. The one it did take in stays DELIVERED; once the harness takes the first in, so is it.
+        const std::string firstText = driver.given[0];
+        std::uint64_t heldFor = 25 * 60'000ull;
+        hub.setHeldOf([&](SessionId id) {
+            std::vector<std::pair<std::string, std::optional<std::uint64_t>>> out;
+            if (id == bo && heldFor != 0) {
+                out.emplace_back(firstText, heldFor);
+                out.emplace_back("Nexus message from cy (id nx-9-" + std::string(32, 'e') + ")\nlater", std::nullopt);
+            }
+            return out;
+        });
+        CHECK(hub.busDelivery(1, first) == "WRITTEN at 2025-12-01T12:03:11Z into bo's running turn, but bo's harness "
+              "has not taken it in (held by its driver for 25 min, 2 message(s) so held), so bo has not read it. It "
+              "goes in when the harness takes input again, or first in bo's next turn. There is no need to send it "
+              "again.");
+        CHECK(hub.busStatus(1, "delivery " + first) == hub.busDelivery(1, first));
+        CHECK(hub.busDelivery(1, second) == "DELIVERED at 2025-12-01T12:03:11Z: bo was given it in a turn.");
+        heldFor = 0;
+        CHECK(hub.busDelivery(1, first) == "DELIVERED at 2025-12-01T12:03:11Z: bo was given it in a turn.");
+        hub.setHeldOf({});
         // The sender asks by the status query; an id it did not send is answered so, in words.
         CHECK(hub.busStatus(1, "delivery " + second) == hub.busDelivery(1, second));
         CHECK(hub.busStatus(1, "delivery nx-1-" + std::string(32, 'f')) ==

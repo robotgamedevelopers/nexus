@@ -282,7 +282,13 @@ std::vector<FriendEvent> FriendNotes::changes(const std::vector<FriendStatus>& b
                 if (admin.name == a ||
                         std::find(admin.seat.begin(), admin.seat.end(), "admin") == admin.seat.end())
                     continue;
-                say(NoteKind::Stalled, a, stalledNow
+                say(NoteKind::Stalled, a, stalledNow && now.stalledHeld
+                    ? displayAiName(a) + " is stalled: its harness has taken in none of the " +
+                          std::to_string(now.unconsumed) + " message(s) written into its running turn since " +
+                          (now.stalledSinceMs ? utc(*now.stalledSinceMs) : std::string("it opened")) + ", though it "
+                          "still works, so it has not read them and they wait for a next turn. "
+                          "nexus_bus_status restart with name " + a + " restarts it as the person's stop does."
+                    : stalledNow
                     ? displayAiName(a) + " is stalled: its turn has shown no output since " +
                           (now.stalledSinceMs ? utc(*now.stalledSinceMs) : std::string("it opened")) + ", and " +
                           std::to_string(now.unconsumed) + " message(s) delivered into it since wait unanswered. "

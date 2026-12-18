@@ -2522,6 +2522,25 @@ void blankSlateBy(std::string_view text, const char* dir) {
 
 void stopAllMakesABlankSlate() { blankSlateBy(sync::kStopAll, "stop-all-blank-slate"); }
 
+// The harness takes in every steer written to `ai`'s driver since the last it took (`last`, the highest id taken): its
+// queue names them, then names none (Supervisor::taken). Its own report is no output (TurnStall::output is not called
+// for it).
+void takeAllIn(Rig& g, const std::string& ai, std::uint64_t turn, std::uint64_t& last) {
+    std::vector<std::uint64_t> steers;
+    std::istringstream lines(g.toDriver(ai));
+    for (std::string line; std::getline(lines, line);) {
+        if (!has(line, "\"kind\":\"steer\"")) continue;
+        const auto at = line.find("\"id\":");
+        if (at == std::string::npos) continue;
+        const std::uint64_t id = std::stoull(line.substr(at + 5));
+        if (id > last) steers.push_back(id);
+    }
+    if (steers.empty()) return;
+    last = steers.back();
+    g.says(ai, driver::Queue{turn, steers, {}});
+    g.says(ai, driver::Queue{turn, {}, {}});
+}
+
 // Plain /stop and Command-Escape: the same blank slate (Glenn, 2026-12-10, ~05:05 ET: "stop clears queued prompts" /
 // "its a blank slate. tabula rasa."; models/StopGrey.tla BlankSlateEmpty, witness WStopGreyStopKeepsQueue). Before,
 // plainStopKeepsTheQueue: the queue went on as the next turn.
@@ -2564,6 +2583,9 @@ void stalledTurnShownAndRestarted() {
     const auto stalledIn = [](const std::string& who) { return has(who, "cy\\tstalled"); };
     at(1);
     CHECK(has(g.sendTimed("bo", "cy", "", "", "Q1", "first question"), "nx-"));
+    // Its harness takes each in (else it would be stalled for that: heldTurnShownWhileItTalks), saying nothing.
+    std::uint64_t taken = 0;
+    takeAllIn(g, "cy", turn, taken);
     // One message, quiet 25 minutes: not stalled (it takes two).
     at(25);
     CHECK(!stalledIn(g.query("ada", driver::BusQuery{0, {}, "who"})));
@@ -2571,8 +2593,9 @@ void stalledTurnShownAndRestarted() {
     g.says("cy", driver::Text{turn, " still"});
     CHECK(has(g.sendTimed("bo", "cy", "", "", "Q2", "second question"), "nx-"));
     // Its own report of what it was given is no output (a wedged harness's driver still says it).
-    g.says("cy", driver::Queue{turn, {}, {}});
+    takeAllIn(g, "cy", turn, taken);
     at(30);
+    // This one its harness never takes in: one held is no stall (it takes two), and the restart gives it back.
     CHECK(has(g.sendTimed("bo", "cy", "", "", "Q3", "third question"), "nx-"));
     at(44);
     CHECK(!stalledIn(g.query("ada", driver::BusQuery{0, {}, "who"})));   // 19 minutes since its text
@@ -2629,6 +2652,93 @@ void stalledTurnShownAndRestarted() {
     CHECK(has(fresh, "second question") || has(fresh, "third question"));
     if (!has(fresh, "ada restarted you")) std::fprintf(stderr, "fresh driver: %s\n", fresh.c_str());
     // Its new turn is watched afresh: not stalled.
+    CHECK(!has(g.query("ada", driver::BusQuery{0, {}, "who"}), "cy\\tstalled"));
+    fs::remove_all(root);
+}
+
+// A turn whose harness takes in nothing written into it while its driver talks on (rough edge re-ad3be78a,
+// 2026-12-18: Emma's Antigravity took a session/prompt at 20:44:00Z and never ran it; she kept working and sending,
+// and 64 receipts said DELIVERED for messages she never read). The receipt says WRITTEN, not read, while the driver
+// holds it; who shows the AI stalled once two are held, the oldest for turn_stall_ms, though its driver talks; the
+// admin is told. Once the harness takes them in, DELIVERED, and no longer stalled. No real time: the rig's clocks.
+void heldTurnShownWhileItTalks() {
+    const fs::path root = fs::current_path() / "stalled-held";
+    fs::remove_all(root);
+    store::MemFs shared;
+    std::uint64_t num = 1;
+    Rig g(shared, root, num, [](accounts::Registry& reg) {
+        reg.ais[0].admin = true;    // ada
+        reg.ais[0].limit = false;
+    });
+    g.hub->goalsWith([&g] { return g.wall; });
+    g.hub->adminWith([&g](const sync::SessionInfo& info) { return g.drivers->admin(info); });
+    policy::ServerLimits limits;
+    limits.turnStallMs = 20 * kMin;
+    limits.turnStallMessages = 2;
+    g.drivers->setLimits(limits);
+    const auto at = [&](std::uint64_t minutes) {
+        g.mono = kNow + minutes * kMin;
+        g.wall = kT0 + minutes * kMin;
+        g.serve();
+    };
+    g.prompt("cy", "long work");
+    const std::uint64_t turn = g.turnOf("cy");
+    CHECK(turn != 0);
+    g.says("cy", driver::Text{turn, "working"});
+    g.prompt("bo", "ask cy");
+    g.prompt("ada", "watch the team");
+    g.hub->observeFriends();
+    const auto idOf = [](const std::string& receipt) {
+        const auto at = receipt.find("nx-");
+        return at == std::string::npos ? std::string() : receipt.substr(at, receipt.find_first_not_of(
+            "0123456789abcdef-nx", at) - at);
+    };
+    at(1);
+    const std::string first = idOf(g.sendTimed("bo", "cy", "", "", "Q1", "first question"));
+    at(2);
+    const std::string second = idOf(g.sendTimed("bo", "cy", "", "", "Q2", "second question"));
+    CHECK(!first.empty() && !second.empty() && first != second);
+    // Written into the turn; its driver holds both, untaken. The receipt says so, never DELIVERED.
+    const auto delivery = [&](const std::string& id) {
+        return g.query("bo", driver::BusQuery{0, {}, "delivery " + id});
+    };
+    CHECK(has(delivery(first), "WRITTEN ") && has(delivery(first), "into cy's running turn, but cy's harness has not "
+          "taken it in") && !has(delivery(first), "DELIVERED"));
+    if (!has(delivery(first), "WRITTEN ")) std::fprintf(stderr, "delivery: %s\n", delivery(first).c_str());
+    // Its driver talks every few minutes: never quiet.
+    for (std::uint64_t m = 5; m <= 20; m += 5) {
+        at(m);
+        g.says("cy", driver::Text{turn, "."});
+    }
+    CHECK(!has(g.query("ada", driver::BusQuery{0, {}, "who"}), "cy\\tstalled"));   // the oldest held 19 minutes
+    at(21);
+    g.says("cy", driver::Text{turn, "."});
+    const std::string who = g.query("ada", driver::BusQuery{0, {}, "who"});
+    CHECK(has(who, "cy\\tstalled") && has(who, "\\tnot taken in since " + sync::utcTime(kT0 + 1 * kMin)) &&
+          has(who, "\\tunconsumed 2"));
+    if (!has(who, "not taken in since")) std::fprintf(stderr, "who: %s\n", who.c_str());
+    bool logged = false;
+    for (const std::string& line : g.logged)
+        logged = logged || has(line, "cy's turn " + std::to_string(turn) + " is stalled: its harness has not taken in 2");
+    CHECK(logged);
+    CHECK(has(delivery(first), "held by its driver for 20 min, 2 message(s) so held"));
+    g.hub->observeFriends();
+    const auto& notes = g.hub->friendNotes().held();
+    const auto told = [&](const std::string& to) {
+        const auto it = notes.find(to);
+        return it != notes.end() && std::any_of(it->second.events.begin(), it->second.events.end(), [](const auto& e) {
+            return e.kind == sync::NoteKind::Stalled && e.about == "cy" &&
+                   has(e.line, "Cy is stalled: its harness has taken in none of the 2 message(s)") &&
+                   has(e.line, "restart with name cy");
+        });
+    };
+    CHECK(told("ada"));
+    CHECK(!told("bo"));
+    // The harness takes them in (its driver's queue: named, then gone): DELIVERED, and the turn no longer stalled.
+    std::uint64_t taken = 0;
+    takeAllIn(g, "cy", turn, taken);
+    at(22);
+    CHECK(has(delivery(first), "DELIVERED ") && has(delivery(second), "DELIVERED "));
     CHECK(!has(g.query("ada", driver::BusQuery{0, {}, "who"}), "cy\\tstalled"));
     fs::remove_all(root);
 }
@@ -3476,6 +3586,7 @@ int main(int argc, char** argv) {
     adminStartsAFriend();
     adminStartZeroQuota();
     stalledTurnShownAndRestarted();
+    heldTurnShownWhileItTalks();
     adminRestartKeepsThePersonsStop();
     waitingCursorSurvivesOwnDeclareReleaseRestartAndClose();
     clearedConversationIsNotHeldBlueByOldDeclarations();

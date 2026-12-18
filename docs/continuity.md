@@ -149,6 +149,19 @@ the server's memory: a server that starts again watches afresh. The model is `mo
 `StallTruthful`), checked on `MCSupervisorStall.cfg`, with the reversed witness `WSupStallWithoutMessages.cfg` (a
 detector that marks a turn stalled on silence alone).
 
+**Stalled, held.** A turn is stalled too when its harness takes in nothing written into it while its driver talks on:
+`turn_stall_messages` or more messages written into the open turn that the harness has not taken in (the driver's
+queue still names them, or has never named them), the oldest written `turn_stall_ms` ago or more, whatever the driver
+said meanwhile. Rough edge re-ad3be78a, 2026-12-18: Emma's Antigravity received a `session/prompt` at 20:44:00Z and
+never ran it (its log has no "Sending user message" for it, and the prompt before it was never answered), so her
+driver, which writes one prompt at a time into that harness, held every message after it while she kept working and
+sending. At 21:33:40Z her turn held 64 (the most a turn holds untaken), and every later message was given for her next
+turn, which her 130 sub-agents kept from coming. `who` shows such an AI `stalled` with `not taken in since <UTC>` (when
+the oldest was written) and `unconsumed <N>` (how many are held), the admin is told that the harness has taken in none
+of them, and the log says `its harness has not taken in N message(s) written into it`. Output does not clear it; the
+harness taking them in does. In the model, `StallHeld` and `TakeIn`, with the reversed witnesses `WSupStallIgnoresHeld`
+(the detector of silence alone, which never shows it) and `WSupStallHeldReached`.
+
 **Restart.** An AI with fleet admin can restart another AI: `nexus_bus_status` with `action` `restart` and `name`
 (`Drivers::adminRestart`). It is the person's stop, by the same path (a Stop action through `Hub::apply`, the blank
 slate `Hub::blankSlate` that Command-Escape, `/stop`, `/stop all` and `nexus-server stop-turn` take; the window's
