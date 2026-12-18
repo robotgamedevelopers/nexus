@@ -581,6 +581,23 @@ allow-list wall is what holds (a walk is denied at `/Users`, `/Volumes`, `/Libra
 asked). `tests/wall/privacy_scan.cmake` (ctest `privacy_unit_scan`) fails when the macOS client declares a privacy
 usage description, a target links a privacy framework, or nexus's own sources name a privacy API or a guarded folder.
 
+## No kill by pattern reaches nexus's own processes
+
+2026-12-18: an admin AI cleaned up its own hung clones with `pkill -f "git-mas.tailbd3740.ts.net"`. Every walled AI's
+driver carries that host on its command line (`--git-host`, `--ssh-login`), so the pattern matched them too, and four
+AIs' drivers were ended by SIGTERM mid-turn, three minutes before a deploy that was then blamed for it. A walled AI's
+shell cannot signal a driver (its sandbox signals only its own children); an admin AI's can. So the Claude driver's
+PreToolUse hook (`nexus-kill.ts`, for the admin with no sandbox and the walled alike) refuses a `pkill`, `killall`,
+`kill -1`, a `kill` of a listed pid, or a `kill` fed by `pgrep`, when what it selects includes one of nexus's own
+processes: the server, everything it started (each AI's driver, bus hook, service) and below, except what this AI's own
+harness started (its shells and their children), which stays the AI's to end. The refusal names the pids it would have
+hit and says to list with `pgrep -fl` and kill those pids. A command run on another machine (`ssh host pkill ...`) is
+that machine's. The process table is read only for a command that kills.
+
+When a driver is ended by a signal nexus did not send (nexus signals a driver only while it ends it), the server says
+so: the failure line reads `<ai>'s driver was ended by signal 15 (Terminated: 15), a signal nexus did not send: a
+process outside nexus ended it (...)`, and `nexus_bus_status who` gives that as the why, never "by itself".
+
 ## Server timers and limits
 
 Glenn, 2026-11-30: "Ideally we make Nexus.app as small as possible, with everything in starlark and data". The server

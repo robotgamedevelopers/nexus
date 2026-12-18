@@ -1874,12 +1874,20 @@ Output Supervisor::exited(const std::string& how, Millis now) {
     if (phase_ == Phase::None) {
         return finish();
     }
+    // A signal ended a driver nexus was not ending: nexus signals a driver only while it ends it (Phase::Ending, the
+    // Terminate and Kill commands), so the signal came from outside nexus, and it is said so, never "by itself"
+    // (outsideSignalText). 2026-12-18: an admin AI's `pkill -f git-mas.tailbd3740.ts.net`, meant for its own hung
+    // clones, matched every walled driver (their --git-host flags name that host) and ended four AIs' drivers with
+    // SIGTERM three minutes before a deploy, which was then blamed for it.
+    const bool outside = phase_ != Phase::Ending && how.starts_with("was ended by signal ");
     // How it ended, for whoever asks why the AI is down (nexus_bus_status who): set before abandon, which is the
     // server's word on a driver that ended with nobody ending it.
-    lastEnd_ = Ended{how, phase_ != Phase::Ending ? std::string("it ended by itself, with nobody ending it")
-                                                  : ending_.empty() ? std::string("ended by nexus") : ending_};
+    lastEnd_ = Ended{how, outside ? std::string(kOutsideSignalWhy)
+                          : phase_ != Phase::Ending ? std::string("it ended by itself, with nobody ending it")
+                          : ending_.empty() ? std::string("ended by nexus") : ending_};
     if (phase_ != Phase::Ending) {
-        abandon(limitRefusal_.empty() ? config_.name + "'s driver " + how + "." : std::exchange(limitRefusal_, {}), now);
+        abandon(limitRefusal_.empty() ? config_.name + "'s driver " + how + (outside ? outsideSignalText() : "") + "."
+                                      : std::exchange(limitRefusal_, {}), now);
     }
     limitRefusal_.clear();
     const bool counted = !finished_ && !held_ && !down_ && !retiring_;

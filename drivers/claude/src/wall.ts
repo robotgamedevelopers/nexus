@@ -27,7 +27,7 @@
 //
 // Permissions stay bypassed: the sandbox allows every shell command in it without a prompt, and nothing asks.
 
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { existsSync, lstatSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
@@ -41,6 +41,7 @@ import { accountsDir, type Account } from './account.js';
 import { claudeTmpOf } from './env.js';
 import { decide, type Resolve } from './egress.js';
 import { laterWorkRefusal } from './later-work.js';
+import { nexusKillToolRefusal, psTable, type ProcRow } from './nexus-kill.js';
 import { rootToolRefusal } from './roots.js';
 import { kSandboxBinVariable } from './tools.js';
 import { kWallFloor } from './wall-floor.js';
@@ -952,12 +953,16 @@ export function limitedRefusal(raw: string, write: boolean, limit: Pick<Limit, '
             + 'nova-config, which its next start takes', 'the directory');
 }
 
+/** This machine's process table, for the kill rule (nexus-kill.ts): read only for a command that kills. */
+export const processTable = (): ProcRow[] =>
+    psTable(([program = '/bin/ps', ...rest]) => execFileSync(program, rest, { encoding: 'utf8', maxBuffer: 64 << 20, timeout: 5000 }));
+
 /**
  * The root rule's hook alone (roots.ts), for an AI that runs with no sandbox (ais.json's admin mark, --no-sandbox): it
  * has no wall, and the rule still refuses a command that acts on a root before it runs. `aiDir` is the AI's directory.
  */
-export function rootHooks(aiDir: string, home: string, realpath: (p: string) => string = realpathSync):
-    Partial<Record<HookEvent, HookCallbackMatcher[]>> {
+export function rootHooks(aiDir: string, home: string, realpath: (p: string) => string = realpathSync,
+    table: () => readonly ProcRow[] = processTable): Partial<Record<HookEvent, HookCallbackMatcher[]>> {
     return {
         PreToolUse: [{
             hooks: [async (input) => {
@@ -969,7 +974,8 @@ export function rootHooks(aiDir: string, home: string, realpath: (p: string) => 
                 let why: string | undefined;
                 try {
                     why = laterWorkRefusal(input.tool_name, toolInput)
-                        ?? rootToolRefusal(input.tool_name, toolInput, input.cwd === '' ? aiDir : input.cwd, aiDir, home, realpath);
+                        ?? rootToolRefusal(input.tool_name, toolInput, input.cwd === '' ? aiDir : input.cwd, aiDir, home, realpath)
+                        ?? nexusKillToolRefusal(input.tool_name, toolInput, table, process.ppid, process.pid);
                 } catch (e) {
                     why = `nexus could not check this call (${e instanceof Error ? e.message : String(e)}), so it is refused`;
                 }
@@ -1001,6 +1007,7 @@ export function wallHooks(wall: Wall, cwd: string, home: string, fs: WallFs = re
                     const at = input.cwd === '' ? cwd : input.cwd;
                     why = laterWorkRefusal(input.tool_name, toolInput)
                         ?? rootToolRefusal(input.tool_name, toolInput, at, cwd, home, (p) => fs.realpath(p))
+                        ?? nexusKillToolRefusal(input.tool_name, toolInput, processTable, process.ppid, process.pid)
                         ?? toolRefusal(input.tool_name, toolInput, wall, at, home, fs, limit);
                 } catch (e) {
                     // A call the hook cannot judge is refused, never let through.

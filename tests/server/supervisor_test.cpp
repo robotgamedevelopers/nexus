@@ -487,6 +487,54 @@ bool hasArgs(const Output& o, const std::vector<std::string>& args) {
     return false;
 }
 
+// A signal nexus did not send (2026-12-18: an admin AI's `pkill -f git-mas.tailbd3740.ts.net` matched the --git-host
+// flags on every walled driver's command line and ended four AIs' drivers three minutes before a deploy, which was
+// blamed): the failure line and the why `who` gives say a process outside nexus sent it, never "by itself". The same
+// signal while nexus ends the driver (Phase::Ending: it sends SIGTERM then SIGKILL itself) is nexus's own; an exit
+// with a status is still the driver's own. Plant: make `outside` false in Supervisor::exited and the first block fails.
+bool noticeHas(const Output& o, const std::string& part);
+
+void testOutsideSignal() {
+    {
+        Config c = config();
+        c.maxRecoveries = 0;
+        Output o;
+        Supervisor s(c, {}, kStart, &o);
+        s.prompt("go", kStart);
+        s.message(Hello{1, "h"}, kStart + 1);
+        o = s.exited("was ended by signal 15 (Terminated: 15)", kStart + 2);
+        CHECK(s.lastEnd().exit == "was ended by signal 15 (Terminated: 15)");
+        CHECK(s.lastEnd().why == kOutsideSignalWhy);
+        CHECK(s.lastEnd().why.find("by itself") == std::string::npos);
+        CHECK(noticeHas(o, "'s driver was ended by signal 15 (Terminated: 15), a signal nexus did not send: a process "
+                           "outside nexus ended it"));
+    }
+    {
+        // Nexus ending it (the server stops): its own SIGTERM, said as nexus's.
+        Output o;
+        Supervisor s(config(), {}, kStart, &o);
+        s.prompt("go", kStart);
+        s.message(Hello{1, "h"}, kStart + 1);
+        s.shutdown(kStart + 2);
+        CHECK(s.phase() == Phase::Ending);
+        o = s.exited("was ended by signal 15 (Terminated: 15)", kStart + 3);
+        CHECK(s.lastEnd().why.find("did not send") == std::string::npos);
+        CHECK(!noticeHas(o, "did not send"));
+    }
+    {
+        // An exit with a status: the driver's own, as before.
+        Config c = config();
+        c.maxRecoveries = 0;
+        Output o;
+        Supervisor s(c, {}, kStart, &o);
+        s.prompt("go", kStart);
+        s.message(Hello{1, "h"}, kStart + 1);
+        o = s.exited("exited with status 1", kStart + 2);
+        CHECK(s.lastEnd().why.find("by itself") != std::string::npos);
+        CHECK(!noticeHas(o, "did not send"));
+    }
+}
+
 // A session held for want of a credential starts its driver for the prompt waiting the moment the login arrives,
 // without a restart or another prompt; so does one held by failed starts, from a count of 0. One not held is left as
 // it is.
@@ -5329,6 +5377,7 @@ const Group kGroups[] = {
     {"stale_kept", testStaleKept},
     {"signin", testSignIn},
     {"admin_start", testAdminStart},
+    {"outside_signal", testOutsideSignal},
     {"steering", testSteering},
     {"bus_backlog", testBusBacklog},
     {"coming_back", testComingBack},
