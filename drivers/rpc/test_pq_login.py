@@ -181,6 +181,27 @@ class PqLogin(unittest.TestCase):
         self.assertNotIn("-i", seen[0])
         self.assertNotIn("-F", seen[0])
 
+    def test_ai_login_is_found_in_a_source_tree_and_in_an_installed_build(self):
+        # 2026-12-17, build e6fcb47a: the loader looked only at <here>.parents[3]/policy, which in an installed build is
+        # drivers/rpc/lib/policy, so every non-admin AI's nexus_ssh failed. The build ships the file under
+        # drivers/source/policy.
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            build = Path(tmp) / "build"
+            here = build / "drivers" / "rpc" / "lib" / "python3.13" / "site-packages" / "nexus_rpc" / "broker_tools.py"
+            here.parent.mkdir(parents=True)
+            self.assertIsNone(broker_tools.ai_login_path(here))
+            shipped = build / "drivers" / "source" / "policy" / "ai_login.py"
+            shipped.parent.mkdir(parents=True)
+            shipped.write_text("X = 1\n")
+            self.assertEqual(broker_tools.ai_login_path(here), shipped)
+            repo = Path(tmp) / "repo"
+            src = repo / "drivers" / "rpc" / "nexus_rpc" / "broker_tools.py"
+            src.parent.mkdir(parents=True)
+            (repo / "policy").mkdir()
+            (repo / "policy" / "ai_login.py").write_text("X = 2\n")
+            self.assertEqual(broker_tools.ai_login_path(src), repo / "policy" / "ai_login.py")
+
     def test_the_policy_module_names_the_same_hosts(self):
         rules = broker_tools._ai_login()
         self.assertEqual(rules.AI_LOGINS_NEVER, frozenset({

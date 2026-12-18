@@ -889,13 +889,26 @@ SSH_OPTIONS = ["-oBatchMode=yes", "-oConnectTimeout=15", "-oClearAllForwardings=
 _AI_LOGIN_MOD = None
 
 
+def ai_login_path(here):
+    """policy/ai_login.py for the driver at `here` (this file), or None: in a source tree it is <repo>/policy (here is
+    <repo>/drivers/rpc/nexus_rpc/broker_tools.py); in an installed build, where here is
+    <build>/drivers/rpc/lib/python3.x/site-packages/nexus_rpc/broker_tools.py, the build's own copy of the source tree
+    at <build>/drivers/source/policy (2026-12-17: build e6fcb47a looked only for the first, so every non-admin AI's
+    nexus_ssh failed with "No such file or directory: .../drivers/rpc/lib/policy/ai_login.py")."""
+    for root in here.parents:
+        for candidate in (root / "policy" / "ai_login.py", root / "source" / "policy" / "ai_login.py"):
+            if candidate.is_file():
+                return candidate
+    return None
+
+
 def _ai_login():
     """policy/ai_login.py, loaded by path so the driver does not import starlark."""
     global _AI_LOGIN_MOD
     if _AI_LOGIN_MOD is None:
         import importlib.util
-        path = Path(__file__).resolve().parents[3] / "policy" / "ai_login.py"
-        spec = importlib.util.spec_from_file_location("_nexus_ai_login", path)
+        path = ai_login_path(Path(__file__).resolve())
+        spec = importlib.util.spec_from_file_location("_nexus_ai_login", path) if path else None
         if spec is None or spec.loader is None:
             raise RuntimeError("policy/ai_login.py is not in this tree.")
         mod = importlib.util.module_from_spec(spec)
