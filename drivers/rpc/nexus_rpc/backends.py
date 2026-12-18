@@ -1874,12 +1874,15 @@ async def codex_turn(rpc, turn, tid):
     await turn.steering(rpc, "turn/steer",
                         lambda said: {"threadId": sid, "expectedTurnId": tid, "input": codex_input(said)})
     failure_notice = None
+    last = None     # the last event of this thread before the turn's end, said when the turn does not complete
     images = CodexTurnImages(turn)
     while True:
         method, params = await rpc.event()
         codex_background(turn, method, params)
         if params.get("threadId") != sid:
             continue
+        if method != "turn/completed":
+            last = codex_event_name(method, params)
         if method == "thread/tokenUsage/updated" and params.get("turnId") == tid:
             codex_usage(turn, params.get("tokenUsage"))
         codex_compaction(turn, method, params)
@@ -1911,10 +1914,70 @@ async def codex_turn(rpc, turn, tid):
                     raise Failure("Codex reported that application network permission was revoked.",
                                   fix="Check the provider's access for this account before continuing.")
             if completed["status"] != "completed":
-                raise Failure("Codex did not complete the turn.")
+                raise codex_incomplete(completed, failure_notice, last)
             for item in completed.get("items") or ():
                 images.handle(item)
             return
+
+
+# The cause of a Codex turn that did not complete, as the turn's own end gave it (Stella, 2026-12-18: 29 turns told
+# only "Codex did not complete the turn", each OpenAI's cybersecurity check refusing it, codex_error_info cyber_policy
+# in the rollout, the driver and Codex both exiting 0): the status, Codex's error code (codexErrorInfo, a name of
+# Codex's protocol), its message (redacted and cut: a provider's own words, never a body of the transcript's) and the
+# last event of the thread before the end. The first words stay "Codex did not complete the turn", which the server's
+# message table reads (src/server/driver_messages.cpp harness_unresponsive).
+INCOMPLETE_MESSAGE = 200
+CYBER_POLICY_FIX = ("OpenAI's cybersecurity check refused the conversation, not nexus or the account. nexus recovers it "
+                    "as any failed turn; the same context may be refused again until it changes: rephrase the request, "
+                    "or start the conversation afresh if it keeps failing.")
+
+
+def codex_error_code(error):
+    """Codex's own name for a turn's error (codexErrorInfo, or codex_error_info as its rollout writes it): a string,
+    or the one key of an object such as {"httpConnectionFailed": {...}}; None when it gave none."""
+    if not isinstance(error, dict):
+        return None
+    info = error.get("codexErrorInfo", error.get("codex_error_info"))
+    if isinstance(info, str) and info:
+        return info[:64]
+    if isinstance(info, dict) and info:
+        return str(next(iter(info)))[:64]
+    return None
+
+
+def codex_cyber_policy(code):
+    return isinstance(code, str) and code.replace("_", "").lower() == "cyberpolicy"
+
+
+def codex_event_name(method, params):
+    """An event as the cause names it: its method, and for an item, the item's type."""
+    item = params.get("item")
+    kind = item.get("type") if isinstance(item, dict) else None
+    return f"{method} ({kind})" if isinstance(kind, str) and kind else method
+
+
+def codex_incomplete(completed, notice, last):
+    """The Failure for a turn/completed whose status is not completed: what Codex said of it, in one line."""
+    from .driver import redacted
+    status = completed.get("status")
+    error = completed.get("error") or notice
+    code = codex_error_code(error)
+    message = error.get("message") if isinstance(error, dict) else error if isinstance(error, str) else None
+    words = redacted(message)
+    if len(words) > INCOMPLETE_MESSAGE:
+        words = words[:INCOMPLETE_MESSAGE - 1] + "\u2026"
+    parts = [f"status {status}" if isinstance(status, str) and status else "no status"]
+    if codex_cyber_policy(code):
+        parts.append(f"OpenAI's cybersecurity check refused it (Codex error {code})")
+    elif code:
+        parts.append(f"Codex error {code}")
+    if words:
+        parts.append(f'"{words}"')
+    if status == "interrupted" and not error:
+        parts.append("interrupted by Codex, not by nexus")
+    parts.append(f"its last event before the end: {last}" if last else "no event of the turn came before its end")
+    return Failure("Codex did not complete the turn: " + "; ".join(parts) + ".",
+                   fix=CYBER_POLICY_FIX if codex_cyber_policy(code) else None)
 
 
 def codex_compaction(turn, method, params):

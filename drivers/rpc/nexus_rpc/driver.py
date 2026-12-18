@@ -277,6 +277,10 @@ class Rpc:
         self.project_session = None
         self.seq = 0
         self.decisions = 0
+        # What a failure's cause names (harness_ended): the last notification the harness sent, and the call that
+        # waits for its answer with its deadline in seconds.
+        self.last_method = None
+        self.calling = None
         # Muse approvals: approvalId -> the requirement decided (each decided once, from whichever of approval/request,
         # approval/requested or approval/listPending told of it first); each decide's id -> (approvalId, tool).
         self.decided = {}
@@ -377,6 +381,8 @@ class Rpc:
                 msg = json.loads(line)
             except ValueError as err:   # the harness's own line, never the driver's: said so (driver_failure)
                 raise Failure("The harness sent an RPC line that is not JSON.") from err
+            if isinstance(msg, dict) and isinstance(msg.get("method"), str) and "id" not in msg:
+                self.last_method = msg["method"][:80]
             if "id" in msg and "method" in msg:
                 # Only the project tools registered for this turn may receive one-time approval.
                 decide = None
@@ -491,14 +497,26 @@ class Rpc:
         msg = await self.read()
         return msg.get("method"), msg.get("params") or {}
 
-    async def call(self, method, params, handle=None, timeout=45, *, quota_provider=None, optional=False,
-                   written=None):
+    async def call(self, method, params, *args, **kwargs):
+        """One request and its answer (_call). A call that runs out of time stays named in `calling` for the turn's
+        cause; one that ends any other way is cleared from it."""
+        try:
+            return await self._call(method, params, *args, **kwargs)
+        except TimeoutError:
+            raise
+        except BaseException:
+            self.calling = None
+            raise
+
+    async def _call(self, method, params, handle=None, timeout=45, *, quota_provider=None, optional=False,
+                    written=None):
         # written: awaited once the request is written, before its answer is read (a turn's steering, which must
         # follow its prompt).
         self.seq += 1
         await self.write({"id": self.seq, "method": method, "params": params})
         if written:
             await written()
+        self.calling = (method, timeout)
         async with asyncio.timeout(timeout):
             while True:
                 msg = await self.read()
@@ -555,6 +573,7 @@ class Rpc:
                     failure.rpc_code = err.get("code")
                     failure.rpc_error = err if isinstance(err, dict) else None
                     raise failure
+                self.calling = None
                 return msg["result"]
 
 
@@ -1216,6 +1235,25 @@ class Turn:
             out += "\n" + batch.state.health_line()
         return out
 
+    async def reconcile_jobs(self, broker, *, seconds=None):
+        """The turn's prompt with its return summary's nexus_ssh jobs reconciled (broker_tools.reconcile_summary),
+        within RECONCILE_SECONDS in all; the prompt as it came when there is no broker, no ledger, nothing to ask, or
+        whatever goes wrong. Asks the ledger as the sweep does (no tool call of the AI's)."""
+        from . import broker_tools
+        prompt = getattr(self, "prompt", None)
+        if (not broker or not getattr(self, "ledger_ask", False) or not isinstance(prompt, str)
+                or broker_tools.UNSEEN not in prompt):
+            return
+        async def state_of(host, job):
+            return await broker_tools.job_state(host, job, **broker)
+        try:
+            async with asyncio.timeout(RECONCILE_SECONDS if seconds is None else seconds):
+                self.prompt = await broker_tools.reconcile_summary(
+                    prompt, lambda name, fields: self.ask_ledger(name, fields, used=False), state_of)
+        except Exception as exc:
+            print(f"nexus-rpc-driver: {self.harness} turn {self.number}: its jobs were not reconciled: "
+                  f"{type(exc).__name__}", file=sys.stderr, flush=True)
+
     def kick_job_sweep(self, broker=None):
         """Sweeps the AI's automatic nexus_ssh declarations (broker_tools.sweep_ssh_jobs) in the background: one loop a
         driver (on its args, which outlive each Turn), with the broker binding of the newest turn that had one, asking
@@ -1637,6 +1675,9 @@ class Turn:
             # GitHub and ssh as tools on the person's logins (broker_tools), for every AI with tools of its own.
             broker = broker_binding(self.harness, project, ai_name(self), self.cwd, vault,
                                     getattr(self, "ssh_login", None), admin=admin)
+            # A return summary's nexus_ssh jobs, said as their machines say them now, before the prompt is given
+            # (broker_tools.reconcile_summary): a job that finished while the turn before failed is told finished.
+            await self.reconcile_jobs(broker)
             # The AI's automatic nexus_ssh declarations whose jobs have finished are released, now and after the
             # turn's done (broker_tools.JobSweeper; docs/coming-back.md "Jobs on other machines").
             self.kick_job_sweep(broker)
@@ -1799,6 +1840,10 @@ class Turn:
             self.end()
             code = exc.code
             cause = str(exc)
+            if cause == CLOSED_STREAM:
+                # How the harness ended, when it ended the stream: never only that it did (harness_ended).
+                said = await harness_ended(proc, rpc)
+                cause = cause[:-1] + (": " + said + "." if said else ".")
             # A login refused while the provider cannot be reached is no lost login (reach.py): the receipt stays, the
             # account stays signed in, and the server retries the turn as it does any harness failure.
             network = await reach.refusal_cut(self.harness, exc, rpc, home)
@@ -1827,9 +1872,11 @@ class Turn:
             # The server's log keeps the driver's stderr: what went wrong, so a failure is never only "invalid or late".
             print(f"nexus-rpc-driver: {self.harness} turn {self.number}: {type(exc).__name__}: {str(exc)[:300]}",
                   file=sys.stderr, flush=True)
+            calling = getattr(rpc, "calling", None) if isinstance(exc, TimeoutError) else None
             error(
                 "harness",
-                "The harness failed to start or returned an invalid or late RPC response.",
+                "The harness failed to start or returned an invalid or late RPC response" + (
+                    f" (no answer to {calling[0]} within {calling[1]} s)." if calling else "."),
                 turn=self.number,
             )
         except Exception as exc:
@@ -1938,6 +1985,55 @@ def driver_failure(exc):
 
 # How long a harness is given to exit by itself once its input is closed, in seconds.
 QUICK_EXIT = 1
+# How long a turn's start may spend asking machines of its return summary's jobs (Turn.reconcile_jobs), in seconds.
+RECONCILE_SECONDS = 30
+
+CLOSED_STREAM = "The harness closed its RPC stream."
+# The stderr a cause quotes: its last few lines, redacted, at most this many characters.
+STDERR_SAID = 240
+
+
+async def harness_ended(proc, rpc, *, grace=QUICK_EXIT):
+    """How a harness that closed its RPC stream ended, in a few words for the turn's cause: its exit status or the
+    signal that ended it (given `grace` seconds to exit), the last notification it sent, and its stderr's last lines,
+    redacted (redacted: no address and no run that could be a token). Empty when nothing is known."""
+    parts = []
+    if proc is not None:
+        if proc.returncode is None:
+            try:
+                async with asyncio.timeout(grace):
+                    await proc.wait()
+            except (TimeoutError, OSError):
+                pass
+        code = proc.returncode
+        if code is None:
+            parts.append(f"its process was still running {grace} s later")
+        elif code < 0:
+            parts.append(f"it was ended by signal {-code}")
+        else:
+            parts.append(f"it exited with status {code}")
+    last = getattr(rpc, "last_method", None)
+    if last:
+        parts.append(f"its last event was {last}")
+    tail = getattr(rpc, "tail", None)
+    if tail is not None:
+        try:
+            await tail.settled()
+        except Exception:
+            pass
+        lines = [line for line in getattr(tail, "lines", ()) if line.strip()][-3:]
+        said = " ".join(" | ".join(lines).split())
+        # Its end is what matters: cut from the left, at a space, so that no part of a token is left to redact.
+        if len(said) > STDERR_SAID:
+            said = said[-STDERR_SAID * 2:]
+            said = said.split(" ", 1)[1] if " " in said else ""
+        said = redacted(said)
+        if len(said) > STDERR_SAID:
+            cut = said[-(STDERR_SAID - 1):]
+            said = "\u2026" + (cut.split(" ", 1)[1] if " " in cut else cut)
+        if said:
+            parts.append(f'its stderr ends "{said}"')
+    return "; ".join(parts)
 
 
 async def reap(proc, rpc, *, stopped, interrupt=False, grace=QUICK_EXIT):

@@ -305,6 +305,12 @@ wrote an exit code (killed, or ended with its session) has ended: a wait finds n
 it ended with no exit code, and it is released. Without `nexus_ssh` there are no such jobs, and nothing about them
 appears.
 
+A return summary names such a job as the server knows it, "unknown to nexus". Before the turn's prompt is given, your
+driver asks each one's machine once (at most 32, one try a machine, 30 seconds in all) and says in its line what the
+machine said: exited with its status, released, and that `nexus_ssh action wait` on it still gives its output, so it
+is never started again; still running, with how to wait for it; no record of it there; or that the machine did not
+answer, the line then left as the server wrote it. A declaration of your own (not a `nexus_ssh` job) is left as it is.
+
 ## For the person
 
 The ledger and presence are the AI's. Nothing about them is drawn in the window in this change: the window's rules

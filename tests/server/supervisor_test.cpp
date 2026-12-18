@@ -3000,6 +3000,29 @@ void testAccountVerificationNotRecovered() {
     CHECK(sends(o, open + 1, "verified, go on"));
 }
 
+// The red goes when the AI works again (Stella, 2026-12-18: turns OpenAI's cybersecurity check refused, each a harness
+// error recovered as any; Glenn saw the red pip): red while the last turn ended in its error, the recoveries spent or
+// not; not red once a turn opens again; and idle, with no cause given, once that turn answers.
+void testRedClearsOnAnswer() {
+    Supervisor r = recovering();
+    harnessFails(r, kStart + 2);
+    CHECK(r.turnErrored() && r.shownActivity() == sync::Activity::Down && !r.downWhy().empty());
+    r.tick(kStart + 12);
+    r.exited("exited with status 0", kStart + 13);
+    r.message(Hello{1, "h"}, kStart + 14);
+    harnessFails(r, kStart + 15);
+    r.tick(kStart + 45);
+    r.exited("exited with status 0", kStart + 46);
+    r.message(Hello{1, "h"}, kStart + 47);
+    harnessFails(r, kStart + 48);
+    CHECK(!r.owed() && r.turnErrored() && r.shownActivity() == sync::Activity::Down);
+    Output o = r.prompt("go on", kStart + 5001);
+    CHECK(sends(o, 4, "go on") && !r.turnErrored() && r.shownActivity() == sync::Activity::Busy);
+    r.message(Done{4, Outcome::Ok, std::nullopt, std::nullopt}, kStart + 5002);
+    CHECK(!r.turnErrored() && r.activity() == sync::Activity::Idle && r.shownActivity() == sync::Activity::Idle);
+    CHECK(r.downWhy().empty());
+}
+
 void testRecoverAcrossRestart() {
     const std::string resume = kInterruptedPrompt;
 
@@ -5342,6 +5365,7 @@ const Group kGroups[] = {
     {"recover_restart", testRecoverAcrossRestart},
     {"throttle_not_recovered", testThrottleNotRecovered},
     {"account_verification_not_recovered", testAccountVerificationNotRecovered},
+    {"red_clears_on_answer", testRedClearsOnAnswer},
     {"throttle_held", testThrottleHeld},
     {"continuation", testContinuation},
     {"out_of_credits", testOutOfCredits},

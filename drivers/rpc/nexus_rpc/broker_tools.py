@@ -1636,11 +1636,11 @@ async def sweep_ssh_jobs(ledger, ended):
     return held
 
 
-async def job_ended(host, job, *, ai, home, registry=None, tmp=(), runner=run, ssh=ssh_checked, logins=(),
+async def job_state(host, job, *, ai, home, registry=None, tmp=(), runner=run, ssh=ssh_checked, logins=(),
                     admin=False, key_home=None):
-    """Whether nexus_ssh job `job` on `host` has exited: True; False while it runs or the machine does not know it;
-    None when the machine was not reached. A wait of no seconds, through the same path as the AI's own (a deploy
-    login, `logins`, has no jobs)."""
+    """What `host` says of nexus_ssh job `job` now: ("exit", its code or "killed"), ("running", None) or ("unknown",
+    None); None when the machine was not reached. A wait of no seconds, through the same path as the AI's own (a
+    deploy login, `logins`, has no jobs)."""
     meta = {}
     try:
         await _call(SSH, {"action": "wait", "host": host, "job": job, "timeoutSeconds": 0}, ai=ai, home=home,
@@ -1649,7 +1649,77 @@ async def job_ended(host, job, *, ai, home, registry=None, tmp=(), runner=run, s
     except Exception:
         return None
     state = meta.get("job_state")
-    return True if state == "exit" else False if state in ("running", "unknown") else None
+    if state == "exit":
+        return "exit", meta.get("job_exit")
+    return (state, None) if state in ("running", "unknown") else None
+
+
+async def job_ended(host, job, **binding):
+    """Whether nexus_ssh job `job` on `host` has exited: True; False while it runs or the machine does not know it;
+    None when the machine was not reached (job_state)."""
+    state = await job_state(host, job, **binding)
+    return None if state is None else state[0] == "exit"
+
+
+# The return summary's line for a declaration whose state nexus could not see (src/sync/ledger.cpp), and an automatic
+# nexus_ssh declaration's line in it: own id, job, machine.
+UNSEEN = "Its state now: unknown to nexus, which cannot see it; check it before starting it again"
+SUMMARY_JOB = re.compile(
+    r"^(-\s+(own-[0-9]+):\s+nexus_ssh job ([0-9a-f]{16}) on ([A-Za-z0-9][A-Za-z0-9._-]*)(?::|\s).*?)"
+    + re.escape(UNSEEN) + r"$", re.M)
+
+
+async def reconcile_summary(prompt, ledger, state_of):
+    """The prompt with each automatic nexus_ssh declaration its return summary names as unknown to nexus said as its
+    machine says it now (Stella, 2026-12-18: job b85014ae26cc383e on amd-1 was told "unknown" after a failed turn while
+    a wait on it returned exit 0): asked once each before the turn's prompt is given (`state_of`: job_state), at most
+    SWEEP_MOST jobs and one try a machine. A job that exited is released here, as the sweep releases it (StopGrey.tla
+    Sweep), and the AI is told its code and that a wait still gives its output, so it never starts it again; one still
+    running is told so; a machine that did not answer, or a ledger that did not take the release, leaves the line as
+    the server wrote it, with why. Never fails the turn: the prompt as it came, whatever goes wrong."""
+    if UNSEEN not in prompt or "nexus_ssh job " not in prompt:
+        return prompt
+    said, unreached, asked = {}, set(), 0
+    for match in SUMMARY_JOB.finditer(prompt):
+        line, own_id, job, host = match.group(1), match.group(2), match.group(3), match.group(4)
+        if asked >= SWEEP_MOST:
+            break
+        if host in unreached:
+            said[match.group(0)] = line + UNSEEN + f" ({host} did not answer when nexus asked as this turn began)"
+            continue
+        asked += 1
+        try:
+            state = await state_of(host, job)
+        except Exception:
+            state = None
+        how = f"nexus_ssh action wait, host {host}, job {job}"
+        if state is None:
+            unreached.add(host)
+            said[match.group(0)] = line + UNSEEN + f" ({host} did not answer when nexus asked as this turn began)"
+        elif state[0] == "exit":
+            code = state[1]
+            ended = ("ended with no exit code (its process was killed)" if code == "killed"
+                     else f"exited with status {code}" if code else "exited")
+            try:
+                answer = await ledger(bus_tool.OWN, {"action": "release", "id": own_id})
+                released = isinstance(answer, dict) and not answer.get("isError")
+            except Exception:
+                released = False
+            said[match.group(0)] = line + (
+                f"Its state now, asked of {host} as this turn began: {ended}"
+                + (f"; nexus released {own_id}" if released else "")
+                + f". {how} gives its output; do not start it again")
+        elif state[0] == "running":
+            said[match.group(0)] = line + (
+                f"Its state now, asked of {host} as this turn began: still running there. Wait for it with {how}; "
+                "do not start it again")
+        else:
+            said[match.group(0)] = line + (
+                f"Its state now, asked of {host} as this turn began: {host} has no record of it (it never started "
+                "there, or it finished more than a day ago); check before starting it again")
+    for old, new in said.items():
+        prompt = prompt.replace(old, new, 1)
+    return prompt
 
 
 class JobSweeper:
@@ -1837,6 +1907,10 @@ async def _call(name, arguments, *, ai, home, registry=None, tmp=(), runner=run,
                     # What the machine said of the job (sweep_ssh_jobs): exit, running, unknown, refused; none: no answer.
                     if head_line is not None:
                         meta_out["job_state"] = head_line.split(b" ", 1)[0].decode()[len("nexus-job-"):]
+                        # nexus-job-exit <job> <code> <bytes>: the code, or "killed" (JOB_SCRIPT, job_reply).
+                        said = head_line.decode(errors="replace").split()
+                        if completed and len(said) > 2:
+                            meta_out["job_exit"] = said[2][:16]
                 result, said = job_reply(target, job_id, seconds, code, output, truncated)
                 if private:
                     result["content"][0]["text"] += f"\nFleet job {job_id} on {target}."
