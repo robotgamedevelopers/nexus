@@ -276,6 +276,12 @@ void mldsa_ed25519_blob_is_one_combined_key() {
 // device key is a different pair of files in the same directory. No connection.
 void post_quantum_key_signs_beside_the_ecdsa_key(const std::string& dir) {
     const std::string pq = dir + "/pq";
+    const std::string half = dir + "/pq-half";
+    // The build directory outlives a run, and this case ends with a broken ML-DSA file and a half key: each run
+    // starts from no key, as the device's first launch does (the Android runners failed every run after the first).
+    for (const std::string& d : {pq, half})
+        for (const char* name : {kPqMldsaFile, kPqEd25519File, kPqPublicFile, "ssh-key", "ssh-key.pub"})
+            unlink((d + "/" + name).c_str());
     mkdir(pq.c_str(), 0700);
     PqDeviceKey first;
     std::string why;
@@ -344,7 +350,6 @@ void post_quantum_key_signs_beside_the_ecdsa_key(const std::string& dir) {
     InAppSshOptions off;
     CHECK(!off.postQuantum);
 
-    const std::string half = dir + "/pq-half";
     mkdir(half.c_str(), 0700);
     PqDeviceKey made;
     CHECK(pqDeviceKey(half, "nexus-ios", &made, &why));
