@@ -187,6 +187,19 @@ CHECK_FIXES = {
 }
 
 
+def antigravity_worker_models(args):
+    """The Antigravity account's cached model catalog (catalog.account_path), for its worker types, or None when it has
+    none yet: the typed workers already in the room are then kept."""
+    from .catalog import account_path, read_cache
+    account = getattr(args, "account", None)
+    if not isinstance(account, str):
+        return None
+    try:
+        return read_cache(account_path("antigravity", account)) or None
+    except ValueError:
+        return None
+
+
 def emit(kind, **fields):
     print(json.dumps({"kind": kind, **fields}, ensure_ascii=False), flush=True)
 
@@ -1673,6 +1686,8 @@ class Turn:
                     memory=getattr(self, "memory_dir", None) if project else None,
                     # A nexus-worker sub-agent's definition carries them: it inherits none of the parent's.
                     instructions=self.instructions if self.harness == "antigravity" else None,
+                    # A worker type per model and effort the account offers (antigravity_account.worker_types).
+                    worker_models=antigravity_worker_models(self.args) if self.harness == "antigravity" else None,
                     ask_secret=asker.ask if asker else None,
                     vault_set=asker.set_vault if asker else None,
                     preempt=self.preempt_handle(),

@@ -71,6 +71,57 @@ work directory, whatever folder you start in: that folder is only the harness's 
 """
 
 
+# A worker type per model the account offers, and per effort it offers that model at (Glenn, 2026-12-18: "we should let
+# AIs launch child agents in any of their models, and at any effort level they want (default medium)"). agy's own
+# invoke_subagent takes only the tiers inherit, flash_lite, flash and pro as its Model, and resolves the tiers itself;
+# a definition's `model` front matter field runs its sub-agent on a concrete model id, so the AI picks a model and an
+# effort by the TypeName: nexus-worker-<model>-<effort>, or nexus-worker-<model> at medium (else the model's default
+# effort, else its first). The types are generated from the account's model catalog (catalog.account_path), never a
+# hand list, and those of models no longer offered are removed. nexus-worker itself stays the inherit type.
+DEFAULT_WORKER_EFFORT = "medium"
+_MODEL_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}\Z")
+_EFFORT = re.compile(r"[a-z]{1,16}\Z")
+# agy's agent names are lowercase letters, digits and hyphens.
+_TYPE_NAME = re.compile(r"[a-z][a-z0-9-]{0,127}\Z")
+
+
+def worker_types(catalog):
+    """{TypeName: concrete agy model id} for the worker types of `catalog` (a catalog.model_catalog dict, or None)."""
+    types = {}
+    if not isinstance(catalog, dict) or not isinstance(catalog.get("models"), dict):
+        return types
+    models = catalog["models"]
+    order = catalog.get("order") if isinstance(catalog.get("order"), list) else list(models)
+    defaults = catalog.get("default_efforts") if isinstance(catalog.get("default_efforts"), dict) else {}
+    for model in order:
+        levels = models.get(model)
+        if not isinstance(model, str) or not _MODEL_ID.fullmatch(model) or not isinstance(levels, list):
+            continue
+        base = WORKER + "-" + re.sub(r"[^a-z0-9]+", "-", model.lower()).strip("-")
+        efforts = [level for level in levels if isinstance(level, str) and _EFFORT.fullmatch(level)]
+        for effort in efforts:
+            types.setdefault(f"{base}-{effort}", f"{model}-{effort}")
+        default = (DEFAULT_WORKER_EFFORT if DEFAULT_WORKER_EFFORT in efforts
+                   else defaults.get(model) if defaults.get(model) in efforts else efforts[0] if efforts else "")
+        types.setdefault(base, f"{model}-{default}" if default else model)
+    return {name: model for name, model in types.items() if _TYPE_NAME.fullmatch(name)}
+
+
+def _typed_worker(worker_agent, name, model):
+    """The worker's definition as the type `name`, which runs on `model`."""
+    front, sep, body = worker_agent[len("---\n"):].partition("\n---\n")
+    lines = []
+    for line in front.split("\n"):
+        if line.startswith("name: "):
+            line = "name: " + name
+        elif line.startswith("description: "):
+            line = f"description: A sub-agent with the same nexus tools as you, on {model}"
+        lines.append(line)
+        if line.startswith("inheritCustomizations: "):
+            lines.append("model: " + model)
+    return "---\n" + "\n".join(lines) + sep + body
+
+
 def project_lines(project):
     """What the room's agents are told of the folder they run in. agy runs in the room (its agents are found there), so
     it names the room as the workspace and working directory; the AI's work is in its project, through project_shell,
@@ -82,7 +133,7 @@ def project_lines(project):
             "nexus's configuration room, not your project: never read or write files there.")
 
 
-def write_project_agents(config, mcp=None, *, instructions=None, project=None):
+def write_project_agents(config, mcp=None, *, instructions=None, project=None, models=None):
     """Writes the agents of a room with the served tools, and its MCP configuration `mcp` when given, into its .agents
     directory `config`, each file replaced whole: a kept room's are written again at each turn's start.
 
@@ -90,7 +141,10 @@ def write_project_agents(config, mcp=None, *, instructions=None, project=None):
     `project` its project directory. The main agent has the instructions appended to its system prompt (backends.acp);
     a nexus-worker sub-agent inherits no customization and had none of them, so its definition carries them whole
     (Emma, 2026-12-02). The main agent's definition is its prompt's base, kept through a compaction: it says where its
-    instructions come from, to read them again if a compaction dropped them."""
+    instructions come from, to read them again if a compaction dropped them.
+
+    `models`: the account's model catalog, for a worker type per model and effort (worker_types); the types of a model
+    no longer offered are removed. With none, the typed workers already there are kept as they are."""
     project_agent, worker_agent = _PROJECT_AGENT, _WORKER_AGENT
     where = project_lines(project)
     if instructions:
@@ -106,9 +160,37 @@ def write_project_agents(config, mcp=None, *, instructions=None, project=None):
     for name, text in (("nexus-project", project_agent), (WORKER, worker_agent)):
         with _directory(config.parent, (config.name, "agents", name)) as fd:
             _write_config(fd, "agent.md", text)
+    if models is not None:
+        typed = worker_types(models)
+        for name, model in typed.items():
+            with _directory(config.parent, (config.name, "agents", name)) as fd:
+                _write_config(fd, "agent.md", _typed_worker(worker_agent, name, model))
+        with _directory(config.parent, (config.name, "agents")) as fd:
+            for name in os.listdir(fd):
+                if name.startswith(WORKER + "-") and name not in typed:
+                    _remove_agent(fd, name)
     if mcp is not None:
         with _directory(config.parent, (config.name,)) as fd:
             _write_config(fd, "mcp_config.json", mcp)
+
+
+def _remove_agent(fd, name):
+    """Remove the agent directory `name` (its agent.md and nothing else) under the directory `fd`."""
+    try:
+        child = os.open(name, DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+    except OSError:
+        return
+    try:
+        try:
+            os.unlink("agent.md", dir_fd=child)
+        except FileNotFoundError:
+            pass
+    finally:
+        os.close(child)
+    try:
+        os.rmdir(name, dir_fd=fd)
+    except OSError:
+        pass
 
 
 # This private CLI settings file also guards file access if a saved session used another agent.

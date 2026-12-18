@@ -1459,6 +1459,14 @@ class AntigravityAgents:
     def _resolve_spawn(self, req_model, type_name):
         spec = req_model.strip() if isinstance(req_model, str) else ""
         tname = type_name.strip() if isinstance(type_name, str) else ""
+        if not spec or spec == "inherit":
+            # A typed worker runs on the model its definition names (antigravity_account.worker_types).
+            from .antigravity_account import WORKER, worker_types
+            if tname.startswith(WORKER + "-"):
+                typed = worker_types({"order": self.offered, "models": self.efforts,
+                                      "default_efforts": self.default_efforts}).get(tname)
+                if typed:
+                    return _split_antigravity_model_id(typed, self.offered)
         if not spec:
             spec = "flash" if tname.lower() == "browser" else "inherit"
         if spec == "inherit":

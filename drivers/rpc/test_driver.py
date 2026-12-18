@@ -2566,6 +2566,17 @@ class ChildModels(unittest.TestCase):
             "efforts": ["medium", "low", "high"],
         })
 
+    def test_antigravity_typed_worker_reports_the_model_its_definition_names(self):
+        # antigravity_account.worker_types: nexus-worker-<model>[-<effort>] runs on that model, medium by default.
+        agy = backends.AntigravityAgents(
+            "root", model="gemini-4-neon", effort="high", offered=["gemini-4-neon", "gemini-helium"],
+            efforts={"gemini-4-neon": ["low", "medium", "high", "xhigh"], "gemini-helium": ["low", "medium", "high", "xhigh"]},
+            default_efforts={"gemini-helium": "high"}, brain_dir=None)
+        self.assertEqual(agy._resolve_spawn(None, "nexus-worker-gemini-helium"), ("gemini-helium", "medium"))
+        self.assertEqual(agy._resolve_spawn("inherit", "nexus-worker-gemini-helium-xhigh"), ("gemini-helium", "xhigh"))
+        self.assertEqual(agy._resolve_spawn(None, "nexus-worker"), ("gemini-4-neon", "high"))
+        self.assertEqual(agy._resolve_spawn(None, "nexus-worker-gemini-9-gone"), ("gemini-4-neon", "high"))
+
     def test_antigravity_resolves_tiers_transcripts_and_preserves_across_resume_and_list(self):
         with tempfile.TemporaryDirectory() as tmp:
             brain = Path(tmp) / "brain"

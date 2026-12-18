@@ -403,6 +403,83 @@ class LaunchSettings(unittest.TestCase):
             # The front matter is unchanged by the body.
             self.assertIn("inheritCustomizations: false\n", worker.split("---\n")[1])
 
+    # The account's catalog as agy 1.6.0 listed it on 2026-12-18 (catalogs/accounts/antigravity-2/antigravity.json),
+    # with Gemini Helium beside Hydrogen.
+    CATALOG = {"order": ["gemini-4-neon", "gemini-4-carbon", "gemini-helium", "gemini-4-hydrogen",
+                         "gemini-pro-orchestrator-neon", "claude-opus-5-5"],
+               "models": {"gemini-4-neon": ["low", "medium", "high", "xhigh"], "gemini-4-carbon": ["low", "medium", "high"],
+                          "gemini-helium": ["low", "medium", "high", "xhigh"],
+                          "gemini-4-hydrogen": ["low", "medium", "high", "xhigh"],
+                          "gemini-pro-orchestrator-neon": [], "claude-opus-5-5": ["low", "medium", "high"]},
+               "default_efforts": {"gemini-4-neon": "high", "gemini-helium": "high", "claude-opus-5-5": "medium"}}
+
+    def test_antigravity_worker_types_cover_every_offered_model_and_effort_default_medium(self):
+        # Glenn, 2026-12-18: children in any of the AI's models, at any effort, default medium.
+        types = antigravity_account.worker_types(self.CATALOG)
+        self.assertEqual(types["nexus-worker-gemini-helium"], "gemini-helium-medium")
+        for effort in ("low", "medium", "high", "xhigh"):
+            self.assertEqual(types[f"nexus-worker-gemini-helium-{effort}"], f"gemini-helium-{effort}")
+            self.assertEqual(types[f"nexus-worker-gemini-4-neon-{effort}"], f"gemini-4-neon-{effort}")
+            self.assertEqual(types[f"nexus-worker-gemini-4-hydrogen-{effort}"], f"gemini-4-hydrogen-{effort}")
+        self.assertEqual(types["nexus-worker-gemini-4-neon"], "gemini-4-neon-medium")
+        self.assertEqual(types["nexus-worker-gemini-4-carbon"], "gemini-4-carbon-medium")
+        self.assertNotIn("nexus-worker-gemini-4-carbon-xhigh", types)
+        # A model with no effort levels runs as itself.
+        self.assertEqual(types["nexus-worker-gemini-pro-orchestrator-neon"], "gemini-pro-orchestrator-neon")
+        self.assertEqual(len(types), 4 + 1 + 3 + 1 + 4 + 1 + 4 + 1 + 1 + 3 + 1)
+        # No medium: the model's default effort, else its first; a dotted id makes a hyphenated name; an unsafe id or
+        # effort is never written.
+        odd = antigravity_account.worker_types({
+            "order": ["gemini-3.8-flash", "solo", "../evil", "x"],
+            "models": {"gemini-3.8-flash": ["low", "high"], "solo": ["xhigh"], "../evil": ["low"], "x": ["lo w"]},
+            "default_efforts": {"gemini-3.8-flash": "high"}})
+        self.assertEqual(odd, {"nexus-worker-gemini-3-8-flash-low": "gemini-3.8-flash-low",
+                               "nexus-worker-gemini-3-8-flash-high": "gemini-3.8-flash-high",
+                               "nexus-worker-gemini-3-8-flash": "gemini-3.8-flash-high",
+                               "nexus-worker-solo-xhigh": "solo-xhigh", "nexus-worker-solo": "solo-xhigh",
+                               "nexus-worker-x": "x"})
+        self.assertEqual(antigravity_account.worker_types(None), {})
+        self.assertEqual(antigravity_account.worker_types({"models": "no"}), {})
+
+    def test_antigravity_writes_a_typed_worker_per_model_and_removes_those_no_longer_offered(self):
+        standing = "Home checkout: /Users/x/home\n\nRULE-ALWAYS-TEST-FIRST"
+        with tempfile.TemporaryDirectory() as tmp:
+            config = Path(tmp) / ".agents"
+            config.mkdir(mode=0o700)
+            agents = config / "agents"
+            stale = agents / "nexus-worker-gemini-9-gone-high"
+            stale.mkdir(parents=True, mode=0o700)
+            (stale / "agent.md").write_text("old")
+            keep = agents / "someone-else"
+            keep.mkdir(mode=0o700)
+            antigravity_account.write_project_agents(config, instructions=standing, project="/Users/x/work",
+                                                     models=self.CATALOG)
+            worker = (agents / "nexus-worker/agent.md").read_text()
+            helium = (agents / "nexus-worker-gemini-helium/agent.md").read_text()
+            front = helium.split("---\n")[1]
+            self.assertIn("name: nexus-worker-gemini-helium\n", front)
+            self.assertIn("model: gemini-helium-medium\n", front)
+            for line in ("mainAgent: false", "subagent: true", 'commandExecutionPolicy: "off"', "inheritMcp: true",
+                         "inheritCustomizations: false"):
+                self.assertIn(line + "\n", front)
+            self.assertEqual(front.split("tools:\n")[1].split(), ["-", "send_message"])
+            # The same body as nexus-worker: the standing instructions and the real project.
+            self.assertEqual(helium.split("---\n", 2)[2], worker.split("---\n", 2)[2])
+            self.assertIn("RULE-ALWAYS-TEST-FIRST", helium)
+            self.assertIn("model: gemini-4-carbon-low\n", (agents / "nexus-worker-gemini-4-carbon-low/agent.md").read_text())
+            # nexus-worker itself stays the inherit type.
+            self.assertNotIn("model:", worker.split("---\n")[1])
+            self.assertFalse(stale.exists())
+            self.assertTrue(keep.is_dir())
+            # A model the account no longer offers loses its types; with no catalog, nothing is removed.
+            antigravity_account.write_project_agents(config, models={"order": ["gemini-helium"],
+                                                                     "models": {"gemini-helium": ["medium"]}})
+            self.assertEqual(sorted(p.name for p in agents.iterdir()),
+                             ["nexus-project", "nexus-worker", "nexus-worker-gemini-helium",
+                              "nexus-worker-gemini-helium-medium", "someone-else"])
+            antigravity_account.write_project_agents(config)
+            self.assertTrue((agents / "nexus-worker-gemini-helium-medium/agent.md").is_file())
+
     def test_an_antigravity_sub_agents_served_tool_call_is_allowed_on_the_parents_session(self):
         # Antigravity 1.5.16 asks for a nexus-worker's MCP call on the parent's session, the child's conversation
         # in the toolCallId (fixtures/antigravity-1.5.16-subagent-spawn.json).
