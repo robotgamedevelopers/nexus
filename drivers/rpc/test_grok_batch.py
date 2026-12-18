@@ -134,6 +134,22 @@ class GrokBatchStateTests(unittest.TestCase):
 
 
 class GrokBatchRunnerTests(unittest.IsolatedAsyncioTestCase):
+    async def test_a_worker_has_no_deadline_and_an_error_without_text_is_named(self):
+        # 2026-12-17: a 900 s default cut 24 of 40 workers off mid-work as "worker failed: " (empty).
+        self.assertIsNone(grok_batch.DEFAULT_TASK_TIMEOUT_SECONDS)
+
+        async def silent(task):
+            raise TimeoutError()
+
+        runner = grok_batch.GrokBatchRunner(max_subagents=2, executor=silent, sweep=None)
+        await runner.handle_tool({"action": "submit", "tasks": [{"id": "a", "prompt": "x"}]})
+        for _ in range(5):
+            await asyncio.sleep(0)
+        task = runner.state.tasks["a"]
+        self.assertEqual(task.state, "refused")
+        self.assertNotEqual(task.reason.strip(), "worker failed:")
+        self.assertIn("TimeoutError", task.reason)
+
     async def test_board_guidance_has_no_side_effect_and_only_appears_with_both_bindings(self):
         for batch, bus in ((False, True), (True, False), (False, False)):
             listed = project_tools.listed_tools(child_batch=batch, query_bus=bus)
