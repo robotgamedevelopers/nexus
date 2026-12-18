@@ -2078,7 +2078,7 @@ void test('nexus_bus_status restart takes the name of the AI to restart (rough e
         {...none, action: 'restart', name: 'aurora', text: 'x'}, {...none, action: 'restart', id: 'nx-3-' + 'a'.repeat(32)}] as const)
         assert.ok((await status.handler(bad, {})).isError, JSON.stringify(bad));
     assert.equal(asked.length, 1);
-    assert.ok(status.description.includes('Action restart'));
+    assert.ok(status.description.includes('restart, with name, restarts a stalled or wedged AI'));
     assert.ok(status.description.includes('stalled'));
 });
 

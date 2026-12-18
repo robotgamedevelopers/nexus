@@ -26,7 +26,9 @@ const read = (name: string): string => readFileSync(new URL(`../../src/${name}`,
 // The budget includes the secret-setting guidance and excludes the retired session-opening tool.
 // 2026-12-15: tools 8500 to 8560 for nexus_ssh action login (a deploy login routed for the AI, docs/policy.md
 // "Deploy logins"), its words trimmed first; measured 8547.
-const kBudget = { startup: 420, tools: 8560 };
+// 2026-12-18: tools 8560 to 8600 for nexus_bus_status restart and its stalled state and notify kind (rough edge
+// re-f0f12c10: an admin AI restarting a wedged AI), the start sentence merged with it to share words; measured 8581.
+const kBudget = { startup: 420, tools: 8600 };
 
 void test('the estimate is a fourth of the bytes, rounded up', () => {
     assert.deepEqual(['', 'a', 'abcd', 'abcde', 'é'].map(tokens), [0, 1, 1, 2, 1]);
