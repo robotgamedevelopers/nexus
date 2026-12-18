@@ -34,8 +34,10 @@ from typing import Any, Awaitable, Callable
 
 from . import grok_account, served
 from .account_runtime import acp_session_params, mcp_spec, process_env, walled
+from .worker_types import DEFAULT_EFFORT
 
 TOOL_NAME = "nexus_child_batch"
+_EFFORT = re.compile(r"[a-z]{1,16}\Z")
 SUPPORTED_DEPTH = 1
 MAX_BATCH_TASKS = 256
 MAX_RESULT_CHARS = 8000
@@ -112,6 +114,9 @@ class BatchTask:
     prompt: str
     placement: str = "local"
     model: str = ""
+    # The effort the worker runs at (session/set_config_option reasoning_effort); "" is its type's, medium
+    # (grok_account.WORKER: the owner, 2026-12-18, children at any effort, medium by default).
+    effort: str = ""
     state: str = "queued"
     reason: str = ""
     next_step: str = ""
@@ -168,7 +173,7 @@ class GrokBatchState:
         return [t.label or t.id for t in self.active_tasks()]
 
     def active_runs(self) -> list[tuple[str, str]]:
-        return [(t.model, "") for t in self.active_tasks()]
+        return [(t.model, t.effort or DEFAULT_EFFORT) for t in self.active_tasks()]
 
     def counts(self, *, batch_id: str | None = None) -> dict[str, int]:
         out = {s: 0 for s in ("queued", "working", "waiting", "finished", "refused", "cancelled")}
@@ -255,6 +260,8 @@ class GrokBatchState:
             placement_s = placement.strip()[:64] if isinstance(placement, str) and placement.strip() else "local"
             model = item.get("model")
             model_s = model.strip()[:80] if isinstance(model, str) and model.strip() else default_model
+            effort = item.get("effort")
+            effort_s = effort.strip() if isinstance(effort, str) else ""
 
             if tid in self.tasks:
                 existing = self.tasks[tid]
@@ -274,6 +281,25 @@ class GrokBatchState:
                 self.tasks[refused.id] = refused
                 self.order.append(refused.id)
                 submitted.append(refused)
+                continue
+
+            if effort_s and not _EFFORT.fullmatch(effort_s):
+                t = BatchTask(
+                    id=tid,
+                    batch_id=batch_id,
+                    label=label_s,
+                    prompt="",
+                    placement=placement_s,
+                    model=model_s,
+                    state="refused",
+                    reason=f"effort {effort_s[:16]!r} is not an effort level",
+                    next_step="give an effort the model offers (low, medium, high, ...), or none for medium",
+                    created_at=now,
+                    finished_at=now,
+                )
+                self.tasks[tid] = t
+                self.order.append(tid)
+                submitted.append(t)
                 continue
 
             if not isinstance(prompt, str) or not prompt.strip():
@@ -302,6 +328,7 @@ class GrokBatchState:
                 prompt=prompt.strip(),
                 placement=placement_s,
                 model=model_s,
+                effort=effort_s,
                 state="queued",
                 reason="queued for dispatch",
                 next_step="automatic refill will start it when a slot opens",
@@ -434,7 +461,7 @@ class GrokBatchState:
             "tasks": [
                 {
                     "id": t.id, "batch_id": t.batch_id, "label": t.label, "placement": t.placement, "model": t.model,
-                    "state": t.state, "reason": t.reason, "next_step": t.next_step, "result": t.result,
+                    "effort": t.effort, "state": t.state, "reason": t.reason, "next_step": t.next_step, "result": t.result,
                     "created_at": t.created_at, "started_at": t.started_at, "finished_at": t.finished_at,
                 }
                 for t in (self.tasks[tid] for tid in self.order)
@@ -462,7 +489,8 @@ class GrokBatchState:
         for item in record["tasks"]:
             t = BatchTask(
                 id=item["id"], batch_id=item["batch_id"], label=item["label"], prompt="", placement=item["placement"],
-                model=item["model"], state=item["state"], reason=item["reason"], next_step=item["next_step"],
+                model=item["model"], effort=item["effort"] if isinstance(item.get("effort"), str) else "",
+                state=item["state"], reason=item["reason"], next_step=item["next_step"],
                 result=item["result"], created_at=moved(item["created_at"]), started_at=moved(item["started_at"]),
                 finished_at=moved(item["finished_at"]),
             )
@@ -918,6 +946,18 @@ async def _run_grok_worker_acp(
                     })
                 except Exception:
                     pass
+            # The task's own effort; with none, its profile's (grok_account.WORKER: medium). Grok 1.0.88's live option
+            # reasoning_effort "applies effort to the current model without changing the model".
+            if task.effort:
+                try:
+                    await request("session/set_config_option", {
+                        "sessionId": child_sid,
+                        "configId": "reasoning_effort",
+                        "value": task.effort,
+                    })
+                except Exception as err:
+                    print(f"nexus-rpc-driver: grok batch: task {task.id}: effort {task.effort} not set, it runs at its"
+                          f" type's (medium): {err}", file=sys.stderr, flush=True)
             answer = await request("session/prompt", {
                 "sessionId": child_sid,
                 "prompt": [{"type": "text", "text": task.prompt}],

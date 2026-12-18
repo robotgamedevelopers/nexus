@@ -202,6 +202,10 @@ class Accounts(unittest.TestCase):
                     command = chat_command("/codex", Path(tmp) / "acct", str(cwd), **kwargs)
                     features = [c for c in command if c.startswith("features.multi_agent")]
                     self.assertEqual(features, ["features.multi_agent=true"])
+                    # A child whose spawn_agent names no effort runs at medium (the owner, 2026-12-18), each -c once.
+                    agents = [c for c in command if c.startswith("agents.default_subagent")]
+                    self.assertEqual(agents, ['agents.default_subagent_reasoning_effort="medium"'])
+                    self.assertEqual(command[command.index(agents[0]) - 1], "-c")
         # A sub-agent has the parent's MCP servers: Codex 0.167.2's sub-agent called project_shell on the nexus server
         # the parent was given, and it completed.
         recorded = json.loads((Path(__file__).parent / "fixtures/codex-0.167.2-subagent-after-turn.json").read_text())

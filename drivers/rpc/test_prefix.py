@@ -19,8 +19,12 @@ import prefix_table
 # Tools rose ~34 tokens on 2026-12-18 for nexus_bus_status restart and its stalled state and notify kind (rough edge
 # re-f0f12c10: an admin AI restarting a wedged AI), the start sentence merged with it to share words: measured 8331
 # (codex), 8800 (grok), 8543 (antigravity, muse).
-BUDGET = {"codex": {"startup": 565, "tools": 8350}, "grok": {"startup": 820, "tools": 8820},
-          "antigravity": {"startup": 740, "tools": 8560}, "muse": {"startup": 925, "tools": 8560}}
+# Startup rose on 2026-12-18 for the child-choice line (the owner: children on any of the AI's models, at any effort,
+# medium by default; nexus_rpc/child-choice.txt, worker_types) and how each harness does it: codex 60 (spawn_agent),
+# grok 80 (its worker types by effort), muse 107 (its types by model and effort, the 2026-12-18 catalog of six
+# models); measured 608 (codex), 882 (grok), 1029 (muse). Grok's tools rose 11 for nexus_child_batch's effort (8811).
+BUDGET = {"codex": {"startup": 630, "tools": 8350}, "grok": {"startup": 910, "tools": 8820},
+          "antigravity": {"startup": 740, "tools": 8560}, "muse": {"startup": 1060, "tools": 8560}}
 
 
 class Prefix(unittest.TestCase):

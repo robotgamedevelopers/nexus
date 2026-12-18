@@ -1388,8 +1388,8 @@ bold, its count highlighted (a table cell written `==...==` is drawn as a chip i
 `ui_style.cursor_busy_bright_*`, its ink `ui_colors.table_highlight_ink`). What a harness does not report shows `—`: the
 AI's own turn is the session's effective model and effort; each sub-agent is as its driver reported it at its start (the
 `child-agents` line's `models` and `efforts`, docs/driver-protocol.md), which per harness is: Claude, the model its Agent
-call named (then its own first message's; none named: `—`), no effort; Codex, model and effort (`subAgentActivity`'s `model` and `reasoningEffort`);
-Grok, the model (`subagent_spawned`), no effort; Muse, model and effort from the item, its role definition (`general-purpose`/`spark`/`wonder`), or the parent session; Antigravity, model and effort resolved from `invoke_subagent` (`Model`/`TypeName`) and confirmed from the child's `transcript.jsonl`; a background program, neither. Nothing
+call named (then its own first message's; none named: `—`), and the effort the Agent call named; Codex, model and effort (`subAgentActivity`'s `model` and `reasoningEffort`);
+Grok, the model (`subagent_spawned`) and its worker type's effort (`nexus-worker`: medium), or a batch task's; Muse, model and effort from the item, its role definition (`general-purpose`/`spark`/`wonder`, or a type per model and effort), or the parent session; Antigravity, model and effort resolved from `invoke_subagent` (`Model`/`TypeName`) and confirmed from the child's `transcript.jsonl`; a background program, neither. Nothing
 is looked up over the network for it: only what the drivers and local catalogs already see (`server/conversation.star` `_agents_table`).
 
 Every server answer is a notice marked `answer` (`Hub::applyMessage`, `Hub::set`: `/info`, `/usage`, the `/model` and
