@@ -124,9 +124,13 @@ class JobState(unittest.TestCase):
         self.assertEqual(seen[0]["timeoutSeconds"], 0)
         self.assertEqual(seen[0]["job"], J1)
 
-    def test_running_and_unknown_are_false(self):
+    def test_running_is_false(self):
         self.assertIs(self.ended((0, f"nexus-job-running {J1} 40\n".encode(), False))[0], False)
-        self.assertIs(self.ended((0, f"nexus-job-unknown {J1}\n".encode(), False))[0], False)
+
+    def test_unknown_to_the_machine_is_done_with(self):
+        # Stella, 2026-12-18: 18 jobs run as nova on intel and vision, asked as stella from 02:33Z: every wait refused
+        # as unknown, every sweep, for 16 hours. Asked again it is refused the same way: released, never held.
+        self.assertIs(self.ended((0, f"nexus-job-unknown {J1}\n".encode(), False))[0], True)
 
     def test_not_reached_is_none(self):
         self.assertIsNone(self.ended((255, b"ssh: connect to host space port 22: Operation timed out\n", False))[0])
@@ -199,6 +203,47 @@ class Sweeper(unittest.TestCase):
             self.assertEqual(len(started), 2)
             s.close()
         asyncio.run(main())
+
+
+class Backoff(unittest.TestCase):
+    """The loop backs off while nothing it asks is released (Stella, 2026-12-18: 18 refused waits every ten minutes and
+    at every turn's start and done, 2,579 in all). No real time: the sleep is the test's."""
+
+    def run_loop(self, rounds):
+        sweeps, sleeps = [], []
+
+        async def sweep():
+            sweeps.append(1)
+            return rounds[min(len(sweeps), len(rounds)) - 1]
+
+        async def sleep(seconds):
+            sleeps.append(seconds)
+
+        async def main():
+            s = broker_tools.JobSweeper(sweep, sleep=sleep, every=600, longest=4800)
+            s.kick()
+            await s.task
+        asyncio.run(main())
+        return sweeps, sleeps
+
+    def test_waits_double_while_nothing_is_released_up_to_the_longest(self):
+        _, sleeps = self.run_loop([18, 18, 18, 18, 18, 0])
+        self.assertEqual(sleeps, [600, 1200, 2400, 4800, 4800])
+
+    def test_a_release_brings_the_wait_back(self):
+        _, sleeps = self.run_loop([5, 5, 4, 4, 0])
+        self.assertEqual(sleeps, [600, 1200, 600, 1200])
+
+    def test_an_unknown_job_is_released_once_and_never_asked_again(self):
+        ledger = FakeLedger(f"- own-1: nexus_ssh job {J1} on intel: x (declared y).\n")
+        asked = []
+
+        async def ended(host, job):
+            asked.append(job)
+            return True     # job_ended: unknown to the machine
+
+        self.assertEqual(asyncio.run(broker_tools.sweep_ssh_jobs(ledger, ended)), 0)
+        self.assertEqual((ledger.released, asked), (["own-1"], [J1]))
 
 
 class DriverKick(unittest.TestCase):

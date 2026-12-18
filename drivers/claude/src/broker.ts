@@ -259,14 +259,18 @@ export function brokerTools(getContext: () => BrokerContext | undefined, run: Br
 // The sweep of the AI's automatic nexus_ssh declarations (docs/coming-back.md "Jobs on other machines": released when
 // the job completes, whether or not the AI waits on it; models/StopGrey.tla FinishedReleased), as the rpc driver's
 // (drivers/rpc/nexus_rpc/broker_tools.py sweep_ssh_jobs): at each turn's start and after each turn's done, and again
-// every kSweepEveryMs while any stays held. Bounded: at most kSweepMost jobs a sweep, a wait of no seconds on each, one
-// try a machine a sweep. Only a job the machine says exited (a wrapper gone without an exit is one) is released.
+// again while any stays held: kSweepEveryMs after a sweep that released one, twice the last wait after each that
+// released none, up to kSweepLongestMs. Bounded: at most kSweepMost jobs a sweep, a wait of no seconds on each, one try a machine a sweep. Released: a job the machine
+// says exited (a wrapper gone without an exit is one), and one it has no record of (collected over a day ago, or run as
+// another login than the AI reaches it as now), which asked again is refused the same way for ever (2026-12-18: 18
+// jobs run as nova, asked as stella every sweep for 16 hours, 2,579 refused waits). Running or unreached: held.
 export const kSweepEveryMs = 600_000;
+export const kSweepLongestMs = 4 * 3_600_000;
 export const kSweepMost = 32;
 const kSweepListed = /^-\s+(own-[0-9]+):\s+nexus_ssh job ([0-9a-f]{16}) on ([A-Za-z0-9][A-Za-z0-9._-]*)(?::|\s|$)/gm;
 
-/** Releases each automatic nexus_ssh declaration whose job `ended` says exited (true; false: running or unknown; null:
- *  not reached). The count still held, or null when the ledger could not be read. */
+/** Releases each automatic nexus_ssh declaration whose job `ended` says is done with (true: exited, or unknown to the
+ *  machine; false: running; null: not reached). The count still held, or null when the ledger could not be read. */
 export async function sweepSshJobs(ledger: LedgerAsk,
     ended: (host: string, job: string) => Promise<boolean | null>): Promise<number | null> {
     const listed = await ledger({action: 'list'});
@@ -286,8 +290,8 @@ export async function sweepSshJobs(ledger: LedgerAsk,
     return held;
 }
 
-/** Whether nexus_ssh job `job` on `host` has exited: true; false while it runs or the machine does not know it; null
- *  when the machine was not reached. A wait of no seconds through the broker, as the AI's own wait goes. */
+/** Whether nexus_ssh job `job` on `host` is done with: true when it exited or the machine has no record of it; false
+ *  while it runs; null when the machine was not reached. A wait of no seconds through the broker, as the AI's own wait goes. */
 export async function jobEnded(context: BrokerContext | undefined, host: string, job: string,
     run: BrokerRun = runBroker): Promise<boolean | null> {
     if (!context) return null;
@@ -297,12 +301,13 @@ export async function jobEnded(context: BrokerContext | undefined, host: string,
     if (r.code !== 0 || r.stdoutTruncated) return null;
     try {
         const state = (JSON.parse(r.stdout) as {jobState?: unknown}).jobState;
-        return state === 'exit' ? true : state === 'running' || state === 'unknown' ? false : null;
+        return state === 'exit' || state === 'unknown' ? true : state === 'running' ? false : null;
     } catch { return null; }
 }
 
-/** The driver's sweep loop: kick() sweeps now, in place of any loop waiting; again every kSweepEveryMs while any
- *  declaration stays held; it stops when none does, or the ledger could not be read. */
+/** The driver's sweep loop: kick() sweeps now, in place of any loop waiting; again while any declaration stays held,
+ *  kSweepEveryMs after a sweep that released one and twice the last wait after one that released none, up to
+ *  kSweepLongestMs; it stops when none is held, or the ledger could not be read. */
 export class JobSweeper {
     running: Promise<void> = Promise.resolve();
     private generation = 0;
@@ -318,11 +323,14 @@ export class JobSweeper {
     close(): void { ++this.generation; }
 
     private async loop(generation: number): Promise<void> {
+        let before: number | undefined, wait = kSweepEveryMs;
         for (;;) {
             let held: number | null;
             try { held = await this.sweep(); } catch { return; }
             if (!held || generation !== this.generation) return;
-            await this.sleep(kSweepEveryMs);
+            wait = before === undefined || held < before ? kSweepEveryMs : Math.min(wait * 2, kSweepLongestMs);
+            before = held;
+            await this.sleep(wait);
             if (generation !== this.generation) return;
         }
     }
