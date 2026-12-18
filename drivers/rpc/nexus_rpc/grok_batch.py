@@ -41,6 +41,11 @@ MAX_BATCH_TASKS = 256
 MAX_RESULT_CHARS = 8000
 DEFAULT_WAIT_SECONDS = 30.0
 DEFAULT_TASK_TIMEOUT_SECONDS = 900.0
+# A worker's turn is its task's result only when Grok ended it itself (stopReason end_turn). Any other stop (Grok
+# cancels a worker's whole turn over one refused call) refuses the task with WORKER_STOPPED and what ended it
+# (models/GrokChildBatch.tla ChildEnd; Johnny, 2026-12-17: 56 of 66 tasks "finished" in 20-45 s with only "First I'll
+# read the sources" as their result, each turn cancelled over a refused project_shell call).
+WORKER_STOPPED = "grok worker stopped"
 
 STATES = frozenset({"queued", "working", "waiting", "finished", "refused", "cancelled"})
 ACTIVE_STATES = frozenset({"working", "waiting"})
@@ -753,6 +758,35 @@ def end_orphaned_workers(home: Path) -> int:
     return ended
 
 
+def refused_tool(params: dict[str, Any], outcome: dict[str, Any]) -> str | None:
+    """The name of the call a permission outcome refused (use_tool's tool_name, else the tool's), None if allowed."""
+    options = {o.get("optionId"): o.get("kind") for o in params.get("options") or [] if isinstance(o, dict)}
+    if outcome.get("outcome") == "selected" and options.get(outcome.get("optionId")) == "allow_once":
+        return None
+    call = params.get("toolCall") if isinstance(params.get("toolCall"), dict) else {}
+    raw = call.get("rawInput") if isinstance(call.get("rawInput"), dict) else {}
+    meta = call.get("_meta") if isinstance(call.get("_meta"), dict) else {}
+    tool = meta.get("x.ai/tool") if isinstance(meta.get("x.ai/tool"), dict) else {}
+    name = raw.get("tool_name") or call.get("name") or tool.get("name") or call.get("title") or "an unnamed tool"
+    return re.sub(r"\s+", " ", str(name))[:120]
+
+
+def served_now(served: set[str] | frozenset[str] | Callable[[], set[str]]) -> set[str]:
+    """The tools a worker starting now may call: a bound callable's answer now, else the bound set."""
+    return set(served() if callable(served) else served)
+
+
+def stopped_reason(stop: Any, ran: int, refused: list[str], said: str) -> str:
+    """Why a worker whose turn Grok ended other than end_turn is refused: the stop, the tool calls it ran, those nexus
+    refused it, and its last words."""
+    parts = [f"{WORKER_STOPPED}: {stop if isinstance(stop, str) else 'no stopReason'} after {ran} tool call(s) ran"]
+    if refused:
+        parts.append(f"nexus refused {', '.join(dict.fromkeys(refused))}")
+    if said:
+        parts.append(f"its last words: {said[-300:]}")
+    return "; ".join(parts)
+
+
 async def _run_grok_worker_acp(
     task: BatchTask,
     *,
@@ -793,6 +827,9 @@ async def _run_grok_worker_acp(
     pending: dict[int, asyncio.Future[dict[str, Any]]] = {}
     chunks: list[str] = []
     child_sid: str | None = None
+    # The tool calls the worker ran to completion, and the calls the driver refused it, by name.
+    ran = 0
+    refused: list[str] = []
 
     def send(msg: dict[str, Any]) -> None:
         assert proc.stdin is not None
@@ -809,6 +846,7 @@ async def _run_grok_worker_acp(
         return await fut
 
     async def reader() -> None:
+        nonlocal ran
         assert proc.stdout is not None
         while True:
             raw = await proc.stdout.readline()
@@ -833,6 +871,9 @@ async def _run_grok_worker_acp(
             if method == "session/request_permission" and mid is not None:
                 params = msg.get("params") or {}
                 outcome = project_tools.permission(params, child_sid, served_tools)
+                found = refused_tool(params, outcome)
+                if found:
+                    refused.append(found)
                 send({"jsonrpc": "2.0", "id": mid, "result": {"outcome": outcome}})
                 await proc.stdin.drain()  # type: ignore[union-attr]
                 continue
@@ -846,6 +887,8 @@ async def _run_grok_worker_acp(
                 elif kind == "tool_call" and on_waiting is not None:
                     title = update.get("title") or update.get("name") or "tool call"
                     on_waiting(task.id, f"running {title}")
+                elif kind == "tool_call_update" and update.get("status") == "completed":
+                    ran += 1
 
         for fut in pending.values():
             if not fut.done():
@@ -872,11 +915,15 @@ async def _run_grok_worker_acp(
                     })
                 except Exception:
                     pass
-            await request("session/prompt", {
+            answer = await request("session/prompt", {
                 "sessionId": child_sid,
                 "prompt": [{"type": "text", "text": task.prompt}],
             })
-            return "".join(chunks).strip()
+            said = "".join(chunks).strip()
+            stop = answer.get("stopReason") if isinstance(answer, dict) else None
+            if stop != "end_turn":
+                raise RuntimeError(stopped_reason(stop, ran, refused, said))
+            return said
 
         return await asyncio.wait_for(drive(), timeout=timeout_seconds)
     except asyncio.CancelledError:
@@ -939,12 +986,14 @@ class GrokBatchRunner:
         home: Path,
         cwd: str,
         project_socket: str | None,
-        served_tools: set[str],
+        served_tools: set[str] | Callable[[], set[str]],
         model: str | None = None,
         timeout_seconds: float = DEFAULT_TASK_TIMEOUT_SECONDS,
         mcp: dict[str, Any] | None = None,
         dial_fd: int | None = None,
     ) -> None:
+        """`served_tools` may be a callable, read as each worker starts (driver.Turn.run binds one: the tools served
+        when the worker runs, never a set read before the host's project was known; 2026-12-17)."""
         self._context = {
             "binary": binary,
             "home": home,
@@ -952,7 +1001,7 @@ class GrokBatchRunner:
             "project_socket": project_socket,
             "mcp": mcp,
             "dial_fd": dial_fd,
-            "served_tools": set(served_tools),
+            "served_tools": served_tools if callable(served_tools) else frozenset(served_tools),
             "model": model or "",
             "timeout_seconds": timeout_seconds,
         }
@@ -1058,7 +1107,7 @@ class GrokBatchRunner:
                     home=ctx["home"],
                     cwd=ctx["cwd"],
                     project_socket=ctx["project_socket"],
-                    served_tools=ctx["served_tools"],
+                    served_tools=served_now(ctx["served_tools"]),
                     model=ctx.get("model"),
                     timeout_seconds=ctx.get("timeout_seconds", DEFAULT_TASK_TIMEOUT_SECONDS),
                     on_waiting=self._waiting,

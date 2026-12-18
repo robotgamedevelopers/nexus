@@ -315,11 +315,15 @@ tlc_test(tlc_grok_child_batch_witness_no_sweep WGrokBatchNoSweep witnesses/WGrok
          PROPERTY NoOrphanChild)
 tlc_test(tlc_grok_child_batch_witness_cleared_reason WGrokBatchClearedReason witnesses/WGrokBatchClearedReason.cfg
          invariant PROPERTY ReasonIsCause)
+# The runner before 2026-12-17, which finished a task whatever ended its child's turn: a turn Grok cancelled over one
+# refused call was "finished" with only the child's opening plan (finish-any-stop).
+tlc_test(tlc_grok_child_batch_witness_finish_any_stop WGrokBatchFinishAnyStop witnesses/WGrokBatchFinishAnyStop.cfg
+         invariant PROPERTY FinishedOnlyOnEndTurn)
 foreach(seed 1 2 3 4)
     tlc_test(tlc_grok_child_batch_trace_seed_${seed} GrokChildBatchTrace GrokChildBatchTrace.cfg pass PYWALK
              PYSCRIPT grok_batch_walk.py DATA GrokChildBatchTraceData SEED ${seed} STEPS 600)
 endforeach()
-foreach(fault no-persist silent-refuse clear-reason no-sweep malformed cancel-unstarted)
+foreach(fault no-persist silent-refuse clear-reason no-sweep malformed cancel-unstarted finish-any-stop)
     tlc_test(tlc_grok_child_batch_trace_faulty_${fault}_rejected GrokChildBatchTrace GrokChildBatchTrace.cfg invariant
              PROPERTY TraceMatches PYWALK PYSCRIPT grok_batch_walk.py DATA GrokChildBatchTraceData SEED 1 STEPS 600
              FAULTY ${fault})

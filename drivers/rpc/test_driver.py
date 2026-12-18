@@ -2963,7 +2963,7 @@ class RpcLines(unittest.TestCase):
                 replies.append(msg["result"]["outcome"]["optionId"])
 
             rpc.write = record
-            first = grok_use_tool("parent", "nexus_project__missing")
+            first = grok_use_tool("parent", "tasks__list")
             second = grok_use_tool("parent", "nexus_project__nexus_health")
             if child:
                 second["toolCall"]["_meta"]["x.ai/requestingSessionId"] = "worker-42"
