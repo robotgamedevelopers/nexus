@@ -29,6 +29,7 @@
 #include "server/ai_health.h"
 #include "server/driver_messages.h"
 #include "sync/bus_peer.h"
+#include "sync/client.h"
 #include "sync/notes.h"
 #include "server/home.h"
 #include "server/one_home.h"
@@ -1078,6 +1079,7 @@ void Drivers::setLimits(const policy::ServerLimits& l) {
     options_.recoveryBackoff.assign(l.recoveryBackoffMs.begin(), l.recoveryBackoffMs.end());
     options_.toolAnswer = policy::toolAnswerEnv(l);
     options_.childStallMs = l.childStallMs;
+    options_.stall = StallLimits{l.turnStallMs, static_cast<std::uint32_t>(l.turnStallMessages)};
     for (auto& [id, slot] : slots_) {
         slot.sup.adopt(options_.timing, options_.maxFailedStarts, options_.maxRecoveries, options_.recoveryWindow,
                        options_.recoveryBackoff);
@@ -1224,6 +1226,7 @@ std::vector<sync::SessionChange> Drivers::preparePrompt(sync::SessionId id, cons
     const Millis now = options_.clock();
     pendingSup_.reset();
     pendingOut_ = Output{};
+    pendingDelivered_ = 0;
     // An AI with no driver gets that notice first (what to fix in the drivers file); one with a driver but out of
     // ais.json gets the notice that says how to put it back.
     const ResolvedDriver r = resolve(id);
@@ -1280,6 +1283,10 @@ std::vector<sync::SessionChange> Drivers::preparePrompt(sync::SessionId id, cons
     }
     // Another AI's message never overtakes an older one that waits (Supervisor::bus).
     const bool into = sup.phase() == Phase::Working && sup.driverSteers();
+    // Delivered into the turn that runs (written into it, or waiting behind it): the stall watch counts it once the
+    // step is committed (sent; server/turn_stall.h). The prompt that opens a turn is not counted.
+    const std::uint64_t deliveredInto =
+        sup.phase() == Phase::Working || sup.phase() == Phase::Stopping ? sup.state().openTurn : 0;
     // Another AI's message over the bus is peer talk where it opens a turn or goes into one (Supervisor::bus,
     // models/PeerTalk.tla).
     auto submitted = busRefusal ? sup.bus(prompt, now) : into ? sup.steer(prompt, now, goalCommand, person) :
@@ -1298,6 +1305,7 @@ std::vector<sync::SessionChange> Drivers::preparePrompt(sync::SessionId id, cons
         submitted.effects.erase(admitted);
     }
     append(pendingOut_, std::move(submitted));
+    pendingDelivered_ = deliveredInto;
     return changes(pendingOut_, sup, 0, id);
 }
 
@@ -1514,10 +1522,13 @@ std::vector<sync::SessionChange> Drivers::flushGrowing(sync::SessionId id) {
 }
 
 void Drivers::sent(sync::SessionId id, bool committed) {
+    const std::uint64_t delivered = std::exchange(pendingDelivered_, 0);
     if (!committed) {
         pendingSup_.reset();
         return;
     }
+    if (auto at = slots_.find(id); at != slots_.end() && delivered != 0)
+        at->second.stall.delivered(delivered, options_.clock());
     if (!pendingSup_) {
         showResolved(id, resolve(id));  // refused for want of a driver, or a stop with none running
         return;
@@ -2614,6 +2625,17 @@ void Drivers::readSome(sync::SessionId id, Slot& t, Output& out, Millis now, std
             append(out, t.sup.refused(item.error, now));
             continue;
         }
+        // Output of the AI's own (server/turn_stall.h): its text, a tool call (nexus's tools included), a child agent's
+        // change, its harness's work, the turn's end. Not what a driver says by itself of what it was given (its queue)
+        // or of its account (quota, usage), which a wedged harness's driver still says.
+        if (std::visit([](const auto& m) {
+                using M = std::decay_t<decltype(m)>;
+                return !(std::is_same_v<M, driver::Queue> || std::is_same_v<M, driver::Quota> ||
+                         std::is_same_v<M, driver::SessionUsage> || std::is_same_v<M, driver::Hello> ||
+                         std::is_same_v<M, driver::Credential> || std::is_same_v<M, driver::Session> ||
+                         std::is_same_v<M, driver::Unknown>);
+            }, *item.message))
+            t.stall.output(now);
         const Phase before = t.sup.phase();
         const bool talking = before == Phase::Idle || before == Phase::Working || before == Phase::Stopping;
         // A nexus tool called from the open turn is its model's answer: progress, so the credits are back (Supervisor::
@@ -2647,6 +2669,8 @@ void Drivers::readSome(sync::SessionId id, Slot& t, Output& out, Millis now, std
                     result = *notes;
                 } else if (query->action.starts_with("start ")) {
                     result = adminStart(id, query->action.substr(6));
+                } else if (query->action.starts_with("restart ")) {
+                    result = adminRestart(id, query->action.substr(8));
                 } else {
                     // With what the driver holds of the open turn, so pending counts mail held behind running
                     // sub-agents too.
@@ -2988,6 +3012,140 @@ std::string Drivers::adminStart(sync::SessionId from, const std::string& name) {
     return answer;
 }
 
+std::string Drivers::adminRestart(sync::SessionId from, const std::string& name) {
+    const sync::StoredSession* asker = store_.find(from);
+    if (asker == nullptr || hub_ == nullptr || hub_->accounts() == nullptr) return {};
+    const std::string& who = asker->info.aiName;
+    if (!adminOf(asker->info))
+        return "Only an AI with fleet admin (\"admin\": true in ais.json and not limited, or the primary conversation "
+               "with the drivers file's primary-admin) can restart another AI. "
+               "Ask the person, or an AI that has it (nexus_bus_status who shows each AI's seat).";
+    if (!hub_->accounts()->aiNamed(name))
+        return "No AI named " + name + " is in this nexus. nexus_bus_status who lists them.";
+    // A restart stops every session of the AI, the one asking included: this turn, and with it this answer, would be
+    // cut. The person's stop in its tab (/stop), or another admin AI, restarts it.
+    if (name == who)
+        return "You cannot restart yourself: a restart stops every session of yours, this turn included, so its answer "
+               "would be cut. Ask the person (/stop in your tab), or another AI with fleet admin.";
+    if (std::any_of(restarts_.begin(), restarts_.end(), [&](const RestartAsk& r) { return r.ai == name; }))
+        return name + "'s restart is already asked for; it runs within the second.";
+    std::string answer, ended;
+    const auto add = [](std::string& to, const std::string& part) { to += (to.empty() ? "" : "; ") + part; };
+    for (const sync::SessionId sid : store_.ids()) {
+        const sync::StoredSession* s = store_.find(sid);
+        if (s == nullptr || s->info.aiName != name || store_.closed(sid)) continue;
+        std::string what;
+        const auto slot = slots_.find(sid);
+        if (slot == slots_.end() || !slot->second.proc) {
+            what = "no driver runs";
+        } else {
+            const Supervisor& sup = slot->second.sup;
+            const std::uint64_t open = sup.state().openTurn;
+            if (open != 0)
+                what = "turn " + std::to_string(open) + (sup.phase() == Phase::Stopping ? " (already stopping)" : "") +
+                       " stopped" + (slot->second.stalledShown ? " (stalled: no output since " +
+                                    std::to_string((options_.clock() - slot->second.stall.quietSince()) / 60'000) +
+                                    " min)" : "");
+            else
+                what = "no turn open";
+            const std::uint32_t children = sup.activeAgents() - (open != 0);
+            if (children != 0) {
+                std::string labels;
+                for (const std::string& l : sup.childLabels())
+                    if (!l.empty()) labels += (labels.empty() ? "" : ", ") + l;
+                add(what, std::to_string(children) + " child agent(s) stopped" + (labels.empty() ? "" : " (" + labels + ")"));
+            }
+            if (open == 0 && sup.turnOpen()) add(what, "its harness's own turn stopped");
+            add(what, "its driver (pid " + std::to_string(slot->second.proc->pid) + ") and every background program "
+                      "it started ended at its first idle point, each program named in the notice of ended work");
+        }
+        std::size_t peer = 0;
+        for (const std::string& w : s->driver.waiting) peer += sync::busPrompt(w) ? 1 : 0;
+        if (!s->queue.empty()) add(what, std::to_string(s->queue.size()) + " queued prompt(s) of the person's dropped");
+        if (peer != 0) add(what, std::to_string(peer) + " message(s) from other AIs kept for its fresh driver");
+        add(ended, "session " + std::to_string(sid) + ": " + what);
+        answer += (answer.empty() ? "" : "\n") + std::string("session ") + std::to_string(sid) + ": " + what + ".";
+        log(sid, who + " asked nexus to restart " + name + " (nexus_bus_status restart): " + what);
+    }
+    if (answer.empty())
+        return name + " has no session on this server: nothing to restart. Its first prompt or message starts one.";
+    const bool personStopped = hub_->stopped(name);
+    restarts_.push_back(RestartAsk{who, name, ended});
+    return "Restarting " + name + " as the person's stop does (the blank slate: every turn, child agent and background "
+           "program of it stopped, its queued prompts, self-wakes and declarations dropped, messages from other AIs "
+           "kept), its harness then started afresh on the same conversation for what waits." +
+           (personStopped ? " The person had stopped " + name + ", so it stays stopped until the person prompts it."
+                          : " Its stop ends with the restart, so what other AIs sent it goes on.") +
+           " It is told who restarted it and what was ended, in its notice of ended work.\n" + answer;
+}
+
+bool Drivers::serveRestarts(Millis now, bool* changed) {
+    for (const RestartAsk& r : std::exchange(restarts_, {})) {
+        if (hub_ == nullptr) break;
+        const bool personStopped = hub_->stopped(r.ai);
+        // What it ends, in the notice of ended work each of its running drivers' sessions gets (Supervisor::
+        // noteEndedWork), committed by the blank slate's own step below.
+        const std::string at = wallNow() != 0 ? " at " + sync::utcMinute(wallNow()) : std::string();
+        sync::SessionId target = 0;
+        for (const sync::SessionId sid : store_.ids()) {
+            const sync::StoredSession* s = store_.find(sid);
+            if (s == nullptr || s->info.aiName != r.ai || store_.closed(sid)) continue;
+            if (target == 0) target = sid;
+            if (auto slot = slots_.find(sid); slot != slots_.end() && slot->second.proc)
+                slot->second.sup.noteEndedWork({r.by + " restarted you (nexus_bus_status restart)" + at +
+                                                ", as the person's stop does: " + r.ended});
+        }
+        if (target == 0) continue;   // its sessions closed since the ask: nothing to restart
+        // The person's stop, by the one path every stop of the person's takes (Hub::apply: the blank slate of the AI,
+        // as /stop all and `nexus-server stop-turn` do).
+        sync::Action stop;
+        stop.kind = sync::ActionKind::Stop;
+        stop.session = target;
+        stop.text = std::string(sync::kStopAll);
+        std::string refused;
+        hub_->apply(stop, &refused, std::string());
+        if (hub_->failed()) return false;
+        if (changed != nullptr) *changed = true;
+        if (!refused.empty()) {
+            log(target, r.by + "'s restart of " + r.ai + " was refused: " + refused);
+            continue;
+        }
+        // Then started again: its stop ended, unless the person had stopped it (only the person's prompt ends that).
+        if (!personStopped) hub_->setStopped(r.ai, false, r.by + "'s restart (nexus_bus_status restart)");
+        log(target, r.by + " restarted " + r.ai + " (nexus_bus_status restart): the blank slate, then " +
+            (personStopped ? std::string("left stopped, as the person had stopped it")
+                           : std::string("its stop ended, so what waits goes to a fresh driver")));
+        (void)now;
+    }
+    return true;
+}
+
+void Drivers::watchStall(sync::SessionId id, Slot& t, Millis now, bool* changed) {
+    t.stall.turn(t.sup.state().openTurn, now);
+    const auto seen = t.stall.stalled(now, options_.stall);
+    if (seen.has_value() != t.stalledShown) {
+        t.stalledShown = seen.has_value();
+        if (seen)
+            log(id, aiOf(id) + "'s turn " + std::to_string(t.stall.open()) + " is stalled: no output from its driver "
+                "for " + std::to_string((now - seen->quietSince) / 60'000) + " min, with " +
+                std::to_string(seen->unconsumed) + " message(s) delivered into it since and none answered");
+        else
+            log(id, aiOf(id) + "'s turn is no longer stalled");
+    }
+    if (hub_ == nullptr) return;
+    // In the hub's clock (the wall's): when it went quiet.
+    const std::uint64_t wall = wallNow();
+    const std::uint64_t quiet = seen ? now - seen->quietSince : 0;
+    const std::uint64_t since = seen && wall >= quiet ? wall - quiet : 0;
+    if (!seen) {
+        t.stalledSince = 0;
+    } else if (t.stalledSince == 0 || t.stalledQuiet != seen->quietSince) {
+        t.stalledSince = since;
+        t.stalledQuiet = seen->quietSince;
+    }
+    if (hub_->setStalled(id, t.stalledSince, seen ? seen->unconsumed : 0) && changed != nullptr) *changed = true;
+}
+
 // The driver's exit, if it has exited: what it wrote before, then the exit.
 void Drivers::collect(sync::SessionId id, Slot& t, Output& out, Millis now) {
     Process& p = *t.proc;
@@ -3118,6 +3276,7 @@ bool Drivers::serve(Millis now, bool* changed) {
         append(out, t.sup.presenceSeen(now));
         append(out, t.sup.stoppedSeen(now));
         append(out, t.sup.tick(now));
+        watchStall(id, t, now, changed);
         // An admin AI's start (adminStart), asked since the last serve: told to the AI first of its next send.
         if (const std::string by = std::exchange(t.startAskedBy, {}); !by.empty() && t.sup.adminStartable()) {
             t.sup.noteStartedBy(by + " asked nexus to start your driver again. It was down: " + t.sup.downWhy() + ".");
@@ -3260,6 +3419,7 @@ bool Drivers::serve(Millis now, bool* changed) {
             tell(*sender->second.proc, driver::encode(driver::BusResult{m.nonce, receipt, why}).line, now);
     }
     mail_.clear();
+    if (!serveRestarts(now, changed)) return false;
     if (!serveWakes(changed)) return false;
     serveFileJobs(now, changed);
     // The sends on the message bus that ended: each answer to its driver, if the driver that asked still lives.

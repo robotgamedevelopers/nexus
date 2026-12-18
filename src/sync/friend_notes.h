@@ -25,8 +25,11 @@ struct FriendStatus {
     std::string name;
     // working, idle, down (red: broken), configured (no session yet), or stopped: the person stopped it (Hub::stopped),
     // whatever runs, until the person prompts it (Glenn, 2026-12-10: "All friends are stopped except you. You should be
-    // able to see this?")
+    // able to see this?"); or stalled: working, its turn quiet with messages delivered into it unanswered
+    // (Hub::setStalled, server/turn_stall.h), which counts as working everywhere else.
     std::string state = "configured";
+    std::optional<std::uint64_t> stalledSinceMs;   // stalled: its turn's last output (hub's clock, ms)
+    std::uint32_t unconsumed = 0;                  // stalled: the messages delivered into it since
     std::uint32_t pips = 0;                // cells of the working strip the window draws: the AI's turn and each child
     std::vector<std::string> children;     // one per child agent or background program: its harness's label, or ""
     std::vector<std::uint64_t> childSessions;  // in children's order: the session of the AI that started each one
@@ -84,8 +87,10 @@ inline constexpr unsigned kLowCreditsPercent = 10;
 // session broke are different states."). The names are what the store keeps (Hub::notifyOff); the order is not.
 enum class NoteKind : std::uint8_t {
     Working, TurnEnded, SessionBroke, OffDuty, Stopped, Credits, CreditsLow, Online, Account, Model, Goal, Compaction,
-    AiAdded, AiRemoved, Restart, Delivery, WakeFromOthers, Blocked, Count
+    AiAdded, AiRemoved, Restart, Delivery, WakeFromOthers, Blocked, Stalled, Count
 };
+// Working, as the strip shows it: a stalled AI is still working (its turn is open).
+bool friendWorking(const FriendStatus& f);
 const char* kindName(NoteKind kind);
 std::optional<NoteKind> kindNamed(const std::string& name);
 // The kinds an AI turned off, as bits of NoteKind; 0 is every kind on, the default.
@@ -155,7 +160,7 @@ public:
     // What `ready` gave at `now` was delivered to `recipient` (committed with the turn it rides on): it goes. A
     // delivery refused keeps them for the next turn.
     void given(const std::string& recipient, std::uint64_t now);
-    // The AIs a note waits for that wakes them (a new AI joined), not working now.
+    // The AIs a note waits for that wakes them (a new AI joined; a friend stalled, to an admin AI), not working now.
     std::vector<std::string> toWake(const std::function<bool(const std::string&)>& working) const;
     // `recipient` turned `kind` off: what it holds of that kind goes.
     void turnedOff(const std::string& recipient, KindsOff off);

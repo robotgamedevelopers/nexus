@@ -129,3 +129,38 @@ The model is `models/Supervisor.tla` (`AdminStart`, `sh`, `AdminNeverPastSignIn`
 start that lifts a hold for a sign-in, and so starts a driver that asks for a login), and bound to the code by the
 supervisor's trace walk, whose admin starts are its `admin` steps.
 
+## A stalled turn, and restarting an AI
+
+A turn can wedge with its driver alive: rough edge re-f0f12c10, 2026-12-18, Aurora's turn stopped answering at
+05:01Z and the messages sent to her piled up unconsumed for more than two hours while nexus showed her working. The
+driver had not ended, so `start` (which mends only a driver that is down) had nothing to do, and nexus's kill guard
+rightly refuses any AI's kill of a nexus process.
+
+**Stalled.** A turn is stalled when it has been open for `turn_stall_ms` (20 minutes) with no output of any kind from
+its driver (no text, no tool call, nexus's own tools included, no child agent coming or going, no work of its harness's,
+no turn end) while `turn_stall_messages` (2) or more messages were delivered into it since its last output and none was
+answered (`src/server/turn_stall.h`; both limits are `server_limits` keys, `docs/policy.md`). What a driver says by
+itself of what it was given (its queue) or of its account (quota, usage) is not output: a wedged harness's driver still
+says those. The prompt that opened the turn is not counted. `nexus_bus_status who` then shows the AI `stalled` in place
+of `working`, with `for Ns` since its last output, `quiet since <UTC>` and `unconsumed <N>`; each AI with fleet admin is
+told at once, woken for it when it is not working (friend-status kind `stalled`, which it may turn off), and told again
+when it is no longer stalled; the server log says both. Nothing is ended for it: a stall is only shown. The watch is in
+the server's memory: a server that starts again watches afresh. The model is `models/Supervisor.tla` (`stall`,
+`StallTruthful`), checked on `MCSupervisorStall.cfg`, with the reversed witness `WSupStallWithoutMessages.cfg` (a
+detector that marks a turn stalled on silence alone).
+
+**Restart.** An AI with fleet admin can restart another AI: `nexus_bus_status` with `action` `restart` and `name`
+(`Drivers::adminRestart`). It is the person's stop, by the same path (a Stop action through `Hub::apply`, the blank
+slate `Hub::blankSlate` that Command-Escape, `/stop`, `/stop all` and `nexus-server stop-turn` take; the window's
+`/restart` restarts only the window): every turn, child agent and background program of the AI is stopped, its harness
+ended at its first idle point (a wedged one at the stop's deadline, `stop_ms`), its queued prompts, self-wakes and
+declarations dropped, and the messages other AIs sent it kept. Then its stop is ended, so those messages go to a fresh
+driver, which resumes the same conversation; an AI the person had stopped stays stopped until the person prompts it.
+The answer says, per session, what is ended (the turn, the child agents by label, the driver and its background
+programs, the queued prompts dropped, the messages kept); the server log has it with who asked; and the AI's next send
+opens with its notice of ended work, whose first line says who restarted it, when, and what was ended, followed by each
+background program by name. Refused for an AI without fleet admin, for an AI not in this nexus, and for the asking AI
+itself (a restart stops every session of it, this turn included, so the answer would be cut: the person's `/stop` or
+another admin restarts it).
+
+

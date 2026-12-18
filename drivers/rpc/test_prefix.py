@@ -16,8 +16,11 @@ import prefix_table
 # Grok tools rose 244 tokens on 2026-12-14 for nexus_child_batch (roadmap t-fn-grok-child-batches; Grok only).
 # Tools rose ~59 tokens on 2026-12-15 for nexus_ssh action login (a deploy login routed for the AI, docs/policy.md
 # "Deploy logins"), its words trimmed first: measured 8297 (codex), 8766 (grok), 8509 (antigravity, muse).
-BUDGET = {"codex": {"startup": 565, "tools": 8310}, "grok": {"startup": 820, "tools": 8780},
-          "antigravity": {"startup": 740, "tools": 8525}, "muse": {"startup": 925, "tools": 8525}}
+# Tools rose ~34 tokens on 2026-12-18 for nexus_bus_status restart and its stalled state and notify kind (rough edge
+# re-f0f12c10: an admin AI restarting a wedged AI), the start sentence merged with it to share words: measured 8331
+# (codex), 8800 (grok), 8543 (antigravity, muse).
+BUDGET = {"codex": {"startup": 565, "tools": 8350}, "grok": {"startup": 820, "tools": 8820},
+          "antigravity": {"startup": 740, "tools": 8560}, "muse": {"startup": 925, "tools": 8560}}
 
 
 class Prefix(unittest.TestCase):

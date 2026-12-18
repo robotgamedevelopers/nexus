@@ -11,7 +11,7 @@ namespace {
 
 constexpr const char* kNames[] = {"working", "turn-ended", "session-broke", "off-duty", "stopped", "credits",
                                   "credits-low", "online", "account", "model", "goal", "compaction", "ai-added",
-                                  "ai-removed", "restart", "delivery", "wake-from-others", "blocked"};
+                                  "ai-removed", "restart", "delivery", "wake-from-others", "blocked", "stalled"};
 static_assert(std::size(kNames) == static_cast<std::size_t>(NoteKind::Count));
 
 const FriendStatus* named(const std::vector<FriendStatus>& all, const std::string& name) {
@@ -20,7 +20,7 @@ const FriendStatus* named(const std::vector<FriendStatus>& all, const std::strin
     return nullptr;
 }
 
-bool running(const FriendStatus& f) { return f.state == "working"; }
+bool running(const FriendStatus& f) { return friendWorking(f); }
 
 // A time as the notes say it, in UTC: "2026-12-05T13:05:12Z".
 std::string utc(std::uint64_t unixMs) { return busSentLine(unixMs).substr(6); }
@@ -102,6 +102,8 @@ bool heldReady(const FriendNotes::Held& held, std::uint64_t now) {
 }
 
 } // namespace
+
+bool friendWorking(const FriendStatus& f) { return f.state == "working" || f.state == "stalled"; }
 
 std::string displayAiName(std::string_view name) {
     std::string out(name);
@@ -272,6 +274,24 @@ std::vector<FriendEvent> FriendNotes::changes(const std::vector<FriendStatus>& b
             say(NoteKind::Compaction, a, a + "'s context was compacted or cleared: it may have lost what it knew.");
         if (now.restartsToday > was->restartsToday)
             say(NoteKind::Restart, a, a + "'s driver was restarted to recover it: its background work may be gone.");
+        // A stalled turn (Hub::setStalled; rough edge re-f0f12c10), to each admin AI alone, at once, and waking it:
+        // the admin is the one that can restart it (nexus_bus_status restart).
+        const bool stalledNow = now.state == "stalled", stalledWas = was->state == "stalled";
+        if (stalledNow != stalledWas)
+            for (const auto& admin : after) {
+                if (admin.name == a ||
+                        std::find(admin.seat.begin(), admin.seat.end(), "admin") == admin.seat.end())
+                    continue;
+                say(NoteKind::Stalled, a, stalledNow
+                    ? displayAiName(a) + " is stalled: its turn has shown no output since " +
+                          (now.stalledSinceMs ? utc(*now.stalledSinceMs) : std::string("it opened")) + ", and " +
+                          std::to_string(now.unconsumed) + " message(s) delivered into it since wait unanswered. "
+                          "nexus_bus_status restart with name " + a + " restarts it as the person's stop does."
+                    : displayAiName(a) + " is no longer stalled (" + (now.state == "working" ? "its turn answers again"
+                                                                     : "now " + now.state) + ").");
+                out.back().only = admin.name;
+                out.back().immediate = true;
+            }
     }
     for (const auto& was : before)
         if (!named(after, was.name)) say(NoteKind::AiRemoved, was.name, was.name + " was removed from this nexus.");
@@ -400,6 +420,12 @@ std::vector<std::string> FriendNotes::toWake(const std::function<bool(const std:
     std::vector<std::string> out;
     for (const auto& [to, events] : joined_)
         if (!events.empty() && !working(to)) out.push_back(to);
+    // A friend stalled: told to an admin AI that can restart it, which is woken for it as for a new AI.
+    for (const auto& [to, held] : held_)
+        if (std::any_of(held.events.begin(), held.events.end(), [](const FriendEvent& e) {
+                return e.kind == NoteKind::Stalled;
+            }) && !working(to) && std::find(out.begin(), out.end(), to) == out.end())
+            out.push_back(to);
     return out;
 }
 
