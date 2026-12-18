@@ -206,7 +206,7 @@ void test('the admin\'s hook refuses it, end to end; an allow list that does not
     };
     const refused = await ask('ssh -v -F /dev/null root@138.199.242.142');
     assert.equal(refused.hookSpecificOutput?.['permissionDecision'], 'deny');
-    assert.match(refused.hookSpecificOutput?.['permissionDecisionReason'] ?? '', /names no key/u);
+    assert.match(refused.hookSpecificOutput['permissionDecisionReason'] ?? '', /names no key/u);
     assert.deepEqual(await ask('ssh -F /dev/null -i ~/.ssh/rowan-pq -o IdentitiesOnly=yes root@h true'), {});
     const broken = await ask('ssh root@h', () => { throw new Error('ssh-identities.json does not read'); });
     assert.match(broken.hookSpecificOutput?.['permissionDecisionReason'] ?? '', /could not check this call/u);
