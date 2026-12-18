@@ -2542,6 +2542,7 @@ void stalledTurnShownAndRestarted() {
         reg.ais[0].limit = false;
     });
     g.hub->goalsWith([&g] { return g.wall; });
+    g.hub->adminWith([&g](const sync::SessionInfo& info) { return g.drivers->admin(info); });   // as the server does
     policy::ServerLimits limits;
     limits.turnStallMs = 20 * kMin;
     limits.turnStallMessages = 2;
@@ -2551,36 +2552,35 @@ void stalledTurnShownAndRestarted() {
         g.wall = kT0 + minutes * kMin;
         g.serve();
     };
-    // cy's turn opens, says a little, then goes quiet; bo writes to it twice (a steering driver: into the turn).
+    // cy's turn opens and says a little; bo writes to it (a steering driver: into the turn). Friends are read once
+    // first, as the server's pass reads them: a change is told against that reading.
     g.prompt("cy", "long work");
     const std::uint64_t turn = g.turnOf("cy");
     CHECK(turn != 0);
     g.says("cy", driver::Text{turn, "looking"});
     g.prompt("bo", "ask cy");
     g.prompt("ada", "watch the team");
+    g.hub->observeFriends();
+    const auto stalledIn = [](const std::string& who) { return has(who, "cy\\tstalled"); };
     at(1);
     CHECK(has(g.sendTimed("bo", "cy", "", "", "Q1", "first question"), "nx-"));
-    // One message, quiet past the limit: not stalled (it takes two).
+    // One message, quiet 25 minutes: not stalled (it takes two).
     at(25);
-    CHECK(!has(g.query("ada", driver::BusQuery{0, {}, "who"}), "cy\\tstalled"));
-    CHECK(has(g.sendTimed("bo", "cy", "", "", "Q2", "second question"), "nx-"));
-    // Its own reports of what it was given, or of its account, are no output: still quiet. Two now, but the second
-    // came after its last output only 1 minute ago: the quiet runs from its last output, not from the messages.
-    g.says("cy", driver::Queue{turn, {}, {}});
-    at(26);
-    CHECK(!has(g.query("ada", driver::BusQuery{0, {}, "who"}), "cy\\tstalled"));
-    // Text resets the watch: two more messages, then 20 minutes of silence: stalled.
+    CHECK(!stalledIn(g.query("ada", driver::BusQuery{0, {}, "who"})));
+    // Text resets the watch, messages and all: the quiet runs from it.
     g.says("cy", driver::Text{turn, " still"});
-    at(27);
+    CHECK(has(g.sendTimed("bo", "cy", "", "", "Q2", "second question"), "nx-"));
+    // Its own report of what it was given is no output (a wedged harness's driver still says it).
+    g.says("cy", driver::Queue{turn, {}, {}});
+    at(30);
     CHECK(has(g.sendTimed("bo", "cy", "", "", "Q3", "third question"), "nx-"));
-    CHECK(has(g.sendTimed("bo", "cy", "", "", "Q4", "fourth question"), "nx-"));
-    at(46);
-    CHECK(!has(g.query("ada", driver::BusQuery{0, {}, "who"}), "cy\\tstalled"));   // 19 minutes
-    at(47);
+    at(44);
+    CHECK(!stalledIn(g.query("ada", driver::BusQuery{0, {}, "who"})));   // 19 minutes since its text
+    at(45);
     const std::string who = g.query("ada", driver::BusQuery{0, {}, "who"});
-    CHECK(has(who, "cy\\tstalled\\tpips 1\\tfor 1200s\\tquiet since " + sync::utcTime(kT0 + 27 * kMin).substr(0, 16)));
+    CHECK(has(who, "cy\\tstalled\\tpips 1\\tfor 1200s\\tquiet since " + sync::utcTime(kT0 + 25 * kMin)));
     CHECK(has(who, "\\tunconsumed 2"));
-    if (!has(who, "cy\\tstalled")) std::fprintf(stderr, "who: %s\n", who.c_str());
+    if (!has(who, "unconsumed 2")) std::fprintf(stderr, "who: %s\n", who.c_str());
     bool logged = false;
     for (const std::string& line : g.logged) logged = logged || has(line, "cy's turn " + std::to_string(turn) + " is stalled");
     CHECK(logged);
@@ -2626,7 +2626,7 @@ void stalledTurnShownAndRestarted() {
     CHECK(after > 0 && after != before);
     const std::string fresh = after > 0 && g.host.procs.contains(after) ? g.host.procs[after].toDriver : std::string();
     CHECK(has(fresh, "ada restarted you (nexus_bus_status restart) at "));
-    CHECK(has(fresh, "third question") || has(fresh, "fourth question"));
+    CHECK(has(fresh, "second question") || has(fresh, "third question"));
     if (!has(fresh, "ada restarted you")) std::fprintf(stderr, "fresh driver: %s\n", fresh.c_str());
     // Its new turn is watched afresh: not stalled.
     CHECK(!has(g.query("ada", driver::BusQuery{0, {}, "who"}), "cy\\tstalled"));
