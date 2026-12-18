@@ -22,7 +22,7 @@ from .account_runtime import cache_env, mcp_spec, nova_reserve_dir, nova_stand_i
 from .tool_link import with_note
 from .antigravity_account import write_project_agents
 from .git_grant import SOCKET_ROOT, git_identity_env, no_keychain_env, push_guard, with_push_guard
-from .grok_account import WORKER as GROK_WORKER
+from .grok_account import worker_effort as grok_worker_effort
 
 COMMAND = "project_shell"
 TOOL = served.tool(COMMAND)
@@ -57,11 +57,12 @@ def permission(params, session, tools):
                       and bool(tools) and (tool_name in {f"nexus_project__{tool}" for tool in tools} or bare))
     # Grok asks before its task tool starts a sub-agent, on the parent's session; the sub-agent's own calls come on
     # the parent's session too (the child named in _meta x.ai/requestingSessionId), so they pass the check below.
-    # Only the worker type has the parent's tools and no others (grok_account.WORKER); Grok's general-purpose type,
-    # the one an omitted subagent_type starts, has every built-in tool, so it is refused.
+    # Only the worker types have the parent's tools and no others (grok_account.WORKER, and nexus-worker-<effort>: the
+    # same tools at another effort, grok_account.worker_effort); Grok's general-purpose type, the one an omitted
+    # subagent_type starts, has every built-in tool, so it is refused.
     if (name is None and tools and isinstance(raw, dict) and raw.get("variant") == "Task" and isinstance(meta, dict)
             and isinstance(meta.get("x.ai/tool"), dict) and meta["x.ai/tool"].get("name") == "task"):
-        registered = raw.get("subagent_type") == GROK_WORKER
+        registered = grok_worker_effort(raw.get("subagent_type")) is not None
     allowed = bool(session and params.get("sessionId") == session and registered)
     # Anything else is rejected, and only that call: "cancelled" cancels the prompt, and Grok then ends the whole
     # turn ("The ACP harness ended the turn before completion") over one call to a tool it was not served.

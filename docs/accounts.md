@@ -637,6 +637,25 @@ how many children run now. A change after `nexus-server config reload` takes eff
 starts: a driver already running keeps the value it started with. The cases, the same for every harness, are
 `tests/driver/subagent_limit_cases.json`.
 
+### A child's model and effort
+
+Every AI may start each child agent on any of its harness's models, at any effort it chooses, medium by default (owner,
+2026-12-18). Every AI is told so in its startup context (`drivers/rpc/nexus_rpc/child-choice.txt`, the same words for
+every harness, and a line on how its harness does it); each harness gets the default its own way:
+
+| Harness | How the AI chooses | The default, medium |
+|---|---|---|
+| Claude | the Agent tool's `model` and `effort` | the startup line asks for effort medium unless the AI chooses another: Claude Code 2.1.352 has no setting for a sub-agent's default effort, and its Agent tool sets one only when instructions ask |
+| Codex | `spawn_agent`'s `model` and `reasoning_effort` | `-c agents.default_subagent_reasoning_effort="medium"` (Codex 0.167.2 and 0.177.1) |
+| Grok | `subagent_type` `nexus-worker-<effort>`, for each effort the account's catalog offers its one model (Grok 4.7), and a `nexus_child_batch` task's `effort` | `nexus-worker`'s definition says `effort: medium` |
+| Muse | an agent type per model and effort the account's catalog offers: `<model>` and `<model>-<effort>`, the model's dots as hyphens (`muse-ember-1-1-high`) | `<model>` runs at medium; `general-purpose`, `spark` and `wonder` stay at medium too |
+| Antigravity | PR 2098: `nexus-worker-<model>[-<effort>]` | the same, from the shared types (`nexus_rpc/worker_types.py`) |
+
+The generated types are written from the account's cached catalog (`catalogs/accounts/<account>/<harness>.json`) at
+each host's start, and those of a model or effort no longer offered are removed; with no catalog read yet, those
+already written are kept. `/agents` shows each child's model and effort where the harness reports it or the type names
+it.
+
 ## Where an AI's memory lives
 
 An AI's memory belongs to the AI: one directory, read at every start, the same whatever account the AI is signed in

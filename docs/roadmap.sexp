@@ -57,6 +57,7 @@
      ("fa-rough-edge" "A rough edge is one call: the house records it durably with who, harness, build and time, gives a receipt, dedupes, and tells the AI once when a build with the fix runs; it stays on that machine for its owner (the owner, 2026-12-01; PRs 594, 589)")
      ("fa-harness-review" "A change to a harness driver or the tool schemas is sent to the AIs on that harness for review before it merges; informs, never blocks (the owner, 2026-12-01; PR 585 closed unmerged)")
      ("fa-asked-again" "The three questions are asked again on a schedule the owner turns on, and after a build that stopped an AI working; answers kept beside the last round and what shipped since (the owner, 2026-12-01; PRs 594, 589)")
+     ("fa-child-model-effort" "v1.0.x: every AI launches child agents on any of its harness's models at any effort it chooses, default medium; Claude and Codex by a medium default and a startup line, Grok by effort (one model, Grok 4.7), Muse and Antigravity by a generated worker type per model and effort (the owner, 2026-12-18; Emma asked for Helium; PR 2098 for Antigravity)")
      )
    :columns (("done" "done"))
    :cells (
@@ -107,6 +108,7 @@
      ("fa-rough-edge" "done" "t-fa-rough-edge")
      ("fa-harness-review" "done" "t-fa-harness-review")
      ("fa-asked-again" "done" "t-fa-asked-again")
+     ("fa-child-model-effort" "done" "t-fa-child-model-effort")
      ))
   (:id "t-fa-no-acting" :type :task :title "nexus never acts as an AI without its asking: nexus_sprint runs only the verb asked and never" :state :done
    :evidence ("tools/sprint/main_test.go: go test -run TestHookInFirstIsTheAIsToMake (nexus_sprint runs only the verb asked, never a hook)" "models/SprintHook.tla WSprintHookAuto witness; tools/sprint/walk_test.go TestTraceWalk"))
@@ -205,6 +207,9 @@
   (:id "t-fa-harness-review" :type :task :title "Harness driver and tool schema PRs go to that harness's AIs for review, non-blocking (PR 585 closed unmerged)" :state :todo)
   (:id "t-fa-asked-again" :type :task :title "Asked again: off by default, the owner turns it on; rounds kept and compared (PRs 594, 589)" :state :done
    :evidence ("tests/server/house_test.cpp: ctest -R house_unit_asked" "drivers/claude/test/unit/house.test.ts" "drivers/rpc/test_house_tool.py" "docs/house.md"))
+  (:id "t-fa-child-model-effort" :type :task :title "Children on any of the AI's models at any effort, default medium: Claude, Codex, Grok, Muse (this PR) and Antigravity (PR 2098)" :state :todo
+   :evidence ("drivers/rpc/nexus_rpc/worker_types.py and child-choice.txt: the shared types and words" "drivers/rpc/test_child_model_effort.py: Grok's worker types by effort and its batch's effort, Muse's types per model and effort, Codex's default, /agents efforts" "drivers/rpc/test_codex_account.py: agents.default_subagent_reasoning_effort=\"medium\"" "drivers/claude/test/unit/driver.test.ts: the startup line and the Agent call's effort on /agents" "docs/accounts.md, A child's model and effort")
+   :note "Done when both PRs are merged: this one (Claude, Codex, Grok, Muse) and PR 2098 (Antigravity, pending its live probe). Grok's honouring of a definition's effort is read from the 1.0.88 binary, not yet probed live; Claude's medium default is an instruction, since Claude Code 2.1.352 has no setting for it.")
   ; The owner, 2026-11-30: "I'd like to use use the account ethically, without attempting to circumvent any limits or
   ; try to put any additional load onto anthropic's services." What the provider-load work left (nexus-provider-use review).
   (:id "provider-load" :type :roadmap :title "Provider load nobody asked for: what is left"

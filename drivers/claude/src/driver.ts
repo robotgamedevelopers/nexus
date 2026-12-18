@@ -27,6 +27,7 @@ import type { VerifiedLogin } from './verified.js';
 import { randomUUID } from 'node:crypto';
 import { namesIncoming, promptImages, promptText, type ImageBlock, type ImageFiles, type ImageScaler, type PromptImages } from './images.js';
 import { readFileSync } from 'node:fs';
+import { childChoiceLine } from './startup-text.js';
 import { isAbsolute } from 'node:path';
 import { hasWildcard } from './wall.js';
 import { resetFromText } from './reset_text.js';
@@ -621,8 +622,10 @@ export class Driver {
     private readonly labels = new Map<string, string>();      // each task's own description, for who (writeChildren)
     // Each agent's model, for /agents (writeChildren): by the tool call that started it, the model its Agent call named
     // (an alias, "sonnet"), then the model its own messages say it runs (parent_tool_use_id), which wins; and each task's
-    // call. Claude Code reports no sub-agent's effort.
+    // call. Claude Code reports no sub-agent's effort: each agent's is the one its Agent call named (toolEfforts), which
+    // the AI names for every child (startup-text.ts kClaudeChildLine), "" where it named none.
     private readonly toolModels = new Map<string, string>();
+    private readonly toolEfforts = new Map<string, string>();
     private readonly taskTools = new Map<string, string>();
     // The tool calls whose input named its own description (a Bash call's `description`): a shell task's label only
     // then, since Claude Code otherwise labels it with the command itself, which friends never read (who): else
@@ -1157,10 +1160,12 @@ export class Driver {
         const ids = [...this.children.keys()].slice(0, 1024);
         const labels = ids.map((id) => cut(this.labels.get(id) ?? '', 120));
         const models = ids.map((id) => cut(this.toolModels.get(this.taskTools.get(id) ?? '') ?? '', 120));
+        const efforts = ids.map((id) => cut(this.toolEfforts.get(this.taskTools.get(id) ?? '') ?? '', 16));
         this.writtenModels = models.join('\n');
         this.write({kind: 'child-agents', count: this.children.size,
             ...(labels.some((label) => label !== '') ? {labels} : {}),
-            ...(models.some((model) => model !== '') ? {models} : {})});
+            ...(models.some((model) => model !== '') ? {models} : {}),
+            ...(efforts.some((effort) => effort !== '') ? {efforts} : {})});
     }
 
     /**
@@ -1212,6 +1217,7 @@ export class Driver {
         this.labels.clear();
         this.taskTools.clear();
         this.toolModels.clear();
+        this.toolEfforts.clear();
         this.writtenModels = '';
         this.finished = [];
         this.commands = 0;
@@ -1287,7 +1293,9 @@ export class Driver {
             // The file-access rule (owner, 2026-11-30: "find / is explicitly forbidden"), for every session, the
             // primary one too; the hook refuses such a command as well (roots.ts).
             const fileRule = readFileSync(new URL('file-access-rule.txt', import.meta.url), 'utf8').trim();
-            start.startupContext = [this.args.startupContext, setupGuide, fileRule].filter(Boolean).join('\n\n');
+            // Children on any model at any effort, medium unless the AI chooses (owner, 2026-12-18): every session's.
+            const childChoice = childChoiceLine(readFileSync(new URL('child-choice.txt', import.meta.url), 'utf8'));
+            start.startupContext = [this.args.startupContext, setupGuide, fileRule, childChoice].filter(Boolean).join('\n\n');
             harness = this.host.startHarness(start);
         } catch (e) {
             this.fail(`the Claude harness did not start: ${message(e)}`);
@@ -2292,6 +2300,12 @@ export class Driver {
                 && input.model !== '' && !this.toolModels.has(b.id)) {
                 this.toolModels.set(b.id, input.model);
                 if (this.toolModels.size > 256) this.toolModels.delete(this.toolModels.keys().next().value ?? '');
+            }
+            // The effort an Agent call names (/agents): Claude Code reports none of a sub-agent's own.
+            if ((b.name === 'Agent' || b.name === 'Task') && typeof input === 'object' && input !== null
+                && 'effort' in input && typeof input.effort === 'string' && input.effort !== '') {
+                this.toolEfforts.set(b.id, input.effort);
+                if (this.toolEfforts.size > 256) this.toolEfforts.delete(this.toolEfforts.keys().next().value ?? '');
             }
             if (typeof input === 'object' && input !== null && 'description' in input
                 && typeof input.description === 'string' && input.description.trim() !== '') {

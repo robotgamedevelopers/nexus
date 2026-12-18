@@ -45,6 +45,13 @@ ANTIGRAVITY_WORKER_LINE = ("\nYou can start sub-agents with invoke_subagent, Typ
 NATIVE_BUS_LINE = "\nUse nexus_bus_send to contact another configured nexus AI."
 
 
+def codex_child_line():
+    """What a Codex AI is told of its children's model and effort (worker_types.child_choice): spawn_agent takes both,
+    and one that names no effort runs at medium (codex_account.CHILD_EFFORT)."""
+    from .worker_types import child_choice
+    return "\n" + child_choice() + " spawn_agent takes model and reasoning_effort."
+
+
 # Why the driver refuses a tool call the harness asks leave for (project_tools.permission).
 REFUSAL = "not a tool nexus serves to this session"
 
@@ -1720,12 +1727,22 @@ class Turn:
                     self.instructions += project_line(Path(self.cwd).resolve())
                 if self.harness == "muse" and project:
                     self.instructions += MUSE_SHELL_LINE
+                # Children on any model at any effort, medium by default (the owner, 2026-12-18): Grok's and Muse's
+                # by the generated types of the account's catalog (worker_types), given to chat_command to write.
+                worker_models = None
+                if self.harness in ("grok", "muse"):
+                    from .worker_types import account_catalog
+                    worker_models = account_catalog(self.harness, getattr(self, "account", None))
+                    options["worker_models"] = worker_models
                 if self.harness == "muse":
                     # The host outlives the turn while a sub-agent runs, and their results come as a new turn (Turn.run).
                     from .muse_account import subagent_instructions
-                    self.instructions += subagent_instructions()
+                    self.instructions += subagent_instructions(worker_models)
                 if self.harness == "grok":
-                    self.instructions += GROK_TOOLS_LINE
+                    from .grok_account import child_line
+                    self.instructions += GROK_TOOLS_LINE + child_line(worker_models)
+                if self.harness == "codex":
+                    self.instructions += codex_child_line()
                 if self.harness == "antigravity":
                     self.cwd = str(room)
                     self.instructions += ANTIGRAVITY_WORKER_LINE

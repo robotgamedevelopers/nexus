@@ -2481,7 +2481,7 @@ class ChildModels(unittest.TestCase):
                 seen.append(agents.runs())
         self.assertEqual(seen, [[("fake", "")]])
 
-    def test_grok_gives_the_model_and_no_effort(self):
+    def test_grok_gives_the_model_and_its_worker_types_effort(self):
         def spawn(child, model):
             update = {"sessionUpdate": "subagent_spawned", "subagent_id": child, "description": "w " + child}
             if model is not None:
@@ -2499,7 +2499,8 @@ class ChildModels(unittest.TestCase):
                 agents.update(method, params)
                 if agents.runs() and agents.runs() not in seen:
                     seen.append(agents.runs())
-        self.assertEqual(seen, [[("grok-fake", "")]])
+        # Grok reports no effort: a nexus-worker's is its type's, medium (grok_account.worker_effort).
+        self.assertEqual(seen, [[("grok-fake", "medium")]])
 
     def test_muse_and_antigravity_send_none_when_no_model_or_role_is_known(self):
         muse = backends.MuseAgents()

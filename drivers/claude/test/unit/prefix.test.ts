@@ -10,7 +10,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 
-import { busHookLine, kPeerLine } from '../../src/startup-text.js';
+import { busHookLine, childChoiceLine, kPeerLine } from '../../src/startup-text.js';
 import { listedTools } from '../../src/tool-check.js';
 
 /** The approximate tokens of `text`: ceil(UTF-8 bytes / 4). */
@@ -28,7 +28,9 @@ const read = (name: string): string => readFileSync(new URL(`../../src/${name}`,
 // "Deploy logins"), its words trimmed first; measured 8547.
 // 2026-12-18: tools 8560 to 8600 for nexus_bus_status restart and its stalled state and notify kind (rough edge
 // re-f0f12c10: an admin AI restarting a wedged AI), the start sentence merged with it to share words; measured 8581.
-const kBudget = { startup: 420, tools: 8600 };
+// 2026-12-18: startup 420 to 490 for the child-choice line (owner, 2026-12-18: children on any model, at any effort,
+// medium by default; drivers/rpc/nexus_rpc/child-choice.txt and startup-text.ts kClaudeChildLine); measured 477.
+const kBudget = { startup: 490, tools: 8600 };
 
 void test('the estimate is a fourth of the bytes, rounded up', () => {
     assert.deepEqual(['', 'a', 'abcd', 'abcde', 'é'].map(tokens), [0, 1, 1, 2, 1]);
@@ -40,6 +42,7 @@ void test('the Claude prefix stays inside its budget', async () => {
         'driver: file access rule': read('file-access-rule.txt'),
         'driver: bus hook': busHookLine('/d/bin/nova-bus', 'ai'),
         'driver: peer messages': kPeerLine,
+        'driver: child choice': childChoiceLine(read('child-choice.txt')),
     };
     const startup = Object.values(parts).reduce((n, text) => n + tokens(text), 0);
     const listed = (await listedTools()).filter((t) => t.listing === 'every-binding');

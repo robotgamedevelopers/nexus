@@ -292,7 +292,8 @@ class GrokBatchRunnerTests(unittest.IsolatedAsyncioTestCase):
             await asyncio.sleep(0)
             self.assertEqual(started, ["a"])
             self.assertEqual(runner.state.counts()["queued"], 2)
-            emit.assert_called_once_with("child-agents", count=2, labels=["native-2", "a"])
+            # The native child came with no worker type in this test (no effort known); the batch's runs at medium.
+            emit.assert_called_once_with("child-agents", count=2, labels=["native-2", "a"], efforts=["", "medium"])
 
             deliver("subagent_finished", "native-1")  # duplicate
             deliver("subagent_finished", "native-2")  # batch limit still holds

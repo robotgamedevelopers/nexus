@@ -1101,7 +1101,8 @@ class GrokAgents:
         self.root = root
         self.family = {root}
         self.running = {}   # child session: the description Grok gave it at its spawn
-        self.models = {}    # child session: the model Grok gave it at its spawn (/agents); Grok gives no effort
+        self.models = {}    # child session: the model Grok gave it at its spawn (/agents)
+        self.efforts = {}   # child session: its worker type's effort (grok_account.worker_effort); Grok says none
 
         self.finished_wakes = set()  # root children whose completion was already collected on this host
         self.wake_count = 0
@@ -1120,9 +1121,12 @@ class GrokAgents:
                 self.running[child] = said if isinstance(said, str) else ""
                 model = update.get("model")
                 self.models[child] = model if isinstance(model, str) else ""
+                from .grok_account import worker_effort
+                self.efforts[child] = worker_effort(update.get("subagent_type")) or ""
             elif kind == "subagent_finished":
                 self.running.pop(child, None)
                 self.models.pop(child, None)
+                self.efforts.pop(child, None)
                 will_wake = update.get("will_wake")
                 if (session == self.root and (will_wake is True or (idle and will_wake is None))
                         and child not in self.finished_wakes):
@@ -1145,8 +1149,9 @@ class GrokAgents:
         return list(self.running.values())
 
     def runs(self):
-        """Each running sub-agent's (model, effort): the model Grok reported at its spawn; it reports no effort."""
-        return [(self.models.get(child, ""), "") for child in self.running]
+        """Each running sub-agent's (model, effort): the model Grok reported at its spawn, and the effort of the worker
+        type it was spawned as (nexus-worker: medium; nexus-worker-<effort>), "" for another type."""
+        return [(self.models.get(child, ""), self.efforts.get(child, "")) for child in self.running]
 
 
 _INACTIVE_SUBAGENT_STATES = frozenset({
@@ -2812,7 +2817,10 @@ async def muse(rpc, turn):
     turn.sid = sid
     session_model = turn.model or (result["session"].get("modelId") if isinstance(result.get("session"), dict)
                                    and isinstance(result["session"].get("modelId"), str) else "")
-    turn.agents = MuseAgents(model=session_model, effort=turn.effort or _muse_default_effort(turn.account, session_model))
+    from .muse_account import subagent_roles
+    from .worker_types import account_catalog
+    turn.agents = MuseAgents(model=session_model, effort=turn.effort or _muse_default_effort(turn.account, session_model),
+                             role_models=subagent_roles(account_catalog("muse", getattr(turn, "account", None))))
     await muse_prompt(rpc, turn)
 
 
