@@ -112,9 +112,12 @@ class Accounts(unittest.TestCase):
             self.assertIn('"/guard"="read"', profile)
             env = next(c for c in command if c.startswith("shell_environment_policy.set="))
             self.assertIn('GIT_CONFIG_GLOBAL="/dev/null"', env)
-            self.assertIn('GIT_CONFIG_COUNT="1"', env)
+            # The guard, then the empty credential helper (git_grant.no_keychain_env).
+            self.assertIn('GIT_CONFIG_COUNT="2"', env)
             self.assertIn('GIT_CONFIG_KEY_0="core.hooksPath"', env)
             self.assertIn('GIT_CONFIG_VALUE_0="/guard/git-hooks"', env)
+            self.assertIn('GIT_CONFIG_KEY_1="credential.helper"', env)
+            self.assertIn('GIT_CONFIG_VALUE_1=""', env)
 
     def test_an_ai_not_limited_reads_the_process_wall_not_the_disk(self):
         # 2026-11-30: a command walking the home directory put up macOS's Music and Photos prompts, charged to

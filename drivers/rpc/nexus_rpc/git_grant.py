@@ -409,6 +409,39 @@ def git_identity_env(environ):
     return out if all(out.values()) else {}
 
 
+# No credential helper and no prompt for an AI's git, whatever the person's config names (docs/security.md, "No
+# keychain for an AI's git"). The person's global config on a Mac names credential.helper=osxkeychain, so any credential
+# lookup by an AI's git (a push or a private fetch over https) put a keychain dialog on his screen (Glenn, 2026-12-17:
+# 3-5 prompts in 10 minutes). An empty credential.helper resets the list of helpers every earlier config file built
+# (system, global, local, URL-specific ones too); GIT_CONFIG_COUNT pairs are read after them all, and before any -c, so
+# a deliberate `git -c credential.helper=...` (nova-secrets exec's clone recipe) still works. With no helper and no
+# prompt, git that needs a credential fails at once with "terminal prompts disabled".
+NO_CREDENTIAL_HELPER = ("credential.helper", "")
+NO_PROMPT_ENV = {"GIT_TERMINAL_PROMPT": "0", "GIT_ASKPASS": "/usr/bin/false", "SSH_ASKPASS": "/usr/bin/false"}
+
+
+def _config_count(env):
+    count = env.get("GIT_CONFIG_COUNT", "0")
+    if not re.fullmatch(r"[0-9]{1,4}", count):
+        raise ValueError("Invalid GIT_CONFIG_COUNT.")
+    return int(count)
+
+
+def no_keychain_env(env):
+    """`env` with no credential helper and no prompt for git (NO_CREDENTIAL_HELPER, NO_PROMPT_ENV): the empty helper
+    added after the git settings `env` already gives (GIT_CONFIG_COUNT and its pairs, never clobbered), unless the last
+    credential.helper among them is already the empty one (the launcher's, nexus_policy no_keychain), so it is added
+    once however many layers apply it."""
+    i = _config_count(env)
+    out = {**env, **NO_PROMPT_ENV}
+    helpers = [env.get(f"GIT_CONFIG_VALUE_{n}") for n in range(i) if env.get(f"GIT_CONFIG_KEY_{n}") == NO_CREDENTIAL_HELPER[0]]
+    if helpers and helpers[-1] == NO_CREDENTIAL_HELPER[1]:
+        return out
+    out.update({f"GIT_CONFIG_KEY_{i}": NO_CREDENTIAL_HELPER[0], f"GIT_CONFIG_VALUE_{i}": NO_CREDENTIAL_HELPER[1],
+                "GIT_CONFIG_COUNT": str(i + 1)})
+    return out
+
+
 def with_push_guard(env, hooks):
     """`env` with core.hooksPath = `hooks` added after the git settings it already gives, so an AI's own git runs the
     push guard (docs/security.md, "The push guard")."""
