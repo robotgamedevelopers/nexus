@@ -161,15 +161,14 @@ class WorkerTurn(unittest.IsolatedAsyncioTestCase):
         stale = backends.served_methods(SimpleNamespace(harness="grok", project_socket=SOCKET)) - {"nexus_child_batch"}
         self.assertNotIn(project_tools.COMMAND, stale)
 
-    async def test_a_misspelt_nexus_project_name_reaches_the_server_and_a_foreign_tool_is_refused(self):
-        # The server answers a name it does not serve with an error result the model goes on from; refusing it at the
-        # permission ends the whole turn (Grok 1.0.88).
-        worker = ScriptedWorker([([ask("nexus_project__nexus_board"), *call("c1", "use_tool")], "end_turn")])
-        await run(worker)
-        self.assertEqual(worker.permission_answers(), [{"outcome": {"outcome": "selected", "optionId": "allow-once"}}])
+    async def test_an_unserved_name_is_refused_and_named_in_the_reason(self):
+        # v1.0.x keeps the gate exact: a name this host does not serve is refused, and the reason names it.
         foreign = ask("tasks__list")["params"]
         self.assertEqual(grok_batch.refused_tool(foreign, project_tools.permission(foreign, "child-1", {"project_shell"})),
                          "tasks__list")
+        unserved = ask("nexus_project__nexus_board")["params"]
+        self.assertEqual(grok_batch.refused_tool(unserved, project_tools.permission(unserved, "child-1", {"project_shell"})),
+                         "nexus_project__nexus_board")
 
     async def test_the_runner_refuses_a_stopped_worker_with_its_reason(self):
         async def stopped(task):

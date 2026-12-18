@@ -44,16 +44,9 @@ def permission(params, session, tools):
     # Grok reaches MCP tools only through its use_tool meta-tool, and names the catalog key server__tool.
     raw = call.get("rawInput")
     meta = call.get("_meta")
-    # Any name on the nexus_project server is let through to that server, which runs only the tools it serves and
-    # answers any other name with an error result (Unknown project tool, -32601) the model reads and goes on from.
-    # Refusing it here instead ends the whole Grok turn (Grok 1.0.88: turn_completed stop_reason "cancelled",
-    # cancellationCategory PermissionRejected, for reject_once as for cancelled), and a child worker's turn with it
-    # (Johnny, 2026-12-17: nexus_board, nexus_read_file and the like ended turns over a misspelt name).
     if name is None and isinstance(raw, dict) and raw.get("variant") == "UseTool" and isinstance(meta, dict):
-        tool_name = raw.get("tool_name")
-        registered = bool(tools and isinstance(meta.get("x.ai/tool"), dict)
-                          and meta["x.ai/tool"].get("name") == "use_tool" and isinstance(tool_name, str)
-                          and tool_name.startswith("nexus_project__") and len(tool_name) > len("nexus_project__"))
+        registered = (isinstance(meta.get("x.ai/tool"), dict) and meta["x.ai/tool"].get("name") == "use_tool"
+                      and raw.get("tool_name") in {f"nexus_project__{tool}" for tool in tools})
     # Grok asks before its task tool starts a sub-agent, on the parent's session; the sub-agent's own calls come on
     # the parent's session too (the child named in _meta x.ai/requestingSessionId), so they pass the check below.
     # Only the worker type has the parent's tools and no others (grok_account.WORKER); Grok's general-purpose type,
@@ -62,9 +55,8 @@ def permission(params, session, tools):
             and isinstance(meta.get("x.ai/tool"), dict) and meta["x.ai/tool"].get("name") == "task"):
         registered = raw.get("subagent_type") == GROK_WORKER
     allowed = bool(session and params.get("sessionId") == session and registered)
-    # Anything else is rejected. Grok 1.0.88 ends the asking agent's whole turn over it, reject_once included
-    # (turn_completed stop_reason "cancelled", PermissionRejected): only a built-in tool nexus must not run (a Task
-    # with no nexus-worker type, open_page, another MCP server's tool) is still refused here.
+    # Anything else is rejected, and only that call: "cancelled" cancels the prompt, and Grok then ends the whole
+    # turn ("The ACP harness ended the turn before completion") over one call to a tool it was not served.
     for kind in ("allow_once",) if allowed else ("reject_once",):
         for option in params.get("options", []):
             if option.get("kind") == kind and isinstance(option.get("optionId"), str):

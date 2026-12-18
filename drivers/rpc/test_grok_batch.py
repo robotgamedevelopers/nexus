@@ -144,12 +144,8 @@ class GrokBatchRunnerTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("nexus_board", methods)
         request = grok_use_tool("root", "nexus_project__nexus_board")
         self.assertEqual(project_tools.permission(request, "root", methods)["optionId"], "allow-once")
-        # A name the server does not serve goes to the server, which answers it with an error result: refused here,
-        # Grok would end the whole turn (2026-12-17, PermissionRejected). Another server's tool is still refused.
         unknown = grok_use_tool("root", "nexus_project__unknown")
-        self.assertEqual(project_tools.permission(unknown, "root", methods)["optionId"], "allow-once")
-        foreign = grok_use_tool("root", "tasks__list")
-        self.assertEqual(project_tools.permission(foreign, "root", methods)["optionId"], "reject-once")
+        self.assertEqual(project_tools.permission(unknown, "root", methods)["optionId"], "reject-once")
         query, submit = mock.AsyncMock(), mock.AsyncMock()
         with tempfile.TemporaryDirectory() as tmp:
             async with project_tools.project_tools(Path(tmp), None, [], query_bus=query, child_batch=submit) as (_, socket):
