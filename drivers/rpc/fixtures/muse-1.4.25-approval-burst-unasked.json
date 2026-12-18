@@ -1,0 +1,1217 @@
+{
+ "source": "Aurora (Muse 1.4.25, muse-wonder-1.0 root, muse-spark-1.3 sub-agents), host of driver 5343, 2026-12-18 04:50:01Z: a burst of four approvals in 63 ms, three from sub-agents (project_shell) and the root turn run 01a28778-6497-7776-804a-0e007303055f's own nexus_bus_send (01a2877c-5350-...). session_log: the records of the burst cut from the session.jsonl (raw tool arguments trimmed): every approval Requested, and approval_command_intake received/settled (the driver's approval/decide) for the first three only. trace: Muse's own approval.requested/approval.decided lines (local-tracing/bootstrap/cli-db5bf26e-...log.1). wire: the approval/request messages the driver answered, rebuilt in MSP shape from the Requested records (ids, choices and requirement as recorded); the fourth never came: no approval/request, no decide, no intake. The root run waited on it until the session was looked at at 06:56Z; every later message was queued as a steer the blocked run never drained.",
+ "root_session": "01a284e9-dc28-7283-afff-022849076064",
+ "unasked": "01a2877c-5350-7f40-9086-f995efc4c720",
+ "pending": [
+  {
+   "approvalId": "01a2877c-4c49-7af1-933b-32c9de204dec",
+   "availableChoices": [
+    {
+     "choiceId": "allow_once",
+     "decision": "approved",
+     "label": "Allow once",
+     "scope": "once"
+    },
+    {
+     "choiceId": "allow_session",
+     "decision": "approvedForSession",
+     "label": "Allow for this session",
+     "scope": "session",
+     "rulePreview": "tool `mcp__nexus__project_shell`"
+    },
+    {
+     "choiceId": "allow_local_mcp_tool",
+     "decision": "approvedPolicyAmendment",
+     "label": "Always allow this MCP tool",
+     "scope": "localPersistent",
+     "rulePreview": "tool `mcp__nexus__project_shell`"
+    },
+    {
+     "choiceId": "abort",
+     "decision": "abort",
+     "label": "Reject",
+     "scope": "once",
+     "acceptsFeedback": true
+    }
+   ],
+   "currentRequirementId": {
+    "approvalId": "01a2877c-4c49-7af1-933b-32c9de204dec",
+    "sourceIndex": 0
+   },
+   "sessionId": "01a284e9-dc28-7283-afff-022849076064",
+   "subject": {
+    "kind": "tool",
+    "toolName": "mcp__nexus__project_shell"
+   },
+   "toolName": "mcp__nexus__project_shell",
+   "toolCallId": "call_01a2877c1f7a76149ef50a9c0f8dc1bc",
+   "taskId": "01a2877c-4c49-7af1-933b-32c9de204dec",
+   "itemId": "01a2877c-4c49-7af1-933b-32c9de204dec",
+   "rawArgs": "<trimmed>",
+   "runId": "01a28771-3df3-7433-b924-6660aecd1dbd"
+  },
+  {
+   "approvalId": "01a2877c-4cbf-71e1-8097-acfdb7731b2d",
+   "availableChoices": [
+    {
+     "choiceId": "allow_once",
+     "decision": "approved",
+     "label": "Allow once",
+     "scope": "once"
+    },
+    {
+     "choiceId": "allow_session",
+     "decision": "approvedForSession",
+     "label": "Allow for this session",
+     "scope": "session",
+     "rulePreview": "tool `mcp__nexus__project_shell`"
+    },
+    {
+     "choiceId": "allow_local_mcp_tool",
+     "decision": "approvedPolicyAmendment",
+     "label": "Always allow this MCP tool",
+     "scope": "localPersistent",
+     "rulePreview": "tool `mcp__nexus__project_shell`"
+    },
+    {
+     "choiceId": "abort",
+     "decision": "abort",
+     "label": "Reject",
+     "scope": "once",
+     "acceptsFeedback": true
+    }
+   ],
+   "currentRequirementId": {
+    "approvalId": "01a2877c-4cbf-71e1-8097-acfdb7731b2d",
+    "sourceIndex": 0
+   },
+   "sessionId": "01a284e9-dc28-7283-afff-022849076064",
+   "subject": {
+    "kind": "tool",
+    "toolName": "mcp__nexus__project_shell"
+   },
+   "toolName": "mcp__nexus__project_shell",
+   "toolCallId": "call_01a2877c18c171818b5aeb9cc9baefee",
+   "taskId": "01a2877c-4cbf-71e1-8097-acfdb7731b2d",
+   "itemId": "01a2877c-4cbf-71e1-8097-acfdb7731b2d",
+   "rawArgs": "<trimmed>",
+   "runId": "01a2877b-4198-7a51-b3e0-331bb96a827d"
+  },
+  {
+   "approvalId": "01a2877c-52d9-7733-a1fb-f3d80c6d130d",
+   "availableChoices": [
+    {
+     "choiceId": "allow_once",
+     "decision": "approved",
+     "label": "Allow once",
+     "scope": "once"
+    },
+    {
+     "choiceId": "allow_session",
+     "decision": "approvedForSession",
+     "label": "Allow for this session",
+     "scope": "session",
+     "rulePreview": "tool `mcp__nexus__project_shell`"
+    },
+    {
+     "choiceId": "allow_local_mcp_tool",
+     "decision": "approvedPolicyAmendment",
+     "label": "Always allow this MCP tool",
+     "scope": "localPersistent",
+     "rulePreview": "tool `mcp__nexus__project_shell`"
+    },
+    {
+     "choiceId": "abort",
+     "decision": "abort",
+     "label": "Reject",
+     "scope": "once",
+     "acceptsFeedback": true
+    }
+   ],
+   "currentRequirementId": {
+    "approvalId": "01a2877c-52d9-7733-a1fb-f3d80c6d130d",
+    "sourceIndex": 0
+   },
+   "sessionId": "01a284e9-dc28-7283-afff-022849076064",
+   "subject": {
+    "kind": "tool",
+    "toolName": "mcp__nexus__project_shell"
+   },
+   "toolName": "mcp__nexus__project_shell",
+   "toolCallId": "call_01a2877c262b75a8b29b68afdcf1f239",
+   "taskId": "01a2877c-52d9-7733-a1fb-f3d80c6d130d",
+   "itemId": "01a2877c-52d9-7733-a1fb-f3d80c6d130d",
+   "rawArgs": "<trimmed>",
+   "runId": "01a28778-906d-7513-be91-86f751db5dac"
+  },
+  {
+   "approvalId": "01a2877c-5350-7f40-9086-f995efc4c720",
+   "availableChoices": [
+    {
+     "choiceId": "allow_once",
+     "decision": "approved",
+     "label": "Allow once",
+     "scope": "once"
+    },
+    {
+     "choiceId": "allow_session",
+     "decision": "approvedForSession",
+     "label": "Allow for this session",
+     "scope": "session",
+     "rulePreview": "tool `mcp__nexus__nexus_bus_send`"
+    },
+    {
+     "choiceId": "allow_local_mcp_tool",
+     "decision": "approvedPolicyAmendment",
+     "label": "Always allow this MCP tool",
+     "scope": "localPersistent",
+     "rulePreview": "tool `mcp__nexus__nexus_bus_send`"
+    },
+    {
+     "choiceId": "abort",
+     "decision": "abort",
+     "label": "Reject",
+     "scope": "once",
+     "acceptsFeedback": true
+    }
+   ],
+   "currentRequirementId": {
+    "approvalId": "01a2877c-5350-7f40-9086-f995efc4c720",
+    "sourceIndex": 0
+   },
+   "sessionId": "01a284e9-dc28-7283-afff-022849076064",
+   "subject": {
+    "kind": "tool",
+    "toolName": "mcp__nexus__nexus_bus_send"
+   },
+   "toolName": "mcp__nexus__nexus_bus_send",
+   "toolCallId": "call_01a2877c123475ceaca66f9c7a22e38a",
+   "taskId": "01a2877c-5350-7f40-9086-f995efc4c720",
+   "itemId": "01a2877c-5350-7f40-9086-f995efc4c720",
+   "rawArgs": "<trimmed>",
+   "runId": "01a28778-6497-7776-804a-0e007303055f"
+  }
+ ],
+ "wire": [
+  {
+   "id": 900,
+   "jsonrpc": "2.0",
+   "method": "approval/request",
+   "params": {
+    "approvalId": "01a2877c-4c49-7af1-933b-32c9de204dec",
+    "availableChoices": [
+     {
+      "choiceId": "allow_once",
+      "decision": "approved",
+      "label": "Allow once",
+      "scope": "once"
+     },
+     {
+      "choiceId": "allow_session",
+      "decision": "approvedForSession",
+      "label": "Allow for this session",
+      "scope": "session",
+      "rulePreview": "tool `mcp__nexus__project_shell`"
+     },
+     {
+      "choiceId": "allow_local_mcp_tool",
+      "decision": "approvedPolicyAmendment",
+      "label": "Always allow this MCP tool",
+      "scope": "localPersistent",
+      "rulePreview": "tool `mcp__nexus__project_shell`"
+     },
+     {
+      "choiceId": "abort",
+      "decision": "abort",
+      "label": "Reject",
+      "scope": "once",
+      "acceptsFeedback": true
+     }
+    ],
+    "currentRequirementId": {
+     "approvalId": "01a2877c-4c49-7af1-933b-32c9de204dec",
+     "sourceIndex": 0
+    },
+    "sessionId": "01a284e9-dc28-7283-afff-022849076064",
+    "subject": {
+     "kind": "tool",
+     "toolName": "mcp__nexus__project_shell"
+    },
+    "toolName": "mcp__nexus__project_shell",
+    "toolCallId": "call_01a2877c1f7a76149ef50a9c0f8dc1bc",
+    "taskId": "01a2877c-4c49-7af1-933b-32c9de204dec",
+    "itemId": "01a2877c-4c49-7af1-933b-32c9de204dec",
+    "rawArgs": "<trimmed>",
+    "runId": "01a28771-3df3-7433-b924-6660aecd1dbd"
+   }
+  },
+  {
+   "id": 901,
+   "jsonrpc": "2.0",
+   "method": "approval/request",
+   "params": {
+    "approvalId": "01a2877c-4cbf-71e1-8097-acfdb7731b2d",
+    "availableChoices": [
+     {
+      "choiceId": "allow_once",
+      "decision": "approved",
+      "label": "Allow once",
+      "scope": "once"
+     },
+     {
+      "choiceId": "allow_session",
+      "decision": "approvedForSession",
+      "label": "Allow for this session",
+      "scope": "session",
+      "rulePreview": "tool `mcp__nexus__project_shell`"
+     },
+     {
+      "choiceId": "allow_local_mcp_tool",
+      "decision": "approvedPolicyAmendment",
+      "label": "Always allow this MCP tool",
+      "scope": "localPersistent",
+      "rulePreview": "tool `mcp__nexus__project_shell`"
+     },
+     {
+      "choiceId": "abort",
+      "decision": "abort",
+      "label": "Reject",
+      "scope": "once",
+      "acceptsFeedback": true
+     }
+    ],
+    "currentRequirementId": {
+     "approvalId": "01a2877c-4cbf-71e1-8097-acfdb7731b2d",
+     "sourceIndex": 0
+    },
+    "sessionId": "01a284e9-dc28-7283-afff-022849076064",
+    "subject": {
+     "kind": "tool",
+     "toolName": "mcp__nexus__project_shell"
+    },
+    "toolName": "mcp__nexus__project_shell",
+    "toolCallId": "call_01a2877c18c171818b5aeb9cc9baefee",
+    "taskId": "01a2877c-4cbf-71e1-8097-acfdb7731b2d",
+    "itemId": "01a2877c-4cbf-71e1-8097-acfdb7731b2d",
+    "rawArgs": "<trimmed>",
+    "runId": "01a2877b-4198-7a51-b3e0-331bb96a827d"
+   }
+  },
+  {
+   "id": 902,
+   "jsonrpc": "2.0",
+   "method": "approval/request",
+   "params": {
+    "approvalId": "01a2877c-52d9-7733-a1fb-f3d80c6d130d",
+    "availableChoices": [
+     {
+      "choiceId": "allow_once",
+      "decision": "approved",
+      "label": "Allow once",
+      "scope": "once"
+     },
+     {
+      "choiceId": "allow_session",
+      "decision": "approvedForSession",
+      "label": "Allow for this session",
+      "scope": "session",
+      "rulePreview": "tool `mcp__nexus__project_shell`"
+     },
+     {
+      "choiceId": "allow_local_mcp_tool",
+      "decision": "approvedPolicyAmendment",
+      "label": "Always allow this MCP tool",
+      "scope": "localPersistent",
+      "rulePreview": "tool `mcp__nexus__project_shell`"
+     },
+     {
+      "choiceId": "abort",
+      "decision": "abort",
+      "label": "Reject",
+      "scope": "once",
+      "acceptsFeedback": true
+     }
+    ],
+    "currentRequirementId": {
+     "approvalId": "01a2877c-52d9-7733-a1fb-f3d80c6d130d",
+     "sourceIndex": 0
+    },
+    "sessionId": "01a284e9-dc28-7283-afff-022849076064",
+    "subject": {
+     "kind": "tool",
+     "toolName": "mcp__nexus__project_shell"
+    },
+    "toolName": "mcp__nexus__project_shell",
+    "toolCallId": "call_01a2877c262b75a8b29b68afdcf1f239",
+    "taskId": "01a2877c-52d9-7733-a1fb-f3d80c6d130d",
+    "itemId": "01a2877c-52d9-7733-a1fb-f3d80c6d130d",
+    "rawArgs": "<trimmed>",
+    "runId": "01a28778-906d-7513-be91-86f751db5dac"
+   }
+  }
+ ],
+ "session_log": [
+  {
+   "stream": {
+    "kind": "session",
+    "id": "01a284e9-dc28-7283-afff-022849076064"
+   },
+   "sequence": 28742,
+   "recorded_at": 1797569401680138,
+   "payload_type": "runtime.session",
+   "payload": {
+    "kind": "run",
+    "run_id": "01a28778-6497-7776-804a-0e007303055f",
+    "event": {
+     "kind": "task_stream_linked",
+     "task_id": "01a2877c-5350-7f40-9086-f995efc4c720",
+     "task_stream": {
+      "kind": "task",
+      "id": "01a2877c-5350-7f40-9086-f995efc4c720"
+     },
+     "execution_mode": "foreground"
+    },
+    "source_run_record_id": "a8668cd3-7846-4b7e-baaf-9b95f5ada135",
+    "source_run_record_sequence": 103
+   }
+  },
+  {
+   "stream": {
+    "kind": "session",
+    "id": "01a284e9-dc28-7283-afff-022849076064"
+   },
+   "sequence": 28743,
+   "recorded_at": 1797569401688570,
+   "payload_type": "runtime.session",
+   "payload": {
+    "kind": "task",
+    "run_id": "01a28778-6497-7776-804a-0e007303055f",
+    "task_id": "01a2877c-5350-7f40-9086-f995efc4c720",
+    "event": {
+     "kind": "proposed",
+     "task_id": "01a2877c-5350-7f40-9086-f995efc4c720",
+     "task_kind": "tool.mcp__nexus__nexus_bus_send"
+    }
+   }
+  },
+  {
+   "stream": {
+    "kind": "session",
+    "id": "01a28771-3df3-7433-b924-6660aecd1dbd"
+   },
+   "sequence": 89,
+   "recorded_at": 1797569401693088,
+   "payload_type": "runtime.session",
+   "payload": {
+    "kind": "approval",
+    "run_id": "01a28771-3df3-7433-b924-6660aecd1dbd",
+    "event": {
+     "kind": "requested",
+     "session_stream": {
+      "kind": "session",
+      "id": "01a28771-3df3-7433-b924-6660aecd1dbd"
+     },
+     "pending_action_id": "01a2877c-4c49-7af1-933b-32c9de204dec",
+     "run_stream": {
+      "kind": "run",
+      "id": "01a28771-3df3-7433-b924-6660aecd1dbd"
+     },
+     "task_id": "01a2877c-4c49-7af1-933b-32c9de204dec",
+     "task_stream": {
+      "kind": "task",
+      "id": "01a2877c-4c49-7af1-933b-32c9de204dec"
+     },
+     "tool_call_id": "call_01a2877c1f7a76149ef50a9c0f8dc1bc",
+     "tool_name": "mcp__nexus__project_shell",
+     "raw_args": "<trimmed>",
+     "idempotency_key": "tool:call_01a2877c1f7a76149ef50a9c0f8dc1bc",
+     "approval_subject": {
+      "kind": "tool_action",
+      "tool_name": "mcp__nexus__project_shell"
+     },
+     "local_policy_persistence": true,
+     "execution_context": {},
+     "current_requirement_id": {
+      "pending_action_id": "01a2877c-4c49-7af1-933b-32c9de204dec",
+      "source_index": 0
+     },
+     "available_choices": [
+      {
+       "choice_id": "allow_once",
+       "label": "Allow once",
+       "decision": {
+        "kind": "approved"
+       }
+      },
+      {
+       "choice_id": "allow_session",
+       "label": "Allow for this session",
+       "decision": {
+        "kind": "approved_for_session"
+       },
+       "matcher": "tool_action",
+       "rule_preview": "tool `mcp__nexus__project_shell`"
+      },
+      {
+       "choice_id": "allow_local_mcp_tool",
+       "label": "Always allow this MCP tool",
+       "decision": {
+        "kind": "approved_policy_amendment",
+        "amendment": {
+         "effect": "allow",
+         "durability": "local_persistent",
+         "rule": {
+          "kind": "tool_action",
+          "tool_name": "mcp__nexus__project_shell"
+         },
+         "reason": null
+        }
+       },
+       "matcher": "tool_action",
+       "rule_preview": "tool `mcp__nexus__project_shell`"
+      },
+      {
+       "choice_id": "abort",
+       "label": "Reject",
+       "decision": {
+        "kind": "abort"
+       }
+      }
+     ],
+     "candidate_decisions": [
+      {
+       "decision": "approved",
+       "matcher": null
+      },
+      {
+       "decision": "approved_for_session",
+       "matcher": "tool_action"
+      },
+      {
+       "decision": "approved_policy_amendment",
+       "matcher": "tool_action"
+      },
+      {
+       "decision": "abort",
+       "matcher": null
+      }
+     ],
+     "presentation_phase": "human_pending"
+    }
+   }
+  },
+  {
+   "stream": {
+    "kind": "session",
+    "id": "01a28771-3df3-7433-b924-6660aecd1dbd"
+   },
+   "sequence": 90,
+   "recorded_at": 1797569401697952,
+   "payload_type": "approval_wait.effect.started",
+   "payload": {
+    "kind": "approval_wait_effect",
+    "run_id": "01a28771-3df3-7433-b924-6660aecd1dbd",
+    "record": {
+     "kind": "started",
+     "pending_action_id": "01a2877c-4c49-7af1-933b-32c9de204dec",
+     "task_id": "01a2877c-4c49-7af1-933b-32c9de204dec",
+     "run_stream": {
+      "kind": "run",
+      "id": "01a28771-3df3-7433-b924-6660aecd1dbd"
+     },
+     "task_stream": {
+      "kind": "task",
+      "id": "01a2877c-4c49-7af1-933b-32c9de204dec"
+     },
+     "tool_call_id": "call_01a2877c1f7a76149ef50a9c0f8dc1bc",
+     "tool_name": "mcp__nexus__project_shell"
+    }
+   }
+  },
+  {
+   "stream": {
+    "kind": "session",
+    "id": "01a2877b-4198-7a51-b3e0-331bb96a827d"
+   },
+   "sequence": 9,
+   "recorded_at": 1797569401721536,
+   "payload_type": "runtime.session",
+   "payload": {
+    "kind": "approval",
+    "run_id": "01a2877b-4198-7a51-b3e0-331bb96a827d",
+    "event": {
+     "kind": "requested",
+     "session_stream": {
+      "kind": "session",
+      "id": "01a2877b-4198-7a51-b3e0-331bb96a827d"
+     },
+     "pending_action_id": "01a2877c-4cbf-71e1-8097-acfdb7731b2d",
+     "run_stream": {
+      "kind": "run",
+      "id": "01a2877b-4198-7a51-b3e0-331bb96a827d"
+     },
+     "task_id": "01a2877c-4cbf-71e1-8097-acfdb7731b2d",
+     "task_stream": {
+      "kind": "task",
+      "id": "01a2877c-4cbf-71e1-8097-acfdb7731b2d"
+     },
+     "tool_call_id": "call_01a2877c18c171818b5aeb9cc9baefee",
+     "tool_name": "mcp__nexus__project_shell",
+     "raw_args": "<trimmed>",
+     "idempotency_key": "tool:call_01a2877c18c171818b5aeb9cc9baefee",
+     "approval_subject": {
+      "kind": "tool_action",
+      "tool_name": "mcp__nexus__project_shell"
+     },
+     "local_policy_persistence": true,
+     "execution_context": {},
+     "current_requirement_id": {
+      "pending_action_id": "01a2877c-4cbf-71e1-8097-acfdb7731b2d",
+      "source_index": 0
+     },
+     "available_choices": [
+      {
+       "choice_id": "allow_once",
+       "label": "Allow once",
+       "decision": {
+        "kind": "approved"
+       }
+      },
+      {
+       "choice_id": "allow_session",
+       "label": "Allow for this session",
+       "decision": {
+        "kind": "approved_for_session"
+       },
+       "matcher": "tool_action",
+       "rule_preview": "tool `mcp__nexus__project_shell`"
+      },
+      {
+       "choice_id": "allow_local_mcp_tool",
+       "label": "Always allow this MCP tool",
+       "decision": {
+        "kind": "approved_policy_amendment",
+        "amendment": {
+         "effect": "allow",
+         "durability": "local_persistent",
+         "rule": {
+          "kind": "tool_action",
+          "tool_name": "mcp__nexus__project_shell"
+         },
+         "reason": null
+        }
+       },
+       "matcher": "tool_action",
+       "rule_preview": "tool `mcp__nexus__project_shell`"
+      },
+      {
+       "choice_id": "abort",
+       "label": "Reject",
+       "decision": {
+        "kind": "abort"
+       }
+      }
+     ],
+     "candidate_decisions": [
+      {
+       "decision": "approved",
+       "matcher": null
+      },
+      {
+       "decision": "approved_for_session",
+       "matcher": "tool_action"
+      },
+      {
+       "decision": "approved_policy_amendment",
+       "matcher": "tool_action"
+      },
+      {
+       "decision": "abort",
+       "matcher": null
+      }
+     ],
+     "presentation_phase": "human_pending"
+    }
+   }
+  },
+  {
+   "stream": {
+    "kind": "session",
+    "id": "01a2877b-4198-7a51-b3e0-331bb96a827d"
+   },
+   "sequence": 10,
+   "recorded_at": 1797569401729702,
+   "payload_type": "approval_wait.effect.started",
+   "payload": {
+    "kind": "approval_wait_effect",
+    "run_id": "01a2877b-4198-7a51-b3e0-331bb96a827d",
+    "record": {
+     "kind": "started",
+     "pending_action_id": "01a2877c-4cbf-71e1-8097-acfdb7731b2d",
+     "task_id": "01a2877c-4cbf-71e1-8097-acfdb7731b2d",
+     "run_stream": {
+      "kind": "run",
+      "id": "01a2877b-4198-7a51-b3e0-331bb96a827d"
+     },
+     "task_stream": {
+      "kind": "task",
+      "id": "01a2877c-4cbf-71e1-8097-acfdb7731b2d"
+     },
+     "tool_call_id": "call_01a2877c18c171818b5aeb9cc9baefee",
+     "tool_name": "mcp__nexus__project_shell"
+    }
+   }
+  },
+  {
+   "stream": {
+    "kind": "session",
+    "id": "01a284e9-dc28-7283-afff-022849076064"
+   },
+   "sequence": 28744,
+   "recorded_at": 1797569401738299,
+   "payload_type": "runtime.approval_command_intake.received",
+   "payload": {
+    "kind": "approval_command_intake_received",
+    "record": {
+     "command_id": "01a2877c-5387-7fd2-aea8-425b2b676fe6",
+     "session_stream": {
+      "kind": "session",
+      "id": "01a284e9-dc28-7283-afff-022849076064"
+     },
+     "approval_id": "01a2877c-4c49-7af1-933b-32c9de204dec",
+     "requirement_id": {
+      "approval_id": "01a2877c-4c49-7af1-933b-32c9de204dec",
+      "source_index": 0
+     },
+     "choice_id": "allow_once"
+    }
+   }
+  },
+  {
+   "stream": {
+    "kind": "session",
+    "id": "01a28778-906d-7513-be91-86f751db5dac"
+   },
+   "sequence": 29,
+   "recorded_at": 1797569401746737,
+   "payload_type": "runtime.session",
+   "payload": {
+    "kind": "approval",
+    "run_id": "01a28778-906d-7513-be91-86f751db5dac",
+    "event": {
+     "kind": "requested",
+     "session_stream": {
+      "kind": "session",
+      "id": "01a28778-906d-7513-be91-86f751db5dac"
+     },
+     "pending_action_id": "01a2877c-52d9-7733-a1fb-f3d80c6d130d",
+     "run_stream": {
+      "kind": "run",
+      "id": "01a28778-906d-7513-be91-86f751db5dac"
+     },
+     "task_id": "01a2877c-52d9-7733-a1fb-f3d80c6d130d",
+     "task_stream": {
+      "kind": "task",
+      "id": "01a2877c-52d9-7733-a1fb-f3d80c6d130d"
+     },
+     "tool_call_id": "call_01a2877c262b75a8b29b68afdcf1f239",
+     "tool_name": "mcp__nexus__project_shell",
+     "raw_args": "<trimmed>",
+     "idempotency_key": "tool:call_01a2877c262b75a8b29b68afdcf1f239",
+     "approval_subject": {
+      "kind": "tool_action",
+      "tool_name": "mcp__nexus__project_shell"
+     },
+     "local_policy_persistence": true,
+     "execution_context": {},
+     "current_requirement_id": {
+      "pending_action_id": "01a2877c-52d9-7733-a1fb-f3d80c6d130d",
+      "source_index": 0
+     },
+     "available_choices": [
+      {
+       "choice_id": "allow_once",
+       "label": "Allow once",
+       "decision": {
+        "kind": "approved"
+       }
+      },
+      {
+       "choice_id": "allow_session",
+       "label": "Allow for this session",
+       "decision": {
+        "kind": "approved_for_session"
+       },
+       "matcher": "tool_action",
+       "rule_preview": "tool `mcp__nexus__project_shell`"
+      },
+      {
+       "choice_id": "allow_local_mcp_tool",
+       "label": "Always allow this MCP tool",
+       "decision": {
+        "kind": "approved_policy_amendment",
+        "amendment": {
+         "effect": "allow",
+         "durability": "local_persistent",
+         "rule": {
+          "kind": "tool_action",
+          "tool_name": "mcp__nexus__project_shell"
+         },
+         "reason": null
+        }
+       },
+       "matcher": "tool_action",
+       "rule_preview": "tool `mcp__nexus__project_shell`"
+      },
+      {
+       "choice_id": "abort",
+       "label": "Reject",
+       "decision": {
+        "kind": "abort"
+       }
+      }
+     ],
+     "candidate_decisions": [
+      {
+       "decision": "approved",
+       "matcher": null
+      },
+      {
+       "decision": "approved_for_session",
+       "matcher": "tool_action"
+      },
+      {
+       "decision": "approved_policy_amendment",
+       "matcher": "tool_action"
+      },
+      {
+       "decision": "abort",
+       "matcher": null
+      }
+     ],
+     "presentation_phase": "human_pending"
+    }
+   }
+  },
+  {
+   "stream": {
+    "kind": "session",
+    "id": "01a28778-906d-7513-be91-86f751db5dac"
+   },
+   "sequence": 30,
+   "recorded_at": 1797569401750941,
+   "payload_type": "approval_wait.effect.started",
+   "payload": {
+    "kind": "approval_wait_effect",
+    "run_id": "01a28778-906d-7513-be91-86f751db5dac",
+    "record": {
+     "kind": "started",
+     "pending_action_id": "01a2877c-52d9-7733-a1fb-f3d80c6d130d",
+     "task_id": "01a2877c-52d9-7733-a1fb-f3d80c6d130d",
+     "run_stream": {
+      "kind": "run",
+      "id": "01a28778-906d-7513-be91-86f751db5dac"
+     },
+     "task_stream": {
+      "kind": "task",
+      "id": "01a2877c-52d9-7733-a1fb-f3d80c6d130d"
+     },
+     "tool_call_id": "call_01a2877c262b75a8b29b68afdcf1f239",
+     "tool_name": "mcp__nexus__project_shell"
+    }
+   }
+  },
+  {
+   "stream": {
+    "kind": "session",
+    "id": "01a284e9-dc28-7283-afff-022849076064"
+   },
+   "sequence": 28745,
+   "recorded_at": 1797569401756461,
+   "payload_type": "runtime.session",
+   "payload": {
+    "kind": "approval",
+    "run_id": "01a28778-6497-7776-804a-0e007303055f",
+    "event": {
+     "kind": "requested",
+     "session_stream": {
+      "kind": "session",
+      "id": "01a284e9-dc28-7283-afff-022849076064"
+     },
+     "pending_action_id": "01a2877c-5350-7f40-9086-f995efc4c720",
+     "run_stream": {
+      "kind": "run",
+      "id": "01a28778-6497-7776-804a-0e007303055f"
+     },
+     "task_id": "01a2877c-5350-7f40-9086-f995efc4c720",
+     "task_stream": {
+      "kind": "task",
+      "id": "01a2877c-5350-7f40-9086-f995efc4c720"
+     },
+     "tool_call_id": "call_01a2877c123475ceaca66f9c7a22e38a",
+     "tool_name": "mcp__nexus__nexus_bus_send",
+     "raw_args": "<trimmed>",
+     "idempotency_key": "tool:call_01a2877c123475ceaca66f9c7a22e38a",
+     "approval_subject": {
+      "kind": "tool_action",
+      "tool_name": "mcp__nexus__nexus_bus_send"
+     },
+     "local_policy_persistence": true,
+     "execution_context": {},
+     "current_requirement_id": {
+      "pending_action_id": "01a2877c-5350-7f40-9086-f995efc4c720",
+      "source_index": 0
+     },
+     "available_choices": [
+      {
+       "choice_id": "allow_once",
+       "label": "Allow once",
+       "decision": {
+        "kind": "approved"
+       }
+      },
+      {
+       "choice_id": "allow_session",
+       "label": "Allow for this session",
+       "decision": {
+        "kind": "approved_for_session"
+       },
+       "matcher": "tool_action",
+       "rule_preview": "tool `mcp__nexus__nexus_bus_send`"
+      },
+      {
+       "choice_id": "allow_local_mcp_tool",
+       "label": "Always allow this MCP tool",
+       "decision": {
+        "kind": "approved_policy_amendment",
+        "amendment": {
+         "effect": "allow",
+         "durability": "local_persistent",
+         "rule": {
+          "kind": "tool_action",
+          "tool_name": "mcp__nexus__nexus_bus_send"
+         },
+         "reason": null
+        }
+       },
+       "matcher": "tool_action",
+       "rule_preview": "tool `mcp__nexus__nexus_bus_send`"
+      },
+      {
+       "choice_id": "abort",
+       "label": "Reject",
+       "decision": {
+        "kind": "abort"
+       }
+      }
+     ],
+     "candidate_decisions": [
+      {
+       "decision": "approved",
+       "matcher": null
+      },
+      {
+       "decision": "approved_for_session",
+       "matcher": "tool_action"
+      },
+      {
+       "decision": "approved_policy_amendment",
+       "matcher": "tool_action"
+      },
+      {
+       "decision": "abort",
+       "matcher": null
+      }
+     ],
+     "presentation_phase": "human_pending"
+    }
+   }
+  },
+  {
+   "stream": {
+    "kind": "session",
+    "id": "01a284e9-dc28-7283-afff-022849076064"
+   },
+   "sequence": 28746,
+   "recorded_at": 1797569401760543,
+   "payload_type": "approval_wait.effect.started",
+   "payload": {
+    "kind": "approval_wait_effect",
+    "run_id": "01a28778-6497-7776-804a-0e007303055f",
+    "record": {
+     "kind": "started",
+     "pending_action_id": "01a2877c-5350-7f40-9086-f995efc4c720",
+     "task_id": "01a2877c-5350-7f40-9086-f995efc4c720",
+     "run_stream": {
+      "kind": "run",
+      "id": "01a28778-6497-7776-804a-0e007303055f"
+     },
+     "task_stream": {
+      "kind": "task",
+      "id": "01a2877c-5350-7f40-9086-f995efc4c720"
+     },
+     "tool_call_id": "call_01a2877c123475ceaca66f9c7a22e38a",
+     "tool_name": "mcp__nexus__nexus_bus_send"
+    }
+   }
+  },
+  {
+   "stream": {
+    "kind": "session",
+    "id": "01a284e9-dc28-7283-afff-022849076064"
+   },
+   "sequence": 28747,
+   "recorded_at": 1797569401834705,
+   "payload_type": "runtime.approval_command_intake.received",
+   "payload": {
+    "kind": "approval_command_intake_received",
+    "record": {
+     "command_id": "01a2877c-5387-767c-87ea-52713b107614",
+     "session_stream": {
+      "kind": "session",
+      "id": "01a284e9-dc28-7283-afff-022849076064"
+     },
+     "approval_id": "01a2877c-4cbf-71e1-8097-acfdb7731b2d",
+     "requirement_id": {
+      "approval_id": "01a2877c-4cbf-71e1-8097-acfdb7731b2d",
+      "source_index": 0
+     },
+     "choice_id": "allow_once"
+    }
+   }
+  },
+  {
+   "stream": {
+    "kind": "session",
+    "id": "01a2877b-4198-7a51-b3e0-331bb96a827d"
+   },
+   "sequence": 11,
+   "recorded_at": 1797569401882660,
+   "payload_type": "runtime.session",
+   "payload": {
+    "kind": "approval",
+    "run_id": "01a2877b-4198-7a51-b3e0-331bb96a827d",
+    "event": {
+     "kind": "decision_applied",
+     "session_stream": {
+      "kind": "session",
+      "id": "01a2877b-4198-7a51-b3e0-331bb96a827d"
+     },
+     "pending_action_id": "01a2877c-4cbf-71e1-8097-acfdb7731b2d",
+     "decision": "approved",
+     "policy_result": "allow",
+     "amendment": null,
+     "decision_source": {
+      "kind": "human_approval",
+      "action_digest": "sha256:6e612722f2c229bee9c99a0846dcf4fe028f0ad51fd7c93ac18743a82d00bbad"
+     },
+     "decided_by_command_id": "01a2877c-5387-767c-87ea-52713b107614"
+    }
+   }
+  },
+  {
+   "stream": {
+    "kind": "session",
+    "id": "01a284e9-dc28-7283-afff-022849076064"
+   },
+   "sequence": 28749,
+   "recorded_at": 1797569401923733,
+   "payload_type": "runtime.approval_command_intake.received",
+   "payload": {
+    "kind": "approval_command_intake_received",
+    "record": {
+     "command_id": "01a2877c-5397-7fd6-ae73-2501c8035eb5",
+     "session_stream": {
+      "kind": "session",
+      "id": "01a284e9-dc28-7283-afff-022849076064"
+     },
+     "approval_id": "01a2877c-52d9-7733-a1fb-f3d80c6d130d",
+     "requirement_id": {
+      "approval_id": "01a2877c-52d9-7733-a1fb-f3d80c6d130d",
+      "source_index": 0
+     },
+     "choice_id": "allow_once"
+    }
+   }
+  },
+  {
+   "stream": {
+    "kind": "session",
+    "id": "01a284e9-dc28-7283-afff-022849076064"
+   },
+   "sequence": 28750,
+   "recorded_at": 1797569401966111,
+   "payload_type": "runtime.approval_command_intake.settled",
+   "payload": {
+    "kind": "approval_command_intake_settled",
+    "record": {
+     "command_id": "01a2877c-5387-767c-87ea-52713b107614",
+     "outcome": {
+      "kind": "result",
+      "result": {
+       "commandId": "01a2877c-5387-767c-87ea-52713b107614",
+       "status": "accepted",
+       "approvalId": "01a2877c-4cbf-71e1-8097-acfdb7731b2d",
+       "terminal": true
+      }
+     }
+    }
+   }
+  },
+  {
+   "stream": {
+    "kind": "session",
+    "id": "01a28778-906d-7513-be91-86f751db5dac"
+   },
+   "sequence": 31,
+   "recorded_at": 1797569401971366,
+   "payload_type": "runtime.session",
+   "payload": {
+    "kind": "approval",
+    "run_id": "01a28778-906d-7513-be91-86f751db5dac",
+    "event": {
+     "kind": "decision_applied",
+     "session_stream": {
+      "kind": "session",
+      "id": "01a28778-906d-7513-be91-86f751db5dac"
+     },
+     "pending_action_id": "01a2877c-52d9-7733-a1fb-f3d80c6d130d",
+     "decision": "approved",
+     "policy_result": "allow",
+     "amendment": null,
+     "decision_source": {
+      "kind": "human_approval",
+      "action_digest": "sha256:fcdfdb577d1edf787b35d0d16122e2e6a4f0294c2ce3d0f27ba0dc763f6a59c6"
+     },
+     "decided_by_command_id": "01a2877c-5397-7fd6-ae73-2501c8035eb5"
+    }
+   }
+  },
+  {
+   "stream": {
+    "kind": "session",
+    "id": "01a284e9-dc28-7283-afff-022849076064"
+   },
+   "sequence": 28751,
+   "recorded_at": 1797569402013086,
+   "payload_type": "runtime.approval_command_intake.settled",
+   "payload": {
+    "kind": "approval_command_intake_settled",
+    "record": {
+     "command_id": "01a2877c-5397-7fd6-ae73-2501c8035eb5",
+     "outcome": {
+      "kind": "result",
+      "result": {
+       "commandId": "01a2877c-5397-7fd6-ae73-2501c8035eb5",
+       "status": "accepted",
+       "approvalId": "01a2877c-52d9-7733-a1fb-f3d80c6d130d",
+       "terminal": true
+      }
+     }
+    }
+   }
+  },
+  {
+   "stream": {
+    "kind": "session",
+    "id": "01a2877b-4198-7a51-b3e0-331bb96a827d"
+   },
+   "sequence": 12,
+   "recorded_at": 1797569403413244,
+   "payload_type": "approval_wait.effect.terminal",
+   "payload": {
+    "kind": "approval_wait_effect",
+    "run_id": "01a2877b-4198-7a51-b3e0-331bb96a827d",
+    "record": {
+     "kind": "terminal",
+     "pending_action_id": "01a2877c-4cbf-71e1-8097-acfdb7731b2d",
+     "outcome": {
+      "kind": "approved"
+     }
+    }
+   }
+  },
+  {
+   "stream": {
+    "kind": "session",
+    "id": "01a28778-906d-7513-be91-86f751db5dac"
+   },
+   "sequence": 32,
+   "recorded_at": 1797569403485136,
+   "payload_type": "approval_wait.effect.terminal",
+   "payload": {
+    "kind": "approval_wait_effect",
+    "run_id": "01a28778-906d-7513-be91-86f751db5dac",
+    "record": {
+     "kind": "terminal",
+     "pending_action_id": "01a2877c-52d9-7733-a1fb-f3d80c6d130d",
+     "outcome": {
+      "kind": "approved"
+     }
+    }
+   }
+  },
+  {
+   "stream": {
+    "kind": "session",
+    "id": "01a28771-3df3-7433-b924-6660aecd1dbd"
+   },
+   "sequence": 91,
+   "recorded_at": 1797569403659376,
+   "payload_type": "runtime.session",
+   "payload": {
+    "kind": "approval",
+    "run_id": "01a28771-3df3-7433-b924-6660aecd1dbd",
+    "event": {
+     "kind": "decision_applied",
+     "session_stream": {
+      "kind": "session",
+      "id": "01a28771-3df3-7433-b924-6660aecd1dbd"
+     },
+     "pending_action_id": "01a2877c-4c49-7af1-933b-32c9de204dec",
+     "decision": "approved",
+     "policy_result": "allow",
+     "amendment": null,
+     "decision_source": {
+      "kind": "human_approval",
+      "action_digest": "sha256:b403e4c934b2558851fcce3d531b170e62dda36578a953cf755f8e366b151c48"
+     },
+     "decided_by_command_id": "01a2877c-5387-7fd2-aea8-425b2b676fe6"
+    }
+   }
+  },
+  {
+   "stream": {
+    "kind": "session",
+    "id": "01a284e9-dc28-7283-afff-022849076064"
+   },
+   "sequence": 28752,
+   "recorded_at": 1797569403664568,
+   "payload_type": "runtime.approval_command_intake.settled",
+   "payload": {
+    "kind": "approval_command_intake_settled",
+    "record": {
+     "command_id": "01a2877c-5387-7fd2-aea8-425b2b676fe6",
+     "outcome": {
+      "kind": "result",
+      "result": {
+       "commandId": "01a2877c-5387-7fd2-aea8-425b2b676fe6",
+       "status": "accepted",
+       "approvalId": "01a2877c-4c49-7af1-933b-32c9de204dec",
+       "terminal": true
+      }
+     }
+    }
+   }
+  }
+ ],
+ "trace": [
+  "2026-12-18T04:50:01.693046Z INFO tbh.local.approval L11 event=\"approval.requested\" pending_action_id=01a2877c-4c49-7af1-933b-32c9de204dec task_id=01a2877c-4c49-7af1-933b-32c9de204dec run_id=01a28771-3df3-7433-b924-6660aecd1dbd tool_name=\"mcp__nexus__project_shell\" approval_mode=\"prompt_unmatched\" request_source=\"delegated_subagent\" presentation=\"human_pending\" subject=\"tool_action\" choice_count=4 stage_count=0 outcome=\"pending\"",
+  "2026-12-18T04:50:01.721510Z INFO tbh.local.approval L11 event=\"approval.requested\" pending_action_id=01a2877c-4cbf-71e1-8097-acfdb7731b2d task_id=01a2877c-4cbf-71e1-8097-acfdb7731b2d run_id=01a2877b-4198-7a51-b3e0-331bb96a827d tool_name=\"mcp__nexus__project_shell\" approval_mode=\"prompt_unmatched\" request_source=\"delegated_subagent\" presentation=\"human_pending\" subject=\"tool_action\" choice_count=4 stage_count=0 outcome=\"pending\"",
+  "2026-12-18T04:50:01.738453Z INFO tbh.local.approval L11 event=\"approval.requested\" pending_action_id=01a2877c-52d9-7733-a1fb-f3d80c6d130d task_id=01a2877c-52d9-7733-a1fb-f3d80c6d130d run_id=01a28778-906d-7513-be91-86f751db5dac tool_name=\"mcp__nexus__project_shell\" approval_mode=\"prompt_unmatched\" request_source=\"delegated_subagent\" presentation=\"human_pending\" subject=\"tool_action\" choice_count=4 stage_count=0 outcome=\"pending\"",
+  "2026-12-18T04:50:01.756434Z INFO tbh.local.approval L11 event=\"approval.requested\" pending_action_id=01a2877c-5350-7f40-9086-f995efc4c720 task_id=01a2877c-5350-7f40-9086-f995efc4c720 run_id=01a28778-6497-7776-804a-0e007303055f tool_name=\"mcp__nexus__nexus_bus_send\" approval_mode=\"prompt_unmatched\" request_source=\"main_turn\" presentation=\"human_pending\" subject=\"tool_action\" choice_count=4 stage_count=0 outcome=\"pending\"",
+  "2026-12-18T04:50:01.886906Z INFO tbh.local.approval L81 event=\"approval.decided\" pending_action_id=01a2877c-4cbf-71e1-8097-acfdb7731b2d task_id=01a2877c-4cbf-71e1-8097-acfdb7731b2d run_id=01a2877b-4198-7a51-b3e0-331bb96a827d tool_name=\"mcp__nexus__project_shell\" request_source=\"delegated_subagent\" decision=\"approved\" decision_source=\"human\" audit_recorded=true outcome=\"allowed\"",
+  "2026-12-18T04:50:01.975487Z INFO tbh.local.approval L81 event=\"approval.decided\" pending_action_id=01a2877c-52d9-7733-a1fb-f3d80c6d130d task_id=01a2877c-52d9-7733-a1fb-f3d80c6d130d run_id=01a28778-906d-7513-be91-86f751db5dac tool_name=\"mcp__nexus__project_shell\" request_source=\"delegated_subagent\" decision=\"approved\" decision_source=\"human\" audit_recorded=true outcome=\"allowed\"",
+  "2026-12-18T04:50:03.664541Z INFO tbh.local.approval L81 event=\"approval.decided\" pending_action_id=01a2877c-4c49-7af1-933b-32c9de204dec task_id=01a2877c-4c49-7af1-933b-32c9de204dec run_id=01a28771-3df3-7433-b924-6660aecd1dbd tool_name=\"mcp__nexus__project_shell\" request_source=\"delegated_subagent\" decision=\"approved\" decision_source=\"human\" audit_recorded=true outcome=\"allowed\""
+ ]
+}
