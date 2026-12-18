@@ -833,7 +833,7 @@ private:
     // and no effect, so nothing shows it as the person's entry or as a notice; the transcript shows only the AI's turn.
     void putFirst(std::string prompt);
     // What ended the turn a recovery tells the AI to go on from (recover), as nexus recorded it.
-    std::string recoveredWhy() const;
+    std::string recoveredWhy(bool keptWork) const;
     // What ended the turn the end of a usage limit's wait tells the AI to go on from (tryLimitWake).
     std::string limitWhy() const;
     // Said once, with kInterruptedPrompt put first by a recovery or a limit's end (Config::interrupted).

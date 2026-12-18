@@ -5,7 +5,11 @@ and nexus_ssh job b85014ae26cc383e on amd-1 told "unknown to nexus" after the fa
 exit 0). No real time, socket, process or network: Codex's app server is a scripted event stream, the machine's jobs
 a dictionary, the ledger a list."""
 import asyncio
+import contextlib
+import tempfile
 import unittest
+from collections import deque
+from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
@@ -268,3 +272,80 @@ class TurnStartReconciles(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RefusedTurnKeepsTheHost(unittest.IsolatedAsyncioTestCase):
+    """A turn Codex did not complete (a provider's refusal of that one turn, its app server still up) ends with its
+    error, and the app server stays, with the sub-agents and background programs it runs, for the next turn on it
+    (Stella, 2026-12-18: each of 7 cyber_policy refusals reaped her Codex app server and ~60 workers with it, the server
+    logging "no background job it started was still running" as it restarted the driver; models/RpcWake.tla
+    TurnRefused, witness WWakeRefusalReaps). Any other failure reaps it as before. No process, socket or real time: the
+    host is a stand-in, the turn's prompt raises what codex_turn raises, and reap is recorded."""
+
+    async def run_turn(self, raised, children):
+        with tempfile.TemporaryDirectory() as home:
+            args = SimpleNamespace(harness="codex", account="codex-main", account_home=Path(home), cwd=home,
+                                   resume=None, limit=None, project_root=None, keep_out=[], instructions="",
+                                   model=None, effort=None)
+            t = driver.Turn(args, "go on", 2)
+            proc = SimpleNamespace(returncode=None, pid=4242)
+            rpc = SimpleNamespace(events=deque(), tail=None)
+            t.host, t.resources = (proc, rpc), contextlib.AsyncExitStack()
+            t.children = children
+            reaped, lines = [], []
+
+            async def prompt(rpc_, turn_):
+                raise raised
+
+            async def reap(proc_, rpc_, **kwargs):
+                reaped.append(proc_)
+            with mock.patch.dict(backends.PROMPTS, {"codex": prompt}), \
+                    mock.patch.object(driver, "reap", reap), \
+                    mock.patch.object(driver, "process_env", lambda *a: {}), \
+                    mock.patch.object(driver, "emit", lambda kind, **f: lines.append({"kind": kind, **f})), \
+                    mock.patch.object(driver.Turn, "kick_job_sweep", lambda self: None), \
+                    mock.patch.object(driver.Turn, "emit_meter", lambda self: None):
+                fatal = await t.run()
+            return t, proc, fatal, reaped, lines
+
+    def refusal(self):
+        return backends.codex_incomplete({"status": "failed", "error": CYBER}, None, "item/completed (mcpToolCall)")
+
+    async def test_a_refused_turn_keeps_the_host_and_everything_on_it(self):
+        t, proc, fatal, reaped, lines = await self.run_turn(self.refusal(), children=60)
+        self.assertFalse(fatal)
+        self.assertEqual(reaped, [])
+        self.assertIs(t.host[0], proc)          # the next turn runs on this host (serve: turn.renew, PROMPTS)
+        self.assertEqual(t.children, 60)        # no zero: its agents and programs run on
+        kinds = [line["kind"] for line in lines]
+        # The error, then busy before the done: the server reads the turn's end with the kept host already said, so
+        # it keeps the driver for its recovery rather than ending it (Supervisor::recover).
+        self.assertEqual(kinds[0], "error")
+        self.assertIn("Codex did not complete the turn", lines[0]["cause"])
+        self.assertLess(kinds.index("busy"), kinds.index("done"))
+        self.assertIn({"kind": "busy", "busy": True}, lines)
+        self.assertEqual(lines[-1]["kind"], "done")
+        self.assertEqual(lines[-1]["outcome"], "error")
+        self.assertNotIn({"kind": "child-agents", "count": 0}, [{k: v for k, v in x.items() if k in ("kind", "count")}
+                                                                 for x in lines])
+
+    async def test_a_refused_turn_with_nothing_running_reaps_as_before(self):
+        t, proc, _, reaped, lines = await self.run_turn(self.refusal(), children=0)
+        self.assertEqual(reaped, [proc])
+        self.assertIsNone(t.host)
+        self.assertNotIn({"kind": "busy", "busy": True}, lines)
+
+    async def test_any_other_failure_reaps_the_host(self):
+        for raised in (backends.Failure("Codex did not confirm a ChatGPT account."),
+                       backends.Failure("Codex reported that application network permission was revoked.")):
+            with self.subTest(str(raised)):
+                t, proc, _, reaped, lines = await self.run_turn(raised, children=5)
+                self.assertEqual(reaped, [proc])
+                self.assertIsNone(t.host)
+                self.assertEqual(t.children, 0)
+                self.assertEqual(lines[-1]["outcome"], "error")
+
+    def test_only_an_incomplete_turn_is_turn_only(self):
+        self.assertTrue(self.refusal().turn_only)
+        self.assertFalse(backends.Failure("x").turn_only)
+        self.assertFalse(backends.usage_limit().turn_only)

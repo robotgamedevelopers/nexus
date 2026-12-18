@@ -1593,6 +1593,7 @@ class Turn:
         outcome = "error"
         fatal = False
         keep = False
+        turn_only = False   # the harness failed this turn alone and is up (Failure.turn_only): kept as a good end's
         try:
             if kept:
                 await PROMPTS[self.harness](rpc, self)
@@ -1884,6 +1885,7 @@ class Turn:
             resets = {"resets_at": at} if at else {}
             error(code, cause, account=self.account, turn=self.number, fix=exc.fix if code == exc.code else None, **resets)
             fatal = code == "no-credential"
+            turn_only = exc.turn_only and code == exc.code and not fatal
         except (TimeoutError, OSError) as exc:
             self.end()
             # The server's log keeps the driver's stderr: what went wrong, so a failure is never only "invalid or late".
@@ -1918,13 +1920,16 @@ class Turn:
                 asker.closed()
             # A turn that ends well while sub-agents it started still run, or with results of theirs the AI has not
             # had, keeps the host for them: they go on, and their results wake the AI (Turn.idle, docs/driver-protocol.md
-            # "Waking the AI"). Any other end reaps it. models/RpcWake.tla, TurnEndWith and Keeps("fixed").
+            # "Waking the AI"). So does one the harness failed alone, its process still up (Failure.turn_only: a
+            # provider's refusal of the turn): the error ends the turn, never the work the AI started, and the next
+            # turn runs on the same host (Stella, 2026-12-18: each cyber_policy refusal reaped ~60 workers). Any other
+            # end reaps it. models/RpcWake.tla, TurnEndWith, TurnRefused and Keeps("fixed").
             # The provider can start a result prompt without sending will_wake on its last child.
             grok_wake = self.harness == "grok" and (
                 getattr(getattr(self, "agents", None), "wake_count", 0)
                 or any(backends.grok_result_started(method, params, self.sid)
                        for method, params in getattr(rpc, "events", ())))
-            keep = (outcome == "ok" and not self.abandoned and self.harness in IDLE
+            keep = ((outcome == "ok" or turn_only) and not self.abandoned and self.harness in IDLE
                     and (self.children > 0 or self.results or grok_wake
                          or (self.codex_goal is not None and self.codex_goal.active))
                     and proc is not None and proc.returncode is None)
