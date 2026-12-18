@@ -278,8 +278,8 @@ pair. Not supported on iOS yet, where it says so.
 
 The fork can return `prompt_command` for a draft that should bypass the account reminder.
 
-`repeating_keys` lists the chords whose bindings run again at each repeat of a held key (by default the tab-switching
-chords; Command-Up/Down, which open the session menu and move its light, run once per press); every other binding runs once per press (`docs/ui-configuration.md`).
+`repeating_keys` lists the chords whose bindings run again at each repeat of a held key (by default none: tab switching
+included, every binding runs once per press; `docs/ui-configuration.md`).
 
 `session_menu_passes` lists the window actions whose bindings still run while the session menu is open, closing it (by
 default `new_session`, `archive_session` and `select_tab`); the open menu takes every other key and does nothing with it.

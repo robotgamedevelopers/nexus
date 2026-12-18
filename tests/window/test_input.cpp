@@ -1100,11 +1100,13 @@ void hideModeTranscript(Model& model, std::size_t tab);
 // A key binding fires on the physical press only (Glenn, 2026-12-04: "holding cmd-H toggles rapidly between hide and
 // not hide AI stuffs", then "it really should be keyed only on PRESS"): for every chord of the shipped key table, one
 // press, a dozen of the platform's repeats (PrAppKeyboardEvent::repeat, NSEvent isARepeat), each in a frame of its own
-// as a held key's arrive, and the release run the binding exactly once; a second press runs it again. The one
-// exception is tab switching ("for tab switching, it's OK to let them race"): the policy's repeating_keys, by default
-// every chord bound to select_tab, run at each repeat. The key table is policy, so whatever chord a person binds holds
-// the same. Plant: drop `&& (binding.repeats || !prUiKeyRepeated(ui))` in captureShortcuts and every binding runs
-// thirteen times; drop repeating_keys from window.star and tab switching runs once.
+// as a held key's arrive, and the release run the binding exactly once; a second press runs it again. Tab switching
+// too, with no exception (Glenn, 2026-12-17: "please change left/right and cmd-left/right on tabs so they are one press
+// per change. holding arrow keys down in the current form is likely to cause epileptic seizures in people"): it had
+// raced at the key's repeat rate, the policy's repeating_keys listing every select_tab chord. The key table is policy,
+// so whatever chord a person binds holds the same. Plants: drop `&& (binding.repeats || !prUiKeyRepeated(ui))` in
+// captureShortcuts and every binding runs thirteen times; give window.star's repeating_keys its old default (every
+// select_tab chord) and a held tab key steps at each repeat.
 void heldKey(Harness& h, PrAppKey key, PrAppModifierFlags modifiers, int repeats,
              const std::function<void()>& eachFrame = {}) {
     h.push(keyEvent(PrAppEventKind_KeyDown, key, 0, modifiers));
@@ -1133,8 +1135,8 @@ void everyBindingRunsOncePerPress() {
     {
         Harness h;
         table = h.view.windowApp.shortcuts;
-        // The keys Glenn named are press-only: Command-W, Command-T, Command-Escape, Command-H, and stepping through an
-        // AI's sessions (Command-Up/Down); tab switching alone repeats. On an AI's tab, as here, Command-W asks to archive
+        // The keys Glenn named are press-only: Command-W, Command-T, Command-Escape, Command-H, stepping through an AI's
+        // sessions (Command-Up/Down), and the tab keys; no binding repeats. On an AI's tab, as here, Command-W asks to archive
         // the session (ArchiveSession) rather than closing a tab.
         for (const auto command : {WindowCommand::ArchiveSession, WindowCommand::OpenTerminal, WindowCommand::Stop,
                  WindowCommand::HideMode, WindowCommand::Zoom, WindowCommand::StepSession}) {
@@ -1145,7 +1147,7 @@ void everyBindingRunsOncePerPress() {
         CHECK(bindingOf(h, WindowCommand::Help) == nullptr);
         std::size_t tabKeys = 0;
         for (const auto& s : table) {
-            CHECK(s.repeats == (s.command == WindowCommand::SelectTab));
+            CHECK(!s.repeats);
             tabKeys += s.command == WindowCommand::SelectTab ? 1 : 0;
         }
         CHECK(tabKeys >= 12);   // Command-1 to Command-0, Command-Left and Command-Right
@@ -1184,16 +1186,26 @@ void everyBindingRunsOncePerPress() {
         CHECK(h.view.bindingsRun - before == 2);
     }
     {
-        // Tab switching races: a held Command-Right steps a tab at each repeat, round past the last to the first
-        // (tab_navigation_wrap, shipped true since 2026-12-09), and Command-Left back round past the first.
+        // A held tab key moves exactly one tab, however many repeats come: Command-Right one step, round past the last
+        // to the first (tab_navigation_wrap, shipped true since 2026-12-09), Command-Left one back round past the
+        // first, and Command-3 selects the third once.
         Harness h(std::vector<AIInfo>{{"a", "m"}, {"b", "m"}, {"c", "m"}, {"d", "m"}, {"e", "m"}});
+        int tabCues = 0;
+        h.view.playChirp = [&](const Chirp& cue) { tabCues += &cue == &h.view.windowApp.surface.tabChirp; };
         CHECK(h.model.active() == 0);
-        heldKey(h, PrAppKey_Right, style::kCommand, 2);
-        CHECK(h.model.active() == 3);
-        heldKey(h, PrAppKey_Right, style::kCommand, 6);         // seven steps from the fourth of five: the first
-        CHECK(h.model.active() == 0);
-        heldKey(h, PrAppKey_Left, style::kCommand, 1);          // two steps back from the first: the fourth
-        CHECK(h.model.active() == 3);
+        heldKey(h, PrAppKey_Right, style::kCommand, 12);
+        CHECK(h.model.active() == 1 && tabCues == 1);
+        heldKey(h, PrAppKey_Right, style::kCommand, 30);
+        CHECK(h.model.active() == 2 && tabCues == 2);
+        heldKey(h, PrAppKey_Left, style::kCommand, 12);
+        heldKey(h, PrAppKey_Left, style::kCommand, 12);
+        CHECK(h.model.active() == 0 && tabCues == 4);
+        heldKey(h, PrAppKey_Left, style::kCommand, 12);         // one step back from the first: the last
+        CHECK(h.model.active() == 4 && tabCues == 5);
+        heldKey(h, PrAppKey_Right, style::kCommand, 12);        // one step on from the last: the first
+        CHECK(h.model.active() == 0 && tabCues == 6);
+        heldKey(h, PrAppKey('3'), style::kCommand, 12);
+        CHECK(h.model.active() == 2 && tabCues == 7);
     }
     {
         // Command-W held closes one tab, not one per repeat; Command-T held opens one terminal.
@@ -13842,6 +13854,46 @@ void plainArrowsOnTheFocusedTabWrap() {
     }
 }
 
+// Plain Left and Right held on the focused tab move one tab, not one per repeat (Glenn, 2026-12-17: "please change
+// left/right and cmd-left/right on tabs so they are one press per change"): the kit's tab strip steps on every repeat
+// of a held arrow (kit_choice.cpp prKitTabStrip, prUiKeyPressed), so the window undoes a step a repeat made, and the
+// round's edge step (plainArrowsOnTheFocusedTabWrap) runs on the press only. Each held key: its press, a dozen
+// repeats, each in a frame of its own, and its release; the window then stands still. Plants: drop the repeat check
+// before select() in the tab strip (view.cpp) and a held arrow walks the strip; give repeating_keys its old default
+// and the edge step repeats.
+void plainArrowsHeldOnTheFocusedTabStepOnce() {
+    for (const bool right : {false, true}) {
+        Harness h(std::vector<AIInfo>{{"alex", "m"}, {"emma", "m"}, {"f3", "m"}}, true, true);
+        int tabCues = 0;
+        h.view.playChirp = [&](const Chirp& cue) { tabCues += &cue == &h.view.windowApp.surface.tabChirp; };
+        CHECK(h.active().kind == TabKind::Dashboard);
+        const PrVec2 at = h.centre(h.tabs()[0]);
+        h.pointer(PrAppEventKind_PointerDown, at);
+        h.pointer(PrAppEventKind_PointerUp, at);
+        CHECK(h.active().kind == TabKind::Dashboard && prUiFocus(h.ui) == h.tabs()[0]);
+        const auto key = right ? PrAppKey_Right : PrAppKey_Left;
+        const auto code = right ? PrAppKeyCode_ArrowRight : PrAppKeyCode_ArrowLeft;
+        h.push(keyEvent(PrAppEventKind_KeyDown, key, code, 0));
+        h.frame();
+        for (int i = 0; i < 12; ++i) {
+            // Each repeat lands on the selected tab, as on a tab that keeps the focus (an AI's prompt takes it from
+            // alex's tab here): the kit then steps on from it, alex to emma, unless the window undoes the repeat.
+            if (h.model.active() < h.tabs().size()) prUiSetFocus(h.ui, h.tabs()[h.model.active()]);
+            PrAppEvent repeat = keyEvent(PrAppEventKind_KeyDown, key, code, 0);
+            repeat.keyboard.repeat = true;
+            h.push(repeat);
+            h.frame();
+        }
+        h.push(keyEvent(PrAppEventKind_KeyUp, key, code, 0));
+        for (int i = 0; i < 10; ++i) h.frame();
+        const std::size_t want = right ? 1 : h.model.tab_count() - 1;
+        if (h.model.active() != want || tabCues != 1)
+            std::fprintf(stderr, "%s held on the focused sprint tab: tab %zu and %d cues, not tab %zu and one\n",
+                         right ? "Right" : "Left", h.model.active(), tabCues, want);
+        CHECK(h.model.active() == want && tabCues == 1);
+    }
+}
+
 // A launch with a saved order that puts alex last shows the sprint tab, with no focus on alex.
 void launchWithAlexLastShowsTheSprintTab() {
     std::vector<AIInfo> loaded{{"alex", "m"}, {"emma", "m"}, {"rowan", "m"}};
@@ -15288,6 +15340,7 @@ const InputCase kInputCases[] = {
     {"sprintTabNeverMoves", [] { sprintTabNeverMoves(); }},
     {"hideAndShowKeepTheSelectedTab", [] { hideAndShowKeepTheSelectedTab(); }},
     {"plainArrowsOnTheFocusedTabWrap", [] { plainArrowsOnTheFocusedTabWrap(); }},
+    {"plainArrowsHeldOnTheFocusedTabStepOnce", [] { plainArrowsHeldOnTheFocusedTabStepOnce(); }},
     {"launchWithAlexLastShowsTheSprintTab", [] { launchWithAlexLastShowsTheSprintTab(); }},
     {"selectionChangesAreSaved", [] { selectionChangesAreSaved(); }},
     {"sprintTabKeysCloseNothing", [] { sprintTabKeysCloseNothing(); }},
