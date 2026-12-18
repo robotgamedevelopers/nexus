@@ -214,6 +214,17 @@ struct Config {
 enum class Phase { None, Starting, Idle, Working, Stopping, Ending };
 enum class Stage { None, Closed, Termed, Killed };
 
+// A driver a signal ended while nexus was not ending it (Supervisor::exited): nexus signals a driver only in
+// Phase::Ending, so another process sent it. The why nexus_bus_status who gives, and the words after "<ai>'s driver was
+// ended by signal N (...)" in the failure line, so nobody looks for the cause inside nexus (a deploy, a swap).
+inline constexpr const char* kOutsideSignalWhy =
+    "a signal nexus did not send ended it: a process outside nexus (a kill, pkill or killall whose pattern matched the "
+    "driver's command line) or the system";
+inline std::string outsideSignalText() {
+    return ", a signal nexus did not send: a process outside nexus ended it (a kill, pkill or killall whose pattern "
+           "matched the driver's command line, or the system)";
+}
+
 // What the caller does, in order, once the effects are durable.
 struct Command {
     enum class Kind { Start, Write, CloseInput, Terminate, Kill };
