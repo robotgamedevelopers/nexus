@@ -31,11 +31,17 @@ const kSearchTools = new Set(['grep', 'egrep', 'fgrep', 'rg', 'ag']);
 const kAwkTools = new Set(['awk', 'gawk', 'mawk', 'nawk']);
 const kSedTools = new Set(['sed', 'gsed']);
 
+/** A script tool's long options, as the short one each stands for (GNU sed, gawk). */
+const kSedLong: Record<string, string> = { '--expression': '-e', '--file': '-f' };
+const kAwkLong: Record<string, string> = {
+    '--file': '-f', '--exec': '-f', '--source': '-e', '--field-separator': '-F', '--assign': '-v',
+};
+
 /**
- * A script tool's words less its program text, which is no path (awk's /[0-9]+/ read as a glob on /): awk's first
- * operand unless -f names the program, and the values of its -F and -v; sed's first operand unless -e or -f gives
- * the script, each -e's value, and BSD sed's empty -i suffix. A -f file stays a path. Any other command's words as
- * they are. The same in roots.py and roots.go.
+ * A script tool's words less its program text, which is no path (awk's /[0-9]+/ read as a glob on /): the first
+ * operand unless an option gives the program (-f or -E names a file, -e is the text), each -e's value, awk's -F and
+ * -v values, and BSD sed's empty -i suffix; the long forms (--expression=, --file=, --source= ...) the same as the
+ * short. A program file stays a path. Any other command's words as they are. The same in roots.py and roots.go.
  */
 export function withoutScripts(name: string, args: string[]): string[] {
     const awk = kAwkTools.has(name);
@@ -51,14 +57,22 @@ export function withoutScripts(name: string, args: string[]): string[] {
             continue;
         }
         if (options && w.length > 1 && w.startsWith('-')) {
-            const flag = w.slice(0, 2);
-            if (flag === '-f' || (sed && flag === '-e')) program = false;
-            if ((awk && (flag === '-F' || flag === '-v')) || (sed && flag === '-e')) {
-                if (w.length === 2) i++;
+            let flag = w.slice(0, 2);
+            let attached = w.length > 2;    // the option's value is in this word
+            if (w.startsWith('--')) {
+                const eq = w.indexOf('=');
+                flag = (sed ? kSedLong : kAwkLong)[eq < 0 ? w : w.slice(0, eq)] ?? w;
+                attached = eq >= 0;
+            }
+            const file = flag === '-f' || (awk && flag === '-E');
+            const text = flag === '-e' || (awk && (flag === '-F' || flag === '-v'));
+            if (file || flag === '-e') program = false;
+            if (text) {
+                if (!attached) i++;
                 continue;
             }
             out.push(w);
-            if (flag === '-f' && w.length === 2 && i + 1 < args.length) out.push(args[++i] ?? '');
+            if (file && !attached && i + 1 < args.length) out.push(args[++i] ?? '');
             if (sed && w === '-i' && args[i + 1] === '') i++;
             continue;
         }

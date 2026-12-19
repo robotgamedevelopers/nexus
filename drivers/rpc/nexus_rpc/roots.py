@@ -26,11 +26,16 @@ _PATHLIKE = re.compile(r"^(/|~|\.|\$HOME|\$\{HOME\})")
 _HEREDOC = re.compile(r"<<-?\s*['\"]?([A-Za-z_][A-Za-z0-9_]*)['\"]?")
 
 
+SED_LONG = {"--expression": "-e", "--file": "-f"}
+AWK_LONG = {"--file": "-f", "--exec": "-f", "--source": "-e", "--field-separator": "-F", "--assign": "-v"}
+
+
 def without_scripts(name, args):
     """A script tool's words less its program text, which is no path (awk's /[0-9]+/ read as a glob on /,
-    re-91323d0f): awk's first operand unless -f names the program, and the values of its -F and -v; sed's first operand
-    unless -e or -f gives the script, each -e's value, and BSD sed's empty -i suffix. A -f file stays a path. Any other
-    command's words as they are. The same as roots.ts withoutScripts and roots.go withoutScripts."""
+    re-91323d0f): the first operand unless an option gives the program (-f or -E names a file, -e is the text), each
+    -e's value, awk's -F and -v values, and BSD sed's empty -i suffix; the long forms (--expression=, --file=,
+    --source= ...) the same as the short. A program file stays a path. Any other command's words as they are. The
+    same as roots.ts withoutScripts and roots.go withoutScripts."""
     awk, sed = name in AWK_TOOLS, name in SED_TOOLS
     if not awk and not sed:
         return args
@@ -42,15 +47,20 @@ def without_scripts(name, args):
             options = False
             continue
         if options and len(w) > 1 and w.startswith("-"):
-            flag = w[:2]
-            if flag == "-f" or (sed and flag == "-e"):
+            flag, attached = w[:2], len(w) > 2
+            if w.startswith("--"):
+                long, eq, _ = w.partition("=")
+                flag, attached = (SED_LONG if sed else AWK_LONG).get(long, w), bool(eq)
+            is_file = flag == "-f" or (awk and flag == "-E")
+            is_text = flag == "-e" or (awk and flag in ("-F", "-v"))
+            if is_file or flag == "-e":
                 program = False
-            if (awk and flag in ("-F", "-v")) or (sed and flag == "-e"):
-                if len(w) == 2:
+            if is_text:
+                if not attached:
                     i += 1
                 continue
             out.append(w)
-            if flag == "-f" and len(w) == 2 and i < len(args):
+            if is_file and not attached and i < len(args):
                 out.append(args[i])
                 i += 1
             if sed and w == "-i" and i < len(args) and args[i] == "":

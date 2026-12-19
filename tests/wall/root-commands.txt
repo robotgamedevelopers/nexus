@@ -85,3 +85,11 @@ refuse	AI	awk '{print}' /
 refuse	AI	awk -f prog.awk /Users
 refuse	AI	sed -e 's/a/b/' /
 refuse	AI	awk -- '/x/' ~
+refuse	AI	sed --expression='s/a/b/' /
+refuse	AI	awk --file=prog.awk /
+refuse	AI	gawk --source='/x/' /
+refuse	AI	sed -n -e p /Volumes
+allow	AI	sed --expression='/^ *$/d' file
+allow	AI	awk --field-separator=/ '/x*/' file
+allow	AI	gawk -e '/[0-9]+/' file
+allow	AI	sed -ne '/x*/p' file

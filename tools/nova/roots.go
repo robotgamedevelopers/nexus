@@ -37,10 +37,17 @@ var (
 	heredocAt   = regexp.MustCompile(`^<<-?\s*['"]?([A-Za-z_][A-Za-z0-9_]*)['"]?`)
 )
 
+// sedLong and awkLong are a script tool's long options, as the short one each stands for (GNU sed, gawk).
+var (
+	sedLong = map[string]string{"--expression": "-e", "--file": "-f"}
+	awkLong = map[string]string{"--file": "-f", "--exec": "-f", "--source": "-e", "--field-separator": "-F", "--assign": "-v"}
+)
+
 // withoutScripts is a script tool's words less its program text, which is no path (awk's /[0-9]+/ read as a glob
-// on /, re-91323d0f): awk's first operand unless -f names the program, and the values of its -F and -v; sed's first
-// operand unless -e or -f gives the script, each -e's value, and BSD sed's empty -i suffix. A -f file stays a path.
-// Any other command's words as they are. The same as roots.ts and roots.py.
+// on /, re-91323d0f): the first operand unless an option gives the program (-f or -E names a file, -e is the text),
+// each -e's value, awk's -F and -v values, and BSD sed's empty -i suffix; the long forms (--expression=, --file=,
+// --source= ...) the same as the short. A program file stays a path. Any other command's words as they are. The same
+// as roots.ts and roots.py.
 func withoutScripts(name string, args []string) []string {
 	awk, sed := awkTools[name], sedTools[name]
 	if !awk && !sed {
@@ -55,18 +62,31 @@ func withoutScripts(name string, args []string) []string {
 			continue
 		}
 		if options && len(w) > 1 && strings.HasPrefix(w, "-") {
-			flag := w[:2]
-			if flag == "-f" || (sed && flag == "-e") {
+			flag, attached := w[:2], len(w) > 2
+			if strings.HasPrefix(w, "--") {
+				long, _, eq := strings.Cut(w, "=")
+				table := awkLong
+				if sed {
+					table = sedLong
+				}
+				flag, attached = w, eq
+				if short, ok := table[long]; ok {
+					flag = short
+				}
+			}
+			file := flag == "-f" || (awk && flag == "-E")
+			text := flag == "-e" || (awk && (flag == "-F" || flag == "-v"))
+			if file || flag == "-e" {
 				program = false
 			}
-			if (awk && (flag == "-F" || flag == "-v")) || (sed && flag == "-e") {
-				if len(w) == 2 {
+			if text {
+				if !attached {
 					i++
 				}
 				continue
 			}
 			out = append(out, w)
-			if flag == "-f" && len(w) == 2 && i+1 < len(args) {
+			if file && !attached && i+1 < len(args) {
 				i++
 				out = append(out, args[i])
 			}
