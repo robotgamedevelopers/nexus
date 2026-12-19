@@ -10,7 +10,7 @@ machine. Each job's command is a loop that ends with the exit code the walk writ
 seconds and a wait looks once (timeoutSeconds 0); a call given up is a wait of 30 seconds whose process group the walk
 kills while it waits, as a harness's deadline or a dropped connection ends the ssh; a day passing sets the job's files
 three days back. A write is one byte the job's command prints when the walk asks (a file it waits on), into a
-CAP-byte cap; a drain is the capper ending once the command has, read off the processes. Each record is one step of SshJob.tla and the state after it: each job's directory (none, running,
+CAP-byte cap; a drain is the capper ending once the command has, read off its out.done mark. Each record is one step of SshJob.tla and the state after it: each job's directory (none, running,
 exited, collected, gone) and exit code read off the machine's files, what ended it (the walk knows), and what the AI
 was told, read off job_reply's answers; each out file's size and cap mark off the machine's files.
 
@@ -152,8 +152,7 @@ class Walk:
         return self.last_capped[j]
 
     def capper_runs(self, j):
-        args = subprocess.run(["ps", "-A", "-ww", "-o", "args="], stdout=subprocess.PIPE, text=True).stdout
-        return f"{self.folder(j)}/out" in args
+        return self.folder(j).is_dir() and not (self.folder(j) / "out.done").exists()
 
     def record(self, op, j, c=0):
         for k in JOBS:

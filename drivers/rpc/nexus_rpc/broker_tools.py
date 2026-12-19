@@ -1243,7 +1243,7 @@ def ssh_argv(arguments, home, cwd, *, machines=(), local=this_machine, tmp=(), a
 # the 3.6T disk). The command writes into a pipe; a capper (`nexus-job-cap`, named with the out file's path) keeps the
 # first OUT_CAP bytes (64 KiB more at most: it copies a read at a time), marks the job `capped` and reads the rest away, so the command never meets a closed pipe. The
 # command's exit is written when the command ends, not when the pipe closes (a daemon it left holding the pipe keeps
-# no job running); a call that finds the exit waits up to DRAIN_SECONDS for the capper to finish writing the out file.
+# no job running); a call that finds the exit waits up to DRAIN_SECONDS for the capper's out.done, its out file whole.
 OUT_CAP = 1 << 30
 DRAIN_SECONDS = 5
 JOB_SCRIPT_TEMPLATE = r"""set -u
@@ -1270,6 +1270,7 @@ run)
   printf '%s\n' "$4" > "$d/command"
   : > "$d/out"
   if [ -n "${5-}" ]; then
+    : > "$d/out.done"
     /usr/bin/python3 -I -c "$5" "$d" ${6:+"local"} 2>/dev/null || {
       echo 125 > "$d/exit"
       echo "nexus-job-refused $2 private process could not start"
@@ -1280,9 +1281,10 @@ run)
     elif command -v perl >/dev/null 2>&1; then s="perl -MPOSIX -e POSIX::setsid();exec(@ARGV)||exit(127)"
     else s=; fi
     # The capper: one read of the pipe at a time (dd, which writes each at once; head -c holds a buffer back on macOS),
-    # appended to the out file, until it holds the cap; then the mark, and the rest read away.
-    cap='n=0; while dd bs=65536 count=1 2>/dev/null >> "$2"; do m=$(wc -c < "$2"); [ $m -eq $n ] && exit 0; n=$m
-      if [ $n -ge "$1" ]; then : > "$2.capped"; exec cat > /dev/null; fi; done'
+    # appended to the out file, until it holds the cap; then the mark, and the rest read away. out.done once the pipe
+    # has closed and all of it is written.
+    cap='n=0; while dd bs=65536 count=1 2>/dev/null >> "$2"; do m=$(wc -c < "$2"); [ $m -eq $n ] && break; n=$m
+      if [ $n -ge "$1" ]; then : > "$2.capped"; cat > /dev/null; break; fi; done; : > "$2.done"'
     set -m 2>/dev/null
     $s nohup /bin/sh -c '{ "$1" -c "$2" 2>&1 < /dev/null; echo $? > "$3/exit.tmp"; mv -f "$3/exit.tmp" "$3/exit"; } \
       | /bin/sh -c "$4" nexus-job-cap @OUT_CAP@ "$3/out"' \
@@ -1306,12 +1308,9 @@ gone() {
   case "$t" in *"$d"*) return 1 ;; esac
   return 0
 }
-# The capper of this job's output still runs (it alone names the out file in its arguments).
+# The capper of this job's output has not yet written all of it (its out.done mark).
 draining() {
-  command -v ps >/dev/null 2>&1 || return 1
-  t=$(ps -A -ww -o args= 2>/dev/null) || return 1
-  case "$t" in *"$d/out"*) return 0 ;; esac
-  return 1
+  [ ! -e "$d/out.done" ]
 }
 # " capped" when the out file reached its cap and the output past it was dropped.
 capped() {
@@ -1332,8 +1331,8 @@ while [ ! -e "$d/exit" ]; do
   sleep 1
   i=$((i + 1))
 done
-# The exit is written when the command ends; its last output may still be in the pipe to the capper, which names the
-# out file: a few seconds for it to finish (a daemon the command left holding the pipe keeps it, so never longer).
+# The exit is written when the command ends; its last output may still be in the pipe to the capper: a few seconds for
+# its out.done (a daemon the command left holding the pipe keeps it from ending, so never longer).
 k=0
 while [ "$k" -lt @DRAIN_SECONDS@ ] && draining; do
   sleep 1
