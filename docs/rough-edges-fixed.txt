@@ -23,3 +23,12 @@ re-91ee85d2  a stopped AI stays stopped: its own wakes are cancelled and other A
 re-eaa90967  nexus_fleet takes secrets (names): a play is handed them from the server login's store by the packaged nova-secrets exec, gated by secrets.exec as well as fleet.run, its output masked to <NAME> by nexus-nova mask-run
 re-3a0bfffc  nexus_bus_status (board, scheduled, who and the rest) is taken from the live session as a bus-send is, the last turn while idle, so a background child reads and takes the board after its AI's turn has ended
 re-23a887a4  a nexus_ssh job's out file is capped at 1 GiB: past it the output is read away, the job goes on, its exit still comes home, and the wait says the cap was reached (models/SshJob.tla OutBounded)
+re-317c723b  a Codex turn that did not complete is told with its cause: status, Codex's error code (a cyber-policy refusal says so), message and last event, rather than only "Codex did not complete the turn" (#2099)
+re-fb07e59e  a turn Codex refused keeps its host and its workers, and a return summary's nexus_ssh jobs are asked of their machines before the prompt: an exited job is released with its status, a running one told running (#2099, #2103)
+re-ad3be78a  a message its harness has not taken in is WRITTEN, not DELIVERED, and a turn holding such messages is stalled (#2104)
+re-f0f12c10  nexus_bus_status restart ends the stalled turn as the person's stop does and starts the AI afresh on the same conversation, for an AI with fleet admin (#2094)
+re-2daaeb90  nexus_ssh finds policy/ai_login.py in an installed build (drivers/source/policy) as well as a source tree, so non-admin AIs' nexus_ssh works (#2085)
+re-5fc86f9c  Fable is `fable` in the Claude model catalog, its SDK value [1m] stays inside the driver, and a catalog an older driver wrote is refreshed at the next session so Fable shows on every account (#1140, #1164, d5618a406)
+re-63d6d9b1  two or more overdue one-shot timed messages come to their AI as one turn, earliest first, each marked OVERDUE with its due time and lateness; a lone one is marked with its lateness (#1138, #1316)
+re-c683b2ee  friend notes: stopped is the person's stop, with turn-ended, session-broke and off-duty kinds, and the human kind removed (23925d624)
+re-d1ab5645  who collapses unlabelled children into one counted line, and children sharing a label into one line with "(N running)" (#1141)
