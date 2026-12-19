@@ -1280,10 +1280,11 @@ run)
     if command -v setsid >/dev/null 2>&1; then s=setsid
     elif command -v perl >/dev/null 2>&1; then s="perl -MPOSIX -e POSIX::setsid();exec(@ARGV)||exit(127)"
     else s=; fi
-    # The capper: one read of the pipe at a time (dd, which writes each at once; head -c holds a buffer back on macOS),
+    # The capper: one read of the pipe at a time (dd, which writes each at once; head -c holds a buffer back on macOS;
+    # conv=notrunc, or GNU dd truncates the file it appends to at a read of nothing),
     # appended to the out file, until it holds the cap; then the mark, and the rest read away. out.done once the pipe
     # has closed and all of it is written.
-    cap='n=0; while dd bs=65536 count=1 2>/dev/null >> "$2"; do m=$(wc -c < "$2"); [ $m -eq $n ] && break; n=$m
+    cap='n=0; while dd bs=65536 count=1 conv=notrunc 2>/dev/null >> "$2"; do m=$(wc -c < "$2"); [ $m -eq $n ] && break; n=$m
       if [ $n -ge "$1" ]; then : > "$2.capped"; cat > /dev/null; break; fi; done; : > "$2.done"'
     set -m 2>/dev/null
     $s nohup /bin/sh -c '{ "$1" -c "$2" 2>&1 < /dev/null; echo $? > "$3/exit.tmp"; mv -f "$3/exit.tmp" "$3/exit"; } \
