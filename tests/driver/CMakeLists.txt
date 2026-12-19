@@ -453,18 +453,20 @@ endforeach()
 # nexus_ssh's jobs (models/SshJob.tla, broker_tools JOB_SCRIPT, job_command, job_reply): a run is a job on the machine
 # that outlives its call, whose exit code comes home on the run or a later wait (Johnny, 2026-12-01: "Comfort is
 # trusting the next minute. I do not, when the minute is a build."). The spec per commit; a reversed witness for the
-# code before it, whose call was the command (attached), and for a cleaner that removes an exit no call brought home;
+# code before it, whose call was the command (attached), for a cleaner that removes an exit no call brought home, and
+# for an out file with no cap (uncapped, re-23a887a4: a job reading its own output filled vision's disk);
 # and the binding, the walk (drivers/rpc/ssh_job_walk.py) running the real script under /bin/sh, each fault shown
 # rejected. Named tlc_ssh_job_ (not tlc_rpc_): the walk's calls given up take real time, so it is a shard of its own
 # (.github/model-shards.txt ssh-job). drivers/rpc/test_git_grant.py SshJobs holds the driver's side to the same.
 tlc_test(tlc_ssh_job_spec SshJob SshJob.cfg pass)
 tlc_test(tlc_ssh_job_witness_attached WSshJobAttached WSshJobAttached.cfg invariant PROPERTY EndsOnlyByItself)
 tlc_test(tlc_ssh_job_witness_prune_exited WSshJobPruneExited WSshJobPruneExited.cfg invariant PROPERTY ExitNeverLost)
+tlc_test(tlc_ssh_job_witness_uncapped WSshJobUncapped WSshJobUncapped.cfg invariant PROPERTY OutBounded)
 foreach(seed 1 2 3)
     tlc_test(tlc_ssh_job_trace_seed_${seed} SshJobTrace SshJobTrace.cfg pass PYWALK
              PYSCRIPT ssh_job_walk.py DATA SshJobTraceData SEED ${seed} STEPS 150)
 endforeach()
-foreach(fault attached prune-exited)
+foreach(fault attached prune-exited uncapped)
     tlc_test(tlc_ssh_job_trace_faulty_${fault}_rejected SshJobTrace SshJobTrace.cfg invariant
              PROPERTY TraceMatches PYWALK PYSCRIPT ssh_job_walk.py DATA SshJobTraceData SEED 1 STEPS 150
              FAULTY ${fault})

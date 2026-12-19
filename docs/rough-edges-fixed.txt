@@ -22,3 +22,4 @@ re-d52e8105  grey unless something runs: a turn, a sub-agent or background progr
 re-91ee85d2  a stopped AI stays stopped: its own wakes are cancelled and other AIs' messages are held until the person prompts it (#1295)
 re-eaa90967  nexus_fleet takes secrets (names): a play is handed them from the server login's store by the packaged nova-secrets exec, gated by secrets.exec as well as fleet.run, its output masked to <NAME> by nexus-nova mask-run
 re-3a0bfffc  nexus_bus_status (board, scheduled, who and the rest) is taken from the live session as a bus-send is, the last turn while idle, so a background child reads and takes the board after its AI's turn has ended
+re-23a887a4  a nexus_ssh job's out file is capped at 1 GiB: past it the output is read away, the job goes on, its exit still comes home, and the wait says the cap was reached (models/SshJob.tla OutBounded)
