@@ -881,7 +881,7 @@
           "items": {
             "type": "string"
           },
-          "description": "secrets in its environment, as nexus_secrets exec only"
+          "description": "secret names put in its environment, as nexus_secrets exec only"
         },
         "timeoutSeconds": {
           "type": "integer",

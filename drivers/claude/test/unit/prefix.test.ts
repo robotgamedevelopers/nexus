@@ -30,7 +30,9 @@ const read = (name: string): string => readFileSync(new URL(`../../src/${name}`,
 // re-f0f12c10: an admin AI restarting a wedged AI), the start sentence merged with it to share words; measured 8581.
 // 2026-12-18: startup 420 to 490 for the child-choice line (owner, 2026-12-18: children on any model, at any effort,
 // medium by default; drivers/rpc/nexus_rpc/child-choice.txt and startup-text.ts kClaudeChildLine); measured 477.
-const kBudget = { startup: 490, tools: 8600 };
+// 2026-12-19: tools 8600 to 8640 for nexus_fleet's secrets (rough edge re-eaa90967: a play that needs a secret could
+// not be run inside nexus), one short line; about 33 tokens over the 8581 measured.
+const kBudget = { startup: 490, tools: 8640 };
 
 void test('the estimate is a fourth of the bytes, rounded up', () => {
     assert.deepEqual(['', 'a', 'abcd', 'abcde', 'é'].map(tokens), [0, 1, 1, 2, 1]);
