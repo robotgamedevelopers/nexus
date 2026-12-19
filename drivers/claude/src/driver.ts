@@ -66,6 +66,7 @@ import { healthText, healthTool, type HealthBus, type MeterQuota, type MeterSnap
 import { toolLinkNote, toolsBack } from './tool-link.js';
 import { wakePrompt } from './wake.js';
 import { runningReadout } from './slots.js';
+import { runningWorkflowAgents, workflowLabel, type WorkflowAgent } from './workflows.js';
 import type { SessionTitle } from './session-title.js';
 import { kDefaultMaxSubagents, kMostMaxSubagents, parseMaxSubagents } from './subagents.js';
 import { nativeBusStatus, type BusStatus, busSendTool, ledgerTools, type LedgerArgs, type LedgerAsk, nativeBusTool, type NativeSend, type PeerMessage } from './bus-sender.js';
@@ -620,6 +621,10 @@ export class Driver {
     private readonly foreground = new Map<string, string | undefined>();   // shells and the like, until backgrounded
     private readonly described = new Map<string, string>();   // each counted task's description, for the wake
     private readonly labels = new Map<string, string>();      // each task's own description, for who (writeChildren)
+    // Each counted workflow task (local_workflow): its name, and the agents it runs now, from its task_progress
+    // (workflows.ts; re-29452ec5). A workflow running agents is counted as those agents, one each; with none
+    // running (between phases, starting, ending) it is counted once, as itself (writeChildren).
+    private readonly workflows = new Map<string, {name: string; agents: WorkflowAgent[]}>();
     // Each agent's model, for /agents (writeChildren): by the tool call that started it, the model its Agent call named
     // (an alias, "sonnet"), then the model its own messages say it runs (parent_tool_use_id), which wins; and each task's
     // call. Claude Code reports no sub-agent's effort: each agent's is the one its Agent call named (toolEfforts), which
@@ -878,10 +883,11 @@ export class Driver {
             const {receipt, error} = await this.sendMail(generation, {action: 'pending'}, kHealthWaitMs);
             bus = {kind: 'query', error: Boolean(error), text: error || receipt};
         } else bus = this.nativeBus ? {kind: 'native'} : this.args.busSender ? {kind: 'sender'} : {kind: 'none'};
-        const ids = [...this.children.keys()];
-        const agents = ids.filter((id) => !this.described.get(id)?.startsWith('c')).map((id) => this.labels.get(id) ?? '');
+        // A workflow's running agents are sub-agents, one each (childEntries); a workflow running none, a program.
+        const entries = this.childEntries();
+        const agents = entries.filter((e) => e.agent).map((e) => e.label);
         return healthText(this.toolDrops, bus,
-            runningReadout('claude', agents, ids.length - agents.length, this.args.maxSubagents ?? kDefaultMaxSubagents),
+            runningReadout('claude', agents, entries.length - agents.length, this.args.maxSubagents ?? kDefaultMaxSubagents),
             this.meterSnapshot());
     }
 
@@ -1154,15 +1160,37 @@ export class Driver {
      * task_started (cut to one line of 120 characters; "" for none, or a shell backgrounded with none), only when one
      * has a label (docs/driver-protocol.md, child-agents labels). */
     private writtenModels = '';                 // the models the last child-agents named, joined (writeChildren)
+    private writtenLabels = '';                 // and its labels
+    private writtenCount = 0;                   // and its count
+
+    /** What the child-agents line counts, one entry each: every counted task, except a workflow running agents, which
+     * is its running agents (workflows), labelled by the workflow's name and the agent's own label. */
+    private childEntries(): {label: string; model: string; effort: string; agent: boolean}[] {
+        const entries: {label: string; model: string; effort: string; agent: boolean}[] = [];
+        for (const id of this.children.keys()) {
+            const workflow = this.workflows.get(id);
+            if (workflow !== undefined && workflow.agents.length > 0) {
+                for (const a of workflow.agents) entries.push({label: `${workflow.name}: ${oneLine(a.label)}`, model: a.model, effort: '', agent: true});
+                continue;
+            }
+            const tool = this.taskTools.get(id) ?? '';
+            entries.push({label: this.labels.get(id) ?? '', model: this.toolModels.get(tool) ?? '',
+                effort: this.toolEfforts.get(tool) ?? '', agent: !(this.described.get(id)?.startsWith('c') ?? false)});
+        }
+        return entries;
+    }
 
     private writeChildren(): void {
         // At most 1024 labels (the server lets go of more); the count stays the real number.
-        const ids = [...this.children.keys()].slice(0, 1024);
-        const labels = ids.map((id) => cut(this.labels.get(id) ?? '', 120));
-        const models = ids.map((id) => cut(this.toolModels.get(this.taskTools.get(id) ?? '') ?? '', 120));
-        const efforts = ids.map((id) => cut(this.toolEfforts.get(this.taskTools.get(id) ?? '') ?? '', 16));
+        const all = this.childEntries();
+        const shown = all.slice(0, 1024);
+        const labels = shown.map((e) => cut(e.label, 120));
+        const models = shown.map((e) => cut(e.model, 120));
+        const efforts = shown.map((e) => cut(e.effort, 16));
         this.writtenModels = models.join('\n');
-        this.write({kind: 'child-agents', count: this.children.size,
+        this.writtenLabels = labels.join('\n');
+        this.writtenCount = all.length;
+        this.write({kind: 'child-agents', count: all.length,
             ...(labels.some((label) => label !== '') ? {labels} : {}),
             ...(models.some((model) => model !== '') ? {models} : {}),
             ...(efforts.some((effort) => effort !== '') ? {efforts} : {})});
@@ -1206,6 +1234,7 @@ export class Driver {
         this.compactBoundary = false;
         if (this.children.size) {
             this.children.clear();
+            this.writtenCount = 0;
             this.write({kind: 'child-agents', count: 0});
         }
         // The old process ended with its agents, and with any turn it began (a background command it ran was stopped
@@ -1215,6 +1244,7 @@ export class Driver {
         this.foreground.clear();
         this.described.clear();
         this.labels.clear();
+        this.workflows.clear();
         this.taskTools.clear();
         this.toolModels.clear();
         this.toolEfforts.clear();
@@ -2116,8 +2146,12 @@ export class Driver {
                     const agent = m.task_type === 'local_agent' || Boolean(m.subagent_type) || Boolean(m.spawn_depth);
                     // An agent's description is its own (the Agent tool requires one); a shell's only where its call named one.
                     // Else what it is and the program it runs (programLabel): never the command Claude labels it with.
-                    const label = agent || (m.tool_use_id !== undefined && this.explicit.has(m.tool_use_id))
+                    const workflow = m.task_type === 'local_workflow';
+                    const label = workflow ? workflowLabel(m.workflow_name, oneLine(m.description))
+                        : agent || (m.tool_use_id !== undefined && this.explicit.has(m.tool_use_id))
                         ? oneLine(m.description) : programLabel(m.description);
+                    if (workflow) this.workflows.set(m.task_id, {name: oneLine(m.workflow_name ?? '') || 'workflow', agents: []});
+                    else this.workflows.delete(m.task_id);
                     if (m.tool_use_id !== undefined) this.explicit.delete(m.tool_use_id);
                     if (m.tool_use_id !== undefined) this.taskTools.set(m.task_id, m.tool_use_id);
                     this.foreground.delete(m.task_id);
@@ -2160,7 +2194,21 @@ export class Driver {
                     if (!this.children.has(m.task_id) && !this.foreground.has(m.task_id)) {
                         this.nested.delete(m.task_id);
                         this.labels.delete(m.task_id);
+                        this.workflows.delete(m.task_id);
                         this.taskTools.delete(m.task_id);
+                    }
+                } else if (m.subtype === 'task_progress') {
+                    // A workflow's agents, as its progress says them (workflows.ts): written when what the line says
+                    // changes.
+                    const workflow = this.workflows.get(m.task_id);
+                    const agents = runningWorkflowAgents((m as {workflow_progress?: unknown}).workflow_progress);
+                    if (workflow !== undefined && agents !== undefined && this.children.has(m.task_id)) {
+                        workflow.agents = agents;
+                        const all = this.childEntries();
+                        const entries = all.slice(0, 1024);
+                        if (all.length !== this.writtenCount
+                            || entries.map((e) => cut(e.label, 120)).join('\n') !== this.writtenLabels
+                            || entries.map((e) => cut(e.model, 120)).join('\n') !== this.writtenModels) this.writeChildren();
                     }
                 } else if (m.subtype === 'background_tasks_changed') {
                     // The SDK's level: every live background task, to replace our set with (sdk.d.ts
@@ -2177,6 +2225,7 @@ export class Driver {
                         this.background.delete(id);
                         this.nested.delete(id);
                         this.labels.delete(id);
+                        this.workflows.delete(id);
                         this.taskTools.delete(id);
                     }
                     for (const [id, t] of level) {
@@ -2188,7 +2237,10 @@ export class Driver {
                         // An agent's description is its own label; a shell's only where a call named those words, else
                         // the one its start gave, else what it is and the program it runs (programLabel; who).
                         const words = oneLine(t.description);
-                        if (agent || this.explicitWords.has(words)) this.labels.set(id, words);
+                        if (t.task_type === 'local_workflow') {
+                            if (!this.labels.get(id)) this.labels.set(id, workflowLabel(undefined, words));
+                            if (!this.workflows.has(id)) this.workflows.set(id, {name: words || 'workflow', agents: []});
+                        } else if (agent || this.explicitWords.has(words)) this.labels.set(id, words);
                         else if (!this.labels.get(id)) this.labels.set(id, programLabel(words));
                         if (t.parent_task_id) this.nested.add(id); else this.background.add(id);
                     }
@@ -2247,8 +2299,7 @@ export class Driver {
                     // A sub-agent's own message: the model it runs (/agents), told once it changes what was said.
                     this.toolModels.set(m.parent_tool_use_id, (m.message as {model: string}).model);
                     if (this.toolModels.size > 256) this.toolModels.delete(this.toolModels.keys().next().value ?? '');
-                    const ids = [...this.children.keys()].slice(0, 1024);
-                    const models = ids.map((id) => cut(this.toolModels.get(this.taskTools.get(id) ?? '') ?? '', 120));
+                    const models = this.childEntries().slice(0, 1024).map((e) => cut(e.model, 120));
                     if (models.join('\n') !== this.writtenModels) this.writeChildren();
                 }
                 return;
