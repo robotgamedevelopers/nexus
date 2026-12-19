@@ -360,7 +360,8 @@
       changed_when: false
       failed_when: false
       check_mode: false
-      when: audit_wsl and (nova_audit_wsl | default(nova_join_host is not defined) | bool)
+      # a WSL guest distro (record wsl_host) has interop off: its Windows side is its host's, audited there
+      when: audit_wsl and nova_wsl_host is not defined and (nova_audit_wsl | default(nova_join_host is not defined) | bool)
       vars:
         audit_wsl_interop: "{{ github_runner_wsl_interop | default('/proc/sys/fs/binfmt_misc/WSLInterop') }}"
         audit_wsl_powershell: "{{ github_runner_wsl_powershell | default('/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe') }}"
@@ -435,6 +436,7 @@
           elseif ($WinPort -eq 0) {
             if ($sshd -and ($sshd.StartMode -ne 'Disabled' -or $sshd.State -ne 'Stopped')) { 'MISSING wsl-winssh sshd is not stopped and disabled (off)' }
             elseif ($fw) { 'MISSING wsl-winssh firewall rule nova-fleet-winssh-tailscale still present (off)' }
+            elseif (Test-Path -LiteralPath $ak) { 'MISSING wsl-winssh administrators_authorized_keys still present (off)' }
             else { 'OK wsl-winssh' }
           }
           elseif (-not $sshd -or $sshd.StartMode -ne 'Auto' -or $sshd.State -ne 'Running') { 'MISSING wsl-winssh sshd service not Auto/Running' }
