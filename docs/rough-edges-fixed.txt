@@ -20,3 +20,4 @@ re-5627d95c  out of credits at rest shows the grey pip under the out-of-credits 
 re-d8dd5c9e  the pip and the waking read one rule, src/sync/stop_rule.h (opensByItself, pendingShowsWork), read by Supervisor::activity and Hub::refresh (#1295)
 re-d52e8105  grey unless something runs: a turn, a sub-agent or background program the harness reports, or a file job keeps the pip blue while stopped or out (#1295)
 re-91ee85d2  a stopped AI stays stopped: its own wakes are cancelled and other AIs' messages are held until the person prompts it (#1295)
+re-23a887a4  a nexus_ssh job's out file is capped at 1 GiB: past it the output is read away, the job goes on, its exit still comes home, and the wait says the cap was reached (models/SshJob.tla OutBounded)

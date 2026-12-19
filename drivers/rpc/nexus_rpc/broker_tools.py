@@ -1238,7 +1238,15 @@ def ssh_argv(arguments, home, cwd, *, machines=(), local=this_machine, tmp=(), a
 # one run of a job id starts it however many arrive at once (a retried call overlapping the first). It used to be
 # `mkdir "$d"`, but mkdir is not atomic everywhere: on Ubuntu 26.04 it is uutils', and two concurrent calls both
 # succeed. The claim goes with the directory when a collected job is removed.
-JOB_SCRIPT = r"""set -u
+# A job's out file holds at most OUT_CAP bytes (re-23a887a4, 2026-12-18: three jobs on vision that tailed every
+# ~/.nexus-jobs/*/out, their own among them, fed their output back into itself, grew to 695G, 712G and 980G and filled
+# the 3.6T disk). The command writes into a pipe; a capper (`nexus-job-cap`, named with the out file's path) keeps the
+# first OUT_CAP bytes (64 KiB more at most: it copies a read at a time), marks the job `capped` and reads the rest away, so the command never meets a closed pipe. The
+# command's exit is written when the command ends, not when the pipe closes (a daemon it left holding the pipe keeps
+# no job running); a call that finds the exit waits up to DRAIN_SECONDS for the capper to finish writing the out file.
+OUT_CAP = 1 << 30
+DRAIN_SECONDS = 5
+JOB_SCRIPT_TEMPLATE = r"""set -u
 base=${6:-"$HOME/.nexus-jobs"}
 d="$base/$2"
 umask 077
@@ -1271,9 +1279,14 @@ run)
     if command -v setsid >/dev/null 2>&1; then s=setsid
     elif command -v perl >/dev/null 2>&1; then s="perl -MPOSIX -e POSIX::setsid();exec(@ARGV)||exit(127)"
     else s=; fi
+    # The capper: one read of the pipe at a time (dd, which writes each at once; head -c holds a buffer back on macOS),
+    # appended to the out file, until it holds the cap; then the mark, and the rest read away.
+    cap='n=0; while dd bs=65536 count=1 2>/dev/null >> "$2"; do m=$(wc -c < "$2"); [ $m -eq $n ] && exit 0; n=$m
+      if [ $n -ge "$1" ]; then : > "$2.capped"; exec cat > /dev/null; fi; done'
     set -m 2>/dev/null
-    $s nohup /bin/sh -c '"$1" -c "$2" > "$3/out" 2>&1 < /dev/null; echo $? > "$3/exit.tmp"; mv -f "$3/exit.tmp" "$3/exit"' \
-      nexus-job "${SHELL:-/bin/sh}" "$4" "$d" > /dev/null 2>&1 < /dev/null &
+    $s nohup /bin/sh -c '{ "$1" -c "$2" 2>&1 < /dev/null; echo $? > "$3/exit.tmp"; mv -f "$3/exit.tmp" "$3/exit"; } \
+      | /bin/sh -c "$4" nexus-job-cap @OUT_CAP@ "$3/out"' \
+      nexus-job "${SHELL:-/bin/sh}" "$4" "$d" "$cap" > /dev/null 2>&1 < /dev/null &
     echo $! > "$d/pid"
     set +m 2>/dev/null
   fi
@@ -1293,6 +1306,18 @@ gone() {
   case "$t" in *"$d"*) return 1 ;; esac
   return 0
 }
+# The capper of this job's output still runs (it alone names the out file in its arguments).
+draining() {
+  command -v ps >/dev/null 2>&1 || return 1
+  t=$(ps -A -ww -o args= 2>/dev/null) || return 1
+  case "$t" in *"$d/out"*) return 0 ;; esac
+  return 1
+}
+# " capped" when the out file reached its cap and the output past it was dropped.
+capped() {
+  [ -e "$d/out.capped" ] && printf ' capped'
+  return 0
+}
 i=0
 while [ ! -e "$d/exit" ]; do
   if [ "$1" = wait ] && [ -e "$d/command" ] && gone; then
@@ -1300,17 +1325,32 @@ while [ ! -e "$d/exit" ]; do
     break
   fi
   if [ "$i" -ge "$3" ]; then
-    echo "nexus-job-running $2 $(wc -c < "$d/out" 2>/dev/null || echo 0)"
+    echo "nexus-job-running $2 $(wc -c < "$d/out" 2>/dev/null || echo 0)$(capped)"
     tail -c 131072 "$d/out" 2>/dev/null
     exit 0
   fi
   sleep 1
   i=$((i + 1))
 done
+# The exit is written when the command ends; its last output may still be in the pipe to the capper, which names the
+# out file: a few seconds for it to finish (a daemon the command left holding the pipe keeps it, so never longer).
+k=0
+while [ "$k" -lt @DRAIN_SECONDS@ ] && draining; do
+  sleep 1
+  k=$((k + 1))
+done
 : > "$d/collected"
-echo "nexus-job-exit $2 $(cat "$d/exit") $(wc -c < "$d/out")"
+echo "nexus-job-exit $2 $(cat "$d/exit") $(wc -c < "$d/out")$(capped)"
 tail -c 131072 "$d/out"
 """
+
+
+def job_script(cap=OUT_CAP, drain=DRAIN_SECONDS):
+    """JOB_SCRIPT with its out file cap (bytes) and its drain wait (seconds)."""
+    return JOB_SCRIPT_TEMPLATE.replace("@OUT_CAP@", str(int(cap))).replace("@DRAIN_SECONDS@", str(int(drain)))
+
+
+JOB_SCRIPT = job_script()
 # Read the complete private frame before detaching. Only the configured executable
 # receives the environment value. Both output streams are closed to job capture.
 PRIVATE_PROCESS = r"""import json, os, resource, subprocess, sys
@@ -1425,9 +1465,15 @@ def job_reply(host, job, seconds, code, output, truncated=False):
                        "returned more than a day ago."), "refused"
     if words[0] == "nexus-job-refused":
         return refused(f"The job could not start on {host}: {' '.join(words[2:])}."), "refused"
+    capped = words[-1] == "capped"
+    if capped:
+        words = words[:-1]
     total = int(words[-1]) if words[-1].isdigit() else len(rest)
     cut = (f"[earlier output cut: {total} bytes in all, the whole in ~/.nexus-jobs/{job}/out on {host}]\n"
            if total > len(rest) else "")
+    if capped:
+        cut += (f"[the out file reached its cap at {total} bytes; output past it was dropped, so one job never fills "
+                f"its machine's disk]\n")
     body = cut + rest.decode(errors="replace")
     if words[0] == "nexus-job-running":
         return {"content": [{"type": "text", "text": f"Still running on {host} as job {job}: the call's timeoutSeconds of "
