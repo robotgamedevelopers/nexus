@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -26,6 +27,9 @@ type command struct {
 	ReadOnly bool
 	// nexus_sandbox's run (the other verbs run no command).
 	Run bool
+	// nexus_fleet: the names of secrets the play needs in its environment (fleetArgs.Secrets), handed by the packaged
+	// nova-secrets exec from the server login's store, as nexus_secrets exec hands them (main.go, withSecrets).
+	Secrets []string
 }
 
 var word = regexp.MustCompile(`^[a-z][a-z0-9-]{0,63}$`)
@@ -51,10 +55,18 @@ func decode(raw []byte, into any) error {
 // nexus_fleet → nova-fleet <verb> [args...]. verb is a nova-fleet verb (plays, show, check, rented, up, help) or a
 // play's name; nova-fleet itself refuses one it does not know, with its own message and exit 2. A host change is
 // always a play: the tool runs nova-fleet and nothing else.
+//
+// secrets names values a play reads from its environment (security-check's NOVA_SECURITY_CHECK_PUSH_KEY): the
+// rough edge re-eaa90967, 2026-12-18, where neither nexus_fleet nor nexus_secrets exec could run such a play inside
+// nexus. A call that names any is never read-only, and needs secrets.exec as well as the fleet's own grant.
 type fleetArgs struct {
-	Verb string   `json:"action"`
-	Args []string `json:"args"`
+	Verb    string   `json:"action"`
+	Args    []string `json:"args"`
+	Secrets []string `json:"secrets"`
 }
+
+// secretName is a secret's name as nova-secrets exec takes it (letters, digits and _, not first a digit).
+var secretName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,127}$`)
 
 func fleetCommand(raw []byte) (command, error) {
 	var a fleetArgs
@@ -67,7 +79,20 @@ func fleetCommand(raw []byte) (command, error) {
 	if err := clean("args", a.Args...); err != nil {
 		return command{}, err
 	}
-	return command{Program: "nova-fleet", Args: append([]string{a.Verb}, a.Args...), ReadOnly: readOnlyFleet(a.Verb, a.Args)}, nil
+	if len(a.Secrets) > 64 {
+		return command{}, errors.New("secrets: at most 64 names")
+	}
+	var names []string
+	for _, n := range a.Secrets {
+		if !secretName.MatchString(n) {
+			return command{}, errors.New("secrets: a secret's name is letters, digits and _ (as nexus_secrets names lists it)")
+		}
+		if !slices.Contains(names, n) {
+			names = append(names, n)
+		}
+	}
+	return command{Program: "nova-fleet", Args: append([]string{a.Verb}, a.Args...), Secrets: names,
+		ReadOnly: len(names) == 0 && readOnlyFleet(a.Verb, a.Args)}, nil
 }
 
 // readOnlyFleet is whether a nova-fleet call only reads: plays; show [<play|file>]; check [--runners <url>];
