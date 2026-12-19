@@ -2670,7 +2670,10 @@ void Drivers::readSome(sync::SessionId id, Slot& t, Output& out, Millis now, std
             append(out, std::move(progress));
         }
         if (const auto* query = std::get_if<driver::BusQuery>(&*item.message)) {
-            const bool active = p.nativeBus && hub_ && before == Phase::Working && t.sup.state().openTurn == query->turn &&
+            // From the live session, as a bus-send is taken (Supervisor::takesBusSend): the open turn, or the last one
+            // while the driver is idle, so a background child of an AI whose turn has ended still reads and takes the
+            // board, lists its timers and asks `who` (rough edge re-3a0bfffc; models/Notes.tla IdleAsksAnswered).
+            const bool active = p.nativeBus && hub_ && t.sup.takesBusSend(query->turn) &&
                 query->nonce.size() == 32 && query->nonce.find_first_not_of("0123456789abcdef") == std::string::npos;
             std::string result, error;
             bool later = false;
