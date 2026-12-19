@@ -116,7 +116,8 @@ SYSTEM_PATH = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 # /Applications whole.
 _SYSTEM = tuple(map(Path, ("/usr", "/bin", "/sbin", "/opt/homebrew", "/opt/local", "/System/Library", "/System/Cryptexes",
                            "/System/Volumes/Preboot/Cryptexes", "/System/iOSSupport", "/System/DriverKit",
-                           "/Library/Developer", "/Library/Frameworks", "/Library/Apple", "/Library/Java")))
+                           "/Library/Developer", "/Library/Frameworks", "/Library/Apple", "/Library/Java",
+                           "/private/var/run/com.apple.security.cryptexd/mnt")))
 # An install prefix the wall reads while refusing its parent's own metadata: a tool that resolves its links (Go
 # finding its GOROOT from /opt/homebrew/bin/go) then fails, so a PATH folder in one also gets the parent read.
 _PREFIX_PARENTS = {"darwin": (Path("/opt"),)}.get(sys.platform, ())
