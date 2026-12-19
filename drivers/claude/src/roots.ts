@@ -27,6 +27,50 @@ export const kRootRuleText = 'nexus forbids any command that acts on the root di
 /** The search tools whose first operand is a pattern. */
 const kSearchTools = new Set(['grep', 'egrep', 'fgrep', 'rg', 'ag']);
 
+/** The script tools whose program is text, not a path: awk's first operand, sed's script (re-91323d0f). */
+const kAwkTools = new Set(['awk', 'gawk', 'mawk', 'nawk']);
+const kSedTools = new Set(['sed', 'gsed']);
+
+/**
+ * A script tool's words less its program text, which is no path (awk's /[0-9]+/ read as a glob on /): awk's first
+ * operand unless -f names the program, and the values of its -F and -v; sed's first operand unless -e or -f gives
+ * the script, each -e's value, and BSD sed's empty -i suffix. A -f file stays a path. Any other command's words as
+ * they are. The same in roots.py and roots.go.
+ */
+export function withoutScripts(name: string, args: string[]): string[] {
+    const awk = kAwkTools.has(name);
+    const sed = kSedTools.has(name);
+    if (!awk && !sed) return args;
+    const out: string[] = [];
+    let program = true;     // a program operand is still to come
+    let options = true;
+    for (let i = 0; i < args.length; i++) {
+        const w = args[i] ?? '';
+        if (options && w === '--') {
+            options = false;
+            continue;
+        }
+        if (options && w.length > 1 && w.startsWith('-')) {
+            const flag = w.slice(0, 2);
+            if (flag === '-f' || (sed && flag === '-e')) program = false;
+            if ((awk && (flag === '-F' || flag === '-v')) || (sed && flag === '-e')) {
+                if (w.length === 2) i++;
+                continue;
+            }
+            out.push(w);
+            if (flag === '-f' && w.length === 2 && i + 1 < args.length) out.push(args[++i] ?? '');
+            if (sed && w === '-i' && args[i + 1] === '') i++;
+            continue;
+        }
+        if (program) {
+            program = false;
+            continue;
+        }
+        out.push(w);
+    }
+    return out;
+}
+
 /** One simple command's words. */
 interface Simple { words: string[] }
 
@@ -153,8 +197,9 @@ export function rootRefusal(line: string, cwd: string, aiDir: string, home: stri
             here = at;
             continue;
         }
-        // A search tool's first operand is its pattern, not a path (grep -rn "/Users" . searches the AI's own files).
-        const args = words.slice(1);
+        // A search tool's first operand is its pattern, not a path (grep -rn "/Users" . searches the AI's own files);
+        // a script tool's program is text (withoutScripts).
+        const args = withoutScripts(name, words.slice(1));
         if (kSearchTools.has(name)) {
             const at = args.findIndex((w) => !w.startsWith('-'));
             if (at >= 0 && !args.includes('-e')) args.splice(at, 1);

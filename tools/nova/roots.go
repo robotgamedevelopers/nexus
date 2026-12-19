@@ -30,10 +30,59 @@ const rootRule = "nexus forbids any command that acts on the root directory, the
 
 var (
 	searchTools = map[string]bool{"grep": true, "egrep": true, "fgrep": true, "rg": true, "ag": true}
+	awkTools    = map[string]bool{"awk": true, "gawk": true, "mawk": true, "nawk": true}
+	sedTools    = map[string]bool{"sed": true, "gsed": true}
 	shells      = map[string]bool{"sh": true, "bash": true, "zsh": true, "dash": true}
 	pathLike    = regexp.MustCompile(`^(/|~|\.|\$HOME|\$\{HOME\})`)
 	heredocAt   = regexp.MustCompile(`^<<-?\s*['"]?([A-Za-z_][A-Za-z0-9_]*)['"]?`)
 )
+
+// withoutScripts is a script tool's words less its program text, which is no path (awk's /[0-9]+/ read as a glob
+// on /, re-91323d0f): awk's first operand unless -f names the program, and the values of its -F and -v; sed's first
+// operand unless -e or -f gives the script, each -e's value, and BSD sed's empty -i suffix. A -f file stays a path.
+// Any other command's words as they are. The same as roots.ts and roots.py.
+func withoutScripts(name string, args []string) []string {
+	awk, sed := awkTools[name], sedTools[name]
+	if !awk && !sed {
+		return args
+	}
+	var out []string
+	program, options := true, true
+	for i := 0; i < len(args); i++ {
+		w := args[i]
+		if options && w == "--" {
+			options = false
+			continue
+		}
+		if options && len(w) > 1 && strings.HasPrefix(w, "-") {
+			flag := w[:2]
+			if flag == "-f" || (sed && flag == "-e") {
+				program = false
+			}
+			if (awk && (flag == "-F" || flag == "-v")) || (sed && flag == "-e") {
+				if len(w) == 2 {
+					i++
+				}
+				continue
+			}
+			out = append(out, w)
+			if flag == "-f" && len(w) == 2 && i+1 < len(args) {
+				i++
+				out = append(out, args[i])
+			}
+			if sed && w == "-i" && i+1 < len(args) && args[i+1] == "" {
+				i++
+			}
+			continue
+		}
+		if program {
+			program = false
+			continue
+		}
+		out = append(out, w)
+	}
+	return out
+}
 
 // simpleCommands is the words of each simple command in a shell line: quotes kept together, a here-document's body
 // dropped.
@@ -207,7 +256,7 @@ func rootRefusal(line, cwd, aiDir, home string, realpath realpathFunc) string {
 			here = at
 			continue
 		}
-		args := slices.Clone(words[1:])
+		args := withoutScripts(name, slices.Clone(words[1:]))
 		if searchTools[name] && !slices.Contains(args, "-e") {
 			for k, w := range args {
 				if !strings.HasPrefix(w, "-") {
