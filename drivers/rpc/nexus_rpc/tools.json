@@ -876,6 +876,13 @@
           },
           "description": "nova-fleet's arguments after the verb"
         },
+        "secrets": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "secret names put in its environment, as nexus_secrets exec only"
+        },
         "timeoutSeconds": {
           "type": "integer",
           "minimum": 1,

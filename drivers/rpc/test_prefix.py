@@ -23,8 +23,11 @@ import prefix_table
 # medium by default; nexus_rpc/child-choice.txt, worker_types) and how each harness does it: codex 60 (spawn_agent),
 # grok 80 (its worker types by effort), muse 107 (its types by model and effort, the 2026-12-18 catalog of six
 # models); measured 608 (codex), 882 (grok), 1029 (muse). Grok's tools rose 11 for nexus_child_batch's effort (8811).
-BUDGET = {"codex": {"startup": 630, "tools": 8350}, "grok": {"startup": 910, "tools": 8820},
-          "antigravity": {"startup": 740, "tools": 8560}, "muse": {"startup": 1060, "tools": 8560}}
+# Tools rose 33 tokens on 2026-12-19 for nexus_fleet's secrets (rough edge re-eaa90967: a play that needs a secret,
+# such as security-check's push key, could not be run inside nexus), its words cut to one short line: measured 8364
+# (codex), 8844 (grok), 8576 (antigravity, muse).
+BUDGET = {"codex": {"startup": 630, "tools": 8380}, "grok": {"startup": 910, "tools": 8860},
+          "antigravity": {"startup": 740, "tools": 8590}, "muse": {"startup": 1060, "tools": 8590}}
 
 
 class Prefix(unittest.TestCase):
