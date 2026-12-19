@@ -830,8 +830,7 @@ export class Driver {
      * sent, open or not: a turn the harness began itself (to deliver a background agent's result) runs with no Nexus
      * turn open and sends as the session after that turn. Refused from a harness replaced since (`generation`), once
      * the driver has ended, before the credential check, before any turn, while the open turn is being stopped, and on
-     * a server that did not echo native-bus. A bus status query (`action`) still needs the open Nexus turn, which the
-     * server checks too.
+     * a server that did not echo native-bus. A bus status query (`action`) is taken the same way (the server checks too).
      */
     private async sendMail(generation: number, args: PeerMessage | BusQueryArgs | {ledger: LedgerArgs}, waitMs = 30000) {
         if (this.ended || generation !== this.generation)
@@ -847,11 +846,12 @@ export class Driver {
             const fields = Object.fromEntries(Object.entries(args.ledger).filter(([key, value]) => key !== 'action' && value !== undefined)) as Record<string, string>;
             msg = {kind: 'ledger' as const, turn: this.lastTurn, nonce, action: args.ledger.action, ...fields};
         } else if ('action' in args) {
-            const t = this.current();
-            if (!this.nativeBus || !t || t.stopping)
-                return {receipt: '', error: 'Send from an active turn on a nexus server with native messaging.'};
+            // From the live session, as a bus-send is: the last turn the server sent, open or not, so a background
+            // child still asks after its AI's turn has ended (rough edge re-3a0bfffc: every board call failed then).
+            if (!this.nativeBus || !this.ready || this.lastTurn === 0 || this.open?.stopping === true)
+                return {receipt: '', error: 'Ask from a live nexus session on a server with native messaging, after its first prompt and not while it is being stopped.'};
             if (!this.busStatus) return {receipt: '', error: 'Bus status unavailable on this server.'};
-            msg = {kind: 'bus-query' as const, turn: t.turn, nonce, ...args};
+            msg = {kind: 'bus-query' as const, turn: this.lastTurn, nonce, ...args};
             return this.request(msg, undefined, waitMs);
         } else {
             if (!this.nativeBus || !this.ready || this.lastTurn === 0 || this.open?.stopping === true) {

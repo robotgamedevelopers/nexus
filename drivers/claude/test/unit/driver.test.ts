@@ -1593,6 +1593,28 @@ void test('nexus_bus_send from a turn the harness began itself, with no nexus tu
     assert.equal((await later).error, 'refused');
 });
 
+// Rough edge re-3a0bfffc: a background child of an AI whose turn has ended called nexus_bus_status board, and every
+// call failed "Send from an active turn". A bus query goes as a bus-send does: from the last turn the server sent, open
+// or not; never before the first. Plant: the old open-turn check, and the query after the done is refused.
+void test('nexus_bus_status from a background child after the turn has ended asks as the last turn', async () => {
+    const {host, driver} = await started();
+    driver.feed(line({kind: 'server', features: ['native-bus', 'bus-status']}));
+    const query = host.harness.start.queryBus;
+    assert.ok(query);
+    assert.ok((await query({action: 'board'})).error !== '', 'no query before the first prompt');
+    driver.feed(line({kind: 'send', turn: 1, prompt: 'start a background agent'}));
+    await settle();
+    host.harness.emit(result(S));
+    await settle();
+    assert.ok(host.take().some(m => m.kind === 'done' && m.turn === 1));
+    const asked = query({action: 'board take', id: 'nb-7'});
+    const sent = host.take().find(m => m.kind === 'bus-query');
+    assert.ok(sent?.kind === 'bus-query');
+    assert.deepEqual(sent, {kind: 'bus-query', turn: 1, nonce: sent.nonce, action: 'board take', id: 'nb-7'});
+    driver.feed(line({kind: 'bus-result', nonce: sent.nonce, receipt: 'Took nb-7 off the board.', error: ''}));
+    assert.deepEqual(await asked, {receipt: 'Took nb-7 off the board.', error: ''});
+});
+
 void test('nexus_bus_send with every goes to a server that repeats timed messages, and only to one (docs/notes.md, "Timers")', async () => {
     const timer = {...kPeer, to: 'ada', at: '2026-12-05T08:00Z', every: '1d', key: 'standup'};
     // A server that does not name repeat-wakes would hold every's first time as one wake and drop the repeat: refused

@@ -2278,6 +2278,7 @@ tlc_test(tlc_notes_witness_mid_turn Notes witnesses/WNotesMidTurn.cfg invariant 
 tlc_test(tlc_notes_witness_fires_twice Notes witnesses/WNotesFiresTwice.cfg invariant PROPERTY FiresOnce)
 tlc_test(tlc_notes_witness_lost Notes witnesses/WNotesLost.cfg invariant PROPERTY Survives)
 tlc_test(tlc_notes_witness_double_take Notes witnesses/WNotesDoubleTake.cfg invariant PROPERTY OneTaker)
+tlc_test(tlc_notes_witness_take_needs_turn Notes witnesses/WNotesTakeNeedsTurn.cfg invariant PROPERTY IdleAsksAnswered)
 foreach(seed 1 2 3 4 5 6)
     tlc_test(tlc_notes_trace_seed_${seed} NotesTrace NotesTrace.cfg pass
              SIMPLEWALK notes_walk DATA NotesTraceData SEED ${seed} STEPS 300)
