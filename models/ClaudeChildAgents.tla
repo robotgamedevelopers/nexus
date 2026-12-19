@@ -301,7 +301,8 @@ Restart ==
     /\ up' = TRUE /\ sCount' = 0 /\ sBusy' = FALSE /\ sOpen' = FALSE /\ wrote' = <<>>
     /\ UNCHANGED <<turn, nexus, prompt, pend, live, bg, run, work, late, known, queued, reported, dbusy, dq, inner, kin>>
 
-\* A workflow's running agents change (its task_progress), and the driver reads them (flat: never).
+\* A workflow's running agents change (its task_progress), and the driver reads them (flat: never). Its agents may
+\* change without end, each change a count line, so a configuration with a workflow bounds the lines in flight (DqBound).
 ProgressWith(t, n, mode) ==
     /\ up /\ t \in live \cap Workflows /\ n # inner[t]
     /\ inner' = [inner EXCEPT ![t] = n]
@@ -322,6 +323,9 @@ Spec == Init /\ [][Next]_vars /\ WF_vars(Serve) /\ WF_vars(Restart)
 
 \* Without the fairness: what a finite code trace is checked against.
 SafeSpec == Init /\ [][Next]_vars
+
+\* The state constraint for a configuration with a workflow: at most four lines in flight.
+DqBound == Len(dq) <= 4
 
 \* The most the count can be: every task a workflow running the most agents.
 Cap == Cardinality(Tasks) * (MaxInner + 1)
