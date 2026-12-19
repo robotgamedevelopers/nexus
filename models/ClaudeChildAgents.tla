@@ -30,6 +30,13 @@
 \* process (recorded), and its harness ends with it; the server resets the count, busy and the open turn when it sees
 \* the exit.
 \*
+\* A workflow (the Workflow tool, task_type local_workflow) is one task whose agents have no task of their own: Claude
+\* Code says them only in the whole progress list each task_progress of the workflow carries (drivers/claude/src/
+\* workflows.ts). The driver counts a workflow as the agents it runs, one each, and once, as itself, while it runs none
+\* (re-29452ec5: each workflow counted as one background program, its agents uncounted). Here a workflow is a shell
+\* (Workflows), its running agents a number (inner) the harness changes while it runs, and the driver's reading of
+\* them kin.
+\*
 \* Not modelled: a turn Claude begins with no task's end before it (a Monitor event, ScheduleWakeup, a cron); the
 \* driver says busy from that turn's first "requesting", so the server may show grey for the moments before it.
 EXTENDS Naturals, Sequences, FiniteSets
@@ -40,10 +47,13 @@ CONSTANTS
     Ambient,    \* ambient (housekeeping) tasks: never counted, never queue a result
     MaxRun,     \* runs per task: its first, and each time it is given work again
     MaxWork,    \* starts in all (bounds the state space)
-    MaxLate     \* late notifications for an older run
+    MaxLate,    \* late notifications for an older run
+    Workflows,  \* the shells that are workflows: counted as the agents they run
+    MaxInner    \* the most agents a workflow runs at once
 
 Tasks == Agents \cup Shells \cup Ambient
 ASSUME Agents \cap Shells = {} /\ Agents \cap Ambient = {} /\ Shells \cap Ambient = {}
+ASSUME Workflows \subseteq Shells /\ MaxInner \in Nat
 
 VARIABLES
     turn,       \* Claude runs a turn (the person's, or one of its own)
@@ -64,25 +74,48 @@ VARIABLES
     sCount,     \* the server's count (Supervisor::childAgents_)
     sBusy,      \* the server's busy
     sOpen,      \* the server has a turn open (from its send to the done it reads)
-    up          \* the driver process is alive
+    up,         \* the driver process is alive
+    inner,      \* each workflow's running agents, in the harness (0 for any other task, or one not running)
+    kin         \* the driver's reading of them, for the workflows it counts (Driver.workflows)
 
 vars == <<turn, nexus, prompt, pend, live, bg, run, work, late, known, queued, reported, dbusy, wrote, dq, sCount, sBusy,
-          sOpen, up>>
+          sOpen, up, inner, kin>>
 
 Init ==
     /\ turn = FALSE /\ nexus = FALSE /\ prompt = FALSE /\ pend = FALSE
     /\ live = {} /\ bg = {} /\ run = [t \in Tasks |-> 0] /\ work = 0 /\ late = 0
     /\ known = [t \in Tasks |-> 0] /\ queued = FALSE /\ reported = 0 /\ dbusy = FALSE /\ wrote = <<>> /\ dq = <<>>
     /\ sCount = 0 /\ sBusy = FALSE /\ sOpen = FALSE /\ up = TRUE
+    /\ inner = [t \in Tasks |-> 0] /\ kin = [t \in Tasks |-> 0]
 
-Held(k) == Cardinality({t \in Tasks : k[t] # 0})
+\* The sum of w over the tasks in S.
+RECURSIVE SumOver(_, _)
+SumOver(S, w) == IF S = {} THEN 0 ELSE LET t == CHOOSE x \in S : TRUE IN w[t] + SumOver(S \ {t}, w)
+
+\* What each task counts for, given each workflow's running agents ki: a workflow running agents, that many; else one.
+Weight(ki) == [t \in Tasks |-> IF t \in Workflows /\ ki[t] > 0 THEN ki[t] ELSE 1]
+
+\* The driver's reading of the workflows' agents, for the tasks k holds only (Driver.childEntries reads them so).
+Clip(k) == [t \in Tasks |-> IF k[t] = 0 THEN 0 ELSE kin[t]]
+
+\* The count the driver writes for the tasks k holds (with ki its reading of their agents).
+HeldW(k, ki) == SumOver({t \in Tasks : k[t] # 0}, Weight(ki))
+Held(k) == HeldW(k, Clip(k))
+
+\* The count lines of tasks S ending one by one, from a count of total.
+RECURSIVE Downs(_, _, _)
+Downs(S, total, w) == IF S = {} THEN <<>>
+                      ELSE LET t == CHOOSE x \in S : TRUE
+                           IN <<[k |-> "count", n |-> total - w[t]]>> \o Downs(S \ {t}, total - w[t], w)
 
 \* The faults a witness or a faulty walk runs: a mode is a record of switches, all FALSE for the driver as written.
 \*   all: counts every task (ambient ones and foreground shells too); anyRun: ends a task on any run's notification;
 \*   noClear: keeps its tasks across a new harness; noShells: counts no shell, even in the background (main before
 \*   busy); noBusy: never writes busy (main before busy). keepCommands: ends without stopping its background
 \*   commands, which outlive Claude's process.
-Good == [all |-> FALSE, anyRun |-> FALSE, noClear |-> FALSE, noShells |-> FALSE, noBusy |-> FALSE, keepCommands |-> FALSE]
+\*   flat: reads no workflow's agents, so a workflow counts once whatever it runs (main before re-29452ec5).
+Good == [all |-> FALSE, anyRun |-> FALSE, noClear |-> FALSE, noShells |-> FALSE, noBusy |-> FALSE, keepCommands |-> FALSE,
+         flat |-> FALSE]
 
 \* Whether the driver counts task t, in the background or not.
 Counts(t, inBg, mode) ==
@@ -97,14 +130,16 @@ Line(k, n) == [k |-> k, n |-> n]
 B(b) == IF b THEN 1 ELSE 0
 
 \* The driver's writes for one step: busy when it rises, the count when it changes, busy when it falls, then the done.
-Emit(k, busy, done) ==
+\* EmitK: with ki the driver's reading of its workflows' agents after the step; Emit keeps it for the tasks still held.
+EmitK(k, ki, busy, done) ==
     LET rise == IF busy /\ ~dbusy THEN <<Line("busy", 1)>> ELSE <<>>
-        cnt == IF Held(k) # reported THEN <<Line("count", Held(k))>> ELSE <<>>
+        cnt == IF HeldW(k, ki) # reported THEN <<Line("count", HeldW(k, ki))>> ELSE <<>>
         fall == IF ~busy /\ dbusy THEN <<Line("busy", 0)>> ELSE <<>>
         fin == IF done THEN <<Line("done", 0)>> ELSE <<>>
-    IN /\ known' = k /\ reported' = Held(k) /\ dbusy' = busy
+    IN /\ known' = k /\ kin' = ki /\ reported' = HeldW(k, ki) /\ dbusy' = busy
        /\ wrote' = rise \o cnt \o fall \o fin
        /\ dq' = dq \o wrote'
+Emit(k, busy, done) == EmitK(k, Clip(k), busy, done)
 
 \* The driver's reading of a start, in the background (b) or not.
 Started(t, r, b, mode) == IF Counts(t, b, mode) THEN [known EXCEPT ![t] = r] ELSE known
@@ -120,7 +155,7 @@ SendWith(mode) ==
     /\ up /\ ~sOpen /\ ~nexus
     /\ sOpen' = TRUE /\ nexus' = TRUE /\ prompt' = TRUE
     /\ Emit(known, BusyOf(TRUE, turn, queued, mode), FALSE)
-    /\ UNCHANGED <<turn, pend, live, bg, run, work, late, queued, sCount, sBusy, up>>
+    /\ UNCHANGED <<turn, pend, live, bg, run, work, late, queued, sCount, sBusy, up, inner>>
 
 \* Claude begins a turn: the open turn's prompt, or one of its own for a queued result; its first request takes what
 \* is queued.
@@ -128,30 +163,30 @@ BeginWith(mode) ==
     /\ up /\ ~turn /\ (prompt \/ pend)
     /\ turn' = TRUE /\ prompt' = FALSE /\ pend' = FALSE /\ queued' = FALSE
     /\ Emit(known, BusyOf(nexus, TRUE, FALSE, mode), FALSE)
-    /\ UNCHANGED <<nexus, live, bg, run, work, late, sCount, sBusy, sOpen, up>>
+    /\ UNCHANGED <<nexus, live, bg, run, work, late, sCount, sBusy, sOpen, up, inner>>
 
 \* Another request of the turn (after a tool call): it takes what is queued.
 RequestWith(mode) ==
     /\ up /\ turn /\ pend
     /\ pend' = FALSE /\ queued' = FALSE
     /\ Emit(known, BusyOf(nexus, TRUE, FALSE, mode), FALSE)
-    /\ UNCHANGED <<turn, nexus, prompt, live, bg, run, work, late, sCount, sBusy, sOpen, up>>
+    /\ UNCHANGED <<turn, nexus, prompt, live, bg, run, work, late, sCount, sBusy, sOpen, up, inner>>
 
 \* A task's first run, in the foreground (b FALSE) or the background, read by the driver.
 SpawnWith(t, b, mode) ==
-    /\ up /\ Starter /\ t \notin live /\ run[t] = 0 /\ work < MaxWork
+    /\ up /\ Starter /\ t \notin live /\ run[t] = 0 /\ work < MaxWork /\ (t \in Workflows => b)
     /\ live' = live \cup {t} /\ bg' = (IF b THEN bg \cup {t} ELSE bg \ {t}) /\ run' = [run EXCEPT ![t] = 1]
-    /\ work' = work + 1
+    /\ work' = work + 1 /\ inner' = [inner EXCEPT ![t] = 0]
     /\ Emit(Started(t, 1, b, mode), dbusy, FALSE)
     /\ UNCHANGED <<turn, nexus, prompt, pend, late, queued, sCount, sBusy, sOpen, up>>
 
 \* A finished task run again: an agent given work again (the same task, a new run, always in the background), or a
 \* shell run again in the foreground or the background (the walk's way to run many shells with one task).
 ResumeWith(t, b, mode) ==
-    /\ up /\ Starter /\ t \in Agents \cup Shells /\ (t \in Agents => b)
+    /\ up /\ Starter /\ t \in Agents \cup Shells /\ (t \in Agents \cup Workflows => b)
     /\ t \notin live /\ run[t] \in 1..(MaxRun - 1) /\ work < MaxWork
     /\ live' = live \cup {t} /\ bg' = (IF b THEN bg \cup {t} ELSE bg \ {t})
-    /\ run' = [run EXCEPT ![t] = @ + 1] /\ work' = work + 1
+    /\ run' = [run EXCEPT ![t] = @ + 1] /\ work' = work + 1 /\ inner' = [inner EXCEPT ![t] = 0]
     /\ Emit(Started(t, run[t] + 1, b, mode), dbusy, FALSE)
     /\ UNCHANGED <<turn, nexus, prompt, pend, late, queued, sCount, sBusy, sOpen, up>>
 
@@ -160,7 +195,7 @@ BackgroundWith(t, mode) ==
     /\ up /\ t \in live \ bg
     /\ bg' = bg \cup {t}
     /\ Emit(IF known[t] = 0 /\ Counts(t, TRUE, mode) THEN [known EXCEPT ![t] = run[t]] ELSE known, dbusy, FALSE)
-    /\ UNCHANGED <<turn, nexus, prompt, pend, live, run, work, late, queued, sCount, sBusy, sOpen, up>>
+    /\ UNCHANGED <<turn, nexus, prompt, pend, live, run, work, late, queued, sCount, sBusy, sOpen, up, inner>>
 
 \* A task ends with its notification: completed or failed (wakes), or stopped on its own (TaskStop: no wake). The end
 \* of a non-ambient background task is queued for the main thread; the driver queues it as it ends a background task
@@ -174,14 +209,14 @@ FinishWith(t, wakes, mode) ==
        IN /\ pend' = (pend \/ q)
           /\ queued' = (queued \/ qd)
           /\ Emit(k, BusyOf(nexus, turn, queued \/ qd, mode), FALSE)
-    /\ UNCHANGED <<turn, nexus, prompt, run, work, late, sCount, sBusy, sOpen, up>>
+    /\ UNCHANGED <<turn, nexus, prompt, run, work, late, sCount, sBusy, sOpen, up, inner>>
 
 \* A notification for an older run of a task arrives late.
 LateWith(t, mode) ==
     /\ up /\ run[t] >= 2 /\ late < MaxLate
     /\ late' = late + 1
     /\ Emit(Ended(known, t, run[t] - 1, mode), dbusy, FALSE)
-    /\ UNCHANGED <<turn, nexus, prompt, pend, live, bg, run, work, queued, sCount, sBusy, sOpen, up>>
+    /\ UNCHANGED <<turn, nexus, prompt, pend, live, bg, run, work, queued, sCount, sBusy, sOpen, up, inner>>
 
 \* Claude's turn ends with its result; it waits on every foreground task, so only background ones run on. The open
 \* Nexus turn's prompt was in it: its done is written; a turn of Claude's own that ran before that prompt (a send that
@@ -192,7 +227,7 @@ TurnEndWith(mode) ==
     /\ LET closes == nexus /\ ~prompt
        IN /\ nexus' = (nexus /\ ~closes)
           /\ Emit(known, BusyOf(nexus /\ ~closes, FALSE, queued, mode), closes)
-    /\ UNCHANGED <<prompt, pend, live, bg, run, work, late, queued, sCount, sBusy, sOpen, up>>
+    /\ UNCHANGED <<prompt, pend, live, bg, run, work, late, queued, sCount, sBusy, sOpen, up, inner>>
 
 \* The person stops the open turn while Claude runs it: every task ends, foreground and background, each with its
 \* notification (status stopped), read in turn; each one that ends a task the driver holds writes the count one lower.
@@ -200,14 +235,14 @@ TurnEndWith(mode) ==
 InterruptWith(mode) ==
     /\ up /\ nexus /\ turn
     /\ LET k == [t \in Tasks |-> IF t \in live THEN Ended(known, t, run[t], mode)[t] ELSE known[t]]
-           n == Held(known) - Held(k)
+           gone == {t \in Tasks : known[t] # 0 /\ k[t] = 0}
            busy == BusyOf(FALSE, FALSE, queued, mode)
-       IN /\ known' = k /\ reported' = (IF n = 0 THEN reported ELSE Held(k)) /\ dbusy' = busy
-          /\ wrote' = [i \in 1..n |-> Line("count", Held(known) - i)]
+       IN /\ known' = k /\ kin' = Clip(k) /\ reported' = (IF gone = {} THEN reported ELSE Held(k)) /\ dbusy' = busy
+          /\ wrote' = Downs(gone, Held(known), Weight(Clip(known)))
                       \o (IF busy # dbusy THEN <<Line("busy", B(busy))>> ELSE <<>>) \o <<Line("done", 0)>>
           /\ dq' = dq \o wrote'
     /\ turn' = FALSE /\ nexus' = FALSE /\ prompt' = FALSE /\ live' = {} /\ bg' = {}
-    /\ UNCHANGED <<pend, run, work, late, queued, sCount, sBusy, sOpen, up>>
+    /\ UNCHANGED <<pend, run, work, late, queued, sCount, sBusy, sOpen, up, inner>>
 
 \* The person's stop with no turn open, which the server sends while it shows a count or busy (Supervisor::stop): the
 \* driver stops every counted task and interrupts a turn of Claude's own; with them end the tasks they ran. Their
@@ -217,16 +252,17 @@ StopIdleWith(stop, mode) ==
     /\ up /\ ~sOpen /\ ~nexus /\ (sCount # 0 \/ sBusy)
     /\ IF stop
        THEN /\ LET k == [t \in Tasks |-> IF t \in live THEN Ended(known, t, run[t], mode)[t] ELSE known[t]]
-                   n == Held(known) - Held(k)
+                   gone == {t \in Tasks : known[t] # 0 /\ k[t] = 0}
                    busy == BusyOf(FALSE, FALSE, queued, mode)
-               IN /\ known' = k /\ reported' = (IF n = 0 THEN reported ELSE Held(k)) /\ dbusy' = busy
+               IN /\ known' = k /\ kin' = Clip(k) /\ reported' = (IF gone = {} THEN reported ELSE Held(k))
+                  /\ dbusy' = busy
                   /\ wrote' = (IF busy /\ ~dbusy THEN <<Line("busy", 1)>> ELSE <<>>)
-                              \o [i \in 1..n |-> Line("count", Held(known) - i)]
+                              \o Downs(gone, Held(known), Weight(Clip(known)))
                               \o (IF ~busy /\ dbusy THEN <<Line("busy", 0)>> ELSE <<>>)
                   /\ dq' = dq \o wrote'
             /\ turn' = FALSE /\ live' = live \cap Ambient /\ bg' = bg \cap Ambient
-       ELSE /\ wrote' = <<>> /\ UNCHANGED <<turn, live, bg, known, reported, dbusy, dq>>
-    /\ UNCHANGED <<nexus, prompt, pend, run, work, late, queued, sCount, sBusy, sOpen, up>>
+       ELSE /\ wrote' = <<>> /\ UNCHANGED <<turn, live, bg, known, kin, reported, dbusy, dq>>
+    /\ UNCHANGED <<nexus, prompt, pend, run, work, late, queued, sCount, sBusy, sOpen, up, inner>>
 
 \* A new harness, taken when a turn's prompt is about to go in (a changed credential; a lost --resume id): the driver
 \* stops the old process's background commands and closes it, which ends every task in it and anything it queued; the
@@ -235,9 +271,9 @@ RelaunchWith(mode) ==
     /\ up /\ nexus /\ prompt /\ ~turn
     /\ live' = {} /\ bg' = {} /\ pend' = FALSE /\ queued' = FALSE
     /\ IF mode.noClear
-       THEN /\ wrote' = <<>> /\ UNCHANGED <<known, reported, dbusy, dq>>
+       THEN /\ wrote' = <<>> /\ UNCHANGED <<known, kin, reported, dbusy, dq>>
        ELSE Emit([t \in Tasks |-> 0], BusyOf(nexus, turn, FALSE, mode), FALSE)
-    /\ UNCHANGED <<turn, nexus, prompt, run, work, late, sCount, sBusy, sOpen, up>>
+    /\ UNCHANGED <<turn, nexus, prompt, run, work, late, sCount, sBusy, sOpen, up, inner>>
 
 \* The server reads the driver's next line.
 Serve ==
@@ -247,7 +283,7 @@ Serve ==
           /\ sBusy' = (IF l.k = "busy" THEN l.n = 1 ELSE sBusy)
           /\ sOpen' = (IF l.k = "done" THEN FALSE ELSE sOpen)
     /\ dq' = Tail(dq) /\ wrote' = <<>>
-    /\ UNCHANGED <<turn, nexus, prompt, pend, live, bg, run, work, late, known, queued, reported, dbusy, up>>
+    /\ UNCHANGED <<turn, nexus, prompt, pend, live, bg, run, work, late, known, queued, reported, dbusy, up, inner, kin>>
 
 \* The driver ends: it stops each background command, then its harness and every other task end with it. What it wrote
 \* before is still read.
@@ -255,14 +291,22 @@ CrashWith(mode) ==
     /\ up
     /\ LET left == IF mode.keepCommands THEN live \cap bg \cap Shells ELSE {}
        IN up' = FALSE /\ turn' = FALSE /\ nexus' = FALSE /\ prompt' = FALSE /\ pend' = FALSE /\ live' = left /\ bg' = left
-    /\ known' = [t \in Tasks |-> 0] /\ queued' = FALSE /\ reported' = 0 /\ dbusy' = FALSE /\ wrote' = <<>>
-    /\ UNCHANGED <<run, work, late, dq, sCount, sBusy, sOpen>>
+    /\ known' = [t \in Tasks |-> 0] /\ kin' = [t \in Tasks |-> 0] /\ queued' = FALSE /\ reported' = 0 /\ dbusy' = FALSE
+    /\ wrote' = <<>>
+    /\ UNCHANGED <<run, work, late, dq, sCount, sBusy, sOpen, inner>>
 
 \* The server sees the exit (Supervisor::exited resets the count, busy and the turn) and starts the driver again.
 Restart ==
     /\ ~up /\ dq = <<>>
     /\ up' = TRUE /\ sCount' = 0 /\ sBusy' = FALSE /\ sOpen' = FALSE /\ wrote' = <<>>
-    /\ UNCHANGED <<turn, nexus, prompt, pend, live, bg, run, work, late, known, queued, reported, dbusy, dq>>
+    /\ UNCHANGED <<turn, nexus, prompt, pend, live, bg, run, work, late, known, queued, reported, dbusy, dq, inner, kin>>
+
+\* A workflow's running agents change (its task_progress), and the driver reads them (flat: never).
+ProgressWith(t, n, mode) ==
+    /\ up /\ t \in live \cap Workflows /\ n # inner[t]
+    /\ inner' = [inner EXCEPT ![t] = n]
+    /\ EmitK(known, IF mode.flat \/ known[t] = 0 THEN Clip(known) ELSE [Clip(known) EXCEPT ![t] = n], dbusy, FALSE)
+    /\ UNCHANGED <<turn, nexus, prompt, pend, live, bg, run, work, late, queued, sCount, sBusy, sOpen, up>>
 
 NextWith(mode, stop) ==
     \/ SendWith(mode) \/ BeginWith(mode) \/ RequestWith(mode) \/ TurnEndWith(mode) \/ InterruptWith(mode)
@@ -270,6 +314,7 @@ NextWith(mode, stop) ==
     \/ \E t \in Tasks : \/ \E b \in BOOLEAN : SpawnWith(t, b, mode) \/ FinishWith(t, b, mode)
                         \/ \E b \in BOOLEAN : ResumeWith(t, b, mode)
                         \/ BackgroundWith(t, mode) \/ LateWith(t, mode)
+                        \/ \E n \in 0..MaxInner : ProgressWith(t, n, mode)
 
 Next == NextWith(Good, TRUE)
 
@@ -278,12 +323,16 @@ Spec == Init /\ [][Next]_vars /\ WF_vars(Serve) /\ WF_vars(Restart)
 \* Without the fairness: what a finite code trace is checked against.
 SafeSpec == Init /\ [][Next]_vars
 
+\* The most the count can be: every task a workflow running the most agents.
+Cap == Cardinality(Tasks) * (MaxInner + 1)
+
 TypeOK ==
     /\ turn \in BOOLEAN /\ nexus \in BOOLEAN /\ prompt \in BOOLEAN /\ pend \in BOOLEAN /\ up \in BOOLEAN
     /\ live \subseteq Tasks /\ bg \subseteq live
     /\ run \in [Tasks -> 0..MaxRun] /\ known \in [Tasks -> 0..MaxRun]
     /\ work \in 0..MaxWork /\ late \in 0..MaxLate
-    /\ reported \in 0..Cardinality(Tasks) /\ sCount \in 0..Cardinality(Tasks)
+    /\ reported \in 0..Cap /\ sCount \in 0..Cap
+    /\ inner \in [Tasks -> 0..MaxInner] /\ kin \in [Tasks -> 0..MaxInner]
     /\ queued \in BOOLEAN /\ dbusy \in BOOLEAN /\ sBusy \in BOOLEAN /\ sOpen \in BOOLEAN
     /\ prompt => nexus
 
@@ -300,7 +349,12 @@ QueuedExact == up => queued = pend
 ReportedHeld == up => reported = Held(known)
 
 \* Once the lines in flight are read, the server's count is the number of tasks counted: no more, no fewer.
-ShownExact == up /\ dq = <<>> => sCount = Cardinality(Counted)
+\* Once the lines in flight are read, the server's count is the number of tasks counted, each workflow as the agents it
+\* runs (once with none): no more, no fewer.
+ShownExact == up /\ dq = <<>> => sCount = SumOver(Counted, Weight(inner))
+
+\* The driver's reading of each counted workflow's agents is the harness's.
+InnerExact == up => kin = [t \in Tasks |-> IF t \in Counted \cap Workflows THEN inner[t] ELSE 0]
 
 \* Once the lines in flight are read, the server's turn is the driver's, and its busy is Claude's own work.
 OpenShown == up /\ dq = <<>> => sOpen = nexus
@@ -331,4 +385,5 @@ NoClearSpec == Init /\ [][NextWith([Good EXCEPT !.noClear = TRUE], TRUE)]_vars
 MainSpec == Init /\ [][NextWith([Good EXCEPT !.noShells = TRUE, !.noBusy = TRUE], FALSE)]_vars
 NoBusySpec == Init /\ [][NextWith([Good EXCEPT !.noBusy = TRUE], TRUE)]_vars
 KeepCommandsSpec == Init /\ [][NextWith([Good EXCEPT !.keepCommands = TRUE], TRUE)]_vars
+FlatSpec == Init /\ [][NextWith([Good EXCEPT !.flat = TRUE], TRUE)]_vars
 =============================================================================

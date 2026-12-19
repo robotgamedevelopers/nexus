@@ -165,6 +165,46 @@ void test('a shell is labelled only by a description its call named, and at most
     assert.equal(last?.kind === 'child-agents' ? last.labels?.length : -1, 1024);
 });
 
+void test('a workflow counts as the agents it runs, each by its label and model, and as one with none running', async () => {
+    // re-29452ec5: Claude Code registers a workflow as one task (local_workflow) and its agents as none; each workflow
+    // showed as one background program, its agents uncounted. Its task_progress carries the whole progress list
+    // (workflow_progress, Claude Code 2.1.322): an agent in state "progress", or "start" and not still queued, runs.
+    const { host } = await started();
+    const base = {type: 'system', uuid: '00000000-0000-0000-0000-000000000000', session_id: S} as const;
+    const lines = (): unknown[] => host.take().filter((m) => m.kind === 'child-agents');
+    host.harness.emit({ ...base, subtype: 'task_started', task_type: 'local_workflow', task_id: 'w1', tool_use_id: 'tool-w1',
+        workflow_name: 'refs', description: 'cd /x && write the references' } as const);
+    await settle();
+    assert.deepEqual(lines(), [{kind: 'child-agents', count: 1, labels: ['workflow: refs']}]);
+    const progress = (list: unknown[]): SDKMessage => ({ ...base, subtype: 'task_progress', task_id: 'w1', tool_use_id: 'tool-w1',
+        description: 'Reference: one', usage: {total_tokens: 1, tool_uses: 1, duration_ms: 1}, workflow_progress: list }) as unknown as SDKMessage;
+    const agent = (index: number, state: string, more: object = {}): object =>
+        ({type: 'workflow_agent', index, label: `card ${String(index)}`, phaseIndex: 1, model: 'claude-opus-5-5', state, ...more});
+    host.harness.emit(progress([{type: 'workflow_phase', index: 1, title: 'Reference'},
+        agent(1, 'progress'), agent(2, 'start', {startedAt: 2}), agent(3, 'start', {queuedAt: 1}), agent(4, 'done')]));
+    await settle();
+    assert.deepEqual(lines(), [{kind: 'child-agents', count: 2, labels: ['refs: card 1', 'refs: card 2'],
+        models: ['claude-opus-5-5', 'claude-opus-5-5']}]);
+    // The same list again says nothing new; a progress with no list leaves what was read.
+    host.harness.emit(progress([agent(1, 'progress'), agent(2, 'progress')]));
+    host.harness.emit({ ...base, subtype: 'task_progress', task_id: 'w1', description: 'x', usage: {total_tokens: 1, tool_uses: 1, duration_ms: 1} } as unknown as SDKMessage);
+    await settle();
+    assert.deepEqual(lines(), []);
+    // Beside an agent of the main thread's; then every workflow agent done: the workflow counts once, as itself.
+    host.harness.emit({ ...base, subtype: 'task_started', task_type: 'local_agent', task_id: 'a1', description: 'probe' } as const);
+    await settle();
+    assert.deepEqual(lines(), [{kind: 'child-agents', count: 3, labels: ['refs: card 1', 'refs: card 2', 'probe'],
+        models: ['claude-opus-5-5', 'claude-opus-5-5', '']}]);
+    host.harness.emit(progress([agent(1, 'done'), agent(2, 'error')]));
+    await settle();
+    assert.deepEqual(lines(), [{kind: 'child-agents', count: 2, labels: ['workflow: refs', 'probe']}]);
+    // Its end ends it, agents and all.
+    host.harness.emit(progress([agent(1, 'progress')]));
+    host.harness.emit({ ...base, subtype: 'task_notification', task_id: 'w1', status: 'completed', output_file: '', summary: 'done' } as unknown as SDKMessage);
+    await settle();
+    assert.deepEqual(lines().at(-1), {kind: 'child-agents', count: 1, labels: ['probe']});
+});
+
 void test('with more than 64 agents, a sub-agent\'s model that changes no agent\'s line writes no child-agents line', async () => {
     // The line goes only when what it says changes: it is compared over the same 1024 agents it carries.
     const { host } = await started();
