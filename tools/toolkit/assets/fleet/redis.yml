@@ -7,6 +7,9 @@
 # with ACL LOAD; a config or unit change restarts the server only after a SAVE and a finished AOF rewrite. With
 # nova_seal_store, nova_seal_seat and nova_seal_key given, the bus password is set into that seat as NOVA_BUS_PASSWORD
 # (the seal role); a client then runs with NOVA_BUS_REDIS=<host>:<port>, NOVA_BUS_USER=bus and NOVA_BUS_PASSWORD.
+# On macOS the role adopts a server another supervisor runs from <nova_redis_dir> and owns its passwords and users.acl
+# only: no ACL LOAD unless the rendered ACL differs and -e nova_redis_darwin_change=true says so, never a restart, and
+# no seal (roles/redis/tasks/darwin.yml).
 #
 # The machines are the `services` group, or the hosts -e nova_store_hosts names (the first store, from a one-machine
 # inventory: cmd/nova-fleet/README.md, "The first machine").

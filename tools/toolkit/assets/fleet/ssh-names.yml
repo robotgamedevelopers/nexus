@@ -48,7 +48,7 @@
 #                  fails the run, naming the pair, and so does a host key that does not match the fleet's known hosts
 #                  (that refusal is the client's, and says nothing about the far side). A pair that times out, or
 #                  fails another way (a local error is no refusal), is reported and does not fail the run.
-#   the control    from the control node, `ssh -o BatchMode=yes ... -l <the record's login> <address> true` to every
+#   the control    from the control node, `ssh -o BatchMode=yes ... -l <the record's login> -p <port> <address> true` to every
 #                  machine online in this run but itself: each must log in by key, or the run fails naming it. A
 #                  machine whose node still publishes host keys still serves Tailscale SSH, which lets in a node and
 #                  not a key: it is reported tailscale-ssh and fails the run (run: nova-fleet tailscale).
@@ -412,17 +412,45 @@
         ssh_names_ai_hostkey_add: "{{ nova_sshd_hostkey_spellings | select('in', (ssh_names_ai_read.stdout_lines | default([])) | select('match', '^KEY ') | map('regex_replace', '^KEY ', '') | list) | list }}"
         ssh_names_ai_client: "{{ (ssh_names_ai_read.stdout_lines | default([])) | select('match', '^CLIENT ') | map('regex_replace', '^CLIENT ', '') | first | default('ssh') }}"
 
-    - name: each AI's ~/.ssh/config.d (0700)
-      ansible.builtin.file: { path: "/home/{{ item }}/.ssh/config.d", state: directory, owner: "{{ item }}", group: "{{ item }}", mode: "0700" }
+    # An AI's home is the AI's: ~/.ssh, ~/.ssh/config.d and each file there may be a link it made (to /root/.ssh, to
+    # /usr/local/bin). So every part of each path is lstat'd as root first, and a link refuses the run on this machine;
+    # the files are rendered and validated in a directory only root can reach, and each is then installed as the AI
+    # itself (roles/authorized-keys/files/home-file.sh install): a temp file beside it, renamed over it, so a link made
+    # after the read reaches only what the AI could already write. Cold review of the 2026-12-17 drift series.
+    - name: no link in the paths written in each AI's home (lstat, as root)
+      ansible.builtin.script:
+        cmd: >-
+          {{ playbook_dir }}/roles/authorized-keys/files/home-file.sh refuse-links {{ item | quote }}
+          .ssh .ssh/config .ssh/config.d .ssh/config.d/nova-fleet .ssh/nova-fleet.known_hosts
+        executable: /bin/sh
       loop: "{{ ssh_names_ais }}"
       become: true
+      check_mode: false
+      register: ssh_names_ai_links
+      changed_when: false
+      failed_when: false
 
-    - name: each AI's fleet config (User the AI, its agent forwarded to fleet machines)
+    - name: an AI's home holds no link this play would write through
+      ansible.builtin.assert:
+        that: ssh_names_ai_linked | length == 0
+        fail_msg: >-
+          SSH-NAMES REFUSED {{ inventory_hostname }}: {{ ssh_names_ai_linked | join('; ') }}; nothing was written in any
+          AI's home here. A link there is the AI's own doing: look at it, then remove it by hand as root
+        quiet: true
+      vars:
+        ssh_names_ai_linked: "{{ ssh_names_ai_links.results | default([]) | selectattr('rc', 'defined') | rejectattr('rc', 'equalto', 0) | map(attribute='stdout_lines') | flatten | list }}"
+
+    - name: a directory only root reaches, for the AIs' files before they are installed
+      ansible.builtin.tempfile: { state: directory, prefix: nova-ssh-names-ai. }
+      become: true
+      check_mode: false
+      register: ssh_names_ai_stage
+      when: ssh_names_ais | length > 0
+
+    - name: each AI's fleet config, rendered and read by every ssh client here (User the AI, its agent forwarded to fleet machines)
       ansible.builtin.template:
         src: templates/ssh-names.config.j2
-        dest: "/home/{{ item }}/.ssh/config.d/nova-fleet"
-        owner: "{{ item }}"
-        group: "{{ item }}"
+        dest: "{{ ssh_names_ai_stage.path }}/{{ item }}.config"
         mode: "0600"
         validate: "{{ ssh_names_validate }} {{ ssh_names_ai_client | quote }}"
       vars:
@@ -431,19 +459,43 @@
         ssh_names_as_hostkey_add: "{{ ssh_names_ai_hostkey_add }}"
       loop: "{{ ssh_names_ais }}"
       become: true
-      register: ssh_names_ai_config
+      check_mode: false
+      changed_when: false
 
-    - name: each AI's copy of the fleet's host keys
-      ansible.builtin.template: { src: templates/ssh-names.known_hosts.j2, dest: "/home/{{ item }}/.ssh/nova-fleet.known_hosts", owner: "{{ item }}", group: "{{ item }}", mode: "0600" }
+    - name: each AI's copy of the fleet's host keys, rendered
+      ansible.builtin.template: { src: templates/ssh-names.known_hosts.j2, dest: "{{ ssh_names_ai_stage.path }}/{{ item }}.known_hosts", mode: "0600" }
       loop: "{{ ssh_names_ais }}"
       become: true
-      register: ssh_names_ai_known
+      check_mode: false
+      changed_when: false
 
-    - name: each AI's ~/.ssh/config, the Include alone
-      ansible.builtin.copy: { dest: "/home/{{ item }}/.ssh/config", content: "{{ ssh_names_include }}\n", owner: "{{ item }}", group: "{{ item }}", mode: "0600" }
+    - name: each AI's ~/.ssh/config, the Include alone, rendered
+      ansible.builtin.copy: { dest: "{{ ssh_names_ai_stage.path }}/{{ item }}.include", content: "{{ ssh_names_include }}\n", mode: "0600" }
       loop: "{{ ssh_names_ais }}"
       become: true
-      register: ssh_names_ai_include
+      check_mode: false
+      changed_when: false
+
+    - name: each AI's fleet config, its copy of the host keys and its ~/.ssh/config, installed as the AI
+      ansible.builtin.script:
+        cmd: >-
+          {{ playbook_dir }}/roles/authorized-keys/files/home-file.sh install {{ item.0 | quote }}
+          {{ 'check' if ansible_check_mode else 'write' }} {{ item.1.rel | quote }} 0600 {{ (ssh_names_ai_stage.path ~ '/' ~ item.0 ~ item.1.ext) | quote }}
+        executable: /bin/sh
+      loop: "{{ ssh_names_ais | product([{'rel': '.ssh/config.d/nova-fleet', 'ext': '.config'}, {'rel': '.ssh/nova-fleet.known_hosts', 'ext': '.known_hosts'}, {'rel': '.ssh/config', 'ext': '.include'}]) | list }}"
+      loop_control: { label: "{{ item.0 }} ~/{{ item.1.rel }}" }
+      become: true
+      check_mode: false
+      register: ssh_names_ai_installed
+      changed_when: ssh_names_ai_installed.stdout is search('^HOME-FILE \S+ \S+ (changed|would-change)', multiline=true)
+      failed_when: ssh_names_ai_installed.rc != 0 or ssh_names_ai_installed.stdout is not search('^HOME-FILE ', multiline=true)
+
+    - name: the staging directory, removed
+      ansible.builtin.file: { path: "{{ ssh_names_ai_stage.path }}", state: absent }
+      become: true
+      check_mode: false
+      changed_when: false
+      when: ssh_names_ai_stage.path is defined
 
     # A key pair the fleet retired (nova_ssh_retired_keys: SHA256 fingerprints) leaves the login's ~/.ssh for
     # ~/.ssh/retired/ (an undo is a mv back). A pair goes only when its public half has a retired fingerprint and its
@@ -527,9 +579,10 @@
           ids="$ids -i $f"
         done
         [ -n "$ids" ] || { echo "no identity file of the control node is left for $TARGET"; exit 1; }
-        ssh -n -o BatchMode=yes -o ControlPath=none -o ConnectTimeout=15 -o IdentitiesOnly=yes -o IdentityAgent=none $ids -l "$LOGIN" "$TARGET" true
+        ssh -n -o BatchMode=yes -o ControlPath=none -o ConnectTimeout=15 -o IdentitiesOnly=yes -o IdentityAgent=none $ids -l "$LOGIN" -p "$PORT" "$TARGET" true
       environment:
         TARGET: "{{ ansible_host | default(inventory_hostname) }}"
+        PORT: "{{ ansible_port | default(22) }}"
         LOGIN: "{{ ansible_user | default(ansible_facts['user_id']) }}"
         REVOKED: "{{ nova_ssh_revoked_keys[inventory_hostname] | default([]) | join(' ') }}"   # fingerprints, checked above
       delegate_to: localhost
@@ -612,7 +665,7 @@
         {% if h not in ssh_names_unchecked %}
         echo "tailscale-ssh {{ h }}: Tailscale SSH still on (it lets in a node, not a key)"
         {% else %}
-        ( if ssh -n -o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=yes -l {{ hostvars[h].ansible_user | quote }} {{ hostvars[h].ansible_host | quote }} true >/dev/null 2>"$d/{{ h }}"; then echo "ok {{ h }}"
+        ( if ssh -n -o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=yes -l {{ hostvars[h].ansible_user | quote }} {{ ('-p ' ~ hostvars[h].ansible_port ~ ' ') if (hostvars[h].ansible_port | default(22) | int) != 22 else '' }}{{ hostvars[h].ansible_host | quote }} true >/dev/null 2>"$d/{{ h }}"; then echo "ok {{ h }}"
           else echo "failed {{ h }}: $(tail -n 1 "$d/{{ h }}" | tr -s ' \t' '  ')"; fi ) &
         {% endif %}
         {% endfor %}
@@ -639,7 +692,7 @@
         ssh_names_ai_secret: "{{ nova_ssh_names_ai_secret | replace('{NAME}', item | upper | replace('-', '_')) }}"
         ssh_names_ring: "{{ ssh_names_online | reject('in', ssh_names_control) | select('in', ssh_names_ai_hosts[item] | default([])) | sort }}"
         ssh_names_ai_index: "{{ ssh_names_ai_all.index(item) }}"
-        # one word per pair: <A address> <A name> <B name> <refusal: -, or user@ to be refused>
+        # five words per pair: <A address> <A port> <A name> <B name> <refusal: -, or user@ to be refused>
         ssh_names_hops_args: >-
           {%- set out = [] -%}
           {%- set r = ssh_names_ring -%}
@@ -653,7 +706,7 @@
           {%-       set deny = hostvars[b].ansible_user -%}
           {%-     endif -%}
           {%-   endif -%}
-          {%-   set _ = out.extend([hostvars[a].ansible_host, a, b, deny]) -%}
+          {%-   set _ = out.extend([hostvars[a].ansible_host, hostvars[a].ansible_port | default(22) | string, a, b, deny]) -%}
           {%- endfor -%}
           {{ out }}
         ssh_names_hops_script: |
@@ -669,13 +722,13 @@
           ssh-add -L > "$d/id.pub" || exit 97
           t=$(ssh -Q key | grep -x -e {{ nova_sshd_pubkey_spellings | map('quote') | join(' -e ') }} | head -n 1)
           [ -n "$t" ] || { echo "unproven $ai: the control node's ssh knows no post-quantum user key type"; exit 0; }
-          while [ $# -ge 4 ]; do
-            addr=$1 a=$2 b=$3 deny=$4; shift 4
+          while [ $# -ge 5 ]; do
+            addr=$1 port=$2 a=$3 b=$4 deny=$5; shift 5
             ( o() { ssh -F none -n -o BatchMode=yes -o ControlMaster=no -o ControlPath=none -o ConnectTimeout=15 \
                   -o IdentitiesOnly=yes -o IdentityFile="$d/id.pub" -o IdentityAgent="$SSH_AUTH_SOCK" -o ForwardAgent=yes \
                   -o PubkeyAcceptedAlgorithms="$t" -o KexAlgorithms={{ nova_sshd_kex | join(',') }} \
                   -o StrictHostKeyChecking=yes -o UserKnownHostsFile={{ ssh_names_control_known | quote }} \
-                  -o HostKeyAlias="$a" -l "$ai" "$addr" "$@"; }
+                  -o HostKeyAlias="$a" -l "$ai" -p "$port" "$addr" "$@"; }
               if o ssh -n -o BatchMode=yes -o ConnectTimeout=10 "$b" true >/dev/null 2>"$d/hop.$a"; then echo "hop ok $ai $a->$b"
               elif grep -q -i 'timed out' "$d/hop.$a"; then echo "hop timeout $ai $a->$b: $(tail -n 1 "$d/hop.$a" | tr -s ' \t' '  ')"
               else echo "hop failed $ai $a->$b: $(tail -n 1 "$d/hop.$a" | tr -s ' \t' '  ')"; fi
