@@ -853,7 +853,7 @@
     }
   },
   "nexus_fleet": {
-    "description": "Run nova-fleet, the fleet's Ansible plays: every host change is a play. action is a nova-fleet verb (plays, show, check, rented, up, help) or a play's name (from plays); args are the rest of its command line, e.g. action health, args [\"--check\", \"--\", \"-l\", \"hetzner2\"]. The play's output streams back as it runs; the result is nova-fleet's exit (0 done, 1 the play failed, 2 could not run) and its output. plays, show, check, rented and help, with their own arguments, are every AI's; a play, up, commit-guard or other arguments need the admin mark or the fleet.run capability. secrets (names) hands a play those secrets in its environment, as nexus_secrets exec does: the admin's, or with secrets.exec as well as fleet.run. The call is ended after timeoutSeconds (any length you want, there is no upper limit); the result then says it timed out, with the limit it had.",
+    "description": "Run nova-fleet, the fleet's Ansible plays: every host change is a play. action is a nova-fleet verb (plays, show, check, rented, up, help) or a play's name (from plays); args are the rest of its command line, e.g. action health, args [\"--check\", \"--\", \"-l\", \"hetzner2\"]. The play's output streams back as it runs; the result is nova-fleet's exit (0 done, 1 the play failed, 2 could not run) and its output. plays, show, check, rented and help, with their own arguments, are every AI's; a play, up, commit-guard or other arguments need the admin mark or the fleet.run capability. The call is ended after timeoutSeconds (any length you want, there is no upper limit); the result then says it timed out, with the limit it had.",
     "timeoutArg": {
       "default": 10800,
       "margin": 60
@@ -881,7 +881,7 @@
           "items": {
             "type": "string"
           },
-          "description": "names of secrets the play reads from its environment, from the server login's store (as nexus_secrets exec hands them); each value printed comes back as <NAME>"
+          "description": "secrets in its environment, as nexus_secrets exec only"
         },
         "timeoutSeconds": {
           "type": "integer",
