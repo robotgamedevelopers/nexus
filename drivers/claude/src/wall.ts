@@ -71,6 +71,8 @@ export const kSystemReads: Readonly<Record<string, readonly string[]>> = {
         '/Library/Developer', '/Library/Frameworks', '/Library/Apple', '/Library/Java',
         '/Library/Preferences/com.apple.dt.Xcode.plist',
         '/private/etc', '/private/var/select', '/private/var/db/timezone', '/dev',
+        // xcrun metal: the Metal Toolchain is a cryptex cryptexd mounts here (com.apple.MobileAsset.MetalToolchain-*)
+        '/private/var/run/com.apple.security.cryptexd/mnt',
         '/etc', '/var', '/var/db/xcode_select_link', '/private/var/db/xcode_select_link',
     ],
     // Linux (owner's ask, 2026-12-03: the same shape as macOS): the programs' own roots and what they read at run time.
