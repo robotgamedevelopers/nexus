@@ -96,6 +96,20 @@ std::string outagesLine(const std::vector<FriendEvent>& events, const std::strin
     return line + ".";
 }
 
+// A held line as it is given: a count of children said when it came is said as `who` reads it now (the same friends()
+// reading, FriendNotes::last_), with the count it said and when, when the two differ; never a frozen count given as
+// the present one.
+std::string liveLine(const FriendEvent& e, const FriendStatus* current) {
+    if (!e.children || !current || current->children.size() == *e.children) return flipLine(e);
+    const std::string said = "; " + childrenCountText(*e.children);
+    const auto at = e.line.find(said);
+    if (at == std::string::npos) return flipLine(e);
+    std::string line = e.line;
+    line.replace(at, said.size(), "; " + childrenCountText(current->children.size()) + " now (" +
+                 childrenCountText(*e.children) + " at " + utc(e.at) + ")");
+    return line;
+}
+
 bool heldReady(const FriendNotes::Held& held, std::uint64_t now) {
     return std::any_of(held.events.begin(), held.events.end(), [](const FriendEvent& e) { return e.immediate; }) ||
            now >= held.first + kCoalesceMs;
@@ -208,11 +222,13 @@ std::vector<FriendEvent> FriendNotes::changes(const std::vector<FriendStatus>& b
         if (!friendDownOrSignedOut(*was) && friendDownOrSignedOut(now)) {
             say(NoteKind::SessionBroke, a, friendUnavailableLine(now));
             out.back().immediate = true;
+            out.back().children = now.children.size();
             out.back().cause = now.offline.empty() ? now.state == "down" ? "driver down" : "signed out" : now.offline;
         }
         if (!was->offDuty && now.offDuty) {
             say(NoteKind::OffDuty, a, friendUnavailableLine(now));
             out.back().immediate = true;
+            out.back().children = now.children.size();
             out.back().cause = "off duty";
         }
         const auto low = std::pair{a, now.account};
@@ -220,6 +236,7 @@ std::vector<FriendEvent> FriendNotes::changes(const std::vector<FriendStatus>& b
             if (!zeroTold_.contains(low)) {
                 say(NoteKind::Credits, a, friendUnavailableLine(now));
                 out.back().immediate = true;
+                out.back().children = now.children.size();
             }
             if (now.leastLeft && *now.leastLeft == 0) zeroSaid_.insert(low);
         }
@@ -231,6 +248,7 @@ std::vector<FriendEvent> FriendNotes::changes(const std::vector<FriendStatus>& b
                 displayAiName(a) + " has 0% of its credits left" + (now.account.empty() ? "" : " on " + now.account) +
                     "; " + childrenCountText(now.children.size()) + ".");
             out.back().immediate = true;
+            out.back().children = now.children.size();
         } else if (!now.outOfCredits && ((now.leastLeft && *now.leastLeft > 0) || was->outOfCredits)) {
             zeroSaid_.erase(low);
             zeroTold_.erase(low);
@@ -263,6 +281,7 @@ std::vector<FriendEvent> FriendNotes::changes(const std::vector<FriendStatus>& b
             say(NoteKind::Blocked, a,
                 displayAiName(a) + " is waiting on a prompt; " + childrenCountText(now.children.size()) + ".");
             out.back().immediate = true;
+            out.back().children = now.children.size();
         }
         if (was->blocked && !now.blocked && now.state != "configured") {
             say(NoteKind::Blocked, a, displayAiName(a) + " is past its prompt.");
@@ -392,7 +411,7 @@ std::vector<std::string> FriendNotes::ready(const std::string& recipient, std::u
                     continue;
                 }
             }
-            note += "\n- " + flipLine(e);
+            note += "\n- " + liveLine(e, named(last_, e.about));
         }
         notes.push_back(std::move(note));
     }

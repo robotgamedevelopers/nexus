@@ -1539,6 +1539,29 @@ void test_friend_notes() {
             CHECK(credsNow.size() == 1 &&
                   credsNow[0].find("Emma offline for credits; zero children running") != std::string::npos);
             immediate.given("stella", t);
+            // The count a held line says is the one `who` reads when the note is given, never one frozen when it came
+            // (2026-12-19: "Emma offline for credits; 48 children running" given after her children had ended, while
+            // `who emma` said 0): the count it came with is said beside it, with when.
+            {
+                FriendNotes frozen;
+                auto kid = ai("emma", "working"), rest = ai("stella", "idle");
+                std::uint64_t u = 7'000'000;
+                kid.children.assign(48, "worker");
+                frozen.observe(u, {kid, rest}, {}, {});
+                kid.outOfCredits = true;
+                frozen.observe(u += 1000, {kid, rest}, {}, {});
+                const auto atOut = frozen.ready("stella", u);
+                CHECK(atOut.size() == 1 &&
+                      atOut[0].find("Emma offline for credits; 48 children running, on") != std::string::npos);
+                kid.children.clear();   // its driver ends, and its children with it, before the note is given
+                kid.state = "idle";
+                frozen.observe(u += 4 * 60'000, {kid, rest}, {}, {});
+                const auto given = frozen.ready("stella", u);
+                CHECK(given.size() == 1 &&
+                      given[0].find("Emma offline for credits; zero children running now (48 children running at "
+                                    "1970-01-01T01:56:41Z), on a@example.com") != std::string::npos);
+                CHECK(given[0].find("; 48 children running,") == std::string::npos);
+            }
             // Recover and check 0% credits and blocked prompts also push at 0 ms coalesce.
             emma.outOfCredits = false;
             emma.resetAt = 0;

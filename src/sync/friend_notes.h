@@ -119,6 +119,11 @@ struct FriendEvent {
     // (FriendNotes::ready; 2026-12-07: six restarts were 18 lines).
     std::uint64_t at = 0;
     std::string cause{};
+    // A line that says how many children the friend runs (offline, 0% credits, waiting on a prompt): that count when
+    // it came. FriendNotes::ready says the count `who` reads at the time it gives the note, and this one beside it
+    // when they differ (2026-12-19: "Emma offline for credits; 48 children running" given four minutes after her
+    // children ended, while `who emma` said 0).
+    std::optional<std::size_t> children{};
     bool operator==(const FriendEvent&) const = default;
 };
 
