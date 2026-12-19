@@ -33,3 +33,4 @@ re-63d6d9b1  two or more overdue one-shot timed messages come to their AI as one
 re-c683b2ee  friend notes: stopped is the person's stop, with turn-ended, session-broke and off-duty kinds, and the human kind removed (23925d624)
 re-d1ab5645  who collapses unlabelled children into one counted line, and children sharing a label into one line with "(N running)" (#1141)
 re-c5b0af52  the process wall reads /private/var/run/com.apple.security.cryptexd/mnt, where cryptexd mounts the Metal Toolchain, so walled xcrun metal compiles shaders (#2112)
+re-91323d0f  the root rule reads an awk program or a sed script as text, not a path: awk '/[0-9]+/' and sed '/^$/d' run, so do the long forms (--expression=, --source=, --field-separator=); a path operand after them is still checked, and a --file= program no longer hides one (roots.ts, roots.py, roots.go, tests/wall/root-commands.txt)
