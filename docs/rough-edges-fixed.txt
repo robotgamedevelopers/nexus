@@ -32,3 +32,4 @@ re-5fc86f9c  Fable is `fable` in the Claude model catalog, its SDK value [1m] st
 re-63d6d9b1  two or more overdue one-shot timed messages come to their AI as one turn, earliest first, each marked OVERDUE with its due time and lateness; a lone one is marked with its lateness (#1138, #1316)
 re-c683b2ee  friend notes: stopped is the person's stop, with turn-ended, session-broke and off-duty kinds, and the human kind removed (23925d624)
 re-d1ab5645  who collapses unlabelled children into one counted line, and children sharing a label into one line with "(N running)" (#1141)
+re-c5b0af52  the process wall reads /private/var/run/com.apple.security.cryptexd/mnt, where cryptexd mounts the Metal Toolchain, so walled xcrun metal compiles shaders (#2112)
