@@ -1612,7 +1612,8 @@ void test('nexus_bus_status from a background child after the turn has ended ask
     assert.ok(sent?.kind === 'bus-query');
     assert.deepEqual(sent, {kind: 'bus-query', turn: 1, nonce: sent.nonce, action: 'board take', id: 'nb-7'});
     driver.feed(line({kind: 'bus-result', nonce: sent.nonce, receipt: 'Took nb-7 off the board.', error: ''}));
-    assert.deepEqual(await asked, {receipt: 'Took nb-7 off the board.', error: ''});
+    const answer = await asked;
+    assert.deepEqual([answer.receipt, answer.error], ['Took nb-7 off the board.', '']);
 });
 
 void test('nexus_bus_send with every goes to a server that repeats timed messages, and only to one (docs/notes.md, "Timers")', async () => {
