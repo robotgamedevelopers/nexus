@@ -186,7 +186,8 @@ private:
     };
 
     bool showPage(PrLayoutNode parent, PrVec2 extent, std::string* problem);
-    void post(Message message);
+    // Returns the message's count in posted_: the step whose taken_ reaches it takes the message up.
+    std::uint64_t post(Message message);
     void openLink(const std::string& url);
 
     // The page's thread.
@@ -240,6 +241,9 @@ private:
     std::uint64_t posted_ = 0;              // what was handed over, counted, and what the page's thread took up
     std::uint64_t taken_ = 0;
     std::uint64_t done_ = 0;
+    // The step that takes up the last navigation the window asked for (offer, reload): settled() is false until the
+    // page's thread has finished it, so that a settle published for the page before it is never read as the new one's.
+    std::uint64_t navigatedStep_ = 0;
     double time_ = 0;                       // the window's last frame
     PrAppDisplay display_ = prAppDisplayDefault();
     std::uint64_t refreshStep_ = 0;
