@@ -32,7 +32,6 @@ namespace nexus::sync {
 
 inline constexpr std::size_t kMaxNoteChars = 4000;             // a note's or a wake's text, in characters (UTF-8)
 inline constexpr std::size_t kBoardShown = 20;                 // `board` lists the newest this many open notes
-inline constexpr std::size_t kMaxOpenPerAuthor = 50;           // pending wakes, and open board notes, each
 inline constexpr std::uint64_t kMaxWakeAheadMs = 30ull * 24 * 60 * 60 * 1000;
 inline constexpr std::uint64_t kMinEveryMs = 5ull * 60 * 1000;                // a timer's shortest period
 inline constexpr std::uint64_t kMaxEveryMs = 30ull * 24 * 60 * 60 * 1000;     // and its longest

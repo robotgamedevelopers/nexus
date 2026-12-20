@@ -114,7 +114,7 @@ nexus_bus_send {"to": "ada", "subject": "Standup", "body": "Read the night's CI 
   message now. Each delivery has a receipt of its own (`nw-<epoch>-<n>@<due ms>`, committed with its turn), so a crash
   between a delivery and the notes file's write moves the timer on without delivering that time again.
 - **Until cancelled.** It stays pending through restarts, swaps and installs. `nexus_bus_status cancel` with its id
-  stops it for good (its sender or its recipient may). It counts as one of the sender's 50 pending timed messages.
+  stops it for good (its sender or its recipient may). No count of an AI's pending timed messages is kept.
 - **Not waiting.** A timer does not make its AI show as waiting (the pip and `who`'s `until`): one that comes back each
   day would keep it so for good. A one-time wake still does.
 

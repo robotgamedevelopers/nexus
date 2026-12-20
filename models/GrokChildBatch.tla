@@ -3,7 +3,7 @@
 \* (drivers/rpc/nexus_rpc/grok_batch.py: GrokBatchState, the pure state machine, and GrokBatchRunner, which runs one
 \* child process per task the state starts). Grok's own sub-agents are RpcChildAgents.tla's; these are the driver's.
 \*
-\* The AI submits tasks (Submit, one task a batch here; the code takes up to 256, each judged alone): each is accepted
+\* The AI submits tasks (Submit, one task a batch here; the code takes any number, each judged alone): each is accepted
 \* to the queue, or refused with its reason (SubmitBad: an entry with no prompt); an id given again (SubmitAgain) is
 \* refused as a duplicate while the ledger holds it. The queue is first in, first out, and every change that frees a
 \* slot refills it up to the capacity (GrokBatchState.refill: Fill below), unless the batch is stopped. A started task

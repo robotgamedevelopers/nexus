@@ -6393,14 +6393,8 @@ std::string Hub::ledgerAsk(SessionId from, const LedgerAsk& ask, std::string& wh
             }
             own.until = *until;
         }
+        // No count of an AI's declarations (owner, 2026-12-20: "There is only one limit, 1024 max child agents.").
         const auto all = store_.appliedFrom(ownPrefix(ai));
-        std::size_t heldNow = 0;
-        for (const auto& [key, count] : all) heldNow += count == 1;
-        if (heldNow >= kMaxOwnedPerAI) {
-            why = "You hold " + std::to_string(heldNow) + " declarations, the most there may be; release one first "
-                  "(nexus_own list shows them).";
-            return {};
-        }
         own.id = "own-" + std::to_string(all.size() + 1);
         std::string problem;
         if (!storeCommit(0, {}, ownKey(ai, own), 1, &problem)) {

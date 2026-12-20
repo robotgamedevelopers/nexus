@@ -79,6 +79,16 @@ class GrokBatchStateTests(unittest.TestCase):
         self.assertIn("finished=64", status)
         self.assertIn("Throughput: 64 finished (128.0/min)", status)
 
+    def test_no_count_of_tasks_per_batch(self):
+        # Past the 256 tasks a batch once refused: every task is taken, those over the running limit queued; the one
+        # limit is the 1024 child agents (owner, 2026-12-20: "There is only one limit, 1024 max child agents.").
+        st = grok_batch.GrokBatchState(max_subagents=1024, clock=FakeClock())
+        tasks = [{"id": f"t{i}", "prompt": f"work {i}"} for i in range(1, 1501)]
+        _, submitted, promoted = st.submit(tasks)
+        self.assertEqual(len(submitted), 1500)
+        self.assertEqual(len(promoted), 1024)
+        self.assertEqual(st.counts()["queued"], 476)
+
     def test_lower_limit_queues_and_refills_automatically(self):
         clock = FakeClock()
         st = grok_batch.GrokBatchState(max_subagents=1024, clock=clock)

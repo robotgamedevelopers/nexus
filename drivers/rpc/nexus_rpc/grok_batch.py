@@ -39,7 +39,6 @@ from .worker_types import DEFAULT_EFFORT
 TOOL_NAME = "nexus_child_batch"
 _EFFORT = re.compile(r"[a-z]{1,16}\Z")
 SUPPORTED_DEPTH = 1
-MAX_BATCH_TASKS = 256
 MAX_RESULT_CHARS = 8000
 DEFAULT_WAIT_SECONDS = 30.0
 # A worker runs until its turn ends: no deadline (Glenn: timeouts are never failures, and frontier work has no time
@@ -197,8 +196,8 @@ class GrokBatchState:
         """
         if not isinstance(raw_tasks, list) or not raw_tasks:
             raise ValueError("submit requires a non-empty tasks list.")
-        if len(raw_tasks) > MAX_BATCH_TASKS:
-            raise ValueError(f"submit accepts at most {MAX_BATCH_TASKS} tasks per batch (got {len(raw_tasks)}).")
+        # No count of tasks per batch: those over the AI's running limit wait their turn (effective_capacity); the one
+        # limit is the 1024 child agents (owner, 2026-12-20: "There is only one limit, 1024 max child agents.").
 
         # Submitting a fresh batch clears a prior /stop latch if the parent is running a new turn.
         self.stopped = False
