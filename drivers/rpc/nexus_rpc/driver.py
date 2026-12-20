@@ -1727,7 +1727,6 @@ class Turn:
                     preempt=self.preempt_handle(),
                     on_tool_call=lambda: setattr(self, "tools_used", True),
                     write_dirs=getattr(self, "write_dir", []), read_dirs=getattr(self, "read_dir", []),
-                    mcp=mcp_spec(None, dial_wall) if dial_wall else None,
                     child_batch=self.grok_batch().handle_tool if self.harness == "grok" else None))
                 self.room = room
                 self.project_socket = socket

@@ -1,0 +1,21 @@
+{
+  "source": "antigravity 1.6.1 (agy acp --agent nexus-project --sandbox, the room's agents as antigravity_account writes them, a fake nexus_project stdio MCP server, against a scripted Gemini gateway: AGY_LLM_GATEWAY_URL, no Google login), 2026-12-20. Each case: whether the session's mcpServers named nexus_project, whether the room's .agents/mcp_config.json named it as session/new or session/load was answered or only after, and the MCP server names agy listed (the <mcp_servers> headers of the system prompt it sent the gateway): the AI's at its first model request, the AI's at later ones, and a nexus-worker sub-agent's (invoke_subagent, then call_mcp_tool nexus_project/project_shell). The same on session/new and on session/load. The hash is agy's, of the session server's command: the same command gave the same hash in every run.",
+  "cases": [
+    {"session_server": true, "room_config": "at_open",
+     "parent_first": ["nexus_project_21726e5d"], "parent": ["nexus_project", "nexus_project_21726e5d"],
+     "worker": ["nexus_project"], "worker_project_shell": "asked of the client, then answered"},
+    {"session_server": true, "room_config": "after_open",
+     "parent_first": ["nexus_project"], "parent": ["nexus_project"],
+     "worker": ["nexus_project"], "worker_project_shell": "asked of the client, then answered"},
+    {"session_server": true, "room_config": "none",
+     "parent_first": ["nexus_project"], "parent": ["nexus_project"],
+     "worker": [], "worker_project_shell": "unknown tool: call_mcp_tool"},
+    {"session_server": false, "room_config": "at_open",
+     "parent_first": [], "parent": ["nexus_project"],
+     "worker": ["nexus_project"], "worker_project_shell": "asked of the client, then answered"},
+    {"session_server": true, "room_config": "after_open", "resumed": "a conversation begun with room_config at_open",
+     "parent_first": ["nexus_project"], "parent": ["nexus_project"],
+     "worker": ["nexus_project"], "worker_project_shell": "asked of the client, then answered"}
+  ],
+  "live": "Emma's parent on nexus 1.0.77 (both at_open, session/load): nexus_project and nexus_project_5be17800; her nexus-worker sub-agents on 2026-12-19, with and without the session's server: nexus_project only; with no session server (nexus#2116) her parent's first request had no MCP server and no call_mcp_tool."
+}

@@ -18,7 +18,7 @@ import tempfile
 
 from . import broker_tools, bsky_tool, bus_tool, secret_tool, config_tool, house_tool, mail_tool, vault_tool, registry_tool, cairn_tool, nova_tool, reserve_tool, roadmap_tool, roots, sprint_tool, toolkit
 from . import result_cap
-from .account_runtime import cache_env, mcp_spec, nova_reserve_dir, nova_stand_ins
+from .account_runtime import cache_env, nova_reserve_dir, nova_stand_ins
 from .tool_link import with_note
 from .antigravity_account import write_project_agents
 from .git_grant import SOCKET_ROOT, git_identity_env, no_keychain_env, push_guard, with_push_guard
@@ -33,11 +33,13 @@ SHELL_SECONDS = served.lever(COMMAND)[0]
 
 
 # Antigravity is given nexus_project twice, the same command on the same socket: in session/new's mcpServers (the
-# parent's only source: with mcpServers [] the parent had no MCP tools at all, Emma 2026-12-20, nexus#2116) and in the
-# room's .agents/mcp_config.json (its sub-agents' source). agy lists both and names the second nexus_project_<hash>
-# (8 hex digits: _49fd85b9, _af5dc2d1). That alias is nexus's own server, so a call on it is answered as one on
-# nexus_project: refused, agy cancelled the AI's parallel calls with it (Emma, 2026-12-19). No other server can carry
-# the name: nexus writes both lists, and the account's own configuration is isolated (antigravity_account).
+# parent's only source at its first request: with mcpServers [] the parent had no MCP tools there, Emma 2026-12-20,
+# nexus#2116) and in the room's .agents/mcp_config.json (its sub-agents' only source). agy renames the session's
+# server nexus_project_<hash> (8 hex digits: _49fd85b9, _af5dc2d1) when the room's configuration is there as the
+# session opens, so backends.acp writes it only after (antigravity_account.write_project_mcp). The alias is still
+# answered as nexus's own server, for a conversation whose AI saw it before: refused, agy cancelled the AI's parallel
+# calls with it (Emma, 2026-12-19). No other server can carry the name: nexus writes both lists, and the account's own
+# configuration is isolated (antigravity_account).
 SERVER_ALIAS = re.compile(r"nexus_project(?:_[0-9a-f]{8})?")
 
 
@@ -1129,13 +1131,12 @@ def room_named_or_removed(room, created):
 
 
 @asynccontextmanager
-async def project_tools(home, cwd, keep_out, sender=None, *, health=None, native_send=None, query_bus=None, ledger=None, source=None, house=None, ui=None, version=None, discord=None, bsky=None, mail=None, roadmap=None, fleet_config=None, vault=None, cairn=None, reserve=None, toolkit_path=None, wall=None, routes=None, admin=False, git_grant=None, broker=None, sprint=None, nova=None, resume=None, link=None, conversation=None, instructions=None, banner=SESSION_BANNER, memory=None, ask_secret=None, vault_set=None, preempt=None, on_tool_call=None, write_dirs=(), read_dirs=(), mcp=None, child_batch=None):
+async def project_tools(home, cwd, keep_out, sender=None, *, health=None, native_send=None, query_bus=None, ledger=None, source=None, house=None, ui=None, version=None, discord=None, bsky=None, mail=None, roadmap=None, fleet_config=None, vault=None, cairn=None, reserve=None, toolkit_path=None, wall=None, routes=None, admin=False, git_grant=None, broker=None, sprint=None, nova=None, resume=None, link=None, conversation=None, instructions=None, banner=SESSION_BANNER, memory=None, ask_secret=None, vault_set=None, preempt=None, on_tool_call=None, write_dirs=(), read_dirs=(), child_batch=None):
     """`conversation`, for an Antigravity AI's walled shell: a call that returns its conversation id, for the grants
     of its own harness data (antigravity_grants). `instructions`: the AI's standing instructions, for the room's
     sub-agent definition (antigravity_account.write_project_agents). `banner`: when a result carries the wall's line
     (WallBanner). `memory`: the AI's own memory directory (memory.open_memory_dir), which its shell writes
-    (with_memory). `mcp`: the command the harness starts to reach these tools, when it is not `nc -U` on the socket
-    (account_runtime.mcp_spec: nexus-sandbox dial in a Linux wall)."""
+    (with_memory)."""
     # A call the harness cancels ends as a preempted one does (Cancellable, answer_each).
     preempt = Cancellable(preempt)
     # nexus_sandbox runs the packaged sandbox, an admin's session included (whose shell has no wall).
@@ -1307,9 +1308,9 @@ async def project_tools(home, cwd, keep_out, sender=None, *, health=None, native
 
         server = await asyncio.start_unix_server(serve, str(socket), limit=2**20)
         async with server:
-            spec = mcp or mcp_spec(socket)
-            write_project_agents(room / ".agents", json.dumps({"mcpServers": {"nexus_project": spec}}),
-                                 instructions=instructions, project=str(root) if root else None)
+            # The agents only: the room's MCP configuration is written once Antigravity's session is open
+            # (backends.acp, antigravity_account.write_project_mcp).
+            write_project_agents(room / ".agents", instructions=instructions, project=str(root) if root else None)
             try:
                 yield room, socket
             finally:

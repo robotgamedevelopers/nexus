@@ -13,7 +13,7 @@ import time
 import uuid
 import logging
 
-from . import secret_tool
+from . import antigravity_account, secret_tool
 from .account_runtime import acp_session_params, mcp_spec
 from .catalog import (CATALOG_FORMAT, account_lock, account_path, acp_models, acp_option, acp_values, catalog_root,
                       current_catalog, generation, listed_catalog, read_cache, session_catalog, write_json)
@@ -2208,6 +2208,13 @@ async def acp(rpc, turn):
         owed()
 
     observed_at = time.time()
+    # Antigravity's room MCP configuration, its sub-agents' one source of the served tools, is written only once the
+    # session is open: there as it opens, agy renames the session's own server nexus_project_<hash>, and the AI lists
+    # the tools twice (antigravity_account.write_project_mcp). A kept room has the last host's, so it goes first.
+    room_mcp = acp_mcp(turn) if turn.harness == "antigravity" else None
+    agents = Path(turn.cwd) / ".agents"
+    if room_mcp is not None:
+        await asyncio.to_thread(antigravity_account.remove_project_mcp, agents)
     result = await session(
         replaying,
         ("session/new", options),
@@ -2216,6 +2223,9 @@ async def acp(rpc, turn):
         turn.missing,
         began,
     )
+    if room_mcp is not None:
+        await asyncio.to_thread(antigravity_account.write_project_mcp, agents,
+                                json.dumps({"mcpServers": {"nexus_project": room_mcp}}))
     if turn.harness == "grok":
         grok_models(turn, result.get("models"))
     # Antigravity's catalog is written below, once each model's effort levels are known.
