@@ -2,9 +2,9 @@
 ; The layers of nexus, bottom up. Each is secured before the next starts.
 (:schema 1
  :root "goal"
- :page (:roadmaps ("layers" "takeover" "linux" "window-features" "configuration" "tab-kinds" "tailscale" "lessons-from-pi" "lessons-from-freehand" "client-lock" "ios-parity" "meta-harness" "provider-load" "fleet-nexus" "post-v2-fleet" "minimal-nexus" "friends-asked" "swap-lows" "before-login" "parked" "watch-voice"))
+ :page (:roadmaps ("layers" "takeover" "linux" "window-features" "configuration" "tab-kinds" "tailscale" "lessons-from-pi" "lessons-from-freehand" "client-lock" "ios-parity" "meta-harness" "provider-load" "fleet-nexus" "post-v2-fleet" "fleet-placement" "minimal-nexus" "friends-asked" "swap-lows" "before-login" "parked" "watch-voice"))
  :nodes
- ((:id "goal" :type :work-set :children ("layers" "takeover" "linux" "window-features" "configuration" "tab-kinds" "tailscale" "lessons-from-pi" "lessons-from-freehand" "client-lock" "ios-parity" "meta-harness" "provider-load" "fleet-nexus" "post-v2-fleet" "minimal-nexus" "friends-asked" "swap-lows" "before-login" "parked" "watch-voice"))
+ ((:id "goal" :type :work-set :children ("layers" "takeover" "linux" "window-features" "configuration" "tab-kinds" "tailscale" "lessons-from-pi" "lessons-from-freehand" "client-lock" "ios-parity" "meta-harness" "provider-load" "fleet-nexus" "post-v2-fleet" "fleet-placement" "minimal-nexus" "friends-asked" "swap-lows" "before-login" "parked" "watch-voice"))
   ; What the AIs living in nexus asked for, 2026-12-01, when the owner had them asked: "Is nexus a good harness for an AI
   ; to work inside of?", "Is nexus comfortable for you?", "Do you love nexus? If not, what is needed before you can truly
   ; love it". Each row names who asked. They love the table and do not yet trust the house: trust first.
@@ -299,6 +299,48 @@
    :note "Use hosted models for time-sensitive work. Schedule local Inky batches overnight in an available window with enough time to drain. If the MacBook is needed for other work, defer or use a hosted route. Include displaced work when comparing local hours with API spend.")
   (:id "t-rf-evaluate" :type :task :title "Validate routing policies on unseen problems and replay a week of demand" :state :todo
    :note "Keep ports of the same problem together when splitting evaluation data. Freeze a diverse panel before observing model outcomes. Compare candidate policies with Hydrogen-first on deadlines met, verified throughput, total spend and MacBook-hours occupied.")
+  ; Glenn, live, 2026-12-20, on the fleet child placement design (docs/v2/fleet-child-placement.md): "Let's add this to
+  ; the v2 roadmap but not doing it now. I'd rather do the whole work as part of v2." v2 work, deliberately not v1; the
+  ; eight layers are built together in v2, bottom up, each secured before the next, with no partial v1 step.
+  (:id "fleet-placement" :type :roadmap :title "Fleet child placement (v2): children's hands run on fleet hosts, their minds stay on the Studio"
+   :design "docs/v2/fleet-child-placement.md"
+   :rows (
+     ("fp-hosts" "1. Host records and per-AI hands logins: registry fields ram_gb, hands_slots, hands eligible or never; each AI's own non-sudo user on every eligible host; no credential file in a hands home")
+     ("fp-channel" "2. The hands channel: one multiplexed ssh connection per AI and host, dialled out by the server only, with run, kill, file ops, heartbeat, and a 60 s lease whose expiry kills orphaned work")
+     ("fp-workspaces" "3. Per-task workspaces: a warm per-AI mirror and one worktree per task, base pushed in from the Studio, checkpoints fetched back, the final push through the git broker, cleanup only after the final fetch")
+     ("fp-capacity" "4. Capacity and health from heartbeats: slots from cores and RAM less measured load (CI runners share the hosts), heartbeats every 10 s, suspect after 3 missed, down after 6, draining by hand")
+     ("fp-scheduler" "5. The scheduler: heavy work remote, the Studio capped at 4 light slots, fair share across AIs and FIFO within one, repo affinity, exclusions, an explicit host honoured or refused with the reason; nexus_reserve becomes the Studio's view of the same ledger")
+     ("fp-children" "6. Children per harness: nexus_child_batch for every driver (Codex batch children with built-ins off), placed project_shell and project_file for Grok, Antigravity and Muse workers, and a Claude fleet-worker agent type")
+     ("fp-visibility" "7. Visibility, cancellation and recovery: who shows each child @host, a hosts view, the strip's pip names the host, /stop reaches remote hosts, and a host's death makes its tasks lost with the last fetched branch, never re-run silently")
+     ("fp-remote-claude" "8. Remote Claude sessions: the access token over the channel on a descriptor, the refresh token kept on the Studio, a Linux token wall")
+     )
+   :columns (("done" "done"))
+   :cells (
+     ("fp-hosts" "done" "t-fp-hosts")
+     ("fp-channel" "done" "t-fp-channel")
+     ("fp-workspaces" "done" "t-fp-workspaces")
+     ("fp-capacity" "done" "t-fp-capacity")
+     ("fp-scheduler" "done" "t-fp-scheduler")
+     ("fp-children" "done" "t-fp-children")
+     ("fp-visibility" "done" "t-fp-visibility")
+     ("fp-remote-claude" "done" "t-fp-remote-claude")
+     ))
+  (:id "t-fp-hosts" :type :task :title "Host records and per-AI hands logins" :state :todo
+   :note "Registry fields ram_gb, hands_slots and hands (eligible or never). Each AI's non-sudo unix user on every eligible host. A fleet check that no credential file sits in a hands home. Never placed on crash, web, git-*, mail, uptime, models, the MacBook, or mini-m5 while reserved. Secured: a security-check rule plus a test that a non-admin key reaches no root. Design: docs/v2/fleet-child-placement.md. v2 work, deliberately not v1 (Glenn, 2026-12-20); the whole design is built together in v2, with no partial v1 step.")
+  (:id "t-fp-channel" :type :task :title "The hands channel" :state :todo
+   :note "A nexus hands verb in the single executable, built on the host. The server only dials out, as the AI's own login with its PQ key, which stays on the Studio (no agent forwarding). Identity is the transport's, never a payload's. Hands whose channel has not renewed in 60 s kill themselves, named \"parent lost\", never a timeout or a failure. Model HandsChannel.tla: each call runs at most once, a kill always arrives, an expired lease kills; witnesses: double run, orphan after lease, payload identity. Design: docs/v2/fleet-child-placement.md. v2 work, deliberately not v1 (Glenn, 2026-12-20); the whole design is built together in v2, with no partial v1 step.")
+  (:id "t-fp-workspaces" :type :task :title "Per-task workspaces" :state :todo
+   :note "~/nexus-hands/mirrors/<repo>.git and ~/nexus-hands/<task>/ under the AI's user. The task branch child/<ai>/<task> is fetched at every child commit and at the end, then pushed from the Studio through the git broker under the AI's identity; no key or token on the host. Every hands command runs under nexus-sandbox there. Model PlacedWorkspace.tla: fetched work is never lost, no two tasks share a worktree, no cleanup before fetch. Design: docs/v2/fleet-child-placement.md. v2 work, deliberately not v1 (Glenn, 2026-12-20); the whole design is built together in v2, with no partial v1 step.")
+  (:id "t-fp-capacity" :type :task :title "Capacity and health from heartbeats" :state :todo
+   :note "Slots per host = min(cores / 2, RAM_GB / 4) minus live load. Tasks weigh light (1 slot) or heavy (4 by default). Policy in Starlark; the C++ keeps only the counting. Model HostHealth.tla: no placement on suspect or down hosts, states follow heartbeats. Design: docs/v2/fleet-child-placement.md. v2 work, deliberately not v1 (Glenn, 2026-12-20); the whole design is built together in v2, with no partial v1 step.")
+  (:id "t-fp-scheduler" :type :task :title "The scheduler" :state :todo
+   :note "Nothing is ever placed on a full host. Model Placement.tla: never over capacity, the Studio cap holds, excluded hosts are never chosen, no starvation within a share. Design: docs/v2/fleet-child-placement.md. v2 work, deliberately not v1 (Glenn, 2026-12-20); the whole design is built together in v2, with no partial v1 step.")
+  (:id "t-fp-children" :type :task :title "Children per harness" :state :todo
+   :note "Mechanism: placed served tools, one schema in tools.json for every driver, bound per child to a (host, workspace); bus, sprint, secrets and github tools stay on the Studio. Minds stay on the Studio: no credential leaves it. Model ChildBatch.tla, extending GrokChildBatch. Design: docs/v2/fleet-child-placement.md. v2 work, deliberately not v1 (Glenn, 2026-12-20); the whole design is built together in v2, with no partial v1 step.")
+  (:id "t-fp-visibility" :type :task :title "Visibility, cancellation and recovery" :state :todo
+   :note "The AI is woken with the lost task and its branch and resubmits; a host that comes back offers unfetched work as recovered. nexus_health names lost and stalled children. A chaos test kills a host mid-task. Model ChildRecovery.tla; witnesses: silent loss, phantom child, a false \"failed\". Design: docs/v2/fleet-child-placement.md. v2 work, deliberately not v1 (Glenn, 2026-12-20); the whole design is built together in v2, with no partial v1 step.")
+  (:id "t-fp-remote-claude" :type :task :title "Remote Claude sessions" :state :todo
+   :note "Codex, Grok, Antigravity and Muse minds never run remotely on a copied home (two refreshers break the login), unless a CLI is shown to run access-token-only from a read-only home. Design: docs/v2/fleet-child-placement.md. v2 work, deliberately not v1 (Glenn, 2026-12-20); the whole design is built together in v2, with no partial v1 step.")
   (:id "fleet-nexus" :type :roadmap :title "Fleet workers, one executable, one way in: every AI set up the same by construction"
    :rows (
      ("fn-l0" "L0, fleet plays: bench ssh tailnet-only and restricted (from= the tailnet range, restrict); rented machines wiped and their keys revoked at teardown")
