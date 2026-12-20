@@ -778,7 +778,11 @@ Why the harness itself does not start in the work directory:
 
 - **Antigravity** finds its agent definitions (`nexus-project`, the `nexus-worker` sub-agent type) and its MCP
   configuration in its workspace's `.agents`; started in the work directory it would need them written into the AI's
-  checkout, and would take any `.agents` the checkout holds.
+  checkout, and would take any `.agents` the checkout holds. The AI's own session is given the served tools in
+  `session/new` or `session/load`; its `nexus-worker` sub-agents get them only from the room's
+  `.agents/mcp_config.json`. The driver writes that file just after the session opens, never before: there as it
+  opens, Antigravity renames the session's server `nexus_project_<hash>` and the AI lists the tools twice
+  (agy 1.6.1, `drivers/rpc/fixtures/antigravity-1.6.1-mcp-server-names.json`).
 - **Muse** trusts its workspace (`--trust-workspace`, without which it withholds the served tools), so its workspace
   must hold nothing but the driver's: the AI's checkout would bring its own skills and rules.
 - **Grok** reads nothing of its workspace (no local tools, `agentsMd: false`), so the work directory would change
