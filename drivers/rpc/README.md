@@ -136,6 +136,17 @@ in that same session and turn counts. Item progress or token usage on the
 turn clears the earlier retry status before the next model step. A refusal at `turn/start` with
 `data.kind=overloaded` describes the local Muse server.
 
+### Muse's host command admission
+
+Muse admits only a few commands in flight on one host (its words: "host command admission capacity 4 is
+exhausted"), a number built into its binary with no setting, and refuses the rest with its retryable
+`overloaded` (-32001) or `backpressured` (-32031) error. nexus sets no limit of its own on this path but the
+1024 child agents. Such a refusal is never a failure: `turn/start` and every other call wait and are sent
+again, with a new `commandId`, until Muse admits them, reading the harness's stream meanwhile; an
+`approval/decide` is decided again by a sweep within two seconds; a steer is offered again rather than held
+for the next turn (`driver.harness_busy`, `test_muse_admission.py`). Muse also refuses
+`agents.execution_capacity` over 64 at startup, so a Muse AI runs at most 63 sub-agents at once.
+
 Grok distinguishes RPC failure kinds from prompt result metadata. Its
 `rate_limited`, `global_rate_limit`, `service_unavailable` and `concurrency_limit`
 RPC refusals count, as does a `rate_limited` completion. Antigravity uses

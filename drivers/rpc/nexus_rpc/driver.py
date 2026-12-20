@@ -22,7 +22,7 @@ from . import reach, secret_tool
 from .account_runtime import enrolled, home_for, linux_wall, mcp_spec, process_env, remove_receipt_if_current, walled
 from .ai_dirs import Refused, memory_text, place_text
 from . import backends
-from .backends import (BACKENDS, IDLE, MAX_PENDING_EVENTS, PROMPTS, RESET_QUERIES, Failure, own_work, quota_reset,
+from .backends import (BACKENDS, IDLE, PROMPTS, RESET_QUERIES, Failure, own_work, quota_reset,
                        quota_notice, rate_limit, turn_quota, turn_throttle, usage_limit)
 from .tool_link import RECONNECT, ToolLink
 from .codex_account import work_temp_parent
@@ -148,6 +148,18 @@ APPROVAL_QUIET_SECONDS = 20
 APPROVAL_SWEEP_SECONDS = 120
 # The approvals decided and not yet resolved that an Rpc keeps (decided once each, whichever way it learned of them).
 MAX_DECIDED = 4096
+# Muse's own admission of host commands. Muse (1.4.7 and 1.4.25 alike) admits only a few commands (turn/start,
+# turn/steer, approval/decide, ...) in flight on one host at once, a number built into its binary with no setting
+# ("host command admission capacity 4 is exhausted"), and refuses the rest with its retryable `overloaded` (-32001) or
+# `backpressured` (-32031) error (`muse schema generate-json-schema`, errors). nexus sets no such limit and wants none
+# (owner, 2026-12-20: "There is only one limit, 1024 max child agents."). Aurora, 2026-12-20 15:26Z: seven sub-agents'
+# approvals (slow to settle: "approval persistence timed out") held Muse's slots, its turn/start was refused, and the
+# refusal ended the turn and the driver, and the sub-agents with it. So such a refusal is never a failure: the command
+# waits, reading the harness's stream as always, and is sent again, until Muse admits it (Rpc.admitted). These are the
+# waits between tries, in seconds, the last repeated: pacing, never a count of tries.
+ADMISSION_WAITS = (0.25, 0.5, 1.0, 2.0, 5.0)
+# An approval/decide Muse could not admit is decided again by a sweep this soon, not at the next APPROVAL_SWEEP_SECONDS.
+ADMISSION_REDECIDE_SECONDS = 2.0
 # The harnesses whose limited conversations get the project tools (project_shell in the assigned directory) by
 # default: every AI the server adds must run and work. Codex has its own sandboxed shell.
 PROJECT_HARNESSES = {"antigravity", "grok", "muse"}
@@ -276,6 +288,37 @@ def refused(method, err):
     return f"The harness refused {method}: {words}" if words else f"The harness refused {method}."
 
 
+_MUSE_ADMISSION = re.compile(r"\badmission capacity \d+ is exhausted\b", re.I)
+_MUSE_BUSY_KINDS = {"overloaded", "backpressured"}
+
+
+def harness_busy(harness, err):
+    """Whether `err` is Muse saying its host cannot admit the command now and a later try can succeed (ADMISSION_WAITS):
+    its MSP kind `overloaded` or `backpressured`, or its words for a full admission, never with retryable false. Its
+    provider's throttling comes as turn/retryScheduled and a terminal modelError (backends.turn_throttle), never this."""
+    if harness != "muse" or not isinstance(err, dict):
+        return False
+    data = err.get("data") if isinstance(err.get("data"), dict) else {}
+    if data.get("retryable") is False:
+        return False
+    return (data.get("kind") in _MUSE_BUSY_KINDS or err.get("code") in (-32001, -32031)
+            or bool(_MUSE_ADMISSION.search(str(err.get("message", "")))))
+
+
+class _Busy(Exception):
+    """A command the harness could not admit now (harness_busy): Rpc._call sends it again; never leaves the Rpc."""
+
+
+def busy_words(err):
+    """The harness's own words for a command it could not admit yet (harness_busy): one line, at most 300 characters."""
+    return " ".join(str(err.get("message", "") if isinstance(err, dict) else "").split())[:300] or "busy"
+
+
+def admission_wait(tries):
+    """The wait before try `tries` + 1 of a command the harness could not admit (ADMISSION_WAITS)."""
+    return ADMISSION_WAITS[min(tries, len(ADMISSION_WAITS) - 1)]
+
+
 class Rpc:
     def __init__(self, proc, *, harness=None):
         self.harness = harness
@@ -295,6 +338,8 @@ class Rpc:
         self.sweeps = 0
         self.clock = time.monotonic
         self.last_sweep = None
+        self.sweep_due = None   # a sooner sweep, after Muse could not admit a decide (ADMISSION_REDECIDE_SECONDS)
+        self.admission_waits = 0    # how often a command waited for Muse's admission (harness_busy), for the log and tests
         self.interrupt = None
         self.events = deque()
         self.goal = None
@@ -322,6 +367,7 @@ class Rpc:
         any other (read), and each pending approval this driver has not decided is decided then."""
         self.sweeps += 1
         self.last_sweep = self.clock()
+        self.sweep_due = None
         await self.write({"id": f"{PENDING}{self.sweeps}", "method": "approval/listPending",
                           "params": {"sessionId": self.project_session}})
 
@@ -335,10 +381,14 @@ class Rpc:
         while True:
             if self.last_sweep is None:
                 self.last_sweep = self.clock()
-            elif self.clock() - self.last_sweep >= APPROVAL_SWEEP_SECONDS:
+            elif (self.clock() - self.last_sweep >= APPROVAL_SWEEP_SECONDS
+                  or (self.sweep_due is not None and self.clock() >= self.sweep_due)):
                 await self.sweep()
+            quiet = APPROVAL_QUIET_SECONDS
+            if self.sweep_due is not None:
+                quiet = max(0.0, min(quiet, self.sweep_due - self.clock()))
             try:
-                return await asyncio.wait_for(self.proc.stdout.readline(), APPROVAL_QUIET_SECONDS)
+                return await asyncio.wait_for(self.proc.stdout.readline(), quiet)
             except TimeoutError:
                 await self.sweep()
 
@@ -421,6 +471,15 @@ class Rpc:
                 if "error" in msg:
                     if approval is not None:
                         self.decided.pop(approval, None)
+                    if harness_busy(self.harness, msg["error"]):
+                        # Not a refusal: Muse could not admit it yet. Decided again by a sweep soon (sweep_due).
+                        due = self.clock() + ADMISSION_REDECIDE_SECONDS
+                        self.sweep_due = due if self.sweep_due is None else min(self.sweep_due, due)
+                        self.admission_waits += 1
+                        print(f"muse: approval/decide for approval {approval} ({tool}) waits for Muse's admission "
+                              f"(Muse: {busy_words(msg['error'])}); decided again in {ADMISSION_REDECIDE_SECONDS:g} s",
+                              file=sys.stderr, flush=True)
+                        continue
                     print(f"muse: the harness refused approval/decide for approval {approval} ({tool}): "
                           f"{refused('approval/decide', msg['error'])}", file=sys.stderr, flush=True)
                 continue
@@ -490,6 +549,14 @@ class Rpc:
                             and getattr(self, "silent_steer_ok", None) is not None
                             and self.silent_steer_ok(ident)
                         )
+                        if (harness_busy(self.harness, err_obj)
+                                and getattr(self, "steer_busy", None) is not None and self.steer_busy(ident)):
+                            # Muse could not admit the steer yet: it stays first in line and is offered again soon
+                            # (Turn.steer_busy), never held back as refused until the next turn.
+                            self.admission_waits += 1
+                            print(f"muse: a steer waits for Muse's admission (Muse: {busy_words(err_obj)}); "
+                                  f"offered again", file=sys.stderr, flush=True)
+                            continue
                         self.steered(ident, "error" not in msg or silent_ok)
                         if getattr(self, "push_steers", None) is not None:
                             await self.push_steers()
@@ -515,10 +582,59 @@ class Rpc:
             self.calling = None
             raise
 
+    def _event(self, msg, handle):
+        """A notification read while a call waits: to `handle`, else kept for event(), however many: a call that
+        waits long (Muse's admission, harness_busy) while many sub-agents report must never end the turn for their
+        number (owner, 2026-12-20: "There is only one limit, 1024 max child agents.")."""
+        event = (msg["method"], msg.get("params") or {})
+        if handle:
+            handle(*event)
+        else:
+            self.events.append(event)
+
+    async def admission_pause(self, seconds, handle=None):
+        """Waits `seconds` before a command Muse could not admit is sent again, reading its stream meanwhile as a call
+        does (its notifications to `handle` or kept; approvals decided in read), so nothing the harness says waits on
+        nexus. No call is open, so no answer can come."""
+        try:
+            async with asyncio.timeout(seconds):
+                while True:
+                    msg = await self.read()
+                    if "method" in msg:
+                        self._event(msg, handle)
+                        continue
+                    raise Failure("The harness returned an unexpected response ID.")
+        except TimeoutError:
+            return
+
     async def _call(self, method, params, handle=None, timeout=45, *, quota_provider=None, optional=False,
                     written=None):
         # written: awaited once the request is written, before its answer is read (a turn's steering, which must
         # follow its prompt).
+        tries = 0
+        while True:
+            try:
+                return await self._call_once(method, params, handle, timeout, quota_provider=quota_provider,
+                                             optional=optional, written=written if tries == 0 else None)
+            except _Busy as busy:
+                # Muse could not admit the command now (harness_busy): wait, then send it again, with a new commandId
+                # where it has one (this one was never admitted). Never a failure, and no count of tries.
+                self.calling = None
+                if tries == 0:
+                    print(f"{self.harness}: {method} waits for the harness's admission (Muse: {busy}); sent again "
+                          f"until admitted", file=sys.stderr, flush=True)
+                self.admission_waits += 1
+                await self.admission_pause(admission_wait(tries), handle)
+                tries += 1
+                if isinstance(params, dict) and "commandId" in params:
+                    from .backends import uuid7
+                    params = {**params, "commandId": uuid7()}
+                if tries and tries % 60 == 0:
+                    print(f"{self.harness}: {method} still waits for the harness's admission after {tries} tries",
+                          file=sys.stderr, flush=True)
+
+    async def _call_once(self, method, params, handle=None, timeout=45, *, quota_provider=None, optional=False,
+                         written=None):
         self.seq += 1
         await self.write({"id": self.seq, "method": method, "params": params})
         if written:
@@ -528,20 +644,16 @@ class Rpc:
             while True:
                 msg = await self.read()
                 if "method" in msg:
-                    event = (msg["method"], msg.get("params") or {})
-                    if handle:
-                        handle(*event)
-                    elif len(self.events) < MAX_PENDING_EVENTS:
-                        self.events.append(event)
-                    else:
-                        raise Failure("The harness sent too many pending notifications.")
+                    self._event(msg, handle)
                     continue
                 if msg.get("id") != self.seq:
                     raise Failure("The harness returned an unexpected response ID.")
                 if "error" in msg:
+                    err = msg["error"]
                     if optional:
                         return None
-                    err = msg["error"]
+                    if harness_busy(self.harness, err):
+                        raise _Busy(busy_words(err))
                     detail = str(err.get("message", "")).lower()
                     # Only retry a missing session before any user input was sent.
                     if method in {"session/load", "thread/resume", "session/resume"} and any(
@@ -676,6 +788,8 @@ class Turn:
         self.sent = []          # those ids in the order written: a harness that queues prompts runs them in it
         self.ahead = True       # the turn's own prompt is unanswered (QUEUES: the harness runs it, not a steer)
         self.refused = set()    # ids the harness refused: never written again, kept for the next turn
+        self.steer_tries = {}   # id -> the times the harness could not admit that steer yet (steer_busy)
+        self.steer_retries = set()  # the waits before each such steer is offered again (steer_busy)
         # The harness's process, its RPC and the resources it holds (its tool socket among them), kept after a turn
         # while sub-agents it runs outlive it (docs/driver-protocol.md, "Waking the AI"); the next turn runs on it.
         self.host = None
@@ -752,6 +866,7 @@ class Turn:
         self.target = None
         self.flight, self.refused = set(), set()
         self.sent, self.ahead = [], True
+        self.steer_tries = {}
 
     async def idle(self):
         """Between turns, with the host kept: reads it (backends.IDLE) until its harness has work for the AI, and
@@ -1027,7 +1142,26 @@ class Turn:
         rpc.steered = self.steer_answer
         rpc.silent_steer_ok = self.silent_steer_ok
         rpc.push_steers = self.push_steers
+        rpc.steer_busy = self.steer_busy
         await self.push_steers()
+
+    def steer_busy(self, ident):
+        """The harness could not admit the steer `ident` yet (harness_busy): it leaves flight unrefused, still first in
+        line, and is offered again after a wait (ADMISSION_WAITS), with new params (a new commandId). False when it is
+        not this turn's to offer again."""
+        if ident not in self.flight:
+            return False
+        self.flight.discard(ident)
+        tries = self.steer_tries.get(ident, 0)
+        self.steer_tries[ident] = tries + 1
+
+        async def again():
+            await asyncio.sleep(admission_wait(tries))
+            await self.push_steers()
+        task = asyncio.get_running_loop().create_task(again())
+        self.steer_retries.add(task)
+        task.add_done_callback(self.steer_retries.discard)
+        return True
 
     async def push_steers(self):
         """Offer the oldest unresolved message. A refused message and its successors stay in order for replay."""
