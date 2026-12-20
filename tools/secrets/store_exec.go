@@ -159,6 +159,9 @@ func storeExec(h storeExecHost, q storeExecRequest, project string) (string, int
 	var wall *execWall
 	var snap *protectedSnapshot
 	if q.Walled {
+		if strings.Contains(q.Command[0], "=") {
+			return "SECRETS EXEC REFUSED reason=no-command: a walled command's program name cannot hold = (it starts through " + envProgram + ")\n", 125
+		}
 		w, why := wallFor(h, project, dir, q.Server)
 		if why != "" {
 			return why, 125

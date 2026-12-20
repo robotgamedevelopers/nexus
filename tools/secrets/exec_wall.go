@@ -31,6 +31,7 @@ var protectedLinkCheckPaths = []string{".git", ".git/hooks", ".git/config", ".gi
 // execWall is one walled exec: the sandbox to run, and what it grants and denies.
 type execWall struct {
 	sandbox string   // nexus-sandbox
+	home    string   // the server login's home: nexus-sandbox's HOME, where its floor (~/.ssh, ~/.nexus, ...) is
 	own     string   // the AI's own directory (the session's), resolved
 	temp    string   // its own temporary directory, resolved, or ""
 	denied  []string // never reachable, even inside a grant
@@ -344,7 +345,7 @@ func wallFor(h storeExecHost, project, dir, server string) (*execWall, string) {
 	if goos == "" {
 		goos = runtime.GOOS
 	}
-	w := &execWall{sandbox: h.sandboxPath, own: own, temp: ownTempOf(h.tempRoots, project), goos: goos}
+	w := &execWall{sandbox: h.sandboxPath, home: home, own: own, temp: ownTempOf(h.tempRoots, project), goos: goos}
 	if err := checkNoProtectedSymlinks(own); err != nil {
 		return refuse("%v", err)
 	}
@@ -410,8 +411,14 @@ func wallFor(h storeExecHost, project, dir, server string) (*execWall, string) {
 	return w, ""
 }
 
-// wrap is argv and env run through the sandbox: every name env holds is passed on by name (never as an argument), HOME
-// and TMPDIR point inside a grant.
+// wrap is argv and env run through the sandbox: every name env holds is passed on by name (never as an argument), and
+// the command's HOME and TMPDIR point inside a grant (its own temporary directory, else its own directory).
+//
+// nova-sandbox itself runs with the login's HOME, and the command gets its own HOME from /usr/bin/env inside the wall:
+// nova-sandbox reads HOME as the login's home, where its floor is (~/.ssh, ~/.nexus and the credential stores), and a
+// root of NEXUS_WALL_WRITE at or above HOME holds nothing. Handed the temporary directory as HOME, it refused that very
+// directory's --write (bad_write), so no granted AI ran any command under the server's wall (re-23b95788, 2026-12-19),
+// and its floor guarded a place under the temporary directory instead of the login's own.
 func (w *execWall) wrap(argv, env []string) ([]string, []string) {
 	scratch := w.temp
 	if scratch == "" {
@@ -423,7 +430,7 @@ func (w *execWall) wrap(argv, env []string) ([]string, []string) {
 			out = append(out, kv)
 		}
 	}
-	out = append(out, "HOME="+scratch, "TMPDIR="+scratch)
+	out = append(out, "HOME="+w.home, "TMPDIR="+scratch)
 	args := []string{w.sandbox}
 	for _, d := range w.denied {
 		args = append(args, "--deny", d)
@@ -445,5 +452,10 @@ func (w *execWall) wrap(argv, env []string) ([]string, []string) {
 		}
 	}
 	out = append(out, w.wallEnv...)
-	return append(append(args, "--"), argv...), out
+	args = append(args, "--", envProgram, "HOME="+scratch)
+	return append(args, argv...), out
 }
+
+// envProgram sets the command's own HOME inside the wall (wrap). It reads a first word holding "=" as one more
+// variable, so a walled command's first word never holds one (storeExec refuses it before anything is decrypted).
+const envProgram = "/usr/bin/env"
