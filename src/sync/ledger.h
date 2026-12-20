@@ -56,7 +56,6 @@ struct Ownership {
 inline constexpr std::size_t kMaxOwnWhat = 200;
 inline constexpr std::size_t kMaxOwnHowToStop = 400;
 inline constexpr std::size_t kMaxDutyNote = 200;
-inline constexpr std::size_t kMaxOwnedPerAI = 32;
 // The most messages each list of the ledger names one by one; the rest are counted (the summary goes before a prompt,
 // within the protocol's line).
 inline constexpr std::size_t kMaxLedgerMail = 20;

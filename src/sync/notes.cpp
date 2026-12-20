@@ -278,11 +278,8 @@ std::string postWake(Notes& notes, const std::string& author, const std::string&
     const auto same = std::find_if(notes.wakes.begin(), notes.wakes.end(), [&](const Wake& w) {
         return !key.empty() && w.author == author && w.key == key && w.session == comesTo;
     });
-    const auto open = std::count_if(notes.wakes.begin(), notes.wakes.end(),
-                                    [&](const Wake& w) { return w.author == author; }) - (same != notes.wakes.end());
-    if (static_cast<std::size_t>(open) >= kMaxOpenPerAuthor)
-        return refuse("You have " + std::to_string(kMaxOpenPerAuthor) + " timed messages pending, the most one AI may "
-                      "have; cancel one (nexus_bus_status scheduled lists them) or wait for one to be delivered.");
+    // No count of an AI's pending wakes: the one limit is the 1024 child agents (owner, 2026-12-20: "There is only one
+    // limit, 1024 max child agents.").
     Wake w{numbered(notes, "nw-"), author, to, now, due, subject, body, key, comesTo, every, every != 0 ? due : 0};
     if (same != notes.wakes.end()) {
         if (replaced) *replaced = same->id;
@@ -505,11 +502,7 @@ std::string postNote(Notes& notes, const std::string& author, const std::string&
         total += f.size;
     }
     if (total > kMaxNoteBytes) return refuse("The files come to over 50 MB, the most one note may carry.");
-    const auto open = std::count_if(notes.board.begin(), notes.board.end(),
-                                    [&](const BoardNote& b) { return b.author == author && b.takenBy.empty(); });
-    if (static_cast<std::size_t>(open) >= kMaxOpenPerAuthor)
-        return refuse("You have " + std::to_string(kMaxOpenPerAuthor) + " notes on the board, the most one AI may "
-                      "have; take one off (board take <id>) first.");
+    // No count of an AI's open notes (owner, 2026-12-20: "There is only one limit, 1024 max child agents.").
     BoardNote b{numbered(notes, "nb-"), author, to == author ? author : to, now, text, files, {}, 0};
     notes.board.push_back(b);
     return b.id;

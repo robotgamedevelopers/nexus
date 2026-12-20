@@ -150,16 +150,17 @@ void wakes() {
         CHECK(sync::dropWakeGone(d, untold, kT0 + 2 * kMin, false, &removed).empty() && removed && d.wakes.empty());
     }
     CHECK(sync::waitingUntil(n, "ada") == 0);
-    // 50 pending per author.
+    // No count of pending wakes per author (owner, 2026-12-20: "There is only one limit, 1024 max child agents."): the
+    // 50 that were refused past are all taken, and as many more.
     sync::Notes full;
-    for (int i = 0; i < 50; ++i)
+    for (int i = 0; i < 500; ++i)
         CHECK(!sync::postWake(full, "ada", "ada", "s", "b", kT0 + kMin, kT0, false, &why).empty());
-    CHECK(sync::postWake(full, "ada", "ada", "s", "b", kT0 + kMin, kT0, false, &why).empty() && has(why, "50"));
+    CHECK(full.wakes.size() == 500);
     CHECK(!sync::postWake(full, "bo", "bo", "s", "b", kT0 + kMin, kT0, false, &why).empty());
 }
 
 // A key (Emma, 2026-12-02): a wake posted again with the key of one its author has pending replaces it, never stacks;
-// another author's same key, or another key, is a wake of its own. Replacing is allowed at the 50 pending limit.
+// another author's same key, or another key, is a wake of its own.
 void wakeKeys() {
     sync::Notes n;
     std::string why, replaced;
@@ -185,7 +186,9 @@ void wakeKeys() {
     CHECK(!sync::postWake(full, "ada", "ada", "s", "b", kT0 + kMin, kT0, false, &why, "k").empty());
     CHECK(!sync::postWake(full, "ada", "ada", "s", "b2", kT0 + kMin, kT0, false, &why, "k").empty() &&
           full.wakes.size() == 50);
-    CHECK(sync::postWake(full, "ada", "ada", "s", "b", kT0 + kMin, kT0, false, &why, "k2").empty() && has(why, "50"));
+    // A new key past 50 is a wake of its own, never refused for the count.
+    CHECK(!sync::postWake(full, "ada", "ada", "s", "b", kT0 + kMin, kT0, false, &why, "k2").empty() &&
+          full.wakes.size() == 51);
 }
 
 void board() {
@@ -219,10 +222,10 @@ void board() {
     // Taken records go after 30 days.
     sync::dropOldTaken(n, kT0 + sync::kTakenKeptMs + 10);
     CHECK(n.board.size() == 1 && n.board[0].id == "nb-3");
-    // 50 open notes per author; a taken one is not open.
+    // No count of open notes per author (owner, 2026-12-20: "There is only one limit, 1024 max child agents.").
     sync::Notes full;
-    for (int i = 0; i < 50; ++i) CHECK(!sync::postNote(full, "ada", "", "x", {}, kT0, false, &why).empty());
-    CHECK(sync::postNote(full, "ada", "", "x", {}, kT0, false, &why).empty() && has(why, "50"));
+    for (int i = 0; i < 500; ++i) CHECK(!sync::postNote(full, "ada", "", "x", {}, kT0, false, &why).empty());
+    CHECK(full.board.size() == 500);
     CHECK(sync::takeNote(full, "bo", "nb-1", kT0, &why));
     CHECK(!sync::postNote(full, "ada", "", "x", {}, kT0, false, &why).empty());
 }
@@ -450,13 +453,12 @@ void timers() {
                                           nullptr, 0, 24 * 60 * kMin);
     CHECK(has(sync::scheduledText(n, "bo"), "from ada") && has(sync::scheduledText(n, "bo"), "every 1d"));
     CHECK(sync::cancelWake(n, "bo", t3, &why) && n.wakes.empty() && !sync::wakeDelivered(n, t3, kT0 + 2 * kMin));
-    // Timers count toward the 50 pending.
+    // Timers have no count either.
     sync::Notes full;
-    for (int i = 0; i < 50; ++i)
+    for (int i = 0; i < 200; ++i)
         CHECK(!sync::postWake(full, "ada", "ada", "s", "b", kT0 + kMin, kT0, false, &why, "k" + std::to_string(i),
                               nullptr, 0, 10 * kMin).empty());
-    CHECK(sync::postWake(full, "ada", "ada", "s", "b", kT0 + kMin, kT0, false, &why, "k50", nullptr, 0, 10 * kMin)
-              .empty() && has(why, "50"));
+    CHECK(full.wakes.size() == 200);
 }
 
 // A timer in the file: version 2 only while one is pending, so a store with none stays version 1, which a build from
@@ -2357,6 +2359,13 @@ void clearedConversationIsNotHeldBlueByOldDeclarations() {
         g.done("ada");
         CHECK(g.shown("ada") == sync::Activity::Working);
         g.prompt("ada", "release new");
+        // No count of declarations (owner, 2026-12-20: "There is only one limit, 1024 max child agents."): 40 more,
+        // past the 32 once refused, are all kept, and released again.
+        for (int i = 3; i < 43; ++i)
+            CHECK(has(g.askLedger("ada", "declare", "job " + std::to_string(i), {}, {}, "stop it"),
+                      "Declared own-" + std::to_string(i)));
+        for (int i = 3; i < 43; ++i)
+            CHECK(has(g.askLedger("ada", "release", {}, "own-" + std::to_string(i)), "Released own-"));
         CHECK(has(g.askLedger("ada", "release", {}, "own-2"), "Released own-2"));
         g.done("ada");
         CHECK(g.shown("ada") == sync::Activity::Idle);
