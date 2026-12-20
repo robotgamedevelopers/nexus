@@ -2181,12 +2181,6 @@ async def acp(rpc, turn):
     options = acp_session_params(turn.cwd, acp_mcp(turn))
     caps = init["agentCapabilities"]
     if turn.harness == "antigravity":
-        # Antigravity reaches the project tools from its room's own MCP configuration alone (.agents/mcp_config.json,
-        # project_tools; its sub-agents inherit them from there). Named in session/new as well, agy lists the server
-        # twice, the second renamed nexus_project_<hash>, and project_tools.permission refuses every call to that one:
-        # Emma, 2026-12-19, called nexus_project_af5dc2d1/project_shell after an account switch, was refused, and the
-        # refusal cancelled her parallel call. One source, so one server.
-        options["mcpServers"] = []
         if not caps.get("_meta", {}).get("antigravity", {}).get("systemPrompt", {}).get("append"):
             raise Failure("This Antigravity version cannot append AI instructions.")
         options["_meta"] = {"antigravity": {"systemPrompt": {"append": turn.instructions}}}
