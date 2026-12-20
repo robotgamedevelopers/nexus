@@ -705,7 +705,9 @@ func TestAPlayIsHandedTheSecretsItNames(t *testing.T) {
 	selfDir := bin(t, "nexus-secrets")
 	self := filepath.Join(selfDir, "nexus-nova")
 	raw := `{"action":"security-check","args":["--","-l","uptime"],"secrets":["PUSH_KEY","PUSH_KEY"]}`
-	for _, ctx := range [][]string{{"--admin", store, "rowan"}, {store, "bot"}} {
+	// secrets.exec, or a secrets.exec-name line for the name it hands, is the grant (capabilities.SecretsRefusal).
+	scoped := grants(t, "bot fleet.run\nbot secrets.exec-name.PUSH_KEY\n")
+	for _, ctx := range [][]string{{"--admin", store, "rowan"}, {store, "bot"}, {scoped, "bot"}} {
 		var got ran
 		var out strings.Builder
 		code := mcpCall(t.Context(), "fleet", ctx, []byte(raw), self, env, fake("SECRETS EXEC STARTING as=studio keys=2 cmd=nexus-nova\nok\n", 0, &got), &out)
@@ -740,6 +742,9 @@ func TestSecretsNeedTheExecGrantAndPlainNames(t *testing.T) {
 		want string
 	}{
 		{[]string{grants(t, "bot fleet.run\n"), "bot"}, `{"action":"health","secrets":["K"]}`, `"bot secrets.exec"`},
+		// Granted some names only: a name outside them is refused, naming the line that grants it.
+		{[]string{grants(t, "bot fleet.run\nbot secrets.exec-name.K\n"), "bot"}, `{"action":"health","secrets":["K","J"]}`, `"bot secrets.exec-name.J"`},
+		{[]string{grants(t, "bot fleet.run\nbot secrets.exec.K\n"), "bot"}, `{"action":"health","secrets":["K"]}`, `"bot secrets.exec"`},
 		{[]string{grants(t, ""), "bot"}, `{"action":"plays","secrets":["K"]}`, "fleet.run"},
 		{nil, `{"action":"plays","secrets":["K"]}`, "fleet.run"},
 		{admin, `{"action":"plays","secrets":["K=1"]}`, "letters, digits and _"},

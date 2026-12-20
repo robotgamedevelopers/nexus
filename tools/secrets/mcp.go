@@ -108,8 +108,9 @@ func runJob(t tool, root, ai, account, name string) error {
 }
 
 // execGrant is the capability that runs a command of the AI's own choosing with secrets (exec with only and command).
-// The admin AI holds it with no grant (adminAI); any other AI only by a line in tool-grants, as "stella secrets.exec".
-const execGrant = "secrets.exec"
+// The admin AI holds it with no grant (adminAI); any other AI only by a line in tool-grants, as "stella secrets.exec",
+// or for some names only, a line for each (capabilities.SecretsExecName): "stella secrets.exec-name.AWS_ACCESS_KEY_ID".
+const execGrant = capabilities.SecretsExec
 
 // adminAI is ais.json's admin as the server decides it (accounts::adminFor): "admin": true, not limited, on an account
 // accounts.json holds that is not API-billed. It reads the files of the server's nexus-config/ under root, owned by
@@ -240,10 +241,13 @@ func mcpVaultOn(machine func() (storeExecHost, error), args []string, in io.Read
 		return err
 	case "exec":
 		if len(q.Command) > 0 || len(q.Only) > 0 {
-			// Checked before anything else, so an AI without it learns nothing about the store, not even a name.
+			// Checked before anything else, so an AI without it learns nothing about the store, not even a name: the
+			// whole grant, or one for each name only names (capabilities.SecretsRefusal, from tool-grants alone).
 			admin := adminAI(root, ai, account)
-			if !admin && !capabilities.Granted(root, ai, execGrant) {
-				return capabilities.Refusal(root, ai, execGrant)
+			if !admin {
+				if err := capabilities.SecretsRefusal(root, ai, q.Only); err != nil {
+					return err
+				}
 			}
 			host, err := machine()
 			if err != nil {
