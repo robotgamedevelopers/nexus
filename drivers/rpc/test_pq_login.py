@@ -105,9 +105,16 @@ class PqLogin(unittest.TestCase):
         self.assertNotIn("-i", plain)
         self.assertNotIn("-F", plain)
 
+    def test_hetzner_1_takes_the_ai_s_own_login(self):
+        # hetzner-1 (ex-virtualgo) is a CI runner and AI worker machine since 2026-12-20
+        argv, finish = ssh({"action": "run", "host": "hetzner-1", "command": "uptime"}, self.work, self.keys)
+        self.assertIsNone(finish)
+        self.assertEqual(argv[argv.index("-l") + 1], "stella")
+        self.assertEqual(argv[argv.index("-i") + 1], str(self.keys / ".ssh" / "nexus-ai-login" / "stella-pq"))
+        self.assertIn("-oHostName=hetzner-1.tailbd3740.ts.net", argv)
+
     def test_hosts_without_an_ai_shell_are_refused_and_darwin_is_not_the_old_key(self):
         refused = {
-            "hetzner-1": "no AI shell login",
             "crash": "no AI shell login",
             "uptime": "no AI shell login",
             "git-mas": "no AI shell login",
@@ -207,7 +214,7 @@ class PqLogin(unittest.TestCase):
     def test_the_policy_module_names_the_same_hosts(self):
         rules = broker_tools._ai_login()
         self.assertEqual(rules.AI_LOGINS_NEVER, frozenset({
-            "hetzner-1", "crash", "uptime", "git-mas", "git-robot", "web", "mail"}))
+            "crash", "uptime", "git-mas", "git-robot", "web", "mail"}))
         self.assertEqual(rules.AI_LOGINS_SUDO_ONLY, frozenset({"captain", "captain-ci"}))
         text = Path(broker_tools.__file__).resolve().parents[3].joinpath("policy", "nexus_policy.py").read_text()
         self.assertIn("from ai_login import", text)
