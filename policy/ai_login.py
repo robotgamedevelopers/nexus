@@ -13,10 +13,12 @@ from pathlib import Path
 # A login name: lower case, no path separator. The broker puts it in a key path.
 AI_LOGIN_NAME = re.compile(r"[a-z][a-z0-9-]{0,62}")
 
-# nova-fleet ai-logins' default (virtualgo, uptime) plus the managed hosts that have
-# no non-admin AI shell (Emma, 2026-12-17). Deploy logins (action login) are separate.
+# nova-fleet ai-logins' default (hetzner-1, uptime) plus the managed hosts that have
+# no non-admin AI shell (Emma, 2026-12-17). hetzner-1 is the Virtual Go backend, named
+# virtualgo until 2026-12-20; crash is the crash-report store, a service-only box like it.
+# Deploy logins (action login) are separate.
 AI_LOGINS_NEVER = frozenset({
-    "virtualgo", "uptime", "git-mas", "git-robot", "web", "mail",
+    "hetzner-1", "crash", "uptime", "git-mas", "git-robot", "web", "mail",
 })
 
 # WSL: a login there is root-equivalent, so only the admin (sudo) AI has one.
