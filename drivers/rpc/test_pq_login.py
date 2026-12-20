@@ -18,7 +18,8 @@ def machines():
         ("amd-1", AMD, "linux"),
         ("mini-m5", "mini-m5.tailbd3740.ts.net", "darwin"),
         ("macbook", "macbook.tailbd3740.ts.net", "darwin"),
-        ("virtualgo", "virtualgo.tailbd3740.ts.net", "linux"),
+        ("hetzner-1", "hetzner-1.tailbd3740.ts.net", "linux"),
+        ("crash", "crash.tailbd3740.ts.net", "linux"),
         ("uptime", "uptime.tailbd3740.ts.net", "linux"),
         ("git-mas", "git-mas.tailbd3740.ts.net", "linux"),
         ("git-robot", "git-robot.tailbd3740.ts.net", "linux"),
@@ -106,7 +107,8 @@ class PqLogin(unittest.TestCase):
 
     def test_hosts_without_an_ai_shell_are_refused_and_darwin_is_not_the_old_key(self):
         refused = {
-            "virtualgo": "no AI shell login",
+            "hetzner-1": "no AI shell login",
+            "crash": "no AI shell login",
             "uptime": "no AI shell login",
             "git-mas": "no AI shell login",
             "git-robot": "no AI shell login",
@@ -205,7 +207,7 @@ class PqLogin(unittest.TestCase):
     def test_the_policy_module_names_the_same_hosts(self):
         rules = broker_tools._ai_login()
         self.assertEqual(rules.AI_LOGINS_NEVER, frozenset({
-            "virtualgo", "uptime", "git-mas", "git-robot", "web", "mail"}))
+            "hetzner-1", "crash", "uptime", "git-mas", "git-robot", "web", "mail"}))
         self.assertEqual(rules.AI_LOGINS_SUDO_ONLY, frozenset({"captain", "captain-ci"}))
         text = Path(broker_tools.__file__).resolve().parents[3].joinpath("policy", "nexus_policy.py").read_text()
         self.assertIn("from ai_login import", text)

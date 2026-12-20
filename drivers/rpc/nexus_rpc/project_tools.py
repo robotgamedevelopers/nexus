@@ -32,6 +32,15 @@ INTERRUPTED_TEXT = broker_tools.INTERRUPTED_TEXT
 SHELL_SECONDS = served.lever(COMMAND)[0]
 
 
+# Antigravity is given nexus_project twice, the same command on the same socket: in session/new's mcpServers (the
+# parent's only source: with mcpServers [] the parent had no MCP tools at all, Emma 2026-12-20, nexus#2116) and in the
+# room's .agents/mcp_config.json (its sub-agents' source). agy lists both and names the second nexus_project_<hash>
+# (8 hex digits: _49fd85b9, _af5dc2d1). That alias is nexus's own server, so a call on it is answered as one on
+# nexus_project: refused, agy cancelled the AI's parallel calls with it (Emma, 2026-12-19). No other server can carry
+# the name: nexus writes both lists, and the account's own configuration is isolated (antigravity_account).
+SERVER_ALIAS = re.compile(r"nexus_project(?:_[0-9a-f]{8})?")
+
+
 def permission(params, session, tools):
     call = params.get("toolCall", {})
     args = call.get("args", {})
@@ -39,7 +48,9 @@ def permission(params, session, tools):
     # ACP uses a dispatcher for a fresh session and can name the tool directly on resume.
     registered = name in {f"mcp_nexus_project_{tool}" for tool in tools}
     if name == "call_mcp_tool":
-        registered = (args.get("ServerName") == "nexus_project" and args.get("ToolName") in tools
+        server = args.get("ServerName")
+        registered = (isinstance(server, str) and SERVER_ALIAS.fullmatch(server) is not None
+                      and args.get("ToolName") in tools
                       and call.get("rawInput") == args)
     # Grok reaches MCP tools only through its use_tool meta-tool, and names the catalog key server__tool.
     raw = call.get("rawInput")
