@@ -136,9 +136,9 @@ func execRunner(ctx context.Context, path, dir string, args, env []string, out i
 // play, up, commit-guard or any arguments beyond the read-only shapes (readOnlyFleet).
 const fleetCapability = "fleet.run"
 
-// secretsCapability is what an AI other than the admin needs as well, to hand a play secrets: the grant nexus_secrets
-// exec takes (tools/secrets mcp.go execGrant), since the play is then a command run with them.
-const secretsCapability = "secrets.exec"
+// An AI other than the admin needs as well, to hand a play secrets, the grant nexus_secrets exec takes (tools/secrets
+// mcp.go execGrant), since the play is then a command run with them: secrets.exec, or secrets.exec-name.NAME for each
+// name it hands (capabilities.SecretsRefusal).
 
 // fleetAllowed decides a nexus_fleet call from what the driver (never the AI) put in the helper's context:
 //
@@ -162,9 +162,10 @@ func fleetAllowed(cmd command, context []string) error {
 	}
 	if len(context) == 2 && capabilities.Granted(filepath.Dir(context[0]), context[1], fleetCapability) {
 		// A play handed secrets runs a command with them, as nexus_secrets exec does: that grant too.
-		if len(cmd.Secrets) > 0 && !capabilities.Granted(filepath.Dir(context[0]), context[1], secretsCapability) {
-			return errors.New("secrets: a play handed secrets " +
-				capabilities.Refusal(filepath.Dir(context[0]), context[1], secretsCapability).Error())
+		if len(cmd.Secrets) > 0 {
+			if err := capabilities.SecretsRefusal(filepath.Dir(context[0]), context[1], cmd.Secrets); err != nil {
+				return errors.New("secrets: a play handed secrets " + err.Error())
+			}
 		}
 		return nil
 	}
