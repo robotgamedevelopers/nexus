@@ -2545,9 +2545,7 @@ def acp_update(turn, *, queued_wake=None):
                                and params.get("promptId") == queued_wake[0][1]["runningPromptId"])
             if grok_result_started(method, params, sid) or (
                     queued_wake and (method != "_x.ai/session/prompt_complete" or wake_completion)):
-                if len(queued_wake) >= MAX_PENDING_EVENTS:
-                    raise Failure("The harness sent too many pending notifications.")
-                queued_wake.append((method, params))
+                queued_wake.append((method, params))    # however many: their number never ends the turn
                 return
         if agents:
             turn.child_agents(agents.update(method, params))
@@ -2713,8 +2711,6 @@ async def _acp_prompt(rpc, turn):
         rpc.refusals = None
     await turn.steered_end(rpc, update)
     if queued_wake:
-        if len(rpc.events) + len(queued_wake) > MAX_PENDING_EVENTS:
-            raise Failure("The harness sent too many pending notifications.")
         rpc.events.extend(queued_wake)
     update.release()
     metadata = result.get("_meta")
