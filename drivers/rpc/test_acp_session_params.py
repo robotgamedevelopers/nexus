@@ -59,7 +59,8 @@ async def parent_params(mcp, harness="grok"):
     class Rpc:
         async def call(self, method, params, handle=None):
             if method == "initialize":
-                return {"agentCapabilities": {"promptCapabilities": {"embeddedContext": True}},
+                return {"agentCapabilities": {"promptCapabilities": {"embeddedContext": True},
+                                              "_meta": {"antigravity": {"systemPrompt": {"append": True}}}},
                         "authMethods": [{"id": "cached_token"}]}
             if method == "authenticate":
                 return {}
@@ -159,6 +160,16 @@ class McpServerContract(unittest.IsolatedAsyncioTestCase):
                 params = await parent_params(spec)
                 self.assertEqual(len(params["mcpServers"]), 1)
                 self.assertTrue(mcp_server(params["mcpServers"][0]), params)
+
+    async def test_antigravity_names_no_server_in_session_new(self):
+        # Antigravity's tools come from its room's mcp_config.json (project_tools); named in session/new too, agy listed
+        # a second, renamed server (nexus_project_af5dc2d1, Emma 2026-12-19) whose calls nexus refuses. The reversed
+        # witness is the grok case above: the same turn on Grok names one server.
+        for name, spec in self.SPECS.items():
+            with self.subTest(name):
+                params = await parent_params(spec, harness="antigravity")
+                self.assertEqual(params["mcpServers"], [])
+                self.assertEqual(len((await parent_params(spec))["mcpServers"]), 1)
 
     async def test_the_workers_session_new_is_the_parents_shape(self):
         # The worker's real call (the bug's path): the same McpServer entry the parent's session has, for each way of
