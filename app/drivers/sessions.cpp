@@ -409,7 +409,7 @@ void DriverSessionManager::append_redacted_text(Runtime& rt, std::string_view te
             transcript[cut.notice_index - 1].text += cut.tail;
         } else if (cut.tail.find_first_not_of(" \t\r\n") != std::string::npos) {
             auto notice = transcript.begin() + cut.notice_index;
-            const auto turn = notice->turn;
+            const auto turn = notice == transcript.end() ? rt.snap.open_turn : notice->turn;
             transcript.insert(notice, SessionSnapshot::TranscriptItem{
                 SessionSnapshot::TranscriptItem::Kind::AiText, turn, std::move(cut.tail), cut.peer});
             for (auto& pending : cuts) ++pending.notice_index;
@@ -1455,7 +1455,11 @@ Status DriverSessionManager::push_pending_steers(Runtime& rt, std::uint64_t now_
         rt.adapter->set_has_pending_steers(!rt.snap.pending_steers.empty());
         if (dispatched_person && rt.snap.open_turn_is_peer) {
             // Keep the part before the person's intervention on the peer side of the boundary.
+            const auto before = rt.snap.transcript.size();
             seal_growing_internal(rt, true);
+            if (rt.turn_redactor && rt.turn_redactor->mark_cut()) {
+                rt.notice_cuts.push_back({rt.snap.transcript.size(), rt.snap.transcript.size() != before, {}, true});
+            }
             rt.snap.open_turn_is_peer = false;
         }
         rt.adapter->on_steer_dispatched(dispatched_id, dispatched_person);

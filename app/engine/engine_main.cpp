@@ -2,6 +2,8 @@
 #include "app/engine/engine.h"
 #include "app/runtime/loader.h"
 
+#include <charconv>
+#include <iostream>
 #include <cstdio>
 #include <filesystem>
 #include <cstdlib>
@@ -30,12 +32,14 @@ int main(int argc, char** argv) {
 
     if (argc < 2) {
         std::fprintf(stderr,
-                     "usage: nexus-engine <server|window|ssp-server|ssp-client|cutover|self-check> [options]\n");
+                     "usage: nexus-engine <server|window|ssp-server|ssp-client|text-client|cutover|self-check> [options]\n");
         return 2;
     }
 
     const std::string mode = argv[1];
     EngineConfig cfg;
+    SspClientOptions connection;
+    bool read_latest = false;
     std::string module_path;
     std::string bind_host = "127.0.0.1";  // loopback unless --bind names the tailnet address; never a wildcard
     std::string server_host = "127.0.0.1";
@@ -43,7 +47,7 @@ int main(int argc, char** argv) {
     std::string connect_file;
     bool print_connect = false;
     std::uint16_t port = 0;
-    std::int64_t max_ms = 30000;
+    std::int64_t max_ms = mode == "text-client" ? 600000 : 30000;
     std::intptr_t conn_fd = nexus::core::platform::invalid_handle;
     bool expect_handover = false;
     bool send_shutdown = false;
@@ -71,6 +75,20 @@ int main(int argc, char** argv) {
         else if (arg == "--module") module_path = next_val();
         else if (arg == "--bind") bind_host = next_val();
         else if (arg == "--host") server_host = next_val();
+        else if (arg == "--gateway-port" || arg == "--text-session") {
+            const auto value = next_val();
+            std::uint64_t n = 0;
+            const auto end = value.data() + value.size();
+            const auto parsed = std::from_chars(value.data(), end, n);
+            if (parsed.ec != std::errc{} || parsed.ptr != end || !n ||
+                (arg == "--gateway-port" && (n < 1024 || n > 65534))) {
+                std::fprintf(stderr, "invalid %s\n", arg.c_str());
+                return 2;
+            }
+            if (arg == "--gateway-port") connection.gateway_port = static_cast<std::uint16_t>(n);
+            else connection.text_session = std::to_string(n);
+        }
+        else if (arg == "--read-latest") read_latest = true;
         else if (arg == "--fold-peer-talk") cfg.fold_peer_talk = true;
         else if (arg == "--port") port = static_cast<std::uint16_t>(std::strtoul(next_val().c_str(), nullptr, 10));
         else if (arg == "--connect-file") connect_file = next_val();
@@ -161,10 +179,28 @@ int main(int argc, char** argv) {
             std::fprintf(stderr, "nexus-engine ssp-server: %s\n", bs.what.c_str());
             return 2;
         }
+        if (!connection.text_session.empty()) {
+            cfg.allow_window_prompt = [sid = connection.text_session](const auto& id, const auto&) {
+                return sid == id;
+            };
+        }
         UnifiedServerEngine eng(cfg);
         if (const auto st = eng.open(false); !st.ok()) {
             std::fprintf(stderr, "nexus-engine ssp-server open failed: %s\n", st.what.c_str());
             return 1;
+        }
+        if (!connection.text_session.empty()) {
+            const auto* snap = eng.drivers().session(connection.text_session);
+            bool found = false;
+            for (const auto& s : eng.bus().snapshot().sessions) {
+                if (snap && !snap->config.binary.empty() && std::to_string(s.id) == connection.text_session && !s.archived &&
+                    s.instance == "local" && s.ai_name == snap->config.ai_name) found = true;
+            }
+            if (!found) {
+                std::fprintf(stderr, "no configured local driver for --text-session\n");
+                return 2;
+            }
+            (void)eng.tick_bus();
         }
         // The install's key, random, made once and kept 0600 in the state directory (opened above, so it exists).
         std::vector<std::uint8_t> key;
@@ -174,12 +210,25 @@ int main(int argc, char** argv) {
             return 1;
         }
         const int rc = run_ssp_server_loop(eng, bind_host, port, key, ready_file, max_ms, cfg.state_dir, key_is_new,
-                                           print_connect);
+                                           print_connect, connection.text_session);
         nexus::core::link::secure_zero(key.data(), key.size());
         return rc;
     }
 
-    if (mode == "ssp-client") {
+    if (mode == "ssp-client" || mode == "text-client") {
+        if (mode == "text-client") {
+            if (connection.text_session.empty() || send_shutdown || max_ms <= 0) {
+                std::fprintf(stderr, "text-client requires --text-session and a positive timeout\n");
+                return 2;
+            }
+            cfg.fold_peer_talk = true;
+            connection.timeout_ms = max_ms;
+            if (!read_latest && (!std::getline(std::cin, connection.prompt) || connection.prompt.empty() ||
+                                 connection.prompt.front() == '/')) {
+                std::fprintf(stderr, "expected one plain text prompt on stdin\n");
+                return 2;
+            }
+        } else if (!connection.text_session.empty() || read_latest) return 2;
         if (connect_file.empty()) {
             std::fprintf(stderr, "nexus-engine ssp-client: --connect-file required (a 0600 file with the server's "
                                  "NEXUS CONNECT line, its ready file or the ssh bootstrap's)\n");
@@ -192,10 +241,13 @@ int main(int argc, char** argv) {
         }
         if (port == 0) port = ci.port;
         SspClientReport rep;
-        if (const auto st = run_ssp_client_e2e(cfg, server_host, port, ci.key, send_shutdown, rep); !st.ok()) {
-            std::fprintf(stderr, "nexus-engine ssp-client failed: %s\n", st.what.c_str());
+        const auto st = run_ssp_client(cfg, server_host, port, ci.key, send_shutdown, rep, connection);
+        nexus::core::link::secure_zero(ci.key.data(), ci.key.size());
+        if (!st.ok()) {
+            std::fprintf(stderr, "nexus-engine %s failed: %s\n", mode.c_str(), st.what.c_str());
             return 1;
         }
+        if (mode == "text-client") return 0;
         std::printf(
             "nexus-engine ssp-client ok: backend=%s connected=%d policy=%d sprint=%d sync=%d surface=%d (%ux%u, non_bg=%zu)\n",
             rep.window_backend.c_str(),

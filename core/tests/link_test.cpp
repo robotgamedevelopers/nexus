@@ -10,6 +10,7 @@
 
 #include "check.h"
 #include "link/link.h"
+#include "link/fallback.h"
 #include "platform/platform.h"
 
 #define CHECK_LINK_OK(status)                                                      \
@@ -752,7 +753,16 @@ void test_slice1_aurora_hardening() {
         link::ChannelId ch2 = 0;
         CHECK_LINK_OK(client2.open_channel("restarted", ch2));
         CHECK_LINK_OK(client2.write_channel(ch2, "fresh-epoch", 11));
-        pump(client2, server, clk, 10);
+        // Lose the initial OPEN on the direct route. Old server traffic
+        // reaches the restarted window first and triggers a heartbeat nudge.
+        net.to_client.clear();
+        net.to_server.clear();
+        CHECK_LINK_OK(client2.tick());
+        net.to_server.clear();
+        clk.advance(3000);
+        CHECK_LINK_OK(server.tick());
+        CHECK(!net.to_client.empty());
+        pump(client2, server, clk, 50);
         std::string got2;
         CHECK_LINK_OK(server.read_channel_string(ch2, 1024, got2));
         CHECK(got2 == "fresh-epoch");
@@ -767,6 +777,36 @@ void test_slice1_aurora_hardening() {
 
 // Ported from Emma's #1082 (emma/core-l4-connection, 917671e5) by meaning onto the compacted link: her test, with
 // the epoch stores the link now needs and the server ticked until each window ack is out (v2 batches them).
+void test_route_selection() {
+    SimNetwork direct, local;
+    SimPort primary(direct, true), relay(local, true);
+    TestClock clock;
+    const link::Endpoint gateway{"127.0.0.1", 28281};
+    link::FallbackTransport routes(primary, relay, clock, direct.server_ep, gateway);
+    const std::uint8_t byte = 1;
+    auto send = [&] { CHECK_LINK_OK(routes.send(direct.server_ep, &byte, 1)); };
+    send();
+    CHECK(direct.to_server.size() == 1 && local.to_server.empty());
+    clock.advance(1500);
+    routes.seen({link::Step::auth_drop, 1, 0, 0, direct.server_ep, 0});
+    send();
+    CHECK(routes.relayed() && local.to_server.size() == 1);
+    clock.advance(30000);
+    send();
+    CHECK(direct.to_server.size() == 2 && local.to_server.size() == 2);
+    direct.to_client.push_back({direct.server_ep, direct.client_ep, {byte}});
+    link::Endpoint from;
+    std::vector<std::uint8_t> data;
+    bool got = false;
+    CHECK_LINK_OK(routes.receive(from, data, got));
+    CHECK(got && from == direct.server_ep);
+    routes.seen({link::Step::rx, 3, 0, 0, from, 1});
+    CHECK(!routes.relayed());
+    clock.advance(8000);
+    send();
+    CHECK(routes.relayed());
+}
+
 void test_budget_omitted_control_and_reordered_ack() {
     TestClock clock;
     SimNetwork net;
@@ -1063,6 +1103,7 @@ int main(int argc, char** argv) {
     test_session_aes256_ocb_roam_outage_and_security();
     test_real_udp_loopback_roam();
     test_slice1_aurora_hardening();
+    test_route_selection();
     test_budget_omitted_control_and_reordered_ack();
     test_omitted_controls_paced_and_fair();
     test_rto_not_starved_by_frequent_heartbeat();

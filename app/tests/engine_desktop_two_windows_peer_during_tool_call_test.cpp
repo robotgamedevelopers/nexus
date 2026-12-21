@@ -59,6 +59,7 @@ public:
 
     template <class Channel>
     void open(Channel& channel) {
+        window_.shell().set_hide_mode(false); // Inspect the complete bus envelope.
         test::require(window_.open(&channel).ok(), "open UnifiedWindowEngine peer");
     }
 

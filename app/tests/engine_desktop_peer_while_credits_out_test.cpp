@@ -90,6 +90,8 @@ void test_peer_bus_while_target_credits_out_and_reopen(const char* repo_root) {
         const auto opening = server.open();
         if (!opening.ok()) throw std::runtime_error("fresh server: " + opening.what);
         Desktop desktop(server, config);
+        desktop.shell().set_hide_mode(false); // Inspect the complete bus envelope.
+        desktop.pump();
 
         const auto alpha = desktop.tab("alpha");
         const auto beta = desktop.tab("beta");
@@ -203,6 +205,8 @@ void test_peer_bus_while_target_credits_out_and_reopen(const char* repo_root) {
         const auto reopening = server.open();
         if (!reopening.ok()) throw std::runtime_error("reopen server: " + reopening.what);
         Desktop desktop(server, config);
+        desktop.shell().set_hide_mode(false); // Inspect the complete bus envelope.
+        desktop.pump();
 
         const auto alpha = desktop.tab("alpha");
         const auto beta = desktop.tab("beta");

@@ -228,6 +228,8 @@ struct ServerOptions {
     // If supplied, only these Store kinds are visible to the window. Sync internals
     // stay private regardless of this filter.
     std::function<bool(std::string_view)> expose_kind;
+    // Optional dedicated text listener, scoped by the server to one conversation.
+    std::string text_session;
 };
 
 class ServerSync {

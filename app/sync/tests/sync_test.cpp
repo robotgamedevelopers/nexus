@@ -98,6 +98,22 @@ void test_peer_filter_on_wire() {
         }).is_ok());
     };
     update("PEER-HISTORY", true);
+    CHECK(store->transact([](store_ns::Transaction& tx) {
+        return tx.put(sync_ns::kKindSessionTranscript, "9", sync_ns::encode_synced_transcript(
+            9, 0, {{1, 1, Kind::Person, true, false, "OTHER-USER"}, {2, 1, Kind::Ai, true, false, "OTHER-ANSWER"}}));
+    }).is_ok());
+    sync_ns::MemoryChannelPair text_link;
+    FlakyTransport narrow(text_link.server_side());
+    sync_ns::ServerOptions text_opts;
+    text_opts.text_session = "42";
+    sync_ns::ServerSync text_server(*store, narrow, text_opts);
+    CHECK(text_server.start().is_ok());
+    sync_ns::WindowSync text_window(text_link.window_side());
+    pump(text_server, text_window);
+    CHECK(narrow.captured.find("ANSWER-VISIBLE") != std::string::npos);
+    CHECK(narrow.captured.find("OTHER-") == std::string::npos);
+    CHECK(narrow.captured.find("PERSON-VISIBLE") == std::string::npos);
+    CHECK(narrow.captured.find("PEER-") == std::string::npos);
     sync_ns::MemoryChannelPair a, b;
     FlakyTransport air(a.server_side()), desk(b.server_side());
     sync_ns::ServerSync sa(*store, air), sb(*store, desk);
@@ -112,6 +128,8 @@ void test_peer_filter_on_wire() {
     CHECK(air.captured.find("ANSWER-VISIBLE") != std::string::npos);
     CHECK(desk.captured.find("PEER-HISTORY") != std::string::npos);
     update("PEER-STREAM?", false);
+    pump(text_server, text_window);
+    CHECK(narrow.captured.find("PEER-") == std::string::npos);
     pump(sa, wa);
     pump(sb, wb);
     CHECK(air.captured.find("PEER-") == std::string::npos);

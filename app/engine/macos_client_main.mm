@@ -82,6 +82,7 @@ public:
         cp::SpawnOptions options;
         const char* mode = side_ == ci::Side::server ? "--app-server" : "--app-window";
         options.argv = {exe, mode, "--dylib", dylib_path, "--state-dir", cfg.state_dir};
+        if (cfg.fold_peer_talk && side_ == ci::Side::window) options.argv.push_back("--fold-peer-talk");
         if (!cfg.game_root().empty()) {
             options.argv.insert(options.argv.end(), {"--repo-root", cfg.game_root()});
         }
@@ -328,6 +329,7 @@ int run_application_child(ci::Side side, const EngineConfig& cfg, const std::str
         if (::setenv("NEXUS_ENGINE_STATE_DIR", cfg.state_dir.c_str(), 1) != 0) return 1;
     }
 
+    if (cfg.fold_peer_talk && ::setenv("NEXUS_FOLD_PEER_TALK", "1", 1) != 0) return 1;
     nexus::app::runtime::AppModule module;
     auto status = nexus::app::runtime::AppModule::load(dylib_path, module);
     if (status.ok()) {

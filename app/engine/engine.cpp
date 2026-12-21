@@ -17,6 +17,7 @@
 #include "core/crypto/pq_sign.h"
 #include "app/window/transcript_glyph.h"
 #include "core/window/window.h"
+#include "core/link/fallback.h"
 
 #include <algorithm>
 #include <charconv>
@@ -4414,6 +4415,8 @@ int run_unified_l6_side(
     }
 
     EngineConfig cfg = in_cfg;
+    if (const auto* fold = std::getenv("NEXUS_FOLD_PEER_TALK"); fold && std::string_view(fold) == "1")
+        cfg.fold_peer_talk = true;
     if (cfg.repo_root.empty()) {
         const char* env_root = std::getenv("NEXUS_REPO_ROOT");
         if (env_root && env_root[0] != '\0') cfg.repo_root = env_root;
@@ -4559,6 +4562,7 @@ public:
     std::uint64_t connection_id() const override { return conn_id_; }
     void set_connection_id(std::uint64_t conn_id) { conn_id_ = conn_id; }
 
+    void reset() { ids_.clear(); ++conn_id_; }
     void bind_existing_channels() {
         for (core::link::ChannelId cid : session_.channels()) {
             core::link::ChannelStatus st;
@@ -4710,7 +4714,8 @@ int run_ssp_server_loop(
     std::int64_t max_ms,
     const std::string& state_dir,
     bool key_is_new,
-    bool print_connect) {
+    bool print_connect,
+    const std::string& text_session) {
     if (const auto bs = check_link_bind_address(bind_host); !bs.ok()) {
         std::fprintf(stderr, "SSP bind: %s\n", bs.what.c_str());
         return 2;
@@ -4750,20 +4755,30 @@ int run_ssp_server_loop(
 
     core::link::SessionOptions sopts;
     sopts.role = core::link::Role::server;
+    if (!text_session.empty()) sopts.max_diff_bytes = 900;
     sopts.pacing_ms = 1;
     sopts.initial_rto_ms = 40;
     sopts.epochs = &epochs;
     core::link::Session session(sopts, cipher, udp, core::link::system_clock());
     SspSyncBridge sync_bridge(session);
     bool sync_started = false;
+    std::uint64_t restarts = 0;
 
     std::map<core::link::ChannelId, std::string> rx_accum;
     const std::int64_t deadline = core::link::system_clock().now_ms() + max_ms;
     while (core::link::system_clock().now_ms() < deadline) {
         (void)session.tick();
+        if (session.peer_restarts() != restarts) {
+            restarts = session.peer_restarts();
+            engine.stop_sync_channel();
+            sync_started = false;
+            rx_accum.clear();
+            sync_bridge.reset();
+        }
         if (session.connected() && !sync_started) {
             // Never replicate raw driver or bus records alongside the projected view.
             sync::ServerOptions remote;
+            remote.text_session = text_session;
             remote.expose_kind = [](std::string_view kind) {
                 return kind == "roster" || kind == "sprint" || kind == "fleet_machine" ||
                        kind == sync::kKindSessionCursor || kind == sync::kKindSessionMeter ||
@@ -4784,6 +4799,11 @@ int run_ssp_server_loop(
             (void)engine.tick_bus();
         }
 
+        if (!text_session.empty()) {
+            // Dedicated text listeners never serve the test control or MCP channels.
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            continue;
+        }
         bool shutdown_requested = false;
         for (core::link::ChannelId cid : session.channels()) {
             core::link::ChannelStatus st;
@@ -4825,13 +4845,66 @@ int run_ssp_server_loop(
     return 0;
 }
 
-Status run_ssp_client_e2e(
+static Status text_roundtrip(core::link::Session& session, core::link::Clock& clock,
+                             const EngineConfig& cfg, const SspClientOptions& options) {
+    const auto sid = numeric_session_id(options.text_session);
+    if (!sid) return {Code::invalid, 0, "invalid text session"};
+    SspSyncBridge bridge(session);
+    UnifiedWindowEngine window(cfg);
+    if (const auto st = window.open(&bridge); !st.ok()) return st;
+    auto& syncer = *window.window_sync();
+    std::uint64_t cmd = 0, baseline = 0;
+    bool accepted = false;
+    const auto start = clock.now_ms();
+    while (clock.now_ms() - start < options.timeout_ms) {
+        if (auto st = session.tick(); !st.ok()) return {Code::os, 0, st.what};
+        if (session.peer_restarts()) return {Code::busy, 0, "server restarted, check --read-latest before resending"};
+        if (auto st = window.tick_window_sync(); !st.is_ok()) return {Code::os, 0, st.message};
+        if (syncer.ready()) {
+            std::uint64_t open = 0;
+            std::vector<sync::SyncedTranscriptEntry> entries;
+            if (!sync::read_replicated_session_transcript(syncer, sid, open, entries))
+                return {Code::invalid, 0, "text session unavailable"};
+            const auto last = entries.empty() ? 0 : entries.back().turn_id;
+            if (!cmd && !options.prompt.empty()) {
+                if (open) return {Code::busy, 0, "turn in progress, prompt not sent"};
+                baseline = last;
+                const auto st = window.submit_session_prompt(options.text_session, options.prompt, &cmd);
+                if (!st.is_ok()) return {Code::invalid, 0, st.message};
+            }
+            if (cmd && !accepted) {
+                if (const auto ack = syncer.take_command_result(cmd)) {
+                    if (!ack->accepted) return {Code::invalid, 0, "prompt refused"};
+                    accepted = true;
+                    std::fprintf(stderr, "Prompt accepted by Studio.\n");
+                }
+            }
+            if (!cmd || (accepted && last > baseline && last != open)) {
+                if (!last) return {Code::busy, 0, "no completed reply yet"};
+                for (const auto& e : entries) {
+                    if (e.turn_id != last || e.peer || !e.sealed || e.kind != sync::SyncedTranscriptKind::Ai) continue;
+                    for (unsigned char c : e.text) {
+                        if (c == '\n' || c == '\t' || (c >= 32 && c != 127)) std::putchar(c);
+                    }
+                }
+                std::putchar('\n');
+                return {};
+            }
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    return {Code::busy, 0, !cmd ? "connection timeout, no prompt sent" :
+        (accepted ? "reply pending, use --read-latest" : "delivery uncertain, check before resending")};
+}
+
+Status run_ssp_client(
     const EngineConfig& client_cfg,
     const std::string& server_host,
     std::uint16_t server_port,
     const std::vector<std::uint8_t>& key,
     bool send_shutdown,
-    SspClientReport& out_report) {
+    SspClientReport& out_report,
+    const SspClientOptions& options) {
     out_report = SspClientReport{};
     if (client_cfg.state_dir.empty()) {
         return Status{Code::invalid, 0, "ssp-client: a state directory is required: the link keeps its epochs there"};
@@ -4846,7 +4919,8 @@ Status run_ssp_client_e2e(
 
     std::string resolved_ip;
     if (const auto rs = core::link::resolve_host_address(server_host, resolved_ip); !rs.ok()) {
-        return Status{Code::os, 0, "resolve_host_address failed: " + rs.what};
+        if (!options.gateway_port) return Status{Code::os, 0, "resolve_host_address failed: " + rs.what};
+        resolved_ip.clear();
     }
 
     core::link::Aes256OcbCipher cipher;
@@ -4856,7 +4930,8 @@ Status run_ssp_client_e2e(
     core::link::UdpSocket udp;
     const bool is_v6 = resolved_ip.find(':') != std::string::npos;
     if (const auto us = udp.open_client(is_v6); !us.ok()) {
-        return Status{Code::os, 0, us.what};
+        if (!options.gateway_port) return Status{Code::os, 0, us.what};
+        resolved_ip.clear();
     }
 
     core::link::SessionOptions sopts;
@@ -4865,7 +4940,23 @@ Status run_ssp_client_e2e(
     sopts.pacing_ms = 1;
     sopts.initial_rto_ms = 40;
     sopts.epochs = &epochs;
-    core::link::Session session(sopts, cipher, udp, core::link::system_clock());
+    core::link::UdpSocket local;
+    auto& clock = core::link::system_clock();
+    const core::link::Endpoint gateway{"127.0.0.1", options.gateway_port};
+    core::link::FallbackTransport routes(udp, local, clock, sopts.peer, gateway);
+    core::link::DatagramTransport* transport = &udp;
+    if (options.gateway_port) {
+        if (options.gateway_port < 1024 || options.gateway_port == 65535)
+            return Status{Code::invalid, 0, "invalid gateway port"};
+        const auto st = local.open_bound(gateway.host, options.gateway_port + 1);
+        if (!st.ok()) return Status{Code::os, 0, st.what};
+        transport = &routes;
+        sopts.max_diff_bytes = 900; // keep independent packets on separate TCP lanes
+        sopts.observer = &routes;
+        if (!sopts.peer.valid()) sopts.peer = gateway;
+    }
+    core::link::Session session(sopts, cipher, *transport, clock);
+    if (!options.text_session.empty()) return text_roundtrip(session, clock, client_cfg, options);
 
     core::link::ChannelId mcp_cid = 0;
     if (const auto os = session.open_channel("nexus.mcp", mcp_cid); !os.ok()) {
@@ -4879,7 +4970,7 @@ Status run_ssp_client_e2e(
     auto rpc_roundtrip = [&](const std::string& json_line, std::string& reply_out) -> bool {
         const std::string payload = json_line + "\n";
         if (!session.write_channel(mcp_cid, payload.data(), payload.size()).ok()) return false;
-        const std::int64_t dl = core::link::system_clock().now_ms() + 5000;
+        const std::int64_t dl = core::link::system_clock().now_ms() + (options.gateway_port ? 30000 : 5000);
         std::string accum;
         while (core::link::system_clock().now_ms() < dl) {
             (void)session.tick();
@@ -4944,7 +5035,7 @@ Status run_ssp_client_e2e(
     out_report.server_reply_summary = r_card;
 
     // 4. Pump A10 WindowSync until A2 Store records replicate over SSP
-    const std::int64_t sync_dl = core::link::system_clock().now_ms() + 5000;
+    const std::int64_t sync_dl = core::link::system_clock().now_ms() + (options.gateway_port ? 30000 : 5000);
     while (core::link::system_clock().now_ms() < sync_dl) {
         (void)session.tick();
         if (win_eng.window_sync()) {

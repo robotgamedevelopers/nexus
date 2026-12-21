@@ -16,11 +16,25 @@ bool is_internal_sync_kind(std::string_view kind) noexcept {
 }
 
 // Project a copy at the sync boundary. Never send the source row on a decode failure.
-bool project_transcript(TranscriptView view, store::Bytes& value) {
-    if (view == TranscriptView::Full) return true;
+bool project_transcript(TranscriptView view, store::Bytes& value, bool text_only) {
+    if (!text_only && view == TranscriptView::Full) return true;
     std::uint64_t sid = 0, open = 0;
     std::vector<SyncedTranscriptEntry> entries;
     if (!decode_synced_transcript(value, sid, open, entries)) return false;
+    if (text_only) {
+        // Resuming a flight connection needs the last finished person turn.
+        // Never echo prompts, growing text, tool notices or autonomous turns.
+        std::uint64_t last = 0;
+        for (const auto& e : entries) {
+            if (e.turn_id != open && !e.peer && e.kind == SyncedTranscriptKind::Person)
+                last = e.turn_id;
+        }
+        entries.erase(std::remove_if(entries.begin(), entries.end(), [last](const auto& e) {
+            return !last || e.turn_id != last || e.peer || !e.sealed || e.kind != SyncedTranscriptKind::Ai;
+        }), entries.end());
+        value = encode_synced_transcript(sid, open, entries);
+        return true;
+    }
     std::size_t kept = 0;
     for (std::size_t i = 0; i < entries.size(); ++i) {
         auto& e = entries[i];
@@ -375,6 +389,7 @@ void ServerSync::observe(SyncStep step, std::uint64_t seq, std::uint64_t cmd_seq
 }
 
 bool ServerSync::visible_kind(std::string_view kind) const {
+    if (!opts_.text_session.empty() && kind != kKindSessionTranscript) return false;
     return !is_internal_sync_kind(kind) && (!opts_.expose_kind || opts_.expose_kind(kind));
 }
 
@@ -477,7 +492,8 @@ Status ServerSync::send_snapshot(ClientSession& client) {
         records.reserve(assembled.size());
         for (auto& [rk, rec] : assembled) {
             (void)rk;
-            if (rec.kind == kKindSessionTranscript && !project_transcript(client.view, rec.value))
+            if (!opts_.text_session.empty() && rec.key != opts_.text_session) continue;
+            if (rec.kind == kKindSessionTranscript && !project_transcript(client.view, rec.value, !opts_.text_session.empty()))
                 return Status::make(Code::Failed, "invalid stored transcript");
             records.push_back(std::move(rec));
         }
@@ -574,9 +590,13 @@ Status ServerSync::send_delta_range(ClientSession& client, std::uint64_t after_s
         for (std::size_t k = i; k < j; ++k) {
             auto& ev = events[k];
             if (!visible_kind(ev.kind)) continue;
-            if (client.view != TranscriptView::Full && ev.kind == kKindSessionTranscript) {
+            if (!opts_.text_session.empty() && ev.key != opts_.text_session) {
+                ev.kind.clear();
+                continue;
+            }
+            if ((!opts_.text_session.empty() || client.view != TranscriptView::Full) && ev.kind == kKindSessionTranscript) {
                 if (ev.op == store::HistoryOp::Put) {
-                    if (!project_transcript(client.view, ev.value))
+                    if (!project_transcript(client.view, ev.value, !opts_.text_session.empty()))
                         return Status::make(Code::Failed, "invalid transcript update");
                     // A growing hidden reply would otherwise resend all visible history on every token.
                     const auto& prev = client.last_transcript;

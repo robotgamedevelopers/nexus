@@ -476,7 +476,8 @@ private:
     std::int64_t max_ms,
     const std::string& state_dir,
     bool key_is_new,  // load_or_create_link_key made the key just now: only then may the epoch file be missing
-    bool print_connect = false);
+    bool print_connect = false,
+    const std::string& text_session = {});
 
 // Connects from a client (e.g. macOS mini-m5) to a remote UnifiedServerEngine (e.g. Linux vision)
 // over real Core Layer 4 SSP UDP, executes an RPC sequence over `"nexus.mcp"`, syncs A2 Store
@@ -495,13 +496,27 @@ struct SspClientReport {
     std::string window_backend;
 };
 
-[[nodiscard]] core::platform::Status run_ssp_client_e2e(
+struct SspClientOptions {
+    std::uint16_t gateway_port = 0;
+    std::string text_session;
+    std::string prompt; // empty reads the last completed reply
+    std::int64_t timeout_ms = 30000;
+};
+
+[[nodiscard]] core::platform::Status run_ssp_client(
     const EngineConfig& client_cfg,
     const std::string& server_host,
     std::uint16_t server_port,
     const std::vector<std::uint8_t>& key,
     bool send_shutdown,
-    SspClientReport& out_report);
+    SspClientReport& out_report,
+    const SspClientOptions& options);
+
+inline core::platform::Status run_ssp_client_e2e(
+    const EngineConfig& cfg, const std::string& host, std::uint16_t port,
+    const std::vector<std::uint8_t>& key, bool shutdown, SspClientReport& report) {
+    return run_ssp_client(cfg, host, port, key, shutdown, report, {});
+}
 
 
 struct UnifiedCutoverConfig {

@@ -134,6 +134,8 @@ void test_desktop_bus_reply_thread(const char* repo_root) {
         const auto opening = server.open();
         if (!opening.ok()) throw std::runtime_error("open server: " + opening.what);
         Desktop desktop(server, config);
+        desktop.shell().set_hide_mode(false); // Inspect the complete bus envelope.
+        desktop.pump();
 
         const auto alpha = desktop.tab("alpha");
         const auto beta = desktop.tab("beta");
@@ -232,6 +234,8 @@ void test_desktop_bus_reply_thread(const char* repo_root) {
         const auto opening = server.open();
         if (!opening.ok()) throw std::runtime_error("reopen server: " + opening.what);
         Desktop desktop(server, config);
+        desktop.shell().set_hide_mode(false); // Inspect the complete bus envelope.
+        desktop.pump();
         desktop.verify_render_clean();
 
         require(desktop.tab("alpha").session_id == alpha_id &&

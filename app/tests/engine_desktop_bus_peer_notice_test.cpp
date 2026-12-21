@@ -229,6 +229,19 @@ public:
     }
     ~Desktop() { server_.stop_sync_channel(); }
 
+    void check_folded(std::uint64_t sid) {
+        window_.shell().hide_mode_config().peer_talk = window::PeerTalkMode::Fold;
+        window_.shell().set_hide_mode(true);
+        pump();
+        const auto row = window_.window_sync()->get(sync::kKindSessionTranscript, std::to_string(sid));
+        require(row.has_value(), "folded session still present");
+        const std::string bytes(row->value.begin(), row->value.end());
+        require(bytes.find(kPeerBody) == std::string::npos && bytes.find(kBetaPeerPartial) == std::string::npos,
+                "hidden peer traffic absent from the window replica");
+        window_.shell().set_hide_mode(false);
+        pump();
+    }
+
     void pump() {
         for (unsigned round = 0; round < 8; ++round) {
             server_.pump_sync();
@@ -440,6 +453,7 @@ void test_desktop_bus_peer_notice(const char* repo_root) {
                     return v && v->streaming_text().empty() && v->committed_entries().size() == 2;
                 }),
                 "beta settled peer reply in the background");
+        desktop.check_folded(beta_id);
         require_beta_after_peer(desktop, beta_id, "beta background transcript holds peer delivery and reply");
         require(desktop.selected_session() == alpha_id,
                 "beta background completion kept focus on alpha");
@@ -478,6 +492,7 @@ void test_desktop_bus_peer_notice(const char* repo_root) {
                 "reopened desktop restored beta selection");
         require_alpha_settled(desktop, alpha_id, "reopened alpha transcript persisted verbatim");
         require_beta_after_human_turn2(desktop, beta_id, "reopened beta transcript persisted verbatim");
+        desktop.check_folded(beta_id);
         require(alpha_sends == 1 && beta_peer_sends == 1 && beta_human_sends == 1 &&
                     host.spawned_specs().size() == 2,
                 "reopen caused zero duplicate sends or driver relaunches");

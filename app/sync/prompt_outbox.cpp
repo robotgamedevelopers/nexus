@@ -47,7 +47,7 @@ std::string effective_session_name(const std::optional<store::Record>& own,
     if (!decode_synced_transcript(transcript->value, decoded_sid, open_turn, entries) ||
         decoded_sid != session_id) return {};
     for (const auto& entry : entries) {
-        if (entry.kind != SyncedTranscriptKind::Person) continue;
+        if (entry.kind != SyncedTranscriptKind::Person || entry.peer) continue;
         const auto text = trim_name_text(entry.text);
         if (text.empty() || text.front() == '/') continue;
         auto name = short_session_name(text);

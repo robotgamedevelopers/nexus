@@ -160,6 +160,8 @@ void run_bus_fanout_test(const char* repo_root) {
         check(server.open().ok(), "open UnifiedServerEngine");
 
         test::Desktop desktop(server, config);
+        desktop.shell().set_hide_mode(false); // Inspect the complete bus envelope.
+        desktop.pump();
         const auto alpha = desktop.tab("alpha");
         const auto beta = desktop.tab("beta");
         const auto gamma = desktop.tab("gamma");
@@ -286,6 +288,8 @@ void run_bus_fanout_test(const char* repo_root) {
         check(reopened_server.open().ok(), "reopen UnifiedServerEngine");
 
         test::Desktop reopened(reopened_server, reopened_cfg);
+        reopened.shell().set_hide_mode(false);
+        reopened.pump();
         const auto alpha = reopened.tab("alpha");
         const auto beta = reopened.tab("beta");
         const auto gamma = reopened.tab("gamma");
