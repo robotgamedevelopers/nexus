@@ -53,11 +53,13 @@ public:
     std::map<std::string, int> fail_next;
     std::map<std::string, bool> refuse_all;
     int refused = 0;
+    std::string captured;
     sync_ns::Status send(const std::string& ch, const void* data, std::size_t size) override {
         if (refuse_all[ch] || (fail_next[ch] > 0 && fail_next[ch]-- > 0)) {
             ++refused;
             return sync_ns::Status::make(sync_ns::Code::Busy, "tx queue full");
         }
+        if (ch == sync_ns::kChannelState) captured.append(static_cast<const char*>(data), size);
         return inner_.send(ch, data, size);
     }
     sync_ns::Status receive(const std::string& ch, void* data, std::size_t cap, std::size_t& got) override {
@@ -76,6 +78,65 @@ void pump(sync_ns::ServerSync& srv, sync_ns::WindowSync& win, int rounds = 6) {
         CHECK(srv.tick().is_ok());
         CHECK(win.tick().is_ok());
     }
+}
+
+void test_peer_filter_on_wire() {
+    using View = sync_ns::TranscriptView;
+    using Kind = sync_ns::SyncedTranscriptKind;
+    store_ns::MemFs fs;
+    std::unique_ptr<store_ns::Store> store;
+    CHECK(store_ns::Store::open(fs, "peer-filter", store_ns::OpenOptions{}, store).is_ok());
+    auto update = [&](std::string reply, bool sealed) {
+        std::vector<sync_ns::SyncedTranscriptEntry> entries = {
+            {1, 1, Kind::Person, true, false, "PERSON-VISIBLE"},
+            {2, 1, Kind::Ai, true, false, "ANSWER-VISIBLE"},
+            {3, 2, Kind::Person, true, false, "PEER-ENVELOPE", true},
+            {4, 2, Kind::Ai, sealed, false, reply, true}};
+        const auto value = sync_ns::encode_synced_transcript(42, sealed ? 0 : 2, entries);
+        CHECK(store->transact([&](store_ns::Transaction& tx) {
+            return tx.put(sync_ns::kKindSessionTranscript, "42", value);
+        }).is_ok());
+    };
+    update("PEER-HISTORY", true);
+    sync_ns::MemoryChannelPair a, b;
+    FlakyTransport air(a.server_side()), desk(b.server_side());
+    sync_ns::ServerSync sa(*store, air), sb(*store, desk);
+    CHECK(sa.start().is_ok() && sb.start().is_ok());
+    sync_ns::WindowOptions opt;
+    opt.view = View::FoldPeers;
+    sync_ns::WindowSync wa(a.window_side(), opt), wb(b.window_side());
+    pump(sa, wa);
+    pump(sb, wb);
+    CHECK(air.captured.find("PEER-") == std::string::npos);
+    CHECK(air.captured.find("PERSON-VISIBLE") != std::string::npos);
+    CHECK(air.captured.find("ANSWER-VISIBLE") != std::string::npos);
+    CHECK(desk.captured.find("PEER-HISTORY") != std::string::npos);
+    update("PEER-STREAM?", false);
+    pump(sa, wa);
+    pump(sb, wb);
+    CHECK(air.captured.find("PEER-") == std::string::npos);
+    CHECK(desk.captured.find("PEER-STREAM?") != std::string::npos);
+    air.captured.clear();
+    update("PEER-STREAM-MORE", false);
+    pump(sa, wa);
+    CHECK(air.captured.empty());
+    CHECK(wa.send_hello(true).is_ok());
+    pump(sa, wa);
+    CHECK(air.captured.find("PEER-") == std::string::npos);
+    update("Question for you?", true);
+    pump(sa, wa);
+    CHECK(air.captured.find("Question for you?") != std::string::npos);
+    CHECK(air.captured.find("PEER-ENVELOPE") == std::string::npos);
+    wa.set_transcript_view(View::Full);
+    pump(sa, wa);
+    CHECK(air.captured.find("PEER-ENVELOPE") != std::string::npos);
+    air.captured.clear();
+    wa.set_transcript_view(View::HideBus);
+    pump(sa, wa);
+    update("PEER-PROSE", true);
+    pump(sa, wa);
+    CHECK(air.captured.find("PEER-ENVELOPE") == std::string::npos);
+    CHECK(air.captured.find("PEER-PROSE") != std::string::npos);
 }
 
 void test_kind_filter_snapshot_delta_and_resume() {
@@ -3092,6 +3153,7 @@ int main(int argc, char** argv) {
     }
     if (do_unit) {
         test_initial_snapshot_chunking_and_live_deltas();
+        test_peer_filter_on_wire();
         test_kind_filter_snapshot_delta_and_resume();
         test_outage_catchup_and_compaction_snapshot_fallback();
         test_handover_zero_resync_and_idempotent_commands();

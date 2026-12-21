@@ -64,6 +64,7 @@ struct EngineConfig {
     // Day-1 Cutover Bridge: keep nova-tools & nova-sprint bridged to host CLIs/services
     // without forcing a live Postgres/Redis store migration, keeping 1.0.x rollback instant & lossless.
     bool day1_bridge_nova_clis = true;
+    bool fold_peer_talk = false;
     std::string nova_bin_dir;
     std::string wall_exec_bin;
     // Optional ProcessHost override for deterministic tests; nullptr uses real drivers::make_os_process_host().

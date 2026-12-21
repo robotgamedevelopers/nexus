@@ -2273,6 +2273,7 @@ static sync::SessionProjectionInput driver_projection(const drivers::SessionSnap
     input.session_id_str = snap.config.session_id;
     input.open_turn_id = snap.open_turn;
     input.growing_text = snap.growing_text;
+    input.growing_peer = snap.open_turn_is_peer;
     input.growing_continuing = snap.growing_continuing;
     input.driver_alive = snap.driver_alive;
     input.driver_down = snap.driver_down;
@@ -2297,6 +2298,7 @@ static sync::SessionProjectionInput driver_projection(const drivers::SessionSnap
         entry.entry_seq = input.transcript_entries.size() + 1;
         entry.turn_id = item.turn;
         entry.text = item.text;
+        entry.peer = item.peer;
         switch (item.kind) {
         case Kind::UserPrompt: entry.kind = sync::SyncedTranscriptKind::Person; break;
         case Kind::AiText:
@@ -3335,9 +3337,16 @@ public:
 };
 }  // namespace
 
+static sync::TranscriptView transcript_view(const window::WindowShell& shell) {
+    if (!shell.hide_mode()) return sync::TranscriptView::Full;
+    return shell.hide_mode_config().peer_talk == window::PeerTalkMode::Fold
+               ? sync::TranscriptView::FoldPeers : sync::TranscriptView::HideBus;
+}
+
 UnifiedWindowEngine::UnifiedWindowEngine(EngineConfig cfg)
     : cfg_(std::move(cfg)),
       shell_(window::ChromeConfig{}, window::PlatformAuthKind::AppleLocalAuthentication, 600.0, false) {
+    if (cfg_.fold_peer_talk) shell_.hide_mode_config().peer_talk = window::PeerTalkMode::Fold;
     shell_.set_authenticator(std::make_unique<AutoUnlockAuth>());
     shell_.set_viewport(
         window::FormFactor::Desktop,
@@ -3354,6 +3363,7 @@ Status UnifiedWindowEngine::open(sync::ChannelTransport* sync_transport, bool aw
     if (sync_transport != nullptr) {
         sync::WindowOptions wopts;
         wopts.client_id = cfg_.sync_client_id;
+        wopts.view = transcript_view(shell_);
         wopts.durable_commands = !cfg_.composer_checkpoint_path.empty();
         pending = std::make_unique<sync::WindowSync>(*sync_transport, wopts);
     }
@@ -3838,6 +3848,7 @@ sync::Status UnifiedWindowEngine::tick_window_sync() {
     if (composer_checkpoint_) {
         win_sync_->allow_checkpointed_commands(composer_checkpoint_->persisted_commands());
     }
+    win_sync_->set_transcript_view(transcript_view(shell_));
     const auto status = win_sync_->tick();
     apply_draft_submission_results();
     checkpoint_composers();
@@ -4751,7 +4762,15 @@ int run_ssp_server_loop(
     while (core::link::system_clock().now_ms() < deadline) {
         (void)session.tick();
         if (session.connected() && !sync_started) {
-            if (engine.start_sync_channel(sync_bridge).ok()) {
+            // Never replicate raw driver or bus records alongside the projected view.
+            sync::ServerOptions remote;
+            remote.expose_kind = [](std::string_view kind) {
+                return kind == "roster" || kind == "sprint" || kind == "fleet_machine" ||
+                       kind == sync::kKindSessionCursor || kind == sync::kKindSessionMeter ||
+                       kind == sync::kKindSessionAgents || kind == sync::kKindSessionStatus ||
+                       kind == sync::kKindSessionTranscript || kind == sync::kKindSessionPromptQueue;
+            };
+            if (engine.start_sync_channel(sync_bridge, std::move(remote)).ok()) {
                 sync_started = true;
             }
         } else if (!session.connected() && sync_started) {

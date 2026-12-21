@@ -1418,6 +1418,7 @@ store::Bytes encode_synced_transcript(std::uint64_t session_id,
         std::uint8_t flags = 0;
         if (e.sealed) flags |= 1u << 0;
         if (e.continues) flags |= 1u << 1;
+        if (e.peer) flags |= 1u << 2;
         w.u8(flags);
         w.str(e.text);
     }
@@ -1446,6 +1447,7 @@ bool decode_synced_transcript(store::ByteSpan data,
         const std::uint8_t flags = r.u8();
         e.sealed = (flags & 1u) != 0;
         e.continues = (flags & 2u) != 0;
+        e.peer = (flags & 4u) != 0;
         e.text = r.str();
         out_entries.push_back(std::move(e));
     }

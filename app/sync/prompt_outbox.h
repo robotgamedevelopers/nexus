@@ -213,6 +213,7 @@ struct SessionProjectionInput {
     std::vector<SyncedTranscriptEntry> transcript_entries;
     std::vector<std::string> queued_person_prompts;
     std::string growing_text;
+    bool growing_peer = false;
     bool growing_continuing = false;
     bool driver_alive = false;
     bool driver_down = false;

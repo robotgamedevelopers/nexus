@@ -81,6 +81,7 @@ Bytes serialize_session(const SessionSnapshot& s) {
         to["kind"] = ks;
         to["turn"] = JsonValue(ti.turn);
         to["text"] = ti.text;
+        if (ti.peer) to["peer"] = true;
         ta.emplace_back(std::move(to));
     }
     o["transcript"] = JsonValue(std::move(ta));
@@ -195,6 +196,7 @@ Status deserialize_session(ByteSpan raw, SessionSnapshot& out) {
             else ti.kind = SessionSnapshot::TranscriptItem::Kind::Notice;
             ti.turn = item.get_u64("turn").value_or(0);
             ti.text = item.get_str("text").value_or("");
+            ti.peer = item.get_bool("peer").value_or(false);
             out.transcript.push_back(std::move(ti));
         }
     }
@@ -409,7 +411,7 @@ void DriverSessionManager::append_redacted_text(Runtime& rt, std::string_view te
             auto notice = transcript.begin() + cut.notice_index;
             const auto turn = notice->turn;
             transcript.insert(notice, SessionSnapshot::TranscriptItem{
-                SessionSnapshot::TranscriptItem::Kind::AiText, turn, std::move(cut.tail)});
+                SessionSnapshot::TranscriptItem::Kind::AiText, turn, std::move(cut.tail), cut.peer});
             for (auto& pending : cuts) ++pending.notice_index;
             rt.snap.growing_continuing = true;
         }
@@ -1120,7 +1122,7 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
     rt.adapter->begin_turn_context(p0_req_id, full_prompt, is_wake, is_peer, now_ms);
     if (!is_wake && !prompt.empty()) {
         rt.snap.transcript.push_back(
-            SessionSnapshot::TranscriptItem{SessionSnapshot::TranscriptItem::Kind::UserPrompt, turn, scrub_text(prompt)});
+            SessionSnapshot::TranscriptItem{SessionSnapshot::TranscriptItem::Kind::UserPrompt, turn, scrub_text(prompt), is_peer});
     }
     if (is_wake) rt.snap.wake_pending = false;
 
@@ -1451,6 +1453,11 @@ Status DriverSessionManager::push_pending_steers(Runtime& rt, std::uint64_t now_
         rt.snap.pending_steers.pop_front();
         if (rt.snap.config.harness != Harness::Mock) ++rt.next_req_id;
         rt.adapter->set_has_pending_steers(!rt.snap.pending_steers.empty());
+        if (dispatched_person && rt.snap.open_turn_is_peer) {
+            // Keep the part before the person's intervention on the peer side of the boundary.
+            seal_growing_internal(rt, true);
+            rt.snap.open_turn_is_peer = false;
+        }
         rt.adapter->on_steer_dispatched(dispatched_id, dispatched_person);
         if (rt.adapter->queues_steers() && !faults_.unbounded_queue_steers) {
             break; // Strictly one session/prompt steer at a time on Antigravity!
@@ -1851,7 +1858,8 @@ void DriverSessionManager::seal_growing_internal(Runtime& rt, bool cut) {
     }
     if (!rt.snap.growing_text.empty()) {
         rt.snap.transcript.push_back(SessionSnapshot::TranscriptItem{
-            SessionSnapshot::TranscriptItem::Kind::AiText, rt.snap.open_turn, std::move(rt.snap.growing_text)});
+            SessionSnapshot::TranscriptItem::Kind::AiText, rt.snap.open_turn, std::move(rt.snap.growing_text),
+            rt.snap.open_turn_is_peer});
         rt.snap.growing_text.clear();
         rt.snap.growing_continuing = cut;
     } else if (!cut) {
@@ -2491,7 +2499,8 @@ Status DriverSessionManager::append_mid_turn_notice(const std::string& session_i
         const bool open = rt.snap.open_turn != 0;
         seal_growing_internal(rt, open);
         if (open && rt.turn_redactor && rt.turn_redactor->mark_cut()) {
-            rt.notice_cuts.push_back({rt.snap.transcript.size(), rt.snap.transcript.size() != previous_size, {}});
+            rt.notice_cuts.push_back({rt.snap.transcript.size(), rt.snap.transcript.size() != previous_size, {},
+                                      rt.snap.open_turn_is_peer});
         }
     }
     rt.snap.transcript.push_back(SessionSnapshot::TranscriptItem{

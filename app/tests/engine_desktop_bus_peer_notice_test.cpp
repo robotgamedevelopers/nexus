@@ -222,6 +222,7 @@ public:
         };
         require(server_.start_sync_channel(link_.server_side(), std::move(options)).ok(),
                 "start local WindowSync server");
+        window_.shell().set_hide_mode(false); // This test inspects the full bus envelope.
         require(window_.open(&link_.window_side()).ok(), "open desktop window engine");
         pump();
         require(window_.window_sync() && window_.window_sync()->ready(), "desktop WindowSync became ready");

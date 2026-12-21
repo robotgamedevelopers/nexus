@@ -369,6 +369,7 @@ struct SyncedTranscriptEntry {
     bool sealed = true;
     bool continues = false;
     std::string text;
+    bool peer = false;
 };
 
 [[nodiscard]] store::Bytes encode_synced_transcript(std::uint64_t session_id,

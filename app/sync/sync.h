@@ -13,6 +13,7 @@
 #include <deque>
 #include <functional>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <set>
@@ -196,6 +197,9 @@ public:
     virtual void on_step(const SyncEvent& ev) = 0;
 };
 
+// An optional WindowHello field. Old windows keep the complete stream.
+enum class TranscriptView : std::uint8_t { Full, HideBus, FoldPeers };
+
 struct ServerOptions {
     SyncVersion version;
     std::size_t max_chunk_bytes = kDefaultChunkBytes;
@@ -276,7 +280,9 @@ public:
     std::uint64_t deltas_sent() const;
 
 private:
+    using TranscriptCache = std::pair<std::string, store::Bytes>;
     struct ClientSession {
+        std::shared_ptr<const TranscriptCache> last_transcript;
         std::string client_id;
         SyncVersion version;
         bool initialized = false;
@@ -288,6 +294,7 @@ private:
         std::deque<CommandResult> spillover_acks;
         std::uint64_t touch = 0;    // logical clock of the last durable write, for the LRU cap
         std::uint64_t drained = 0;  // highest watermark this epoch's window reported (durable)
+        TranscriptView view = TranscriptView::Full;
         bool hello_seen = false;    // this server has had a hello for this epoch
         std::deque<store::Bytes> parked;  // commands ahead of last_cmd_seq + 1 before the hello
         std::size_t parked_bytes = 0;
@@ -371,6 +378,7 @@ struct WindowOptions {
     std::uint64_t client_epoch = 0; // 0 = auto-generate unique incarnation epoch per WindowSync
     SyncVersion version{kWireMajor, kWireMinor, kWindowMinServerMajor};
     SyncObserver* observer = nullptr;
+    TranscriptView view = TranscriptView::Full;
     bool durable_commands = false; // The window advances both limits after checkpoint persistence.
 };
 
@@ -385,6 +393,7 @@ public:
     WindowSync(const WindowSync&) = delete;
     WindowSync& operator=(const WindowSync&) = delete;
 
+    void set_transcript_view(TranscriptView view);
     [[nodiscard]] Status send_hello(bool force_resync = false);
     [[nodiscard]] Status send_command(const std::string& name, store::ByteSpan payload, std::uint64_t* out_cmd_seq = nullptr);
     [[nodiscard]] Status request_blob(const std::string& blob_id);

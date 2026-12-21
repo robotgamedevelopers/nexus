@@ -121,6 +121,7 @@ struct SessionSnapshot {
         Kind kind = Kind::Notice;
         std::uint64_t turn = 0;
         std::string text;
+        bool peer = false;
     };
     std::vector<TranscriptItem> transcript;
     std::optional<SessionMeter> meter;
@@ -323,6 +324,7 @@ private:
             std::size_t notice_index;
             bool has_reply;
             std::string tail;
+            bool peer = false;
         };
         std::deque<NoticeCut> notice_cuts;
         std::string startup_context;

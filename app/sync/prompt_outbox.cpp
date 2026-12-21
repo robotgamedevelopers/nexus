@@ -599,6 +599,7 @@ store::Status publish_session_projection(store::Store& store,
         growing.sealed = false;
         growing.continues = input.growing_continuing;
         growing.text = input.growing_text;
+        growing.peer = input.growing_peer;
         entries.push_back(std::move(growing));
     }
 

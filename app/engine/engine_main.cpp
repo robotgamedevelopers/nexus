@@ -71,6 +71,7 @@ int main(int argc, char** argv) {
         else if (arg == "--module") module_path = next_val();
         else if (arg == "--bind") bind_host = next_val();
         else if (arg == "--host") server_host = next_val();
+        else if (arg == "--fold-peer-talk") cfg.fold_peer_talk = true;
         else if (arg == "--port") port = static_cast<std::uint16_t>(std::strtoul(next_val().c_str(), nullptr, 10));
         else if (arg == "--connect-file") connect_file = next_val();
         else if (arg == "--print-connect") print_connect = true;
