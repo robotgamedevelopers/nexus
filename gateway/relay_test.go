@@ -9,6 +9,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"math/big"
 	"net"
@@ -146,6 +147,13 @@ func TestEngine(t *testing.T) {
 	if engine == "" {
 		t.Skip("set NEXUS_TEST_ENGINE to the absolute nexus-engine path")
 	}
+	t.Run("DirectUDP", func(t *testing.T) { engineTrial(t, engine, directRoute) })
+	t.Run("HTTPS", func(t *testing.T) { engineTrial(t, engine, httpsRoute) })
+}
+
+type trialRoute func(*testing.T, context.Context, *net.UDPAddr, string) (args []string, reopen func() []string)
+
+func engineTrial(t *testing.T, engine string, route trialRoute) {
 	repo, err := filepath.Abs("..")
 	check(t, err)
 	state := t.TempDir()
@@ -195,6 +203,108 @@ done
 	if _, e := os.Stat(ready); e != nil {
 		t.Fatal("server did not start")
 	}
+	routeArgs, reopen := route(t, ctx, addr, config)
+	args := []string{"text-client", "--state-dir", t.TempDir(), "--repo-root", repo, "--text-session", "1", "--connect-file", ready, "--max-ms", "23000"}
+	for _, read := range []bool{false, true} {
+		if read {
+			routeArgs = append(reopen(), "--read-latest")
+		}
+		c := exec.CommandContext(ctx, engine, append(args, routeArgs...)...)
+		if !read {
+			c.Stdin = strings.NewReader("flight-check\n")
+		}
+		c.Stderr = os.Stderr
+		data, e := c.Output()
+		if e != nil || strings.TrimSpace(string(data)) != "studio-reply" {
+			t.Fatalf("read=%v reply=%q err=%v", read, data, e)
+		}
+	}
+	calls, e := os.ReadFile(config + "/claude.calls")
+	check(t, e)
+	if string(calls) != "accepted\n" {
+		t.Fatal("expected one provider submission across outage")
+	}
+}
+
+// Model a tailnet outage without touching host interfaces. Both peers see
+// the first loopback socket disappear and packets resume from a new port.
+func directRoute(t *testing.T, _ context.Context, server *net.UDPAddr, config string) ([]string, func() []string) {
+	first, next := bind(t), bind(t)
+	done := make(chan struct{})
+	var resumed atomic.Bool
+	go func() {
+		defer close(done)
+		var buf [65535]byte
+		var client *net.UDPAddr
+		var restore time.Time
+		var lostClient, lostServer bool
+		path := first
+		for {
+			n, from, err := path.ReadFromUDP(buf[:])
+			if err != nil {
+				if !errors.Is(err, net.ErrClosed) {
+					t.Errorf("direct route read: %v", err)
+				}
+				return
+			}
+			toServer := from.Port != server.Port
+			if toServer {
+				client = from
+			}
+			if restore.IsZero() {
+				if _, err := os.Stat(config + "/claude.calls"); err == nil {
+					// Stay offline past SSP's eight second outage threshold.
+					restore = time.Now().Add(9 * time.Second)
+					if err := os.WriteFile(config+"/claude.offline", nil, 0600); err != nil {
+						t.Errorf("signal outage: %v", err)
+						return
+					}
+				}
+			}
+			if !restore.IsZero() && path == first {
+				_, err := os.Stat(config + "/claude.done")
+				if !toServer || err != nil || time.Now().Before(restore) {
+					lostClient = lostClient || toServer
+					lostServer = lostServer || !toServer
+					continue
+				}
+				// Only a fresh client transmission can teach the server
+				// the new return address. Never drain the old socket.
+				path = next
+				if !lostClient || !lostServer {
+					t.Errorf("expected drops in both directions: client=%v server=%v", lostClient, lostServer)
+				}
+				resumed.Store(true)
+			}
+			dest := client
+			if toServer {
+				dest = server
+			}
+			if _, err := path.WriteToUDP(buf[:n], dest); err != nil {
+				if !errors.Is(err, net.ErrClosed) {
+					t.Errorf("direct route write: %v", err)
+				}
+				return
+			}
+		}
+	}()
+	t.Cleanup(func() {
+		first.Close()
+		next.Close()
+		<-done
+	})
+	args := func(path *net.UDPConn) []string {
+		return []string{"--port", fmt.Sprint(path.LocalAddr().(*net.UDPAddr).Port)}
+	}
+	return args(first), func() []string {
+		if !resumed.Load() {
+			t.Fatal("client completed before the direct route returned")
+		}
+		return args(next)
+	}
+}
+
+func httpsRoute(t *testing.T, ctx context.Context, addr *net.UDPAddr, config string) ([]string, func() []string) {
 	// Drop the travelling link after the provider gets the prompt. The
 	// provider completes while cut off. Let SSP repair the lost response.
 	var startOutage sync.Once
@@ -230,24 +340,12 @@ done
 	check(t, e)
 	go bridge(ctx, window, host, cfg[1], 1, true)
 	blackhole := bind(t)
-	client := t.TempDir()
-	args := []string{"text-client", "--state-dir", client, "--repo-root", repo, "--text-session", "1", "--connect-file", ready, "--gateway-port", fmt.Sprint(src.Port), "--port", fmt.Sprint(blackhole.LocalAddr().(*net.UDPAddr).Port), "--max-ms", "23000"}
-	for _, read := range []bool{false, true} {
-		if read {
-			args = append(args, "--read-latest")
+	args := []string{"--gateway-port", fmt.Sprint(src.Port), "--port", fmt.Sprint(blackhole.LocalAddr().(*net.UDPAddr).Port)}
+	return args, func() []string {
+		if rejectedPolls.Load() == 0 {
+			t.Fatalf("polls=%d rejected travel polls=%d", polls.Load(), rejectedPolls.Load())
 		}
-		c := exec.CommandContext(ctx, engine, args...)
-		c.Stdin = strings.NewReader("flight-check\n")
-		c.Stderr = os.Stderr
-		data, e := c.Output()
-		if e != nil || strings.TrimSpace(string(data)) != "studio-reply" || rejectedPolls.Load() == 0 {
-			t.Fatalf("read=%v reply=%q err=%v polls=%d rejected travel polls=%d", read, data, e, polls.Load(), rejectedPolls.Load())
-		}
-	}
-	calls, e := os.ReadFile(config + "/claude.calls")
-	check(t, e)
-	if string(calls) != "accepted\n" {
-		t.Fatal("expected one provider submission across outage")
+		return args
 	}
 }
 

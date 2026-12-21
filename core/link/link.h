@@ -4,6 +4,7 @@
 // carries nexus across network roams and Tailscale restarts without redialling ssh or reloading the window.
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <deque>
@@ -16,11 +17,13 @@
 
 namespace nexus::core::link {
 
-inline constexpr std::uint32_t kProtocolVersion = 1;
+inline constexpr std::uint32_t kProtocolVersion = 2;
 inline constexpr std::size_t kAes256KeyBytes = nexus::core::crypto::kAes256KeySize;
 inline constexpr const char* kPqKexAlgorithms = "mlkem768x25519-sha256,sntrup761x25519-sha512,sntrup761x25519-sha512@openssh.com";
 inline constexpr const char* kPqSshCiphers = "aes256-gcm@openssh.com,chacha20-poly1305@openssh.com,aes256-ctr";
-inline constexpr std::size_t kWireNonceBytes = 8, kWireTagBytes = 16, kTimingBytes = 4, kFragmentHeaderBytes = 10;
+// Link v2 carries the entire nonce. The suffix remains the ordered direction and sequence.
+inline constexpr std::size_t kWireNonceBytes = crypto::kOcbNonceSize,
+    kStartSaltBytes = kWireNonceBytes - crypto::kMoshWireNonceSize, kWireTagBytes = 16, kTimingBytes = 4, kFragmentHeaderBytes = 10;
 inline constexpr std::size_t kDefaultMaxFragmentPayload = 1100, kMaxInstructionBytes = 1024 * 1024, kMaxFragmentsPerMessage = 2048;
 
 enum class Code { ok, invalid, not_found, busy, timeout, closed, protocol, auth_failed, replay, nonce_exhausted, os };
@@ -59,7 +62,11 @@ public: static Status create(const std::vector<std::uint8_t>& key, Aes256OcbCiph
     std::size_t key_size() const override { return kAes256KeyBytes; }
     Status seal(std::uint64_t direction_seq, const std::uint8_t* pt, std::size_t pt_len, std::vector<std::uint8_t>& out) override;
     Status open(const std::uint8_t* pkt, std::size_t len, std::uint64_t& dseq, std::vector<std::uint8_t>& out) override;
-private: nexus::core::crypto::OcbSession session_;
+private:
+    nexus::core::crypto::OcbSession session_;
+    std::array<std::uint8_t, kStartSaltBytes> start_salt_{};
+    // Keep the caller's buffers intact on failure, including when input aliases output.
+    std::vector<std::uint8_t> tx_packet_, rx_scratch_;
 };
 
 class DatagramTransport {
@@ -205,11 +212,9 @@ public: virtual ~Observer() = default;
 
 // The sequence layout (CoreLinkEpoch.tla models it at a small width with the same arithmetic): below the direction bit,
 // a packet's sequence is its sender's epoch in the high kEpochBits and a counter from 1 in the low kCounterBits.
-// Epochs come from a counter kept on disk that only rises, so no sequence is sent twice under one key, by any
-// incarnation of a sender, and a restarted sender's packets are always above everything it sent before (no wrap),
-// except when an older copy of a side's own epoch file is restored: it carries this key's check, so it opens, and that
-// side mints epochs it used again, and its peer floor goes back too, so the peer's old packets can be replayed
-// (CoreLinkEpoch.tla WLinkEpochStale, WLinkEpochStaleFloor; a per-start nonce salt, on the roadmap, answers the first).
+// Durable counters order peer restarts. Each cipher also gets a fresh OS-generated
+// prefix independent of disk state. This is additional protection, never a reason
+// to reset a counter or trust a receiver floor restored from a full backup.
 inline constexpr unsigned kEpochBits = 22;
 inline constexpr unsigned kCounterBits = 40;
 inline constexpr std::uint64_t kMaxEpoch = (std::uint64_t{1} << kEpochBits) - 1;
@@ -239,11 +244,12 @@ private:
     std::uint64_t floor_ = 0;
 };
 
-// The epochs of a key kept on disk: one 0600 file, written whole by durable_replace. It names the key it belongs to
+// The epochs of a key kept on disk: two 0600 files, each written whole by durable_replace. Each names its key
 // by a check value (the first 8 bytes of AES-256 of a zero block under the key). The store is never reset under a
 // key that may have been used: key_is_new says the caller made the key just now, and only then may the file be
 // missing (open creates it at once, so the key and its file exist together); a missing file under an older key, a
-// file for another key, or one that does not parse is refused.
+// file for another key, or one that does not parse is refused. A missing .highwater copy is created from a
+// valid primary for v1 upgrades. Reopen after a write error to reconcile any partial save.
 class FileEpochStore final : public EpochStore {
 public:
     static Status open(const std::string& path, const std::vector<std::uint8_t>& key, bool key_is_new, FileEpochStore& out);

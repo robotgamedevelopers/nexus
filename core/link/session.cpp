@@ -36,26 +36,13 @@ Status MemoryEpochStore::raise_peer_floor(std::uint64_t epoch) {
     return Status{};
 }
 
-Status FileEpochStore::open(const std::string& path, const std::vector<std::uint8_t>& key, bool key_is_new, FileEpochStore& out) {
-    out = FileEpochStore{};
-    out.path_ = path;
-    crypto::AesBlockCipher aes;
-    std::uint8_t zero[crypto::kAesBlockSize] = {}, block[crypto::kAesBlockSize] = {};
-    if (key.size() != kAes256KeyBytes || !aes.init(key.data(), key.size()).ok() || !aes.encrypt_block(zero, block).ok()) {
-        return Status{Code::invalid, 0, "epoch store " + path + ": the key is not a 256-bit key"};
-    }
-    for (int i = 0; i < 8; ++i) out.check_ = (out.check_ << 8) | block[i];
-    // Never reset under a key that may have been used: the file may be missing only if the key is new.
-    auto refuse = [&](const char* why) { return Status{Code::protocol, 0, "epoch store " + path + why + "; the store is never "
-        "reset (that could send a nonce twice): move it aside only together with the link key, for a new one"}; };
-    std::string text;
-    platform::Status rs = platform::read_file(path, 256, text);
-    if (rs.code == platform::Code::not_found) return key_is_new ? out.save(0, 0) : refuse(" is missing but its link key is not new");
-    if (!rs.ok()) return Status{Code::os, rs.os_error, rs.what};
+namespace {
+
+bool parse_epoch_record(const std::string& text, std::uint64_t expected, std::uint64_t& next, std::uint64_t& floor) {
     // "nexus-link-epochs 1 <check, 16 hex> <next> <floor>\n", parsed by hand (MSVC's CRT deprecates sscanf).
-    std::uint64_t check = 0, next = 0, floor = 0;
+    std::uint64_t check = 0;
     const std::string head = "nexus-link-epochs 1 ";
-    bool parsed = text.size() > head.size() && text.compare(0, head.size(), head) == 0 && text.back() == '\n';
+    const bool parsed = text.size() > head.size() && text.compare(0, head.size(), head) == 0 && text.back() == '\n';
     std::size_t at = head.size();
     auto number = [&](std::uint64_t& v, unsigned base, char end) {
         const std::size_t from = at;
@@ -67,29 +54,77 @@ Status FileEpochStore::open(const std::string& path, const std::vector<std::uint
         }
         return at > from && at < text.size() && at - from <= 20 && text[at++] == end;
     };
-    parsed = parsed && number(check, 16, ' ') && number(next, 10, ' ') && number(floor, 10, '\n') && at == text.size();
-    if (!parsed) return refuse(" does not parse");
-    if (check != out.check_) return refuse(" belongs to another link key");
-    out.next_ = next;
-    out.floor_ = floor;
+    return parsed && number(check, 16, ' ') && at == head.size() + 17 && number(next, 10, ' ') &&
+           number(floor, 10, '\n') && at == text.size() && check == expected;
+}
+
+}  // namespace
+
+Status FileEpochStore::open(const std::string& path, const std::vector<std::uint8_t>& key, bool key_is_new, FileEpochStore& out) {
+    out = FileEpochStore{};
+    crypto::AesBlockCipher aes;
+    std::uint8_t zero[crypto::kAesBlockSize] = {}, block[crypto::kAesBlockSize] = {};
+    if (key.size() != kAes256KeyBytes || !aes.init(key.data(), key.size()).ok() || !aes.encrypt_block(zero, block).ok()) {
+        return Status{Code::invalid, 0, "epoch store " + path + ": the key is not a 256-bit key"};
+    }
+    for (int i = 0; i < 8; ++i) out.check_ = (out.check_ << 8) | block[i];
+    // Never reset under a key that may have been used: the file may be missing only if the key is new.
+    auto refuse = [&](const char* why) {
+        out.path_.clear();
+        return Status{Code::protocol, 0, "epoch store " + path + why + "; the store is never reset (that could send "
+            "a nonce twice): move both records aside only together with the link key, for a new one"};
+    };
+    std::string primary, highwater;
+    const auto first = platform::read_file(path, 256, primary);
+    const auto second = platform::read_file(path + ".highwater", 256, highwater);
+    const bool missing = first.code == platform::Code::not_found;
+    const bool single = second.code == platform::Code::not_found;
+    if (!first.ok() && !missing) return Status{Code::os, first.os_error, first.what};
+    if (!second.ok() && !single) return Status{Code::os, second.os_error, second.what};
+    if (missing) {
+        if (key_is_new && !single) return refuse(" is missing but a high-water record remains");
+        out.path_ = path;
+        return key_is_new ? out.save(0, 0) : refuse(" is missing but its link key is not new");
+    }
+
+    std::uint64_t next = 0, floor = 0, other_next = 0, other_floor = 0;
+    if (!parse_epoch_record(primary, out.check_, next, floor)) return refuse(" is malformed or belongs to another link key");
+    if (!single && !parse_epoch_record(highwater, out.check_, other_next, other_floor))
+        return refuse(".highwater is malformed or belongs to another link key");
+
+    // A single primary is also the legacy v1 layout. Repair either stale copy before use.
+    // Restoring both files together is outside the protection of this local pair.
+    out.path_ = path;
+    out.next_ = std::max(next, other_next);
+    out.floor_ = std::max(floor, other_floor);
+    if (single || primary != highwater) return out.save(out.next_, out.floor_);
     return Status{};
 }
 
 Status FileEpochStore::save(std::uint64_t next, std::uint64_t floor) {
+    if (path_.empty()) return Status{Code::closed, 0, "epoch store needs to be reopened"};
     char line[96];
     const int n = std::snprintf(line, sizeof line, "nexus-link-epochs 1 %016llx %llu %llu\n", static_cast<unsigned long long>(check_),
                                 static_cast<unsigned long long>(next), static_cast<unsigned long long>(floor));
-    platform::Status ws = platform::durable_replace(path_, line, static_cast<std::size_t>(n));
-    return ws.ok() ? Status{} : Status{Code::os, ws.os_error, ws.what};
+    // Primary first so an interrupted initial save leaves an upgradeable v1 file.
+    // Neither counter may be used until both durable writes have succeeded.
+    auto ws = platform::durable_replace(path_, line, static_cast<std::size_t>(n));
+    if (ws.ok()) ws = platform::durable_replace(path_ + ".highwater", line, static_cast<std::size_t>(n));
+    if (ws.ok()) return Status{};
+    path_.clear();  // A rename may have landed. Reconcile on reopen before any more writes.
+    return Status{Code::os, ws.os_error, ws.what};
 }
 
 Status FileEpochStore::next_epoch(std::uint64_t& out) {
+    if (next_ == std::numeric_limits<std::uint64_t>::max())
+        return Status{Code::nonce_exhausted, 0, "epoch store counter exhausted"};
     if (Status s = save(next_ + 1, floor_); !s.ok()) return s;
     out = ++next_;
     return Status{};
 }
 
 Status FileEpochStore::raise_peer_floor(std::uint64_t epoch) {
+    if (path_.empty()) return Status{Code::closed, 0, "epoch store needs to be reopened"};
     if (epoch <= floor_) return Status{};
     if (Status s = save(next_, epoch); !s.ok()) return s;
     floor_ = epoch;

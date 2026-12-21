@@ -6,6 +6,7 @@
 //   - the file store keeps its epochs and floor, is 0600, and is never reset under a key that may have been used: a
 //     missing file under an older key, a file for another key and one it cannot read are refused; a new key with no
 //     file starts, and its file exists from the open on.
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <deque>
@@ -154,6 +155,36 @@ bool round_trip(Side& c, Side& s, TestClock& clock, const std::string& text, int
         if (s.session->channel_status(id, st) && s.session->read_channel_string(id, 4096, part).ok()) got += part;
     }
     return got == text;
+}
+
+// Independent sender starts can see the same counter after a directory restore.
+// Check the public envelope and a real round trip through a separately initialized peer.
+void test_link_start_prefix() {
+    link::Aes256OcbCipher peer;
+    CHECK_LINK_OK(link::Aes256OcbCipher::create(kKey, peer));
+    std::set<std::vector<std::uint8_t>> prefixes;
+    for (int start = 0; start < 4; ++start) {
+        link::Aes256OcbCipher sender;
+        CHECK_LINK_OK(link::Aes256OcbCipher::create(kKey, sender));
+        std::vector<std::uint8_t> prefix;
+        for (std::uint64_t seq = 1; seq < 3; ++seq) {
+            const std::vector<std::uint8_t> text{42, 0, 11};
+            std::vector<std::uint8_t> packet, decoded;
+            CHECK_LINK_OK(sender.seal(seq, text.data(), text.size(), packet));
+            CHECK(packet.size() == text.size() + link::kWireNonceBytes + link::kWireTagBytes);
+            if (packet.size() < link::kWireNonceBytes) return;
+            std::vector<std::uint8_t> current(packet.begin(), packet.begin() + link::kStartSaltBytes);
+            if (seq == 1) {
+                CHECK(std::any_of(current.begin(), current.end(), [](std::uint8_t b) { return b != 0; }));
+                prefix = current;
+                prefixes.insert(prefix);
+            } else CHECK(current == prefix);
+            std::uint64_t got = 0;
+            CHECK_LINK_OK(peer.open(packet.data(), packet.size(), got, decoded));
+            CHECK(got == seq && decoded == text);
+        }
+    }
+    CHECK(prefixes.size() > 1);
 }
 
 void test_layout_and_counter_exhaustion() {
@@ -383,6 +414,78 @@ void test_file_store() {
     (void)nexus::core::platform::remove_tree(dir);
 }
 
+void test_file_store_recovery() {
+    namespace fs = nexus::core::platform;
+    const std::string dir = "epoch-recovery", path = dir + "/link.epochs", copy = path + ".highwater";
+    (void)fs::remove_tree(dir);
+    CHECK(fs::durable_make_directory(dir).ok());
+    auto write = [](const std::string& file, const std::string& text) {
+        CHECK(fs::durable_replace(file, text.data(), text.size()).ok());
+    };
+    link::FileEpochStore st;
+    std::uint64_t epoch = 0;
+    CHECK_LINK_OK(link::FileEpochStore::open(path, kKey, true, st));
+    CHECK_LINK_OK(st.next_epoch(epoch));
+    CHECK_LINK_OK(st.raise_peer_floor(7));
+    const std::string old = read_text(path);
+    CHECK(!old.empty() && old == read_text(copy));
+    CHECK_LINK_OK(st.next_epoch(epoch));
+    CHECK_LINK_OK(st.raise_peer_floor(12));
+    const std::string latest = read_text(path);
+
+    // Restoring a single primary preserves both counters and repairs the stale bytes on open.
+    write(path, old);
+    CHECK_LINK_OK(link::FileEpochStore::open(path, kKey, false, st));
+    CHECK(st.peer_floor() == 12 && read_text(path) == latest);
+    CHECK_LINK_OK(st.next_epoch(epoch));
+    CHECK(epoch == 3);
+
+    // A v1-only installation upgrades without losing either value.
+    CHECK(fs::remove_file(copy).ok());
+    CHECK_LINK_OK(link::FileEpochStore::open(path, kKey, false, st));
+    CHECK(st.peer_floor() == 12 && read_text(copy) == read_text(path));
+    CHECK_LINK_OK(st.next_epoch(epoch));
+    CHECK(epoch == 4);
+
+    // Interrupt the second durable_replace after the first record has advanced.
+    const std::string temp = copy + ".tmp";
+    CHECK(fs::durable_make_directory(temp).ok());
+    write(temp + "/hold", "occupied");
+    CHECK(!st.next_epoch(epoch).ok());
+    CHECK(epoch == 4 && read_text(path) != read_text(copy));
+    CHECK(fs::remove_tree(temp).ok());
+    CHECK(!st.raise_peer_floor(13).ok());  // stale object cannot overwrite the partial save
+    CHECK_LINK_OK(link::FileEpochStore::open(path, kKey, false, st));
+    CHECK(read_text(path) == read_text(copy));
+    CHECK_LINK_OK(st.next_epoch(epoch));
+    CHECK(epoch == 6);
+
+    // Take the higher sender value and the higher peer floor independently.
+    const auto prefix = old.substr(0, std::string("nexus-link-epochs 1 ").size() + 17);
+    write(copy, prefix + "1 25\n");
+    CHECK_LINK_OK(link::FileEpochStore::open(path, kKey, false, st));
+    CHECK(st.peer_floor() == 25 && read_text(path) == prefix + "6 25\n");
+    CHECK(read_text(copy) == read_text(path));
+
+    const auto before = read_text(path);
+    write(copy, "partial");
+    CHECK(link::FileEpochStore::open(path, kKey, false, st).code == link::Code::protocol);
+    CHECK(read_text(path) == before && read_text(copy) == "partial");
+    write(copy, "nexus-link-epochs 1 0123456789abcdef 1 25\n");
+    CHECK(link::FileEpochStore::open(path, kKey, true, st).code == link::Code::protocol);
+    CHECK(read_text(path) == before);
+    write(copy, prefix + "18446744073709551615 25\n");
+    CHECK_LINK_OK(link::FileEpochStore::open(path, kKey, false, st));
+    CHECK(st.next_epoch(epoch).code == link::Code::nonce_exhausted);
+    CHECK(epoch == 6 && read_text(path) == prefix + "18446744073709551615 25\n");
+
+    CHECK(fs::remove_file(path).ok());
+    CHECK(link::FileEpochStore::open(path, kKey, true, st).code == link::Code::protocol);
+    CHECK(fs::remove_file(copy).ok());
+    CHECK(link::FileEpochStore::open(path, kKey, false, st).code == link::Code::protocol);
+    (void)fs::remove_tree(dir);
+}
+
 // A fresh install: no key and no file. The new key's store starts at epoch 1 and its file exists from the open on,
 // before any epoch is minted, so a restart that finds the key finds the file too.
 void test_file_store_fresh_install() {
@@ -432,6 +535,7 @@ void test_file_store_restarts() {
 }  // namespace
 
 int main() {
+    test_link_start_prefix();
     test_layout_and_counter_exhaustion();
     test_no_session_without_store();
     test_epochs_used_up();
@@ -440,6 +544,7 @@ int main() {
     test_both_restart();
     test_replay_across_restart_refused();
     test_file_store();
+    test_file_store_recovery();
     test_file_store_fresh_install();
     test_file_store_restarts();
     return check::finish("link_epoch");

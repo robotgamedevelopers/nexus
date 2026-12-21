@@ -3,6 +3,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <memory>
+#include <limits>
 #if defined(_MSC_VER)
 #pragma warning(push)
 #pragma warning(disable : 4305)
@@ -258,20 +259,48 @@ Status FragmentAssembly::feed(const DecodedFragment& frag, bool& complete, std::
 
 Status Aes256OcbCipher::create(const std::vector<std::uint8_t>& key, Aes256OcbCipher& out) {
     if (key.size() != kAes256KeyBytes) return Status{Code::invalid, 0, "Aes256OcbCipher: post-quantum policy requires 256-bit (32-byte) key"};
-    nexus::core::crypto::Status s = out.session_.init(key.data(), key.size());
-    return s.ok() ? Status{} : Status{Code::invalid, 0, s.what};
+    Aes256OcbCipher fresh;
+    // Legacy framing used a zero prefix. Reserve it and fail closed on RNG error.
+    do {
+        const auto r = platform::random_bytes(fresh.start_salt_.data(), kStartSaltBytes);
+        if (!r.ok()) return Status{Code::os, r.os_error, r.what};
+    } while (fresh.start_salt_ == decltype(fresh.start_salt_){});
+    const auto s = fresh.session_.init_pq(key.data(), key.size());
+    if (!s.ok()) return Status{Code::invalid, 0, s.what};
+    out = std::move(fresh);
+    return Status{};
 }
 
 Status Aes256OcbCipher::seal(std::uint64_t dseq, const std::uint8_t* pt, std::size_t pt_len, std::vector<std::uint8_t>& out) {
-    nexus::core::crypto::Status s = session_.seal_mosh(dseq, pt, pt_len, out);
-    if (s.ok()) return Status{};
+    if ((pt_len && !pt) || pt_len > (std::numeric_limits<std::size_t>::max)() - kWireNonceBytes - kWireTagBytes)
+        return Status{Code::invalid, 0, "invalid link plaintext"};
+    auto& packet = tx_packet_;
+    packet.resize(kWireNonceBytes + pt_len + kWireTagBytes);
+    std::copy(start_salt_.begin(), start_salt_.end(), packet.begin());
+    put_u64_be(packet.data() + kStartSaltBytes, dseq);
+    auto* body = packet.data() + kWireNonceBytes;
+    const auto s = session_.seal(packet.data(), nullptr, 0, pt, pt_len, body, body + pt_len);
+    if (s.ok()) { out.assign(packet.begin(), packet.end()); return Status{}; }
     using C = nexus::core::crypto::Code;
     return (s.code == C::nonce_reused || s.code == C::limit_exceeded) ? Status{Code::nonce_exhausted, 0, s.what} : Status{Code::invalid, 0, s.what};
 }
 
 Status Aes256OcbCipher::open(const std::uint8_t* pkt, std::size_t len, std::uint64_t& dseq, std::vector<std::uint8_t>& out) {
-    nexus::core::crypto::Status s = session_.open_mosh(pkt, len, dseq, out);
-    if (s.ok()) return Status{};
+    if (!pkt || len < kWireNonceBytes + kWireTagBytes ||
+        std::all_of(pkt, pkt + kStartSaltBytes, [](std::uint8_t b) { return b == 0; }))
+        return Status{Code::invalid, 0, "invalid link v2 packet"};
+    const auto* body = pkt + kWireNonceBytes;
+    const auto n = len - kWireNonceBytes - kWireTagBytes;
+    auto& plaintext = rx_scratch_;
+    plaintext.resize(n);
+    const auto s = session_.open(pkt, nullptr, 0, body, n, body + n, plaintext.data());
+    if (s.ok()) {
+        dseq = get_u64_be(pkt + kStartSaltBytes);
+        out.assign(plaintext.begin(), plaintext.end());
+        if (n) secure_zero(plaintext.data(), n);
+        return Status{};
+    }
+    if (n) secure_zero(plaintext.data(), n);
     return (s.code == nexus::core::crypto::Code::auth_failed) ? Status{Code::auth_failed, 0, s.what} : Status{Code::invalid, 0, s.what};
 }
 
