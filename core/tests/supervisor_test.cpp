@@ -1437,16 +1437,36 @@ int main() {
             supervisor::Supervisor terminal_sup(dir, store, held, peer, clock);
             std::string base, candidate;
             CHECK_OK(terminal_sup.place(make_pkg("terminal_base"), base));
-            CHECK_OK(terminal_sup.place(make_pkg("terminal_candidate"), candidate));
+            // Placement collects unreferenced builds. Pin the incumbent in the
+            // boot record before placing a second build, or startup enters rescue.
             supervisor::SupervisorRecord rec;
             rec.last_good = base;
             rec.handover = {'o'};
             CHECK_OK(store.save(rec));
             CHECK_OK(terminal_sup.start());
-            const auto old = terminal_sup.snapshot().last_good_pair;
+            const char* const fault = failure == Failure::save ? "save" : failure == Failure::spawn ? "spawn" :
+                                      failure == Failure::lend ? "lend" : failure == Failure::probation ? "probation" : "window";
+            auto diagnostic = [&](const supervisor::StatusSnapshot& snapshot) {
+                return std::string("terminal drain fault=") + fault + " phase=" +
+                       std::to_string(static_cast<int>(snapshot.phase)) + " last_good_pair=" +
+                       std::to_string(snapshot.last_good_pair) + " candidate_pair=" +
+                       std::to_string(snapshot.candidate_pair) + " live=" + std::to_string(peer.live.size()) +
+                       " rescue=" + snapshot.rescue_reason;
+            };
+            const auto startup = terminal_sup.snapshot();
+            const auto old = startup.last_good_pair;
+            const bool booting = startup.phase == supervisor::Phase::restarting_last_good && old != 0 &&
+                                 peer.pair_alive(old);
+            check::report(booting, "incumbent started", __FILE__, __LINE__, diagnostic(startup));
+            if (!booting) continue;
             peer.pass_check(old, 10);
             CHECK_OK(terminal_sup.step());
             terminal_sup.on_frame_tick();
+            const auto running = terminal_sup.snapshot();
+            const bool ready = running.phase == supervisor::Phase::running && running.active_pair == old;
+            check::report(ready, "incumbent running before fault injection", __FILE__, __LINE__, diagnostic(running));
+            if (!ready) continue;
+            CHECK_OK(terminal_sup.place(make_pkg("terminal_candidate"), candidate));
             peer.terminal = true;
             peer.next_handover = {'s'};
             if (failure == Failure::window) peer.drain_result = {Code::os, 0, "window drain failed"};
@@ -1469,11 +1489,18 @@ int main() {
             }
             const auto state = terminal_sup.snapshot();
             const auto restarted = state.last_good_pair;
-            CHECK(state.phase == supervisor::Phase::restarting_last_good && state.candidate_pair == 0);
-            CHECK(state.lg_crashes_in_window == 0 && restarted != old && peer.live.size() == 1);
-            CHECK(peer.live.at(restarted).build_id == base);
-            CHECK(peer.live.at(restarted).handover == peer.next_handover);
-            CHECK(peer.live.at(restarted).window_handover == peer.next_window_handover);
+            const auto incumbent = peer.live.find(restarted);
+            const bool recovered = state.phase == supervisor::Phase::restarting_last_good &&
+                                   state.candidate_pair == 0 && state.lg_crashes_in_window == 0 &&
+                                   restarted != 0 && restarted != old && peer.live.size() == 1 &&
+                                   incumbent != peer.live.end();
+            check::report(recovered, "fresh last-good pair after terminal drain failure", __FILE__, __LINE__,
+                          diagnostic(state) + " old=" + std::to_string(old) +
+                          " crashes=" + std::to_string(state.lg_crashes_in_window));
+            if (!recovered) continue;
+            CHECK(incumbent->second.build_id == base);
+            CHECK(incumbent->second.handover == peer.next_handover);
+            CHECK(incumbent->second.window_handover == peer.next_window_handover);
             CHECK_OK(store.load(rec));
             CHECK(rec.last_good == base && rec.probation.empty());
             if (failure == Failure::save || failure == Failure::window) {
