@@ -373,16 +373,23 @@ int main(int argc, char** argv) {
             return 2;
         }
     }
+#if !defined(_WIN32)
     const std::filesystem::path dir = std::filesystem::absolute(out).parent_path();
     std::string tmpl = (dir / "grok-batch-walk-XXXXXX").string();
-#if !defined(_WIN32)
     if (!::mkdtemp(tmpl.data())) {
         std::perror("mkdtemp");
         return 1;
     }
-#endif
     std::FILE* devnull = std::freopen("/dev/null", "w", stderr);  // the runner's own notes
     (void)devnull;
+#else
+    // Only remove a directory this walk created. Windows has no mkdtemp or /dev/null.
+    const std::string tmpl = std::filesystem::absolute(out).string() + ".walk";
+    if (!std::filesystem::create_directory(tmpl)) {
+        std::fprintf(stderr, "Cannot create walk directory %s\n", tmpl.c_str());
+        return 1;
+    }
+#endif
     Walk walk(seed, steps, faulty, tmpl);
     walk.run();
     std::filesystem::remove_all(tmpl);
