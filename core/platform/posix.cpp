@@ -608,7 +608,7 @@ struct Process::DeferredReap::Worker {
 
     int launch() {
         sigset_t all, previous;
-        ::sigfillset(&all);
+        sigfillset(&all); // Darwin defines sigfillset as a macro.
         int err = ::pthread_sigmask(SIG_SETMASK, &all, &previous);
         if (err == 0) {
             err = ::pthread_create(&thread, nullptr, run, this);
