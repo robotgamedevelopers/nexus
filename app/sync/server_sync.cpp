@@ -15,8 +15,10 @@ bool is_internal_sync_kind(std::string_view kind) noexcept {
     return kind == kSyncDedupKind || kind == kKindPromptOutbox;
 }
 
+}  // namespace
+
 // Project a copy at the sync boundary. Never send the source row on a decode failure.
-bool project_transcript(TranscriptView view, store::Bytes& value, bool text_only) {
+bool wire::project_transcript(TranscriptView view, store::Bytes& value, bool text_only) {
     if (!text_only && view == TranscriptView::Full) return true;
     std::uint64_t sid = 0, open = 0;
     std::vector<SyncedTranscriptEntry> entries;
@@ -40,7 +42,8 @@ bool project_transcript(TranscriptView view, store::Bytes& value, bool text_only
         auto& e = entries[i];
         if (e.peer) {
             if (e.kind == SyncedTranscriptKind::Person) continue; // incoming bus prompt
-            if (view == TranscriptView::FoldPeers && e.kind == SyncedTranscriptKind::Ai) {
+            if (view == TranscriptView::FoldPeers) {
+                if (e.kind != SyncedTranscriptKind::Ai) continue;
                 const bool last = i + 1 == entries.size() || entries[i + 1].turn_id != e.turn_id;
                 if (!last || !e.sealed || e.turn_id == open || !peer_question(e.text)) continue;
             }
@@ -52,6 +55,8 @@ bool project_transcript(TranscriptView view, store::Bytes& value, bool text_only
     value = encode_synced_transcript(sid, open, entries);
     return true;
 }
+
+namespace {
 
 std::string dedup_store_key(const std::string& client_id, std::uint64_t epoch) {
     return client_id + "#" + std::to_string(epoch);
@@ -436,8 +441,27 @@ void ServerSync::emit_sync_error(Code code, const std::string& msg) {
     send_frame_unlocked(kChannelState, std::move(frame));
 }
 
+void ServerSync::clear_projection_cache() {
+    projected_.clear();
+    projected_bytes_ = 0;
+}
+
+void ServerSync::remember_projection(const std::string& key, store::Bytes value) {
+    constexpr std::size_t limit = 2u * 1024u * 1024u;
+    auto it = projected_.find(key);
+    if (it != projected_.end()) {
+        projected_bytes_ -= it->first.size() + it->second.size();
+        projected_.erase(it);
+    }
+    const auto size = key.size() + value.size();
+    if (value.empty() || size > limit) return;
+    if (projected_bytes_ + size > limit || projected_.size() >= 1024) clear_projection_cache();
+    projected_bytes_ += size;
+    projected_.emplace(key, std::move(value));
+}
+
 Status ServerSync::send_snapshot(ClientSession& client) {
-    client.last_transcript.reset();
+    clear_projection_cache();
     std::uint64_t snap_seq = 0;
     std::map<std::string, store::SchemaVersion> snap_kinds;
     std::vector<store::Record> records;
@@ -479,7 +503,7 @@ Status ServerSync::send_snapshot(ClientSession& client) {
         for (auto& [rk, rec] : assembled) {
             (void)rk;
             if (!opts_.text_session.empty() && rec.key != opts_.text_session) continue;
-            if (rec.kind == kKindSessionTranscript && !project_transcript(client.view, rec.value, !opts_.text_session.empty()))
+            if (rec.kind == kKindSessionTranscript && !wire::project_transcript(client.view, rec.value, !opts_.text_session.empty()))
                 return Status::make(Code::Failed, "invalid stored transcript");
             records.push_back(std::move(rec));
         }
@@ -541,6 +565,11 @@ Status ServerSync::send_snapshot(ClientSession& client) {
         if (!s.is_ok()) return s;
     }
 
+    if (!opts_.text_session.empty() || client.view != TranscriptView::Full) {
+        for (auto& chunk : chunks)
+            for (auto& rec : chunk)
+                if (rec.kind == kKindSessionTranscript) remember_projection(rec.key, std::move(rec.value));
+    }
     client.stream_seq = snap_seq;
     client.scanned_seq = snap_seq;
     ++snapshots_sent_;
@@ -548,7 +577,7 @@ Status ServerSync::send_snapshot(ClientSession& client) {
 }
 
 Status ServerSync::send_delta_range(ClientSession& client, std::uint64_t after_seq) {
-    if (after_seq != client.scanned_seq) client.last_transcript.reset();
+    if (after_seq != client.scanned_seq) clear_projection_cache();
     std::uint64_t head = store_.seq();
     if (after_seq > head) {
         return send_snapshot(client);
@@ -572,7 +601,6 @@ Status ServerSync::send_delta_range(ClientSession& client, std::uint64_t after_s
         while (j < events.size() && events[j].tx_seq == tx) ++j;
 
         std::uint32_t vis_count = 0;
-        std::optional<std::size_t> remember;
         for (std::size_t k = i; k < j; ++k) {
             auto& ev = events[k];
             if (!visible_kind(ev.kind)) continue;
@@ -582,17 +610,14 @@ Status ServerSync::send_delta_range(ClientSession& client, std::uint64_t after_s
             }
             if ((!opts_.text_session.empty() || client.view != TranscriptView::Full) && ev.kind == kKindSessionTranscript) {
                 if (ev.op == store::HistoryOp::Put) {
-                    if (!project_transcript(client.view, ev.value, !opts_.text_session.empty()))
+                    if (!wire::project_transcript(client.view, ev.value, !opts_.text_session.empty()))
                         return Status::make(Code::Failed, "invalid transcript update");
                     // A growing hidden reply would otherwise resend all visible history on every token.
-                    const auto& prev = client.last_transcript;
-                    if (prev && prev->first == ev.key && prev->second == ev.value) {
+                    const auto prev = projected_.find(ev.key);
+                    if (prev != projected_.end() && prev->second == ev.value) {
                         ev.kind.clear();
                         continue;
                     }
-                    remember = k;
-                } else {
-                    client.last_transcript.reset();
                 }
             }
             ++vis_count;
@@ -631,11 +656,12 @@ Status ServerSync::send_delta_range(ClientSession& client, std::uint64_t after_s
         Status s = send_frame_unlocked(kChannelState, std::move(frame));
         if (!s.is_ok()) return s;
 
-        if (remember) {
-            auto& ev = events[*remember];
-            client.last_transcript.reset();
-            if (ev.value.size() <= 2 * 1024 * 1024)
-                client.last_transcript = std::make_shared<const TranscriptCache>(ev.key, std::move(ev.value));
+        if (!opts_.text_session.empty() || client.view != TranscriptView::Full) {
+            for (std::size_t k = i; k < j; ++k) {
+                auto& ev = events[k];
+                if (ev.kind == kKindSessionTranscript && visible_kind(ev.kind))
+                    remember_projection(ev.key, ev.op == store::HistoryOp::Put ? std::move(ev.value) : store::Bytes{});
+            }
         }
         client.stream_seq = tx;
         client.scanned_seq = tx;
@@ -663,6 +689,25 @@ Status ServerSync::handle_hello(store::ByteSpan body) {
     if (!bs.is_ok()) return bs;
 
     ClientSession& client = clients_[client_id];
+    if (outbox_holds_unlocked(kChannelState)) {
+        if (client.view == view) return Status::make(Code::Busy, "state reply pending");
+        // The new snapshot replaces any unsent history, including the tail of
+        // a partially sent snapshot. Preserve hello replies in FIFO order and
+        // keep errors, command outcomes and blobs on their original channels.
+        auto& queued = outbox_[kChannelState];
+        queued.erase(std::remove_if(queued.begin(), queued.end(), [&](const auto& frame) {
+            store::Reader header(frame);
+            (void)header.u32();  // magic
+            (void)header.u32();  // length
+            SyncVersion version;
+            if (!wire::read_version(header, version)) return false;
+            const auto type = static_cast<wire::MsgType>(header.u8());
+            if (type != wire::MsgType::SnapshotBegin && type != wire::MsgType::SnapshotChunk &&
+                type != wire::MsgType::SnapshotEnd && type != wire::MsgType::DeltaBatch) return false;
+            outbox_bytes_ -= frame.size();
+            return true;
+        }), queued.end());
+    }
     // The third field is the acked watermark only on a hello with an epoch (a wire-2 window,
     // WindowSync::send_hello_unlocked). A wire-1 window sends no epoch, and its third field is
     // next_cmd_seq, which counts commands sent whether or not they were acked: it is not trusted,
@@ -678,7 +723,7 @@ Status ServerSync::handle_hello(store::ByteSpan body) {
         (applied_seq < head) && !store_.poll_watches(applied_seq, probe_events).is_ok();
     const bool changed_view = client.view != view;
     client.view = view;
-    client.last_transcript.reset();
+    clear_projection_cache();
     bool need_snap = changed_view || force_resync || applied_seq > head ||
                      (!already_known && applied_seq == 0 && head > 0) ||
                      history_truncated;
@@ -820,6 +865,7 @@ Status ServerSync::handle_resync(store::ByteSpan body) {
     client.initialized = true;
     client.stream_seq = applied_seq;
     client.scanned_seq = applied_seq;
+    clear_projection_cache();
     return send_delta_range(client, applied_seq);
 }
 
@@ -1004,11 +1050,8 @@ Status ServerSync::pump_channel(const std::string& ch) {
     std::uint8_t scratch[kRxScratchBytes];
     auto& fb = rx_frames_[ch].buf;
     const bool is_cmd = ch == kChannelCmd;
-    // While acks wait in the outbox, read no more commands: their acks would only pile up. Nor,
-    // while sync.state frames wait, any hello or resync request: each would queue another
-    // snapshot behind the one the window has not read.
+    // While acks wait in the outbox, read no more commands: their acks would only pile up.
     if (is_cmd && outbox_holds_unlocked(kChannelCmd)) return Status::ok();
-    if (ch == kChannelState && outbox_holds_unlocked(kChannelState)) return Status::ok();
     if (is_cmd && stalled_cmd_.has_value()) {
         // sync.cmd stopped at a command its client could not hold; try it again (its hello may be in).
         store::Bytes body = std::move(*stalled_cmd_);
@@ -1022,6 +1065,10 @@ Status ServerSync::pump_channel(const std::string& ch) {
         if (!hs.is_ok()) return hs;
     }
     for (int iter = 0; iter < 64; ++iter) {
+        // Leave a complete blocked request at the front without buffering
+        // further requests from a window that still isn't reading.
+        if (ch == kChannelState && outbox_holds_unlocked(kChannelState) && fb.size() >= 8 &&
+            fb.size() >= 12u + static_cast<std::size_t>(store::get_u32(fb.data() + 4))) break;
         // Frames left unread behind a stall stay in fb; never read past one frame's worth.
         if (fb.size() + sizeof(scratch) > kMaxFrameBytes + 64u) break;
         std::size_t got = 0;
@@ -1036,8 +1083,6 @@ Status ServerSync::pump_channel(const std::string& ch) {
     }
 
     for (;;) {
-        // A hello just read may have queued a snapshot: the rest of sync.state waits behind it.
-        if (ch == kChannelState && outbox_holds_unlocked(kChannelState)) break;
         wire::FrameHeader hdr;
         store::Bytes body;
         bool got_frame = false;
@@ -1049,6 +1094,21 @@ Status ServerSync::pump_channel(const std::string& ch) {
             const std::string why = version_refusal(opts_.version, hdr.version, true);
             emit_sync_error(Code::VersionMismatch, why);
             return Status::make(Code::VersionMismatch, why);
+        }
+        // A pending view change must take effect before retrying queued state.
+        // Other requests retain backpressure: one snapshot at most per link.
+        if (ch == kChannelState && outbox_holds_unlocked(kChannelState)) {
+            if (hdr.type == wire::MsgType::WindowHello) {
+                const auto result = handle_hello(body);
+                if (result.is_ok()) continue;
+                if (result.code != Code::Busy) return result;
+            }
+            flush_outbox_unlocked();
+            if (outbox_holds_unlocked(kChannelState)) {
+                auto frame = wire::encode_frame(hdr.version, hdr.type, body);
+                fb.insert(fb.begin(), frame.begin(), frame.end());
+                break;
+            }
         }
         Status hs;
         switch (hdr.type) {
@@ -1090,9 +1150,9 @@ void ServerSync::clear_link_buffers_unlocked() {
     for (auto& [ch, fb] : rx_frames_) fb.buf.clear();
     // The window resends unanswered commands. Never judge an old link's held
     // commands against a later hello, even for the same client and epoch.
+    clear_projection_cache();
     for (auto& [id, client] : clients_) {
         client.hello_seen = false;
-        client.last_transcript.reset();
         client.parked.clear();
         client.parked_bytes = 0;
     }
@@ -1106,9 +1166,9 @@ Status ServerSync::tick() {
     const auto current_link = current_link_unlocked();
     if (buffered_conn_id_ && buffered_conn_id_ != current_link) clear_link_buffers_unlocked();
     buffered_conn_id_ = current_link;
-    flush_outbox_unlocked();
     Status s = pump_channel(kChannelState);
     if (!s.is_ok()) return s;
+    flush_outbox_unlocked();
     if (auto it = clients_.find(stream_client_); it != clients_.end()) {
         s = replay_parked_unlocked(it->second);
         if (!s.is_ok()) return s;
@@ -1342,6 +1402,7 @@ Status ServerSync::restore_handover(store::ByteSpan data) {
     buffered_conn_id_ = current;
     stalled_cmd_ = std::move(restored_stalled);
     rx_frames_ = std::move(restored_rx);
+    clear_projection_cache();
     outbox_ = std::move(restored_outbox);
     outbox_bytes_ = 0;
     for (const auto& [ch, q] : outbox_) {

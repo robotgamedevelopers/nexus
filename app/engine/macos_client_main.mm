@@ -13,6 +13,7 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <charconv>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -154,13 +155,86 @@ cp::Status child_status(ci::Side side, cp::Status status) {
     return status;
 }
 
+template<class Route>
+cp::Status route_window_input(cr::DisplayRuntime& display, Route route) {
+    auto& presenter = display.presenter();
+    for (int i = 0; i < 64; ++i) {
+        ci::Message input;
+        cw::OwnerId target = cw::kRescueOwner;
+        bool rescue_toggle = false;
+        const bool received = presenter.pop_input(input, target, rescue_toggle);
+        if (rescue_toggle) {
+            if (presenter.snapshot().rescue_active) {
+                if (auto st = render_rescue(display, "Press the rescue shortcut again to return to Nexus.\r\n"); !st.ok()) {
+                    return st;
+                }
+            }
+            continue;
+        }
+        if (!received) break;
+        if (target == kWindowOwner) {
+            if (auto st = route(input); !st.ok()) return st;
+        }
+    }
+    return {};
+}
+
+class RemoteApplicationWindow {
+public:
+    static constexpr bool remote = true;
+
+    RemoteApplicationWindow(std::string host, std::uint16_t gateway_port, nexus::core::link::ConnectInfo info)
+        : host_(std::move(host)), gateway_port_(gateway_port), info_(std::move(info)) {}
+
+    cp::Status start(const EngineConfig& cfg) {
+        auto info = std::move(info_);  // ConnectInfo clears the key when startup returns.
+        return client_.open(cfg, host_, info.port, info.key, gateway_port_);
+    }
+
+    bool exchanged_sync(std::uint64_t presented_frame) const {
+        return synced_frame_ != 0 && synced_frame_ == presented_frame;
+    }
+
+    cp::Status step(cr::DisplayRuntime& display, const ci::FrameTick& tick) {
+        if (auto st = client_.pump(); !st.ok()) return st;
+        auto& window = client_.window();
+        if (auto st = route_window_input(display, [&window](const ci::Message& input) {
+                window.route_input(input.input);
+                return cp::Status{};
+            }); !st.ok()) return st;
+
+        cw::SurfaceDesc desc{tick.frame_number, tick.width_px, tick.height_px, tick.scale,
+                             ci::SurfaceKind::iosurface, tick.width_px * 4u, cw::PixelFormat::rgba8, {}};
+        if (auto st = window.render_surface_rgba("scripts/sprint/dashboard.star", "build_sprint_dashboard", "",
+                tick.frame_number, tick.width_px, tick.height_px, pixels_, tick.scale, &desc.text_caret,
+                /*follow_active_tab=*/true); !st.ok()) return st;
+        if (auto st = display.presenter().submit_surface(kWindowOwner, desc, pixels_.data()); !st.ok()) return st;
+        // --once checks the frame on the next presentation tick, after replication.
+        const auto* sync = window.window_sync();
+        synced_frame_ = client_.connected() && sync && sync->ready() && sync->snapshots_applied() > 0
+            ? tick.frame_number : 0;
+        return {};
+    }
+
+private:
+    std::string host_;
+    std::uint16_t gateway_port_;
+    nexus::core::link::ConnectInfo info_;
+    nexus::app::engine::RemoteWindowClient client_;
+    std::vector<std::uint8_t> pixels_;
+    std::uint64_t synced_frame_ = 0;
+};
+
 class LocalApplicationPair {
 public:
-    cp::Status start(const EngineConfig& cfg, const std::string& dylib_path) {
+    static constexpr bool remote = false;
+    explicit LocalApplicationPair(std::string path) : dylib_path_(std::move(path)) {}
+
+    cp::Status start(const EngineConfig& cfg) {
         std::string exe;
         if (auto st = cp::self_path(exe); !st.ok()) return st;
-        if (auto st = server_.start(cfg, exe, dylib_path); !st.ok()) return child_status(ci::Side::server, st);
-        if (auto st = window_.start(cfg, exe, dylib_path); !st.ok()) return child_status(ci::Side::window, st);
+        if (auto st = server_.start(cfg, exe, dylib_path_); !st.ok()) return child_status(ci::Side::server, st);
+        if (auto st = window_.start(cfg, exe, dylib_path_); !st.ok()) return child_status(ci::Side::window, st);
         if (auto st = server_.accept_ready(); !st.ok()) return child_status(ci::Side::server, st);
         return child_status(ci::Side::window, window_.accept_ready());
     }
@@ -179,7 +253,7 @@ public:
         }
     }
 
-    bool exchanged_sync() const { return forwarded_window_sync_ && forwarded_server_sync_; }
+    bool exchanged_sync(std::uint64_t) const { return forwarded_window_sync_ && forwarded_server_sync_; }
 
     cp::Status step(cr::DisplayRuntime& display, const ci::FrameTick& tick) {
         auto& presenter = display.presenter();
@@ -206,24 +280,9 @@ public:
         }
         if (auto st = heartbeat_server(Clock::now()); !st.ok()) return st;
 
-        for (int i = 0; i < 64; ++i) {
-            ci::Message input;
-            cw::OwnerId target = cw::kRescueOwner;
-            bool rescue_toggle = false;
-            const bool received = presenter.pop_input(input, target, rescue_toggle);
-            if (rescue_toggle) {
-                if (presenter.snapshot().rescue_active) {
-                    if (auto st = render_rescue(display, "Press the rescue shortcut again to return to Nexus.\r\n"); !st.ok()) {
-                        return st;
-                    }
-                }
-                continue;
-            }
-            if (!received) break;
-            if (target == kWindowOwner) {
-                if (auto st = window_.send(input); !st.ok()) return st;
-            }
-        }
+        if (auto st = route_window_input(display, [this](const ci::Message& input) {
+                return window_.send(input);
+            }); !st.ok()) return st;
 
         if (pending_frame_ != 0) {
             if (Clock::now() >= deadline_) {
@@ -305,6 +364,7 @@ private:
         return {};
     }
 
+    std::string dylib_path_;
     ApplicationChild server_{ci::Side::server};
     ApplicationChild window_{ci::Side::window};
     bool forwarded_server_sync_ = false;
@@ -354,10 +414,11 @@ cp::Status render_rescue(cr::DisplayRuntime& display, const std::string& message
     return display.presenter().submit_rescue_rgba(width, height, target.stride_bytes, pixels.data());
 }
 
-cp::Status show_window_failure(cr::DisplayRuntime& display, const cp::Status& failure) {
+cp::Status show_window_failure(cr::DisplayRuntime& display, const cp::Status& failure, bool remote) {
     auto& presenter = display.presenter();
     if (auto st = presenter.notify_owner_fault(kWindowOwner, true); !st.ok()) return st;
     if (auto st = presenter.enter_rescue(); !st.ok()) return st;
+    if (remote) return render_rescue(display, "Remote window failed. See the client log.\r\n");
     return render_rescue(display, "Local application pair failed. See the client log.\r\n\r\n" + failure.what + "\r\n");
 }
 
@@ -393,7 +454,8 @@ cp::Status resolve_desktop_state(const std::string& given, const std::filesystem
     return {};
 }
 
-int run_live_window(EngineConfig cfg, const std::string& dylib_path, bool headless, bool overlay, bool once) {
+template<class Session>
+int run_live_window(const EngineConfig& cfg, std::unique_ptr<Session> session, bool headless, bool overlay, bool once) {
     const auto failure = [](const cp::Status& st) {
         std::fprintf(stderr, "Nexus.app: %s\n", st.what.c_str());
         return 1;
@@ -403,7 +465,7 @@ int run_live_window(EngineConfig cfg, const std::string& dylib_path, bool headle
     opts.headless = headless;
     opts.overlay = overlay;
     opts.global_overlay_hotkey = overlay && !headless;
-    opts.title = "Nexus";
+    opts.title = Session::remote ? "Nexus (remote)" : "Nexus";
     opts.initial.width_px = cfg.viewport_w;
     opts.initial.height_px = cfg.viewport_h;
     opts.initial.scale = cfg.scale;
@@ -416,16 +478,15 @@ int run_live_window(EngineConfig cfg, const std::string& dylib_path, bool headle
     }
     if (auto st = presenter.activate_initial(kWindowOwner); !st.ok()) return failure(st);
 
-    auto pair = std::make_unique<LocalApplicationPair>();
-    auto status = pair->start(cfg, dylib_path);
-    const auto once_deadline = Clock::now() + kFrameBudget;
+    auto status = session->start(cfg);
+    const auto once_deadline = Clock::now() + (Session::remote ? std::chrono::seconds(30) : kFrameBudget);
     for (;;) {
         @autoreleasepool {
             if (!status.ok()) {
                 (void)failure(status);
                 if (headless) return 1;
-                pair.reset();
-                if (auto st = show_window_failure(display, status); !st.ok()) return failure(st);
+                session.reset();
+                if (auto st = show_window_failure(display, status, Session::remote); !st.ok()) return failure(st);
                 status = {};
             }
             ci::FrameTick tick;
@@ -433,9 +494,12 @@ int run_live_window(EngineConfig cfg, const std::string& dylib_path, bool headle
             if (presenter.native_close_requested()) return 0;
             if (!ticked.ok()) return failure(ticked);
             if (once && Clock::now() >= once_deadline) {
-                return failure({cp::Code::closed, 0, "local application pair did not complete sync and render"});
+                return failure({cp::Code::closed, 0, Session::remote
+                    ? "remote window did not complete sync and render"
+                    : "local application pair did not complete sync and render"});
             }
-            if (once && pair->exchanged_sync() && presenter.snapshot().presented_owner == kWindowOwner) {
+            if (once && session && presenter.snapshot().presented_owner == kWindowOwner &&
+                session->exchanged_sync(presenter.snapshot().presented_frame)) {
                 std::uint32_t w = 0, h = 0;
                 std::vector<std::uint8_t> pixels;
                 if (auto st = presenter.readback_presented(w, h, pixels); !st.ok()) return failure(st);
@@ -443,13 +507,81 @@ int run_live_window(EngineConfig cfg, const std::string& dylib_path, bool headle
                     std::none_of(pixels.begin(), pixels.end(), [](std::uint8_t value) { return value != 0; })) {
                     return failure({cp::Code::invalid, 0, "application presented an empty or wrong-sized first frame"});
                 }
+                if (Session::remote) {
+                    std::printf("Nexus.app remote window ok: SSP snapshot and IOSurface %ux%u\n", w, h);
+                    return 0;
+                }
                 std::printf("Nexus.app interactive startup ok: bidirectional local sync and child IOSurface %ux%u\n", w, h);
                 return 0;
             }
-            if (pair) status = pair->step(display, tick);
+            if (session) status = session->step(display, tick);
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(16));
     }
+}
+
+// Keep remote startup separate so a bad option cannot launch a local server
+// or fall through to the scripted SSP verification command.
+int run_remote_window(int argc, char** argv, EngineConfig cfg) {
+    std::string host = "127.0.0.1", connect_file;
+    std::uint16_t port = 0, gateway_port = 0;
+    bool headless = false, overlay = true, once = false;
+    cfg.repo_root = bundled_game_root();
+    for (int i = 2; i < argc; ++i) {
+        const std::string arg = argv[i];
+        if (arg == "--once") once = true;
+        else if (arg == "--headless") headless = true;
+        else if (arg == "--gui") headless = false;
+        else if (arg == "--no-overlay") overlay = false;
+        else if (arg == "--fold-peer-talk") cfg.fold_peer_talk = true;
+        else if (arg == "--host" || arg == "--connect-file" || arg == "--state-dir" ||
+                 arg == "--repo-root" || arg == "--port" || arg == "--gateway-port") {
+            const auto invalid = [&]() {
+                std::fprintf(stderr, "Nexus.app: invalid %s for --remote-window\n", arg.c_str());
+                return 2;
+            };
+            const std::string value = ++i < argc ? argv[i] : "";
+            if (value.empty() || value.rfind("--", 0) == 0) return invalid();
+            if (arg == "--host") host = value;
+            else if (arg == "--connect-file") connect_file = value;
+            else if (arg == "--state-dir") cfg.state_dir = value;
+            else if (arg == "--repo-root") cfg.repo_root = value;
+            else {
+                std::uint16_t number = 0;
+                const auto end = value.data() + value.size();
+                const auto parsed = std::from_chars(value.data(), end, number);
+                if (parsed.ec != std::errc{} || parsed.ptr != end || !number) return invalid();
+                if (arg == "--port") port = number;
+                else {
+                    if (number < 1024 || number > 65534) return invalid();
+                    gateway_port = number;
+                }
+            }
+        } else {
+            std::fprintf(stderr, "Nexus.app: unsupported --remote-window option\n");
+            return 2;
+        }
+    }
+    if (connect_file.empty() || cfg.state_dir.empty() || cfg.repo_root.empty() || (once && !headless)) {
+        std::fprintf(stderr, "Nexus.app: --remote-window requires --connect-file, --state-dir and bundled resources "
+                             "or --repo-root. Use --once only with --headless.\n");
+        return 2;
+    }
+    const auto* home = NSHomeDirectory().fileSystemRepresentation;
+    if (auto st = resolve_desktop_state(cfg.state_dir, home ? home : "", true, cfg.state_dir); !st.ok()) {
+        std::fprintf(stderr, "Nexus.app: %s\n", st.what.c_str());
+        return 2;
+    }
+    nexus::core::link::ConnectInfo info;
+    if (auto st = nexus::app::engine::read_connect_file(connect_file, info); !st.ok()) {
+        std::fprintf(stderr, "Nexus.app: %s\n", st.what.c_str());
+        return 2;
+    }
+    cfg.composer_checkpoint_path = cfg.state_dir + "/remote-composers.bin";
+    cfg.roster_selection_path = cfg.state_dir + "/remote-roster-selection.bin";
+    if (port) info.port = port;
+    auto session = std::make_unique<RemoteApplicationWindow>(host, gateway_port, std::move(info));
+    return run_live_window(cfg, std::move(session), headless, overlay, once);
 }
 
 }  // namespace
@@ -467,6 +599,9 @@ int main(int argc, char** argv) {
         cfg.viewport_w = 960;
         cfg.viewport_h = 600;
         cfg.scale = 2.0f;
+        if (argc > 1 && std::strcmp(argv[1], "--remote-window") == 0) {
+            return run_remote_window(argc, argv, cfg);
+        }
         if (argc > 1 && std::strcmp(argv[1], "text-client") == 0) {
             cfg.repo_root = bundled_game_root();
             return run_travel_client(argc, argv, cfg);
@@ -505,6 +640,10 @@ int main(int argc, char** argv) {
             else if (arg == "--headless") headless = true;
             else if (arg == "--no-overlay") overlay = false;
             else if (arg == "--shutdown") send_shutdown = true;
+            else if (arg == "--remote-window") {
+                std::fprintf(stderr, "Nexus.app: --remote-window must be the first argument\n");
+                return 2;
+            }
             else if (arg == "text-client" || arg == "--text-client" || arg == "--gateway-port" ||
                      arg == "--text-session" || arg == "--read-latest") {
                 std::fprintf(stderr, "Nexus.app: travel options require text-client as the first argument\n");
@@ -541,7 +680,7 @@ int main(int argc, char** argv) {
                 std::fprintf(stderr, "Nexus.app: --once requires --headless\n");
                 return 2;
             }
-            return run_live_window(cfg, dylib_path, headless, overlay, once);
+            return run_live_window(cfg, std::make_unique<LocalApplicationPair>(dylib_path), headless, overlay, once);
         }
 
         if (mode == "ssp-client") {

@@ -280,6 +280,11 @@ if(NEXUS_UNIFIED_ENGINE)
                 COMMAND $<TARGET_FILE:nexus_unified_client_app> --verify-client
                     --dylib "$<TARGET_BUNDLE_CONTENT_DIR:nexus_unified_client_app>/MacOS/application.dylib")
             set_tests_properties(macos_nexus_app_client_e2e PROPERTIES LABELS "e2e;functional" TIMEOUT 120)
+            find_program(NEXUS_DESKTOP_FIXTURE_PYTHON NAMES python3 REQUIRED)
+            add_test(NAME macos_nexus_app_remote_window
+                COMMAND "${NEXUS_DESKTOP_FIXTURE_PYTHON}" "${CMAKE_CURRENT_SOURCE_DIR}/../tests/travel/macos_remote_window_test.py"
+                    "$<TARGET_FILE:nexus-engine>" "${CMAKE_CURRENT_SOURCE_DIR}/.." "$<TARGET_FILE:nexus_unified_client_app>")
+            set_tests_properties(macos_nexus_app_remote_window PROPERTIES LABELS "functional;e2e" TIMEOUT 65)
             add_test(NAME macos_nexus_app_interactive_startup
                 COMMAND ${CMAKE_COMMAND}
                     "-DNEXUS_APP=$<TARGET_FILE:nexus_unified_client_app>"
@@ -396,7 +401,7 @@ if(NEXUS_UNIFIED_ENGINE)
             "${CMAKE_CURRENT_SOURCE_DIR}/..")
         set_tests_properties(app_engine_desktop_error_recovery_test PROPERTIES LABELS "e2e;functional" TIMEOUT 60)
         foreach(scenario IN ITEMS
-                multi_window_sync reconnect_midstream queued_turn_burst large_transcript
+                remote_window multi_window_sync reconnect_midstream queued_turn_burst large_transcript
                 cursor_meter bus_peer_notice secret_redaction
                 model_effort_switch scheduled_wake slash_commands board_roundtrip
                 repeating_wake_cancel turn_interrupt
@@ -438,6 +443,21 @@ if(NEXUS_UNIFIED_ENGINE)
             set_tests_properties(${target} PROPERTIES LABELS "e2e;functional" TIMEOUT 60)
         endforeach()
         unset(target)
+        option(NEXUS_TRAVEL_TAILNET "Test desktop reconnect over two isolated, in-process Tailscale nodes" OFF)
+        if(NEXUS_TRAVEL_TAILNET AND UNIX)
+            find_package(Threads REQUIRED)
+            include("${CMAKE_CURRENT_SOURCE_DIR}/../cmake/tailscale.cmake")
+            add_executable(remote_tailnet_test tests/engine_desktop_remote_window_test.cpp
+                ../tests/travel/tailnet_bridge.cpp)
+            target_compile_features(remote_tailnet_test PRIVATE cxx_std_20)
+            target_compile_definitions(remote_tailnet_test PRIVATE NEXUS_TRAVEL_TAILNET=1)
+            target_include_directories(remote_tailnet_test PRIVATE ../tests/tailscale)
+            target_compile_options(remote_tailnet_test PRIVATE ${app_warnings})
+            target_link_libraries(remote_tailnet_test PRIVATE nexus_app_engine Threads::Threads)
+            nexus_link_tailscale(remote_tailnet_test TESTHOOKS)
+            add_test(NAME remote_tailnet_test COMMAND remote_tailnet_test "${CMAKE_CURRENT_SOURCE_DIR}/..")
+            set_tests_properties(remote_tailnet_test PROPERTIES LABELS "e2e;functional;tailscale" TIMEOUT 180)
+        endif()
         if(UNIX)
             find_program(NEXUS_DESKTOP_FIXTURE_PYTHON NAMES python3 REQUIRED)
             add_executable(app_engine_desktop_dual_provider_test tests/engine_desktop_dual_provider_test.cpp)

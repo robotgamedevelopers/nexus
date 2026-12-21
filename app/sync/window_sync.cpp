@@ -146,6 +146,17 @@ void WindowSync::set_transcript_view(TranscriptView view) {
     std::lock_guard<std::mutex> g(mu_);
     if (opts_.view == view) return;
     opts_.view = view;
+    changing_view_ = true;
+    staging_ = StagingSnapshot{};
+    resync_due_ = false;
+    for (auto it = records_.begin(); it != records_.end();) {
+        if (it->second.kind == kKindSessionTranscript &&
+            !wire::project_transcript(view, it->second.value, false)) {
+            it = records_.erase(it);
+        } else {
+            ++it;
+        }
+    }
     needs_hello_ = true;
     force_snapshot_on_hello_ = true;
 }
@@ -170,7 +181,7 @@ std::uint64_t WindowSync::acked_cmd_watermark_unlocked() const {
 // wire-1 handover has no epoch (0) and keeps the wire-1 hello: next_cmd_seq, no epoch, which the
 // server does not take as a watermark.
 Status WindowSync::send_hello_unlocked(bool force_resync) {
-    force_resync = force_resync || force_snapshot_on_hello_;
+    force_resync = force_resync || force_snapshot_on_hello_ || changing_view_;
     store::Writer w;
     w.str(opts_.client_id);
     w.u64(applied_seq_);
@@ -183,6 +194,7 @@ Status WindowSync::send_hello_unlocked(bool force_resync) {
     store::Bytes frame = wire::encode_frame(opts_.version, wire::MsgType::WindowHello, w.out());
     Status s = transport_.send(kChannelState, frame.data(), frame.size());
     if (s.is_ok()) {
+        ++unanswered_hellos_;
         needs_hello_ = false;
         force_snapshot_on_hello_ = false;
         reported_watermark_ = watermark;
@@ -229,6 +241,7 @@ void WindowSync::on_link_reconnected() {
     }
     staging_ = StagingSnapshot{};
     staging_blobs_.clear();
+    unanswered_hellos_ = 0;
     needs_hello_ = true;
     resync_due_ = false;  // The new hello already requests catch-up from applied_seq_.
     server_major_ = 0;   // a new link may reach another server build
@@ -287,6 +300,7 @@ Status WindowSync::handle_server_hello(store::ByteSpan body) {
     std::uint64_t floor = r.u64();
     (void)floor;
     if (!r.ok() || !r.done()) return Status::make(Code::Failed, "malformed ServerHello");
+    if (unanswered_hellos_) --unanswered_hellos_;
     if (resumed && srv_seq == applied_seq_) ready_ = true;
     return Status::ok();
 }
@@ -356,6 +370,7 @@ Status WindowSync::handle_snapshot_end(store::ByteSpan body) {
     kinds_ = std::move(staging_.kinds);
     applied_seq_ = staging_.snapshot_seq;
     ready_ = true;
+    changing_view_ = false;
     ++snapshots_applied_;
 
     std::vector<store::WatchEvent> events;
@@ -571,6 +586,11 @@ Status WindowSync::pump_channel(const std::string& ch) {
         }
         server_major_ = std::max(server_major_, hdr.version.wire_major);
         const store::ByteSpan body(rx_body_scratch_);
+        // Already transmitted frames cannot be recalled. Ignore superseded
+        // snapshot pieces and deltas until the new hello reply on this stream.
+        if (changing_view_ && (needs_hello_ || unanswered_hellos_) &&
+            (hdr.type == wire::MsgType::SnapshotBegin || hdr.type == wire::MsgType::SnapshotChunk ||
+             hdr.type == wire::MsgType::SnapshotEnd || hdr.type == wire::MsgType::DeltaBatch)) continue;
         Status hs;
         switch (hdr.type) {
             case wire::MsgType::ServerHello: hs = handle_server_hello(body); break;
@@ -714,6 +734,8 @@ Status WindowSync::restore_handover(store::ByteSpan data, bool force_snapshot) {
     queued_watches_.clear();
     needs_hello_ = true;
     resync_due_ = false;
+    unanswered_hellos_ = 0;
+    changing_view_ = false;
     force_snapshot_on_hello_ = force_snapshot;
     ready_ = false;
     last_error_ = Status::ok();

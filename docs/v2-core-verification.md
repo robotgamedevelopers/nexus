@@ -1,6 +1,6 @@
 # Nexus v2 core verification
 
-The core work set in [roadmap.sexp](roadmap.sexp) contains twelve tasks. Eleven are marked done (91.7%). The count includes eight of the nine numbered layers, the rescue terminal split, Windows rescue and the link startup safeguard. It gives each task equal weight. The application and full desktop have separate acceptance criteria.
+All **12 of 12 core implementation tasks (100%)** in [roadmap.sexp](roadmap.sexp) are complete. The checklist covers the nine numbered layers, the rescue terminal split, Windows rescue and the link startup safeguard. The December 21 completion decision counts implemented code and tracks field verification separately. The application and full desktop have separate acceptance criteria.
 
 ## December 21 regression comparison
 
@@ -44,9 +44,20 @@ The adjacent `.highwater` record stores the last send counter and receive floor.
 
 The Linux build at `b672e50fc` passed 53 standalone core tests on Hetzner and 205 selected unified tests on Vision. The two sets overlap. The supervisor tests cover a server refusal before draining the window and recovery of last-good state after a terminal drain followed by a failed save, launch, child handoff or probation. These use simulated failures. The engine tests exercise the writer lock and the busy-driver refusal. The production transfer still defers upgrades while a driver is live.
 
-## Remaining core work
+## Remote desktop verification
 
-Verify the paired route between Studio and a remote Mac desktop on an intermittent connection. Exercise a Tailscale restart without reloading the window and confirm hidden peer traffic stays off the wire. The DirectUDP and HTTPS trials each use one machine, a synthetic provider, a single submission and an independent read after reconnect. The UDP trial changes the source port during the outage. The HTTPS trial forces one connection. Neither exercises live Tailscale or satellite service.
+The desktop listener uses a separate pairing file and accepts prompts for one configured session. Nexus.app can render the remote window with the same presenter and input path as the local desktop. The [test instructions](../gateway/README.md#verify-locally) cover two interruption points.
+
+* After a prompt starts streaming, the server listener closes. The synthetic driver finishes the reply while the listener is down. The same window reconnects to a new listener and displays the finished reply.
+* Before submission, the test shuts down the client Tailscale node. It submits the prompt, discards traffic until the window detects the outage and starts the node again from its saved state. The server node stays up. Both nodes, control and relay run on one Linux machine.
+
+Both tests require one submission and one reply, preserved focus, the selected tab and unsent drafts. The test inspects the transcript before rendering, switches to the full view to verify the synthetic peer exchange exists, then folds it again. Sync tests check the server output under backpressure. Vision passed 207 selected checks, including both scenarios. The strengthened test waits through the eight-second outage threshold. Both scenarios passed three consecutive runs after that change.
+
+At `73842c1aa` the [unified workflow](https://github.com/robotgamedevelopers/nexus/actions/runs/50861528620) passed on macOS and both Linux compilers. The Mac job ran the packaged remote window against a local listener and checked the rendered frame. All ten core platform jobs and five sync jobs passed. The [v1 comparisons](v2-v1-coverage.md#december-21-integrated-build) measure application compatibility separately.
+
+## Field verification for the desktop
+
+Verify the [paired Studio to remote Mac route](v2-desktop-acceptance.md#persistent-remote-desktop) during an interruption and client Tailscale restart. The automated checks leave the physical route and satellite service unverified. The separate UDP and single-connection HTTPS travel tests use an independent text read after reconnect.
 
 ## Application upgrade acceptance
 

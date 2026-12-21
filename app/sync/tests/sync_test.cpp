@@ -91,7 +91,8 @@ void test_peer_filter_on_wire() {
             {1, 1, Kind::Person, true, false, "PERSON-VISIBLE"},
             {2, 1, Kind::Ai, true, false, "ANSWER-VISIBLE"},
             {3, 2, Kind::Person, true, false, "PEER-ENVELOPE", true},
-            {4, 2, Kind::Ai, sealed, false, reply, true}};
+            {4, 2, Kind::CommandNotice, true, false, "PEER-NOTICE", true},
+            {5, 2, Kind::Ai, sealed, false, reply, true}};
         const auto value = sync_ns::encode_synced_transcript(42, sealed ? 0 : 2, entries);
         CHECK(store->transact([&](store_ns::Transaction& tx) {
             return tx.put(sync_ns::kKindSessionTranscript, "42", value);
@@ -151,6 +152,10 @@ void test_peer_filter_on_wire() {
     CHECK(wa.send_hello(true).is_ok());
     pump(sa, wa);
     CHECK(air.captured.find("PEER-") == std::string::npos);
+    air.captured.clear();
+    update("PEER-HIDDEN-AFTER-SNAPSHOT", false);
+    pump(sa, wa);
+    CHECK(air.captured.empty());
     update("Question for you?", true);
     pump(sa, wa);
     CHECK(air.captured.find("Question for you?") != std::string::npos);
@@ -165,6 +170,57 @@ void test_peer_filter_on_wire() {
     pump(sa, wa);
     CHECK(air.captured.find("PEER-ENVELOPE") == std::string::npos);
     CHECK(air.captured.find("PEER-PROSE") != std::string::npos);
+
+    // A full-view delta is already in transit and another is waiting in the
+    // outbox. Neither may enter the new replica. Only the latter can still be
+    // stopped on the wire.
+    update("PEER-IN-FLIGHT", false);
+    CHECK(sb.tick().is_ok());
+    CHECK(desk.captured.find("PEER-IN-FLIGHT") != std::string::npos);
+    desk.captured.clear();
+    desk.refuse_all[sync_ns::kChannelState] = true;
+    update("PEER-WAITING", false);
+    CHECK(sb.tick().is_ok() && sb.outbox_bytes() > 0);
+    wb.set_transcript_view(View::FoldPeers);
+    CHECK(wb.tick().is_ok());
+    auto replica = [&] {
+        const auto row = wb.get(sync_ns::kKindSessionTranscript, "42");
+        CHECK(row.has_value());
+        return str_of(row->value);
+    };
+    CHECK(replica().find("PEER-") == std::string::npos);
+    desk.refuse_all[sync_ns::kChannelState] = false;
+    pump(sb, wb);
+    CHECK(desk.captured.find("PEER-") == std::string::npos);
+    CHECK(replica().find("ANSWER-VISIBLE") != std::string::npos);
+    CHECK(wb.applied_seq() == store->seq());
+
+    // A change can reach the server just before the connection breaks.
+    // The forced snapshot is still owed until the window actually applies it.
+    wb.set_transcript_view(View::Full);
+    CHECK(wb.tick().is_ok());
+    CHECK(sb.tick().is_ok());
+    b.drop_channel_queues(sync_ns::kChannelState);
+    sb.unbind_connection(1);
+    wb.on_link_reconnected();
+    pump(sb, wb);
+    CHECK(replica().find("PEER-WAITING") != std::string::npos);
+
+    // Supersede a whole queued snapshot, including its unanswered hello.
+    desk.captured.clear();
+    desk.refuse_all[sync_ns::kChannelState] = true;
+    CHECK(wb.send_hello(true).is_ok());
+    CHECK(sb.tick().is_ok() && sb.outbox_bytes() > 0);
+    wb.set_transcript_view(View::FoldPeers);
+    CHECK(wb.tick().is_ok());
+    desk.refuse_all[sync_ns::kChannelState] = false;
+    const auto count = wb.snapshots_applied();
+    pump(sb, wb);
+    CHECK(wb.snapshots_applied() == count + 1);
+    CHECK(desk.captured.find("PEER-") == std::string::npos);
+    wb.set_transcript_view(View::Full);
+    pump(sb, wb);
+    CHECK(replica().find("PEER-NOTICE") != std::string::npos);
 
     // Reuse the server for a folded window. The disconnected Full session
     // must never stream its own deltas down the replacement window's link.
