@@ -282,7 +282,7 @@ if(NEXUS_UNIFIED_ENGINE)
             set_tests_properties(macos_nexus_app_client_e2e PROPERTIES LABELS "e2e;functional" TIMEOUT 120)
             find_program(NEXUS_DESKTOP_FIXTURE_PYTHON NAMES python3 REQUIRED)
             add_test(NAME macos_nexus_app_remote_window
-                COMMAND "${NEXUS_DESKTOP_FIXTURE_PYTHON}" "${CMAKE_CURRENT_SOURCE_DIR}/engine/macos_remote_window_test.py"
+                COMMAND "${NEXUS_DESKTOP_FIXTURE_PYTHON}" "${CMAKE_CURRENT_SOURCE_DIR}/../tests/travel/macos_remote_window_test.py"
                     "$<TARGET_FILE:nexus-engine>" "${CMAKE_CURRENT_SOURCE_DIR}/.." "$<TARGET_FILE:nexus_unified_client_app>")
             set_tests_properties(macos_nexus_app_remote_window PROPERTIES LABELS "functional;e2e" TIMEOUT 65)
             add_test(NAME macos_nexus_app_interactive_startup
