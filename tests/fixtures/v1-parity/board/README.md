@@ -1,5 +1,10 @@
 # v1 parity fixture: the board
 
+The frozen `v1_parity_board` run retains the old 50-note refusal. Run `board_current_v1`
+for the contract after v1 #2128. It replays the same requests and checks that the next
+shared and private posts each return the full success receipt and a fresh ID.
+
+
 What v1 does for `nexus_bus_status` board verbs, as data: each case is an AI's call and the exact answer v1 gives
 (`isError` and the text). Source: nexus main `01058c7a5` (release 1.0.73). Every string was transcribed from the
 source lines cited below, not captured from a live server. All names, ids, paths and contents are invented (AIs `ada`,

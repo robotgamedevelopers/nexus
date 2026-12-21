@@ -357,7 +357,10 @@ bool schema_check(Surface& s, const JsonValue& schema, std::string& why) {
 }  // namespace
 
 int main(int argc, char** argv) {
-    const std::string path = argc > 1 ? argv[1] : NEXUS_BOARD_CASES;
+    const bool current = argc > 1 && std::string(argv[1]) == "--current-v1";
+    const int file_arg = current ? 2 : 1;
+    const std::string path = argc > file_arg ? argv[file_arg] : NEXUS_BOARD_CASES;
+    int current_posts = 0;
     std::string text;
     if (!read_file(path, text)) {
         std::fprintf(stderr, "board parity: cannot read %s\n", path.c_str());
@@ -417,7 +420,20 @@ int main(int argc, char** argv) {
                 }
                 if (st.find("expect")) ok = expect_files(st, sc, why);
                 else if (st.find("race")) ok = race_step(st, sc, why);
-                else ok = call_step(st, sc, bind_prefix, why);
+                else if (current && name == "open-cap-50" && (step == 51 || step == 52)) {
+                    // #2128 removed the count limit. Keep the frozen requests, bind both new
+                    // IDs and compare the full receipts from v1 src/server/drivers.cpp.
+                    const bool shared = step == 51;
+                    JsonValue post = JsonValue::make_object();
+                    if (!st.find("as") || !st.find("args")) return 2;
+                    post.object_val.emplace_back("as", *st.find("as"));
+                    post.object_val.emplace_back("args", *st.find("args"));
+                    post.object_val.emplace_back("bind", JsonValue::make_string(shared ? "S" : "P"));
+                    post.object_val.emplace_back("text", JsonValue::make_string(
+                        shared ? "Posted {S} on the shared board." : "Posted {P} on your private board."));
+                    ok = call_step(post, sc, bind_prefix, why);
+                    ++current_posts;
+                } else ok = call_step(st, sc, bind_prefix, why);
                 if (ok) {
                     ++t.pass, ++total.pass;
                 } else {
@@ -437,5 +453,9 @@ int main(int argc, char** argv) {
                     kv.second.fail == 0 ? "PASS" : "FAIL");
     std::printf("board v1 parity: %d of %d checks pass; %s\n", total.pass, total.pass + total.fail,
                 total.fail == 0 && total.pass > 0 ? "PASS" : "FAIL");
+    if (current && current_posts != 2) {
+        std::fprintf(stderr, "Expected two post-limit cases, ran %d\n", current_posts);
+        return 2;
+    }
     return total.fail == 0 && total.pass > 0 ? 0 : 1;
 }

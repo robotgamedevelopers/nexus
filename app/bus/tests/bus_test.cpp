@@ -1216,6 +1216,17 @@ void test_newest_open_notes() {
               "board all includes taken notes with metadata and filters by viewer");
         check(all.find("shared-10.") < all.find("shared-9.") && all.find("shared-9.") != std::string::npos,
               "equal-time notes in newest-first posting order");
+
+        // V1 #2128 removed the author's posting cap. The short view still shows 20.
+        for (int i = 21; i <= 51; ++i) {
+            check(bus.board_post({"emma", {}, "shared-" + std::to_string(i) + ".", {}}).status.ok,
+                  "open board notes can exceed fifty");
+        }
+        const auto latest = bus.board("emma");
+        check(latest.find("shared-51.") != std::string::npos &&
+              latest.find("shared-1.") == std::string::npos &&
+              bus.board("emma", true).find("shared-1.") != std::string::npos,
+              "short board limits display without dropping older notes");
     }
 }
 

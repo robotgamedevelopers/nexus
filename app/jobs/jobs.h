@@ -486,7 +486,6 @@ private:
 
 // ---- Owned-Work Ledger (nexus_own & SSH job hooks parity) ----
 
-inline constexpr std::size_t kMaxOwnedDeclarations = 32;
 inline constexpr std::size_t kMaxOwnedWhatBytes = 200;
 inline constexpr std::size_t kMaxOwnedHowToStopBytes = 400;
 
