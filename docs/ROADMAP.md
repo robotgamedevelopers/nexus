@@ -17,7 +17,9 @@ The [core checklist](v2-core-verification.md) has **12 of 12 implementation task
 ### Before switching from v1
 
 Follow the [v1 parity roadmap](v2-parity-roadmap.md) for the daily workflow, provider, fleet, customization and deployment tasks.
-Start with held messages, command routing and Stop. The [UI spec](ui-spec.md) defines the intended behavior.
+The [parity branch](https://github.com/robotgamedevelopers/nexus/pull/2138) restores text holding and nudges.
+Prioritize the remaining session and account commands, driver receipts, attachments and provider integration.
+The [December decisions](ui-spec.md#decisions-on-december-21) define the intended behavior.
 The [inventory](parity/coverage.md) connects individual features, commands, tools, guides and fixtures to the work.
 
 Start with the [desktop trial](v2-desktop-handoff.md) in separate state. Verify two real providers, a tab switch during streaming and a clean reopen. Then rehearse migration and rollback on disposable data. Keep v1 available until both directions work. The [v1 coverage ledger](v2-v1-coverage.md) connects the release history, [port inventory](../PORTS.md#feature-table) and current acceptance work.

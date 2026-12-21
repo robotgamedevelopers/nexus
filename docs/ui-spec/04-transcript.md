@@ -228,8 +228,13 @@ out-of-credits bubble and restoring the pulsing blue Knight Rider bar — immedi
 (`Text`, `Tool`, or `ChildAgents`), as well as on `Done(Ok)`, so long turns held open by background subagents never
 leave a stale "Out of credits" card on screen while the AI works (R247, refining R102, R103, R156). Caption geometry, left
 edge, outline `credits_outline_width`; lines in `ui_colors.credits_ink`: `ui_text.credits_out` (Strong), the account's
-email else its name (Body), `ui_text.credits_resets_at` in local time with the `clock` names (Body). At rest while out (`Idle`), no state cursor
-draws (`None`); as soon as the person sends a prompt (`view->outgoing` Frame 1 `Busy`) or a turn tries to run (`Busy`/`Working`), `sync::showsOutOfCredits` and `Hub::refresh` suppress the bubble (`view.credits.out == false`) while the blue working strip pulses (keeping `Hub::rawCredits` friend presence and ethical `Supervisor::creditsHeld` / `waitUntil_` holds intact), returning the bubble immediately if the turn hits the usage limit again. Whenever any session on the account answers without error (`out.answeredOn`) or a usage lookup reports `CreditVerdict::Available`, `Credits::available`, `Supervisor::creditsAvailable`, `Drivers::accountCreditsAvailable`, and `Hub::clearAccountCredits` clear the bubble, `creditsHold_`, and `<dir>/credits` (`CreditsBook`) across every sibling session using that account (R257; part 06). Passive session waits (`Hub::setWaiting` for one-shot self-wakes, unreleased `nexus_own` ownership, and file/`nexus_ssh` jobs, plus `Supervisor::activity` held wakes `heldWake_`/`limitWake_`) are tracked separately from active supervisor/child work so passive waits show blue `Working` while credits remain, yield immediately to `Idle` (`CursorState::None`) + the `"Out of credits"` bubble when out without blocking `/account` switch credit lookups or marking peers working, normalize `Idle` agent counts to `0`, and carry `CreditsBook` across hot-swap `Drivers::adopt` and `/clear` cold restarts (R261, R263). On Antigravity ACP (`agy acp`), launching
+email else its name (Body), `ui_text.credits_resets_at` in local time with the `clock` names (Body). An idle session out of credits shows a steady red cursor and a red session-menu light alongside the bubble.
+A prompt press or retry shows blue immediately and hides the bubble. If the limit returns, the bubble and
+red state return. A successful answer or usage lookup reporting available credits clears the exhausted state
+for every session using that account. Passive waits alone keep the idle red state and zero active agents.
+The account’s recorded state survives a hot swap and `/clear` (R247, R261, R263 and the December 21 decision in 6.3).
+
+On Antigravity ACP (`agy acp`), launching
 with `userSettings.useAiCredits = true` seeded in `<home>/.gemini/config/config.json` enables Google One AI overage
 credits (`beyond = true` only when spendable credit balance meets `minimumCreditAmountForUsage` / `minimumUsableCreditAmount`,
 filtering dust balances), and `Hub::usageLooked` returns `CreditVerdict::Available` for `antigravity` alongside `codex`
@@ -420,24 +425,26 @@ wrapping, selectable:
 picture, `ui_style.footer_padding` apart and above the text; as wide as a person bubble at its widest where the pixels
 allow; height cap and corners as 4.4.8. The window keeps the last 32 (fixed); an older message shows its marker text.
 
-**4.4.10 Math.** In v1.0.35 (`src/chat_markdown.cpp:175-188`), `parseChatMarkdown` configures `prMarkdown` with task
-lists, tables and autolinks only and no math extension, leaving raw `$...$` and `$$...$$` LaTeX delimiters and
-commands visible in chat bubbles (e.g., `$\\le 12\\text{k}$` rendered as `$\\le 12\\textk$` after backslash/brace
-handling, and `$\\to$` left raw). **Build this:** parse inline `$...$` and display `$$...$$` math spans (outside
-code spans and fenced code blocks, and without matching ordinary currency amounts such as `$5` or `$10 and $20`
-following standard opening/closing boundary rules), strip the `$` / `$$` delimiters, and render math cleanly using
-typographic Unicode symbols and upright/italic formatting:
+**4.4.10 Math.** Match v1 `latexSymbols` in `src/chat_markdown.cpp`. In ordinary Markdown text, replace a
+single recognized command between dollar signs, as in `$\to$` → `→`. Use these 17 spellings exactly.
 
-- Common operators, relations, arrows, Greek letters and symbols (`\\le` -> `≤`, `\\ge` -> `≥`, `\\ne` -> `≠`,
-  `\\approx` -> `≈`, `\\equiv` -> `≡`, `\\to` / `\\rightarrow` -> `→`, `\\leftarrow` -> `←`, `\\leftrightarrow` -> `↔`,
-  `\\Rightarrow` -> `⇒`, `\\times` -> `×`, `\\cdot` -> `·`, `\\pm` -> `±`, `\\div` -> `÷`, `\\infty` -> `∞`,
-  `\\alpha`..`\\omega`, `\\Delta`..`\\Omega`, `\\sum`, `\\prod`, `\\int`) render as their Unicode glyphs, and
-  `\\text{...}` / `\\mathrm{...}` unwrap cleanly as upright Body text without losing braces or leaving raw backslashes.
-- Simple superscripts (`^{...}` / `^x`), subscripts (`_{...}` / `_x`) and fractions (`\\frac{a}{b}`) render cleanly
-  (Unicode superscripts/subscripts or positioned smaller runs, and clean `a/b` or stacked layout) without raw TeX
-  syntax leaking; display `$$...$$` sits in its own centred or indented block at the reply measure with `line_pitch`
-  spacing above and below.
-- Markdown copy keeps the original `$...$` / `$$...$$` source; plain-text copy and Find match the rendered text.
+| Commands | Symbol |
+|---|---|
+| `\to`, `\rightarrow` | → |
+| `\leftarrow`, `\gets` | ← |
+| `\leftrightarrow` | ↔ |
+| `\Rightarrow` | ⇒ |
+| `\times` | × |
+| `\le`, `\leq` | ≤ |
+| `\ge`, `\geq` | ≥ |
+| `\ne`, `\neq` | ≠ |
+| `\approx` | ≈ |
+| `\pm` | ± |
+| `\cdot` | · |
+| `\infty` | ∞ |
+
+Keep code literal. Leave all other expressions to ordinary Markdown, including fractions, unsupported
+commands and equations. No additional inline or display typesetting is required. Find matches the visible glyph.
 
 ## 4.5 Data cards
 
@@ -547,16 +554,24 @@ explicitly set to `"fold"`, entries marked `peer` show nothing at all (no line, 
 never draws) except the AI's text that ends a peer turn with a question (its last non-blank line ends with `"?"` or a
 full-width question mark, fixed), shown once the turn is over; until that is known, nothing after it is laid out.
 
-**On toggle** each scrolled-up AI tab keeps the entry at its top, as far into it (if now hidden, the first shown entry
-after it); at the end it stays at the end. Unmeasured single-entry non-tool item heights in `itemsOf()` are backfilled from heights measured later in the other mode (adjusting for `kItemContinuesReply` gap differences when column widths match within `1 px`), and live `transcriptStyle` changes clear `view.hiddenItems` alongside `view.items`, guaranteeing `0.00 px` vertical or horizontal movement across Command-H toggles when nothing visible comes or goes (R258). No flicker; the find count is recounted.
+**Transmission with hide mode on.** Apply the window's visibility rules on the server before sending
+transcript content. Send only the visible text for that window, including visible command answers and
+status messages. Leave hidden bus messages, tool details, notices and folded peer text on the server.
+This applies to initial history, streaming updates, replay and reconnect. Keep the complete history on
+the server. Turning hide mode off makes the additional entries available again under the ordinary display
+rules. One window's preference leaves other windows unchanged.
+
+**On toggle** each scrolled-up AI tab keeps the entry at its top, as far into it as possible. If it becomes
+hidden, use the next visible entry. At the end stay at the end. When nothing visible changes, keep the same
+layout without flicker or movement (R258). Recount Find matches against the new view.
 
 ## 4.7 Find: what matches
 
-The find bar opens only on AI tabs. Build this: find matches only what shows: nothing in an entry left out in the
-current mode (under `"show"`, visible peer AI prose matches while hidden bus/tool entries do not; under `"fold"`,
-peer talk folded away is excluded too). Per entry it searches: for a bus message its label line and body; for a
-tool line its shown label (build this: the label, never the raw text); with Markdown off, the raw text; otherwise each
-parsed paragraph's list marker, table cells and runs, without the quote bar.
+The Find bar opens only on AI tabs. Search text visible in the current mode across the scrollable transcript,
+including entries outside the viewport. Search the displayed tool label alone. Hidden details never match.
+For visible bus messages search the label and body. With Markdown on, search the displayed list markers,
+table cells and runs. Exclude decorative quote bars and rules. With Markdown off search the visible plain text.
+Folded text contributes no matches. Rebuild the count and highlights whenever visibility changes.
 
 - Bytes compared, case folded for ASCII A to Z only (fixed); matches do not overlap; an empty query matches nothing.
   The query is cut at 256 bytes (fixed) on a character boundary. Counting stops at 100 000 (fixed) and appends `"+"` (`100000+`) to `{total}`.

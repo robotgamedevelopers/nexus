@@ -16,14 +16,14 @@ are lightness, chroma and hue in degrees.
 Under the last thing an AI said there is one small rounded cell, the size and shape of the prompt's caret. It tells the
 person, at a glance, what that AI is doing, and nothing else.
 
-When the AI has stopped and is waiting on nothing, the cell is a still block in the prompt box's grey. The person must
+When the AI has stopped with credits available and is waiting on nothing, the cell is a still block in the prompt box's grey. The person must
 be able to trust it: grey means stopped and waiting on nothing, never anything else (R032, R239).
 
 Whenever the AI is running or waiting on pending operations — an open turn, a starting or recovering driver, busy
 harness or active child agents/programs, queued turns/continuations/wakeable bus mail, a scheduled self-wake or retry
 wake, an unreleased `nexus_own` declaration, a running/uncollected `nexus_ssh` job, or an active `/goal` loop — the
 cell stays pulsing blue (Busy/Working) and never falls back to grey prematurely, including across server restarts or
-live engine swaps (R239).
+live engine swaps (R239). For an explicit Stop or exhausted account, apply the exceptions in 6.3.
 
 When the AI works, the cell opens into a row of small blue lamps, one for each agent at work: the AI itself during its
 turn, plus each child agent it runs. A light sweeps across the row and back, as the scanner on the front of KITT, the
@@ -36,8 +36,8 @@ does not sweep; it breathes, bright and dim, every one and a half seconds.
 When an agent starts or ends, its lamp appears or goes whole at the right end of the row. Nothing else moves (R082).
 
 When the AI is broken, the cell is a still red block (R033). When the window has lost its server, the cell is a hollow
-grey outline: nexus does not know right now (R034). When the AI's account is out of credits there is no cell at all;
-the red "Out of credits" bubble is the status (R103).
+grey outline: nexus does not know right now (R034). When the AI is idle and its account is out of credits, the cell is steady red.
+The “Out of credits” bubble explains why.
 
 The person presses Enter on an empty prompt to nudge. On the press itself the window answers: a chime, and every lamp
 flashes bright at once, fades to dark, rests dark a moment, and the sweep starts again from the left. On a stopped AI
@@ -101,16 +101,22 @@ window's side: a lost link, a prompt just pressed (and a session just asked for)
 |---|---|---|
 | Busy | a turn is open, starting, recovering, or stopping; a driver starting; prompts, continuations, or deliverable wakeable bus messages waiting to be taken | the working row (pulsing blue) |
 | Working | the AI's harness waits on tools or child agents (`childAgents > 0`), or any pending session operation (self-wake / `wakeRetry`, unreleased `nexus_own`, running/uncollected `nexus_ssh` job, or active `/goal` loop, R239) | the working row (pulsing blue), identical to Busy |
-| Idle | stopped and waiting on nothing (all five pending-operation classes false, R032, R239) | one solid cell in the prompt's grey |
+| Idle | stopped, waiting on nothing and credits available (R032, R239) | one solid cell in the prompt's grey |
 | Down | broken: driver crashed or keeps failing to start, no login, the last turn ended in an error, a limit waiting on the person's choice, no driver configured, the AI's place gone | one solid red cell |
 | Lost | not connected, or nothing heard from the server for the Lost silence, or no state holds the session | one hollow cell |
-| None | out of credits and idle; no server; not an AI tab | nothing |
+| Idle with credits exhausted | the session is at rest and the account is out of credits | steady red cell and “Out of credits” bubble |
+| None | no server configured or outside an AI tab | nothing |
 
 ### Working: one blue lamp per active agent
 
-A row of lamps, one per agent at work, with a light sweeping across and back (6.4). The count is the server's active
-agents: the child agents, plus one while the AI's own turn is open, and at least 1. Busy and Working draw the same row;
-nothing on the bar tells them apart.
+The lamps show the session's active work, including one for the parent while its turn is open.
+Busy and Working draw the same row. Background programs can occupy lamps too.
+
+**December 21 decision.** Above eight active child agents, show the exact child total in a grey rounded
+rectangle beside the lamps. Exclude the parent turn and background programs. Nine children show `9` even
+when all the lamps fit. With 94 children the label stays `94` as the window narrows. At eight or fewer
+children, omit the badge if all lamps fit. If lamps are clipped, still use the child total when available.
+Keep the legacy overflow label only when there is no separate positive child count.
 
 Lamp colour: lit, `transcript_style.scanner_ink`; unset in vanilla, so `tab_style.selected_fill`, the light blue of the
 selected tab (R030). An unlit lamp while working is the same blue at `ui_style.scanner_dim_gain` of its linear light:
@@ -122,19 +128,19 @@ a dark blue housing, not grey.
   [.] [o] [O] [@] [.]          . dark housing   o cooling   O bright   @ head, white core
 ```
 
-### Idle: one prompt-grey cell (`CursorState::Idle` → `CursorLook::Grey`)
+### Idle with credits available
 
 One solid cell, steady, in `prompt_style.fill`, with the cursor glow in that grey (`ui_style.cursor_glow_radius`,
 `cursor_glow_strength`). It is the working row settled: activity 0 makes every lamp the prompt's fill, and the row has
 folded to one cell. It does not breathe.
 
 **When the person stops the AI.** A turn still ending, a starting driver, live children and a running file job
-still show work. Once that work ends, an otherwise healthy connected AI settles to grey. Held mail, wakes,
+still show work. Once that work ends, an otherwise healthy connected AI with credits settles to grey. Held mail, wakes,
 declarations, a goal or an uncollected result alone cannot keep it blue or start another turn. The person's
 next prompt ends the stop. See `Hub::refresh` in `src/sync/hub.cpp` and `models/StopGrey.tla`.
 
 **Grey vs. Pulsing Blue pending-wait rule (R239) outside a person’s stop.** `Idle` (`CursorLook::Grey`) means the AI has stopped and is waiting
-on nothing. Unless the session is broken (`Red`), out of credits at rest (`None`), or link-lost (`Outline`),
+on nothing. Unless the session is broken (`Red`), out of credits at rest (`Red`), or link-lost (`Outline`),
 the session MUST remain `Busy` / `Working` (`CursorLook::Pulse`) — never falling back to `Grey`, including across
 server restarts and live engine swaps — whenever ANY of the following holds:
 
@@ -154,7 +160,7 @@ server restarts and live engine swaps — whenever ANY of the following holds:
 **Out of credits wins over passive waits (R261, v1.0.44).** Items 3 to 5, and a `/goal` loop or file job with no turn
 running, are passive waits. They never hold the cursor blue on a session that is out of credits: once a usage limit
 or an out-of-credits lookup is reported, a session with only passive waits shows `Idle` with the "Out of credits"
-bubble and no cursor (`None`, R257). Only a real turn or a running child agent hides the bubble and pulses blue.
+bubble and a steady red cursor. Only a real turn or a running child agent hides the bubble and pulses blue.
 Passive waits also never block an `/account` switch's credit lookup, never open a credit-check or attention turn, and
 never make `nexus_bus_status who` call an out-of-credits AI working. Covered in v2 code: `app/sync/session_cursor.cpp`
 (passive waits vs `credits_out`), `app/drivers/sessions.cpp` (held wakes never report Busy), `scripts/views/ui_dsl.star`;
@@ -187,15 +193,18 @@ Lost resets the row: one cell, no spread, nothing carried over. The Disconnected
   [ ]      a thin grey ring, hollow, no glow
 ```
 
-### Out of credits: no cursor at rest; blue while trying (R257, R261, R263)
+### Out of credits
 
-At v1 revision `73f5e722b`, `withCredits` in `src/sync/client.cpp` preserves Idle. The test in
-`tests/sync/sync_test.cpp` checks for a grey pip under the bubble. This differs from the R257 target below
-and from the proposed red light in `t-v1-credits-red`. The retry remains blue in all three cases.
+At rest, show one steady red cell and the “Out of credits” bubble (4.3.9). Use the same red as Down,
+including for the session-menu light. Keep the session idle for reporting and scheduling.
+The December 21 decision supersedes R257’s unlit appearance and v1’s grey pip.
 
-While the session's account is out of credits at rest (`Idle`, note: verified Antigravity overage credits with `beyond = true`
-and spendable credit balance above minimum threshold clear `"Out"` immediately per R253), no cursor is drawn (`CursorState::None`) and the "Out of credits" bubble at the foot of the
-transcript is the status (R103; part 04). As soon as the person sends a prompt (`view->outgoing` -> Frame 1 `Busy`, ahead of any server round trip) or a turn tries to run (`Activity::Busy` or `Activity::Working`, while booting the harness, loading trajectory, running tools, or streaming), `sync::withCredits` preserves `Busy`/`Working` (`CursorLook::Pulse`, pulsing the blue working strip immediately) and `sync::showsOutOfCredits` + `Hub::refresh` hide the "Out of credits" bubble (`TryingIsBlue`, R257; `CursorState::CreditsCheck` and v1.0.35's breathing-red helper are retired in v1.0.43). All ethical account holds (`Supervisor::creditsHeld`, `HoldOutlivesRestart`, and stated `waitUntil_`) and `Hub::rawCredits` friend presence remain intact while trying: if the turn reaches the usage limit again without answering, the "Out of credits" bubble returns immediately at rest (`CursorState::None`); if the turn answers or emits live progress (`Text`, `Tool`, or `ChildAgents`, R247), or a usage lookup reads `CreditVerdict::Available`, out-of-credits clears and `Credits::available` / `Supervisor::creditsAvailable` / `Drivers::accountCreditsAvailable` / `Hub::clearAccountCredits` clear bubbles, `creditsHold_`, and `<dir>/credits` (`CreditsBook`) across every sibling session sharing that account (R257). Passive session waits (`Hub::setWaiting` for one-shot self-wakes, unreleased `nexus_own` ownership, and file/`nexus_ssh` jobs, plus `Supervisor::activity` held wakes `heldWake_`/`limitWake_`) are tracked separately from active supervisor/child work so passive waits show blue `Working` only while `!credits.out`, yielding immediately to `Idle` (`CursorState::None`) and the "Out of credits" bubble when out without blocking `/account` switch credit lookups or marking peers working; `Hub::setActivity` normalizes `Idle` agent counts to `0`, and `Drivers::startSession` (`/clear`), `Drivers::adopt`, and `Supervisor::adopt` carry `<dir>/credits` (`CreditsBook`) across hot-swap adopts and cold restarts (R261, R263). Down stays red while out of credits when the break is something besides the credits. Lost stays Lost.
+On a prompt press or actual retry, hide the bubble and pulse blue immediately, even before the server
+answers. If the limit recurs, restore the bubble and steady red cell. A successful answer, live progress
+or a usage lookup showing available credits clears the exhausted state across sessions sharing the
+account. Count spendable Antigravity overage credit only above the provider’s minimum threshold (R253).
+Preserve the existing credit record across swaps and `/clear`. Losing the link still produces the
+window’s hollow cursor (R034). A broken session remains red.
 
 ### A prompt just sent: working from the press
 
@@ -220,39 +229,20 @@ shown in v1.0.35's `sessionList`).
 | `ui_style.cursor_glow_radius` | 6 (0 to 64) |
 | `ui_style.cursor_glow_strength` | 0.5 (0 to 1) |
 | `transcript_style.scanner_ink` | unset: `tab_style.selected_fill` (`#RRGGBB`) |
-| (fixed) state looks, pressed look | as above: each state's look, none at rest out of credits, Pulse while trying (`Busy`/`Working`); Idle/None to Busy on prompt press |
+| (fixed) state looks, pressed look | as above: each state's look, red at rest out of credits, Pulse while trying (`Busy`/`Working`), Idle to Busy on prompt press |
 | (fixed) Lost silence | 6000 ms |
 | (fixed) Lost stroke | 1.5 |
 
 ## 6.4 The sweep
 
-### Lamp count: at most two thirds of the row (2/3, matching AI text), with grey overflow pill (R245, R246)
+### Lamp count and badge (R245, R246)
 
-The bar is capped at `2/3` of its row width (`66.666667%`, `ui_style.scanner_share_percent = 66.666667` /
-`max_width_fraction = 2/3`, matching AI reply width `reply_width` / `bubble_max_percent`; never full-width wrap, R245,
-R246, superseding R092's unbounded full-row span). The row's room is the prompt's width less `left edge inset` and
-`ui_style.bubble_padding_x × k` when `conversation_panel` is on (`0` when panel is off):
-
-```
-room        = window width × prompt_style.width / 100 - (conversation_panel ? left edge inset + bubble_padding_x × k : 0)
-bar_budget  = max(0, room) × (ui_style.scanner_share_percent / 100)   // <= 2/3 row width (66.666667%, R246)
-pitch       = (cell width + transcript_style.scanner_gap) × k
-fits_plain  = floor((bar_budget + transcript_style.scanner_gap × k + 0.01) / pitch)
-// When count > fits_plain, reserve badge_room (gap + CaptionBubble("+N") width) inside bar_budget:
-fits_badged = floor((max(0, bar_budget - badge_room) + transcript_style.scanner_gap × k + 0.01) / pitch)
-wanted      = max(1, count)
-plain       = clamp(fits_plain, 1, min(wanted, 1000000))
-lamps       = wanted <= plain ? wanted : clamp(fits_badged, 1, min(wanted, 1000000))
-overflow    = wanted - lamps
-```
-
-Because `n` lamps need `n - 1` gaps (`scannerFit`, `src/scanner_glow.h`), one gap is added back before dividing by `pitch`,
-with no `+ 1` pitch extra. However narrow the room, the bar shows at least one lamp. Whenever active agent cells exceed
-what fits inside that `2/3` cap (`count > lamps`), lamps are clipped so the lamps **plus** badge stay within `2/3` and
-the clipped `+N` count (`+<count - lamps>`) renders in a little grey `CaptionBubble` pill (`Meta` role in status/muted
-tone) immediately to the right of the lamps (R245, R246, updating R093; `/agents` continues to report the per-model and
-per-effort table in one bubble, R223, 4.5.4, part 10). The gap between lamps is `transcript_style.scanner_gap`,
-4.2 points (0.15 of the body size). The v1 layout preserves the reported count when computing the overflow. The 4096-child bound in v2's `app/sync/session_cursor.h` belongs to the v2 wire format.
+The default budget for the strip is two thirds of the row, matching AI text. For a cell width `w`, gap
+`g` and budget `b`, the number of whole lamps that fit is `floor((b + g) / (w + g))`. Keep at least one
+lamp. When the child total exceeds eight or lamps would overflow, reserve the measured badge and its gap
+before computing the final lamp count. Include the badge when deciding whether the person's bubble goes
+above the strip. The shipped v1 layout shows only the extra lamps as `+N`. V2 follows the December 21
+decision above. The wire limit is 4,096 child agents.
 
 On Antigravity (`AntigravityAgents`), running lamp count binds each completed `invoke_subagent` to its returned `conversationId` and `Role` label (never `Prompt`), decrements individual killed workers on `manage_subagents(Action="kill", ConversationIds=[...])`, reconciles active vs idle workers on `manage_subagents(Action="list")`, re-activates messaged workers on `send_message(Recipient=...)`, and clears all on `manage_subagents(Action="kill_all")` or turn end so short-lived workers never accumulate (R251). On Muse (`muse_account.py`), when project tools are served, `.agents/agents/{general-purpose,spark,wonder}.md` are staged in the private `--trust-workspace` room to pin default `subagent_spawn` (`general-purpose` and `spark`) to `muse-spark-1.3` at `medium` effort (`wonder` to `muse-wonder-1.0` at `medium` by default, with higher effort available on explicit request) without changing the parent session's model or effort (R256). Before spawning `muse serve` on a resumed Muse session, `muse_account.settle_session_subagents(home, session_id)` traverses the session directory with `O_NOFOLLOW`, takes a non-blocking `flock(LOCK_EX | LOCK_NB)` writer lease on `.session.lock`, and appends + `fsync`s `subagent.control.status_updated` (`"closed"`) for any unfinished child not yet `resultReady` or `closed` so crashed `recoveryPending` rows never leak `agents.execution_capacity = 64` root slots (`re-f1cfac82`, R259). The default per-session `max_subagents` ceiling is `kDefaultMaxSubagents = 1024` (`ais.json` top-level and per-AI overrides in `[1, 1024]`), with Muse's `-c agents.execution_capacity` clamped to `min(limit + 1, 64)` (`MUSE_MOST_CAPACITY = 64` = 63 concurrent sub-agents + 1 root slot) and `scannerFit` verified at `100` and `1025` active lamps (`1024` sub-agents + `1` root turn, `63` clipped lamps + `+N` badge; R260). Child `(label, model, effort)` metadata caps at `kMaxChildLabels = 1024` (`MAX_CHILD_LABELS = 1024`) while `Hub::setChildren` preserves true `childCounts_[id]` so overflow children above `1024` report as `—` without turning into parent rows (R262), and `AntigravityAgents.park()` resets live turn trackers on a parked host while keeping idle workers' `(Role, model, effort)` across turns (R263).
 
@@ -397,8 +387,8 @@ transition is cut short by another.
    shows lit. The sweep starts at the nudge's restart, not at the press: its origin is the later of the start and the
    press plus fade plus dark.
 9. **Into Lost.** At once: one hollow cell; count, spread and afterglow are reset. Out of Lost into working, the row
-   unfolds from one cell and the clock starts from the left; out of Lost into idle, the grey cell.
-10. **Into Red or into no cursor (out of credits).** At once. Red is the separate block `cursor_gap` under the text;
+   unfolds from one cell and the clock starts from the left; out of Lost into idle, red if credits are exhausted and grey otherwise.
+10. **Into Red, including idle out of credits.** At once. Red is the separate block `cursor_gap` under the text;
     while it shows, the row's record is not touched. Back to working when the row was working before: the sweep
     resumes on its old clock, already spread, with no unfold. Back to working from stopped: the normal start (1).
 11. **A prompt pressed over the server's idle.** The press is the stopped-to-working start (1). When the server's state
@@ -516,10 +506,9 @@ is not:
 
 ## 6.10 Many agents, narrow windows, platforms
 
-- **Many agents.** The bar stays capped at `<= 2/3` (`66.666667%`, matching AI reply width) of its row width and never
-  wraps; whenever cells exceed what fits inside that `2/3` cap (including badge room), the little grey `+<N>`
-  `CaptionBubble` overflow pill shows to the right of the lamps within the `2/3` cap (R245, R246). `/agents` gives the
-  per-model/effort breakdown. The `2/3` cap also bounds layout work for large fleets.
+- **Many agents.** The row never wraps. Keep the grey child total to the right of the lamps inside the
+  two-thirds budget, including when every lamp fits and the total exceeds eight. `/agents` gives the
+  per-model and effort breakdown.
 - **Narrow windows.** The room follows `prompt_style.width`; on a tablet the prompt is the window less
   `ui_style.tablet_edge` a side (part 05). However narrow, at least one lamp shows.
 - **Zoom.** Every length scales with k; the lamp count follows the zoomed pitch.
@@ -528,30 +517,21 @@ is not:
 ## 6.11 Session lights
 
 In the session menu under an AI's tab (part 07 owns the menu), each row starts with a round light for that session's
-state: a circle of the light size across, the light gap before the label, radius half its size. The row of the session
-the tab shows takes the tab's own cursor, so a prompt just sent (even from out of credits), or a session just asked for, shows working at once, and
-while idle out of credits it shows no light, as the cursor shows none; other rows take the
-server's state.
+state. The circle is one light size across with a radius half its size. Leave the light gap before
+the label. The shown session follows the tab's cursor, including immediate blue on a sent prompt
+or newly requested session. Other rows take the server's state. All lights are steady.
 
-Each session-menu light is steady. In v1 at `73f5e722b`, `sessionDropMenu` in `src/view.cpp` uses
-`cursorLook`. Busy and Working use `transcript_style.scanner_ink`, falling back to the selected tab fill.
-This includes a retry while out of credits. Down uses the red cursor fill. Other rows use a solid
-`tab_style.ink` dot, including Lost and idle sessions out of credits. The table below preserves the older
-v1.0.35 comparison.
+| State | Session-menu light |
+|---|---|
+| Busy or Working, including a retry | Blue `transcript_style.scanner_ink`, falling back to the selected tab fill |
+| Idle with credits or None | Solid grey `tab_style.ink` |
+| Idle and out of credits | Red `ui_style.cursor_down_*` |
+| Down | Red `ui_style.cursor_down_*` |
+| Lost | Solid grey `tab_style.ink` |
 
-Build this: align session-menu lights with the state cursor (R035, R257): light blue (`cursor_busy_bright_*`) while its AI
-works or tries (`Busy` or `Working`, including from out of credits), `prompt_style.fill` grey when stopped (`Idle`/`None`), a hollow outline in
-`prompt_style.fill` when `Lost`, red (`cursor_down_*`) when `Down`, and nothing while idle out of credits (`CursorState::CreditsCheck` retired in v1.0.43).
-
-| State | Target light (Build this, R035, R257) | Live v1.0.35 (`src/view.cpp:754-783, 7630-7631`) |
-|---|---|---|
-| Busy | `ui_style.cursor_busy_bright_*` (light blue, `#8ddcff`) | same |
-| Working | `ui_style.cursor_busy_bright_*` (light blue) | `ui_style.cursor_working_*` (orange) |
-| Idle, None | `prompt_style.fill` (prompt grey) | `tab_style.ink` (`#999999`) |
-| Out of credits, idle | none: no light | `tab_style.ink` (`#999999`, not hidden) |
-| Down | `ui_style.cursor_down_*` (red, `#ea3d38`) | same |
-| Out of credits, trying (`Busy`/`Working`) | `ui_style.cursor_busy_bright_*` (light blue; v1.0.43 retired `CreditsCheck`) | bright red (`cursor_down_*`) |
-| Lost | hollow ring in `prompt_style.fill` | solid grey dot in `ui_style.cursor_lost_*` |
+The window shares one connection with the server. When that link is lost, keep v1's solid grey menu
+dots. Report link loss through the hollow transcript cursor and Disconnected card. There is no separate
+connection per AI or per session. This December 21 decision supersedes R035's proposed hollow menu ring.
 
 The historical bright endpoint below applies to the v1.0.35 Busy light.
 

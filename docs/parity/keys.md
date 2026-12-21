@@ -23,7 +23,7 @@ and shell means [WindowShell](../../app/window/window_shell.cpp#L1819).
 | 10.8 | System toggle, quit chord hides, switcher releases focus | [Mac presenter](../../core/window/apple.mm) has overlay hotkey support. Check platform aliases, menu conflicts and Wayland toggle. |
 | 10.9 | Touch equivalents plus hardware keyboard on tablets | Desktop renderer alone cannot establish mobile behavior. Exercise phone back, key row, voice and tablet keyboard. |
 | 10.10 | Keep the no-key actions in 10.10, session creation human-only | Check policy palette additions against pointer-only actions and the retired session-open tool. |
-| 10.11 | Escape consumes one layer without dropping drafts | Renderer routes several shortcuts before popup handling. Test IME, menu, modal, drag, Find, selection, history and shell in order. |
+| 10.11 | Escape undoes provisional changes in one layer, preserving drafts and restoring the original tab and session after menu navigation | Renderer routes several shortcuts before popup handling. Test IME, menu, modal, drag, Find, selection, history and shell in order. |
 | 10.12 | Prompt recovers focus after quote, dismiss and secret save | Shell suppresses prompts for menus and secrets. Exercise focus return without stealing an active selection. |
 | 10.13 | Each modal admits only its prescribed inputs | Test renderer lock and popup branches with active menus, outside clicks and global hotkey. |
 | 10.14 | Hide on blur and give focus back except on handoff | Check Mac presenter on app switch, launch and browser sign-in. Verify each other desktop separately. |
@@ -36,9 +36,20 @@ and shell means [WindowShell](../../app/window/window_shell.cpp#L1819).
 
 ## Typed command inventory
 
-Compare policy `route_slash_command` with engine `apply_slash_command`. Counts refer to routing only.
+Compare the [router](../../scripts/views/workspace.star) with the [window and server](../../app/engine/engine.cpp).
+On the parity branch, 19 of 24 commands have routes. Five still report unavailable. A route can provide only
+part of the v1 behavior.
+
+- The new routes are `/help`, `/new`, `/name`, `/agents`, `/quiet`, `/loud`, `/quit`, `/compact`, `/goal`, `/load`, `/merge` and `/close` (including `/close all`).
+- `/restart` reloads the window runtime in process. `/quit` exits the independent remote client. A local host that owns the server refuses to quit.
+- `/account`, `/logout`, `/secrets`, `/terminal` and `/update` remain unavailable on this path.
+- Both `/stop` and `/stop all` act across the selected AI's sessions. Test queued mail, active children and provider delivery separately.
+
+### Original comparison at `07f1db52c`
+
+The counts below describe the preview only.
 
 - Six have corresponding operations. Check `/info`, locked `/usage`, signed-out `/clear`, bare pickers and setters for `/model` and `/effort`, and `/stop`. Accept `/stop all` and the v1 trailing-word behavior. The v2 route limits stop to zero arguments.
 - One has the wrong effect. `/restart` must restart only the window. The engine currently stops the AI and calls `restart_driver`.
-- Seventeen return unavailable on this path. Wire `/help`, `/account`, `/logout`, `/secrets`, `/quiet` including on and off, `/loud`, `/quit`, `/new [name]`, `/terminal`, `/load`, `/close` including all, `/merge`, `/name`, `/goal`, `/compact`, `/agents` and `/update`. Policy has a separate `dispatch_composer_command` for Load. Connect it to the desktop input path.
+- Seventeen return unavailable on this path. Wire `/help`, `/account`, `/logout`, `/secrets`, `/quiet` including on and off, `/loud`, `/quit`, `/new [name]`, `/terminal`, `/load`, `/close` and `/close all`, `/merge`, `/name`, `/goal`, `/compact`, `/agents` and `/update`. Policy has a separate `dispatch_composer_command` for Load. Connect it to the desktop input path. Reject `/close confirm` as an invalid argument without closing the session.
 - Match the exact account hint for retired `/login`, `/select` and `/switch`. Keep purchase refusals for `/upgrade`, `/extra-usage`, `/buy`, `/billing`, `/subscribe`, `/purchase`, `/top-up` and `/topup`. Verify unrelated words such as `/buyout` remain ordinary prompts.

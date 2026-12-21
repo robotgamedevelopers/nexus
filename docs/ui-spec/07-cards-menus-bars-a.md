@@ -337,8 +337,9 @@ in a scroll container so mouse-wheel scrolling works over `accountSelector`, R22
 it wraps. Unlit rows: Caption at `unselected_weight`, inverse tone, one line, never cut (11.10). No accounts: the
 signed-out card does not show; the `/account` card shows `ui_text.no_linked_accounts`.
 
-**Keys inside** (`account_picker_keys`): ArrowUp / ArrowDown light the previous / next account, wrapping; Enter picks the
-lit one; Escape backs out (the signed-out card is then dismissed for that account and tab). The wheel scrolls the
+**Keys inside** (`account_picker_keys`): ArrowUp / ArrowDown move only the highlight, wrapping at the ends.
+Keep native keyboard focus and the selected account unchanged during preview. Enter picks the lit row.
+Escape discards the preview (the signed-out card is then dismissed for that account and tab). The wheel scrolls the
 rows. No other key switches the account (R080). Typing does nothing in a selection dialog. With `sign_in_on_select`, every pick signs in first if needed, then switches; off, a pick only switches.
 A click or tap on a row picks it; a press elsewhere below the strip is swallowed and does not close the card.
 **Closes.** A pick, Escape, the tab leaving the front, a secret ask. **Sounds.** `sounds.dialog` on show;
@@ -456,9 +457,10 @@ the sheet (R228), so Essentials lists `/help` (the one way to open help) and AI 
 **Keys inside.** `ui_keys.dismiss` (Escape) closes. ArrowUp/Down scroll one line (a row line
 plus `row_gap`); PageUp/PageDown and Space/Shift-Space a page (the viewport less a line); Home/End and
 Command-Up/Down the top / bottom; the wheel scrolls; anything else does nothing (all fixed). A mouse click does nothing (Build this: guard `helpInput` with `!keyboard.repeat`, omitted at `view.cpp:10579-10581`).
-`/help` typed while the sheet shows closes it too (Rowan, 2026-12-05, under R229); on a touch screen with no hardware
+While the sheet is open, it consumes typing, including `/help`. The draft stays unchanged.
+On a touch screen with no hardware
 keyboard, tapping inside the header close pill (`[esc] Close`, `view.help.closeKey`) acts as Escape while taps
-outside or elsewhere do nothing (`view.cpp:10598-10621`). **Closes.** Escape or `/help`. **Sounds.** None on open; `sounds.cancel` on close.
+outside or elsewhere do nothing (`view.cpp:10598-10621`). **Closes.** Escape or its touch equivalent. **Sounds.** None on open; `sounds.cancel` on close.
 
 | key | value |
 |---|---|

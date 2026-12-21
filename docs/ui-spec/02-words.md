@@ -10,7 +10,7 @@ words show, then a `| key | words |` table.
 The window takes its words from the client policy. `config.json`'s `ui_text` object is passed through unchanged by the
 shipped Starlark and read by the window. The window's compiled fallbacks for the seven `ui_*` groups (including `ui_text`) are generated from the same
 `config.json`, so no `ui_text` fallback differs from the shipped value. A person changes any word with `ui_text.<key>`. Other config word groups:
-`close_session`, `driver_messages`, `tab_labels`, `clock`, `transcript_style.compaction`,
+`driver_messages`, `tab_labels`, `clock`, `transcript_style.compaction`,
 `transcript_style.tool_previews`, `command_help`, `help.*` and `account_auto_label` (the last two read with a Starlark
 default; the shipped config has neither key).
 
@@ -219,7 +219,8 @@ dirty session. The label falls back to `session_unnamed`. Clean sessions need no
 Command-L and `/load` open the list of the AI's archived sessions (R152, R219, 7.17).
 The December 8 and 10 decisions in `docs/merge.md` supersede R157. `/close` closes immediately and acts as
 `/clear` on the last session. `/close all` stops and archives all sessions of this AI and leaves one fresh session.
-Neither asks. `/merge` makes one session from all of them without asking. `/new` takes an optional name.
+Neither asks. Any other argument to `/close` leaves the session open and shows the argument error.
+`/merge` makes one session from all of them without asking. `/new` takes an optional name.
 Setting or clearing a name writes nothing into the transcript (R143). Refusals of a session
 action show as problem lines.
 
@@ -227,7 +228,6 @@ action show as problem lines.
 |---|---|
 | `ui_text.session_unnamed` | new session |
 | `ui_text.session_new_prompt` | Let's begin |
-| `close_session.confirm` | /close confirm |
 | `ui_text.close_needs_ai` | Select an AI conversation connected to its server to close its session. |
 | `window.star:modals.archive_session.title` | Archive {session}? (`{session}`: the session's label, else `session_unnamed`) |
 | `window.star:modals.clear_session.title` | Clear {session}? |
@@ -245,7 +245,7 @@ action show as problem lines.
 
 A session's label is `/name` (`info.name`), else its harness name, else its first prompt name (`info.promptName`,
 skipping `session_new_prompt`), else its **first** non-slash, non-opening person prompt's first non-empty line, cut to
-`kSessionLabelChars` (48, fixed) characters with "…"; with none, `session_unnamed`. The older `close_session.confirm` form still works on Enter.
+`kSessionLabelChars` (48, fixed) characters with "…"; with none, `session_unnamed`.
 `<16>` is the session limit (fixed). A second Command-N while one is being made
 says nothing. Load (7.17) uses the selection dialog: `ui_text.load_title` heads it, rows show the session label alone
 (`archivedMs` is not formatted into row text), `ui_text.load_empty` shows once the whole list is known empty, and load
@@ -695,7 +695,7 @@ for Command-Enter on a draft of exactly "/logout".
 | `window.star:_COMMAND_PROBLEMS[/close]` | /close takes nothing after it but all: /close all closes every session of this AI. |
 | `window.star:_COMMAND_PROBLEMS[/merge]` | /merge takes nothing after it: it merges every session of this AI into one. |
 | `window.star` Enter or Command-Enter on /merge with arguments | Use /merge on its own: it merges every session of this AI into one. |
-| `window.star:_COMMAND_PROBLEMS[/logout]` | /logout takes nothing after it: it logs out of this conversation's account. (v1.0.35 still reads "it signs out of this conversation's account."; Build this: "logs out", 2.4) |
+| `window.star:_COMMAND_PROBLEMS[/logout]` | /logout takes nothing after it: it logs out of this conversation's account. |
 | `window.star:_COMMAND_PROBLEMS[/secrets]` | the words of `ui_text.secrets_usage` |
 | `window.star:_command_problem[picker]` | Close the open picker first, then press Enter on `<name>`. (for /account with words while a picker is open) |
 | `window.star:_command_problem[other]` | `<name>` takes nothing after it.( `<usage>`) |

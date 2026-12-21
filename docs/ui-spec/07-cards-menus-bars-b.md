@@ -78,10 +78,12 @@ new session completely on its first frame with no empty/Lost flash.
 |---|---|
 | Up / Down, Command-Up / Command-Down | move the light one row; past the last row it goes to the first and back (R227, superseding R131); a held key steps on repeat (R133) |
 | Enter, Command-Enter | show the lit session and close (even while `Command` stays held, `#1049`) |
-| Escape, Command-Escape | close, nothing changes (even while `Command` stays held, `#1049`); Build this: return to `menu.homeTab` after following across tabs (`followSessionMenu` at `view.cpp:10106` currently overwrites `homeTab`) |
+| Escape, Command-Escape | dismiss the menu and restore the tab and session shown when it opened, even while Command stays held (#1049) |
 | Command-N, Command-W, tab keys (`session_menu_passes`) | close the menu and act on its tab; Command-W asks about the lit session (7.10) (R136) |
 | plain Left / Right, typing, paste, every other key | nothing (R134) |
 
+Remember the original tab and session once, when the menu opens. Following the menu across several tabs
+leaves that starting point unchanged. Enter commits the highlighted choice. Escape cancels the preview.
 While Command stays held after the menu was open, a tab key selects its tab as always and the menu opens under the
 next AI tab selected, its shown session lit (R135); releasing Command (the key left of the space bar: Alt on a PC, R162) ends the following.
 
@@ -251,7 +253,7 @@ tab is chosen.
 
 ## 7.21 Find bar
 
-A row over an AI tab's transcript for finding text: a field, a count and two step buttons. Not a modal. A `find_keys`
+A row over an AI tab’s transcript for finding visible text (4.7): a field, a count and two step buttons. Not a modal. A `find_keys`
 open chord on an AI tab with the prompt open shows it, focused, its text selected; another tab coming in front closes
 it.
 

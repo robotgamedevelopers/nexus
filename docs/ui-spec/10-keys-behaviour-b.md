@@ -60,14 +60,13 @@ not starting with a digit. Otherwise show `ui_text.secrets_usage`.
 |---|---|
 | (fixed) command table | the commands above and who answers each |
 | `prompt_commands` | the commands the window treats as nexus's own (default: all of the table) |
-| `close_session.confirm` | words: 02 |
 
 ## 10.16 How a typed line is tested
 
 The window handles dedicated bindings such as the pickers and `/secrets`. In `prompt_key` the client policy
 treats all three send keys as Enter for recognized commands. First match wins. Check `/help`, `/restart`,
 quiet or loud, `/stop all` before plain stop, `/load`, `/quit`, `/new`, `/merge`, `/terminal`, `/close`,
-`/close all`, the legacy `close_session.confirm` text, then `/logout`. Redirect removed commands and explain
+`/close all`, then `/logout`. Reject any other argument to `/close`. Redirect removed commands and explain
 invalid window commands locally. Then apply 5.7 to the remaining text, including the ordinary hold and queue
 rules for unknown slash words. Refuse oversized plans with `ui_text.prompt_failure` (5.3).
 

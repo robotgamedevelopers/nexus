@@ -13,10 +13,10 @@ customization keeps.
 The December 21, 2026 baseline is [v1 main at 73f5e722b](https://github.com/robotgamedevelopers/nexus/tree/73f5e722b),
 including the three changes after v1.0.80. Match the behavior people have in v1 first. Carry forward a
 different target when Glenn has explicitly chosen it. Keep an unresolved difference open until he decides.
-The [parity roadmap](v2-parity-roadmap.md) lists the decisions still needed and the implementation order.
+The [parity roadmap](v2-parity-roadmap.md) lists the work in implementation order.
 
 The body describes the intended vanilla window. “Build this” records earlier design targets and
-“Not determined” marks an open question. Read either with the [decision list](v2-parity-roadmap.md#decisions-for-glenn).
+“Not determined” marks an open question. Read either with the [December decisions](#decisions-on-december-21).
 For current observations and remaining work in v2, use the comparisons below.
 
 | Parts | Comparison |
@@ -35,6 +35,24 @@ The rulings preserve the owner's original wording. “Where v1.0.35 differs”, 
 updates through v1.0.52. Later changes, including [silent delivery of late replies](ui-spec/02-words.md)
 and one tab step per press, take precedence over the older examples. See [conformance](ui-spec/appendix-conformance.md)
 for the checks and [release history](v2-v1-coverage.md) for provenance.
+
+## Decisions on December 21
+
+Glenn settled these ten points for the vanilla window. They supersede conflicting earlier targets.
+The [parity roadmap](v2-parity-roadmap.md) tracks implementation.
+
+| Area | Behavior |
+|---|---|
+| [Math](ui-spec/04-transcript.md) | Keep the 17 single-symbol aliases from v1. |
+| [Thematic breaks](ui-spec/04-transcript.md) | Draw a rule across the available message width. |
+| [Find and hide mode](ui-spec/04-transcript.md) | Search only visible text. With Command-H hide mode on, the server sends only visible transcript content. |
+| [Out of credits](ui-spec/06-knight-rider-bar.md) | Idle shows red in the transcript and session menu. Trying shows blue. |
+| [Connection loss](ui-spec/06-knight-rider-bar.md) | Keep v1's solid grey menu dots. The window reports loss of the shared link. |
+| [Help](ui-spec/07-cards-menus-bars-a.md) | Keep Help modal. Escape dismisses it. |
+| [Session menu](ui-spec/07-cards-menus-bars-b.md) | Escape restores the tab and session shown when the menu opened. |
+| [Logout](ui-spec/02-words.md) | Use “logs out” in the argument error. |
+| [Account preview](ui-spec/11-toolkit.md) | Move only the highlight until confirmation. |
+| [Close](ui-spec/10-keys-behaviour-b.md) | Remove the legacy confirmation command. Keep `/close` and `/close all`. |
 
 ## How to read it
 
@@ -121,7 +139,7 @@ Never write "queued" for the server's queue. The code's `queue` and the `Queue` 
   next choice.
 - **Sheet**: the help sheet, a modal over the whole window.
 - **Menu**: a list that drops from its tab (the session menu, the account menu). It takes its keys while open and
-  closes silently on Escape. A menu is not a modal.
+  closes silently on Escape, restoring the state from before the preview. A menu is not a modal.
 
 ### The conversation
 
@@ -146,7 +164,7 @@ The cursor states:
 
 - **Idle, or stopped**: the turn is closed and the AI waits on nothing (no pending turn, driver/child work, queued
   turn/wakeable message, self-wake/`wakeRetry`, unreleased `nexus_own`, running/uncollected `nexus_ssh`, or active
-  `/goal`). It draws one solid cell in the prompt's grey. Grey means this and nothing else (R032, R239).
+  `/goal`). With credits available it draws one solid grey cell. See 6.3 for passive waits and Stop.
 - **Busy**: a turn is open, starting, recovering, or stopping, or prompts/continuations/wakeable bus messages await. It
   draws the pulsing blue working strip.
 - **Working**: the harness waits on tools or child agents, or any pending session operation (`self-wake` / `wakeRetry`,
@@ -154,10 +172,11 @@ The cursor states:
   busy.
 - **Down**: broken. The driver crashed or will not start, there is no login, the last turn ended in an error, or a
   limit waits on the person's choice. It draws one steady red cell.
-- **Lost**: the window has lost its server, or no state holds the session. It draws a hollow grey outline, never
-  filled.
-- **Credits check**: out of credits, while a turn runs to see if they are back. **Out of credits**: the account has
-  none. Neither draws a cursor; the "Out of credits" bubble is the status.
+- **Lost**: the window has lost its server, or no state holds the session. The transcript cursor is hollow grey.
+  The menu keeps the solid grey dot. The link is shared across sessions.
+- **Out of credits** means the account has exhausted its available allowance. At rest the cursor and
+  session-menu light turn red. A prompt press or retry turns them blue immediately. The credit bubble
+  explains the idle state and disappears during a retry.
 - **Pending**: the window's own look ahead of the server. A prompt just sent, or a new session just asked for, shows
   busy from the press until the server's state holds it. Pending never shows grey.
 

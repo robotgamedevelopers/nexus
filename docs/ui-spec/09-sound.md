@@ -207,9 +207,6 @@ nudge having been its sound.
 | `/close` in an AI tab with two or more live sessions | once before closing, even when dirty. On the last session use the `/clear` path instead | `session_close` |
 | an account finishes signing in | it needed sign-in in the last state and does not now | `ready` |
 
-Not determined: whether `/close confirm` (a server command the server may refuse) plays the close cue; R180 names every
-session close.
-
 **Copy:**
 
 | event | condition | slot |

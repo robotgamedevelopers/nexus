@@ -69,7 +69,7 @@ with no keyboard; with one attached it takes the macOS chords (R017).
 | Command-Up, Down | Alt-Up, Down | none | `previous_session`, `next_session`: the session menu on AI tabs (10.3; note: v1.0.35 still routes `step_session` globally ahead of Sprint and Terminals) | `window_keys` |
 | Command-L | Alt-L | type `/load` | `archived_sessions`: Load, on an AI tab only; `/load` is the same (R152, R219; 7.17) | `window_keys` |
 | Command-Escape | Alt-Escape | type `/stop` | `stop` (R158; 10.17) | `window_keys` |
-| Command-H | Alt-H | Hide mode row (7.18, 7.20) | `hide_mode`: toggle hide mode for every AI tab (R097) | `hide_mode_keys` |
+| Command-H | Alt-H | Hide mode row (7.18, 7.20) | `hide_mode`: toggle hide mode for every AI tab in this window, including server-side transcript filtering (4.6, R097) | `hide_mode_keys` |
 | none shipped | none | none | `reload_dashboard`: reload the sprint tab's page | `reload_dashboard_keys` |
 
 Build this: Command-Shift-+ zooms in on Linux as on the other desktops.
@@ -93,7 +93,7 @@ the next row and Up the previous, wrapping at the ends, the shown session keepin
 light one row, wrapping (R130, R227); the menu's keys are 7.16. Build this: scope `previous_session` / `next_session` (`step_session`) to AI tabs only so Sprint (`10.7`) and Terminals
 (`10.6`, `11.14`) keep receiving `Command-Up/Down` (in v1.0.35 `window.star:811, 816-820` still emits them globally
 in `windowApp.shortcuts`, and `FrameHost::route` intercepts them ahead of `board->event` and terminals). In the
-open session menu, `Command-Enter` picks and `Command-Escape` closes even while `Command` stays held (`#1049`).
+open session menu, `Command-Enter` picks and `Command-Escape` restores the opening tab and session even while `Command` stays held (`#1049`).
 
 **Command-N** makes one session of the AI on the press, never on repeat (R146), with the shown session's account,
 model and effort, and shows it at once, typable, with no line and no wait for the server or the driver (R145). The
@@ -262,7 +262,7 @@ was retired in v1.0.52, PR #1136 (R267, superseding R242).
 
 1. An input method composing in the focused field: the composition is cancelled.
 2. The lock card (iOS): it hides the window (7.6; Build this: wire `view.hide` on iOS and honour `ui_keys.confirm`/`dismiss` in `lockScreenTakes`).
-3. The session menu: it closes silently, back to the tab it opened on (R187; 7.16).
+3. The session menu: it closes silently, back to the tab and session shown when it opened (R187; 7.16).
 4. A modal, the topmost (R177): `sounds.cancel`, then it closes. Order: the help sheet; a policy modal (its no;
    7.10); Load (7.17); the secret ask or vault; the server dialog; the accounts list or account card; the account selector
    (signed-out card, account picker) or the model or effort picker.

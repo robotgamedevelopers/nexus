@@ -5,7 +5,9 @@
 **Update at [3323f2afb](../../app/tests/engine_desktop_held_composer_test.cpp).**
 The desktop now holds plain text locally, shows a preview, joins paragraphs and restores held and editable text separately.
 The test passed on Linux with a mock driver, including two reopens. The comparison below describes the earlier baseline.
-Busy turns, queue takeover, attachments, the dashed bubble and cues remain open.
+The [nudge test](../../app/tests/engine_desktop_nudge_test.cpp) now exercises busy turns and person-only
+queue takeover. The renderer wraps the held preview and draws its dashed outline. Finish attachments, rich editing,
+cue configuration and provider-specific steering checks.
 
 **Check holding first.** With the shipped policy, type A, Enter, B, Enter. Expect a single local dashed bubble containing `A\n\nB`, an empty editor and zero submissions. Switch sessions, quit and reopen. Empty Enter must now send exactly once. Keep Command-Enter with only a fresh draft as the direct send. Test before and after the server echo.
 

@@ -190,11 +190,11 @@ scrolling does not reach the selection dialog, which scrolls its own rows (7.11)
 fit, slid to stay on screen. Fill `bg2`, a 1-point `line3` border, corners `message_card.radius` (R020), no shadow,
 no padding, no scrolling. Escape
 on it or on its control closes it and returns the focus to the control; a primary press outside both closes it. While
-it shows it holds the wheel. Up and Down move between its items only if the menu keeps focus. In v1 `accountRows` still
-moves native focus on preview changes (`src/view.cpp`, lines 2025–2047). The target keeps native focus still.
+it shows it holds the wheel. Up and Down move only the visual highlight. Keep native focus and the
+current account unchanged during preview. Enter commits the highlighted account. Escape discards the preview.
 
-**The /account card’s rows** use the same selection card as the accounts list. Nexus moves the highlight with
-the arrows and accepts with Enter. A dismissal outside the card leaves the selection unchanged.
+**The /account card’s rows** use the same selection card as the accounts list. Apply the same preview
+and confirmation rule to keyboard navigation. A click or tap picks a row as described in 7.11.
 
 ## 11.6 Tabs and the strip
 

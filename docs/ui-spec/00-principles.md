@@ -57,13 +57,14 @@ Example: hide mode (see 4.6).
 ### 0.2.4 Grey means stopped
 
 A solid grey cell under an AI tab's last text means one thing: the AI is stopped and waiting for the person (R032).
-Light blue is at work, up to two thirds of the row width matching AI reply text (`66.666667%`) with a grey `+N` overflow pill when clipped (R245, R246, refining R092); steady red is broken (R033); a hollow grey outline is a lost
-link (R032, R034). Out of credits shows no cursor at rest (`None`); as soon as the person sends a prompt (Frame 1 ahead of the server) or a turn tries to run (`Busy`/`Working`), the red bubble hides and the pulsing blue working strip returns immediately (`TryingIsBlue`), returning to the bubble if the turn reaches the usage limit again, while passive session waits (`Hub::setWaiting`: one-shot self-wakes, unreleased `nexus_own` declarations, file/`nexus_ssh` jobs, and wakes held behind `credits_.out()`) yield at once to `Idle` (`None`) and the red bubble when out of credits instead of keeping the cursor blue, `CreditsBook` carries across hot-swap `adopt` and `/clear` cold restarts, and an answered turn or `Available` usage lookup clears out-of-credits state across every sibling session on that account (R103, R247, R257, R261, R263). Nothing pressed shows grey ahead
-of the server. A session's light in a menu follows the same scheme (R035).
+Light blue means work, up to two thirds of the row width with a grey `+N` overflow pill (R245, R246).
+Steady red means a broken session or an idle session out of credits. The credit bubble explains the latter.
+Sending a prompt turns the light blue immediately and hides the bubble. A further limit restores the red light
+and bubble. A successful turn or available credit reading clears the exhausted state across sibling sessions
+on that account. Passive waits alone do not turn an exhausted session blue. See 6.3.
 
-The v1 menu now uses the scanner’s blue for work and tool waits, red for a broken harness and tab ink for other
-visible lights. Match the state cursor’s hollow outline on a lost link and omit the light while idle out of credits
-(`CursorState::CreditsCheck` retired in v1.0.43, R257).
+A hollow grey cursor and the Disconnected card report loss of the window’s shared link (R034).
+The session menu keeps a solid grey dot in that case. See 6.11. No session has its own connection indicator.
 
 Example: the state cursor's states (part 06).
 
@@ -175,7 +176,7 @@ Example: every key in the prompt (see 5.7).
 
 ### 0.2.13 Escape backs out one context
 
-Escape leaves the innermost open thing; a terminal tab gets it (R161); only with nothing open does it hide the overlay
+Escape undoes provisional changes and leaves the innermost open thing; a terminal tab gets it (R161); only with nothing open does it hide the overlay
 (R160). The one order is 10.11. Only the stop key stops the AI, and the window never filters a stop (R158).
 
 Example: focus and dismissal (part 10).
@@ -227,7 +228,7 @@ Colour says whose a thing is and what state it is in (R030):
 - **Light blue is the AI**: at work, its work lines, messages between AIs, account switches, compactions (R036, R038,
   R039).
 - **Orange is the person**: the caret, the held bubble's outline, a modal taking input, the goal (R031, R110, R115).
-- **Grey is stopped** (0.2.4). **Red is broken**: a down cursor, the out-of-credits bubble (R033, R102).
+- **Grey is stopped** (0.2.4). **Red needs attention** when broken or idle out of credits (R033, R102).
 - **Neutral** otherwise: dark fills and bubbles, white and light grey text (R040). The app icon is a blue N on an
   orange wave.
 
@@ -244,7 +245,7 @@ being the account picker (R122), takes the cards' fill, its email in the AI's li
 | `prompt_style.caret_ink` | Person: caret, held outline, modal outline, goal outline | 05 |
 | `transcript_style.person_ink` | Person: text in their sent bubble | 04 |
 | `prompt_style.fill` | Stopped: the idle cell and every stopped light; the lost outline's stroke | 05 |
-| `ui_style.cursor_down_*`; `ui_colors.credits_*` | Broken: the red cursor; the out-of-credits bubble | 06, 03 |
+| `ui_style.cursor_down_*`; `ui_colors.credits_*` | Red when down or idle out of credits, with the bubble for credits | 06, 03 |
 | `ui_colors.background`, `.control_*`, `.clock_ink`, `.connecting_ink`, `.table_highlight_ink`; `transcript_style.panel_fill`, `.fill`, `.ink`, `.notice_ink`, `.status_ink`, `.code_fill`; `message_card.fill`, `.ink`; `tab_style.fill` | Neutral | 03, 04, 07 |
 | `ui_colors.find_match`, `.find_current` | Outside the scheme: find matches | 03 |
 | `ui_style.cursor_working_*`, `cursor_lost_*` | Legacy values. The session menu uses scanner blue for work and tab ink for lost (0.2.4) | 06 |

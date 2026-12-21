@@ -483,7 +483,7 @@ Across the table:
 The client policy's `prompt_key` decides; the window carries it out. "Empty" is whitespace only. Ready attachments
 count as held. "Something sent and unread" is the server's queue for the session shown. "Working" is the server's state
 alone, never the pressed look. The policy sees `Enter`, `Command+Enter` and `Command+Shift+Enter` whatever `ui_keys`
-binds (fixed); its "working" is Busy, Working or Credits check (06). "Sent and unread" (`queued > 0`) includes both the server's queue and unhidden in-flight `view.outgoing` bubbles.
+binds (fixed); its "working" is Busy or Working (06). "Sent and unread" (`queued > 0`) includes both the server's queue and unhidden in-flight `view.outgoing` bubbles.
 A hold joins the draft to the held bubble with a blank line. A send takes the held text and ready attachments as one
 message, shown sending; a nudge clears a whitespace draft. In a full send (`Command+Enter` when `held or queued > 0`,
 `#1063`), the draft joins the held bubble last and `interrupt` (`take_queue`) fires regardless of `busy` (deferring

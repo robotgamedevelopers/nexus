@@ -13,7 +13,7 @@ Compare the [v1 window](https://github.com/robotgamedevelopers/nexus/blob/73f5e7
 | 0.2.1 | Same-frame local feedback | Stall sync while typing and scrolling in shell. |
 | 0.2.2 | Preserve drafts and pending work | Engine lines 3960–3965 share a submit path. Restore hold, release, edit and cancellation across restart without premature delivery. |
 | 0.2.3 | Only actionable notices | Compare [transcript](../../app/window/transcript.cpp) filtering against the kept lines, including reconnect. |
-| 0.2.4 | Grey stopped, blue working, red failure, hollow lost | Renderer has cursor and menu paths. Compare overflow and attempted sends while out of credits. |
+| 0.2.4 | Grey stopped, blue working, red for failure or idle out of credits, hollow cursor for link loss | Renderer has cursor and menu paths. Compare overflow and attempted sends while out of credits. |
 | 0.2.5 | Two centred modal types | Apply the [v1 guard](../../tests/window/dialog_guard_scan.cmake) principle to renderer and [secret dialog](../../app/window/secret_dialog.cpp). Check every modal including limit offers. |
 | 0.2.6 | Rounded controls and highlights | Inspect clipped selections and corners in rendered frames. |
 | 0.2.7 | Overlay starts hidden | Exercise presenter hotkey from cold start. |
@@ -63,7 +63,7 @@ Use the v1 view and input cases above for behavioural comparison. Verify the v2 
 | 11.2 | Pointer selection, composition and clipboard | Check [clipboard](../../app/window/prompt_clipboard.h) plus native marked text and drag outside bounds. |
 | 11.3 | Focus order and release activation | Exercise shell routing through nested menus and return to prompt. |
 | 11.4 | Button styles and states | Compare renderer hover, pressed and disabled states. Exclude modal buttons. |
-| 11.5 | Cover, centre, dismiss and restore focus | Compare [popup tests](../../tests/window/test_popups.cpp) with renderer. Keep the account preview focus discrepancy visible. |
+| 11.5 | Cover, centre, dismiss and restore focus | Compare [popup tests](../../tests/window/test_popups.cpp) with renderer. Arrow keys move only the highlight. Escape cancels the preview and Enter accepts it. |
 | 11.6 | Tab strip interactions | Verify [chrome](../../app/window/chrome.cpp) overflow, reordering and close targets. |
 | 11.7 | Scroll units and bounds | Compare transcript wheel, keys, touch inertia and scrollbar timing. |
 | 11.8 | Dashboard handles page gestures | Test workspace page focus, zoom, scrolling and session shortcut conflicts. |
