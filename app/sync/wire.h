@@ -29,6 +29,9 @@ enum class MsgType : std::uint8_t {
     CommandWatermark = 13,
 };
 
+// Also used when narrowing an existing replica while the next snapshot is in flight.
+bool project_transcript(TranscriptView view, store::Bytes& value, bool text_only);
+
 struct FrameHeader {
     SyncVersion version;
     MsgType type = MsgType::WindowHello;

@@ -32,7 +32,7 @@ int main(int argc, char** argv) {
 
     if (argc < 2) {
         std::fprintf(stderr,
-                     "usage: nexus-engine <server|window|ssp-server|ssp-client|text-client|cutover|self-check> [options]\n");
+                     "usage: nexus-engine <server|window|ssp-server|desktop-server|ssp-client|text-client|cutover|self-check> [options]\n");
         return 2;
     }
 
@@ -40,6 +40,8 @@ int main(int argc, char** argv) {
     EngineConfig cfg;
     SspClientOptions connection;
     bool read_latest = false;
+    const bool desktop = mode == "desktop-server";
+    std::string desktop_session;
     std::string module_path;
     std::string bind_host = "127.0.0.1";  // loopback unless --bind names the tailnet address; never a wildcard
     std::string server_host = "127.0.0.1";
@@ -47,7 +49,7 @@ int main(int argc, char** argv) {
     std::string connect_file;
     bool print_connect = false;
     std::uint16_t port = 0;
-    std::int64_t max_ms = mode == "text-client" ? 600000 : 30000;
+    std::int64_t max_ms = (mode == "text-client" || desktop) ? 600000 : 30000;
     std::intptr_t conn_fd = nexus::core::platform::invalid_handle;
     bool expect_handover = false;
     bool send_shutdown = false;
@@ -70,12 +72,35 @@ int main(int argc, char** argv) {
         auto next_val = [&]() -> std::string {
             return (i + 1 < argc) ? std::string(argv[++i]) : std::string{};
         };
+        if (desktop && arg != "--state-dir" && arg != "--repo-root" && arg != "--bind" &&
+            arg != "--port" && arg != "--ready-file" && arg != "--desktop-session" && arg != "--max-ms") {
+            std::fprintf(stderr, "unsupported desktop-server option\n");
+            return 2;
+        }
+        if (desktop && (i + 1 >= argc || !*argv[i + 1] || std::strncmp(argv[i + 1], "--", 2) == 0)) {
+            std::fprintf(stderr, "missing desktop-server option value\n");
+            return 2;
+        }
+        if (desktop && (arg == "--port" || arg == "--max-ms")) {
+            const auto value = next_val();
+            std::int64_t n = 0;
+            const auto end = value.data() + value.size();
+            const auto parsed = std::from_chars(value.data(), end, n);
+            if (parsed.ec != std::errc{} || parsed.ptr != end || n < 0 ||
+                (arg == "--port" ? n > 65535 : n == 0)) {
+                std::fprintf(stderr, "invalid %s\n", arg.c_str());
+                return 2;
+            }
+            if (arg == "--port") port = static_cast<std::uint16_t>(n);
+            else max_ms = n;
+            continue;
+        }
         if (arg == "--state-dir") cfg.state_dir = next_val();
         else if (arg == "--repo-root") cfg.repo_root = next_val();
         else if (arg == "--module") module_path = next_val();
         else if (arg == "--bind") bind_host = next_val();
         else if (arg == "--host") server_host = next_val();
-        else if (arg == "--gateway-port" || arg == "--text-session") {
+        else if (arg == "--gateway-port" || arg == "--text-session" || arg == "--desktop-session") {
             const auto value = next_val();
             std::uint64_t n = 0;
             const auto end = value.data() + value.size();
@@ -86,7 +111,13 @@ int main(int argc, char** argv) {
                 return 2;
             }
             if (arg == "--gateway-port") connection.gateway_port = static_cast<std::uint16_t>(n);
-            else connection.text_session = std::to_string(n);
+            else if (arg == "--desktop-session") {
+                if (!desktop || !desktop_session.empty()) {
+                    std::fprintf(stderr, "use --desktop-session once with desktop-server\n");
+                    return 2;
+                }
+                desktop_session = std::to_string(n);
+            } else connection.text_session = std::to_string(n);
         }
         else if (arg == "--read-latest") read_latest = true;
         else if (arg == "--fold-peer-talk") cfg.fold_peer_talk = true;
@@ -170,7 +201,14 @@ int main(int argc, char** argv) {
         return rc;
     }
 
-    if (mode == "ssp-server") {
+    if (mode == "ssp-server" || desktop) {
+        if (desktop && (desktop_session.empty() || ready_file.empty() || max_ms <= 0 ||
+                        !resolve_state_dir(cfg.state_dir, nullptr, nullptr, cfg.state_dir).ok())) {
+            std::fprintf(stderr, "desktop-server requires an absolute non-root --state-dir, --desktop-session ID, --ready-file PATH and a positive timeout. "
+                                 "Text, gateway client and test controls are unavailable.\n");
+            return 2;
+        }
+        const auto& writable_session = desktop ? desktop_session : connection.text_session;
         if (cfg.state_dir.empty()) {
             std::fprintf(stderr, "nexus-engine ssp-server: --state-dir required\n");
             return 2;
@@ -179,8 +217,8 @@ int main(int argc, char** argv) {
             std::fprintf(stderr, "nexus-engine ssp-server: %s\n", bs.what.c_str());
             return 2;
         }
-        if (!connection.text_session.empty()) {
-            cfg.allow_window_prompt = [sid = connection.text_session](const auto& id, const auto&) {
+        if (!writable_session.empty()) {
+            cfg.allow_window_prompt = [sid = writable_session](const auto& id, const auto&) {
                 return sid == id;
             };
         }
@@ -189,15 +227,15 @@ int main(int argc, char** argv) {
             std::fprintf(stderr, "nexus-engine ssp-server open failed: %s\n", st.what.c_str());
             return 1;
         }
-        if (!connection.text_session.empty()) {
-            const auto* snap = eng.drivers().session(connection.text_session);
+        if (!writable_session.empty()) {
+            const auto* snap = eng.drivers().session(writable_session);
             bool found = false;
             for (const auto& s : eng.bus().snapshot().sessions) {
-                if (snap && !snap->config.binary.empty() && std::to_string(s.id) == connection.text_session && !s.archived &&
+                if (snap && !snap->config.binary.empty() && std::to_string(s.id) == writable_session && !s.archived &&
                     s.instance == "local" && s.ai_name == snap->config.ai_name) found = true;
             }
             if (!found) {
-                std::fprintf(stderr, "no configured local driver for --text-session\n");
+                std::fprintf(stderr, "no configured local driver for the requested session\n");
                 return 2;
             }
             (void)eng.tick_bus();
@@ -205,12 +243,12 @@ int main(int argc, char** argv) {
         // The install's key, random, made once and kept 0600 in the state directory (opened above, so it exists).
         std::vector<std::uint8_t> key;
         bool key_is_new = false;
-        if (const auto ks = load_or_create_link_key(cfg.state_dir + "/link.key", key, &key_is_new); !ks.ok()) {
+        if (const auto ks = load_or_create_link_key(cfg.state_dir + (desktop ? "/desktop-link.key" : "/link.key"), key, &key_is_new); !ks.ok()) {
             std::fprintf(stderr, "nexus-engine ssp-server: link key: %s\n", ks.what.c_str());
             return 1;
         }
         const int rc = run_ssp_server_loop(eng, bind_host, port, key, ready_file, max_ms, cfg.state_dir, key_is_new,
-                                           print_connect, connection.text_session);
+                                           print_connect, connection.text_session, desktop);
         nexus::core::link::secure_zero(key.data(), key.size());
         return rc;
     }

@@ -12,7 +12,7 @@ possible in Starlark.
 
 ### Core progress on December 21
 
-The [core checklist](v2-core-verification.md) has **11 of 12 tasks complete (91.7%)**. The remaining task is a live remote connection trial, including a Tailscale restart while the desktop stays open. The [travel tests](../gateway/README.md) cover direct UDP and single-connection HTTPS interruptions on loopback. Both peers need the new link format. The [v1 comparisons](v2-v1-coverage.md#december-21-integrated-build) and desktop acceptance remain separate.
+The [core checklist](v2-core-verification.md) has **11 of 12 tasks complete (91.7%)**. The remaining task is a live remote connection trial, including a Tailscale restart while the desktop stays open. The [travel tests](../gateway/README.md) cover direct UDP and single-connection HTTPS interruptions on loopback. A remote window also recovered across three isolated Tailscale restarts on Vision. Both peers need the new link format. The [v1 comparisons](v2-v1-coverage.md#december-21-integrated-build) and desktop acceptance remain separate.
 
 ### Before switching from v1
 

@@ -4645,7 +4645,8 @@ public:
     std::uint64_t connection_id() const override { return conn_id_; }
     void set_connection_id(std::uint64_t conn_id) { conn_id_ = conn_id; }
 
-    void reset() { ids_.clear(); ++conn_id_; }
+    void reset() { ids_.clear(); eof_ = false; ++conn_id_; }
+    bool eof() const noexcept { return eof_; }
     void bind_existing_channels() {
         for (core::link::ChannelId cid : session_.channels()) {
             core::link::ChannelStatus st;
@@ -4675,6 +4676,10 @@ public:
         auto it = ids_.find(channel);
         if (it == ids_.end()) return sync::Status::ok();
         const auto rs = session_.read_channel(it->second, data, capacity, out_got);
+        if (rs.code == core::link::Code::closed) {
+            eof_ = true;
+            return sync::Status::make(sync::Code::Closed, rs.what);
+        }
         if (!rs.ok()) return sync::Status::make(sync::Code::Failed, rs.what);
         return sync::Status::ok();
     }
@@ -4682,6 +4687,7 @@ public:
 private:
     core::link::Session& session_;
     std::uint64_t conn_id_ = 1;
+    bool eof_ = false;
     std::map<std::string, core::link::ChannelId> ids_;
 };
 
@@ -4798,7 +4804,10 @@ int run_ssp_server_loop(
     const std::string& state_dir,
     bool key_is_new,
     bool print_connect,
-    const std::string& text_session) {
+    const std::string& text_session,
+    bool desktop_only,
+    const std::atomic<bool>* stop) {
+    const bool sync_only = desktop_only || !text_session.empty();
     if (const auto bs = check_link_bind_address(bind_host); !bs.ok()) {
         std::fprintf(stderr, "SSP bind: %s\n", bs.what.c_str());
         return 2;
@@ -4807,7 +4816,8 @@ int run_ssp_server_loop(
     // without them a restarted server would send its nonces again under the same key. The file is made with the key
     // (key_is_new) and is refused missing under an older one.
     core::link::FileEpochStore epochs;
-    if (const auto es = core::link::FileEpochStore::open(state_dir + "/link.epochs", key, key_is_new, epochs); !es.ok()) {
+    const auto epoch_path = state_dir + (desktop_only ? "/desktop-link.epochs" : "/link.epochs");
+    if (const auto es = core::link::FileEpochStore::open(epoch_path, key, key_is_new, epochs); !es.ok()) {
         std::fprintf(stderr, "SSP epoch store: %s\n", es.what.c_str());
         return 1;
     }
@@ -4838,7 +4848,7 @@ int run_ssp_server_loop(
 
     core::link::SessionOptions sopts;
     sopts.role = core::link::Role::server;
-    if (!text_session.empty()) sopts.max_diff_bytes = 900;
+    if (sync_only) sopts.max_diff_bytes = 900;
     sopts.pacing_ms = 1;
     sopts.initial_rto_ms = 40;
     sopts.epochs = &epochs;
@@ -4848,8 +4858,8 @@ int run_ssp_server_loop(
     std::uint64_t restarts = 0;
 
     std::map<core::link::ChannelId, std::string> rx_accum;
-    const std::int64_t deadline = core::link::system_clock().now_ms() + max_ms;
-    while (core::link::system_clock().now_ms() < deadline) {
+    const auto start = core::link::system_clock().now_ms();
+    while ((!stop || !stop->load()) && core::link::system_clock().now_ms() - start < max_ms) {
         (void)session.tick();
         if (session.peer_restarts() != restarts) {
             restarts = session.peer_restarts();
@@ -4858,7 +4868,7 @@ int run_ssp_server_loop(
             rx_accum.clear();
             sync_bridge.reset();
         }
-        if (session.connected() && !sync_started) {
+        if (session.connected() && !sync_started && !sync_bridge.eof()) {
             // Never replicate raw driver or bus records alongside the projected view.
             sync::ServerOptions remote;
             remote.text_session = text_session;
@@ -4878,12 +4888,18 @@ int run_ssp_server_loop(
         }
         if (sync_started) {
             engine.pump_sync();
+            if (sync_bridge.eof()) {
+                // Session::connected stays true after channel EOF. Unbind this
+                // window and wait for a new peer before accepting another hello.
+                engine.stop_sync_channel();
+                sync_started = false;
+            }
         } else {
             (void)engine.tick_bus();
         }
 
-        if (!text_session.empty()) {
-            // Dedicated text listeners never serve the test control or MCP channels.
+        if (sync_only) {
+            // Desktop and text listeners never serve the test control or MCP channels.
             std::this_thread::sleep_for(std::chrono::milliseconds(5));
             continue;
         }
@@ -4981,40 +4997,48 @@ static Status text_roundtrip(core::link::Session& session, core::link::Clock& cl
         (accepted ? "reply pending, use --read-latest" : "delivery uncertain, check before resending")};
 }
 
-Status run_ssp_client(
-    const EngineConfig& client_cfg,
-    const std::string& server_host,
-    std::uint16_t server_port,
-    const std::vector<std::uint8_t>& key,
-    bool send_shutdown,
-    SspClientReport& out_report,
-    const SspClientOptions& options) {
-    out_report = SspClientReport{};
+namespace {
+
+// Session borrows the cipher, epoch store and selected transport. Keep these
+// at fixed addresses for both one-shot clients and the persistent desktop.
+struct SspClientLink {
+    core::link::FileEpochStore epochs;
+    core::link::Aes256OcbCipher cipher;
+    core::link::UdpSocket udp;
+    core::link::UdpSocket local;
+    std::optional<core::link::FallbackTransport> routes;
+    std::optional<core::link::Session> session;
+
+    Status open(const EngineConfig& client_cfg, const std::string& server_host,
+                std::uint16_t server_port, const std::vector<std::uint8_t>& key,
+                std::uint16_t gateway_port);
+};
+
+Status SspClientLink::open(const EngineConfig& client_cfg, const std::string& server_host,
+                           std::uint16_t server_port, const std::vector<std::uint8_t>& key,
+                           std::uint16_t gateway_port) {
     if (client_cfg.state_dir.empty()) {
         return Status{Code::invalid, 0, "ssp-client: a state directory is required: the link keeps its epochs there"};
     }
     std::error_code dir_ec;
     std::filesystem::create_directories(client_cfg.state_dir, dir_ec);
     if (dir_ec) return Status{Code::os, dir_ec.value(), "ssp-client: " + client_cfg.state_dir + ": " + dir_ec.message()};
-    core::link::FileEpochStore epochs;
     if (const auto es = open_client_epoch_store(client_cfg.state_dir, key, epochs); !es.ok()) {
         return Status{Code::os, 0, "ssp-client epoch store: " + es.what};
     }
 
     std::string resolved_ip;
     if (const auto rs = core::link::resolve_host_address(server_host, resolved_ip); !rs.ok()) {
-        if (!options.gateway_port) return Status{Code::os, 0, "resolve_host_address failed: " + rs.what};
+        if (!gateway_port) return Status{Code::os, 0, "resolve_host_address failed: " + rs.what};
         resolved_ip.clear();
     }
 
-    core::link::Aes256OcbCipher cipher;
     if (const auto cs = core::link::Aes256OcbCipher::create(key, cipher); !cs.ok()) {
         return Status{Code::invalid, 0, cs.what};
     }
-    core::link::UdpSocket udp;
     const bool is_v6 = resolved_ip.find(':') != std::string::npos;
     if (const auto us = udp.open_client(is_v6); !us.ok()) {
-        if (!options.gateway_port) return Status{Code::os, 0, us.what};
+        if (!gateway_port) return Status{Code::os, 0, us.what};
         resolved_ip.clear();
     }
 
@@ -5024,23 +5048,98 @@ Status run_ssp_client(
     sopts.pacing_ms = 1;
     sopts.initial_rto_ms = 40;
     sopts.epochs = &epochs;
-    core::link::UdpSocket local;
     auto& clock = core::link::system_clock();
-    const core::link::Endpoint gateway{"127.0.0.1", options.gateway_port};
-    core::link::FallbackTransport routes(udp, local, clock, sopts.peer, gateway);
+    const core::link::Endpoint gateway{"127.0.0.1", gateway_port};
     core::link::DatagramTransport* transport = &udp;
-    if (options.gateway_port) {
-        if (options.gateway_port < 1024 || options.gateway_port == 65535)
+    if (gateway_port) {
+        if (gateway_port < 1024 || gateway_port == 65535)
             return Status{Code::invalid, 0, "invalid gateway port"};
-        const auto st = local.open_bound(gateway.host, options.gateway_port + 1);
+        const auto st = local.open_bound(gateway.host, gateway_port + 1);
         if (!st.ok()) return Status{Code::os, 0, st.what};
-        transport = &routes;
+        routes.emplace(udp, local, clock, sopts.peer, gateway);
+        transport = &*routes;
         sopts.max_diff_bytes = 900; // keep independent packets on separate TCP lanes
-        sopts.observer = &routes;
+        sopts.observer = &*routes;
         if (!sopts.peer.valid()) sopts.peer = gateway;
     }
-    core::link::Session session(sopts, cipher, *transport, clock);
-    if (!options.text_session.empty()) return text_roundtrip(session, clock, client_cfg, options);
+    session.emplace(sopts, cipher, *transport, clock);
+    return {};
+}
+
+}  // namespace
+
+struct RemoteWindowClient::Impl {
+    explicit Impl(const EngineConfig& cfg) : window(cfg) {}
+
+    SspClientLink link;
+    std::optional<SspSyncBridge> bridge;
+    UnifiedWindowEngine window;
+    std::uint64_t restarts = 0;
+};
+
+RemoteWindowClient::RemoteWindowClient() = default;
+RemoteWindowClient::~RemoteWindowClient() { close(); }
+
+Status RemoteWindowClient::open(const EngineConfig& cfg, const std::string& host,
+                                std::uint16_t port, const std::vector<std::uint8_t>& key,
+                                std::uint16_t gateway_port) {
+    if (impl_) return {Code::busy, 0, "remote window already open"};
+    if (host.empty() || !port) return {Code::invalid, 0, "remote window requires a server host and port"};
+    auto next = std::make_unique<Impl>(cfg);
+    if (auto st = next->link.open(cfg, host, port, key, gateway_port); !st.ok()) return st;
+    next->bridge.emplace(*next->link.session);
+    if (auto st = next->window.open(&*next->bridge); !st.ok()) return st;
+    impl_ = std::move(next);
+    return {};
+}
+
+Status RemoteWindowClient::pump() {
+    if (!impl_) return {Code::closed, 0, "remote window is closed"};
+    auto& session = *impl_->link.session;
+    if (auto st = session.tick(); !st.ok()) return {Code::os, 0, st.what};
+    if (impl_->restarts != session.peer_restarts()) {
+        // A restart replaces the byte streams. An ordinary route change or
+        // outage keeps them intact, including any partially received frames.
+        impl_->restarts = session.peer_restarts();
+        impl_->bridge->reset();
+        impl_->window.window_sync()->on_link_reconnected();
+    }
+    if (auto st = impl_->window.tick_window_sync(); !st.is_ok())
+        return {Code::os, 0, "remote window sync: " + st.message};
+    return {};
+}
+
+bool RemoteWindowClient::connected() const noexcept {
+    return impl_ && impl_->link.session->connected() && !impl_->link.session->in_outage();
+}
+
+UnifiedWindowEngine& RemoteWindowClient::window() noexcept { return impl_->window; }
+
+void RemoteWindowClient::close() {
+    if (!impl_) return;
+    // Best-effort channel EOF, never a server shutdown. Do not block the UI
+    // waiting for a remote acknowledgement during an outage.
+    auto& session = *impl_->link.session;
+    if (connected()) {
+        for (auto id : session.channels()) (void)session.close_channel(id);
+        (void)session.tick();
+    }
+    impl_.reset();
+}
+
+Status run_ssp_client(
+    const EngineConfig& client_cfg,
+    const std::string& server_host,
+    std::uint16_t server_port,
+    const std::vector<std::uint8_t>& key,
+    bool send_shutdown,
+    SspClientReport& out_report,
+    const SspClientOptions& options) {
+    out_report = SspClientReport{};
+    SspClientLink link;
+    if (auto st = link.open(client_cfg, server_host, server_port, key, options.gateway_port); !st.ok()) return st;
+    auto& session = *link.session;
+    if (!options.text_session.empty()) return text_roundtrip(session, core::link::system_clock(), client_cfg, options);
 
     core::link::ChannelId mcp_cid = 0;
     if (const auto os = session.open_channel("nexus.mcp", mcp_cid); !os.ok()) {

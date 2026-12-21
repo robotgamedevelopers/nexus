@@ -218,7 +218,7 @@ struct ServerOptions {
     std::size_t max_parked_cmds_per_client = 1024;
     std::size_t max_parked_bytes_per_client = 8u * 1024u * 1024u;
     // Bytes the server may hold for the window in its outbox (frames the link refused), all
-    // channels together. It reads no hello or resync request while sync.state frames wait, so a
+    // channels together. A view change supersedes queued state. Other hellos and resyncs wait, so a
     // slow window holds at most one snapshot (plus acks and blob chunks); a window that stops
     // reading for good would make it grow without end, so past this the server drops the link
     // (ChannelTransport::drop_link), forgets what it held for it, and tick returns Closed with the
@@ -280,9 +280,12 @@ public:
     std::uint64_t deltas_sent() const;
 
 private:
-    using TranscriptCache = std::pair<std::string, store::Bytes>;
+    // Bounded, link-local cache of projected rows. Never part of durable command state.
+    std::map<std::string, store::Bytes> projected_;
+    std::size_t projected_bytes_ = 0;
+    void clear_projection_cache();
+    void remember_projection(const std::string& key, store::Bytes value);
     struct ClientSession {
-        std::shared_ptr<const TranscriptCache> last_transcript;
         std::string client_id;
         SyncVersion version;
         bool initialized = false;
@@ -488,6 +491,9 @@ private:
     mutable std::mutex mu_;
     bool needs_hello_ = true;
     bool force_snapshot_on_hello_ = false;
+    // State frames preceding the reply to a changed view belong to the old projection.
+    std::size_t unanswered_hellos_ = 0;
+    bool changing_view_ = false;
     bool ready_ = false;
     Status last_error_;
     std::uint64_t applied_seq_ = 0;

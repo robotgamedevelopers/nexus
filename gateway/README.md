@@ -61,13 +61,47 @@ On macOS, the bundled executable also accepts `text-client` as its first argumen
 
 Run the same command with `--read-latest` to fetch the latest completed reply without submitting anything. An acceptance means the server recorded the command. If the reply is still pending, the latest finished turn can be an earlier one. A timeout before acceptance can leave delivery uncertain. Check the session before repeating a prompt. The client waits ten minutes by default, configurable with `--max-ms`.
 
+## Paired Mac desktop
+
+Use a dedicated v2 test store with a configured local driver and an existing session. Run one server and one paired window. The desktop pair can read the projected desktop across sessions. Only the session chosen by the server can accept prompts. Give this pair only to the person who can see the entire desktop. The desktop listener has a separate pairing key and does not serve the demo MCP and shutdown endpoints.
+
+On Studio, choose a specific local tailnet address for `studio_ip`. Use absolute state paths outside the running Nexus installation.
+
+```sh
+nexus-engine desktop-server --state-dir "$studio_state" --repo-root "$source" \
+  --bind "$studio_ip" --port 40200 --ready-file "$private_dir/desktop-pair" \
+  --desktop-session 1 --max-ms 43200000
+```
+
+Transfer the private pairing file as above. Use a separate, persistent client directory for this pair. It holds the connection records, drafts, pending commands and tab selection. On the Mac, run
+
+```sh
+/Applications/Nexus.app/Contents/MacOS/Nexus --remote-window \
+  --state-dir "$desktop_client_state" --connect-file "$private_dir/desktop-pair" \
+  --host "$studio_ip" --fold-peer-talk
+```
+
+Add `--gateway-port 40210` when the two gateway helpers above are running with the Studio endpoint directed to the desktop listener. A development build can use `--repo-root "$source"` on the Mac. For a one-frame check use `--headless --once`. For an interruption test leave the window open. The desktop carries more data than the completed-reply text path.
+
 ## What crosses the link
 
 The dedicated text listener syncs the last completed person turn's AI text and a small amount of turn and protocol state. It omits prompt echoes, partial replies, other sessions, peer turns, and image files. Long replies still cost bytes. Use a current v2 session. Older transcripts without origin markers may not distinguish peer turns reliably.
 
 On a regular matched v2 desktop and server, `--fold-peer-talk` opts into folding when hide mode is active. The server filters the window's copy before snapshot and update encoding. Folding preserves the existing exception for a settled question intended to remain visible. Ordinary hide mode removes bus prompts and keeps replies. A window showing the full conversation can still retrieve it. Visibility controls bandwidth. Access control remains separate.
 
+When a window changes to a narrower view the server drops queued superseded transcript updates and sends a replacement snapshot. Frames already handed to the network can still arrive. The window discards old updates during the change. The server skips identical projected transcripts across alternating sessions while they fit in its bounded cache.
+
 ## Verify locally
+
+From the repository root, a Unix development host with the pinned Go toolchain can exercise the remote window without touching the host Tailscale service. The second test starts two temporary Tailscale nodes with local control, DERP and STUN. Only the test executable links the test hooks.
+
+```sh
+cmake -S . -B build-v2 -DNEXUS_TRAVEL_TAILNET=ON
+cmake --build build-v2 --target app_engine_desktop_remote_window_test remote_tailnet_test
+ctest --test-dir build-v2 --no-tests=error --output-on-failure \
+  -R '^(app_engine_desktop_remote_window_test|remote_tailnet_test)$'
+```
+
 
 Run both outage trials from this directory with Go 1.26, the gateway dependencies already cached and a matching production `nexus-engine` build. Adjust the absolute engine path if needed. Without `NEXUS_TEST_ENGINE`, Go skips both trials.
 

@@ -32,6 +32,7 @@
 #include "core/link/link.h"
 #include "core/platform/platform.h"
 
+#include <atomic>
 #include <cstdint>
 #include <functional>
 #include <map>
@@ -474,7 +475,8 @@ private:
 // address, check_link_bind_address). Writes its NEXUS CONNECT line, which holds the key, only to ready_file (0600),
 // and to stdout only with print_connect (an ssh bootstrap, where stdout is the ssh channel); prints the port
 // otherwise. Then serves `"nexus.mcp"` and `"nexus.sync"` channels until `"nexus.control"` sends `"shutdown"` or
-// `max_ms` elapses. The link's epochs are kept in state_dir.
+// `max_ms` elapses or stop is set. Dedicated desktop and text listeners only serve sync.
+// The link's epochs are kept in state_dir.
 [[nodiscard]] int run_ssp_server_loop(
     UnifiedServerEngine& engine,
     const std::string& bind_host,
@@ -485,7 +487,32 @@ private:
     const std::string& state_dir,
     bool key_is_new,  // load_or_create_link_key made the key just now: only then may the epoch file be missing
     bool print_connect = false,
-    const std::string& text_session = {});
+    const std::string& text_session = {},
+    bool desktop_only = false,
+    const std::atomic<bool>* stop = nullptr);
+
+// Single-threaded SSP desktop. After open succeeds, pump even while idle or
+// disconnected. Input, rendering and transcript view changes use window() on
+// that same thread. The window is valid until close, including during outages.
+class RemoteWindowClient {
+public:
+    RemoteWindowClient();
+    ~RemoteWindowClient();
+    RemoteWindowClient(const RemoteWindowClient&) = delete;
+    RemoteWindowClient& operator=(const RemoteWindowClient&) = delete;
+
+    [[nodiscard]] core::platform::Status open(
+        const EngineConfig& cfg, const std::string& host, std::uint16_t port,
+        const std::vector<std::uint8_t>& key, std::uint16_t gateway_port = 0);
+    [[nodiscard]] core::platform::Status pump();
+    [[nodiscard]] bool connected() const noexcept;
+    UnifiedWindowEngine& window() noexcept;
+    void close();
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
 
 // Connects from a client (e.g. macOS mini-m5) to a remote UnifiedServerEngine (e.g. Linux vision)
 // over real Core Layer 4 SSP UDP, executes an RPC sequence over `"nexus.mcp"`, syncs A2 Store
