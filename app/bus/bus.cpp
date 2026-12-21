@@ -17,6 +17,13 @@ bool cancelled_take(const BusMessage& m) {
     return m.from_timer && m.stage == MessageStage::TakenPending && m.hold_reason == kCancelledDuringDelivery;
 }
 
+// A delivery can cross another cadence boundary after the occurrence is claimed.
+void advance_delivered_timer(BusState& st, const BusMessage& message, std::uint64_t accepted_at_ms) {
+    if (auto* timer = repeating_timer_for(st, message); timer && timer->due_at_ms <= accepted_at_ms) {
+        timer->due_at_ms = next_due(timer->start_at_ms, timer->every_ms, accepted_at_ms);
+    }
+}
+
 // Measure at dispatch, since a timely tick can still leave a wake queued for
 // hours. Use the occurrence ID's exact due millisecond, not the rounded UTC
 // display or the time tick() created the message. Do not rewrite the stored
@@ -1695,6 +1702,7 @@ DispatchReport BusEngine::dispatch_session(std::uint64_t session_id, DispatchScr
                 if (cancelled_take(*it)) it->hold_reason.clear();
                 it->stage = MessageStage::Delivered;
                 it->delivered_at_ms = finish_ms;
+                advance_delivered_timer(st, *it, finish_ms);
                 it->vendor_turn = outcome.vendor_turn_id;
                 ++rep.delivered_messages;
                 ++it;
@@ -1783,6 +1791,7 @@ Status BusEngine::confirm_vendor_turn(std::uint64_t session_id, std::uint64_t at
                 if (cancelled_take(m)) m.hold_reason.clear();
                 m.stage = MessageStage::Delivered;
                 m.delivered_at_ms = now_ms;
+                advance_delivered_timer(st, m, now_ms);
                 m.vendor_turn = vendor_turn_id;
                 any = true;
             }
@@ -1823,6 +1832,7 @@ Status BusEngine::reconcile_state_locked(BusState& st, std::uint64_t session_id,
             if (cancelled_take(m)) m.hold_reason.clear();
             m.stage = MessageStage::Delivered;
             m.delivered_at_ms = now_ms;
+            advance_delivered_timer(st, m, now_ms);
             m.vendor_turn = "reconciled-positive";
         } else if (probe == WakeSink::ReconcileProbe::ConfirmedNotAccepted) {
             if (cancelled_take(m)) {

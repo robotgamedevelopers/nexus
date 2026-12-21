@@ -2292,9 +2292,8 @@ void test_cmd_read_before_hello_is_held_then_runs() {
     srv.stop();
 }
 
-// Round 3 review, lesser 4: a window that goes (crash, quit) with an answer undelivered leaves an
-// undrained record; past the cap the oldest such record of a window not connected here goes.
-void test_dedup_cap_evicts_oldest_gone_window() {
+// A disconnected window can still replay a command with an unread outcome.
+void test_dedup_cap_preserves_undrained_windows() {
     store_ns::MemFs fs;
     std::unique_ptr<store_ns::Store> store;
     CHECK(store_ns::Store::open(fs, "dedup-undrained", store_ns::OpenOptions{}, store).is_ok());
@@ -2320,10 +2319,9 @@ void test_dedup_cap_evicts_oldest_gone_window() {
         channels.drop_channel_queues(sync_ns::kChannelCmd);
     }
     auto recs = store->list(sync_ns::kSyncDedupKind);
-    CHECK(recs.size() == 2);
-    for (const auto& r : recs) CHECK(r.key.rfind("u0#", 0) != 0);  // u0's, the oldest, went
-    CHECK(srv.dedup_undrained_evictions() == 1);
-    CHECK(srv.durable_dedup_records() == 2);
+    CHECK(recs.size() == 3);
+    CHECK(srv.dedup_cap_overflows() == 1);
+    CHECK(srv.durable_dedup_records() == 3);
     srv.stop();
 }
 
@@ -3123,7 +3121,7 @@ int main(int argc, char** argv) {
         review_r1_cmd_before_hello_wedges();
         review_r2_superseded_rerun();
         test_cmd_read_before_hello_is_held_then_runs();
-        test_dedup_cap_evicts_oldest_gone_window();
+        test_dedup_cap_preserves_undrained_windows();
         test_window_client_id_unique_by_default();
         review_r3_old_window_lost_cmd_runs_once();
         review_r3_new_window_meets_old_server();

@@ -19,6 +19,8 @@ struct ProcessExit {
     std::optional<int> signal;
 };
 
+class ProcessHandle;
+
 struct HandoverProcessState {
     std::int64_t pid = -1;
     int stdin_fd = -1;
@@ -28,6 +30,8 @@ struct HandoverProcessState {
     // the manager that detached it to the one that adopts it, never through the store. An adopter whose decision now
     // differs (or that is handed none) stops the process instead of keeping it.
     std::string launch_key;
+    // Copies share a single claim on the in-process handle. Its final owner cleans up an abandoned claim.
+    std::shared_ptr<std::unique_ptr<ProcessHandle>> held_process;
 };
 
 class ProcessHandle {

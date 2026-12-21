@@ -3,8 +3,7 @@
 // output, once-only reap and stop-after-reap refusal, zero leaked handles, stale-PID rejection on simulated core
 // restart, and Open Question 4 core install origin checks inside/outside held children. Event/pipe driven, zero sleeps.
 #include <algorithm>
-#include <chrono>
-#include <thread>
+#include <cerrno>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -12,6 +11,7 @@
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "check.h"
@@ -623,8 +623,12 @@ class FaultyHeldTable : public MemoryTable {
 public:
     bool fail_upsert = false;
     bool fail_remove = false;
+    held::HeldId fail_upsert_id = 0;
+    Status upsert_error{Code::os, 28, "ENOSPC"};
     Status upsert(const held::HeldRecord& record) override {
-        if (fail_upsert) return Status{Code::os, 28, "ENOSPC"};
+        if (fail_upsert || (fail_upsert_id != 0 && record.id == fail_upsert_id)) {
+            return upsert_error;
+        }
         return MemoryTable::upsert(record);
     }
     Status remove(held::HeldId id) override {
@@ -632,6 +636,40 @@ public:
         return MemoryTable::remove(id);
     }
 };
+
+void restart_reconcile_retries_pending_lost_rows() {
+    phase("restart_reconcile_retries_pending_lost_rows");
+    FaultyHeldTable table;
+    table.snap.last_core_epoch = 4;
+    table.snap.records.push_back({7, 4, "old-7", 4321, "driver", {}, held::State::running, false, {}});
+    table.snap.records.push_back({8, 4, "old-8", 4322, "driver", {}, held::State::running, false, {}});
+    table.upsert_error = Status{Code::busy, 0, "held table is busy"};
+    table.fail_upsert = true;
+
+    held::Manager mgr;
+    CHECK_REFUSED(mgr.open(&table), Code::busy);
+    CHECK(mgr.core_epoch() == 5);
+    for (const held::HeldId id : {7, 8}) {
+        held::HeldInfo info;
+        CHECK_OK(mgr.get(id, info));
+        CHECK(info.record.state == held::State::lost && !info.record.has_exit_status);
+    }
+    CHECK_REFUSED(mgr.open(), Code::busy);
+    CHECK(mgr.core_epoch() == 5);
+
+    table.fail_upsert = false;
+    held::HeldInfo lost;
+    CHECK_REFUSED(mgr.poll(7, lost), Code::closed);
+    held::HeldSnapshot persisted;
+    CHECK_OK(table.load(persisted));
+    CHECK(persisted.records.size() == 2 && persisted.records[0].state == held::State::lost &&
+          persisted.records[1].state == held::State::running);
+
+    CHECK_OK(mgr.poll_all());
+    CHECK_OK(table.load(persisted));
+    CHECK(persisted.records.size() == 2 && persisted.records[0].state == held::State::lost &&
+          persisted.records[1].state == held::State::lost && !persisted.records[1].has_exit_status);
+}
 
 void slice1_aurora_hardening_regressions() {
     phase("slice1_aurora_hardening_regressions");
@@ -731,21 +769,35 @@ void slice1_aurora_hardening_regressions() {
     CHECK_OK(mgr.retire(two_info.record.id));
 
     // An unreapable child becomes lost by the deadline even if its table write fails.
-    for (bool fail_lost_write : {false, true}) {
+    enum class LostWrite { succeeds, retry_poll, retry_poll_all };
+    for (const auto lost_write : {LostWrite::succeeds, LostWrite::retry_poll, LostWrite::retry_poll_all}) {
+        const bool fail_lost_write = lost_write != LostWrite::succeeds;
         held::Manager dmgr;
         CHECK_OK(dmgr.open(&table));
-        dmgr.set_stop_timeouts_ms(10, 15);
         held::Epoch dep = 0;
         CHECK_OK(dmgr.begin_app(dep));
+        held::HeldInfo earlier;
+        ExitStatus dst{};
+        if (lost_write == LostWrite::retry_poll_all) {
+            // Leave an earlier entry with a pending exit write that will still fail after storage recovers for this ID.
+            held::SpawnRequest earlier_req;
+            earlier_req.argv = {self, "child", "sleep"};
+            CHECK_OK(dmgr.spawn(earlier_req, earlier));
+            table.fail_upsert_id = earlier.record.id;
+            CHECK_REFUSED(dmgr.stop(earlier.record.id, dst), Code::os);
+            CHECK(dst.signaled);
+        }
+        dmgr.set_stop_timeouts_ms(10, 15);
         held::SpawnRequest dreq;
         dreq.argv = {self, "child", "sleep"};
         held::HeldInfo dinfo;
-        CHECK_OK(dmgr.spawn(dreq, dinfo));
+        const Status spawned = dmgr.spawn(dreq, dinfo);
+        CHECK_OK(spawned);
+        if (!spawned.ok()) return;
         const std::int64_t raw_pid = dinfo.record.pid;
         held::HeldTestAccess::set_unreapable(dmgr, dinfo.record.id);
         table.fail_upsert = fail_lost_write;
         const auto t0 = std::chrono::steady_clock::now();
-        ExitStatus dst{};
         CHECK_REFUSED(dmgr.stop(dinfo.record.id, dst), fail_lost_write ? Code::os : Code::busy);
         const auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
             std::chrono::steady_clock::now() - t0).count();
@@ -753,23 +805,55 @@ void slice1_aurora_hardening_regressions() {
         held::HeldInfo after_lost;
         CHECK_OK(dmgr.get(dinfo.record.id, after_lost));
         CHECK(after_lost.record.state == held::State::lost);
+        const std::size_t expected_records = earlier.record.id == 0 ? 1 : 2;
         if (fail_lost_write) {
             CHECK_REFUSED(dmgr.stop(dinfo.record.id, dst), Code::os);
+            CHECK_REFUSED(dmgr.poll(dinfo.record.id, after_lost), Code::os);
             CHECK_REFUSED(dmgr.poll_all(), Code::os);
+            table.fail_remove = true;
+            CHECK_REFUSED(dmgr.retire(dinfo.record.id), Code::os);
+            table.fail_remove = false;
+            held::HeldSnapshot pending;
+            CHECK_OK(table.load(pending));
+            CHECK(pending.records.size() == expected_records && pending.records.back().id == dinfo.record.id &&
+                  pending.records.back().state == held::State::running);
         }
         table.fail_upsert = false;
-        CHECK_OK(dmgr.poll_all());
+        if (lost_write == LostWrite::retry_poll) {
+            CHECK_REFUSED(dmgr.poll(dinfo.record.id, after_lost), Code::closed);
+        } else if (lost_write == LostWrite::retry_poll_all) {
+            CHECK_REFUSED(dmgr.poll_all(), Code::os);
+        } else {
+            CHECK_OK(dmgr.poll_all());
+        }
         held::HeldSnapshot persisted;
         CHECK_OK(table.load(persisted));
-        CHECK(persisted.records.size() == 1);
-        CHECK(persisted.records.front().id == dinfo.record.id);
-        CHECK(persisted.records.front().state == held::State::lost);
-        CHECK(!persisted.records.front().has_exit_status);
+        CHECK(persisted.records.size() == expected_records && persisted.records.back().id == dinfo.record.id &&
+              persisted.records.back().state == held::State::lost && !persisted.records.back().has_exit_status);
+        if (lost_write == LostWrite::retry_poll_all) {
+            CHECK(persisted.records.size() == 2 && persisted.records.front().id == earlier.record.id &&
+                  persisted.records.front().state == held::State::running);
+            table.fail_upsert_id = 0;
+            CHECK_OK(dmgr.poll(earlier.record.id, earlier));
+            CHECK(earlier.record.state == held::State::exited && earlier.record.has_exit_status);
+            CHECK_OK(dmgr.retire(earlier.record.id));
+        }
         CHECK_REFUSED(dmgr.stop(dinfo.record.id, dst), Code::closed);
         CHECK_OK(dmgr.retire(dinfo.record.id));
 #if !defined(_WIN32)
-        int wstatus = 0;
-        (void)::waitpid(static_cast<pid_t>(raw_pid), &wstatus, 0);
+        // Observe the late reap without taking the child's exit status from the reaper.
+        const auto reap_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+        bool reaped = false;
+        do {
+            siginfo_t child_status{};
+            if (::waitid(P_PID, static_cast<id_t>(raw_pid), &child_status, WEXITED | WNOWAIT | WNOHANG) < 0 &&
+                errno == ECHILD) {
+                reaped = true;
+                break;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        } while (std::chrono::steady_clock::now() < reap_deadline);
+        CHECK(reaped);
 #else
         (void)raw_pid;
 #endif
@@ -820,6 +904,7 @@ int main(int argc, char** argv) {
     dead_child_lend_surfaces_exit_and_residual_output();
     stop_twice_refused_and_retire_guards();
     restart_reconcile_rejects_stale_pid_and_checks_token();
+    restart_reconcile_retries_pending_lost_rows();
     open_q4_install_guard_inside_held_process();
     slice1_aurora_hardening_regressions();
     {

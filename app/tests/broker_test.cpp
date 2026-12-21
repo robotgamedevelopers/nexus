@@ -16,6 +16,7 @@
 #include <functional>
 #include <iterator>
 #include <fstream>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
@@ -815,6 +816,66 @@ void test_nexus_duty_served_and_checked() {
     CHECK(bare_call.find("unknown tool: nexus_duty") != std::string::npos);
     const std::string bare_list = none.handle_json(rowan, R"({"jsonrpc":"2.0","id":401,"method":"tools/list"})");
     CHECK(bare_list.find("\"nexus_duty\"") == std::string::npos);
+}
+
+void test_nexus_child_batch_is_scoped_to_the_caller() {
+    const CallerContext parent{"rowan", "glenn", "robotgamedevelopers", false, "parent-session", false,
+                               {}, {}, "glenn-acct"};
+    CallerContext other = parent;
+    other.session_id = "other-session";
+    CallerContext child = parent;
+    child.is_child = true;
+    const std::string tool = "nexus_child_batch";
+    const std::string args = R"({"action":"results","batch_id":"batch-1"})";
+    const std::string list_request = R"({"jsonrpc":"2.0","id":1,"method":"tools/list"})";
+
+    int calls = 0;
+    bool has_binding = true;
+    BrokerConfig cfg;
+    cfg.child_batch_visible = [&](const CallerContext& caller) {
+        return caller.session_id == parent.session_id;
+    };
+    cfg.child_batch_tool = [&](const CallerContext& caller, const JsonValue& arguments)
+        -> std::optional<BrokerInfraResult> {
+        ++calls;
+        CHECK(!caller.is_child && caller.ai_name == parent.ai_name && caller.session_id == parent.session_id);
+        CHECK(caller.bound_account() == parent.bound_account());
+        std::string action;
+        CHECK(arguments.get_string("action", action) && action == "results");
+        std::string batch_id;
+        CHECK(arguments.get_string("batch_id", batch_id) && batch_id == "batch-1");
+        if (!has_binding) return std::nullopt;
+        return BrokerInfraResult{true, false, "Collected batch results.", "child.batch", batch_id, action,
+                                 caller.access_domain(), {}};
+    };
+    McpServer srv(std::move(cfg));
+
+    CHECK(srv.handle_json(parent, list_request).find("\"nexus_child_batch\"") != std::string::npos);
+    CHECK(srv.handle_json(other, list_request).find("\"nexus_child_batch\"") == std::string::npos);
+    const std::string hidden = call_tool_json(srv, other, 2, tool, args);
+    CHECK(hidden.find("\"code\":-32602") != std::string::npos);
+    CHECK(hidden.find("unknown tool: nexus_child_batch") != std::string::npos);
+
+    const std::string child_list = srv.handle_json(child, R"({"jsonrpc":"2.0","id":3,"method":"tools/list"})");
+    CHECK(child_list.find("\"nexus_child_batch\"") == std::string::npos);
+    const std::string child_call = call_tool_json(srv, child, 4, tool, args);
+    CHECK(child_call.find("unknown tool: nexus_child_batch") != std::string::npos);
+    CHECK(calls == 0);
+
+    bool is_error = true;
+    const std::string reply = extract_text(call_tool_json(srv, parent, 2, tool, args), is_error);
+    CHECK(!is_error && reply == "Collected batch results.");
+    CHECK(calls == 1);
+
+    has_binding = false;
+    const std::string expired = call_tool_json(srv, parent, 5, tool, args);
+    CHECK(expired.find("unknown tool: nexus_child_batch") != std::string::npos);
+    CHECK(calls == 2);
+
+    McpServer bare(BrokerConfig{});
+    CHECK(bare.handle_json(parent, list_request).find("\"nexus_child_batch\"") == std::string::npos);
+    const std::string absent = call_tool_json(bare, parent, 2, tool, args);
+    CHECK(absent == hidden);
 }
 
 void test_adversarial_jsonrpc_framing_and_redaction_torture() {
@@ -2752,6 +2813,7 @@ int main() {
     test_r241_nexus_secrets_live_vault_prompt();
     test_r242_nexus_session_open();
     test_nexus_duty_served_and_checked();
+    test_nexus_child_batch_is_scoped_to_the_caller();
     test_adversarial_jsonrpc_framing_and_redaction_torture();
     test_f7_github_write_gate_and_unknown_tool_fail_closed();
     test_f8_authenticated_hmac_session_peer_uid_and_id_replay();

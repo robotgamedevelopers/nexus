@@ -35,7 +35,7 @@ public:
     std::set<supervisor::PairId> lent;
     supervisor::PairId active = 0;
     int drops = 0;
-    bool fail_activate = false;
+    std::set<supervisor::PairId> fail_activate;
 
     std::vector<std::string> list_held() const override { return ids; }
     platform::Status lend_to(supervisor::PairId pair) override {
@@ -43,11 +43,11 @@ public:
         return platform::Status{};
     }
     platform::Status activate(supervisor::PairId pair) override {
-        if (fail_activate) {
-            return platform::Status{Code::os, 0, "injected activate refusal"};
-        }
         if (lent.count(pair) == 0) ++drops;
         active = pair;
+        if (fail_activate.count(pair) != 0) {
+            return platform::Status{Code::os, 0, "injected activate refusal"};
+        }
         return platform::Status{};
     }
     void revoke(supervisor::PairId pair) override {
@@ -1040,6 +1040,33 @@ void test_candidate_handover_isolated_until_promotion() {
     CHECK(done_disk.handover == v2_ho);
 }
 
+void test_failed_held_activation_enters_rescue_when_restore_fails() {
+    Env e("t_held_activation_restore_failure");
+    const supervisor::PairId last_good = e.sup.snapshot().last_good_pair;
+    std::string candidate_id;
+    CHECK_OK(e.sup.place(make_pkg("held_activation_restore_failure"), candidate_id));
+    CHECK_OK(e.sup.swap(candidate_id));
+    const supervisor::PairId candidate = e.sup.snapshot().candidate_pair;
+    e.peer.pass_check(candidate, 200);
+    CHECK_OK(e.sup.step());
+    CHECK(e.sup.snapshot().phase == supervisor::Phase::ready_to_switch);
+
+    e.held.fail_activate = {candidate, last_good};
+    const int switches_before = e.peer.switch_count;
+    e.sup.on_frame_tick();
+
+    const auto snapshot = e.sup.snapshot();
+    CHECK(snapshot.phase == supervisor::Phase::rescue);
+    CHECK(!snapshot.rescue_reason.empty());
+    CHECK(snapshot.active_pair == 0);
+    CHECK(e.held.active == 0);
+    CHECK(e.held.lent.empty());
+    CHECK(e.peer.live.empty());
+    CHECK(e.peer.switch_count == switches_before + 1);
+    CHECK(e.peer.presented_pair == 0);
+    CHECK(e.peer.presented_surface == 0);
+}
+
 int main() {
     test_place_and_refusals();
     test_acceptance_failure_modes();
@@ -1049,6 +1076,7 @@ int main() {
     test_large_handover_round_trip();
     test_headless_and_asleep_frame_fallback();
     test_candidate_handover_isolated_until_promotion();
+    test_failed_held_activation_enters_rescue_when_restore_fails();
 
     // Checked-Status bug fixes:
     // 1) rollback_to returns save failure and preserves rescue state;
@@ -1094,19 +1122,22 @@ int main() {
         sup.on_frame_tick();
         CHECK(sup.snapshot().phase == supervisor::Phase::running);
 
-        // Held activate refusal at ready_to_switch must keep last_good presented & shun candidate.
+        // A failed activation can change the owner before returning. Keep last_good presented and restore its ownership.
         CHECK_OK(sup.swap(b_bad));
         const supervisor::PairId cpair = sup.snapshot().candidate_pair;
         fpeer.pass_check(cpair, 200);
         CHECK_OK(sup.step());
         CHECK(sup.snapshot().phase == supervisor::Phase::ready_to_switch);
         const int switches_before = fpeer.switch_count;
-        fheld.fail_activate = true;
+        fheld.fail_activate.insert(cpair);
         sup.on_frame_tick();
-        fheld.fail_activate = false;
         CHECK(sup.snapshot().phase == supervisor::Phase::running);
         CHECK(fpeer.switch_count == switches_before);
         CHECK(fpeer.presented_surface == 100);
+        CHECK(fheld.active == lgp);
+        CHECK(fheld.lent == std::set<supervisor::PairId>{lgp});
+        CHECK(fpeer.pair_alive(lgp));
+        CHECK(!fpeer.pair_alive(cpair));
         CHECK(sup.is_shunned(b_bad));
 
         // rollback_to save failure must fail transactionally without clearing rescue_reason.

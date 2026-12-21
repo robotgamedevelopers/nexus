@@ -49,7 +49,10 @@ public:
     void poll_events(std::vector<AppEvent>& out) override;
     bool pair_alive(PairId pair) const override;
     void send_input(PairId pair, const interface::Message& message) override;
-    void set_held(held::Manager* mgr) { held_ = mgr; }
+    void set_held(held::Manager& manager, const ManagerHeldHost& host) {
+        held_ = &manager;
+        held_host_ = &host;
+    }
     Status lend_held_to(PairId pair, held::HeldId id);
 
 private:
@@ -89,7 +92,7 @@ private:
     std::map<PairId, Pair> pairs_;
     std::vector<AppEvent> events_;
     held::Manager* held_ = nullptr;
-    PairId active_held_pair_ = 0;
+    const ManagerHeldHost* held_host_ = nullptr;
 };
 
 }  // namespace nexus::core::supervisor

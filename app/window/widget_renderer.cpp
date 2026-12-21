@@ -393,8 +393,22 @@ void WidgetRenderer::paint_transcript(const WidgetNode& node, std::uint32_t idx,
         label(Rect{field.x + field.w + 8, field.y, content.w * 0.4f - 8, field.h}, bar->count_text);
     }
     push_cmd(DrawCmd{DrawCmdKind::ClipPush, content, 0, 0, 0, 0, idx, 0, 0, 0, 0, {}, TextAlign::Start});
-    float y = content.y - std::fmod(viewport.scroll_y, line_h);
-    for (std::size_t line = viewport.first_line; line < viewport.end_line; ++line, y += line_h) {
+    for (std::size_t line = viewport.first_line; line < viewport.end_line; ++line) {
+        const float y = content.y + (transcript.viewport_line_top(line) - viewport.scroll_y);
+        const auto [poster_w, poster_h] = transcript.viewport_poster_size(line);
+        if (poster_h > 0.0f) {
+            const float poster_y = y + line_h;
+            const float top = std::max(poster_y, content.y);
+            const float bottom = std::min(poster_y + poster_h, content.y + content.h);
+            if (top < bottom) {
+                const Rect poster{content.x, top, poster_w, bottom - top};
+                const float radius = top == poster_y && bottom == poster_y + poster_h ?
+                        std::clamp(node.style.radius, 0.0f, std::min(poster_w, poster_h) * 0.25f) : 0.0f;
+                push_cmd(DrawCmd{DrawCmdKind::RoundedRect, poster, radius, 0.0f,
+                                 node.style.fill_rgba, 0, idx, 0, 0, 0, 0, {}, TextAlign::Start});
+            }
+        }
+        if (y + line_h <= content.y) continue;
         const auto text = transcript.viewport_line(line);
         const auto kind = transcript.viewport_line_kind(line);
         if (kind == TranscriptBlockKind::CodeBlock) {

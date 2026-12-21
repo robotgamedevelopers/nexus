@@ -54,6 +54,10 @@ BrokerInfraResult handle_ui(const CallerContext& caller, const JsonValue& args, 
 // UTC now as v1 wrote it in the layer's log, 2026-12-05T12:00:00Z.
 std::string utc_now_iso8601();
 
+// Decode the versioned UI layer document. A missing document has empty settings. Dashboard scripts and styles
+// can only come from the trusted client profile.
+bool decode_ui_layer(const std::string& text, bool exists, JsonValue& settings, std::string& why);
+
 // v2's layer: v1's layer (policy/native/src/ui_layer.rs, lib.rs ui_call) answered over the store, with the window's own
 // Starlark rules (scripts/views/theme.star) as the validator. The layer and its log are kept as v1 kept them, as text:
 // the layer document {"settings":{...},"version":1} (pretty, keys sorted) and the log one compact JSON line per change

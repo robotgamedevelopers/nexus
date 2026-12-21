@@ -47,9 +47,9 @@ public:
         if (in_fd_ >= 0) ::close(in_fd_);
         if (out_fd_ >= 0) ::close(out_fd_);
         if (pid_ > 0 && !reaped_) {
-            ::kill(-pid_, SIGKILL);
+            signal_group(SIGKILL);
             int st = 0;
-            (void)::waitpid(pid_, &st, 0);
+            while (::waitpid(pid_, &st, 0) < 0 && errno == EINTR) {}
             reaped_ = true;
         }
     }
@@ -148,7 +148,7 @@ public:
     Status terminate(bool force) override {
         if (pid_ > 0 && !reaped_) {
             const int sig = force ? SIGKILL : SIGTERM;
-            (void)::kill(-pid_, sig);
+            signal_group(sig);
         }
         return Status::ok();
     }
@@ -164,6 +164,15 @@ public:
     Status detach_for_handover(HandoverProcessState& out) override {
         if (pid_ <= 0 || reaped_) return Status::refused("cannot detach non-running POSIX driver");
         if (!pending_input_.empty()) return Status::refused("cannot detach POSIX driver with pending stdin");
+        if (out_fd_ < 0) return Status::refused("cannot detach POSIX driver with closed stdout");
+        if (out.held_process && *out.held_process)
+            return Status::refused("handover state already holds a POSIX driver");
+        if (!out.held_process) out.held_process = std::make_shared<std::unique_ptr<ProcessHandle>>();
+        auto held = std::make_unique<PosixHandle>(pid_, in_fd_, out_fd_);
+        held->reader_ = std::move(reader_);
+        held->reported_dropped_ = reported_dropped_;
+        held->stdin_closing_ = stdin_closing_;
+        *out.held_process = std::move(held);
         out.pid = static_cast<std::int64_t>(pid_);
         out.stdin_fd = in_fd_;
         out.stdout_fd = out_fd_;
@@ -176,6 +185,10 @@ public:
     }
 
 private:
+    void signal_group(int sig) const {
+        if (::kill(-pid_, sig) != 0 && errno == ESRCH) (void)::kill(pid_, sig);
+    }
+
     Status flush_stdin() {
         if (!pending_input_.empty()) {
             // One nonblocking write per call. An unfinished frame stays ahead of all later frames.
@@ -311,6 +324,7 @@ public:
             ::execve(argv[0], argv.data(), envp.data());
             ::_exit(127);
         }
+        (void)::setpgid(pid, pid);
         ::close(in_pipe[0]);
         ::close(out_pipe[1]);
         (void)::fcntl(in_pipe[1], F_SETFD, FD_CLOEXEC);
@@ -320,22 +334,10 @@ public:
     }
 
     Status adopt(const HandoverProcessState& state, std::unique_ptr<ProcessHandle>& out) override {
-        out.reset();
-        if (state.pid <= 0 || state.stdout_fd < 0) {
-            return Status::refused("invalid HandoverProcessState for POSIX driver adoption");
+        if (!state.held_process || !*state.held_process) {
+            return Status::refused("POSIX driver handover is missing or already adopted");
         }
-        if (::kill(static_cast<pid_t>(state.pid), 0) != 0 && errno == ESRCH) {
-            return Status::not_found("held driver process no longer exists");
-        }
-        Status nonblocking = set_nonblocking(state.stdout_fd);
-        if (!nonblocking.is_ok()) return nonblocking;
-        if (state.stdin_fd >= 0) {
-            nonblocking = set_nonblocking(state.stdin_fd);
-            if (!nonblocking.is_ok()) return nonblocking;
-            (void)::fcntl(state.stdin_fd, F_SETFD, FD_CLOEXEC);
-        }
-        (void)::fcntl(state.stdout_fd, F_SETFD, FD_CLOEXEC);
-        out = std::make_unique<PosixHandle>(static_cast<pid_t>(state.pid), state.stdin_fd, state.stdout_fd);
+        out = std::move(*state.held_process);
         return Status::ok();
     }
 };

@@ -146,6 +146,8 @@ struct SpawnOptions {
     // The child leads a session of its own, with its handle 0 (a terminal from open_terminal) as its controlling
     // terminal, so the terminal's interrupt reaches what runs in it. POSIX only; refused elsewhere.
     bool terminal = false;
+    // Reserve a POSIX reaper handoff before spawning for callers with a bounded stop.
+    bool defer_reap = false;
 };
 
 // A child process in a group of its own (POSIX: a process group it leads; Windows: a job object that kills the
@@ -180,6 +182,8 @@ public: Process() = default;
     // child is reaped: after that its process id may name another process, so this refuses with closed.
     Status soft_terminate();
     Status kill_group();
+    // After signaling has finished, relinquish the process without waiting. Requires defer_reap on POSIX, where
+    // the reaper waits only for this child and discards its exit status. Windows closes the job and process handles.
     void abandon_unreaped() noexcept;
 
 private: std::int64_t pid_ = 0;
@@ -188,6 +192,9 @@ private: std::int64_t pid_ = 0;
     Handle process_;
     Handle job_;  // kills the whole group when closed
     bool killed_ = false;
+#else
+    struct DeferredReap;
+    DeferredReap* deferred_reap_ = nullptr;
 #endif
     void drop();
 };

@@ -1281,7 +1281,7 @@ bool GrokBatchRunner::wait_done(const PendingWait& w) const {
         }
     }
     if (!unfinished) return true;
-    if (!w.all && state_.counts(w.batch_id).finished > w.finished_before) return true;
+    if (w.task_id.empty() && !w.all && state_.counts(w.batch_id).finished > w.finished_before) return true;
     return state_.now() >= w.deadline;
 }
 

@@ -56,6 +56,45 @@ public:
     }
 };
 
+void test_peer_mail_passes_held_peer_timer() {
+    MemoryStoreBackend store;
+    ManualClock clock(1'796'000'000'000ull);
+    BuiltinSecretScanner scanner;
+    TestWakeSink sink;
+    BusEngine bus(store, clock, scanner, sink);
+    check(bus.init_home("0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7a4").ok, "peer timer: initialize home");
+    check(bus.add_ai("emma").ok && bus.add_ai("rowan").ok, "peer timer: add peers");
+    std::uint64_t emma = 0, rowan = 0;
+    check(bus.open_session("emma", emma).ok && bus.open_session("rowan", rowan).ok, "peer timer: open sessions");
+
+    RuntimeAvailability availability;
+    availability.kinds_off = bit(NoteKind::WakeFromOthers);
+    bus.set_availability("rowan", availability);
+    const auto wake = bus.schedule(ScheduleRequest{
+        emma, "emma", "rowan", "Peer timer", "Review queue", "", "1m", "5m", "review-queue"});
+    check(wake.status.ok, "peer timer: schedule repeating wake");
+    clock.advance(60'000);
+    check(bus.tick() == 1, "peer timer: materialize one occurrence");
+    const auto held = bus.messages_for_session(rowan);
+    check(held.size() == 1 && held.front().from_timer && held.front().stage == MessageStage::Held,
+          "peer timer: opting out holds the due timer while the driver is down");
+
+    const auto mail = bus.send(SendRequest{emma, {}, "rowan", "Peer mail", "Please check the patch", {}, {}});
+    check(mail.status.ok && mail.stage == MessageStage::Queued, "peer timer: ordinary peer mail is queued");
+    const auto delivered = bus.dispatch_session(rowan);
+    check(delivered.status.ok && delivered.delivered_messages == 1 && sink.delivered.size() == 1 &&
+          sink.delivered.front().message_ids == std::vector<std::string>{mail.message_id},
+          "peer timer: ordinary peer mail reaches the driver on its own");
+
+    DriverSessionState running;
+    running.driver_running = true;
+    bus.on_driver_state(rowan, running);
+    const auto released = bus.dispatch_session(rowan);
+    check(released.status.ok && released.delivered_messages == 1 && sink.delivered.size() == 2 &&
+          held.size() == 1 && sink.delivered.back().message_ids == std::vector<std::string>{held.front().id},
+          "peer timer: the retained occurrence reaches the idle running driver in a separate batch");
+}
+
 void test_due_batch_preserves_order() {
     MemoryStoreBackend store;
     ManualClock clock(1'796'000'000'000ull);
@@ -1931,6 +1970,7 @@ void test_stop_and_stay_stopped(bool fault) {
 
 int main() {
     test_failed_start_finish_commit();
+    test_peer_mail_passes_held_peer_timer();
     test_due_batch_preserves_order();
     test_idle_dispatch_loads();
     test_who_pip_and_child_labels();

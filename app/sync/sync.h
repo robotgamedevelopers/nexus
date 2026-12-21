@@ -259,10 +259,8 @@ public:
     std::uint64_t client_stream_seq(const std::string& client_id) const;
     std::uint64_t client_last_cmd_seq(const std::string& client_id) const;
     std::size_t durable_dedup_records() const;
-    // Over the cap with only live records left (kept). See ServerOptions::max_durable_dedup_records.
+    // Pruning attempts that leave durable records above the soft cap.
     std::uint64_t dedup_cap_overflows() const;
-    // Undrained records of windows not connected here, evicted oldest first past the cap.
-    std::uint64_t dedup_undrained_evictions() const;
     // Times sync.cmd reading stopped because a client's held commands reached their bound.
     std::uint64_t cmd_read_stalls() const;
     // Frames the link refused (its queue full) and the server kept to send on a later tick.
@@ -343,7 +341,6 @@ private:
     bool corrupt_dedup_unparseable_ = false;
     std::uint64_t touch_clock_ = 0;
     std::uint64_t dedup_cap_overflows_ = 0;
-    std::uint64_t dedup_undrained_evictions_ = 0;
     std::uint64_t cmd_read_stalls_ = 0;
     // A Command frame body the server could not hold (its client's bound is reached): sync.cmd is
     // not read past it until it is judged (handle_command), after that client's hello.

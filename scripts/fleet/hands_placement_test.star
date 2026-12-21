@@ -4,6 +4,7 @@ load("hands_capacity.star", "capacity", "health", "lease_expired")
 load("hands_placement.star", "host_refusal", "plan_next", "prefer_host", "prefer_task", "queue_heads")
 
 CAPACITY_CASES = [
+    (None, 0, 0),
     # CPU limits capacity and the odd core is rounded down.
     ({"cores": 15, "ram_gb": 64, "studio": False, "load_slots": 0}, 7, 7),
     # RAM limits capacity and the partial slot is rounded down.
@@ -25,6 +26,7 @@ CAPACITY_CASES = [
 ]
 
 HEALTH_CASES = [
+    (None, 100, "down"),
     ({"last_heartbeat": 100}, 100, "healthy"),  # Age zero.
     ({"last_heartbeat": 71, "draining": False}, 100, "healthy"),  # Age 29.
     ({"last_heartbeat": 70}, 100, "suspect"),  # Age 30.
@@ -35,6 +37,8 @@ HEALTH_CASES = [
     ({"last_heartbeat": 101}, 100, "down"),
     ({"last_heartbeat": "100"}, 100, "down"),
     ({"last_heartbeat": True}, 1, "down"),
+    ({"last_heartbeat": 100, "draining": 0}, 100, "down"),
+    ({"last_heartbeat": 100, "draining": ""}, 100, "down"),
     ({"last_heartbeat": 100, "draining": True}, 100, "draining"),
     ({"last_heartbeat": 70, "draining": True}, 100, "draining"),
     ({"last_heartbeat": 40, "draining": True}, 100, "draining"),
@@ -247,4 +251,43 @@ def test_hands_placement():
     _expect(result["reason"], "alpha-pinned: remote: insufficient free slots", result)
     result = plan_next([_SCHED_REMOTE, _SCHED_REMOTE], [_SCHED_HEAVY], [], _SCHED_NOW)
     _expect(result["status"], "invalid", result)
+    result = plan_next([None], [_SCHED_HEAVY], [], _SCHED_NOW)
+    _expect((result["status"], result["reason"]), ("invalid", "invalid or duplicate host name"), result)
+    result = plan_next([_SCHED_REMOTE], [_SCHED_HEAVY], [None], _SCHED_NOW)
+    _expect((result["status"], result["reason"]), ("invalid", "invalid allocation record"), result)
+    return True
+
+def test_hands_heavy_head_progress():
+    tasks = [_SCHED_HEAVY, _SCHED_ALPHA_LATER, _SCHED_BRAVO]
+    allocations = [{"ai": "charlie", "host": "remote", "slots": 3}]
+    released = [{"ai": "charlie", "host": "remote", "slots": 2}]
+    other_remote = dict(_SCHED_REMOTE, name = "other", hands_slots = 3)
+    second_heavy_host = dict(_SCHED_REMOTE, name = "other")
+    both_reserved = allocations + [{"ai": "charlie", "host": "other", "slots": 4}]
+    externally_loaded = dict(_SCHED_REMOTE, load_slots = 5)
+    pinned_light = dict(_SCHED_BRAVO, host = "remote")
+    cases = [
+        # Three of six slots are reserved. Let them drain so the heavy head can run.
+        ("wait for reservations", [_SCHED_REMOTE], tasks, allocations, "", ("waiting", "", "", 0)),
+        ("resume at four slots", [_SCHED_REMOTE], tasks, released, "", ("placed", "alpha-heavy", "remote", 4)),
+        # Lighter work can fill a different host, even one with fewer free slots.
+        ("backfill alternate host", [_SCHED_REMOTE, other_remote], tasks, allocations, "", ("placed", "bravo-1", "other", 1)),
+        ("protect only one heavy-capable host", [second_heavy_host, _SCHED_REMOTE], tasks, both_reserved, "", ("placed", "bravo-1", "other", 1)),
+        ("pinned light waits", [_SCHED_REMOTE, other_remote], [_SCHED_HEAVY, pinned_light], allocations, "", ("waiting", "", "", 0)),
+        # Cursor and measured load can each leave the remote available to light work.
+        ("prefer light by cursor", [_SCHED_REMOTE], tasks, allocations, "alpha", ("placed", "bravo-1", "remote", 1)),
+        ("external load leaves three slots", [externally_loaded], tasks, [], "", ("placed", "bravo-1", "remote", 1)),
+    ]
+    for name, hosts, pending, reserved, last_ai, expected in cases:
+        result = plan_next(hosts, pending, reserved, _SCHED_NOW, last_ai)
+        _expect((result["status"], result["task"], result["host"], result["slots"]), expected, name)
+    return True
+
+def test_hands_expired_lease_keeps_slots_until_release():
+    _expect(lease_expired(_SCHED_NOW - 60, _SCHED_NOW), True, "expired lease")
+    _expect(health(_SCHED_REMOTE, _SCHED_NOW), "healthy", "independent heartbeat")
+    result = plan_next([_SCHED_REMOTE], [_SCHED_HEAVY], [_SCHED_REMOTE_FULL], _SCHED_NOW)
+    _expect(result["status"], "waiting", result)
+    result = plan_next([_SCHED_REMOTE], [_SCHED_HEAVY], [], _SCHED_NOW)
+    _expect((result["status"], result["slots"]), ("placed", 4), result)
     return True

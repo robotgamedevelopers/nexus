@@ -10,6 +10,9 @@ def capacity(host):
     and an optional integer hands_slots cap. Missing or invalid measurements
     leave no slots available for placement.
     """
+    if type(host) != "dict":
+        return {"total": 0, "available": 0}
+
     cores = host.get("cores")
     ram_gb = host.get("ram_gb")
     cap = host.get("hands_slots")
@@ -31,8 +34,14 @@ def capacity(host):
     return {"total": total, "available": max(0, total - load_slots)}
 
 def health(host, now):
-    """Return the host state. Both timestamps are integer seconds."""
-    if host.get("draining", False):
+    """Return the host state from integer timestamps and an optional boolean drain flag."""
+    if type(host) != "dict":
+        return "down"
+
+    draining = host.get("draining", False)
+    if type(draining) != "bool":
+        return "down"
+    if draining:
         return "draining"
 
     last_heartbeat = host.get("last_heartbeat")

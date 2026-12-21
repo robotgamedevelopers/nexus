@@ -3,6 +3,7 @@
 #include "internal.h"
 
 #include <algorithm>
+#include <cassert>
 #include <cerrno>
 #include <chrono>
 #include <climits>
@@ -10,11 +11,14 @@
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
+#include <memory>
+#include <new>
 
 #include <dirent.h>
 #include <dlfcn.h>
 #include <fcntl.h>
 #include <poll.h>
+#include <pthread.h>
 #include <signal.h>
 #include <sys/file.h>
 #include <sys/ioctl.h>
@@ -576,6 +580,105 @@ void close_span(int low, int high, int open_max) {
 
 }  // namespace
 
+struct Process::DeferredReap {
+    pid_t pid = 0;
+    DeferredReap* next = nullptr;
+    struct Worker;
+    static Worker& worker();
+};
+
+struct Process::DeferredReap::Worker {
+    pthread_mutex_t mutex = PTHREAD_MUTEX_INITIALIZER;
+    pthread_cond_t ready = PTHREAD_COND_INITIALIZER;
+    pthread_t thread{};
+    bool started = false, stopping = false;
+    DeferredReap* incoming = nullptr;
+
+    // A held manager or record may end while a child is pending. Join only when the program image shuts down,
+    // since the application can be loaded dynamically and the worker must finish before its code is unmapped.
+    ~Worker() {
+        ::pthread_mutex_lock(&mutex);
+        stopping = true;
+        ::pthread_cond_signal(&ready);
+        ::pthread_mutex_unlock(&mutex);
+        if (started) ::pthread_join(thread, nullptr);
+        ::pthread_cond_destroy(&ready);
+        ::pthread_mutex_destroy(&mutex);
+    }
+
+    int launch() {
+        sigset_t all, previous;
+        ::sigfillset(&all);
+        int err = ::pthread_sigmask(SIG_SETMASK, &all, &previous);
+        if (err == 0) {
+            err = ::pthread_create(&thread, nullptr, run, this);
+            ::pthread_sigmask(SIG_SETMASK, &previous, nullptr);
+        }
+        return err;
+    }
+
+    int start() {
+        ::pthread_mutex_lock(&mutex);
+        const int err = started ? 0 : launch();
+        started = err == 0;
+        ::pthread_mutex_unlock(&mutex);
+        return err;
+    }
+
+    void enqueue(DeferredReap* item) noexcept {
+        ::pthread_mutex_lock(&mutex);
+        item->next = incoming;
+        incoming = item;
+        ::pthread_cond_signal(&ready);
+        ::pthread_mutex_unlock(&mutex);
+    }
+
+    static void* run(void* context) noexcept {
+        auto& worker = *static_cast<Worker*>(context);
+        DeferredReap* pending = nullptr;
+        for (;;) {
+            ::pthread_mutex_lock(&worker.mutex);
+            while (!worker.stopping && pending == nullptr && worker.incoming == nullptr)
+                ::pthread_cond_wait(&worker.ready, &worker.mutex);
+            auto* batch = std::exchange(worker.incoming, nullptr);
+            const bool stopping = worker.stopping;
+            ::pthread_mutex_unlock(&worker.mutex);
+
+            while (batch != nullptr) {
+                auto* item = batch;
+                batch = item->next;
+                item->next = pending;
+                pending = item;
+            }
+            // A child that remains alive cannot delay reaping another. The queue lock is free during the scan.
+            auto** cursor = &pending;
+            while (*cursor != nullptr) {
+                auto* item = *cursor;
+                int raw = 0;
+                const pid_t result = ::waitpid(item->pid, &raw, WNOHANG);
+                const bool finished = (result > 0 && (WIFEXITED(raw) || WIFSIGNALED(raw))) ||
+                                      (result < 0 && errno == ECHILD);
+                if (finished || stopping) {
+                    *cursor = item->next;
+                    delete item;
+                } else {
+                    cursor = &item->next;
+                }
+            }
+            if (stopping) return nullptr;
+            if (pending != nullptr) {
+                const struct timespec pause{0, 10000000};
+                ::nanosleep(&pause, nullptr);
+            }
+        }
+    }
+};
+
+Process::DeferredReap::Worker& Process::DeferredReap::worker() {
+    static Worker worker;
+    return worker;
+}
+
 Status Process::spawn(const SpawnOptions& options, Process& out) {
     const std::string call = "spawn " + (options.argv.empty() ? std::string("(nothing)") : options.argv[0]); if (options.argv.empty()) return refuse(Code::invalid, 0, call + ": no program");
     if (options.argv[0].empty() || options.argv[0][0] != '/') {
@@ -604,6 +707,14 @@ Status Process::spawn(const SpawnOptions& options, Process& out) {
         for (std::size_t j = 0; j < i; ++j)
             if (options.handles[j].first == target) return refuse(Code::invalid, 0, call + ": descriptor " + std::to_string(target) + " given twice");
         max_target = std::max(max_target, target);
+    }
+
+    std::unique_ptr<DeferredReap> deferred_reap;
+    if (options.defer_reap) {
+        deferred_reap.reset(new (std::nothrow) DeferredReap);
+        if (!deferred_reap) return refuse(Code::os, ENOMEM, call + ": reserve deferred reap");
+        if (const int err = DeferredReap::worker().start(); err != 0)
+            return refuse(code_for(err), err, call + ": start deferred reaper");
     }
 
     // Everything the child needs is made before it exists. Each handle the child gets is first copied above every
@@ -679,6 +790,7 @@ Status Process::spawn(const SpawnOptions& options, Process& out) {
         if (err != 0) return refuse(code_for(err), err, call);
         out = Process();
         out.pid_ = pid;
+        out.deferred_reap_ = deferred_reap.release();
         return Status{};
     }
 #endif
@@ -790,26 +902,47 @@ Status Process::spawn(const SpawnOptions& options, Process& out) {
     if (n > 0) { int raw; while (::waitpid(pid, &raw, 0) < 0 && errno == EINTR) {} return refuse(code_for(child_err), child_err, call); }
     out = Process();
     out.pid_ = pid;
+    out.deferred_reap_ = deferred_reap.release();
     return Status{};
 #else
     return refuse(Code::invalid, 0, call);
 #endif
 }
 
-Process::Process(Process&& other) noexcept : pid_(other.pid_), reaped_(other.reaped_) { other.pid_ = 0; }
+Process::Process(Process&& other) noexcept
+    : pid_(std::exchange(other.pid_, 0)), reaped_(other.reaped_), deferred_reap_(std::exchange(other.deferred_reap_, nullptr)) {}
 
 Process& Process::operator=(Process&& other) noexcept {
-    if (this != &other) { drop(); pid_ = other.pid_; reaped_ = other.reaped_; other.pid_ = 0; }
+    if (this != &other) {
+        drop();
+        pid_ = std::exchange(other.pid_, 0);
+        reaped_ = other.reaped_;
+        deferred_reap_ = std::exchange(other.deferred_reap_, nullptr);
+    }
     return *this;
 }
 Process::~Process() { drop(); }
-void Process::abandon_unreaped() noexcept { pid_ = 0; reaped_ = false; }
+void Process::abandon_unreaped() noexcept {
+    if (running()) {
+        assert(deferred_reap_ != nullptr);
+        if (deferred_reap_ == nullptr) return;
+        auto* job = std::exchange(deferred_reap_, nullptr);
+        job->pid = static_cast<pid_t>(std::exchange(pid_, 0));
+        DeferredReap::worker().enqueue(job);
+    } else {
+        delete std::exchange(deferred_reap_, nullptr);
+        pid_ = 0;
+        reaped_ = false;
+    }
+}
 void Process::drop() {
     if (running()) {
         (void)kill_group();
         ExitStatus ignored{}; bool ended = false; const struct timespec ts{0, 1000000};
         for (int i = 0; i < 300 && running(); ++i) { if (!poll(ended, ignored).ok() || ended) break; ::nanosleep(&ts, nullptr); }
+        if (running() && deferred_reap_ != nullptr) abandon_unreaped();
     }
+    delete std::exchange(deferred_reap_, nullptr);
     pid_ = 0; reaped_ = false;
 }
 Status Process::soft_terminate() {
@@ -826,6 +959,7 @@ Status Process::poll(bool& ended, ExitStatus& status) {
     while ((r = ::waitpid(static_cast<pid_t>(pid_), &raw, WNOHANG)) < 0 && errno == EINTR) {}
     if (r < 0) return from_errno("poll process " + std::to_string(pid_));
     if (r == 0) return Status{};
+    delete std::exchange(deferred_reap_, nullptr);
     reaped_ = ended = true; status = decode(raw); return Status{};
 }
 
@@ -834,6 +968,7 @@ Status Process::wait(ExitStatus& status) {
     int raw = 0; pid_t r;
     while ((r = ::waitpid(static_cast<pid_t>(pid_), &raw, 0)) < 0 && errno == EINTR) {}
     if (r < 0) return from_errno("wait process " + std::to_string(pid_));
+    delete std::exchange(deferred_reap_, nullptr);
     reaped_ = true; status = decode(raw); return Status{};
 }
 

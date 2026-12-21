@@ -3,10 +3,12 @@
 //   2. Hanging bridged tool (stays up after stdout goes quiet) MUST be killed at deadline.
 #include "app/engine/engine.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <string>
 
 #if !defined(_WIN32)
@@ -41,6 +43,81 @@ public:
         return principal == "admin-ai" && capability == "nova.cli.bridge";
     }
 };
+
+#if !defined(_WIN32)
+void check_driver_handover(nexus::app::engine::UnifiedServerEngine& before,
+                           const nexus::app::engine::EngineConfig& config, nexus::app::bus::Clock& clock) {
+    namespace drivers = nexus::app::drivers;
+    const fs::path child = fs::path(config.state_dir) / "handover-driver";
+    {
+        std::ofstream script(child);
+        script << R"SH(#!/bin/sh
+turn=0
+while IFS= read -r line; do
+    case "$line" in
+        *'"kind":"send"'*)
+            turn=$((turn + 1))
+            printf '{"kind":"text","turn":%s,"delta":"driver reply %s"}\n' "$turn" "$turn"
+            printf '{"kind":"done","turn":%s,"outcome":"ok"}\n' "$turn"
+            ;;
+    esac
+done
+)SH";
+    }
+    if (::chmod(child.c_str(), 0700) != 0) {
+        CHECK(false && "prepare driver fixture");
+        return;
+    }
+
+    drivers::SessionConfig session;
+    session.session_id = "99";
+    session.ai_name = "pat-ai-2";  // The current vault seat authorizes this test harness.
+    session.harness = drivers::Harness::Mock;
+    session.binary = child.string();
+    session.project_dir = config.state_dir;
+    if (!before.drivers().create_or_update_session(session).is_ok() ||
+        !before.drivers().start_driver(session.session_id).is_ok()) {
+        CHECK(false && "start real driver as the configured admin");
+        return;
+    }
+
+    const auto complete_turn = [&](drivers::DriverSessionManager& manager, const char* prompt, const char* reply) {
+        const auto* snapshot = manager.session(session.session_id);
+        if (!snapshot) return false;
+        if (!manager.submit_prompt(session.session_id, prompt, nullptr, false).is_ok()) return false;
+        for (int i = 0; i < 50 && snapshot->open_turn != 0; ++i) {
+            if (!manager.poll_session(session.session_id, 50, clock.now_ms()).is_ok()) return false;
+        }
+        return snapshot->open_turn == 0 &&
+            std::count_if(snapshot->transcript.begin(), snapshot->transcript.end(),
+                          [&](const auto& item) { return item.text == reply; }) == 1;
+    };
+    if (!complete_turn(before.drivers(), "before handover", "driver reply 1")) {
+        CHECK(false && "receive first real driver reply");
+        return;
+    }
+    const auto pid = before.drivers().driver_pid(session.session_id);
+    CHECK(pid > 0);
+    std::map<std::string, drivers::HandoverProcessState> live_drivers;
+    if (!before.drivers().detach_session_for_handover(session.session_id, live_drivers[session.session_id]).is_ok()) {
+        CHECK(false && "detach the real driver");
+        return;
+    }
+    CHECK(before.drivers().driver_pid(session.session_id) == -1);
+    before.close();
+
+    nexus::app::engine::UnifiedServerEngine after(config);
+    if (!after.open(false, &live_drivers).ok()) {
+        CHECK(false && "open engine with transferred driver");
+        return;
+    }
+    const auto* adopted = after.drivers().session(session.session_id);
+    CHECK(adopted && adopted->driver_alive && !adopted->driver_down && adopted->return_owed == 0);
+    CHECK(after.drivers().driver_pid(session.session_id) == pid);
+    CHECK(complete_turn(after.drivers(), "after handover", "driver reply 2"));
+    CHECK(after.drivers().driver_pid(session.session_id) == pid);
+}
+#endif
 
 }  // namespace
 
@@ -216,6 +293,7 @@ int main() {
             CHECK(stranger.find("REFUSED: caller is not a configured seat") != std::string::npos);
             const std::string no_to = eng.handle_rpc("pat-ai-1", "{\"op\":\"bus.send\",\"subject\":\"x\"}");
             CHECK(no_to.find("REFUSED: missing recipient") != std::string::npos);
+            check_driver_handover(eng, cfg, clock);
             eng.close();
         }
 

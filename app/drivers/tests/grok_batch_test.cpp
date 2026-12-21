@@ -286,6 +286,22 @@ void test_runner_refill_wait_and_answers() {
     CHECK(runner.handle_tool(action("bogus"))->is_error);
 }
 
+void test_runner_wait_for_task_ignores_other_completions() {
+    FakeClock c;
+    FakeHost host;
+    GrokBatchRunner runner(2, &host, c.fn());
+    std::map<std::uint64_t, std::string> answers;
+    runner.set_on_answer([&](std::uint64_t id, const ToolResult& r) { answers[id] = r.text; });
+    (void)runner.handle_tool(submit_args(tasks_of(2)));
+
+    const auto wait = runner.handle_tool(parse(R"({"action":"wait","task_id":"t2","all":false})"), 7);
+    CHECK(!wait.has_value());
+    runner.worker_finished("t1", "other result");
+    CHECK(answers.empty());
+    runner.worker_finished("t2", "requested result");
+    CHECK(answers.count(7) && has(answers[7], "result: requested result"));
+}
+
 void test_runner_cancel_starts_what_its_refill_promoted() {
     FakeClock c;
     FakeHost host;
@@ -607,6 +623,7 @@ int main() {
     test_duplicate_and_invalid_refused_with_reasons();
     test_cancel_and_stop_keep_results_and_block_refill();
     test_runner_refill_wait_and_answers();
+    test_runner_wait_for_task_ignores_other_completions();
     test_runner_cancel_starts_what_its_refill_promoted();
     test_runner_failure_and_timeout_reported_as_themselves();
     test_end_reasons();

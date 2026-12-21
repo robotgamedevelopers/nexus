@@ -1,6 +1,7 @@
 // nexus core, layer 5: held processes. held.h says what each call promises; CoreHeld.tla names each step.
 #include "held/held.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <thread>
@@ -105,7 +106,10 @@ Status Manager::persist_record(const HeldRecord& r) { return table_ == nullptr ?
 Status Manager::persist_lost_record(Entry& e) {
     if (!e.lost_record_pending) return Status{};
     Status s = persist_record(e.record);
-    if (s.ok()) e.lost_record_pending = false;
+    if (s.ok()) {
+        e.lost_record_pending = false;
+        if (e.from_prior_core) notify(Step::reconcile, e.record.id, &e);
+    }
     return s;
 }
 
@@ -122,7 +126,11 @@ Status Manager::next_token(std::string& out) {
 }
 
 Status Manager::open(HeldTable* table, Observer* observer) {
-    if (Status s = shutdown(); !s.ok() && s.code != Code::busy) return s;
+    if (Status s = shutdown(); !s.ok()) {
+        if (s.code != Code::busy || std::any_of(entries_.begin(), entries_.end(), [](const Entry& e) {
+            return e.lost_record_pending || e.reaped_pending;
+        })) return s;
+    }
     entries_.clear(); retired_meta_.clear(); table_ = table; observer_ = observer;
     app_epoch_ = 0; app_connected_ = false;
     if (table_ == nullptr) { core_epoch_ = 1; next_id_ = 1; notify(Step::open, 0, nullptr); return Status{}; }
@@ -139,17 +147,19 @@ Status Manager::open(HeldTable* table, Observer* observer) {
     if (!(s = table_->save_meta(next_id_, core_epoch_)).ok()) return s;
     for (const HeldRecord& r : snap.records) {
         Entry e; e.record = r; e.from_prior_core = true;
+        if (e.record.state == State::running) {
+            e.record.state = State::lost;
+            e.record.has_exit_status = false;
+            e.lost_record_pending = true;
+        }
         entries_.push_back(std::move(e));
     }
     notify(Step::open, 0, nullptr);
+    Status first_err;
     for (Entry& e : entries_) {
-        if (e.record.state != State::running) continue;
-        HeldRecord next = e.record; next.state = State::lost; next.has_exit_status = false;
-        if (!(s = persist_record(next)).ok()) return s;
-        e.record = std::move(next);
-        notify(Step::reconcile, e.record.id, &e);
+        if (Status ps = persist_lost_record(e); !ps.ok() && first_err.ok()) first_err = ps;
     }
-    return Status{};
+    return first_err;
 }
 
 Status Manager::terminate_and_wait(Entry& e, ExitStatus* out_st) {
@@ -236,6 +246,7 @@ Status Manager::spawn(SpawnRequest& request, HeldInfo& out) {
     std::string token;
     Status s = next_token(token); if (!s.ok()) return s;
     platform::SpawnOptions opts{request.argv, false, {}, request.directory, {}, {}};
+    opts.defer_reap = true;
     if (!(s = build_environment(request.inherit_environment, request.environment, token, opts.environment)).ok()) return s;
 
     std::vector<Handle> fresh_held(request.channels.size()), fresh_child(request.channels.size());
@@ -298,6 +309,7 @@ Status Manager::poll(HeldId id, HeldInfo& out) {
         if (!(s = poll_entry(*e)).ok()) return s;
         notify(e->record.state == State::exited ? Step::poll_exited : Step::poll_alive, id, e);
     } else if (e->record.state == State::retired || e->record.state == State::lost) {
+        if (!(s = persist_lost_record(*e)).ok()) return s;
         return refuse(Code::closed, "poll held " + std::to_string(id) + ": " + state_name(e->record.state));
     }
     out = info_of(*e);
@@ -311,7 +323,10 @@ Status Manager::poll_all() {
             if (Status ps = persist_lost_record(e); !ps.ok() && first_err.ok()) first_err = ps;
             continue;
         }
-        if (Status s = poll_entry(e); !s.ok()) return s;
+        if (Status s = poll_entry(e); !s.ok()) {
+            if (first_err.ok()) first_err = s;
+            continue;
+        }
         notify(e.record.state == State::exited ? Step::poll_exited : Step::poll_alive, e.record.id, &e);
     }
     return first_err;

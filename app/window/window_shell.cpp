@@ -1238,7 +1238,10 @@ RenderedFrame WindowShell::render_active_frame(std::uint64_t anim_step, const sy
     SessionTranscript* transcript = nullptr;
     if (tab && tab->group == TabGroup::Ai) {
         const auto it = transcripts_.find(tab->session_id);
-        if (it != transcripts_.end()) transcript = &it->second;
+        if (it != transcripts_.end()) {
+            transcript = &it->second;
+            transcript->set_reply_image_column_fraction(form_factor_ == FormFactor::Desktop ? 2.0f / 3.0f : 1.0f);
+        }
     }
     for (WidgetNode& node : active_tree.nodes_mut()) {
         if (node.session_transcript) {
@@ -1299,16 +1302,6 @@ bool WindowShell::scroll_transcript_at(float x, float y, float delta_y, double n
     return true;
 }
 
-namespace {
-
-std::size_t transcript_line_at(const TranscriptViewport& viewport, float y) {
-    const double line_y = std::max(0.0, static_cast<double>(viewport.scroll_y) + y);
-    return static_cast<std::size_t>(std::min(static_cast<double>(viewport.line_count - 1),
-                                            std::floor(line_y / SessionTranscript::kViewportLineHeight)));
-}
-
-}  // namespace
-
 SessionTranscript* WindowShell::active_viewport_transcript() noexcept {
     if (archive_question_open() || active_tab_menu() != TabMenuKind::None ||
         !lock_.draws_content() || painted_transcript_session_ == 0 ||
@@ -1350,7 +1343,7 @@ bool WindowShell::update_transcript_drag(float px, float py, bool released, doub
         viewport = transcript->viewport(hide_mode_, rect.w, rect.h);
         transcript->set_scroll_y(viewport.scroll_y);
     }
-    transcript->extend_viewport_selection(transcript_line_at(viewport, inside_y), px - rect.x);
+    transcript->extend_viewport_selection(transcript->viewport_line_at(viewport.scroll_y + inside_y), px - rect.x);
     if (released) transcript_drag_.reset();
     return true;
 }
@@ -1423,7 +1416,8 @@ UiAction WindowShell::click(float px, float py, double now_sec, bool extend_sele
         if (const auto area = renderer_.transcript_viewport_at(live_tree_, px, py, &widget)) {
             const auto viewport = transcript->viewport(hide_mode_, area->w, area->h);
             if (viewport.line_count != 0 &&
-                transcript->begin_viewport_selection(transcript_line_at(viewport, py - area->y), px - area->x)) {
+                transcript->begin_viewport_selection(transcript->viewport_line_at(viewport.scroll_y + py - area->y),
+                                                     px - area->x)) {
                 transcript_drag_ = TranscriptDrag{painted_transcript_session_, *area};
                 renderer_.set_focused_widget_id(widget);
                 return UiAction{};

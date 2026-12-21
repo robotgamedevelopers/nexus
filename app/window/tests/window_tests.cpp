@@ -527,6 +527,114 @@ void test_workspace_relative_image_fallback() {
     CHECK(reopened.viewport_line_kind(0) == TranscriptBlockKind::ImageFallback);
 }
 
+void test_reply_image_poster_viewport_geometry() {
+    const HideModeConfig filter;
+    const auto image = make_valid_png(64, 48);
+    constexpr float line_height = SessionTranscript::kViewportLineHeight;
+    WindowShell shell({}, PlatformAuthKind::AppleLocalAuthentication, 600.0, false);
+    shell.set_viewport(FormFactor::Desktop, 400, 240);
+    TabState tab;
+    tab.tab_id = 10;
+    tab.session_id = 100;
+    tab.group = TabGroup::Ai;
+    tab.title = "Poster fixture";
+    CHECK(shell.open_tab(tab).is_ok());
+    CHECK(shell.select_tab(tab.tab_id, 0).is_ok());
+    auto& transcript = shell.transcript_for_session(tab.session_id);
+    transcript.set_scroll_y(0);
+    transcript.append_streaming_ai(27, "Before\n![Plot](/plot.png)\nAfter");
+    transcript.finish_ai_turn(27);
+
+    const auto fallback = transcript.viewport(filter, 160, 60);
+    CHECK(fallback.line_count == 3 && fallback.max_scroll_y == 0);
+    CHECK(transcript.viewport_line(0) == "Before");
+    CHECK(transcript.viewport_line(1) == "Plot (/plot.png)");
+    CHECK(transcript.viewport_line(2) == "After");
+    const std::string expected_text(transcript.viewport_entry(0).second);
+    const auto fallback_range = transcript.viewport_line_range(1);
+    CHECK(transcript.viewport_poster_size(1).second == 0);
+    CHECK(transcript.viewport_line_top(2) == 2 * line_height);
+
+    CHECK(!transcript.preload_reply_image("/plot.png", {'b', 'a', 'd'}));
+    CHECK(transcript.viewport(filter, 160, 60).max_scroll_y == 0);
+    CHECK(transcript.preload_reply_image("/plot.png", image));
+
+    const auto poster = transcript.viewport(filter, 160, 60);
+    const auto [width, height] = transcript.viewport_poster_size(1);
+    CHECK(width == 64 && height == 48);
+    CHECK(poster.line_count == fallback.line_count);
+    CHECK(transcript.viewport_line(1) == "Plot (/plot.png)");
+    CHECK(transcript.viewport_entry(0).second == expected_text);
+    const auto poster_range = transcript.viewport_line_range(1);
+    CHECK(poster_range.entry_id == fallback_range.entry_id);
+    CHECK(poster_range.begin == fallback_range.begin && poster_range.end == fallback_range.end);
+    CHECK(transcript.viewport_line_top(1) == line_height);
+    const float after_top = transcript.viewport_line_top(2);
+    CHECK(after_top >= 2 * line_height + height);
+    CHECK(poster.max_scroll_y == after_top + line_height - 60);
+    CHECK(poster.end_line == 2);
+    CHECK(transcript.viewport_line_at(after_top - 1) == 1);
+    CHECK(transcript.viewport_line_at(after_top) == 2);
+    CHECK(transcript.begin_viewport_selection(0, 0));
+    transcript.extend_viewport_selection(2, 40);
+    CHECK(transcript.copy_viewport_selection().plain_text == expected_text);
+    transcript.clear_viewport_selection();
+
+    transcript.set_scroll_y(2 * line_height + 1);
+    const auto scrolled = transcript.viewport(filter, 160, 60);
+    CHECK(scrolled.first_line == 1 && scrolled.end_line == 3);
+    transcript.jump_to_latest();
+    const auto latest = transcript.viewport(filter, 160, 60);
+    CHECK(latest.scroll_y == latest.max_scroll_y && latest.end_line == 3);
+
+    transcript.set_scroll_y(0);
+    WidgetTree tree;
+    WidgetNode column;
+    column.kind = WidgetKind::Column;
+    const auto root = tree.add_node(column);
+    WidgetNode slot;
+    slot.kind = WidgetKind::Scroll;
+    slot.session_transcript = true;
+    slot.style.flex_grow = 1;
+    (void)tree.add_node(slot, root);
+    shell.set_panel_tree(0, std::move(tree));
+    const auto frame = shell.render_active_frame();
+    const DrawCmd* before = nullptr;
+    const DrawCmd* label = nullptr;
+    const DrawCmd* poster_draw = nullptr;
+    const DrawCmd* after = nullptr;
+    for (std::size_t i = 0; i < frame.cmd_count; ++i) {
+        const auto& command = frame.cmds[i];
+        if (command.kind == DrawCmdKind::RoundedRect && command.rect.w == width && command.rect.h == height) {
+            CHECK(poster_draw == nullptr);
+            poster_draw = &command;
+        }
+        if (command.kind != DrawCmdKind::TranscriptLine) continue;
+        if (command.text == "Before") before = &command;
+        if (command.text == "Plot (/plot.png)") label = &command;
+        if (command.text == "After") after = &command;
+    }
+    CHECK(before && label && poster_draw && after);
+    CHECK(label->rect.y - before->rect.y == line_height);
+    CHECK(after->rect.y - before->rect.y == after_top);
+    CHECK(poster_draw->widget_id == label->widget_id);
+    CHECK(poster_draw->rect.y >= label->rect.y + label->rect.h);
+    CHECK(poster_draw->rect.y + poster_draw->rect.h <= after->rect.y);
+
+    SessionTranscript ineligible;
+    CHECK(ineligible.preload_reply_image("/plot.png", image));
+    CHECK(!ineligible.preload_reply_image("./plot.png", image));
+    ineligible.append_person_message("![Plot](/plot.png)");
+    ineligible.append_streaming_ai(28, "![Relative](./plot.png)");
+    ineligible.finish_ai_turn(28);
+    const auto unchanged = ineligible.viewport(filter, 480, 60);
+    CHECK(unchanged.line_count == 2 && unchanged.max_scroll_y == 0);
+    CHECK(ineligible.viewport_line(0) == "![Plot](/plot.png)");
+    CHECK(ineligible.viewport_line(1) == "Relative (./plot.png)");
+    CHECK(ineligible.viewport_poster_size(0).second == 0);
+    CHECK(ineligible.viewport_poster_size(1).second == 0);
+}
+
 void test_issue_1098_image_quote_rich_copy_and_math() {
     const std::string md =
         "# Findings\n"
@@ -3490,6 +3598,7 @@ int main() {
     test_pending_dash_perimeter_snapping_all_64_steps();
     test_issue_1098_image_quote_rich_copy_and_math();
     test_workspace_relative_image_fallback();
+    test_reply_image_poster_viewport_geometry();
     test_inline_math_symbol_anywhere_1206();
     test_transcript_parse_blocks_desktop_port();
     test_viewport_soft_break_joins_desktop_port();

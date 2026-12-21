@@ -171,7 +171,8 @@ jobs:
       - name: The NDK and Rust's Android target
         run: |
           set -euo pipefail
-          echo "NEXUS_ANDROID_NDK=$(bash .github/android-ndk.sh "$NEXUS_CACHES")" >> "$GITHUB_ENV"
+          ndk=$(bash .github/android-ndk.sh "$NEXUS_CACHES")
+          echo "NEXUS_ANDROID_NDK=$ndk" >> "$GITHUB_ENV"
           bash .github/android-rust.sh "$NEXUS_CACHES"
       - name: Configure and build
         uses: ./.github/actions/nexus-build
@@ -211,9 +212,12 @@ jobs:
         run: |
           set -euo pipefail
           caches="$HOME/.cache/nexus-ci"
-          bash .github/core-toolchains.sh "$caches" arm64
-          bash .github/core-toolchains.sh "$caches" freebsd
-          bash .github/android-ndk.sh "$caches"
+          # The caches are independent. Fail the step after attempting all three.
+          status=0
+          bash .github/core-toolchains.sh "$caches" arm64 || status=1
+          bash .github/core-toolchains.sh "$caches" freebsd || status=1
+          bash .github/android-ndk.sh "$caches" || status=1
+          exit "$status"
 
   macos:
     if: inputs.only == '' || inputs.only == 'macos'

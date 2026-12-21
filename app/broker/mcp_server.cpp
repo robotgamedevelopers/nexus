@@ -1,5 +1,6 @@
 // nexus application, layer A7: MCP JSON-RPC 2.0 server over Core Layer 1 streams, caller identity, audit, redaction.
 #include "app/broker/mcp_server.h"
+#include "app/broker/batch_tool.h"
 
 #include <algorithm>
 #include <chrono>
@@ -202,6 +203,11 @@ const SecretRedactor& McpServer::redactor() const {
     return config_.redactor_override != nullptr ? *config_.redactor_override : static_cast<const SecretRedactor&>(default_redactor_);
 }
 
+bool McpServer::can_use_child_batch(const CallerContext& caller) const {
+    return !caller.is_child && config_.child_batch_tool && config_.child_batch_visible &&
+           config_.child_batch_visible(caller);
+}
+
 bool McpServer::claim_request_id(const std::string& session_id, const std::string& id_key) {
     constexpr std::size_t kMaxSeenPerSession = 4096u;
     std::lock_guard<std::mutex> lock(id_mu_);
@@ -367,13 +373,15 @@ std::string McpServer::handle_json(const CallerContext& caller, std::string_view
 
     if (method == "tools/list") {
         JsonValue arr = JsonValue::make_array();
-        for (const auto& t : tools_) {
+        auto append = [&](const ToolSpec& t) {
             JsonValue item = JsonValue::make_object();
             item.set("name", JsonValue::make_string(t.name));
             item.set("description", JsonValue::make_string(t.description));
             item.set("inputSchema", t.input_schema);
             arr.array_val.push_back(std::move(item));
-        }
+        };
+        for (const auto& t : tools_) append(t);
+        if (can_use_child_batch(caller)) append(child_batch_tool_spec());
         JsonValue res = JsonValue::make_object();
         res.set("tools", std::move(arr));
 
@@ -441,6 +449,16 @@ std::string McpServer::handle_json(const CallerContext& caller, std::string_view
                                 "SEC REFUSED: caller identity fields cannot appear in tool arguments; caller is bound by session",
                                 tool_name + ".spoof", "", "", caller.access_domain(), {}};
         return make_tool_response(id, tool_name, spoof, caller, start_ms);
+    }
+
+    if (tool_name == "nexus_child_batch") {
+        if (can_use_child_batch(caller)) {
+            if (auto batch_result = config_.child_batch_tool(caller, tool_args)) {
+                return make_tool_response(id, tool_name, *batch_result, caller, start_ms);
+            }
+        }
+        audit_raw(tool_name, "call", "mcp.tool.unknown", "error", "unknown tool " + tool_name);
+        return make_error_response(id, -32602, "unknown tool: " + tool_name);
     }
 
     BrokerInfraResult result;

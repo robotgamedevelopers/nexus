@@ -2003,6 +2003,57 @@ void test_claude_steer_emits_stream_json() {
 }
 
 #if !defined(_WIN32)
+void test_posix_handover_preserves_partial_stdout() {
+    TempDir tmp("handover-stdout");
+    auto host = make_posix_process_host();
+    HarnessLaunchSpec spec;
+    spec.cwd = tmp.path.string();
+    spec.argv = {
+        "/bin/sh", "-c",
+        "printf '%s' '{\"type\":'; : > ready; read -r proceed; "
+        "printf '%s\\n' '\"ok\"}'; exec 1>&-; read -r finish",
+    };
+    std::unique_ptr<ProcessHandle> proc;
+    CHECK(host->spawn(spec, {}, proc).is_ok());
+
+    // The child publishes readiness after writing its prefix and waits before continuing the frame.
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (!fs::exists(tmp.path / "ready") && std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    CHECK(fs::exists(tmp.path / "ready"));
+    std::vector<std::string> lines;
+    bool eof = false;
+    CHECK(proc->read_lines(0, lines, eof).is_ok());
+    CHECK(lines.empty() && !eof);
+
+    const auto pid = proc->pid();
+    HandoverProcessState held;
+    CHECK(proc->detach_for_handover(held).is_ok());
+    proc.reset();
+    CHECK(host->adopt(held, proc).is_ok());
+    CHECK(proc->pid() == pid);
+    const HandoverProcessState repeated_claim = held;
+    std::unique_ptr<ProcessHandle> duplicate;
+    CHECK(host->adopt(repeated_claim, duplicate).code() == Status::Code::Refused);
+    CHECK(!duplicate);
+    CHECK(proc->write_line("continue").is_ok());
+
+    std::vector<std::string> output;
+    for (int i = 0; i < 50 && !eof; ++i) {
+        CHECK(proc->read_lines(100, lines, eof).is_ok());
+        output.insert(output.end(), lines.begin(), lines.end());
+    }
+    CHECK(eof);
+    CHECK(output.size() == 1 && output.front() == R"({"type":"ok"})");
+    CHECK(!proc->poll_exit().exited);
+
+    HandoverProcessState closed_stdout;
+    CHECK(proc->detach_for_handover(closed_stdout).code() == Status::Code::Refused);
+    CHECK(proc->pid() == pid);
+    std::printf("  PASS test_posix_handover_preserves_partial_stdout\n");
+}
+
 void test_posix_spawn_no_execvp_env_leak() {
     // drivers.md C4: PosixProcessHost::spawn must never fall back to execvp (which resolves PATH
     // and inherits unscrubbed parent environ), must refuse non-absolute executables, and must
@@ -7075,6 +7126,7 @@ int main(int argc, char** argv) {
         test_claude_steer_emits_stream_json();
         test_posix_host_oversized_stdout_line_recovery();
 #if !defined(_WIN32)
+        test_posix_handover_preserves_partial_stdout();
         test_posix_spawn_no_execvp_env_leak();
 #endif
     }

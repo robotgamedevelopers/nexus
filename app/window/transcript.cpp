@@ -1269,6 +1269,10 @@ void SessionTranscript::finish_ai_turn(std::uint64_t turn_id) {
 }
 
 void SessionTranscript::clear() {
+    preloaded_reply_images_.clear();
+    poster_references_.clear();
+    poster_layout_.clear();
+    poster_layout_dirty_ = true;
     clear_viewport_selection();
     viewport_columns_ = 0;
     viewport_lines_.clear();
@@ -1321,6 +1325,7 @@ void SessionTranscript::index_lines(std::size_t entry_index, std::string_view te
         scan.fence_length = state.length;
         auto kind = state.length != 0 ? TranscriptBlockKind::CodeBlock : TranscriptBlockKind::Paragraph;
         std::string rendered;
+        std::string poster_path;
         bool transformed = false;
         const auto marker = markdown && !fence && state.length == 0 ? ordered_list_marker_len(content) : 0;
         if (markdown && state.length == 0 && !fence && !content.empty() &&
@@ -1329,7 +1334,10 @@ void SessionTranscript::index_lines(std::size_t entry_index, std::string_view te
              content.find_first_of("$`") != std::string_view::npos)) {
             auto block = parse_transcript_line(content, false, scan.images < ReplyImageCache::kMaxPerReply);
             kind = block.kind;
-            if (kind == TranscriptBlockKind::ImagePoster) ++scan.images;
+            if (kind == TranscriptBlockKind::ImagePoster) {
+                ++scan.images;
+                poster_path = std::move(block.image_path);
+            }
             if (kind == TranscriptBlockKind::ListItem) rendered = marker ? content.substr(0, marker) : "• ";
             if (kind == TranscriptBlockKind::Quote) rendered = "│ ";
             const auto& block_text = block.rendered_text;
@@ -1415,6 +1423,9 @@ void SessionTranscript::index_lines(std::size_t entry_index, std::string_view te
                 ++cells;
             }
             viewport_lines_.push_back({entry_index, begin, offset + line.size(), kind});
+            if (!poster_path.empty()) {
+                poster_references_.push_back({viewport_lines_.size() - 1, std::move(poster_path)});
+            }
             if (projection.active) {
                 viewport_text_.append(line);
                 if (joinable && cells && newline != std::string_view::npos) {
@@ -1474,6 +1485,87 @@ std::size_t balance_start(std::string_view row) {
 }
 }  // namespace
 
+bool SessionTranscript::preload_reply_image(std::string path, const std::vector<std::uint8_t>& bytes) {
+    if (path.empty() || path.find(char{0}) != std::string::npos ||
+        (path.front() != '/' && !(path.size() > 2 && path[1] == ':' &&
+                                  (path[2] == '/' || path[2] == '\\')))) return false;
+    if (bytes.size() > 10u * 1024u * 1024u) return false;
+    const auto header = inspect_image_header(bytes);
+    if (header.format == ImageFormat::Unknown || !header.width_px || !header.height_px ||
+        header.width_px > 8192u || header.height_px > 8192u ||
+        std::uint64_t{header.width_px} * header.height_px > 32u * 1024u * 1024u) return false;
+    if (preloaded_reply_images_.size() == ReplyImageCache::kMaxSlots &&
+        preloaded_reply_images_.find(path) == preloaded_reply_images_.end()) return false;
+    preloaded_reply_images_.insert_or_assign(std::move(path), header);
+    poster_layout_dirty_ = true;
+    return true;
+}
+
+void SessionTranscript::set_reply_image_column_fraction(float fraction) noexcept {
+    if (reply_image_column_fraction_ != fraction && fraction > 0.0f && fraction <= 1.0f) {
+        reply_image_column_fraction_ = fraction;
+        poster_layout_dirty_ = true;
+    }
+}
+
+void SessionTranscript::layout_posters(float width) const {
+    poster_layout_.clear();
+    double extra = 0.0;
+    if (!preloaded_reply_images_.empty()) {
+        for (const auto& reference : poster_references_) {
+            const auto found = preloaded_reply_images_.find(reference.path);
+            if (found == preloaded_reply_images_.end()) continue;
+            const auto& header = found->second;
+            const auto [w, h] = fit_image_poster_bounds(header.width_px, header.height_px,
+                                                        width * reply_image_column_fraction_, 1.0f, 1.0f);
+            if (w < 1.0f || h < 1.0f) continue;
+            const auto bottom = (static_cast<double>(reference.line) + 1.0) * kViewportLineHeight + extra + h;
+            poster_layout_.push_back({reference.line, w, h, extra, bottom});
+            extra += h;
+        }
+    }
+    poster_layout_width_ = width;
+    poster_layout_dirty_ = false;
+}
+
+double SessionTranscript::viewport_row_top(std::size_t line) const noexcept {
+    const auto next = std::lower_bound(poster_layout_.begin(), poster_layout_.end(), line,
+        [](const PosterLayout& poster, std::size_t row) { return poster.line < row; });
+    const double extra = next != poster_layout_.end() ? next->extra_before :
+                         (poster_layout_.empty() ? 0.0 :
+                          poster_layout_.back().extra_before + poster_layout_.back().height);
+    return static_cast<double>(line) * kViewportLineHeight + extra;
+}
+
+std::size_t SessionTranscript::viewport_row_at(double y) const noexcept {
+    if (y <= 0.0) return 0;
+    const auto poster = std::upper_bound(poster_layout_.begin(), poster_layout_.end(), y,
+        [](double offset, const PosterLayout& item) { return offset < item.bottom; });
+    if (poster != poster_layout_.end() && y >= poster->bottom - poster->height - kViewportLineHeight)
+        return poster->line;
+    const double extra = poster != poster_layout_.end() ? poster->extra_before :
+                         (poster_layout_.empty() ? 0.0 :
+                          poster_layout_.back().extra_before + poster_layout_.back().height);
+    return static_cast<std::size_t>(std::clamp(std::floor((y - extra) / kViewportLineHeight), 0.0,
+                                               static_cast<double>(viewport_lines_.size())));
+}
+
+float SessionTranscript::viewport_line_top(std::size_t line) const noexcept {
+    return static_cast<float>(viewport_row_top(line));
+}
+
+std::size_t SessionTranscript::viewport_line_at(float content_y) const noexcept {
+    if (viewport_lines_.empty() || std::isnan(content_y)) return 0;
+    return std::min(viewport_row_at(content_y), viewport_lines_.size() - 1);
+}
+
+std::pair<float, float> SessionTranscript::viewport_poster_size(std::size_t line) const noexcept {
+    const auto poster = std::lower_bound(poster_layout_.begin(), poster_layout_.end(), line,
+        [](const PosterLayout& item, std::size_t row) { return item.line < row; });
+    if (poster == poster_layout_.end() || poster->line != line) return {};
+    return {poster->width, poster->height};
+}
+
 TranscriptViewport SessionTranscript::viewport(const HideModeConfig& cfg, float width, float height) const {
     if (!std::isfinite(width) || !std::isfinite(height) || width <= 0.0f || height <= 0.0f) {
         return {};
@@ -1485,12 +1577,15 @@ TranscriptViewport SessionTranscript::viewport(const HideModeConfig& cfg, float 
     const bool filter_changed = !same_viewport_filter(cfg, viewport_config_);
     const bool reset = viewport_columns_ != columns || filter_changed ||
                        (folds && (entries_changed || indexed_open_turn_ != open_turn));
+    const bool poster_geometry_changed = poster_layout_dirty_ ||
+        (width != poster_layout_width_ && !preloaded_reply_images_.empty());
     std::optional<IndexedLine> anchor;
-    if (filter_changed && !following_latest_ && viewport_columns_ != 0 && !viewport_lines_.empty()) {
-        const auto old_line = static_cast<std::size_t>(std::min(
-            static_cast<double>(viewport_lines_.size() - 1),
-            std::floor(static_cast<double>(scroll_y_) / kViewportLineHeight)));
+    double anchor_offset = 0.0;
+    if ((filter_changed || poster_geometry_changed) && !following_latest_ &&
+        viewport_columns_ != 0 && !viewport_lines_.empty()) {
+        const auto old_line = viewport_line_at(scroll_y_);
         anchor = viewport_lines_[old_line];
+        anchor_offset = scroll_y_ - viewport_row_top(old_line);
     }
     // A growing number can become a list marker. Its preceding soft space
     // then becomes a two-byte CRLF, shifting selection offsets in that tail.
@@ -1520,6 +1615,11 @@ TranscriptViewport SessionTranscript::viewport(const HideModeConfig& cfg, float 
             viewport_lines_.resize(committed_lines_);
             viewport_text_.resize(committed_text_);
         }
+        const auto first_discarded = std::lower_bound(poster_references_.begin(), poster_references_.end(),
+            viewport_lines_.size(),
+            [](const PosterReference& ref, std::size_t row) { return ref.line < row; });
+        poster_references_.erase(first_discarded, poster_references_.end());
+        poster_layout_dirty_ = true;
         for (std::size_t i = indexed_entries_; i < entries_.size(); ++i) {
             const TranscriptEntry& entry = entries_[i];
             if (folds && entry.peer) {
@@ -1578,9 +1678,9 @@ TranscriptViewport SessionTranscript::viewport(const HideModeConfig& cfg, float 
         }
     }
     indexed_open_turn_ = open_turn;
+    if (poster_layout_dirty_ || width != poster_layout_width_) layout_posters(width);
     const auto count = viewport_lines_.size();
-    const double line_h = kViewportLineHeight;
-    const double max_scroll = std::max(0.0, static_cast<double>(count) * line_h - height);
+    const double max_scroll = std::max(0.0, viewport_row_top(count) - height);
     if (anchor) {
         const auto line = std::lower_bound(viewport_lines_.begin(), viewport_lines_.end(), *anchor,
             [](const IndexedLine& candidate, const IndexedLine& prior) {
@@ -1591,15 +1691,17 @@ TranscriptViewport SessionTranscript::viewport(const HideModeConfig& cfg, float 
         if (line == viewport_lines_.end()) {
             scroll_y_ = static_cast<float>(max_scroll);
         } else {
-            const double top = (line - viewport_lines_.begin()) * line_h;
-            const double into = line->entry_index == anchor->entry_index ? std::fmod(scroll_y_, line_h) : 0.0;
+            const auto row = static_cast<std::size_t>(line - viewport_lines_.begin());
+            const double top = viewport_row_top(row);
+            const auto last_offset = std::nextafter(viewport_row_top(row + 1) - top, 0.0);
+            const double into = line->entry_index == anchor->entry_index ?
+                                std::clamp(anchor_offset, 0.0, last_offset) : 0.0;
             scroll_y_ = static_cast<float>(std::min(top + into, max_scroll));
         }
     }
     const double y = following_latest_ ? max_scroll : std::clamp<double>(scroll_y_, 0.0, max_scroll);
-    const auto first = static_cast<std::size_t>(std::min(static_cast<double>(count), std::floor(y / line_h)));
-    const auto end = static_cast<std::size_t>(
-        std::min(static_cast<double>(count), std::ceil((y + height) / line_h)));
+    const auto first = viewport_row_at(y);
+    const auto end = std::min(count, viewport_row_at(std::nextafter(y + height, y)) + 1);
     return {first, end, count, static_cast<float>(y), static_cast<float>(max_scroll)};
 }
 
@@ -1651,9 +1753,9 @@ void SessionTranscript::reveal_viewport_match(std::uint64_t entry_id, std::size_
                                           return row.entry_index == i && row.end <= byte;
                                       });
     if (line == viewport_lines_.end() || line->entry_index != i) return;
-    const auto line_y = static_cast<float>(line - viewport_lines_.begin()) * kViewportLineHeight;
+    const auto line_y = viewport_line_top(static_cast<std::size_t>(line - viewport_lines_.begin()));
     if (line_y < viewport.scroll_y || line_y + kViewportLineHeight > viewport.scroll_y + height) {
-        const auto top_y = static_cast<float>(top - viewport_lines_.begin()) * kViewportLineHeight;
+        const auto top_y = viewport_line_top(static_cast<std::size_t>(top - viewport_lines_.begin()));
         set_scroll_y(std::clamp(top_y - height / 3.0f, line_y + kViewportLineHeight - std::max(height, kViewportLineHeight), line_y));
     }
 }
@@ -1975,6 +2077,10 @@ TranscriptHandoverState SessionTranscript::export_handover() const {
 }
 
 void SessionTranscript::restore_handover(const TranscriptHandoverState& st) {
+    preloaded_reply_images_.clear();
+    poster_references_.clear();
+    poster_layout_.clear();
+    poster_layout_dirty_ = true;
     clear_viewport_selection();
     viewport_columns_ = 0;
     viewport_lines_.clear();

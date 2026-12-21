@@ -1,5 +1,6 @@
 #include "app/engine/engine.h"
 #include "app/broker/bus_timer_port.h"
+#include "app/broker/bus_duty_host.h"
 #include "app/engine/composer_caret_channel.h"
 #include "app/engine/composer_checkpoint.h"
 #include "app/engine/roster_selection.h"
@@ -1219,7 +1220,8 @@ UnifiedServerEngine::UnifiedServerEngine(EngineConfig cfg) : cfg_(std::move(cfg)
 
 UnifiedServerEngine::~UnifiedServerEngine() { close(); }
 
-Status UnifiedServerEngine::open(bool is_restart_recovery) {
+Status UnifiedServerEngine::open(
+    bool is_restart_recovery, const std::map<std::string, drivers::HandoverProcessState>* live_drivers) {
 #if !defined(_WIN32)
     // nexus-engine installs SIG_IGN in main() before any threads start. A library embedder that calls
     // UnifiedServerEngine::open() after threads already exist has a race window until this runs and must
@@ -1454,19 +1456,23 @@ Status UnifiedServerEngine::open(bool is_restart_recovery) {
         owned_driver_proc_host_ = drivers::make_os_process_host();
         driver_proc_host_ = owned_driver_proc_host_.get();
     }
-    const auto drv_st = drivers::DriverSessionManager::open(
-        *store_, *driver_proc_host_, cfg_.server_guid, cfg_.state_dir, drivers_, {}, bus_clock_->now_ms());
-    if (!drv_st.is_ok()) {
-        return Status{Code::os, 0, "A8 DriverSessionManager::open failed: " + drv_st.message()};
-    }
-    // Admin is the vault seat registry's answer (SeatRecord::is_admin, seeded from ais.json's "admin" on migration),
-    // asked by ai_name at every driver start; never the session's config or stored record. The server's own seat
-    // ("server") is not an AI and never makes a driver admin.
-    drivers_->set_admin_authority([v = vault_.get()](const std::string& ai_name) {
+    // Adoption and new launches use the current vault seat, never a session's stored admin flag.
+    // The server seat is not an AI and cannot authorize a driver as admin.
+    const auto admin_authority = [v = vault_.get()](const std::string& ai_name) {
         if (ai_name == "server") return false;
         const vault::SeatRecord* rec = v->find_seat(ai_name);
         return rec != nullptr && rec->ai_name == ai_name && rec->is_admin;
-    });
+    };
+    const auto drv_st = live_drivers != nullptr
+        ? drivers::DriverSessionManager::open_for_swap(
+            *store_, *driver_proc_host_, cfg_.server_guid, cfg_.state_dir,
+            *live_drivers, drivers_, {}, bus_clock_->now_ms(), admin_authority)
+        : drivers::DriverSessionManager::open(
+            *store_, *driver_proc_host_, cfg_.server_guid, cfg_.state_dir, drivers_, {}, bus_clock_->now_ms());
+    if (!drv_st.is_ok()) {
+        return Status{Code::os, 0, "A8 DriverSessionManager::open failed: " + drv_st.message()};
+    }
+    if (live_drivers == nullptr) drivers_->set_admin_authority(admin_authority);
     drivers_->set_wall_wrapper(
         [platform_wall_ptr](const drivers::SessionConfig& scfg, const drivers::HarnessLaunchOptions& lopts,
                             std::vector<std::string>& argv, std::vector<int>& preserve_fds) {
@@ -1644,6 +1650,8 @@ Status UnifiedServerEngine::open(bool is_restart_recovery) {
     bcfg.redactor_override = broker_redactor_.get();
     broker_timer_port_ = std::make_unique<broker::BusTimerPort>(*bus_);
     bcfg.timer_port = broker_timer_port_.get();
+    duty_host_ = std::make_unique<broker::BusDutyHost>(*bus_, *bus_clock_);
+    bcfg.duty_host = duty_host_.get();
     broker_ = std::make_unique<broker::McpServer>(std::move(bcfg));
 
     open_ = true;
@@ -1714,6 +1722,7 @@ void UnifiedServerEngine::close_components() {
     if (bus_) {
         bus_->set_redactor(nullptr);
     }
+    duty_host_.reset();
     broker_timer_port_.reset();
     bus_.reset();
     driver_polling_ = {};

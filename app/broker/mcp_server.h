@@ -5,6 +5,7 @@
 #include <functional>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <set>
 #include <string>
 #include <string_view>
@@ -53,6 +54,9 @@ struct BrokerConfig {
     DutyHost* duty_host = nullptr;
     // The board (nexus_bus_status board verbs); null: the server keeps no board and says so.
     BoardHost* board_host = nullptr;
+    // The host must bind the caller to its own live Grok parent session. An absent result means the binding is unavailable.
+    std::function<bool(const CallerContext&)> child_batch_visible;
+    std::function<std::optional<BrokerInfraResult>(const CallerContext&, const JsonValue&)> child_batch_tool;
     ClockMsFn clock_ms;
     std::vector<std::string> inherited_env;
     std::string broker_hmac_key;
@@ -88,6 +92,7 @@ private:
     };
 
     bool claim_request_id(const std::string& session_id, const std::string& id_key);
+    bool can_use_child_batch(const CallerContext& caller) const;
     std::string make_error_response(const JsonValue* id, int code, const std::string& message) const;
     std::string make_tool_response(const JsonValue* id, const std::string& tool_name, const BrokerInfraResult& res,
                                    const CallerContext& caller, std::uint64_t start_ms);

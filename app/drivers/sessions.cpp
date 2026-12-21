@@ -508,6 +508,20 @@ Status DriverSessionManager::recover_from_store(
     for (const auto& qr : store_.list(std::string(kQuarantinedSessionKind))) {
         corrupt_sessions_.push_back(decode_quarantined_record(qr.key, ByteSpan(qr.value)));
     }
+    // Keep rejected processes alive until all recovery writes succeed. On failure return the
+    // claimed POSIX handles unchanged so the predecessor can resume them.
+    std::map<std::string, std::unique_ptr<ProcessHandle>> rejected;
+    const auto restore_handover = [&](const std::string& id, std::unique_ptr<ProcessHandle>& proc) {
+        if (!proc || live_handovers == nullptr) return;
+        const auto held = live_handovers->find(id);
+        if (held != live_handovers->end() && held->second.held_process && !*held->second.held_process)
+            *held->second.held_process = std::move(proc);
+    };
+    const auto recover_failure = [&](Status status) {
+        for (auto& [id, rt] : sessions_) restore_handover(id, rt.proc);
+        for (auto& [id, proc] : rejected) restore_handover(id, proc);
+        return status;
+    };
     std::uint64_t qseq = 1;
     for (const auto& r : store_.list(std::string(kSessionKind))) {
         SessionSnapshot s;
@@ -525,7 +539,7 @@ Status DriverSessionManager::recover_from_store(
                 qseq = suffix;
                 return tx.put(std::string(kQuarantinedSessionKind), qkey, qpayload, store::SchemaVersion{1, 0, 1});
             });
-            if (!qst.is_ok()) return qst;
+            if (!qst.is_ok()) return recover_failure(qst);
             corrupt_sessions_.push_back(CorruptSessionRecord{r.key, ds.message(), qkey, now_ms});
             continue;
         }
@@ -538,8 +552,7 @@ Status DriverSessionManager::recover_from_store(
                     if (hit->second.launch_key.empty() || hit->second.launch_key != launch_key(s.config)) {
                         // Started under another decision (an admin since demoted, a changed wall input) or none
                         // handed over: stop it rather than keep it; recovery below owes the RETURNED notice.
-                        (void)adopted_proc->terminate(true);
-                        adopted_proc.reset();
+                        rejected.emplace(s.config.session_id, std::move(adopted_proc));
                     } else {
                         s.driver_alive = true;
                         s.durable_live = true;
@@ -583,7 +596,10 @@ Status DriverSessionManager::recover_from_store(
         }
         if (mutated) {
             Status ps = persist_session(s);
-            if (!ps.is_ok()) return ps;
+            if (!ps.is_ok()) {
+                restore_handover(s.config.session_id, adopted_proc);
+                return recover_failure(ps);
+            }
         }
         if (!s.config.binary.empty()) {
             updater_.use(std::string(harness_name(s.config.harness)), s.config.binary);
@@ -596,6 +612,10 @@ Status DriverSessionManager::recover_from_store(
         configure_adapter_context(rt);
         sessions_.emplace(rt.snap.config.session_id, std::move(rt));
     }
+    for (auto& [id, proc] : rejected) {
+        (void)id;
+        (void)proc->terminate(true);
+    }
     return Status::ok();
 }
 
@@ -606,12 +626,16 @@ Status DriverSessionManager::detach_session_for_handover(const std::string& sess
     if (!rt.proc || !rt.snap.driver_alive) return Status::refused("session driver is not running");
     if (rt.codex_boot != Runtime::CodexBoot::Ready)
         return Status::refused("Codex driver is starting; retry handover after its thread is ready");
+    if (rt.restart_pending || rt.closing_since_ms.has_value())
+        return Status::refused("cannot detach while the driver is closing or restarting");
+    Status ps = persist_session(rt.snap);
+    if (!ps.is_ok()) return ps;
     Status ds = rt.proc->detach_for_handover(out);
     if (!ds.is_ok()) return ds;
     out.launch_key = rt.started_key;
     rt.proc.reset();
     rt.started_key.clear();
-    return persist_session(rt.snap);
+    return Status::ok();
 }
 
 Status DriverSessionManager::reattach_held_driver(const std::string& session_id, const HandoverProcessState& state,
@@ -619,25 +643,39 @@ Status DriverSessionManager::reattach_held_driver(const std::string& session_id,
     auto it = sessions_.find(session_id);
     if (it == sessions_.end()) return Status::not_found("unknown session: " + session_id);
     Runtime& rt = it->second;
+    if (rt.proc) return Status::conflict("session already owns a driver: " + session_id);
     std::unique_ptr<ProcessHandle> adopted;
     Status as = host_.adopt(state, adopted);
     if (!as.is_ok()) return as;
+    if (!adopted) return Status::failed("process host returned no driver on adoption");
     if (state.launch_key.empty() || state.launch_key != launch_key(rt.snap.config)) {
-        // Started under another decision, or none handed over: stop it; the next start decides again.
+        // The previous launch decision is stale. Stop the driver and close out any detached turn.
         (void)adopted->terminate(true);
+        adopted.reset();
+        if (rt.snap.durable_live || rt.snap.open_turn != 0) {
+            Status stopped = handle_driver_crash(session_id, "held driver stopped after its wall decision changed");
+            if (!stopped.is_ok()) return stopped;
+        }
         return Status::refused("held driver for session " + session_id +
                                " was started under a different wall decision; stopped, not adopted");
     }
+    SessionSnapshot next = rt.snap;
+    next.driver_alive = true;
+    next.last_exit_status.reset();
+    next.durable_live = true;
+    next.driver_down = false;
+    (void)apply_credits_book_if_idle(next, now_ms);
+    Status ps = persist_session(next);
+    if (!ps.is_ok()) {
+        if (state.held_process && !*state.held_process) *state.held_process = std::move(adopted);
+        return ps;
+    }
+    rt.snap = std::move(next);
     rt.started_key = state.launch_key;
     rt.proc = std::move(adopted);
     rt.closing_since_ms.reset();
     rt.closing_polls = 0;
-    rt.snap.driver_alive = true;
-    rt.snap.last_exit_status.reset();
-    rt.snap.durable_live = true;
-    rt.snap.driver_down = false;
-    (void)apply_credits_book_if_idle(rt.snap, now_ms);
-    return persist_session(rt.snap);
+    return Status::ok();
 }
 
 std::int64_t DriverSessionManager::driver_pid(const std::string& session_id) const {
