@@ -15,6 +15,7 @@
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <map>
 #include <memory>
 
@@ -180,6 +181,45 @@ std::string render_v2_macos_client_plist(std::string_view v2_window_exec, std::s
            "    </array>\n"
            "</dict>\n"
            "</plist>\n";
+}
+
+Status verify_v2_boot_target_installed(const std::string& boot_exe, const std::string& l3_dir) {
+    std::error_code ec;
+    if (!fs::is_regular_file(boot_exe, ec) || ec) {
+        return Status::Refused(
+            "v2_boot_executable does not exist as a regular file: " + boot_exe,
+            "run `nexus-core install-boot` into <v2_root>/core before cutover");
+    }
+    std::ifstream cur_in(l3_dir + "/current", std::ios::binary);
+    if (!cur_in) {
+        return Status::Refused(
+            "installed v2 core link missing: " + l3_dir + "/current",
+            "run `nexus-core install` into <v2_root>/core before cutover");
+    }
+    std::string build_id;
+    std::getline(cur_in, build_id);
+    while (!build_id.empty() && (build_id.back() == '\r' || build_id.back() == '\n')) {
+        build_id.pop_back();
+    }
+    const bool valid_hex16 =
+        build_id.size() == 16u &&
+        build_id.find_first_not_of("0123456789abcdef") == std::string::npos;
+    if (!valid_hex16) {
+        return Status::Refused(
+            "installed v2 core link is invalid: " + l3_dir + "/current",
+            "run `nexus-core install` into <v2_root>/core before cutover");
+    }
+#if defined(_WIN32)
+    const std::string core_exe = l3_dir + "/cores/" + build_id + "/core.exe";
+#else
+    const std::string core_exe = l3_dir + "/cores/" + build_id + "/core";
+#endif
+    if (!fs::is_regular_file(core_exe, ec) || ec) {
+        return Status::Refused(
+            "installed v2 core binary missing: " + core_exe,
+            "run `nexus-core install` into <v2_root>/core before cutover");
+    }
+    return Status::Ok();
 }
 
 Status ensure_dir_tree(const fs::path& dir) {
@@ -1270,14 +1310,13 @@ Status HandoverEngine::perform_rollback_internal(const HandoverOptions& opts,
     v2_fenced_ = true;
     l3_last_good_ = "v1";
     l3_probation_ = "none";
-    cutover_marker_ = CutoverMarker::RolledBack;
     if (from_health_fail) v2_shunned_ = true;
     else { a2_committed_ = false; v2_health_ = "none"; }
 
     Status svc_restore_st = Status::Ok();
+    bool any_unit_restored = false;
     if (!opts.v2_root_dir.empty()) {
         (void)write_durable_text(opts.v2_root_dir + "/v2.fenced", std::string(reason) + "\n");
-        (void)write_durable_text(opts.v2_root_dir + "/cutover.marker", "rolled_back\n");
 
         const std::string l3_dir = opts.v2_root_dir + "/core";
         nexus::core::record::CoreRecord rec;
@@ -1294,13 +1333,16 @@ Status HandoverEngine::perform_rollback_internal(const HandoverOptions& opts,
         }
 
         const std::string backup_dir = opts.v2_root_dir + "/service-backup";
-        bool any_unit_restored = false;
         auto restore_if_changed = [&](const std::string& live_path, const std::string& bak_path) {
-            if (live_path.empty()) return;
+            if (live_path.empty() || !svc_restore_st.ok()) return;
             std::string bak, cur;
             if (nexus::core::platform::read_file(bak_path, 1024 * 1024, bak).ok()) {
                 if (!nexus::core::platform::read_file(live_path, 1024 * 1024, cur).ok() || cur != bak) {
-                    (void)write_durable_text(live_path, bak);
+                    Status ws = write_durable_text(live_path, bak);
+                    if (!ws.ok()) {
+                        svc_restore_st = ws;
+                        return;
+                    }
                     any_unit_restored = true;
                 }
             }
@@ -1308,9 +1350,16 @@ Status HandoverEngine::perform_rollback_internal(const HandoverOptions& opts,
         restore_if_changed(opts.v1.server_service_unit_path, backup_dir + "/v1-server.unit");
         if (opts.v1.host == HostKind::MacOs)
             restore_if_changed(opts.v1.macos_client_plist_path, backup_dir + "/v1-client.plist");
-        if (any_unit_restored || force_unit_restore)
-            svc_restore_st = ctrl.restore_v1(opts, service_actions);
     }
+    // An early abort may have stopped v1 before creating the v2 state directory.
+    if (svc_restore_st.ok() && (any_unit_restored || force_unit_restore))
+        svc_restore_st = ctrl.restore_v1(opts, service_actions);
+
+    // Leave the previous marker available for retry if service restoration fails.
+    if (svc_restore_st.ok() && !opts.v2_root_dir.empty())
+        svc_restore_st = write_durable_text(opts.v2_root_dir + "/cutover.marker", "rolled_back\n");
+    if (svc_restore_st.ok())
+        cutover_marker_ = CutoverMarker::RolledBack;
 
     bool v1_engine_intact = (v1_baseline_hash_ == 0 || v1_disk_hash_ == v1_baseline_hash_);
     if (v1_engine_intact && !v1_tree_known_dirty && !captured_manifest_.files.empty()) {
@@ -1369,6 +1418,34 @@ HandoverReport HandoverEngine::execute_cutover(const HandoverOptions& opts,
     };
 
     if (!opts.allow_dry_run_controller && dynamic_cast<DryRunServiceController*>(opts.service_controller) != nullptr) { rep.status = Status::Refused("live cutover refuses DryRunServiceController unless allow_dry_run_controller is set"); fill_rep(); return rep; }
+    // A failed or interrupted switch must be recovered before staging can replace its stores.
+    if (!opts.v2_root_dir.empty()) {
+        const auto path = opts.v2_root_dir + "/cutover.marker";
+        std::error_code ec;
+        const bool present = fs::exists(path, ec);
+        std::string marker;
+        if (ec || (present && !nexus::core::platform::read_file(path, 256, marker).ok())) {
+            rep.status = Status::IoError("cannot read the existing cutover marker");
+            fill_rep();
+            return rep;
+        }
+        if (present && marker != "rolled_back\n") {
+            rep.status = Status::Refused(
+                marker == "committed\n" ? "cutover already committed on this host" :
+                marker == "probation\n" ? "cutover is in probation on this host" :
+                                            "cutover marker requires recovery",
+                "recover the previous cutover or roll back to v1 before retrying");
+            fill_rep();
+            return rep;
+        }
+    }
+    if (!health_probe) {
+        rep.status = Status::Refused(
+            "live cutover requires a non-empty health_probe (t-v2-cutover-n1)",
+            "supply a health_probe callback that verifies v2 booted and served a real check");
+        fill_rep();
+        return rep;
+    }
     v1_bootable_ = opts.v1_bootable_on_rollback;
     Status qst = acquire_quiesce_locks(opts.v1);
     if (!qst.ok()) { rep.status = qst; fill_rep(); return rep; }
@@ -1391,7 +1468,9 @@ HandoverReport HandoverEngine::execute_cutover(const HandoverOptions& opts,
     emit("quiesce");
 
     auto abort_pre = [&](const V1World* w, Status st, std::string_view why = {}) -> HandoverReport {
-        (void)perform_rollback_internal(opts, w, false, false, false,
+        // Cutover H3 (t-v2-cutover-h3): v1 was stopped/quiesced before cutover, so any pre-activation
+        // abort MUST call ctrl.restore_v1() (force_unit_restore = true) before reporting RolledBackToV1.
+        (void)perform_rollback_internal(opts, w, false, /*force_unit_restore=*/true, false,
                                         why.empty() ? std::string_view(st.message) : why,
                                         rep.service_actions, rep.rescue_banner);
         emit("abort_pre");
@@ -1417,6 +1496,11 @@ HandoverReport HandoverEngine::execute_cutover(const HandoverOptions& opts,
             ? nexus::core::boot::Service::launchd : nexus::core::boot::Service::systemd;
         auto bst = nexus::core::boot::service_text(kind, opts.v2_boot_executable, l3_dir, staged_v2_server_unit);
         if (!bst.ok()) return abort_pre(nullptr, Status::Refused("core::boot::service_text refused: " + bst.what), bst.what);
+        if (opts.verify_v2_boot_target) {
+            if (Status vt = verify_v2_boot_target_installed(opts.v2_boot_executable, l3_dir); !vt.ok()) {
+                return abort_pre(nullptr, std::move(vt));
+            }
+        }
     }
     if (opts.v1.host == HostKind::MacOs && !opts.v1.macos_client_plist_path.empty())
         staged_v2_client_plist = render_v2_macos_client_plist(opts.v2_window_executable, opts.v2_root_dir);
@@ -1435,8 +1519,13 @@ HandoverReport HandoverEngine::execute_cutover(const HandoverOptions& opts,
 
     {
         std::error_code ec;
-        for (const char* sub : {"/store", "/vault", "/blobs", "/core"})
+        for (const char* sub : {"/store", "/vault", "/blobs"})
             fs::remove_all(opts.v2_root_dir + sub, ec);
+        // Cutover C1: never remove_all <v2_root>/core — it holds installed boot, cores/,
+        // current, fallback, and apps/ that the generated service unit boots. Reset only
+        // stale L3 survival record files before re-initializing survival storage.
+        for (const char* rec_file : {"record.slot.a", "record.slot.b", "ballast", "record", "record.lock"})
+            fs::remove(l3_dir + "/" + rec_file, ec);
         nexus::core::record::SurvivalOptions surv{opts.l3_slot_bytes, opts.l3_ballast_bytes};
         auto ist = nexus::core::record::init_survival_storage(l3_dir, surv);
         if (!ist.ok()) return abort_pre(&world, Status::IoError("L3 init_survival_storage failed: " + ist.what));
@@ -1450,13 +1539,22 @@ HandoverReport HandoverEngine::execute_cutover(const HandoverOptions& opts,
         if (!sst.ok()) return abort_pre(&world, Status::IoError("L3 save failed: " + sst.what));
     }
 
-    if (world.services.server_unit_present) {
-        Status bst = write_durable_text(opts.v2_root_dir + "/service-backup/v1-server.unit", world.services.server_unit_bytes);
-        if (!bst.ok()) return abort_pre(&world, std::move(bst));
-    }
-    if (world.services.macos_client_plist_present) {
-        Status bst = write_durable_text(opts.v2_root_dir + "/service-backup/v1-client.plist", world.services.macos_client_plist_bytes);
-        if (!bst.ok()) return abort_pre(&world, std::move(bst));
+    // Write-once v1 service-unit backup preservation (t-v2-cutover-c5): never overwrite an existing
+    // v1 backup from a prior cutover run with a potentially already-swapped v2 unit.
+    {
+        std::error_code bak_ec;
+        const std::string srv_bak = opts.v2_root_dir + "/service-backup/v1-server.unit";
+        if (world.services.server_unit_present && !fs::exists(srv_bak, bak_ec)) {
+            if (bak_ec) return abort_pre(&world, Status::IoError("cannot inspect server service backup"));
+            Status bst = write_durable_text(srv_bak, world.services.server_unit_bytes);
+            if (!bst.ok()) return abort_pre(&world, std::move(bst));
+        }
+        const std::string cli_bak = opts.v2_root_dir + "/service-backup/v1-client.plist";
+        if (world.services.macos_client_plist_present && !fs::exists(cli_bak, bak_ec)) {
+            if (bak_ec) return abort_pre(&world, Status::IoError("cannot inspect client service backup"));
+            Status bst = write_durable_text(cli_bak, world.services.macos_client_plist_bytes);
+            if (!bst.ok()) return abort_pre(&world, std::move(bst));
+        }
     }
     if (!staged_v2_server_unit.empty())
         (void)write_durable_text(opts.v2_root_dir + "/service-staged/v2-server.unit", staged_v2_server_unit);
@@ -1541,7 +1639,10 @@ HandoverReport HandoverEngine::execute_cutover(const HandoverOptions& opts,
     } else if (Status eq_st = verify_v2_stores_equivalence(world, opts); !eq_st.ok()) {
         healthy = false;
         health_err = "v2 store-equivalence probe failed: " + eq_st.message;
-    } else if (health_probe) {
+    } else if (!health_probe) {
+        healthy = false;
+        health_err = "missing required L7 health_probe (t-v2-cutover-n1)";
+    } else {
         healthy = health_probe(opts.v2_root_dir, health_err);
     }
 
@@ -1657,14 +1758,20 @@ HandoverReport HandoverEngine::recover_interrupted(const HandoverOptions& opts) 
 }
 
 Status HandoverEngine::rollback_to_v1(const HandoverOptions& opts, std::string_view reason) {
-    // The way back only for a host that cut over (marker probation or committed); otherwise refuse and write nothing.
+    // Allow rollback from staged, probation, or committed (t-v2-cutover-h4); refuse absent/rolled_back without touching disk.
     std::string marker;
-    if (!nexus::core::platform::read_file(opts.v2_root_dir + "/cutover.marker", 256, marker).ok() || (marker != "probation\n" && marker != "committed\n")) return Status::Refused("rollback refused: nothing to roll back, " + opts.v2_root_dir + "/cutover.marker does not say this host cut over (probation or committed); nothing was touched");
-    if (!opts.allow_dry_run_controller && dynamic_cast<DryRunServiceController*>(opts.service_controller) != nullptr) return Status::Refused("live rollback refuses DryRunServiceController unless allow_dry_run_controller is set");
+    if (!nexus::core::platform::read_file(opts.v2_root_dir + "/cutover.marker", 256, marker).ok() ||
+        (marker != "staged\n" && marker != "probation\n" && marker != "committed\n")) {
+        return Status::Refused("rollback refused: nothing to roll back, " + opts.v2_root_dir +
+                               "/cutover.marker does not say this host cut over (staged, probation, or committed); nothing was touched");
+    }
+    if (!opts.allow_dry_run_controller && dynamic_cast<DryRunServiceController*>(opts.service_controller) != nullptr) {
+        return Status::Refused("live rollback refuses DryRunServiceController unless allow_dry_run_controller is set");
+    }
     std::vector<std::string> actions;
     std::string banner;
     v1_bootable_ = opts.v1_bootable_on_rollback;
-    return perform_rollback_internal(opts, nullptr, /*from_health_fail=*/true, false, false,
+    return perform_rollback_internal(opts, nullptr, /*from_health_fail=*/true, /*force_unit_restore=*/true, false,
                                      reason, actions, banner);
 }
 
