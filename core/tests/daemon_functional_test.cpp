@@ -82,7 +82,9 @@ Ran run_cli(const std::vector<std::string>& args, const std::vector<std::string>
 }
 
 bool wait_for(int ms, const std::function<bool()>& done) {
-    for (int waited = 0; waited < ms; waited += 20) {
+    // Include the cost of spawning and waiting for each CLI probe in the deadline.
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
+    while (std::chrono::steady_clock::now() < deadline) {
         if (done()) return true;
         std::this_thread::sleep_for(std::chrono::milliseconds(20));
     }
@@ -277,6 +279,25 @@ void test_control_reconnect() {
     fs::remove_all(root);
 }
 
+// A missing transition invalidates the rest of a swap sequence. Report the last
+// observation before stopping the daemon, so a later timeout cannot hide it.
+bool await_status(Root& root, Daemon& daemon, const std::string& expected, int ms = 20000,
+                  bool require_good = false, bool require_shun = false) {
+    std::string status;
+    const bool ready = wait_for(ms, [&] {
+        status = root.status();
+        return field(status, "daemon").find(expected) != std::string::npos &&
+               (!require_good || root.good()) &&
+               (!require_shun || field(status, "app.shun_count") == "1");
+    });
+    if (!ready) {
+        std::fprintf(stderr, "Waiting for daemon '%s', last status\n%s\n", expected.c_str(), status.c_str());
+        CHECK(daemon.stop() == 0);
+    }
+    CHECK(ready);
+    return ready;
+}
+
 // `core swap`, `core place-app --activate` and `core rollback` reach the running daemon over its control channel and
 // go through the check and probation; a failing candidate is rolled back and shunned; with no daemon running, a swap
 // is queued and taken at its next start. Before, place-app --activate wrote last_good straight, and a running daemon
@@ -286,17 +307,16 @@ void test_swap_over_control() {
     const std::string home = control_test_directory("nxcd-");
     Root r(home, NEXUS_APP_MODULE_BIN);
     const std::string a = r.app_id;
-    auto live = [&](const std::string& name) { return field(r.status(), "daemon").find(name) != std::string::npos; };
     {
         Daemon d(r);
-        CHECK(wait_for(20000, [&] { return live("phase=running last_good=" + a); }));
+        if (!await_status(r, d, "phase=running last_good=" + a, 20000)) return;
         Ran placed = run_cli({"place-app", "--root", r.root, "--app", NEXUS_STUB_B_MODULE_BIN, "--sign-seeds", kSeeds}, r.env);
         const std::string b = placed.out.substr(0, placed.out.find('\n'));
         CHECK(placed.code == 0 && field(r.status(), "app.last_good") == a);
         Ran swapped = run_cli({"swap", r.root, b}, r.env);
         CHECK(swapped.code == 0 && swapped.out.find("ok swapping to " + b) != std::string::npos);
         CHECK(field(r.status(), "app.last_good") == a);  // not straight to last_good
-        CHECK(wait_for(20000, [&] { return live("phase=running last_good=" + b); }));
+        if (!await_status(r, d, "phase=running last_good=" + b, 20000)) return;
         CHECK(field(r.status(), "app.last_good") == b);
 
         // place-app --activate: a candidate, never last_good at once; the hung one fails probation, is rolled back
@@ -307,17 +327,14 @@ void test_swap_over_control() {
         std::string h = hung.out.substr(0, hung.out.find_last_not_of('\n') + 1);
         h = h.substr(h.find_last_of('\n') + 1);
         CHECK(hung.code == 0 && field(r.status(), "app.last_good") == b);
-        CHECK(wait_for(20000, [&] {
-            const std::string st = r.status();
-            return field(st, "app.shun_count") == "1" && field(st, "daemon").find("phase=running last_good=" + b) != std::string::npos;
-        }));
+        if (!await_status(r, d, "phase=running last_good=" + b, 20000, false, true)) return;
         CHECK(r.status().find("shun " + h) != std::string::npos);
         CHECK(field(r.status(), "app.last_good") == b);
 
         // core rollback: to the build before last_good, through the daemon.
         Ran back = run_cli({"rollback", r.root}, r.env);
         CHECK(back.code == 0 && back.out.find("ok rolling back") != std::string::npos);
-        CHECK(wait_for(20000, [&] { return live("phase=running last_good=" + a); }));
+        if (!await_status(r, d, "phase=running last_good=" + a, 20000)) return;
         CHECK(d.stop() == 0);
     }
     // No daemon: the swap is queued, and the next daemon takes it.
@@ -331,7 +348,7 @@ void test_swap_over_control() {
     CHECK(queued.code == 0 && queued.out.find("not running") != std::string::npos && fs::exists(r.root + "/swap.next"));
     {
         Daemon d(r);
-        CHECK(wait_for(30000, [&] { return live("phase=running last_good=" + b_id); }));
+        if (!await_status(r, d, "phase=running last_good=" + b_id, 30000)) return;
         CHECK(!fs::exists(r.root + "/swap.next"));
         CHECK(d.stop() == 0);
     }
@@ -349,17 +366,13 @@ void test_reset_record() {
         CHECK_OK(platform::overwrite_file_inplace(r.root + slot, junk.data(), junk.size()));
     }
     Daemon d(r);
-    auto live = [&](const std::string& name) {
-        std::string reply;
-        return run_cli({"status", r.root}, r.env).out.find(name) != std::string::npos;
-    };
-    CHECK(wait_for(20000, [&] { return r.good() && live("phase=rescue"); }));
+    if (!await_status(r, d, "phase=rescue", 20000, true)) return;
     Ran reset = run_cli({"reset-record", r.root}, r.env);
     CHECK(reset.code == 0 && reset.out.find("kept " + r.root + "/record.slot.a.bad-1") != std::string::npos);
-    CHECK(wait_for(10000, [&] { return live("daemon=ok phase=rescue last_good=(none)"); }));
+    if (!await_status(r, d, "ok phase=rescue last_good=(none)", 10000)) return;
     Ran placed = run_cli({"place-app", "--root", r.root, "--app", NEXUS_APP_MODULE_BIN, "--sign-seeds", kSeeds}, r.env);
     CHECK(placed.code == 0);
-    CHECK(wait_for(20000, [&] { return live("phase=running last_good=" + r.app_id); }));
+    if (!await_status(r, d, "phase=running last_good=" + r.app_id)) return;
     CHECK(d.running());
     CHECK(d.stop() == 0);
     fs::remove_all(home);
