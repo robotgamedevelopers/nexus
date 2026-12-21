@@ -1873,29 +1873,49 @@ sync::Status UnifiedWindowEngine::submit_session_prompt(const std::string& sid, 
     return win_sync_->send_command(sync::kCmdSessionSubmitPrompt, payload, out_cmd_seq);
 }
 
-void UnifiedWindowEngine::submit_active_draft() {
+void UnifiedWindowEngine::submit_active_draft(bool plain_enter) {
     const auto* tab = shell_.tab_strip().active_tab();
     if (!shell_.client_lock().draws_content() || !tab ||
         tab->group != window::TabGroup::Ai || tab->session_id == 0) return;
 
     const auto sid = tab->session_id;
     if (draft_submissions_.find(sid) != draft_submissions_.end()) return;
-    const auto& draft = shell_.draft_for_session(sid);
+    auto& draft = shell_.draft_for_session(sid);
     if (!draft.quoted_images.empty() || !draft.quoted_text_blocks.empty()) {
         shell_.append_session_command_notice(sid, "Send requires a plain-text draft on this connection.");
         return;
     }
-    if (draft.text.find_first_not_of(" \t\n\r\f\v") == std::string::npos) return;
-
+    const bool typed = draft.text.find_first_not_of(" \t\n\r\f\v") != std::string::npos;
+    if (!typed && draft.held_text.empty()) return;
+    const bool slash = typed && active_draft_is_slash_command();
+    std::string prompt = slash ? std::string{} : draft.held_text;
+    if (typed) {
+        if (!prompt.empty()) prompt += "\n\n";
+        prompt += draft.text;
+    }
+    // v1 src/view.h kPromptBytes limits the entire staged message.
+    constexpr std::size_t kHeldPromptBytes = 32u * 1024u;
+    if (!slash && (cfg_.hold_on_enter || !draft.held_text.empty()) && prompt.size() > kHeldPromptBytes) {
+        shell_.append_session_command_notice(
+            sid, "The combined message exceeds 32 KB. Shorten the current line before adding it.");
+        return;
+    }
+    if (!slash && cfg_.hold_on_enter && plain_enter && typed) {
+        draft = window::DraftState{};
+        draft.held_text = std::move(prompt);
+        shell_.transcript_for_session(sid).jump_to_latest();
+        checkpoint_composers();
+        return;
+    }
     std::uint64_t seq = 0;
-    const auto result = submit_session_prompt(std::to_string(sid), draft.text, &seq);
+    const auto result = submit_session_prompt(std::to_string(sid), prompt, &seq);
     if (!result.is_ok()) {
         shell_.append_session_command_notice(sid, "Could not send prompt: " + result.message);
         return;
     }
     std::optional<std::size_t> slash_position;
-    if (active_draft_is_slash_command()) slash_position = shell_.prompt_history_position(sid);
-    draft_submissions_.emplace(sid, DraftSubmission{seq, draft.text, slash_position});
+    if (slash) slash_position = shell_.prompt_history_position(sid);
+    draft_submissions_.emplace(sid, DraftSubmission{seq, std::move(prompt), slash_position});
     checkpoint_composers();
 }
 
@@ -1928,8 +1948,19 @@ void UnifiedWindowEngine::apply_draft_submission_results() {
                 shell_.show_session_name_answer(sid, *result, unnamed);
             }
             auto& draft = shell_.draft_for_session(sid);
-            if (draft.text == it->second.text && draft.quoted_images.empty() && draft.quoted_text_blocks.empty()) {
+            // Keep unsent text editable until acceptance. Holds cannot grow
+            // during an outstanding command, but a new draft can be typed.
+            std::string_view sent = it->second.text;
+            if (!it->second.slash_position && !draft.held_text.empty() &&
+                sent.substr(0, draft.held_text.size()) == draft.held_text) {
+                sent.remove_prefix(draft.held_text.size());
+                if (sent.substr(0, 2) == "\n\n") sent.remove_prefix(2);
+                draft.held_text.clear();
+            }
+            if (draft.text == sent && draft.quoted_images.empty() && draft.quoted_text_blocks.empty()) {
+                auto held = std::move(draft.held_text);
                 draft = window::DraftState{};
+                draft.held_text = std::move(held);
             }
         } else {
             const std::string reason(result->payload.begin(), result->payload.end());
@@ -3957,12 +3988,22 @@ void UnifiedWindowEngine::route_input(const core::interface::Input& input) {
         if (input.composing || handle_session_switch_key(input, now_sec) ||
             window::handle_window_clipboard_key(shell_, input, now_sec)) break;
         const window::KeyEvent key = window::window_key_event(input);
+        if (cfg_.hold_on_enter && key.super_or_cmd && !key.shift && !key.ctrl && !key.alt &&
+            (key.key == window::KeyCode::Backspace || key.key == window::KeyCode::ForwardDelete)) {
+            const auto sid = shell_.focused_composer_session();
+            if (sid && !input.repeated && !draft_submissions_.count(sid)) {
+                shell_.end_prompt_history();
+                shell_.draft_for_session(sid) = window::DraftState{};
+                checkpoint_composers();
+            }
+            if (sid) break;
+        }
         if (key.key == window::KeyCode::Enter && !key.alt && !key.ctrl &&
             shell_.focused_composer_session() != 0 &&
-            (!key.shift || (key.super_or_cmd && !input.repeated && active_draft_is_slash_command()))) {
+            (!key.shift || (key.super_or_cmd && (cfg_.hold_on_enter || (!input.repeated && active_draft_is_slash_command()))))) {
             if (!input.repeated) {
                 shell_.end_prompt_history();
-                submit_active_draft();
+                submit_active_draft(!key.super_or_cmd);
             }
         } else {
             (void)shell_.key_press(key, now_sec);
@@ -4592,6 +4633,7 @@ int run_unified_l6_side(
             }
         }
     }
+    cfg.hold_on_enter = true;
     UnifiedWindowEngine win_eng(cfg);
     if (Status os = win_eng.open(&transport, hcfg.require_handover); !os.ok()) {
         write_opt_error(options, os.what);

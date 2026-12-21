@@ -126,6 +126,7 @@ struct DraftState {
     std::size_t selection_anchor = 0;
     std::vector<QuotedImageRef> quoted_images;
     std::vector<std::string> quoted_text_blocks;
+    std::string held_text{};
 
     bool has_selection() const noexcept { return selection_anchor != caret; }
 };

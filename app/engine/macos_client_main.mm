@@ -577,6 +577,7 @@ int run_remote_window(int argc, char** argv, EngineConfig cfg) {
         std::fprintf(stderr, "Nexus.app: %s\n", st.what.c_str());
         return 2;
     }
+    cfg.hold_on_enter = true;
     cfg.composer_checkpoint_path = cfg.state_dir + "/remote-composers.bin";
     cfg.roster_selection_path = cfg.state_dir + "/remote-roster-selection.bin";
     if (port) info.port = port;

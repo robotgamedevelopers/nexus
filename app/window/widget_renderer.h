@@ -146,6 +146,7 @@ struct WidgetNode {
     SessionTranscript* transcript = nullptr;
     TranscriptFindBar* transcript_find = nullptr;
     const HideModeConfig* transcript_hide_mode = nullptr;
+    std::string held_preview{};
     float meter_value = 0.0f;       // [0..1]
     std::uint32_t active_index = 0; // Tabs / Segmented / Select
     std::vector<float> series;      // Sparkline normalized [0..1] samples

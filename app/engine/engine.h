@@ -96,6 +96,8 @@ struct EngineConfig {
     std::string sync_client_id;
     // Scoped to one local L6 installation and configured by the window runner.
     std::string composer_checkpoint_path;
+    // Shipped desktop profile holds on Enter. Embedded hosts may send immediately.
+    bool hold_on_enter = false;
     // Installed by the host for a trusted window. Never infer authority from a client id.
     // Called inside the command transaction, so this policy must not access the store.
     std::function<bool(const std::string&, const std::string&)> allow_window_prompt;
@@ -367,7 +369,7 @@ public:
     window::WindowShell& shell() noexcept { return shell_; }
     const window::WindowShell& shell() const noexcept { return shell_; }
     [[nodiscard]] bool active_draft_is_slash_command();
-    void submit_active_draft();
+    void submit_active_draft(bool plain_enter = false);
     void apply_draft_submission_results();
     [[nodiscard]] sync::Status submit_session_prompt(const std::string& sid, const std::string& prompt,
                                                      std::uint64_t* out_cmd_seq = nullptr);

@@ -119,6 +119,9 @@ std::optional<Rect> WidgetRenderer::transcript_viewport_at(
             content.y += bar_height;
             content.h -= bar_height;
         }
+        if (!node.held_preview.empty()) {
+            content.h -= std::min(content.h, SessionTranscript::kViewportLineHeight);
+        }
         if (!content.contains(x, y)) continue;
         bool clipped = false;
         for (auto parent = node.parent; parent != kInvalidNode; parent = tree.nodes()[parent].parent) {
@@ -351,6 +354,26 @@ void WidgetRenderer::paint_transcript(const WidgetNode& node, std::uint32_t idx,
         label(next, ">");
         content.y += field.h;
         content.h -= field.h;
+    }
+    // Local-only preview stays outside transcript selection, Find and sync.
+    if (!node.held_preview.empty()) {
+        const float height = std::min(content.h, line_h);
+        content.h -= height;
+        const float y = content.y + content.h;
+        const auto columns = static_cast<std::size_t>(content.w / cell);
+        const auto available = columns > 6 ? columns - 6 : 0;
+        const std::string_view preview(node.held_preview);
+        std::size_t first = preview.size();
+        for (std::size_t i = 0; i < available && first; ++i) {
+            --first;
+            while (first && (static_cast<unsigned char>(preview[first]) & 0xc0u) == 0x80u) --first;
+        }
+        const auto tail = preview.substr(first);
+        const float width = std::min(content.w, cell * (6 + bytes_to_cells(tail)));
+        const float x = content.x + content.w - width;
+        fill({x, y, width, height}, node.style.fill_rgba);
+        label({x, y, std::min(width, cell * 6), height}, first ? "Held.." : "Held", cell, true);
+        if (!tail.empty()) label({x + cell * 6, y, width - cell * 6, height}, tail, cell);
     }
     auto viewport = transcript.viewport(*node.transcript_hide_mode, content.w, content.h);
     std::optional<::nexus::window::TranscriptSearchHit> current;

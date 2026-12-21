@@ -1427,6 +1427,14 @@ void test_transcript_find_input_navigation_and_highlights() {
     auto frame = shell.render_active_frame();
     CHECK(has_text(frame, "3 of 3"));
     CHECK(has_text(frame, "newer MATCH and match"));
+    shell.draft_for_session(ai.session_id).held_text = "local match";
+    frame = shell.render_active_frame();
+    CHECK(has_text(frame, "Held"));
+    CHECK(has_text(frame, "local match"));
+    CHECK(has_text(frame, "3 of 3")); // Held text is outside committed history.
+    shell.draft_for_session(ai.session_id).held_text.clear();
+    frame = shell.render_active_frame();
+    CHECK(!has_text(frame, "local match"));
     const Rect current = highlight(frame, 0xc77a1affu);
     const Rect other_hit = highlight(frame, 0x5c4a12ffu);
     CHECK(current.w == 5 * SessionTranscript::kViewportCellWidth);
@@ -2658,6 +2666,15 @@ void test_handover_preserves_terminal_bytes_and_session_transcript() {
     draft.quoted_text_blocks = {"quoted context"};
     const auto blob = a.save_handover();
     CHECK(blob[4] == 6);
+
+    draft.held_text = "one\n\ntwo";
+    const auto held_blob = a.save_handover();
+    CHECK(held_blob[4] == 7);
+    WindowShell v7(ChromeConfig{}, PlatformAuthKind::AppleLocalAuthentication, 600.0, false);
+    CHECK(v7.restore_handover(held_blob).is_ok());
+    CHECK(v7.draft_for_session(101).held_text == draft.held_text);
+    CHECK(v7.draft_for_session(101).text == draft.text);
+    CHECK(v7.draft_for_session(101).quoted_text_blocks == draft.quoted_text_blocks);
 
     // Corrupt byte fails CRC without altering target!
     auto corrupt = blob;

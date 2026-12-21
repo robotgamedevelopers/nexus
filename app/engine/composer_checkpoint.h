@@ -56,7 +56,7 @@ public:
         }
         store::Reader reader(payload);
         const auto format = reader.u32();
-        if (format != kFormat && format != kFormatWithCommands) {
+        if (format != kFormat && format != kFormatWithCommands && format != kFormatWithHeld) {
             return {Code::invalid, 0, "unsupported composer checkpoint format"};
         }
         const auto count = reader.u32();
@@ -65,6 +65,7 @@ public:
             const auto id = reader.u64();
             window::DraftState draft;
             draft.text = reader.str();
+            if (format == kFormatWithHeld) draft.held_text = reader.str();
             draft.caret = static_cast<std::size_t>(std::min<std::uint64_t>(reader.u64(), draft.text.size()));
             draft.selection_anchor = static_cast<std::size_t>(std::min<std::uint64_t>(reader.u64(), draft.text.size()));
             const auto quotes = reader.u32();
@@ -89,7 +90,7 @@ public:
                 return {Code::invalid, 0, "invalid composer session id"};
             }
         }
-        auto recovery = format == kFormatWithCommands ? reader.bytes() : store::Bytes{};
+        auto recovery = format == kFormat ? store::Bytes{} : reader.bytes();
         if (!reader.ok() || !reader.done()) return {Code::invalid, 0, "invalid composer checkpoint contents"};
         snapshot = {std::move(restored), std::move(recovery), {}};
         return {};
@@ -127,19 +128,22 @@ private:
     static constexpr std::uint32_t kFormat = 0x3150434Eu;  // NCP1
 
     static constexpr std::uint32_t kFormatWithCommands = 0x3250434Eu;  // NCP2
+    static constexpr std::uint32_t kFormatWithHeld = 0x3350434Eu;  // NCP3
 
     [[nodiscard]] core::platform::Status write(const Snapshot& snapshot) {
         using core::platform::Code;
         store::Writer writer;
-        writer.u32(snapshot.command_recovery.empty() ? kFormat : kFormatWithCommands);
+        writer.u32(kFormatWithHeld);
         writer.u32(0);
         std::uint32_t count = 0;
         for (const auto& [id, draft] : snapshot.drafts) {
-            if (id == 0 || (draft.text.empty() && draft.quoted_images.empty() && draft.quoted_text_blocks.empty())) {
+            if (id == 0 || (draft.text.empty() && draft.held_text.empty() &&
+                            draft.quoted_images.empty() && draft.quoted_text_blocks.empty())) {
                 continue;
             }
             writer.u64(id);
             writer.str(draft.text);
+            writer.str(draft.held_text);
             writer.u64(draft.caret);
             writer.u64(draft.selection_anchor);
             writer.u32(static_cast<std::uint32_t>(draft.quoted_text_blocks.size()));
@@ -158,11 +162,10 @@ private:
             ++count;
         }
         if (snapshot.command_recovery.size() > kMaxBytes - 8u ||
-            (!snapshot.command_recovery.empty() &&
-             writer.out().size() > kMaxBytes - 8u - snapshot.command_recovery.size())) {
+            writer.out().size() > kMaxBytes - 8u - snapshot.command_recovery.size()) {
             return {Code::too_long, 0, "composer checkpoint commands exceed file limit"};
         }
-        if (!snapshot.command_recovery.empty()) writer.bytes(snapshot.command_recovery);
+        writer.bytes(snapshot.command_recovery);
         store::put_u32(writer.out().data() + 4, count);
         const auto crc = store::crc32c(store::ByteSpan(writer.out()));
         writer.u32(crc);
