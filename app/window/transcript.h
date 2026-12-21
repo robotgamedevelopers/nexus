@@ -391,6 +391,12 @@ public:
     static constexpr float kViewportLineHeight = 20.0f;
     TranscriptViewport viewport(const HideModeConfig& cfg, float width, float height) const;
     std::string_view viewport_line(std::size_t line) const noexcept;
+    // Records dimensions from bytes already authorized for this session and path.
+    bool preload_reply_image(std::string path, const std::vector<std::uint8_t>& bytes);
+    void set_reply_image_column_fraction(float fraction) noexcept;
+    float viewport_line_top(std::size_t line) const noexcept;
+    std::size_t viewport_line_at(double content_y) const noexcept;
+    std::pair<float, float> viewport_poster_size(std::size_t line) const noexcept;
     // A usage card aligns balances without inserting spaces into copied text.
     struct BalanceLayout {
         std::size_t byte = std::string_view::npos;
@@ -478,6 +484,27 @@ private:
     void index_lines(std::size_t entry_index, std::string_view text, std::size_t columns,
                      bool markdown, ScanProgress scan, ScanProgress* tail) const;
     std::string_view viewport_entry_text(std::size_t index) const noexcept;
+    void layout_posters(float width) const;
+    double viewport_row_top(std::size_t line) const noexcept;
+    std::size_t viewport_row_at(double y) const noexcept;
+
+    struct PosterReference {
+        std::size_t line;
+        std::string path;
+    };
+    struct PosterLayout {
+        std::size_t line;
+        float width;
+        float height;
+        double extra_before;
+        double bottom;
+    };
+    std::map<std::string, ImageHeader> preloaded_reply_images_;
+    float reply_image_column_fraction_ = 1.0f;
+    mutable float poster_layout_width_ = 0.0f;
+    mutable bool poster_layout_dirty_ = true;
+    mutable std::vector<PosterReference> poster_references_;
+    mutable std::vector<PosterLayout> poster_layout_;
 
     mutable std::vector<IndexedLine> viewport_lines_;
     mutable std::vector<ViewportProjection> viewport_projections_;

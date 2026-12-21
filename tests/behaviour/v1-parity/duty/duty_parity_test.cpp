@@ -164,11 +164,13 @@ struct Server {
                 sessions[a.string_val] = sid;
             }
     }
-    static BrokerConfig config(const std::uint64_t* now, DutyHost& duty) {
+    static BrokerConfig config(const std::uint64_t* now, BusDutyHost& duty) {
         BrokerConfig cfg;
         cfg.directory.owner = "operator";
+        cfg.directory.enable_host_nova_bridge = false;
         cfg.clock_ms = [now] { return *now; };
         cfg.duty_host = &duty;
+        cfg.peer_bus_host = &duty;
         return cfg;
     }
     nexus::app::bus::MemoryStoreBackend store;

@@ -162,7 +162,11 @@ public:
     UnifiedServerEngine(const UnifiedServerEngine&) = delete;
     UnifiedServerEngine& operator=(const UnifiedServerEngine&) = delete;
 
-    [[nodiscard]] core::platform::Status open(bool is_restart_recovery = false);
+    // A same-parent transfer may supply detached, quiescent drivers after releasing the previous engine's store.
+    // The process host takes ownership of adopted descriptors. Keep the transfer in memory within that parent.
+    [[nodiscard]] core::platform::Status open(
+        bool is_restart_recovery = false,
+        const std::map<std::string, drivers::HandoverProcessState>* live_drivers = nullptr);
     void close();
 
     [[nodiscard]] bool is_open() const noexcept { return open_; }
@@ -321,6 +325,7 @@ private:
     std::unique_ptr<broker::BusBoardHost> board_host_;
     std::unique_ptr<broker::SecretRedactor> broker_redactor_;
     std::unique_ptr<broker::TimerPort> broker_timer_port_;
+    std::unique_ptr<broker::DutyHost> duty_host_;
     std::unique_ptr<broker::ThemeStarUiLayer> ui_layer_host_;
     std::unique_ptr<broker::McpServer> broker_;
 

@@ -47,7 +47,7 @@ std::string text_of(const std::string& reply, bool& is_error) {
     is_error = false;
     JsonValue doc;
     std::string why;
-    if (!parse_json(reply, doc, why)) return "";
+    if (!parse_json(reply, doc, why, false, reply.size())) return "";
     const JsonValue* res = doc.find("result");
     if (res == nullptr) {
         is_error = true;
@@ -143,6 +143,9 @@ void test_v1_argument_checks_before_the_layer() {
         {R"({})", "Unknown action \"\": use show, set, unset, undo or history."},
         {R"({"action":"show","color":"red"})", "Unknown field \"color\"."},
         {R"({"action":"show","key":7})", "key is text."},
+        {R"({"action":"show","key":null})", "key is text."},
+        {R"({"action":"set","key":"overlay_opacity","value":null,"who":"Glenn"})", "value is text."},
+        {R"({"action":"undo","who":null})", "who is text."},
     };
     int id = 10;
     for (const Case& c : cases) {
@@ -166,6 +169,7 @@ void test_v1_argument_checks_before_the_layer() {
         CHECK(lerr);
         CHECK(t == says);
     }
+    CHECK(layer.requests.empty());
     {
         bool lerr = false;
         (void)text_of(call_tool(srv, emma(), ++id, R"({"action":"show","key":")" + std::string(256, 'k') + R"("})"), lerr);
@@ -311,14 +315,17 @@ void test_theme_star_is_the_validator() {
                  "owner changes a locked rule."));
     t = text_of(call_tool(srv, emma(), 81, R"({"action":"set","key":"ui_keys","value":"{}","who":"Glenn"})"), err);
     CHECK(err && has(t, "ui_keys holds ui_keys.rescue, which is locked"));
+    t = text_of(call_tool(srv, emma(), 181, R"({"action":"set","key":"dashboards","value":"[]","who":"Glenn"})"), err);
+    CHECK(err && has(t, "dashboards is locked: dashboard scripts and styles belong to the trusted client profile "
+                        "(docs/ui-configuration.md)"));
     // A root that is not the window's lists the settable ones.
     t = text_of(call_tool(srv, emma(), 82, R"({"action":"set","key":"take_queue.join","value":"1","who":"Glenn"})"), err);
     CHECK(err && has(t, "\"take_queue\" is not a setting of the window. The window's settings are: client_lock, "
-                        "hide_mode_keys, hold_on_enter,"));
+                        "dashboards, hide_mode_keys, hold_on_enter,"));
     // The validator's refusal, v1's words around it.
-    t = text_of(call_tool(srv, emma(), 83, R"({"action":"set","key":"overlay_opacity","value":"0.05","who":"Glenn"})"),
+    t = text_of(call_tool(srv, emma(), 83, R"({"action":"set","key":"overlay_opacity","value":"1.5","who":"Glenn"})"),
                 err);
-    CHECK(err && has(t, "the window refuses it: overlay_opacity out of range") &&
+    CHECK(err && has(t, "the window refuses it: overlay_opacity must be a number from 0 to 1") &&
           has(t, "Nothing changed; the last good setting stays"));
     CHECK(mem.saves == 0 && !mem.layer_exists);
 
@@ -344,7 +351,7 @@ void test_theme_star_is_the_validator() {
     // show: v1's shape, a locked key's reason readable.
     t = text_of(call_tool(srv, emma(), 86, R"({"action":"show","key":"overlay_opacity"})"), err);
     CHECK(!err);
-    CHECK(t == pre + R"({"ok":true,"show":{"effective":0.8,"key":"overlay_opacity","locked":null,"shipped":1.0,"yours":0.8}})");
+    CHECK(t == pre + R"({"ok":true,"show":{"effective":0.8,"key":"overlay_opacity","locked":null,"shipped":1,"yours":0.8}})");
     t = text_of(call_tool(srv, emma(), 87, R"({"action":"show","key":"overlay_hotkey"})"), err);
     CHECK(!err && has(t, R"("locked":"overlay_hotkey is locked: rescue hotkey is Command-Backquote.)"));
     t = text_of(call_tool(srv, emma(), 88, R"({"action":"show"})"), err);
@@ -369,6 +376,65 @@ void test_theme_star_is_the_validator() {
     t = text_of(call_tool(srv, emma(), 93, R"({"action":"history"})"), err);
     CHECK(err && has(t, "ui-layer.json is version 2; this window reads version 1"));
     CHECK(mem.layer == "{\"version\":2,\"settings\":{}}\n");
+
+    const std::string previous_history = mem.history;
+    mem.layer = "{\"version\":1,\"settings\":null}\n";
+    t = text_of(call_tool(srv, emma(), 94, R"({"action":"history"})"), err);
+    CHECK(err && has(t, "ui-layer.json's settings must be an object"));
+    CHECK(mem.layer == "{\"version\":1,\"settings\":null}\n" && mem.history == previous_history && mem.saves == 4);
+
+    mem.layer = "{\"version\":1}\n";
+    t = text_of(call_tool(srv, emma(), 95, R"({"action":"show","key":"overlay_opacity"})"), err);
+    CHECK(!err && t == pre + R"({"ok":true,"show":{"effective":1,"key":"overlay_opacity","locked":null,"shipped":1}})");
+    CHECK(mem.layer == "{\"version\":1}\n" && mem.history == previous_history && mem.saves == 4);
+
+    t = text_of(call_tool(srv, emma(), 96, R"({"action":"set","key":"overlay_opacity","value":"0.05","who":"Glenn"})"),
+                err);
+    CHECK(!err && has(t, R"("after":0.05)") && has(t, R"("n":4)"));
+    t = text_of(call_tool(srv, emma(), 97, R"({"action":"show","key":"overlay_opacity"})"), err);
+    CHECK(!err && has(t, R"("effective":0.05)") && has(t, R"("yours":0.05)") && mem.saves == 5);
+
+    t = text_of(call_tool(srv, emma(), 98, R"({"action":"set","key":"theme_mode","value":"high_contrast","who":"Glenn"})"),
+                err);
+    CHECK(!err && has(t, R"("after":"high_contrast")"));
+    t = text_of(call_tool(srv, emma(), 99, R"({"action":"show","key":"ui_colors.background"})"), err);
+    CHECK(!err && t == pre + R"({"ok":true,"show":{"effective":"#000000","key":"ui_colors.background",)"
+                             R"("locked":null,"shipped":"#0c0f13"}})");
+}
+
+void test_large_history_is_returned_without_saving() {
+    nexus::starlark::CapabilityHost caps;
+    nexus::starlark::StarlarkHost star(caps);
+    MemStore mem;
+    mem.history_exists = true;
+    const std::string fields = R"({"after":0.8,"ai":"emma","key":"overlay_opacity","time":"2026-12-15T09:30:00Z",)"
+                               R"("verb":"set","who":"Glenn","n":)";
+    constexpr std::size_t count = 10000;
+    for (std::size_t i = 0; i < count; ++i) mem.history += fields + std::to_string(i) + "}\n";
+    const std::string previous_history = mem.history;
+    CHECK(previous_history.size() > 1024u * 1024u);
+
+    ThemeStarUiLayer layer = make_layer(star, mem);
+    McpServer srv = make_server(&layer);
+    bool err = false;
+    const std::string t = text_of(call_tool(srv, emma(), 100, R"({"action":"history"})"), err);
+    const auto json_start = t.find(": {");
+    CHECK(!err && json_start != std::string::npos);
+    if (json_start != std::string::npos) {
+        const std::string payload = t.substr(json_start + 2);
+        JsonValue result;
+        std::string why;
+        CHECK(parse_json(payload, result, why, false, payload.size()));
+        const JsonValue* history = result.find("history");
+        CHECK(history != nullptr && history->is_array() && history->array_val.size() == count);
+        if (history != nullptr && history->is_array() && history->array_val.size() == count) {
+            const auto* first = history->array_val.front().find("n");
+            const auto* last = history->array_val.back().find("n");
+            CHECK(first != nullptr && first->is_int() && first->int_val == 0);
+            CHECK(last != nullptr && last->is_int() && last->int_val == static_cast<std::int64_t>(count) - 1);
+        }
+    }
+    CHECK(mem.history_exists && mem.history == previous_history && !mem.layer_exists && mem.saves == 0);
 }
 
 #endif
@@ -392,6 +458,7 @@ int main() {
     test_policy_rule_blocks_before_the_layer();
 #if defined(NEXUS_UI_TOOL_STARLARK)
     test_theme_star_is_the_validator();
+    test_large_history_is_returned_without_saving();
 #endif
     test_ui_json_numbers();
     std::fprintf(stderr, "ui_tool_test: %d checks, %d failed\n", g_checks, g_failures);

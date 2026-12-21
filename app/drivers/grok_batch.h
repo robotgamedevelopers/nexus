@@ -290,6 +290,7 @@ class GrokBatchRunner {
 public:
     using Sweep = std::function<int(const std::string& home)>;
     using Answer = std::function<void(std::uint64_t call_id, const ToolResult&)>;
+    using Completion = std::function<void(const ToolResult&)>;
 
     GrokBatchRunner(unsigned max_subagents, GrokWorkerHost* host, Clock clock = monotonic_clock(),
                     Sweep sweep = nullptr);
@@ -311,6 +312,8 @@ public:
 
     // The tool: an answer now, or nothing for a `wait` that is answered later through on_answer (call_id).
     std::optional<ToolResult> handle_tool(const JsonValue& args, std::uint64_t call_id = 0);
+    // An answer now, or an accepted wait whose completion belongs to this request alone.
+    std::optional<ToolResult> handle_tool_with_reply(const JsonValue& args, Completion complete);
 
     // The workers' ends and progress.
     void worker_waiting(const std::string& id, std::string_view why);
@@ -328,6 +331,7 @@ public:
 private:
     struct PendingWait {
         std::uint64_t call_id = 0;
+        Completion complete;
         std::string batch_id, task_id;
         bool all = false;
         std::size_t finished_before = 0;
@@ -342,6 +346,7 @@ private:
     void answer_waits(bool deadline_only);
     bool wait_done(const PendingWait& w) const;
     ToolResult wait_answer(const PendingWait& w) const;
+    std::optional<ToolResult> dispatch_tool(const JsonValue& args, std::uint64_t call_id, Completion complete);
 
     GrokBatchState state_;
     GrokWorkerHost* host_;

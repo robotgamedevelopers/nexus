@@ -2003,6 +2003,80 @@ void test_claude_steer_emits_stream_json() {
 }
 
 #if !defined(_WIN32)
+void test_swap_reaps_orphaned_posix_driver() {
+    st::MemFs mem;
+    std::unique_ptr<st::Store> store;
+    CHECK(st::Store::open(mem, "swap-orphan", st::OpenOptions{}, store).is_ok());
+    auto host = make_posix_process_host();
+    HarnessLaunchSpec spec;
+    spec.argv = {"/bin/sh", "-c", "read -r line"};
+    std::unique_ptr<ProcessHandle> proc;
+    CHECK(host->spawn(spec, {}, proc).is_ok());
+    const auto pid = static_cast<pid_t>(proc->pid());
+    HandoverProcessState orphan;
+    CHECK(proc->detach_for_handover(orphan).is_ok());
+    proc.reset();
+    CHECK(::kill(pid, 0) == 0);
+    const std::map<std::string, HandoverProcessState> held{{"missing", orphan}};
+
+    std::unique_ptr<DriverSessionManager> swapped;
+    CHECK(open_swap_test_mgr(*store, *host, "g", "/srv", held, swapped).is_ok());
+    CHECK(swapped->session_ids().empty());
+    CHECK(orphan.held_process && !*orphan.held_process);
+    CHECK(::kill(pid, 0) != 0);
+}
+
+void test_posix_handover_preserves_partial_stdout() {
+    TempDir tmp("handover-stdout");
+    auto host = make_posix_process_host();
+    HarnessLaunchSpec spec;
+    spec.cwd = tmp.path.string();
+    spec.argv = {
+        "/bin/sh", "-c",
+        "printf '%s' '{\"type\":'; : > ready; read -r proceed; "
+        "printf '%s\\n' '\"ok\"}'; exec 1>&-; read -r finish",
+    };
+    std::unique_ptr<ProcessHandle> proc;
+    CHECK(host->spawn(spec, {}, proc).is_ok());
+
+    // The child publishes readiness after writing its prefix and waits before continuing the frame.
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (!fs::exists(tmp.path / "ready") && std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    CHECK(fs::exists(tmp.path / "ready"));
+    std::vector<std::string> lines;
+    bool eof = false;
+    CHECK(proc->read_lines(0, lines, eof).is_ok());
+    CHECK(lines.empty() && !eof);
+
+    const auto pid = proc->pid();
+    HandoverProcessState held;
+    CHECK(proc->detach_for_handover(held).is_ok());
+    proc.reset();
+    CHECK(host->adopt(held, proc).is_ok());
+    CHECK(proc->pid() == pid);
+    const HandoverProcessState repeated_claim = held;
+    std::unique_ptr<ProcessHandle> duplicate;
+    CHECK(host->adopt(repeated_claim, duplicate).code() == Status::Code::Refused);
+    CHECK(!duplicate);
+    CHECK(proc->write_line("continue").is_ok());
+
+    std::vector<std::string> output;
+    for (int i = 0; i < 50 && !eof; ++i) {
+        CHECK(proc->read_lines(100, lines, eof).is_ok());
+        output.insert(output.end(), lines.begin(), lines.end());
+    }
+    CHECK(eof);
+    CHECK(output.size() == 1 && output.front() == R"({"type":"ok"})");
+    CHECK(!proc->poll_exit().exited);
+
+    HandoverProcessState closed_stdout;
+    CHECK(proc->detach_for_handover(closed_stdout).code() == Status::Code::Refused);
+    CHECK(proc->pid() == pid);
+    std::printf("  PASS test_posix_handover_preserves_partial_stdout\n");
+}
+
 void test_posix_spawn_no_execvp_env_leak() {
     // drivers.md C4: PosixProcessHost::spawn must never fall back to execvp (which resolves PATH
     // and inherits unscrubbed parent environ), must refuse non-absolute executables, and must
@@ -6410,6 +6484,53 @@ void test_handover_keeps_only_a_matching_decision() {
     std::printf("  PASS test_handover_keeps_only_a_matching_decision\n");
 }
 
+void test_swap_recovers_lost_or_refused_driver() {
+    for (bool adoption_refused : {false, true}) {
+        st::MemFs mem;
+        std::unique_ptr<st::Store> store;
+        CHECK(st::Store::open(mem, "swap-lost", st::OpenOptions{}, store).is_ok());
+        std::vector<std::string> writes;
+        MockProcessHost host([&](std::string_view line) {
+            writes.emplace_back(line);
+            return std::vector<std::string>{};
+        });
+        std::unique_ptr<DriverSessionManager> mgr;
+        CHECK(open_test_mgr(*store, host, "g", "/srv", mgr).is_ok());
+        SessionConfig cfg;
+        cfg.session_id = "lost-driver";
+        cfg.ai_name = "fixture";
+        cfg.harness = Harness::Mock;
+        cfg.binary = "/bin/mock";
+        CHECK(mgr->create_or_update_session(cfg).is_ok());
+        CHECK(mgr->submit_prompt(cfg.session_id, "interrupted work").is_ok());
+        CHECK(mgr->submit_prompt(cfg.session_id, "queued work").is_ok());
+        CHECK(mgr->session(cfg.session_id)->open_turn == 1);
+        std::map<std::string, HandoverProcessState> held;
+        if (adoption_refused) {
+            CHECK(mgr->detach_session_for_handover(cfg.session_id, held[cfg.session_id]).is_ok());
+            held.at(cfg.session_id).pid = -1;
+        }
+        mgr.reset();
+        writes.clear();
+        CHECK(open_swap_test_mgr(*store, host, "g", "/srv", held, mgr).is_ok());
+        CHECK(mgr->driver_pid(cfg.session_id) == -1);
+        const auto* snap = mgr->session(cfg.session_id);
+        CHECK(snap != nullptr);
+        CHECK(snap->open_turn == 0 && snap->driver_down && !snap->durable_live);
+        CHECK(snap->return_owed == 1 && snap->queue.size() == 1);
+        CHECK(snap->queue.front().text == "queued work" && writes.empty());
+
+        mgr.reset();
+        CHECK(open_swap_test_mgr(*store, host, "g", "/srv", {}, mgr).is_ok());
+        CHECK(mgr->session(cfg.session_id)->return_owed == 1);
+        CHECK(mgr->admin_start(cfg.session_id, true, 1000).is_ok());
+        CHECK(writes.size() == 1);
+        CHECK(writes.front().find("RETURNED:") != std::string::npos);
+        CHECK(writes.front().find("queued work") != std::string::npos);
+        CHECK(writes.front().find("interrupted work") == std::string::npos);
+    }
+}
+
 static void test_h5_claude_background_agents_shells_and_monitors() {
     std::printf("  [unit] H5: Claude background agents, shells, Monitors, and task lifecycle\n");
     HarnessAdapter claude(Harness::Claude);
@@ -7063,6 +7184,7 @@ int main(int argc, char** argv) {
         test_admin_from_authority_not_record();
         test_live_driver_restarts_when_its_wall_changes();
         test_handover_keeps_only_a_matching_decision();
+        test_swap_recovers_lost_or_refused_driver();
         test_h5_claude_background_agents_shells_and_monitors();
         test_no_credential_sign_in_hold_clears_and_resumes();
     }
@@ -7075,6 +7197,8 @@ int main(int argc, char** argv) {
         test_claude_steer_emits_stream_json();
         test_posix_host_oversized_stdout_line_recovery();
 #if !defined(_WIN32)
+        test_swap_reaps_orphaned_posix_driver();
+        test_posix_handover_preserves_partial_stdout();
         test_posix_spawn_no_execvp_env_leak();
 #endif
     }

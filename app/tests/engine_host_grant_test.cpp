@@ -208,6 +208,18 @@ int main() {
         CHECK(rejected.empty());
         const std::string unknown = eng.handle_driver_rpc("not-a-credential", "{\"op\":\"bus.status\"}");
         CHECK(unknown.find("unknown driver credential") != std::string::npos);
+        // The driver's presence changes reach the same bus used for peer delivery.
+        const auto tools = eng.handle_driver_rpc(cred, R"({"jsonrpc":"2.0","id":301,"method":"tools/list","params":{}})");
+        CHECK(tools.find("nexus_duty") != std::string::npos);
+        const auto off = eng.handle_driver_rpc(cred,
+            R"({"jsonrpc":"2.0","id":302,"method":"tools/call","params":{"name":"nexus_duty","arguments":{"state":"off"}}})");
+        CHECK(off.find("off duty") != std::string::npos);
+        CHECK(eng.bus().presence("ada").duty == nexus::app::bus::Duty::Off);
+        CHECK(eng.bus().presence("quinn").duty != nexus::app::bus::Duty::Off);
+        const auto back = eng.handle_driver_rpc(cred,
+            R"({"jsonrpc":"2.0","id":303,"method":"tools/call","params":{"name":"nexus_duty","arguments":{"state":"on"}}})");
+        CHECK(back.find("since you were last here") != std::string::npos);
+        CHECK(eng.bus().presence("ada").duty == nexus::app::bus::Duty::On);
         const std::string driven = eng.handle_driver_rpc(
             cred,
             "{\"op\":\"starlark.call\",\"module\":\"scripts/fleet/records.star\","

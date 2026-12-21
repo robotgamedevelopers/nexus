@@ -25,19 +25,21 @@ Three focused Mac comparisons at e6e828270 exercised the broker with recorded v1
 
 ### December 21 integrated build
 
-The Linux release build passed 188 selected tests covering core, drivers, the broker, scripts, the desktop engine and a synthetic full stack. Five focused broker tests also passed in a standalone app build. The separate comparison with recorded v1 behavior passed two of nine suites. Each row counts the checks or cases in that suite. The Mac baseline above used an earlier build and some test adapters have changed.
+After the second integration pass the Linux release build passed 194 selected tests covering core, drivers, the broker, scripts, the desktop engine and a synthetic full stack. Five focused broker tests also passed in a standalone app build. The separate comparison with recorded v1 behavior passed two of nine suites. Each row counts the checks or cases in that suite. The Mac baseline above used an earlier build and some test adapters have changed.
 
 | Workflow | Passed | What remains |
 |---|---:|---|
 | Board | 288/288 | Exercise two live sessions. The test follows the ID returned by the post. |
 | Health | 147/147 | Check live status under load. |
 | Timers | 167/169 | Reconcile the shared status ID schema and a pending limit removed in current v1. |
-| Duty | 41/48 | Connect the injected host to the live bus and verify ownership. |
-| UI customization | 46/59 | Complete the remaining settings and verify undo after reopen. |
-| Registry | 38/83 | Connect the standalone broker to the integrated inventory and structured configuration path. |
-| Stop | 83/96 | Check presence, tab indicators and receipts. Seven additional fixture rows are untested. |
-| Restart | 8/14 | Reconcile reply wording and command usage. Another 24 rows are fixture data only. |
-| Child batches | 3/16 | Route the public tool to workers and test results and cancellation. |
+| Duty | 45/48 | Reconcile two held message IDs and the delivery lookup. A separate engine test checks ownership. |
+| UI customization | 50/60 | Check the remaining setting differences and verify undo after reopen. The suite gained one case. |
+| Registry | 56/83 | Resolve schema and inventory differences. Verify installed configuration changes across restart. |
+| Stop | 95/96 | Reconcile the receipt for mail already given to a stopped driver. Seven additional fixture rows are untested. |
+| Restart | 7/14 | Down from 8. Six answers differ and one scenario with idle children cannot complete setup. Check cleanup and deferred restart before aligning the replies. Another 24 rows are fixture data only. |
+| Child batches | 3/16 | Connect the parity harness and engine to real worker sessions. The broker adapter has separate mock coverage. |
+
+The desktop test starts scripted Claude and Codex processes and reopens their conversations on a fresh server. The bridge test preserves a driver PID across engine instances within one parent. The supervisor also has an independent rollback test with a real child process. A production upgrade still needs to transfer store ownership and driver I/O across application processes. See [Mac acceptance](v2-desktop-acceptance.md) for the remaining desktop checks.
 
 Stop and restart now enter through the desktop command queue with mock drivers. The batch driver test admits 1,500 tasks with 1,024 running and 476 queued. It does not exercise remote placement. Keep these roadmap items open until the live workflows are verified.
 

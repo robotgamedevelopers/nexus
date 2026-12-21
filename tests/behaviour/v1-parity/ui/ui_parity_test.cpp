@@ -334,6 +334,30 @@ int main(int argc, char** argv) {
     run.toolsList(*cases.find("tools_list"));
     for (const auto& s : cases.find("steps")->array_val) run.step(s);
 
+    // v1 ui_layer.rs checks the current lock before restoring a value from history.
+    JsonValue seeded = JsonValue::make_object();
+    seeded.set("layer", JsonValue::make_string("{\"settings\":{\"overlay_opacity\":0.8},\"version\":1}\n"));
+    seeded.set("history", JsonValue::make_string(
+        R"({"after":"blue","ai":"lark","before":"red","key":"dashboards.X.style","n":0,"time":"2026-12-05T12:00:00Z","verb":"set","who":"sam"})"
+        "\n"));
+    JsonValue arguments = JsonValue::make_object();
+    arguments.set("action", JsonValue::make_string("undo"));
+    arguments.set("who", JsonValue::make_string("sam"));
+    JsonValue expect = JsonValue::make_object();
+    expect.set("isError", JsonValue::make_bool(true));
+    expect.set("match", JsonValue::make_string("exact"));
+    expect.set("text", JsonValue::make_string(
+        "nexus_ui refused on {HOST}; the window keeps the last good settings: dashboards.X.style is locked: "
+        "dashboard scripts and styles belong to the trusted client profile (docs/ui-configuration.md). "
+        "Only the owner changes a locked rule."));
+    JsonValue locked_undo = JsonValue::make_object();
+    locked_undo.set("id", JsonValue::make_string("E08-undo-locked-dashboard"));
+    locked_undo.set("seed", seeded);
+    locked_undo.set("arguments", arguments);
+    locked_undo.set("expect", expect);
+    locked_undo.set("after", seeded);
+    run.step(locked_undo);
+
     const int total = run.pass + run.fail;
     std::printf("v1 parity nexus_ui: %d of %d v1 cases pass\n", run.pass, total);
     return run.fail == 0 && total > 0 ? 0 : 1;

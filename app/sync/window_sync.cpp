@@ -221,6 +221,14 @@ Status WindowSync::send_resync_unlocked() {
 
 void WindowSync::on_link_reconnected() {
     std::lock_guard<std::mutex> g(mu_);
+    // The replacement byte streams start at frame boundaries. A partial ack
+    // from the old link would corrupt the ack replayed on the new link.
+    for (auto& [channel, frames] : rx_frames_) {
+        (void)channel;
+        frames.clear();
+    }
+    staging_ = StagingSnapshot{};
+    staging_blobs_.clear();
     needs_hello_ = true;
     server_major_ = 0;   // a new link may reach another server build
     refused_ = false;

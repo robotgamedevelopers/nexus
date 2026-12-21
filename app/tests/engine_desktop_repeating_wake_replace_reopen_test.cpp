@@ -72,6 +72,8 @@ void test_repeating_wake_replace_reopen_and_cancel(const char* repo_root) {
         const auto opening = server.open();
         if (!opening.ok()) throw std::runtime_error("server #1 open: " + opening.what);
         Desktop desktop(server, cfg1);
+        desktop.shell().set_hide_mode(false); // Inspect the complete bus envelope.
+        desktop.pump();
 
         const auto alpha = desktop.tab("alpha");
         alpha_id = alpha.session_id;
@@ -172,6 +174,8 @@ void test_repeating_wake_replace_reopen_and_cancel(const char* repo_root) {
         const auto reopening = server.open();
         if (!reopening.ok()) throw std::runtime_error("server #2 reopen: " + reopening.what);
         Desktop desktop(server, cfg2);
+        desktop.shell().set_hide_mode(false); // Inspect the complete bus envelope.
+        desktop.pump();
 
         const auto alpha = desktop.tab("alpha");
         require(alpha.session_id == alpha_id, "reopen #1 kept alpha session identity");
@@ -251,6 +255,8 @@ void test_repeating_wake_replace_reopen_and_cancel(const char* repo_root) {
         const auto reopening = server.open();
         if (!reopening.ok()) throw std::runtime_error("server #3 final reopen: " + reopening.what);
         Desktop desktop(server, cfg3);
+        desktop.shell().set_hide_mode(false); // Inspect the complete bus envelope.
+        desktop.pump();
 
         const auto alpha = desktop.tab("alpha");
         require(alpha.session_id == alpha_id, "final reopen kept alpha session identity");

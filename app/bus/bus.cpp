@@ -17,6 +17,13 @@ bool cancelled_take(const BusMessage& m) {
     return m.from_timer && m.stage == MessageStage::TakenPending && m.hold_reason == kCancelledDuringDelivery;
 }
 
+// A delivery can cross another cadence boundary after the occurrence is claimed.
+void advance_delivered_timer(BusState& st, const BusMessage& message, std::uint64_t accepted_at_ms) {
+    if (auto* timer = repeating_timer_for(st, message); timer && timer->due_at_ms <= accepted_at_ms) {
+        timer->due_at_ms = next_due(timer->start_at_ms, timer->every_ms, accepted_at_ms);
+    }
+}
+
 // Measure at dispatch, since a timely tick can still leave a wake queued for
 // hours. Use the occurrence ID's exact due millisecond, not the rounded UTC
 // display or the time tick() created the message. Do not rewrite the stored
@@ -1008,23 +1015,61 @@ std::string BusEngine::delivery_status(std::string_view caller_ai, std::string_v
     return {};
 }
 
-std::string BusEngine::who() const {
+std::string BusEngine::who(std::string_view name,
+                           const std::map<std::uint64_t, TabSettings>& settings) const {
     const std::uint64_t now_ms = clock_.now_ms();
     std::lock_guard<std::mutex> lock(mu_);
     BusState st;
     if (const Status ls = load_checked_unlocked(st); !ls.ok) return "ERROR [" + ls.code + "]: " + ls.message;
     std::string out = "As of " + utc_time(now_ms) + "\tserver=" + st.server_guid;
     if (st.read_only) out += "\tread-only";
+    const std::string named_ai = ascii_lower(name);
+    const auto clean_field = [](std::string field) {
+        for (char& c : field) if (c == '\t' || c == '\n' || c == '\r') c = ' ';
+        return field;
+    };
+    const auto working_pips = [this](std::uint64_t session_id) -> std::uint64_t {
+        const auto it = drivers_.find(session_id);
+        if (it == drivers_.end()) return 0;
+        return std::max<std::uint64_t>(it->second.turn_open ? 1 : 0, it->second.active_children);
+    };
+    std::map<std::uint64_t, std::uint64_t> live_pips;
+    for (const auto& tab : st.sessions) {
+        if (!tab.archived) live_pips[tab.ai_uid] += working_pips(tab.id);
+    }
     for (const auto& ai : st.ais) {
-        if (ai.removed) continue;
+        const std::string ai_key = ascii_lower(ai.name);
+        if (ai.removed || (!named_ai.empty() && ai_key != named_ai)) continue;
         Presence p;
-        if (const auto pit = st.presences.find(ascii_lower(ai.name)); pit != st.presences.end()) p = pit->second;
-        out += "\n" + ai.name + "\t" + presence_line(p, now_ms);
-        if (st.stopped.count(ascii_lower(ai.name)) != 0) {
-            out += "\tstopped\tnexus holds messages and wakes for it until the person prompts it";
+        if (const auto pit = st.presences.find(ai_key); pit != st.presences.end()) p = pit->second;
+        const auto stop = st.stopped.find(ai_key);
+        const bool is_stopped = stop != st.stopped.end();
+        out += "\n" + ai.name + "\t";
+        if (is_stopped || !named_ai.empty()) {
+            const std::uint64_t pips = live_pips[ai.ai_uid];
+            const char* state = pips > 0 ? "working" : "idle";
+            out += is_stopped ? "stopped" : state;
+            out += "\tpips " + std::to_string(pips);
+            if (is_stopped && now_ms >= stop->second) {
+                out += "\tfor " + std::to_string((now_ms - stop->second) / 1000) + "s";
+            }
+            if (p.duty != Duty::On || p.until_ms != 0 || !p.note.empty()) out += "\t" + presence_line(p, now_ms);
+        } else {
+            out += presence_line(p, now_ms);
         }
         if (const auto until = waiting_until_ms(st, ai.name); until != 0) {
             out += "\twaiting until " + utc_minute(until);
+        }
+        if (is_stopped) {
+            out += "\n" + ai.name + "\tstopped\tnexus holds messages and wakes for it until the person prompts it";
+        }
+        if (!named_ai.empty()) {
+            const auto& friends = friend_notes_.last();
+            const auto f = std::find_if(friends.begin(), friends.end(), [&](const FriendStatus& status) {
+                return ascii_lower(status.name) == ai_key;
+            });
+            out += "\n" + ai.name + "\tgoal\t" +
+                   (f == friends.end() || f->goal.empty() ? "none" : clean_field(f->goal));
         }
         for (const auto& ep : ai.outside_endpoints) {
             out += "\noutside\t" + ep + "\tof=" + ai.name;
@@ -1047,32 +1092,42 @@ std::string BusEngine::who() const {
             pips_.erase(s.id);
             continue;
         }
-        const auto addrs = session_addresses(st, s);
-        std::string addr_list;
-        for (std::size_t i = 0; i < addrs.size(); ++i) {
-            if (i > 0) addr_list += ",";
-            addr_list += addrs[i];
+        const std::string ai_key = ascii_lower(s.ai_name);
+        if (!named_ai.empty() && ai_key != named_ai) continue;
+        if (named_ai.empty()) {
+            std::string addr_list;
+            for (const auto& addr : session_addresses(st, s)) {
+                if (!addr_list.empty()) addr_list += ",";
+                addr_list += addr;
+            }
+            const auto cont = continuing_session_id(st, s.ai_uid);
+            const bool is_cont = cont && *cont == s.id;
+            out += "\nsession\t" + s.ai_name + "\t" + addr_list + "\t" + session_identity(st, s.id) + "\t" +
+                   (s.slug.empty() ? "-" : normalize_slug(s.slug)) + "\t" + (is_cont ? "continuing" : "-");
+        } else {
+            const auto tab = settings.find(s.id);
+            const TabSettings config = tab == settings.end() ? TabSettings{} : tab->second;
+            out += "\n" + s.ai_name + "\tsession\tnexus-" + ai_key + "-" + std::to_string(s.id) + "\t" +
+                   (s.slug.empty() ? "new session" : clean_field(s.slug)) + "\tmodel " +
+                   (config.model.empty() ? "default" : clean_field(config.model)) + "\teffort " +
+                   (config.effort.empty() ? "default" : clean_field(config.effort));
         }
-        const auto cont = continuing_session_id(st, [&]() -> std::uint64_t {
-            for (const auto& a : st.ais) if (ascii_lower(a.name) == ascii_lower(s.ai_name)) return a.ai_uid;
-            return 0;
-        }());
-        const bool is_cont = (cont && *cont == s.id);
-        out += "\nsession\t" + s.ai_name + "\t" + addr_list + "\t" + session_identity(st, s.id) + "\t" +
-               (s.slug.empty() ? "-" : normalize_slug(s.slug)) + "\t" + (is_cont ? "continuing" : "-");
-        // Seventh field (#1919): this tab's pip — colour, since it last changed, and why. A timed-out
+        // This tab's pip (#1919): colour, since it last changed, and why. A timed-out
         // health check (Unknown) never turns a tab red.
         std::string colour = "grey";
         std::string why = "waiting for the person";
-        const auto ait = avail_.find(ascii_lower(s.ai_name));
+        const auto ait = avail_.find(ai_key);
         const RuntimeAvailability* av = ait != avail_.end() ? &ait->second : nullptr;
-        const auto dit = drivers_.find(s.id);
-        if (av && !av->driver_down_why.empty() && !av->health_unknown) {
+        const bool is_stopped = st.stopped.count(ai_key) != 0;
+        const bool working = working_pips(s.id) > 0;
+        if (av && !av->driver_down_why.empty() && !av->health_unknown && !(is_stopped && working)) {
             colour = "red";
             why = "its driver is down: " + av->driver_down_why;
-        } else if (dit != drivers_.end() && (dit->second.turn_open || dit->second.active_children > 0)) {
+        } else if (working) {
             colour = "blue";
             why = "a turn or its harness's work runs";
+        } else if (is_stopped) {
+            why = "stopped by the person; waiting for their prompt";
         } else if (av && av->health_unknown) {
             colour = "grey";
             why = "the health check timed out, which says nothing of whether " + s.ai_name + " can start";
@@ -1695,6 +1750,7 @@ DispatchReport BusEngine::dispatch_session(std::uint64_t session_id, DispatchScr
                 if (cancelled_take(*it)) it->hold_reason.clear();
                 it->stage = MessageStage::Delivered;
                 it->delivered_at_ms = finish_ms;
+                advance_delivered_timer(st, *it, finish_ms);
                 it->vendor_turn = outcome.vendor_turn_id;
                 ++rep.delivered_messages;
                 ++it;
@@ -1783,6 +1839,7 @@ Status BusEngine::confirm_vendor_turn(std::uint64_t session_id, std::uint64_t at
                 if (cancelled_take(m)) m.hold_reason.clear();
                 m.stage = MessageStage::Delivered;
                 m.delivered_at_ms = now_ms;
+                advance_delivered_timer(st, m, now_ms);
                 m.vendor_turn = vendor_turn_id;
                 any = true;
             }
@@ -1823,6 +1880,7 @@ Status BusEngine::reconcile_state_locked(BusState& st, std::uint64_t session_id,
             if (cancelled_take(m)) m.hold_reason.clear();
             m.stage = MessageStage::Delivered;
             m.delivered_at_ms = now_ms;
+            advance_delivered_timer(st, m, now_ms);
             m.vendor_turn = "reconciled-positive";
         } else if (probe == WakeSink::ReconcileProbe::ConfirmedNotAccepted) {
             if (cancelled_take(m)) {

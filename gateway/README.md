@@ -10,7 +10,7 @@ Each gateway endpoint dials outward to the same relay. Studio stays available. T
 
 * Three independent TLS connections per endpoint are attempted by default. Use `-lanes 1` to cap an endpoint at one, or set a limit up to four. The two endpoints can have different limits.
 * Each connection tries WebSocket over TLS first. If the upgrade is unavailable, HTTPS POST exchanges carry both directions over one persistent connection. An empty poll waits up to 750 ms. A network must permit the relay and mutual TLS.
-* Available connections draw packets from a shared bounded queue. A stalled lane can delay packets it already took. Other lanes can continue. SSP handles loss, ordering, and retransmission. Queues drop overflow and expire packets after five seconds. There is no multi-hop routing.
+* Available connections draw packets from a shared bounded queue. A stalled lane can delay packets it already took. Other lanes can continue. SSP handles loss, ordering, and retransmission. Packets expire after five seconds. A full queue accepts a new packet if its oldest packet has expired. Otherwise it drops the arrival. There is no multi-hop routing.
 
 Packet framing uses `readPacket` and `unpack` from [RocketNet's gateway](https://github.com/mas-bandwidth/rocketnet/blob/ded779ec83e02f2d5d9a9606c8fc7c4ee846918f/proxy/gateway.go) under AGPLv3. The outbound Studio endpoint replaces RocketNet's fixed UDP game destination.
 

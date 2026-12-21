@@ -101,6 +101,17 @@ add_custom_target(app_test_suite
     DEPENDS app_runtime_test app_broker_test app_ui_tool_test app_registry_tool_test app_runtime_walk app_broker_walk
             nexus_application nexus_app_host nexus_broker_host)
 
+if(TARGET nexus_app_drivers_base)
+    add_executable(app_broker_batch_test broker_batch_test.cpp)
+    target_compile_definitions(app_broker_batch_test PRIVATE ${test_definitions})
+    target_compile_options(app_broker_batch_test PRIVATE ${test_warnings})
+    target_include_directories(app_broker_batch_test PRIVATE ${PROJECT_SOURCE_DIR}/../core)
+    target_link_libraries(app_broker_batch_test PRIVATE nexus_app_broker nexus_app_drivers_base)
+    add_test(NAME app_broker_batch_test COMMAND app_broker_batch_test)
+    set_tests_properties(app_broker_batch_test PROPERTIES LABELS unit TIMEOUT 30)
+    add_dependencies(app_test_suite app_broker_batch_test)
+endif()
+
 if(NEXUS_APP_FUZZ)
     add_executable(app_broker_fuzz fuzz_broker_jsonrpc.cpp)
     target_compile_definitions(app_broker_fuzz PRIVATE ${test_definitions})

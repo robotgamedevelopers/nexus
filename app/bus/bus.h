@@ -78,7 +78,12 @@ public:
     SendReceipt send(const SendRequest& req);
     SendReceipt receive_bridge(const BridgeReceiveRequest& req);
     std::string delivery_status(std::string_view caller_ai, std::string_view message_id) const;
-    std::string who() const;
+    struct TabSettings {
+        std::string model;
+        std::string effort;
+    };
+    std::string who(std::string_view name = {},
+                    const std::map<std::uint64_t, TabSettings>& settings = {}) const;
 
     // Duty, availability & FriendNotes (v1.0.35 parity)
     Status set_duty(std::string_view ai_name, Duty duty, std::string_view until_text = {},

@@ -409,9 +409,9 @@ int main(int argc, char** argv) {
     MemoryTable table;
     held::Manager manager;
     window::Presenter presenter;
-    supervisor::ProcessPeer peer(root, presenter, boot::system_clock());
-    peer.set_held(&manager);
     supervisor::ManagerHeldHost held_host(manager);
+    supervisor::ProcessPeer peer(root, presenter, boot::system_clock());
+    peer.set_held(manager, held_host);
     held_host.set_pair_lender([&](supervisor::PairId pair, held::HeldId id) { return peer.lend_held_to(pair, id); });
     supervisor::PairId active_pair = 0;
     supervisor::PairId next_pair = 1;

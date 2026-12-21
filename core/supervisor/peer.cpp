@@ -428,12 +428,14 @@ Status ProcessPeer::lend_held_to(PairId pair, held::HeldId id) {
     if (Status ls = held_->lend_via(id, send_one, lr, notify_exit); !ls.ok()) {
         return ls;
     }
-    active_held_pair_ = pair;
     return Status{};
 }
 
 void ProcessPeer::handle_process_request(PairId pair, Side& side, const interface::ProcessRequest& req) {
-    active_held_pair_ = pair;
+    // A warm app can have requests queued from before its held epoch ended.
+    if (pair != held_host_->active_pair() || !held_->app_connected()) {
+        return;
+    }
     auto fail_notice = [&](const Status& s) {
         (void)send_process_notice(pair, side, {interface::ProcessNoticeOp::failed, req.process_id, 0, false, 0, 0, s.what});
     };
@@ -489,11 +491,15 @@ void ProcessPeer::handle_process_request(PairId pair, Side& side, const interfac
 }
 
 void ProcessPeer::poll_held() {
-    if (held_ == nullptr || !held_->app_connected() || active_held_pair_ == 0) {
+    if (held_ == nullptr) {
         return;
     }
     (void)held_->poll_all();
-    auto it = pairs_.find(active_held_pair_);
+    if (!held_->app_connected()) {
+        return;
+    }
+    const PairId active_pair = held_host_->active_pair();
+    auto it = pairs_.find(active_pair);
     if (it == pairs_.end() || it->second.sides[0].ended || !it->second.sides[0].session) {
         return;
     }
@@ -506,7 +512,7 @@ void ProcessPeer::poll_held() {
             continue;
         }
         const auto& ex = info.record.exit_status;
-        if (send_process_notice(active_held_pair_, srv,
+        if (send_process_notice(active_pair, srv,
                                 {interface::ProcessNoticeOp::exited, info.record.id, info.record.pid, ex.signaled, ex.code, 0, ""})
                 .ok()) {
             (void)held_->mark_exit_delivered(info.record.id);

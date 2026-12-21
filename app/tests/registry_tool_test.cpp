@@ -25,10 +25,12 @@ class RecordingRunner final : public ProcessRunner {
 public:
     std::vector<CommandSpec> specs;
     std::vector<int> timeouts;
+    std::vector<std::string> inputs;
     CommandOutput next;
-    CommandOutput run(const CommandSpec& spec, int timeout_seconds, std::string_view) override {
+    CommandOutput run(const CommandSpec& spec, int timeout_seconds, std::string_view stdin_data) override {
         specs.push_back(spec);
         timeouts.push_back(timeout_seconds);
+        inputs.emplace_back(stdin_data);
         return next;
     }
 };
@@ -150,9 +152,11 @@ void test_inventory_shapes_and_hints() {
 struct Bridge {
     RecordingRunner runner;
     std::unique_ptr<McpServer> srv;
-    explicit Bridge(std::vector<std::string> env) {
+    explicit Bridge(std::vector<std::string> env, std::string server = {}, std::string config_sidecar = {}) {
         BrokerConfig cfg;
         cfg.directory.nova_bin_dir = "/opt/nova/bin";
+        cfg.directory.server_dir = std::move(server);
+        cfg.directory.config_sidecar = std::move(config_sidecar);
         cfg.directory.enable_host_nova_bridge = true;
         cfg.process_runner = &runner;
         cfg.inherited_env = std::move(env);
@@ -276,6 +280,40 @@ void test_server_dir_grants_and_error_newline() {
 #endif
 }
 
+void test_structured_local_config() {
+#if !defined(_WIN32)
+    const auto dir = std::filesystem::temp_directory_path() / ("nexus-local-config-" + std::to_string(::getpid()));
+    std::filesystem::create_directories(dir);
+    const auto grants = dir / "tool-grants";
+    std::ofstream(grants) << "emma registry.friend.set\n";
+    ::chmod(grants.c_str(), 0600);
+    Bridge b({"PATH=/usr/bin:/bin", "NOVA_PG_PASSWORD=fixture-unused"}, dir.string(), "/opt/nexus/bin/nexus-config");
+    const CallerContext emma{"emma", "glenn", "mas-bandwidth", true, "sess-config", false, {}, {}, ""};
+    bool err = false;
+    const std::string write = R"({"action":"friend set","name":"alder","fields":{"note":"New note"},"dryRun":true})";
+    CHECK(contains(b.call(emma, "nexus_config", write, err), "requires the config.friend.set capability") && err);
+    CHECK(b.runner.specs.empty());  // Registry grants and admin status do not authorize local config writes.
+    CHECK(contains(b.call(emma, "nexus_config", R"({"action":"friend watch","waitSeconds":9})", err), "invalid watch cursor") && err);
+    CHECK(b.runner.specs.empty());
+    b.runner.next.exit_code = 0;
+    b.runner.next.stdout_text = "fixture local record\n";
+    CHECK(b.call(emma, "nexus_config", R"({"action":"friend show","name":"alder"})", err) == "fixture local record\n" && !err);
+    CHECK(b.runner.specs.size() == 1);
+    if (b.runner.specs.size() == 1) {
+        const auto& spec = b.runner.specs.back();
+        CHECK((spec.argv == std::vector<std::string>{"/opt/nexus/bin/nexus-config", "mcp-call", (dir / "fleet-config").string(), "emma"}));
+        CHECK(!has(spec.env, "NOVA_PG_PASSWORD=fixture-unused"));
+        CHECK(b.runner.timeouts.back() == 15);
+        CHECK(contains(b.runner.inputs.back(), R"("name":"alder")"));
+    }
+    std::ofstream(grants, std::ios::app) << "emma config.friend.set\n";
+    CHECK(b.call(emma, "nexus_config", write, err) == "fixture local record\n" && !err);
+    CHECK(b.runner.specs.size() == 2);
+    if (b.runner.specs.size() == 2) CHECK(contains(b.runner.inputs.back(), R"("dryRun":true)"));
+    std::filesystem::remove_all(dir);
+#endif
+}
+
 }  // namespace
 
 int main() {
@@ -284,5 +322,6 @@ int main() {
     test_inventory_shapes_and_hints();
     test_bridge_runs_nova_config_as_v1();
     test_server_dir_grants_and_error_newline();
+    test_structured_local_config();
     return check::finish("app_registry_tool_test");
 }

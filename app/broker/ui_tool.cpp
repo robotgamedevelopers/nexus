@@ -248,8 +248,10 @@ std::string refused_json(const std::string& why) {
     return ui_json(out);
 }
 
+}  // namespace
+
 // v1 read_layer: none is an empty layer; else version 1 with an object of settings, and never dashboards.
-bool read_layer(const std::string& text, bool exists, JsonValue& settings, std::string& why) {
+bool decode_ui_layer(const std::string& text, bool exists, JsonValue& settings, std::string& why) {
     settings = JsonValue::make_object();
     if (!exists) return true;
     JsonValue doc;
@@ -265,7 +267,7 @@ bool read_layer(const std::string& text, bool exists, JsonValue& settings, std::
               std::to_string(kLayerVersion);
         return false;
     }
-    if (const JsonValue* s = doc.find("settings"); s != nullptr && !s->is_null()) settings = *s;
+    if (const JsonValue* s = doc.find("settings")) settings = *s;
     if (!settings.is_object()) {
         why = "ui-layer.json's settings must be an object";
         return false;
@@ -276,6 +278,8 @@ bool read_layer(const std::string& text, bool exists, JsonValue& settings, std::
     }
     return true;
 }
+
+namespace {
 
 // v1 read_history: one JSON value per nonblank line.
 bool read_history(const std::string& text, std::vector<JsonValue>& out, std::string& why) {
@@ -313,7 +317,7 @@ const std::vector<std::string>& theme_star_settable_roots() {
         "theme_mode", "tab_style", "ui_colors", "ui_palette", "ui_style", "ui_flags", "ui_fonts", "ui_keys",
         "window_keys", "tab_labels", "overlay_opacity", "lock_idle_minutes", "client_lock", "rescue_chord",
         "overlay_hotkey", "hold_on_enter", "model_effort_keys", "hide_mode_keys", "tab_groups", "tab_reorder",
-        "reorder_tabs", "ui_scroll", "transcript_style",
+        "reorder_tabs", "ui_scroll", "transcript_style", "dashboards",
     };
     return kRoots;
 }
@@ -345,6 +349,7 @@ const std::vector<std::pair<std::string, std::string>>& theme_star_locked_rules(
         {"ui_scroll", "scroll physics tuning is locked"},
         {"ui_style.scanner_share_percent", "R246: knight_rider max width share is locked at 2/3 (66.666667%)"},
         {"ui_style.knight_rider_max_width_fraction", "R246: knight_rider max_width_fraction is locked at 2/3"},
+        {"dashboards", "dashboard scripts and styles belong to the trusted client profile (docs/ui-configuration.md)"},
     };
     return kLocked;
 }
@@ -389,7 +394,7 @@ BrokerInfraResult handle_ui(const CallerContext& caller, const JsonValue& args, 
     };
     for (const Limit& l : {Limit{"key", 256}, Limit{"value", 16384}, Limit{"who", 256}}) {
         const JsonValue* v = args.find(l.name);
-        if (v == nullptr || v->is_null()) continue;
+        if (v == nullptr) continue;
         if (!v->is_string()) return refuse(verb, "", caller, std::string(l.name) + " is text.");
         if (v->string_val.size() > l.most) {
             return refuse(verb, "", caller, std::string(l.name) + " is " + std::to_string(v->string_val.size()) +
@@ -453,7 +458,8 @@ BrokerInfraResult handle_ui(const CallerContext& caller, const JsonValue& args, 
     const std::string answer = host->call(ui_json(request));
     JsonValue doc;
     std::string perr;
-    if (!parse_json(answer, doc, perr) || !doc.is_object()) {
+    // History can grow beyond the limit for incoming MCP requests.
+    if (!parse_json(answer, doc, perr, false, answer.size()) || !doc.is_object()) {
         return refused("nexus_ui refused: the layer gave no answer it could read.");
     }
     bool ok = false;
@@ -490,7 +496,7 @@ std::string ThemeStarUiLayer::call(const std::string& request_json) {
     }
     JsonValue settings;
     std::vector<JsonValue> history;
-    if (!read_layer(layer_text_in, layer_exists, settings, why)) return refused_json(why);
+    if (!decode_ui_layer(layer_text_in, layer_exists, settings, why)) return refused_json(why);
     if (!read_history(history_exists ? history_text : std::string(), history, why)) return refused_json(why);
 
     auto star = [&](const std::string& fn, const JsonValue& args, JsonValue& out) -> bool {
@@ -551,7 +557,18 @@ std::string ThemeStarUiLayer::call(const std::string& request_json) {
         const JsonValue* theme = base.find("theme");
         const JsonValue shipped = theme != nullptr && theme->is_object() ? *theme : JsonValue::make_object();
         JsonValue effective = shipped;
-        merge(effective, settings);
+        if (!settings.object_val.empty()) {
+            args.array_val[0] = settings;
+            JsonValue resolved;
+            if (!star("resolve_theme", args, resolved)) return refused_json(why);
+            const JsonValue* resolved_theme = resolved.find("theme");
+            if (resolved_theme != nullptr && resolved_theme->is_object()) {
+                effective = *resolved_theme;
+            } else {
+                // A retired or invalid setting must still be visible so it can be repaired.
+                merge(effective, settings);
+            }
+        }
         std::string key;
         req.get_string("key", key);
         JsonValue answer = JsonValue::make_object();

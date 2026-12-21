@@ -252,14 +252,33 @@ Status Supervisor::shun(const std::string& build_id, const std::string& reason) 
 Status Supervisor::enter_rescue(const std::string& reason) { transition_rescue(record_.last_good, reason.empty() ? "operator opened rescue view" : reason);
     return Status{}; }
 
-void Supervisor::fail_checking_candidate(const std::string& reason, Step obs_step, std::int64_t now) { const std::string failed_id = cand_id_; stop_and_revoke(cand_pair_);
-    add_shun(failed_id, reason, now); record_.probation.clear(); clear_cand_state(); if (lg_pair_ != 0 && !peer_.pair_alive(lg_pair_)) {
-        stop_and_revoke(lg_pair_); lg_idle_ = false;
-        emit(Step::lg_idle_crash, record_.last_good); } if (lg_pair_ != 0) {
-        if (Status s = save_record_durable(); !s.ok()) transition_rescue(failed_id, "failed to persist candidate rollback: " + s.what);
-        else phase_ = Phase::running;
-    } else transition_rescue(failed_id, reason);
-    emit(obs_step, failed_id, false, reason); }
+void Supervisor::fail_checking_candidate(const std::string& reason, Step obs_step, std::int64_t now,
+                                         bool restore_held_owner) {
+    const std::string failed_id = cand_id_;
+    stop_and_revoke(cand_pair_);
+    add_shun(failed_id, reason, now);
+    record_.probation.clear();
+    clear_cand_state();
+    if (lg_pair_ != 0 && !peer_.pair_alive(lg_pair_)) {
+        stop_and_revoke(lg_pair_);
+        lg_idle_ = false;
+        emit(Step::lg_idle_crash, record_.last_good);
+    }
+    if (lg_pair_ == 0) {
+        transition_rescue(failed_id, reason);
+    } else if (Status s = save_record_durable(); !s.ok()) {
+        transition_rescue(failed_id, "failed to persist candidate rollback: " + s.what);
+    } else {
+        // Activation may already have advanced the held manager's app epoch.
+        const Status restored = restore_held_owner ? held_.activate(lg_pair_) : Status{};
+        if (!restored.ok()) {
+            transition_rescue(failed_id, "failed to restore held processes to last_good: " + restored.what);
+        } else {
+            phase_ = Phase::running;
+        }
+    }
+    emit(obs_step, failed_id, false, reason);
+}
 
 void Supervisor::fail_restart_last_good(const std::string& reason, std::int64_t now) { const std::string failed_lg = record_.last_good;
     stop_and_revoke(lg_pair_);
@@ -340,8 +359,9 @@ Status Supervisor::step() {
                 stop_and_revoke(lg_pair_); lg_idle_ = false;
                 if (active_pair_ != cand_pair_) active_pair_ = 0;
                 emit(Step::lg_idle_crash, record_.last_good);
-            } else if (ev.kind == AppEvent::Kind::heartbeat || phase_ != Phase::probation) {
-                update_peer_event(false, ev, now, phase_ != Phase::probation);
+            } else if (ev.kind == AppEvent::Kind::heartbeat || active_pair_ == lg_pair_) {
+                // Last-good stays idle through the rollback frame boundary.
+                update_peer_event(false, ev, now, active_pair_ == lg_pair_);
             }
         }
         if (lg_pair_ != 0) {
@@ -527,7 +547,8 @@ Status Supervisor::step() {
 
 void Supervisor::perform_frame_switch(std::int64_t now) {
     if (Status s = held_.activate(cand_pair_); !s.ok()) {
-        fail_checking_candidate("failed to activate held processes: " + s.what, Step::cand_crash_before_switch, now);
+        fail_checking_candidate("failed to activate held processes: " + s.what, Step::cand_crash_before_switch, now,
+                                true);
         return;
     }
     cand_pending_surface_ = check_.surface_handle;
@@ -571,8 +592,9 @@ void Supervisor::perform_frame_rollback(std::int64_t now) {
     }
     if (lg_pair_ != 0) {
         Status rs = save_record_durable();
-        if (rs.ok()) { peer_.set_idle(lg_pair_, false); lg_idle_ = false; rs = held_.activate(lg_pair_); }
+        if (rs.ok()) rs = held_.activate(lg_pair_);
         if (!rs.ok()) { active_pair_ = 0; transition_rescue(failed_id, "warm rollback failed: " + rs.what); emit(Step::frame_rollback, record_.last_good); return; }
+        peer_.set_idle(lg_pair_, false);
         activate_lg(lg_surface_, now);
         emit(Step::frame_rollback, record_.last_good);
         peer_.send_frame_tick(lg_pair_, record_.next_frame_seq);

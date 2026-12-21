@@ -1281,7 +1281,7 @@ bool GrokBatchRunner::wait_done(const PendingWait& w) const {
         }
     }
     if (!unfinished) return true;
-    if (!w.all && state_.counts(w.batch_id).finished > w.finished_before) return true;
+    if (w.task_id.empty() && !w.all && state_.counts(w.batch_id).finished > w.finished_before) return true;
     return state_.now() >= w.deadline;
 }
 
@@ -1295,11 +1295,21 @@ void GrokBatchRunner::answer_waits(bool) {
     for (auto& w : waits_) (wait_done(w) ? done : keep).push_back(std::move(w));
     waits_ = std::move(keep);
     for (const auto& w : done) {
-        if (on_answer_) on_answer_(w.call_id, wait_answer(w));
+        if (w.complete) w.complete(wait_answer(w));
+        else if (on_answer_) on_answer_(w.call_id, wait_answer(w));
     }
 }
 
-std::optional<ToolResult> GrokBatchRunner::handle_tool(const JsonValue& args_in, std::uint64_t call_id) {
+std::optional<ToolResult> GrokBatchRunner::handle_tool(const JsonValue& args, std::uint64_t call_id) {
+    return dispatch_tool(args, call_id, {});
+}
+
+std::optional<ToolResult> GrokBatchRunner::handle_tool_with_reply(const JsonValue& args, Completion complete) {
+    return dispatch_tool(args, 0, std::move(complete));
+}
+
+std::optional<ToolResult> GrokBatchRunner::dispatch_tool(const JsonValue& args_in, std::uint64_t call_id,
+                                                       Completion complete) {
     static const JsonValue kEmpty = JsonValue::object();
     const JsonValue& args = args_in.is_object() ? args_in : kEmpty;
     const std::string action = args.get_str("action").value_or("");
@@ -1341,6 +1351,7 @@ std::optional<ToolResult> GrokBatchRunner::handle_tool(const JsonValue& args_in,
     if (timeout && timeout->is_number() && timeout->as_double().value_or(0.0) > 0) wait_s = *timeout->as_double();
     PendingWait w;
     w.call_id = call_id;
+    w.complete = std::move(complete);
     w.batch_id = batch_id;
     w.task_id = task_id;
     w.all = args.get_bool("all").value_or(false);

@@ -20,7 +20,8 @@ FIXED_CHROME = {
     },
     "strip_border_height": 1,
     "tab_divider_height": 2,
-    "overlay_opacity": 1.0,
+    "overlay_opacity": 1,
+    "overlay_hotkey": {"code": "Backquote", "modifiers": "Command"},
     "scanner_share_percent": 66.666667,
     "knight_rider_max_width_fraction": 2.0 / 3.0,
     "hide_mode": {"enabled": True, "kinds": ["tool", "bus"], "notice_fragments": [], "peer_talk": "show"},
@@ -161,6 +162,7 @@ LOCKED_KEYS = {
     "ui_scroll": "scroll physics tuning is locked",
     "ui_style.scanner_share_percent": "R246: knight_rider max width share is locked at 2/3 (66.666667%)",
     "ui_style.knight_rider_max_width_fraction": "R246: knight_rider max_width_fraction is locked at 2/3",
+    "dashboards": "dashboard scripts and styles belong to the trusted client profile (docs/ui-configuration.md)",
 }
 
 ALLOWED_ROOT_KEYS = [
@@ -168,7 +170,7 @@ ALLOWED_ROOT_KEYS = [
     "ui_fonts", "ui_keys", "window_keys", "tab_labels", "overlay_opacity",
     "lock_idle_minutes", "client_lock", "rescue_chord", "overlay_hotkey",
     "hold_on_enter", "model_effort_keys", "hide_mode_keys", "tab_groups",
-    "tab_reorder", "reorder_tabs", "ui_scroll", "transcript_style",
+    "tab_reorder", "reorder_tabs", "ui_scroll", "transcript_style", "dashboards",
 ]
 
 _HEX_DIGITS = "0123456789abcdefABCDEF"
@@ -220,9 +222,10 @@ def _merge_dict(base, overlay):
     return out
 
 def _validate_merged(merged):
-    mode = merged.get("theme_mode", "dark")
-    if mode not in PALETTES:
-        return {"ok": False, "error": "theme_mode must be dark or high_contrast"}
+    mode = merged["theme_mode"]
+    for key in ["tab_style", "ui_palette", "ui_colors", "transcript_style"]:
+        if type(merged[key]) != "dict":
+            return {"ok": False, "error": key + " must be an object"}
     ts = merged["tab_style"]
     h = ts.get("height", 52)
     th = ts.get("tab_height", 42)
@@ -234,35 +237,41 @@ def _validate_merged(merged):
         ov = ts.get(opk, 1.0)
         if not _is_num(ov) or ov < 0 or ov > 1:
             return {"ok": False, "error": "tab_style." + opk + " out of range [0, 1]"}
-    oo = merged.get("overlay_opacity", 1.0)
-    if not _is_num(oo) or oo < 0.2 or oo > 1.0:
-        return {"ok": False, "error": "overlay_opacity out of range [0.2, 1.0]"}
+    oo = merged["overlay_opacity"]
+    if not _is_num(oo) or oo < 0 or oo > 1:
+        return {"ok": False, "error": "overlay_opacity must be a number from 0 to 1"}
     lock_mins = merged.get("lock_idle_minutes", None)
     if lock_mins != None and (type(lock_mins) != "int" or lock_mins < 1 or lock_mins > 1440):
         return {"ok": False, "error": "lock_idle_minutes must be null or integer [1, 1440]"}
     pal = dict(PALETTES[mode])
-    for pk, pv in merged.get("ui_palette", {}).items():
+    palette_overrides = merged["ui_palette"]
+    for pk, pv in palette_overrides.items():
         if pk not in pal or not is_hex_color(pv):
             return {"ok": False, "error": "invalid ui_palette entry: " + str(pk)}
         pal[pk] = pv
-    colors = merged.get("ui_colors", {})
+    colors = merged["ui_colors"]
     for ck, cv in colors.items():
         if not is_hex_color(cv):
             return {"ok": False, "error": "ui_colors." + ck + " must be hex color"}
-    bg = colors.get("background", pal["bg0"])
-    fg = colors.get("control_ink", pal["text1"])
+    bg = colors["background"]
+    fg = colors["control_ink"]
+    palette_bg = palette_overrides.get("bg0", bg)
+    palette_fg = palette_overrides.get("text1", fg)
     min_ratio = 7.0 if mode == "high_contrast" else 4.5
-    if contrast_ratio(fg, bg) < min_ratio:
+    if contrast_ratio(fg, bg) < min_ratio or contrast_ratio(palette_fg, palette_bg) < min_ratio:
         return {"ok": False, "error": "contrast ratio below minimum " + str(min_ratio)}
-    transcript = merged.get("transcript_style", {})
-    if type(transcript) != "dict":
-        return {"ok": False, "error": "transcript_style must be an object"}
+    transcript = merged["transcript_style"]
     if transcript.get("scanner_motion", "ease") not in ["ease", "linear"]:
         return {"ok": False, "error": 'transcript_style.scanner_motion must be "ease" or "linear"'}
     hm = transcript.get("hide_mode", {})
+    if type(hm) != "dict":
+        return {"ok": False, "error": "transcript_style.hide_mode must be an object"}
     if hm.get("peer_talk", "show") not in ["show", "fold"]:
         return {"ok": False, "error": "transcript_style.hide_mode.peer_talk must be show or fold"}
-    for k in hm.get("kinds", []):
+    kinds = hm.get("kinds", [])
+    if type(kinds) != "list":
+        return {"ok": False, "error": "transcript_style.hide_mode.kinds must be an array"}
+    for k in kinds:
         if k not in ["tool", "bus", "notice"]:
             return {"ok": False, "error": "transcript_style.hide_mode.kinds cannot hide " + str(k)}
     return {"ok": True, "palette": pal}
@@ -270,14 +279,19 @@ def _validate_merged(merged):
 def resolve_theme(layer = {}, palette_name = "dark"):
     if type(layer) != "dict":
         return {"ok": False, "error": "layer must be a dict"}
+    if "dashboards" in layer:
+        return {"ok": False, "error": "dashboards is locked to the client profile"}
     eff_mode = layer.get("theme_mode", palette_name)
-    pal_def = PALETTES.get(eff_mode, PALETTES.get(palette_name, PALETTES["dark"]))
+    if type(eff_mode) != "string" or eff_mode not in PALETTES:
+        return {"ok": False, "error": "theme_mode must be dark or high_contrast"}
+    pal_def = PALETTES[eff_mode]
     base = {
         "theme_mode": eff_mode,
         "tab_style": dict(FIXED_CHROME["tab_style"]),
         "strip_border_height": FIXED_CHROME["strip_border_height"],
         "tab_divider_height": FIXED_CHROME["tab_divider_height"],
         "overlay_opacity": FIXED_CHROME["overlay_opacity"],
+        "overlay_hotkey": dict(FIXED_CHROME["overlay_hotkey"]),
         "scanner_share_percent": FIXED_CHROME["scanner_share_percent"],
         "knight_rider_max_width_fraction": FIXED_CHROME["knight_rider_max_width_fraction"],
         "transcript_style": {"hide_mode": dict(FIXED_CHROME["hide_mode"])},
@@ -404,6 +418,19 @@ def test_theme_tokens_and_locked_refusals():
     hc = resolve_theme({}, "high_contrast")
     if not hc["ok"] or hc["theme"]["palette"]["text1"] != "#ffffff":
         fail("high contrast palette invalid")
+    if not resolve_theme({"overlay_opacity": 0})["ok"]:
+        fail("zero overlay opacity should be accepted")
+    for layer, error in [
+        ({"theme_mode": []}, "theme_mode must be dark or high_contrast"),
+        ({"tab_style": False}, "tab_style must be an object"),
+        ({"ui_colors": None}, "ui_colors must be an object"),
+        ({"ui_palette": []}, "ui_palette must be an object"),
+        ({"transcript_style": {"hide_mode": 4}}, "transcript_style.hide_mode must be an object"),
+        ({"transcript_style": {"hide_mode": {"kinds": "tool"}}}, "transcript_style.hide_mode.kinds must be an array"),
+    ]:
+        bad = resolve_theme(layer)
+        if bad["ok"] or bad["error"] != error:
+            fail("expected refusal for " + str(layer))
 
     # Valid live overlay set -> undo roundtrip
     r1 = apply_layer_op({}, [], "set", "tab_style.selected_opacity", 0.75, "emma", "brighter pill", 100)
@@ -419,6 +446,7 @@ def test_theme_tokens_and_locked_refusals():
         ("rescue_chord", "Control+Q"),
         ("client_lock", False),
         ("client_lock.enabled", False),
+        ("dashboards.X.script", ""),
         ("lock_idle_minutes", 0),
         ("ui_flags.show_security_banner", False),
         ("ui_flags.show_permission_banner", False),
@@ -428,6 +456,8 @@ def test_theme_tokens_and_locked_refusals():
         ("tab_style.height", 500),
         ("tab_style.tab_height", 80),
         ("ui_colors.control_ink", "#111418"),
+        ("ui_palette.bg0", "#ffffff"),
+        ("ui_palette.text1", "#111418"),
         ("ui_palette.text1", "not-hex"),
         ("ui_style.scanner_share_percent", 100),
         ("ui_style.knight_rider_max_width_fraction", 1.0),

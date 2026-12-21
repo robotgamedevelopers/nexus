@@ -89,6 +89,8 @@ void test_headless_midstream_attach_and_reopen(const char* repo_root) {
 
         // 3. Attach Desktop for the first time MID-STREAM -> select beta -> verify Pulse + live open stream.
         Desktop desktop(server, config);
+        desktop.shell().set_hide_mode(false); // Inspect the complete bus envelope.
+        desktop.pump();
         const auto beta = desktop.tab("beta");
         beta_id = beta.session_id;
         require(std::to_string(beta_id) == beta_sid, "desktop beta tab bound to headless beta session");
@@ -128,6 +130,8 @@ void test_headless_midstream_attach_and_reopen(const char* repo_root) {
         const auto opening = server.open();
         if (!opening.ok()) throw std::runtime_error("reopened server: " + opening.what);
         Desktop desktop(server, config);
+        desktop.shell().set_hide_mode(false); // Inspect the complete bus envelope.
+        desktop.pump();
 
         const auto beta = desktop.tab("beta");
         require(beta.session_id == beta_id, "reopened roster retained beta session identity");

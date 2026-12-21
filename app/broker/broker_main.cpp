@@ -44,7 +44,7 @@ void collect_safe_host_env(std::vector<std::string>& dst) {
 
 int usage() {
     std::cerr << "usage: nexus_broker_host --ai NAME --owner OWNER --session ID [--org ORG] [--account ACCT] [--admin] [--child] "
-                 "[--nova-bin-dir DIR] [--dial-fd N | --stdio]\n";
+                 "[--nova-bin-dir DIR] [--server-dir DIR --config-sidecar PATH] [--dial-fd N | --stdio]\n";
     return 2;
 }
 
@@ -54,7 +54,7 @@ int main(int argc, char** argv) {
     CallerContext caller;
     bool use_stdio = false;
     bool has_dial = false;
-    std::string nova_bin_dir;
+    std::string nova_bin_dir, server_dir, config_sidecar;
     nexus::core::platform::native_handle dial_raw = nexus::core::platform::invalid_handle;
 
     for (int i = 1; i < argc; ++i) {
@@ -70,6 +70,8 @@ int main(int argc, char** argv) {
         else if (arg == "--account") { if (!need(caller.account)) return usage(); }
         else if (arg == "--session") { if (!need(caller.session_id)) return usage(); }
         else if (arg == "--nova-bin-dir") { if (!need(nova_bin_dir)) return usage(); }
+        else if (arg == "--server-dir") { if (!need(server_dir)) return usage(); }
+        else if (arg == "--config-sidecar") { if (!need(config_sidecar)) return usage(); }
         else if (arg == "--admin") caller.is_admin = true;
         else if (arg == "--child") caller.is_child = true;
         else if (arg == "--stdio") use_stdio = true;
@@ -89,6 +91,9 @@ int main(int argc, char** argv) {
         std::cerr << "nexus_broker_host: --ai, --owner, and --session are required\n";
         return 2;
     }
+    if (!config_sidecar.empty() && (config_sidecar.front() != '/' || server_dir.empty() || server_dir.front() != '/')) {
+        return usage();
+    }
 
     // F8: Immediately extract and scrub server HMAC key + session capability token from process environment.
     std::string hmac_key = take_and_scrub_env("NEXUS_BROKER_HMAC_KEY");
@@ -105,6 +110,8 @@ int main(int argc, char** argv) {
     HostProcessRunner host_runner;
     BrokerConfig cfg;
     cfg.directory.nova_bin_dir = std::move(nova_bin_dir);
+    cfg.directory.server_dir = std::move(server_dir);
+    cfg.directory.config_sidecar = std::move(config_sidecar);
     cfg.process_runner = &host_runner;
     cfg.broker_hmac_key = std::move(hmac_key);
     cfg.presented_auth_token = std::move(auth_token);

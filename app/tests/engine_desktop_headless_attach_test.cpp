@@ -115,11 +115,17 @@ void test_headless_peer_turn_then_late_desktop_attach(const char* repo_root) {
         require(desktop.shell().focused_composer_session() == beta_id,
                 "selecting beta auto-focused beta composer");
 
+        const auto* filtered = desktop.transcript(beta_id);
+        require(filtered && filtered->committed_entries().size() == 1 &&
+                    filtered->committed_entries()[0].text == kPeerAnswer,
+                "default view receives the answer without the hidden envelope");
+        desktop.shell().set_hide_mode(false);
+        desktop.pump();
         const auto* view = desktop.transcript(beta_id);
         require(view && view->streaming_text().empty() && view->committed_entries().size() == 2 &&
                     view->committed_entries()[0].text.find(kPeerBody) != std::string::npos &&
                     view->committed_entries()[1].text == kPeerAnswer,
-                "late desktop attach immediately caught up settled headless Turn 1 (2 entries)");
+                "showing bus traffic restores both entries from the headless turn");
         desktop.verify_render_clean();
 
         // 4. Submit human follow-up Turn 2 on beta -> streams & settles cleanly (4 entries total).
@@ -147,6 +153,8 @@ void test_headless_peer_turn_then_late_desktop_attach(const char* repo_root) {
         const auto opening = server.open();
         if (!opening.ok()) throw std::runtime_error("reopened server: " + opening.what);
         Desktop desktop(server, config);
+        desktop.shell().set_hide_mode(false); // Inspect the complete bus envelope.
+        desktop.pump();
 
         const auto beta = desktop.tab("beta");
         require(beta.session_id == beta_id, "reopened roster retained beta session identity");

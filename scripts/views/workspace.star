@@ -253,6 +253,7 @@ def _render_session_loader(loader):
 _SESSION_WINDOW_KEYS = {
     "Command+ArrowUp": "previous_session",
     "Command+ArrowDown": "next_session",
+    "Command+Escape": "stop",
 }
 _SESSION_MENU_KEYS = {
     "ArrowUp": "previous_session",
@@ -343,7 +344,7 @@ def bridge_session_switch_intent(chord, repeat, session_menu_open, other_overlay
         session_menu_open = session_menu_open,
     )
     intent = result.get("intent")
-    if intent in ["previous_session", "next_session", "confirm_session", "dismiss_session_menu", "noop"]:
+    if intent in ["previous_session", "next_session", "confirm_session", "dismiss_session_menu", "stop", "noop"]:
         return intent
     return None
 
@@ -387,6 +388,14 @@ def test_session_switch_keys():
         fail("session window bindings must accept fork overrides")
     if bridge_session_switch_intent("Command+Enter", False, True, False) != "confirm_session":
         fail("bridge must expose session confirmation")
+    if bridge_session_switch_intent("Command+Escape", False, False, False) != "stop":
+        fail("bridge must expose Stop for the active AI")
+    if bridge_session_switch_intent("Command+Escape", True, False, False) != "noop":
+        fail("a held stop chord must only run once")
+    if bridge_session_switch_intent("Command+Escape", False, False, True) != "noop":
+        fail("a modal must block Stop")
+    if dispatch_key("Alt+Escape", "terminal").get("intent") == "stop":
+        fail("Stop is scoped to AI tabs")
     if bridge_session_switch_intent("ArrowDown", False, False, False) != None:
         fail("bridge must leave closed-menu plain arrows alone")
 

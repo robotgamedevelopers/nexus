@@ -18,6 +18,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -34,7 +35,7 @@ func check(t *testing.T, err error) {
 
 func testPair(t *testing.T, deny bool, hooks ...func(http.ResponseWriter, *http.Request) bool) (string, [3]*tls.Config, *atomic.Int32) {
 	t.Helper()
-	g := &relay{inbox: [2]queue{newQueue(), newQueue()}}
+	g := &relay{inbox: [2]*queue{newQueue(), newQueue()}}
 	var polls atomic.Int32
 	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if deny && r.URL.Path == "/socket" && bytes.Equal(r.TLS.PeerCertificates[0].Raw, g.cert[1]) {
@@ -176,20 +177,22 @@ done
 	}
 	// Drop the travelling link after the provider gets the prompt. The
 	// provider completes while cut off. Let SSP repair the lost response.
-	var outage atomic.Bool
-	var until atomic.Int64
+	var startOutage sync.Once
+	var outageUntil time.Time
+	var rejectedPolls atomic.Int32
 	host, cfg, polls := testPair(t, true, func(w http.ResponseWriter, r *http.Request) bool {
-		if r.TLS.PeerCertificates[0].Subject.CommonName != "1" {
+		if r.URL.Path != "/exchange" || r.TLS.PeerCertificates[0].Subject.CommonName != "1" {
 			return false
 		}
 		if _, e := os.Stat(config + "/claude.calls"); e != nil {
 			return false
 		}
-		if !outage.Swap(true) {
-			until.Store(time.Now().Add(2500 * time.Millisecond).UnixMilli())
-		}
-		if time.Now().UnixMilli() < until.Load() {
+		startOutage.Do(func() {
+			outageUntil = time.Now().Add(2500 * time.Millisecond)
+		})
+		if time.Now().Before(outageUntil) {
 			w.WriteHeader(503)
+			rejectedPolls.Add(1)
 			return true
 		}
 		return false
@@ -214,13 +217,13 @@ done
 		c.Stdin = strings.NewReader("flight-check\n")
 		c.Stderr = os.Stderr
 		data, e := c.Output()
-		if e != nil || strings.TrimSpace(string(data)) != "studio-reply" || polls.Load() == 0 {
-			t.Fatalf("read=%v reply=%q err=%v polls=%d", read, data, e, polls.Load())
+		if e != nil || strings.TrimSpace(string(data)) != "studio-reply" || rejectedPolls.Load() == 0 {
+			t.Fatalf("read=%v reply=%q err=%v polls=%d rejected travel polls=%d", read, data, e, polls.Load(), rejectedPolls.Load())
 		}
 	}
 	calls, e := os.ReadFile(config + "/claude.calls")
 	check(t, e)
-	if string(calls) != "accepted\n" || !outage.Load() {
+	if string(calls) != "accepted\n" {
 		t.Fatal("expected one provider submission across outage")
 	}
 }
@@ -233,29 +236,27 @@ func TestLaneLimits(t *testing.T) {
 			t.Run(fmt.Sprintf("https=%t/one=%t", https, capOne), func(t *testing.T) {
 				ctx, cancel := context.WithTimeout(t.Context(), 9*time.Second)
 				defer cancel()
-				var attempts atomic.Int32
 				var first atomic.Pointer[string]
-				var other atomic.Bool
+				var secondSeen sync.Once
+				second := make(chan struct{})
 				host, cfg, _ := testPair(t, https, func(w http.ResponseWriter, r *http.Request) bool {
 					if r.TLS.PeerCertificates[0].Subject.CommonName != "1" {
 						return false
 					}
 					remote := r.RemoteAddr
-					if first.CompareAndSwap(nil, &remote) || *first.Load() != remote {
-						attempts.Add(1)
-					}
+					first.CompareAndSwap(nil, &remote)
 					isFirst := *first.Load() == remote
-					if capOne && !isFirst {
-						w.WriteHeader(403)
-						return true
+					if !isFirst {
+						defer secondSeen.Do(func() { close(second) })
+						if capOne {
+							w.WriteHeader(403)
+							return true
+						}
 					}
 					if !capOne && isFirst {
 						<-ctx.Done()
 						w.WriteHeader(503)
 						return true
-					}
-					if !isFirst {
-						other.Store(true)
 					}
 					return false
 				})
@@ -263,11 +264,10 @@ func TestLaneLimits(t *testing.T) {
 				replies := make(chan []byte, 4)
 				go connect(ctx, host, cfg[0], a, a.put)
 				go striped(ctx, 2, host, cfg[1], b, func(p []byte) { replies <- bytes.Clone(p) })
-				for attempts.Load() < 2 && ctx.Err() == nil {
-					time.Sleep(time.Millisecond * 10)
-				}
-				if ctx.Err() != nil || capOne == other.Load() {
-					t.Fatalf("independent connections not exercised: %d attempts", attempts.Load())
+				select {
+				case <-second:
+				case <-ctx.Done():
+					t.Fatalf("second connection did not reach the relay: %v", ctx.Err())
 				}
 				for _, msg := range []string{"first", "second"} {
 					b.put([]byte(msg))
@@ -341,5 +341,44 @@ func TestActiveStripes(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestFullQueueAfterDisconnect(t *testing.T) {
+	for _, expired := range []int{0, 3, 64} {
+		q := newQueue()
+		for i := range q.slots {
+			q.put([]byte{byte(i)})
+		}
+		for i := 0; i < expired; i++ {
+			q.slots[i].expires = time.Time{}
+		}
+		for i := 0; i <= expired; i++ {
+			q.put([]byte{byte(len(q.slots) + i)})
+		}
+		// Reconnect after a full backlog. Retain the live suffix in order,
+		// then the new arrivals that fit. Drop the last overflow packet.
+		var got []byte
+		for {
+			b := q.batch(context.Background(), false)
+			if len(b) == 0 {
+				break
+			}
+			ps, err := unpack(b)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, p := range ps {
+				got = append(got, p...)
+			}
+		}
+		if len(got) != len(q.slots) {
+			t.Fatalf("expired %d: got %d packets", expired, len(got))
+		}
+		for i, b := range got {
+			if int(b) != expired+i {
+				t.Fatalf("expired %d: packet %d = %d", expired, i, b)
+			}
+		}
 	}
 }

@@ -85,33 +85,46 @@ def _result(status, task = "", host = "", slots = 0, reason = ""):
 
 def _host_snapshots(hosts, reserved, now):
     snapshots = {}
+    studio_seen = False
     for host in hosts:
+        if type(host) != "dict":
+            return (None, "invalid or duplicate host name")
         name = host.get("name")
         if type(name) != "string" or not name or name in snapshots:
-            return None
+            return (None, "invalid or duplicate host name")
+        studio = host.get("studio")
+        if type(studio) == "bool" and studio:
+            if studio_seen:
+                return (None, "multiple Studio host records")
+            studio_seen = True
         warm_repos = host.get("warm_repos", [])
+        slots_after_load = capacity(host)["available"]
         snapshots[name] = {
             "name": name,
             "hands": host.get("hands"),
             "state": health(host, now),
-            "studio": host.get("studio"),
-            "available_slots": max(0, capacity(host)["available"] - reserved.get(name, 0)),
+            "studio": studio,
+            "available_slots": max(0, slots_after_load - reserved.get(name, 0)),
+            "slots_after_load": slots_after_load,
             "warm_repos": warm_repos if type(warm_repos) == "list" else [],
         }
-    return snapshots
+    return (snapshots, "")
 
-def _choose_host(snapshots, task):
+def _choose_host(snapshots, task, protected_host = "", before_allocations = False):
+    slot_key = "slots_after_load" if before_allocations else "available_slots"
     explicit = task.get("host", "")
     if explicit:
         host = snapshots.get(explicit)
         if host == None:
             return (None, "requested host is unknown")
-        reason = host_refusal(host, host["available_slots"], task["weight"])
-        return (None, reason) if reason else (host, "")
+        reason = host_refusal(host, host[slot_key], task["weight"])
+        if reason or explicit == protected_host:
+            return (None, reason)
+        return (host, "")
 
     best = None
     for host in snapshots.values():
-        if host_refusal(host, host["available_slots"], task["weight"]):
+        if host["name"] == protected_host or host_refusal(host, host[slot_key], task["weight"]):
             continue
         if best == None or prefer_host(host, best, task["repo"]):
             best = host
@@ -121,13 +134,16 @@ def plan_next(hosts, tasks, allocations, now, last_ai = ""):
     """Plan one placement or return an explicit-host refusal if none can run.
 
     Tasks are validated records in submission order. The caller provides an
-    authoritative host and allocation snapshot. Measured load_slots excludes
-    the listed allocations. A placement requires an atomic reservation
-    against that snapshot before starting any work.
+    authoritative host and allocation snapshot with at most one Studio record.
+    Keep allocations whose lease expired until termination is confirmed.
+    Measured load_slots excludes the listed allocations. A placement requires
+    an atomic reservation against that snapshot before starting any work.
     """
     reserved = {}
     active = {}
     for allocation in allocations:
+        if type(allocation) != "dict":
+            return _result("invalid", reason = "invalid allocation record")
         host = allocation.get("host")
         ai = allocation.get("ai")
         slots = allocation.get("slots")
@@ -136,22 +152,53 @@ def plan_next(hosts, tasks, allocations, now, last_ai = ""):
         reserved[host] = reserved.get(host, 0) + slots
         active[ai] = active.get(ai, 0) + slots
 
-    snapshots = _host_snapshots(hosts, reserved, now)
-    if snapshots == None:
-        return _result("invalid", reason = "invalid or duplicate host name")
+    snapshots, snapshot_error = _host_snapshots(hosts, reserved, now)
+    if snapshot_error:
+        return _result("invalid", reason = snapshot_error)
 
     best_task = None
     best_host = None
     refused_task = None
     refusal = ""
+    blocked_heavy = None
+    protected_host = None
+    runnable = []
     for task in queue_heads(tasks):
         host, reason = _choose_host(snapshots, task)
         if reason and (refused_task == None or prefer_task(task, refused_task, active, last_ai)):
             refused_task = task
             refusal = task["host"] + ": " + reason
-        if host != None and (best_task == None or prefer_task(task, best_task, active, last_ai)):
-            best_task = task
-            best_host = host
+        if host != None:
+            runnable.append((task, host))
+            if best_task == None or prefer_task(task, best_task, active, last_ai):
+                best_task = task
+                best_host = host
+        elif (
+            task["weight"] == "heavy" and
+            not task.get("host") and
+            (blocked_heavy == None or prefer_task(task, blocked_heavy, active, last_ai))
+        ):
+            future_host, _ = _choose_host(snapshots, task, before_allocations = True)
+            if future_host != None:
+                blocked_heavy = task
+                protected_host = future_host["name"]
+
+    # Let existing hands allocations drain on one host for a higher-priority
+    # heavy head. Only protect capacity already free of measured external load.
+    if (
+        blocked_heavy != None and
+        best_host != None and
+        best_host["name"] == protected_host and
+        prefer_task(blocked_heavy, best_task, active, last_ai)
+    ):
+        best_task = None
+        best_host = None
+        for task, host in runnable:
+            if host["name"] == protected_host:
+                host, _ = _choose_host(snapshots, task, protected_host = protected_host)
+            if host != None and (best_task == None or prefer_task(task, best_task, active, last_ai)):
+                best_task = task
+                best_host = host
     if best_task != None:
         slots = 4 if best_task["weight"] == "heavy" else 1
         return _result("placed", best_task["id"], best_host["name"], slots)

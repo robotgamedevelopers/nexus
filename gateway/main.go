@@ -52,7 +52,7 @@ func local(addr netip.Addr) bool {
 func bridge(ctx context.Context, c *net.UDPConn, host string, cfg *tls.Config, lanes int, onDemand bool) error {
 	// The travelling endpoint pays no idle traffic while direct UDP works.
 	// Studio stays reachable even without a packet from its local engine.
-	var q queue
+	var q *queue
 	var shutdown func()
 	start := func() {
 		active, cancel := context.WithCancel(ctx)
@@ -139,7 +139,7 @@ func main() {
 	case "relay":
 		cfg.ClientCAs = roots
 		cfg.ClientAuth = tls.RequireAndVerifyClientCert
-		g := relay{cert: [2][]byte{pin(*studio), pin(*window)}, inbox: [2]queue{newQueue(), newQueue()}}
+		g := relay{cert: [2][]byte{pin(*studio), pin(*window)}, inbox: [2]*queue{newQueue(), newQueue()}}
 		if bytes.Equal(g.cert[0], g.cert[1]) {
 			log.Fatal("two distinct leaf certificates required")
 		}

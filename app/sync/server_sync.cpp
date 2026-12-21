@@ -298,15 +298,11 @@ void ServerSync::apply_watermark_unlocked(ClientSession& client, std::uint64_t w
     }
 }
 
-// Stage this session's durable dedup record, and drop the records it bounds out: a drained older
-// epoch of the same client_id (every outcome in it was delivered); then, past
-// max_durable_dedup_records, the drained records least recently written; then, if still past it,
-// the undrained records least recently written of clients not connected here. An undrained record
-// is a window that went (crashed or quit) with an outcome it never received; if that window ever
-// came back, a resend of such a seq would run again, so only the cap evicts one, oldest first, and
-// dedup_undrained_evictions_ counts it. An undrained older epoch of the same client_id is trimmed
-// to the acks above its drained mark instead. If only connected clients' records are left over the
-// cap, they are kept and dedup_cap_overflows_ counts it. A wire-1 session (epoch 0) has no record.
+// Stage the durable dedup record for this epoch. Prune drained older epochs and
+// trim acknowledged outcomes from undrained older epochs. Past the soft cap,
+// remove the least recently written drained records. Disconnected windows can
+// still replay unacknowledged commands, so their records must survive restart.
+// A wire-1 session (epoch 0) has no durable record.
 store::Status ServerSync::write_dedup_unlocked(store::Transaction& tx, ClientSession& cs,
                                                std::vector<std::pair<std::string, std::uint64_t>>& dropped) {
     dropped.clear();
@@ -345,26 +341,8 @@ store::Status ServerSync::write_dedup_unlocked(store::Transaction& tx, ClientSes
         std::sort(by_age.begin(), by_age.end());
         for (std::size_t i = 0; i < by_age.size() && kept > cap; ++i, --kept) dropped.push_back(by_age[i].second);
         if (kept > cap) {
-            std::vector<std::pair<std::uint64_t, std::pair<std::string, std::uint64_t>>> gone;
-            for (const auto& [k, rec] : durable_dedup_) {
-                if (k == self || k.first == cs.client_id) continue;
-                if (is_drained(rec.drained, rec.last_cmd_seq)) continue;
-                if (live_client_to_conn_.count(k.first) > 0) continue;
-                gone.push_back({rec.touch, k});
-            }
-            std::sort(gone.begin(), gone.end());
-            for (std::size_t i = 0; i < gone.size() && kept > cap; ++i, --kept) {
-                dropped.push_back(gone[i].second);
-                if (dedup_undrained_evictions_++ == 0) {
-                    std::fprintf(stderr, "ServerSync: over max_durable_dedup_records=%zu, evicting the undrained "
-                                 "record of %s#%llu (a window gone with an answer undelivered)\n", cap,
-                                 gone[i].second.first.c_str(), static_cast<unsigned long long>(gone[i].second.second));
-                }
-            }
-        }
-        if (kept > cap) {
             if (dedup_cap_overflows_++ == 0) {
-                std::fprintf(stderr, "ServerSync: %zu dedup records of connected windows exceed "
+                std::fprintf(stderr, "ServerSync: %zu dedup records exceed "
                              "max_durable_dedup_records=%zu; keeping them\n", kept, cap);
             }
         }
@@ -1320,7 +1298,6 @@ std::uint64_t ServerSync::client_last_cmd_seq(const std::string& id) const {
 }
 std::size_t ServerSync::durable_dedup_records() const { std::lock_guard<std::mutex> g(mu_); return durable_dedup_.size(); }
 std::uint64_t ServerSync::dedup_cap_overflows() const { std::lock_guard<std::mutex> g(mu_); return dedup_cap_overflows_; }
-std::uint64_t ServerSync::dedup_undrained_evictions() const { std::lock_guard<std::mutex> g(mu_); return dedup_undrained_evictions_; }
 std::uint64_t ServerSync::cmd_read_stalls() const { std::lock_guard<std::mutex> g(mu_); return cmd_read_stalls_; }
 std::uint64_t ServerSync::sends_deferred() const { std::lock_guard<std::mutex> g(mu_); return sends_deferred_; }
 std::size_t ServerSync::outbox_bytes() const { std::lock_guard<std::mutex> g(mu_); return outbox_bytes_; }

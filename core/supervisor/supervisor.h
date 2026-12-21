@@ -217,7 +217,8 @@ private: friend struct WalkFaultAccess;
     void add_shun(const std::string& build_id, const std::string& reason, std::int64_t now);
     void push_good_ring(const std::string& build_id);
     Status save_record_durable();
-    void fail_checking_candidate(const std::string& reason, Step obs_step, std::int64_t now);
+    void fail_checking_candidate(const std::string& reason, Step obs_step, std::int64_t now,
+                                 bool restore_held_owner = false);
     void fail_restart_last_good(const std::string& reason, std::int64_t now);
     void advance_good_ring_or_rescue(const std::string& failing_id, const std::string& reason, std::int64_t now);
     void begin_restart_last_good(const std::string& reason, std::int64_t now);

@@ -33,6 +33,15 @@ public:
     virtual DutyAnswer duty(const DutyAsk& ask) = 0;
 };
 
+class PeerBusHost {
+public:
+    virtual ~PeerBusHost() = default;
+    virtual DutyAnswer peer_send(const CallerContext& caller, const std::string& to,
+                                 const std::string& subject, const std::string& body, const std::string& reply_to) = 0;
+    virtual DutyAnswer peer_status(const CallerContext& caller, const std::string& action, const std::string& id) = 0;
+    virtual DutyAnswer peer_ledger(const CallerContext& caller) = 0;
+};
+
 inline constexpr std::size_t kMaxDutyNoteBytes = 200;
 
 // The answers v1 gives (src/sync/hub.cpp Hub::setDuty), shared by every DutyHost.

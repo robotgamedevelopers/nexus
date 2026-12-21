@@ -67,6 +67,9 @@ target_compile_options(nexus_core_platform PRIVATE ${core_warnings})
 if(WIN32)
     # advapi32: the owner-only security descriptor on the named pipes.
     target_link_libraries(nexus_core_platform PUBLIC advapi32)
+else()
+    find_package(Threads REQUIRED)
+    target_link_libraries(nexus_core_platform PUBLIC Threads::Threads)
 endif()
 
 # ---- Crypto primitives (SHA-256/512, SHAKE, Ed25519, ML-DSA-65, constant-time AES-256-OCB3) ----

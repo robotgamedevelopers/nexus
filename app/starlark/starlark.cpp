@@ -33,6 +33,12 @@ NexusA13EvalLimits to_ffi_limits(const EvalLimits& l) {
     return out;
 }
 
+bool same_compile_limits(const EvalLimits& lhs, const EvalLimits& rhs) {
+    return lhs.max_steps == rhs.max_steps && lhs.max_ticks == rhs.max_ticks &&
+           lhs.max_duration_ms == rhs.max_duration_ms && lhs.max_heap_bytes == rhs.max_heap_bytes &&
+           lhs.max_callstack_depth == rhs.max_callstack_depth;
+}
+
 uint64_t fnv1a_64(const std::string& s) {
     uint64_t h = 14695981039346656037ULL;
     for (char raw_c : s) {
@@ -207,6 +213,32 @@ bool collect_star_files(
     return true;
 }
 
+bool inspect_script_directory(
+    const std::filesystem::path& path, bool allow_missing, bool& exists, std::string& error) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    auto status = fs::symlink_status(path, ec);
+    if (allow_missing && status.type() == fs::file_type::not_found) {
+        exists = false;
+        return true;
+    }
+    if (fs::is_symlink(status)) {
+        status = fs::status(path, ec);
+    }
+    exists = fs::is_directory(status);
+    if (exists) {
+        return true;
+    }
+    if (status.type() == fs::file_type::not_found) {
+        error = "directory does not exist: " + path.string();
+    } else if (ec) {
+        error = "failed to inspect scripts directory " + path.string() + ": " + ec.message();
+    } else {
+        error = "not a directory: " + path.string();
+    }
+    return false;
+}
+
 bool collect_modules_from_dirs(
     const std::string& dir_path,
     const std::vector<std::string>& prelude_dirs,
@@ -220,14 +252,13 @@ bool collect_modules_from_dirs(
     }
 
     std::map<std::string, std::string> by_name;
-    std::error_code ec;
     for (const auto& dir : dirs) {
         if (dir.empty()) {
             continue;
         }
         std::filesystem::path dp(dir);
-        if (!std::filesystem::exists(dp, ec) || !std::filesystem::is_directory(dp, ec)) {
-            err = "directory does not exist: " + dir;
+        bool exists = false;
+        if (!inspect_script_directory(dp, false, exists, err)) {
             return false;
         }
         std::vector<std::filesystem::path> files;
@@ -1049,6 +1080,10 @@ ReloadResult StarlarkHost::load_modules_locked(
     out.module_count = mod_count;
     out.test_count = res.test_count;
     out.compile_duration_us = elapsed_us;
+    // The previous filesystem fingerprints described the bundle just replaced.
+    last_loaded_stat_stamp_.reset();
+    last_loaded_digest_.reset();
+    rejected_game_tree_.reset();
     return out;
 }
 
@@ -1104,10 +1139,9 @@ bool collect_game_tree_stat_stamp(
     std::string& out_stamp,
     std::string& out_error) {
     namespace fs = std::filesystem;
-    std::error_code ec;
     const fs::path game_dir = fs::path(repo_root) / "scripts";
-    if (!fs::exists(game_dir, ec) || !fs::is_directory(game_dir, ec)) {
-        out_error = "scripts directory does not exist: " + game_dir.string();
+    bool exists = false;
+    if (!inspect_script_directory(game_dir, false, exists, out_error)) {
         return false;
     }
 
@@ -1115,13 +1149,8 @@ bool collect_game_tree_stat_stamp(
     out_files.clear();
     for (const char* sub : kSubdirs) {
         const fs::path d = game_dir / sub;
-        const auto status = fs::status(d, ec);
-        if (ec == std::errc::no_such_file_or_directory) continue;
-        if (ec) {
-            out_error = "failed to inspect scripts directory " + d.string() + ": " + ec.message();
-            return false;
-        }
-        if (fs::is_directory(status) && !collect_star_files(d, out_files, out_error)) {
+        if (!inspect_script_directory(d, true, exists, out_error) ||
+            (exists && !collect_star_files(d, out_files, out_error))) {
             return false;
         }
     }
@@ -1203,11 +1232,11 @@ ReloadResult StarlarkHost::load_game_tree(
     }
     EvalLimits eff = compile_limits.value_or(EvalLimits{2000000, 0, 5000, 32u * 1024u * 1024u, 96});
     ReloadResult res = load_modules_locked(modules, eff);
-    last_attempted_stat_stamp_ = stamp;
-    last_attempted_digest_ = digest;
     if (res.ok) {
         last_loaded_stat_stamp_ = std::move(stamp);
         last_loaded_digest_ = std::move(digest);
+    } else {
+        rejected_game_tree_ = RejectedGameTree{std::move(stamp), std::move(digest), eff, res.error};
     }
     return res;
 }
@@ -1234,8 +1263,6 @@ ReloadResult StarlarkHost::reload_game_tree_if_changed(
     std::string stamp;
     std::string err;
     if (!collect_game_tree_stat_stamp(repo_root, star_files, stamp, err)) {
-        last_attempted_stat_stamp_.reset();
-        last_attempted_digest_.reset();
         if (out_changed) *out_changed = false;
         {
             std::lock_guard<std::mutex> live_lock(live_mu_);
@@ -1252,24 +1279,26 @@ ReloadResult StarlarkHost::reload_game_tree_if_changed(
     if (cur && last_loaded_stat_stamp_.has_value() && stamp == *last_loaded_stat_stamp_) {
         return unchanged_reload(out_changed);
     }
-    if (last_attempted_stat_stamp_.has_value() && stamp == *last_attempted_stat_stamp_) {
-        const std::string prev_err = last_error();
-        if (!prev_err.empty()) {
-            if (out_changed) *out_changed = false;
-            ReloadResult out{};
-            out.ok = false;
-            out.generation = cur ? cur->generation() : 0;
-            out.error = prev_err;
-            return out;
-        }
+    const EvalLimits eff =
+        compile_limits.value_or(EvalLimits{2000000, 0, 5000, 32u * 1024u * 1024u, 96});
+    const bool same_limits = rejected_game_tree_ && same_compile_limits(rejected_game_tree_->limits, eff);
+    const auto report_rejection = [&]() {
+        if (out_changed) *out_changed = false;
+        std::lock_guard<std::mutex> live_lock(live_mu_);
+        last_error_ = rejected_game_tree_->error;
+        ReloadResult out{};
+        out.generation = cur ? cur->generation() : 0;
+        out.error = last_error_;
+        return out;
+    };
+    if (same_limits && stamp == rejected_game_tree_->stat_stamp) {
+        return report_rejection();
     }
 
     // Metadata changed (or first load): read file contents and check content digest before compiling.
     std::vector<ModuleSource> modules;
     std::string digest;
     if (!read_game_tree_modules(repo_root, star_files, modules, digest, err)) {
-        last_attempted_stat_stamp_.reset();
-        last_attempted_digest_.reset();
         if (out_changed) *out_changed = false;
         {
             std::lock_guard<std::mutex> live_lock(live_mu_);
@@ -1286,26 +1315,17 @@ ReloadResult StarlarkHost::reload_game_tree_if_changed(
         last_loaded_stat_stamp_ = std::move(stamp);
         return unchanged_reload(out_changed);
     }
-    if (last_attempted_digest_.has_value() && digest == *last_attempted_digest_) {
-        const std::string prev_err = last_error();
-        if (!prev_err.empty()) {
-            last_attempted_stat_stamp_ = std::move(stamp);
-            if (out_changed) *out_changed = false;
-            ReloadResult out{};
-            out.ok = false;
-            out.generation = cur ? cur->generation() : 0;
-            out.error = prev_err;
-            return out;
-        }
+    if (same_limits && digest == rejected_game_tree_->digest) {
+        rejected_game_tree_->stat_stamp = std::move(stamp);
+        return report_rejection();
     }
 
-    EvalLimits eff = compile_limits.value_or(EvalLimits{2000000, 0, 5000, 32u * 1024u * 1024u, 96});
     ReloadResult res = load_modules_locked(modules, eff);
-    last_attempted_stat_stamp_ = stamp;
-    last_attempted_digest_ = digest;
     if (res.ok) {
         last_loaded_stat_stamp_ = std::move(stamp);
         last_loaded_digest_ = std::move(digest);
+    } else {
+        rejected_game_tree_ = RejectedGameTree{std::move(stamp), std::move(digest), eff, res.error};
     }
     if (out_changed) *out_changed = res.ok;
     return res;
@@ -1331,7 +1351,6 @@ ReloadResult StarlarkHost::load_from_directory(
         return out;
     }
     ReloadResult res = load_modules_locked(modules, compile_limits);
-    last_attempted_digest_ = digest;
     if (res.ok) {
         last_loaded_digest_ = std::move(digest);
     }
@@ -1367,7 +1386,6 @@ ReloadResult StarlarkHost::reload_if_changed(
 
     if (out_changed) *out_changed = true;
     ReloadResult res = load_modules_locked(modules, compile_limits);
-    last_attempted_digest_ = digest;
     if (res.ok) {
         last_loaded_digest_ = std::move(digest);
     }

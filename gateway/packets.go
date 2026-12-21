@@ -8,6 +8,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"io"
+	"sync"
 	"time"
 )
 
@@ -59,32 +60,69 @@ type packet struct {
 	data    []byte
 	expires time.Time
 }
-type queue chan packet
 
-func newQueue() queue { return make(queue, 64) }
-func (q queue) put(data []byte) {
-	select {
-	case q <- packet{append([]byte(nil), data...), time.Now().Add(5 * time.Second)}:
-	default:
-	}
+// Each occupied slot has one token, either queued or claimed by a reader.
+// A full queue can replace an expired head without stealing a live packet
+// from another lane or changing the number of tokens.
+type queue struct {
+	mu         sync.Mutex
+	slots      [64]packet
+	head, size int
+	ready      chan struct{}
 }
-func (q queue) batch(ctx context.Context, wait bool) []byte {
+
+func newQueue() *queue {
+	q := &queue{}
+	q.ready = make(chan struct{}, len(q.slots))
+	return q
+}
+
+func (q *queue) put(data []byte) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	now := time.Now()
+	full := q.size == len(q.slots)
+	if full && now.Before(q.slots[q.head].expires) {
+		return
+	}
+	tail := (q.head + q.size) % len(q.slots)
+	q.slots[tail] = packet{append([]byte(nil), data...), now.Add(5 * time.Second)}
+	if full {
+		q.head = (q.head + 1) % len(q.slots)
+		return
+	}
+	q.size++
+	q.ready <- struct{}{}
+}
+
+// Call only after receiving one token from ready.
+func (q *queue) take() packet {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	p := q.slots[q.head]
+	q.slots[q.head] = packet{}
+	q.head = (q.head + 1) % len(q.slots)
+	q.size--
+	return p
+}
+
+func (q *queue) batch(ctx context.Context, wait bool) []byte {
 	var data []byte
 	for i := 0; i < maxBatch; {
-		var p packet
 		if i == 0 && wait {
 			select {
 			case <-ctx.Done():
 				return nil
-			case p = <-q:
+			case <-q.ready:
 			}
 		} else {
 			select {
-			case p = <-q:
+			case <-q.ready:
 			default:
 				return data
 			}
 		}
+		p := q.take()
 		if time.Now().Before(p.expires) {
 			data = binary.BigEndian.AppendUint16(data, uint16(len(p.data)))
 			data = append(data, p.data...)

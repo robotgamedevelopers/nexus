@@ -13,6 +13,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "app/broker/duty_tool.h"
@@ -24,7 +25,6 @@ namespace nexus::app::broker {
 // v1's return summary (src/sync/ledger.h).
 inline constexpr const char* kReturnHead = "[nexus: since you were last here]";
 inline constexpr std::size_t kMaxLedgerMail = 20;
-inline constexpr std::size_t kReturnSentNamed = 3;
 
 // v1 oneLine (src/sync/ledger.cpp): not empty, at most `bytes`, no C0 control or DEL, not only spaces.
 inline bool v1_one_line(std::string_view text, std::size_t bytes) {
@@ -38,7 +38,7 @@ inline bool v1_one_line(std::string_view text, std::size_t bytes) {
     return !blank;
 }
 
-class BusDutyHost final : public DutyHost {
+class BusDutyHost final : public DutyHost, public PeerBusHost {
 public:
     BusDutyHost(bus::BusEngine& bus, const bus::Clock& clock) : bus_(bus), clock_(clock) {}
 
@@ -74,15 +74,75 @@ public:
             return {true, set};
         }
         // Back from off duty: the answer is the return summary; what was held goes to the AI now (the bus releases it).
-        return {true, return_summary(ask.ai, set + " You were off duty since " + bus::utc_time(was.since_ms) + ".",
-                                     next, now)};
+        return {true, ledger_summary(bus_.snapshot(), ask.ai, kReturnHead,
+                                     set + " You were off duty since " + bus::utc_time(was.since_ms) + ".", next, now)};
+    }
+
+    DutyAnswer peer_send(const CallerContext& caller, const std::string& to,
+                         const std::string& subject, const std::string& body, const std::string& reply_to) override {
+        const std::uint64_t session = session_of(caller.session_id);
+        if (caller.is_child || !session || !configured(caller.ai_name)) return {false, kDutyCallerRefusal};
+        bus::SendRequest ask;
+        ask.from_session = session;
+        ask.from_ai = caller.ai_name;
+        ask.to = to;
+        ask.subject = subject;
+        ask.body = body;
+        ask.reply_to = reply_to;
+        const auto receipt = bus_.send(ask);
+        if (!receipt.status.ok) return {false, receipt.status.message};
+        return {true, receipt.message_id + "\n" + receipt.status_line};
+    }
+
+    DutyAnswer peer_status(const CallerContext& caller, const std::string& action, const std::string& id) override {
+        if (caller.is_child || !configured(caller.ai_name)) return {false, kDutyCallerRefusal};
+        if (action == "delivery") {
+            const std::string status = bus_.delivery_status(caller.ai_name, id);
+            if (status.empty()) return {false, "No message you sent has id '" + id + "'."};
+            return {status.rfind("ERROR [", 0) != 0, status};
+        }
+        const std::string roster = bus_.who();
+        if (roster.rfind("ERROR [", 0) == 0) return {false, roster};
+        // The native roster always has a presence field on its AI rows. The v1 MCP roster
+        // omits default presence while still giving a status field on every AI row.
+        std::string text;
+        std::size_t start = 0;
+        while (start < roster.size()) {
+            const std::size_t end = roster.find('\n', start);
+            const std::string_view row = std::string_view(roster).substr(start, end - start);
+            const std::size_t tab = row.find('\t');
+            if (tab != std::string_view::npos) {
+                const auto field = row.substr(tab + 1);
+                if (field == "on duty" || field.rfind("on duty\t", 0) == 0) {
+                    text += row.substr(0, tab + 1);
+                    text += "configured";
+                    text += field.substr(std::string_view("on duty").size());
+                } else {
+                    text += row;
+                }
+            } else {
+                text += row;
+            }
+            if (end == std::string::npos) break;
+            text += '\n';
+            start = end + 1;
+        }
+        return {true, std::move(text)};
+    }
+
+    DutyAnswer peer_ledger(const CallerContext& caller) override {
+        if (caller.is_child) return {false, kDutyCallerRefusal};
+        bus::BusState state;
+        if (const auto status = bus_.snapshot_checked(state); !status.ok) return {false, status.message};
+        if (!configured(caller.ai_name, state)) return {false, kDutyCallerRefusal};
+        const auto ai = std::find_if(state.presences.begin(), state.presences.end(), [&](const auto& item) {
+            return same_ai(item.first, caller.ai_name);
+        });
+        const auto presence = ai != state.presences.end() ? ai->second : bus::Presence{};
+        return {true, ledger_summary(state, caller.ai_name, "[nexus: your ledger]", {}, presence, clock_.now_ms())};
     }
 
 private:
-    struct Mail {
-        std::string who, sent, subject, where, id;
-    };
-
     static bool undelivered(bus::MessageStage s) {
         switch (s) {
             case bus::MessageStage::Queued:
@@ -109,19 +169,20 @@ private:
     }
 
     bool configured(const std::string& ai) const {
+        return configured(ai, bus_.snapshot());
+    }
+
+    static bool configured(const std::string& ai, const bus::BusState& st) {
         if (ai.empty()) return false;
-        const bus::BusState st = bus_.snapshot();
         for (const auto& a : st.ais) {
             if (!a.removed && same_ai(a.name, ai)) return true;
         }
         return false;
     }
 
-    // v1 renderLedger(view, kReturnHead, kReturnSentNamed) over what the bus knows: what changed, who waits for the
-    // AI (oldest first, "follows"), what it sent not yet given, "Nothing is in flight." and its presence.
-    std::string return_summary(const std::string& ai, const std::string& changed, const bus::Presence& presence,
-                               std::uint64_t now) const {
-        const bus::BusState st = bus_.snapshot();
+    // The explicit v1 ledger and duty return views share the same pending mail and presence sections.
+    std::string ledger_summary(const bus::BusState& st, const std::string& ai, const std::string& header,
+                               const std::string& changed, const bus::Presence& presence, std::uint64_t now) const {
         std::vector<const bus::BusMessage*> in, out_msgs;
         for (const auto& m : st.messages) {
             if (!undelivered(m.stage)) continue;
@@ -135,8 +196,8 @@ private:
         std::stable_sort(out_msgs.begin(), out_msgs.end(), by_time);
         const std::string held_where = presence.duty == bus::Duty::Off ? "held by nexus until you are back on duty"
                                                                          : "held by nexus";
-        std::string text(kReturnHead);
-        text += "\nWhat changed while you were away:\n- " + changed;
+        std::string text = header;
+        if (!changed.empty()) text += "\nWhat changed while you were away:\n- " + changed;
         if (!in.empty()) {
             text += "\nWaiting for you, oldest first:";
             std::map<std::string, std::string> last_from;
@@ -156,7 +217,7 @@ private:
             }
         }
         if (!out_msgs.empty()) {
-            const std::size_t named = std::min(kReturnSentNamed, out_msgs.size());
+            const std::size_t named = std::min(kMaxLedgerMail, out_msgs.size());
             text += "\n";
             text += named < out_msgs.size()
                         ? "You sent " + std::to_string(out_msgs.size()) +

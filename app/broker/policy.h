@@ -75,6 +75,8 @@ struct BrokerDirectory {
     // The server directory (v1: ~/.nexus/server): its tool-grants file holds "<ai> <capability>" lines
     // (nexus_registry, nexus_config writes). Empty: <HOME>/.nexus/server, v1's on the cutover host.
     std::string server_dir;
+    // Optional absolute path to the local nexus-config helper. Requires server_dir.
+    std::string config_sidecar;
     bool enable_host_nova_bridge = true;
     std::map<std::string, SshHostEntry> ssh_hosts;
     // Optional override of `/usr/bin/ssh -Q key` supported key types (empty = auto-detect & cache).

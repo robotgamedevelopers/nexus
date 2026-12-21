@@ -84,6 +84,8 @@ void test_scheduled_wake_while_sign_in_held_and_reopen(const char* repo_root) {
         const auto opening = server.open();
         if (!opening.ok()) throw std::runtime_error("fresh server: " + opening.what);
         Desktop desktop(server, config);
+        desktop.shell().set_hide_mode(false); // Inspect the complete bus envelope.
+        desktop.pump();
 
         const auto alpha = desktop.tab("alpha");
         alpha_id = alpha.session_id;
@@ -216,6 +218,8 @@ void test_scheduled_wake_while_sign_in_held_and_reopen(const char* repo_root) {
         const auto reopening = server.open();
         if (!reopening.ok()) throw std::runtime_error("reopen server: " + reopening.what);
         Desktop desktop(server, config);
+        desktop.shell().set_hide_mode(false); // Inspect the complete bus envelope.
+        desktop.pump();
 
         const auto alpha = desktop.tab("alpha");
         require(alpha.session_id == alpha_id, "reopen kept alpha session identity");
