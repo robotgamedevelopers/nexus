@@ -10,9 +10,6 @@
 //   {winner}   in a race step, the one taker that won
 // No real network or sockets; the server's own clock is never compared, only the shape of what it prints.
 //
-// Expected today (2026-12-15, v2 at 2542e007f): FAIL. v2's nexus_bus_status takes only who, pending and show, so every
-// board verb is refused. That is the point of the test: it passes when the board is ported with v1's behaviour.
-//
 // Usage: board_parity_test [cases.json] (default: NEXUS_BOARD_CASES, set by CMakeLists.txt).
 #include <algorithm>
 #include <atomic>
@@ -229,28 +226,32 @@ bool call_step(const JsonValue& st, Scope& sc, const std::string& bind_prefix, s
     JsonValue args = *st.find("args");
     std::string missing;
     if (!substitute_json(args, sc, missing)) return why = "unbound " + missing + " (an earlier step failed)", false;
-    std::string want;
-    if (!substitute(str(st, "text"), sc, want, missing)) return why = "unbound " + missing + " (an earlier step failed)", false;
-    bool want_error = false;
-    st.get_bool("isError", want_error);
     const std::string as = str(st, "as");
     const Reply r = sc.surface->bus_status(as, dump_json(args));
+    const std::string bind = str(st, "bind");
+    Scope expected = sc;
+    if (!bind.empty()) {
+        if (!r.rpc_ok || r.is_error || r.text.compare(0, bind_prefix.size(), bind_prefix) != 0)
+            return why = "no id to bind in " + clip(r.text), false;
+        const std::size_t end = r.text.find(' ', bind_prefix.size());
+        const std::string id = r.text.substr(bind_prefix.size(), end - bind_prefix.size());
+        if (!is_note_id(id)) return why = "id " + id + " is not nb-<16 hex>-<n>", false;
+        for (const auto& kv : sc.binds)
+            if (kv.second == id) return why = "id " + id + " given twice ({" + kv.first + "} and {" + bind + "})", false;
+        expected.binds[bind] = id;
+    }
+    std::string want;
+    if (!substitute(str(st, "text"), expected, want, missing))
+        return why = "unbound " + missing + " (an earlier step failed)", false;
+    bool want_error = false;
+    st.get_bool("isError", want_error);
     const bool text_ok = matches(want, r.text);
     if (!r.rpc_ok || r.is_error != want_error || !text_ok) {
         why = as + " " + dump_json(args) + "\n      wanted " + (want_error ? "isError " : "ok ") + "\"" + clip(want) +
               "\"\n      got    " + (!r.rpc_ok ? "JSON-RPC error " : r.is_error ? "isError " : "ok ") + "\"" + clip(r.text) + "\"";
         return false;
     }
-    const std::string bind = str(st, "bind");
-    if (!bind.empty()) {
-        if (r.text.compare(0, bind_prefix.size(), bind_prefix) != 0) return why = "no id to bind in " + clip(r.text), false;
-        const std::size_t end = r.text.find(' ', bind_prefix.size());
-        const std::string id = r.text.substr(bind_prefix.size(), end - bind_prefix.size());
-        if (!is_note_id(id)) return why = "id " + id + " is not nb-<16 hex>-<n>", false;
-        for (const auto& kv : sc.binds)
-            if (kv.second == id) return why = "id " + id + " given twice ({" + kv.first + "} and {" + bind + "})", false;
-        sc.binds[bind] = id;
-    }
+    if (!bind.empty()) sc.binds[bind] = expected.binds.at(bind);
     return true;
 }
 

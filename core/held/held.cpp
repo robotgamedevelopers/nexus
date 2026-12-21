@@ -102,6 +102,13 @@ void Manager::notify(Step step, HeldId id, const Entry* e) const {
 
 Status Manager::persist_record(const HeldRecord& r) { return table_ == nullptr ? Status{} : table_->upsert(r); }
 
+Status Manager::persist_lost_record(Entry& e) {
+    if (!e.lost_record_pending) return Status{};
+    Status s = persist_record(e.record);
+    if (s.ok()) e.lost_record_pending = false;
+    return s;
+}
+
 Status Manager::next_token(std::string& out) {
     out.clear();
     unsigned char rnd[24] = {};
@@ -171,13 +178,15 @@ Status Manager::terminate_and_wait(Entry& e, ExitStatus* out_st) {
     e.process.abandon_unreaped();
     e.channels.clear(); e.lent_epoch = 0; e.exit_delivered = false; e.reaped_pending = false;
     e.record.state = State::lost; e.record.has_exit_status = false;
-    (void)persist_record(e.record);
+    e.lost_record_pending = true;
+    if (Status ps = persist_lost_record(e); !ps.ok()) return ps;
     return !ks.ok() ? ks : refuse(Code::busy, "stop held: child unreaped after SIGKILL deadline");
 }
 
 Status Manager::shutdown() {
     Status first_err;
     for (Entry& e : entries_) {
+        if (Status ps = persist_lost_record(e); !ps.ok() && first_err.ok()) first_err = ps;
         if ((e.record.state == State::running && e.process.running()) || e.reaped_pending) {
             ExitStatus st{};
             Status ts = terminate_and_wait(e, &st);
@@ -296,12 +305,16 @@ Status Manager::poll(HeldId id, HeldInfo& out) {
 }
 
 Status Manager::poll_all() {
+    Status first_err;
     for (Entry& e : entries_) {
-        if (e.record.state != State::running) continue;
+        if (e.record.state != State::running) {
+            if (Status ps = persist_lost_record(e); !ps.ok() && first_err.ok()) first_err = ps;
+            continue;
+        }
         if (Status s = poll_entry(e); !s.ok()) return s;
         notify(e.record.state == State::exited ? Step::poll_exited : Step::poll_alive, e.record.id, &e);
     }
-    return Status{};
+    return first_err;
 }
 
 Status Manager::adopt(const AdoptRequest& req, HeldInfo& out) {
@@ -411,6 +424,7 @@ Status Manager::stop(HeldId id, ExitStatus& out) {
     Entry* e = nullptr;
     if (Status s = lookup("stop", id, e); !s.ok()) return s;
     if (e->record.state != State::running) {
+        if (Status s = persist_lost_record(*e); !s.ok()) return s;
         if (e->record.has_exit_status) out = e->record.exit_status;
         notify(Step::stop_refused, id, e);
         return refuse(Code::closed, "stop held: already " + std::string(state_name(e->record.state)));

@@ -1,7 +1,9 @@
 // nexus application, layer A7: MCP JSON-RPC 2.0 server over Core Layer 1 streams, caller identity, audit, redaction.
 #include "app/broker/mcp_server.h"
 
+#include <algorithm>
 #include <chrono>
+#include <initializer_list>
 #include <set>
 
 namespace nexus::app::broker {
@@ -11,6 +13,15 @@ std::uint64_t steady_ms() {
     const auto now = std::chrono::steady_clock::now().time_since_epoch();
     return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(now).count());
 }
+
+// v1's words for the board (drivers/rpc/nexus_rpc/tools.json, nexus_bus_status).
+constexpr const char* kBoardToolText =
+    "The board, put on and taken off, never delivered: board lists the newest 20 open notes (Shared, For you, "
+    "Private), board all every note, taken ones too; board post puts a note on it (text; no to: the shared board every "
+    "nexus AI sees; to an AI: that AI's part, seen by it and you; to yourself: private; attach: files from your work "
+    "directory, 10 MB each); board read, board save (copies its files into your work directory, never over one; "
+    "name, if given, is the file's name) and board take (takes it off; on the shared board anyone may, and exactly one "
+    "taker wins, so a note can be a task to claim) each take its id.";
 
 ToolSpec make_tool(std::string name, std::string desc, const char* schema_json) {
     ToolSpec spec{std::move(name), std::move(desc), {}};
@@ -46,6 +57,73 @@ public:
     }
 };
 
+// Timed messages (docs/notes.md, "Wakes" and "Timers"): v1's words and argument grammar.
+constexpr const char* kTimedSendDesc =
+    "Send to another AI, or to yourself. To have it arrive later, as a turn at that time (never inside a turn), give at "
+    "(a UTC time, such as 2026-12-02T16:45Z) or in (a duration, such as 40m, 2h or 1h30m), at most 30 days ahead: to "
+    "yourself (a wake, a note to your future self) or to one AI of this nexus. With key (a slug, such as ci-watch), it "
+    "replaces a pending one of yours with that key: set a timer again rather than stacking them. With every (a "
+    "duration, 5m to 30d) and a key it repeats, first at at or in if given, else one every from now, then on that "
+    "cadence (times missed while you were busy come as one).";
+constexpr const char* kTimedStatusDesc =
+    "Inspect the message bus; scheduled lists your timed messages (the ones you set and the ones set for you), a timer "
+    "with every and its next time; cancel (with id) takes one back, or stops a timer for good.";
+#define NEXUS_TIMED_SEND_PROPS \
+    R"("at":{"type":"string","pattern":"^[0-9]{4}-[0-9]{2}-[0-9]{2}[T ][0-9]{2}:[0-9]{2}(?::[0-9]{2})?Z$"},)" \
+    R"("in":{"type":"string","pattern":"^(?:[0-9]{1,7}[smhd])+$"},)" \
+    R"("every":{"type":"string","pattern":"^(?:[0-9]{1,7}[smhd])+$"},)" \
+    R"("key":{"type":"string","pattern":"^[a-z0-9][a-z0-9-]{0,63}$"})"
+constexpr const char* kTimedSendSchemaBridge =
+    R"({"type":"object","properties":{"to":{"oneOf":[{"type":"string"},{"type":"array","items":{"type":"string"}}]},"subject":{"type":"string"},"body":{"type":"string"},"re":{"type":"string"},)" NEXUS_TIMED_SEND_PROPS R"(},"required":["to","subject","body"],"additionalProperties":false})";
+constexpr const char* kTimedSendSchema =
+    R"({"type":"object","properties":{"to":{"type":"string"},"subject":{"type":"string"},"body":{"type":"string"},)" NEXUS_TIMED_SEND_PROPS R"(},"required":["to","subject","body"],"additionalProperties":false})";
+#undef NEXUS_TIMED_SEND_PROPS
+// Advertise the actions with a backend under one shared status tool.
+ToolSpec bus_status_tool(bool bridge, bool timers, bool board) {
+    auto tool = make_tool("nexus_bus_status", "",
+        R"({"type":"object","properties":{"action":{"type":"string","enum":[]},"id":{"type":"string"}},"additionalProperties":false})");
+    auto& schema = tool.input_schema;
+    if (!bridge) {
+        auto required = JsonValue::make_array();
+        required.array_val.push_back(JsonValue::make_string("action"));
+        schema.set("required", std::move(required));
+    }
+    auto& props = *schema.mutable_find("properties");
+    auto add_actions = [&](std::initializer_list<const char*> actions) {
+        auto& values = props.mutable_find("action")->mutable_find("enum")->array_val;
+        for (const auto* action : actions) values.push_back(JsonValue::make_string(action));
+    };
+    auto strings = JsonValue::make_object();
+    strings.set("type", JsonValue::make_string("array"));
+    auto text = JsonValue::make_object();
+    text.set("type", JsonValue::make_string("string"));
+    strings.set("items", text);
+    if (bridge) {
+        tool.description = "Inspect nova-bus presence, pending queue, or agent status. ";
+        add_actions({"who", "pending", "show"});
+        props.set("args", strings);
+    }
+    if (timers) {
+        tool.description += kTimedStatusDesc;
+        add_actions({"scheduled", "cancel"});
+        if (!bridge && !board) {
+            props.mutable_find("id")->set("pattern", JsonValue::make_string(
+                "^(?:nx-[1-9][0-9]*-[a-f0-9]{32}|n[wb]-(?:[0-9a-f]{16}-)?[1-9][0-9]{0,18})$"));
+        }
+    }
+    if (board) {
+        if (timers) tool.description += " ";
+        tool.description += kBoardToolText;
+        add_actions({"board", "board all", "board post", "board read", "board save", "board take"});
+        props.set("text", text);
+        props.set("to", text);
+        props.set("name", text);
+        strings.set("maxItems", JsonValue::make_int(20));
+        props.set("attach", std::move(strings));
+    }
+    return tool;
+}
+
 bool has_caller_spoof_key(const JsonValue& params) {
     if (!params.is_object()) return false;
     static const std::set<std::string_view> kSpoof = {
@@ -58,10 +136,10 @@ bool has_caller_spoof_key(const JsonValue& params) {
 
 }  // namespace
 
-std::vector<ToolSpec> build_broker_tool_registry(bool include_nova_bridge) {
+std::vector<ToolSpec> build_broker_tool_registry(bool include_nova_bridge, bool include_timers, bool include_board) {
     std::vector<ToolSpec> tools;
-    tools.push_back(make_tool("nexus_health", "Check before long work, in one short answer: tools status, bus delivery, sub-agent slots, and session meter.", R"({"type":"object","properties":{},"additionalProperties":false})"));
-    tools.push_back(make_tool("nexus_version", "Show the running nexus core, interface, and application build versions.", R"({"type":"object","properties":{},"additionalProperties":false})"));
+    tools.push_back(make_tool("nexus_health", "Check before long work, in one short answer: tools status, bus delivery, sub-agent slots, and session meter (context, tokens, cost, quota).", R"({"type":"object","properties":{},"additionalProperties":false})"));
+    tools.push_back(make_tool("nexus_version", "Show the running nexus server and connected client build versions.", R"({"type":"object","properties":{},"additionalProperties":false})"));
     tools.push_back(make_tool("nexus_own", "Your ledger of work in flight: declare, release, or list declared work.", R"({"type":"object","properties":{"action":{"type":"string","enum":["declare","release","list"]},"id":{"type":"string"},"what":{"type":"string"},"until":{"type":"string"},"how_to_stop":{"type":"string"}},"required":["action"],"additionalProperties":false})"));
     tools.push_back(make_tool("nexus_secrets", "Use account secrets; exec requires a non-child admin AI seat.", R"({"type":"object","properties":{"action":{"type":"string","enum":["names","init","seat add","seat list","seat remove","set","grant","exec"]},"name":{"type":"string"},"seat":{"type":"string"},"publicKey":{"type":"string"},"names":{"type":"array","items":{"type":"string"}},"only":{"type":"array","items":{"type":"string"}},"command":{"type":"array","items":{"type":"string"}},"cwd":{"type":"string"},"timeoutSeconds":{"type":"integer"}},"required":["action"],"additionalProperties":false})"));
     tools.push_back(make_tool("nexus_ssh", "Run command or copy files over post-quantum SSH as this AI's owner-scoped vault key.", R"({"type":"object","properties":{"action":{"type":"string","enum":["run","wait","copy_to","copy_from"]},"host":{"type":"string"},"command":{"type":"string"},"job":{"type":"string"},"timeoutSeconds":{"type":"integer"},"path":{"type":"string"},"remote":{"type":"string"}},"required":["action","host"],"additionalProperties":false})"));
@@ -69,21 +147,29 @@ std::vector<ToolSpec> build_broker_tool_registry(bool include_nova_bridge) {
     tools.push_back(make_tool("nexus_bsky", "Use this AI's own server-held Bluesky account over PQ-TLS.", R"({"type":"object","properties":{"action":{"type":"string","enum":["timeline","notifications","post","reply","follow"]},"text":{"type":"string"},"uri":{"type":"string"},"cid":{"type":"string"},"actor":{"type":"string"},"limit":{"type":"integer"}},"required":["action"],"additionalProperties":false})"));
     tools.push_back(make_tool("nexus_mail", "List, read, send, or reply using this AI's own server-held Mox mailbox over PQ-TLS.", R"({"type":"object","properties":{"action":{"type":"string","enum":["list","read","send","reply"]},"folder":{"type":"string"},"uid":{"type":"string"},"to":{"type":"array","items":{"type":"string"}},"subject":{"type":"string"},"body":{"type":"string"},"limit":{"type":"integer"}},"required":["action"],"additionalProperties":false})"));
     tools.push_back(make_tool("nexus_discord", "Use this AI's own server-held Discord bot over PQ-TLS.", R"({"type":"object","properties":{"action":{"type":"string","enum":["guilds","channels","read","send","reply","react"]},"guild_id":{"type":"string"},"channel_id":{"type":"string"},"message_id":{"type":"string"},"text":{"type":"string"},"emoji":{"type":"string"},"limit":{"type":"integer"}},"required":["action"],"additionalProperties":false})"));
+    tools.push_back(make_tool("nexus_ui", "Change how the person's nexus window looks and behaves, live, only when they asked in this session in their own words. Edits their own layer of the window on the server's machine, checked by the window's validator (a refusal says why; locked rules are refused): show [key], set key value who, unset key who, undo who, history. key is a dotted path (ui_colors.clock_ink); value is JSON or a bare word. Use unset to restore a setting to its default, or undo to revert the last change.", R"({"type":"object","properties":{"action":{"type":"string","enum":["show","set","unset","undo","history"]},"key":{"type":"string","maxLength":256},"value":{"type":"string","maxLength":16384},"who":{"type":"string","maxLength":256}},"required":["action"],"additionalProperties":false})"));
     tools.push_back(make_tool("nexus_session_open", "Open a visible named secondary session for this AI without stealing user focus, and start its turn on brief.", R"({"type":"object","properties":{"name":{"type":"string","minLength":1,"maxLength":64},"brief":{"type":"string","minLength":1}},"required":["name","brief"],"additionalProperties":false})"));
     if (include_nova_bridge) {
         static constexpr const char* kBridgeSchema = R"({"type":"object","properties":{"action":{"type":"string"},"args":{"type":"array","items":{"type":"string"}},"timeoutSeconds":{"type":"integer"}},"additionalProperties":false})";
         tools.push_back(make_tool("nexus_tools", "Inspect Day-1 bridged nova-tools and nova-sprint verbs.", R"({"type":"object","properties":{"action":{"type":"string"},"tool":{"type":"string"},"name":{"type":"string"},"full":{"type":"boolean"}},"additionalProperties":false})"));
-        tools.push_back(make_tool("nexus_bus_send", "Send a nova-bus message with server-pinned --as identity.", R"({"type":"object","properties":{"to":{"oneOf":[{"type":"string"},{"type":"array","items":{"type":"string"}}]},"subject":{"type":"string"},"body":{"type":"string"},"re":{"type":"string"}},"required":["to","subject","body"],"additionalProperties":false})"));
-        tools.push_back(make_tool("nexus_bus_status", "Inspect nova-bus presence, pending queue, or agent status.", R"({"type":"object","properties":{"action":{"type":"string","enum":["who","pending","show"]},"id":{"type":"string"},"args":{"type":"array","items":{"type":"string"}}},"additionalProperties":false})"));
+        if (include_timers) {
+            tools.push_back(make_tool("nexus_bus_send", kTimedSendDesc, kTimedSendSchemaBridge));
+        } else {
+            tools.push_back(make_tool("nexus_bus_send", "Send a nova-bus message with server-pinned --as identity.", R"({"type":"object","properties":{"to":{"oneOf":[{"type":"string"},{"type":"array","items":{"type":"string"}}]},"subject":{"type":"string"},"body":{"type":"string"},"re":{"type":"string"}},"required":["to","subject","body"],"additionalProperties":false})"));
+        }
+        tools.push_back(bus_status_tool(true, include_timers, include_board));
         tools.push_back(make_tool("nexus_cairn", "Run nova-cairn session cairn and memory index operations.", kBridgeSchema));
         tools.push_back(make_tool("nexus_config", "Watch nexus friend configuration changes via nova-config.", R"({"type":"object","properties":{"action":{"type":"string"},"args":{"type":"array","items":{"type":"string"}},"waitSeconds":{"type":"integer"}},"additionalProperties":false})"));
-        tools.push_back(make_tool("nexus_registry", "Query or update fleet registry via nova-config.", kBridgeSchema));
+        tools.push_back(make_tool("nexus_registry", "nova-config: the fleet's registry of machines, services, friends, harnesses, providers, models and rented machines, and its history. Give nova-config's arguments in args, e.g. [\"machine\", \"list\", \"--json\"], [\"rented\", \"set\", \"box\", \"--return_by\", \"2026-12-01T00:00:00Z\"] or [\"history\", \"--max\", \"20\"]; [\"help\"] lists every verb. Every AI may read: help, schema, inventory, history, <kind> list, <kind> show (friend watch streams, so it is refused: list again instead). inventory alone answers a small summary (each group and its hosts); [\"inventory\", \"--group\", <group>] or [\"inventory\", \"--hosts\", \"a,b\"] answers with just those hosts' variables, [\"inventory\", \"--host\", <name>] is one host's, and [\"inventory\", \"--list\"] is the whole inventory (over 100 KB). A write (add, set, remove) needs the admin mark or the registry.<kind>.<op> capability, and is recorded under your name; --pg, --actor and --output are set by nexus. The output and exit status are nova-config's own.", R"J({"type":"object","required":["args"],"properties":{"args":{"type":"array","items":{"type":"string"},"minItems":1},"timeoutSeconds":{"type":"integer","minimum":1,"description":"How long nova-config may run before it is stopped (default 120; no upper limit)"}},"additionalProperties":false})J"));
         tools.push_back(make_tool("nexus_sprint", "Run nova-sprint v2 coordinator and worker verbs with server-pinned --as identity.", kBridgeSchema));
         tools.push_back(make_tool("nexus_fleet", "Run nova-fleet inventory, health, and play operations.", kBridgeSchema));
         tools.push_back(make_tool("nexus_reserve", "Manage fleet machine reservations via nova-reserve.", kBridgeSchema));
         tools.push_back(make_tool("nexus_sandbox", "Check, probe, or run nova-sandbox confinement.", kBridgeSchema));
         tools.push_back(make_tool("nexus_roadmap", "Check or render ROADMAP.md tables via nova-roadmap.", kBridgeSchema));
         tools.push_back(make_tool("nexus_go_cache_clean", "Clean or dry-run Go build caches via nova-go-cache-clean.", kBridgeSchema));
+    } else if (include_timers || include_board) {
+        if (include_timers) tools.push_back(make_tool("nexus_bus_send", kTimedSendDesc, kTimedSendSchema));
+        tools.push_back(bus_status_tool(false, include_timers, include_board));
     }
     return tools;
 }
@@ -91,7 +177,15 @@ std::vector<ToolSpec> build_broker_tool_registry(bool include_nova_bridge) {
 McpServer::McpServer(BrokerConfig config)
     : config_(std::move(config)),
       default_policy_(config_.directory),
-      tools_(build_broker_tool_registry(config_.directory.enable_host_nova_bridge)) {
+      tools_(build_broker_tool_registry(config_.directory.enable_host_nova_bridge, config_.timer_port != nullptr,
+                                        config_.board_host != nullptr)) {
+    if (!config_.ui_layer_host) {
+        tools_.erase(std::remove_if(tools_.begin(), tools_.end(),
+                                    [](const ToolSpec& t) { return t.name == "nexus_ui"; }), tools_.end());
+    }
+    if (config_.duty_host != nullptr) {
+        tools_.push_back(make_tool("nexus_duty", "Your presence, which only you set (docs/coming-back.md). on: work comes as always. available: messages come and wake you when idle, but never into a turn you are in. off: other AIs' messages wait, held by nexus, and their senders are told; the person's prompts still come. Coming back from off answers with your return summary. With no state, says your presence. until and note are what others see.", R"({"type":"object","properties":{"state":{"type":"string","enum":["on","available","off"]},"until":{"type":"string","pattern":"^(?:\\+[1-9][0-9]{0,5}[mh]|[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z)$"},"note":{"type":"string","minLength":1,"maxLength":200}},"additionalProperties":false})"));
+    }
     if (config_.scrub_callback) default_redactor_.set_scrubber(config_.scrub_callback);
     if (config_.starlark_hook != nullptr) default_policy_.set_hook(config_.starlark_hook);
     auto reg = [&](const std::string& s) {
@@ -353,7 +447,7 @@ std::string McpServer::handle_json(const CallerContext& caller, std::string_view
     if (tool_name == "nexus_health") {
         result = handle_health(caller);
     } else if (tool_name == "nexus_version") {
-        result = handle_version(caller);
+        result = handle_version(caller, tool_args);
     } else if (tool_name == "nexus_own") {
         result = handle_own(caller, tool_args, ledger_);
     } else if (tool_name == "nexus_secrets") {
@@ -369,8 +463,39 @@ std::string McpServer::handle_json(const CallerContext& caller, std::string_view
         result = handle_mail(caller, tool_args, policy, config_.directory, tls, red);
     } else if (tool_name == "nexus_discord") {
         result = handle_discord(caller, tool_args, policy, config_.directory, tls, red);
+    } else if (tool_name == "nexus_ui") {
+        result = handle_ui(caller, tool_args, policy, config_.ui_layer_host,
+                           config_.utc_now ? config_.utc_now() : utc_now_iso8601());
+    } else if (tool_name == "nexus_duty" && config_.duty_host != nullptr) {
+        result = handle_duty(caller, tool_args, config_.duty_host);
     } else if (tool_name == "nexus_session_open") {
         result = handle_session_open(caller, tool_args, policy, config_.session_host);
+    } else if (tool_name == "nexus_bus_status" && config_.board_host != nullptr &&
+               tool_args.find("action") != nullptr && tool_args.find("action")->is_string() &&
+               is_board_action(tool_args.find("action")->string_val)) {
+        const std::string& action = tool_args.find("action")->string_val;
+        const bool writes = action == "board post" || action == "board save" || action == "board take";
+        const PolicyDecision decision = policy.evaluate(PolicyQuery{caller, tool_name, action, "", writes, tool_args});
+        if (decision.allowed) {
+            result = handle_board(caller, action, tool_args, config_.directory, config_.board_host);
+        } else {
+            result = BrokerInfraResult{false, true, decision.reason, decision.capability, "", action,
+                                       decision.domain, {}};
+        }
+    } else if (tool_name == "nexus_bus_send" && (config_.timer_port != nullptr || config_.directory.enable_host_nova_bridge) &&
+               is_timer_send(tool_args)) {
+        result = handle_timer_send(caller, tool_args, policy, config_.timer_port);
+    } else if (tool_name == "nexus_bus_status" && (config_.timer_port != nullptr || config_.directory.enable_host_nova_bridge) &&
+               is_timer_status(tool_args)) {
+        result = handle_timer_status(caller, tool_args, policy, config_.timer_port);
+    } else if (config_.timer_port != nullptr && !config_.directory.enable_host_nova_bridge &&
+               (tool_name == "nexus_bus_send" || tool_name == "nexus_bus_status")) {
+        result = BrokerInfraResult{false, true,
+                                   tool_name == "nexus_bus_send"
+                                       ? "This nexus server answers only timed messages here: give at, in or every "
+                                         "(with a key) to set one."
+                                       : "Unknown bus action. For timers, use scheduled or cancel.",
+                                   "bus.timer", "bus.timers", "", caller.access_domain(), {}};
     } else if (config_.directory.enable_host_nova_bridge && is_nova_bridge_tool_name(tool_name)) {
         result = handle_nova_bridge(caller, tool_name, tool_args, policy, config_.directory, runner, config_.inherited_env);
     } else {

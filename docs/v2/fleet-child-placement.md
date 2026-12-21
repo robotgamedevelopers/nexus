@@ -8,6 +8,10 @@ I'd rather do the whole work as part of v2." The whole design is built together 
 partial v1 step: the "first step" at the end of this page was proposed and is not taken. v1 keeps taking only real bug
 fixes.
 
+## Implementation on December 21
+
+The [capacity rules](../../scripts/fleet/hands_capacity.star) and [placement planner](../../scripts/fleet/hands_placement.star) evaluate a supplied snapshot and propose one task and host. [Tests](../../scripts/fleet/hands_placement_test.star) cover capacity, leases, host health, affinity and queue ordering. The server still needs to collect live measurements, reserve slots atomically, dispatch work and recover after a lost host. Running builds over SSH does not exercise those steps.
+
 ## The finding that shapes everything: move the hands, keep the minds
 
 A child has two parts. Its **mind** is the harness loop that talks to the model. It is network-bound, and it is the

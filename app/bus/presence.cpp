@@ -26,6 +26,21 @@ std::string flip_line(const FriendEvent& e) {
     return e.about + " " + tail + " (" + std::to_string(e.flips) + " changes since " + utc_time(e.since) + ").";
 }
 
+std::string live_line(const FriendEvent& event, const std::vector<FriendStatus>& friends) {
+    if (!event.children_at_event) return flip_line(event);
+    const auto current = std::find_if(friends.begin(), friends.end(),
+                                      [&](const FriendStatus& f) { return f.name == event.about; });
+    if (current == friends.end() || current->children.size() == *event.children_at_event) return flip_line(event);
+
+    const std::string original = children_count_text(*event.children_at_event);
+    const auto at = event.line.find("; " + original);
+    if (at == std::string::npos) return flip_line(event);
+    std::string line = event.line;
+    line.replace(at + 2, original.size(), children_count_text(current->children.size()) +
+                 " now (" + original + " at " + utc_time(event.since) + ")");
+    return line;
+}
+
 bool is_word_char(char c) {
     return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
            (c >= '0' && c <= '9') || c == '_' || c == '-';
@@ -184,11 +199,22 @@ std::optional<NoteKind> kind_named(std::string_view name) {
     return std::nullopt;
 }
 
+std::string stopped_hold_reason(std::string_view ai_name) {
+    const std::string name(ai_name);
+    return "STOPPED: the person stopped " + name + ", so nexus holds every message and wake for " + name +
+           " and opens no turn for it; nexus gives it to " + name + " once the person prompts " + name +
+           ". There is no need to send it again.";
+}
+
 std::string compute_hold_reason(const BusState& state, const SessionEndpoint& sess,
                                 const std::map<std::string, RuntimeAvailability>& avail_map,
                                 std::uint64_t now_ms, bool from_timer,
                                 std::string_view timer_author, bool older_held) {
     const std::string ai_low = ascii_lower(sess.ai_name);
+    // Stopped by the person (app/common/stop_rule.h opensByItself; v1 Hub::holdReason, Glenn, 2026-12-09: "I don't
+    // want other AIs to wake up that AI on messaging"): held, never lost, until the person prompts it, its sender told
+    // so. First of every reason: no other lifts it.
+    if (state.stopped.count(ai_low) != 0) return stopped_hold_reason(sess.ai_name);
     if (const auto pit = state.presences.find(ai_low); pit != state.presences.end() && pit->second.duty == Duty::Off) {
         return sess.ai_name + " is " + presence_line(pit->second, now_ms) + "; nexus gives it to " +
                sess.ai_name + " when " + sess.ai_name + " is back on duty.";
@@ -224,6 +250,10 @@ std::vector<FriendEvent> FriendNotes::changes(const std::vector<FriendStatus>& b
         ev.immediate = imm;
         out.push_back(std::move(ev));
     };
+    auto say_unavailable = [&](NoteKind kind, const FriendStatus& status) {
+        say(kind, status.name, friend_unavailable_line(status), false, true);
+        out.back().children_at_event = status.children.size();
+    };
 
     for (const auto& now : after) {
         const FriendStatus* was = nullptr;
@@ -241,22 +271,22 @@ std::vector<FriendEvent> FriendNotes::changes(const std::vector<FriendStatus>& b
         }
 
         if (!friend_blocked(*was) && friend_blocked(now)) {
-            say(now.blocked && !friend_down_or_signed_out(now) ? NoteKind::Blocked : NoteKind::Stopped,
-                now.name, friend_unavailable_line(now), false, true);
+            say_unavailable(now.blocked && !friend_down_or_signed_out(now) ? NoteKind::Blocked : NoteKind::Stopped,
+                            now);
         }
         if (!was->off_duty && now.off_duty) {
-            say(NoteKind::Stopped, now.name, friend_unavailable_line(now), false, true);
+            say_unavailable(NoteKind::Stopped, now);
         }
 
         const auto key = std::make_pair(now.name, now.account);
         const bool was_zero = friend_zero_credits(*was);
         const bool now_zero = friend_zero_credits(now);
         if (!was->out_of_credits && now.out_of_credits && !zero_told_.count(key)) {
-            say(NoteKind::Credits, now.name, friend_unavailable_line(now), false, true);
+            say_unavailable(NoteKind::Credits, now);
         } else if (!was_zero && now_zero && !zero_said_.count(key)) {
             zero_said_.insert(key);
             zero_told_.insert(key);
-            say(NoteKind::Credits, now.name, friend_unavailable_line(now), false, true);
+            say_unavailable(NoteKind::Credits, now);
         }
         if (friend_unavailable(*was) && !friend_unavailable(now) && now.state != "configured") {
             zero_said_.erase(key);
@@ -362,6 +392,7 @@ void FriendNotes::observe(std::uint64_t now_ms, const std::vector<FriendStatus>&
                 ++h.dropped;
             }
             h.events.push_back(event);
+            h.events.back().since = now_ms;
         }
     }
     last_ = after;
@@ -377,7 +408,7 @@ std::vector<std::string> FriendNotes::ready(const std::string& recipient, std::u
         if (hit->second.dropped > 0) {
             block += "\n- (" + std::to_string(hit->second.dropped) + " earlier changes let go)";
         }
-        for (const auto& e : hit->second.events) block += "\n- " + flip_line(e);
+        for (const auto& e : hit->second.events) block += "\n- " + live_line(e, last_);
         notes.push_back(std::move(block));
     }
     return notes;
@@ -459,6 +490,7 @@ std::string build_return_summary(const BusState& state, std::uint64_t session_id
     std::map<std::string, std::uint64_t> prev_from_sender;
     for (const auto& m : state.messages) {
         if (m.to_session != session_id) continue;
+        if (m.from_timer) continue;  // timed messages are nexus_bus_status scheduled's, and come as their own turn
         if (m.stage != MessageStage::Held && m.stage != MessageStage::Queued && m.stage != MessageStage::WakeFailed) {
             continue;
         }
@@ -473,6 +505,7 @@ std::string build_return_summary(const BusState& state, std::uint64_t session_id
     std::vector<std::string> sent_pending;
     for (const auto& m : state.messages) {
         if (ascii_lower(m.from_ai) != ascii_lower(sess->ai_name)) continue;
+        if (m.from_timer) continue;
         if (m.stage == MessageStage::Held || m.stage == MessageStage::Queued ||
             m.stage == MessageStage::TakenPending || m.stage == MessageStage::WakeFailed) {
             sent_pending.push_back(m.to_ai + " (" + m.id + ", " + message_stage_name(m.stage) + "): " + m.subject);

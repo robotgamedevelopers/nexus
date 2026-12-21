@@ -1,4 +1,4 @@
-// nexus application, layer A7: nexus_version and 4-line nexus_health + SessionMeter formatting.
+// nexus application, layer A7: nexus_version and nexus_health, in v1's words (see status_tools.h).
 #include "app/broker/status_tools.h"
 
 #include <algorithm>
@@ -8,6 +8,9 @@
 namespace nexus::app::broker {
 namespace {
 
+// At most this many holders are named; the rest are counted (v1 nexus_rpc/spawn_slots.py SHOWN).
+constexpr std::size_t kShownHolders = 16;
+
 std::string quota_text(int minutes, const std::string& model, double used_percent) {
     const std::string span = (minutes % 1440 == 0) ? (std::to_string(minutes / 1440) + "d")
                              : ((minutes % 60 == 0) ? (std::to_string(minutes / 60) + "h") : (std::to_string(minutes) + "m"));
@@ -15,7 +18,40 @@ std::string quota_text(int minutes, const std::string& model, double used_percen
     return (model.empty() ? span : (span + " " + model)) + " " + std::to_string(100 - pct) + "% left";
 }
 
-std::string meter_line(const SessionMeterSnapshot& m) {
+std::string strip_trailing_dots(std::string s) {
+    while (!s.empty() && s.back() == '.') s.pop_back();
+    return s;
+}
+
+}  // namespace
+
+std::string format_tokens(std::uint64_t n) {
+    if (n < 1000) return std::to_string(n);
+    const std::uint64_t tenths = (n >= 999950) ? ((n + 50000) / 100000) : ((n + 50) / 100);
+    const char unit = (n >= 999950) ? 'M' : 'k';
+    return (tenths % 10 == 0) ? (std::to_string(tenths / 10) + unit)
+                              : (std::to_string(tenths / 10) + "." + std::to_string(tenths % 10) + unit);
+}
+
+std::string format_cost(double usd) {
+    if (!std::isfinite(usd) || usd <= 0.0) return "$0.00";
+    if (usd >= 0.01) {
+        const long long cents = static_cast<long long>(std::floor(usd * 100.0 + 0.5));
+        char buf[32];
+        std::snprintf(buf, sizeof buf, "$%lld.%02lld", cents / 100, cents % 100);
+        return buf;
+    }
+    const long long ten_k = static_cast<long long>(std::floor(usd * 10000.0 + 0.5));
+    if (ten_k == 0) return "<$0.0001";
+    char buf[32];
+    std::snprintf(buf, sizeof buf, "$%lld.%04lld", ten_k / 10000, ten_k % 10000);
+    std::string raw(buf);
+    const std::size_t min_len = raw.find('.') + 3;  // two places always kept ("$0.01", never "$0.0")
+    while (raw.size() > min_len && raw.back() == '0') raw.pop_back();
+    return raw;
+}
+
+std::string format_meter_line(const SessionMeterSnapshot& m) {
     std::vector<std::string> parts;
     const bool has_used = m.context_used >= 0, has_win = m.context_window > 0;
     if (has_used && has_win) {
@@ -34,8 +70,12 @@ std::string meter_line(const SessionMeterSnapshot& m) {
         parts.push_back(tok + ", " + format_tokens(m.tokens_out) + " out");
     }
     if (std::isfinite(m.cost_usd) && m.cost_usd >= 0.0) parts.push_back("cost " + format_cost(m.cost_usd));
-    if (!m.quota.empty()) {
-        auto rows = m.quota;
+    // A row is shown only when it is whole: a span of a minute or more and a finite, non-negative use (v1 meterLine).
+    std::vector<SessionMeterSnapshot::QuotaRow> rows;
+    for (const auto& q : m.quota) {
+        if (q.minutes >= 1 && std::isfinite(q.used_percent) && q.used_percent >= 0.0) rows.push_back(q);
+    }
+    if (!rows.empty()) {
         std::sort(rows.begin(), rows.end(), [](const auto& a, const auto& b) {
             return a.minutes != b.minutes ? a.minutes < b.minutes : a.model < b.model;
         });
@@ -52,59 +92,88 @@ std::string meter_line(const SessionMeterSnapshot& m) {
     return line + ".";
 }
 
-}  // namespace
-
-std::string format_tokens(std::uint64_t n) {
-    if (n < 1000) return std::to_string(n);
-    const std::uint64_t tenths = (n >= 999950) ? ((n + 50000) / 100000) : ((n + 50) / 100);
-    const char unit = (n >= 999950) ? 'M' : 'k';
-    return (tenths % 10 == 0) ? (std::to_string(tenths / 10) + unit)
-                              : (std::to_string(tenths / 10) + "." + std::to_string(tenths % 10) + unit);
+std::string format_bus_line(const HealthSnapshot& snap) {
+    switch (snap.bus_kind) {
+    case HealthSnapshot::BusKind::query: {
+        const std::string said = snap.bus_text.substr(0, snap.bus_text.find('\n'));
+        if (snap.bus_error) return "Bus: not answering: " + strip_trailing_dots(said) + ".";
+        // "Waiting 3 (2 in driver, oldest 18m)": the count, then what the server says of where they are.
+        const std::string rest = said.rfind("Waiting ", 0) == 0 ? said.substr(8) : said;
+        const std::size_t at = rest.find(" (");
+        const std::string count = rest.substr(0, at);
+        const std::string where = at == std::string::npos ? std::string() : rest.substr(at);
+        return "Bus: delivering; " + count + " message" + (count == "1" ? "" : "s") + " waiting for this turn" + where +
+               ".";
+    }
+    case HealthSnapshot::BusKind::native:
+        return "Bus: nexus_bus_send is yours; delivery is not checked here (this nexus server answers no bus query: "
+               "update it).";
+    case HealthSnapshot::BusKind::sender:
+        return "Bus: you send over the message bus (nexus_bus_send); delivery is not checked here.";
+    case HealthSnapshot::BusKind::none:
+        break;
+    }
+    return "Bus: none for this AI.";
 }
 
-std::string format_cost(double usd) {
-    if (usd <= 0.0) return "$0.00";
-    if (usd >= 0.01) {
-        const long long cents = static_cast<long long>(std::floor(usd * 100.0 + 0.5));
-        char buf[32];
-        std::snprintf(buf, sizeof buf, "$%lld.%02lld", cents / 100, cents % 100);
-        return buf;
+std::string running_readout(const std::string& harness, const std::vector<std::string>& labels, std::size_t programs,
+                            std::int64_t limit) {
+    std::string line = "Sub-agents: " + (labels.empty() ? std::string("none") : std::to_string(labels.size())) + " running";
+    if (programs > 0) line += ", and " + std::to_string(programs) + " background program" + (programs == 1 ? "" : "s");
+    line += limit >= 0 ? "; at most " + std::to_string(limit) + " at once."
+                       : "; " + harness + " has no setting for how many run at once, so nexus sets none.";
+    if (labels.empty()) return line;
+    line += "\nHeld by:";
+    for (std::size_t i = 0; i < labels.size() && i < kShownHolders; ++i) {
+        line += "\n- " + (labels[i].empty() ? std::string("unlabelled") : labels[i]);
     }
-    const long long ten_k = static_cast<long long>(std::floor(usd * 10000.0 + 0.5));
-    if (ten_k == 0) return "<$0.0001";
-    char buf[32];
-    std::snprintf(buf, sizeof buf, "$%lld.%04lld", ten_k / 10000, ten_k % 10000);
-    std::string raw(buf);
-    while (raw.size() > 4 && raw.back() == '0') raw.pop_back();
-    return raw;
+    if (labels.size() > kShownHolders) line += "\n- and " + std::to_string(labels.size() - kShownHolders) + " more";
+    return line;
 }
 
 std::string format_health_report(const HealthSnapshot& snap) {
     std::string tools = "Tools: up (this call came over them).";
-    if (!snap.drop_causes.empty()) {
-        const std::size_t n = snap.drop_causes.size();
+    if (!snap.drops.empty()) {
+        const std::size_t n = snap.drops.size();
         tools += " They dropped and came back " + std::to_string(n) + (n == 1 ? " time" : " times") +
-                 " on this host; the last cause: " + snap.drop_causes.back() + ".";
+                 " on this host; the last cause: " + snap.drops.back().first + ".";
     }
-    std::string bus = "Bus: none for this AI.";
-    if (snap.bus_status == "delivering") {
-        bus = "Bus: delivering; " + std::to_string(snap.bus_waiting) + " message" + (snap.bus_waiting == 1 ? "" : "s") +
-              " waiting for this turn" + (snap.bus_detail.empty() ? "" : " (" + snap.bus_detail + ")") + ".";
-    } else if (snap.bus_status == "error") bus = "Bus: not answering: " + snap.bus_detail + ".";
-    else if (snap.bus_status == "native") bus = "Bus: nexus_bus_send is yours; delivery is not checked here.";
-    else if (snap.bus_status == "sender") bus = "Bus: you send over the message bus (nexus_bus_send); delivery is not checked here.";
-
-    return tools + "\n" + bus + "\nSub-agents: " + std::to_string(snap.subagents_active) + " active of " +
-           std::to_string(snap.subagents_limit) + " limit.\n" + meter_line(snap.meter);
+    const std::string capacity = !snap.capacity.empty()
+        ? snap.capacity
+        : running_readout(snap.harness, snap.subagent_labels, snap.background_programs, snap.subagent_limit);
+    return tools + "\n" + format_bus_line(snap) + "\n" + capacity + "\n" + format_meter_line(snap.meter);
 }
 
-BrokerInfraResult handle_version(const CallerContext& caller) {
-    const auto& v = caller.versions;
-    return BrokerInfraResult{true, false,
-                             "nexus core " + std::to_string(v.core_major) + "." + std::to_string(v.core_minor) +
-                                 " (schema " + std::to_string(v.schema_build) + "); application " + v.app_version +
-                                 "; client " + v.client_version,
-                             "version.read", "", "version", caller.access_domain(), {}};
+std::string format_version_report(const VersionSnapshot& v) {
+    std::string server = "server: " + (v.app_version.empty() ? std::string("unknown") : v.app_version) + " (build " +
+                         (v.build.empty() ? std::string("none") : v.build);
+    if (!v.commit.empty()) server += ", commit " + v.commit;
+    server += ")";
+    const auto describe = [](const std::vector<VersionClient>& clients) {
+        std::string out;
+        for (const VersionClient& c : clients) {
+            if (!out.empty()) out += ", ";
+            out += c.version.empty() ? std::string("unknown (before 1.0.27)") : c.version;
+            if (!c.id.empty()) out += " (" + c.id + ")";
+        }
+        return out;
+    };
+    std::string client = "client: ";
+    if (!v.clients.empty()) client += describe(v.clients);
+    else if (!v.swapped_clients.empty()) client += "none connected (last before swap: " + describe(v.swapped_clients) + ")";
+    else client += "none connected";
+    if (!v.installed_client_version.empty()) client += "; installed Nexus.app " + v.installed_client_version;
+    return server + "\n" + client;
+}
+
+BrokerInfraResult handle_version(const CallerContext& caller, const JsonValue& args) {
+    // nexus_version takes no fields; v1 refuses the first one given by name (house_tool.py house_fields).
+    if (args.is_object() && !args.object_val.empty()) {
+        return BrokerInfraResult{false, true, "Unknown field \"" + args.object_val.front().first + "\".", "version.read",
+                                 "", "version", caller.access_domain(), {}};
+    }
+    return BrokerInfraResult{true, false, format_version_report(caller.versions), "version.read", "", "version",
+                             caller.access_domain(), {}};
 }
 
 BrokerInfraResult handle_health(const CallerContext& caller) {

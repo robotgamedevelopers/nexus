@@ -2,6 +2,7 @@
 #include "app/broker/ssh_github.h"
 #include "core/platform/platform.h"
 #include "app/broker/confined_io.h"
+#include "app/broker/registry_tool.h"
 
 #include <algorithm>
 #include <atomic>
@@ -1128,9 +1129,84 @@ BrokerInfraResult handle_session_open(const CallerContext& caller, const JsonVal
                    "Opened secondary session '" + name + "' (" + res.session_id + ") for " + caller.ai_name);
 }
 
+namespace {
+
+// nexus_registry (registry_tool.h, v1 tools/secrets/registry.go): nova-config
+// with no --as (it takes none); the caller is the actor through NOVA_ACTOR, reads for every AI, a write for the admin or
+// with registry.<kind>.<op> in the server's tool-grants, friend watch refused.
+BrokerInfraResult handle_nova_config(const CallerContext& caller, std::string_view tool_name, const JsonValue& args,
+                                     const PolicyEvaluator& policy, const BrokerDirectory& dir, ProcessRunner& runner,
+                                     const std::vector<std::string>& inherited_env) {
+    const std::string grants_path = tool_grants_path(dir.server_dir, inherited_env);
+    const GrantCheck granted = [&](const std::string& ai, const std::string& cap) {
+        return tool_grants_allow(grants_path, ai, cap);
+    };
+    const NovaConfigPlan plan = plan_registry_call(caller, args, granted, {}, inherited_env);
+    const std::string bin_name = "nova-config";
+    if (!plan.ok) {
+        return make_refusal(plan.action, bin_name, "bridge." + std::string(tool_name), caller.access_domain(), {},
+                            plan.refusal);
+    }
+    PolicyQuery pq{caller, std::string(tool_name), plan.action, bin_name, plan.writes, args};
+    const PolicyDecision dec = policy.evaluate(pq);
+    if (!dec.allowed) return make_refusal(plan.action, bin_name, dec.capability, dec.domain, dec.key_names, dec.reason);
+
+    CommandSpec spec;
+    spec.program = resolve_nova_bin_dir(dir, inherited_env) + "/" + bin_name;
+    spec.argv.push_back(spec.program);
+    spec.argv.insert(spec.argv.end(), plan.args.begin(), plan.args.end());
+    spec.env = clean_nova_bridge_env(inherited_env, caller);
+    spec.env.insert(spec.env.end(), plan.env.begin(), plan.env.end());
+    // Scrub the helper's output before inventory parsing or command-hint rewriting.
+    auto mask_private = [&](std::string text) {
+        for (const auto& entry : plan.env) {
+            const std::size_t eq = entry.find('=');
+            const std::string_view key(entry.data(), eq);
+            if (key != "NOVA_PG_PASSWORD" && key != "NOVA_PG_DSN") continue;
+            const std::string value = entry.substr(eq + 1);
+            const std::string quoted = dump_json(JsonValue::make_string(value));
+            const std::string marker = key == "NOVA_PG_PASSWORD" ? "<NOVA_PG_CONFIG_PASSWORD>" : "<NOVA_PG_DSN>";
+            const std::string escaped = quoted.substr(1, quoted.size() - 2);
+            for (const auto& literal : {escaped, escaped == value ? std::string{} : value}) {
+                if (literal.empty()) continue;
+                for (std::size_t at = 0; (at = text.find(literal, at)) != std::string::npos; at += marker.size()) {
+                    text.replace(at, literal.size(), marker);
+                }
+            }
+        }
+        return text;
+    };
+    const CommandOutput out = runner.run(spec, plan.timeout_seconds, {});
+    if (!out.spawn_error.empty()) {
+        return BrokerInfraResult{false, false, "NOVA BRIDGE ERROR (" + bin_name + "): " + mask_private(out.spawn_error),
+                                 dec.capability, bin_name, plan.action, dec.domain, dec.key_names};
+    }
+    if (out.timed_out) {
+        return BrokerInfraResult{false, false, "Timed out after " + std::to_string(plan.timeout_seconds) +
+                                 " s (the limit), killed: nova-config did not answer", dec.capability, bin_name,
+                                 plan.action, dec.domain, dec.key_names};
+    }
+    // Only stdout is shaped: an inventory's JSON is nova-config's standard output.
+    bool ok = out.exit_code == 0;
+    std::string text = finish_nova_config_output(plan, mask_private(out.stdout_text), ok);
+    if (!out.stderr_text.empty()) {
+        if (!text.empty() && text.back() != '\n') text.push_back('\n');
+        text += nova_config_hints(mask_private(out.stderr_text));
+    }
+    // An error is said as v1 said it (tools/secrets/mcp.go): its trailing newlines trimmed.
+    if (!ok) while (!text.empty() && text.back() == '\n') text.pop_back();
+    return BrokerInfraResult{ok, false, text.empty() ? ("Exit " + std::to_string(out.exit_code)) : text,
+                             dec.capability, bin_name, plan.action, dec.domain, dec.key_names};
+}
+
+}  // namespace
+
 BrokerInfraResult handle_nova_bridge(const CallerContext& caller, std::string_view tool_name, const JsonValue& args,
                                      const PolicyEvaluator& policy, const BrokerDirectory& dir, ProcessRunner& runner,
                                      const std::vector<std::string>& inherited_env) {
+    if (tool_name == "nexus_registry") {
+        return handle_nova_config(caller, tool_name, args, policy, dir, runner, inherited_env);
+    }
     static const std::set<std::string_view> allowed = {
         "action", "args", "to", "subject", "body", "re", "id", "tool", "name", "full",
         "query", "text", "waitSeconds", "timeoutSeconds",
@@ -1287,10 +1363,10 @@ BrokerInfraResult handle_nova_bridge(const CallerContext& caller, std::string_vi
         cli_argv.emplace_back("--as");
         cli_argv.push_back(caller.ai_name);
         cli_argv.insert(cli_argv.end(), extra_args.begin(), extra_args.end());
-    } else if (tool_name == "nexus_registry" || tool_name == "nexus_config") {
+    } else if (tool_name == "nexus_config") {
         bin_name = "nova-config";
         if (!action.empty()) split_ws_words(action, cli_argv);
-        else if (tool_name == "nexus_config") cli_argv = {"friend", "watch"};
+        else cli_argv = {"friend", "watch"};
         cli_argv.emplace_back("--as");
         cli_argv.push_back(caller.ai_name);
         cli_argv.insert(cli_argv.end(), extra_args.begin(), extra_args.end());

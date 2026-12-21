@@ -1,6 +1,7 @@
 // nexus core, layer 8: Windows DXGI + DirectComposition (LoadLibrary) + GDI DIBSection presenter.
 #if defined(_WIN32)
 #include "window/internal.h"
+#include "window/win32_text_input.h"
 
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -80,9 +81,19 @@ public: ~Win32Host() override { close(); }
     BackendKind kind() const noexcept override { return dcomp_dev_ ? BackendKind::win32_dxgi : BackendKind::win32_gdi; }
     bool has_native_display() const noexcept override { return hwnd_ != nullptr; }
     void queue_from_wndproc(const WindowEvent& ev) noexcept { if (staged_count_ < staged_.size()) staged_[staged_count_++] = ev; }
+    void queue_char(std::uint32_t code_unit) noexcept {
+        WindowEvent ev{};
+        ev.text_len = text_input_.feed(code_unit, ev.text);
+        if (ev.text_len == 0) return;
+        ev.kind = interface::InputKind::text;
+        ev.modifiers = current_win32_mods();
+        queue_from_wndproc(ev);
+    }
+    void reset_text_input() noexcept { text_input_.reset(); }
 
     Status open(const WindowOptions& opts, WindowGeometry& in_out_geom) override {
         in_out_geom = opts.initial; has_presented_ = false; staged_count_ = 0;
+        reset_text_input();
         if (!opts.headless) {
             WNDCLASSEXW wc{}; wc.cbSize = static_cast<UINT>(sizeof(wc)); wc.lpfnWndProc = wnd_proc;
             wc.hInstance = GetModuleHandleW(nullptr); wc.lpszClassName = L"NexusCoreWindowClass";
@@ -182,7 +193,10 @@ public: ~Win32Host() override { close(); }
         out_count = 0;
         if (!hwnd_) return Status{};
         MSG msg{};
-        while (PeekMessageW(&msg, hwnd_, 0, 0, PM_REMOVE)) { TranslateMessage(&msg); DispatchMessageW(&msg); }
+        while (staged_count_ < staged_.size() && PeekMessageW(&msg, hwnd_, 0, 0, PM_REMOVE)) {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
         RECT rc{};
         if (GetClientRect(hwnd_, &rc) && rc.right > rc.left && rc.bottom > rc.top) {
             in_out_geom.width_px = static_cast<std::uint32_t>(rc.right - rc.left);
@@ -190,7 +204,11 @@ public: ~Win32Host() override { close(); }
         }
         const std::size_t take = (std::min)(cap, staged_count_);
         for (std::size_t i = 0; i < take; ++i) out[i] = staged_[i];
-        staged_count_ = 0; out_count = take;
+        staged_count_ -= take;
+        if (take != 0) {
+            for (std::size_t i = 0; i < staged_count_; ++i) staged_[i] = std::move(staged_[take + i]);
+        }
+        out_count = take;
         return Status{};
     }
 
@@ -208,6 +226,7 @@ private: HWND hwnd_ = nullptr;
     IDCompositionDevice* dcomp_dev_ = nullptr; IDCompositionTarget* dcomp_target_ = nullptr; IDCompositionVisual* dcomp_visual_ = nullptr;
     bool has_presented_ = false;
     std::array<WindowEvent, 64> staged_{}; std::size_t staged_count_ = 0;
+    Win32Utf16Decoder text_input_{};
 };
 
 LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
@@ -222,10 +241,10 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         we.modifiers = current_win32_mods(); we.key_code = static_cast<std::uint32_t>(wp); we.key_sym = static_cast<std::uint32_t>(wp);
         if (we.kind == interface::InputKind::key_down) we.repeated = (lp & (static_cast<LPARAM>(1) << 30)) != 0;
         self->queue_from_wndproc(we);
-    } else if (self && msg == WM_CHAR && wp >= 0x20u && wp < 0x80u) {
-        WindowEvent we{}; we.kind = interface::InputKind::text; we.modifiers = current_win32_mods();
-        we.text[0] = static_cast<char>(wp); we.text_len = 1; self->queue_from_wndproc(we);
+    } else if (self && msg == WM_CHAR) {
+        self->queue_char(static_cast<std::uint32_t>(wp));
     } else if (self && (msg == WM_SETFOCUS || msg == WM_KILLFOCUS)) {
+        if (msg == WM_KILLFOCUS) self->reset_text_input();
         WindowEvent we{}; we.kind = interface::InputKind::focus; we.focused = (msg == WM_SETFOCUS); self->queue_from_wndproc(we);
     }
     return DefWindowProcW(hwnd, msg, wp, lp);

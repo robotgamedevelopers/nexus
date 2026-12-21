@@ -62,10 +62,21 @@ add_library(nexus_app_broker STATIC
     broker/confined_io.cpp
     broker/ssh_github.h
     broker/ssh_github.cpp
+    broker/registry_tool.h
+    broker/registry_tool.cpp
     broker/social_services.h
     broker/social_services.cpp
     broker/status_tools.h
     broker/status_tools.cpp
+    broker/timer_tools.h
+    broker/timer_tools.cpp
+    broker/ui_tool.h
+    broker/ui_tool.cpp
+    broker/duty_tool.h
+    broker/duty_tool.cpp
+    broker/bus_duty_host.h
+    broker/board_tools.h
+    broker/board_tools.cpp
     broker/mcp_server.h
     broker/mcp_server.cpp)
 target_include_directories(nexus_app_broker PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/..)
@@ -125,11 +136,23 @@ if(NEXUS_UNIFIED_ENGINE)
     add_subdirectory(migration)
     add_subdirectory(application)
 
+    # The board's BoardHost over the A9 bus and the A2 store (app/broker/board_bus_host.h): the engine hands it to the
+    # broker as BrokerConfig::board_host.
+    add_library(nexus_app_board_host STATIC
+        broker/board_bus_host.h
+        broker/board_bus_host.cpp)
+    target_include_directories(nexus_app_board_host PUBLIC
+        ${CMAKE_CURRENT_SOURCE_DIR}/..
+        ${CMAKE_CURRENT_SOURCE_DIR}/../core)
+    target_link_libraries(nexus_app_board_host PUBLIC nexus_app_broker nexus_app_bus nexus_app_store nexus_core_crypto)
+    target_compile_options(nexus_app_board_host PRIVATE ${app_warnings})
+
     add_library(nexus_app_engine STATIC
         engine/engine.h
         engine/engine.cpp
         engine/composer_checkpoint.h
         engine/roster_selection.h
+        engine/ui_layer_store.h
         engine/wall_enforcer.h
         engine/wall_enforcer.cpp
         engine/jobs_store.h
@@ -154,6 +177,7 @@ if(NEXUS_UNIFIED_ENGINE)
         nexus_app_bridge
         nexus_app_runtime
         nexus_app_broker
+        nexus_app_board_host
         nexus_app_store
         nexus_app_vault
         nexus_app_wall
@@ -375,7 +399,7 @@ if(NEXUS_UNIFIED_ENGINE)
                 secret_dialog multiline_composer transcript_scroll client_lock
                 prompt_validation reconnect_churn outbox_crash_recovery tab_focus_return
                 crash_loop_recovery fault_isolation error_codes bus_fanout
-                midturn_stop bus_reply_thread queued_stop_clear headless_attach
+                midturn_stop bus_reply_thread queued_stop_clear session_clear headless_attach
                 non_admin_peer_bus headless_streaming_attach rapid_tab_cycle empty_reply_turn
                 tool_call_crash two_windows_diff_tabs tool_call_stop multi_ai_config_isolation
                 multi_tool_calls two_windows_failover mid_tool_reconnect tool_call_redaction
@@ -512,6 +536,16 @@ if(NEXUS_UNIFIED_ENGINE)
         add_test(NAME app_engine_redaction_test COMMAND app_engine_redaction_test
                  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_redaction_test)
         set_tests_properties(app_engine_redaction_test PROPERTIES LABELS unit TIMEOUT 60)
+
+        # The board's MCP verbs end to end: McpServer -> handle_board -> BusBoardHost -> BusEngine over the engine's
+        # A2StoreBusBackend and a real A2 store on disk, callers bound as the server binds them.
+        add_executable(app_engine_board_mcp_test tests/engine_board_mcp_test.cpp)
+        target_link_libraries(app_engine_board_mcp_test PRIVATE nexus_app_engine)
+        target_compile_options(app_engine_board_mcp_test PRIVATE ${app_warnings})
+        file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_board_mcp_test)
+        add_test(NAME app_engine_board_mcp_test COMMAND app_engine_board_mcp_test
+                 WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_board_mcp_test)
+        set_tests_properties(app_engine_board_mcp_test PROPERTIES LABELS unit TIMEOUT 60)
 
         add_executable(app_engine_copy_roots_test tests/engine_copy_roots_test.cpp)
         target_link_libraries(app_engine_copy_roots_test PRIVATE nexus_app_engine)

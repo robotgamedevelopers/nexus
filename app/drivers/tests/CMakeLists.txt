@@ -12,6 +12,11 @@ add_executable(app_drivers_walk drivers_walk.cpp)
 target_link_libraries(app_drivers_walk PRIVATE nexus_app_drivers_mock_on)
 target_compile_options(app_drivers_walk PRIVATE ${app_drivers_test_warnings})
 
+# The Grok child batch's trace walk (models/GrokChildBatchTrace.tla).
+add_executable(app_drivers_grok_batch_walk grok_batch_walk.cpp)
+target_link_libraries(app_drivers_grok_batch_walk PRIVATE nexus_app_drivers)
+target_compile_options(app_drivers_grok_batch_walk PRIVATE ${app_drivers_test_warnings})
+
 if(APP_DRIVERS_TESTS)
     add_executable(muse_terminal_test muse_terminal_test.cpp)
     target_link_libraries(muse_terminal_test PRIVATE nexus_app_drivers)
@@ -33,6 +38,9 @@ if(APP_DRIVERS_TESTS)
     add_test(NAME app_drivers_unit COMMAND app_drivers_test --unit)
     set_tests_properties(app_drivers_unit PROPERTIES LABELS unit TIMEOUT 60)
 
+    add_test(NAME app_drivers_stop COMMAND app_drivers_test --stop)
+    set_tests_properties(app_drivers_stop PROPERTIES LABELS unit TIMEOUT 60)
+
     add_test(NAME app_drivers_functional COMMAND app_drivers_test --functional)
     set_tests_properties(app_drivers_functional PROPERTIES LABELS functional TIMEOUT 60)
 
@@ -44,6 +52,13 @@ if(APP_DRIVERS_TESTS)
     target_compile_definitions(app_drivers_mock_refused_test PRIVATE
         FAKE_VENDOR_CLI_PATH="$<TARGET_FILE:fake_vendor_cli>"
     )
+    # The Grok child batch (nexus_child_batch): state, ledger, restart, end reasons, worker session/new.
+    add_executable(app_drivers_grok_batch_test grok_batch_test.cpp)
+    target_link_libraries(app_drivers_grok_batch_test PRIVATE nexus_app_drivers)
+    target_compile_options(app_drivers_grok_batch_test PRIVATE ${app_drivers_test_warnings})
+    add_test(NAME app_drivers_grok_batch COMMAND app_drivers_grok_batch_test)
+    set_tests_properties(app_drivers_grok_batch PROPERTIES LABELS unit TIMEOUT 60)
+
     add_test(NAME app_drivers_mock_refused COMMAND app_drivers_mock_refused_test --mock-refused)
     set_tests_properties(app_drivers_mock_refused PROPERTIES LABELS unit TIMEOUT 60)
 
@@ -57,4 +72,11 @@ if(APP_DRIVERS_TESTS)
     )
     add_test(NAME app_drivers_cases COMMAND app_drivers_cases_test)
     set_tests_properties(app_drivers_cases PROPERTIES LABELS unit TIMEOUT 60)
+
+    # /restart of one AI (restart.cpp): the stop path, then a fresh driver; never refused; a sign-in hold stands.
+    add_executable(app_drivers_restart_test restart_test.cpp)
+    target_link_libraries(app_drivers_restart_test PRIVATE nexus_app_drivers)
+    target_compile_options(app_drivers_restart_test PRIVATE ${app_drivers_test_warnings})
+    add_test(NAME app_drivers_restart COMMAND app_drivers_restart_test)
+    set_tests_properties(app_drivers_restart PROPERTIES LABELS unit TIMEOUT 60)
 endif()

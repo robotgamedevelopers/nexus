@@ -486,6 +486,47 @@ void test_transcript_slot_rich_display_and_search_offsets() {
     CHECK(transcript.viewport_line(5) == "Use a ` $\\to$ then →. ←");
 }
 
+void test_workspace_relative_image_fallback() {
+    const auto blocks = parse_transcript_markdown(77,
+        "Before\n![Triangle](./work/triangle.png)\nAfter\n"
+        "![](images/plot.png)\n![Outside](../outside.png)\n",
+        false, false);
+    CHECK(blocks.size() == 5);
+    CHECK(blocks[0].rendered_text == "Before");
+    CHECK(blocks[1].kind == TranscriptBlockKind::ImageFallback);
+    CHECK(blocks[1].rendered_text == "Triangle (./work/triangle.png)");
+    CHECK(blocks[1].image_key.empty() && blocks[1].image_blob_id.empty());
+    CHECK(blocks[2].rendered_text == "After");
+    CHECK(blocks[3].kind == TranscriptBlockKind::ImageFallback);
+    CHECK(blocks[3].rendered_text == "images/plot.png");
+    CHECK(blocks[4].kind == TranscriptBlockKind::ImageFallback);
+    CHECK(blocks[4].rendered_text == "Outside (../outside.png)");
+
+    const auto unchanged = [](std::string_view text, bool from_person = false) {
+        const auto parsed = parse_transcript_markdown(77, text, from_person, false);
+        CHECK(parsed.size() == 1);
+        CHECK(parsed[0].kind == TranscriptBlockKind::Paragraph);
+        CHECK(parsed[0].rendered_text == text);
+    };
+    unchanged("![Private](https://example.test/file.png)");
+    unchanged("![Triangle](./work/triangle.png)", true);
+    unchanged("![Triangle](./work/triangle");
+
+    SessionTranscript transcript;
+    const HideModeConfig filter;
+    transcript.set_scroll_y(0);
+    transcript.append_streaming_ai(27, "![Triangle](./work/triangle.png)");
+    (void)transcript.viewport(filter, 480, 160);
+    CHECK(transcript.viewport_line(0) == "Triangle (./work/triangle.png)");
+    transcript.finish_ai_turn(27);
+
+    SessionTranscript reopened;
+    reopened.restore_handover(transcript.export_handover());
+    (void)reopened.viewport(filter, 480, 160);
+    CHECK(reopened.viewport_line(0) == "Triangle (./work/triangle.png)");
+    CHECK(reopened.viewport_line_kind(0) == TranscriptBlockKind::ImageFallback);
+}
+
 void test_issue_1098_image_quote_rich_copy_and_math() {
     const std::string md =
         "# Findings\n"
@@ -3448,6 +3489,7 @@ int main() {
     test_chrome_tabs_groups_drag_pips_undo_and_responsive();
     test_pending_dash_perimeter_snapping_all_64_steps();
     test_issue_1098_image_quote_rich_copy_and_math();
+    test_workspace_relative_image_fallback();
     test_inline_math_symbol_anywhere_1206();
     test_transcript_parse_blocks_desktop_port();
     test_viewport_soft_break_joins_desktop_port();

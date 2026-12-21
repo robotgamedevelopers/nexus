@@ -35,7 +35,8 @@ std::string take_and_scrub_env(const char* name) {
 }
 
 void collect_safe_host_env(std::vector<std::string>& dst) {
-    for (const char* k : {"PATH", "HOME", "LANG", "TMPDIR", "NOVA_BUS_REDIS", "NOVA_BUS_USER", "NOVA_SPRINT_ADDR", "NOVA_CONFIG_DB"}) {
+    for (const char* k : {"PATH", "HOME", "LANG", "TMPDIR", "NOVA_BUS_REDIS", "NOVA_BUS_USER", "NOVA_SPRINT_ADDR", "NOVA_CONFIG_DB",
+                          "NOVA_PG_DSN", "NOVA_PG_PASSWORD"}) {
         const std::string v = read_host_env(k);
         if (!v.empty()) dst.push_back(std::string(k) + "=" + v);
     }

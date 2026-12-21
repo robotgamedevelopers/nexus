@@ -15,6 +15,7 @@
 // itself only ever sees a broker-private staging file; these calls move bytes between it and the workspace.
 #pragma once
 
+#include <cstdint>
 #include <string>
 
 namespace nexus::app::broker {
@@ -27,6 +28,21 @@ bool confined_stage_copy_to(const std::string& root, const std::string& rel, con
 // Writes the bytes of staged_path into <root>/<rel>, creating it (0600) or truncating a regular one-link file.
 bool confined_commit_copy_from(const std::string& staged_path, const std::string& root, const std::string& rel,
                                std::string& why);
+
+// Reads the regular one-link file at <root>/<rel> (reached as above) into out, refusing one over max_bytes. why is a
+// short reason without a path: no such file, a symbolic link on the way, not a regular file, other hard links, or
+// over the limit (then too_large is set).
+bool confined_read_bytes(const std::string& root, const std::string& rel, std::uint64_t max_bytes, std::string& out,
+                         bool& too_large, std::string& why);
+
+// Whether anything (a file, a directory, a link) is at <root>/<rel>, the directories on the way reached as above.
+// Advisory: confined_create_new is what refuses to write over one.
+bool confined_exists(const std::string& root, const std::string& rel);
+
+// Creates <root>/<rel> new (0600) with bytes, never over anything there (exists is set then) nor through a link; a
+// part-written file is removed.
+bool confined_create_new(const std::string& root, const std::string& rel, const std::string& bytes, bool& exists,
+                         std::string& why);
 
 // Tests only: skip openat2 on Linux so the component walk is exercised there too.
 void confined_io_force_walk_for_tests(bool on);

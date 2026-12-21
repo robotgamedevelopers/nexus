@@ -48,3 +48,21 @@ add_test(NAME app_bus_nodiscard_planted COMMAND ${CMAKE_COMMAND} "-DCOMMAND=${bu
 add_test(NAME app_bus_switch_enum_planted COMMAND ${CMAKE_COMMAND} "-DCOMMAND=${bus_sw_cmd}" "-DEXPECT=${bus_expect_switch_msg}" -P ${bus_expect_script})
 set_tests_properties(app_bus_nodiscard_planted app_bus_switch_enum_planted
     PROPERTIES LABELS check RESOURCE_LOCK app_bus_planted_build)
+
+# Timed messages ported from v1 (docs/notes.md, Wakes and Timers): wakes and timers as turns of a mock driver.
+add_executable(app_bus_timers_test timers_test.cpp)
+target_link_libraries(app_bus_timers_test PRIVATE nexus_app_bus)
+target_compile_options(app_bus_timers_test PRIVATE ${app_bus_warnings})
+if(MSVC)
+    target_compile_definitions(app_bus_timers_test PRIVATE _CRT_SECURE_NO_WARNINGS)
+endif()
+add_test(NAME app_bus_timers_test COMMAND app_bus_timers_test)
+set_tests_properties(app_bus_timers_test PROPERTIES LABELS unit TIMEOUT 30)
+
+# v2's timers walked for v1's model, models/RepeatWakes.tla through models/RepeatWakesTrace.tla (app/bus/models).
+add_executable(app_bus_repeat_wakes_walk repeat_wakes_walk.cpp walk.h)
+target_link_libraries(app_bus_repeat_wakes_walk PRIVATE nexus_app_bus)
+target_compile_options(app_bus_repeat_wakes_walk PRIVATE ${app_bus_warnings})
+if(MSVC)
+    target_compile_definitions(app_bus_repeat_wakes_walk PRIVATE _CRT_SECURE_NO_WARNINGS)
+endif()

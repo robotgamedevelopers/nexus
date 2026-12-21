@@ -2142,6 +2142,87 @@ std::vector<std::uint8_t> make_png(std::uint32_t w, std::uint32_t h) {
     return out;
 }
 
+void test_codex_failed_turn_keeps_driver_and_child() {
+    const TempDir tmp("codex-turn-refusal");
+    st::MemFs mem;
+    std::unique_ptr<st::Store> store;
+    CHECK(st::Store::open(mem, "refusal", st::OpenOptions{}, store).is_ok());
+    std::vector<std::string> methods;
+    MockProcessHost host([&](std::string_view line) -> std::vector<std::string> {
+        JsonValue request;
+        CHECK(parse_json(line, request).is_ok());
+        const auto method = request.get_str("method").value_or("");
+        methods.push_back(method);
+        const auto id = request.get_u64("id").value_or(0);
+        if (method == "initialize") {
+            return {"{\"id\":" + std::to_string(id) + R"(,"result":{}})"};
+        }
+        if (method == "thread/start") {
+            return {"{\"id\":" + std::to_string(id) + R"(,"result":{"thread":{"id":"root"}}})"};
+        }
+        return {};
+    });
+
+    std::unique_ptr<DriverSessionManager> mgr;
+    CHECK(open_test_mgr(*store, host, "g-refusal", tmp.path.string(), mgr).is_ok());
+    SessionConfig cfg;
+    cfg.session_id = "codex";
+    cfg.ai_name = "fixture";
+    cfg.harness = Harness::Codex;
+    cfg.binary = "/bin/codex";
+    cfg.project_dir = tmp.path.string();
+    cfg.account_home = tmp.path.string();
+    cfg.include_project_tools = false;
+    CHECK(mgr->create_or_update_session(cfg).is_ok());
+    CHECK(mgr->submit_prompt(cfg.session_id, "first prompt").is_ok());
+
+    const auto poll = [&](std::uint64_t now) { CHECK(mgr->poll_session(cfg.session_id, 0, now).is_ok()); };
+    poll(1000);
+    poll(1001);
+    CHECK(mgr->session(cfg.session_id)->open_turn == 1);
+    const auto pid = mgr->driver_pid(cfg.session_id);
+    CHECK(pid > 0);
+    host.enqueue_stdout_all(
+        R"({"method":"turn/started","params":{"threadId":"root","turn":{"id":"first"}}})");
+    host.enqueue_stdout_all(
+        R"({"method":"item/completed","params":{"threadId":"root","turnId":"first","item":{"type":"subAgentActivity","kind":"started","agentThreadId":"child","agentPath":"/root/worker"}}})");
+    poll(1002);
+    CHECK(mgr->session(cfg.session_id)->child_count == 1);
+
+    const std::string failure =
+        R"({"method":"turn/completed","params":{"threadId":"root","turn":{"id":"first","status":"failed","error":{"codexErrorInfo":{"other":{}},"message":"Synthetic refusal"}}}})";
+    host.enqueue_stdout_all(failure);
+    poll(1003);
+    const auto* failed = mgr->session(cfg.session_id);
+    CHECK(failed->open_turn == 0 && failed->last_turn_errored);
+    CHECK(failed->last_error_message == "Codex did not complete the turn (failed) [other]: Synthetic refusal");
+    CHECK(failed->transcript.back().text == failed->last_error_message);
+    CHECK(failed->driver_alive && !failed->driver_down && failed->child_count == 1);
+    CHECK(mgr->session_activity(cfg.session_id, 1003) == SessionActivity::Working);
+
+    CHECK(mgr->submit_prompt(cfg.session_id, "second prompt").is_ok());
+    CHECK(mgr->session(cfg.session_id)->open_turn == 2);
+    host.enqueue_stdout_all(failure);
+    poll(1004);
+    CHECK(mgr->session(cfg.session_id)->open_turn == 2);
+    host.enqueue_stdout_all(
+        R"({"method":"turn/started","params":{"threadId":"root","turn":{"id":"second"}}})");
+    host.enqueue_stdout_all(
+        R"({"method":"turn/completed","params":{"threadId":"child","turn":{"id":"child-turn","status":"completed"}}})");
+    host.enqueue_stdout_all(
+        R"({"method":"item/agentMessage/delta","params":{"threadId":"root","turnId":"second","delta":"Recovered"}})");
+    host.enqueue_stdout_all(
+        R"({"method":"turn/completed","params":{"threadId":"root","turn":{"id":"second","status":"completed"}}})");
+    poll(1005);
+    const auto* recovered = mgr->session(cfg.session_id);
+    CHECK(recovered->open_turn == 0 && recovered->child_count == 0);
+    CHECK(!recovered->last_turn_errored && recovered->last_error_message.empty());
+    CHECK(recovered->transcript.back().text == "Recovered");
+    CHECK(mgr->driver_pid(cfg.session_id) == pid);
+    CHECK(host.spawned_specs().size() == 1);
+    CHECK(methods == (std::vector<std::string>{"initialize", "initialized", "thread/start", "turn/start", "turn/start"}));
+}
+
 void test_codex_boot_waits_for_thread_before_first_prompt() {
     const TempDir tmp("codex-boot-gates");
     st::MemFs mem;
@@ -4352,6 +4433,46 @@ void test_throwing_queued_write_consumes_the_turn() {
     CHECK(mgr->submit_prompt(cfg.session_id, "next", &turn).is_ok());
     CHECK(turn == 3 && writes == 3);
     std::puts("  PASS test_throwing_queued_write_consumes_the_turn");
+}
+
+void test_clear_retires_busy_driver_and_keeps_queued_peer_work() {
+    st::MemFs mem;
+    std::unique_ptr<st::Store> store;
+    CHECK(st::Store::open(mem, "clear-context", st::OpenOptions{}, store).is_ok());
+    MockProcessHost host;
+    std::unique_ptr<DriverSessionManager> mgr;
+    CHECK(open_test_mgr(*store, host, "g-clear", "/srv", mgr).is_ok());
+
+    SessionConfig cfg;
+    cfg.session_id = "s-clear";
+    cfg.ai_name = "emma";
+    cfg.harness = Harness::Mock;
+    cfg.binary = "/bin/mock";
+    CHECK(mgr->create_or_update_session(cfg).is_ok());
+    CHECK(mgr->submit_prompt(cfg.session_id, "Open turn").is_ok());
+    CHECK(mgr->submit_prompt(cfg.session_id, "Waiting person prompt").is_ok());
+    CHECK(mgr->submit_prompt(cfg.session_id, "Waiting peer prompt", nullptr, true).is_ok());
+    CHECK(mgr->session(cfg.session_id)->open_turn == 1);
+    CHECK(mgr->session(cfg.session_id)->queue.size() == 2);
+    CHECK(mgr->driver_pid(cfg.session_id) > 0);
+
+    CHECK(mgr->clear_session_context(cfg.session_id).is_ok());
+    CHECK(mgr->driver_pid(cfg.session_id) == -1);
+    mgr.reset();
+    CHECK(open_test_mgr(*store, host, "g-clear", "/srv", mgr).is_ok());
+
+    const auto* fresh = mgr->session(cfg.session_id);
+    CHECK(fresh != nullptr);
+    CHECK(fresh->transcript.empty() && fresh->vendor_session_id.empty());
+    CHECK(fresh->open_turn == 0 && fresh->next_turn == 2 && fresh->return_owed == 0);
+    CHECK(!fresh->driver_alive && !fresh->durable_live);
+    CHECK(fresh->queue.size() == 1 && fresh->queue.front().is_peer);
+    CHECK(fresh->queue.front().text == "Waiting peer prompt");
+    CHECK(mgr->blank_slate(cfg.session_id).is_ok());
+    CHECK(mgr->clear_session_context(cfg.session_id).is_ok());
+    CHECK(mgr->session(cfg.session_id)->stopped_by_person);
+    CHECK(mgr->session(cfg.session_id)->queue.size() == 1);
+    std::printf("  PASS test_clear_retires_busy_driver_and_keeps_queued_peer_work\n");
 }
 
 void test_h10_queue_drains_on_error_and_fifo_no_overtake() {
@@ -6742,10 +6863,121 @@ void test_terminal_notice_order_and_no_prompt_replay() {
     }
 }
 
+// Stop and stay stopped (app/common/stop_rule.h; v1 #1272, #1295): the person's stop interrupts the open turn, drops
+// the person's queue and steers, keeps another AI's prompt; nothing but the person opens a turn after it, also across a
+// restart of the manager; the person's prompt goes first, then what was held.
+void test_stop_blank_slate_and_stay_stopped() {
+    st::MemFs mem;
+    std::unique_ptr<st::Store> store;
+    CHECK(st::Store::open(mem, "stop-blank", st::OpenOptions{}, store).is_ok());
+    MockProcessHost host;
+    std::vector<std::string> sent;
+    host.set_reply_handler([&](std::string_view line) -> std::vector<std::string> {
+        sent.emplace_back(line);
+        return {};
+    });
+    std::unique_ptr<DriverSessionManager> mgr;
+    CHECK(open_test_mgr(*store, host, "g-stop", "/srv", mgr).is_ok());
+    SessionConfig cfg;
+    cfg.session_id = "s-stop";
+    cfg.ai_name = "emma";
+    cfg.harness = Harness::Mock;
+    cfg.binary = "/bin/mock";
+    CHECK(mgr->create_or_update_session(cfg).is_ok());
+
+    std::uint64_t t1 = 0;
+    CHECK(mgr->submit_prompt("s-stop", "person-A", &t1).is_ok() && t1 == 1);
+    CHECK(mgr->submit_prompt("s-stop", "person-queued", nullptr, false).is_ok());
+    CHECK(mgr->submit_prompt("s-stop", "peer-queued", nullptr, /*is_peer=*/true).is_ok());
+    CHECK(mgr->session("s-stop")->queue.size() == 2);
+
+    DriverBlankSlate slate;
+    const std::size_t before_stop = sent.size();
+    CHECK(mgr->blank_slate("s-stop", &slate).is_ok());
+    CHECK(slate.turn_stopped && sent.size() == before_stop + 1);  // the interrupt went to the harness
+    CHECK(slate.prompts_dropped == 1 && slate.peer_prompts_kept == 1);
+    CHECK(mgr->session("s-stop")->stopped_by_person);
+    CHECK(mgr->session("s-stop")->queue.size() == 1 && mgr->session("s-stop")->queue.front().text == "peer-queued");
+
+    // The stopped turn ends: nothing drains, no peer steer, no wake opens a turn.
+    proto::Done d1;
+    d1.turn = 1;
+    d1.outcome = proto::Outcome::Ok;
+    host.enqueue_stdout_all(proto::encode_driver_message(d1));
+    CHECK(mgr->poll_session("s-stop", 0, 1000ULL).is_ok());
+    CHECK(mgr->session("s-stop")->open_turn == 0);
+    const std::size_t after_turn = sent.size();
+    CHECK(mgr->submit_prompt("s-stop", "peer-later", nullptr, true, 1100ULL).is_ok());
+    CHECK(!mgr->send_automated_wake("s-stop", "harness wake", 1200ULL).is_ok());
+    CHECK(mgr->session("s-stop")->wake_pending);
+    (void)mgr->check_reset_auto_wakes(1300ULL);
+    CHECK(mgr->session("s-stop")->open_turn == 0 && sent.size() == after_turn);
+    CHECK(mgr->session_activity("s-stop", 1300ULL) == SessionActivity::Idle);  // grey although work waits
+
+    // A restart of the manager finds the session stopped.
+    mgr.reset();
+    CHECK(open_test_mgr(*store, host, "g-stop", "/srv", mgr).is_ok());
+    CHECK(mgr->session("s-stop") != nullptr && mgr->session("s-stop")->stopped_by_person);
+    CHECK(mgr->session("s-stop")->queue.size() == 2);
+    (void)mgr->check_reset_auto_wakes(1400ULL);
+    CHECK(mgr->session("s-stop")->open_turn == 0);
+
+    // The person's prompt ends the stop and goes first; the held peer prompts follow, in order.
+    std::uint64_t tp = 0;
+    const std::size_t before_person = sent.size();
+    CHECK(mgr->submit_prompt("s-stop", "person-B", &tp, false, 1500ULL).is_ok());
+    CHECK(tp != 0 && !mgr->session("s-stop")->stopped_by_person);
+    CHECK(sent.size() > before_person && sent.back().find("person-B") != std::string::npos);
+    CHECK(mgr->session("s-stop")->queue.size() == 2 && mgr->session("s-stop")->queue.front().text == "peer-queued");
+    proto::Done d2;
+    d2.turn = tp;
+    d2.outcome = proto::Outcome::Ok;
+    host.enqueue_stdout_all(proto::encode_driver_message(d2));
+    CHECK(mgr->poll_session("s-stop", 0, 1600ULL).is_ok());
+    CHECK(mgr->session("s-stop")->open_turn != 0 && sent.back().find("peer-queued") != std::string::npos);
+
+    // end_stop_by_person (an empty Enter) ends a stop and lets what was held go, sending nothing of its own.
+    CHECK(mgr->blank_slate("s-stop", &slate).is_ok());
+    CHECK(mgr->session("s-stop")->queue.size() == 1);  // peer-later kept
+    proto::Done d3;
+    d3.turn = mgr->session("s-stop")->open_turn;
+    d3.outcome = proto::Outcome::Ok;
+    host.enqueue_stdout_all(proto::encode_driver_message(d3));
+    CHECK(mgr->poll_session("s-stop", 0, 1700ULL).is_ok());
+    CHECK(mgr->session("s-stop")->open_turn == 0);
+    CHECK(mgr->end_stop_by_person("s-stop", 1800ULL).is_ok());
+    CHECK(mgr->session("s-stop")->open_turn != 0 && sent.back().find("peer-later") != std::string::npos);
+
+    // A new person prompt releases the hold, but the interrupted turn must never receive a steer.
+    CHECK(mgr->blank_slate("s-stop", &slate).is_ok());
+    CHECK(mgr->submit_prompt("s-stop", "resume").is_ok());
+    CHECK(!mgr->session("s-stop")->stopped_by_person);
+    CHECK(!mgr->steer_open_turn("s-stop", "peer while stopping", false).is_ok());
+
+    const TempDir tmp("stop-before-codex-ready");
+    cfg.session_id = "cold";
+    cfg.harness = Harness::Codex;
+    cfg.binary = "/bin/codex";
+    cfg.project_dir = tmp.path.string();
+    cfg.account_home = tmp.path.string();
+    cfg.include_project_tools = false;
+    CHECK(mgr->create_or_update_session(cfg).is_ok());
+    CHECK(mgr->blank_slate("cold").is_ok());
+    CHECK(mgr->submit_prompt("cold", "held", nullptr, true).is_ok());
+    CHECK(mgr->submit_prompt("cold", "resume first").is_ok());
+    const auto& pending = mgr->session("cold")->queue;
+    CHECK(pending.size() == 2 && pending.front().text == "resume first" && pending.back().text == "held");
+}
+
 int main(int argc, char** argv) {
     bool run_unit = true;
     bool run_func = true;
     if (argc > 1) {
+        if (std::strcmp(argv[1], "--stop") == 0) {
+            test_stop_blank_slate_and_stay_stopped();
+            std::printf("ALL PASSED (%d assertions)\n", g_checks.load());
+            return 0;
+        }
         if (std::strcmp(argv[1], "--unit") == 0) run_func = false;
         else if (std::strcmp(argv[1], "--functional") == 0) run_unit = false;
         else if (std::strcmp(argv[1], "--mock-refused") == 0) {
@@ -6796,6 +7028,7 @@ int main(int argc, char** argv) {
         test_one_turn_child_separation_and_ended_work_return();
         test_harness_updater_pq_verify_canary_and_rollback();
         test_committed_head_instructions_and_memory_md();
+        test_codex_failed_turn_keeps_driver_and_child();
         test_codex_boot_waits_for_thread_before_first_prompt();
         test_codex_boot_timeout_preserves_queued_prompt();
         test_codex_generated_image_staging_and_adapter();
@@ -6814,7 +7047,9 @@ int main(int argc, char** argv) {
         test_terminal_notice_order_and_no_prompt_replay();
         test_adapter_exception_closes_only_its_turn();
         test_throwing_queued_write_consumes_the_turn();
+        test_clear_retires_busy_driver_and_keeps_queued_peer_work();
         test_h10_queue_drains_on_error_and_fifo_no_overtake();
+        test_stop_blank_slate_and_stay_stopped();
         test_h10_ratelimit_drain_wake_preserve_and_peer_flag();
         test_dead_pipe_start_and_preempt_propagate_failed();
         test_stdout_framing_oversized_and_unparseable_preserves_done();

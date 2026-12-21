@@ -438,8 +438,9 @@ void test_rpc_and_mcp_exit_redaction() {
     CHECK(saw_audit);
 
     // 3. McpServer tool result (nexus_health returning ok result text containing registered secret + PEM).
-    caller.health.bus_status = "error";
-    caller.health.bus_detail = "diag " + rpc_secret + " -----BEGIN PRIVATE KEY----- " + fake_pem_body +
+    caller.health.bus_kind = nexus::app::broker::HealthSnapshot::BusKind::query;
+    caller.health.bus_error = true;
+    caller.health.bus_text = "diag " + rpc_secret + " -----BEGIN PRIVATE KEY----- " + fake_pem_body +
                                " -----END PRIVATE KEY-----";
     const std::string mcp_health_req =
         "{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"tools/call\",\"params\":{\"name\":\"nexus_health\",\"arguments\":{}}}";

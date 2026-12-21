@@ -2,14 +2,9 @@
 // repeats come as one; scheduled; cancel; the wake turn's text), driven through v2's MCP surface on a fake clock.
 //
 // The cases are data: tests/fixtures/v1-parity/timers/cases.json, v1's behaviour at main 01058c7a (its README cites
-// the source line each case comes from). This file only runs them. It is expected to fail on v2 until the feature is
-// ported: today v2's nexus_bus_send has no at/in/every/key and nexus_bus_status no scheduled/cancel.
-//
-// PORT SEAM: World below is the one place a port changes. It builds v2's McpServer (the MCP surface every case calls)
-// and v2's BusEngine (app/bus, which turns a due wake into a turn) on one ManualClock. Today the two are not joined:
-// the port joins them (the broker's bus tools reach the BusEngine), and changes only World::make_config and, if it
-// must, World's constructor. The steps, the matcher and the fixture stay as they are.
+// the source line each case comes from). A native broker adapter connects the fake clock and bus to MCP.
 
+#include "app/broker/bus_timer_port.h"
 #include "app/broker/json.h"
 #include "app/broker/mcp_server.h"
 #include "bus.h"
@@ -184,7 +179,7 @@ struct CallResult {
 class World {
 public:
     World(const std::vector<std::string>& ais, std::uint64_t start_ms)
-        : clock_(start_ms), bus_(store_, clock_, scanner_, sink_), mcp_(make_config()) {
+        : clock_(start_ms), bus_(store_, clock_, scanner_, sink_), timer_port_(bus_), mcp_(make_config()) {
         if (!bus_.init_home("0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7a4", "000000000000000a").ok) setup_ok = false;
         for (const auto& ai : ais) {
             std::uint64_t sid = 0;
@@ -273,7 +268,7 @@ private:
         cfg.directory.enable_host_nova_bridge = true;
         cfg.clock_ms = [this] { return clock_.now_ms(); };
         cfg.process_runner = &runner_;
-        // PORT SEAM: join cfg to bus_ here once the broker's bus tools reach a BusEngine.
+        cfg.timer_port = &timer_port_;
         return cfg;
     }
 
@@ -288,6 +283,7 @@ private:
     RecordingSink sink_;
     RecordingRunner runner_;
     bus::BusEngine bus_;
+    nexus::app::broker::BusTimerPort timer_port_;
     McpServer mcp_;
     std::map<std::string, std::uint64_t> sessions_;
     std::map<std::string, std::size_t> seen_;

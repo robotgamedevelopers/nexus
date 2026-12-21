@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstdio>
 #include <cstdint>
 #include <cstdlib>
 #include <filesystem>
@@ -218,8 +219,8 @@ void test_json_and_mcp_stringified_args_re_fc59146b() {
     caller.workspace_org = "mas-bandwidth";
     caller.session_id = "sess-1";
     caller.versions.schema_build = 12345;
-    caller.health.bus_status = "delivering";
-    caller.health.bus_waiting = 2;
+    caller.health.bus_kind = HealthSnapshot::BusKind::query;
+    caller.health.bus_text = "Waiting 2";
     caller.health.meter.context_used = 12000;
     caller.health.meter.context_window = 200000;
     caller.health.meter.has_tokens = true;
@@ -238,7 +239,7 @@ void test_json_and_mcp_stringified_args_re_fc59146b() {
     CHECK(parse_json(list_r, list_doc, why));
     const JsonValue* tools = list_doc.find("result")->find("tools");
     CHECK(tools && tools->is_array() && tools->array_val.size() == 22);
-    CHECK(build_broker_tool_registry(false).size() == 10);
+    CHECK(build_broker_tool_registry(false).size() == 11);
 
     // Stringified JSON Arguments rough edge (re-fc59146b) works cleanly!
     const std::string stringified_call =
@@ -256,7 +257,7 @@ void test_json_and_mcp_stringified_args_re_fc59146b() {
     CHECK(health_txt.find("context 12k/200k (6%)") != std::string::npos);
 
     const std::string ver_txt = extract_text(call_tool_json(srv, caller, 5, "nexus_version", "{}"), is_err);
-    CHECK(!is_err && ver_txt.find("schema 12345") != std::string::npos);
+    CHECK(!is_err && ver_txt == "server: unknown (build none)\nclient: none connected");
     CHECK(srv.default_audit().snapshot().size() == 5);
 }
 
@@ -536,7 +537,7 @@ void test_dial_fd_socket_stream_parity() {
     stream_client.reset();
     server_thread.join();
     CHECK_OK(serve_status);
-    CHECK(reply.find("nexus core") != std::string::npos);
+    CHECK(reply.find("server: unknown (build none)") != std::string::npos);
 }
 
 class RecordingVaultPrompt final : public VaultPromptHost {
@@ -711,6 +712,109 @@ void test_r242_nexus_session_open() {
         call_tool_json(srv, child, 230, "nexus_session_open", R"({"name":"ok","brief":"hi"})"), is_err);
     CHECK(is_err);
     CHECK(sess_host.requests.size() == 1);
+}
+
+class RecordingDutyHost final : public DutyHost {
+public:
+    std::vector<DutyAsk> asks;
+    DutyAnswer next{true, "You are off duty."};
+    DutyAnswer duty(const DutyAsk& ask) override {
+        asks.push_back(ask);
+        return next;
+    }
+};
+
+// nexus_duty (v1 Hub::setDuty, docs/coming-back.md): served, caller-bound, checked before the host sees it.
+void test_nexus_duty_served_and_checked() {
+    RecordingDutyHost host;
+    BrokerConfig cfg;
+    cfg.directory = sample_directory();
+    cfg.duty_host = &host;
+    McpServer srv(std::move(cfg));
+    CallerContext rowan{"rowan", "glenn", "robotgamedevelopers", false, "7", false, {}, {}, ""};
+
+    const std::string list = srv.handle_json(rowan, R"({"jsonrpc":"2.0","id":300,"method":"tools/list"})");
+    CHECK(list.find("\"nexus_duty\"") != std::string::npos);
+    CHECK(list.find("off: other AIs' messages wait, held by nexus, and their senders are told") != std::string::npos);
+
+    bool is_err = true;
+    std::string text = extract_text(
+        call_tool_json(srv, rowan, 301, "nexus_duty", R"({"state":"off","until":"+2h","note":"reading the design"})"),
+        is_err);
+    CHECK(!is_err && text == "You are off duty.");
+    CHECK(host.asks.size() == 1);
+    if (host.asks.size() == 1) {
+        CHECK(host.asks[0].ai == "rowan" && host.asks[0].session_id == "7");
+        CHECK(host.asks[0].state == "off" && host.asks[0].until == "+2h" && host.asks[0].note == "reading the design");
+    }
+
+    // No state asks the presence; until or note without a state is refused, as v1's drivers do.
+    host.next = DutyAnswer{true, "Your presence: on duty."};
+    text = extract_text(call_tool_json(srv, rowan, 302, "nexus_duty", "{}"), is_err);
+    CHECK(!is_err && text == "Your presence: on duty.");
+    CHECK(host.asks.size() == 2 && host.asks.back().state.empty());
+    text = extract_text(call_tool_json(srv, rowan, 303, "nexus_duty", R"({"note":"x"})"), is_err);
+    CHECK(is_err && text == "Give until and note with a state.");
+    text = extract_text(call_tool_json(srv, rowan, 3032, "nexus_duty", R"({"until":"+1h"})"), is_err);
+    CHECK(is_err && text == "Give until and note with a state.");
+    (void)extract_text(call_tool_json(srv, rowan, 3031, "nexus_duty", "{}"), is_err);
+    CHECK(!is_err && host.asks.size() == 3);
+
+    // A host refusal is an error to the AI, with its text.
+    host.next = DutyAnswer{false, "Your presence was not kept: disk full"};
+    text = extract_text(call_tool_json(srv, rowan, 304, "nexus_duty", R"({"state":"on"})"), is_err);
+    CHECK(is_err && text == "Your presence was not kept: disk full");
+    CHECK(host.asks.size() == 4);
+
+    // Each refused before the host: bad state, until's shape, unknown or spoofed keys, non-strings. The note is the
+    // host's to check, after until's time (v1's order): app_duty_bus_test.
+    const std::vector<std::string> bad = {
+        R"({"state":""})",
+        R"({"state":"away"})",
+        R"({"state":"off","until":""})",
+        R"({"state":"ON"})",
+        R"({"state":"off","until":"2h"})",
+        R"({"state":"off","until":"+0h"})",
+        R"({"state":"off","until":"+5d"})",
+        R"({"state":"off","until":"+1234567m"})",
+        R"({"state":"off","until":"2026-12-01 18:00:00Z"})",
+        R"({"state":"off","why":"x"})",
+        R"({"state":"off","ai":"emma"})",
+        R"({"state":true})",
+    };
+    int id = 310;
+    for (const auto& args : bad) {
+        is_err = false;
+        const std::string reply = call_tool_json(srv, rowan, ++id, "nexus_duty", args);
+        (void)extract_text(reply, is_err);
+        CHECK(is_err || reply.find("\"error\"") != std::string::npos);
+    }
+    CHECK(host.asks.size() == 4);
+    text = extract_text(call_tool_json(srv, rowan, ++id, "nexus_duty", R"({"state":"away"})"), is_err);
+    CHECK(text == "Give state as on, available or off (or none, to ask what it is).");
+
+    // The longest note and a UTC until pass the broker's checks.
+    host.next = DutyAnswer{true, "ok"};
+    (void)extract_text(call_tool_json(srv, rowan, ++id, "nexus_duty",
+                                      std::string(R"({"state":"available","until":"2026-12-16T18:00:00Z","note":")") +
+                                          std::string(200, 'n') + R"("})"),
+                       is_err);
+    CHECK(!is_err && host.asks.size() == 5 && host.asks.back().note.size() == 200);
+
+    // A child agent never sets its AI's presence.
+    CallerContext child = rowan;
+    child.is_child = true;
+    text = extract_text(call_tool_json(srv, child, ++id, "nexus_duty", R"({"state":"off"})"), is_err);
+    CHECK(is_err && text == "Ask from a configured nexus AI's conversation." && host.asks.size() == 5);
+
+    // A broker without a duty host keeps its original tool surface.
+    BrokerConfig bare;
+    bare.directory = sample_directory();
+    McpServer none(std::move(bare));
+    const std::string bare_call = call_tool_json(none, rowan, 400, "nexus_duty", R"({"state":"off"})");
+    CHECK(bare_call.find("unknown tool: nexus_duty") != std::string::npos);
+    const std::string bare_list = none.handle_json(rowan, R"({"jsonrpc":"2.0","id":401,"method":"tools/list"})");
+    CHECK(bare_list.find("\"nexus_duty\"") == std::string::npos);
 }
 
 void test_adversarial_jsonrpc_framing_and_redaction_torture() {
@@ -1163,8 +1267,8 @@ void test_spot5_host_nova_bridge_real_mock_executables() {
     CHECK(!is_err && cairn_out.find("BIN=nova-cairn AI=emma LEAK= ARGS=memory search --as emma slice2") != std::string::npos);
 
     const std::string reg_out = extract_text(
-        call_tool_json(srv, emma, id++, "nexus_registry", R"({"action":"machine list"})"), is_err);
-    CHECK(!is_err && reg_out.find("BIN=nova-config AI=emma LEAK= ARGS=machine list --as emma") != std::string::npos);
+        call_tool_json(srv, emma, id++, "nexus_registry", R"({"args":["machine","list"]})"), is_err);
+    CHECK(!is_err && reg_out.find("BIN=nova-config AI=emma LEAK= ARGS=machine list\n") != std::string::npos);
 
     const std::string fleet_out = extract_text(
         call_tool_json(srv, emma, id++, "nexus_fleet", R"({"action":"health"})"), is_err);
@@ -2500,6 +2604,138 @@ void test_h9_no_tmp_defaults_for_github_and_ssh() {
 }
 
 
+// p-health: nexus_health and nexus_version answer in v1's words. The words are defined once, in
+// tests/driver/health_cases.json and tests/driver/slots_cases.json (every v1 driver answers them too); the version
+// cases are v1's tests/link/link_unit.cpp formatVersionReply checks.
+JsonValue load_driver_cases(const char* name) {
+    const std::filesystem::path p =
+        std::filesystem::path(__FILE__).parent_path().parent_path().parent_path() / "tests" / "driver" / name;
+    std::ifstream f(p, std::ios::binary);
+    const std::string text((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    JsonValue doc;
+    std::string why;
+    CHECK(!text.empty() && parse_json(text, doc, why));
+    return doc;
+}
+
+std::string str_of(const JsonValue* v) { return (v != nullptr && v->is_string()) ? v->string_val : std::string(); }
+double num_of(const JsonValue* v) {
+    if (v == nullptr) return 0.0;
+    return v->is_int() ? static_cast<double>(v->int_val) : v->double_val;
+}
+
+void test_p_health_v1_cases_and_version_reply() {
+    const JsonValue health = load_driver_cases("health_cases.json");
+    const JsonValue* cases = health.find("cases");
+    CHECK(cases != nullptr && cases->is_array() && cases->array_val.size() >= 15);
+    std::size_t answered = 0;
+    for (const JsonValue& c : cases ? cases->array_val : JsonValue::Array{}) {
+        HealthSnapshot snap;
+        for (const JsonValue& d : c.find("drops")->array_val) {
+            snap.drops.emplace_back(d.array_val.at(0).string_val, d.array_val.at(1).string_val);
+        }
+        const JsonValue* bus = c.find("bus");
+        const std::string kind = str_of(bus->find("kind"));
+        snap.bus_kind = kind == "query"    ? HealthSnapshot::BusKind::query
+                        : kind == "native" ? HealthSnapshot::BusKind::native
+                        : kind == "sender" ? HealthSnapshot::BusKind::sender
+                                           : HealthSnapshot::BusKind::none;
+        snap.bus_error = bus->find("error") != nullptr && bus->find("error")->bool_val;
+        snap.bus_text = str_of(bus->find("text"));
+        snap.capacity = str_of(c.find("capacity"));
+        if (const JsonValue* m = c.find("meter")) {
+            if (const JsonValue* v = m->find("context_used")) snap.meter.context_used = v->int_val;
+            if (const JsonValue* v = m->find("context_window")) snap.meter.context_window = v->int_val;
+            if (const JsonValue* t = m->find("tokens")) {
+                snap.meter.has_tokens = true;
+                snap.meter.tokens_in = static_cast<std::uint64_t>(t->find("input")->int_val);
+                snap.meter.tokens_out = static_cast<std::uint64_t>(t->find("output")->int_val);
+                if (const JsonValue* v = t->find("cached_read")) snap.meter.cached_read = static_cast<std::uint64_t>(v->int_val);
+                if (const JsonValue* v = t->find("cached_write")) snap.meter.cached_write = static_cast<std::uint64_t>(v->int_val);
+            }
+            if (const JsonValue* v = m->find("cost_usd")) snap.meter.cost_usd = num_of(v);
+            if (const JsonValue* q = m->find("quota")) {
+                for (const JsonValue& row : q->array_val) {
+                    snap.meter.quota.push_back({static_cast<int>(row.find("minutes")->int_val), str_of(row.find("model")),
+                                                num_of(row.find("used_percent"))});
+                }
+            }
+        }
+        const std::string want = str_of(c.find("answer"));
+        const std::string got = format_health_report(snap);
+        if (got != want) std::fprintf(stderr, "health case %s:\n got: %s\nwant: %s\n", str_of(c.find("name")).c_str(), got.c_str(), want.c_str());
+        CHECK(got == want);
+        ++answered;
+    }
+    CHECK(answered == (cases ? cases->array_val.size() : 0));
+
+    // The sub-agent readout of every harness but Muse (whose driver gives its own readout as capacity).
+    const JsonValue slots = load_driver_cases("slots_cases.json");
+    std::size_t readouts = 0;
+    for (const JsonValue& c : slots.find("cases")->array_val) {
+        const std::string harness = str_of(c.find("harness"));
+        if (harness == "muse") continue;
+        std::vector<std::string> labels;
+        for (const JsonValue& l : c.find("labels")->array_val) labels.push_back(l.string_val);
+        const JsonValue* lim = c.find("max_subagents");
+        const std::string got = running_readout(harness, labels, static_cast<std::size_t>(c.find("programs")->int_val),
+                                                lim != nullptr ? lim->int_val : -1);
+        if (got != str_of(c.find("readout"))) std::fprintf(stderr, "slots case %s:\n got: %s\n", str_of(c.find("name")).c_str(), got.c_str());
+        CHECK(got == str_of(c.find("readout")));
+        ++readouts;
+    }
+    CHECK(readouts >= 9);
+
+    // An empty capacity reads out the snapshot's own holders; a snapshot with nothing reported is v1's idle answer.
+    HealthSnapshot idle;
+    CHECK(format_health_report(idle) ==
+          "Tools: up (this call came over them).\nBus: none for this AI.\n"
+          "Sub-agents: none running; at most 1024 at once.\nMeter: no usage reported yet.");
+    HealthSnapshot held;
+    held.subagent_labels = {"Port the walk"};
+    held.subagent_limit = 5;
+    CHECK(format_health_report(held).find("\nSub-agents: 1 running; at most 5 at once.\nHeld by:\n- Port the walk\n") !=
+          std::string::npos);
+    CHECK(format_cost(0.002) == "$0.002" && format_cost(0.0099999) == "$0.01" && format_cost(0.00004) == "<$0.0001");
+
+    // nexus_version: v1's two lines, nothing more.
+    VersionSnapshot v;
+    v.app_version = "1.0.27";
+    v.clients = {{"win-1", "1.0.27"}, {"legacy", ""}};
+    CHECK(format_version_report(v) ==
+          "server: 1.0.27 (build none)\nclient: 1.0.27 (win-1), unknown (before 1.0.27) (legacy)");
+    v.clients.clear();
+    v.build = "abc123";
+    v.commit = "deadbeef";
+    v.swapped_clients = {{"win-1", "1.0.26"}};
+    v.installed_client_version = "1.0.27";
+    v.schema_build = 73;
+    CHECK(format_version_report(v) ==
+          "server: 1.0.27 (build abc123, commit deadbeef)\n"
+          "client: none connected (last before swap: 1.0.26 (win-1)); installed Nexus.app 1.0.27");
+    VersionSnapshot bare;
+    bare.app_version = "1.0.27";
+    CHECK(format_version_report(bare) == "server: 1.0.27 (build none)\nclient: none connected");
+
+    // An unknown field is refused by name, as v1 does; nexus_health ignores what it is given.
+    const BrokerInfraResult refused = handle_version(CallerContext{}, [] {
+        JsonValue a = JsonValue::make_object();
+        a.set("verbose", JsonValue::make_bool(true));
+        return a;
+    }());
+    CHECK(!refused.ok && refused.refused && refused.text == "Unknown field \"verbose\".");
+    CHECK(handle_version(CallerContext{}, JsonValue::make_object()).ok);
+
+    // The tools' descriptions are v1's.
+    int described = 0;
+    for (const auto& t : build_broker_tool_registry(false)) {
+        if (t.name == "nexus_version" && t.description == "Show the running nexus server and connected client build versions.") ++described;
+        if (t.name == "nexus_health" && t.description == "Check before long work, in one short answer: tools status, bus delivery, sub-agent slots, and session meter (context, tokens, cost, quota).") ++described;
+    }
+    CHECK(described == 2);
+    std::printf("  PASS test_p_health_v1_cases_and_version_reply\n");
+}
+
 }  // namespace
 
 int main() {
@@ -2510,6 +2746,7 @@ int main() {
     test_dial_fd_socket_stream_parity();
     test_r241_nexus_secrets_live_vault_prompt();
     test_r242_nexus_session_open();
+    test_nexus_duty_served_and_checked();
     test_adversarial_jsonrpc_framing_and_redaction_torture();
     test_f7_github_write_gate_and_unknown_tool_fail_closed();
     test_f8_authenticated_hmac_session_peer_uid_and_id_replay();
@@ -2523,5 +2760,6 @@ int main() {
     test_github_floor_h10_all_six_bypasses();
     test_h8_openssh_accepts_argv_and_blocks_server_user_keys();
     test_h9_no_tmp_defaults_for_github_and_ssh();
+    test_p_health_v1_cases_and_version_reply();
     return check::finish("app_broker_test");
 }

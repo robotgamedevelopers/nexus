@@ -302,7 +302,7 @@ int main() {
         CHECK(platform::durable_make_directory(col_dir + "/nexus-config").ok());
         CHECK(write_str(
                   col_dir + "/nexus-config/accounts.json",
-                  R"({"version":2,"owner":"ada","accounts":[{"name":"a1","provider":"claude"}]})")
+                  R"({"version":2,"owner":"Ada.","accounts":[{"name":"a1","provider":"claude"}]})")
                   .ok());
         CHECK(write_str(
                   col_dir + "/nexus-config/ais.json",
@@ -312,6 +312,28 @@ int main() {
         const auto st = engine::load_configured_roster(col_dir, r);
         CHECK(!st.ok());
         CHECK(st.what.find("collides with owner") != std::string::npos);
+
+        CHECK(write_str(
+                  col_dir + "/nexus-config/accounts.json",
+                  R"({"version":2,"owner":"pat","accounts":[{"name":"a1","provider":"claude"},{"name":"a2","provider":"codex"}]})")
+                  .ok());
+        for (const char* roster : {
+                 R"({"version":2,"ais":[{"name":"ada","admin":false,"accounts":["a1"]},{"name":"Ada","admin":true,"accounts":["a2"]}]})",
+                 R"({"version":2,"ais":[{"name":"Ada","admin":true,"accounts":["a2"]},{"name":"ada","admin":false,"accounts":["a1"]}]})"}) {
+            CHECK(write_str(col_dir + "/nexus-config/ais.json", roster).ok());
+            const auto collision = engine::load_configured_roster(col_dir, r);
+            CHECK(!collision.ok());
+            CHECK(collision.what.find("collide without case") != std::string::npos);
+            CHECK(r.ais.empty());
+        }
+
+        CHECK(write_str(
+                  col_dir + "/nexus-config/ais.json",
+                  R"({"version":2,"ais":[{"name":"ada.1","admin":true,"accounts":["a1"]}]})")
+                  .ok());
+        const auto invalid_name = engine::load_configured_roster(col_dir, r);
+        CHECK(!invalid_name.ok());
+        CHECK(invalid_name.what.find("reserved for <ai>.<session_id>") != std::string::npos);
         (void)platform::remove_tree(col_dir);
     }
 

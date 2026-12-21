@@ -2,9 +2,9 @@
 // (app/broker McpServer::handle_json: tools/list and tools/call, as an AI's harness calls them), compared word for
 // word with v1's answers in tests/fixtures/v1-parity/health/ (README.md there says where each case comes from).
 //
-// It is expected to fail on v2 until the port lands: v2's nexus_health says "Sub-agents: N active of L limit." and
-// drops v1's holders, Muse slots and the native-bus advice; v2's nexus_version says "nexus core ..." where v1 says the
-// server build, the connected clients and the installed Nexus.app. Each failing case is printed with both texts.
+// It failed on v2 before the port (rowan/v2w-p-health): nexus_health said "Sub-agents: N active of L limit." and
+// dropped v1's holders, Muse slots and the native-bus advice; nexus_version said "nexus core ...". Each failing case is
+// printed with both texts.
 //
 // The one place that knows v2's inputs is the ADAPTER block below: it puts a fixture case's inputs (what the driver and
 // server know) into the server-minted CallerContext. When the port gives the broker more to read (holders, Muse
@@ -14,6 +14,8 @@
 #include "app/broker/json.h"
 #include "app/broker/mcp_server.h"
 
+#include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
@@ -77,53 +79,43 @@ const JsonValue& arr(const JsonValue* v) {
     return v != nullptr && v->is_array() ? *v : empty;
 }
 
-// ---------------------------------------------------------------- ADAPTER (v2's inputs today; the port updates this)
+// ---------------------------------------------------------------- ADAPTER (the port's inputs, p-health)
 
-// What the bus said, as v2's HealthSnapshot holds it today: a status word, a waiting count and a detail.
+// What the bus said: v1's HealthBus, as the port's HealthSnapshot holds it (kind, error, the server's text).
 void adapt_bus(const JsonValue& bus, CallerContext& c) {
+    using Kind = nexus::app::broker::HealthSnapshot::BusKind;
     const std::string kind = str(bus.find("kind"));
     auto& h = c.health;
-    if (kind == "query") {
-        std::string said = str(bus.find("text"));
-        said = said.substr(0, said.find('\n'));
-        bool error = false;
-        bus.get_bool("error", error);
-        if (error) {
-            h.bus_status = "error";
-            while (!said.empty() && said.back() == '.') said.pop_back();
-            h.bus_detail = said;
-            return;
-        }
-        if (said.rfind("Waiting ", 0) == 0) said = said.substr(8);
-        const std::size_t at = said.find(" (");
-        const std::string count = at == std::string::npos ? said : said.substr(0, at);
-        h.bus_status = "delivering";
-        h.bus_waiting = static_cast<std::size_t>(std::strtoull(count.c_str(), nullptr, 10));
-        if (at != std::string::npos) {
-            std::string where = said.substr(at + 2);
-            if (!where.empty() && where.back() == ')') where.pop_back();
-            h.bus_detail = where;
-        }
-    } else if (kind == "native" || kind == "sender") {
-        h.bus_status = kind;
-    } else {
-        h.bus_status = "none";
-    }
+    h.bus_kind = kind == "query" ? Kind::query : kind == "native" ? Kind::native : kind == "sender" ? Kind::sender : Kind::none;
+    bus.get_bool("error", h.bus_error);
+    h.bus_text = str(bus.find("text"));
 }
 
-// The sub-agents, as v2 holds them today: a count and a limit (no holders, no programs, no Muse slots).
-void adapt_subagents(const JsonValue& s, CallerContext& c) {
+// The sub-agents. Muse's readout is its driver's (SpawnSlots.readout), handed over as capacity; every other harness is
+// read out by the broker's running_readout from the labels, programs and limit (-1: no setting), with the newest
+// stalled ones named so as v1's driver does (driver.py Turn.capacity: round(seconds / 60), half to even).
+void adapt_subagents(const JsonValue& s, const JsonValue& k, CallerContext& c) {
     auto& h = c.health;
     if (str(s.find("kind")) == "muse") {
-        h.subagents_active = arr(s.find("holders")).array_val.size() + 1;
-        h.subagents_limit = static_cast<std::size_t>(num_i(s.find("limit")));
+        h.capacity = str(k.find("capacity_text"));
         return;
     }
-    h.subagents_active = arr(s.find("labels")).array_val.size();
-    h.subagents_limit = has_int(s.find("limit")) ? static_cast<std::size_t>(num_i(s.find("limit"))) : 0;
+    h.harness = str(s.find("harness"));
+    h.subagent_labels.clear();
+    for (const JsonValue& l : arr(s.find("labels")).array_val) h.subagent_labels.push_back(str(&l));
+    h.background_programs = static_cast<std::size_t>(num_i(s.find("programs")));
+    h.subagent_limit = has_int(s.find("limit")) ? num_i(s.find("limit")) : -1;
+    if (const JsonValue* st = s.find("stalled"); st != nullptr && st->is_object()) {
+        const std::size_t n = std::min(static_cast<std::size_t>(num_i(st->find("count"))), h.subagent_labels.size());
+        const long minutes = std::lrint(num_d(st->find("seconds")) / 60.0);
+        for (std::size_t i = h.subagent_labels.size() - n; i < h.subagent_labels.size(); ++i) {
+            std::string& l = h.subagent_labels[i];
+            l = "stalled, no step for " + std::to_string(minutes) + "m: " + (l.empty() ? std::string("unlabelled") : l);
+        }
+    }
 }
 
-// The session meter. A value v2's snapshot type cannot hold (a negative count in an unsigned field) is not given.
+// The session meter. A value the snapshot's type cannot hold (a negative count in an unsigned field) is not given.
 void adapt_meter(const JsonValue* m, CallerContext& c) {
     SessionMeterSnapshot& s = c.health.meter;
     s = SessionMeterSnapshot{};
@@ -154,18 +146,24 @@ void adapt_meter(const JsonValue* m, CallerContext& c) {
 void adapt_health(const JsonValue& k, CallerContext& c) {
     c.health = {};
     for (const JsonValue& d : arr(k.find("drops")).array_val)
-        if (d.is_array() && !d.array_val.empty()) c.health.drop_causes.push_back(d.array_val[0].string_val);
+        if (d.is_array() && d.array_val.size() >= 2)
+            c.health.drops.emplace_back(d.array_val[0].string_val, d.array_val[1].string_val);
     if (const JsonValue* bus = k.find("bus")) adapt_bus(*bus, c);
-    if (const JsonValue* s = k.find("subagents")) adapt_subagents(*s, c);
+    if (const JsonValue* s = k.find("subagents")) adapt_subagents(*s, k, c);
     adapt_meter(k.find("meter"), c);
 }
 
-// What the server knows of builds, as v2's VersionSnapshot holds it today: an application version and one client.
+// What the server knows of builds: every field of the port's VersionSnapshot.
 void adapt_version(const JsonValue& k, CallerContext& c) {
     c.versions = {};
     c.versions.app_version = str(k.find("server_version"));
-    const auto& active = arr(k.find("active_links")).array_val;
-    c.versions.client_version = active.empty() ? std::string() : str(active[0].find("version"));
+    c.versions.build = str(k.find("build"));
+    c.versions.commit = str(k.find("commit"));
+    for (const JsonValue& l : arr(k.find("active_links")).array_val)
+        c.versions.clients.push_back({str(l.find("client")), str(l.find("version"))});
+    for (const JsonValue& l : arr(k.find("swapped_links")).array_val)
+        c.versions.swapped_clients.push_back({str(l.find("client")), str(l.find("version"))});
+    c.versions.installed_client_version = str(k.find("installed_app"));
 }
 
 // ---------------------------------------------------------------- the MCP surface, as a harness calls it

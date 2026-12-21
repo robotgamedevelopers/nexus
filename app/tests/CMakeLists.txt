@@ -56,6 +56,25 @@ target_include_directories(app_broker_test PRIVATE ${PROJECT_SOURCE_DIR}/../core
 target_compile_options(app_broker_test PRIVATE ${test_warnings})
 add_test(NAME app_broker_test COMMAND app_broker_test)
 
+add_executable(app_ui_tool_test ui_tool_test.cpp)
+target_compile_definitions(app_ui_tool_test PRIVATE ${test_definitions})
+target_link_libraries(app_ui_tool_test PRIVATE nexus_app_broker)
+target_compile_options(app_ui_tool_test PRIVATE ${test_warnings})
+if(TARGET nexus_app_starlark)
+    target_link_libraries(app_ui_tool_test PRIVATE nexus_app_starlark)
+    target_compile_definitions(app_ui_tool_test PRIVATE NEXUS_UI_TOOL_STARLARK=1
+        NEXUS_UI_THEME_STAR="${PROJECT_SOURCE_DIR}/../scripts/views/theme.star")
+endif()
+add_test(NAME app_ui_tool_test COMMAND app_ui_tool_test)
+set_tests_properties(app_ui_tool_test PROPERTIES LABELS "unit" TIMEOUT 60)
+add_executable(app_registry_tool_test registry_tool_test.cpp)
+target_compile_definitions(app_registry_tool_test PRIVATE ${test_definitions})
+target_link_libraries(app_registry_tool_test PRIVATE nexus_app_broker)
+target_include_directories(app_registry_tool_test PRIVATE ${PROJECT_SOURCE_DIR}/../core)
+target_compile_options(app_registry_tool_test PRIVATE ${test_warnings})
+add_test(NAME app_registry_tool_test COMMAND app_registry_tool_test)
+set_tests_properties(app_registry_tool_test PROPERTIES LABELS unit TIMEOUT 30)
+
 add_test(NAME app_host_check_only
     COMMAND $<TARGET_FILE:nexus_app_host> server --check-only --module $<TARGET_FILE:nexus_application>)
 add_test(NAME app_host_check_bad_major
@@ -78,7 +97,7 @@ target_include_directories(app_broker_walk PRIVATE ${PROJECT_SOURCE_DIR}/../core
 target_compile_options(app_broker_walk PRIVATE ${test_warnings})
 
 add_custom_target(app_test_suite
-    DEPENDS app_runtime_test app_broker_test app_runtime_walk app_broker_walk
+    DEPENDS app_runtime_test app_broker_test app_ui_tool_test app_registry_tool_test app_runtime_walk app_broker_walk
             nexus_application nexus_app_host nexus_broker_host)
 
 if(NEXUS_APP_FUZZ)
@@ -167,19 +186,19 @@ set_tests_properties(app_nodiscard_planted app_switch_enum_planted PROPERTIES RE
 if(EXISTS "${PROJECT_SOURCE_DIR}/store/CMakeLists.txt" AND
    EXISTS "${PROJECT_SOURCE_DIR}/vault/CMakeLists.txt" AND
    EXISTS "${PROJECT_SOURCE_DIR}/bus/CMakeLists.txt")
-    set(APP_STORE_TESTS OFF CACHE BOOL "" FORCE)
-    set(APP_STORE_MODELS OFF CACHE BOOL "" FORCE)
-    set(NEXUS_VAULT_TESTS OFF CACHE BOOL "" FORCE)
-    set(NEXUS_VAULT_MODELS OFF CACHE BOOL "" FORCE)
-    set(NEXUS_APP_BUS_TESTS OFF CACHE BOOL "" FORCE)
-    set(NEXUS_APP_BUS_MODELS OFF CACHE BOOL "" FORCE)
     if(NOT TARGET nexus_app_store)
+        set(APP_STORE_TESTS OFF)
+        set(APP_STORE_MODELS OFF)
         add_subdirectory(${PROJECT_SOURCE_DIR}/store app_store_bench_deps EXCLUDE_FROM_ALL)
     endif()
     if(NOT TARGET nexus_app_vault)
+        set(NEXUS_VAULT_TESTS OFF)
+        set(NEXUS_VAULT_MODELS OFF)
         add_subdirectory(${PROJECT_SOURCE_DIR}/vault app_vault_bench_deps EXCLUDE_FROM_ALL)
     endif()
     if(NOT TARGET nexus_app_bus)
+        set(NEXUS_APP_BUS_TESTS OFF)
+        set(NEXUS_APP_BUS_MODELS OFF)
         add_subdirectory(${PROJECT_SOURCE_DIR}/bus app_bus_bench_deps EXCLUDE_FROM_ALL)
     endif()
 
@@ -196,6 +215,26 @@ if(EXISTS "${PROJECT_SOURCE_DIR}/store/CMakeLists.txt" AND
     target_compile_options(engine_foundation_bench PRIVATE ${test_warnings})
     add_test(NAME engine_foundation_bench_quick COMMAND engine_foundation_bench --quick)
     set_tests_properties(engine_foundation_bench_quick PROPERTIES LABELS unit TIMEOUT 60)
+
+    # Timed messages over MCP (app/broker/timer_tools.h) into the server's own bus with a mock driver.
+    add_executable(app_broker_timer_test broker_timer_test.cpp)
+    target_compile_definitions(app_broker_timer_test PRIVATE ${test_definitions})
+    target_link_libraries(app_broker_timer_test PRIVATE nexus_app_broker nexus_app_bus)
+    target_include_directories(app_broker_timer_test PRIVATE ${PROJECT_SOURCE_DIR}/../core)
+    target_compile_options(app_broker_timer_test PRIVATE ${test_warnings})
+    add_test(NAME app_broker_timer_test COMMAND app_broker_timer_test)
+    set_tests_properties(app_broker_timer_test PROPERTIES LABELS unit TIMEOUT 30)
+
+    # nexus_duty through the broker into the bus (app/broker/bus_duty_host.h; docs/coming-back.md).
+    add_executable(app_duty_bus_test duty_bus_test.cpp)
+    target_link_libraries(app_duty_bus_test PRIVATE nexus_app_broker nexus_app_bus)
+    target_include_directories(app_duty_bus_test PRIVATE ${PROJECT_SOURCE_DIR}/.. ${PROJECT_SOURCE_DIR}/../core)
+    target_compile_definitions(app_duty_bus_test PRIVATE ${test_definitions})
+    target_compile_options(app_duty_bus_test PRIVATE ${test_warnings})
+    add_test(NAME app_duty_bus_test COMMAND app_duty_bus_test)
+    set_tests_properties(app_duty_bus_test PROPERTIES LABELS unit TIMEOUT 60)
+    add_dependencies(app_test_suite app_broker_timer_test app_duty_bus_test)
+
 endif()
 
 app_check_test(app_broker_host_refuse_unauth_admin "AUTH REFUSED"

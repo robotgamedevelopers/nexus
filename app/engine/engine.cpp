@@ -1,8 +1,11 @@
 #include "app/engine/engine.h"
+#include "app/broker/bus_timer_port.h"
 #include "app/engine/composer_caret_channel.h"
 #include "app/engine/composer_checkpoint.h"
 #include "app/engine/roster_selection.h"
+#include "app/engine/ui_layer_store.h"
 #include "app/application/surface_bridge.h"
+#include "app/bus/addressing.h"
 #include "app/engine/wall_enforcer.h"
 #include "app/window/prompt_clipboard.h"
 
@@ -72,6 +75,15 @@ public:
             return out;
         }
         const drivers::SessionSnapshot* snap = drivers_.session(sid);
+        // A waiting person goes first at the next turn boundary. A peer can still steer a
+        // running turn, unless that specific turn is unwinding after a stop (checked by the driver).
+        if (snap && (snap->stopped_by_person ||
+                     (snap->open_turn == 0 && !snap->queue.empty() &&
+                      !snap->queue.front().is_peer && !snap->queue.front().is_wake))) {
+            out.kind = bus::WakeDeliveryOutcome::Kind::BusyRetryLater;
+            out.detail = "waiting for the person's prompt: " + sid;
+            return out;
+        }
         if (snap == nullptr || !snap->driver_alive || snap->driver_down) {
             out.kind = bus::WakeDeliveryOutcome::Kind::FailedStart;
             out.detail = "driver session offline: " + sid;
@@ -344,7 +356,7 @@ void blend_pixel(std::uint8_t* dst, std::uint32_t rgba) noexcept {
     dst[0] = static_cast<std::uint8_t>((sr * sa + dst[0] * inv) / 255u);
     dst[1] = static_cast<std::uint8_t>((sg * sa + dst[1] * inv) / 255u);
     dst[2] = static_cast<std::uint8_t>((sb * sa + dst[2] * inv) / 255u);
-    dst[3] = 255;
+    dst[3] = static_cast<std::uint8_t>(sa + dst[3] * inv / 255u);
 }
 
 void fill_rect_clamped(
@@ -811,20 +823,11 @@ Status fill_roster_from_config(const std::string& state_dir, ConfiguredRoster& o
     if (list == nullptr || !list->is_array() || list->arr.size() != reg.ais.size()) {
         return Status{Code::invalid, 0, "roster: ais.json admin flags do not match the parsed AI list"};
     }
-    auto ascii_lower = [](std::string_view sv) {
-        std::string low;
-        low.reserve(sv.size());
-        for (char ch : sv) {
-            const unsigned char c = static_cast<unsigned char>(ch);
-            low.push_back((c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : ch);
-        }
-        return low;
-    };
-    auto is_harness_name = [&](std::string_view sv) {
-        const std::string low = ascii_lower(sv);
+    auto is_harness_name = [](std::string_view low) {
         return low == "claude" || low == "codex" || low == "gemini" || low == "antigravity" || low == "opencode";
     };
-    const std::string owner_low = ascii_lower(owner);
+    const std::string owner_low = users::fold_seat_name(owner);
+    std::map<std::string, std::string> seen_ai_names;
     std::vector<int> explicit_admin(reg.ais.size(), -1);
     bool any_admin = false;
     bool has_harness_ai = false;
@@ -834,16 +837,26 @@ Status fill_roster_from_config(const std::string& state_dir, ConfiguredRoster& o
         if (!item.is_object()) {
             return Status{Code::invalid, 0, "roster: AI entry must be an object"};
         }
-        if (roster_name_unsafe(reg.ais[i].name)) {
-            return Status{Code::invalid, 0, "roster: refused AI name \"" + reg.ais[i].name + "\""};
+        const std::string& ai = reg.ais[i].name;
+        std::string why;
+        if (roster_name_unsafe(ai) || !bus::valid_ai_name(ai, &why)) {
+            return Status{Code::invalid, 0, "roster: refused AI name \"" + ai + "\"" +
+                                              (why.empty() ? "" : ": " + why)};
         }
-        const std::string ai_low = ascii_lower(reg.ais[i].name);
+        const std::string ai_low = bus::ascii_lower(ai);
         if (ai_low == owner_low) {
             return Status{Code::invalid, 0,
-                          "roster: AI name \"" + reg.ais[i].name + "\" collides with owner \"" + owner + "\""};
+                          "roster: AI name \"" + ai + "\" collides with owner \"" + owner + "\""};
         }
         if (ai_low == "server") {
             return Status{Code::invalid, 0, "roster: AI name \"server\" is reserved"};
+        }
+        // The live roster provisions durable identities by name. Selecting a winner here could
+        // reuse a different seat's existing bus endpoint or filesystem paths.
+        const auto [prior, inserted] = seen_ai_names.emplace(ai_low, ai);
+        if (!inserted) {
+            return Status{Code::invalid, 0, "roster: AI names \"" + prior->second + "\" and \"" + ai +
+                                              "\" collide without case; rename one seat"};
         }
         if (is_harness_name(ai_low)) has_harness_ai = true;
         else has_named_ai = true;
@@ -1021,15 +1034,15 @@ void rasterize_rendered_frame(
     std::uint32_t width_px,
     std::uint32_t height_px,
     std::vector<std::uint8_t>& out_rgba,
-    float scale) {
+    float scale,
+    std::uint32_t canvas_rgba) {
     const std::size_t total = static_cast<std::size_t>(width_px) * height_px * 4u;
     out_rgba.assign(total, 0);
-    // Base dark canvas (#13161B)
-    for (std::size_t i = 0; i < total; i += 4u) {
-        out_rgba[i + 0] = 0x13;
-        out_rgba[i + 1] = 0x16;
-        out_rgba[i + 2] = 0x1B;
-        out_rgba[i + 3] = 0xFF;
+    if (total != 0) {
+        blend_pixel(out_rgba.data(), canvas_rgba);
+        for (std::size_t i = 4; i < total; i += 4u) {
+            std::copy_n(out_rgba.data(), 4, out_rgba.data() + i);
+        }
     }
 
     const auto point = [scale](float coordinate) {
@@ -1606,7 +1619,31 @@ Status UnifiedServerEngine::open(bool is_restart_recovery) {
         bcfg.directory.known_hosts_path = broker_dir + "/known_hosts";
         bcfg.directory.broker_agent_socket = broker_dir + "/agent.sock";
     }
+    if (cfg_.local_roster_window && !s_root.empty()) {
+        std::string host = "this server's machine";
+#if !defined(_WIN32)
+        char hostname[256] = {};
+        if (::gethostname(hostname, sizeof hostname - 1) == 0 && hostname[0]) host = hostname;
+#endif
+        ui_layer_host_ = std::make_unique<broker::ThemeStarUiLayer>(
+            broker::UiPlace{std::move(host), cfg_.state_dir + "/store (client.ui_layer)"},
+            [this](const std::string& fn, const std::string& args, std::string& out, std::string& error) {
+                (void)reload_starlark_if_changed();
+                return starlark_->call_into("scripts/views/theme.star", fn, args, out, error);
+            },
+            [this](std::string& doc, bool& exists, std::string& history, bool& has_history, std::string& error) {
+                return ui_layer_store::load(*store_, doc, exists, history, has_history, error);
+            },
+            [this](const std::string& doc, const std::string& history, std::string& error) {
+                return ui_layer_store::save(*store_, doc, history, error);
+            });
+        bcfg.ui_layer_host = ui_layer_host_.get();
+    }
+    board_host_ = std::make_unique<broker::BusBoardHost>(*bus_, *store_);
+    bcfg.board_host = board_host_.get();
     bcfg.redactor_override = broker_redactor_.get();
+    broker_timer_port_ = std::make_unique<broker::BusTimerPort>(*bus_);
+    bcfg.timer_port = broker_timer_port_.get();
     broker_ = std::make_unique<broker::McpServer>(std::move(bcfg));
 
     open_ = true;
@@ -1672,9 +1709,12 @@ void UnifiedServerEngine::close_components() {
         server_sync_->stop();
         server_sync_.reset();
     }
+    broker_.reset();
+    board_host_.reset();
     if (bus_) {
         bus_->set_redactor(nullptr);
     }
+    broker_timer_port_.reset();
     bus_.reset();
     driver_polling_ = {};
     bus_wake_sink_.reset();
@@ -1682,7 +1722,7 @@ void UnifiedServerEngine::close_components() {
         drivers_->set_wall_wrapper(nullptr);
         drivers_->set_admin_authority(nullptr);  // before vault_ goes: with none, every AI is non-admin
     }
-    broker_.reset();
+    ui_layer_host_.reset();
     broker_redactor_.reset();
     job_mgr_.reset();
     wall_enforcer_.reset();
@@ -1753,13 +1793,32 @@ std::optional<SlashRoute> route_slash_command(starlark::StarlarkHost* host, std:
     return route;
 }
 
-drivers::Status apply_slash_command(drivers::DriverSessionManager& drivers,
-                                   const std::string& sid, const std::optional<SlashRoute>& route) {
+drivers::Status apply_slash_command(drivers::DriverSessionManager& drivers, bus::BusEngine& message_bus,
+                                   const std::string& sid, const std::optional<SlashRoute>& route,
+                                   std::uint64_t now_ms) {
     if (route) {
         const auto& [op, args] = *route;
         if (op == "info" && args.empty()) return drivers.submit_user_command(sid, "/info");
         if (op == "usage" && args.empty()) return drivers.submit_user_command(sid, "/usage");
-        if (op == "stop" && args.empty()) return drivers.stop_and_clear_queue(sid);
+        if ((op == "stop" || op == "restart") && args.empty()) {
+            const auto ai = bus::ascii_lower(drivers.session(sid)->config.ai_name);
+            const auto stopped = message_bus.stop_by_person(ai);
+            if (!stopped.ok) return drivers::Status::failed(stopped.message);
+            if (op == "restart") {
+                std::string answer;
+                const auto restarted = drivers.restart_driver(sid, true, now_ms, &answer);
+                if (!restarted.is_ok()) return restarted;
+                return drivers.append_mid_turn_notice(sid, answer);
+            }
+            auto result = drivers::Status::ok();
+            for (const auto& id : drivers.session_ids()) {
+                if (bus::ascii_lower(drivers.session(id)->config.ai_name) != ai) continue;
+                const auto status = drivers.blank_slate(id);
+                if (!status.is_ok() && result.is_ok()) result = status;
+            }
+            return result;
+        }
+        if (op == "clear" && args.empty()) return drivers.clear_session_context(sid);
         if (op == "model") {
             return drivers.apply_model_effort_command(sid, true,
                 args.empty() ? "" : args[0], args.size() == 2 ? args[1] : "");
@@ -2164,13 +2223,43 @@ store::Status UnifiedServerEngine::dispatch_window_prompts(std::uint64_t now_ms)
             const bool is_prompt = route && route->op == "prompt";
             const auto submitted = is_prompt
                 ? drivers_->submit_prompt(row.session_id, row.prompt, &result.turn_id, false, now_ms)
-                : apply_slash_command(*drivers_, row.session_id, route);
+                : apply_slash_command(*drivers_, *bus_, row.session_id, route, now_ms);
             if (!is_prompt && submitted.is_ok()) {
                 result.turn_id = drivers_->session(row.session_id)->open_turn;
+            }
+            if (route && (route->op == "stop" || route->op == "restart") && !submitted.is_ok()) {
+                std::fprintf(stderr, "nexus engine: could not %s session %s: %s\n",
+                             route->op.c_str(), row.session_id.c_str(), submitted.message().c_str());
             }
             result.ok = submitted.is_ok();
             // A failed write or persistence error may follow an actual send.
             if (submitted.code() == drivers::Status::Code::Failed) result.error_code = "dispatch_uncertain";
+            if (is_prompt && submitted.is_ok()) {
+                const auto ai = bus::ascii_lower(drivers_->session(row.session_id)->config.ai_name);
+                // Submit first, so a prompt queued behind the interrupted turn still precedes held mail.
+                if (bus_->stopped(ai)) {
+                    for (const auto& id : drivers_->session_ids()) {
+                        if (id == row.session_id || bus::ascii_lower(drivers_->session(id)->config.ai_name) != ai)
+                            continue;
+                        const auto released = drivers_->end_stop_by_person(id, now_ms);
+                        if (!released.is_ok()) {
+                            std::fprintf(stderr, "nexus engine: could not release stopped session %s: %s\n",
+                                         id.c_str(), released.message().c_str());
+                            result.ok = false;
+                            result.error_code = "dispatch_uncertain";
+                        }
+                    }
+                    if (result.ok) {
+                        const auto released = bus_->prompted_by_person(ai);
+                        if (!released.ok) {
+                            std::fprintf(stderr, "nexus engine: could not release held mail for %s: %s\n",
+                                         ai.c_str(), released.message.c_str());
+                            result.ok = false;
+                            result.error_code = "dispatch_uncertain";
+                        }
+                    }
+                }
+            }
         }
         return result;
     }, [this](const auto& row, const auto& result) { return record_prompt_result(row, &result); });
@@ -2254,6 +2343,7 @@ store::Status UnifiedServerEngine::project_driver(const drivers::SessionSnapshot
     activity.session_id = sid;
     activity.ai = snap.config.ai_name;
     activity.open_turn = snap.open_turn != 0;
+    activity.stopped = snap.stopped_by_person;
     activity.child_agents = snap.child_count;
     const bool ready = drivers_->session_activity(input.session_id_str, bus_clock_->now_ms()) ==
                        drivers::SessionActivity::Busy && !activity.open_turn;
@@ -2267,7 +2357,7 @@ store::Status UnifiedServerEngine::project_driver(const drivers::SessionSnapshot
     // Child and queue activity can change without a transcript or status update.
     const auto fields = [](const sync::SessionActivityInputs& a) {
         return std::tie(a.ai, a.open_turn, a.child_agents, a.queued_prompts, a.queued_wakeable_bus, a.held,
-                        a.crashed, a.turn_errored, a.credits_out, a.account);
+                        a.crashed, a.turn_errored, a.credits_out, a.account, a.stopped);
     };
     const auto prev = published_activity_.find(sid);
     if (prev != published_activity_.end() && fields(prev->second) == fields(activity)) return store::Status::ok();
@@ -2278,6 +2368,11 @@ store::Status UnifiedServerEngine::project_driver(const drivers::SessionSnapshot
 
 Status UnifiedServerEngine::start_sync_channel(sync::ChannelTransport& transport, sync::ServerOptions options) {
     stop_sync_channel();
+    options.expose_kind = [local = cfg_.local_roster_window, expose = std::move(options.expose_kind)](
+                              std::string_view kind) {
+        if (kind == ui_layer_store::kHistoryKind || (kind == ui_layer_store::kLayerKind && !local)) return false;
+        return !expose || expose(kind);
+    };
     active_sync_conn_id_ = (transport.connection_id() != 0) ? transport.connection_id() : next_sync_conn_id_++;
     server_sync_ = std::make_unique<sync::ServerSync>(*store_, transport, std::move(options));
     server_sync_->set_active_connection(active_sync_conn_id_);
@@ -2991,7 +3086,7 @@ std::string UnifiedServerEngine::handle_rpc_inner(const std::string& caller_ai, 
         caller.account = seat_account(caller_ai);
         caller.workspace_org = roster_org_;
         caller.is_admin = seat_is_admin(caller_ai);
-        caller.session_id = "1";
+        caller.session_id = "0"; // This RPC authenticates the seat without an originating tab.
         if (!caller.is_valid()) {
             return R"({"jsonrpc":"2.0","error":{"code":-32001,"message":"REFUSED: missing or invalid server-authenticated caller"}})";
         }
@@ -3611,7 +3706,37 @@ Status UnifiedWindowEngine::render_surface_rgba(
     const window::RenderedFrame rf = shell_.render_active_frame(animation.step, win_sync_.get(),
                                                                  unnamed_session_, true);
     if (text_caret) *text_caret = composer_caret::capture(rf, width_px, height_px, scale);
-    rasterize_rendered_frame(rf, width_px, height_px, out_rgba, scale);
+    if (win_sync_ && starlark_) {
+        const auto record = win_sync_->get(ui_layer_store::kLayerKind, ui_layer_store::kLayerKey);
+        if (!record) {
+            ui_layer_version_.reset();
+            canvas_rgba_ = ui_layer_store::kDefaultCanvas;
+        } else if (record->version != ui_layer_version_ || rules_reloaded) {
+            ui_layer_version_ = record->version;
+            const auto document = ui_layer_store::record_text(*record);
+            broker::JsonValue layer;
+            std::string error;
+            if (document && broker::parse_json(*document, layer, error)) {
+                const auto* settings = layer.find("settings");
+                if (settings && settings->is_object()) {
+                    if (!settings->find("ui_palette") && !settings->find("ui_colors") &&
+                        !settings->find("theme_mode")) {
+                        canvas_rgba_ = ui_layer_store::kDefaultCanvas;
+                    } else {
+                        const auto result = starlark_->call(
+                            "scripts/views/theme.star", "resolve_theme", "[" + broker::ui_json(*settings) + "]");
+                        broker::JsonValue resolved;
+                        if (result.ok && broker::parse_json(result.result_json, resolved, error)) {
+                            if (const auto* theme = resolved.find("theme")) {
+                                if (const auto canvas = ui_layer_store::canvas_rgba(*theme)) canvas_rgba_ = *canvas;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    rasterize_rendered_frame(rf, width_px, height_px, out_rgba, scale, canvas_rgba_);
     return Status{};
 }
 
@@ -4323,7 +4448,8 @@ int run_unified_l6_side(
         }
         sync::ServerOptions sync_options;
         sync_options.expose_kind = [](std::string_view kind) {
-            return kind == "roster" || kind == "sprint" || kind == sync::kKindSessionCursor || kind == sync::kKindSessionMeter ||
+            return kind == "roster" || kind == "sprint" || kind == ui_layer_store::kLayerKind ||
+                   kind == sync::kKindSessionCursor || kind == sync::kKindSessionMeter ||
                    kind == sync::kKindSessionAgents || kind == sync::kKindSessionStatus ||
                    kind == sync::kKindSessionTranscript || kind == sync::kKindSessionPromptQueue;
         };

@@ -23,7 +23,31 @@ Three focused Mac comparisons at e6e828270 exercised the broker with recorded v1
 | Board | 6/288 | The broker rejects board actions | 899f590f4 |
 | Fleet registry | 0/83 | Unexpected helper replies and rejected fields | 0626bac22 |
 
-Build with NEXUS_V1_PARITY_TESTS enabled and run CTest with the filter `^v1_parity_(ui|board|registry)$`. Next check timers (b6518ec5b), child batches (a21e74a6c), stop (5640947d1) and restart (0abae179d) together with the latest v1 expectations.
+### December 21 integrated build
+
+The Linux release build passed 188 selected tests covering core, drivers, the broker, scripts, the desktop engine and a synthetic full stack. Five focused broker tests also passed in a standalone app build. The separate comparison with recorded v1 behavior passed two of nine suites. Each row counts the checks or cases in that suite. The Mac baseline above used an earlier build and some test adapters have changed.
+
+| Workflow | Passed | What remains |
+|---|---:|---|
+| Board | 288/288 | Exercise two live sessions. The test follows the ID returned by the post. |
+| Health | 147/147 | Check live status under load. |
+| Timers | 167/169 | Reconcile the shared status ID schema and a pending limit removed in current v1. |
+| Duty | 41/48 | Connect the injected host to the live bus and verify ownership. |
+| UI customization | 46/59 | Complete the remaining settings and verify undo after reopen. |
+| Registry | 38/83 | Connect the standalone broker to the integrated inventory and structured configuration path. |
+| Stop | 83/96 | Check presence, tab indicators and receipts. Seven additional fixture rows are untested. |
+| Restart | 8/14 | Reconcile reply wording and command usage. Another 24 rows are fixture data only. |
+| Child batches | 3/16 | Route the public tool to workers and test results and cancellation. |
+
+Stop and restart now enter through the desktop command queue with mock drivers. The batch driver test admits 1,500 tasks with 1,024 running and 476 queued. It does not exercise remote placement. Keep these roadmap items open until the live workflows are verified.
+
+To repeat the comparison, configure with `-DNEXUS_V1_PARITY_TESTS=ON`, build the test executables and run this in the build directory.
+
+```sh
+ctest --no-tests=error -V -R '^v1_parity_(board|health_test|registry|timers|stop_test|restart|child_batch|duty_test|ui)$'
+```
+
+### Separate work
 
 For migration, review #1433 (C1), #1419 (C5), #1423 (H3), #1417 (H4) and #1412 (N1) together. They modify the same handover paths. The standalone tests use synthetic v1.0.38/39-era data. A switch from current v1 still needs a separate rehearsal.
 

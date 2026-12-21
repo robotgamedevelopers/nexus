@@ -5,6 +5,7 @@
 // Renderer, A12 PQ Work Edges, and A13 Starlark + ui_kit + Game S1-S9.
 #pragma once
 
+#include "app/broker/board_bus_host.h"
 #include "app/broker/mcp_server.h"
 #include "app/bus/bus.h"
 #include "app/drivers/sessions.h"
@@ -148,7 +149,8 @@ void rasterize_rendered_frame(
     std::uint32_t width_px,
     std::uint32_t height_px,
     std::vector<std::uint8_t>& out_rgba,
-    float scale = 1.0f);
+    float scale = 1.0f,
+    std::uint32_t canvas_rgba = 0x13161bffu);
 
 // Unified Server-Side Engine (A1-A10, A12, A13 + Game S1-S9).
 class UnifiedServerEngine {
@@ -315,7 +317,10 @@ private:
 
     std::unique_ptr<starlark::CapabilityHost> starlark_caps_;
     std::unique_ptr<starlark::StarlarkHost> starlark_;
+    std::unique_ptr<broker::BusBoardHost> board_host_;
     std::unique_ptr<broker::SecretRedactor> broker_redactor_;
+    std::unique_ptr<broker::TimerPort> broker_timer_port_;
+    std::unique_ptr<broker::ThemeStarUiLayer> ui_layer_host_;
     std::unique_ptr<broker::McpServer> broker_;
 
     mutable std::mutex game_mu_;
@@ -420,6 +425,8 @@ private:
     std::string starlark_last_error_;
     std::unique_ptr<ui_kit::UiPanelRuntime> panel_rt_;
     std::string unnamed_session_;
+    std::optional<std::uint64_t> ui_layer_version_;
+    std::uint32_t canvas_rgba_ = 0x13161bffu;
 };
 
 // Runs UnifiedServerEngine or UnifiedWindowEngine over a Core Layer 6 IPC socket/pipe handle.

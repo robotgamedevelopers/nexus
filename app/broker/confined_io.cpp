@@ -1,6 +1,7 @@
 // nexus application, layer A7: file I/O confined beneath a held workspace root (see confined_io.h).
 #include "app/broker/confined_io.h"
 
+#include <algorithm>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -212,6 +213,7 @@ constexpr ULONG kObjCaseInsensitive = 0x00000040UL;
 constexpr ULONG kObjDontReparse = 0x00001000UL;  // Windows 10 1709+: fail on any reparse point met on the way
 constexpr ULONG kFileOpen = 1UL;
 constexpr ULONG kFileOpenIf = 3UL;
+constexpr ULONG kFileCreate = 2UL;
 constexpr ULONG kFileDirectoryFile = 0x00000001UL;
 constexpr ULONG kFileSynchronousIoNonalert = 0x00000020UL;
 constexpr ULONG kFileNonDirectoryFile = 0x00000040UL;
@@ -405,6 +407,129 @@ bool confined_commit_copy_from(const std::string& staged_path, const std::string
     return true;
 }
 
+bool confined_read_bytes(const std::string& root, const std::string& rel, std::uint64_t max_bytes, std::string& out,
+                         bool& too_large, std::string& why) {
+    out.clear();
+    too_large = false;
+    std::vector<std::string> parts;
+    if (!split_rel(rel, parts)) {
+        why = "not a plain path";
+        return false;
+    }
+    Fd root_fd(open_root(root));
+    if (root_fd.fd < 0) {
+        why = "its directory cannot be opened";
+        return false;
+    }
+    Fd sfd(open_beneath(root_fd.fd, rel, parts, O_RDONLY | O_NONBLOCK, 0));
+    if (sfd.fd < 0) {
+        why = errno == ENOENT ? "no such file" :
+              (errno == ELOOP || errno == ENOTDIR || errno == EMLINK || errno == EXDEV) ? "goes through a symbolic link" :
+              "cannot be read";
+        return false;
+    }
+    struct stat st {};
+    if (::fstat(sfd.fd, &st) != 0 || !S_ISREG(st.st_mode)) {
+        why = "is not a regular file";
+        return false;
+    }
+    if (st.st_nlink != 1) {
+        why = "has other hard links";
+        return false;
+    }
+    if (static_cast<std::uint64_t>(st.st_size) > max_bytes) {
+        too_large = true;
+        why = "is over the limit";
+        return false;
+    }
+    const int fl = ::fcntl(sfd.fd, F_GETFL);
+    if (fl >= 0) (void)::fcntl(sfd.fd, F_SETFL, fl & ~O_NONBLOCK);
+    char buf[16384];
+    for (;;) {
+        const ssize_t n = ::read(sfd.fd, buf, sizeof(buf));
+        if (n == 0) break;
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            why = "cannot be read";
+            out.clear();
+            return false;
+        }
+        if (out.size() + static_cast<std::size_t>(n) > max_bytes) {
+            too_large = true;
+            why = "is over the limit";
+            out.clear();
+            return false;
+        }
+        out.append(buf, static_cast<std::size_t>(n));
+    }
+    return true;
+}
+
+bool confined_exists(const std::string& root, const std::string& rel) {
+    std::vector<std::string> parts;
+    if (!split_rel(rel, parts)) return true;
+    Fd root_fd(open_root(root));
+    if (root_fd.fd < 0) return true;
+    int dir = root_fd.fd;
+    if (parts.size() > 1) {
+        std::vector<std::string> up(parts.begin(), parts.end() - 1);
+        std::string up_rel;
+        for (const std::string& p : up) up_rel += (up_rel.empty() ? "" : "/") + p;
+        dir = open_beneath(root_fd.fd, up_rel, up, O_RDONLY | O_DIRECTORY, 0);
+        if (dir < 0) return errno != ENOENT;
+    }
+    struct stat st {};
+    const bool there = ::fstatat(dir, parts.back().c_str(), &st, AT_SYMLINK_NOFOLLOW) == 0 || errno != ENOENT;
+    if (dir != root_fd.fd) ::close(dir);
+    return there;
+}
+
+bool confined_create_new(const std::string& root, const std::string& rel, const std::string& bytes, bool& exists,
+                         std::string& why) {
+    exists = false;
+    std::vector<std::string> parts;
+    if (!split_rel(rel, parts)) {
+        why = "not a plain path";
+        return false;
+    }
+    Fd root_fd(open_root(root));
+    if (root_fd.fd < 0) {
+        why = "the directory cannot be opened";
+        return false;
+    }
+    Fd dfd(open_beneath(root_fd.fd, rel, parts, O_WRONLY | O_CREAT | O_EXCL, 0600));
+    if (dfd.fd < 0) {
+        exists = errno == EEXIST;
+        why = exists ? "is already there" : "cannot be written";
+        return false;
+    }
+    std::size_t off = 0;
+    bool ok = true;
+    while (ok && off < bytes.size()) {
+        const ssize_t w = ::write(dfd.fd, bytes.data() + off, bytes.size() - off);
+        if (w < 0 && errno == EINTR) continue;
+        if (w <= 0) ok = false;
+        else off += static_cast<std::size_t>(w);
+    }
+    ok = ok && ::fsync(dfd.fd) == 0;
+    if (!ok) {
+        // Made by this call (O_EXCL) and still open: removed by its name beneath the same directory.
+        std::string parent;
+        for (std::size_t i = 0; i + 1 < parts.size(); ++i) parent += (parent.empty() ? "" : "/") + parts[i];
+        const int pdir = parent.empty() ? root_fd.fd
+                                        : open_beneath(root_fd.fd, parent,
+                                                       std::vector<std::string>(parts.begin(), parts.end() - 1),
+                                                       O_RDONLY | O_DIRECTORY, 0);
+        if (pdir >= 0) {
+            (void)::unlinkat(pdir, parts.back().c_str(), 0);
+            if (pdir != root_fd.fd) ::close(pdir);
+        }
+        why = "could not be written in full";
+        return false;
+    }
+    return true;
+}
+
 #else  // _WIN32
 
 bool confined_stage_copy_to(const std::string& root, const std::string& rel, const std::string& staged_path,
@@ -464,6 +589,92 @@ bool confined_commit_copy_from(const std::string& staged_path, const std::string
     }
     if (!SetEndOfFile(dh.h) || !win_copy_handle_all(sh.h, dh.h)) {
         why = "SSH REFUSED: failed writing staged copy_from payload into destination";
+        return false;
+    }
+    return true;
+}
+
+bool confined_read_bytes(const std::string& root, const std::string& rel, std::uint64_t max_bytes, std::string& out,
+                         bool& too_large, std::string& why) {
+    out.clear();
+    too_large = false;
+    std::vector<std::string> parts;
+    if (!split_rel(rel, parts)) {
+        why = "not a plain path";
+        return false;
+    }
+    std::vector<Handle> held;
+    Handle sh = win_open_beneath(root, parts, GENERIC_READ, kFileOpen, held);
+    if (!sh.ok()) {
+        why = "cannot be reached without a reparse point, or no such file";
+        return false;
+    }
+    if (!win_plain_single_file(sh.h)) {
+        why = "is not a regular file with one link";
+        return false;
+    }
+    char buf[16384];
+    for (;;) {
+        DWORD n = 0;
+        if (!ReadFile(sh.h, buf, static_cast<DWORD>(sizeof(buf)), &n, nullptr)) {
+            why = "cannot be read";
+            out.clear();
+            return false;
+        }
+        if (n == 0) break;
+        if (out.size() + n > max_bytes) {
+            too_large = true;
+            why = "is over the limit";
+            out.clear();
+            return false;
+        }
+        out.append(buf, n);
+    }
+    return true;
+}
+
+bool confined_exists(const std::string& root, const std::string& rel) {
+    std::vector<std::string> parts;
+    if (!split_rel(rel, parts)) return true;
+    std::string p = root;
+    for (const std::string& part : parts) p += "\\" + part;
+    for (char& c : p) if (c == '/') c = '\\';
+    return GetFileAttributesW(u8_to_w(p).c_str()) != INVALID_FILE_ATTRIBUTES || GetLastError() != ERROR_FILE_NOT_FOUND;
+}
+
+bool confined_create_new(const std::string& root, const std::string& rel, const std::string& bytes, bool& exists,
+                         std::string& why) {
+    exists = false;
+    std::vector<std::string> parts;
+    if (!split_rel(rel, parts)) {
+        why = "not a plain path";
+        return false;
+    }
+    if (confined_exists(root, rel)) {
+        exists = true;
+        why = "is already there";
+        return false;
+    }
+    std::vector<Handle> held;
+    // FILE_CREATE: fails when anything is there, so nothing is ever written over.
+    Handle dh = win_open_beneath(root, parts, GENERIC_WRITE | DELETE, kFileCreate, held);
+    if (!dh.ok()) {
+        exists = confined_exists(root, rel);
+        why = exists ? "is already there" : "cannot be written";
+        return false;
+    }
+    std::size_t off = 0;
+    bool ok = true;
+    while (ok && off < bytes.size()) {
+        const DWORD chunk = static_cast<DWORD>(std::min<std::size_t>(bytes.size() - off, 1u << 20));
+        DWORD w = 0;
+        if (!WriteFile(dh.h, bytes.data() + off, chunk, &w, nullptr) || w == 0) ok = false;
+        off += w;
+    }
+    if (!ok || !FlushFileBuffers(dh.h)) {
+        FILE_DISPOSITION_INFO del{TRUE};
+        (void)SetFileInformationByHandle(dh.h, FileDispositionInfo, &del, sizeof(del));
+        why = "could not be written in full";
         return false;
     }
     return true;

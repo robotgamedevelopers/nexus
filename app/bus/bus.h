@@ -85,6 +85,15 @@ public:
                     std::string_view note = {}, std::uint64_t caller_session = 0,
                     std::string* return_summary_out = nullptr);
     Presence presence(std::string_view ai_name) const;
+
+    // Stop and stay stopped (app/common/stop_rule.h; v1 #1272, #1295, Hub::blankSlate and Hub::stopped).
+    // The bus half of the person's stop: the AI is stopped (durably) first; every wake it set for itself is
+    // cancelled; other AIs' waiting mail is held (STOPPED); its own waiting mail is RETURNED. Idempotent.
+    Status stop_by_person(std::string_view ai_name, BusBlankSlate* out = nullptr);
+    // The person's prompt to the AI ends its stop; held mail is released, in order, behind that prompt.
+    Status prompted_by_person(std::string_view ai_name);
+    // Whether the person stopped the AI (an unreadable store answers true: no turn opens on a guess).
+    bool stopped(std::string_view ai_name) const;
     void set_availability(std::string ai_name, RuntimeAvailability avail);
     // #1919 producer: record that this AI's health check timed out (Unknown — never red in who).
     // Bus-side only; the engine-side checker that calls this is wired separately.

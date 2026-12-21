@@ -5,11 +5,10 @@
 // Each case gets a fresh server; a step's "at" sets the server clock (BrokerConfig::clock_ms). No sockets, no real
 // time, no processes: the broker's null process runner and null TLS transport are in force.
 //
-// Expected on v2 at e7a726da4 / 2542e007f: FAIL. v2's broker registers no nexus_duty (tools/list lacks it and
-// tools/call answers "unknown tool: nexus_duty"), and its nexus_bus_send / nexus_bus_status are the nova-bus bridge,
-// not native nexus messaging. The test passes once the port gives nexus_duty v1's answers through the MCP surface.
-//
+// The server is the broker with nexus_duty kept by a bus (fresh_server, the seam): see Server below.
+// The mixed steps require the native nexus_bus_send, nexus_bus_status and nexus_own tools.
 // Usage: v1_parity_duty_test [cases.json]   (default: NEXUS_DUTY_FIXTURE, set by CMake)
+#include "app/broker/bus_duty_host.h"
 #include "app/broker/json.h"
 #include "app/broker/mcp_server.h"
 #include "app/broker/policy.h"
@@ -18,6 +17,7 @@
 #include <cstdio>
 #include <fstream>
 #include <map>
+#include <memory>
 #include <regex>
 #include <sstream>
 #include <string>
@@ -89,7 +89,7 @@ bool same(const JsonValue& a, const JsonValue& b) {
     return false;
 }
 
-std::string quoted(const std::string& s) {
+std::string json_quote(const std::string& s) {
     JsonValue v = JsonValue::make_string(s);
     return dump_json(v);
 }
@@ -130,27 +130,77 @@ std::vector<std::string> lines_of(const std::string& text) {
     return out;
 }
 
-CallerContext caller_for(const std::string& ai, const JsonValue& world) {
+// The seam: each case's server is a broker whose nexus_duty is kept by a fresh bus (BusDutyHost over a BusEngine in
+// memory), its clock the step's "at", the world's AIs added with one conversation each. A caller's session id is its
+// bus session number in decimal, as the engine gives it.
+class StepClock final : public nexus::app::bus::Clock {
+public:
+    explicit StepClock(const std::uint64_t* now) : now_(now) {}
+    std::uint64_t now_ms() const override { return *now_; }
+
+private:
+    const std::uint64_t* now_;
+};
+
+class AcceptingSink final : public nexus::app::bus::WakeSink {
+public:
+    nexus::app::bus::WakeDeliveryOutcome deliver(const nexus::app::bus::WakeDeliveryRequest& req) override {
+        return {nexus::app::bus::WakeDeliveryOutcome::Kind::AcceptedInTurn, "vt-" + std::to_string(req.expected_attempt), {}};
+    }
+    ReconcileProbe probe_attempt(std::uint64_t, std::uint64_t, const std::string&) override {
+        return ReconcileProbe::ConfirmedAccepted;
+    }
+};
+
+struct Server {
+    explicit Server(const std::uint64_t* now, const JsonValue& world)
+        : clock(now), engine(store, clock, scanner, sink), host(engine, clock), srv(config(now, host)) {
+        (void)engine.init_home("0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7a4");
+        if (const JsonValue* ais = world.find("ais"); ais && ais->is_array())
+            for (const auto& a : ais->array_val) {
+                std::uint64_t sid = 0;
+                (void)engine.add_ai(a.string_val);
+                (void)engine.open_session(a.string_val, sid, {}, "local", true);
+                sessions[a.string_val] = sid;
+            }
+    }
+    static BrokerConfig config(const std::uint64_t* now, DutyHost& duty) {
+        BrokerConfig cfg;
+        cfg.directory.owner = "operator";
+        cfg.clock_ms = [now] { return *now; };
+        cfg.duty_host = &duty;
+        return cfg;
+    }
+    nexus::app::bus::MemoryStoreBackend store;
+    StepClock clock;
+    nexus::app::bus::BuiltinSecretScanner scanner;
+    AcceptingSink sink;
+    nexus::app::bus::BusEngine engine;
+    BusDutyHost host;
+    McpServer srv;
+    std::map<std::string, std::uint64_t> sessions;
+};
+
+std::unique_ptr<Server> fresh_server(const std::uint64_t* now, const JsonValue& world) {
+    return std::make_unique<Server>(now, world);
+}
+
+CallerContext caller_for(const std::string& ai, const JsonValue& world, const Server& server) {
     CallerContext c;
     c.ai_name = ai;
     world.get_string("owner", c.owner);
     world.get_string("workspace_org", c.workspace_org);
-    c.session_id = "s-" + ai + "-1";
+    const auto it = server.sessions.find(ai);
+    c.session_id = it != server.sessions.end() ? std::to_string(it->second) : "s-" + ai + "-1";
     return c;
-}
-
-McpServer fresh_server(const std::uint64_t* now) {
-    BrokerConfig cfg;
-    cfg.directory.owner = "operator";
-    cfg.clock_ms = [now] { return *now; };
-    return McpServer(std::move(cfg));
 }
 
 void check_tool_listed(const JsonValue& doc) {
     const JsonValue* tool = doc.find("tool");
     std::uint64_t now = unix_ms("2026-12-01T12:00:00Z");
-    McpServer srv = fresh_server(&now);
-    const CallerContext bo = caller_for("bo", *doc.find("world"));
+    const auto server = fresh_server(&now, *doc.find("world"));
+    McpServer& srv = server->srv;
+    const CallerContext bo = caller_for("bo", *doc.find("world"), *server);
     JsonValue reply;
     std::string why;
     if (!parse_json(srv.handle_json(bo, R"({"jsonrpc":"2.0","id":1,"method":"tools/list"})"), reply, why)) {
@@ -172,7 +222,7 @@ void check_tool_listed(const JsonValue& doc) {
     std::string want_desc, got_desc;
     tool->get_string("description", want_desc);
     found->get_string("description", got_desc);
-    if (got_desc != want_desc) fail("tools/list description", "want " + quoted(want_desc) + "\n     got  " + quoted(got_desc));
+    if (got_desc != want_desc) fail("tools/list description", "want " + json_quote(want_desc) + "\n     got  " + json_quote(got_desc));
     else ++g_pass;
     const JsonValue* want_schema = tool->find("inputSchema");
     const JsonValue* got_schema = found->find("inputSchema");
@@ -185,8 +235,11 @@ void check_tool_listed(const JsonValue& doc) {
 void run_case(const JsonValue& world, const JsonValue& c) {
     std::string id;
     c.get_string("id", id);
-    std::uint64_t now = 0;
-    McpServer srv = fresh_server(&now);
+    std::string start;
+    world.get_string("start", start);
+    std::uint64_t now = unix_ms(start);
+    const auto server = fresh_server(&now, world);
+    McpServer& srv = server->srv;
     std::map<std::string, std::string> vars;
     int n = 0;
     for (const auto& step : c.find("steps")->array_val) {
@@ -198,9 +251,9 @@ void run_case(const JsonValue& world, const JsonValue& c) {
         now = unix_ms(at);
         const JsonValue args = substitute(*step.find("arguments"), vars);
         const std::string rpc = "{\"jsonrpc\":\"2.0\",\"id\":" + std::to_string(n) +
-                                ",\"method\":\"tools/call\",\"params\":{\"name\":" + quoted(tool) +
+                                ",\"method\":\"tools/call\",\"params\":{\"name\":" + json_quote(tool) +
                                 ",\"arguments\":" + dump_json(args) + "}}";
-        const Answer got = answer_of(srv.handle_json(caller_for(who, world), rpc));
+        const Answer got = answer_of(srv.handle_json(caller_for(who, world, *server), rpc));
         const JsonValue& expect = *step.find("expect");
         const std::string call = who + " " + tool + " " + dump_json(args);
         bool want_error = false;
@@ -210,7 +263,7 @@ void run_case(const JsonValue& world, const JsonValue& c) {
         if (got.is_error != want_error) {
             ok = false;
             why = "isError want " + std::string(want_error ? "true" : "false") + ", got " + (got.is_error ? "true" : "false") +
-                  "; text " + quoted(got.text);
+                  "; text " + json_quote(got.text);
         }
         // Captures: the first line of the answer, matched against the given pattern, kept for later steps.
         if (const JsonValue* cap = expect.find("capture"); ok && cap)
@@ -218,7 +271,7 @@ void run_case(const JsonValue& world, const JsonValue& c) {
                 const std::string first = got.text.substr(0, got.text.find('\n'));
                 if (!std::regex_match(first, std::regex(pattern.string_val))) {
                     ok = false;
-                    why = "first line " + quoted(first) + " does not match " + pattern.string_val;
+                    why = "first line " + json_quote(first) + " does not match " + pattern.string_val;
                 } else {
                     vars[name] = first;
                 }
@@ -227,7 +280,7 @@ void run_case(const JsonValue& world, const JsonValue& c) {
             text = substitute(text, vars);
             if (got.text != text) {
                 ok = false;
-                why = "text want " + quoted(text) + "\n     got       " + quoted(got.text);
+                why = "text want " + json_quote(text) + "\n     got       " + json_quote(got.text);
             }
         }
         if (const JsonValue* any = expect.find("text_any"); ok && any) {
@@ -235,11 +288,11 @@ void run_case(const JsonValue& world, const JsonValue& c) {
             std::string listed;
             for (const auto& t : any->array_val) {
                 matched = matched || got.text == t.string_val;
-                listed += "\n       " + quoted(t.string_val);
+                listed += "\n       " + json_quote(t.string_val);
             }
             if (!matched) {
                 ok = false;
-                why = "text " + quoted(got.text) + " is none of the v1 wordings:" + listed;
+                why = "text " + json_quote(got.text) + " is none of the v1 wordings:" + listed;
             }
         }
         if (const JsonValue* ls = expect.find("line_starting"); ok && ls)
@@ -250,18 +303,18 @@ void run_case(const JsonValue& world, const JsonValue& c) {
                     if (l.rfind(prefix, 0) == 0) line = &l;
                 if (!line) {
                     ok = false;
-                    why = "no line starts with " + quoted(prefix) + " in " + quoted(got.text);
+                    why = "no line starts with " + json_quote(prefix) + " in " + json_quote(got.text);
                     break;
                 }
                 std::string suffix, absent;
                 if (rule.get_string("ends_with", suffix) &&
                         (line->size() < suffix.size() || line->compare(line->size() - suffix.size(), suffix.size(), suffix) != 0)) {
                     ok = false;
-                    why = "line " + quoted(*line) + " does not end with " + quoted(suffix);
+                    why = "line " + json_quote(*line) + " does not end with " + json_quote(suffix);
                 }
                 if (rule.get_string("not_contains", absent) && line->find(absent) != std::string::npos) {
                     ok = false;
-                    why = "line " + quoted(*line) + " contains " + quoted(absent);
+                    why = "line " + json_quote(*line) + " contains " + json_quote(absent);
                 }
             }
         if (ok) ++g_pass;

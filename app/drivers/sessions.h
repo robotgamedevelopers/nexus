@@ -70,6 +70,7 @@ struct SessionSnapshot {
     bool driver_down = false;
     std::optional<int> last_exit_status;
     bool sign_in_held = false;
+    bool stopped_by_person = false; // the person's stop (app/common/stop_rule.h): only the person opens a turn
     bool wake_pending = false;
     std::uint32_t child_count = 0; // active background subagents (does NOT make turn_open == true)
     std::vector<std::string> child_labels;
@@ -128,6 +129,14 @@ struct SessionSnapshot {
 };
 
 enum class SessionActivity { Working, Busy, Idle, Down };
+
+// What the driver half of the person's blank slate did (DriverSessionManager::blank_slate).
+struct DriverBlankSlate {
+    std::size_t prompts_dropped = 0;    // the person's queued prompts and queued wakes
+    std::size_t steers_dropped = 0;     // the person's steers not yet written into the stopped turn
+    std::size_t peer_prompts_kept = 0;  // other AIs' prompts, held until the person prompts
+    bool turn_stopped = false;          // an interrupt was written to the harness
+};
 
 // Engine Layer A8: Durable Multi-Harness Session Coordinator backed by Engine Layer A2 `app/store`.
 class TurnStreamRedactor {
@@ -226,9 +235,18 @@ public:
 
     // A person's /stop also discards the session's waiting work.
     Status stop_and_clear_queue(const std::string& session_id);
+    Status clear_session_context(const std::string& session_id);
 
     // Interrupt only, preserving the queue.
     Status stop_open_turn(const std::string& session_id);
+
+    // Stop and stay stopped (app/common/stop_rule.h; v1 #1272, #1295, Responder::blankSlate). The driver's half of
+    // the person's stop: the session is stopped (durably), the person's queued prompts and steers and any wake are
+    // dropped, other AIs' prompts kept, and the open turn and its sub-agents are stopped at the harness. While it is
+    // stopped no peer prompt, steer, wake or drain opens a turn; a person's submit_prompt ends the stop and goes
+    // first. end_stop_by_person is the person's act that sends nothing (an empty Enter, a limit's choice).
+    Status blank_slate(const std::string& session_id, DriverBlankSlate* out = nullptr);
+    Status end_stop_by_person(const std::string& session_id, std::uint64_t now_ms = 0);
 
     // Requests an automated wake (`resetAt` recovery or background subagent wake); blocked while held!
     Status send_automated_wake(const std::string& session_id, std::string prompt, std::uint64_t now_ms,
@@ -244,6 +262,16 @@ public:
     Status admin_start(const std::string& session_id, bool requester_is_admin, std::uint64_t now_ms);
 
     Status check_session_credit_reset(const std::string& session_id, std::uint64_t now_ms, bool& woke);
+
+    // /restart of the AI whose session this is (v1 #2018, rowan/restart-on-1903; app/drivers/restart.cpp): every
+    // session of that AI, never another AI's. Each gets the person's stop, the very blank_slate /stop runs, then its
+    // driver ends (at once if no turn is open; else at the stopped turn's end, its driver's exit, or the stop's 10 s
+    // deadline, cut with the restart named) and a fresh one starts on the same vendor session: the context is the one
+    // thing kept. Never refused and never asks: the answer (v1's words) says what it did, a failed start included,
+    // and is the only thing returned besides not_found. The person's own restart lifts a sign-in hold; another's
+    // (person == false, nexus-server restart-ai) keeps it. answer_out gets the one-line answer.
+    Status restart_driver(const std::string& session_id, bool person = true, std::uint64_t now_ms = 0,
+                          std::string* answer_out = nullptr);
 
     // Scans all sessions for expired `resetAt` holds and dispatches automatic wake turns.
     std::vector<std::string> check_reset_auto_wakes(std::uint64_t now_ms);
@@ -312,6 +340,11 @@ private:
         std::uint32_t closing_polls = 0;
         // The launch decision the running driver was started (or adopted) under; empty with no driver.
         std::string started_key;
+        // The restart's stop is out and the stopped turn has not ended yet (restart.cpp restart_step); since is the
+        // first poll after it, from which the stop's deadline runs.
+        bool restart_pending = false;
+        bool restart_requested_by_person = false;
+        std::optional<std::uint64_t> restart_since_ms;
     };
 
     DriverSessionManager(store::Store& store, ProcessHost& host, std::string server_guid, std::string server_home,
@@ -353,6 +386,12 @@ private:
     // down, so the next start decides again through the gates.
     void stop_for_wall_change(Runtime& rt);
     void update_meter_from_usage(Runtime& rt, const proto::Usage& u, std::optional<double> cost);
+    // restart.cpp: one poll of a session whose restart waits for its stopped turn; and the old driver's end and the
+    // fresh one's start (cut_line, when not empty, goes in the transcript first). why_out: a failed start's reason.
+    Status restart_step(Runtime& rt, const std::string& session_id, std::uint64_t now_ms, const ProcessExit& ex,
+                        bool eof);
+    void restart_end_and_start(Runtime& rt, const std::string& session_id, std::uint64_t now_ms,
+                               const std::string& cut_line, std::string* why_out);
 
     store::Store& store_;
     ProcessHost& host_;

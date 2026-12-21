@@ -36,7 +36,7 @@ _SLASH_COMMANDS = {
     "/stop": ("stop", 0),
     "/account": ("unavailable", 1),
     "/agents": ("unavailable", 0),
-    "/clear": ("unavailable", 0),
+    "/clear": ("clear", 0),
     "/close": ("unavailable", 1),
     "/compact": ("unavailable", 0),
     "/goal": ("unavailable", -1),
@@ -49,7 +49,7 @@ _SLASH_COMMANDS = {
     "/new": ("unavailable", -1),
     "/quiet": ("unavailable", 0),
     "/quit": ("unavailable", 0),
-    "/restart": ("unavailable", 0),
+    "/restart": ("restart", 0),
     "/secrets": ("unavailable", 2),
     "/terminal": ("unavailable", 0),
     "/update": ("unavailable", 0),
@@ -93,6 +93,9 @@ def test_route_slash_command():
         ("  /Extra-Usage\nmore", "notice", [_PURCHASE_NOTICE]),
         ("/buyout", "prompt", []),
         ("/stop", "stop", []),
+        ("  /clear  ", "clear", []),
+        ("/clear extra", "notice", ["Use /clear"]),
+        ("/restart", "restart", []),
         ("/info", "info", []),
         ("/info extra", "notice", ["Use /info"]),
         ("/model a b c", "notice", ["Use /model [model [effort]]"]),
@@ -106,8 +109,6 @@ def test_route_slash_command():
     for text, op, args in cases:
         if route_slash_command(text) != {"op": op, "args": args}:
             fail("unexpected slash command route for " + repr(text))
-
-_REPEATABLE_INTENTS = {"tab_prev": True, "tab_next": True}
 
 def _translate_chord(chord, mac_mode):
     if type(chord) != "string" or not chord:
@@ -295,7 +296,6 @@ def _dispatch_window_key(norm, active_tab_kind, repeat, custom_bindings, surface
         return {"handled": True, "command": "window.rescue", "intent": "window.rescue", "args": {}}
     if overlay_open and not loader_open and norm == "Escape":
         return {"handled": True, "command": "ui.dismiss", "intent": "dismiss_overlay", "args": {}}
-    # R165/R166: only tab_1..tab_10 and tab_prev/tab_next repeat while held.
     if not loader_open and norm in session_window_keys:
         if active_tab_kind != "ai":
             return {"handled": False, "reason": "session_step_scoped_to_ai"}
@@ -306,6 +306,8 @@ def _dispatch_window_key(norm, active_tab_kind, repeat, custom_bindings, surface
     # Tab numbers Command+1..9, 0
     for idx, digit in [(0, "1"), (1, "2"), (2, "3"), (3, "4"), (4, "5"), (5, "6"), (6, "7"), (7, "8"), (8, "9"), (9, "0")]:
         if norm == "Command+" + digit:
+            if repeat:
+                return _session_key_result("noop", True)
             return {"handled": True, "command": "tab.select", "intent": "select_tab", "args": {"index": idx}}
 
     if loader_open:
@@ -318,8 +320,7 @@ def _dispatch_window_key(norm, active_tab_kind, repeat, custom_bindings, surface
                 return {"handled": False, "reason": "new_session_scoped_to_ai"}
             if cmd["id"] == "session.load" and active_tab_kind != "ai":
                 return _open_session_loader(active_tab_kind, primary_ai)
-            is_rep = handler in _REPEATABLE_INTENTS
-            if repeat and not is_rep:
+            if repeat:
                 return {"handled": True, "command": "ui.noop_repeat", "intent": "noop", "args": {}}
             if cmd["id"] == "session.load":
                 return _open_session_loader(active_tab_kind, primary_ai)
@@ -532,8 +533,11 @@ def test_workspace_routing_r142_and_responsive():
             fail("new session must stay scoped to AI tabs")
     if dispatch_key("Command+T", "ai", True, repeat = True)["intent"] != "noop":
         fail("non-navigation shortcuts must not repeat")
-    if dispatch_key("Command+ArrowRight", "ai", True, repeat = True)["intent"] != "tab_next":
-        fail("tab_navigation must repeat cleanly")
+    for chord, intent in [("Command+ArrowLeft", "tab_prev"), ("Command+ArrowRight", "tab_next"), ("Command+1", "select_tab"), ("Command+0", "select_tab")]:
+        if dispatch_key(chord)["intent"] != intent:
+            fail("tab shortcuts must act on a fresh press")
+        if dispatch_key(chord, repeat = True)["intent"] != "noop":
+            fail("held tab shortcuts must select only once")
 
     ws_desk = render_workspace(st, [s_sprint], palette_open = True, palette_query = "land")
     if ws_desk["root"]["children"][1]["type"] != "split":

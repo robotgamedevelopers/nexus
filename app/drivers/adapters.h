@@ -250,7 +250,7 @@ private:
     std::string muse_closed_turn_id_;
     std::optional<std::uint64_t> muse_retry_status_;
     std::set<std::string> muse_open_items_;
-    bool codex_quota_notice_ = false;
+    std::optional<proto::Error> codex_error_notice_;
     std::map<std::string, std::string> codex_text_;
     bool in_text_block_ = false;
     bool turn_active_ = false;

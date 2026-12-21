@@ -6,6 +6,7 @@
 add_executable(v1_parity_stop_test stop_parity_test.cpp)
 target_link_libraries(v1_parity_stop_test PRIVATE nexus_app_engine)
 target_compile_definitions(v1_parity_stop_test PRIVATE
+    NEXUS_PARITY_SCRIPTS_ROOT="${CMAKE_SOURCE_DIR}"
     NEXUS_V1_PARITY_STOP_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../../../fixtures/v1-parity/stop")
 add_test(NAME v1_parity_stop_test COMMAND v1_parity_stop_test)
 set_tests_properties(v1_parity_stop_test PROPERTIES LABELS "unit;v1-parity" TIMEOUT 60)

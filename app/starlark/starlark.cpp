@@ -166,9 +166,44 @@ bool read_file_exact(const std::filesystem::path& path, std::string& out, std::s
         err = "unable to open file: " + path.string();
         return false;
     }
-    std::ostringstream ss;
-    ss << ifs.rdbuf();
-    out = ss.str();
+    char buffer[8192];
+    out.clear();
+    while (ifs.read(buffer, sizeof(buffer))) {
+        out.append(buffer, sizeof(buffer));
+    }
+    if (ifs.bad() || !ifs.eof()) {
+        err = "unable to read file: " + path.string();
+        return false;
+    }
+    out.append(buffer, static_cast<std::size_t>(ifs.gcount()));
+    return true;
+}
+
+bool collect_star_files(
+    const std::filesystem::path& dir,
+    std::vector<std::filesystem::path>& files,
+    std::string& err) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    fs::directory_iterator it(dir, ec);
+    const fs::directory_iterator end;
+    for (; !ec && it != end; it.increment(ec)) {
+        const auto& path = it->path();
+        const std::string name = path.filename().string();
+        if (name.empty() || name[0] == '.' || path.extension() != ".star") {
+            continue;
+        }
+        if (it->is_regular_file(ec)) {
+            files.push_back(path);
+        } else if (ec) {
+            err = "failed to inspect Starlark file " + path.string() + ": " + ec.message();
+            return false;
+        }
+    }
+    if (ec) {
+        err = "failed reading directory " + dir.string() + ": " + ec.message();
+        return false;
+    }
     return true;
 }
 
@@ -196,22 +231,8 @@ bool collect_modules_from_dirs(
             return false;
         }
         std::vector<std::filesystem::path> files;
-        for (const auto& entry : std::filesystem::directory_iterator(dp, ec)) {
-            if (ec) {
-                err = "failed reading directory " + dir + ": " + ec.message();
-                return false;
-            }
-            if (!entry.is_regular_file(ec)) {
-                continue;
-            }
-            std::filesystem::path p = entry.path();
-            std::string fname = p.filename().string();
-            if (fname.empty() || fname[0] == '.') {
-                continue;
-            }
-            if (p.extension() == ".star") {
-                files.push_back(p);
-            }
+        if (!collect_star_files(dp, files, err)) {
+            return false;
         }
         std::sort(files.begin(), files.end());
         for (const auto& p : files) {
@@ -1094,15 +1115,14 @@ bool collect_game_tree_stat_stamp(
     out_files.clear();
     for (const char* sub : kSubdirs) {
         const fs::path d = game_dir / sub;
-        if (!fs::exists(d, ec) || !fs::is_directory(d, ec)) continue;
-        for (const auto& entry : fs::directory_iterator(d, ec)) {
-            if (ec) break;
-            if (!entry.is_regular_file(ec)) continue;
-            const std::string fname = entry.path().filename().string();
-            if (fname.empty() || fname[0] == '.') continue;
-            if (entry.path().extension() == ".star") {
-                out_files.push_back(entry.path());
-            }
+        const auto status = fs::status(d, ec);
+        if (ec == std::errc::no_such_file_or_directory) continue;
+        if (ec) {
+            out_error = "failed to inspect scripts directory " + d.string() + ": " + ec.message();
+            return false;
+        }
+        if (fs::is_directory(status) && !collect_star_files(d, out_files, out_error)) {
+            return false;
         }
     }
     std::sort(out_files.begin(), out_files.end());
@@ -1129,21 +1149,15 @@ bool read_game_tree_modules(
     std::string& out_digest,
     std::string& out_error) {
     namespace fs = std::filesystem;
-    std::error_code ec;
     out_modules.clear();
     out_modules.reserve(star_files.size());
     std::string digest_acc = "v1:";
     for (const auto& p : star_files) {
-        std::ifstream ifs(p, std::ios::binary);
-        if (!ifs) {
-            out_error = "failed to read Starlark file: " + p.string();
+        std::string content;
+        if (!read_file_exact(p, content, out_error)) {
             return false;
         }
-        std::string content(
-            (std::istreambuf_iterator<char>(ifs)),
-            std::istreambuf_iterator<char>());
-        const fs::path rel = fs::relative(p, fs::path(repo_root), ec);
-        const std::string rel_s = rel.generic_string();
+        const std::string rel_s = p.lexically_relative(fs::path(repo_root)).generic_string();
         digest_acc += rel_s;
         digest_acc.push_back('\0');
         digest_acc += content;
@@ -1220,6 +1234,8 @@ ReloadResult StarlarkHost::reload_game_tree_if_changed(
     std::string stamp;
     std::string err;
     if (!collect_game_tree_stat_stamp(repo_root, star_files, stamp, err)) {
+        last_attempted_stat_stamp_.reset();
+        last_attempted_digest_.reset();
         if (out_changed) *out_changed = false;
         {
             std::lock_guard<std::mutex> live_lock(live_mu_);
@@ -1252,6 +1268,8 @@ ReloadResult StarlarkHost::reload_game_tree_if_changed(
     std::vector<ModuleSource> modules;
     std::string digest;
     if (!read_game_tree_modules(repo_root, star_files, modules, digest, err)) {
+        last_attempted_stat_stamp_.reset();
+        last_attempted_digest_.reset();
         if (out_changed) *out_changed = false;
         {
             std::lock_guard<std::mutex> live_lock(live_mu_);

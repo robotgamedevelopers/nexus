@@ -2,6 +2,7 @@
 #pragma once
 
 #include <deque>
+#include <functional>
 #include <map>
 #include <mutex>
 #include <set>
@@ -9,12 +10,16 @@
 #include <string_view>
 #include <vector>
 
+#include "app/broker/duty_tool.h"
+#include "app/broker/board_tools.h"
 #include "app/broker/json.h"
 #include "app/broker/policy.h"
 #include "app/broker/social_services.h"
 #include "app/broker/ssh_github.h"
 #include "app/broker/status_tools.h"
+#include "app/broker/timer_tools.h"
 #include "app/broker/traits.h"
+#include "app/broker/ui_tool.h"
 #include "core/platform/platform.h"
 
 namespace nexus::app::broker {
@@ -37,6 +42,17 @@ struct BrokerConfig {
     VaultPromptHost* vault_prompt_host = nullptr;
     VaultSecretStore* vault_store = nullptr;
     SessionManagerHost* session_host = nullptr;
+    // Timed messages (nexus_bus_send at/in/every/key; nexus_bus_status scheduled/cancel), answered by the server's
+    // bus. Null: those tools are not advertised, and a timed call is refused in words.
+    TimerPort* timer_port = nullptr;
+    // nexus_ui: the person's customization layer of the window on this machine; null when this program has no window.
+    UiLayerHost* ui_layer_host = nullptr;
+    // UTC wall time for nexus_ui's log (2026-12-05T12:00:00Z); utc_now_iso8601 when unset.
+    std::function<std::string()> utc_now;
+    // The optional presence backend equips this broker to serve nexus_duty.
+    DutyHost* duty_host = nullptr;
+    // The board (nexus_bus_status board verbs); null: the server keeps no board and says so.
+    BoardHost* board_host = nullptr;
     ClockMsFn clock_ms;
     std::vector<std::string> inherited_env;
     std::string broker_hmac_key;
@@ -88,6 +104,7 @@ private:
     std::map<std::string, SessionIdWindow> seen_ids_by_session_;
 };
 
-std::vector<ToolSpec> build_broker_tool_registry(bool include_nova_bridge = true);
+std::vector<ToolSpec> build_broker_tool_registry(bool include_nova_bridge = true, bool include_timers = false,
+                                                 bool include_board = false);
 
 }  // namespace nexus::app::broker

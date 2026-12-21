@@ -1,5 +1,7 @@
 #include "sync.h"
 
+#include "common/stop_rule.h"
+
 #include <algorithm>
 #include <cmath>
 
@@ -35,6 +37,7 @@ store::Bytes encode_session_inputs(const SessionActivityInputs& in) {
     if (in.turn_errored) flags |= 1u << 10;
     if (in.model_limit_pending) flags |= 1u << 11;
     if (in.credits_out) flags |= 1u << 12;
+    if (in.stopped) flags |= 1u << 13;
     w.u16(flags);
     w.u32(std::min(in.child_agents, kMaxChildAgents));
     w.str(in.goal);
@@ -62,6 +65,7 @@ bool decode_session_inputs(store::ByteSpan data, SessionActivityInputs& out) {
     out.turn_errored = (flags & (1u << 10)) != 0;
     out.model_limit_pending = (flags & (1u << 11)) != 0;
     out.credits_out = (flags & (1u << 12)) != 0;
+    out.stopped = (flags & (1u << 13)) != 0;
     out.child_agents = std::min(r.u32(), kMaxChildAgents);
     out.goal = r.str();
     out.account = (ver >= 2u) ? r.str() : std::string{};
@@ -170,6 +174,14 @@ bool has_external_wait(const SessionActivityInputs& in, const PendingWaitLedger&
     return false;
 }
 
+// A nexus_ssh job of this session still running: work that runs, shown at work even while the AI is stopped.
+bool has_running_job(const SessionActivityInputs& in, const PendingWaitLedger& ledger) noexcept {
+    for (const auto& job : ledger.ssh_jobs) {
+        if (job.session == in.session_id && !job.finished) return true;
+    }
+    return false;
+}
+
 }  // namespace
 
 const char* activity_name(Activity a) noexcept {
@@ -217,15 +229,16 @@ bool has_active_trying(const SessionActivityInputs& in) noexcept {
     if (in.held) return false;
     if (in.open_turn || in.harness_busy || in.child_agents > 0) return true;
     if (in.broken_config || in.crashed || in.turn_errored || in.model_limit_pending) return false;
+    // Stopped by the person: only what runs tries; what waits may not open a turn (stop_rule.h opensByItself).
+    if (!stop_rule::opensByItself(in.stopped)) return in.driver_starting;
     return in.driver_starting || (in.recovery_owed && !in.credits_out) ||
            in.queued_prompts || in.queued_continuations || in.queued_wakeable_bus;
 }
 
 bool has_pending_wait(const SessionActivityInputs& in, const PendingWaitLedger& ledger) noexcept {
-    if (in.open_turn || in.driver_starting || (in.recovery_owed && !in.credits_out) ||
-        in.harness_busy || in.child_agents > 0) {
-        return true;
-    }
+    if (in.open_turn || in.driver_starting || in.harness_busy || in.child_agents > 0) return true;
+    if (!stop_rule::opensByItself(in.stopped)) return has_running_job(in, ledger);
+    if (in.recovery_owed && !in.credits_out) return true;
     if (in.queued_prompts || in.queued_continuations || in.queued_wakeable_bus) return true;
     return has_external_wait(in, ledger);
 }
@@ -235,6 +248,14 @@ Activity compute_activity(const SessionActivityInputs& in, const PendingWaitLedg
     if (in.open_turn || in.harness_busy) return Activity::Busy;
     if (in.child_agents > 0) return Activity::Working;
     if (in.broken_config || in.crashed || in.turn_errored || in.model_limit_pending) return Activity::Down;
+    // Stopped by the person (stop_rule.h pendingShowsWork; v1 #1295, models/StopGrey.tla PendingShows): what runs
+    // shows at work, a starting driver and a nexus_ssh job that runs (Glenn, 2026-12-10: "if an AI is waiting on a
+    // process or some job actively, they should stay blue"); what only waits (queued prompts and mail, a recovery,
+    // wakes, declarations, a goal, an uncollected job) does not: the pip is grey, waiting for the person's prompt.
+    if (!stop_rule::opensByItself(in.stopped)) {
+        if (in.driver_starting) return Activity::Busy;
+        return has_running_job(in, ledger) ? Activity::Working : Activity::Idle;
+    }
     if (in.driver_starting || (in.recovery_owed && !in.credits_out) ||
         in.queued_prompts || in.queued_continuations || in.queued_wakeable_bus) {
         return Activity::Busy;
@@ -745,9 +766,15 @@ Status SessionCursorEngine::register_session(const std::string& ai, std::uint64_
         ledger_.primary_sessions[ai] = session_id;
         write_primary = true;
     }
+    // A new session of an AI the person stopped is stopped too: the stop is the AI's (v1 Hub::stopped), not a tab's.
+    bool ai_stopped = false;
+    for (const auto& [sid, other] : sessions_) {
+        if (sid != session_id && other.ai == ai && ledger_.open_sessions.count(sid) > 0 && other.stopped) ai_stopped = true;
+    }
     SessionActivityInputs& sess = sessions_[session_id];
     sess.session_id = session_id;
     sess.ai = ai;
+    if (ai_stopped) sess.stopped = true;
 
     auto st = store_.transact([&](store::Transaction& tx) {
         if (write_primary) {
@@ -849,6 +876,8 @@ Status SessionCursorEngine::set_session_state(const SessionActivityInputs& in) {
     }
     SessionActivityInputs clamped = in;
     clamped.child_agents = std::min(in.child_agents, kMaxChildAgents);
+    // The stop has one writer here (blank_slate, prompted_by_person): a state update never sets or clears it.
+    clamped.stopped = sessions_.at(in.session_id).stopped;
     apply_credits_book_unlocked(clamped);
     sessions_[clamped.session_id] = clamped;
 
@@ -858,6 +887,81 @@ Status SessionCursorEngine::set_session_state(const SessionActivityInputs& in) {
         return flush_session_unlocked(tx, clamped);
     });
     return st.is_ok() ? Status::ok() : Status::make(Code::Failed, st.message());
+}
+
+Status SessionCursorEngine::blank_slate(const std::string& ai) {
+    if (ai.empty()) return Status::make(Code::Refused, "empty ai");
+    std::lock_guard<std::mutex> g(mu_);
+    // The cursor's half of the person's stop (v1 Hub::blankSlate): every open session of the AI stopped, every wake it
+    // set for itself gone, every declaration of its released; a running nexus_ssh job is left (nexus_ssh has no verb
+    // that stops one) and shows at work while it runs.
+    std::vector<WakeRecord> wakes_put;
+    for (auto& wk : ledger_.wakes) {
+        if (!wk.delivered && wk.author == ai && wk.to == ai) {
+            wk.delivered = true;
+            wk.retry_pending = false;
+            wakes_put.push_back(wk);
+        }
+    }
+    std::vector<OwnershipRecord> owns_put;
+    for (auto& o : ledger_.ownerships) {
+        if (!o.released && o.ai == ai) {
+            o.released = true;
+            owns_put.push_back(o);
+        }
+    }
+    std::vector<std::uint64_t> dirty;
+    for (auto& [sid, sess] : sessions_) {
+        if (sess.ai == ai && ledger_.open_sessions.count(sid) > 0) {
+            sess.stopped = true;
+            dirty.push_back(sid);
+        }
+    }
+    auto st = store_.transact([&](store::Transaction& tx) {
+        for (const auto& wk : wakes_put) {
+            auto ps = tx.put(kKindSessionWaits, wake_key(wk.id), encode_wake(wk));
+            if (!ps.is_ok()) return ps;
+        }
+        for (const auto& o : owns_put) {
+            auto ps = tx.put(kKindSessionWaits, own_key(o.id), encode_own(o));
+            if (!ps.is_ok()) return ps;
+        }
+        for (std::uint64_t sid : dirty) {
+            auto ss = tx.put(kKindSessionWaits, session_key(sid), encode_session_inputs(sessions_.at(sid)));
+            if (!ss.is_ok()) return ss;
+        }
+        return flush_ai_cursors_unlocked(tx, ai);
+    });
+    return st.is_ok() ? Status::ok() : Status::make(Code::Failed, st.message());
+}
+
+Status SessionCursorEngine::prompted_by_person(const std::string& ai) {
+    if (ai.empty()) return Status::make(Code::Refused, "empty ai");
+    std::lock_guard<std::mutex> g(mu_);
+    std::vector<std::uint64_t> dirty;
+    for (auto& [sid, sess] : sessions_) {
+        if (sess.ai == ai && sess.stopped) {
+            sess.stopped = false;
+            dirty.push_back(sid);
+        }
+    }
+    if (dirty.empty()) return Status::ok();
+    auto st = store_.transact([&](store::Transaction& tx) {
+        for (std::uint64_t sid : dirty) {
+            auto ss = tx.put(kKindSessionWaits, session_key(sid), encode_session_inputs(sessions_.at(sid)));
+            if (!ss.is_ok()) return ss;
+        }
+        return flush_ai_cursors_unlocked(tx, ai);
+    });
+    return st.is_ok() ? Status::ok() : Status::make(Code::Failed, st.message());
+}
+
+bool SessionCursorEngine::stopped(const std::string& ai) const {
+    std::lock_guard<std::mutex> g(mu_);
+    for (const auto& [sid, sess] : sessions_) {
+        if (sess.ai == ai && sess.stopped && ledger_.open_sessions.count(sid) > 0) return true;
+    }
+    return false;
 }
 
 Status SessionCursorEngine::set_account_credits_out(const std::string& account, std::uint64_t reset_at) {

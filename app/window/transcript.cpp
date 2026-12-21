@@ -165,7 +165,7 @@ bool parse_inline_image_line(std::string_view line, std::string& out_alt, std::s
     if (rb == std::string::npos || t.back() != ')') return false;
     out_alt = t.substr(2, rb - 2);
     out_path = t.substr(rb + 2, t.size() - (rb + 3));
-    return !out_path.empty() && (out_path.front() == '/' || (out_path.size() > 2 && out_path[1] == ':'));
+    return !out_path.empty();
 }
 
 struct CodeSpan {
@@ -602,9 +602,20 @@ TranscriptBlock parse_transcript_line(std::string_view trimmed, bool from_person
     TranscriptBlock b;
     if (allow_image && trimmed.rfind("![", 0) == 0 &&
         parse_inline_image_line(trimmed, b.image_alt, b.image_path)) {
-        b.kind = TranscriptBlockKind::ImagePoster;
-        b.rendered_text = b.image_alt.empty() ? b.image_path : (b.image_alt + " (" + b.image_path + ")");
-        return b;
+        const auto& path = b.image_path;
+        if (path.front() == '/' || (path.size() > 2 && path[1] == ':')) {
+            b.kind = TranscriptBlockKind::ImagePoster;
+        } else if (!from_person && path.find_first_of(":\\()") == path.npos) {
+            // A relative destination needs a trusted workspace to name a blob.
+            // Until that is available, display the reference as selectable text.
+            b.kind = TranscriptBlockKind::ImageFallback;
+        }
+        if (b.kind != TranscriptBlockKind::Paragraph) {
+            b.rendered_text = b.image_alt.empty() ? path : (b.image_alt + " (" + path + ")");
+            return b;
+        }
+        b.image_alt.clear();
+        b.image_path.clear();
     }
     if (!from_person && trimmed.size() >= 4 && trimmed.rfind("$$", 0) == 0 &&
         trimmed.substr(trimmed.size() - 2) == "$$") {
@@ -1322,7 +1333,8 @@ void SessionTranscript::index_lines(std::size_t entry_index, std::string_view te
             if (kind == TranscriptBlockKind::ListItem) rendered = marker ? content.substr(0, marker) : "• ";
             if (kind == TranscriptBlockKind::Quote) rendered = "│ ";
             const auto& block_text = block.rendered_text;
-            if (kind == TranscriptBlockKind::ImagePoster || kind == TranscriptBlockKind::MathDisplay) {
+            if (kind == TranscriptBlockKind::ImagePoster || kind == TranscriptBlockKind::ImageFallback ||
+                kind == TranscriptBlockKind::MathDisplay) {
                 rendered += block_text;
             } else {
                 std::size_t start_text = 0;

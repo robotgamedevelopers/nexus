@@ -730,8 +730,8 @@ void slice1_aurora_hardening_regressions() {
     table.fail_remove = false;
     CHECK_OK(mgr.retire(two_info.record.id));
 
-    // Instrument 2: Unreapable/D-state child hits bounded WNOHANG deadline, marks State::lost, and never hangs ~Manager.
-    {
+    // An unreapable child becomes lost by the deadline even if its table write fails.
+    for (bool fail_lost_write : {false, true}) {
         held::Manager dmgr;
         CHECK_OK(dmgr.open(&table));
         dmgr.set_stop_timeouts_ms(10, 15);
@@ -743,15 +743,29 @@ void slice1_aurora_hardening_regressions() {
         CHECK_OK(dmgr.spawn(dreq, dinfo));
         const std::int64_t raw_pid = dinfo.record.pid;
         held::HeldTestAccess::set_unreapable(dmgr, dinfo.record.id);
+        table.fail_upsert = fail_lost_write;
         const auto t0 = std::chrono::steady_clock::now();
         ExitStatus dst{};
-        CHECK_REFUSED(dmgr.stop(dinfo.record.id, dst), Code::busy);
+        CHECK_REFUSED(dmgr.stop(dinfo.record.id, dst), fail_lost_write ? Code::os : Code::busy);
         const auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
             std::chrono::steady_clock::now() - t0).count();
         CHECK(elapsed_ms < 1500);
         held::HeldInfo after_lost;
         CHECK_OK(dmgr.get(dinfo.record.id, after_lost));
         CHECK(after_lost.record.state == held::State::lost);
+        if (fail_lost_write) {
+            CHECK_REFUSED(dmgr.stop(dinfo.record.id, dst), Code::os);
+            CHECK_REFUSED(dmgr.poll_all(), Code::os);
+        }
+        table.fail_upsert = false;
+        CHECK_OK(dmgr.poll_all());
+        held::HeldSnapshot persisted;
+        CHECK_OK(table.load(persisted));
+        CHECK(persisted.records.size() == 1);
+        CHECK(persisted.records.front().id == dinfo.record.id);
+        CHECK(persisted.records.front().state == held::State::lost);
+        CHECK(!persisted.records.front().has_exit_status);
+        CHECK_REFUSED(dmgr.stop(dinfo.record.id, dst), Code::closed);
         CHECK_OK(dmgr.retire(dinfo.record.id));
 #if !defined(_WIN32)
         int wstatus = 0;

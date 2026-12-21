@@ -753,8 +753,8 @@ void test_full_game_s1_s9_tree_and_ui_surfaces() {
         std::fprintf(stderr, "load_game_tree error: %s\n", rep.error.c_str());
     }
     CHECK(rep.ok);
-    CHECK(rep.module_count == 36u);  // Includes scripts/views/session_labels.star.
-    CHECK(rep.test_count >= 43u);
+    CHECK(rep.module_count == 39u);  // Includes capacity, placement and their test module.
+    CHECK(rep.test_count >= 48u);
 
     std::vector<uint8_t> arena_bytes;
     auto s9 = host.eval_ui("scripts/sprint/dashboard.star", "build_sprint_dashboard", "", arena_bytes);
@@ -1504,6 +1504,16 @@ void test_game_tree_dotfiles_and_live_reload_c3() {
     const auto rep_bad_again = host.reload_game_tree_if_changed(tmp.string(), &changed);
     CHECK(!rep_bad_again.ok && !changed && rep_bad_again.generation == rep2.generation);
 
+    // Restoring a rejected tree restores its compile diagnostic.
+    fs::rename(tmp / "scripts", tmp / "away", ec);
+    CHECK(!ec);
+    const auto missing = host.reload_game_tree_if_changed(tmp.string(), &changed);
+    CHECK(!missing.ok && !changed && missing.error != rep_bad.error);
+    fs::rename(tmp / "away", tmp / "scripts", ec);
+    CHECK(!ec);
+    const auto rejected_again = host.reload_game_tree_if_changed(tmp.string(), &changed);
+    CHECK(!rejected_again.ok && !changed && rejected_again.error == rep_bad.error);
+
     // Exact revert: no generation bump, no stale error. Check both reload APIs.
     CHECK(!host.last_error().empty());
     const auto sample = tmp / "scripts" / "tools" / "sample.star";
@@ -1525,6 +1535,22 @@ void test_game_tree_dotfiles_and_live_reload_c3() {
     const auto restored = host.reload_game_tree_if_changed(tmp.string(), &changed);
     CHECK(restored.ok && !changed && restored.generation == rep2.generation);
     CHECK(host.last_error().empty());
+
+#if !defined(_WIN32)
+    // A discovery failure must preserve the previously published bundle.
+    const auto loop = sample.parent_path() / "loop.star";
+    fs::create_symlink(loop.filename(), loop, ec);
+    CHECK(!ec);
+    const auto refused = host.reload_game_tree_if_changed(tmp.string(), &changed);
+    CHECK(!refused.ok && !changed && refused.generation == rep2.generation);
+    CHECK(refused.error.find("loop.star") != std::string::npos);
+    const auto still_live = host.call("scripts/tools/sample.star", "greet", "[]");
+    CHECK(still_live.ok && still_live.result_json == "\"v2-live\"");
+    fs::remove(loop, ec);
+    CHECK(!ec);
+    const auto after_loop = host.reload_game_tree_if_changed(tmp.string(), &changed);
+    CHECK(after_loop.ok && !changed && after_loop.generation == rep2.generation);
+#endif
 
     StarlarkHost directory_host(caps);
     const auto tools = sample.parent_path().string();

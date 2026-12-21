@@ -254,7 +254,12 @@ def _validate_merged(merged):
     min_ratio = 7.0 if mode == "high_contrast" else 4.5
     if contrast_ratio(fg, bg) < min_ratio:
         return {"ok": False, "error": "contrast ratio below minimum " + str(min_ratio)}
-    hm = merged.get("transcript_style", {}).get("hide_mode", {})
+    transcript = merged.get("transcript_style", {})
+    if type(transcript) != "dict":
+        return {"ok": False, "error": "transcript_style must be an object"}
+    if transcript.get("scanner_motion", "ease") not in ["ease", "linear"]:
+        return {"ok": False, "error": 'transcript_style.scanner_motion must be "ease" or "linear"'}
+    hm = transcript.get("hide_mode", {})
     if hm.get("peer_talk", "show") not in ["show", "fold"]:
         return {"ok": False, "error": "transcript_style.hide_mode.peer_talk must be show or fold"}
     for k in hm.get("kinds", []):

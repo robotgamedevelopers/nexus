@@ -163,6 +163,7 @@ enum class TranscriptBlockKind : std::uint8_t {
     SwitchBubble,
     CompactionBubble,
     OutOfCreditsBubble,
+    ImageFallback,
 };
 
 struct TranscriptBlock {
