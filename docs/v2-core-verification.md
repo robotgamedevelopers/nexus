@@ -1,6 +1,6 @@
 # Nexus v2 core verification
 
-The core work set in [roadmap.sexp](roadmap.sexp) contains twelve tasks. Ten are marked done (83.3%). The count includes eight of the nine numbered layers, the rescue terminal split and Windows rescue. It gives each task equal weight. The application and full desktop have separate acceptance criteria.
+The core work set in [roadmap.sexp](roadmap.sexp) contains twelve tasks. Eleven are marked done (91.7%). The count includes eight of the nine numbered layers, the rescue terminal split, Windows rescue and the link startup safeguard. It gives each task equal weight. The application and full desktop have separate acceptance criteria.
 
 ## December 21 regression comparison
 
@@ -18,7 +18,7 @@ On the same Linux host, two fresh Release builds used the same six test source f
 
 Both revisions had the same nine completed roadmap tasks. Most of these fixes improve layers already marked done. The December 15 branch recorded eight completed tasks because it still listed the terminal split as pending. Commit `f562c9bb9` had moved that code on December 11.
 
-The candidate also passed 53 standalone core tests and 204 selected unified tests on Linux. Those sets overlap. Twelve seeds each passed the supervisor, held-process and reaping trace generators. These runs did not include TLC model checking. The separate [v1 comparison](v2-v1-coverage.md#december-21-integrated-build) still has seven incomplete suites.
+The candidate also passed 53 standalone core tests and 204 selected unified tests on Linux. Those sets overlap. Twelve seeds each passed the supervisor, held-process and reaping trace generators. These runs did not include TLC model checking. The [v1 comparison](v2-v1-coverage.md#december-21-integrated-build) tracks the later application work separately.
 
 ## Windows rescue and travel updates
 
@@ -36,10 +36,17 @@ The combined Linux build passed 204 selected tests and the 10,000-seed sync run.
 | Interrupted upgrade | The daemon claims a queued build through probation. Its restart test keeps a later request pending. The store tests cover package collection and retired child records. | The test covers process restart. Power loss at the file rename remains untested. |
 | Desktop reconnect | The desktop test runs scripted Claude and Codex processes and checks persisted replies after a server restart. The [travel tests](../gateway/README.md) interrupt a single HTTPS connection after acceptance. | The remote text path uses loopback and a synthetic provider. |
 
+## Restored connection records and application handover
+
+The Link protocol 2 client and server must be upgraded together. Each cipher obtains a fresh four-byte prefix from the operating system at startup. The ordered direction and sequence still occupy the following eight bytes. The packet uses the existing OCB session wrapper. The gateway treats the whole packet as opaque.
+
+The adjacent `.highwater` record stores the last send counter and receive floor. Opening an older, single-file installation creates the second record. After restoring just one file, the next open recovers the higher value of each counter independently. The test also interrupts the second write, reopens the pair and checks that the next counter advances. **After a full directory restore, pair again with a fresh key.** Neither local record can detect a simultaneous rewind of both. The random prefix supplements durable counters and cannot recover a missing receive history.
+
+The Linux build at `b672e50fc` passed 53 standalone core tests on Hetzner and 205 selected unified tests on Vision. The two sets overlap. The supervisor tests cover a server refusal before draining the window and recovery of last-good state after a terminal drain followed by a failed save, launch, child handoff or probation. These use simulated failures. The engine tests exercise the writer lock and the busy-driver refusal. The production transfer still defers upgrades while a driver is live.
+
 ## Remaining core work
 
-1. Verify the paired route between Studio and a remote client on an intermittent connection. Exercise a Tailscale restart without reloading the window. Confirm the Mac desktop can reconnect and hidden peer traffic stays off the wire.
-2. Complete the restored-state link safeguard tracked in the core work set.
+Verify the paired route between Studio and a remote Mac desktop on an intermittent connection. Exercise a Tailscale restart without reloading the window and confirm hidden peer traffic stays off the wire. The DirectUDP and HTTPS trials each use one machine, a synthetic provider, a single submission and an independent read after reconnect. The UDP trial changes the source port during the outage. The HTTPS trial forces one connection. Neither exercises live Tailscale or satellite service.
 
 ## Application upgrade acceptance
 
