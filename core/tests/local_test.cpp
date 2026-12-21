@@ -459,6 +459,39 @@ void timed_io() {
 #endif
 }
 
+// The daemon creates both ends, then passes the client end to the app as stdin.
+// Keep the sender alive until the parent has actually received and used its handle.
+int send_from_child() {
+    Handle connection(standard_handle(0)), mine, theirs;
+    if (!local_pair(mine, theirs).ok()) return 1;
+    if (!send_handle(connection, theirs.get()).ok()) return 2;
+    theirs.reset();
+    char byte = 0;
+    std::size_t got = 0;
+    return read_some_timeout(mine, &byte, 1, 5000, got).ok() && got == 1 && byte == 'Y' ? 0 : 3;
+}
+
+void pass_from_child() {
+    Handle connection, inherited;
+    CHECK_OK(local_pair(connection, inherited));
+    Process child;
+    SpawnOptions options;
+    options.argv = {self, "send-from-inherited"};
+    options.handles = {{0, inherited.get()}};
+    CHECK_OK(Process::spawn(options, child));
+    inherited.reset();
+    if (!child.running()) return;
+#if defined(_WIN32)
+    CHECK_OK(child.bind_inherited_peer(connection));
+#endif
+    Handle moved(std::move(connection)), received;
+    CHECK_OK(recv_handle_timeout(moved, received, 5000));
+    CHECK_OK(write_all(received, "Y", 1));
+    ExitStatus status;
+    CHECK_OK(child.wait(status));
+    CHECK(!status.signaled && status.code == 0);
+}
+
 // To another process: the child connects, receives one end of a pair, and writes into it.
 void pass_to_child() {
     const std::string name = endpoint("child");
@@ -482,6 +515,7 @@ void pass_to_child() {
 }  // namespace
 
 int main(int argc, char** argv) {
+    if (argc == 2 && std::string(argv[1]) == "send-from-inherited") return send_from_child();
     int child = children::run(argc, argv);
     if (child >= 0) return child;
     CHECK_OK(self_path(self));
@@ -506,6 +540,8 @@ int main(int argc, char** argv) {
     pass_refusals();
     phase("timed_io");
     timed_io();
+    phase("pass_from_child");
+    pass_from_child();
     phase("pass_to_child");
     pass_to_child();
 #if !defined(_WIN32)

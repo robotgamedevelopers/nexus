@@ -49,17 +49,36 @@ constexpr native_handle invalid_handle = -1;
 class Handle {
 public: Handle() = default;
     explicit Handle(native_handle h) : h_(h) {}
-    Handle(Handle&& other) noexcept : h_(other.release()) {}
-    Handle& operator=(Handle&& other) noexcept { if (this != &other) reset(other.release()); return *this; }
+    Handle(Handle&& other) noexcept { *this = std::move(other); }
+    Handle& operator=(Handle&& other) noexcept {
+        if (this != &other) {
+            reset(std::exchange(other.h_, invalid_handle));
+#if defined(_WIN32)
+            child_ = std::move(other.child_);
+#endif
+        }
+        return *this;
+    }
     Handle(const Handle&) = delete;
     Handle& operator=(const Handle&) = delete;
     ~Handle() { reset(); }
 
     native_handle get() const { return h_; }
     bool valid() const { return h_ != invalid_handle; }
-    [[nodiscard]] native_handle release() { native_handle h = h_; h_ = invalid_handle; return h; }
+    [[nodiscard]] native_handle release() {
+#if defined(_WIN32)
+        child_.reset();
+#endif
+        return std::exchange(h_, invalid_handle);
+    }
     void reset(native_handle h = invalid_handle);
 
+#if defined(_WIN32)
+    native_handle inherited_peer() const { return child_ ? child_->get() : invalid_handle; }
+private:
+    friend class Process;
+    std::unique_ptr<Handle> child_;
+#endif
 private: native_handle h_ = invalid_handle;
 };
 
@@ -172,6 +191,10 @@ public: Process() = default;
     // number or the same number twice; POSIX: SIGCHLD ignored or SA_NOCLDWAIT set), not_found (no such program), os
     // (the OS refused the program or the fork). The child starts with every signal at its default and none blocked.
     static Status spawn(const SpawnOptions& options, Process& out);
+#if defined(_WIN32)
+    // Call after giving the client end of a private local_pair to this child at spawn.
+    Status bind_inherited_peer(Handle& server_end) const;
+#endif
 
     std::int64_t pid() const { return pid_; }
     bool running() const { return pid_ > 0 && !reaped_; }

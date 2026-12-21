@@ -197,6 +197,7 @@ bool take_staged(native_handle h, bool intra_only) {
 }  // namespace
 
 void Handle::reset(native_handle h) {
+    child_.reset();
     if (h_ != invalid_handle) { sweep_staged(h_); CloseHandle(as_handle(h_)); }
     h_ = h;
 }
@@ -828,7 +829,10 @@ Status Process::spawn_windows(const SpawnOptions& options, Process& out, void* c
     if (!SetInformationJobObject(as_handle(job.get()), JobObjectExtendedLimitInformation, &limits, sizeof limits))
         return from_last(call + ": SetInformationJobObject");
     STARTUPINFOEXW info = {};
-    info.StartupInfo.cb = sizeof info; info.StartupInfo.dwFlags = console ? 0 : STARTF_USESTDHANDLES;
+    // Explicit null standard handles let ConPTY supply its own. Otherwise Windows
+    // duplicates redirected parent streams, including the daemon's lifeline.
+    info.StartupInfo.cb = sizeof info;
+    info.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
     info.StartupInfo.hStdInput = standard[0]; info.StartupInfo.hStdOutput = standard[1]; info.StartupInfo.hStdError = standard[2];
     std::vector<unsigned char> list;
     if (console || !inherit.empty()) {
@@ -870,7 +874,6 @@ Status Process::spawn_windows(const SpawnOptions& options, Process& out, void* c
         WaitForSingleObject(created.hProcess, INFINITE);
         return r;
     }
-    /* pull-model recv_handle validates peer via GetNamedPipeClient/ServerProcessId */
     if (ResumeThread(created.hThread) == static_cast<DWORD>(-1)) {
         Status r = from_last(call + ": ResumeThread");
         TerminateJobObject(as_handle(job.get()), 1);
@@ -1369,8 +1372,41 @@ Status read_some_timeout(const Handle& connection, void* data, std::size_t capac
     return Status{};
 }
 
+// For inherited pipes GetNamedPipeClientProcessId still identifies the process
+// that created the client end. Pin the spawned child itself for handle transfers.
+Status Process::bind_inherited_peer(Handle& server_end) const {
+    if (!running() || !server_end.valid() || server_end.child_)
+        return refuse(Code::invalid, 0, "bind inherited peer: expected a child and a fresh pipe");
+    DWORD flags = 0;
+    ULONG creator = 0;
+    HANDLE pipe = as_handle(server_end.get());
+    if (!GetNamedPipeInfo(pipe, &flags, nullptr, nullptr, nullptr) || !(flags & PIPE_SERVER_END) ||
+        !GetNamedPipeClientProcessId(pipe, &creator) || creator != GetCurrentProcessId())
+        return refuse(Code::invalid, 0, "bind inherited peer: expected the server end of a local pair");
+    auto pinned = std::make_unique<Handle>();
+    HANDLE copy = nullptr;
+    if (!DuplicateHandle(GetCurrentProcess(), as_handle(process_.get()), GetCurrentProcess(), &copy,
+                         PROCESS_DUP_HANDLE | PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, FALSE, 0))
+        return from_last("bind inherited peer: duplicate child process");
+    pinned->reset(as_native(copy));
+    server_end.child_ = std::move(pinned);
+    return Status{};
+}
+
 namespace {
-Status peer_process(HANDLE pipe, const char* call, DWORD access, Handle& proc, ULONG& peer) {
+Status peer_process(const Handle& connection, const char* call, DWORD access, Handle& proc, ULONG& peer) {
+    HANDLE pipe = as_handle(connection.get());
+    if (connection.inherited_peer() != invalid_handle) {
+        HANDLE child = as_handle(connection.inherited_peer());
+        peer = GetProcessId(child);
+        if (!peer || WaitForSingleObject(child, 0) != WAIT_TIMEOUT)
+            return refuse(Code::closed, 0, std::string(call) + ": inherited peer has ended");
+        HANDLE copy = nullptr;
+        if (!DuplicateHandle(GetCurrentProcess(), child, GetCurrentProcess(), &copy, access | SYNCHRONIZE, FALSE, 0))
+            return from_last(std::string(call) + ": inherited peer");
+        proc.reset(as_native(copy));
+        return Status{};
+    }
     DWORD flags = 0; if (!GetNamedPipeInfo(pipe, &flags, nullptr, nullptr, nullptr)) return from_last(std::string(call) + ": pipe info");
     BOOL ok = (flags & PIPE_SERVER_END) != 0 ? GetNamedPipeClientProcessId(pipe, &peer) : GetNamedPipeServerProcessId(pipe, &peer);
     if (!ok) return from_last(std::string(call) + ": the other end's process");
@@ -1388,7 +1424,7 @@ Status send_handle(const Handle& connection, native_handle handle) {
     DWORD info = 0;
     if (handle == invalid_handle || handle == 0 || !GetHandleInformation(as_handle(handle), &info)) return refuse(Code::invalid, 0, "send_handle: not an open handle");
     HANDLE pipe = as_handle(connection.get()); Handle peer_proc; ULONG peer = 0;
-    if (Status ps = peer_process(pipe, "send_handle", 0, peer_proc, peer); !ps.ok()) return ps;
+    if (Status ps = peer_process(connection, "send_handle", 0, peer_proc, peer); !ps.ok()) return ps;
     if (!PeekNamedPipe(pipe, nullptr, 0, nullptr, nullptr, nullptr)) { Status ps = from_last("send_handle: the other end"); if (ps.code == Code::closed) sweep_staged(connection.get()); return ps; }
     sweep_staged(invalid_handle); HANDLE staged = nullptr;
     if (!DuplicateHandle(GetCurrentProcess(), as_handle(handle), GetCurrentProcess(), &staged, 0, FALSE, DUPLICATE_SAME_ACCESS)) return from_last("send_handle: DuplicateHandle");
@@ -1439,7 +1475,7 @@ Status recv_handle_timeout(const Handle& connection, Handle& out, int timeout_ms
     HANDLE wire = reinterpret_cast<HANDLE>(static_cast<std::uintptr_t>(value));
     if (value == 0 || wire == INVALID_HANDLE_VALUE || static_cast<std::intptr_t>(value) <= 0) return refuse(Code::invalid, 0, "recv_handle: the message carried no handle");
     Handle source; ULONG peer = 0;
-    if (Status ps = peer_process(as_handle(connection.get()), "recv_handle", PROCESS_DUP_HANDLE, source, peer); !ps.ok()) return ps;
+    if (Status ps = peer_process(connection, "recv_handle", PROCESS_DUP_HANDLE, source, peer); !ps.ok()) return ps;
     if (peer == GetCurrentProcessId()) {
         if (!take_staged(as_native(wire), true)) return refuse(Code::invalid, 0, "recv_handle: the message carried no handle");
         out = Handle(as_native(wire)); return Status{};

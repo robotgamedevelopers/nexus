@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -518,14 +519,16 @@ void test_lifeline_and_lock() {
 // and receives ProcessNoticeOp::exited when the child ends.
 void test_held_swap() {
     std::printf("-- L5 held process survives core swap and delivers lent + exited notices to Build B\n");
-#if defined(_WIN32)
-    std::printf("(Windows: held-swap fixture needs a native child in place of /bin/sh)\n");
-    CHECK(true);
-#else
-    const std::string home = "/tmp/nxch-" + std::to_string(platform::current_process_id());
+    const std::string home = control_test_directory("nxch-");
     Root r(home, NEXUS_APP_MODULE_BIN);
     {
-        std::ofstream(r.root + "/held_test.cmd", std::ios::binary) << "read line\nexit 0\n";
+#if defined(_WIN32)
+        std::string cmd;
+        CHECK_OK(platform::self_path(cmd));
+#else
+        const std::string cmd = "read line\nexit 0\n";
+#endif
+        CHECK_OK(platform::durable_replace(r.root + "/held_test.cmd", cmd.data(), cmd.size()));
     }
     auto live = [&](const std::string& name) { return field(r.status(), "daemon").find(name) != std::string::npos; };
     auto read_txt = [](const std::string& p) {
@@ -561,7 +564,6 @@ void test_held_swap() {
         CHECK(d.stop() == 0);
     }
     fs::remove_all(home);
-#endif
 }
 
 }  // namespace
@@ -569,6 +571,12 @@ void test_held_swap() {
 int main(int argc, char** argv) {
     std::setvbuf(stdout, nullptr, _IONBF, 0);
     const std::string which = argc > 1 ? argv[1] : "";
+#if defined(_WIN32)
+    // Only Build B can supply this wake line over the lent channel. EOF is a failure.
+    if (which == "held_child") {
+        return std::getchar() == 'g' && std::getchar() == 'o' && std::getchar() == '\n' ? 0 : 1;
+    }
+#endif
     if (which == "broken") test_broken_application();
     if (which == "healthy") test_healthy_application();
     if (which == "hung") test_hung_application();

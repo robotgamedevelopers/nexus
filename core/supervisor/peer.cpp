@@ -105,6 +105,9 @@ Status ProcessPeer::start_side(PairId pair, Pair& p, int r, const std::string& b
     }
     app_conn.reset();
     says.reset();
+#if defined(_WIN32)
+    if (Status s = side.proc.bind_inherited_peer(side.conn); !s.ok()) return s;
+#endif
 
     // The child says IFACE once it has loaded the application, just before the application speaks.
     char buf[64] = {};
