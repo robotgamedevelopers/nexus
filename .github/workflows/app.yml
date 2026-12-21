@@ -38,6 +38,7 @@ jobs:
           sparse-checkout: |
             core
             app
+            tests/driver
             .github
       - name: Build app A1, with runtime hygiene checks
         run: |
@@ -63,6 +64,7 @@ jobs:
           sparse-checkout: |
             core
             app
+            tests/driver
             .github
       - name: Build app A1, with runtime hygiene checks
         run: |
@@ -90,6 +92,7 @@ jobs:
           sparse-checkout: |
             core
             app
+            tests/driver
             .github
       - name: Build app A1, with runtime hygiene checks
         env:

@@ -34,7 +34,7 @@ jobs:
       - name: Build directory and Rust/Cargo cache
         uses: ./.github/actions/fleet-build
         with:
-          name: game-s2-s4-linux
+          name: scripts-s2-s4-linux
           rust: "true"
       - name: Build and test scripting layers S2+S4
         shell: bash
@@ -57,7 +57,7 @@ jobs:
       - name: Build directory and Rust/Cargo cache
         uses: ./.github/actions/fleet-build
         with:
-          name: game-s2-s4-macos
+          name: scripts-s2-s4-macos
           rust: "true"
       - name: Build and test scripting layers S2+S4
         shell: bash

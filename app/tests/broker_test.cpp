@@ -2614,7 +2614,9 @@ JsonValue load_driver_cases(const char* name) {
     const std::string text((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
     JsonValue doc;
     std::string why;
-    CHECK(!text.empty() && parse_json(text, doc, why));
+    const bool parsed = !text.empty() && parse_json(text, doc, why);
+    if (!parsed) std::fprintf(stderr, "Cannot load driver fixture %s (%s)\n", name, text.empty() ? "missing or empty" : why.c_str());
+    CHECK(parsed);
     return doc;
 }
 
@@ -2628,8 +2630,9 @@ void test_p_health_v1_cases_and_version_reply() {
     const JsonValue health = load_driver_cases("health_cases.json");
     const JsonValue* cases = health.find("cases");
     CHECK(cases != nullptr && cases->is_array() && cases->array_val.size() >= 15);
+    if (!cases || !cases->is_array()) return;
     std::size_t answered = 0;
-    for (const JsonValue& c : cases ? cases->array_val : JsonValue::Array{}) {
+    for (const JsonValue& c : cases->array_val) {
         HealthSnapshot snap;
         for (const JsonValue& d : c.find("drops")->array_val) {
             snap.drops.emplace_back(d.array_val.at(0).string_val, d.array_val.at(1).string_val);
@@ -2667,12 +2670,15 @@ void test_p_health_v1_cases_and_version_reply() {
         CHECK(got == want);
         ++answered;
     }
-    CHECK(answered == (cases ? cases->array_val.size() : 0));
+    CHECK(answered == cases->array_val.size());
 
     // The sub-agent readout of every harness but Muse (whose driver gives its own readout as capacity).
     const JsonValue slots = load_driver_cases("slots_cases.json");
+    const JsonValue* slot_cases = slots.find("cases");
+    CHECK(slot_cases != nullptr && slot_cases->is_array());
+    if (!slot_cases || !slot_cases->is_array()) return;
     std::size_t readouts = 0;
-    for (const JsonValue& c : slots.find("cases")->array_val) {
+    for (const JsonValue& c : slot_cases->array_val) {
         const std::string harness = str_of(c.find("harness"));
         if (harness == "muse") continue;
         std::vector<std::string> labels;

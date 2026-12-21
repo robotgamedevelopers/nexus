@@ -35,7 +35,7 @@ jobs:
       - name: Build directory and Rust/Cargo cache
         uses: ./.github/actions/fleet-build
         with:
-          name: game-sprint-linux
+          name: scripts-sprint-linux
           rust: "true"
       - name: Configure, build, and test scripts/sprint
         shell: bash
@@ -58,7 +58,7 @@ jobs:
       - name: Build directory and Rust/Cargo cache
         uses: ./.github/actions/fleet-build
         with:
-          name: game-sprint-macos
+          name: scripts-sprint-macos
           rust: "true"
       - name: Configure, build, and test scripts/sprint
         shell: bash
