@@ -3753,6 +3753,14 @@ void test_v1_0_38_to_42_ports_and_slice2_inline_fixes() {
         CHECK(gptxt.find("model: muse-spark-1.3") != std::string::npos);
         CHECK(gptxt.find("effort: medium") != std::string::npos);
         CHECK(muse_subagent_instructions().find("muse-spark-1.3, medium effort") != std::string::npos);
+        CHECK(muse_subagent_instructions().find("wonder: muse-wonder-1.0, medium") != std::string::npos);
+        {
+            std::ifstream wonder(mtmp.path / "room" / ".agents" / "agents" / "wonder.md");
+            const std::string text{std::istreambuf_iterator<char>(wonder), std::istreambuf_iterator<char>()};
+            CHECK(text.find("model: muse-wonder-1.0") != std::string::npos);
+            CHECK(text.find("effort: medium") != std::string::npos);
+            CHECK(text.find("muse-wonder-1.0 at medium effort") != std::string::npos);
+        }
         // Chat-only mode removes staged agent files:
         CHECK(write_muse_room(mtmp.path.string(), false).is_ok());
         CHECK(!fs::exists(mtmp.path / "room" / ".agents" / "agents" / "general-purpose.md"));
@@ -4039,6 +4047,16 @@ void test_v1_0_44_max_subagents_child_models_and_swap_credits() {
         CHECK(muse.effective_parent_effort() == "high");
         CHECK(muse.feed_vendor_line(
             R"({"jsonrpc":"2.0","method":"item/started","params":{"item":{"kind":"reminderChild","itemId":"r2","agentPath":"main/custom/5","status":"inProgress"}}})",
+            2, evs).is_ok());
+        CHECK(muse.active_child_runs().back() == std::make_pair(std::string("muse-wonder-1.0"), std::string("high")));
+
+        // P18: wonder defaults to medium even with a high-effort parent.
+        CHECK(muse.feed_vendor_line(
+            R"({"method":"item/started","params":{"item":{"kind":"subagent","itemId":"w1","agentPath":"main/wonder/1","status":"inProgress"}}})",
+            2, evs).is_ok());
+        CHECK(muse.active_child_runs().back() == std::make_pair(std::string("muse-wonder-1.0"), std::string("medium")));
+        CHECK(muse.feed_vendor_line(
+            R"({"method":"item/updated","params":{"item":{"kind":"subagent","itemId":"w1","agentPath":"main/wonder/1","reasoningEffort":"high","status":"inProgress"}}})",
             2, evs).is_ok());
         CHECK(muse.active_child_runs().back() == std::make_pair(std::string("muse-wonder-1.0"), std::string("high")));
 

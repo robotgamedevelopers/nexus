@@ -960,7 +960,7 @@ std::optional<std::pair<std::string_view, std::string_view>> muse_role_defaults(
         return std::pair<std::string_view, std::string_view>{"muse-spark-1.3", "medium"};
     }
     if (role == "wonder") {
-        return std::pair<std::string_view, std::string_view>{"muse-wonder-1.0", "high"};
+        return std::pair<std::string_view, std::string_view>{"muse-wonder-1.0", "medium"};
     }
     return std::nullopt;
 }
