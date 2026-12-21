@@ -497,6 +497,7 @@ SyntheticFixture build_realistic_v1039_tree(const std::string& root, HostKind ho
     fx.opts.v1.now_ms = 1'796'600'000'000ull;
     fx.opts.v2_root_dir = root + "/v2-root";
     fx.opts.allow_dry_run_controller = true;
+    fx.opts.verify_v2_boot_target = false;  // The synthetic service controller has no installed boot tree.
     return fx;
 }
 
@@ -535,9 +536,170 @@ void check_rollback_refused_without_cutover(const std::string& root, HostKind ho
     CHECK(tree_bytes(root) == before);
 }
 
+
+void check_cutover_c1_preserves_installed_core(const std::string& root, HostKind host) {
+    auto read_all = [](const std::string& path) -> std::string {
+        std::ifstream in(path, std::ios::binary);
+        CHECK(static_cast<bool>(in));
+        return std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    };
+
+    // 1. Pre-installed v2 core under <v2_root>/core must survive cutover intact (Cutover C1).
+    {
+        const std::string case_root = root + "/c1_preserve_" + (host == HostKind::MacOs ? "mac" : "linux");
+        SyntheticFixture fx = build_realistic_v1039_tree(case_root, host);
+        const std::string l3_dir = fx.opts.v2_root_dir + "/core";
+        const std::string build_id = "0123456789abcdef";
+#if defined(_WIN32)
+        const std::string boot_bin = l3_dir + "/boot.exe";
+        const std::string core_bin = l3_dir + "/cores/" + build_id + "/core.exe";
+#else
+        const std::string boot_bin = l3_dir + "/boot";
+        const std::string core_bin = l3_dir + "/cores/" + build_id + "/core";
+#endif
+        const std::string current_link = l3_dir + "/current";
+        const std::string app_mod = l3_dir + "/apps/current/application.so";
+        write_file_mode(boot_bin, "BOOT-BINARY-BYTES-V2", 0755);
+        write_file_mode(core_bin, "CORE-BINARY-BYTES-V2", 0755);
+        write_file_mode(current_link, build_id + "\n", 0644);
+        write_file_mode(app_mod, "APP-MODULE-BYTES-V2", 0644);
+
+        fx.opts.v2_boot_executable = boot_bin;
+        fx.opts.verify_v2_boot_target = true;
+
+        DryRunServiceController ctrl;
+        fx.opts.service_controller = &ctrl;
+        fx.opts.allow_dry_run_controller = true;
+
+        HandoverEngine eng;
+        const HandoverReport rep = eng.execute_cutover(
+            fx.opts,
+            [](const std::string&, std::string&) { return true; });
+        CHECK(rep.status.ok());
+        CHECK(rep.phase == HandoverPhase::V2Committed);
+        CHECK(fs::is_regular_file(boot_bin));
+        CHECK(fs::is_regular_file(core_bin));
+        CHECK(fs::is_regular_file(current_link));
+        CHECK(fs::is_regular_file(app_mod));
+        CHECK(read_all(boot_bin) == "BOOT-BINARY-BYTES-V2");
+        CHECK(read_all(core_bin) == "CORE-BINARY-BYTES-V2");
+        CHECK(read_all(current_link) == build_id + "\n");
+        CHECK(read_all(app_mod) == "APP-MODULE-BYTES-V2");
+        const std::string live_unit = read_all(fx.opts.v1.server_service_unit_path);
+        CHECK(live_unit.find(boot_bin) != std::string::npos);
+        CHECK(live_unit.find(l3_dir) != std::string::npos);
+    }
+
+    // 2. With verify_v2_boot_target=true, missing installed core is refused before touching v1 units.
+    {
+        const std::string case_root = root + "/c1_missing_" + (host == HostKind::MacOs ? "mac" : "linux");
+        SyntheticFixture fx = build_realistic_v1039_tree(case_root, host);
+        const std::string l3_dir = fx.opts.v2_root_dir + "/core";
+        const std::string boot_bin = l3_dir + "/boot";
+        write_file_mode(boot_bin, "BOOT-BINARY-BYTES-V2", 0755);
+        // Intentionally omit <l3_dir>/current and cores/<id>/core.
+        fx.opts.v2_boot_executable = boot_bin;
+        fx.opts.verify_v2_boot_target = true;
+
+        DryRunServiceController ctrl;
+        fx.opts.service_controller = &ctrl;
+        fx.opts.allow_dry_run_controller = true;
+
+        HandoverEngine eng;
+        const HandoverReport rep = eng.execute_cutover(
+            fx.opts,
+            [](const std::string&, std::string&) { return true; });
+        CHECK(!rep.status.ok());
+        CHECK(rep.status.code == StatusCode::Refused);
+        CHECK(ctrl.activate_calls() == 0);
+        CHECK(read_all(fx.opts.v1.server_service_unit_path) == fx.orig_server_unit);
+    }
+}
+
+class FailOnceRestoreController final : public ServiceController {
+public:
+    Status activate_v2(const HandoverOptions&, std::vector<std::string>&) override { return Status::Ok(); }
+    Status restore_v1(const HandoverOptions&, std::vector<std::string>& actions) override {
+        ++restore_calls_;
+        actions.push_back("restore_v1_attempt_" + std::to_string(restore_calls_));
+        if (restore_calls_ == 1) {
+            return Status::IoError("transient service manager failure on restore_v1");
+        }
+        return Status::Ok();
+    }
+    int restore_calls() const noexcept { return restore_calls_; }
+
+private:
+    int restore_calls_ = 0;
+};
+
+void check_rollback_staged_and_retry_h4(const std::string& root) {
+    auto read_all = [](const std::string& path, std::string& out) -> bool {
+        std::ifstream in(path, std::ios::binary);
+        if (!in) return false;
+        out.assign((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        return true;
+    };
+    // 1. Staged marker is accepted by rollback_to_v1 and transitions to rolled_back.
+    {
+        auto fx = build_realistic_v1039_tree(root + "_staged", HostKind::MacOs);
+        fs::create_directories(fx.opts.v2_root_dir);
+        {
+            std::ofstream mk(fx.opts.v2_root_dir + "/cutover.marker", std::ios::binary);
+            mk << "staged\n";
+        }
+        DryRunServiceController ctrl;
+        fx.opts.service_controller = &ctrl;
+        fx.opts.allow_dry_run_controller = true;
+        HandoverEngine eng;
+        CHECK(eng.rollback_to_v1(fx.opts, "rollback from staged").ok());
+        CHECK(ctrl.restore_calls() == 1);
+        CHECK(eng.phase() == HandoverPhase::RolledBackToV1);
+        std::string marker;
+        CHECK(read_all(fx.opts.v2_root_dir + "/cutover.marker", marker));
+        CHECK(marker == "rolled_back\n");
+        // Second rollback after rolled_back is refused.
+        CHECK(eng.rollback_to_v1(fx.opts, "duplicate rollback").code == StatusCode::Refused);
+    }
+
+    // 2. Failed restore_v1 MUST NOT mark rolled_back so retry succeeds cleanly (t-v2-cutover-h4).
+    {
+        auto fx = build_realistic_v1039_tree(root + "_retry", HostKind::Linux);
+        fs::create_directories(fx.opts.v2_root_dir);
+        {
+            std::ofstream mk(fx.opts.v2_root_dir + "/cutover.marker", std::ios::binary);
+            mk << "committed\n";
+        }
+        FailOnceRestoreController ctrl;
+        fx.opts.service_controller = &ctrl;
+        HandoverEngine eng;
+        Status s1 = eng.rollback_to_v1(fx.opts, "first attempt fails restore");
+        CHECK(!s1.ok());
+        CHECK(ctrl.restore_calls() == 1);
+        CHECK(eng.phase() == HandoverPhase::L9Rescue);
+        std::string marker_after_fail;
+        CHECK(read_all(fx.opts.v2_root_dir + "/cutover.marker", marker_after_fail));
+        CHECK(marker_after_fail == "committed\n");
+
+        // Retry succeeds now that service manager recovers.
+        Status s2 = eng.rollback_to_v1(fx.opts, "retry after transient failure");
+        CHECK(s2.ok());
+        CHECK(ctrl.restore_calls() == 2);
+        CHECK(eng.phase() == HandoverPhase::RolledBackToV1);
+        std::string marker_after_ok;
+        CHECK(read_all(fx.opts.v2_root_dir + "/cutover.marker", marker_after_ok));
+        CHECK(marker_after_ok == "rolled_back\n");
+    }
+}
+
 void run_unit_tests() {
     ScopedTempDir rb_dir("unit_rollback_fixture");
     check_rollback_refused_without_cutover(rb_dir.str(), HostKind::MacOs);
+    ScopedTempDir c1_dir("unit_cutover_c1");
+    check_cutover_c1_preserves_installed_core(c1_dir.str(), HostKind::MacOs);
+    check_cutover_c1_preserves_installed_core(c1_dir.str(), HostKind::Linux);
+    ScopedTempDir h4_dir("unit_rollback_h4_fixture");
+    check_rollback_staged_and_retry_h4(h4_dir.str());
     // 1. Round-trip v1 store tags 0xA1..0xAE + log replay + torn tail
     ScopedTempDir base_dir("unit_fixture");
     const std::string base = base_dir.str();
@@ -855,6 +1017,68 @@ void run_functional_rehearsal_for_host(HostKind host) {
         }
     }
 
+    // Step 4b (t-v2-cutover-c5): Re-running execute_cutover on an already-committed host MUST be
+    // refused and MUST leave the sole v1 service-unit backup untouched byte-for-byte!
+    {
+        auto read_all = [](const std::string& path, std::string& out) -> bool {
+            std::ifstream in(path, std::ios::binary);
+            if (!in) return false;
+            out.assign((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+            return true;
+        };
+        std::string srv_bak_before, cli_bak_before;
+        CHECK(read_all(fx.opts.v2_root_dir + "/service-backup/v1-server.unit", srv_bak_before));
+        if (host == HostKind::MacOs) {
+            CHECK(read_all(fx.opts.v2_root_dir + "/service-backup/v1-client.plist", cli_bak_before));
+        }
+        HandoverEngine rerun_eng;
+        const HandoverReport rerun = rerun_eng.execute_cutover(
+            fx.opts, [](const std::string&, std::string&) { return true; });
+        CHECK(!rerun.status.ok() && rerun.status.code == StatusCode::Refused);
+        std::string srv_bak_after, cli_bak_after;
+        CHECK(read_all(fx.opts.v2_root_dir + "/service-backup/v1-server.unit", srv_bak_after));
+        CHECK(srv_bak_after == srv_bak_before);
+        if (host == HostKind::MacOs) {
+            CHECK(read_all(fx.opts.v2_root_dir + "/service-backup/v1-client.plist", cli_bak_after));
+            CHECK(cli_bak_after == cli_bak_before);
+        }
+
+        // Also simulate an interrupted probation state (live units already swapped to v2 while
+        // cutover.marker still says "probation\n"): execute_cutover MUST refuse so the swapped
+        // v2 unit is never snapshotted as the v1 rollback baseline.
+        {
+            auto write_all = [](const std::string& path, const std::string& data) -> bool {
+                std::ofstream out(path, std::ios::binary | std::ios::trunc);
+                if (!out) return false;
+                out.write(data.data(), static_cast<std::streamsize>(data.size()));
+                return static_cast<bool>(out);
+            };
+            const std::string marker_path = fx.opts.v2_root_dir + "/cutover.marker";
+            for (const char* marker : {"staged\n", "unknown\n"}) {
+                CHECK(write_all(marker_path, marker));
+                HandoverEngine retry;
+                const auto denied = retry.execute_cutover(
+                    fx.opts, [](const std::string&, std::string&) { return true; });
+                CHECK(denied.status.code == StatusCode::Refused);
+                std::string unchanged;
+                CHECK(read_all(marker_path, unchanged) && unchanged == marker);
+            }
+            CHECK(write_all(marker_path, "probation\n"));
+            HandoverEngine prob_rerun_eng;
+            const HandoverReport prob_rerun = prob_rerun_eng.execute_cutover(
+                fx.opts, [](const std::string&, std::string&) { return true; });
+            CHECK(!prob_rerun.status.ok() && prob_rerun.status.code == StatusCode::Refused);
+            std::string srv_bak_prob, cli_bak_prob;
+            CHECK(read_all(fx.opts.v2_root_dir + "/service-backup/v1-server.unit", srv_bak_prob));
+            CHECK(srv_bak_prob == srv_bak_before);
+            if (host == HostKind::MacOs) {
+                CHECK(read_all(fx.opts.v2_root_dir + "/service-backup/v1-client.plist", cli_bak_prob));
+                CHECK(cli_bak_prob == cli_bak_before);
+            }
+            CHECK(write_all(marker_path, "committed\n"));
+        }
+    }
+
     // Step 5: Instant manual rollback back to 1.0.39 restores v1 service units byte-for-byte!
     CHECK(clean_engine.rollback_to_v1(fx.opts, "operator requested instant rollback rehearsal").ok());
     CHECK(clean_engine.phase() == HandoverPhase::RolledBackToV1);
@@ -866,6 +1090,41 @@ void run_functional_rehearsal_for_host(HostKind host) {
 
     for (const std::string& act : committed.service_actions) {
         CHECK(act.find("kickstart") == std::string::npos);
+    }
+
+    // Step 5b (t-v2-cutover-c5): Exercise write-once service-backup preservation past the marker
+    // gate (cutover.marker == "rolled_back\n"): even if the live unit differs on a later run,
+    // an existing service-backup/v1-* file is NEVER overwritten.
+    {
+        auto read_all = [](const std::string& path, std::string& out) -> bool {
+            std::ifstream in(path, std::ios::binary);
+            if (!in) return false;
+            out.assign((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+            return true;
+        };
+        std::string srv_bak_orig, cli_bak_orig;
+        CHECK(read_all(fx.opts.v2_root_dir + "/service-backup/v1-server.unit", srv_bak_orig));
+        if (host == HostKind::MacOs) {
+            CHECK(read_all(fx.opts.v2_root_dir + "/service-backup/v1-client.plist", cli_bak_orig));
+        }
+        const std::string patched_unit = "# modified v1 unit after rollback\nExecStart=/usr/local/bin/nexus-v1 --patched\n";
+        {
+            std::ofstream out(fx.opts.v1.server_service_unit_path, std::ios::binary | std::ios::trunc);
+            CHECK(static_cast<bool>(out));
+            out.write(patched_unit.data(), static_cast<std::streamsize>(patched_unit.size()));
+            CHECK(static_cast<bool>(out));
+        }
+        HandoverEngine post_rb_eng;
+        const HandoverReport post_rb = post_rb_eng.execute_cutover(
+            fx.opts, [](const std::string&, std::string&) { return true; });
+        CHECK(post_rb.status.ok() && post_rb.phase == HandoverPhase::V2Committed);
+        std::string srv_bak_after, cli_bak_after;
+        CHECK(read_all(fx.opts.v2_root_dir + "/service-backup/v1-server.unit", srv_bak_after));
+        CHECK(srv_bak_after == srv_bak_orig);
+        if (host == HostKind::MacOs) {
+            CHECK(read_all(fx.opts.v2_root_dir + "/service-backup/v1-client.plist", cli_bak_after));
+            CHECK(cli_bak_after == cli_bak_orig);
+        }
     }
 
     // Step 6 (Required Smallest-Check Test): Concurrent writer appending to a v1 draft during execute_cutover
@@ -967,6 +1226,55 @@ void run_functional_rehearsal_for_host(HostKind host) {
             bool fired_ = false;
         };
 
+        // t-v2-cutover-h3: pre-activation abort MUST restart v1 via restore_v1() before reporting
+        // RolledBackToV1 (including when v2_root_dir is empty), and MUST enter L9Rescue if restore_v1() fails.
+        {
+            auto h3_fx = build_realistic_v1039_tree(root + "_h3_abort", host);
+            DryRunServiceController h3_ctrl;
+            HandoverOptions h3_opts = h3_fx.opts;
+            h3_opts.crash_at = CrashPoint::AfterSnapshot;
+            h3_opts.service_controller = &h3_ctrl;
+            h3_opts.allow_dry_run_controller = true;
+            HandoverEngine h3_eng;
+            const HandoverReport h3_rep = h3_eng.execute_cutover(
+                h3_opts, [](const std::string&, std::string&) { return true; });
+            CHECK(!h3_rep.status.ok());
+            CHECK(h3_rep.phase == HandoverPhase::RolledBackToV1);
+            CHECK(h3_rep.active_engine == ActiveEngine::V1);
+            CHECK(h3_rep.service_owner == ServiceOwner::V1);
+            CHECK(h3_rep.v2_fenced);
+            CHECK(h3_ctrl.restore_calls() == 1);
+            CHECK(!h3_rep.service_actions.empty());
+
+            // Empty v2_root_dir pre-flight abort must still restore v1 before reporting RolledBackToV1.
+            HandoverOptions empty_v2_opts = h3_opts;
+            empty_v2_opts.crash_at = CrashPoint::None;
+            empty_v2_opts.v2_root_dir.clear();
+            HandoverEngine h3_empty_eng;
+            const HandoverReport h3_empty_rep = h3_empty_eng.execute_cutover(
+                empty_v2_opts, [](const std::string&, std::string&) { return true; });
+            CHECK(!h3_empty_rep.status.ok() && h3_empty_rep.status.code == StatusCode::Refused);
+            CHECK(h3_empty_rep.phase == HandoverPhase::RolledBackToV1);
+            CHECK(h3_ctrl.restore_calls() == 2);
+
+            struct FailingRestoreCtrl final : ServiceController {
+                Status activate_v2(const HandoverOptions&, std::vector<std::string>&) override { return Status::Ok(); }
+                Status restore_v1(const HandoverOptions&, std::vector<std::string>&) override {
+                    return Status::IoError("v1 failed to restart");
+                }
+            } fail_restore_ctrl;
+            h3_opts.service_controller = &fail_restore_ctrl;
+            HandoverEngine h3_fail_eng;
+            const HandoverReport h3_fail_rep = h3_fail_eng.execute_cutover(
+                h3_opts, [](const std::string&, std::string&) { return true; });
+            CHECK(!h3_fail_rep.status.ok());
+            CHECK(h3_fail_rep.phase == HandoverPhase::L9Rescue);
+            CHECK(h3_fail_rep.active_engine == ActiveEngine::Rescue);
+            CHECK(h3_fail_rep.service_owner == ServiceOwner::Rescue);
+            CHECK(h3_fail_rep.v2_fenced);
+            CHECK(!h3_fail_rep.rescue_banner.empty());
+        }
+
         auto mid_fx = build_realistic_v1039_tree(root + "_concurrent_import", host);
         MidImportMutator mut(mid_fx.opts.v1.v1_client_dir + "/kept-drafts.txt");
         HandoverEngine mid_eng(&mut);
@@ -1021,6 +1329,17 @@ void run_functional_rehearsal_for_host(HostKind host) {
             CHECK(!guard_rep.status.ok() && guard_rep.status.code == StatusCode::Refused);
         }
         sub_fx.opts.service_controller = &sub_ctrl;
+
+        // t-v2-cutover-n1: an empty health_probe MUST be refused before touching locks, units, or marker.
+        {
+            HandoverEngine n1_eng;
+            const HandoverReport n1_rep = n1_eng.execute_cutover(sub_fx.opts, HealthProbeFn{});
+            CHECK(!n1_rep.status.ok() && n1_rep.status.code == StatusCode::Refused);
+            CHECK(n1_rep.phase == HandoverPhase::V1Running);
+            CHECK(n1_rep.service_owner == ServiceOwner::V1);
+            CHECK(n1_rep.v2_fenced);
+            CHECK(!fs::exists(sub_fx.opts.v2_root_dir + "/cutover.marker"));
+        }
 
         // 8a: Activation fails -> unit file bytes restored to v1 AND restore_v1 executed!
         HandoverEngine sub_eng;
