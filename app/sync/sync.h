@@ -295,7 +295,7 @@ private:
         std::uint64_t touch = 0;    // logical clock of the last durable write, for the LRU cap
         std::uint64_t drained = 0;  // highest watermark this epoch's window reported (durable)
         TranscriptView view = TranscriptView::Full;
-        bool hello_seen = false;    // this server has had a hello for this epoch
+        bool hello_seen = false;    // this link has had a hello for this epoch
         std::deque<store::Bytes> parked;  // commands ahead of last_cmd_seq + 1 before the hello
         std::size_t parked_bytes = 0;
     };
@@ -322,6 +322,7 @@ private:
     Status send_delta_range(ClientSession& client, std::uint64_t after_seq);
     Status send_blob_payload(const std::string& blob_id, const store::Bytes& data);
     void emit_sync_error(Code code, const std::string& msg);
+    std::uint64_t current_link_unlocked() const;
     void clear_link_buffers_unlocked();
     Status check_and_bind_connection_unlocked(const std::string& client_id);
     void load_durable_dedup_unlocked();
@@ -362,7 +363,7 @@ private:
     std::uint64_t sends_deferred_ = 0;
     std::size_t outbox_bytes_ = 0;
     std::uint64_t links_dropped_ = 0;
-    std::uint64_t active_conn_id_ = 1;
+    std::uint64_t active_conn_id_ = 0;  // unset: inherit a live handover, otherwise default to 1
     std::uint64_t buffered_conn_id_ = 0;
     std::string stream_client_;
     std::map<std::uint64_t, std::string> conn_to_client_;

@@ -13,6 +13,7 @@ constexpr int kStartupHandshakeMs = 5000;
 constexpr int kMessageTimeoutMs = 2000;
 // The longest a drain for a handover is waited on.
 constexpr std::int64_t kHandoverWaitMs = 1000;
+constexpr char kDrainChannel[] = "nexus.runtime.drain";
 // Frame ticks unanswered before core stops ticking a window (an application answers each with a heartbeat).
 constexpr int kMaxUnanswered = 8;
 
@@ -177,15 +178,20 @@ void ProcessPeer::ended(PairId pair, Side& side, int r, const std::string& why, 
     events_.push_back(std::move(ev));
 }
 
-void ProcessPeer::pump(PairId pair, Pair& p, std::int64_t now) {
+void ProcessPeer::pump(PairId pair, Pair& p, std::int64_t now, bool awaiting_drain) {
     for (int r = 0; r < 2; ++r) {
         Side& side = p.sides[r];
-        if (side.ended) {
+        // Keep window input queued while the server decides. Forwarding it
+        // to a closing socket could discard the unread server reply.
+        if (awaiting_drain && r == 1 && p.sides[0].drain_pending) continue;
+        if (side.ended || side.handed_over) {
             continue;
         }
         bool done = false;
         platform::ExitStatus status{};
-        if (side.proc.running() && side.proc.poll(done, status).ok() && done) {
+        // A draining application can exit immediately after writing its reply.
+        // Read any buffered handover before reaping.
+        if (!side.drain_pending && side.proc.running() && side.proc.poll(done, status).ok() && done) {
             ended(pair, side, r, "", &status);
             continue;
         }
@@ -209,14 +215,31 @@ void ProcessPeer::pump(PairId pair, Pair& p, std::int64_t now) {
                 // The server's ready is the application's self-check: it says ready only once its start checks pass.
                 side.ready = true;
                 if (r == 0) {
+                    // L6 and the runtime entry point release their state and exit
+                    // after handover. Legacy peers may remain available for rollback.
+                    p.terminal_server = m.ready.detail == "nexus-engine-server-ready" ||
+                                        m.ready.detail == "app-server-ready";
                     push(pair, r, AppEvent::Kind::self_check_passed);
                 }
                 push(pair, r, AppEvent::Kind::ready);
             } else if (m.kind == interface::MessageKind::heartbeat) {
                 push(pair, r, AppEvent::Kind::heartbeat);
-            } else if (m.kind == interface::MessageKind::handover) {
+            } else if (m.kind == interface::MessageKind::handover && side.drain_pending) {
+                if (m.handover.side != side_of(r)) {
+                    ended(pair, side, r, "handover from wrong application side");
+                    break;
+                }
                 side.handover = std::move(m.handover.payload);
+                side.drain_pending = false;
                 side.handed_over = true;
+                if (r == 0 && p.terminal_server) p.server_retired = true;
+                break;
+            } else if (m.kind == interface::MessageKind::channel && side.drain_pending &&
+                       m.channel.op == interface::ChannelOp::close && m.channel.id == 1 &&
+                       m.channel.name == kDrainChannel) {
+                side.drain_pending = false;
+                side.drain_result = {Code::busy, 0, std::string(name_of(r)) + " refused drain: " + m.channel.reason};
+                break;
             } else if (m.kind == interface::MessageKind::surface) {
                 const auto fmt = m.surface.format == 2 ? window::PixelFormat::bgra8 : window::PixelFormat::rgba8;
                 const window::SurfaceDesc sd{m.surface.frame_number, m.surface.width_px, m.surface.height_px,
@@ -233,7 +256,7 @@ void ProcessPeer::pump(PairId pair, Pair& p, std::int64_t now) {
                 }
             } else if (m.kind == interface::MessageKind::channel &&
                        m.channel.name.rfind("app.pair.", 0) == 0 && side.ready &&
-                       sibling.ready && sibling.session) {
+                       sibling.ready && sibling.session && !sibling.handed_over) {
                 if (Status s = sibling.session->send(sibling.conn, m); !s.ok()) {
                     ended(pair, sibling, 1 - r, s.what);
                 }
@@ -244,7 +267,8 @@ void ProcessPeer::pump(PairId pair, Pair& p, std::int64_t now) {
         }
         // Core's heartbeat to each ready side, idle or not: its answer is how a hung application is told from a
         // quiet one.
-        if (!side.ended && side.ready && side.session && now - side.last_beat_ms >= beat_every_ms_) {
+        if (!side.ended && side.ready && side.session && !side.handed_over && !(awaiting_drain && side.drain_pending) &&
+            now - side.last_beat_ms >= beat_every_ms_) {
             interface::Message beat{};
             beat.kind = interface::MessageKind::heartbeat;
             beat.heartbeat = {side_of(r), ++side.round};
@@ -290,36 +314,55 @@ Status ProcessPeer::request_pair_handover(PairId pair, std::vector<std::uint8_t>
     server.clear();
     window.clear();
     auto it = pairs_.find(pair);
-    if (it == pairs_.end()) {
-        return Status{};
-    }
+    if (it == pairs_.end()) return Status{Code::closed, 0, "handover: application pair missing"};
     Pair& p = it->second;
-    for (int r = 0; r < 2; ++r) {
-        Side& side = p.sides[r];
-        side.handover.clear();
-        side.handed_over = false;
+    for (const Side& side : p.sides) {
         if (side.ended || !side.ready || !side.session) {
-            continue;
+            return Status{Code::closed, 0, "handover: application pair unavailable"};
         }
+        if (side.drain_pending) {
+            return Status{Code::busy, 0, "handover: previous drain still pending"};
+        }
+    }
+
+    // Drain the server first. A busy server keeps its window and drafts intact.
+    const std::int64_t start = clock_.now_ms();
+    auto request = [&](int r) -> Status {
+        Side& side = p.sides[r];
+        side.drain_result = Status{};
         interface::Message drain{};
         drain.kind = interface::MessageKind::channel;
-        drain.channel = {interface::ChannelOp::data, 1, "nexus.runtime.drain", {}, {}};
+        drain.channel = {interface::ChannelOp::data, 1, kDrainChannel, {}, {}};
         if (Status s = side.session->send(side.conn, drain); !s.ok()) {
             ended(pair, side, r, s.what);
+            return s;
         }
-    }
-    const std::int64_t start = clock_.now_ms();
-    auto answered = [&](const Side& side) { return side.ended || !side.ready || side.handed_over; };
-    while (!(answered(p.sides[0]) && answered(p.sides[1])) && clock_.now_ms() - start < kHandoverWaitMs) {
-        pump(pair, p, clock_.now_ms());
-        clock_.sleep_ms(2);
+        side.drain_pending = true;
+        while (side.drain_pending) {
+            pump(pair, p, clock_.now_ms(), true);
+            if (!pair_alive(pair)) return Status{Code::closed, 0, "handover: application exited during drain"};
+            if (!side.drain_pending) break;
+            if (clock_.now_ms() - start >= kHandoverWaitMs) {
+                // There is no request token on a handover. Leave the request pending
+                // so a late reply cannot authorize a subsequent swap.
+                return Status{Code::busy, 0, std::string(name_of(r)) + " handover timed out"};
+            }
+            clock_.sleep_ms(2);
+        }
+        return side.drain_result;
+    };
+    Status result = request(0);
+    if (result.ok()) result = request(1);
+    if (!result.ok()) {
+        // Once the server has released its state, the pair cannot resume. Route
+        // the failed transfer through normal last-good recovery on the next step.
+        if (p.server_retired) server = std::move(p.sides[0].handover);
+        if (p.sides[0].handed_over) ended(pair, p.sides[0], 0, result.what);
+        return result;
     }
     server = std::move(p.sides[0].handover);
     window = std::move(p.sides[1].handover);
-    for (Side& side : p.sides) {
-        side.handover.clear();
-        side.handed_over = false;
-    }
+    for (Side& side : p.sides) side.handed_over = false;
     return Status{};
 }
 
@@ -357,10 +400,18 @@ void ProcessPeer::poll_events(std::vector<AppEvent>& out) {
     const std::int64_t now = clock_.now_ms();
     for (auto& kv : pairs_) {
         pump(kv.first, kv.second, now);
+        // A server may finish draining after the synchronous request timed out.
+        Side& server = kv.second.sides[0];
+        if (server.handed_over) ended(kv.first, server, 0, "late server handover");
     }
     poll_held();
     out.insert(out.end(), std::make_move_iterator(events_.begin()), std::make_move_iterator(events_.end()));
     events_.clear();
+}
+
+bool ProcessPeer::terminal_handover(PairId pair) const {
+    const auto it = pairs_.find(pair);
+    return it != pairs_.end() && it->second.server_retired;
 }
 
 bool ProcessPeer::pair_alive(PairId pair) const {

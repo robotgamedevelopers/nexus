@@ -168,16 +168,41 @@ void test_peer_filter_on_wire() {
 
     // Reuse the server for a folded window. The disconnected Full session
     // must never stream its own deltas down the replacement window's link.
+    // A full-view delta is waiting in the server outbox when the link changes.
+    desk.refuse_all[sync_ns::kChannelState] = true;
+    update("PEER-QUEUED", true);
+    CHECK(sb.tick().is_ok());
+    CHECK(sb.outbox_bytes() > 0);
+    store_ns::Bytes queued;
+    CHECK(sb.save_handover(queued).is_ok());
+    {
+        sync_ns::MemoryChannelPair other;
+        FlakyTransport writer(other.server_side());
+        sync_ns::ServerSync changed(*store, writer);
+        changed.set_active_connection(2);
+        CHECK(changed.restore_handover(queued).is_ok());
+        CHECK(changed.start().is_ok());
+        CHECK(changed.outbox_bytes() == 0);
+        CHECK(changed.tick().is_ok());
+        CHECK(writer.captured.empty());
+    }
     sb.unbind_connection(1);
     sb.set_active_connection(2);
+    desk.refuse_all[sync_ns::kChannelState] = false;
     desk.captured.clear();
     sync_ns::WindowOptions replacement;
     replacement.client_id = "folded-replacement";
     replacement.view = View::FoldPeers;
     sync_ns::WindowSync folded(b.window_side(), replacement);
+    b.hold_window_to_server(sync_ns::kChannelState, true);
+    CHECK(folded.tick().is_ok());
+    CHECK(sb.tick().is_ok());
+    CHECK(desk.captured.empty());
+    b.hold_window_to_server(sync_ns::kChannelState, false);
     pump(sb, folded);
     CHECK(desk.captured.find("ANSWER-VISIBLE") != std::string::npos);
     CHECK(desk.captured.find("PEER-") == std::string::npos);
+
     desk.captured.clear();
     update("PEER-AFTER-SWITCH", true);
     pump(sb, folded);
@@ -186,6 +211,40 @@ void test_peer_filter_on_wire() {
     pump(sb, folded);
     CHECK(desk.captured.find("Still there?") != std::string::npos);
     CHECK(desk.captured.find("PEER-") == std::string::npos);
+
+    // Swap just the server with both sessions retained. No new hello comes
+    // from the live window. Resume only its filtered stream, without a snapshot.
+    store_ns::Bytes live;
+    CHECK(sb.save_handover(live).is_ok());
+    sb.stop();
+    sync_ns::ServerSync resumed(*store, desk);
+    CHECK(resumed.restore_handover(live).is_ok());
+    CHECK(resumed.start().is_ok());
+    CHECK(resumed.has_client(wb.client_id()) && resumed.has_client(folded.client_id()));
+    desk.captured.clear();
+    update("PEER-AFTER-SWAP", true);
+    pump(resumed, folded);
+    CHECK(desk.captured.find("PEER-") == std::string::npos);
+    update("Still listening?", true);
+    pump(resumed, folded);
+    CHECK(desk.captured.find("Still listening?") != std::string::npos);
+    CHECK(desk.captured.find("PEER-") == std::string::npos);
+    CHECK(resumed.snapshots_sent() == 0);
+    CHECK(folded.applied_seq() == store->seq());
+
+    // Disconnect even the last active window. A swap in the gap must
+    // preserve the absence of a stream, including on a reused link number.
+    resumed.unbind_connection(2);
+    CHECK(resumed.save_handover(live).is_ok());
+    resumed.stop();
+    sync_ns::ServerSync idle(*store, desk);
+    idle.set_active_connection(2);
+    CHECK(idle.restore_handover(live).is_ok());
+    CHECK(idle.start().is_ok());
+    desk.captured.clear();
+    update("Anybody there?", true);
+    CHECK(idle.tick().is_ok());
+    CHECK(desk.captured.empty());
 }
 
 void test_kind_filter_snapshot_delta_and_resume() {
@@ -413,6 +472,31 @@ void test_outage_catchup_and_compaction_snapshot_fallback() {
     CHECK(win.tick().is_ok());  // Returns ok while absorbing ResyncRequest path; refusal tracked!
     CHECK(win.out_of_order_refusals() == 1);
     CHECK(!win.get("cards", "evil").has_value());
+}
+
+void test_reconnect_supersedes_refused_resync() {
+    sync_ns::MemoryChannelPair link;
+    FlakyTransport writer(link.window_side());
+    sync_ns::WindowSync win(writer);
+    CHECK(win.send_hello().is_ok());
+    writer.captured.clear();
+    writer.refuse_all[sync_ns::kChannelState] = true;
+    store_ns::Writer gap;
+    gap.u64(1);
+    gap.u64(2);
+    gap.u32(0);
+    link.inject_server_to_window(sync_ns::kChannelState, sync_ns::wire::encode_frame(
+        sync_ns::SyncVersion{}, sync_ns::wire::MsgType::DeltaBatch, gap.out()));
+    CHECK(win.tick().is_ok());
+    CHECK(win.out_of_order_refusals() == 1 && writer.refused == 1);
+    win.on_link_reconnected();
+    writer.refuse_all[sync_ns::kChannelState] = false;
+    CHECK(win.tick().is_ok());
+    store_ns::Bytes frames(writer.captured.begin(), writer.captured.end()), body;
+    sync_ns::wire::FrameHeader hdr;
+    bool got = false;
+    CHECK(sync_ns::wire::pop_frame(frames, hdr, body, got).is_ok());
+    CHECK(got && hdr.type == sync_ns::wire::MsgType::WindowHello && frames.empty());
 }
 
 void test_handover_zero_resync_and_idempotent_commands() {
@@ -2715,6 +2799,25 @@ void review_r3_held_cmds_survive_server_swap() {
     srv2.stop();
 }
 
+// A replacement link receives the hello before the window replays pending
+// commands. Neither parked commands nor bytes behind a stall may run early.
+void test_reconnect_discards_old_link_held_commands() {
+    r3::HeldSetup h;
+    h.sopt.max_parked_cmds_per_client = 2;
+    h.start("held-link-change");
+    CHECK(h.srv->cmd_read_stalls() == 1);
+    h.srv->unbind_connection(1);
+    h.srv->set_active_connection(2);
+    h.channels.drop_channel_queues(sync_ns::kChannelState);
+    h.channels.drop_channel_queues(sync_ns::kChannelCmd);
+    h.a->on_link_reconnected();
+    h.channels.hold_window_to_server(sync_ns::kChannelState, false);
+    CHECK(h.a->send_hello().is_ok());
+    CHECK(h.srv->tick().is_ok());
+    CHECK(h.ran.size() == 3);
+    h.finish(*h.srv);
+}
+
 // Round 3 review, lesser 3: held commands are bounded by bytes too. With a byte bound below one
 // command, one is held and sync.cmd stops at the next; every one of a3..a7 still runs once.
 void review_r3_held_bound_by_bytes() {
@@ -3203,6 +3306,7 @@ int main(int argc, char** argv) {
         test_peer_filter_on_wire();
         test_kind_filter_snapshot_delta_and_resume();
         test_outage_catchup_and_compaction_snapshot_fallback();
+        test_reconnect_supersedes_refused_resync();
         test_handover_zero_resync_and_idempotent_commands();
         test_lost_ack_command_only_handover();
         test_blobs_and_version_mismatch_refusals();
@@ -3238,6 +3342,7 @@ int main(int argc, char** argv) {
         review_r3_new_window_meets_old_server();
         review_r3_held_bound_two_every_cmd_once();
         review_r3_held_cmds_survive_server_swap();
+        test_reconnect_discards_old_link_held_commands();
         review_r3_held_bound_by_bytes();
         test_wire1_window_handover_keeps_its_lineage();
         review_r4_hello_reply_send_fails_once();

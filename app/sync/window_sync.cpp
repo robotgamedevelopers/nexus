@@ -230,6 +230,7 @@ void WindowSync::on_link_reconnected() {
     staging_ = StagingSnapshot{};
     staging_blobs_.clear();
     needs_hello_ = true;
+    resync_due_ = false;  // The new hello already requests catch-up from applied_seq_.
     server_major_ = 0;   // a new link may reach another server build
     refused_ = false;
     for (auto& cmd : pending_cmds_) cmd.sent = false;
@@ -712,6 +713,7 @@ Status WindowSync::restore_handover(store::ByteSpan data, bool force_snapshot) {
     init_scratch_unlocked();
     queued_watches_.clear();
     needs_hello_ = true;
+    resync_due_ = false;
     force_snapshot_on_hello_ = force_snapshot;
     ready_ = false;
     last_error_ = Status::ok();

@@ -36,9 +36,14 @@ public:
     supervisor::PairId active = 0;
     int drops = 0;
     std::set<supervisor::PairId> fail_activate;
+    bool fail_next_lend = false;
 
     std::vector<std::string> list_held() const override { return ids; }
     platform::Status lend_to(supervisor::PairId pair) override {
+        if (fail_next_lend) {
+            fail_next_lend = false;
+            return platform::Status{Code::os, 0, "injected lend failure"};
+        }
         lent.insert(pair);
         return platform::Status{};
     }
@@ -74,12 +79,21 @@ public:
     std::vector<supervisor::AppEvent> inbox;
     std::vector<std::uint8_t> next_handover = {'d', 'r', 'a', 'f', 't', 1};
     std::vector<std::uint8_t> next_window_handover;
+    platform::Status drain_result{};
+    int drain_requests = 0;
+    bool terminal = false;
+    bool fail_next_start = false;
+    bool terminal_handover(supervisor::PairId) const override { return terminal; }
     supervisor::PairId presented_pair = 0;
     std::uint64_t presented_surface = 0;
     int switch_count = 0;
 
     platform::Status start_pair(supervisor::PairId pair, const std::string& build_id, const std::string& app_dir,
                                 const std::vector<std::uint8_t>& handover) override {
+        if (fail_next_start) {
+            fail_next_start = false;
+            return platform::Status{Code::os, 0, "injected start failure"};
+        }
         StartedPair sp;
         sp.pair = pair;
         sp.build_id = build_id;
@@ -100,9 +114,12 @@ public:
 
     platform::Status request_pair_handover(supervisor::PairId pair, std::vector<std::uint8_t>& server,
                                            std::vector<std::uint8_t>& window) override {
+        ++drain_requests;
         const auto st = request_handover(pair, server);
-        if (st.ok()) window = next_window_handover;
-        return st;
+        if (!st.ok()) return st;
+        window = next_window_handover;
+        // Simulate a partial result. Neither output is usable on failure.
+        return drain_result;
     }
 
     platform::Status stop_pair(supervisor::PairId pair) override {
@@ -555,6 +572,38 @@ void test_acceptance_failure_modes() {
         CHECK(e.sup.is_shunned(b6, &reason) && reason.find("heartbeat stalled") != std::string::npos);
         CHECK(e.peer.presented_surface == lg_surface && e.held.active == lg && e.held.drops == 0);
     }
+}
+
+void test_failed_drain_blocks_swap() {
+    std::printf("-- drain refusal keeps the running pair, failed transfer never launches a candidate\n");
+    Env e("t_drain_refusal");
+    const auto lg = e.sup.snapshot().last_good_pair;
+    std::string build;
+    CHECK_OK(e.sup.place(make_pkg("retry_drain"), build));
+    e.peer.next_window_handover = {'x'};
+    for (Code code : {Code::busy, Code::closed, Code::os}) {
+        e.peer.drain_result = {code, 0, "injected drain failure"};
+        const auto result = e.sup.swap(build);
+        CHECK(result.code == code && result.what == e.peer.drain_result.what);
+        const auto snap = e.sup.snapshot();
+        CHECK(snap.phase == supervisor::Phase::running && snap.last_good_pair == lg && snap.candidate_pair == 0);
+        CHECK(e.peer.live.size() == 1 && e.peer.pair_alive(lg) && e.peer.stopped_history.empty());
+        CHECK(e.peer.presented_pair == lg && e.held.active == lg && e.held.drops == 0);
+        CHECK(!e.sup.is_shunned(build) && e.sup.record().probation.empty() && e.sup.record().handover.empty());
+        supervisor::SupervisorRecord disk;
+        CHECK_OK(e.store.load(disk));
+        CHECK(disk.last_good == e.base_id && disk.probation.empty() && disk.handover.empty());
+    }
+    e.peer.drain_result = {};
+    CHECK_OK(e.sup.swap(build));
+    CHECK(e.peer.drain_requests == 4 && e.sup.snapshot().candidate_pair != 0);
+
+    Env rescue("t_drain_rescue");
+    CHECK_OK(rescue.sup.place(make_pkg("rescue_swap"), build));
+    CHECK_OK(rescue.sup.enter_rescue("no running pair"));
+    rescue.peer.drain_result = {Code::closed, 0, "no peer"};
+    CHECK_OK(rescue.sup.swap(build));
+    CHECK(rescue.peer.drain_requests == 0 && rescue.sup.snapshot().candidate_pair != 0);
 }
 
 void test_promotion_and_handover() {
@@ -1083,6 +1132,7 @@ void test_failed_held_activation_enters_rescue_when_restore_fails() {
 int main() {
     test_place_and_refusals();
     test_acceptance_failure_modes();
+    test_failed_drain_blocks_swap();
     test_promotion_and_handover();
     test_power_loss_and_rescue();
     test_unreadable_record_not_clobbered();
@@ -1373,6 +1423,67 @@ int main() {
             platform::Status read_build_manifest_info(const std::string& r, const std::string& b, supervisor::ManifestInfo& o) const override { return inner.read_build_manifest_info(r, b, o); }
             platform::Status verify_build_placed(const std::string& r, const std::string& b, supervisor::PackageVerifier& v) const override { return inner.verify_build_placed(r, b, v); }
         };
+        // Terminal L6 drains need a fresh last-good pair even if probation
+        // cannot be recorded, launched or lent the held processes.
+        enum class Failure { save, spawn, lend, probation, window };
+        for (Failure failure : {Failure::save, Failure::spawn, Failure::lend, Failure::probation, Failure::window}) {
+            const std::string dir = fs::absolute("sup_terminal_drain").string();
+            fs::remove_all(dir);
+            test_signer().install_trusted_keys(dir);
+            CountingFaultyStore store(dir);
+            FakePeer peer;
+            FakeHeldHost held;
+            FakeClock clock;
+            supervisor::Supervisor terminal_sup(dir, store, held, peer, clock);
+            std::string base, candidate;
+            CHECK_OK(terminal_sup.place(make_pkg("terminal_base"), base));
+            CHECK_OK(terminal_sup.place(make_pkg("terminal_candidate"), candidate));
+            supervisor::SupervisorRecord rec;
+            rec.last_good = base;
+            rec.handover = {'o'};
+            CHECK_OK(store.save(rec));
+            CHECK_OK(terminal_sup.start());
+            const auto old = terminal_sup.snapshot().last_good_pair;
+            peer.pass_check(old, 10);
+            CHECK_OK(terminal_sup.step());
+            terminal_sup.on_frame_tick();
+            peer.terminal = true;
+            peer.next_handover = {'s'};
+            if (failure == Failure::window) peer.drain_result = {Code::os, 0, "window drain failed"};
+            else peer.next_window_handover = {'w'};
+            store.fail_next_save = failure == Failure::save;
+            peer.fail_next_start = failure == Failure::spawn;
+            held.fail_next_lend = failure == Failure::lend;
+            if (failure == Failure::probation) {
+                CHECK_OK(terminal_sup.swap(candidate));
+                const auto cid = terminal_sup.snapshot().candidate_pair;
+                peer.pass_check(cid, 20);
+                CHECK_OK(terminal_sup.step());
+                terminal_sup.on_frame_tick();
+                CHECK(terminal_sup.snapshot().phase == supervisor::Phase::probation);
+                peer.push(cid, supervisor::AppRole::server, supervisor::AppEvent::Kind::exited);
+                CHECK_OK(terminal_sup.step());
+                terminal_sup.on_frame_tick();
+            } else {
+                CHECK_REFUSED(terminal_sup.swap(candidate), Code::os);
+            }
+            const auto state = terminal_sup.snapshot();
+            const auto restarted = state.last_good_pair;
+            CHECK(state.phase == supervisor::Phase::restarting_last_good && state.candidate_pair == 0);
+            CHECK(state.lg_crashes_in_window == 0 && restarted != old && peer.live.size() == 1);
+            CHECK(peer.live.at(restarted).build_id == base);
+            CHECK(peer.live.at(restarted).handover == peer.next_handover);
+            CHECK(peer.live.at(restarted).window_handover == peer.next_window_handover);
+            CHECK_OK(store.load(rec));
+            CHECK(rec.last_good == base && rec.probation.empty());
+            if (failure == Failure::save || failure == Failure::window) {
+                CHECK(!terminal_sup.is_shunned(candidate) && rec.handover == std::vector<std::uint8_t>{'o'});
+            }
+            peer.pass_check(restarted, 30);
+            CHECK_OK(terminal_sup.step());
+            terminal_sup.on_frame_tick();
+            CHECK(terminal_sup.snapshot().phase == supervisor::Phase::running && held.active == restarted);
+        }
         for (const bool candidate_crashes : {false, true}) {
             const std::string froot = fs::absolute("sup_slice1_faulty").string();
             fs::remove_all(froot);

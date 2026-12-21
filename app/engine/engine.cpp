@@ -3333,7 +3333,15 @@ std::string UnifiedServerEngine::handle_rpc_inner(const std::string& caller_ai, 
 }
 
 Status UnifiedServerEngine::save_handover(std::vector<std::uint8_t>& out) const {
-    if (!cursor_) return Status{};
+    out.clear();
+    if (!cursor_ || !drivers_) return Status{Code::closed, 0, "server is not open"};
+    // The L6 cursor frame cannot carry process handles or buffered driver I/O.
+    // Only a separate, explicit detach/adopt can preserve those across a swap.
+    for (const auto& id : drivers_->session_ids()) {
+        if (drivers_->driver_pid(id) > 0) {
+            return Status{Code::busy, 0, "live driver still owned by server; retry after driver exits"};
+        }
+    }
     const auto st = cursor_->save_handover(out);
     if (!st.is_ok()) return Status{Code::os, 0, st.message};
     return Status{};
@@ -4243,10 +4251,13 @@ public:
         // A replacement can handshake while the old writer still owns the store.
         // Only run restart recovery once the supervisor delivers the handover.
         if (!eng_.server_sync()) {
-            if (Status st = start_server(true); !st.ok()) return st;
+            // After a crash core sends an explicit frame with no cursor snapshot.
+            // The same exclusive open must succeed before either path can proceed.
+            if (Status st = start_server(true); !st.ok()) {
+                return Status{st.code, st.os_error, "L6 server: could not adopt writer: " + st.what};
+            }
         }
         last_gen_ = generation;
-        last_handover_ = payload;
         return eng_.restore_handover(payload);
     }
 
@@ -4279,18 +4290,27 @@ public:
             return host_.send_channel(conn_, reply);
         }
         if (ch.name == "nexus.runtime.drain") {
+            // Refuse before entering the terminal drain path. Core can leave
+            // both sides running and retry after the driver exits.
+            const auto refuse = [&](const std::string& reason) {
+                return host_.send_channel(conn_, {core::interface::ChannelOp::close, ch.id, ch.name, reason, {}});
+            };
+            core::interface::Message frame{};
+            frame.kind = core::interface::MessageKind::handover;
+            frame.handover.side = core::interface::Side::server;
+            frame.handover.generation = last_gen_ + 1;
+            auto& ho = frame.handover.payload;
+            if (Status st = eng_.save_handover(ho); !st.ok()) return refuse(st.what);
+            if (!ch.payload.empty() && ch.payload != ho) return refuse("drain payload differs from current server state");
+            // Check the encoded size while a refusal can still leave the writer running.
+            std::vector<std::uint8_t> encoded;
+            if (Status st = core::interface::encode_message(frame, host_.config().limits.max_frame_bytes, encoded);
+                !st.ok()) return refuse(st.what);
             if (Status ds = host_.begin_drain(); !ds.ok()) return ds;
             if (Status fs = host_.flush_channels(conn_); !fs.ok()) return fs;
-            std::vector<std::uint8_t> ho;
-            if (!ch.payload.empty()) {
-                ho = ch.payload;
-            } else {
-                if (Status st = eng_.save_handover(ho); !st.ok()) return st;
-                if (ho.empty()) ho = last_handover_;
-            }
             // Release the exclusive store lock before the supervisor receives the frame.
             eng_.close();
-            return host_.emit_handover(conn_, last_gen_ + 1, ho);
+            return host_.emit_handover(conn_, frame.handover.generation, ho);
         }
         return Status{};
     }
@@ -4301,7 +4321,6 @@ private:
     UnifiedServerEngine& eng_;
     L6SyncTransport& transport_;
     std::uint64_t last_gen_ = 0;
-    std::vector<std::uint8_t> last_handover_;
 };
 
 class L6WindowHandler final : public runtime::AppHandler {
