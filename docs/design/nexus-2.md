@@ -19,7 +19,7 @@ The core's internal layer list is settled with Glenn, 2026-12-04.
   access to my homelab."
 - "the bottom layer that must never break is \"core\". nexus core." / "the next layer that we can work on is
   \"application\" layer" "(game)" / "above this is the scripting layer, starlark"
-- "i just see the key in that we need some binary slice between engine/scripts" / "Rather than. a plugin per-tab"
+- "i just see the key in that we need some binary slice between engine/game" / "Rather than. a plugin per-tab"
 - "this is SEPARATE from the C++ vs. starlark" / "within the \"game\" layer, yes, starlark is awesome"
 - "I should be able to edit script/config dynamically, without reloading client or server." / "it should be very
   fast. live edits talking with the AI inside nexus" / "and config and so on"

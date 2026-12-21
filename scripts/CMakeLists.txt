@@ -1,4 +1,4 @@
-# nexus application/scripts layer S2 (policy) and S4 (small tools) in Starlark + C++17 host bridge.
+# nexus scripting layer S2 (policy) and S4 (small tools) in Starlark + C++17 host bridge.
 cmake_minimum_required(VERSION 3.20)
 project(nexus_game LANGUAGES CXX)
 
