@@ -137,7 +137,7 @@ int main() {
                 // it before the policy, on any key) and the commands taken out, which name the one to use.
                 const bool line = p.delivery == Delivery::None && p.notices.size() == 1 && !p.nudge && !p.interrupt;
                 const bool answered = text.starts_with("/account") || text == "/secrets" || text == "/select a@example.test" ||
-                                      text == "/switch" || text == "/login";
+                                      text == "/switch" || text == "/login" || text == "/close confirm";
                 if (!(answered ? line : ran(p)))
                     std::fprintf(stderr, "%s on %s (busy %d, queued %zu, held %d) did not run\n", key, text.c_str(),
                                  at.busy, at.queued, at.held);
@@ -176,7 +176,11 @@ int main() {
             runs("/merge", Delivery::Merge);
             runs("/close all", Delivery::CloseAll);
             runs("/close", Delivery::Close);
-            runs("/close confirm", Delivery::CloseSession);
+            runs("/close confirm", Delivery::None);
+            CHECK(p.notices.size() == 1 && !p.interrupt && !p.nudge);
+            runs("/logout now", Delivery::None);
+            CHECK(p.notices.size() == 1 &&
+                  p.notices[0] == "/logout takes nothing after it: it logs out of this conversation's account.");
             runs("/new", Delivery::NewSession);
             runs("/terminal", Delivery::OpenTerminal);
             runs("/load", Delivery::Load);

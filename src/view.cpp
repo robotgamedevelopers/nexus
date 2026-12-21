@@ -6418,17 +6418,6 @@ struct Builder {
             }
             return;
         }
-        if (plan.delivery == policy::Delivery::CloseSession) {
-            // The server ends any running turn when it closes the session.
-            if (model.tab(active).kind == TabKind::AI && view.closeSession) {
-                model.set_draft(active, {});
-                view.closeSession();
-                view.problem.clear();
-            } else {
-                view.problem = look.words.close_needs_ai;
-            }
-            return;
-        }
         if (plan.delivery == policy::Delivery::NewSession) {
             // /new [name]: Command-N's new session, through the one path (FrameHost newSession), then the name typed
             // after it entered on the new page as /name <name> is, which goes once the server makes the session

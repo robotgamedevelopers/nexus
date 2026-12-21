@@ -158,7 +158,7 @@ _COMMAND_PROBLEMS = {
     "/terminal": "/terminal takes nothing after it: it opens a terminal tab, as Command-T does.",
     "/merge": "/merge takes nothing after it: it merges every session of this AI into one.",
     "/close": "/close takes nothing after it but all: /close all closes every session of this AI.",
-    "/logout": "/logout takes nothing after it: it signs out of this conversation's account.",
+    "/logout": "/logout takes nothing after it: it logs out of this conversation's account.",
     "/secrets": "Use /secrets, /secrets NAME or /secrets set NAME.",
 }
 
@@ -280,17 +280,6 @@ _HIDE_MODE_KEYS = ["Command+H"]
 # on its own every 10 seconds (src/board.cpp kRetrySeconds). A person binds it with reload_dashboard_keys in their
 # config; bound, it is on dashboard tabs only, and /help lists it.
 _RELOAD_DASHBOARD_KEYS = []
-
-# The draft that closes the session the tab shows with a final close (close_session), as /close did before it closed at
-# once (2026-12-08). A fork rewords it with close_session in its config.
-_CLOSE_SESSION = {
-    "confirm": "/close confirm",
-}
-
-def _close_words(config):
-    words = dict(_CLOSE_SESSION)
-    words.update(config.get("close_session", {}))
-    return words
 
 # Two shapes that meet are one shape (Glenn, 2026-12-05: "Maybe you could make the menus for sessions a unified bubble?
 # eg. "Rowan" and then one nice bubble, all inner and outer edges rounded as the two join." and "I think this is our
@@ -1404,9 +1393,6 @@ def handle(event, state, config):
         # Glenn, 2026-12-08): sent to the server, the tab showing the fresh one once made. It never asks.
         if state["key"] in ["Enter", "Command+Enter"] and state["text"].split() == ["/close", "all"]:
             return [{"op": "close_all"}]
-        close = _close_words(config)
-        if state["key"] == "Enter" and state["text"].strip() == close["confirm"]:
-            return [{"op": "close_session"}]
         if state["text"] == "/logout":
             if state["key"] == "Enter":
                 return [{"op": "sign_out"}]

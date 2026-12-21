@@ -2,9 +2,8 @@
 // the client-only `close` operation, at once and never a confirm (Glenn, 2026-12-08: "please add /close which means
 // close the current AI tab session. When done this way there is no confirm dialog."): no draft, no notice, nothing sent.
 // The window closes the session the tab shows, or on the AI's last does what /clear does (src/view.cpp
-// closeShownSession; tests/window/test_session_menu.cpp slashCloseClosesAtOnce). /close confirm is still the
-// client-only `close_session` operation, on each send key as on Enter; text after /close, and text that merely starts
-// with it, close nothing and send nothing. /help leaves /close off. Pure logic: no files, no clock, no network. Plant: put back
+// closeShownSession and tests/window/test_session_menu.cpp slashCloseClosesAtOnce). Only /close all accepts
+// an argument. Other arguments must show the same hint on all three keys. /help leaves /close off. Plant: put back
 // the /close draft-and-notice answer in prompt_key (the first checks go red).
 #include "policy/application.h"
 #include "policy/host.h"
@@ -43,17 +42,16 @@ int main() {
             const auto close = plan(host, key, typed);
             CHECK(close.delivery == Delivery::Close && !close.text && close.notices.empty());
         }
+        CHECK(plan(host, key, "/close all").delivery == Delivery::CloseAll);
+        for (const char* typed : {"/close confirm", "/close everything", "/close all now"}) {
+            const auto extra = plan(host, key, typed);
+            CHECK(extra.delivery == Delivery::None && !extra.text && !extra.nudge && !extra.interrupt);
+            CHECK(extra.notices.size() == 1 && extra.notices[0] ==
+                  "/close takes nothing after it but all: /close all closes every session of this AI.");
+        }
     }
-    // Every send key closes with the confirming words, as Enter does (Glenn, 2026-12-08: "please make sure any slash
-    // command can do enter, cmd-enter, cmd-shift-enter").
-    for (const char* key : {"Enter", "Command+Enter", "Command+Shift+Enter"}) {
-        const auto confirmed = plan(host, key, "/close confirm");
-        CHECK(confirmed.delivery == Delivery::CloseSession && !confirmed.text && confirmed.notices.empty());
-    }
-    const auto extra = plan(host, "Enter", "/close everything");
-    CHECK(extra.delivery == Delivery::None && !extra.text && extra.notices.size() == 1);
-    CHECK(plan(host, "Enter", "/closer").delivery != Delivery::CloseSession);
-    CHECK(plan(host, "Enter", "please /close confirm").delivery != Delivery::CloseSession);
+    CHECK(plan(host, "Enter", "/closer").delivery == Delivery::Hold);
+    CHECK(plan(host, "Enter", "please /close confirm").delivery == Delivery::Hold);
     // /help opens the help sheet, which leaves /close off (Glenn, 2026-12-02: "like closing session, quit window -- these
     // are just ESC"); typed, it closes.
     CHECK(plan(host, "Enter", "/help").delivery == Delivery::Help);
@@ -64,6 +62,6 @@ int main() {
         std::fprintf(stderr, "%d check(s) failed\n", failures);
         return 1;
     }
-    std::printf("close command: the shipped policy closes at once, and /close confirm still closes through the server\n");
+    std::printf("close command: the shipped policy closes at once and rejects unknown arguments\n");
     return 0;
 }

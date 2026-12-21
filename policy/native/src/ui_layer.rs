@@ -20,7 +20,7 @@ pub const LAYER_VERSION: u64 = 1;
 /// rest) are not here: a window's layer cannot change the server.
 pub const CLIENT_KEYS: &[&str] = &[
     "account_auto_label", "account_menu", "account_picker_keys", "account_picker_shortcuts", "account_shortcuts",
-    "account_switch_keys", "centered_account_menu", "clear_draft_keys", "clock", "close_session", "command_help",
+    "account_switch_keys", "centered_account_menu", "clear_draft_keys", "clock", "command_help",
     "copy_message_keys", "dashboards", "find_bar_keys", "find_keys", "help", "hide_mode_keys", "hide_when_apps_open",
     "hold_on_enter", "limit_choice_keys", "lock_idle_minutes", "message_card", "modals", "model_effort_keys",
     "notification_quiet_ais",
@@ -98,8 +98,9 @@ pub fn read_layer(bytes: Option<&[u8]>) -> Result<Value> {
         version == LAYER_VERSION,
         "ui-layer.json is version {version}; this window reads version {LAYER_VERSION}"
     );
-    let settings = layer.get("settings").cloned().unwrap_or_else(|| json!({}));
-    ensure!(settings.is_object(), "ui-layer.json's settings must be an object");
+    let mut settings = layer.get("settings").cloned().unwrap_or_else(|| json!({}));
+    let values = settings.as_object_mut().context("ui-layer.json's settings must be an object")?;
+    values.remove("close_session"); // Obsolete wording must not restore the retired command.
     // A hand-edited layer must not install web scripts either.
     ensure!(settings.get("dashboards").is_none(), "dashboards is locked to the client profile");
     Ok(settings)
@@ -181,15 +182,22 @@ pub fn read_history(text: Option<&str>) -> Result<Vec<Value>> {
         .collect()
 }
 
+fn retired_close_setting(entry: &Value) -> bool {
+    entry.get("key").and_then(Value::as_str).and_then(|k| k.split('.').next()) == Some("close_session")
+}
+
 /// The entries in effect, oldest first: each set or unset not taken back by an undo.
 fn in_effect(history: &[Value]) -> Vec<usize> {
     let mut stack = Vec::new();
     for (i, entry) in history.iter().enumerate() {
         match entry.get("verb").and_then(Value::as_str) {
             Some("undo") => {
-                stack.pop();
+                // Skip historical undos of a retired setting along with the changes themselves.
+                if !retired_close_setting(entry) {
+                    stack.pop();
+                }
             }
-            Some("set" | "unset") => stack.push(i),
+            Some("set" | "unset") if !retired_close_setting(entry) => stack.push(i),
             _ => {}
         }
     }
@@ -348,6 +356,23 @@ mod tests {
         assert_eq!(s, json!({}));
         run(&mut s, &mut h, request("undo", "", None)).unwrap();
         assert_eq!(s, json!({"ui_colors": {"clock_ink": "#ffffff"}}));
+    }
+
+    #[test]
+    fn retired_close_words_do_not_block_undo() {
+        let mut settings = read_layer(Some(br#"{"version":1,"settings":{"close_session":{"confirm":"yes"},"overlay_opacity":0.8}}"#)).unwrap();
+        assert_eq!(settings, json!({"overlay_opacity":0.8}));
+        let mut history = vec![
+            json!({"verb":"set","key":"overlay_opacity"}),
+            json!({"verb":"set","key":"close_session.confirm"}),
+            json!({"verb":"undo","key":"close_session.confirm","undoes":1}),
+            json!({"verb":"set","key":"close_session.confirm"}),
+        ];
+        assert!(key_path("close_session.confirm").is_err());
+        run(&mut settings, &mut history, request("undo", "", None)).unwrap();
+        assert_eq!(settings, json!({}));
+        assert_eq!(history[4]["undoes"], 0);
+        assert!(in_effect(&history).is_empty());
     }
 
     #[test]
