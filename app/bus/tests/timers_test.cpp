@@ -4,6 +4,7 @@
 #include "bus.h"
 
 #include <cstdio>
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -39,9 +40,12 @@ bool has(const std::string& hay, const std::string& needle) { return hay.find(ne
 class MockDriver final : public WakeSink {
 public:
     bool turn_open = false;
+    std::function<WakeDeliveryOutcome()> during_delivery;
+    ReconcileProbe probe = ReconcileProbe::ConfirmedAccepted;
     std::vector<WakeDeliveryRequest> turns;
 
     WakeDeliveryOutcome deliver(const WakeDeliveryRequest& req) override {
+        if (during_delivery) return during_delivery();
         if (turn_open && !req.is_turn_open_steer) {
             return WakeDeliveryOutcome{WakeDeliveryOutcome::Kind::BusyRetryLater, {}, "driver turn already open"};
         }
@@ -55,7 +59,7 @@ public:
                                    "turn-" + std::to_string(turns.size()), {}};
     }
     ReconcileProbe probe_attempt(std::uint64_t, std::uint64_t, const std::string&) override {
-        return ReconcileProbe::ConfirmedAccepted;
+        return probe;
     }
 
     std::vector<WakeDeliveryRequest> steered;
@@ -318,6 +322,92 @@ void peer_opt_out_waits_for_running_driver() {
         CHECK(has(w.emma_driver.turns.front().prompt, "Peer wake"));
 }
 
+// deliver() runs outside the bus lock. A cancellation there must survive a negative result,
+// including a result learned only after reopening the store.
+void cancellation_during_delivery() {
+    using Kind = WakeDeliveryOutcome::Kind;
+    for (const Kind result : {Kind::BusyRetryLater, Kind::FailedStart, Kind::DispatchedPendingConfirm,
+                              Kind::AcceptedInTurn}) {
+        World w;
+        const auto old = w.schedule("emma", "Old", "", "10m", "standup");
+        CHECK(old.status.ok);
+        w.clock.advance(10 * kMin);
+        CHECK(w.bus->tick() == 1);
+        w.emma_driver.during_delivery = [&] {
+            if (result == Kind::FailedStart) {
+                CHECK(w.schedule("emma", "New", "", "10m", "standup").status.ok);
+            } else {
+                CHECK(w.bus->cancel_wake("emma", old.id).ok);
+            }
+            return WakeDeliveryOutcome{result, "original", {}};
+        };
+        const auto first = w.bus->dispatch_session(w.emma);
+        CHECK(first.attempted_messages == 1);
+        CHECK(first.delivered_messages == (result == Kind::AcceptedInTurn ? 1u : 0u));
+        w.emma_driver.during_delivery = {};
+        w.start();
+        w.emma_driver.probe = WakeSink::ReconcileProbe::ConfirmedNotAccepted;
+        CHECK(w.bus->reconcile_pending(w.emma).ok);
+        CHECK(w.bus->dispatch_session(w.emma).attempted_messages == 0);
+        if (result == Kind::FailedStart) {
+            w.minutes(10);
+            CHECK(w.emma_driver.turns.size() == 1);
+            if (!w.emma_driver.turns.empty()) CHECK(has(w.emma_driver.turns.front().prompt, "New"));
+        }
+    }
+}
+
+void stop_during_delivery_preserves_acknowledgement() {
+    for (const bool accepted : {false, true}) {
+        World w;
+        const auto wake = w.schedule("emma", "Check status", "1m");
+        CHECK(wake.status.ok);
+        w.clock.advance(kMin);
+        CHECK(w.bus->tick() == 1);
+        w.emma_driver.during_delivery = [&] {
+            CHECK(w.bus->stop_by_person("emma").ok);
+            return WakeDeliveryOutcome{WakeDeliveryOutcome::Kind::DispatchedPendingConfirm, {}, {}};
+        };
+        CHECK(w.bus->dispatch_session(w.emma).attempted_messages == 1);
+        w.emma_driver.during_delivery = {};
+        const auto pending = w.bus->snapshot().messages;
+        CHECK(pending.size() == 1);
+        if (pending.size() != 1) continue;
+        CHECK(pending.front().stage == MessageStage::TakenPending);
+        if (accepted) {
+            CHECK(w.bus->confirm_vendor_turn(w.emma, pending.front().attempt, "late-ack").ok);
+        } else {
+            w.emma_driver.probe = WakeSink::ReconcileProbe::ConfirmedNotAccepted;
+            CHECK(w.bus->reconcile_pending(w.emma).ok);
+        }
+        CHECK(w.bus->prompted_by_person("emma").ok);
+        CHECK(w.bus->dispatch_session(w.emma).attempted_messages == 0);
+        const auto settled = w.bus->snapshot().messages;
+        CHECK(settled.size() == 1);
+        if (settled.size() == 1) {
+            CHECK(settled.front().stage == (accepted ? MessageStage::Delivered : MessageStage::Returned));
+            CHECK(settled.front().hold_reason.empty() == accepted);
+        }
+    }
+}
+
+void dispatch_before_tick_coalesces_missed_intervals() {
+    World w;
+    const auto rc = w.schedule("emma", "Standup", "", "10m", "standup");
+    CHECK(rc.status.ok);
+    w.clock.advance(10 * kMin);
+    CHECK(w.bus->tick() == 1);
+    w.clock.advance(35 * kMin);
+    CHECK(w.bus->dispatch_session(w.emma).delivered_messages == 1);
+    w.emma_driver.turn_open = false;
+    CHECK(w.bus->tick() == 0);
+    CHECK(w.bus->dispatch_session(w.emma).attempted_messages == 0);
+    w.minutes(5);
+    CHECK(w.emma_driver.turns.size() == 2);
+    if (w.emma_driver.turns.size() == 2)
+        CHECK(has(w.emma_driver.turns.back().prompt, utc_time(rc.due_at_ms + 40 * kMin)));
+}
+
 void refusals_keep_v1_bounds() {
     World w;
     CHECK(w.schedule("emma", "s", "", "10m", "").status.code == "every_requires_key");
@@ -341,6 +431,9 @@ int main() {
     scheduled_lists_v1_lines();
     self_wake_comes_back_to_its_session();
     peer_opt_out_waits_for_running_driver();
+    cancellation_during_delivery();
+    stop_during_delivery_preserves_acknowledgement();
+    dispatch_before_tick_coalesces_missed_intervals();
     refusals_keep_v1_bounds();
     std::printf("app_bus_timers_test: %d checks, %d failed\n", g_checks, g_failed);
     return g_failed == 0 ? 0 : 1;

@@ -13,6 +13,10 @@ namespace {
 
 constexpr int kMaxCasRetries = 16;
 
+bool cancelled_take(const BusMessage& m) {
+    return m.from_timer && m.stage == MessageStage::TakenPending && m.hold_reason == kCancelledDuringDelivery;
+}
+
 // Measure at dispatch, since a timely tick can still leave a wake queued for
 // hours. Use the occurrence ID's exact due millisecond, not the rounded UTC
 // display or the time tick() created the message. Do not rewrite the stored
@@ -1193,6 +1197,8 @@ Status BusEngine::stop_by_person(std::string_view ai_name, BusBlankSlate* out) {
         // already given to its driver (pending) is the stopped turn's, and is reconciled as that turn ends.
         for (auto& m : st.messages) {
             if (ascii_lower(m.to_ai) != ai_low) continue;
+            if (m.stage == MessageStage::TakenPending && m.from_timer && ascii_lower(m.from_ai) == ai_low)
+                m.hold_reason = kCancelledDuringDelivery;
             if (m.stage != MessageStage::Queued && m.stage != MessageStage::Held &&
                 m.stage != MessageStage::WakeFailed) {
                 continue;
@@ -1517,9 +1523,13 @@ DispatchReport BusEngine::dispatch_session(std::uint64_t session_id, DispatchScr
                         break; // keep order: older blocked holds newer mail
                     }
                 }
-                if (is_timer_occurrence(st, m)) {
+                if (auto* timer = repeating_timer_for(st, m)) {
                     if (timer_in_batch) continue; // one timer per turn; the next waits for the turn after
                     timer_in_batch = true;
+                    // Dispatch can precede tick after downtime. This outstanding occurrence
+                    // covers all missed intervals through the time we take it.
+                    if (timer->due_at_ms <= now_ms)
+                        timer->due_at_ms = next_due(timer->start_at_ms, timer->every_ms, now_ms);
                 }
                 batch.push_back(&m);
             }
@@ -1682,10 +1692,15 @@ DispatchReport BusEngine::dispatch_session(std::uint64_t session_id, DispatchScr
                 continue;
             }
             if (outcome.kind == WakeDeliveryOutcome::Kind::AcceptedInTurn) {
+                if (cancelled_take(*it)) it->hold_reason.clear();
                 it->stage = MessageStage::Delivered;
                 it->delivered_at_ms = finish_ms;
                 it->vendor_turn = outcome.vendor_turn_id;
                 ++rep.delivered_messages;
+                ++it;
+            } else if (cancelled_take(*it) && (outcome.kind == WakeDeliveryOutcome::Kind::BusyRetryLater ||
+                                               outcome.kind == WakeDeliveryOutcome::Kind::FailedStart)) {
+                it->stage = MessageStage::Returned;
                 ++it;
             } else if (outcome.kind == WakeDeliveryOutcome::Kind::BusyRetryLater) {
                 it->stage = MessageStage::Queued;
@@ -1725,7 +1740,8 @@ DispatchReport BusEngine::dispatch_session(std::uint64_t session_id, DispatchScr
     if (outcome.kind == WakeDeliveryOutcome::Kind::FailedStart) {
         rep.failure_detail = outcome.detail;
         rep.status = Status::Refused("wake_failed", outcome.detail.empty() ? "wake sink failed to start" : outcome.detail,
-                                     "message remains queued; retry dispatch when driver recovers");
+                                     rep.wake_failed_messages ? "message remains queued; retry dispatch when driver recovers"
+                                                              : "check the delivery status before retrying");
     } else {
         rep.status = finish_st;
     }
@@ -1764,6 +1780,7 @@ Status BusEngine::confirm_vendor_turn(std::uint64_t session_id, std::uint64_t at
         bool any = false;
         for (auto& m : st.messages) {
             if (m.origin_session == session_id && m.attempt == attempt_id && m.stage == MessageStage::TakenPending) {
+                if (cancelled_take(m)) m.hold_reason.clear();
                 m.stage = MessageStage::Delivered;
                 m.delivered_at_ms = now_ms;
                 m.vendor_turn = vendor_turn_id;
@@ -1803,10 +1820,15 @@ Status BusEngine::reconcile_state_locked(BusState& st, std::uint64_t session_id,
         }
         const auto probe = sink_.probe_attempt(session_id, m.attempt, m.id);
         if (probe == WakeSink::ReconcileProbe::ConfirmedAccepted) {
+            if (cancelled_take(m)) m.hold_reason.clear();
             m.stage = MessageStage::Delivered;
             m.delivered_at_ms = now_ms;
             m.vendor_turn = "reconciled-positive";
         } else if (probe == WakeSink::ReconcileProbe::ConfirmedNotAccepted) {
+            if (cancelled_take(m)) {
+                m.stage = MessageStage::Returned;
+                continue;
+            }
             const auto* ai = find_ai(st, m.to_ai);
             if (!ai || ai->removed) {
                 m.stage = MessageStage::Returned;

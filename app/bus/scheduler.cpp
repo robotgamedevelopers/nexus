@@ -135,7 +135,10 @@ bool occurrence_undelivered(const BusState& state, std::string_view wake_id) {
 }
 
 std::size_t retract_undelivered_occurrences(BusState& state, std::string_view wake_id) {
-    // An occurrence already given to a driver (TakenPending) is in a turn's hands and is not taken back.
+    for (auto& m : state.messages) {
+        if (m.stage == MessageStage::TakenPending && is_occurrence_of(m, wake_id))
+            m.hold_reason = kCancelledDuringDelivery;
+    }
     const auto before = state.messages.size();
     state.messages.erase(std::remove_if(state.messages.begin(), state.messages.end(),
                                         [&](const BusMessage& m) {
@@ -152,15 +155,12 @@ bool wake_spent(const BusState& state, const ScheduledWake& w) {
            !occurrence_undelivered(state, w.id);
 }
 
-bool is_timer_occurrence(const BusState& state, const BusMessage& m) {
-    if (!m.from_timer) return false;
-    const auto at = m.id.find('@');
-    if (at == std::string::npos) return false;
-    const std::string_view wake_id(m.id.data(), at);
-    for (const auto& w : state.wakes) {
-        if (w.id == wake_id) return w.every_ms > 0;
+ScheduledWake* repeating_timer_for(BusState& state, const BusMessage& m) {
+    if (!m.from_timer) return nullptr;
+    for (auto& w : state.wakes) {
+        if (w.every_ms > 0 && is_occurrence_of(m, w.id)) return &w;
     }
-    return false;
+    return nullptr;
 }
 
 std::size_t sweep_spent_wakes(BusState& state) {

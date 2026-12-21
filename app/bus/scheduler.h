@@ -40,7 +40,12 @@ std::size_t retract_undelivered_occurrences(BusState& state, std::string_view wa
 // A one-time wake that fired and whose occurrence is no longer waiting: its turn took it (or it was refused).
 bool wake_spent(const BusState& state, const ScheduledWake& w);
 // An occurrence of a repeating timer: one per turn, never batched (v1: "Timers never batch"; RepeatWakes.tla Deliver).
-bool is_timer_occurrence(const BusState& state, const BusMessage& m);
+ScheduledWake* repeating_timer_for(BusState& state, const BusMessage& m);
+
+// A driver can still acknowledge a pending take after cancellation. Persist the reason for
+// returning it on a negative answer, since that answer may only arrive after a restart.
+// Legacy one-shots can have no schedule row even when they are still eligible for retry.
+inline constexpr char kCancelledDuringDelivery[] = "scheduled wake cancelled during delivery";
 std::size_t sweep_spent_wakes(BusState& state);
 
 // Overdue one-time wakes (v1 src/sync/notes.cpp overdue, overduePrompt; docs/notes.md): a one-time wake given a
