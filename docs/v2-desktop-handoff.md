@@ -25,7 +25,7 @@ With permission to use the accounts, send a short prompt to each AI. Switch tabs
 
 ## Remaining work
 
-Start with the first failure on that path. Check real provider sign-in failures against the sign-in hold and verify that usage reaches the window. Review [the parity audit](v2-v1-parity.md) and [port inventory](../PORTS.md) against the current code before acting on historical gaps. Reconcile v1 point releases after 1.0.73 separately. Keep migration and cutover separate from the desktop trial.
+Start with the first failure on that path. Check real provider sign-in failures against the sign-in hold and verify that usage reaches the window. Review [the parity audit](v2-v1-parity.md) and [port inventory](../PORTS.md) against the current code before acting on historical gaps. Use the [v1 coverage ledger](v2-v1-coverage.md) for changes after 1.0.73 and the latest broker comparisons. Keep migration and cutover separate from the desktop trial.
 
 ## Integration notes for December 15
 
