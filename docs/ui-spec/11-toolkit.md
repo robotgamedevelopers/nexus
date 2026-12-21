@@ -161,9 +161,8 @@ nexus uses three variants. Their fills come from the palette (11.10). Every corn
 Where nexus uses them: Ghost large for the phone list's rows, the back chevron and the strip's "+"; Ghost small for the
 account control and phone "Open `<AI>`"; Ghost medium for the prompt's microphone; Primary large for the phone voice
 microphone (`Talk` / `Done` / `Allow…`) and Primary for the sign-in card (not vanilla); Default medium for "show
-details"; Default large for the remote terminal's key caps. Build this (R229): no modal draws a button; a selection
-dialog's rows are its own lit and unlit rows (7.11) (in v1.0.35, `limitPanel` and the 3 remaining `dialogCard`
-modals still use toolkit buttons/rows until migrated).
+details"; Default large for the remote terminal's key caps. No modal draws a button (R229). A selection
+dialog draws its own lit and unlit rows (7.11).
 
 ## 11.5 Menus, popovers, modals and dialogs
 
@@ -180,12 +179,9 @@ at the top (iPad, part 07), centred across at the dialog inset from the top. The
   own cards where they need it (7.11).
 - It plays no sound. Every sound around a modal is nexus's own (part 09).
 
-**Dialog.** Build this (R229): the toolkit's dialog (`prKitDialog`: a header with a title and close button over a body
-column) and its embedded `prKitMenu`/`prKitTextField` are never drawn—every list modal is nexus's selection dialog
-(7.11) and every question or field is nexus's rounded modal (7.10), drawn in the modal layer above, with a guard test
-refusing any toolkit dialog in the window. In v1.0.35, `Load` (`#1045`) and `/account` (`account_modal`) are already
-migrated off `prKitDialog`, whereas `secretDialog` (Vault), `accountDialog` (Accounts list) and `serverDialog`
-(Server) still call `dialogCard` (`prKitDialog`), and no guard test exists in `tests/` yet. What
+**Dialog.** Lists use the selection dialog (7.11). Questions and fields use the rounded modal (7.10). This
+includes Load, accounts, vault, server and the limit offer (R229). The [source guard](../../tests/window/dialog_guard_scan.cmake)
+rejects `prKitDialog`, the old `dialogCard` and any extra `prKitModal` call outside `modalLayer`. What
 nexus still takes from the toolkit for its modals is the layer above: the cover, the centring or top placement, the
 focus scope, Escape and the press outside (which the selection dialog swallows, 7.3). The toolkit modal's lack of
 scrolling does not reach the selection dialog, which scrolls its own rows (7.11).
@@ -194,11 +190,11 @@ scrolling does not reach the selection dialog, which scrolls its own rows (7.11)
 fit, slid to stay on screen. Fill `bg2`, a 1-point `line3` border, corners `message_card.radius` (R020), no shadow,
 no padding, no scrolling. Escape
 on it or on its control closes it and returns the focus to the control; a primary press outside both closes it. While
-it shows it holds the wheel. Up and Down move between its items only if the menu keeps focus (note: in v1.0.35 `accountRows` sets `.leavesFocus = true`
-and calls `prUiSetFocus` on preview changes at `view.cpp:1973, 1993`; Build this: move no native focus).
+it shows it holds the wheel. Up and Down move between its items only if the menu keeps focus. In v1 `accountRows` still
+moves native focus on preview changes (`src/view.cpp`, lines 2025–2047). The target keeps native focus still.
 
-**The /account card's rows** are Ghost buttons. nexus focuses the lit row every frame, so Enter or Space (no modifier)
-activates the lit row through the toolkit; the arrows are nexus's own keys.
+**The /account card’s rows** use the same selection card as the accounts list. Nexus moves the highlight with
+the arrows and accepts with Enter. A dismissal outside the card leaves the selection unchanged.
 
 ## 11.6 Tabs and the strip
 
@@ -274,8 +270,9 @@ The Dashboard is an HTML page in the toolkit's page view. nexus passes the page 
   spread grows less, so sharp corners stay sharp. Inset shadows are supported. Shadows paint bottom one first.
 - **Rounded rectangles** run clockwise on screen from the end of the top-left corner's arc along the top edge. A dash
   pattern starts there. So the held bubble's dashes, whose offset nexus decreases over time, march clockwise: right
-  along the top, down the right side. Where the perimeter is not a whole number of patterns, a seam shows at that
-  start point.
+  along the top, down the right side. [Fit the pattern](../../src/pending_dash.h) to each bubble’s stroke centreline.
+  Round the number of cycles to the nearest integer, at least one. Preserve the dash to gap ratio and advance
+  by one sixty-fourth of the fitted period per step. The join has no short dash or pinched gap.
 - **Corners of controls**: every control nexus draws is rounded (R020): buttons, fields and controls inside a card at
   `message_card.selected_radius`; modal cards and popovers at `message_card.radius`; tab fills and the focus ring at
   `tab_style.selected_radius` × k (part 03).

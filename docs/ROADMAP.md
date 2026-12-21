@@ -16,6 +16,10 @@ The [core checklist](v2-core-verification.md) has **12 of 12 implementation task
 
 ### Before switching from v1
 
+Follow the [v1 parity roadmap](v2-parity-roadmap.md) for the daily workflow, provider, fleet, customization and deployment tasks.
+Start with held messages, command routing and Stop. The [UI spec](ui-spec.md) defines the intended behavior.
+The [inventory](parity/coverage.md) connects individual features, commands, tools, guides and fixtures to the work.
+
 Start with the [desktop trial](v2-desktop-handoff.md) in separate state. Verify two real providers, a tab switch during streaming and a clean reopen. Then rehearse migration and rollback on disposable data. Keep v1 available until both directions work. The [v1 coverage ledger](v2-v1-coverage.md) connects the release history, [port inventory](../PORTS.md#feature-table) and current acceptance work.
 
 The percentage below counts fully closed milestone rows. A group such as core or cutover earns one check when all its tasks close. The [delivery plan](#patrick-v2-delivery-l1-to-l6), [fleet placement](#fleet-child-placement-v2) and other tables also track work individually. Their percentages overlap.

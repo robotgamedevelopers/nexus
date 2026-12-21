@@ -27,8 +27,8 @@ synthesized tone, mono, the same on both speakers, pitched in the middle of the 
 out (cancel) is a thin flat tone that never lands, because nothing was done (R178, R181).
 
 A new cue never waits: it starts on the press, before the work it starts (R022, R023), and the cue still sounding fades
-out under it in 5 ms. One press makes one sound, never one per key repeat, and a burst of presses is ducked so it never
-stacks into a crackle (R175; 9.6).
+out under it in 5 ms. One press makes one sound. A held session-menu arrow can move through several rows, with a step for
+each move (9.5). A burst of presses is ducked to avoid crackle (R175, 9.6).
 
 The system's notification sound is the platform's own, never a nexus cue (9.9).
 
@@ -40,9 +40,10 @@ The shipped policy hands the window the config's `sounds` object whole, so the c
 The window resets every slot to its built-in default, then reads each slot by name. A slot the object leaves out keeps
 its default; a field a slot leaves out keeps the field's default (9.2). Names the window does not know (another slot,
 another field) are ignored, so a misspelt slot silences nothing. A value out of range, a `sounds` that is not an
-object, or a slot that is not an object makes the whole answer invalid, and the window keeps its last good policy (01).
+object, or a slot that fails to resolve to an object invalidates the answer. The window keeps its last good policy (01).
+A slot can name another entry directly when that entry is an object. Alias chains are invalid.
 The built-in default of every slot is silent (gain 0), except `copy` (9.4); if `sounds.select` is omitted from
-`sounds`, it falls back to `sounds.tab` (`window_app.cpp:794`). The desktop reads the policy once before the
+`sounds`, it falls back to `sounds.tab` (`window_app.cpp:859`). The desktop reads the policy once before the
 window runs, so even the launch cue uses `config.json`.
 
 Build this: `config.json` carries `sounds.copy` with the values in 9.4, so no cue's shape lives only in the binary
@@ -168,8 +169,8 @@ Values without names are `from_hz`, `to_hz`, `duration_ms`, `gain`, in that orde
 ## 9.5 The event-to-cue map
 
 Which event plays which slot. Each distinct event has its own slot, so a person can re-voice or silence any of them by
-its slot; the map itself is the window's (fixed). Every cue plays once, on the press, before the work it starts, never
-on a key repeat and never on the server's echo (R022, R175). Every row is also silenced by its gain 0 and by 9.8.
+its slot. The window plays a cue once per action. Server echoes are silent (R022, R175).
+Key repeats are silent except when they move the session-menu light. Every row is also silenced by its gain 0 and by 9.8.
 
 **Overlay and launch** (desktop; their look is 08):
 
@@ -197,12 +198,13 @@ nudge having been its sound.
 
 | event | condition | slot |
 |---|---|---|
-| the person changes the selected tab: a tab key, a number, a click, the touch tab list | the selection moved (a key at an end or the tab already selected plays nothing, R185), and the tab left still exists | `tab` |
+| the person changes the selected tab: a tab key, a number, a click, the touch tab list | the selection moved, including wrapping past either end, and the tab left still exists (R185, 3.7.3) | `tab` |
 | a tab closes: Command-W on a terminal's or another closable tab | once, on the press, before the close; the tab then selected plays no `tab` | `session_close` |
 | Enter on "Archive <session name>?" (the card has no buttons; R221) | once, on the press; its `accept_cue` `"select"`, alone: no `session_close`, `confirm` or other cue beside it (R217) | `select` |
 | an AI session closes without a question: a clean session archived at once, or Command-W on a new session's page | once, on the press (R180) | `session_close` |
 | "Archive <session name>?" shows | its `open_cue`; asking is otherwise silent | `modal_open` |
-| Command-N makes a new session, also from the open session menu | once, on the press, before the create goes; nothing on a held key's repeat, a second press while one is being made, or when the server brings the session (R182) | `session_new` |
+| Command-N (also from the open session menu) or `/new` makes a new session | once before creating. Repeats, a second press during creation and server echoes are silent (R182) | `session_new` |
+| `/close` in an AI tab with two or more live sessions | once before closing, even when dirty. On the last session use the `/clear` path instead | `session_close` |
 | an account finishes signing in | it needed sign-in in the last state and does not now | `ready` |
 
 Not determined: whether `/close confirm` (a server command the server may refuse) plays the close cue; R180 names every
@@ -212,6 +214,7 @@ session close.
 
 | event | condition | slot |
 |---|---|---|
+| copy an image | on successful copy, together with the white flash (#1098) | `select` |
 | copy of the selected AI text, the transcript's pointer selection, a quote in the prompt (copy or cut), or `copy_message_keys` | the clipboard write succeeded; not a repeat | `copy` |
 
 **Modals** (07). Build this: every modal plays the same pair of cues, chosen by no modal (R179), and every selection
@@ -235,7 +238,7 @@ Escape.
 | event | condition | slot |
 |---|---|---|
 | the session menu opens: a click on the selected AI tab with two live sessions or more, or Command-Up/Down | not when it follows a Command tab key (that key's own cue is the one) | `session_menu_open` (R184) |
-| its light moves, by key or pointer | the light moved (R185); the keys wrap at the ends (R227), so only a one-row menu or the pointer staying on its row moves nothing | `step` |
+| its light moves, by key or pointer | the light moved (R185), including held Up or Down when `ui_flags.session_menu_repeats` is true. The keys wrap at the ends (R227), so only a one-row menu or the pointer staying on its row moves nothing | `step` |
 | a pick: Enter, a click or a lift on a row | every pick, the shown session and a one-row menu included (R186) | `confirm` |
 | Escape out of it | | `menu_close` (silent, R187) |
 | the touch account menu opens (double-tap) | iOS and Android (silent unless configured; never the overlay's `sounds.open`, `view.cpp:10377`) | `menu_open` |
@@ -245,8 +248,8 @@ Escape.
 The session menu opens with the tink, steps only on a move, sounds every pick and is silent on Escape (R184 to
 R187). A key the open session menu passes on (Command-N, Command-W, tab keys) plays its own cue.
 
-**No cue:** an AI's turn starting, working, finishing or failing; a reply arriving; a key repeat; a window command; a
-refused send; Command-W where nothing closes; the help sheet opening.
+**Silent events** include AI turn changes, arriving replies, repeats without a menu step, window commands without
+a mapped cue, refused sends, Command-W where nothing closes and opening the help sheet.
 
 ## 9.6 Playing a cue
 

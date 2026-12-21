@@ -209,6 +209,9 @@ bubble's shape and light blue with white text (R036): fill `compaction.fill`, ou
 bytes, one line. A run of compactions is one bubble; when a compaction entry is last and the harness compacts again,
 its words become `running`. Shown in hide mode. nexus's own `/compact` writes nothing into the conversation.
 
+Two persistent markers share this bubble. The merged session reads `compaction.merging` after `/merge` and the
+fresh session reads `compaction.closed_all` after `/close all`. Both keep their own wording during later compaction.
+
 ### 4.3.9 Out-of-credits bubble
 
 ```
@@ -371,7 +374,18 @@ too) or through an entity; any other scheme is its text. Drawn in `link_ink`, el
 message in `bus_ink`. A press and release on the same link, moving at most 3 px (fixed) with nothing selected, opens it
 in the browser (keys: 4.10).
 
-**4.4.8 Images in an AI reply.** `![alt](/absolute/path)` is its own paragraph, fetched from the server. At most 8 per
+**4.4.8 Images in an AI reply.** In v1, outside a table, `![alt](/absolute/path)` becomes its own paragraph.
+Only an AI reply with a session requests the file from the server. Table cells, relative paths and remote URLs
+show the alt text and parenthesised destination. The server checks the resolved path and opened file against
+the session's permitted roots and exclusions. It requires a regular file with one hard link. The server and
+window check the bytes for PNG, JPEG, GIF or WebP, with limits of 10 MiB, 8,192 pixels per side and
+33,554,432 pixels total (`src/server/reply_image.cpp`, `src/image_check.h`).
+
+**Additional v2 requirement (#2077).** Resolve a workspace-relative reference such as `![Plot](./work/plot.png)`
+in the sending AI's workspace on the server, both live and after reopen. Apply the same file and image limits.
+Keep a readable fallback for missing or refused files, including traversal and symlinks escaping the workspace.
+
+At most 8 per
 reply (fixed), counted across pieces. As wide as the reply's share up to its own pixels at the display's ratio (R071),
 ratio kept, at most 480 × k tall (fixed), left aligned, nothing behind it, corners `radius` capped at a quarter of its
 shorter side (fixed) (R021). While asking the server (`Wanted` or `Fetching`), it shows `ui_text.image_waiting` (`status` tone); only once the
@@ -430,20 +444,28 @@ typographic Unicode symbols and upright/italic formatting:
 Answers recognised by their text draw as cards: left aligned, kept in hide mode, in the usage box (bubble padding,
 Bubble fill and corners; an AI reply that is one gains a box), blocks `bubble_padding_y` apart. Fixed words: 4.11.
 
-**4.5.1 /usage cost report.** Trigger: an AI or notice text whose first text starts "Total cost:" and holds "Total
-duration (API):", or an AI reply directly after the person's `/usage` (tool lines between skipped). Heading "Session
-usage" (Heading). Each "name: value" line is a block: name Strong, a three-space gap, value Body; names relabelled to
-"API time", "Elapsed time", "Code changes". After "Usage by model:" a block "Usage by model" (Strong), then each model a
-block: name Strong, its price after it behind "  ·  ", a line feed, the rest BodySmall. "Prompt cache" lines lay out
-like model lines.
+**4.5.1 Legacy cost report.** Retain this renderer for older transcripts. Current `/usage` follows 4.5.2.
+Recognise AI or notice text starting with “Total cost:” and containing “Total duration (API):”, or an AI reply
+directly after the person's `/usage` (skip intervening tool lines). Draw “Session usage” as a Heading. Each
+“name: value” line forms a block with the name in Strong, a three-space gap and the value in Body. Relabel the
+names “API time”, “Elapsed time” and “Code changes”. After “Usage by model:” draw “Usage by model” in Strong,
+then a block per model with the name in Strong, its price after `  ·  `, a line feed and the rest in BodySmall.
+“Prompt cache” lines follow the same layout.
 
-**4.5.2 /usage subscription grid.** Trigger: a notice starting "**Usage**" and a line feed whose every other line is
-"<name> <balance>" ending "% left" or " unavailable"; else plain Markdown. Title "Usage" Strong; two columns
-`caption_padding_x` apart, names start-aligned, balances end-aligned, Body. Footer "Using API Rate" when the text ends
-with it, or when it ends "Credits available" and some balance is "0% left". For Antigravity sessions, `/usage` reports
-real Cloud Code / G1 quota windows (where available) plus live `SessionMeter` context usage and token counts instead of
-`"Antigravity does not report usage"` (R244). A notice starting "**Subscription usage**" gets the usage box and is drawn
-as Markdown.
+**4.5.2 /usage percentages.** The usage card lock in `AGENTS.md` supersedes R244. The server sends a
+notice with the marker `**Usage**` and a line feed. The window hides that marker. It draws only the rows below
+in Body, names start-aligned and balances end-aligned, two columns `caption_padding_x` apart.
+
+- Claude shows `Weekly x% used` and a row such as `Fable y% used` for each reported model, in name order.
+  Without a known weekly percentage the card stays silent.
+- Every other harness shows `Usage x% used`. Use the highest known active percentage across its windows.
+- For each figure take the maximum active reported percentage for that row, truncated to an integer and capped
+  at 100. Omit unknown figures. When none qualify, show no bubble. Lookup failures belong in the server log.
+  Omit retry text, context, tokens, cost and API-rate lines.
+
+For older transcripts, `% left` and ` unavailable` rows keep the Strong title “Usage”. Preserve the old “Using API
+Rate” footer, also shown for “Credits available” when a row has “0% left”. A notice starting
+`**Subscription usage**` gets the usage box and draws as Markdown.
 
 **4.5.3 /info card.** Trigger: a notice starting "**Session info**" that parses as sections ("**Title**" opens one;
 "- **Label:** value" is a labelled row; any other line or "- value" an unlabelled row; the first section is "Session
@@ -462,10 +484,10 @@ Every child agent counts under its real model and effort on every harness (R260,
 children by `invoke_subagent`'s `Model` and `TypeName` (`browser` is `flash`, any other type inherits the session's),
 confirmed from the child's own transcript once it names a model; Muse children by the item's `modelId` and
 `reasoningEffort`, else by role (`general-purpose` and `spark` are `muse-spark-1.3` at `medium`, `wonder` is
-`muse-wonder-1.0` at `high`), else the session's. A child keeps its model and effort across `send_message`,
+`muse-wonder-1.0` at `medium`), else the session's. A child keeps its model and effort across `send_message`,
 `manage_subagents` and later turns of a parked host. A session whose model or effort reads `default`, `selected` or a
 family prefix is shown by its effective model and effort. Up to 1024 children are named one by one; past that the
-count stays true and no child becomes a parent row. Covered in v2 code: `app/drivers/adapters.cpp`
+count stays true and no child becomes a parent row. Check v2 against `app/drivers/adapters.cpp`
 (`park_antigravity_turn`, Muse role defaults), `app/sync/session_cursor.h` (`kMaxChildLabels = 1024`, true
 `child_count`), `app/window/transcript.h`, `scripts/views/ui_dsl.star`.
 
@@ -611,9 +633,10 @@ Configurable `transcript_style` values (shipped):
 | `transcript_style.heading_gap_lines` / `lead_gap_lines` | 0.3 / 0.5 |
 | `transcript_style.show_notices` / `show_tools` / `markdown` / `conversation_panel` | true |
 | `transcript_style.hidden_tool_prefixes` | ["Agent:", "SendMessage:", "mcp__nexus__nexus_bus_send:", "nexus_bus_send:"] |
-| `transcript_style.hidden_notice_fragments` | ["'s sign-in was not finished in 10 minutes:", " was signed in in the browser", "Signed in to ", "Signed out of ", "The previous harness session belongs to a different account.", "The previous harness session has no recorded account."] |
+| `transcript_style.hidden_notice_fragments` | ["'s sign-in was not finished in 10 minutes:", " was signed in in the browser", "Signed in to ", "Signed out of ", "The previous harness session belongs to a different account.", "The previous harness session has no recorded account.", "This reply arrived while your latest message was still awaiting confirmation.", "Reply from background work that began before your message.", "Reply started before delivery of your latest message was confirmed."] |
 | `transcript_style.hide_mode.kinds` / `notice_fragments` / `peer_talk` | ["tool", "bus"] / [] / "show" ("show" or "fold") |
-| `transcript_style.compaction.running` / `done` | words: part 02 |
+| `transcript_style.compaction.running` / `done` | words in part 02 |
+| `transcript_style.compaction.merging` / `closed_all` | "Merging" / "Closed all" |
 | `transcript_style.compaction.fill` / `outline` / `ink` | "#1479b0" / "#5cb4ef" / "oklch(1 0 0)" |
 | `transcript_style.tool_gap` | 8.4 |
 | `transcript_style.tool_chevron` / `_size` / `_gap` / `_ink` | false / 16 / 8 / "#d8d8d8" |
@@ -647,7 +670,7 @@ Fixed values not stated in the prose above:
 | (fixed) usage cost heading / models block | "Session usage" / "Usage by model" |
 | (fixed) usage relabels | "API time", "Elapsed time", "Code changes" |
 | (fixed) usage price separator / name gap | "  ·  " / three spaces |
-| (fixed) usage grid title / footer / legacy footer | "Usage" / "Using API Rate" / "Credits available" |
+| (fixed) legacy usage grid title / footer / older footer | "Usage" / "Using API Rate" / "Credits available" |
 | (fixed) switch and compaction line role | Strong |
 | (fixed) out-of-credits line roles | Strong, Body, Body |
 | (fixed) bus label role | Meta |

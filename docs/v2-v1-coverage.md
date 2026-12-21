@@ -4,6 +4,10 @@ The comparison starts at v1.0.0 and ends at main 73f5e722b, including changes af
 
 Use the [milestone](ROADMAP.md#milestone-v2-nexus-20) for status. A reference here assigns work for review. Close parity work with a passing scenario on the integrated build or a documented replacement decision. Keep historical release tags, test infrastructure and unmerged proposals distinct from shipped features.
 
+For the December 21 follow-up see the [parity roadmap](v2-parity-roadmap.md) and [assigned inventory](parity/coverage.md).
+The earlier comparisons below retain their original v2 baselines. In particular, P49 describes a driver operation.
+The current typed `/restart` restarts only the window.
+
 ## What would let us switch?
 
 1. Try the [Mac desktop](v2-desktop-handoff.md) beside v1 with separate data. Prove the roster, two live providers, switching, stop, held messages, restart, usage and reopen. Test a live customization, refusal and undo.
@@ -48,6 +52,25 @@ To repeat the comparison, configure with `-DNEXUS_V1_PARITY_TESTS=ON`, build the
 ```sh
 ctest --no-tests=error -V -R '^v1_parity_(board|health_test|registry|timers|stop_test|restart|child_batch|duty_test|ui)$'
 ```
+
+### December 21 parity branch
+
+On Vision, 211 selected Linux regression checks passed against the application at `c6a29560c`.
+The nine original comparisons now pass in two suites. The change from the earlier three is confined to
+the two board posts for which #2128 removed the refusal. Preserve both comparison points.
+
+| Suite | Result against the frozen behavior | Current interpretation |
+|---|---|---|
+| Board | 286/288 | Both the shared and private posts above 50 now succeed. `board_current_v1` checks the new replies and distinct IDs, 288/288. |
+| Timers | Old pending limit differs | `timers_current_v1` accepts the 51st, 170/170. |
+| Child batches | 14/16 | The 256-task limit is obsolete. Keep checking task admission separately from running capacity. |
+| Health and duty | Both pass | Controlled callers. Verify production handoff. |
+| Stop, provider restart, registry and UI | All four have differences | Use A3, C2 and D1 in the [roadmap](v2-parity-roadmap.md). Window-only restart needs its own path. |
+
+The new bus and jobs regressions failed before the change and passed after it. They exercise more than
+50 open notes without losing the short view and 33 work declarations across a ledger reload.
+Run `ctest --test-dir build --no-tests=error -R '^(board_current_v1|timers_current_v1|app_bus_test|app_jobs_test)$'`
+after building the respective targets with v1 parity enabled.
 
 ### Separate work
 

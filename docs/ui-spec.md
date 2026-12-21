@@ -8,16 +8,33 @@ the C++ defaults where nothing else supplies a value. It is the contract for nex
 later changes are checked against. A fork or a person's customization may change any of it; nothing here is a rule a
 customization keeps.
 
-## What it describes: one target
+## Which version to follow
 
-The body describes one build target. Where the owner has ruled, the target is his newest ruling. Where he has not, it
-is the behaviour of the live build, v1.0.35 (tag `v1.0.35`, commit ac4191e3, 2026-12-06). Where the live build falls
-short of a ruling, the body says "Build this:" and the appendix "Where v1.0.35 differs" names what the live build does
-instead. "Not determined:" marks the few points neither a ruling nor the code settles.
+The December 21, 2026 baseline is [v1 main at 73f5e722b](https://github.com/robotgamedevelopers/nexus/tree/73f5e722b),
+including the three changes after v1.0.80. Match the behavior people have in v1 first. Carry forward a
+different target when Glenn has explicitly chosen it. Keep an unresolved difference open until he decides.
+The [parity roadmap](v2-parity-roadmap.md) lists the decisions still needed and the implementation order.
 
-Line numbers in "Where v1.0.35 differs", "Fixed values index", and "Sources" cite v1.0.35 (tag `v1.0.35`,
-commit ac4191e3) unless marked prax (77764d7c) or synced from `v1.0.36`–`v1.0.52` (`R237`–`R267`, through
-`origin/main` `5d4ac122`; coverage table: `docs/v2-v1-parity.md`). The body has none.
+The body describes the intended vanilla window. “Build this” records earlier design targets and
+“Not determined” marks an open question. Read either with the [decision list](v2-parity-roadmap.md#decisions-for-glenn).
+For current observations and remaining work in v2, use the comparisons below.
+
+| Parts | Comparison |
+|---|---|
+| 00, 01, 11 | [Principles, customization and toolkit](parity/customization.md) |
+| 02 | [Words and messages](parity/words.md) |
+| 03, 09 | [Chrome and sound](parity/chrome.md) |
+| 04 | [Transcript, Markdown, cards and Find](parity/transcript.md) |
+| 05 | [Prompt entry, holding and sending](parity/prompt.md) |
+| 06, 08 | [Activity, motion and scrolling](parity/activity.md) |
+| 07 | [Cards, menus and bars](parity/cards.md) |
+| 10 | [Keys and commands](parity/keys.md) |
+
+The rulings preserve the owner's original wording. “Where v1.0.35 differs”, “Fixed values index” and
+“Sources” keep their historical line references to v1.0.35 (ac4191e3), Prax 77764d7c or the marked
+updates through v1.0.52. Later changes, including [silent delivery of late replies](ui-spec/02-words.md)
+and one tab step per press, take precedence over the older examples. See [conformance](ui-spec/appendix-conformance.md)
+for the checks and [release history](v2-v1-coverage.md) for provenance.
 
 ## How to read it
 

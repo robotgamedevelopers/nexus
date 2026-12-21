@@ -21,9 +21,9 @@ Linux/Windows chord is the macOS one with Command pressed as Alt and Option as t
 translated (R163). The help sheet names keys as each keyboard prints them (7.14).
 
 **One press, one act** (R165). A binding runs once per physical press. A held key's repeats are taken by the binding and
-do nothing, so they reach nothing under it. Only chords in `repeating_keys` run again on each repeat: shipped, every
-chord bound to `select_tab` this frame (the tab numbers and `tab_navigation`) (R166). Typing and editing in a field
-repeat as the system repeats them.
+do nothing, so they reach nothing under it. Only chords listed in `repeating_keys` repeat. The shipped list is
+empty, including for tab numbers and navigation (supersedes R166). Typing and editing in a field repeat as the
+system repeats them.
 
 **Mac mode** (R164). On Linux and Windows, `ui_flags.mac_mode` makes every text field edit as a Mac's does, by
 position. It changes nothing on macOS and iPad. nexus's bindings and the prompt's captures (`ui_keys` paste, copy, cut,
@@ -45,7 +45,7 @@ whole, and the last good one stays (R200). The retired flag `hide_on_blur` is ac
 
 | key | value |
 |---|---|
-| `repeating_keys` | every chord bound to `select_tab` this frame |
+| `repeating_keys` | [] |
 | `ui_flags.mac_mode` | true |
 | `ui_keys.copy`, `cut`, `paste` | `"Command+C"`, `"Command+X"`, `"Command+V"` |
 
@@ -57,13 +57,14 @@ with no keyboard; with one attached it takes the macOS chords (R017).
 
 | macOS | Linux/Windows | touch | action | key |
 |---|---|---|---|---|
-| Command-1 ... 9, 0 | Alt-1 ... 0 | tap the tab | `tab_1`..`tab_10`: select the tab at that place in strip order; a number with no tab does nothing; repeats run. Command-1 selects the sprint tab and takes its board home, from any tab (R169) | `window_keys` |
-| Command-Left, Right | Alt-Left, Right | tap the tab | the tab before or after, across groups; stops at the ends; repeats run (R168) | `tab_navigation`, `tab_navigation_wrap` |
+| Command-1 ... 9, 0 | Alt-1 ... 0 | tap the tab | `tab_1` through `tab_10` select by strip position. A missing tab does nothing. Command-1 takes the sprint board home (R169) | `window_keys` |
+| Command-Left, Right | Alt-Left, Right | tap the tab | step across groups and wrap at the ends, once per press (supersedes R168) | `tab_navigation`, `tab_navigation_wrap` |
 | Command-Shift-PageUp, PageDown | Alt-Shift-PageUp, PageDown | drag the tab | `move_tab` one place, within a group that accepts it | `tab_reorder` |
 | Command-=, Command-Shift-+ | Alt-=, Alt-Shift-+ (`Alt-Shift-=` not separately bound) | none | `zoom_in`: every tab's text one step larger (R171) | `window_keys` |
 | Command-- | Alt-- | none | `zoom_out` | `window_keys` |
 | Command-T | Alt-T | iOS strip "+"; phone list "New terminal" | `open_terminal` (R170) | `window_keys` |
-| Command-W | Alt-W | iOS key row "close" (7.22) | `close_tab`: a terminal closes (R170); on an AI tab, archive (10.3) | `window_keys` |
+| Command-Shift-T | Alt-Shift-T | none | reopen the most recently closed desktop terminal (10.6) | `window_keys` |
+| Command-W | Alt-W | iOS key row "close" (7.22) | `close_tab` parks a desktop terminal (10.6). On an AI tab it archives or clears (10.3) | `window_keys` |
 | Command-N | Alt-N | none | `new_session` (10.3) | `window_keys` |
 | Command-Up, Down | Alt-Up, Down | none | `previous_session`, `next_session`: the session menu on AI tabs (10.3; note: v1.0.35 still routes `step_session` globally ahead of Sprint and Terminals) | `window_keys` |
 | Command-L | Alt-L | type `/load` | `archived_sessions`: Load, on an AI tab only; `/load` is the same (R152, R219; 7.17) | `window_keys` |
@@ -80,7 +81,7 @@ No key opens the help sheet; `/help` does (R228). Command-Shift-/ is unbound, an
 |---|---|
 | `window_keys` | the chords and actions of the rows above marked `window_keys` |
 | `tab_navigation` | {"Command+ArrowLeft": -1, "Command+ArrowRight": 1} |
-| `tab_navigation_wrap` | false |
+| `tab_navigation_wrap` | true |
 | `tab_reorder` | {"Command+Shift+PageUp": -1, "Command+Shift+PageDown": 1} |
 | `hide_mode_keys` | ["Command+H"] |
 | `reload_dashboard_keys` | [] |
@@ -102,8 +103,9 @@ line.
 
 **Command-W** on an AI tab whose AI has two live sessions or more archives one: the lit session while the menu is open,
 else the shown one. A new session the server has not made yet closes at once (R151). A clean session (no draft, held
-bubble, or sent and unread) is archived at once; a dirty one asks `archive_session` first (7.10) (R148, R149). With
-fewer than two live sessions it does nothing in vanilla.
+bubble, queued send or unread work) is archived at once. A dirty one asks `archive_session` first (7.10).
+On the last live session Command-W runs `/clear`, asking `clear_session` first if dirty (supersedes R149).
+Typed `/close` skips the question. Typed `/new [name]` follows Command-N and optionally names the session.
 
 **Command-L**, or `/load` typed, opens Load, the AI's archived sessions, to bring one back (R152, R219; 7.17). A load
 and a Command-N's create of the same tab never cross: one is with the server at a time, and one pressed while the other
@@ -118,7 +120,7 @@ the held bubble. Command-W on a load's page closes it at once, and the session i
 |---|---|---|---|---|
 | Command-M, Command-E | Alt-M, Alt-E | account menu rows (7.18) | model, effort picker; no account picker open (R140; 7.19) | `model_effort_keys` |
 | Tab | Tab | none | after `/model `, `/effort `, `/model <model> ` or `/account `: the next matching value, cycling; no match does nothing | (fixed) |
-| Enter | Enter | none | on exactly `/model` or `/effort`: that picker; the word goes | (fixed) |
+| any send key | any send key | send | exactly `/model` or `/effort` opens that picker and removes the word | (fixed) |
 | Command-Shift-A, Command-Shift-O | Alt-Shift-A, Alt-Shift-O | the offer's two rows | while the out-of-credits offer shows: the other account, the other model (7.13) | `limit_choice_keys` |
 | Escape | Escape | none | cancel the signed-out card (7.11) | (fixed) |
 | none shipped | none | none | an account command; open or step the account picker | `account_shortcuts`, `account_picker_shortcuts` |
@@ -176,6 +178,11 @@ Every key that is not one of nexus's chords goes to the shell, Escape included (
 first, so Command-T, Command-W, Command-1 and the rest work in a terminal. On a PC, Alt chords nexus does not hold reach
 the shell as Meta. The terminal's own keys (copy, paste, scrollback, Command-Up/Down to the previous or next prompt on a
 Mac) are 11.14. Command-Escape is taken and does nothing. `exit` or Control-D ends the shell and the tab closes (10.17).
+
+On desktop Command-W removes the terminal tab immediately. The shell and scrollback stay available for
+`terminal_undo_close_seconds` (600 by default). Command-Shift-T restores the newest surviving terminal in its
+previous place. Keep the newest `terminal_undo_close_kept` (16 by default). Expiry or eviction ends the shell.
+A shell that exits on its own cannot be reopened this way.
 
 ## 10.7 The sprint tab
 
@@ -244,14 +251,14 @@ path" marks a gap to fill, not a key to add.
 | prompt the person to store a vault secret (7.7, 7.8) | 3, AI tool (`nexus_secrets(action="set", name=...)`) | opens the masked AskCard in the calling AI's tab bound to `vault/<ai>/<account>`, returning only `stored` or `cancelled`/`refused` (R241) |
 | reveal a vault secret (7.8) | none | the pointer only, by the secrets exception: a secret never passes through an AI |
 
-Opening a new session is not on this list: it has a key, Command-N (`new_session`, 10.3), and only the person reaches
-it. No AI tool opens a session (`nexus_session_open` retired in v1.0.52, PR #1136; R267, superseding R242).
+Only the person opens a new session, by Command-N or `/new [name]` (10.3). The AI tool `nexus_session_open`
+was retired in v1.0.52, PR #1136 (R267, superseding R242).
 
 ## 10.11 Who gets a key first
 
 **Escape**, top wins: the first of these that is open takes it, and it goes no further. Escape is `ui_keys.dismiss`
 (Escape when that is empty, fixed). It acts on the press; once it closed something, its repeats and lift are taken
-(R165). It never touches the draft. Command-Escape is the stop (R158), never Escape.
+(R165). It never touches the draft. Command-Escape stops the AI except when dismissing the open session menu (10.3).
 
 1. An input method composing in the focused field: the composition is cancelled.
 2. The lock card (iOS): it hides the window (7.6; Build this: wire `view.hide` on iOS and honour `ui_keys.confirm`/`dismiss` in `lockScreenTakes`).

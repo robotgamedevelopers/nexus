@@ -2,6 +2,22 @@
 
 How to check each section of the body: an existing test by name, or a manual step. Keyed by section number.
 
+## December 21 baseline
+
+Use the [v1 comparisons](../ui-spec.md#which-version-to-follow) for the current target and unresolved choices.
+Versioned sections below record the original test context. In particular, the current Muse Wonder default is
+medium, with an explicit higher effort preserved. R265's earlier delivery notice was retired in 75fd56592.
+
+- Hold A, then B with Enter. The client should keep a single bubble with a blank line between the paragraphs
+  through a session switch and a restart. No prompt reaches the AI until release. Empty Enter releases once.
+  Command-Enter includes any draft last. Compare all idle, busy and in-flight rows of 5.7 separately.
+- Run a recognized command while holding a message. It must bypass the AI and leave the held message intact.
+  Try an unrecognized slash-prefixed path too. It should follow the ordinary hold rules.
+- Run `/restart` during a reply. Only the window restarts. Check the same AI process, one uninterrupted turn,
+  restored drafts, tab and focus. Test provider restart separately.
+- Send two corrections as a Codex or Muse turn finishes. Verify the ordering across reconnect and the absence
+  of a prefix or delivery notice on the late reply.
+
 ## 00 Principles
 
 ## Conformance for 00-principles.md
@@ -65,7 +81,7 @@ How to check each section of the body: an existing test by name, or a manual ste
 ### 0.2.10
 - `window_input` (tests/window/test_input.cpp:1028-1031 holds a key and counts the runs).
 - `session_menu_unit` `heldCommandNMakesOne` (main).
-- By hand: hold the new-terminal key; one terminal opens. Hold the next-tab key; the selection steps on repeat.
+- By hand: hold the new-terminal key; one terminal opens. Hold the next-tab key. One press steps once, wrapping from last to first. Check the reverse too.
 
 ### 0.2.11
 - For each binding that creates (window.star `_WINDOW_KEYS`), find the binding that reaches, leaves and closes what it
@@ -89,7 +105,7 @@ Every window action with its key in v1.0.35 (`ac4191e3`). "Command" is Alt on Li
 | Command-Q (hides the overlay only) | Command-Q | Alt-F4 / window close | platform_mac.mm; main.cpp | |
 | Quit nexus | `/quit` (no key) | `/quit` | window.star:1277; main.cpp | |
 | Go to tab 1 to 10 | Command-1 … Command-9, Command-0 | Alt-1 … Alt-0 | window.star:767 (`window_keys`), :1256 (`repeating_keys`) | |
-| Previous / next tab (stops at ends, repeats) | Command-Left / Command-Right | Alt-Left / Alt-Right | window.star:940-944 (`tab_navigation`, `tab_navigation_wrap`) | |
+| Previous / next tab (wraps once per press) | Command-Left / Command-Right | Alt-Left / Alt-Right | window.star (`tab_navigation`, `tab_navigation_wrap`), 5bb2185d4 | |
 | Move tab left / right | Command-Shift-PageUp / PageDown | Alt-Shift-PageUp / PageDown | window.star:945-949 (`tab_reorder`) | |
 | Bigger text | Command-= , Command-Shift-+ | Alt-= (Alt-Shift-+ on Windows only) | window.star:768-769 (`window_keys`) | Alt-Shift-= arrives as `=` on Linux |
 | Smaller text | Command-- | Alt-- | window.star:770 (`window_keys`) | |
@@ -397,7 +413,10 @@ Every window action with its key in v1.0.35 (`ac4191e3`). "Command" is Alt on Li
 
 ### 4.5
 - `usageReportBubble`, `sessionInfoRows` (reading_test.cpp), `commandAnswersShowInHideMode`.
-- Manual (R243, R244, R245, R246): running `/model` or `/usage` while `growing` text is on screen seals/commits the visible text first so the command renders below it; Antigravity `/usage` shows real Cloud Code / G1 quota (where available) + live `SessionMeter` context & token counts; `/agents` answers one bubble matching the total active count while the Knight Rider bar caps at `2/3` (`66.666667%`, matching AI text) width + `+N` grey `CaptionBubble` pill; `nexus_session_open(name, brief)` opens a visible background secondary session with a short lowercase name without stealing focus and never auto-closes on finish (R242, `app/window/tests/window_tests.cpp`).
+- Run `/model` or `/usage` during a streaming reply. Commit the visible reply above the command answer.
+  Check the percentages in 4.5.2, silence when unknown and the absence of extra token and context rows.
+  Compare the `/agents` table total with the lamps and overflow badge at two-thirds width.
+  Confirm only the person can create a visible session. The old session-open event is ignored (R267).
 
 ### 4.6
 - `hideModeTranscript`, `hideModeKeepsOnlyProseKinds`, `hideModeClassificationIsPolicy`, `commandHTogglesHideMode`, `hideModeDoesNotShuffleWhenNothingVisibleChanges` (`0.00 px` delta across `Cmd+H` at foot with/without live growing text and scrolled up, R258), `hideModeKeepsTheTopEntryInPlace`, `hideModeChangesWithoutFlicker`, `heldHideKeyNeverFlickers`, `peerTalkStockShowsProseAndHidesBusAndTools` (stock `peer_talk: "show"`, R254), `peerTalkHiddenShowsNothing` (explicit `"peer_talk": "fold"`), `peerShownDecides`.
@@ -815,7 +834,7 @@ Test names are v1.0.35's (`tests/window/*`, `tests/model/*`, `tests/policy/*`, `
 - tests/policy/window_commands.cpp, close_command.cpp, quit_command.cpp; test_input
   `logoutRequiresAnExplicitEnterAndNeverBecomesChat`, `typedStopTargetsActiveTurn`, `quitCommandQuitsTheClientOnly`,
   `slashRestartRestartsTheWindowOnly`, `commandAnswersShowInHideMode`, `usageReportBubble`.
-- Manual: `/agents` answers one bubble with the count; `/update` triggers server `update_harness` refresh (R235, PR #1061/#1062); `/name` alone answers the name; `/name x` and `/name clear` print nothing; `/select a@b` answers "Use /account <email>.".
+- Manual: `/agents` answers one bubble with the table and total, or the idle line; `/update` triggers server `update_harness` refresh (R235, PR #1061/#1062); `/name` alone answers the name; `/name x` and `/name clear` print nothing; `/select a@b` answers "Use /account <email>.".
 
 ### 10.16
 - tests/policy/window_commands.cpp (each command's operations); test_input `enterInThePromptLeavesSignInToTheAccount`.
@@ -866,5 +885,5 @@ Test names are v1.0.35's (`tests/window/*`, `tests/model/*`, `tests/policy/*`, `
 - R265: `drivers/rpc/test_preempt.py`, `drivers/rpc/test_codex_goal.py`, `tests/server/supervisor_test.cpp`, `tests/server/drivers_functional.cpp` (stale reply through the store and a reconnected client; delayed reply after a tab switch), `tests/server/take_queue_walk.cpp`, `tests/server/steer_place_walk.cpp`. v2: none yet (`t-v2-turn-boundary-order`).
 - R266: `tests/window/test_frames.cpp` (padded paste into `API_KEY`, `X_API_KEY` and a passphrase). v2: none yet (`t-v2-api-key-trim`).
 - R267: `drivers/claude/test/unit/prefix.test.ts`, `drivers/rpc/test_prefix.py`, `tests/driver/protocol_test.cpp` (legacy `session-open` decodes as unknown). v2: none yet (`t-v2-retire-session-open`).
-- Manual: put an Antigravity account under its low-balance notice; the red account bubble shows and no reply bubble holds the sentence. Send two corrections while a Codex or Muse turn finishes; one delivery notice precedes the late text and the next turn takes both corrections in order. Paste " sk-test " into `/secrets set OPENAI_API_KEY`; the stored value has no spaces.
+- Manual: put an Antigravity account under its low-balance notice; the red account bubble shows and no reply bubble holds the sentence. Send two corrections while a Codex or Muse turn finishes; the late text has no delivery prefix and the next turn takes both corrections in order. Paste " sk-test " into `/secrets set OPENAI_API_KEY`; the stored value has no spaces.
 

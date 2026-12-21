@@ -357,7 +357,8 @@ each held bubble snaps an integer pattern count `N = max(1, round(P / L_0))` to 
 perimeter `P = 2(w + h) - (8 - 2π)r`, giving `period = P / N`, `dash = period × (dash_0 / L_0)`, and
 `gap = period - dash` so the `pending_dash_length : pending_dash_gap` ratio holds and no fractional stub dash or pinch
 gap forms at `(left + r, top)` (`pending_dash_length <= 0` or `w <= 0` or `h <= 0` draws nothing; `pending_dash_gap <= 0`
-or `L_0 <= 0` falls back cleanly to a solid continuous outline). Each Enter adds a line, joined by a line feed (fixed).
+or `L_0 <= 0` falls back cleanly to a solid continuous outline). Each Enter on text adds the draft,
+separated from earlier held text by a blank line (two line feeds, `kHeldJoin`).
 It is balanced as a sent bubble is (5.6).
 
 **Motion.** Both stop when animation is off.
@@ -414,7 +415,7 @@ an upload running, a sign-in that takes Enter, an over-long prompt) plays no cue
 as they were, and says why in one caption line at the transcript's end (04, words in 02), gone at the person's next key.
 A send the server refuses comes back as the server's answer in the transcript. A send the link cut, or an upload that
 failed, puts its text back at the top of its own session's held bubble (shown, or kept for the session's return),
-joined by a line feed, and its attachments back above the prompt.
+joined by a blank line (`kHeldJoin`), and its attachments back above the prompt.
 
 ## 5.6 Balancing a person's bubble
 
@@ -483,7 +484,7 @@ The client policy's `prompt_key` decides; the window carries it out. "Empty" is 
 count as held. "Something sent and unread" is the server's queue for the session shown. "Working" is the server's state
 alone, never the pressed look. The policy sees `Enter`, `Command+Enter` and `Command+Shift+Enter` whatever `ui_keys`
 binds (fixed); its "working" is Busy, Working or Credits check (06). "Sent and unread" (`queued > 0`) includes both the server's queue and unhidden in-flight `view.outgoing` bubbles.
-A hold joins the draft to the held bubble with a line feed; a send takes the held text and ready attachments as one
+A hold joins the draft to the held bubble with a blank line. A send takes the held text and ready attachments as one
 message, shown sending; a nudge clears a whitespace draft. In a full send (`Command+Enter` when `held or queued > 0`,
 `#1063`), the draft joins the held bubble last and `interrupt` (`take_queue`) fires regardless of `busy` (deferring
 via `wakeOnSend` if an upload or `Command-N` creation is still in flight), because the server checks its open turn and
@@ -555,12 +556,11 @@ browse, the text staying. A recall never replaces a draft; Enter treats it by th
 
 ### Slash commands
 
-A slash command is typed as plain text and drawn as any draft: no colour, chip or menu. A **nexus slash command**
-(`/help` or any command in `prompt_commands`, including `/update`) runs directly and never joins the held bubble:
-Enter runs it at once, Command-Enter sends it alone (Build this: handle `Command-Enter` for signed-out `/clear` too,
-which v1.0.35 queues via `window.star:1286`), and Command-Shift-Enter does nothing (R043 does not name commands; this
-keeps the live behaviour). Any other line starting with `/` that is not in `prompt_commands` (such as `/usr/local`)
-is a normal prompt and follows `hold_on_enter` and every row of the prompting table (`#1023`). A window command runs
+Type a slash command as plain text. It looks like any draft. Enter, Command-Enter and Command-Shift-Enter
+all run a recognized command as Enter does (8 December 2026 ruling, `window.star` function `_slash_command`).
+This includes window commands, `/help`, commands in `prompt_commands` and notices for removed commands.
+Running a command does not send the held bubble. An unrecognized slash line such as `/usr/local` is an ordinary
+prompt and follows `hold_on_enter` and the prompting table (`#1023`). A window command runs
 in the window and is never sent (10). A server command goes to the server as the person's text, with no sending
 bubble and no cue, except `/goal <text>`, whose text goes as a prompt with the send sound. Words after a window
 command that make no sense give one short line, and the draft stays.
@@ -569,18 +569,23 @@ command that make no sense give one short line, and the draft stays.
 
 - **Escape.** Build this: Escape goes by 10.11's order. It never touches the draft. On a terminal tab it goes to the
   shell (R160).
-- **A held key.** Enter, Command-Enter, Command-Shift-Enter, Command-N and every binding act once per press. The tab
-  keys repeat (R166). Up and Down repeat in the session menu and in prompt history (R133, R079).
+- **A held key.** Enter, Command-Enter, Command-Shift-Enter, Command-N and tab switching act once per press.
+  The 17 December 2026 ruling supersedes R166. The default `repeating_keys` is empty. Up and Down repeat in the
+  session menu and in prompt history (R133, R079).
 - **The session menu open.** Build this: while the session menu is open, its keys are Up, Down, Enter and Escape; the
   bindings in `session_menu_passes` close it and act; every other key does nothing, nothing reaches the prompt, and
   neither the prompt caret nor any prompt selection highlight is drawn until the menu closes (R134, R136, R248).
 - **The Disconnected card.** Nothing is sent and the draft stays; Command-Escape still sends its stop (R119, R158).
-- **Closing a session.** Build this: Command-W archives a clean session (no draft, held bubble, or sent and unread)
-  at once, and asks first otherwise (R148, R149).
+- **Closing a session.** On a standard AI tab, Command-W archives the shown session when another live session remains.
+  On the last live session it does what `/clear` does and keeps the draft (8 December 2026 ruling). With the default
+  `archive_clean_session_without_asking`, either action runs at once only when the draft, held bubble and queue are
+  empty and the session itself passes `archivesWithoutAsking`. Otherwise the window asks “Archive {session}?” or
+  “Clear {session}?” (R148, R149). Enter accepts and Escape cancels.
 
 ## 5.8 Queue and steering
 
-1. Type, Enter: the held bubble appears, dashed. Type, Enter again: a second line joins it. Nothing is sent.
+1. Type and press Enter. The held bubble appears, dashed. Type and press Enter again. The next draft joins it after
+   a blank line. Nothing is sent.
 2. Empty Enter: the held bubble is sent (send sound). An idle AI starts on it. A working AI leaves it on the server,
    sent and unread, a sent bubble at the foot. Repeat 1 and 2 to stack more; each is its own bubble, oldest at the top.
 3. Build this: every prompt the person sends while the AI works waits on the server, unread, until the turn ends or the
