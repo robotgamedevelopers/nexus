@@ -2,6 +2,24 @@
 
 The core work set in [roadmap.sexp](roadmap.sexp) contains twelve tasks. Nine are marked done. The count includes eight of the nine numbered layers and the rescue terminal split. It gives each task equal weight. The application and full desktop have separate acceptance criteria.
 
+## December 21 regression comparison
+
+On the same Linux host, two fresh Release builds used the same six test source files from `7547db6b8`. The first build used the earlier production code at `91e5bb867`. The second used the candidate at `7547db6b8`. Two of seven test targets passed before the changes. All seven passed afterward.
+
+| Check | Earlier build | Candidate |
+| --- | --- | --- |
+| Process ownership after another waiter reaped a child | Failed | Passed |
+| Retired child records and window state on rollback | Failed | Passed |
+| Queued upgrade recovery and incomplete commands | Failed | Passed |
+| Control client reconnect after a partial reply | Failed | Passed |
+| Offline mutation while the daemon still holds the lock | Failed | Passed |
+| Local connections | Passed | Passed |
+| Supervisor child continuity with application peers | Passed | Passed |
+
+Both revisions had the same nine completed roadmap tasks. Most of these fixes improve layers already marked done. The December 15 branch recorded eight completed tasks because it still listed the terminal split as pending. Commit `f562c9bb9` had moved that code on December 11.
+
+The candidate also passed 53 standalone core tests and 204 selected unified tests on Linux. Those sets overlap. Twelve seeds each passed the supervisor, held-process and reaping trace generators. These runs did not include TLC model checking. The separate [v1 comparison](v2-v1-coverage.md#december-21-integrated-build) still has seven incomplete suites.
+
 ## What the integration tests establish
 
 | Scenario | Evidence | Boundary |

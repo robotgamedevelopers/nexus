@@ -92,7 +92,12 @@ Status from_errno(const std::string& what) {
 bool has_nul(const std::string& s) { return s.find('\0') != std::string::npos; }
 bool bad_file_path(const std::string& p) { return p.empty() || has_nul(p) || p.back() == '/'; }
 
-void set_cloexec(int fd) { ::fcntl(fd, F_SETFD, FD_CLOEXEC); }
+int set_cloexec(int fd) {
+    int result;
+    while ((result = ::fcntl(fd, F_SETFD, FD_CLOEXEC)) < 0 && errno == EINTR) {
+    }
+    return result;
+}
 
 // fsync, and on Apple F_FULLFSYNC, which asks the drive to empty its own cache (fsync there does not).
 int sync_fd(int fd) {
@@ -826,7 +831,12 @@ Status Process::spawn(const SpawnOptions& options, Process& out) {
     int report[2];
 #if defined(__APPLE__)
     if (::pipe(report) != 0) return from_errno(call + ": pipe");
-    set_cloexec(report[0]);
+    if (set_cloexec(report[0]) < 0) {
+        const int err = errno;
+        ::close(report[0]);
+        ::close(report[1]);
+        return refuse(code_for(err), err, call + ": close-on-exec");
+    }
 #else
     if (::pipe2(report, O_CLOEXEC) != 0) return from_errno(call + ": pipe");
 #endif
@@ -1095,20 +1105,13 @@ constexpr int send_flags = MSG_NOSIGNAL;
 constexpr int send_flags = 0;
 #endif
 
-[[maybe_unused]] int set_local_cloexec(int fd) {
-    int result;
-    while ((result = ::fcntl(fd, F_SETFD, FD_CLOEXEC)) < 0 && errno == EINTR) {
-    }
-    return result;
-}
-
 // A socket, close-on-exec, and on Apple one that never raises SIGPIPE (there is no MSG_NOSIGNAL there).
 int make_socket(int type) {
 #if defined(SOCK_CLOEXEC)
     int fd = ::socket(AF_UNIX, type | SOCK_CLOEXEC, 0);
 #else
     int fd = ::socket(AF_UNIX, type, 0);
-    if (fd >= 0 && set_local_cloexec(fd) < 0) {
+    if (fd >= 0 && set_cloexec(fd) < 0) {
         const int err = errno;
         ::close(fd);
         errno = err;
@@ -1186,7 +1189,7 @@ Status Listener::accept(Handle& out) {
     if (fd < 0) return from_errno("accept " + name_);
     Handle accepted(fd);
 #if !defined(__linux__) && !defined(__FreeBSD__)
-    if (set_local_cloexec(fd) < 0) return from_errno("accept " + name_ + ": close-on-exec");
+    if (set_cloexec(fd) < 0) return from_errno("accept " + name_ + ": close-on-exec");
 #endif
 #if defined(SO_NOSIGPIPE)
     int one = 1;
@@ -1257,7 +1260,7 @@ Status local_pair(Handle& a, Handle& b) {
     Handle first(fds[0]);
     Handle second(fds[1]);
 #if !defined(SOCK_CLOEXEC)
-    if (set_local_cloexec(fds[0]) < 0 || set_local_cloexec(fds[1]) < 0) {
+    if (set_cloexec(fds[0]) < 0 || set_cloexec(fds[1]) < 0) {
         return from_errno("local_pair: close-on-exec");
     }
 #endif
@@ -1332,7 +1335,7 @@ Status recv_with_cmsg(const char* op, int fd, void* data, std::size_t capacity, 
 #if !defined(MSG_CMSG_CLOEXEC)
     // Every other descriptor has been closed, including on malformed messages.
     if (first_handle != nullptr && first_handle->valid() &&
-        set_local_cloexec(static_cast<int>(first_handle->get())) < 0) {
+        set_cloexec(static_cast<int>(first_handle->get())) < 0) {
         Status s = from_errno(std::string(op) + ": close-on-exec");
         first_handle->reset();
         got = 0;
@@ -1534,7 +1537,7 @@ Status open_terminal(Handle& controller, Handle& terminal, std::uint16_t cols, s
         return from_errno("open_terminal: posix_openpt");
     }
     Handle ctl(m);
-    set_cloexec(m);
+    if (set_cloexec(m) < 0) return from_errno("open_terminal: close-on-exec");
     if (::grantpt(m) != 0 || ::unlockpt(m) != 0) {
         return from_errno("open_terminal: grantpt");
     }
