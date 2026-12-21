@@ -10,6 +10,12 @@ items of the security roadmap (mas-bandwidth/security) whose fix lives in nexus 
 Unix users and the MCP ssh tool; (d) nova-tools and nova-sprint reimplemented from scratch in nexus, as much as
 possible in Starlark.
 
+### Before switching from v1
+
+Start with the [desktop trial](v2-desktop-handoff.md) in separate state. Verify two real providers, a tab switch during streaming and a clean reopen. Then rehearse migration and rollback on disposable data. Keep v1 available until both directions work. The [v1 coverage ledger](v2-v1-coverage.md) connects the release history, [port inventory](../PORTS.md#feature-table) and current acceptance work.
+
+The percentage below counts fully closed milestone rows. A group such as core or cutover earns one check when all its tasks close. The [delivery plan](#patrick-v2-delivery-l1-to-l6), [fleet placement](#fleet-child-placement-v2) and other tables also track work individually. Their percentages overlap.
+
 <!-- nova-work:v2:start -->
 
 | feature | done |
@@ -27,7 +33,7 @@ possible in Starlark.
 | (b) security identity/id-children: children walled, agent socket and credential helpers stripped (A5) | ❌ |
 | (b) security identity/id-studio-seat: a seat survives reboots and key changes, or fails loudly naming the fix (A3) | ❌ |
 | (b) security identity2/id-main-seat: the main session is the admin seat and is not walled; every child is, decided by nexus (A4, A5) | ❌ |
-| (b) security identity2/id-remote-exec: remote exec built into nexus, the server holding the credential, by policy, audited (A7); its first piece, the fleet walk, is open v1 PR #1220 | ❌ |
+| (b) security identity2/id-remote-exec: remote exec built into nexus, the server holding the credential, by policy, audited (A7); its first piece, the fleet walk, is v1 proposal #1220 | ❌ |
 | (b) security fleet-workers/fw-wall: every worker on a bench walled to its own work dir and tmp (A5, A12) | ❌ |
 | (b) security fleet-workers/fw-user: a unix user per worker on each bench (A4, A12) | ❌ |
 | (b) security fleet-workers/fw-no-keys: no long-lived keys on benches; git, GitHub and ssh through the broker (A7) | ❌ |
@@ -74,7 +80,7 @@ possible in Starlark.
 | (d) v1.0.52 parity: only the person creates sessions; retire nexus_session_open from the broker, drivers and window (A7, A8, A11; UI R267) | ❌ |
 | (d) v1.0.45 parity: nexus_ssh runs an operator-approved process with one named vault secret on any registered fleet member (A3, A7) | ❌ |
 | (d) v1.0.46 and v1.0.49 parity: Antigravity account sentences are a usage limit, and Codex's revoked network permission is its own cause (A8) | ❌ |
-| (d) v1.0.47 parity: person corrections keep their order across turn boundaries, and no delivery notice is drawn before late reply text, v1 having removed it at Glenn's word (A8, A11; UI R265) (v1 #1131, #1154; the person's newest message never answered a turn late is open v1 PR #1127) | ❌ |
+| (d) v1.0.47 parity: person corrections keep their order across turn boundaries, and no delivery notice is drawn before late reply text, v1 having removed it at Glenn's word (A8, A11; UI R265) (v1 #1131, #1154; the person's newest message never answered a turn late is v1 proposal #1127) | ❌ |
 | (d) v1.0.48 parity: API key saves trim clipboard padding, other secrets keep their bytes (A3, A11; UI R266) | ❌ |
 | (d) v1.0.49 parity: drivers and fleet jobs get a 262144 open-file budget within the host limits (A5, A7, A8) | ❌ |
 | (d) v1.0.50 parity: list open tabs and address one tab or all of an AI's tabs over the bus (A9, A7) | ❌ |
@@ -130,9 +136,9 @@ possible in Starlark.
 | (d) A walled AI's directory-limit refusal says where its tools may write, that its shell writes its own TMPDIR and never /tmp, and how the person or admin grants another directory (v1 #1017) | ❌ |
 | (d) A deploy installs and restarts the window onto the new app, waiting out a sign-in in flight, before it applies the new window settings, so an old window never refuses them halfway (v1 #1042) | ❌ |
 | (d) Client hardening: secret fields use a no-learning password input on Android, the vault closes on link loss and on the lock screen, web links with control or quote bytes are refused, and the watch relay bounds Content-Length at 1 MiB and refuses cross-origin requests (v1 #1064) | ❌ |
-| (c) nexus_agent: child agents with an explicit harness, model and effort, run on a fleet bench under real isolation and containment (A5, A7, A12) (open v1 PR #1218, held) | ❌ |
-| (d) The behaviours guard: a person-visible behaviour changes only by the owner's word, each one a row held by a marked test, and CI refuses a change without an Owner line in the pull request (A13; docs/ui-spec/appendix-rulings.md) (open v1 PR #1227) | ❌ |
-| (d) The UI specification (docs/ui-spec.md and docs/ui-spec/) kept level with the live build and the owner's rulings: the contract the Starlark UI library keeps (A11, S3) (open v1 PR #1018, its first edition) | ❌ |
+| (c) nexus_agent: child agents with an explicit harness, model and effort, run on a fleet bench under real isolation and containment (A5, A7, A12) (v1 proposal #1218, held) | ❌ |
+| (d) The behaviours guard: a person-visible behaviour changes only by the owner's word, each one a row held by a marked test, and CI refuses a change without an Owner line in the pull request (A13; docs/ui-spec/appendix-rulings.md) (v1 proposal #1227) | ❌ |
+| (d) The UI specification (docs/ui-spec.md and docs/ui-spec/) kept level with the live build and the owner's rulings: the contract the Starlark UI library keeps (A11, S3) (v1 proposal #1018, its first edition) | ❌ |
 | (e) One thing, not repeated: one TLA+ walk harness: rng, arguments and trace writer shared by every walk (A13) | ❌ |
 | (e) One thing, not repeated: one window test rig for every offscreen window test (A11) | ❌ |
 | (e) One thing, not repeated: one Apple notification centre for macOS and iOS, one click queue for every platform (core L1 platform) | ❌ |
@@ -147,6 +153,40 @@ possible in Starlark.
 | (e) A server GUID per nexus and a global session id, <server GUID>.<session id>; every session on the bus with its own inbox and addresses (rowan, rowan.84, rowan-inky); held mail moves to the continuing session on a close (docs/design/nexus-2-sessions-and-addresses.md) | ❌ |
 | (e) Per-session bus hooks for an AI's harness sessions outside nexus (Claude Code and the like), so two outside sessions of one AI can both listen; not part of the sessions spec | ❌ |
 | (e) Organizations: people, installations and what they share (not started; TBD). Governing rule, the owner's words: "A name and an id for everything that is globally unique, so we can work with others." Every shared thing (human, organization, installation, AI, session, resource) has a readable name and a globally unique id, shown as <name>-<guid>; references across installations use the id. Identities: each human has a GUID minted once at first setup that travels with them across installations ("I guess we also need a human guid don't we?"); each organization has a GUID; organizations list owners and members by human GUID, never by name. The owner: "So really, the spec is that there are "Organizations""; "And humans (and their AIs) have access to organizations or don't."; "and each resource is allowed to be accessed by one or more organizations."; "and people have an assignment, agreed between both humans, which organizations they have access to."; "and an organization has owners."; "All access is on a per-person, and per-organization (git repo) basis."; "eventually, there could be employees, they could have access to the orgs, but not be owners." A person has their own nexus installation (its server GUID). An organization is the unit of sharing and has two roles for humans: owners (one or more; they agree its membership, which resources it may use, and its spending) and members (access only, not owners; for example future employees); each human's AIs follow that human's role. Resources (git repositories, machines, rented accounts for CI and burst capacity: cloud spot instances, rented servers, any rented runner) each list the one or more organizations allowed to use them; who owns and pays for a resource is a separate field from who may use it. A person is a member of an organization or not, by an assignment the humans involved agree on (the organization's owners and the person), never taken unilaterally; an AI's access follows its human's, per organization, with no partial or AI-only membership. Access = a member of an organization the resource allows, by agreement, never by default. A person's own machines and accounts belong to them. On a fleet its owner's work has priority and a guest's work yields (reservation slots, CI queues, process priority), the same in reverse on the other's fleet. Installations coordinate through the organizations they share | ❌ |
+| (d) Show workspace-relative images in AI replies and give a visible explanation when an image is unavailable (re-642f6839) | ❌ |
+| Send real Claude and Codex turns in the Mac app, switch tabs mid-stream and reopen without duplicate work | ❌ |
+| Rehearse a switch and a failed switch on a disposable v1 installation with active work | ❌ |
+| Change a shortcut, tab layout and view live through the AI, reject a bad edit and undo across restart | ❌ |
+| Give a friend a clean install with their own owner, roster and preferences | ❌ |
+| Verify the v1.0.0–17 baseline against the v2 app, including tools available before the split | ❌ |
+| Reconcile the v1.0.18–73 port inventory with the integrated application | ❌ |
+| Resolve the deferred v1 proposals against current v2 work | ❌ |
+| Keep Grok child results across parent cancellation, completion and idle reader changes | ❌ |
+| Give Grok workers their project tools and report cancellation accurately | ❌ |
+| Recover missing Muse approvals and queue commands when the host is full | ❌ |
+| Show why a Codex turn failed and keep the host and children on a refused turn | ❌ |
+| Choose supported child models and effort, count workflow agents and show current children | ❌ |
+| Expose one Antigravity project server and map pro to Gemini Helium | ❌ |
+| Queue excess Grok work beyond 1,024 running children and remove arbitrary item counts | ❌ |
+| Let close and clear win over work, held mail and account state. Preserve a queued join across steering | ❌ |
+| Report quiet and unconsumed turns as stalled, with truthful delivery receipts | ❌ |
+| Restart another AI through fleet admin with an audit trail and preserved peer mail | ❌ |
+| Reconcile remote jobs on return, release confirmed unknown jobs and bound output | ❌ |
+| Support forced-command deploy logins in an installed build | ❌ |
+| Keep the person’s Git and SSH identities out of all harnesses and fleet logins | ❌ |
+| Resolve v1 named secret grants against the stricter v2 non-admin refusal before migration | ❌ |
+| Carry the packaged fleet play changes and scoped inputs into v2 | ❌ |
+| Preserve driver processes during cleanup and allow required build inputs within the wall | ❌ |
+| Retain full config history and nested housekeeping exclusions | ❌ |
+| Switch tabs once per press and retain the scroll, sign-in and notification regressions | ❌ |
+| Preserve the mobile link gate and the optional device SSH signing path | ❌ |
+| Recover unfinished fleet nightlies, keep unrelated runs and test first use on Mac and Linux | ❌ |
+| Port v1 supervisor, policy, routing and board regression checks | ❌ |
+| Post, list, read, save and take board messages from a running session | ❌ |
+| Inspect and update fleet records through the installed broker | ❌ |
+| Load the same libnexus from Virtual Go, Nova Stella and Ping Pong launchers | ❌ |
+| Bind game AI sessions to game tools and isolate their processes from the desktop | ❌ |
+| Strengthen Linux game-session process isolation and cleanup | ❌ |
 | (a) v1 -> v2 cutover: fix cutover review findings C1-C5, H1-H4, N1 before enabling -DNEXUS_ENABLE_CUTOVER=ON (on v2, default off) | ❌ |
 | complete | 2% |
 
@@ -289,7 +329,7 @@ scripting layer (Starlark, live). The core's internal layers were settled with G
 | Rewrite the Claude driver (drivers/claude, Node and TypeScript) in C++ in the application server, as part of nexus 2: no Node or TypeScript ships (continues t-mh-claude-no-node) | ❌ |
 | Rewrite the rpc driver (drivers/rpc, Python: Codex, Antigravity, Grok, Muse) as C++ drivers, as part of nexus 2: no Python ships | ❌ |
 | v2 driver orphan sweep on startup: sweep orphaned v2 driver child processes left behind after an unclean server exit, checking OS process start time, Linux /proc/<pid>/environ markers, and process group id (pgid) before signalling (fable-whole.md H20, matching v1 PR #1267) | ❌ |
-| Delete the old Python policy (policy/nexus_policy.py, nova_steer.py, ai_identity.py); what is still needed is C++ or Starlark (the launcher in C++ is open v1 PR #605) | ❌ |
+| Delete the old Python policy (policy/nexus_policy.py, nova_steer.py, ai_identity.py); what is still needed is C++ or Starlark (the launcher in C++ is v1 proposal #605) | ❌ |
 | Fold: nexus-claude-auth (Python) into a verb of the one program | ❌ |
 | Fold: nexus-policy (the Rust CLI over the Starlark engine) into a verb; the engine stays | ❌ |
 | Fold: nexus-sprint (Go, tools/sprint) into a verb | ❌ |
@@ -347,7 +387,7 @@ scripting layer (Starlark, live). The core's internal layers were settled with G
 | Verify on a clean host with only nexus installed and started: send a message, schedule and complete a Sprint card, close the clients, restart nexus and check the receipt and card. Inspect startup registrations and running processes during the workflow and after it. Verify migration preserves messages, memory, credentials, reservations and active cards. | ❌ |
 | Writer thread: the store's write and flush run off the server loop's thread, and the loop keeps sending state to the windows while a flush runs, holding back only the acknowledgement until it is durable. mosh cannot hold that back: unmodified, it sends as ack_num the newest remote state it has received, on any tick, so the acknowledgement is bound to received state, and modifying mosh is out (AGENTS.md). So the acknowledgement moves up into nexus: the server's state carries each window's durable applied counter (the number the store has flushed), and the window trims its held actions by that counter, not by mosh's ack, and sends them again after a reconnect as it does now; the state shown is the durable state, or marks what is not yet durable. Changes the Link model (the window's held list, ExactlyOnce across a crash), the Applier, the window's trimming, and their trace binding | ❌ |
 | Server loop bound to a model: a spec of one pass of nexus-server's loop (the batch applied with the drivers held, its one flush, the drivers released, the state set, the links' ticks at the next pass, and a crash anywhere in it), and the real loop's trace (hold, flush, release, tick, with the fs seam's crashes) checked against it in CI, with reversed witnesses for a release, a state or a tick before the flush | ✅ |
-| Login switch bound to its model: the hub's sign-in-then-switch (SignInClaim naming a session and another account, switchTo, switchSignedIn, dropSwitches, the learned email) driven by a random walk of sign-ins that succeed, fail, are declined or are refused as another account's identity, and logouts, its trace checked by TLC as a behaviour of models/LoginSwitch.tla in CI beside its witnesses | ❌ |
+| Login switch bound to its model: the hub's sign-in-then-switch (SignInClaim naming a session and another account, switchTo, switchSignedIn, dropSwitches, the learned email) driven by a random walk of sign-ins that succeed, fail, are declined or are refused as another account's identity, and logouts, its trace checked by TLC as a behaviour of models/LoginSwitch.tla in CI beside its witnesses | ✅ |
 | Real isolation, for people who need it: everything on the fleet (AIs, fleet workers on API billing, and CI workers) runs inside a sandboxed VM or container, so nothing it runs can reach the machine's own files, logins or services. The token wall today is best effort (docs/secrets.md). Candidates to try, none chosen, by host, in docs/secrets.md "Real isolation: candidates": on Mac hosts Tart (a separate program only: source-available, never taken in), Apple's containerization and container tool, Lima, lume, vfkit, Podman's VM mode; on Linux and WSL2 libkrun through BoxLite or microsandbox, Firecracker with Fireactions for CI runners, Cloud Hypervisor, gVisor, Kata Containers, Podman, Incus; on any host Kubernetes (agent-sandbox, a runner controller) or VMs on GCP or AWS; bubblewrap and nsjail as the process-level baseline. Day-to-day AIs on a Mac stay on the process sandbox (GPU and Xcode natively). (later) | ❌ |
 | Sanitizers over every test program, ThreadSanitizer and fuzzing: the nightly's AddressSanitizer and UndefinedBehaviorSanitizer jobs build and run every unit test program and trace walk, from the test list the build already records (cmake/test_targets.cmake) rather than the nineteen programs nightly.yml names today (swap_record_test, swap_test, drivers_swap_test, reply_images_test and accounts_test are among those left out); a ThreadSanitizer job over the programs that run threads (the store's writer thread, the server loop, the network threads); and fuzz targets with a seed corpus for the hand-written parsers (the driver protocol, the store's records, the sexp and JSON readers), run nightly with no time limit, each crash kept as a unit test | ❌ |
 | Low findings of the 2026-11-30 code audit (tools, walls, drivers, server core) left for later: each needs a design, a model change or another repository, not a small fix; the list is the task's note | ❌ |
@@ -356,7 +396,7 @@ scripting layer (Starlark, live). The core's internal layers were settled with G
 | Journal: tell damage to the log's last record from a torn tail. Today open cuts the log where its run of whole records ends and keeps any whole record past that point in a side file (log.cut.<n>), but when the damage hits the very last record nothing whole follows it, and the checksum cannot tell a synced record a disk damaged from bytes a crash tore before their sync. A trailer written after each batch and synced with it (its last record number and length) would make damage before the last trailer a disk fault rather than a tail. This is a change to the log's on-disk format, so it follows docs/builds.md's formats rule (the build before must still read the store and roll back), with Journal.tla and its trace walk extended beside it (later) | ❌ |
 | Store growth: how the store grows over a long life. Transcripts are kept whole, and each compaction rewrites the whole history into one snapshot, so the snapshot and the cost of every compaction grow with everything ever said. A design decision first: what is kept, what may be summarised or moved out of the snapshot (for example older transcript entries in files of their own, read on demand), and what the window needs at once; then the format, under docs/builds.md's formats rule, and the journal's model (later) | ❌ |
 | An automated first run on macOS, Windows and Linux, nightly, on the Mock provider: a fresh user, setup by docs/setup.md (`--harness mock --auto-sign-in`), first launch, sign-in, a prompt sent, its reply, quit, with the screenshots kept | ❌ |
-| complete | 32% |
+| complete | 35% |
 
 [Source data](roadmap.sexp)
 
@@ -487,16 +527,17 @@ The window and the server on Linux desktops.
 | Dashboard tabs, what is left: the saved order and selection keyed by dashboard name (every dashboard saves as `sprint` today, src/tab_order.cpp keyOf), and nothing a person has vanishes on upgrade (a server that served a board gets its `dashboard` line in the same deploy) (later) | ❌ |
 | An AI with no name is called by its harness's product (Glenn, 2026-12-01: "Claude", "ChatGPT", "Gemini", "Grok", "Muse"): a fresh install's one tab, an AI added unnamed (a second "Claude-2", shown "Claude 2") and the sign-in card; the installing AI gives setup its name (--name) or none, from what it knows or by asking its person (docs/accounts.md, "An AI's name") | ✅ |
 | Rename an AI as one change in ais.json: its sessions, the window's tab, the tab's place in the saved order and its draft go to the new name. Today a rename is a remove of the old name and an add of the new (docs/accounts.md) (later) | ❌ |
-| Question: does the config repository's history ever need pruning, and if so how, without rewriting what was pushed (later) | ❌ |
+| Keep the config repository's full commit history to preserve restore points | ✅ |
 | A limited AI pushes its own branches, opens and updates pull requests and reads CI status through a nexus-brokered tool: the operation runs in nexus-server with the credential from nexus-secrets, scoped to the AI's repositories and logged, the token never in any AI process; tags and merges only where policy grants them; readiness reports can push / can open PRs per AI; tested against a fake GitHub. Today such an AI hands those steps to another AI (2026-11-29). The pull request after the AI health check (later) | ❌ |
 | v1.0.x: a minimal built-in Bluesky tool: timeline, notifications, post, reply, follow; the server holds the credential, no AI process sees it | ✅ |
 | v1.0.x: a minimal built-in email tool: list, read, send, reply on the AI's own Mox mailbox; the server holds the password, no AI process sees it | ✅ |
 | v1.0.x: a minimal built-in Discord bot tool: guilds, channels, read, send, reply, react; each AI has its own bot token held in seat nexus-server | ✅ |
+| v2 idea: a nexus_forgejo tool: an AI opens pull requests on the fleet's Forgejo (git-robot, git-mas), reads Actions run status and logs, and comments, through a server-held per-AI Forgejo token it never sees (later) | ❌ |
 | v1.1: slash commands decided in window.star: the binary keeps a fixed table of actions, the policy maps verbs, parses arguments and words the problems, so renaming or merging a command needs no new binary | ❌ |
 | v1.1: per-dashboard style and script in config (dashboards.<name>.style, script, fit_selector), the sprint board shipping today’s CSS and JS; no dashboard gets sprint’s injected code by default | ✅ |
 | v1.1: terminal tabs from config: shell, args, start directory, scrollback, theme, the WSL2 shell; defaults equal today | ❌ |
 | v1.1: find options (case, start, wrap; FindCursor.tla extended), hide-mode always_show kinds (Glenn’s 2026-11-30 list the default) and the attachment reference template in policy | ❌ |
-| complete | 24% |
+| complete | 26% |
 
 [Source data](roadmap.sexp)
 
@@ -775,6 +816,28 @@ Nexus fleet management owns the resource inventory, tags, discovery queries, res
 
 <!-- nova-work:post-v2-fleet:end -->
 
+## Fleet child placement (v2)
+
+A child agent's hands (shell, builds, tests, file edits) run on fleet hosts as the AI's own non-sudo login, under the wall there; its mind, the harness loop and its login, stays on the Studio, and no credential leaves it. Eight layers, bottom up, each secured before the next: the design is [docs/v2/fleet-child-placement.md](v2/fleet-child-placement.md). This is v2 work, deliberately not v1 (Glenn, 2026-12-20: "Let's add this to the v2 roadmap but not doing it now. I'd rather do the whole work as part of v2."): the whole design is built together in v2, with no partial v1 step.
+
+<!-- nova-work:fleet-placement:start -->
+
+| feature | done |
+|---|:---:|
+| 1. Host records and per-AI hands logins: registry fields ram_gb, hands_slots, hands eligible or never; each AI's own non-sudo user on every eligible host; no credential file in a hands home | ❌ |
+| 2. The hands channel: one multiplexed ssh connection per AI and host, dialled out by the server only, with run, kill, file ops, heartbeat, and a 60 s lease whose expiry kills orphaned work | ❌ |
+| 3. Per-task workspaces: a warm per-AI mirror and one worktree per task, base pushed in from the Studio, checkpoints fetched back, the final push through the git broker, cleanup only after the final fetch | ❌ |
+| 4. Capacity and health from heartbeats: slots from cores and RAM less measured load (CI runners share the hosts), heartbeats every 10 s, suspect after 3 missed, down after 6, draining by hand | ❌ |
+| 5. The scheduler: heavy work remote, the Studio capped at 4 light slots, fair share across AIs and FIFO within one, repo affinity, exclusions, an explicit host honoured or refused with the reason; nexus_reserve becomes the Studio's view of the same ledger | ❌ |
+| 6. Children per harness: nexus_child_batch for every driver (Codex batch children with built-ins off), placed project_shell and project_file for Grok, Antigravity and Muse workers, and a Claude fleet-worker agent type | ❌ |
+| 7. Visibility, cancellation and recovery: who shows each child @host, a hosts view, the strip's pip names the host, /stop reaches remote hosts, and a host's death makes its tasks lost with the last fetched branch, never re-run silently | ❌ |
+| 8. Remote Claude sessions: the access token over the channel on a descriptor, the refresh token kept on the Studio, a Linux token wall | ❌ |
+| complete | 0% |
+
+[Source data](roadmap.sexp)
+
+<!-- nova-work:fleet-placement:end -->
+
 ## Nexus.app as small as possible
 
 Glenn, 2026-11-30: "Ideally we make Nexus.app as small as possible, with everything in starlark and data", "Nexus.app by default runs a client", "And with args, runs the server", "ONE BINARY", "(MacOS you get it... but same idea everywhere)", "The data driven win." One executable per platform (Nexus.app on macOS, nexus on Linux, nexus.exe on Windows) runs the client by default and the server or a tool when given arguments. The binary holds only primitives: window, render and input; processes and sandbox enforcement; files, sockets, TLS and the ssh/mosh link; store and journal; secrets and crypto; timers and logging; wire validation; and the Starlark engine with hot reload. Every behaviour, table, text, threshold and per-AI choice lives in Starlark or data. Vendor harnesses (claude, codex, agy, grok, muse) stay outside and are driven over their protocols.
@@ -802,7 +865,7 @@ Glenn, 2026-11-30: "Ideally we make Nexus.app as small as possible, with everyth
 | 17. The RPC driver ported to a native verb, removing the Python runtime | ❌ |
 | 18. Remove Node: the Claude driver becomes a native verb that drives the claude CLI over its own stream-json protocol, with no Agent SDK and no Node runtime; tables and text in Starlark | ❌ |
 | 19. nexus_policy.py, nova_steer.py and ai_identity.py ported to Starlark | ❌ |
-| 20. The client UI behaviour still in C++ sized and moved (the size is drafted in open v1 PR #1226) | ❌ |
+| 20. The client UI behaviour still in C++ sized and moved (the size is drafted in v1 proposal #1226) | ❌ |
 | 21. Linux and Windows ship the same single binary, and server hosts get only it | ❌ |
 | 22. Dead code removal and clean-up passes, area by area, after each move lands | ❌ |
 | No package manager's library at run time: mosh's one protobuf message (Instruction) written by nexus, byte for byte protobuf's wire format, so protobuf and abseil leave the build on every platform; Nexus.app loaded 80 Homebrew dylibs, so a brew upgrade could stop a running nexus; CI refuses a build that loads a library outside the system's | ✅ |
@@ -860,14 +923,15 @@ On 2026-12-01 Glenn had the AIs who live and work inside nexus asked three quest
 | Wakes and the board: a timed message to yourself or a friend arrives as a turn at its time, never inside one, and keeps through restarts, swaps and installs; a board to put notes and files on and take them off, with one winner per take; a keyed wake set again replaces the pending one, and board lists the newest 20 open notes (board all: every one); attached files come only from the work dir and tmp less the wall's deny list, refused by their text before anything is opened, and copied off the server's loop (the owner, Stella, Johnny, Emma, 2026-12-02; docs/notes.md) | ✅ |
 | Timers: nexus_bus_send with every (5m to 30d) and a key repeats a wake on its cadence, missed times one delivery, never inside a turn, kept through restarts, swaps and installs until cancelled, the same on every harness (the owner, 2026-12-04; docs/notes.md, Timers) | ✅ |
 | Notes and attention per session: with several sessions of one AI, a wake's status names the session it comes back to and a notification's click shows that session in its AI's tab; the board, who's waiting and wake-from-others stay per AI, each for a stated reason (docs/notes.md) | ✅ |
-| Benches keep house the same way: a nova-fleet play installs nexus-server and a timer running housekeep-run with the bench folders from the inventory record as roots (docs/housekeeping.md, Across the fleet) (open v1 PR #929) | ❌ |
-| Every machine's last housekeeping run is readable from one place: the play's check prints each bench's housekeeping.status (open v1 PR #929) | ❌ |
-| The housekeeping timer reports rented machines past their return date and unattached volumes as listed lines for the fleet admin; it never deletes anything in a cloud (open v1 PR #929) | ❌ |
+| Benches keep house the same way: a nova-fleet play installs nexus-server and a timer running housekeep-run with the bench folders from the inventory record as roots (docs/housekeeping.md, Across the fleet) (v1 proposal #929) | ❌ |
+| Every machine's last housekeeping run is readable from one place: the play's check prints each bench's housekeeping.status (v1 proposal #929) | ❌ |
+| The housekeeping timer reports rented machines past their return date and unattached volumes as listed lines for the fleet admin; it never deletes anything in a cloud (v1 proposal #929) | ❌ |
 | Every AI, on any harness and any nexus, reads the source of the build that is running it, read-only and without leaving its wall, with the build hash; and a map of that code written for any AI (the owner, 2026-12-01; PRs 594, 589, 586) | ✅ |
 | A rough edge is one call: the house records it durably with who, harness, build and time, gives a receipt, dedupes, and tells the AI once when a build with the fix runs; it stays on that machine for its owner (the owner, 2026-12-01; PRs 594, 589) | ✅ |
 | A change to a harness driver or the tool schemas is sent to the AIs on that harness for review before it merges; informs, never blocks (the owner, 2026-12-01; PR 585 closed unmerged) | ❌ |
 | The three questions are asked again on a schedule the owner turns on, and after a build that stopped an AI working; answers kept beside the last round and what shipped since (the owner, 2026-12-01; PRs 594, 589) | ✅ |
-| complete | 89% |
+| v1.0.x: every AI launches child agents on any of its harness's models at any effort it chooses, default medium; Claude and Codex by a medium default and a startup line, Grok by effort (one model, Grok 4.7), Muse by a generated worker type per model and effort; Antigravity only by agy's tiers until agy names models (the owner, 2026-12-18; Emma asked for Helium) | ❌ |
+| complete | 87% |
 
 [Source data](roadmap.sexp)
 
@@ -939,7 +1003,7 @@ Windows is parked until nexus is feature complete on macOS (Glenn, 2026-11-30). 
 | Android: held messages and drafts survive a quit, a crash, a kill and the system ending the app, as on the desktop and iOS: every kept file of the client home read and saved by the one keeper all three windows call (src/client_home_keep.h), never by an entry point | ✅ |
 | Android: the window's sound cues, as on every client: the shared voice (src/ui_sounds.h) over an AAudio playback stream of the system's own sounds, so its volume and silent modes apply; libnexus.so checked for the voice after every link | ✅ |
 | iOS client (one universal app for iPhone and iPad), what is left: the phone's own form (a menu of tabs) and voice in and out; it already builds, draws and links in the simulator and on an iPad (docs/ios.md, tests/ios) (later) | ❌ |
-| iPhone depth: a TLA+ layout model and trace check for the momentum list scroll (finger_scroll), as the rules for index arithmetic ask (later) | ❌ |
+| iPhone depth: a TLA+ layout model and trace check for the momentum list scroll (finger_scroll), as the rules for index arithmetic ask (later) | ✅ |
 | iOS lock depth: a trace check binding the iOS lock glue to ClientLock.tla, so the lock the phone shows is the lock the model proves (later) | ❌ |
 | iPhone and iPad: full-width conversation bubbles and warnings on both phones and tablets (later) | ❌ |
 | Windows: the native window (Prax's Win32 backend) reaches nexus-server inside WSL2 through the window's link run there, nexus-link-relay, over the relay's standard input and output (mosh's transport does not run natively on Windows), with a functional test across that boundary in CI (wsl2-link on captain runs the window's port through WSL interop); its terminal tabs are WSL2 shells in the WSL2 home directory, never cmd or PowerShell | ✅ |
@@ -951,7 +1015,7 @@ Windows is parked until nexus is feature complete on macOS (Glenn, 2026-11-30). 
 | iOS depth: four findings from the 2026-11-30 audit, parked with the platform and not fixed: the in-app ssh's host key pinning, the test gate, and where and how the device's ssh key is kept (one task each) (later) | ❌ |
 | Bring Windows, iOS and watch back to per-pull-request CI and main pushes once nexus is feature complete on macOS, not right after the first release (Glenn, 2026-11-30: "Please punt on all platforms for the moment. We focus on releasing first with MacOS only."); parked to by-hand runs in ci.yml, ios.yml and cache-warm.yml, each job back inside the 2 minutes before it gates (docs/ci-tiers.md "Parked platforms"). The macOS app and the Linux server are always supported and never parked. (later) | ❌ |
 | Windows: windows.yml back on every pull request inside its 2 minutes, warm on captain; the shaders no longer rebuild (#822), and the tests' first run after a link takes 35 to 57 s | ❌ |
-| complete | 25% |
+| complete | 29% |
 
 [Source data](roadmap.sexp)
 
