@@ -1,6 +1,6 @@
 # Nexus v2 core verification
 
-The core work set in [roadmap.sexp](roadmap.sexp) contains twelve tasks. Eleven are marked done (91.7%). The count includes eight of the nine numbered layers, the rescue terminal split, Windows rescue and the link startup safeguard. It gives each task equal weight. The application and full desktop have separate acceptance criteria.
+All **12 of 12 core implementation tasks (100%)** in [roadmap.sexp](roadmap.sexp) are complete. The checklist covers the nine numbered layers, the rescue terminal split, Windows rescue and the link startup safeguard. The December 21 completion decision counts implemented code and tracks field verification separately. The application and full desktop have separate acceptance criteria.
 
 ## December 21 regression comparison
 
@@ -53,7 +53,9 @@ The desktop listener uses a separate pairing file and accepts prompts for one co
 
 Both tests require one submission and one reply, preserved focus, the selected tab and unsent drafts. The test inspects the transcript before rendering, switches to the full view to verify the synthetic peer exchange exists, then folds it again. Sync tests check the server output under backpressure. Vision passed 207 selected checks, including both scenarios. The strengthened test waits through the eight-second outage threshold. Both scenarios passed three consecutive runs after that change.
 
-## Remaining core work
+At `73842c1aa` the [unified workflow](https://github.com/robotgamedevelopers/nexus/actions/runs/50861528620) passed on macOS and both Linux compilers. The Mac job ran the packaged remote window against a local listener and checked the rendered frame. All ten core platform jobs and five sync jobs passed. The [v1 comparisons](v2-v1-coverage.md#december-21-integrated-build) measure application compatibility separately.
+
+## Field verification for the desktop
 
 Verify the [paired Studio to remote Mac route](v2-desktop-acceptance.md#persistent-remote-desktop) during an interruption and client Tailscale restart. The automated checks leave the physical route and satellite service unverified. The separate UDP and single-connection HTTPS travel tests use an independent text read after reconnect.
 

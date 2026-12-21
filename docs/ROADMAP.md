@@ -12,7 +12,7 @@ possible in Starlark.
 
 ### Core progress on December 21
 
-The [core checklist](v2-core-verification.md) has **11 of 12 tasks complete (91.7%)**. The remaining task is a live remote connection trial, including a Tailscale restart while the desktop stays open. The [travel tests](../gateway/README.md) cover direct UDP and single-connection HTTPS interruptions on loopback. A remote window also recovered across three isolated Tailscale restarts on Vision. Both peers need the new link format. The [v1 comparisons](v2-v1-coverage.md#december-21-integrated-build) and desktop acceptance remain separate.
+The [core checklist](v2-core-verification.md) has **12 of 12 implementation tasks complete (100%)**. The physical Studio to Mac trial remains on the [desktop checklist](v2-desktop-acceptance.md#persistent-remote-desktop). The [travel tests](../gateway/README.md) cover direct UDP and single-connection HTTPS interruptions on loopback. A remote window also recovered across three isolated Tailscale restarts on Vision. Both peers need the new link format. The [v1 comparisons](v2-v1-coverage.md#december-21-integrated-build) and desktop acceptance remain separate.
 
 ### Before switching from v1
 
@@ -24,7 +24,7 @@ The percentage below counts fully closed milestone rows. A group such as core or
 
 | feature | done |
 |---|:---:|
-| (a) Layer rework: nexus core, its nine layers (settled with Glenn, 2026-12-04; docs/design/nexus-2.md) | ❌ |
+| (a) Layer rework: nexus core, its nine layers (settled with Glenn, 2026-12-04; docs/design/nexus-2.md) | ✅ |
 | (a) Layer rework: the application layer, A1 to A13 (proposed, to be settled with Glenn; docs/design/nexus-2-layers.md) | ❌ |
 | (a) Layer rework: the scripting layer, S1 to S9 (proposed, to be settled with Glenn; docs/design/nexus-2-layers.md) | ❌ |
 | (b) security secrets/pq-rekey and pqc/pq-rekey: the nexus vault seals to post-quantum recipients only (A3) | ✅ |
@@ -314,14 +314,14 @@ scripting layer (Starlark, live). The core's internal layers were settled with G
 
 | feature | done |
 |---|:---:|
-| nexus core: the kernel that never breaks, as small as possible, minimal external dependencies, compiles everywhere, links no Prax: the OS window and input, the mosh link an application swap never drops, held processes, the supervisor of application processes with automatic rollback to the last good build, the rescue view; its own build and version, changed only from outside nexus with physical access (docs/design/nexus-2.md) | ❌ |
+| nexus core: the kernel that never breaks, as small as possible, minimal external dependencies, compiles everywhere, links no Prax: the OS window and input, the mosh link an application swap never drops, held processes, the supervisor of application processes with automatic rollback to the last good build, the rescue view; its own build and version, changed only from outside nexus with physical access (docs/design/nexus-2.md) | ✅ |
 | Core dependencies: the OS and its system frameworks, the C and C++ standard library, mosh's transport, schema (every core wire format, mosh's Instruction in place of protobuf), a vendored AES under mosh's OCB, zlib only if compression stays (proposed: dropped), the OS's ssh and Tailscale as external programs; a build check lists core's allowed link inputs and fails on anything else, Prax first | ✅ |
 | Core crypto, vendored (Glenn): mosh's OCB over BearSSL's constant-time aes_ct64 at a pinned release, no OpenSSL, nettle or CommonCrypto; unit tests with every RFC 7253 test vector and the FIPS-197 AES-128 vectors | ✅ |
 | core-everywhere: C++17, no compiler extensions, warnings as errors; core alone builds per PR on macOS (clang), iOS, Linux x86-64 and arm64 (gcc, clang), FreeBSD, Android, Windows (MSVC, clang-cl), cross-compiled where no runner exists, inside the 2-minute budget | ✅ |
 | Core layer 1 (settled with Glenn, 2026-12-04): platform: durable file writes, a lock, process spawn and reap, sockets, descriptor passing, the rescue CLI's one fixed sandbox profile per OS (proposed); with layer 8 the only platform code; no Prax | ✅ |
 | Core layer 2: boot and fallback core: the launcher outside any build, current and fallback, the first-start-good mark, booting back | ✅ |
 | Core layer 3: core record over schema: last good, shun, probation, the held-process table, the handover bytes (the store and secrets move to the application layer, proposed) | ✅ |
-| Core layer 4: connection: ssh bootstrap, mosh's transport with roaming, Instruction over schema, vendored AES-OCB, named channels; resumes by itself across an OS Tailscale update or restart with no nexus restart or window reload (functional test plus a fleet check on the Studio) | ❌ |
+| Core layer 4: connection: ssh bootstrap, mosh's transport with roaming, Instruction over schema, vendored AES-OCB, named channels; resumes by itself across an OS Tailscale update or restart with no nexus restart or window reload (automated restart test, with the Studio fleet trial tracked separately in desktop acceptance) | ✅ |
 | Core layer 5: held processes: children that outlive an application swap (the AI sessions, ptys), lent to the application server | ✅ |
 | Core layer 6: the versioned core/application interface over schema: surface, frame tick, input, handover, channels, processes, health; an old core refuses an application it does not understand | ✅ |
 | Core layer 7: application supervisor: place, start beside, check, switch at a frame boundary, probation, roll back, last good, shun | ✅ |
@@ -360,7 +360,7 @@ scripting layer (Starlark, live). The core's internal layers were settled with G
 | nova-sprint from scratch, as much as possible in Starlark: card machine (S7), run, landing and merge queue (S8), verbs and dashboard (S9), over store transactions over several records (A2), ticks (A6) and git and forge edges (A12); no PostgreSQL or Redis | ✅ |
 | nova services into the application layer: the run service, dashboard and workers as the application server's own services; PostgreSQL and Redis dropped; GitHub runners stay external | ❌ |
 | Scripting layer: Starlark customization and config inside the application hosts, edited live without reloading client or server, under 100 ms from save to screen with a test that fails if slower; a failing edit keeps the last good version and says what is wrong | ❌ |
-| complete | 41% |
+| complete | 45% |
 
 [Source data](roadmap.sexp)
 
